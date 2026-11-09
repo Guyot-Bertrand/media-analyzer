@@ -363,6 +363,21 @@ pub fn pes_header(
     dts: Option<u64>,
     stuffing: usize,
 ) -> Vec<u8> {
+    pes_header_with_id(0xE0, packet_length, pts, dts, stuffing)
+}
+
+/// [`pes_header`] pour le `stream_id` donné.
+///
+/// # Panics
+/// Si l'en-tête dépasse 255 octets de données facultatives.
+#[must_use]
+pub fn pes_header_with_id(
+    stream_id: u8,
+    packet_length: u16,
+    pts: Option<u64>,
+    dts: Option<u64>,
+    stuffing: usize,
+) -> Vec<u8> {
     let dts = dts.filter(|_| pts.is_some());
     let mut optional = Vec::new();
     if let Some(pts) = pts {
@@ -381,7 +396,7 @@ pub fn pes_header(
         0,
         0,
         1,
-        0xE0,
+        stream_id,
         (packet_length >> 8) as u8,
         packet_length as u8,
         0x80,
@@ -395,9 +410,22 @@ pub fn pes_header(
 /// PES complet : en-tête (`packet_length` renseigné s'il tient sur 16 bits, sinon 0) et charge.
 #[must_use]
 pub fn pes_bytes(pts: Option<u64>, dts: Option<u64>, payload: &[u8]) -> Vec<u8> {
-    let probe = pes_header(0, pts, dts, 0);
+    pes_bytes_with_id(0xE0, pts, dts, payload, 0)
+}
+
+/// [`pes_bytes`] pour le `stream_id` donné, avec `header_stuffing` octets 0xFF de bourrage dans
+/// l'en-tête (le Teletext impose un en-tête de 45 octets).
+#[must_use]
+pub fn pes_bytes_with_id(
+    stream_id: u8,
+    pts: Option<u64>,
+    dts: Option<u64>,
+    payload: &[u8],
+    header_stuffing: usize,
+) -> Vec<u8> {
+    let probe = pes_header_with_id(stream_id, 0, pts, dts, header_stuffing);
     let length = u16::try_from(probe.len() - 6 + payload.len()).unwrap_or(0);
-    let mut pes = pes_header(length, pts, dts, 0);
+    let mut pes = pes_header_with_id(stream_id, length, pts, dts, header_stuffing);
     pes.extend_from_slice(payload);
     pes
 }

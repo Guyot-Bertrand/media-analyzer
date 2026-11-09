@@ -19,6 +19,15 @@ pub struct ProbePacket {
     pub key: bool,
 }
 
+/// Paquet d'un flux quelconque vu par `ffprobe` (ordre du fichier), durées en base 1/90 000.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeStreamPacket {
+    pub pts: Option<i64>,
+    pub duration: Option<i64>,
+    pub size: u32,
+    pub pos: Option<u64>,
+}
+
 /// Image décodée vue par `ffprobe` (ordre de présentation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeFrame {
@@ -95,6 +104,42 @@ pub fn ffprobe_packets(path: &Path) -> Vec<ProbePacket> {
                 .expect("ffprobe : taille hors plage"),
             pos: int(&p["pos"]).and_then(|v| u64::try_from(v).ok()),
             key: p["flags"].as_str().is_some_and(|f| f.starts_with('K')),
+        })
+        .collect()
+}
+
+/// Paquets du flux de PID `pid` (`-select_streams i:<pid>`), dans l'ordre du fichier.
+///
+/// # Panics
+/// Si `ffprobe` est absent, échoue ou produit une sortie inattendue.
+#[must_use]
+pub fn ffprobe_stream_packets(path: &Path, pid: u16) -> Vec<ProbeStreamPacket> {
+    let select = format!("i:{pid}");
+    let out = run_tool(
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            &select,
+            "-show_entries",
+            "packet=pts,duration,size,pos",
+            "-of",
+            "json",
+        ],
+        path,
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).expect("sortie JSON de ffprobe invalide");
+    json["packets"]
+        .as_array()
+        .expect("ffprobe : « packets » absent")
+        .iter()
+        .map(|p| ProbeStreamPacket {
+            pts: int(&p["pts"]),
+            duration: int(&p["duration"]),
+            size: u32::try_from(int(&p["size"]).expect("ffprobe : taille absente"))
+                .expect("ffprobe : taille hors plage"),
+            pos: int(&p["pos"]).and_then(|v| u64::try_from(v).ok()),
         })
         .collect()
 }
@@ -374,5 +419,36 @@ mod tests {
         let found = private_corpus_in(Some(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, vec![dir.join("a.ts")]);
+    }
+
+    #[test]
+    fn ffprobe_stream_packets_of_tracks() {
+        let path = corpus_file("ts_tracks");
+        for (pid, duration) in [(0x101, 2160), (0x102, 2880), (0x103, 1920)] {
+            let p = ffprobe_stream_packets(&path, pid);
+            assert!(p.len() >= 120, "PID {pid:#x} : {} paquets", p.len());
+            assert!(p.iter().all(|x| x.duration == Some(duration)), "{pid:#x}");
+            assert!(
+                p.windows(2)
+                    .all(|w| w[1].pts.zip(w[0].pts).map(|(b, a)| b - a) == Some(duration)),
+                "{pid:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_es_files_equal_ffmpeg_es() {
+        for (es, src) in [
+            ("es_h264", "h264_720p_closed"),
+            ("es_hevc", "hevc_720p_main10"),
+            ("es_mpeg2", "mpeg2_576i_closed"),
+        ] {
+            let got = std::fs::read(corpus_file(es)).unwrap();
+            assert_eq!(got, ffmpeg_es(&corpus_file(src)), "{es}");
+        }
+        assert_eq!(
+            std::fs::read(corpus_file("es_h264_bin")).unwrap(),
+            std::fs::read(corpus_file("es_h264")).unwrap()
+        );
     }
 }

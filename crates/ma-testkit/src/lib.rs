@@ -22,6 +22,6 @@ pub use corpus::{
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};
 pub use oracle::{
-    ProbeFrame, ProbePacket, ffmpeg_es, ffmpeg_framemd5, ffprobe_frames, ffprobe_packets,
-    private_corpus, tsduck_analyze,
+    ProbeFrame, ProbePacket, ProbeStreamPacket, ffmpeg_es, ffmpeg_framemd5, ffprobe_frames,
+    ffprobe_packets, ffprobe_stream_packets, private_corpus, tsduck_analyze,
 };

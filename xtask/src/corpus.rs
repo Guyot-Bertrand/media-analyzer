@@ -454,6 +454,347 @@ fn make_mpts(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     run(cmd.args(["-f", "mpegts"]).arg(tmp_path(dest)))
 }
 
+/// PID des sous-titres DVB de `ts_tracks`.
+const TRACKS_SUBTITLES: u16 = 0x104;
+/// PID du Teletext de `ts_tracks`.
+const TRACKS_TELETEXT: u16 = 0x105;
+/// PID des sections privées de `ts_tracks`.
+const TRACKS_PRIVATE: u16 = 0x106;
+/// Débit de multiplexage de `ts_tracks` (`-muxrate 4M`), en paquets par seconde.
+const TRACKS_PACKETS_PER_SECOND: usize = 4_000_000 / 8 / TS_PACKET;
+/// Images de présentation qui portent un PES de sous-titres DVB.
+const SUBTITLE_FRAMES: [usize; 4] = [10, 35, 60, 85];
+/// Image du PES Teletext horodaté et image où se place le PES Teletext sans PTS.
+const TELETEXT_FRAME: usize = 50;
+const TELETEXT_NO_PTS_FRAME: usize = 70;
+/// Durée d'une section privée : au bout de 2 s.
+const PRIVATE_SECTION_SECOND: usize = 2;
+
+/// PMT de `ts_tracks` : H.264, MPEG-1 L2, AC-3, AAC LATM, sous-titres DVB, Teletext, SCTE-35, section privée.
+fn tracks_pmt() -> Vec<u8> {
+    use ma_ts::testutil::descriptor;
+    let streams: Vec<(u8, u16, Vec<u8>)> = vec![
+        (0x1B, 0x100, vec![]),
+        (0x03, 0x101, vec![]),
+        (0x81, 0x102, vec![]),
+        (0x11, 0x103, vec![]),
+        // `subtitling_descriptor` « fra », type 0x10, pages de composition et auxiliaire 1.
+        (
+            0x06,
+            TRACKS_SUBTITLES,
+            descriptor(0x59, b"fra\x10\x00\x01\x00\x01"),
+        ),
+        // `teletext_descriptor` « fra », type 2 (sous-titres), magazine 1, page 00.
+        (0x06, TRACKS_TELETEXT, descriptor(0x56, b"fra\x11\x00")),
+        (0x86, SCTE35_PID, descriptor(0x05, b"CUEI")),
+        (0x05, TRACKS_PRIVATE, vec![]),
+    ];
+    let borrowed: Vec<(u8, u16, &[u8])> = streams
+        .iter()
+        .map(|(t, p, d)| (*t, *p, d.as_slice()))
+        .collect();
+    ma_ts::testutil::pmt(1, 0, 0x100, &[], &borrowed)
+}
+
+/// PES de sous-titres DVB : un seul segment `end_of_display_set` (page 1).
+fn subtitle_pes(pts: u64) -> Vec<u8> {
+    let payload = [
+        0x20, 0x00, // data_identifier, subtitle_stream_id
+        0x0F, 0x80, 0x00, 0x01, 0x00, 0x00, // segment end_of_display_set, page 1, longueur 0
+        0xFF, // end_of_PES_data_field_marker
+    ];
+    ma_ts::testutil::pes_bytes_with_id(0xBD, Some(pts), None, &payload, 0)
+}
+
+/// PES Teletext (EN 300 472) : en-tête de 45 octets, `data_identifier` 0x10, une unité de données.
+fn teletext_pes(pts: Option<u64>) -> Vec<u8> {
+    let mut payload = vec![0x10, 0x03, 0x2C, 0xE7, 0xE4, 0x02, 0x02];
+    payload.resize(1 + 46, 0x20);
+    let stuffing = 36 - if pts.is_some() { 5 } else { 0 };
+    ma_ts::testutil::pes_bytes_with_id(0xBD, pts, None, &payload, stuffing)
+}
+
+/// Charge utile du paquet portant la section privée : `pointer_field`, `table_id` 0x80, sans
+/// `section_syntax_indicator`, corps « MA\0\1 ».
+fn private_section_payload() -> Vec<u8> {
+    vec![0, 0x80, 0x30, 0x04, b'M', b'A', 0, 1]
+}
+
+/// Début de PES des paquets de la vidéo : (indice de paquet, PTS brut), triés par instant de
+/// présentation (franchissement de 2^33 pris en compte).
+fn video_pes_by_presentation(ts: &[u8]) -> Vec<(usize, u64)> {
+    const WRAP: u64 = 1 << 33;
+    let mut v: Vec<(usize, u64)> = ts
+        .as_chunks::<TS_PACKET>()
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(i, raw)| {
+            let p = ma_ts::parse_packet(raw).ok()?;
+            if p.header.pid != VIDEO_PID || !p.header.pusi {
+                return None;
+            }
+            Some((i, ma_ts::parse_pes_header(p.payload).ok()?.pts?))
+        })
+        .collect();
+    let wrapped = v.iter().any(|x| x.1 >= WRAP / 2) && v.iter().any(|x| x.1 < WRAP / 2);
+    v.sort_by_key(|x| {
+        if wrapped && x.1 < WRAP / 2 {
+            x.1 + WRAP
+        } else {
+            x.1
+        }
+    });
+    v
+}
+
+/// `ts_tracks` : PMT à huit flux, puis PES de sous-titres, PES Teletext, sections SCTE-35 et
+/// section privée à la place de paquets nuls.
+fn finish_tracks(raw: &[u8]) -> anyhow::Result<Vec<u8>> {
+    use ma_ts::testutil::{fill_nulls, packet, pes_packets};
+    let ts =
+        ma_ts::testutil::replace_psi(raw, PMT_PID, &[tracks_pmt()]).map_err(anyhow::Error::msg)?;
+    let pes = video_pes_by_presentation(&ts);
+    let at = |frame: usize| -> anyhow::Result<(usize, u64)> {
+        pes.get(frame)
+            .copied()
+            .with_context(|| format!("ts_tracks : pas d'image de présentation {frame}"))
+    };
+    let first_packet = |bytes: &[u8], pid: u16, cc: usize| {
+        let mut p = pes_packets(pid, u8::try_from(cc % 16).unwrap_or(0), bytes, 184);
+        p.truncate(1);
+        p[0]
+    };
+    // Sections SCTE-35.
+    let payload = splice_null_payload();
+    let packets = ts.len() / TS_PACKET;
+    let targets: Vec<usize> = (200..packets).step_by(TRACKS_PACKETS_PER_SECOND).collect();
+    let ts = fill_nulls(&ts, &targets, |_, k| {
+        packet(
+            SCTE35_PID,
+            true,
+            u8::try_from(k % 16).unwrap_or(0),
+            None,
+            &payload,
+        )
+    })
+    .map_err(anyhow::Error::msg)?;
+    // Sous-titres DVB.
+    let marks = SUBTITLE_FRAMES
+        .iter()
+        .map(|&f| at(f))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let targets: Vec<usize> = marks.iter().map(|m| m.0).collect();
+    let ts = fill_nulls(&ts, &targets, |_, k| {
+        first_packet(&subtitle_pes(marks[k].1), TRACKS_SUBTITLES, k)
+    })
+    .map_err(anyhow::Error::msg)?;
+    // Teletext : un PES horodaté (image 50), un sans PTS (image 70).
+    let (i50, pts50) = at(TELETEXT_FRAME)?;
+    let (i70, _) = at(TELETEXT_NO_PTS_FRAME)?;
+    let ts = fill_nulls(&ts, &[i50, i70], |_, k| {
+        let pts = (k == 0).then_some(pts50);
+        first_packet(&teletext_pes(pts), TRACKS_TELETEXT, k)
+    })
+    .map_err(anyhow::Error::msg)?;
+    // Section privée vers 2 s.
+    let section = private_section_payload();
+    fill_nulls(
+        &ts,
+        &[PRIVATE_SECTION_SECOND * TRACKS_PACKETS_PER_SECOND],
+        |_, _| packet(TRACKS_PRIVATE, true, 0, None, &section),
+    )
+    .map_err(anyhow::Error::msg)
+}
+
+/// Recette de `ts_tracks` et `ts_tracks_wrap` : `FFmpeg` (H.264, MP2, AC-3, AAC LATM) puis `finish_tracks`.
+fn make_tracks(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let (w, h) = e.dims()?;
+    let src = format!("testsrc2=size={w}x{h}:rate={}", e.fps);
+    let filter = code_filter(w, h, e.code_modulo, "yuv420p");
+    let part = tmp_path(dest);
+    let raw = part.with_extension("raw");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
+        .args(["-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "1:a"])
+        .args(["-frames:v", &e.frames.to_string(), "-vf", &filter])
+        .args(encoder_args(e)?)
+        .args(["-c:a:0", "mp2", "-b:a:0", "128k"])
+        .args(["-c:a:1", "ac3", "-b:a:1", "192k"])
+        .args(["-c:a:2", "aac", "-b:a:2", "96k"])
+        .args(["-ar", "48000", "-ac", "2", "-shortest"])
+        .args(["-streamid", "0:256", "-streamid", "1:257"])
+        .args(["-streamid", "2:258", "-streamid", "3:259"])
+        .args(["-muxrate", "4M", "-mpegts_flags", "+latm"])
+        .args(["-metadata", "service_name=MA Pistes"])
+        .args(["-metadata", "service_provider=Media Analyzer"]);
+    if e.has("pts_wrap") {
+        cmd.args(["-output_ts_offset", PTS_WRAP_OFFSET]);
+    }
+    run(cmd.args(["-f", "mpegts"]).arg(&raw))?;
+    let ts = finish_tracks(&std::fs::read(&raw)?)?;
+    std::fs::remove_file(&raw)?;
+    std::fs::write(part, ts)?;
+    Ok(())
+}
+
+/// Entrées `ffmpeg` d'un MPTS à `programs` programmes : une vidéo par programme puis une source
+/// sinusoïdale partagée par tous les flux audio. Renvoie l'indice de l'entrée audio.
+fn mpts_inputs(cmd: &mut Command, e: &Entry, programs: usize) -> anyhow::Result<usize> {
+    let (w, h) = e.dims()?;
+    let src = format!("testsrc2=size={w}x{h}:rate={}", e.fps);
+    for _ in 0..programs {
+        cmd.args(["-f", "lavfi", "-i", &src]);
+    }
+    cmd.args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"]);
+    Ok(programs)
+}
+
+/// Recette de `mpts_tracks` : trois programmes « P1 » à « P3 », H.264 + MPEG-1 Layer II.
+fn make_mpts_tracks(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let (w, h) = e.dims()?;
+    let filter = code_filter(w, h, e.code_modulo, "yuv420p");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y"]);
+    let audio = mpts_inputs(&mut cmd, e, 3)?;
+    for k in 0..3 {
+        cmd.args(["-map", &format!("{k}:v"), "-map", &format!("{audio}:a")]);
+    }
+    cmd.args(["-frames:v", &e.frames.to_string(), "-vf", &filter])
+        .args(encoder_args(e)?)
+        .args([
+            "-c:a",
+            "mp2",
+            "-b:a",
+            "128k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-shortest",
+        ]);
+    for k in 0..3 {
+        cmd.args([
+            "-program",
+            &format!(
+                "title=P{}:program_num={}:st={}:st={}",
+                k + 1,
+                k + 1,
+                2 * k,
+                2 * k + 1
+            ),
+        ]);
+    }
+    run(cmd.args(["-f", "mpegts"]).arg(tmp_path(dest)))
+}
+
+/// Recette de `mpts_long` : six programmes « L1 » à « L6 », H.264 + MPEG-1 Layer II + AC-3.
+fn make_long(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    const PROGRAMS: usize = 6;
+    let (w, h) = e.dims()?;
+    let filter = code_filter(w, h, e.code_modulo, "yuv420p");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y"]);
+    let audio = mpts_inputs(&mut cmd, e, PROGRAMS)?;
+    for k in 0..PROGRAMS {
+        cmd.args([
+            "-map",
+            &format!("{k}:v"),
+            "-map",
+            &format!("{audio}:a"),
+            "-map",
+            &format!("{audio}:a"),
+        ]);
+    }
+    cmd.args(["-frames:v", &e.frames.to_string(), "-vf", &filter])
+        .args(encoder_args(e)?);
+    for k in 0..PROGRAMS {
+        cmd.args([
+            &format!("-c:a:{}", 2 * k),
+            "mp2",
+            &format!("-b:a:{}", 2 * k),
+            "128k",
+            &format!("-c:a:{}", 2 * k + 1),
+            "ac3",
+            &format!("-b:a:{}", 2 * k + 1),
+            "192k",
+        ]);
+    }
+    cmd.args(["-ar", "48000", "-ac", "2", "-shortest"]);
+    for k in 0..PROGRAMS {
+        cmd.args([
+            "-program",
+            &format!(
+                "title=L{}:program_num={}:st={}:st={}:st={}",
+                k + 1,
+                k + 1,
+                3 * k,
+                3 * k + 1,
+                3 * k + 2
+            ),
+        ]);
+    }
+    run(cmd.args(["-f", "mpegts"]).arg(tmp_path(dest)))
+}
+
+/// `mpts_long` : 6 programmes, 18 flux, durée d'au moins `frames / fps - 1` secondes.
+fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=index:format=duration",
+        ])
+        .args(["-show_programs", "-of", "json"])
+        .arg(path)
+        .output()
+        .context("lancement de ffprobe")?;
+    if !out.status.success() {
+        bail!("ffprobe a échoué sur {}", path.display());
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let programs = json["programs"].as_array().map_or(0, Vec::len);
+    let streams = json["streams"].as_array().map_or(0, Vec::len);
+    let duration: f64 = json["format"]["duration"]
+        .as_str()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0.0);
+    let want = f64::from(e.frames) / f64::from(e.fps) - 1.0;
+    if programs != 6 || streams != 18 || duration < want {
+        bail!(
+            "{} : {programs} programmes, {streams} flux, {duration} s (attendu 6, 18, ≥ {want} s)",
+            e.name
+        );
+    }
+    Ok(())
+}
+
+/// ES bruts : `ffmpeg -map 0:v:0 -c copy -f <format>` de la source.
+fn make_raw_es(e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
+    let format = match e.codec.as_str() {
+        "h264" => "h264",
+        "hevc" => "hevc",
+        "mpeg2video" => "mpeg2video",
+        other => bail!("{} : codec {other} non géré pour un ES brut", e.name),
+    };
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(source)
+        .args(["-map", "0:v:0", "-c", "copy", "-f", format])
+        .arg(tmp_path(dest)))
+}
+
+/// ES brut : non vide et commence par un code de début (le contenu est comparé à `ffmpeg` par les tests).
+fn verify_raw_es(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let head = std::fs::read(path)?;
+    if !(head.starts_with(&[0, 0, 1]) || head.starts_with(&[0, 0, 0, 1])) {
+        bail!("{} : pas de code de début en tête", e.name);
+    }
+    Ok(())
+}
+
 /// `ts_unsupported` : PMT de `ts_ref` avec un flux VC-1 (0xEA) et un flux AC-4 (0x06 + descripteur
 /// d'extension 0x15), sans PID de données associé (la PMT les déclare seulement).
 fn make_unsupported(source: &Path, dest: &Path) -> anyhow::Result<()> {
@@ -681,6 +1022,12 @@ fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
     if e.has("extra_streams") {
         return verify_extra_streams(e, path);
     }
+    if e.has("raw_es") {
+        return verify_raw_es(e, path);
+    }
+    if e.has("long") {
+        return verify_long(e, path);
+    }
     if let Some(f) = packet_format(e) {
         return verify_repacketized(e, f, path);
     }
@@ -894,6 +1241,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
                     .with_context(|| format!("source {src} inconnue"))?;
                 let source = dir.join(&src_entry.file);
                 match packet_format(e) {
+                    None if e.has("raw_es") => make_raw_es(e, &source, &dest)?,
                     Some(f) => make_repacketized(f, &source, &dest)?,
                     None if e.has("lone_pcr") => make_lone_pcr(&source, &dest)?,
                     None if e.has("extra_streams") => make_unsupported(&source, &dest)?,
@@ -903,7 +1251,10 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
                     None => make_cut(e, &source, &dest)?,
                 }
             }
+            None if e.has("long") => make_long(e, &dest)?,
             None if e.big => make_big(e, &dest, &dir)?,
+            None if e.has("tracks") && e.has("mpts") => make_mpts_tracks(e, &dest)?,
+            None if e.has("tracks") => make_tracks(e, &dest)?,
             None if e.has("ref_mux") => make_ref(e, &dest)?,
             None if e.has("mpts") => make_mpts(e, &dest)?,
             None => encode(e, &dest)?,
@@ -956,8 +1307,23 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 22);
-        assert_eq!(entries.iter().filter(|e| e.big).count(), 1);
+        assert_eq!(entries.len(), 30);
+        assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
+        for e in &entries {
+            let kinds = [
+                e.has("raw_es"),
+                e.has("tracks") && !e.has("mpts") && !e.has("long"),
+                e.has("long"),
+                e.has("mpts") && !e.has("tracks"),
+                e.big,
+            ];
+            assert!(kinds.iter().filter(|k| **k).count() <= 2, "{}", e.name);
+        }
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.name == "mpts_long" && e.big && e.frames == 90_000)
+        );
         for e in &entries {
             assert_eq!(e.code_bits, 16, "{}", e.name);
             assert!(e.dims().is_ok(), "{}", e.name);
@@ -1101,5 +1467,92 @@ mod tests {
         assert_eq!(pmt.pcr_pid, PCR_PID);
         let pids: Vec<u16> = pmt.streams.iter().map(|s| s.pid).collect();
         assert_eq!(pids, vec![0x100, 0x101, 0x102, 0x103, 0x1F4, 0x104]);
+    }
+
+    #[test]
+    fn tracks_pmt_declares_eight_streams() {
+        let section = ma_ts::testutil::section_of(&tracks_pmt());
+        let pmt = ma_ts::parse_pmt(&section).unwrap();
+        let got: Vec<(u8, u16)> = pmt.streams.iter().map(|s| (s.stream_type, s.pid)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0x1B, 0x100),
+                (0x03, 0x101),
+                (0x81, 0x102),
+                (0x11, 0x103),
+                (0x06, 0x104),
+                (0x06, 0x105),
+                (0x86, 0x1F4),
+                (0x05, 0x106)
+            ]
+        );
+    }
+
+    #[test]
+    fn subtitle_pes_carries_pts_and_end_of_display_set() {
+        let pes = subtitle_pes(123_456);
+        let h = ma_ts::parse_pes_header(&pes).unwrap();
+        assert_eq!(h.stream_id, 0xBD);
+        assert_eq!(h.pts, Some(123_456));
+        let body = &pes[h.header_len..];
+        assert_eq!(
+            &body[..2],
+            &[0x20, 0x00],
+            "data_identifier, subtitle_stream_id"
+        );
+        assert_eq!(body[2], 0x0F, "sync_byte");
+        assert_eq!(body[3], 0x80, "end_of_display_set_segment");
+        assert_eq!(body.last(), Some(&0xFF), "end_of_PES_data_field_marker");
+        assert!(pes.len() <= 184);
+    }
+
+    #[test]
+    fn teletext_pes_header_is_45_bytes() {
+        for pts in [Some(90_000), None] {
+            let pes = teletext_pes(pts);
+            let h = ma_ts::parse_pes_header(&pes).unwrap();
+            assert_eq!(h.header_len, 45);
+            assert_eq!(h.pts, pts);
+            assert_eq!(pes[45], 0x10, "data_identifier");
+            assert_eq!((pes.len() - 46) % 46, 0, "unités de données de 46 octets");
+            assert_eq!(usize::from(h.packet_length), pes.len() - 6);
+        }
+    }
+
+    #[test]
+    fn private_section_has_the_announced_body() {
+        let p = private_section_payload();
+        assert_eq!(p, vec![0, 0x80, 0x30, 0x04, b'M', b'A', 0, 1]);
+    }
+
+    #[test]
+    fn long_recipe_makes_six_programs_and_eighteen_streams() {
+        // Échantillon court de la recette de `mpts_long` (durée réglable pour mesurer le débit de
+        // génération : `MA_LONG_SAMPLE_FRAMES`).
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut e = load_manifest(root)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "mpts_long")
+            .unwrap();
+        e.frames = std::env::var("MA_LONG_SAMPLE_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(250);
+        let dir = std::env::temp_dir().join(format!("ma-xtask-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("long.ts");
+        let started = std::time::Instant::now();
+        make_long(&e, &dest).unwrap();
+        let part = tmp_path(&dest);
+        eprintln!(
+            "mpts_long : {} images en {:?}, {} octets",
+            e.frames,
+            started.elapsed(),
+            std::fs::metadata(&part).unwrap().len()
+        );
+        verify_long(&e, &part).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
