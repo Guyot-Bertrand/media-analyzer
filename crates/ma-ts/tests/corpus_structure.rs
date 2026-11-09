@@ -335,6 +335,63 @@ fn structure_matches_tsduck() {
     }
 }
 
+/// Les huit flux de `ts_tracks` et `ts_tracks_wrap`.
+fn tracks_kinds() -> Vec<(u16, StreamKind)> {
+    vec![
+        (0x100, StreamKind::Video(Some(Codec::H264))),
+        (0x101, StreamKind::Audio(Some(AudioKind::Mpeg))),
+        (0x102, StreamKind::Audio(Some(AudioKind::Ac3))),
+        (0x103, StreamKind::Audio(Some(AudioKind::AacLatm))),
+        (0x104, StreamKind::Subtitles),
+        (0x105, StreamKind::Teletext),
+        (0x1F4, StreamKind::Scte35),
+        (0x106, StreamKind::Data),
+    ]
+}
+
+#[test]
+fn tracks_wrap_file_declares_its_streams_and_wraps_every_track() {
+    let (st, msgs) = structure_of("ts_tracks_wrap");
+    assert!(msgs.is_empty(), "{msgs:?}");
+    assert_eq!(kinds(&st), tracks_kinds());
+    let units = pusi_units("ts_tracks_wrap");
+    for pid in [0x100u16, 0x101, 0x102, 0x103] {
+        let pts: Vec<u64> = units
+            .iter()
+            .filter(|u| u.0 == pid)
+            .filter_map(|u| ma_ts::parse_pes_header(&u.1).ok()?.pts)
+            .collect();
+        assert!(
+            pts.iter().any(|&t| t >= 1 << 32) && pts.iter().any(|&t| t < 1 << 32),
+            "PID {pid:#x} : le PTS ne franchit pas 2^33"
+        );
+    }
+}
+
+#[test]
+fn mpts_tracks_has_three_programs_of_video_and_audio() {
+    let (st, msgs) = structure_of("mpts_tracks");
+    assert!(msgs.is_empty(), "{msgs:?}");
+    assert_eq!(st.programs.len(), 3);
+    for (k, p) in st.programs.iter().enumerate() {
+        assert_eq!(usize::from(p.number), k + 1);
+        let got: Vec<StreamKind> = p.streams.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            got,
+            vec![
+                StreamKind::Video(Some(Codec::H264)),
+                StreamKind::Audio(Some(AudioKind::Mpeg))
+            ],
+            "P{}",
+            k + 1
+        );
+        assert_eq!(
+            p.service.as_ref().map(|s| s.name.as_str()),
+            Some(format!("P{}", k + 1).as_str())
+        );
+    }
+}
+
 #[test]
 fn tracks_file_declares_its_streams() {
     let (st, msgs) = structure_of("ts_tracks");
