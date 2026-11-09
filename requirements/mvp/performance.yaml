@@ -88,12 +88,12 @@
   title: Index persistant et réouverture instantanée
   description: L'index d'un fichier est enregistré dans le cache et réutilisé à la réouverture tant que le fichier n'a pas changé ; un fichier modifié est réindexé.
   domain: TRANS
-  lot: MVP
+  lot: LATER
   acceptance:
     - La réouverture du fichier de mesure affiche la première image en moins de 500 ms sans réindexation.
     - Modifier la date ou la taille du fichier provoque une réindexation.
   levels: [unit, e2e]
-  source: 02 §3.1 ; 04 §4.6
+  source: 02 §3.1 ; 04 §4.6; reportée après le MVP (spec M2b §2, décision 1)
   status: validated
 
 - id: PERF.INDEX.02

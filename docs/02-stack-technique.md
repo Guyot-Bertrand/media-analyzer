@@ -54,7 +54,7 @@ Application desktop Linux, open source, pour un usage personnel et celui de quel
 │  ├─ données : ma-data (CC, DVB subs, Teletext, VPS/WSS, TTML, SCTE-35)        │
 │  ├─ analyses : ma-tr101290 · ma-ptsdts · ma-buffer · ma-pq                    │
 │  ├─ décodage : ma-decode (trait Decoder ; impl. FFmpeg ; V3 : instrumentés)   │
-│  ├─ socle : ma-core (types, rapport, registre) · ma-bits · ma-io · ma-store   │
+│  ├─ socle : ma-core (types, rapport) · ma-bits · ma-io · ma-store · ma-open     │
 └───────────────────────────────────────────────────────────────────────────────┘
        ▼ bibliothèques natives : FFmpeg (libavcodec, libavutil, libswscale), libvmaf, SQLite
 ```
@@ -62,7 +62,7 @@ Application desktop Linux, open source, pour un usage personnel et celui de quel
 ### 2.1 Organisation du code [proposé]
 - Un **workspace Cargo** avec une crate par domaine (liste ci-dessus). Ce découpage limite le temps de recompilation et rend les dépendances explicites.
 - Le **moteur** (`ma-engine` et tout ce qui est en dessous) **ne dépend ni de Tauri ni d'une quelconque bibliothèque graphique**. Un futur binaire CLI le réutilisera tel quel.
-- **Extensibilité** : chaque conteneur, codec ou analyse implémente des *traits* communs (`ContainerProbe`, `Demuxer`, `EsParser`, `Analysis`, `Decoder`) et s'enregistre dans un registre. L'enregistrement est **statique** (features Cargo) : pas de chargement dynamique. Ajouter AV2 ou VC-1 revient à ajouter une crate et une ligne d'enregistrement.
+- **Extensibilité** : chaque conteneur, codec ou analyse implémente des *traits* communs (`ContainerProbe`, `Demuxer`, `EsParser`, `Analysis`, `Decoder`) et s'enregistre dans un registre (celui des formats de fichier vit dans `ma-open`, qui détecte le format et ouvre le fichier). L'enregistrement est **statique** (features Cargo) : pas de chargement dynamique. Ajouter AV2 ou VC-1 revient à ajouter une crate et une ligne d'enregistrement.
 - `src-tauri` est un **adaptateur mince** : il traduit les commandes de l'interface en appels au moteur et relaie les événements (progression, nouveaux messages).
 - `xtask` regroupe l'outillage du dépôt : matrice de traçabilité, génération et téléchargement du corpus, scripts de CI.
 
@@ -76,7 +76,7 @@ Rust stable (édition 2024), Tauri 2.x, Node LTS, React 18+, TypeScript strict, 
 ### 3.1 Accès aux fichiers et index (D6)
 - Le fichier est lu par **lectures positionnelles** (`pread`), avec un cache de blocs ; il n'est jamais chargé entièrement. [proposé] La projection mémoire (`mmap`) est écartée comme voie principale : si le fichier est tronqué ou modifié pendant la lecture (partage réseau, fichier en cours d'enregistrement), elle provoque un crash (SIGBUS). Une lecture positionnelle renvoie simplement une erreur, que l'on sait traiter.
 - **Indexation progressive** à l'ouverture, en tâche de fond : positions des paquets TS par PID, unités PES, access units, type d'image, index de décodage et de présentation, PTS/DTS/PCR, points d'accès aléatoire. L'interface devient utilisable dès les premières images indexées.
-- **Index persistant** dans un cache SQLite (`~/.cache/media-analyzer/`), identifié par chemin, taille, date de modification et empreinte partielle. Rouvrir un fichier déjà analysé est alors instantané.
+- **Base de travail temporaire** : le détail de l'index, les unités des pistes et les messages du fichier ouvert vivent dans une base SQLite du dossier de travail (`~/.cache/media-analyzer/work/`), supprimée à la fermeture, au changement de fichier et au démarrage suivant un plantage. Pas de persistance d'une session à l'autre dans le MVP (spec M2b §2).
 - **Pas de syntaxe stockée pour tout le fichier.** L'arbre syntaxique d'une access unit est **reconstruit à la demande** en relisant ses octets via l'index. On évite ainsi des gigaoctets de données intermédiaires.
 
 ### 3.2 Parsing de syntaxe instrumenté
@@ -106,7 +106,7 @@ Rust stable (édition 2024), Tauri 2.x, Node LTS, React 18+, TypeScript strict, 
 - Les événements vers l'interface sont **regroupés et limités en fréquence** (par exemple 10 Hz) pour ne pas saturer la WebView.
 
 ### 3.6 Rapport et persistance
-- Les messages du rapport (type, famille, sous-famille, index, position, description, identifiant de règle) sont stockés en **SQLite**, car ils peuvent se compter en millions sur un gros TS. L'interface les interroge par pages, avec filtres et tri.
+- Les messages du rapport (type, famille, sous-famille, index, position, description, identifiant de règle) sont stockés en **SQLite** (base de travail du fichier courant, voir §3.1), car ils peuvent se compter en millions sur un gros TS. L'interface les interroge par pages, avec filtres et tri.
 - La mise en sourdine après N occurrences et l'export texte/CSV se font côté moteur.
 - Les réglages sont un fichier **TOML** dans `~/.config/media-analyzer/`.
 

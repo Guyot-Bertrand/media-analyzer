@@ -9,7 +9,7 @@
 - Arbre PAT/PMT/SDT, débits par PID, **TR 101 290 P1/P2**.
 - Vignettes et navigation, image décodée (zoom, Y/U/V), grilles de slices et tiles.
 - Data view Séquence/Image et Transport, arbre syntaxique, rapport, export texte/CSV.
-- Fichiers de plusieurs Go (indexation progressive et persistante), interface FR/EN.
+- Fichiers de plusieurs Go (indexation progressive, à mémoire bornée), interface FR/EN.
 
 ## Sous-plans, dans l'ordre
 
@@ -18,7 +18,7 @@
 | **M0** | **Fondations** | Workspace Cargo, règles de qualité (lints, `cargo deny`, licence GPL-3), `BUILD.md` Ubuntu/Fedora, crate `ma-trace`, outil `cargo xtask trace` (matrice + garde), **référentiel d'exigences MVP** validé, CI locale + workflow | — |
 | **M1** | **Transport d'image** (conditions du spike) | `ma-decode` : trait `Decoder`, FFmpeg/rsmpeg, VA-API avec détection réelle du mode et repli, **réduction sur GPU (VPP)**, région visible, **préchargement**, modèle de blocs générique (vide). Mesure : image suivante côté interface ≤ 100 ms p95, sans arrêt en arrière | M0 |
 | **M2a** | **Socle moteur et démultiplexage TS** | `ma-core` (types partagés, horodatages, messages identifiés), `ma-bits` (lecteur de bits instrumenté), `ma-io` (lectures positionnelles, cache de blocs, lecture anticipée locale ou distante, troncature), `ma-es` (découpage des AU H.264/HEVC/MPEG-2), `ma-ts` (PSI/SI, PES, PCR, GOP ouverts / points de reprise, indexation progressive **en mémoire**, `TsAuSource`), corrections de `ma-ffmpeg` reportées de M1, fuzzing, mesures | M0 |
-| **M2b** | **Persistance et rapport** | `ma-store` (index persistant SQLite, messages du rapport), registre `ma-core` (détection du format, ES bruts via `ma-es`), ouverture avec cache | M2a |
+| **M2b** | **Espace de travail, alignement multi-pistes, registre de formats** | ma-store (base SQLite temporaire du fichier courant : détail de l'index, PCR, unités horodatées de chaque piste, messages du rapport ; verrou d'instance et nettoyage), trames audio (AAC ADTS/LATM, AC-3, E-AC-3, MPEG-1 Layer II), PES et sections de chaque PID de chaque programme alignés sur l'image, ma-open (ES bruts, registre de formats, ouverture hors du fil appelant), mesures dans 08 | M2a |
 | **M3** | **TR 101 290 et débits** | `ma-tr101290` (P1/P2, seuils), débits par PID, oracle TSDuck | M2a |
 | **M4** | **Syntaxe vidéo** | `ma-h264`, `ma-h265`, `ma-mpeg2v` : arbres syntaxiques (mode rapide / détaillé), paramètres actifs, données Séquence/Image, grilles de slices/tiles | M2a |
 | **M5** | **Moteur applicatif** | `ma-engine` : session, jobs annulables avec progression, API de requêtes (structure, images, syntaxe, rapport paginé, débits, TR 101 290), exports, intégration de M1 à M4 | M1, M3, M4 |
@@ -40,7 +40,7 @@
 
 Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5 et §6.6) :
 
-- **M2b** : index persistant (SQLite) pour borner la mémoire de l'index, qui croît avec la durée et le nombre de programmes (entrées d'images et PCR de tous les programmes, environ 320 Mo par 24 h pour un SPTS à 25 i/s ; 07 §6.5).
+- **M2b** : base de travail SQLite temporaire (spec M2b) pour borner la mémoire de l'index, qui croît avec la durée et le nombre de programmes (entrées d'images et PCR de tous les programmes, environ 320 Mo par 24 h pour un SPTS à 25 i/s ; 07 §6.5).
 - **M2b** : ouvrir les fichiers hors du fil d'interface, avec un indicateur d'attente : un `open()` sur NFS peut bloquer environ 100 s (période de grâce d'un serveur qui redémarre) et ne s'interrompt pas (07 §6.5, §7).
 - **M3 et M6** : afficher le PTS du flux (`AuInfo::pts_raw`), jamais `FrameEntry::pts`, qui est le PTS de l'index, unique et décalé après une discontinuité (R20).
 - **M5** (API du Navigator) :

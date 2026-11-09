@@ -37,11 +37,11 @@
 
 - id: SET.LOG.01
   title: Réglages des journaux
-  description: Dossier des journaux et du cache d'index, seuil de mise en sourdine, format d'export par défaut.
+  description: Dossier des journaux et du dossier de travail temporaire, seuil de mise en sourdine, format d'export par défaut.
   domain: F18
   lot: MVP
   acceptance:
-    - Changer le dossier du cache d'index fait écrire le prochain index dans ce dossier.
+    - Changer le dossier de travail fait créer la base de travail du prochain fichier ouvert dans ce dossier ; l'ancien dossier ne reçoit plus rien.
   levels: [unit, ui]
   source: 01 §F18 (Log Settings)
   status: validated
@@ -56,4 +56,17 @@
     - Un fichier de réglages corrompu produit un avertissement et l'application démarre avec les valeurs par défaut.
   levels: [unit]
   source: 02 §3.6
+  status: validated
+
+- id: SET.WORK.01
+  title: Nettoyage de l'espace de travail
+  description: La base de travail d'un fichier (index, unités des pistes, messages du rapport) n'existe que pendant que ce fichier est ouvert ; aucune base ne s'accumule dans le dossier de travail.
+  domain: F18
+  lot: MVP
+  acceptance:
+    - Ouvrir un autre fichier, ou quitter proprement, supprime la base du fichier précédent ; il ne reste aucun fichier de cette base dans le dossier de travail.
+    - Abandonner une ouverture ou une indexation en cours supprime sa base sans attendre la fin de la tâche, même si la lecture du fichier est bloquée.
+    - Au démarrage, les bases laissées par une instance arrêtée (plantage, kill -9) sont supprimées ; celles d'une autre instance en cours sont conservées.
+  levels: [unit, e2e]
+  source: spec M2b §2 (décision 2), §3.1, §3.4
   status: validated
