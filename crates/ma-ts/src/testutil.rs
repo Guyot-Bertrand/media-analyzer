@@ -614,6 +614,15 @@ mod tests {
     use crate::packet::parse_packet;
 
     #[test]
+    fn pes_bytes_with_id_sets_stream_id_and_stuffing() {
+        let pes = pes_bytes_with_id(0xBD, Some(90_000), None, &[1, 2, 3], 4);
+        assert_eq!(pes[3], 0xBD);
+        assert_eq!(pes[8], 5 + 4, "PES_header_data_length");
+        assert_eq!(usize::from(pes[5]), pes.len() - 6);
+        assert_eq!(pes_bytes(None, None, &[9])[3], 0xE0);
+    }
+
+    #[test]
     fn packet_is_188_bytes_with_sync_and_padding() {
         let p = packet(0x100, false, 3, None, &[1]);
         assert_eq!(p.len(), 188);
