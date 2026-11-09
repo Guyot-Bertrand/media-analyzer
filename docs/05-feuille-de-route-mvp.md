@@ -54,3 +54,19 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
 2. **Fin de M1** : mesures de transport d'image. Les conditions du *go* sont tenues, ou bien il faut décider de la suite.
 3. **Fin de M6** : revue de l'interface sur données simulées.
 4. **Fin de M7** : recette du MVP.
+
+## Après le MVP : étapes M8 et suivantes
+
+Les lots de `01-analyse-fonctionnelle.md` §6 sont rattachés ici à des étapes numérotées, pour qu'ils aient une place dans le plan. **Ce découpage est indicatif** : chaque étape sera revue (contenu, ordre, découpage en sous-plans comme M2a/M2b) quand on y arrivera, à partir de ce que le MVP aura réellement produit. L'ordre de M9 à M12 reste ajustable (01 §6 : la V3 peut passer avant la V2).
+
+| # | Lot (01 §6) | Contenu principal | S'appuie sur |
+|---|---|---|---|
+| **M8** | V4 avancé (porteur, 2026-11-09) | **HLS (dont HLS sur TS) et MPEG-DASH ; fMP4, MP4/MOV** | M2b (registre de formats), M5 |
+| **M9** | V1 : timing et audio | PTS/DTS, buffers T-STD et HRD, conformité (profils, niveaux, DVB, ordre de sortie), audio (forme d'onde, lecture, export), loudness EBU R128 / ATSC A/85, synchronisation A/V, métadonnées HDR, découpe TS et extraction ES | M2b (alignement multi-pistes), M5 |
+| **M10** | V2 : données broadcast et qualité | **sous-titres et données** : CEA-608/708, SCTE-20, DVB Subtitles, Teletext, VPS/WSS, DVB-TTML, affichés sur l'image et alignés image par image ; SCTE-35 ; lecteur TS ; qualité d'image PSNR, SSIM, VMAF | M2b (unités horodatées de chaque piste), M5, M6 |
+| **M11** | V3 : décodeurs instrumentés | overlays de blocs H.264/HEVC/MPEG-2 (type, QP, vecteurs, partitions), Data view Slice/MB, coefficients et étapes du décodage, modèle de blocs générique | M1 (modèle de blocs), M4 |
+| **M12** | V4 restant | MKV/WebM, Opus ; **WebVTT, SMPTE-TT/IMSC** ; AV1, VP9, VVC | M8, M11 |
+| **M13** | V5 : audio nouvelle génération | MPEG-H 3D Audio, AC-4 : parsing, métadonnées, conformité, puis décodage et loudness selon faisabilité (01 §7) | M9 |
+| **M14+** | Plus tard | AV2, mode ligne de commande / batch, VC-1, ASF, FLV, MXF | selon le besoin |
+
+**Fil rouge « une image et tout ce qui l'accompagne »** (besoin du porteur, 2026-11-09) : pointer une image précise et lire ses données propres (type, PTS, DTS…) et ce que les autres pistes portent au même instant. L'alignement (quelles unités de quelle piste sont actives à l'image N) est posé en **M2b** (index), exposé en **M5** (API), affiché en **M6** (liste des unités alignées, sans leur contenu) ; le contenu décodé des sous-titres arrive en **M10** (broadcast) et **M12** (OTT).
