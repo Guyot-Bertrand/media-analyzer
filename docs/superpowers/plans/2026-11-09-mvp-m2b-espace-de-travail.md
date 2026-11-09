@@ -18,6 +18,8 @@
 
 Le plan est écrit en supposant chaque recommandation acceptée. Les points tranchés par la spec (§2, §10) ne sont pas repris.
 
+**Validé par le porteur le 2026-11-09** : D1 à D6 acceptées selon les recommandations ; **D2 à réévaluer après le MVP** (recherche par fragment de mot, `trigram`). Exécution par sous-agents. **Durées cibles** des fichiers analysés : captures et extraits de **quelques minutes à 2 h** (au-delà : marginal) ; les mesures (Tâche 13) visent ce domaine, le long fichier `mpts_long` sert de borne haute.
+
 | # | Décision | Recommandation et coût |
 |---|---|---|
 | D1 | **Référentiel d'exigences.** (a) Le schéma YAML n'a que `draft`, `validated` et `implemented` (`xtask/src/requirements.rs`, `deny_unknown_fields`) : comment écrire « reportée post-MVP » ? (b) Statut des deux nouvelles exigences (textes en Tâche 1). (c) Statuts en fin de M2b. | (a) `lot: LATER` pour PERF.INDEX.01 et RPT.LOG.01, statut inchangé, raison dans `source` : aucune modification de l'outillage. Un statut `deferred` coûterait un changement de `xtask` (énumération, matrice, tests). (b) DATA.ALIGN.01 et SET.WORK.01 écrites en `validated` si le porteur accepte leurs textes avec ce plan, sinon en `draft`. (c) Passent en `implemented` : **STRUCT.OPEN.03** (niveau `unit` seul) et **RPT.MUTE.01** (niveau `unit` seul ; prouvée sur `ts-cc-gap`, l'équivalent moteur de l'erreur 1.4, la règle TR 101 290 elle-même arrivant en M3). Si le porteur préfère attendre M3 pour RPT.MUTE.01, elle reste `validated`. |
