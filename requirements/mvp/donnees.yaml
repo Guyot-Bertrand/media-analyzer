@@ -57,3 +57,17 @@
   levels: [ui]
   source: 01 §6 (V3) ; maquette DataPanel.dc.html
   status: validated
+
+- id: DATA.ALIGN.01
+  title: Unités des autres pistes alignées sur l'image
+  description: Pour une image, le moteur donne, pour chaque autre piste de son programme (audio, sous-titres, Teletext, SCTE-35, données), les unités actives ou qui commencent pendant cette image, selon une règle d'alignement documentée par type de piste. Une unité dont l'alignement est incertain est déclarée non alignée, jamais rattachée au hasard.
+  domain: F4
+  lot: MVP
+  acceptance:
+    - Sur le fichier de corpus ts_tracks, pour chaque image, les trames MPEG-1 Layer II, AC-3 et AAC (LATM) rendues ont le PTS donné par ffprobe, chacune couvre une partie de la durée de l'image, et aucune trame qui en couvre une partie ne manque.
+    - Le sous-titre DVB rendu pour une image est le dernier PES de sous-titres de son segment dont le PTS est inférieur ou égal à celui de l'image ; une section SCTE-35 est rendue pour l'image pendant laquelle elle arrive, marquée « arrivée ».
+    - Sur un flux dont le PTS recule (épissure), chaque unité rendue a l'instant de son propre segment, et les unités dont le segment est ambigu sont comptées comme non alignées autour de la discontinuité.
+    - Dans un MPTS, les unités de tous les programmes sont alignées dès la fin de l'indexation, sans nouvelle analyse au changement de programme.
+  levels: [unit, ui]
+  source: spec M2b §3.2, §10.3, §10.5 ; 05 (fil rouge « une image et tout ce qui l'accompagne »)
+  status: validated
