@@ -354,3 +354,62 @@ fn tracks_file_declares_its_streams() {
         ]
     );
 }
+
+/// Débuts d'unités (PUSI) par PID de `name` : (PID, charge utile du paquet).
+fn pusi_units(name: &str) -> Vec<(u16, Vec<u8>)> {
+    let (src, format, start) = probe(&corpus_file(name)).unwrap();
+    let mut sink = VecSink::default();
+    let mut sc = PacketScanner::new(&src, format, start, None);
+    let mut out = Vec::new();
+    while let Some(p) = sc.next(&mut sink).unwrap() {
+        if p.packet.header.pusi {
+            out.push((p.packet.header.pid, p.packet.payload.to_vec()));
+        }
+    }
+    out
+}
+
+#[test]
+fn tracks_file_carries_its_added_units() {
+    let units = pusi_units("ts_tracks");
+    let of =
+        |pid: u16| -> Vec<&Vec<u8>> { units.iter().filter(|u| u.0 == pid).map(|u| &u.1).collect() };
+    // PTS de présentation de la vidéo (ordre de présentation).
+    let mut video: Vec<u64> = of(0x100)
+        .iter()
+        .filter_map(|p| ma_ts::parse_pes_header(p).ok()?.pts)
+        .collect();
+    video.sort_unstable();
+    assert_eq!(video.len(), 100);
+    // Sous-titres DVB : 4 PES, PTS des images 10, 35, 60, 85, `end_of_display_set`.
+    let subs = of(0x104);
+    assert_eq!(subs.len(), 4);
+    for (p, frame) in subs.iter().zip([10, 35, 60, 85]) {
+        let h = ma_ts::parse_pes_header(p).unwrap();
+        assert_eq!(h.stream_id, 0xBD);
+        assert_eq!(h.pts, Some(video[frame]), "image {frame}");
+        assert_eq!(
+            &p[h.header_len..h.header_len + 4],
+            &[0x20, 0x00, 0x0F, 0x80]
+        );
+    }
+    // Teletext : un PES horodaté à l'image 50, un sans PTS ; en-tête de 45 octets.
+    let tt = of(0x105);
+    assert_eq!(tt.len(), 2);
+    let (a, b) = (
+        ma_ts::parse_pes_header(tt[0]).unwrap(),
+        ma_ts::parse_pes_header(tt[1]).unwrap(),
+    );
+    assert_eq!((a.header_len, b.header_len), (45, 45));
+    assert_eq!(a.pts, Some(video[50]));
+    assert_eq!(b.pts, None);
+    assert_eq!(tt[0][45], 0x10);
+    // SCTE-35 : une section `splice_null` par seconde (4 s de contenu).
+    let scte = of(0x1F4);
+    assert!((3..=5).contains(&scte.len()), "{} sections", scte.len());
+    assert!(scte.iter().all(|p| p[0] == 0 && p[1] == 0xFC));
+    // Section privée.
+    let private = of(0x106);
+    assert_eq!(private.len(), 1);
+    assert_eq!(&private[0][..8], &[0, 0x80, 0x30, 0x04, b'M', b'A', 0, 1]);
+}
