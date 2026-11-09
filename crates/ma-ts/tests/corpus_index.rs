@@ -117,12 +117,16 @@ fn pres_pts(idx: &TsIndex, pid: u16) -> Vec<i64> {
 /// Noms du manifeste (lignes `name = "…"`).
 fn corpus_names() -> Vec<String> {
     let text = include_str!("../../../corpus/manifest.toml");
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("name = \""))
-        .filter_map(|l| l.strip_suffix('"'))
-        // Les ES bruts (`es_*`) ne sont pas des TS.
-        .filter(|n| !n.starts_with("es_"))
-        .map(str::to_owned)
+    text.split("[[file]]")
+        .skip(1)
+        // Les ES bruts (feature `raw_es`) ne sont pas des TS.
+        .filter(|block| !block.contains("\"raw_es\""))
+        .filter_map(|block| {
+            let line = block
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("name = \""))?;
+            line.strip_suffix('"').map(str::to_owned)
+        })
         .collect()
 }
 

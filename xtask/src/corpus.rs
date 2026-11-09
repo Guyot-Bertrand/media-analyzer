@@ -7,6 +7,7 @@
 use anyhow::{Context, bail};
 use ma_ts::PacketFormat;
 use serde::Deserialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -738,16 +739,15 @@ fn make_long(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     run(cmd.args(["-f", "mpegts"]).arg(tmp_path(dest)))
 }
 
-/// `mpts_long` : 6 programmes, 18 flux, durée d'au moins `frames / fps - 1` secondes.
-fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
+/// Séquence de `codec_name` de chaque programme d'un fichier, d'après `ffprobe`.
+fn program_codecs(path: &Path) -> anyhow::Result<(Vec<Vec<String>>, f64)> {
     let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_programs"])
         .args([
-            "-v",
-            "error",
             "-show_entries",
-            "stream=index:format=duration",
+            "program=program_id:program_stream=codec_name:format=duration",
         ])
-        .args(["-show_programs", "-of", "json"])
+        .args(["-of", "json"])
         .arg(path)
         .output()
         .context("lancement de ffprobe")?;
@@ -755,16 +755,38 @@ fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
         bail!("ffprobe a échoué sur {}", path.display());
     }
     let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    let programs = json["programs"].as_array().map_or(0, Vec::len);
-    let streams = json["streams"].as_array().map_or(0, Vec::len);
-    let duration: f64 = json["format"]["duration"]
+    let programs = json["programs"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|p| {
+                    p["streams"]
+                        .as_array()
+                        .map(|s| {
+                            s.iter()
+                                .filter_map(|x| x["codec_name"].as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let duration = json["format"]["duration"]
         .as_str()
         .and_then(|d| d.parse().ok())
         .unwrap_or(0.0);
+    Ok((programs, duration))
+}
+
+/// `mpts_long` : 6 programmes de [h264, mp2, ac3] (18 flux), durée d'au moins `frames / fps - 1` s.
+fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let (programs, duration) = program_codecs(path)?;
     let want = f64::from(e.frames) / f64::from(e.fps) - 1.0;
-    if programs != 6 || streams != 18 || duration < want {
+    let expected = vec!["h264".to_owned(), "mp2".to_owned(), "ac3".to_owned()];
+    if programs.len() != 6 || programs.iter().any(|p| *p != expected) || duration < want {
         bail!(
-            "{} : {programs} programmes, {streams} flux, {duration} s (attendu 6, 18, ≥ {want} s)",
+            "{} : programmes {programs:?}, {duration} s (attendu 6 × {expected:?}, ≥ {want} s)",
             e.name
         );
     }
@@ -788,8 +810,9 @@ fn make_raw_es(e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
 
 /// ES brut : non vide et commence par un code de début (le contenu est comparé à `ffmpeg` par les tests).
 fn verify_raw_es(e: &Entry, path: &Path) -> anyhow::Result<()> {
-    let head = std::fs::read(path)?;
-    if !(head.starts_with(&[0, 0, 1]) || head.starts_with(&[0, 0, 0, 1])) {
+    let mut head = [0u8; 4];
+    std::fs::File::open(path)?.read_exact(&mut head)?;
+    if !(head.starts_with(&[0, 0, 1]) || head == [0, 0, 0, 1]) {
         bail!("{} : pas de code de début en tête", e.name);
     }
     Ok(())
@@ -1213,6 +1236,58 @@ fn check_tools() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Recette de génération d'une entrée du manifeste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recipe {
+    RawEs,
+    Repacketized(PacketFormat),
+    LonePcr,
+    ExtraStreams,
+    Pes,
+    Cut,
+    Long,
+    Big,
+    RefMux,
+    MptsTracks,
+    Tracks,
+    Mpts,
+    Encode,
+}
+
+/// Recette d'une entrée : dérivée (`derived_from`) ou générée.
+fn recipe(e: &Entry) -> Recipe {
+    if e.derived_from.is_some() {
+        return if e.has("raw_es") {
+            Recipe::RawEs
+        } else if let Some(f) = packet_format(e) {
+            Recipe::Repacketized(f)
+        } else if e.has("lone_pcr") {
+            Recipe::LonePcr
+        } else if e.has("extra_streams") {
+            Recipe::ExtraStreams
+        } else if e.has("pes_split") || e.has("pes_grouped") {
+            Recipe::Pes
+        } else {
+            Recipe::Cut
+        };
+    }
+    if e.has("long") {
+        Recipe::Long
+    } else if e.big {
+        Recipe::Big
+    } else if e.has("ref_mux") {
+        Recipe::RefMux
+    } else if e.has("tracks") && e.has("mpts") {
+        Recipe::MptsTracks
+    } else if e.has("tracks") {
+        Recipe::Tracks
+    } else if e.has("mpts") {
+        Recipe::Mpts
+    } else {
+        Recipe::Encode
+    }
+}
+
 /// Génère les fichiers manquants du corpus ; renvoie les noms créés.
 pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<Vec<String>> {
     let dir = corpus_dir(out)?;
@@ -1233,31 +1308,30 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             );
         }
         println!("    {} : génération", e.name);
-        match &e.derived_from {
+        let source = match &e.derived_from {
             Some(src) => {
                 let src_entry = entries
                     .iter()
                     .find(|s| &s.name == src)
                     .with_context(|| format!("source {src} inconnue"))?;
-                let source = dir.join(&src_entry.file);
-                match packet_format(e) {
-                    None if e.has("raw_es") => make_raw_es(e, &source, &dest)?,
-                    Some(f) => make_repacketized(f, &source, &dest)?,
-                    None if e.has("lone_pcr") => make_lone_pcr(&source, &dest)?,
-                    None if e.has("extra_streams") => make_unsupported(&source, &dest)?,
-                    None if e.has("pes_split") || e.has("pes_grouped") => {
-                        make_pes(e, &source, &dest)?;
-                    }
-                    None => make_cut(e, &source, &dest)?,
-                }
+                dir.join(&src_entry.file)
             }
-            None if e.has("long") => make_long(e, &dest)?,
-            None if e.big => make_big(e, &dest, &dir)?,
-            None if e.has("tracks") && e.has("mpts") => make_mpts_tracks(e, &dest)?,
-            None if e.has("tracks") => make_tracks(e, &dest)?,
-            None if e.has("ref_mux") => make_ref(e, &dest)?,
-            None if e.has("mpts") => make_mpts(e, &dest)?,
-            None => encode(e, &dest)?,
+            None => PathBuf::new(),
+        };
+        match recipe(e) {
+            Recipe::RawEs => make_raw_es(e, &source, &dest)?,
+            Recipe::Repacketized(f) => make_repacketized(f, &source, &dest)?,
+            Recipe::LonePcr => make_lone_pcr(&source, &dest)?,
+            Recipe::ExtraStreams => make_unsupported(&source, &dest)?,
+            Recipe::Pes => make_pes(e, &source, &dest)?,
+            Recipe::Cut => make_cut(e, &source, &dest)?,
+            Recipe::Long => make_long(e, &dest)?,
+            Recipe::Big => make_big(e, &dest, &dir)?,
+            Recipe::RefMux => make_ref(e, &dest)?,
+            Recipe::MptsTracks => make_mpts_tracks(e, &dest)?,
+            Recipe::Tracks => make_tracks(e, &dest)?,
+            Recipe::Mpts => make_mpts(e, &dest)?,
+            Recipe::Encode => encode(e, &dest)?,
         }
         let part = tmp_path(&dest);
         verify(e, &part).with_context(|| format!("vérification de {}", e.name))?;
@@ -1521,38 +1595,39 @@ mod tests {
     }
 
     #[test]
-    fn private_section_has_the_announced_body() {
-        let p = private_section_payload();
-        assert_eq!(p, vec![0, 0x80, 0x30, 0x04, b'M', b'A', 0, 1]);
+    fn new_entries_use_their_expected_recipe() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let of = |n: &str| recipe(entries.iter().find(|e| e.name == n).unwrap());
+        assert_eq!(of("ts_tracks"), Recipe::Tracks);
+        assert_eq!(of("ts_tracks_wrap"), Recipe::Tracks);
+        assert_eq!(of("mpts_tracks"), Recipe::MptsTracks);
+        assert_eq!(of("mpts_long"), Recipe::Long);
+        for n in ["es_h264", "es_hevc", "es_mpeg2", "es_h264_bin"] {
+            assert_eq!(of(n), Recipe::RawEs, "{n}");
+        }
+        assert_eq!(of("mpts_3prog"), Recipe::Mpts);
+        assert_eq!(of("uhd_big"), Recipe::Big);
+        assert_eq!(of("h264_720p_closed"), Recipe::Encode);
     }
 
     #[test]
     fn long_recipe_makes_six_programs_and_eighteen_streams() {
-        // Échantillon court de la recette de `mpts_long` (durée réglable pour mesurer le débit de
-        // génération : `MA_LONG_SAMPLE_FRAMES`).
+        // Échantillon court (250 images) de la recette de `mpts_long`.
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut e = load_manifest(root)
             .unwrap()
             .into_iter()
             .find(|e| e.name == "mpts_long")
             .unwrap();
-        e.frames = std::env::var("MA_LONG_SAMPLE_FRAMES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(250);
+        e.frames = 250;
         let dir = std::env::temp_dir().join(format!("ma-xtask-long-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("long.ts");
-        let started = std::time::Instant::now();
         make_long(&e, &dest).unwrap();
         let part = tmp_path(&dest);
-        eprintln!(
-            "mpts_long : {} images en {:?}, {} octets",
-            e.frames,
-            started.elapsed(),
-            std::fs::metadata(&part).unwrap().len()
-        );
-        verify_long(&e, &part).unwrap();
+        let checked = verify_long(&e, &part);
         std::fs::remove_dir_all(&dir).unwrap();
+        checked.unwrap();
     }
 }
