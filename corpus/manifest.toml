@@ -514,7 +514,7 @@ features = ["closed_gop", "raw_es"]
 big = false
 derived_from = "h264_720p_closed"
 
-# Longue durée (1 h, `--big` ; 2 h visées par C3 mais ~66 min de génération mesurées, voir le rapport de la tâche 2) : 6 programmes « L1 » à « L6 », chacun H.264 320x180 25 i/s 90 000 images (1 h), GOP 25, 2 B,
+# Longue durée (1 h, `--big` ; la durée de 2 h visée aurait demandé ~66 min de génération : voir 08) : 6 programmes « L1 » à « L6 », chacun H.264 320x180 25 i/s 90 000 images (1 h), GOP 25, 2 B,
 # + MPEG-1 Layer II 128k + AC-3 192k. Vérification : 6 programmes, 18 flux, durée ≥ 3 599 s.
 
 [[file]]

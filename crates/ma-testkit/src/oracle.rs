@@ -424,9 +424,9 @@ mod tests {
     #[test]
     fn ffprobe_stream_packets_of_tracks() {
         let path = corpus_file("ts_tracks");
-        for (pid, duration) in [(0x101, 2160), (0x102, 2880), (0x103, 1920)] {
+        for (pid, duration, min) in [(0x101, 2160, 160), (0x102, 2880, 120), (0x103, 1920, 180)] {
             let p = ffprobe_stream_packets(&path, pid);
-            assert!(p.len() >= 120, "PID {pid:#x} : {} paquets", p.len());
+            assert!(p.len() >= min, "PID {pid:#x} : {} paquets", p.len());
             assert!(p.iter().all(|x| x.duration == Some(duration)), "{pid:#x}");
             assert!(
                 p.windows(2)
