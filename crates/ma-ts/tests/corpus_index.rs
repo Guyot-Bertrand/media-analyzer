@@ -120,6 +120,8 @@ fn corpus_names() -> Vec<String> {
     text.lines()
         .filter_map(|l| l.trim().strip_prefix("name = \""))
         .filter_map(|l| l.strip_suffix('"'))
+        // Les ES bruts (`es_*`) ne sont pas des TS.
+        .filter(|n| !n.starts_with("es_"))
         .map(str::to_owned)
         .collect()
 }

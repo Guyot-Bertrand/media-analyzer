@@ -334,3 +334,23 @@ fn structure_matches_tsduck() {
         }
     }
 }
+
+#[test]
+fn tracks_file_declares_its_streams() {
+    let (st, msgs) = structure_of("ts_tracks");
+    assert!(msgs.is_empty(), "{msgs:?}");
+    assert_eq!(st.programs.len(), 1);
+    assert_eq!(
+        kinds(&st),
+        vec![
+            (0x100, StreamKind::Video(Some(Codec::H264))),
+            (0x101, StreamKind::Audio(Some(AudioKind::Mpeg))),
+            (0x102, StreamKind::Audio(Some(AudioKind::Ac3))),
+            (0x103, StreamKind::Audio(Some(AudioKind::AacLatm))),
+            (0x104, StreamKind::Subtitles),
+            (0x105, StreamKind::Teletext),
+            (0x1F4, StreamKind::Scte35),
+            (0x106, StreamKind::Data),
+        ]
+    );
+}

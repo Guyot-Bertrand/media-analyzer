@@ -389,3 +389,146 @@ code_modulo = 65536
 features = ["closed_gop", "pes_grouped"]
 big = false
 derived_from = "h264_720p_nob"
+
+# --- M2b : pistes, MPTS, ES bruts ---
+
+# Pistes : H.264 High 640x360 (PID 0x100), MPEG-1 Layer II 128k (0x101, type 0x03), AC-3 192k (0x102, type 0x81),
+# AAC LATM 96k (0x103, type 0x11, `-mpegts_flags latm`), 48 kHz, `-muxrate 4M`, service « MA Pistes ». `xtask` réécrit
+# ensuite la PMT (0x104 sous-titres DVB « fra », 0x105 Teletext « fra » type 2, 0x1F4 SCTE-35 CUEI, 0x106 section privée),
+# place dans des paquets nuls : des PES de sous-titres DVB (`end_of_display_set`) aux PTS des images 10, 35, 60, 85,
+# un PES Teletext (en-tête de 45 octets) au PTS de l'image 50 et un sans PTS vers l'image 70, une section SCTE-35
+# `splice_null` par seconde sur 0x1F4 et une section privée (`table_id` 0x80) vers 2 s sur 0x106.
+
+[[file]]
+name = "ts_tracks"
+file = "ts_tracks.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "tracks"]
+big = false
+
+# Recette de ts_tracks avec `-output_ts_offset` (celui de h264_720p_pts_wrap) : les PTS de toutes les pistes franchissent 2^33 vers 3,7 s.
+
+[[file]]
+name = "ts_tracks_wrap"
+file = "ts_tracks_wrap.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 100
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "tracks", "pts_wrap"]
+big = false
+
+# MPTS : 3 programmes « P1 » à « P3 », chacun H.264 320x180 + MPEG-1 Layer II 128k.
+
+[[file]]
+name = "mpts_tracks"
+file = "mpts_tracks.ts"
+codec = "h264"
+profile = "High"
+size = "320x180"
+fps = 25
+frames = 50
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tracks"]
+big = false
+
+# ES bruts, dérivés de leur source par `ffmpeg -map 0:v:0 -c copy -f h264|hevc|mpeg2video`.
+
+[[file]]
+name = "es_h264"
+file = "es_h264.h264"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "raw_es"]
+big = false
+derived_from = "h264_720p_closed"
+
+[[file]]
+name = "es_hevc"
+file = "es_hevc.hevc"
+codec = "hevc"
+profile = "Main 10"
+size = "1280x720"
+fps = 50
+frames = 250
+gop = 50
+bframes = 3
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "raw_es"]
+big = false
+derived_from = "hevc_720p_main10"
+
+[[file]]
+name = "es_mpeg2"
+file = "es_mpeg2.m2v"
+codec = "mpeg2video"
+profile = "Main"
+size = "720x576"
+fps = 25
+frames = 125
+gop = 13
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "interlaced", "raw_es"]
+big = false
+derived_from = "mpeg2_576i_closed"
+
+[[file]]
+name = "es_h264_bin"
+file = "es_h264_bin.bin"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "raw_es"]
+big = false
+derived_from = "h264_720p_closed"
+
+# Longue durée (1 h, `--big` ; 2 h visées par C3 mais ~66 min de génération mesurées, voir le rapport de la tâche 2) : 6 programmes « L1 » à « L6 », chacun H.264 320x180 25 i/s 90 000 images (1 h), GOP 25, 2 B,
+# + MPEG-1 Layer II 128k + AC-3 192k. Vérification : 6 programmes, 18 flux, durée ≥ 3 599 s.
+
+[[file]]
+name = "mpts_long"
+file = "mpts_long.ts"
+codec = "h264"
+profile = "High"
+size = "320x180"
+fps = 25
+frames = 90000
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tracks", "long"]
+big = true
+bitrate = "200k"
