@@ -1,16 +1,19 @@
 //! Fuzzing des parseurs TS et ES (`cargo xtask fuzz`).
 //!
 //! Les cibles `cargo-fuzz` vivent dans `fuzz/` (hors workspace, nightly). La commande prépare un
-//! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, ou l'ES pour les cibles
-//! `es_*`), lance `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un
-//! artefact de plantage apparaît.
+//! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
+//! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`), lance
+//! `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
+//! plantage apparaît.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 5] = ["ts_scan", "ts_index", "es_h264", "es_hevc", "es_mpeg2"];
+pub const TARGETS: [&str; 6] = [
+    "ts_scan", "ts_index", "es_h264", "es_hevc", "es_mpeg2", "es_audio",
+];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
 /// Durée de l'étape de fuzzing court de la CI (secondes par cible).
@@ -108,6 +111,43 @@ fn es_source(target: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Amorces de `es_audio` : (fichier du corpus, flux audio, format `ffmpeg`).
+const AUDIO_SEEDS: [(&str, &str, &str); 5] = [
+    ("ts_tracks", "0:a:0", "mp2"),
+    ("ts_tracks", "0:a:1", "ac3"),
+    ("ts_tracks", "0:a:2", "latm"),
+    ("ts_ref", "0:a:0", "adts"),
+    ("ts_ref", "0:a:1", "eac3"),
+];
+
+/// ES extrait par `ffmpeg -c copy` (outil de génération, jamais le moteur) ; `None` en cas
+/// d'échec.
+fn ffmpeg_extract(path: &Path, map: &str, fmt: &str, limit: &[&str]) -> Option<Vec<u8>> {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(path)
+        .args(["-map", map, "-c", "copy"])
+        .args(limit)
+        .args(["-f", fmt, "-"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    (o.status.success() && !o.stdout.is_empty()).then_some(o.stdout)
+}
+
+/// Amorces de `es_audio` ; renvoie le nombre de fichiers écrits.
+fn seed_audio(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
+    let mut n = 0;
+    for (name, map, fmt) in AUDIO_SEEDS {
+        let path = corpus.join(format!("{name}.ts"));
+        if let Some(es) = ffmpeg_extract(&path, map, fmt, &[]) {
+            write_seed(dest, &format!("{name}_{fmt}"), &es)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 fn write_seed(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     std::fs::write(dir.join(name), &bytes[..bytes.len().min(SEED_BYTES)])?;
     Ok(())
@@ -117,6 +157,9 @@ fn write_seed(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
 /// zéro amorce (avertissement), pas une erreur.
 fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     std::fs::create_dir_all(dest)?;
+    if target == "es_audio" {
+        return seed_audio(corpus, dest);
+    }
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus)
         .into_iter()
         .flatten()
@@ -150,28 +193,8 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
                 if !name.starts_with(prefix) {
                     continue;
                 }
-                // L'ES est extrait par ffmpeg (outil de génération, jamais le moteur).
-                let out = Command::new("ffmpeg")
-                    .args(["-v", "error", "-y", "-i"])
-                    .arg(&p)
-                    .args([
-                        "-map",
-                        "0:v:0",
-                        "-c",
-                        "copy",
-                        "-frames:v",
-                        "40",
-                        "-f",
-                        fmt,
-                        "-",
-                    ])
-                    .stderr(Stdio::null())
-                    .output();
-                if let Ok(o) = out
-                    && o.status.success()
-                    && !o.stdout.is_empty()
-                {
-                    write_seed(dest, &name, &o.stdout)?;
+                if let Some(es) = ffmpeg_extract(&p, "0:v:0", fmt, &["-frames:v", "40"]) {
+                    write_seed(dest, &name, &es)?;
                     n += 1;
                 }
             }

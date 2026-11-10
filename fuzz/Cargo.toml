@@ -53,3 +53,10 @@ path = "fuzz_targets/es_mpeg2.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "es_audio"
+path = "fuzz_targets/es_audio.rs"
+test = false
+doc = false
+bench = false

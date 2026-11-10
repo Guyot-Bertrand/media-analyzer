@@ -10,11 +10,13 @@
 //! - SPS lu jusqu'à `frame_mbs_only_flag` (D3) ; PPS : `pps_id` et `sps_id` ; tranche : jusqu'à
 //!   `bottom_field_flag`. SPS ou PPS inconnu ⇒ `Field::Frame`, `frame_num: None`.
 //! - SEI « recovery point » (type 6) ⇒ `Recovery` sur une image I non IDR.
+//! - SEI `user_data_registered_itu_t_t35` (type 4) « GA94 » de type 3 ⇒ `captions`.
 
 use ma_bits::{BitError, BitReader, rbsp};
 use ma_core::PictureType;
 
 use crate::framer::{NalKind, NalParser};
+use crate::sei;
 use crate::{AuMeta, Field, MAX_HEADER_BYTES, MAX_SLICE_HEADER_BYTES, ParamSet, RapClass};
 
 /// Champs du SPS utiles à l'en-tête de tranche.
@@ -116,32 +118,23 @@ fn parse_pps(nal: &[u8]) -> Result<Option<(usize, u8)>, BitError> {
         .map(|s| (pps as usize, s)))
 }
 
-/// `recovery_frame_cnt` du 1er SEI « recovery point » du NAL, s'il y en a un et qu'il est lisible.
-fn recovery_frame_cnt(nal: &[u8]) -> Option<u32> {
-    let data = rbsp(nal.get(1..)?).data;
-    let mut i = 0usize;
-    let field = |i: &mut usize| -> Option<usize> {
-        let mut v = 0usize;
-        loop {
-            let b = *data.get(*i)?;
-            *i += 1;
-            v += usize::from(b);
-            if b != 0xFF {
-                return Some(v);
+/// `recovery_frame_cnt` du 1er SEI « recovery point » du NAL s'il y en a un et qu'il est
+/// lisible, et présence de sous-titres CEA-708 (SEI de type 4 « GA94 »).
+fn sei_info(nal: &[u8]) -> (Option<u32>, bool) {
+    let data = rbsp(nal.get(1..).unwrap_or_default()).data;
+    let mut recovery = None;
+    let mut captions = false;
+    for (kind, payload) in sei::messages(&data) {
+        match kind {
+            4 => captions |= sei::is_cea708_t35(payload),
+            6 if recovery.is_none() => {
+                // Le 1er « recovery point » décide, même illisible.
+                recovery = Some(BitReader::new(payload).ue().ok());
             }
+            _ => {}
         }
-    };
-    // Fin des messages : il ne reste que `rbsp_trailing_bits` (0x80).
-    while data.len() > i + 1 {
-        let kind = field(&mut i)?;
-        let size = field(&mut i)?;
-        if kind == 6 {
-            let payload = data.get(i..i.checked_add(size)?)?;
-            return BitReader::new(payload).ue().ok();
-        }
-        i = i.checked_add(size)?;
     }
-    None
+    (recovery.flatten(), captions)
 }
 
 fn slice_start(r: &mut BitReader<'_>) -> Result<(u32, u32), BitError> {
@@ -275,9 +268,11 @@ impl NalParser for H264 {
         match t {
             6 => {
                 self.au.meta.params.insert(ParamSet::SEI);
+                let (recovery, captions) = sei_info(nal);
                 if self.au.recovery.is_none() {
-                    self.au.recovery = recovery_frame_cnt(nal);
+                    self.au.recovery = recovery;
                 }
+                self.au.meta.captions |= captions;
             }
             7 => {
                 self.au.meta.params.insert(ParamSet::SPS);
@@ -340,7 +335,7 @@ mod tests {
         assert!(parse_sps(&[0x67]).is_err());
         assert!(parse_sps(&[0x67, 100, 0, 40, 0x80]).is_err());
         assert!(parse_pps(&[0x68]).is_err());
-        assert_eq!(recovery_frame_cnt(&[0x06]), None);
+        assert_eq!(sei_info(&[0x06]), (None, false));
         // num_ref_frames_in_pic_order_cnt_cycle > 255 : SPS ignoré.
         let mut w = ma_bits::BitWriter::new();
         w.u(24, 0x4D_0028);

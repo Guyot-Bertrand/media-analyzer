@@ -1,4 +1,5 @@
-//! Découpage d'un flux élémentaire vidéo en unités d'accès (AU) et classification.
+//! Découpage d'un flux élémentaire vidéo en unités d'accès (AU) et classification ; découpage
+//! d'un flux élémentaire audio en trames ([`audio_framer`]).
 //!
 //! Le découpeur ([`framer`]) reçoit les octets d'un flux élémentaire (Annex B pour H.264 et
 //! HEVC, codes de début MPEG-2) par morceaux de taille quelconque et rend les frontières des AU,
@@ -8,14 +9,20 @@
 //! La mémoire est bornée : le découpeur ne garde jamais l'AU entière, seulement l'état des codes
 //! de début, les premiers octets de chaque NAL ([`MAX_HEADER_BYTES`] au plus, 64 pour une
 //! tranche) et les jeux de paramètres déjà vus, rangés par identifiant.
+//!
+//! Le découpeur audio ne lit que les en-têtes de trame (aucun décodage du son) et garde au plus
+//! une trame et l'en-tête suivant ([`MAX_AUDIO_FRAME_BYTES`]).
 
+mod audio;
 mod framer;
 mod h264;
 mod hevc;
 mod mpeg2;
+mod sei;
 mod startcode;
 
-pub use ma_core::{Codec, PictureType};
+pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
+pub use ma_core::{AudioCodec, Codec, PictureType};
 
 /// Octets gardés au plus pour un NAL non VCL (ou un code de début MPEG-2 hors tranche).
 pub const MAX_HEADER_BYTES: usize = 4096;
@@ -137,6 +144,10 @@ pub struct AuMeta {
     pub frame_num: Option<u32>,
     /// Type de NAL de la 1re tranche (H.264, HEVC) ; 0 pour MPEG-2 ou sans tranche.
     pub first_vcl_type: u8,
+    /// Sous-titres CEA-608/708 présents : SEI `user_data_registered_itu_t_t35` « GA94 » de type
+    /// 3 (H.264 NAL 6, HEVC NAL 39), ou `user_data` MPEG-2 qui commence par « GA94 » 0x03. Seuls
+    /// les octets gardés du NAL ([`MAX_HEADER_BYTES`]) sont lus.
+    pub captions: bool,
 }
 
 impl Default for AuMeta {
@@ -150,6 +161,7 @@ impl Default for AuMeta {
             field: Field::Frame,
             frame_num: None,
             first_vcl_type: 0,
+            captions: false,
         }
     }
 }

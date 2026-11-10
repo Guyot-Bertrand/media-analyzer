@@ -5,15 +5,18 @@
 //!   forme donc sa propre AU.
 //! - `picture_coding_type` donne le type ; une I précédée dans la même AU d'un en-tête de
 //!   séquence ou de GOP ⇒ `Intra { closed_gop, broken_link }`.
+//! - `user_data` (`B2`) qui commence par « GA94 » 0x03 ⇒ `captions` (ATSC A/53).
 //! - `picture_coding_extension` : `picture_structure` 1 ⇒ `Top`, 2 ⇒ `Bottom`, 3 ⇒ `Frame`.
 
 use ma_bits::{BitError, BitReader};
 use ma_core::PictureType;
 
 use crate::framer::{NalKind, NalParser};
+use crate::sei;
 use crate::{AuMeta, Field, MAX_HEADER_BYTES, MAX_SLICE_HEADER_BYTES, ParamSet, RapClass};
 
 const PICTURE: u8 = 0x00;
+const USER_DATA: u8 = 0xB2;
 const SEQUENCE_HEADER: u8 = 0xB3;
 const EXTENSION: u8 = 0xB5;
 const GROUP: u8 = 0xB8;
@@ -112,6 +115,7 @@ impl NalParser for Mpeg2 {
                 Ok((8, Some(field))) if au.picture_seen => au.meta.field = field,
                 _ => {}
             },
+            USER_DATA => au.meta.captions |= sei::is_ga94_user_data(&unit[1..]),
             PICTURE if !au.picture_seen => {
                 au.picture_seen = true;
                 if let Ok(Some(p)) = parse_picture(unit) {
