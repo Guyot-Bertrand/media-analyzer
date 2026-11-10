@@ -4,9 +4,9 @@
 //!
 //! - **verrouillage** : hors verrou, un en-tête n'est accepté que si l'en-tête suivant, à
 //!   `start + longueur`, est valide et du même type (sauf à `finish`, où la dernière trame n'a pas
-//!   de suivant). Verrouillé, l'en-tête attendu à la fin de la trame précédente est accepté s'il est
-//!   valide et du même type, sans attendre le suivant : la trame qui précède des octets parasites
-//!   est gardée. Un en-tête invalide (ou d'un autre type) fait perdre le verrou ;
+//!   de suivant). Verrouillé, l'en-tête attendu à la fin de la trame précédente est accepté s'il
+//!   est valide et du même type, sans attendre le suivant : la trame qui précède des octets
+//!   parasites est gardée. Un en-tête invalide (ou d'un autre type) fait perdre le verrou ;
 //! - **octets ignorés** : tout octet qui n'appartient à aucune trame acceptée est compté
 //!   ([`AudioFramer::take_skipped`]) ;
 //! - **trou** ([`AudioFramer::gap`]) : la trame verrouillée en cours de réception est gardée et
@@ -16,8 +16,9 @@
 //! - **E-AC-3** : une sous-trame dépendante (ou de `substreamid` ≠ 0) est fusionnée dans la
 //!   trame qui la précède immédiatement, y compris une trame abîmée par un trou ; une dépendante
 //!   orpheline (début de flux, après des octets ignorés) est rendue avec `samples = 0` et
-//!   `damaged` : elle ne compte pas dans la durée. Un trou juste après une trame en cours de
-//!   fusion la marque `damaged` (une dépendante a pu être perdue) ;
+//!   `damaged` : elle ne compte pas dans la durée. Si le flux a déjà montré une dépendante, un
+//!   trou juste après une trame en cours de fusion la marque `damaged` (une dépendante a pu être
+//!   perdue) ; sans dépendante vue, un trou entre deux trames n'abîme rien ;
 //! - **fin de flux** : une dernière trame verrouillée incomplète est rendue `damaged` ;
 //! - **mémoire** : au plus une trame et l'en-tête suivant sont gardés ([`MAX_AUDIO_FRAME_BYTES`]).
 
@@ -140,6 +141,10 @@ pub(crate) struct Framer<S> {
     skipped: u64,
     /// E-AC-3 : trame en cours de fusion.
     held: Option<AudioFrame>,
+    /// E-AC-3 : le flux a déjà montré une sous-trame dépendante (ou de `substreamid` ≠ 0). Sans
+    /// elle, un trou entre deux trames n'abîme rien : un flux sans dépendantes (encodeur `eac3`
+    /// de `FFmpeg`) est traité comme MPEG audio.
+    seen_dependent: bool,
     damaged: Option<Damaged>,
     /// Trames prêtes, rendues au prochain `push` ou `finish`.
     ready: Vec<AudioFrame>,
@@ -155,6 +160,7 @@ impl<S: Syntax> Framer<S> {
             locked: None,
             skipped: 0,
             held: None,
+            seen_dependent: false,
             damaged: None,
             ready: Vec::new(),
         }
@@ -189,6 +195,7 @@ impl<S: Syntax> Framer<S> {
 
     /// Trame (ou sous-trame) acceptée.
     fn deliver(&mut self, f: AudioFrame, dependent: bool) {
+        self.seen_dependent |= dependent;
         if !S::MERGES {
             self.close_damaged();
             self.ready.push(f);
@@ -354,6 +361,7 @@ impl<S: Syntax> AudioFramer for Framer<S> {
         let start = self.base + self.head as u64;
         let n = self.pending().len() as u64;
         if let Some(h) = partial {
+            self.seen_dependent |= h.dependent;
             let (samples, sample_rate) = self.syntax.timing(&h, None);
             let mut frame = AudioFrame {
                 start,
@@ -387,8 +395,11 @@ impl<S: Syntax> AudioFramer for Framer<S> {
             }
             self.damaged = Some(Damaged { frame, nominal_end });
         } else {
-            // Trou juste après une trame en cours de fusion : une dépendante a pu être perdue.
-            if let Some(h) = &mut self.held {
+            // Trou juste après une trame en cours de fusion, dans un flux qui porte des
+            // dépendantes : l'une d'elles a pu être perdue.
+            if self.seen_dependent
+                && let Some(h) = &mut self.held
+            {
                 h.damaged = true;
             }
             self.skipped += n;

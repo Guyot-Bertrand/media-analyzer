@@ -1,7 +1,8 @@
 //! MPEG audio couches I, II et III (ISO/CEI 11172-3 §2.4.2.3, 13818-3 §2.4.2.3, MPEG-2.5).
 //!
 //! Synchro 11 bits ; `ID`/version 3 (MPEG-1), 2 (MPEG-2), 0 (MPEG-2.5), 1 réservée ; couche 1
-//! (III), 2 (II), 3 (I), 0 réservée ; débit 0 (« libre ») et 15 refusés ; fréquence 3 et `emphasis` 2 refusées.
+//! (III), 2 (II), 3 (I), 0 réservée ; débit 0 (« libre ») et 15 refusés ; fréquence 3 et
+//! `emphasis` 2 refusées.
 //! Taille : couche I (12 × débit / fréquence + bourrage) × 4 ; II 144 × débit / fréquence +
 //! bourrage ; III 144 (MPEG-1) ou 72 (MPEG-2, 2.5) × débit / fréquence + bourrage. Échantillons :
 //! 384 (I), 1152 (II), 1152 (III MPEG-1) ou 576 (III MPEG-2, 2.5). Type : version, couche,

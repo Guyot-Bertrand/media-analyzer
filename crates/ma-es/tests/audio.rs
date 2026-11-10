@@ -663,7 +663,18 @@ fn eac3_gaps_keep_the_duration() {
         ]
     );
     assert_eq!((total_samples(&out), skipped), (4 * 1536, 0));
-    // Dépendante perdue entière, trou juste après l'indépendante : la trame est abîmée.
+    // Flux sans dépendante : un trou entre deux trames n'abîme rien (comme en MPEG audio).
+    let (out, skipped) = eac3_run(&[
+        &[i.clone(), i.clone()].concat(),
+        &[i.clone(), i.clone()].concat(),
+    ]);
+    assert_eq!(
+        out,
+        expected(&[i.clone(), i.clone(), i.clone(), i.clone()], 1536, 48_000)
+    );
+    assert_eq!(skipped, 0);
+    // Dépendante perdue entière (flux qui en porte), trou juste après l'indépendante : la trame
+    // est abîmée.
     let (out, _) = eac3_run(&[
         &[g.clone(), i.clone()].concat(),
         &[g.clone(), g.clone()].concat(),
