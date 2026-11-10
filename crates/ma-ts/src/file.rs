@@ -5,15 +5,17 @@
 //! `ma-open`) : une seule boucle d'attente de la 1re image ([`TsFile::wait_first_frame`]), une
 //! seule séquence de démarrage ([`TsFile::start`]).
 //!
-//! # Abandon
+//! # Abandon et suppression de la base
 //!
-//! `Drop` annule l'indexation **sans attendre** son fil (C12). Si aucune source ne partage
-//! l'index, la base est supprimée tout de suite (`Store::discard`), ce qui réveille aussi un
-//! indexeur bloqué sur la file d'écriture ; sinon elle est supprimée quand son dernier détenteur
-//! (source, fil d'indexation) la lâche.
+//! `Drop` annule l'indexation **sans attendre** son fil (C12) et ne supprime jamais une base
+//! fournie par l'appelant ([`TsFile::start`], `TsAuSource::open_in`…) : elle lui appartient, son
+//! rapport reste lisible ; l'abandon explicite est [`TsFile::abandon`]. Une base créée en interne
+//! (`TsAuSource::open`, `open_progressive`) est supprimée quand le fichier et sa dernière source
+//! ont disparu : un jeton ([`BaseGuard`]) est partagé par le fichier et chaque source, jamais par
+//! le fil d'indexation (qui s'arrête alors sur `Store(Discarded)`).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use ma_io::{BlockCache, CacheConfig, FileSource, IoError, IoStats, ReadAt};
@@ -105,12 +107,33 @@ pub(crate) fn index_error(e: IndexError) -> OpenError {
     }
 }
 
+/// Jeton de la base d'un fichier : partagé par le [`TsFile`] et ses sources ; le dernier qui le
+/// lâche supprime la base si elle a été créée en interne (`owned`).
+pub(crate) struct BaseGuard {
+    store: Arc<Store>,
+    owned: bool,
+}
+
+impl Drop for BaseGuard {
+    fn drop(&mut self) {
+        if self.owned {
+            self.store.discard();
+        }
+    }
+}
+
+/// Jeton faible gardé par l'index : toute source construite sur cet index (y compris
+/// `TsAuSource::for_video`) prend le jeton tant qu'il vit.
+pub(crate) type WeakGuard = Mutex<Weak<BaseGuard>>;
+
 /// Fichier TS en cours d'indexation sur sa base de travail (voir la documentation du module).
 pub struct TsFile {
     index: Arc<TsIndex>,
     io: Arc<BlockCache<FileSource>>,
     direct: Arc<Direct>,
     cancel: Arc<AtomicBool>,
+    /// Jeton de la base (voir la documentation du module).
+    guard: Arc<BaseGuard>,
     /// `None` une fois rendu par [`TsFile::into_parts`].
     handle: Mutex<Option<IndexHandle>>,
 }
@@ -121,8 +144,32 @@ impl TsFile {
     /// `store.message_sink()`, validés avant que l'index soit publié complet. Comme
     /// `TsAuSource::open`, l'identité du fichier est contrôlée à la fin (`Io(Modified)` au
     /// `join`, index jamais `complete`).
+    ///
+    /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
+    /// [`TsFile::abandon`].
     #[must_use]
     pub fn start(file: FileSource, format: PacketFormat, start: u64, store: Arc<Store>) -> TsFile {
+        Self::start_with(file, format, start, store, false)
+    }
+
+    /// Comme [`TsFile::start`] sur une base créée en interne : supprimée avec le fichier et sa
+    /// dernière source.
+    pub(crate) fn start_owned(
+        file: FileSource,
+        format: PacketFormat,
+        start: u64,
+        store: Arc<Store>,
+    ) -> TsFile {
+        Self::start_with(file, format, start, store, true)
+    }
+
+    fn start_with(
+        file: FileSource,
+        format: PacketFormat,
+        start: u64,
+        store: Arc<Store>,
+        owned: bool,
+    ) -> TsFile {
         let cfg = CacheConfig::for_locality(file.locality());
         let len = file.len();
         let io = Arc::new(BlockCache::new(file, cfg));
@@ -132,7 +179,12 @@ impl TsFile {
             bytes: AtomicU64::new(0),
         });
         let sink = OwnedSink::Store(store.message_sink());
+        let guard = Arc::new(BaseGuard {
+            store: Arc::clone(&store),
+            owned,
+        });
         let index = Arc::new(TsIndex::new(format, len, store));
+        index.set_guard(&guard);
         let check = Arc::clone(&io);
         let handle = spawn_index_then(
             Arc::clone(&direct) as Arc<dyn ReadAt>,
@@ -147,6 +199,7 @@ impl TsFile {
             io,
             direct,
             cancel: handle.cancel_flag(),
+            guard,
             handle: Mutex::new(Some(handle)),
         }
     }
@@ -243,6 +296,12 @@ impl TsFile {
         }
     }
 
+    /// Abandon explicite : annule l'indexation sans l'attendre et supprime la base tout de suite
+    /// (même fournie par l'appelant), ce qui réveille aussi un indexeur bloqué sur la file.
+    pub fn abandon(self) {
+        self.guard.store.discard();
+    }
+
     /// Source du PID `pid` et handle de l'indexation (M2a : `open_progressive`) ; le fichier
     /// n'est pas abandonné (la base vit avec la source).
     pub(crate) fn into_parts(self, pid: u16) -> Option<(TsAuSource, IndexHandle)> {
@@ -254,25 +313,26 @@ impl TsFile {
             .take()?;
         Some((src, handle))
     }
+
+    /// Indexation complète, puis choix de la vidéo sur l'index complet (STRUCT.TREE.06, comme
+    /// `open` de M2a) : la 1re vidéo des programmes qui a des images.
+    pub(crate) fn finish(mut self) -> Result<TsAuSource, OpenError> {
+        self.join().map_err(index_error)?;
+        let pid = select(&self.index).ok_or(OpenError::NoVideo)?;
+        self.source(pid).ok_or(OpenError::NoVideo)
+    }
 }
 
 impl Drop for TsFile {
     fn drop(&mut self) {
-        let Some(mut handle) = self
+        // Annule et lâche le fil (jamais attendu) ; le jeton de la base part avec le fichier.
+        if let Some(mut handle) = self
             .handle
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-        else {
-            return;
-        };
-        // Détenteurs de l'index lus avant l'état du fil : une erreur ne peut que garder la base
-        // (supprimée alors à la sortie du fil), jamais la supprimer sous une source.
-        let holders = Arc::strong_count(&self.index);
-        let running = !handle.is_finished();
-        handle.detach();
-        if holders <= 1 + usize::from(running) {
-            self.index.store().discard();
+        {
+            handle.detach();
         }
     }
 }

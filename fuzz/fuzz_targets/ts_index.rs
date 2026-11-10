@@ -39,7 +39,11 @@ fuzz_target!(|data: &[u8]| {
         let n = out.with_video(pid, |v| v.published()).unwrap_or(0);
         for i in 0..n {
             let _ = out.with_video(pid, |v| (v.entry(i), v.decode_idx_of(i)));
-            let _ = out.au(pid, i);
+            // Toute entrée publiée a son détail (traîne ou base) : jamais `None`, jamais d'erreur.
+            assert!(
+                matches!(out.au(pid, i), Ok(Some(_))),
+                "détail absent : PID {pid:#x}, entrée {i}"
+            );
         }
     }
 });

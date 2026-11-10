@@ -797,16 +797,16 @@ fn messages_reach_the_store() {
     assert!(f.index().progress().complete);
 }
 
+/// Base de l'appelant (`TsFile::start`, `*_in`) : jamais supprimée au `Drop`, qui n'attend pas
+/// le fil (C12) ; l'abandon explicite (`TsFile::abandon`) la supprime tout de suite.
 #[test]
-fn store_is_deleted_when_ts_file_is_dropped() {
-    // Sans source qui la partage : supprimée au `Drop`, qui n'attend pas le fil (C12).
+fn caller_store_is_kept_on_drop_and_deleted_on_abandon() {
     let store = temp_store(StoreOptions {
         commit_delay: Duration::from_millis(200),
         ..StoreOptions::default()
     });
     let db = store.path().to_owned();
-    let f = start_file(&corpus_file("hevc_720p_main10"), store);
-    assert!(db.exists());
+    let f = start_file(&corpus_file("hevc_720p_main10"), Arc::clone(&store));
     let t0 = Instant::now();
     drop(f);
     assert!(
@@ -814,23 +814,99 @@ fn store_is_deleted_when_ts_file_is_dropped() {
         "{:?}",
         t0.elapsed()
     );
-    assert!(!db.exists(), "base gardée après l'abandon du fichier");
-    // Avec une source : la base vit avec elle, puis disparaît quand le dernier détenteur part.
-    let store = temp_store(StoreOptions::default());
-    let db = store.path().to_owned();
-    let f = start_file(&corpus_file("h264_720p_closed"), store);
-    let pid = f.wait_first_frame().unwrap();
-    let src = f.source(pid).unwrap();
-    drop(f);
-    let mut buf = Vec::new();
-    src.read_au(0, &mut buf).unwrap();
+    assert!(
+        db.exists() && !store.is_discarded(),
+        "base de l'appelant supprimée"
+    );
+    // Abandon : base supprimée tout de suite, sans attendre le fil.
+    let f = start_file(&corpus_file("hevc_720p_main10"), Arc::clone(&store));
+    let t0 = Instant::now();
+    f.abandon();
+    assert!(
+        t0.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert!(!db.exists() && store.is_discarded());
+}
+
+/// Échec d'une ouverture `*_in` : la base de l'appelant et son rapport restent lisibles.
+#[test]
+fn caller_store_survives_a_failed_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = write_tmp(&dir, "audio.ts", &audio_only());
+    for progressive in [false, true] {
+        let store = temp_store(StoreOptions::default());
+        let r = if progressive {
+            TsAuSource::open_progressive_in(&audio, Arc::clone(&store)).map(drop)
+        } else {
+            TsAuSource::open_in(&audio, Arc::clone(&store)).map(drop)
+        };
+        assert!(matches!(r, Err(OpenError::NoVideo)), "{r:?}");
+        assert!(store.path().exists() && !store.is_discarded());
+        store.message_counts(&MessageFilter::default()).unwrap();
+        store
+            .messages(&MessageFilter::default(), PageFrom::Start, 10)
+            .unwrap();
+    }
+}
+
+/// Base créée par `open`/`open_progressive` : supprimée exactement quand la dernière source et le
+/// fil d'indexation ont disparu, dans un ordre ou dans l'autre.
+#[test]
+fn internal_base_is_deleted_with_the_last_source_and_thread() {
+    let path = corpus_file("h264_720p_closed");
+    // Fil d'abord (attendu par le handle), puis source : supprimée à la dernière source.
+    let (src, handle) = TsAuSource::open_progressive(&path).unwrap();
+    let db = src.index().store().path().to_owned();
+    handle.join().unwrap();
+    let io = Arc::new(BlockCache::new(
+        FileSource::open(&path).unwrap(),
+        CacheConfig::for_locality(Locality::Local),
+    ));
+    let other = TsAuSource::for_video(Arc::clone(src.index()), io, src.pid()).unwrap();
+    drop(src);
+    assert!(db.exists(), "supprimée alors qu'une source vit");
+    drop(other);
+    assert!(!db.exists(), "base gardée après la dernière source");
+    // Source d'abord, fil encore vivant : supprimée tout de suite, l'indexeur s'arrête.
+    let store_path = {
+        let (src, handle) = TsAuSource::open_progressive(&corpus_file("hevc_720p_main10")).unwrap();
+        let db = src.index().store().path().to_owned();
+        drop(src);
+        assert!(!db.exists(), "base gardée après la dernière source");
+        let r = handle.join();
+        assert!(
+            r.is_ok() || matches!(r, Err(IndexError::Store(StoreError::Discarded))),
+            "{r:?}"
+        );
+        db
+    };
+    assert!(!store_path.exists());
+    // `open` : la base vit avec la source.
+    let src = TsAuSource::open(&path).unwrap();
+    let db = src.index().store().path().to_owned();
     assert!(db.exists());
     drop(src);
-    let t0 = Instant::now();
-    while db.exists() && t0.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(!db.exists(), "base gardée après la dernière source");
+    assert!(!db.exists());
+}
+
+/// `wait_first_frame` après `join` d'un fil en erreur rend l'erreur d'origine.
+#[test]
+fn wait_after_join_keeps_the_original_error() {
+    let gone = temp_store(StoreOptions::default());
+    gone.discard();
+    let mut f = start_file(&corpus_file("h264_720p_closed"), gone);
+    let r = f.join();
+    assert!(
+        matches!(r, Err(IndexError::Store(StoreError::Discarded))),
+        "{r:?}"
+    );
+    let r = f.wait_first_frame();
+    assert!(
+        matches!(r, Err(OpenError::Store(StoreError::Discarded))),
+        "{r:?}"
+    );
 }
 
 /// Base supprimée pendant l'indexation (abandon, C12) : l'indexeur s'arrête vite, sur
@@ -900,11 +976,38 @@ fn vm_hwm() -> u64 {
 /// paquet n'a pas de prédécesseur, C11).
 #[test]
 fn message_flood_keeps_memory_bounded() {
+    // 200 000 puis 400 000 ruptures dans le même processus : au-delà du remplissage des caches
+    // SQLite (plafonnés : 16 Mio écrivain, 16 Mio requêtes, 4 Mio navigation, atteints vers
+    // 200 000 messages), la mémoire ne croît plus avec le nombre de messages (discriminant : un
+    // puits qui garderait les messages en mémoire ajouterait des dizaines de Mio entre les deux).
+    let dir = tempfile::tempdir().unwrap();
+    let before = vm_hwm();
+    let after_small = flood(&dir, 200_000);
+    let after_large = flood(&dir, 400_000);
+    eprintln!(
+        "flot de messages : VmHWM {} → {} Mio (200 000) → {} Mio (400 000)",
+        before >> 20,
+        after_small >> 20,
+        after_large >> 20
+    );
+    assert!(
+        after_small - before < 64 << 20,
+        "+{} Mio",
+        (after_small - before) >> 20
+    );
+    assert!(
+        after_large - after_small < 8 << 20,
+        "+{} Mio entre 200 000 et 400 000 messages",
+        (after_large - after_small) >> 20
+    );
+}
+
+/// Indexe `packets` paquets vidéo dont le compteur saute de 2 ; vérifie les `packets − 1`
+/// ruptures en base ; rend le `VmHWM` à la fin (base supprimée).
+fn flood(dir: &tempfile::TempDir, packets: u64) -> u64 {
     use std::io::Write;
     const PID: u16 = 0x100;
-    const PACKETS: u64 = 200_000;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("flood.ts");
+    let path = dir.path().join(format!("flood-{packets}.ts"));
     {
         let mut w = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
         for p in psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0) {
@@ -913,19 +1016,17 @@ fn message_flood_keeps_memory_bounded() {
         for p in psi_packets(0x1000, &pmt(1, 0, PID, &[], &[(0x1B, PID, &[])]), 0) {
             w.write_all(&p).unwrap();
         }
-        for i in 0..PACKETS {
+        for i in 0..packets {
             let raw = packet(PID, false, ((i * 2) & 0x0F) as u8, None, &[0xFF; 184]);
             w.write_all(&raw).unwrap();
         }
     }
-    let before = vm_hwm();
     let store = temp_store(StoreOptions {
         mute_after: None,
         ..StoreOptions::default()
     });
     let mut f = start_file(&path, Arc::clone(&store));
     f.join().unwrap();
-    let after = vm_hwm();
     let filter = MessageFilter {
         ids: vec!["ts-cc-gap".to_owned()],
         ..MessageFilter::default()
@@ -934,15 +1035,12 @@ fn message_flood_keeps_memory_bounded() {
     assert_eq!(groups.len(), 1, "{groups:?}");
     assert_eq!(
         (groups[0].pid, groups[0].stored, groups[0].total),
-        (Some(PID), 199_999, 199_999)
+        (Some(PID), packets - 1, packets - 1)
     );
     let last = store.messages(&filter, PageFrom::End, 1).unwrap();
-    assert_eq!(last[0].offset, Some((PACKETS + 1) * 188));
-    eprintln!(
-        "flot de messages : VmHWM {} → {} Mio (+{} Mio)",
-        before >> 20,
-        after >> 20,
-        (after - before) >> 20
-    );
-    assert!(after - before < 64 << 20, "{} Mio", (after - before) >> 20);
+    assert_eq!(last[0].offset, Some((packets + 1) * 188));
+    f.abandon();
+    drop(store);
+    std::fs::remove_file(&path).unwrap();
+    vm_hwm()
 }
