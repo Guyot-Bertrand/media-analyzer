@@ -570,7 +570,10 @@ impl Report<'_> {
 }
 
 fn main() -> ExitCode {
-    match real_main() {
+    let result = real_main();
+    // Verrou de l'espace de travail partagé supprimé à la sortie normale (C32).
+    ma_store::release_shared_workspace();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("engine_bench : {e}");

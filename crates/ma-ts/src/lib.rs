@@ -1,9 +1,11 @@
 //! Démultiplexeur MPEG-2 TS maison (le moteur n'utilise jamais `FFmpeg` pour démultiplexer) :
 //! paquets de 188, 192 (TTS), 204 et 208 octets, détection du format, lecture séquentielle par
 //! blocs avec resynchronisation, messages identifiés par une clé Fluent ; indexeur progressif
-//! et source d'AU ([`TsAuSource`], `impl AuSource`) pour le décodage.
+//! et source d'AU ([`TsAuSource`], `impl AuSource`) pour le décodage ; fichier ouvert sur sa base
+//! de travail ([`TsFile`] : table compacte en mémoire, détail, PCR et messages en base).
 
 mod es_read;
+mod file;
 mod index;
 mod messages;
 mod packet;
@@ -17,9 +19,10 @@ mod tables;
 pub mod testutil;
 
 pub use es_read::read_es;
+pub use file::TsFile;
 pub use index::{
-    AuInfo, IndexError, IndexHandle, IndexOptions, PcrSample, TsIndex, VideoIndex, index,
-    spawn_index,
+    AuInfo, IndexError, IndexHandle, IndexOptions, PcrSample, RECORD_BYTES, Segment, TsIndex,
+    VideoIndex, index, spawn_index,
 };
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;

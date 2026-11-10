@@ -8,17 +8,19 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ma_core::{AuSource, Codec, Leading, PictureType, RapKind};
 use ma_decode::{NotDecodable, start_for};
 use ma_es::RapClass;
 use ma_io::{BlockCache, CacheConfig, FileSource, Locality};
+use ma_store::{MessageFilter, PageFrom, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::{
     CorruptingSource, corpus_file, corpus_file_if_present, ffmpeg_es, ffprobe_frames,
     ffprobe_packets, manifest,
 };
-use ma_ts::testutil::{pat, pmt, psi_packets};
-use ma_ts::{MAX_AU_BYTES, OpenError, REVALIDATE_EVERY, TsAuSource};
+use ma_ts::testutil::{packet, pat, pmt, psi_packets};
+use ma_ts::{IndexError, MAX_AU_BYTES, OpenError, REVALIDATE_EVERY, TsAuSource, TsFile, probe};
 
 fn open(name: &str) -> TsAuSource {
     TsAuSource::open(&corpus_file(name)).unwrap()
@@ -61,7 +63,7 @@ fn pts_dts_pos_match_ffprobe() {
         let split = manifest(name).has("pes_split");
         let mut compared = 0;
         for (d, p) in (0..src.len()).zip(&packets) {
-            let au = src.au_info(d).unwrap();
+            let au = src.au_info(d).unwrap().unwrap();
             assert_eq!(Some(au.pts_raw), p.pts, "{name} AU {d} : PTS");
             assert_eq!(au.dts, p.dts, "{name} AU {d} : DTS");
             assert_eq!(src.entry(d).unwrap().pts, au.pts);
@@ -96,7 +98,7 @@ fn picture_types_and_indices_match_ffprobe() {
         let frames = ffprobe_frames(&path);
         assert_eq!(frames.len(), src.len() as usize, "{name}");
         let by_pts: HashMap<i64, u32> = (0..src.len())
-            .map(|d| (src.au_info(d).unwrap().pts_raw, d))
+            .map(|d| (src.au_info(d).unwrap().unwrap().pts_raw, d))
             .collect();
         for (rank, f) in frames.iter().enumerate() {
             let d = by_pts[&f.pts];
@@ -134,7 +136,7 @@ fn au_bytes_match_ffmpeg_es() {
             src.read_au(d, &mut buf).unwrap();
             assert_eq!(
                 buf.len(),
-                src.au_info(d).unwrap().size as usize,
+                src.au_info(d).unwrap().unwrap().size as usize,
                 "{name} AU {d}"
             );
             all.extend_from_slice(&buf);
@@ -156,7 +158,7 @@ fn mpeg2_au_sizes_match_ffprobe() {
     let packets = ffprobe_packets(&path);
     assert_eq!(src.len() as usize, packets.len());
     for (d, p) in (0..src.len()).zip(&packets) {
-        assert_eq!(src.au_info(d).unwrap().size, p.size, "AU {d}");
+        assert_eq!(src.au_info(d).unwrap().unwrap().size, p.size, "AU {d}");
     }
 }
 
@@ -224,7 +226,7 @@ fn progressive_open_converges_to_the_full_index() {
     assert_eq!(src.pid(), full.pid());
     for d in 0..src.len() {
         assert_eq!(src.entry(d), full.entry(d));
-        assert_eq!(src.au_info(d), full.au_info(d));
+        assert_eq!(src.au_info(d).unwrap(), full.au_info(d).unwrap());
     }
     let indexer = src.indexer_io_stats();
     let size = std::fs::metadata(&path).unwrap().len();
@@ -320,7 +322,7 @@ fn read_out_of_index_is_an_error() {
     let err = src.read_au(n, &mut Vec::new()).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
-        (src.entry(n), src.au_info(n), src.decode_idx_of(n)),
+        (src.entry(n), src.au_info(n).unwrap(), src.decode_idx_of(n)),
         (None, None, None)
     );
 }
@@ -414,7 +416,7 @@ fn ts_source_matches_ffprobe() {
         assert_eq!(src.len() as usize, oracle.len(), "{name} : nombre d'images");
         assert_eq!(src.len(), manifest(name).frames);
         let ours: Vec<i64> = (0..src.len())
-            .map(|d| src.au_info(d).unwrap().pts_raw)
+            .map(|d| src.au_info(d).unwrap().unwrap().pts_raw)
             .collect();
         assert_eq!(ours, oracle, "{name} : PTS en ordre de décodage");
         let mut previous = i64::MIN;
@@ -517,7 +519,7 @@ fn classification_matches_ffprobe_frame_by_frame() {
         let mut ours = HashSet::new();
         for d in 0..src.len() {
             let e = src.entry(d).unwrap();
-            let raw = src.au_info(d).unwrap().pts_raw;
+            let raw = src.au_info(d).unwrap().unwrap().pts_raw;
             let expected = match types[&raw] {
                 'I' => PictureType::I,
                 'P' => PictureType::P,
@@ -709,4 +711,238 @@ fn big_file_is_indexed_when_present() {
     let mut buf = Vec::new();
     src.read_au(src.len() - 1, &mut buf).unwrap();
     assert_ne!(buf.len(), 0);
+}
+
+// --- Base de travail (M2b, Tâche 7) ------------------------------------------------------------
+
+/// Base neuve dans un espace de travail temporaire (gardé vivant par la base).
+fn temp_store(opts: StoreOptions) -> Arc<Store> {
+    Arc::new(Workspace::temporary().unwrap())
+        .create_store(opts)
+        .unwrap()
+}
+
+fn start_file(path: &Path, store: Arc<Store>) -> TsFile {
+    let (file, format, start) = probe(path).unwrap();
+    TsFile::start(file, format, start, store)
+}
+
+/// Spec M2b §6 (PERF.OPEN.01) : l'écriture en base ne retarde pas la publication ; une image
+/// publiée se lit tout de suite, détail compris, avant toute validation.
+#[test]
+fn published_detail_is_readable_before_commit() {
+    let store = temp_store(StoreOptions {
+        commit_delay: Duration::from_millis(500),
+        ..StoreOptions::default()
+    });
+    let t0 = Instant::now();
+    let (src, handle) =
+        TsAuSource::open_progressive_in(&corpus_file("hevc_720p_main10"), Arc::clone(&store))
+            .unwrap();
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(300), "{took:?}");
+    assert_eq!(store.committed_frames(src.pid()), 0);
+    let au = src.au_info(0).unwrap().expect("image 0 publiée");
+    let mut buf = Vec::new();
+    src.read_au(0, &mut buf).unwrap();
+    assert_eq!(buf.len(), au.size as usize);
+    assert_eq!(
+        store.committed_frames(src.pid()),
+        0,
+        "lu avant toute validation"
+    );
+    handle.join().unwrap();
+    assert!(src.index().progress().complete);
+    assert_eq!(store.committed_frames(src.pid()), src.len());
+    // Après validation, le même détail vient de la base.
+    assert_eq!(src.au_info(0).unwrap(), Some(au));
+}
+
+/// Paquets 188 d'un fichier : (offset, PID).
+fn packet_pids(data: &[u8]) -> Vec<(usize, u16)> {
+    data.as_chunks::<188>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i * 188, (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2])))
+        .collect()
+}
+
+/// Les messages de l'indexation vont dans la base (fin du puits `Discard` de M2a) et y sont
+/// validés au retour de `join` (C9).
+#[test]
+fn messages_reach_the_store() {
+    let mut data = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let video: Vec<usize> = packet_pids(&data)
+        .into_iter()
+        .filter(|&(_, pid)| pid == 0x100)
+        .map(|(o, _)| o)
+        .collect();
+    let lost = video[video.len() / 2];
+    data.drain(lost..lost + 188);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_tmp(&dir, "lost.ts", &data);
+    let store = temp_store(StoreOptions::default());
+    let mut f = start_file(&path, Arc::clone(&store));
+    f.join().unwrap();
+    let filter = MessageFilter {
+        ids: vec!["ts-cc-gap".to_owned()],
+        ..MessageFilter::default()
+    };
+    let got = store.messages(&filter, PageFrom::Start, 100).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].pid, Some(0x100));
+    // Le paquet qui suit la perte occupe maintenant la place du paquet retiré.
+    assert_eq!(got[0].offset, Some(lost as u64));
+    assert!(f.index().progress().complete);
+}
+
+#[test]
+fn store_is_deleted_when_ts_file_is_dropped() {
+    // Sans source qui la partage : supprimée au `Drop`, qui n'attend pas le fil (C12).
+    let store = temp_store(StoreOptions {
+        commit_delay: Duration::from_millis(200),
+        ..StoreOptions::default()
+    });
+    let db = store.path().to_owned();
+    let f = start_file(&corpus_file("hevc_720p_main10"), store);
+    assert!(db.exists());
+    let t0 = Instant::now();
+    drop(f);
+    assert!(
+        t0.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert!(!db.exists(), "base gardée après l'abandon du fichier");
+    // Avec une source : la base vit avec elle, puis disparaît quand le dernier détenteur part.
+    let store = temp_store(StoreOptions::default());
+    let db = store.path().to_owned();
+    let f = start_file(&corpus_file("h264_720p_closed"), store);
+    let pid = f.wait_first_frame().unwrap();
+    let src = f.source(pid).unwrap();
+    drop(f);
+    let mut buf = Vec::new();
+    src.read_au(0, &mut buf).unwrap();
+    assert!(db.exists());
+    drop(src);
+    let t0 = Instant::now();
+    while db.exists() && t0.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!db.exists(), "base gardée après la dernière source");
+}
+
+/// Base supprimée pendant l'indexation (abandon, C12) : l'indexeur s'arrête vite, sur
+/// `Store(Discarded)`, même s'il attendait la file d'écriture.
+#[test]
+fn discarded_store_stops_indexing() {
+    let store = temp_store(StoreOptions {
+        commit_delay: Duration::from_millis(200),
+        ..StoreOptions::default()
+    });
+    let mut f = start_file(&corpus_file("hevc_720p_main10"), Arc::clone(&store));
+    f.wait_first_frame().unwrap();
+    assert!(!f.is_finished(), "indexation déjà finie : test sans objet");
+    store.discard();
+    let t0 = Instant::now();
+    let r = f.join();
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert!(
+        matches!(r, Err(IndexError::Store(StoreError::Discarded))),
+        "{r:?}"
+    );
+    assert!(!f.index().progress().complete);
+    // Base déjà supprimée : l'ouverture échoue sur cette erreur, que `join` rend aussi.
+    let path = corpus_file("h264_720p_closed");
+    let gone = temp_store(StoreOptions::default());
+    gone.discard();
+    let mut f = start_file(&path, Arc::clone(&gone));
+    let r = f.wait_first_frame();
+    assert!(
+        matches!(r, Err(OpenError::Store(StoreError::Discarded))),
+        "{r:?}"
+    );
+    let r = f.join();
+    assert!(
+        matches!(r, Err(IndexError::Store(StoreError::Discarded))),
+        "{r:?}"
+    );
+    for r in [
+        TsAuSource::open_in(&path, Arc::clone(&gone)).map(drop),
+        TsAuSource::open_progressive_in(&path, gone).map(drop),
+    ] {
+        assert!(
+            matches!(r, Err(OpenError::Store(StoreError::Discarded))),
+            "{r:?}"
+        );
+    }
+}
+
+/// `VmHWM` du processus, en octets.
+fn vm_hwm() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+    let kib: u64 = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse().ok())
+        .unwrap();
+    kib * 1024
+}
+
+/// Review Focus 4 : un flot de messages (un par paquet) va en base par lots bornés ; la mémoire
+/// n'en dépend pas. 200 000 paquets vidéo dont le compteur saute de 2 : 199 999 ruptures (le 1er
+/// paquet n'a pas de prédécesseur, C11).
+#[test]
+fn message_flood_keeps_memory_bounded() {
+    use std::io::Write;
+    const PID: u16 = 0x100;
+    const PACKETS: u64 = 200_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("flood.ts");
+    {
+        let mut w = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+        for p in psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0) {
+            w.write_all(&p).unwrap();
+        }
+        for p in psi_packets(0x1000, &pmt(1, 0, PID, &[], &[(0x1B, PID, &[])]), 0) {
+            w.write_all(&p).unwrap();
+        }
+        for i in 0..PACKETS {
+            let raw = packet(PID, false, ((i * 2) & 0x0F) as u8, None, &[0xFF; 184]);
+            w.write_all(&raw).unwrap();
+        }
+    }
+    let before = vm_hwm();
+    let store = temp_store(StoreOptions {
+        mute_after: None,
+        ..StoreOptions::default()
+    });
+    let mut f = start_file(&path, Arc::clone(&store));
+    f.join().unwrap();
+    let after = vm_hwm();
+    let filter = MessageFilter {
+        ids: vec!["ts-cc-gap".to_owned()],
+        ..MessageFilter::default()
+    };
+    let groups = store.message_groups(&filter).unwrap();
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    assert_eq!(
+        (groups[0].pid, groups[0].stored, groups[0].total),
+        (Some(PID), 199_999, 199_999)
+    );
+    let last = store.messages(&filter, PageFrom::End, 1).unwrap();
+    assert_eq!(last[0].offset, Some((PACKETS + 1) * 188));
+    eprintln!(
+        "flot de messages : VmHWM {} → {} Mio (+{} Mio)",
+        before >> 20,
+        after >> 20,
+        (after - before) >> 20
+    );
+    assert!(after - before < 64 << 20, "{} Mio", (after - before) >> 20);
 }

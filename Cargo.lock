@@ -621,6 +621,7 @@ name = "ma-ffmpeg"
 version = "0.1.0"
 dependencies = [
  "ma-decode",
+ "ma-store",
  "ma-testkit",
  "ma-trace",
  "ma-ts",
@@ -685,10 +686,12 @@ dependencies = [
  "ma-decode",
  "ma-es",
  "ma-io",
+ "ma-store",
  "ma-testkit",
  "ma-trace",
  "ma-ts",
  "proptest",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "thiserror",

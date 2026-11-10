@@ -28,66 +28,24 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::time::Duration;
 
-use ma_core::{AuSource, Codec, FrameEntry, Message, MessageSink};
-use ma_io::{BlockCache, CacheConfig, FileSource, IoError, IoStats, ReadAt};
+use ma_core::{AuSource, Codec, FrameEntry};
+use ma_io::{BlockCache, FileSource, IoError, IoStats, ReadAt};
+use ma_store::{Store, StoreError, StoreOptions, shared_workspace};
 
 use crate::es_read::read_es;
-use crate::index::{
-    AuInfo, IndexError, IndexHandle, IndexOptions, TsIndex, index, spawn_index_then,
-};
+use crate::file::{Direct, TsFile, index_error, published};
+use crate::index::{AuInfo, IndexHandle, TsIndex};
 use crate::packet::PacketFormat;
 use crate::scan::{OpenError, probe};
-use crate::tables::StreamKind;
 
 /// Lectures d'AU entre deux contrôles de l'identité du fichier (`check_unchanged` : `fstat` et
 /// `stat`, quelques microsecondes en local ; servis par le cache d'attributs en NFS). Une
 /// demande de navigation envoie de l'ordre d'un GOP d'AU : environ un contrôle par saut.
 pub const REVALIDATE_EVERY: u32 = 32;
-/// Attente entre deux consultations de l'index pendant `open_progressive`.
-const POLL: Duration = Duration::from_millis(1);
 const OUT_OF_INDEX: &str = "au-out-of-index";
-const CANCELLED: IoError = IoError::InvalidData("index-cancelled");
 /// Aucune troncature constatée.
 const NO_LIMIT: u64 = u64::MAX;
-
-/// Puits des messages d'indexation : aucun consommateur avant l'interface (M2b).
-struct Discard;
-
-impl MessageSink for Discard {
-    fn push(&mut self, _: Message) {}
-}
-
-/// Lecture directe de la source du cache (voir la documentation du module), comptée.
-struct Direct {
-    io: Arc<BlockCache<FileSource>>,
-    syscalls: AtomicU64,
-    bytes: AtomicU64,
-}
-
-impl Direct {
-    fn stats(&self) -> IoStats {
-        IoStats {
-            syscalls: self.syscalls.load(Ordering::Relaxed),
-            bytes_read: self.bytes.load(Ordering::Relaxed),
-            hits: 0,
-        }
-    }
-}
-
-impl ReadAt for Direct {
-    fn len(&self) -> u64 {
-        self.io.source().len()
-    }
-
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
-        self.syscalls.fetch_add(1, Ordering::Relaxed);
-        let n = self.io.source().read_at(offset, buf)?;
-        self.bytes.fetch_add(n as u64, Ordering::Relaxed);
-        Ok(n)
-    }
-}
 
 /// État du fichier vu par une source (voir « Revalidation » dans la documentation du module).
 #[derive(Default)]
@@ -98,7 +56,8 @@ struct Health {
     limit: AtomicU64,
 }
 
-/// Source d'AU d'un PID vidéo d'un fichier TS (voir la documentation du module).
+/// Source d'AU d'un PID vidéo d'un fichier TS (voir la documentation du module). Elle garde
+/// l'index, donc sa base de travail, vivant.
 pub struct TsAuSource {
     index: Arc<TsIndex>,
     pid: u16,
@@ -109,102 +68,28 @@ pub struct TsAuSource {
     health: Health,
 }
 
-/// Fichier ouvert : cache, lecteur direct de l'indexeur, index vide et offset de départ.
-struct Opened {
-    io: Arc<BlockCache<FileSource>>,
-    direct: Arc<Direct>,
-    index: Arc<TsIndex>,
-    start: u64,
-}
-
-fn open_file(path: &Path) -> Result<Opened, OpenError> {
-    let (file, format, start) = probe(path)?;
-    let cfg = CacheConfig::for_locality(file.locality());
-    let len = file.len();
-    let io = Arc::new(BlockCache::new(file, cfg));
-    let direct = Arc::new(Direct {
-        io: Arc::clone(&io),
-        syscalls: AtomicU64::new(0),
-        bytes: AtomicU64::new(0),
-    });
-    Ok(Opened {
-        io,
-        direct,
-        index: Arc::new(TsIndex::new(format, len)),
-        start,
-    })
-}
-
-/// PID vidéo indexés : ceux de la structure (programmes, puis ordre de la PMT), puis les autres
-/// dans l'ordre de leur apparition.
-fn candidates(index: &TsIndex) -> Vec<u16> {
-    let videos = index.videos();
-    let known = |pid: &u16| videos.iter().any(|v| v.0 == *pid);
-    let mut out: Vec<u16> = index
-        .structure()
-        .programs
-        .iter()
-        .flat_map(|p| &p.streams)
-        .filter(|s| s.analysed && matches!(s.kind, StreamKind::Video(Some(_))))
-        .map(|s| s.pid)
-        .filter(known)
-        .collect();
-    for (pid, _) in videos {
-        if !out.contains(&pid) {
-            out.push(pid);
-        }
-    }
-    out
-}
-
-fn published(index: &TsIndex, pid: u16) -> u32 {
-    index
-        .with_video(pid, crate::VideoIndex::published)
-        .unwrap_or(0)
-}
-
-/// STRUCT.TREE.06 : 1re vidéo (ordre de [`candidates`]) qui a des images, sinon la 1re tout court.
-fn select(index: &TsIndex) -> Option<u16> {
-    let all = candidates(index);
-    all.iter()
-        .copied()
-        .find(|&pid| published(index, pid) > 0)
-        .or_else(|| all.first().copied())
-}
-
-fn index_error(e: IndexError) -> OpenError {
-    match e {
-        IndexError::Io(e) => OpenError::Io(e),
-        IndexError::Cancelled => OpenError::Io(CANCELLED),
-    }
+/// Base neuve dans l'espace de travail partagé de l'application (`shared_workspace`).
+fn shared_store() -> Result<Arc<Store>, OpenError> {
+    Ok(shared_workspace()?.create_store(StoreOptions::default())?)
 }
 
 impl TsAuSource {
     /// Ouvre `path`, l'indexe entièrement et choisit la 1re vidéo analysée, dans l'ordre des
-    /// programmes puis de la PMT (STRUCT.TREE.06).
+    /// programmes puis de la PMT (STRUCT.TREE.06). La base de travail est créée dans
+    /// l'espace partagé (`ma_store::shared_workspace`) et supprimée avec la source.
     ///
     /// # Errors
     /// Celles de [`probe`] ; `Io` si la lecture échoue ou si le fichier change pendant
-    /// l'indexation ; `NoVideo` sans flux vidéo indexé.
+    /// l'indexation ; `NoVideo` sans flux vidéo indexé ; `Store` si la base ne peut être créée.
     pub fn open(path: &Path) -> Result<TsAuSource, OpenError> {
-        let o = open_file(path)?;
-        index(
-            &*o.direct,
-            o.start,
-            &o.index,
-            &IndexOptions::default(),
-            &mut Discard,
-            &AtomicBool::new(false),
-        )
-        .map_err(index_error)?;
-        o.io.source().check_unchanged()?;
-        let pid = select(&o.index).ok_or(OpenError::NoVideo)?;
-        Self::build(o.index, o.io, pid, Some(o.direct)).ok_or(OpenError::NoVideo)
+        let (file, format, start) = probe(path)?;
+        Self::open_probed(TsFile::start(file, format, start, shared_store()?))
     }
 
     /// Ouvre `path` et l'indexe en tâche de fond. Rend la main dès que la 1re vidéo de la PMT a
     /// une image publiée, ou à la fin de l'indexation ; `len()` croît ensuite au fil des
     /// publications. L'abandon du handle annule l'indexation (l'index partiel reste valable).
+    /// Base de travail dans l'espace partagé, comme [`TsAuSource::open`].
     ///
     /// L'indexeur ne revalide pas le fichier pendant l'indexation (une lecture courte donne
     /// `Truncated`) ; comme `open`, il contrôle son identité à la fin, avant de publier l'index
@@ -213,48 +98,45 @@ impl TsAuSource {
     /// n'est jamais `complete`.
     ///
     /// # Errors
-    /// Celles de [`probe`] ; `Io` si l'indexation a déjà échoué, ou échoue avant toute image ;
-    /// `NoVideo` si elle se termine sans flux vidéo.
+    /// Celles de [`probe`] ; `Io` ou `Store` si l'indexation a déjà échoué, ou échoue avant toute
+    /// image ; `NoVideo` si elle se termine sans flux vidéo.
     pub fn open_progressive(path: &Path) -> Result<(TsAuSource, IndexHandle), OpenError> {
-        let o = open_file(path)?;
-        // Comme `open` : identité du fichier contrôlée en fin d'indexation (erreur de `join`).
-        let io = Arc::clone(&o.io);
-        let handle = spawn_index_then(
-            Arc::clone(&o.direct) as Arc<dyn ReadAt>,
-            o.start,
-            Arc::clone(&o.index),
-            IndexOptions::default(),
-            Box::new(Discard),
-            Box::new(move || io.source().check_unchanged()),
-        );
-        let pid = loop {
-            // Fil fini sans index complet : l'indexation (ou le contrôle de fin) a échoué. Lu
-            // dans cet ordre : un fil fini a déjà publié son état final.
-            let finished = handle.is_finished();
-            let complete = o.index.progress().complete;
-            if finished && !complete {
-                return Err(match handle.join() {
-                    Err(e) => index_error(e),
-                    Ok(()) => OpenError::NoVideo,
-                });
-            }
-            let first = candidates(&o.index).first().copied();
-            if let Some(pid) = first.filter(|&p| published(&o.index, p) > 0) {
-                break pid;
-            }
-            if complete || finished {
-                if let Some(pid) = select(&o.index) {
-                    break pid;
-                }
-                return Err(match handle.join() {
-                    Err(e) => index_error(e),
-                    Ok(()) => OpenError::NoVideo,
-                });
-            }
-            std::thread::sleep(POLL);
-        };
-        let src = Self::build(o.index, o.io, pid, Some(o.direct)).ok_or(OpenError::NoVideo)?;
-        Ok((src, handle))
+        let (file, format, start) = probe(path)?;
+        Self::progressive_probed(TsFile::start(file, format, start, shared_store()?))
+    }
+
+    /// [`TsAuSource::open`] avec la base `store` (fournie par l'appelant).
+    ///
+    /// # Errors
+    /// Celles de [`TsAuSource::open`].
+    pub fn open_in(path: &Path, store: Arc<Store>) -> Result<TsAuSource, OpenError> {
+        let (file, format, start) = probe(path)?;
+        Self::open_probed(TsFile::start(file, format, start, store))
+    }
+
+    /// [`TsAuSource::open_progressive`] avec la base `store` (fournie par l'appelant).
+    ///
+    /// # Errors
+    /// Celles de [`TsAuSource::open_progressive`].
+    pub fn open_progressive_in(
+        path: &Path,
+        store: Arc<Store>,
+    ) -> Result<(TsAuSource, IndexHandle), OpenError> {
+        let (file, format, start) = probe(path)?;
+        Self::progressive_probed(TsFile::start(file, format, start, store))
+    }
+
+    /// C13 : `TsFile::start`, puis attente de la 1re image, puis source.
+    fn progressive_probed(file: TsFile) -> Result<(TsAuSource, IndexHandle), OpenError> {
+        let pid = file.wait_first_frame()?;
+        file.into_parts(pid).ok_or(OpenError::NoVideo)
+    }
+
+    /// C13 : ouverture progressive, puis attente de la fin de l'indexation.
+    fn open_probed(file: TsFile) -> Result<TsAuSource, OpenError> {
+        let (src, handle) = Self::progressive_probed(file)?;
+        handle.join().map_err(index_error)?;
+        Ok(src)
     }
 
     /// Source du PID vidéo `pid` d'un index déjà construit (autre vidéo du même fichier), lue
@@ -268,7 +150,7 @@ impl TsAuSource {
         Self::build(index, io, pid, None)
     }
 
-    fn build(
+    pub(crate) fn build(
         index: Arc<TsIndex>,
         io: Arc<BlockCache<FileSource>>,
         pid: u16,
@@ -299,12 +181,14 @@ impl TsAuSource {
         self.pid
     }
 
-    /// Positions, horodatages et drapeaux de l'entrée `decode_idx` (publiée).
-    #[must_use]
-    pub fn au_info(&self, decode_idx: u32) -> Option<AuInfo> {
-        self.index
-            .with_video(self.pid, |v| v.au(decode_idx))
-            .flatten()
+    /// Positions, horodatages et drapeaux de l'entrée `decode_idx` ; `Ok(None)` si elle n'est
+    /// pas publiée. Détail lu dans la traîne en mémoire tant qu'il n'est pas validé, sinon en
+    /// base, sans jamais attendre l'écrivain ([`TsIndex::au`]).
+    ///
+    /// # Errors
+    /// Celles de la lecture en base (`Discarded`, `Sqlite`, `BadRowLength`).
+    pub fn au_info(&self, decode_idx: u32) -> Result<Option<AuInfo>, StoreError> {
+        self.index.au(self.pid, decode_idx)
     }
 
     /// Lectures de la navigation (cache de blocs partagé).
@@ -313,7 +197,7 @@ impl TsAuSource {
         self.io.stats()
     }
 
-    /// Lectures directes de l'indexeur lancé par `open` ou `open_progressive` (zéro pour
+    /// Lectures directes de l'indexeur lancé par `open*` ou `TsFile::source` (zéro pour
     /// `for_video`).
     #[must_use]
     pub fn indexer_io_stats(&self) -> IoStats {
@@ -361,6 +245,7 @@ impl TsAuSource {
     fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), IoError> {
         let au = self
             .au_info(decode_idx)
+            .map_err(|e| IoError::Os(io::Error::other(e)))?
             .ok_or(IoError::InvalidData(OUT_OF_INDEX))?;
         if self.health.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY
             == REVALIDATE_EVERY - 1

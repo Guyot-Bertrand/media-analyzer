@@ -14,6 +14,7 @@ libfuzzer-sys = "0.4"
 ma-core = { path = "../crates/ma-core" }
 ma-es = { path = "../crates/ma-es" }
 ma-io = { path = "../crates/ma-io", features = ["testing"] }
+ma-store = { path = "../crates/ma-store" }
 ma-ts = { path = "../crates/ma-ts" }
 
 # Hors du workspace racine (D5) : nightly et sanitizers.

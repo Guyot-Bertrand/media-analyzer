@@ -271,6 +271,10 @@ pub enum OpenError {
     NoVideo,
     #[error(transparent)]
     Io(#[from] IoError),
+    /// Base de travail indisponible (dossier de travail, création, suppression pendant
+    /// l'ouverture).
+    #[error(transparent)]
+    Store(#[from] ma_store::StoreError),
 }
 
 /// Ouvre `path` et détecte le format dans le premier Mio. Renvoie la source, le format et
@@ -639,6 +643,11 @@ mod tests {
             assert!(!e.to_string().is_empty());
         }
         assert!(!OpenError::Io(IoError::Modified).to_string().is_empty());
+        assert!(
+            !OpenError::Store(ma_store::StoreError::Discarded)
+                .to_string()
+                .is_empty()
+        );
     }
 
     proptest! {

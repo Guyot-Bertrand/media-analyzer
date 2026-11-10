@@ -53,9 +53,14 @@ pub fn quiet_ffmpeg() {
     unsafe { rsmpeg::ffi::av_log_set_level(rsmpeg::ffi::AV_LOG_QUIET) };
 }
 
+/// Source d'un fichier du corpus, sur une base dans un espace de travail temporaire (supprimé
+/// avec la source : aucun verrou laissé dans l'espace partagé par les processus de test).
 pub fn source(name: &str) -> Arc<TsAuSource> {
     quiet_ffmpeg();
-    Arc::new(TsAuSource::open(&corpus_file(name)).unwrap())
+    let store = Arc::new(ma_store::Workspace::temporary().unwrap())
+        .create_store(ma_store::StoreOptions::default())
+        .unwrap();
+    Arc::new(TsAuSource::open_in(&corpus_file(name), store).unwrap())
 }
 
 pub fn navigator(src: Arc<dyn AuSource>, pref: ModePref) -> Navigator {

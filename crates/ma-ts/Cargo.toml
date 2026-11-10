@@ -17,6 +17,7 @@ testutil = []
 ma-core = { path = "../ma-core" }
 ma-es = { path = "../ma-es" }
 ma-io = { path = "../ma-io" }
+ma-store = { path = "../ma-store" }
 thiserror = "2"
 
 [dev-dependencies]
@@ -28,4 +29,6 @@ ma-decode = { path = "../ma-decode", features = ["fake"] }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
 proptest = "1"
+# Erreurs SQLite des tests de copie d'erreur (même version que `ma-store`).
+rusqlite = "0.41.1"
 tempfile = "3"

@@ -244,6 +244,7 @@ fn check_framemd5(path: &Path, count: u32) {
         let pts = src
             .au_info(src.decode_idx_of(pres).unwrap())
             .unwrap()
+            .unwrap()
             .pts_raw;
         let frame = match nav.frame(pres, whole(full), &never) {
             Ok(f) => f,

@@ -48,7 +48,7 @@ struct Run {
 }
 
 fn run_on(src: &dyn ReadAt, format: PacketFormat, start: u64, opts: &IndexOptions) -> Run {
-    let index = Arc::new(TsIndex::new(format, src.len()));
+    let index = Arc::new(TsIndex::for_test(format, src.len()));
     let mut sink = VecSink::default();
     let result = index_into(src, start, &index, opts, &mut sink);
     Run {
@@ -90,12 +90,15 @@ type Entries = Vec<(FrameEntry, AuInfo)>;
 
 /// Entrées publiées d'une vidéo, en ordre de décodage.
 fn entries(idx: &TsIndex, pid: u16) -> Entries {
-    idx.with_video(pid, |v| {
-        (0..v.published())
-            .map(|d| (v.entry(d).unwrap(), v.au(d).unwrap()))
-            .collect()
-    })
-    .unwrap_or_default()
+    let n = idx
+        .with_video(pid, ma_ts::VideoIndex::published)
+        .unwrap_or(0);
+    (0..n)
+        .map(|d| {
+            let e = idx.with_video(pid, |v| v.entry(d)).flatten().unwrap();
+            (e, idx.au(pid, d).unwrap().unwrap())
+        })
+        .collect()
 }
 
 /// PTS du flux (`pts_raw`, comparables à ceux de `ffprobe`) en ordre de présentation (vérifie
@@ -232,7 +235,7 @@ impl ReadAt for Snapshotting {
 
 /// Indexe `l` par blocs de `chunk_size`, publication à chaque bloc ; rend les relevés.
 fn snapshots(l: &Loaded, chunk_size: usize) -> (Vec<Entries>, Run) {
-    let index = Arc::new(TsIndex::new(l.format, l.data.len() as u64));
+    let index = Arc::new(TsIndex::for_test(l.format, l.data.len() as u64));
     let src = Snapshotting {
         inner: MemSource::new(l.data.clone()),
         index: index.clone(),
@@ -405,12 +408,18 @@ fn pts_wrap_keeps_presentation_order() {
     assert!(pts[0] < WRAP && *pts.last().unwrap() > WRAP, "{pts:?}");
 }
 
+/// PCR déroulés, écrits en base puis relus (M2a : `pcr_samples_are_unwrapped`).
 #[test]
-fn pcr_samples_are_unwrapped() {
+fn pcrs_are_read_back_from_the_store() {
     let run = run_full(&load("h264_720p_pts_wrap"));
     let s = run.index.structure();
     let pcr_pid = s.programs[0].pcr_pid.unwrap();
-    let pcrs = run.index.pcrs(pcr_pid);
+    let pcrs = run.index.pcrs(pcr_pid).unwrap();
+    let rows = run.index.store().pcrs(pcr_pid, 0, u64::MAX).unwrap();
+    assert_eq!(rows.len(), pcrs.len());
+    assert!(rows.iter().zip(&pcrs).all(|(r, p)| r.pid == pcr_pid
+        && (r.packet_index, r.offset, r.pcr, r.discontinuity)
+            == (p.packet_index, p.offset, p.pcr, p.discontinuity)));
     assert!(pcrs.len() > 50, "{}", pcrs.len());
     assert!(pcrs.windows(2).all(|w| w[0].pcr < w[1].pcr
         && w[0].offset < w[1].offset
@@ -569,7 +578,7 @@ fn cancel_stops_within_500ms() {
         MemSource::new(l.data.clone()),
         Duration::from_millis(5),
     ));
-    let out = Arc::new(TsIndex::new(l.format, l.data.len() as u64));
+    let out = Arc::new(TsIndex::for_test(l.format, l.data.len() as u64));
     let opts = IndexOptions {
         chunk_size: 64 << 10,
         ..IndexOptions::default()
@@ -599,7 +608,7 @@ fn cancel_stops_within_500ms() {
 fn spawned_index_completes_and_drop_cancels() {
     let l = load("h264_720p_nob");
     let src: Arc<dyn ReadAt> = Arc::new(MemSource::new(l.data.clone()));
-    let out = Arc::new(TsIndex::new(l.format, l.data.len() as u64));
+    let out = Arc::new(TsIndex::for_test(l.format, l.data.len() as u64));
     let h = spawn_index(
         src.clone(),
         l.start,
@@ -616,7 +625,7 @@ fn spawned_index_completes_and_drop_cancels() {
         MemSource::new(l.data.clone()),
         Duration::from_millis(20),
     ));
-    let out = Arc::new(TsIndex::new(l.format, l.data.len() as u64));
+    let out = Arc::new(TsIndex::for_test(l.format, l.data.len() as u64));
     let opts = IndexOptions {
         chunk_size: 16 << 10,
         ..IndexOptions::default()
@@ -654,7 +663,7 @@ fn indexing_uhd_big_memory_under_200_mib() {
     };
     let before = vm_hwm();
     let (src, format, start) = probe(&path).unwrap();
-    let out = TsIndex::new(format, src.len());
+    let out = TsIndex::for_test(format, src.len());
     let t0 = Instant::now();
     index_into(
         &src,
@@ -711,7 +720,7 @@ fn au_ranges_reread_the_es() {
     ] {
         let path = corpus_file(name);
         let (src, format, start) = probe(&path).unwrap();
-        let out = TsIndex::new(format, src.len());
+        let out = TsIndex::for_test(format, src.len());
         index_into(
             &src,
             start,
@@ -793,4 +802,96 @@ fn rare_publication_never_forces_on_uhd_big() {
     let rare = rare_publication(&src, format, start, "uhd_big");
     assert!(rare[0].len() >= 62_000);
     assert!(rare == default_publication(&src, format, start), "uhd_big");
+}
+
+/// Spec M2b §10.1 : table compacte en mémoire, au plus 16 octets par image (le détail est en
+/// base, la traîne libérée après le `flush` final).
+#[test]
+fn video_index_heap_is_compact() {
+    let Some(path) = corpus_file_if_present("uhd_big") else {
+        eprintln!("uhd_big absent : test non exécuté (cargo xtask corpus gen --big)");
+        return;
+    };
+    let (src, format, start) = probe(&path).unwrap();
+    let out = TsIndex::for_test(format, src.len());
+    index_into(
+        &src,
+        start,
+        &out,
+        &IndexOptions::default(),
+        &mut VecSink::default(),
+    )
+    .unwrap();
+    let pid = main_video(&out);
+    let (heap, pending, n) = out
+        .with_video(pid, |v| (v.heap_bytes(), v.pending_bytes(), v.published()))
+        .unwrap();
+    eprintln!(
+        "uhd_big : {n} images, {heap} octets ({} o/image)",
+        heap / n as usize
+    );
+    assert!(n > 0 && heap / n as usize <= 16, "{heap} / {n}");
+    assert_eq!(pending, 0);
+}
+
+/// Après le `flush` final, chaque piste vidéo est validée en entier : aucun trou (sinon la
+/// traîne ne serait jamais libérée), aucune traîne en mémoire.
+#[test]
+fn final_flush_leaves_no_gap_and_no_tail() {
+    for name in ["mpts_3prog", "h264_720p_closed", "hevc_720p_open_gop"] {
+        let run = run_full(&load(name));
+        let store = run.index.store();
+        for (pid, _) in run.index.videos() {
+            let (n, pending) = run
+                .index
+                .with_video(pid, |v| (v.published(), v.pending_bytes()))
+                .unwrap();
+            assert!(n > 0, "{name} {pid:#x}");
+            assert_eq!(store.frame_gaps(pid), 0, "{name} {pid:#x}");
+            assert_eq!(store.committed_frames(pid), n, "{name} {pid:#x}");
+            assert_eq!(pending, 0, "{name} {pid:#x}");
+        }
+    }
+}
+
+/// Mémoire bornée sur un MPTS long (`mpts_long`, 1 h, 6 programmes) : table compacte d'au plus
+/// 16 octets par image pour chaque vidéo, aucune traîne ni aucun trou après la fin (six pistes
+/// dont les lots se croisent dans la file d'écriture), et une mémoire du processus qui ne garde
+/// ni le détail ni les PCR (M2a : ~80 Mio pour 1 h de ce MPTS).
+#[test]
+fn mpts_long_memory_is_bounded() {
+    let Some(path) = corpus_file_if_present("mpts_long") else {
+        eprintln!("mpts_long absent : test non exécuté (cargo xtask corpus gen --big)");
+        return;
+    };
+    let before = vm_hwm();
+    let (src, format, start) = probe(&path).unwrap();
+    let out = TsIndex::for_test(format, src.len());
+    index_into(
+        &src,
+        start,
+        &out,
+        &IndexOptions::default(),
+        &mut VecSink::default(),
+    )
+    .unwrap();
+    let after = vm_hwm();
+    let videos = out.videos();
+    assert_eq!(videos.len(), 6, "{videos:?}");
+    for (pid, _) in videos {
+        let (n, heap, pending) = out
+            .with_video(pid, |v| (v.published(), v.heap_bytes(), v.pending_bytes()))
+            .unwrap();
+        assert!(n >= 89_000, "{pid:#x} : {n} images");
+        assert!(heap / n as usize <= 16, "{pid:#x} : {heap} / {n}");
+        assert_eq!((pending, out.store().frame_gaps(pid)), (0, 0), "{pid:#x}");
+        assert_eq!(out.store().committed_frames(pid), n, "{pid:#x}");
+    }
+    eprintln!(
+        "mpts_long : VmHWM {} → {} Mio (+{} Mio)",
+        before >> 20,
+        after >> 20,
+        (after - before) >> 20
+    );
+    assert!(after - before < 64 << 20, "+{} Mio", (after - before) >> 20);
 }
