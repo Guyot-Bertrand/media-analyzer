@@ -1017,6 +1017,17 @@ fn other_t35_payload_is_not_captions() {
     // SEI suffixe HEVC (NAL 40) : hors règle.
     assert!(!hevc_captions(40, &ga94()));
     assert!(!mpeg2_captions(b"GA94\x06\x00"));
+    // `cc_data` vide : sans `process_cc_data_flag`, sans `cc_count`, ou absent.
+    assert!(!mpeg2_captions(b"GA94\x03"));
+    assert!(!mpeg2_captions(b"GA94\x03\x02\xFF"));
+    assert!(!mpeg2_captions(b"GA94\x03\x40\xFF"));
+    for cc in [&[][..], &[0x02, 0xFF], &[0x40, 0xFF]] {
+        let mut p = vec![0xB5, 0x00, 0x31];
+        p.extend(b"GA94\x03");
+        p.extend(cc);
+        assert!(!h264_captions(&p), "{p:x?}");
+        assert!(!hevc_captions(39, &p), "{p:x?}");
+    }
     assert!(!mpeg2_captions(b"DTG1\x03"));
     assert!(!mpeg2_captions(b"GA9"));
 }

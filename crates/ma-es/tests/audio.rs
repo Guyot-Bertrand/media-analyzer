@@ -538,6 +538,17 @@ fn latm_rate_is_unknown_until_config() {
             1024,
             24_000,
         ),
+        // ER AAC-LD (AOT 23) : 512 échantillons, 480 avec frameLengthFlag.
+        (Latm { aot: 23, ..LC_48K }, 512, 48_000),
+        (
+            Latm {
+                aot: 23,
+                frame_length_flag: true,
+                ..LC_48K
+            },
+            480,
+            48_000,
+        ),
         // AOT 36 (échappement) : hors GASpecificConfig ⇒ inconnue.
         (Latm { aot: 36, ..LC_48K }, 0, 0),
         // audioMuxVersion 1 ⇒ inconnue.
@@ -592,6 +603,132 @@ fn eac3_dependent_substream_is_merged() {
     assert_eq!(run(AudioCodec::Ac3, &e).0.len(), 2);
 }
 
+/// Groupe E-AC-3 : indépendante de 384 octets (1536 échantillons) et dépendante de 200 octets.
+fn eac3_group() -> (Vec<u8>, Vec<u8>) {
+    (eac3(0, 0, 191, 0, 3), eac3(1, 0, 99, 0, 3))
+}
+
+fn eac3_run(parts: &[&[u8]]) -> (Vec<AudioFrame>, u64) {
+    let mut a = audio_framer(AudioCodec::Eac3);
+    let mut out = Vec::new();
+    for (k, p) in parts.iter().enumerate() {
+        if k > 0 {
+            a.gap();
+        }
+        a.push(p, &mut out);
+    }
+    a.finish(&mut out);
+    (out, a.take_skipped())
+}
+
+fn total_samples(frames: &[AudioFrame]) -> u32 {
+    frames.iter().map(|f| f.samples).sum()
+}
+
+#[test]
+fn eac3_gaps_keep_the_duration() {
+    let (i, d) = eac3_group();
+    let g = [i.clone(), d.clone()].concat();
+    let bad = |start, end, samples| AudioFrame {
+        damaged: true,
+        ..frame(start, end, samples, 48_000)
+    };
+    // Indépendante touchée : la dépendante qui suit est fusionnée dans la trame abîmée.
+    let (out, skipped) = eac3_run(&[
+        &[g.clone(), i[..100].to_vec()].concat(),
+        &[i[300..].to_vec(), d.clone(), g.clone(), g.clone()].concat(),
+    ]);
+    assert_eq!(
+        out,
+        vec![
+            frame(0, 584, 1536, 48_000),
+            bad(584, 968, 1536),
+            frame(968, 1552, 1536, 48_000),
+            frame(1552, 2136, 1536, 48_000),
+        ]
+    );
+    assert_eq!((total_samples(&out), skipped), (4 * 1536, 0));
+    // Dépendante touchée : la trame fusionnée est abîmée.
+    let (out, skipped) = eac3_run(&[
+        &[g.clone(), i.clone(), d[..50].to_vec()].concat(),
+        &[d[150..].to_vec(), g.clone(), g.clone()].concat(),
+    ]);
+    assert_eq!(
+        out,
+        vec![
+            frame(0, 584, 1536, 48_000),
+            bad(584, 1068, 1536),
+            frame(1068, 1652, 1536, 48_000),
+            frame(1652, 2236, 1536, 48_000),
+        ]
+    );
+    assert_eq!((total_samples(&out), skipped), (4 * 1536, 0));
+    // Dépendante perdue entière, trou juste après l'indépendante : la trame est abîmée.
+    let (out, _) = eac3_run(&[
+        &[g.clone(), i.clone()].concat(),
+        &[g.clone(), g.clone()].concat(),
+    ]);
+    assert_eq!(
+        out,
+        vec![
+            frame(0, 584, 1536, 48_000),
+            bad(584, 968, 1536),
+            frame(968, 1552, 1536, 48_000),
+            frame(1552, 2136, 1536, 48_000),
+        ]
+    );
+    // Flux qui commence par une dépendante : orpheline, sans durée, abîmée.
+    let (out, skipped) = eac3_run(&[&[d.clone(), g.clone(), g.clone()].concat()]);
+    assert_eq!(
+        out,
+        vec![
+            bad(0, 200, 0),
+            frame(200, 784, 1536, 48_000),
+            frame(784, 1368, 1536, 48_000),
+        ]
+    );
+    assert_eq!((total_samples(&out), skipped), (2 * 1536, 0));
+    // Trou au milieu d'une indépendante, puis deux dépendantes : une seule trame abîmée.
+    let (out, _) = eac3_run(&[
+        &[g.clone(), i[..100].to_vec()].concat(),
+        &[
+            i[300..].to_vec(),
+            d.clone(),
+            d.clone(),
+            g.clone(),
+            g.clone(),
+        ]
+        .concat(),
+    ]);
+    assert_eq!(out.len(), 4);
+    assert_eq!(out[1], bad(584, 1168, 1536));
+    assert_eq!(total_samples(&out), 4 * 1536);
+}
+
+#[test]
+fn successor_must_have_a_valid_length() {
+    // Successeur E-AC-3 de 2 octets (frmsiz 0, plus court que son en-tête) : refusé ; la 1re
+    // trame n'est donc pas verrouillée sur lui.
+    let (i, _) = eac3_group();
+    let data = [i.clone(), eac3_short()].concat();
+    let (out, skipped) = run(AudioCodec::Eac3, &data);
+    assert_eq!(out, vec![]);
+    assert_eq!(skipped, data.len() as u64);
+    // MPEG audio : emphasis 2 (réservée) refusée.
+    let mut f = mp2();
+    f[3] |= 2;
+    let data = [f.clone(), f].concat();
+    assert_eq!(run(AudioCodec::MpegAudio, &data), (vec![], 768));
+}
+
+/// En-tête E-AC-3 annonçant 2 octets, suivi de zéros.
+fn eac3_short() -> Vec<u8> {
+    let mut v = eac3(0, 0, 191, 0, 3);
+    v[2] &= 0xF8;
+    v[3] = 0;
+    v
+}
+
 #[test]
 fn ticks_for_samples_values() {
     assert_eq!(ticks_for_samples(1152, 48_000), Some(2160));
@@ -625,6 +762,10 @@ fn stream() -> impl Strategy<Value = (AudioCodec, Vec<u8>)> {
             let data = parts
                 .into_iter()
                 .flat_map(|p| match p {
+                    // E-AC-3 : une fois sur deux, une sous-trame dépendante suit l'indépendante.
+                    Ok(1) if c == AudioCodec::Eac3 => {
+                        [two[0].clone(), eac3(1, 0, 99, 0, 3)].concat()
+                    }
                     Ok(k) => two[k].clone(),
                     Err(g) => g,
                 })
