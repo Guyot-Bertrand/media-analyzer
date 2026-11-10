@@ -18,9 +18,11 @@ pub mod testutil;
 
 pub use es_read::read_es;
 pub use index::{
-    AuInfo, IndexError, IndexHandle, IndexOptions, PcrSample, Progress, TsIndex, VideoIndex, index,
+    AuInfo, IndexError, IndexHandle, IndexOptions, PcrSample, TsIndex, VideoIndex, index,
     spawn_index,
 };
+/// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
+pub use ma_core::Progress;
 pub use messages::MESSAGES;
 pub use packet::{
     AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, detect_format, parse_packet,

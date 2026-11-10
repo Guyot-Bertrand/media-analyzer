@@ -1,0 +1,267 @@
+//! PCR, pistes et unités : écriture par l'écrivain, requêtes sur la connexion « requêtes ».
+#![allow(clippy::assert_is_empty)]
+
+use std::sync::Arc;
+
+use ma_core::{AudioCodec, TimeKind, TrackKind, Unit, UnitKind};
+use ma_store::{MAX_UNIT_TICKS, PcrRow, Store, StoreOptions, TrackRow, Workspace};
+
+fn store() -> (Arc<Workspace>, Arc<Store>) {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w.create_store(StoreOptions::default()).unwrap();
+    (w, s)
+}
+
+fn frame(pid: u16, seq: u64, time: Option<i64>, seg: Option<u32>, seg_hint: u32) -> Unit {
+    Unit {
+        pid,
+        seq,
+        offset: seq * 188,
+        size: 768,
+        kind: UnitKind::AudioFrame,
+        time_kind: TimeKind::Pts,
+        pts33: Some(126_000 + seq * 2160),
+        duration: Some(2160),
+        time,
+        seg,
+        seg_hint,
+        damaged: false,
+    }
+}
+
+fn times(v: &[Unit]) -> Vec<i64> {
+    v.iter().map(|u| u.time.unwrap()).collect()
+}
+
+#[test]
+fn unit_queries_follow_the_rules() {
+    const PID: u16 = 0x101;
+    let (_w, s) = store();
+    // Trames toutes les 2160 de 0 à 21 600, durée 2160, segment 0.
+    let mut rows: Vec<Unit> = (0..=10u64)
+        .map(|i| frame(PID, i, Some(i64::try_from(i).unwrap() * 2160), Some(0), 0))
+        .collect();
+    // Trois unités non alignées (segment ambigu) d'indice 2.
+    rows.extend((11..14).map(|i| frame(PID, i, None, None, 2)));
+    // Une unité sans instant (pas de PTS) d'indice 2 : ni alignée, ni « non alignée ».
+    let mut none = frame(PID, 14, None, None, 2);
+    none.pts33 = None;
+    none.time_kind = TimeKind::None;
+    rows.push(none);
+    // Autre PID : jamais rendu.
+    rows.push(frame(0x102, 0, Some(4320), Some(0), 0));
+    s.put_units(rows.clone(), Some((1, 21_600))).unwrap();
+    s.flush().unwrap();
+
+    assert_eq!(
+        times(&s.units_overlapping(PID, 3000, 6600).unwrap()),
+        [2160, 4320, 6480]
+    );
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 0, 5000)
+            .unwrap()
+            .unwrap()
+            .time,
+        Some(4320)
+    );
+    assert_eq!(
+        s.last_unit_at_or_before(PID, 0, 4320)
+            .unwrap()
+            .unwrap()
+            .time,
+        Some(4320)
+    );
+    assert_eq!(s.last_unit_at_or_before(PID, 0, -1).unwrap(), None);
+    assert_eq!(s.last_unit_at_or_before(PID, 1, 5000).unwrap(), None);
+    assert_eq!(
+        times(&s.units_starting_in(PID, 4320, 6480).unwrap()),
+        [4320]
+    );
+    assert_eq!(s.unaligned_count(PID, 1..=3).unwrap(), 3);
+    assert_eq!(s.unaligned_count(PID, 2..=2).unwrap(), 3);
+    assert_eq!(s.unaligned_count(PID, 4..=5).unwrap(), 0);
+    assert_eq!(s.unaligned_count(0x102, 0..=5).unwrap(), 0);
+    // L'aller-retour garde tous les champs.
+    assert_eq!(
+        s.units_starting_in(PID, 0, 1).unwrap(),
+        vec![rows[0].clone()]
+    );
+    // Horizon validé par programme ; il ne recule jamais.
+    assert_eq!(s.unit_horizon(1), Some(21_600));
+    assert_eq!(s.unit_horizon(2), None);
+    s.put_units(Vec::new(), Some((1, 100))).unwrap();
+    s.put_units(Vec::new(), Some((2, 7))).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.unit_horizon(1), Some(21_600));
+    assert_eq!(s.unit_horizon(2), Some(7));
+}
+
+#[test]
+fn unit_fields_roundtrip() {
+    let (_w, s) = store();
+    let kinds = [UnitKind::AudioFrame, UnitKind::Pes, UnitKind::Section];
+    let tks = [
+        TimeKind::Pts,
+        TimeKind::Derived,
+        TimeKind::Arrival,
+        TimeKind::None,
+    ];
+    let rows: Vec<Unit> = (0..12u64)
+        .map(|i| Unit {
+            pid: 0x200,
+            seq: i,
+            offset: u64::from(u32::MAX) + i,
+            size: u32::MAX - u32::try_from(i).unwrap(),
+            kind: kinds[usize::try_from(i).unwrap() % 3],
+            time_kind: tks[usize::try_from(i).unwrap() % 4],
+            pts33: (i % 2 == 0).then_some((1 << 33) - 1 - i),
+            duration: (i % 3 != 0).then_some(1920),
+            time: Some(-1_000 + i64::try_from(i).unwrap() * 10),
+            seg: Some(u32::try_from(i).unwrap()),
+            seg_hint: u32::try_from(i).unwrap(),
+            damaged: i % 5 == 0,
+        })
+        .collect();
+    s.put_units(rows.clone(), None).unwrap();
+    s.flush().unwrap();
+    assert_eq!(
+        s.units_starting_in(0x200, i64::MIN, i64::MAX).unwrap(),
+        rows
+    );
+}
+
+#[test]
+fn overlap_counts_at_most_max_unit_ticks() {
+    let (_w, s) = store();
+    let mut long = frame(0x101, 0, Some(0), Some(0), 0);
+    long.duration = Some(10 * 90_000);
+    let mut point = frame(0x101, 1, Some(100_000), Some(0), 0);
+    point.duration = None;
+    s.put_units(vec![long, point], None).unwrap();
+    s.flush().unwrap();
+    // Durée au-delà de MAX_UNIT_TICKS : seuls MAX_UNIT_TICKS sont pris en compte.
+    assert_eq!(
+        times(
+            &s.units_overlapping(0x101, MAX_UNIT_TICKS - 1, 50_000)
+                .unwrap()
+        ),
+        [0]
+    );
+    assert!(
+        s.units_overlapping(0x101, MAX_UNIT_TICKS, 50_000)
+            .unwrap()
+            .is_empty()
+    );
+    // Unité sans durée : instantanée.
+    assert_eq!(
+        times(&s.units_overlapping(0x101, 99_999, 100_001).unwrap()),
+        [100_000]
+    );
+    assert!(
+        s.units_overlapping(0x101, 100_000, 100_001)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn pcrs_between_offsets() {
+    let (_w, s) = store();
+    let rows: Vec<PcrRow> = (0..10u64)
+        .map(|i| PcrRow {
+            pid: 0x100,
+            packet_index: i * 10,
+            offset: i * 1880,
+            pcr: -5 + i64::try_from(i).unwrap() * 27_000_000,
+            discontinuity: i == 4,
+        })
+        .chain([PcrRow {
+            pid: 0x200,
+            packet_index: 3,
+            offset: 564,
+            pcr: 1,
+            discontinuity: false,
+        }])
+        .collect();
+    s.put_pcrs(rows.clone()).unwrap();
+    s.flush().unwrap();
+    // Bornes incluses, ordre des offsets.
+    assert_eq!(s.pcrs(0x100, 1880, 5640).unwrap(), rows[1..=3].to_vec());
+    assert_eq!(s.pcrs(0x100, 1881, 5639).unwrap(), rows[2..3].to_vec());
+    assert_eq!(s.pcrs(0x100, 0, u64::MAX).unwrap(), rows[..10].to_vec());
+    assert_eq!(s.pcrs(0x200, 0, u64::MAX).unwrap(), rows[10..].to_vec());
+    assert!(s.pcrs(0x300, 0, u64::MAX).unwrap().is_empty());
+    assert_eq!(s.writer_stats().rows, 11);
+}
+
+#[test]
+fn tracks_roundtrip() {
+    let (_w, s) = store();
+    let kinds = [
+        TrackKind::Audio(None),
+        TrackKind::Audio(Some(AudioCodec::AacAdts)),
+        TrackKind::Audio(Some(AudioCodec::AacLatm)),
+        TrackKind::Audio(Some(AudioCodec::Ac3)),
+        TrackKind::Audio(Some(AudioCodec::Eac3)),
+        TrackKind::Audio(Some(AudioCodec::MpegAudio)),
+        TrackKind::Subtitles,
+        TrackKind::Teletext,
+        TrackKind::Scte35,
+        TrackKind::VideoOther,
+        TrackKind::Data,
+    ];
+    let units = [UnitKind::AudioFrame, UnitKind::Pes, UnitKind::Section];
+    let mut rows: Vec<TrackRow> = kinds
+        .iter()
+        .enumerate()
+        .map(|(i, &kind)| TrackRow {
+            pid: 0x1FFF - u16::try_from(i).unwrap(),
+            program: u16::try_from(i).unwrap() * 1000,
+            stream_type: u8::try_from(i).unwrap() * 20,
+            kind,
+            unit: units[i % 3],
+        })
+        .collect();
+    s.put_tracks(rows.clone()).unwrap();
+    s.flush().unwrap();
+    rows.sort_by_key(|r| r.pid);
+    assert_eq!(s.tracks().unwrap(), rows);
+    // Une piste réécrite (unité connue au 1er PUSI) remplace l'ancienne ligne.
+    let mut again = rows[0].clone();
+    again.unit = UnitKind::Section;
+    s.put_tracks(vec![again.clone()]).unwrap();
+    s.flush().unwrap();
+    let back = s.tracks().unwrap();
+    assert_eq!(back.len(), rows.len());
+    assert_eq!(back[0], again);
+}
+
+#[test]
+fn large_unit_and_pcr_batches_are_split() {
+    let (_w, s) = store();
+    let n = ma_store::MAX_BATCH_ROWS as u64 * 2 + 3;
+    let units: Vec<Unit> = (0..n)
+        .map(|i| frame(0x101, i, Some(i64::try_from(i).unwrap()), Some(0), 0))
+        .collect();
+    s.put_units(units, Some((5, 99))).unwrap();
+    let pcrs: Vec<PcrRow> = (0..n)
+        .map(|i| PcrRow {
+            pid: 0x100,
+            packet_index: i,
+            offset: i * 188,
+            pcr: i64::try_from(i).unwrap(),
+            discontinuity: false,
+        })
+        .collect();
+    s.put_pcrs(pcrs).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.unit_horizon(5), Some(99));
+    assert_eq!(
+        s.units_starting_in(0x101, 0, i64::MAX).unwrap().len() as u64,
+        n
+    );
+    assert_eq!(s.pcrs(0x100, 0, u64::MAX).unwrap().len() as u64, n);
+    let st = s.writer_stats();
+    assert_eq!(st.rows, 2 * n);
+    assert!(st.max_queue >= 1);
+}

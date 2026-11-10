@@ -644,6 +644,7 @@ dependencies = [
  "ma-core",
  "ma-testkit",
  "ma-trace",
+ "proptest",
  "rusqlite",
  "rustix",
  "tempfile",
