@@ -2,16 +2,18 @@
 
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, DirBuilder, File, TryLockError};
 use std::hash::{BuildHasher, Hasher};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use ma_core::{Family, Message, Param, Severity};
 
 use crate::error::StoreError;
-use crate::messages::WORKDIR_REMOTE;
+use crate::messages::{WORKDIR_REMOTE, WORKDIR_UNSAFE};
 use crate::store::{Store, StoreOptions};
 
 /// Variable d'environnement qui fixe le dossier de travail.
@@ -98,6 +100,9 @@ pub struct CleanupReport {
     pub removed: Vec<PathBuf>,
     /// Instances vivantes rencontrées (leurs fichiers sont conservés).
     pub kept_live: usize,
+    /// Suppressions ou verrous en échec (jamais avalés) : ces fichiers seront retentés au
+    /// prochain démarrage.
+    pub failed: Vec<PathBuf>,
     /// Messages du moteur produits à l'ouverture (ex. `store-workdir-remote`).
     pub messages: Vec<Message>,
 }
@@ -111,6 +116,8 @@ pub struct Workspace {
     /// Tient le verrou ; fermé avec le processus.
     lock: File,
     next_db: AtomicU32,
+    /// Messages produits à l'ouverture (ex. `store-workdir-remote`).
+    startup_messages: Vec<Message>,
     /// Dossier créé par [`Workspace::temporary`], supprimé au `Drop`.
     owned_dir: bool,
 }
@@ -135,6 +142,7 @@ fn create_lock(dir: &Path, instance: &str) -> Result<(File, PathBuf), StoreError
         .read(true)
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&tmp)?;
     let locked = file.try_lock().map_err(|e| match e {
         TryLockError::Error(e) => e,
@@ -152,6 +160,8 @@ fn create_lock(dir: &Path, instance: &str) -> Result<(File, PathBuf), StoreError
 enum Kind<'a> {
     /// `ma-<pid>-<nonce>.lock`
     Lock(&'a str),
+    /// `ma-<pid>-<nonce>.lock.new` (verrou en cours de création, ou laissé par un arrêt brutal)
+    LockNew(&'a str),
     /// `ma-<pid>-<nonce>-<n>.sqlite[-wal|-shm]`
     Db(&'a str),
 }
@@ -165,6 +175,10 @@ fn parse_name(name: &str) -> Option<Kind<'_>> {
         let (pid, nonce) = s.split_once('-')?;
         (all(pid, dec) && all(nonce, hex)).then_some(s.len())
     };
+    if let Some(inst) = rest.strip_suffix(".lock.new") {
+        let n = instance_of(inst)?;
+        return Some(Kind::LockNew(&name[..3 + n]));
+    }
     if let Some(inst) = rest.strip_suffix(".lock") {
         let n = instance_of(inst)?;
         return Some(Kind::Lock(&name[..3 + n]));
@@ -182,60 +196,175 @@ fn parse_name(name: &str) -> Option<Kind<'_>> {
 }
 
 fn remove_logged(path: PathBuf, report: &mut CleanupReport) {
-    if fs::remove_file(&path).is_ok() {
-        report.removed.push(path);
+    match fs::remove_file(&path) {
+        Ok(()) => report.removed.push(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => report.failed.push(path),
     }
 }
 
-/// Supprime les fichiers des instances mortes et les bases orphelines ; conserve les vivantes.
+/// État du verrou d'une instance, sondé au moment de décider (jamais d'après une liste ancienne).
+enum Probe {
+    /// Pas de fichier de verrou.
+    Gone,
+    /// Verrou libre : instance morte ; le fichier reste verrouillé par nous pendant le nettoyage.
+    Dead(File),
+    /// Verrou tenu par une instance vivante.
+    Live,
+    /// Verrou illisible.
+    Failed,
+}
+
+fn probe_lock(lock_path: &Path) -> Probe {
+    match File::options().read(true).write(true).open(lock_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Probe::Gone,
+        Err(_) => Probe::Failed,
+        Ok(file) => match file.try_lock() {
+            Ok(()) => Probe::Dead(file),
+            Err(TryLockError::WouldBlock) => Probe::Live,
+            Err(TryLockError::Error(_)) => Probe::Failed,
+        },
+    }
+}
+
+/// Fichiers d'un `.lock.new` plus anciens que ce délai et déverrouillés : laissés par un arrêt brutal.
+const STALE_LOCK_NEW: Duration = Duration::from_secs(60);
+
 fn cleanup(dir: &Path, own_instance: &str, report: &mut CleanupReport) -> std::io::Result<()> {
-    let mut names: Vec<String> = fs::read_dir(dir)?
+    let names: Vec<String> = fs::read_dir(dir)?
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
-    names.sort();
-    let mut locks: Vec<&str> = Vec::new();
-    for n in &names {
-        if let Some(Kind::Lock(inst)) = parse_name(n) {
-            locks.push(inst);
-        }
-    }
-    let files_of = |inst: &str| {
-        names
-            .iter()
-            .filter(|n| matches!(parse_name(n), Some(Kind::Db(i)) if i == inst))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
+    cleanup_listing(dir, own_instance, &names, STALE_LOCK_NEW, report);
+    Ok(())
+}
+
+/// Nettoyage d'après `names` (liste du dossier, non atomique : chaque décision de suppression
+/// sonde le verrou de l'instance au moment de supprimer).
+fn cleanup_listing(
+    dir: &Path,
+    own_instance: &str,
+    names: &[String],
+    stale_lock_new: Duration,
+    report: &mut CleanupReport,
+) {
+    let mut sorted: Vec<&String> = names.iter().collect();
+    sorted.sort();
+    let locks: Vec<&str> = sorted
+        .iter()
+        .filter_map(|n| match parse_name(n) {
+            Some(Kind::Lock(inst)) => Some(inst),
+            _ => None,
+        })
+        .collect();
     for &inst in &locks {
         if inst == own_instance {
             continue;
         }
         let lock_path = dir.join(format!("{inst}.lock"));
-        let Ok(file) = File::options().read(true).write(true).open(&lock_path) else {
-            continue; // disparu entre-temps : traité par l'instance qui l'a supprimé
-        };
-        match file.try_lock() {
-            Ok(()) => {
-                for f in files_of(inst) {
-                    remove_logged(dir.join(f), report);
+        match probe_lock(&lock_path) {
+            Probe::Dead(_held) => {
+                for n in &sorted {
+                    if matches!(parse_name(n), Some(Kind::Db(i)) if i == inst) {
+                        remove_logged(dir.join(n.as_str()), report);
+                    }
                 }
                 remove_logged(lock_path, report);
             }
-            Err(TryLockError::WouldBlock) => report.kept_live += 1,
-            Err(TryLockError::Error(_)) => {}
+            Probe::Live => report.kept_live += 1,
+            Probe::Failed => report.failed.push(lock_path),
+            Probe::Gone => {} // supprimé entre-temps par une autre instance
         }
     }
-    // Bases dont le verrou n'existe plus : orphelines (le verrou précède toujours la première base).
-    for n in &names {
-        if let Some(Kind::Db(inst)) = parse_name(n)
-            && inst != own_instance
-            && !locks.contains(&inst)
-        {
-            remove_logged(dir.join(n), report);
+    // Bases absentes de la liste des verrous : on ne décide pas sur la liste, on sonde le verrou
+    // (une instance vivante a pu le renommer après notre lecture du dossier).
+    for n in &sorted {
+        let Some(Kind::Db(inst)) = parse_name(n) else {
+            continue;
+        };
+        if inst == own_instance || locks.contains(&inst) {
+            continue;
         }
+        let lock_path = dir.join(format!("{inst}.lock"));
+        match probe_lock(&lock_path) {
+            Probe::Gone => remove_logged(dir.join(n.as_str()), report),
+            Probe::Dead(_held) => {
+                remove_logged(dir.join(n.as_str()), report);
+                remove_logged(lock_path, report);
+            }
+            Probe::Live => {}
+            Probe::Failed => report.failed.push(lock_path),
+        }
+    }
+    // Verrous de création abandonnés (arrêt entre la création et le renommage).
+    for n in &sorted {
+        let Some(Kind::LockNew(inst)) = parse_name(n) else {
+            continue;
+        };
+        if inst == own_instance {
+            continue;
+        }
+        let path = dir.join(n.as_str());
+        let old = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age >= stale_lock_new);
+        if old && let Probe::Dead(_held) = probe_lock(&path) {
+            remove_logged(path, report);
+        }
+    }
+}
+
+/// Raison pour laquelle un dossier de repli est refusé.
+fn unsafe_dir(path: &Path, reason: &'static str) -> StoreError {
+    StoreError::UnsafeWorkDir(
+        Message::new(&WORKDIR_UNSAFE, Severity::Error, Family::File, "store")
+            .param("dir", Param::Text(path.to_string_lossy().into_owned()))
+            .param("reason", Param::Text(reason.to_owned())),
+    )
+}
+
+/// Vérifie (sans suivre les liens) que `path` est un dossier du propriétaire `uid`, sans droit
+/// pour le groupe ni les autres.
+fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
+    let md = fs::symlink_metadata(path)?;
+    if md.file_type().is_symlink() {
+        return Err(unsafe_dir(path, "symlink"));
+    }
+    if !md.is_dir() {
+        return Err(unsafe_dir(path, "not-a-directory"));
+    }
+    if md.uid() != uid {
+        return Err(unsafe_dir(path, "owner"));
+    }
+    if md.mode() & 0o077 != 0 {
+        return Err(unsafe_dir(path, "mode"));
     }
     Ok(())
+}
+
+/// Crée (0700) puis vérifie le dossier de repli et son parent ; jamais de repli silencieux.
+fn prepare_fallback(fallback: &Path, uid: u32) -> Result<(), StoreError> {
+    for p in fallback.parent().into_iter().chain([fallback]) {
+        if p.as_os_str().is_empty() {
+            continue;
+        }
+        match DirBuilder::new().mode(0o700).create(p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        check_private_dir(p, uid)?;
+    }
+    Ok(())
+}
+
+/// Premier ancêtre existant de `dir` (ou `dir` lui-même) : sert au `statfs` avant toute création.
+fn existing_ancestor(dir: &Path) -> &Path {
+    dir.ancestors()
+        .find(|p| !p.as_os_str().is_empty() && p.exists())
+        .unwrap_or_else(|| Path::new("."))
 }
 
 impl Workspace {
@@ -253,8 +382,9 @@ impl Workspace {
         is_remote: &dyn Fn(&Path) -> bool,
         fallback: &Path,
     ) -> Result<(Workspace, CleanupReport), StoreError> {
-        fs::create_dir_all(dir)?;
-        if !is_remote(dir) {
+        // `statfs` avant de créer quoi que ce soit : jamais de dossier créé sur le réseau.
+        if !is_remote(existing_ancestor(dir)) {
+            fs::create_dir_all(dir)?;
             return Self::open_in(dir, false, Vec::new());
         }
         let msg = Message::new(&WORKDIR_REMOTE, Severity::Warning, Family::File, "store")
@@ -263,7 +393,7 @@ impl Workspace {
                 "fallback",
                 Param::Text(fallback.to_string_lossy().into_owned()),
             );
-        fs::create_dir_all(fallback)?;
+        prepare_fallback(fallback, rustix::process::getuid().as_raw())?;
         Self::open_in(fallback, false, vec![msg])
     }
 
@@ -280,6 +410,7 @@ impl Workspace {
             lock_path,
             lock,
             next_db: AtomicU32::new(0),
+            startup_messages: messages.clone(),
             owned_dir,
         };
         let mut report = CleanupReport {
@@ -308,6 +439,12 @@ impl Workspace {
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Messages produits à l'ouverture (ex. `store-workdir-remote`), aussi dans [`CleanupReport`].
+    #[must_use]
+    pub fn startup_messages(&self) -> &[Message] {
+        &self.startup_messages
     }
 
     /// Nom de l'instance, `ma-<pid>-<nonce hex>`.
@@ -340,13 +477,13 @@ impl Drop for Workspace {
     }
 }
 
-static SHARED: OnceLock<Mutex<Result<Arc<Workspace>, String>>> = OnceLock::new();
+static SHARED: Mutex<Option<Arc<Workspace>>> = Mutex::new(None);
 
-/// Espace de l'application : un seul par processus, dans [`default_work_dir`].
+/// Espace de l'application : un seul à la fois par processus, dans [`default_work_dir`]. Après
+/// [`release_shared_workspace`], un nouvel appel ouvre une nouvelle instance (nouveau verrou).
 pub fn shared_workspace() -> Result<Arc<Workspace>, StoreError> {
-    let cell = SHARED.get_or_init(|| Mutex::new(Err(String::new())));
-    let mut guard = cell.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Ok(w) = &*guard {
+    let mut guard = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(w) = &*guard {
         return Ok(Arc::clone(w));
     }
     let dir = default_work_dir().ok_or_else(|| {
@@ -355,26 +492,28 @@ pub fn shared_workspace() -> Result<Arc<Workspace>, StoreError> {
             "dossier de travail introuvable (ni MA_WORK_DIR, ni XDG_CACHE_HOME, ni HOME)",
         ))
     })?;
-    let (ws, _report) = Workspace::open(&dir)?;
+    let (ws, _report) = Workspace::open(&dir)?; // messages conservés : `startup_messages`
     let ws = Arc::new(ws);
-    *guard = Ok(Arc::clone(&ws));
+    *guard = Some(Arc::clone(&ws));
     Ok(ws)
 }
 
-/// À appeler à la sortie normale de l'application : supprime le verrou de l'espace partagé (une
-/// `static` n'est jamais détruite). Après un arrêt brutal, le verrou reste et sera nettoyé au
-/// démarrage suivant.
+/// À appeler à la sortie normale de l'application : supprime le verrou de l'espace partagé et
+/// l'oublie (une `static` n'est jamais détruite). **Les bases doivent être fermées avant l'appel** :
+/// une base encore ouverte n'a plus de verrou et serait supprimée par le nettoyage d'une autre
+/// instance. Après un arrêt brutal, le verrou reste et sera nettoyé au démarrage suivant.
 pub fn release_shared_workspace() {
-    if let Some(cell) = SHARED.get()
-        && let Ok(w) = &*cell.lock().unwrap_or_else(PoisonError::into_inner)
-    {
+    let taken = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(w) = taken {
         w.remove_lock_file();
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::assert_is_empty)]
 mod tests {
     use super::*;
+    use crate::store::StoreOptions;
 
     #[test]
     fn names_are_parsed_strictly() {
@@ -394,11 +533,15 @@ mod tests {
             parse_name("ma-12-ab0f-3.sqlite-shm"),
             Some(Kind::Db("ma-12-ab0f"))
         );
+        assert_eq!(
+            parse_name("ma-12-ab0f.lock.new"),
+            Some(Kind::LockNew("ma-12-ab0f"))
+        );
         for bad in [
             "ma-foo.sqlite",
             "ma-12-AB.lock",
             "ma-x-ab.lock",
-            "ma-12-ab.lock.new",
+            "ma-12-ab.lock.newer",
             "ma-12-ab-x.sqlite",
             "ma-12-ab.sqlite",
             "ma--ab.lock",
@@ -408,5 +551,160 @@ mod tests {
         ] {
             assert_eq!(parse_name(bad), None, "{bad}");
         }
+    }
+
+    fn listing(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn live_base_missing_from_the_listing_is_never_removed() {
+        let (ws, _) = Workspace::open_in(&tempdir(), true, Vec::new()).unwrap();
+        let ws = Arc::new(ws);
+        let store = ws.create_store(StoreOptions::default()).unwrap();
+        // Instance « vivante » : un second espace dans le même dossier ; la liste, périmée,
+        // ne mentionne que sa base et pas son verrou (renommé après la lecture du dossier).
+        let (me, _) = Workspace::open_in(ws.dir(), false, Vec::new()).unwrap();
+        let stale: Vec<String> = listing(ws.dir())
+            .into_iter()
+            .filter(|n| matches!(parse_name(n), Some(Kind::Db(_))))
+            .collect();
+        assert!(!stale.is_empty());
+        let mut report = CleanupReport::default();
+        cleanup_listing(ws.dir(), me.instance(), &stale, Duration::ZERO, &mut report);
+        assert_eq!(report.removed, Vec::<PathBuf>::new());
+        assert!(store.path().exists());
+        // Sans verrou du tout (supprimé) : la base est bien orpheline et supprimée.
+        ws.remove_lock_file();
+        cleanup_listing(ws.dir(), me.instance(), &stale, Duration::ZERO, &mut report);
+        assert!(!report.removed.is_empty());
+        assert!(!store.path().exists());
+        drop(me);
+    }
+
+    fn tempdir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ma-store-ut-{:016x}", nonce()));
+        DirBuilder::new().mode(0o700).create(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn abandoned_lock_new_is_removed_only_when_old_and_unlocked() {
+        let d = tempdir();
+        let p = d.join("ma-1-ab.lock.new");
+        fs::write(&p, b"").unwrap();
+        let names = listing(&d);
+        let mut r = CleanupReport::default();
+        cleanup_listing(&d, "ma-9-cd", &names, Duration::from_secs(3600), &mut r);
+        assert!(p.exists(), "trop récent : conservé");
+        // Tenu par une instance vivante : conservé même s'il est vieux.
+        let held = File::options().read(true).write(true).open(&p).unwrap();
+        held.try_lock().unwrap();
+        cleanup_listing(&d, "ma-9-cd", &names, Duration::ZERO, &mut r);
+        assert!(p.exists(), "verrouillé : conservé");
+        drop(held);
+        cleanup_listing(&d, "ma-9-cd", &names, Duration::ZERO, &mut r);
+        assert!(!p.exists());
+        assert_eq!(r.removed, vec![p]);
+        fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn removal_failures_are_reported() {
+        let d = tempdir();
+        // « Fichier » impossible à supprimer par unlink : un dossier portant un nom de base.
+        let p = d.join("ma-1-ab-0.sqlite");
+        fs::create_dir(&p).unwrap();
+        let mut r = CleanupReport::default();
+        cleanup_listing(&d, "ma-9-cd", &listing(&d), Duration::ZERO, &mut r);
+        assert_eq!(r.failed, vec![p.clone()]);
+        fs::remove_dir(&p).unwrap();
+        fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn private_dir_checks() {
+        let d = tempdir();
+        let uid = rustix::process::getuid().as_raw();
+        check_private_dir(&d, uid).unwrap();
+        let reason = |r: Result<(), StoreError>| match r {
+            Err(StoreError::UnsafeWorkDir(m)) => m
+                .params
+                .iter()
+                .find_map(|(k, v)| match (*k, v) {
+                    ("reason", Param::Text(t)) => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reason(check_private_dir(&d, uid + 1)), "owner");
+        let l = d.with_extension("lnk");
+        std::os::unix::fs::symlink(&d, &l).unwrap();
+        assert_eq!(reason(check_private_dir(&l, uid)), "symlink");
+        fs::remove_file(&l).unwrap();
+        let f = d.join("f");
+        fs::write(&f, b"").unwrap();
+        assert_eq!(reason(check_private_dir(&f, uid)), "not-a-directory");
+        fs::remove_file(&f).unwrap();
+        fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn unreadable_locks_are_reported_not_swallowed() {
+        let d = tempdir();
+        // Verrou illisible (un dossier porte le nom du verrou), avec une base listée ou non.
+        let lock = d.join("ma-1-ab.lock");
+        fs::create_dir(&lock).unwrap();
+        let mut r = CleanupReport::default();
+        cleanup_listing(&d, "ma-9-cd", &listing(&d), Duration::ZERO, &mut r);
+        assert_eq!(r.failed, vec![lock.clone()]);
+        let mut r = CleanupReport::default();
+        let names = vec!["ma-1-ab-0.sqlite".to_owned()];
+        cleanup_listing(&d, "ma-9-cd", &names, Duration::ZERO, &mut r);
+        assert_eq!(r.failed, vec![lock.clone()]);
+        fs::remove_dir(&lock).unwrap();
+        fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn dead_unlisted_lock_is_removed_with_its_base() {
+        let d = tempdir();
+        fs::write(d.join("ma-1-ab.lock"), b"").unwrap();
+        fs::write(d.join("ma-1-ab-0.sqlite"), b"").unwrap();
+        let mut r = CleanupReport::default();
+        let names = vec!["ma-1-ab-0.sqlite".to_owned()];
+        cleanup_listing(&d, "ma-9-cd", &names, Duration::ZERO, &mut r);
+        assert_eq!(r.removed.len(), 2, "{:?}", r.removed);
+        assert_eq!(listing(&d), Vec::<String>::new());
+        fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn fallback_creation_error_is_an_io_error() {
+        let d = tempdir();
+        let file = d.join("f");
+        fs::write(&file, b"").unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let r = prepare_fallback(&file.join("x/work"), uid);
+        assert!(matches!(r, Err(StoreError::Io(_))), "{r:?}");
+        fs::remove_file(&file).unwrap();
+        fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn lock_creation_failure_leaves_nothing() {
+        let d = tempdir();
+        let (_l, path) = create_lock(&d, "ma-1-ab").unwrap();
+        // Même nom temporaire déjà pris : erreur, le verrou existant est intact.
+        fs::write(d.join("ma-1-cd.lock.new"), b"").unwrap();
+        assert!(create_lock(&d, "ma-1-cd").is_err());
+        assert!(path.exists());
+        fs::remove_file(d.join("ma-1-cd.lock.new")).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(&d).unwrap();
     }
 }

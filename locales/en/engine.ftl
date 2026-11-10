@@ -28,3 +28,4 @@ ts-index-forced-publish = Too many pictures pending on PID { $pid }: { $count } 
 
 # Work space (ma-store)
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
+store-workdir-unsafe = Fallback work directory refused: { $dir } is not private (reason: { $reason }).
