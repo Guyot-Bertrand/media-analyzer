@@ -30,6 +30,10 @@ pub enum StoreError {
     /// `len`).
     #[error("lignes de détail invalides ({len} octets, lignes de {row_len})")]
     BadRowLength { len: usize, row_len: usize },
+    /// Détail d'une image donnée pour validé (`Detail::Stored`) mais absent de la base :
+    /// invariant rompu entre la table compacte et l'écrivain.
+    #[error("détail d'image absent de la base (piste {track}, image {idx})")]
+    MissingFrameRow { track: u16, idx: u32 },
     /// Recherche plein texte indisponible dans la SQLite embarquée.
     #[error("recherche plein texte indisponible")]
     SearchUnavailable,

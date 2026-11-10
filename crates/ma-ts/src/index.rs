@@ -76,7 +76,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -88,6 +88,7 @@ use ma_es::{AuBoundary, AuFramer, AuMeta, Field, NalLeading, ParamSet, RapClass}
 use ma_io::{IoError, ReadAt};
 use ma_store::{Detail, FrameIndex, PcrRow, Store, StoreError, StoreSink};
 
+use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
 use crate::packet::PacketFormat;
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
@@ -496,11 +497,18 @@ impl VideoIndex {
         self.frames.last_pts()
     }
 
-    /// Mémoire de la table compacte et des segments (spec M2b §10.1 : au plus 16 octets par
-    /// image) ; le détail non encore validé est compté par [`VideoIndex::pending_bytes`].
+    /// Mémoire de la table compacte seule (spec M2b §10.1 : au plus 16 octets par image, même
+    /// sur une entrée hostile) ; les segments sont comptés par [`VideoIndex::segment_bytes`], le
+    /// détail non encore validé par [`VideoIndex::pending_bytes`].
     #[must_use]
     pub fn heap_bytes(&self) -> usize {
-        self.frames.heap_bytes() + self.segments.capacity() * size_of::<Segment>()
+        self.frames.heap_bytes()
+    }
+
+    /// Mémoire des segments de PTS (un par discontinuité : croît avec elles, pas avec la durée).
+    #[must_use]
+    pub fn segment_bytes(&self) -> usize {
+        self.segments.capacity() * size_of::<Segment>()
     }
 
     /// Mémoire du détail publié mais pas encore su validé en base (traîne) ; nulle après la
@@ -539,6 +547,8 @@ pub struct TsIndex {
     format: PacketFormat,
     store: Arc<Store>,
     inner: RwLock<Shared>,
+    /// Jeton de la base posé par `TsFile` (voir `crate::file`).
+    guard: WeakGuard,
 }
 
 /// Détail illisible relu de la base (ligne d'une autre taille ou code inconnu).
@@ -556,6 +566,7 @@ impl TsIndex {
         TsIndex {
             format,
             store,
+            guard: Mutex::new(Weak::new()),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -579,6 +590,18 @@ impl TsIndex {
 
     fn write(&self) -> RwLockWriteGuard<'_, Shared> {
         self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn set_guard(&self, guard: &Arc<BaseGuard>) {
+        *self.guard.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(guard);
+    }
+
+    /// Jeton de la base, tant que le fichier ou une de ses sources le garde.
+    pub(crate) fn guard(&self) -> Option<Arc<BaseGuard>> {
+        self.guard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .upgrade()
     }
 
     /// Base de travail de l'index (détail, PCR, messages).
@@ -620,10 +643,15 @@ impl TsIndex {
         let row = match detail {
             None | Some(Detail::Absent) => return Ok(None),
             Some(Detail::Tail(row)) => row,
-            Some(Detail::Stored) => match self.store.frame_row(pid, decode_idx)? {
-                Some(row) => row,
-                None => return Ok(None),
-            },
+            // Validé selon l'écrivain : son absence est un invariant rompu, jamais « non publié ».
+            Some(Detail::Stored) => {
+                self.store
+                    .frame_row(pid, decode_idx)?
+                    .ok_or(StoreError::MissingFrameRow {
+                        track: pid,
+                        idx: decode_idx,
+                    })?
+            }
         };
         Record::from_bytes(&row)
             .map(|r| Some(r.au()))
@@ -2085,7 +2113,11 @@ impl ReadAt for Guarded<'_> {
 /// # Errors
 /// `Cancelled` si `cancel` passe à vrai, `Io` si la source échoue ou est tronquée (une lecture
 /// courte avant sa taille d'ouverture), `Store` si la base refuse une écriture (supprimée,
-/// écrivain arrêté). Dans tous les cas, le préfixe stable déjà vu est publié et reste valable.
+/// écrivain arrêté). Sur `Cancelled` et `Io`, le préfixe stable déjà vu est publié (au mieux) et
+/// reste valable. Sur `Store`, l'indexation s'arrête net, sans autre publication : reste ce qui
+/// était publié en mémoire avant l'erreur (le lot dont l'envoi a échoué compris), lisible tant
+/// que la base existe (après `discard`, le détail déjà validé ne l'est plus). Si le contrôle de
+/// fin échoue (`Io(Modified)`), c'est lui qui est rendu, même si la base échoue ensuite.
 pub fn index(
     src: &dyn ReadAt,
     start: u64,
@@ -2167,9 +2199,13 @@ fn index_then(
     }
     ix.finish(sink);
     let checked = after();
-    ix.publish(true, src.len())?;
-    ix.complete(sink, checked.is_ok())?;
-    checked.map_err(IndexError::Io)
+    let stored = ix
+        .publish(true, src.len())
+        .and_then(|()| ix.complete(sink, checked.is_ok()));
+    // Le contrôle de fin (`Io(Modified)`…) est l'erreur principale : une erreur de la base qui
+    // le suit ne la masque pas (elle reste rendue par toute opération suivante sur la base).
+    checked.map_err(IndexError::Io)?;
+    stored.map_err(IndexError::Store)
 }
 
 /// Indexation en tâche de fond (fil `ma-index`). L'abandon du handle annule puis attend la fin
@@ -2264,6 +2300,10 @@ fn reissue(e: &IndexError) -> IndexError {
                 row_len: *row_len,
             },
             StoreError::SearchUnavailable => StoreError::SearchUnavailable,
+            StoreError::MissingFrameRow { track, idx } => StoreError::MissingFrameRow {
+                track: *track,
+                idx: *idx,
+            },
         }),
     }
 }
@@ -2297,7 +2337,7 @@ impl IndexHandle {
     /// Relève l'issue d'un fil terminé (sans bloquer) ; rend une copie de son erreur.
     pub(crate) fn settle(&mut self) -> Option<IndexError> {
         if self.outcome.is_none() && self.is_finished() {
-            self.outcome = Some(self.wait());
+            self.outcome = Some(self.reap());
         }
         match &self.outcome {
             Some(Err(e)) => Some(reissue(e)),
@@ -2305,10 +2345,21 @@ impl IndexHandle {
         }
     }
 
+    /// Issue du fil, attendue s'il le faut ; une copie reste pour les appels suivants (`join`
+    /// puis `wait_first_frame` rendent la même erreur).
     pub(crate) fn wait(&mut self) -> Result<(), IndexError> {
-        if let Some(r) = self.outcome.take() {
-            return r;
-        }
+        let r = match self.outcome.take() {
+            Some(r) => r,
+            None => self.reap(),
+        };
+        self.outcome = Some(match &r {
+            Ok(()) => Ok(()),
+            Err(e) => Err(reissue(e)),
+        });
+        r
+    }
+
+    fn reap(&mut self) -> Result<(), IndexError> {
         if let Some(e) = self.spawn_error.take() {
             return Err(IndexError::Io(e));
         }
@@ -3250,6 +3301,8 @@ mod tests {
             assert_eq!(s.anchor + wrap_diff(raw33, s.anchor_raw33), f.pts);
         }
         assert_eq!(idx.segments(0x1234), []);
+        let seg_bytes = idx.with_video(PID, VideoIndex::segment_bytes).unwrap();
+        assert!(seg_bytes >= 2 * size_of::<Segment>(), "{seg_bytes}");
     }
 
     #[test]
@@ -3339,6 +3392,7 @@ mod tests {
             IndexError::Store(StoreError::Discarded),
             IndexError::Store(StoreError::BadRowLength { len: 1, row_len: 2 }),
             IndexError::Store(StoreError::SearchUnavailable),
+            IndexError::Store(StoreError::MissingFrameRow { track: 1, idx: 2 }),
             IndexError::Store(StoreError::UnsafeWorkDir(Message::new(
                 &PTS_DISCONTINUITY,
                 Severity::Error,
@@ -3870,5 +3924,72 @@ mod tests {
             .filter(|m| m.id == "ts-index-forced-publish")
             .count();
         assert_eq!(forced, batches);
+    }
+
+    #[test]
+    fn stored_detail_missing_from_the_base_is_an_error() {
+        let idx = TsIndex::for_test(PacketFormat::Ts188, 0);
+        {
+            let mut sh = idx.write();
+            let mut v = VideoIndex::new(0x100, Codec::Mpeg2);
+            let e = FrameEntry {
+                decode_idx: 0,
+                pres_idx: 0,
+                pts: 0,
+                picture: PictureType::I,
+                rap: RapKind::Idr,
+                leading: Leading::None,
+            };
+            // Donnée pour validée (`committed = 1`) sans jamais avoir été envoyée.
+            v.frames.push(&[e], &[0], &[0; RECORD_BYTES], 1).unwrap();
+            sh.videos.push(v);
+        }
+        let r = idx.au(0x100, 0);
+        assert!(
+            matches!(
+                r,
+                Err(StoreError::MissingFrameRow {
+                    track: 0x100,
+                    idx: 0
+                })
+            ),
+            "{r:?}"
+        );
+        assert_eq!(idx.au(0x100, 1).unwrap(), None);
+    }
+
+    /// STRUCT.TREE.06 : `open` choisit la vidéo sur l'index complet. La PMT du programme 2 et
+    /// ~16 Mio de ses images précèdent celle du programme 1 : une source fixée à la 1re
+    /// publication prendrait le programme 2.
+    #[test]
+    fn open_selects_the_first_program_once_fully_indexed() {
+        let mut ts = Ts::default();
+        ts.psi(0, &pat(1, 0, &[(1, PMT_PID), (2, PMT_PID + 1)]));
+        ts.psi(PMT_PID + 1, &pmt(2, 0, 0x200, &[], &[(0x02, 0x200, &[])]));
+        for i in 0..45_000u64 {
+            ts.pes(
+                0x200,
+                3600 * (i + 1),
+                &au(if i % 12 == 0 { 1 } else { 2 }, 3),
+                184,
+            );
+        }
+        ts.psi(0, &pat(1, 0, &[(1, PMT_PID), (2, PMT_PID + 1)]));
+        ts.psi(PMT_PID, &pmt(1, 0, 0x100, &[], &[(0x02, 0x100, &[])]));
+        for i in 0..24u64 {
+            ts.pes(
+                0x100,
+                3600 * (i + 1),
+                &au(if i % 12 == 0 { 1 } else { 2 }, 3),
+                184,
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pmt2_first.ts");
+        std::fs::write(&path, ts.bytes()).unwrap();
+        drop(ts);
+        let src = crate::TsAuSource::open(&path).unwrap();
+        assert_eq!(src.pid(), 0x100);
+        assert!(src.index().progress().complete);
     }
 }

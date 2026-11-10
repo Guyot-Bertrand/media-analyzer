@@ -34,7 +34,8 @@ use ma_io::{BlockCache, FileSource, IoError, IoStats, ReadAt};
 use ma_store::{Store, StoreError, StoreOptions, shared_workspace};
 
 use crate::es_read::read_es;
-use crate::file::{Direct, TsFile, index_error, published};
+use crate::file::published;
+use crate::file::{BaseGuard, Direct, TsFile};
 use crate::index::{AuInfo, IndexHandle, TsIndex};
 use crate::packet::PacketFormat;
 use crate::scan::{OpenError, probe};
@@ -66,6 +67,8 @@ pub struct TsAuSource {
     io: Arc<BlockCache<FileSource>>,
     indexer: Option<Arc<Direct>>,
     health: Health,
+    /// Jeton de la base (supprimée avec la dernière source si elle a été créée en interne).
+    _guard: Option<Arc<BaseGuard>>,
 }
 
 /// Base neuve dans l'espace de travail partagé de l'application (`shared_workspace`).
@@ -75,15 +78,16 @@ fn shared_store() -> Result<Arc<Store>, OpenError> {
 
 impl TsAuSource {
     /// Ouvre `path`, l'indexe entièrement et choisit la 1re vidéo analysée, dans l'ordre des
-    /// programmes puis de la PMT (STRUCT.TREE.06). La base de travail est créée dans
-    /// l'espace partagé (`ma_store::shared_workspace`) et supprimée avec la source.
+    /// programmes puis de la PMT (STRUCT.TREE.06), choisie sur l'index complet. La base de
+    /// travail est créée dans l'espace partagé (`ma_store::shared_workspace`) et supprimée avec
+    /// la dernière source.
     ///
     /// # Errors
     /// Celles de [`probe`] ; `Io` si la lecture échoue ou si le fichier change pendant
     /// l'indexation ; `NoVideo` sans flux vidéo indexé ; `Store` si la base ne peut être créée.
     pub fn open(path: &Path) -> Result<TsAuSource, OpenError> {
         let (file, format, start) = probe(path)?;
-        Self::open_probed(TsFile::start(file, format, start, shared_store()?))
+        TsFile::start_owned(file, format, start, shared_store()?).finish()
     }
 
     /// Ouvre `path` et l'indexe en tâche de fond. Rend la main dès que la 1re vidéo de la PMT a
@@ -102,19 +106,22 @@ impl TsAuSource {
     /// image ; `NoVideo` si elle se termine sans flux vidéo.
     pub fn open_progressive(path: &Path) -> Result<(TsAuSource, IndexHandle), OpenError> {
         let (file, format, start) = probe(path)?;
-        Self::progressive_probed(TsFile::start(file, format, start, shared_store()?))
+        Self::progressive_probed(TsFile::start_owned(file, format, start, shared_store()?))
     }
 
-    /// [`TsAuSource::open`] avec la base `store` (fournie par l'appelant).
+    /// [`TsAuSource::open`] avec la base `store` (fournie par l'appelant). Cette base reste à
+    /// l'appelant : elle n'est jamais supprimée par l'ouverture, ni sur erreur (son rapport reste
+    /// lisible), ni avec la source ; à lui de la supprimer (`Store::discard`).
     ///
     /// # Errors
     /// Celles de [`TsAuSource::open`].
     pub fn open_in(path: &Path, store: Arc<Store>) -> Result<TsAuSource, OpenError> {
         let (file, format, start) = probe(path)?;
-        Self::open_probed(TsFile::start(file, format, start, store))
+        TsFile::start(file, format, start, store).finish()
     }
 
-    /// [`TsAuSource::open_progressive`] avec la base `store` (fournie par l'appelant).
+    /// [`TsAuSource::open_progressive`] avec la base `store` (fournie par l'appelant, jamais
+    /// supprimée par l'ouverture : voir [`TsAuSource::open_in`]).
     ///
     /// # Errors
     /// Celles de [`TsAuSource::open_progressive`].
@@ -126,17 +133,11 @@ impl TsAuSource {
         Self::progressive_probed(TsFile::start(file, format, start, store))
     }
 
-    /// C13 : `TsFile::start`, puis attente de la 1re image, puis source.
+    /// C13 : `TsFile::start`, puis attente de la 1re image (seule boucle d'attente), puis source.
+    /// `open*` non progressifs passent par `TsFile::finish` (choix sur l'index complet).
     fn progressive_probed(file: TsFile) -> Result<(TsAuSource, IndexHandle), OpenError> {
         let pid = file.wait_first_frame()?;
         file.into_parts(pid).ok_or(OpenError::NoVideo)
-    }
-
-    /// C13 : ouverture progressive, puis attente de la fin de l'indexation.
-    fn open_probed(file: TsFile) -> Result<TsAuSource, OpenError> {
-        let (src, handle) = Self::progressive_probed(file)?;
-        handle.join().map_err(index_error)?;
-        Ok(src)
     }
 
     /// Source du PID vidéo `pid` d'un index déjà construit (autre vidéo du même fichier), lue
@@ -157,7 +158,9 @@ impl TsAuSource {
         indexer: Option<Arc<Direct>>,
     ) -> Option<TsAuSource> {
         let codec = index.with_video(pid, crate::VideoIndex::codec)?;
+        let guard = index.guard();
         Some(TsAuSource {
+            _guard: guard,
             format: index.format(),
             index,
             pid,
