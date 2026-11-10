@@ -214,9 +214,57 @@ fn crash_artifacts(fuzz_dir: &Path, target: &str) -> Vec<PathBuf> {
 }
 
 /// Lance une cible `secs` secondes ; renvoie ses chiffres, ou une erreur si elle plante.
-fn run_target(root: &Path, corpus: &Path, target: &str, secs: u64) -> anyhow::Result<Stats> {
+/// Corpus de travail d'une cible : celui de `fuzz/corpus/<cible>` (accumulé d'un long fuzzing à
+/// l'autre), ou un dossier temporaire neuf qui ne contient que les amorces (`fresh` : fuzzing
+/// court de la CI, dont la durée ne doit pas croître avec le corpus accumulé).
+enum WorkCorpus {
+    Kept(PathBuf),
+    Fresh(PathBuf),
+}
+
+impl WorkCorpus {
+    fn new(fuzz_dir: &Path, target: &str, fresh: bool) -> anyhow::Result<WorkCorpus> {
+        if !fresh {
+            return Ok(WorkCorpus::Kept(fuzz_dir.join("corpus").join(target)));
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "ma-fuzz-{target}-{}-{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir)?;
+        Ok(WorkCorpus::Fresh(dir))
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            WorkCorpus::Kept(p) | WorkCorpus::Fresh(p) => p,
+        }
+    }
+}
+
+impl Drop for WorkCorpus {
+    fn drop(&mut self) {
+        if let WorkCorpus::Fresh(dir) = self
+            && let Err(e) = std::fs::remove_dir_all(&*dir)
+        {
+            eprintln!("avertissement : {} non supprimé : {e}", dir.display());
+        }
+    }
+}
+
+fn run_target(
+    root: &Path,
+    corpus: &Path,
+    target: &str,
+    secs: u64,
+    fresh: bool,
+) -> anyhow::Result<Stats> {
     let fuzz_dir = root.join("fuzz");
-    let seeds = seed(target, corpus, &fuzz_dir.join("corpus").join(target))?;
+    let work = WorkCorpus::new(&fuzz_dir, target, fresh)?;
+    let seeds = seed(target, corpus, work.path())?;
     println!("==> fuzz {target} : {secs} s, {seeds} amorce(s)");
     if seeds == 0 {
         eprintln!(
@@ -224,14 +272,9 @@ fn run_target(root: &Path, corpus: &Path, target: &str, secs: u64) -> anyhow::Re
         );
     }
     let mut child = Command::new("cargo")
-        .args([
-            "+nightly",
-            "fuzz",
-            "run",
-            target,
-            "--",
-            "-print_final_stats=1",
-        ])
+        .args(["+nightly", "fuzz", "run", target])
+        .arg(work.path())
+        .args(["--", "-print_final_stats=1"])
         .arg(format!("-max_total_time={secs}"))
         .arg(format!("-max_len={MAX_LEN}"))
         .current_dir(root)
@@ -268,8 +311,8 @@ pub fn short_run(root: &Path) -> anyhow::Result<bool> {
         eprintln!("avertissement : nightly absent : fuzzing court non exécuté");
         return Ok(true);
     }
-    println!("==> fuzzing court ({SHORT_SECS} s par cible)");
-    let ok = run(root, SHORT_SECS, None)?;
+    println!("==> fuzzing court ({SHORT_SECS} s par cible, amorces seules)");
+    let ok = run_with(root, SHORT_SECS, None, true)?;
     if !ok {
         eprintln!("échec de l'étape : fuzzing court");
     }
@@ -278,6 +321,11 @@ pub fn short_run(root: &Path) -> anyhow::Result<bool> {
 
 /// `cargo xtask fuzz` : lance `targets` (toutes si vide) `secs` secondes chacune.
 pub fn run(root: &Path, secs: u64, only: Option<&str>) -> anyhow::Result<bool> {
+    run_with(root, secs, only, false)
+}
+
+/// [`run`] ; `fresh` : corpus temporaire réduit aux amorces (voir [`WorkCorpus`]).
+fn run_with(root: &Path, secs: u64, only: Option<&str>, fresh: bool) -> anyhow::Result<bool> {
     let Some(version) = nightly_version() else {
         anyhow::bail!(
             "nightly absent : rustup toolchain install nightly --profile minimal ; cargo install cargo-fuzz --locked (BUILD.md)"
@@ -300,7 +348,7 @@ pub fn run(root: &Path, secs: u64, only: Option<&str>) -> anyhow::Result<bool> {
     println!("cible       durée  exécutions   exec/s    cov");
     let mut rows = Vec::new();
     for t in targets {
-        match run_target(root, &corpus, t, secs) {
+        match run_target(root, &corpus, t, secs, fresh) {
             Ok(s) => rows.push(format!(
                 "{t:<10} {:>4} s {:>11} {:>8.0} {:>6}",
                 s.secs,
