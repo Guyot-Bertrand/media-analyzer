@@ -229,7 +229,8 @@ fn unit_of(r: &Row<'_>) -> rusqlite::Result<Unit> {
     })
 }
 
-/// `time < to && time + min(duration, MAX_UNIT_TICKS) > from` (sans durée : instantanée).
+/// `time < to && time + max(min(duration, MAX_UNIT_TICKS), 1) > from` (sans durée ou de durée
+/// nulle : un tick, pour qu'une unité au début exact d'une image tombe dans cette image).
 pub(crate) fn units_overlapping(
     c: &Connection,
     pid: u16,
@@ -238,7 +239,7 @@ pub(crate) fn units_overlapping(
 ) -> rusqlite::Result<Vec<Unit>> {
     let mut st = c.prepare_cached(&format!(
         "SELECT {UNIT_COLUMNS} FROM units WHERE pid = ?1 AND time > ?2 AND time < ?3 \
-         AND time + min(coalesce(duration, 0), ?4) > ?5 ORDER BY time, seq"
+         AND time + max(min(coalesce(duration, 0), ?4), 1) > ?5 ORDER BY time, seq"
     ))?;
     st.query_map(
         params![

@@ -66,7 +66,7 @@ fn push_all(fi: &mut FrameIndex, entries: &[FrameEntry], by_pres: &[u32], chunk:
             .flat_map(|d| u32::try_from(d).unwrap().to_le_bytes())
             .collect();
         // `by_pres` publié jusqu'au même rang (assez pour l'aller-retour de stockage).
-        fi.push(&entries[i..j], &by_pres[i..j], &rows, 0);
+        fi.push(&entries[i..j], &by_pres[i..j], &rows, 0).unwrap();
         i = j;
     }
 }
@@ -156,8 +156,9 @@ fn empty_index_has_nothing() {
     assert_eq!(fi.pending_bytes(), 0);
 }
 
-#[test]
-fn frame_index_is_compact() {
+/// Table d'un million d'images, un RAP toutes les 50 ; tout est validé (C8 : `committed =
+/// published`, la traîne ne retient rien). Rend les octets par image.
+fn compact_bytes_per_frame(rap: RapKind) -> f64 {
     const N: u32 = 1_000_000;
     let mut fi = FrameIndex::new(0x100, 80);
     let row = vec![0u8; 80 * 8192];
@@ -170,34 +171,114 @@ fn frame_index_is_compact() {
                 pres_idx: i,
                 pts: i64::from(i) * 3600,
                 picture: PictureType::P,
-                rap: if i % 50 == 0 {
-                    RapKind::Idr
-                } else {
-                    RapKind::None
-                },
+                rap: if i % 50 == 0 { rap } else { RapKind::None },
                 leading: Leading::None,
             })
             .collect();
         let by_pres: Vec<u32> = (d..d + k).collect();
-        // C8 : tout est validé (committed = published), la traîne ne retient rien.
-        fi.push(&entries, &by_pres, &row[..80 * k as usize], d + k);
+        fi.push(&entries, &by_pres, &row[..80 * k as usize], d + k)
+            .unwrap();
         d += k;
     }
     assert_eq!(fi.published(), N);
     assert_eq!(fi.pending_bytes(), 0);
-    let per_frame = fi.heap_bytes() / N as usize;
-    eprintln!(
-        "heap_bytes = {} ({:.2} o/image)",
-        fi.heap_bytes(),
-        fi.heap_bytes() as f64 / f64::from(N)
-    );
-    assert!(
-        per_frame <= 16,
-        "{} octets/image",
-        fi.heap_bytes() as f64 / f64::from(N)
-    );
     assert_eq!(fi.entry(N - 1).unwrap().pts, i64::from(N - 1) * 3600);
+    assert_eq!(fi.entry(50).unwrap().rap, rap);
     assert_eq!(fi.last_pts(), Some(i64::from(N - 1) * 3600));
+    let per_frame = fi.heap_bytes() as f64 / f64::from(N);
+    eprintln!(
+        "{rap:?} : heap_bytes = {} ({per_frame:.2} o/image)",
+        fi.heap_bytes()
+    );
+    per_frame
+}
+
+#[test]
+fn frame_index_is_compact() {
+    let idr = compact_bytes_per_frame(RapKind::Idr);
+    assert!(idr <= 16.0, "{idr} octets/image");
+    // Un `Recovery` par GOP : une entrée de carte creuse (majorée à 32 octets) toutes les 50 images.
+    let recovery = compact_bytes_per_frame(RapKind::Recovery { pres_span: 3 });
+    assert!(recovery <= 16.0, "{recovery} octets/image");
+    assert!(recovery > idr);
+}
+
+#[test]
+fn push_rejects_inconsistent_rows() {
+    let mut fi = FrameIndex::new(1, 8);
+    let (e, p) = simple_entries(0, 3);
+    for bad in [vec![0u8; 23], vec![0u8; 25], Vec::new()] {
+        let len = bad.len();
+        assert!(matches!(
+            fi.push(&e, &p, &bad, 0),
+            Err(StoreError::BadRowLength { len: l, row_len: 8 }) if l == len
+        ));
+    }
+    // Rien n'a été ajouté.
+    assert_eq!(fi.published(), 0);
+    assert_eq!(fi.decode_idx_of(0), None);
+    fi.push(&e, &p, &[7u8; 24], 0).unwrap();
+    assert_eq!(fi.detail(2), Detail::Tail(vec![7; 8]));
+}
+
+#[test]
+fn frame_index_overflow_is_an_error() {
+    let (_w, s) = store(StoreOptions::default());
+    assert!(matches!(
+        s.put_frames(1, u32::MAX, 8, rows_of(0, 1, 8)),
+        Err(StoreError::FrameIndexOverflow)
+    ));
+    // Dernier rang représentable : accepté.
+    s.put_frames(1, u32::MAX - 1, 8, rows_of(0, 1, 8)).unwrap();
+    s.flush().unwrap();
+    assert_eq!(
+        s.frame_row(1, u32::MAX - 1).unwrap(),
+        Some(rows_of(0, 1, 8))
+    );
+}
+
+/// Important 1 (tour 1) : des lots validés hors de l'ordre rejoignent le préfixe quand le trou se
+/// comble, et la traîne est alors libérée.
+#[test]
+fn out_of_order_batches_join_the_prefix() {
+    const T: u16 = 0x100;
+    let (_w, s) = store(StoreOptions::default());
+    let mut fi = FrameIndex::new(T, 8);
+    let (e, p) = simple_entries(0, 30);
+    fi.push(&e, &p, &rows_of(0, 30, 8), 0).unwrap();
+    s.put_frames(T, 20, 8, rows_of(20, 10, 8)).unwrap();
+    s.put_frames(T, 10, 8, rows_of(10, 5, 8)).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.committed_frames(T), 0);
+    assert_eq!(s.frame_gaps(T), 2);
+    s.put_frames(T, 0, 8, rows_of(0, 10, 8)).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.committed_frames(T), 15);
+    assert_eq!(s.frame_gaps(T), 1);
+    s.put_frames(T, 15, 8, rows_of(15, 5, 8)).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.committed_frames(T), 30);
+    assert_eq!(s.frame_gaps(T), 0);
+    fi.release_committed(s.committed_frames(T));
+    assert_eq!(fi.pending_bytes(), 0);
+    assert_eq!(fi.detail(29), Detail::Stored);
+    assert_eq!(s.frame_row(T, 12).unwrap(), Some(rows_of(12, 1, 8)));
+}
+
+/// Un trou jamais comblé : le préfixe s'arrête au trou, les lots suivants forment une seule plage
+/// (bornée) et le trou est visible par `frame_gaps`.
+#[test]
+fn unfilled_gap_stays_bounded_and_visible() {
+    let (_w, s) = store(StoreOptions::default());
+    s.put_frames(4, 0, 8, rows_of(0, 10, 8)).unwrap();
+    for b in 0..50u32 {
+        let first = 11 + b * 10;
+        s.put_frames(4, first, 8, rows_of(first, 10, 8)).unwrap();
+    }
+    s.flush().unwrap();
+    assert_eq!(s.committed_frames(4), 10);
+    assert_eq!(s.frame_gaps(4), 1);
+    assert_eq!(s.frame_gaps(5), 0);
 }
 
 fn rows_of(first: u32, n: u32, row_len: usize) -> Vec<u8> {
@@ -234,7 +315,7 @@ fn detail_comes_from_tail_until_committed() {
     let rows = rows_of(0, 100, LEN);
     let (e, p) = simple_entries(0, 100);
     // C14 : publication en mémoire d'abord, envoi à l'écrivain ensuite.
-    fi.push(&e, &p, &rows, s.committed_frames(T));
+    fi.push(&e, &p, &rows, s.committed_frames(T)).unwrap();
     assert_eq!(fi.detail(5), Detail::Tail(rows[5 * LEN..6 * LEN].to_vec()));
     assert_eq!(fi.detail(100), Detail::Absent);
     assert!(fi.pending_bytes() >= 100 * LEN);
@@ -245,7 +326,7 @@ fn detail_comes_from_tail_until_committed() {
     assert_eq!(s.committed_frames(T + 1), 0);
     let rows2 = rows_of(100, 10, LEN);
     let (e2, p2) = simple_entries(100, 10);
-    fi.push(&e2, &p2, &rows2, s.committed_frames(T));
+    fi.push(&e2, &p2, &rows2, s.committed_frames(T)).unwrap();
     assert_eq!(fi.detail(5), Detail::Stored);
     assert_eq!(fi.detail(99), Detail::Stored);
     assert_eq!(
@@ -274,7 +355,7 @@ fn committed_before_push_is_not_kept_in_tail() {
     s.put_frames(1, 0, 8, rows.clone()).unwrap();
     s.flush().unwrap();
     let (e, p) = simple_entries(0, 20);
-    fi.push(&e, &p, &rows, s.committed_frames(1));
+    fi.push(&e, &p, &rows, s.committed_frames(1)).unwrap();
     assert_eq!(fi.pending_bytes(), 0);
     assert_eq!(fi.detail(19), Detail::Stored);
 }
@@ -312,33 +393,67 @@ fn bad_row_length_is_an_error() {
     assert_eq!(s.committed_frames(1), 0);
 }
 
+/// Attend que `counter` cesse d'augmenter (inchangé pendant 3 relevés de 10 ms), au plus
+/// `deadline` ; rend la dernière valeur.
+fn settle(counter: &AtomicUsize, deadline: Duration) -> usize {
+    let t = Instant::now();
+    let (mut last, mut stable) = (counter.load(Ordering::SeqCst), 0);
+    while stable < 3 && t.elapsed() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        let n = counter.load(Ordering::SeqCst);
+        if n == last {
+            stable += 1;
+        } else {
+            (last, stable) = (n, 0);
+        }
+    }
+    last
+}
+
+/// Expéditeur de `total` lots d'une ligne sur la piste `track` ; compte les lots acceptés et
+/// rend la première erreur.
+fn spawn_sender(
+    s: &Arc<Store>,
+    track: u16,
+    total: u32,
+) -> (
+    Arc<AtomicUsize>,
+    std::thread::JoinHandle<Option<StoreError>>,
+) {
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let handle = {
+        let (s, accepted) = (Arc::clone(s), Arc::clone(&accepted));
+        std::thread::spawn(move || {
+            for i in 0..total {
+                if let Err(e) = s.put_frames(track, i, 8, rows_of(i, 1, 8)) {
+                    return Some(e);
+                }
+                accepted.fetch_add(1, Ordering::SeqCst);
+            }
+            None
+        })
+    };
+    (accepted, handle)
+}
+
 #[test]
 fn queue_is_bounded() {
     let (_w, s) = store(StoreOptions {
         commit_delay: Duration::from_millis(200),
         ..StoreOptions::default()
     });
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let sender = {
-        let (s, accepted) = (Arc::clone(&s), Arc::clone(&accepted));
-        std::thread::spawn(move || {
-            for i in 0..40u32 {
-                s.put_frames(9, i, 8, rows_of(i, 1, 8)).unwrap();
-                accepted.fetch_add(1, Ordering::SeqCst);
-            }
-        })
-    };
-    std::thread::sleep(Duration::from_millis(100));
-    let n = accepted.load(Ordering::SeqCst);
-    // Lu après `n` : ne peut que réduire l'écart (pas de faux échec si la machine est chargée et
-    // qu'une validation a déjà eu lieu ; sans charge, rien n'est encore validé à 100 ms).
+    let (accepted, sender) = spawn_sender(&s, 9, 40);
+    // L'expéditeur se bloque sur la file pleine pendant le `commit_delay` de la 1re validation.
+    let n = settle(&accepted, Duration::from_millis(150));
+    // Lu après `n` : ne peut que réduire l'écart (pas de faux échec si une validation a eu lieu).
     let c = s.committed_frames(9) as usize;
+    assert!(n < 40, "{n} lots acceptés : l'envoi n'a pas bloqué");
     // C7 : acceptés et non validés ≤ file (WRITE_QUEUE) + lots de la transaction en cours.
     assert!(
         n - c.min(n) <= MAX_UNCOMMITTED_BATCHES,
         "{n} lots acceptés, {c} validés"
     );
-    sender.join().unwrap();
+    assert!(sender.join().unwrap().is_none());
     s.flush().unwrap();
     assert_eq!(s.committed_frames(9), 40);
     let st = s.writer_stats();
@@ -346,6 +461,38 @@ fn queue_is_bounded() {
     assert!(st.commits >= 3, "{st:?}");
     assert!(st.max_queue >= 1 && st.max_queue <= WRITE_QUEUE, "{st:?}");
     assert!(st.busy > Duration::ZERO);
+}
+
+/// C14 : pendant un `commit_delay` long, le détail publié et le détail validé se lisent tout de
+/// suite (la navigation n'attend jamais l'écrivain).
+#[test]
+fn reads_do_not_wait_for_the_writer() {
+    const T: u16 = 0x100;
+    let (_w, s) = store(StoreOptions {
+        commit_delay: Duration::from_millis(1500),
+        ..StoreOptions::default()
+    });
+    let mut fi = FrameIndex::new(T, 8);
+    let (e, p) = simple_entries(0, 10);
+    fi.push(&e, &p, &rows_of(0, 10, 8), 0).unwrap();
+    s.put_frames(T, 0, 8, rows_of(0, 10, 8)).unwrap();
+    s.flush().unwrap();
+    // Lot suivant : publié, puis envoyé ; l'écrivain le valide puis attend 1,5 s.
+    let (e2, p2) = simple_entries(10, 10);
+    fi.push(&e2, &p2, &rows_of(10, 10, 8), s.committed_frames(T))
+        .unwrap();
+    s.put_frames(T, 10, 8, rows_of(10, 10, 8)).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    assert_eq!(fi.detail(15), Detail::Tail(rows_of(15, 1, 8)));
+    assert_eq!(fi.detail(5), Detail::Stored);
+    assert_eq!(s.frame_row(T, 5).unwrap(), Some(rows_of(5, 1, 8)));
+    assert!(s.committed_frames(T) == 10, "validation pas encore publiée");
+    assert!(
+        t.elapsed() < Duration::from_millis(200),
+        "{:?}",
+        t.elapsed()
+    );
 }
 
 #[test]
@@ -380,18 +527,10 @@ fn discard_wakes_the_writer_and_blocked_senders() {
         commit_delay: Duration::from_secs(5),
         ..StoreOptions::default()
     });
-    let sender = {
-        let s = Arc::clone(&s);
-        std::thread::spawn(move || {
-            for i in 0..100u32 {
-                if let Err(e) = s.put_frames(2, i, 8, rows_of(i, 1, 8)) {
-                    return Some(e);
-                }
-            }
-            None
-        })
-    };
-    std::thread::sleep(Duration::from_millis(100));
+    let (accepted, sender) = spawn_sender(&s, 2, 100);
+    // L'expéditeur est réellement bloqué : le compte ne bouge plus, loin des 100 lots.
+    let n = settle(&accepted, Duration::from_secs(2));
+    assert!(n < 100 && !sender.is_finished(), "{n} lots acceptés");
     let t = Instant::now();
     s.discard();
     let err = sender.join().unwrap();

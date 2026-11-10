@@ -5,10 +5,10 @@
 //! `commit_delay` (tests ; attente interrompue par `discard`), puis publier ce qui est validé
 //! (`committed_frames`, `unit_horizon`) et répondre aux `flush`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ma_core::Unit;
@@ -58,11 +58,47 @@ pub(crate) enum Cmd {
     Inspect(Box<dyn FnOnce(&Connection) + Send>),
 }
 
+/// Lignes validées d'une piste : préfixe contigu `[0, prefix)` et plages validées au-delà d'un
+/// trou (`début → fin`, disjointes et non adjacentes), fusionnées au préfixe quand le trou se comble.
+#[derive(Debug, Default)]
+struct TrackCommit {
+    prefix: u32,
+    ahead: BTreeMap<u32, u32>,
+}
+
+impl TrackCommit {
+    /// Ajoute la plage validée `[first, end)`.
+    fn add(&mut self, first: u32, end: u32) {
+        if end <= first || end <= self.prefix {
+            return;
+        }
+        let (mut a, mut b) = (first.max(self.prefix), end);
+        // Fusion avec les plages qui chevauchent ou touchent `[a, b)`.
+        let touching: Vec<u32> = self
+            .ahead
+            .range(..=b)
+            .filter(|&(_, &e)| e >= a)
+            .map(|(&s, _)| s)
+            .collect();
+        for k in touching {
+            if let Some(e) = self.ahead.remove(&k) {
+                a = a.min(k);
+                b = b.max(e);
+            }
+        }
+        if a <= self.prefix {
+            self.prefix = b;
+        } else {
+            self.ahead.insert(a, b);
+        }
+    }
+}
+
 /// Ce que l'écrivain a validé, lu sans attendre une transaction.
 #[derive(Debug, Default)]
 struct Committed {
-    /// Lignes validées `[0, n)` par piste.
-    frames: HashMap<u16, u32>,
+    /// Lignes validées par piste.
+    frames: HashMap<u16, TrackCommit>,
     /// Horizon validé des unités par programme (ne recule jamais).
     horizons: HashMap<u16, i64>,
 }
@@ -77,8 +113,8 @@ pub(crate) struct Shared {
     commits: AtomicU64,
     max_queue: AtomicUsize,
     busy_ns: AtomicU64,
-    /// Erreur qui a arrêté l'écrivain (rendue une fois par `flush`).
-    failure: Mutex<Option<rusqlite::Error>>,
+    /// Erreur qui a arrêté l'écrivain (rendue par toute opération suivante).
+    failure: Mutex<Option<Arc<rusqlite::Error>>>,
 }
 
 impl Shared {
@@ -107,7 +143,15 @@ impl Shared {
             .committed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        c.frames.get(&track).copied().unwrap_or(0)
+        c.frames.get(&track).map_or(0, |t| t.prefix)
+    }
+
+    pub(crate) fn frame_gaps(&self, track: u16) -> usize {
+        let c = self
+            .committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        c.frames.get(&track).map_or(0, |t| t.ahead.len())
     }
 
     pub(crate) fn unit_horizon(&self, program: u16) -> Option<i64> {
@@ -127,11 +171,11 @@ impl Shared {
         }
     }
 
-    pub(crate) fn take_failure(&self) -> Option<rusqlite::Error> {
+    pub(crate) fn failure(&self) -> Option<Arc<rusqlite::Error>> {
         self.failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
+            .clone()
     }
 }
 
@@ -167,7 +211,7 @@ pub(crate) fn run(mut conn: Connection, rx: &Receiver<Cmd>, shared: &Shared, del
                 *shared
                     .failure
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(e);
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(e));
                 return;
             }
         }
@@ -215,8 +259,12 @@ fn apply(tx: &Transaction<'_>, cmd: Cmd, p: &mut Pending) -> rusqlite::Result<()
         } => {
             let mut st =
                 tx.prepare_cached("INSERT INTO frames(track, idx, data) VALUES (?1, ?2, ?3)")?;
+            // `first + n ≤ u32::MAX` est vérifié à l'envoi ; aucune addition ne déborde ici.
             let mut n = 0u32;
-            for (idx, row) in (first..).zip(rows.chunks_exact(row_len)) {
+            for row in rows.chunks_exact(row_len) {
+                let Some(idx) = first.checked_add(n) else {
+                    break;
+                };
                 st.execute(params![track, idx, row])?;
                 n += 1;
             }
@@ -243,21 +291,43 @@ fn apply(tx: &Transaction<'_>, cmd: Cmd, p: &mut Pending) -> rusqlite::Result<()
     Ok(())
 }
 
-/// Publie les effets validés : le préfixe contigu `[0, n)` de chaque piste avance, l'horizon de
-/// chaque programme ne recule jamais.
+/// Publie les effets validés : les lignes de chaque piste (préfixe contigu, plages au-delà d'un
+/// trou), l'horizon de chaque programme (il ne recule jamais).
 fn publish(shared: &Shared, p: &Pending) {
     let mut c = shared
         .committed
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     for &(track, first, n) in &p.frames {
-        let end = c.frames.entry(track).or_insert(0);
-        if first <= *end {
-            *end = (*end).max(first.saturating_add(n));
-        }
+        c.frames
+            .entry(track)
+            .or_default()
+            .add(first, first.saturating_add(n));
     }
     for &(program, h) in &p.horizons {
         let cur = c.horizons.entry(program).or_insert(h);
         *cur = (*cur).max(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrackCommit;
+
+    #[test]
+    fn ranges_merge_into_the_prefix() {
+        let mut t = TrackCommit::default();
+        t.add(10, 20);
+        t.add(30, 40);
+        t.add(20, 25); // adjacente à [10, 20)
+        assert_eq!(t.prefix, 0);
+        assert_eq!(t.ahead.len(), 2);
+        t.add(25, 30); // relie les deux plages
+        assert_eq!(t.ahead.len(), 1);
+        t.add(0, 12); // chevauche : tout rejoint le préfixe
+        assert_eq!((t.prefix, t.ahead.len()), (40, 0));
+        t.add(5, 8); // déjà validée
+        t.add(9, 9); // vide
+        assert_eq!((t.prefix, t.ahead.len()), (40, 0));
     }
 }
