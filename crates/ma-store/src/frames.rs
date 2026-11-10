@@ -15,14 +15,16 @@ use std::collections::{BTreeMap, VecDeque};
 
 use ma_core::{FrameEntry, Leading, PictureType, RapKind};
 
+use crate::error::StoreError;
+
 /// Entrées par bloc.
 pub const BLOCK: usize = 1 << 16;
 /// Croissance minimale d'une colonne du dernier bloc.
 const MIN_GROW: usize = 1024;
 /// Écart stocké dans la carte creuse.
 const FAR: i16 = i16::MIN;
-/// Estimation de la place d'une entrée de `BTreeMap<u32, u32>` (nœuds compris).
-const SPARSE_ENTRY_BYTES: usize = 16;
+/// Majoration de la place d'une entrée de `BTreeMap<u32, u32>` (nœuds compris).
+const SPARSE_ENTRY_BYTES: usize = 32;
 
 /// Origine du détail d'une image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,35 +143,43 @@ impl FrameIndex {
 
     /// Entrées suivantes en ordre de décodage (`decode_idx = published() + i` ; le champ
     /// `decode_idx` des entrées n'est pas lu), `by_pres` : `decode_idx` des rangs de présentation
-    /// suivants, `rows` : leurs détails (`row_len` octets chacun, contrat :
-    /// `rows.len() == entries.len() × row_len`), `committed` : `Store::committed_frames(track)`
-    /// au moment de l'appel (le détail validé quitte la mémoire).
-    pub fn push(&mut self, entries: &[FrameEntry], by_pres: &[u32], rows: &[u8], committed: u32) {
-        debug_assert_eq!(rows.len(), entries.len() * self.row_len);
-        let before = self.len;
+    /// suivants, `rows` : leurs détails (`row_len` octets chacun), `committed` :
+    /// `Store::committed_frames(track)` au moment de l'appel (le détail validé quitte la mémoire).
+    ///
+    /// # Errors
+    /// Rien n'est ajouté si `rows.len() != entries.len() × row_len` (`BadRowLength`), ou si les
+    /// rangs dépasseraient `u32::MAX` (`FrameIndexOverflow`).
+    pub fn push(
+        &mut self,
+        entries: &[FrameEntry],
+        by_pres: &[u32],
+        rows: &[u8],
+        committed: u32,
+    ) -> Result<(), StoreError> {
+        if Some(rows.len()) != entries.len().checked_mul(self.row_len) {
+            return Err(StoreError::BadRowLength {
+                len: rows.len(),
+                row_len: self.row_len,
+            });
+        }
+        let fits = |len: u32, n: usize| u32::try_from(n).ok().and_then(|n| len.checked_add(n));
+        if fits(self.len, entries.len()).is_none() || fits(self.pres_len, by_pres.len()).is_none() {
+            return Err(StoreError::FrameIndexOverflow);
+        }
         for e in entries {
-            if !self.push_entry(e) {
-                break;
-            }
+            self.push_entry(e);
         }
         for &d in by_pres {
-            if !self.push_pres(d) {
-                break;
-            }
+            self.push_pres(d);
         }
-        // Traîne : une ligne par entrée ajoutée (tronquée ou complétée si le contrat est rompu).
-        let want = (self.len - before) as usize * self.row_len;
-        let take = rows.len().min(want);
-        self.tail.extend(&rows[..take]);
-        self.tail.extend(std::iter::repeat_n(0, want - take));
+        self.tail.extend(rows);
         self.release_committed(committed);
+        Ok(())
     }
 
-    fn push_entry(&mut self, e: &FrameEntry) -> bool {
+    /// Ajoute une entrée (la place sous `u32::MAX` est vérifiée par `push`).
+    fn push_entry(&mut self, e: &FrameEntry) {
         let d = self.len;
-        let Some(next) = d.checked_add(1) else {
-            return false;
-        };
         let (b, _) = split(d);
         if b == self.decode.len() {
             self.decode.push(DecodeBlock::default());
@@ -189,15 +199,11 @@ impl FrameIndex {
         {
             self.spans.insert(d, pres_span);
         }
-        self.len = next;
-        true
+        self.len = d.saturating_add(1);
     }
 
-    fn push_pres(&mut self, decode_idx: u32) -> bool {
+    fn push_pres(&mut self, decode_idx: u32) {
         let p = self.pres_len;
-        let Some(next) = p.checked_add(1) else {
-            return false;
-        };
         let (b, _) = split(p);
         if b == self.pres.len() {
             self.pres.push(Vec::new());
@@ -208,8 +214,7 @@ impl FrameIndex {
             self.dec_far.insert(p, decode_idx);
             FAR
         }));
-        self.pres_len = next;
-        true
+        self.pres_len = p.saturating_add(1);
     }
 
     /// Libère le détail des lignes `[0, committed)` validées en base (appelé par `push`, et après

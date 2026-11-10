@@ -12,6 +12,13 @@ pub enum StoreError {
     /// Le fil écrivain est arrêté.
     #[error("écrivain arrêté")]
     WriterStopped,
+    /// Le fil écrivain s'est arrêté sur cette erreur SQLite (rendue par toute opération
+    /// d'écriture suivante, `flush` compris).
+    #[error("écrivain arrêté sur erreur : {0}")]
+    WriterFailed(std::sync::Arc<rusqlite::Error>),
+    /// `first + n` dépasse `u32::MAX` (rang d'image).
+    #[error("rang d'image hors de u32")]
+    FrameIndexOverflow,
     /// La base a été supprimée (`discard`) : toute opération rend cette erreur.
     #[error("base supprimée")]
     Discarded,

@@ -152,13 +152,18 @@ fn overlap_counts_at_most_max_unit_ticks() {
             .unwrap()
             .is_empty()
     );
-    // Unité sans durée : instantanée.
+    // Unité sans durée : un tick, elle tombe dans l'image qui commence à son instant.
     assert_eq!(
-        times(&s.units_overlapping(0x101, 99_999, 100_001).unwrap()),
+        times(&s.units_overlapping(0x101, 100_000, 100_001).unwrap()),
         [100_000]
     );
     assert!(
-        s.units_overlapping(0x101, 100_000, 100_001)
+        s.units_overlapping(0x101, 100_001, 100_002)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        s.units_overlapping(0x101, 99_000, 100_000)
             .unwrap()
             .is_empty()
     );

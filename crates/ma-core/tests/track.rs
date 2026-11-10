@@ -44,12 +44,13 @@ fn track_kind_rules() {
 }
 
 #[test]
-fn progress_is_shared() {
-    let p = Progress {
-        bytes_done: 1,
-        bytes_total: 2,
-        complete: false,
-    };
-    assert_eq!(p, Progress { ..p });
-    assert_eq!(Progress::default().bytes_total, 0);
+fn progress_defaults_to_nothing_done() {
+    assert_eq!(
+        Progress::default(),
+        Progress {
+            bytes_done: 0,
+            bytes_total: 0,
+            complete: false,
+        }
+    );
 }

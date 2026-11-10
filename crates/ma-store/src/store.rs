@@ -109,6 +109,22 @@ fn open_connections(
     Ok((w, nav, query))
 }
 
+/// Découpe `v` en lots de `max` éléments au plus, dans l'ordre ; chaque `split_off` ne copie que
+/// le dernier lot (aucune recopie quadratique). Vide ⇒ aucun lot.
+fn split_batches<T>(mut v: Vec<T>, max: usize) -> Vec<Vec<T>> {
+    let max = max.max(1);
+    let mut out = Vec::new();
+    while v.len() > max {
+        let at = (v.len() - 1) / max * max;
+        out.push(v.split_off(at));
+    }
+    if !v.is_empty() {
+        out.push(v);
+    }
+    out.reverse();
+    out
+}
+
 /// Exécute `f` sur une connexion de lecture ; `Err(Discarded)` après `discard`.
 fn read<T>(
     conn: &Mutex<Option<Connection>>,
@@ -193,8 +209,8 @@ impl Store {
     fn writer_error(&self) -> StoreError {
         if self.is_discarded() {
             StoreError::Discarded
-        } else if let Some(e) = self.shared.take_failure() {
-            StoreError::Sqlite(e)
+        } else if let Some(e) = self.shared.failure() {
+            StoreError::WriterFailed(e)
         } else {
             StoreError::WriterStopped
         }
@@ -203,8 +219,8 @@ impl Store {
     /// Envoie un lot ; bloque quand `WRITE_QUEUE` lots attendent (jamais sous un verrou du
     /// magasin : `discard` reste immédiat).
     fn send(&self, cmd: Cmd) -> Result<(), StoreError> {
-        if self.is_discarded() {
-            return Err(StoreError::Discarded);
+        if self.is_discarded() || self.shared.failure().is_some() {
+            return Err(self.writer_error());
         }
         let tx = self
             .tx
@@ -215,30 +231,32 @@ impl Store {
         tx.send(cmd).map_err(|_| self.writer_error())
     }
 
-    /// Envoie `rows` par lots de [`MAX_BATCH_ROWS`] au plus.
+    /// Envoie `rows` par lots de [`MAX_BATCH_ROWS`] au plus, le dernier par `last`.
     fn send_split<T>(
         &self,
-        mut rows: Vec<T>,
+        rows: Vec<T>,
         wrap: impl Fn(Vec<T>) -> Cmd,
+        last: impl FnOnce(Vec<T>) -> Cmd,
     ) -> Result<(), StoreError> {
         if self.is_discarded() {
             return Err(StoreError::Discarded);
         }
-        while rows.len() > MAX_BATCH_ROWS {
-            let rest = rows.split_off(MAX_BATCH_ROWS);
-            self.send(wrap(rows))?;
-            rows = rest;
+        let mut batches = split_batches(rows, MAX_BATCH_ROWS);
+        let tail = batches.pop();
+        for b in batches {
+            self.send(wrap(b))?;
         }
-        if rows.is_empty() {
-            return Ok(());
+        match tail {
+            Some(b) => self.send(last(b)),
+            None => Ok(()),
         }
-        self.send(wrap(rows))
     }
 
     /// Détail des images `[first, first + n)` de la piste `track` (`row_len` octets chacune).
     ///
     /// # Errors
-    /// `BadRowLength` si `rows` n'est pas fait de lignes entières ; `Discarded`, `WriterStopped`.
+    /// `BadRowLength` si `rows` n'est pas fait de lignes entières ; `FrameIndexOverflow` si
+    /// `first + n` dépasse `u32::MAX` ; `Discarded`, `WriterStopped`, `WriterFailed`.
     pub fn put_frames(
         &self,
         track: u16,
@@ -252,30 +270,24 @@ impl Store {
                 row_len,
             });
         }
+        u32::try_from(rows.len() / row_len)
+            .ok()
+            .and_then(|n| first.checked_add(n))
+            .ok_or(StoreError::FrameIndexOverflow)?;
         if self.is_discarded() {
             return Err(StoreError::Discarded);
         }
-        let step = MAX_BATCH_ROWS * row_len;
-        if rows.len() <= step {
-            if rows.is_empty() {
-                return Ok(());
-            }
-            return self.send(Cmd::Frames {
-                track,
-                first,
-                row_len,
-                rows,
-            });
-        }
+        // `n ≤ MAX_BATCH_ROWS` par lot et `first + total` vérifié : aucune addition ne déborde.
+        let step = u32::try_from(MAX_BATCH_ROWS).unwrap_or(u32::MAX);
         let mut idx = first;
-        for chunk in rows.chunks(step) {
+        for b in split_batches(rows, MAX_BATCH_ROWS * row_len) {
             self.send(Cmd::Frames {
                 track,
                 first: idx,
                 row_len,
-                rows: chunk.to_vec(),
+                rows: b,
             })?;
-            idx = idx.saturating_add(u32::try_from(MAX_BATCH_ROWS).unwrap_or(u32::MAX));
+            idx = idx.saturating_add(step);
         }
         Ok(())
     }
@@ -285,7 +297,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `WriterStopped`.
     pub fn put_pcrs(&self, rows: Vec<PcrRow>) -> Result<(), StoreError> {
-        self.send_split(rows, Cmd::Pcrs)
+        self.send_split(rows, Cmd::Pcrs, Cmd::Pcrs)
     }
 
     /// Pistes (une ligne existante du même PID est remplacée).
@@ -293,7 +305,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `WriterStopped`.
     pub fn put_tracks(&self, rows: Vec<TrackRow>) -> Result<(), StoreError> {
-        self.send_split(rows, Cmd::Tracks)
+        self.send_split(rows, Cmd::Tracks, Cmd::Tracks)
     }
 
     /// Unités ; `horizon` : `(programme, instant)` jusqu'où les unités de ce programme sont
@@ -303,28 +315,28 @@ impl Store {
     /// `Discarded`, `WriterStopped`.
     pub fn put_units(
         &self,
-        mut rows: Vec<Unit>,
+        rows: Vec<Unit>,
         horizon: Option<(u16, i64)>,
     ) -> Result<(), StoreError> {
-        if self.is_discarded() {
-            return Err(StoreError::Discarded);
+        if rows.is_empty() {
+            // L'horizon seul est envoyé aussi.
+            return self.send(Cmd::Units { rows, horizon });
         }
         // L'horizon accompagne le dernier lot (publié une fois toutes les unités validées).
-        while rows.len() > MAX_BATCH_ROWS {
-            let rest = rows.split_off(MAX_BATCH_ROWS);
-            self.send(Cmd::Units {
+        self.send_split(
+            rows,
+            |rows| Cmd::Units {
                 rows,
                 horizon: None,
-            })?;
-            rows = rest;
-        }
-        self.send(Cmd::Units { rows, horizon })
+            },
+            |rows| Cmd::Units { rows, horizon },
+        )
     }
 
     /// Rend la main quand tout ce qui a été envoyé avant l'appel est validé.
     ///
     /// # Errors
-    /// `Discarded` ; `Sqlite` (une fois) puis `WriterStopped` si l'écrivain s'est arrêté sur erreur.
+    /// `Discarded` ; `WriterFailed` (à chaque appel) si l'écrivain s'est arrêté sur une erreur.
     pub fn flush(&self) -> Result<(), StoreError> {
         let (reply, done) = mpsc::channel();
         self.send(Cmd::Flush(reply))?;
@@ -335,6 +347,14 @@ impl Store {
     #[must_use]
     pub fn committed_frames(&self, track: u16) -> u32 {
         self.shared.committed_frames(track)
+    }
+
+    /// Plages validées au-delà d'un trou de la piste `track` (lots validés hors de l'ordre, ou
+    /// lot jamais envoyé) : 0 en régime normal ; elles rejoignent `committed_frames` quand le
+    /// trou se comble.
+    #[must_use]
+    pub fn frame_gaps(&self, track: u16) -> usize {
+        self.shared.frame_gaps(track)
     }
 
     /// Horizon validé des unités du programme `program` (Tâche 8).
@@ -382,8 +402,8 @@ impl Store {
         read(&self.query, units::tracks)
     }
 
-    /// Unités du PID telles que `time < to && time + min(duration, MAX_UNIT_TICKS) > from`
-    /// (sans durée : instantanée), par instant croissant.
+    /// Unités du PID telles que `time < to && time + max(min(duration, MAX_UNIT_TICKS), 1) > from`
+    /// (sans durée ou de durée nulle : un tick), par instant croissant.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -564,19 +584,46 @@ mod tests {
     }
 
     #[test]
-    fn writer_error_is_reported_once_then_stopped() {
+    fn writer_error_is_kept_and_reported_by_every_call() {
+        use ma_core::{TrackKind, UnitKind};
         let w = Arc::new(Workspace::temporary().unwrap());
         let s = w.create_store(StoreOptions::default()).unwrap();
         s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
         // Même ligne deux fois : clé primaire violée, l'écrivain s'arrête.
         s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
         let first = s.flush();
-        let next = s.flush();
-        assert!(matches!(first, Err(StoreError::Sqlite(_))), "{first:?}");
-        assert!(matches!(next, Err(StoreError::WriterStopped)), "{next:?}");
-        assert!(matches!(
-            s.put_tracks(vec![]),
-            Ok(()) | Err(StoreError::WriterStopped)
-        ));
+        assert!(
+            matches!(first, Err(StoreError::WriterFailed(_))),
+            "{first:?}"
+        );
+        // Un envoi ne « consomme » pas l'erreur : le `flush` suivant la rend encore.
+        let track = TrackRow {
+            pid: 1,
+            program: 1,
+            stream_type: 3,
+            kind: TrackKind::Audio(None),
+            unit: UnitKind::Pes,
+        };
+        let put = s.put_tracks(vec![track]);
+        assert!(matches!(put, Err(StoreError::WriterFailed(_))), "{put:?}");
+        let again = s.flush();
+        assert!(
+            matches!(again, Err(StoreError::WriterFailed(_))),
+            "{again:?}"
+        );
+        assert!(again.unwrap_err().to_string().contains("UNIQUE"));
+        s.discard();
+        assert!(matches!(s.flush(), Err(StoreError::Discarded)));
+    }
+
+    #[test]
+    fn split_batches_keeps_order_and_bounds() {
+        assert_eq!(split_batches(Vec::<u8>::new(), 3), Vec::<Vec<u8>>::new());
+        assert_eq!(split_batches(vec![1, 2, 3], 3), vec![vec![1, 2, 3]]);
+        assert_eq!(
+            split_batches((0..7).collect(), 3),
+            vec![vec![0, 1, 2], vec![3, 4, 5], vec![6]]
+        );
+        assert_eq!(split_batches(vec![1, 2], 0), vec![vec![1], vec![2]]);
     }
 }

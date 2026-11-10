@@ -82,6 +82,17 @@ impl TrackKind {
 }
 
 /// Unité horodatée d'une piste.
+///
+/// Convention (lue par `ma_store::Store::unaligned_count` et les statuts d'alignement) :
+/// - **alignée** : `time` et `seg` présents ;
+/// - **non alignée** (segment ambigu près d'une discontinuité, spec §10.5) : `pts33` présent,
+///   `time` et `seg` absents ;
+/// - **sans instant** : `pts33` absent (et `time_kind == TimeKind::None`) ; `time` et `seg`
+///   absents ; elle n'est jamais comptée « non alignée ».
+///
+/// Une unité d'un programme sans vidéo de référence (PTS brut seul) a aussi `pts33` présent et
+/// `time` absent : `unaligned_count` n'a de sens que pour un programme qui a une vidéo de
+/// référence.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unit {
     pub pid: u16,
