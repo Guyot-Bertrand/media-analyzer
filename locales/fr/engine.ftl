@@ -25,3 +25,6 @@ ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus qu
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
 ts-pts-discontinuity = Discontinuité de PTS sur le PID { $pid } : nouveau segment de présentation.
 ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $count } images publiées sans attendre de point d'accès.
+
+# Espace de travail (ma-store)
+store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.

@@ -16,3 +16,7 @@ unsafe_code = "forbid"
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
+
+# SQLite embarquée (compilée par `cc`) : optimisée même en dev, sinon les tests de ma-store sont lents.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3

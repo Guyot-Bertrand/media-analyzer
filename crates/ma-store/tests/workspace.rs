@@ -1,0 +1,360 @@
+//! Espace de travail : dossier, cycle de vie des bases, verrou d'instance, nettoyage.
+#![allow(clippy::assert_is_empty)]
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+
+use ma_store::{StoreError, StoreOptions, Workspace, work_dir_from};
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn os(s: &str) -> Option<OsString> {
+    Some(OsString::from(s))
+}
+
+#[test]
+fn work_dir_precedence() {
+    assert_eq!(
+        work_dir_from(os("/w"), os("/x"), os("/h")),
+        Some(PathBuf::from("/w"))
+    );
+    assert_eq!(
+        work_dir_from(None, os("/x"), os("/h")),
+        Some(PathBuf::from("/x/media-analyzer/work"))
+    );
+    assert_eq!(
+        work_dir_from(None, None, os("/h")),
+        Some(PathBuf::from("/h/.cache/media-analyzer/work"))
+    );
+    assert_eq!(work_dir_from(None, None, None), None);
+    // Une variable vide équivaut à une variable absente.
+    assert_eq!(
+        work_dir_from(os(""), os(""), os("/h")),
+        Some(PathBuf::from("/h/.cache/media-analyzer/work"))
+    );
+}
+
+#[ma_trace::covers("SET.LOG.01")]
+#[test]
+fn store_is_created_in_the_chosen_dir() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (wa, _) = Workspace::open(a.path()).unwrap();
+    let (wb, _) = Workspace::open(b.path()).unwrap();
+    let (wa, wb) = (Arc::new(wa), Arc::new(wb));
+    let sa = wa.create_store(StoreOptions::default()).unwrap();
+    let sb = wb.create_store(StoreOptions::default()).unwrap();
+    assert_eq!(sa.path().parent().unwrap(), a.path());
+    assert_eq!(sb.path().parent().unwrap(), b.path());
+    assert!(sa.path().exists() && sb.path().exists());
+    let (na, nb) = (names(a.path()), names(b.path()));
+    assert!(na.iter().all(|n| n.starts_with(wa.instance())), "{na:?}");
+    assert!(nb.iter().all(|n| n.starts_with(wb.instance())), "{nb:?}");
+    assert!(na.iter().all(|n| !nb.contains(n)));
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn dropping_the_store_removes_its_files() {
+    let d = tempfile::tempdir().unwrap();
+    let (w, _) = Workspace::open(d.path()).unwrap();
+    let w = Arc::new(w);
+    let lock = format!("{}.lock", w.instance());
+    let store = w.create_store(StoreOptions::default()).unwrap();
+    store
+        .with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
+        .unwrap();
+    assert!(names(d.path()).len() >= 2);
+    drop(store);
+    assert_eq!(names(d.path()), vec![lock]);
+    drop(w);
+    assert!(names(d.path()).is_empty());
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn discard_removes_files_while_still_referenced() {
+    let d = tempfile::tempdir().unwrap();
+    let (w, _) = Workspace::open(d.path()).unwrap();
+    let w = Arc::new(w);
+    let store = w.create_store(StoreOptions::default()).unwrap();
+    store
+        .with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
+        .unwrap();
+    let clone = Arc::clone(&store);
+    store.discard();
+    assert_eq!(names(d.path()), vec![format!("{}.lock", w.instance())]);
+    assert!(matches!(
+        clone.with_conn(|c| c.execute_batch("SELECT 1")),
+        Err(StoreError::Discarded)
+    ));
+    store.discard(); // idempotent
+}
+
+fn spawn_child(dir: &Path) -> (Child, BufReader<std::process::ChildStdout>) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["child_holds_a_base", "--ignored", "--exact", "--nocapture"])
+        .env("MA_TEST_WORKDIR", dir)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(
+            out.read_line(&mut line).unwrap() > 0,
+            "enfant terminé sans « prêt »"
+        );
+        if let Some(inst) = line.trim().strip_prefix("READY ") {
+            let inst = inst.to_owned();
+            // L'instance de l'enfant est rendue par le nom de son verrou.
+            assert!(dir.join(format!("{inst}.lock")).exists());
+            break;
+        }
+    }
+    (child, out)
+}
+
+fn child_files(dir: &Path, child: &Child) -> Vec<String> {
+    let prefix = format!("ma-{}-", child.id());
+    names(dir)
+        .into_iter()
+        .filter(|n| n.starts_with(&prefix))
+        .collect()
+}
+
+/// Enfant : prend un espace, crée une base, écrit, puis attend d'être tué.
+#[test]
+#[ignore = "lancé par les tests de nettoyage dans un processus enfant"]
+fn child_holds_a_base() {
+    let dir = PathBuf::from(std::env::var_os("MA_TEST_WORKDIR").unwrap());
+    let (w, _) = Workspace::open(&dir).unwrap();
+    let w = Arc::new(w);
+    let store = w.create_store(StoreOptions::default()).unwrap();
+    store
+        .with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
+        .unwrap();
+    println!("READY {}", w.instance());
+    std::thread::sleep(std::time::Duration::from_secs(120));
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn stale_base_of_killed_instance_is_removed_at_startup() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut child, _out) = spawn_child(d.path());
+    let before = child_files(d.path(), &child);
+    assert!(before.iter().any(|n| n.ends_with(".sqlite")), "{before:?}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Une base orpheline d'un verrou disparu est aussi supprimée.
+    fs::write(d.path().join("ma-4242-00ff-0.sqlite"), b"x").unwrap();
+    let (w, report) = Workspace::open(d.path()).unwrap();
+    assert_eq!(report.kept_live, 0);
+    for f in &before {
+        assert!(
+            report
+                .removed
+                .iter()
+                .any(|p| p.file_name().unwrap().to_string_lossy() == *f),
+            "{f} absent de removed : {:?}",
+            report.removed
+        );
+    }
+    assert!(
+        report
+            .removed
+            .iter()
+            .any(|p| p.ends_with("ma-4242-00ff-0.sqlite"))
+    );
+    assert!(child_files(d.path(), &child).is_empty());
+    assert_eq!(names(d.path()), vec![format!("{}.lock", w.instance())]);
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn live_instance_base_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut child, _out) = spawn_child(d.path());
+    let before = child_files(d.path(), &child);
+    let (w, report) = Workspace::open(d.path()).unwrap();
+    assert_eq!(report.kept_live, 1);
+    assert!(report.removed.is_empty(), "{:?}", report.removed);
+    assert_eq!(child_files(d.path(), &child), before);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop(w);
+}
+
+#[test]
+fn foreign_files_are_never_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    for n in [
+        "README.txt",
+        "ma-foo.sqlite",
+        "ma-1-zz.lock",
+        "ma-1-ab.lock.bak",
+        "ma-1-ab-x.sqlite",
+        "autre.sqlite-wal",
+    ] {
+        fs::write(d.path().join(n), b"x").unwrap();
+    }
+    let before = names(d.path());
+    let (w, report) = Workspace::open(d.path()).unwrap();
+    assert!(report.removed.is_empty(), "{:?}", report.removed);
+    let mut after = names(d.path());
+    after.retain(|n| *n != format!("{}.lock", w.instance()));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn two_workspaces_in_one_process_are_two_instances() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, _) = Workspace::open(d.path()).unwrap();
+    let (b, rb) = Workspace::open(d.path()).unwrap();
+    assert_ne!(a.instance(), b.instance());
+    assert_eq!(rb.kept_live, 1, "le verrou de A est tenu");
+    assert!(rb.removed.is_empty());
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let sa = a.create_store(StoreOptions::default()).unwrap();
+    let sb = b.create_store(StoreOptions::default()).unwrap();
+    assert_ne!(sa.path(), sb.path());
+    assert!(sa.path().exists() && sb.path().exists());
+}
+
+#[test]
+fn bases_of_one_workspace_are_numbered() {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let dir = w.dir().to_owned();
+    let s1 = w.create_store(StoreOptions::default()).unwrap();
+    let s2 = w.create_store(StoreOptions::default()).unwrap();
+    assert!(s1.path().to_string_lossy().ends_with("-0.sqlite"));
+    assert!(s2.path().to_string_lossy().ends_with("-1.sqlite"));
+    drop((s1, s2, w));
+    assert!(!dir.exists(), "le dossier temporaire est supprimé");
+}
+
+#[test]
+fn schema_has_lifecycle_tables() {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w.create_store(StoreOptions::default()).unwrap();
+    let (version, mode, sync): (String, String, i64) = s
+        .with_conn(|c| {
+            Ok((
+                c.query_row(
+                    "SELECT value FROM meta WHERE key='schema_version'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?,
+                c.query_row("PRAGMA synchronous", [], |r| r.get(0))?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(version, "1");
+    assert_eq!(mode, "wal");
+    assert_eq!(sync, 0);
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn unwritable_workspace_is_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("ro");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    // Le dossier de travail lui-même n'existe pas et ne peut être créé dans un dossier en lecture seule.
+    let res = Workspace::open(&dir.join("work"));
+    let in_root = fs::File::create(dir.join("probe")).is_ok();
+    if in_root {
+        eprintln!("exécuté en root : cas accès refusé non vérifiable");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    assert!(matches!(res, Err(StoreError::Io(_))), "{res:?}");
+    // Dossier existant mais en lecture seule : le verrou ne peut être créé.
+    assert!(matches!(Workspace::open(&dir), Err(StoreError::Io(_))));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn remote_work_dir_falls_back_with_a_message() {
+    let (remote, fallback) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let fb = fallback.path().join("work");
+    let probe_dir = remote.path().to_owned();
+    let (w, report) =
+        Workspace::open_with_fs(remote.path(), &|p: &Path| p.starts_with(&probe_dir), &fb).unwrap();
+    assert_eq!(w.dir(), fb);
+    assert!(
+        names(remote.path()).is_empty(),
+        "rien dans le dossier réseau"
+    );
+    assert_eq!(report.messages.len(), 1);
+    assert_eq!(report.messages[0].id, "store-workdir-remote");
+    // Dossier local : pas de repli, pas de message.
+    let (w2, report2) = Workspace::open_with_fs(remote.path(), &|_: &Path| false, &fb).unwrap();
+    assert_eq!(w2.dir(), remote.path());
+    assert!(report2.messages.is_empty());
+}
+
+#[test]
+fn remote_filesystem_types_are_recognised() {
+    use ma_store::is_remote_fs_type;
+    for t in [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42, 0x6573_5546] {
+        assert!(is_remote_fs_type(t), "{t:#x}");
+    }
+    for t in [0xEF53, 0x0102_1994, 0x5846_5342, 0x9123_683E] {
+        assert!(!is_remote_fs_type(t), "{t:#x}");
+    }
+}
+
+#[test]
+fn default_work_dir_is_resolved_and_local_fs_is_detected() {
+    // `/tmp` ou le dossier courant : un système de fichiers local, jamais « distant ».
+    let d = tempfile::tempdir().unwrap();
+    assert!(!ma_store::path_is_on_remote_fs(d.path()));
+    let _ = ma_store::default_work_dir();
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn shared_workspace_lock_is_removed_on_release() {
+    // Processus enfant : MA_WORK_DIR fixé, espace partagé pris puis libéré normalement.
+    let d = tempfile::tempdir().unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["child_shared", "--ignored", "--exact", "--nocapture"])
+        .env("MA_WORK_DIR", d.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("SHARED-OK"));
+    assert!(names(d.path()).is_empty(), "{:?}", names(d.path()));
+}
+
+#[test]
+#[ignore = "lancé par shared_workspace_lock_is_removed_on_release"]
+fn child_shared() {
+    let w = ma_store::shared_workspace().unwrap();
+    assert!(Arc::ptr_eq(&w, &ma_store::shared_workspace().unwrap()));
+    let s = w.create_store(StoreOptions::default()).unwrap();
+    drop(s);
+    ma_store::release_shared_workspace();
+    println!("SHARED-OK");
+}

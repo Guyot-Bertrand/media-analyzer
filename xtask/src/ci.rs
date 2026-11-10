@@ -159,6 +159,7 @@ fn step(
 }
 
 /// Enchaîne les étapes ; s'arrête au premier échec. Renvoie `false` en cas d'échec.
+#[allow(clippy::too_many_lines)]
 pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let lcov = root.join("target/lcov.info");
@@ -187,6 +188,13 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
             &[]
         }
     };
+    // Espace de travail SQLite des tests : dans `target/`, jamais dans le cache de l'utilisateur.
+    let work_dir = root.join("target/work").to_string_lossy().into_owned();
+    let test_env: Vec<(&str, &str)> = env
+        .iter()
+        .copied()
+        .chain([("MA_WORK_DIR", work_dir.as_str())])
+        .collect();
     let steps: Vec<(&str, Vec<&str>)> = vec![
         ("formatage", vec!["fmt", "--check"]),
         (
@@ -221,7 +229,12 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         ),
     ];
     for (name, args) in &steps {
-        if !step(name, &cargo, args, root, env)? {
+        let step_env = if *name == "tests + couverture" {
+            &test_env[..]
+        } else {
+            env
+        };
+        if !step(name, &cargo, args, root, step_env)? {
             return Ok(false);
         }
     }

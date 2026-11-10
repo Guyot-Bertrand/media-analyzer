@@ -56,6 +56,14 @@ cargo build --workspace
 cargo xtask ci          # formatage, clippy, licences, tests + couverture, traçabilité
 ```
 
+### SQLite embarquée et dossier de travail
+
+`ma-store` embarque SQLite (`rusqlite`, feature `bundled`) : elle est compilée par `cc` avec
+`build-essential` (aucune SQLite système n'est utilisée ni requise). Le dossier de travail des bases
+temporaires est `$MA_WORK_DIR`, sinon `$XDG_CACHE_HOME/media-analyzer/work`, sinon
+`$HOME/.cache/media-analyzer/work` ; `cargo xtask ci` fixe `MA_WORK_DIR=<racine>/target/work` pour
+les tests.
+
 ### Version de FFmpeg
 
 La crate `ma-ffmpeg` se lie à la bibliothèque FFmpeg du système (rsmpeg, `link_system_ffmpeg`).
