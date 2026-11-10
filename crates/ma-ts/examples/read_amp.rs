@@ -105,7 +105,10 @@ fn real_main() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    match real_main() {
+    let result = real_main();
+    // Verrou de l'espace de travail partagé supprimé à la sortie normale (C32).
+    ma_store::release_shared_workspace();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("read_amp : {e}");

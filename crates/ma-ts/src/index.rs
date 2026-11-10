@@ -57,6 +57,22 @@
 //!   d'index que le Navigator refuserait. Seules les images autour de la coupe, sur la
 //!   profondeur de réordonnancement, gardent un ordre approximatif ; `recovery_frame_cnt` est borné à 256 ; chunks, PES et trous
 //!   sont bornés en nombre (PES sans octet remplacés, trous consécutifs fusionnés).
+//!
+//! # Base de travail (M2b)
+//!
+//! Chaque [`TsIndex`] écrit dans une base jetable ([`Store`]) : seule la table compacte
+//! ([`FrameIndex`], au plus 16 octets par image) reste en mémoire ; le détail d'une entrée
+//! ([`Record`] sérialisé sur [`RECORD_BYTES`] octets), les PCR et les messages vont en base.
+//!
+//! - **Publication** (C14) : un lot est d'abord publié en mémoire, sous le verrou d'écriture
+//!   (table compacte, traîne du détail, segments), puis envoyé à l'écrivain **hors du verrou**
+//!   (`Store::put_frames`). La navigation lit le détail dans la traîne tant qu'il n'est pas
+//!   validé, puis en base, sans jamais attendre l'écrivain ; seule la contre-pression de la file
+//!   d'écriture ralentit l'indexeur (borne de la mémoire), jamais la lecture d'une image publiée.
+//! - **Fin d'indexation** : le puits de messages est vidé et validé (C9), puis `Store::flush`,
+//!   puis la traîne est libérée (`release_committed`) ; `progress().complete` n'est publié
+//!   qu'ensuite. Une erreur de la base arrête l'indexation (`IndexError::Store`).
+//! - **Messages** : jamais envoyés sous le verrou (l'envoi peut bloquer).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +86,7 @@ use ma_core::{
 };
 use ma_es::{AuBoundary, AuFramer, AuMeta, Field, NalLeading, ParamSet, RapClass};
 use ma_io::{IoError, ReadAt};
+use ma_store::{Detail, FrameIndex, PcrRow, Store, StoreError, StoreSink};
 
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
 use crate::packet::PacketFormat;
@@ -133,6 +150,8 @@ pub struct AuInfo {
     pub nal_type: u8,
     /// 1, ou 2 pour une paire de champs.
     pub fields: u8,
+    /// Sous-titres CEA-608/708 présents dans l'entrée ([`AuMeta::captions`], d'un des champs).
+    pub captions: bool,
 }
 
 /// Échantillon de PCR.
@@ -162,6 +181,23 @@ enum RapTag {
 const FLAG_ESTIMATED: u8 = 1;
 const FLAG_DAMAGED: u8 = 2;
 const FLAG_DTS: u8 = 4;
+const FLAG_CAPTIONS: u8 = 8;
+
+/// Octets d'une ligne de détail en base : [`Record`] sérialisé, petit-boutiste, dans l'ordre de
+/// ses champs.
+pub const RECORD_BYTES: usize = 79;
+
+/// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
+const PARAM_BITS: [ParamSet; 8] = [
+    ParamSet::VPS,
+    ParamSet::SPS,
+    ParamSet::PPS,
+    ParamSet::SEI,
+    ParamSet::AUD,
+    ParamSet::SEQ_HEADER,
+    ParamSet::SEQ_EXT,
+    ParamSet::GOP_HEADER,
+];
 
 /// Entrée stockée, compacte (80 octets) ; [`AuInfo`] et [`FrameEntry`] en sont tirés.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +225,154 @@ struct Record {
     leading: Leading,
 }
 
+/// Lecteur petit-boutiste d'une ligne de détail (aucune panique : `None` en fin de ligne).
+struct RowReader<'a>(&'a [u8]);
+
+impl RowReader<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, rest) = self.0.split_first_chunk::<N>()?;
+        self.0 = rest;
+        Some(*head)
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        self.take().map(u64::from_le_bytes)
+    }
+
+    fn i64(&mut self) -> Option<i64> {
+        self.take().map(i64::from_le_bytes)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.take().map(u32::from_le_bytes)
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        self.take().map(u16::from_le_bytes)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take::<1>().map(|[b]| b)
+    }
+}
+
 impl Record {
+    /// Ligne de détail ([`RECORD_BYTES`] octets) ajoutée à `out`.
+    fn to_bytes(self, out: &mut Vec<u8>) {
+        for v in [self.start_packet, self.end_packet] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [self.pts, self.pts_raw, self.dts] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [self.pes_packet, self.packet_index] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [self.size, self.pres_idx, self.pres_span] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [self.start_skip, self.end_skip] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        let params = PARAM_BITS
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| self.params.contains(**p))
+            .fold(0u8, |acc, (i, _)| acc | (1 << i));
+        let picture = match self.picture {
+            PictureType::I => 0,
+            PictureType::P => 1,
+            PictureType::B => 2,
+        };
+        let rap = match self.rap {
+            RapTag::None => 0,
+            RapTag::Idr => 1,
+            RapTag::Cra => 2,
+            RapTag::Bla => 3,
+            RapTag::Recovery => 4,
+            RapTag::Intra => 5,
+            RapTag::IntraClosed => 6,
+        };
+        let leading = match self.leading {
+            Leading::None => 0,
+            Leading::Skippable => 1,
+            Leading::Decodable => 2,
+        };
+        out.extend_from_slice(&[
+            self.flags,
+            params,
+            self.nal_type,
+            self.fields,
+            picture,
+            rap,
+            leading,
+        ]);
+    }
+
+    /// Inverse de [`Record::to_bytes`] ; `None` si la ligne n'a pas la bonne taille ou porte un
+    /// code inconnu.
+    fn from_bytes(row: &[u8]) -> Option<Record> {
+        if row.len() != RECORD_BYTES {
+            return None;
+        }
+        let mut r = RowReader(row);
+        let (start_packet, end_packet) = (r.u64()?, r.u64()?);
+        let (pts, pts_raw, dts) = (r.i64()?, r.i64()?, r.i64()?);
+        let (pes_packet, packet_index) = (r.u64()?, r.u64()?);
+        let (size, pres_idx, pres_span) = (r.u32()?, r.u32()?, r.u32()?);
+        let (start_skip, end_skip) = (r.u16()?, r.u16()?);
+        let (flags, bits, nal_type, fields) = (r.u8()?, r.u8()?, r.u8()?, r.u8()?);
+        let mut params = ParamSet::EMPTY;
+        for (i, p) in PARAM_BITS.iter().enumerate() {
+            if bits & (1 << i) != 0 {
+                params.insert(*p);
+            }
+        }
+        let picture = match r.u8()? {
+            0 => PictureType::I,
+            1 => PictureType::P,
+            2 => PictureType::B,
+            _ => return None,
+        };
+        let rap = match r.u8()? {
+            0 => RapTag::None,
+            1 => RapTag::Idr,
+            2 => RapTag::Cra,
+            3 => RapTag::Bla,
+            4 => RapTag::Recovery,
+            5 => RapTag::Intra,
+            6 => RapTag::IntraClosed,
+            _ => return None,
+        };
+        let leading = match r.u8()? {
+            0 => Leading::None,
+            1 => Leading::Skippable,
+            2 => Leading::Decodable,
+            _ => return None,
+        };
+        Some(Record {
+            start_packet,
+            end_packet,
+            pts,
+            pts_raw,
+            dts,
+            pes_packet,
+            packet_index,
+            size,
+            pres_idx,
+            pres_span,
+            start_skip,
+            end_skip,
+            flags,
+            params,
+            nal_type,
+            fields,
+            picture,
+            rap,
+            leading,
+        })
+    }
+
     fn au(&self) -> AuInfo {
         AuInfo {
             start: EsPos {
@@ -211,6 +394,7 @@ impl Record {
             packet_index: self.packet_index,
             nal_type: self.nal_type,
             fields: self.fields,
+            captions: self.flags & FLAG_CAPTIONS != 0,
         }
     }
 
@@ -240,14 +424,34 @@ impl Record {
     }
 }
 
-/// Index d'un PID vidéo : entrées publiées, en ajout seul.
+/// Segment de PTS d'un PID vidéo (voir le module, R14) : repère qui ramène un PTS du flux
+/// dans celui de l'index, tenu à jour à chaque publication.
+///
+/// Pour un PTS 33 bits `u` du segment : `anchor + wrap_diff(u, anchor_raw33)` est son instant
+/// dans le repère de l'index (`anchor` est le PTS de l'index de la 1re image du segment en
+/// présentation, `anchor_raw33` son PTS du flux modulo 2^33).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    /// Numéro du segment (croissant dans l'index du PID, y compris pour un PID qui revient).
+    pub seg: u32,
+    /// 1re entrée du segment en ordre de décodage.
+    pub first_decode_idx: u32,
+    /// Offset du 1er paquet de cette entrée.
+    pub start_offset: u64,
+    pub anchor_raw33: u64,
+    pub anchor: i64,
+    /// PTS de l'index de la 1re et de la dernière image publiées du segment (présentation).
+    pub lo: i64,
+    pub hi: i64,
+}
+
+/// Index d'un PID vidéo : table compacte des entrées publiées (en ajout seul), détail en base.
 #[derive(Debug)]
 pub struct VideoIndex {
     pid: u16,
     codec: Codec,
-    records: Vec<Record>,
-    /// `pres_idx` → `decode_idx`.
-    by_pres: Vec<u32>,
+    frames: FrameIndex,
+    segments: Vec<Segment>,
 }
 
 impl VideoIndex {
@@ -255,8 +459,8 @@ impl VideoIndex {
         VideoIndex {
             pid,
             codec,
-            records: Vec::new(),
-            by_pres: Vec::new(),
+            frames: FrameIndex::new(pid, RECORD_BYTES),
+            segments: Vec::new(),
         }
     }
 
@@ -273,33 +477,50 @@ impl VideoIndex {
     /// Nombre d'entrées publiées : `[0, published())` est définitif.
     #[must_use]
     pub fn published(&self) -> u32 {
-        u32::try_from(self.records.len()).unwrap_or(u32::MAX)
+        self.frames.published()
     }
 
     #[must_use]
     pub fn entry(&self, decode_idx: u32) -> Option<FrameEntry> {
-        self.record(decode_idx).map(|r| r.entry(decode_idx))
-    }
-
-    #[must_use]
-    pub fn au(&self, decode_idx: u32) -> Option<AuInfo> {
-        self.record(decode_idx).map(Record::au)
+        self.frames.entry(decode_idx)
     }
 
     #[must_use]
     pub fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
-        self.by_pres.get(usize::try_from(pres_idx).ok()?).copied()
+        self.frames.decode_idx_of(pres_idx)
     }
 
     /// Plus grand PTS de l'index publié (celui de la dernière image en présentation).
     #[must_use]
     pub fn last_pts(&self) -> Option<i64> {
-        let d = *self.by_pres.last()?;
-        self.record(d).map(|r| r.pts)
+        self.frames.last_pts()
     }
 
-    fn record(&self, decode_idx: u32) -> Option<&Record> {
-        self.records.get(usize::try_from(decode_idx).ok()?)
+    /// Mémoire de la table compacte et des segments (spec M2b §10.1 : au plus 16 octets par
+    /// image) ; le détail non encore validé est compté par [`VideoIndex::pending_bytes`].
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        self.frames.heap_bytes() + self.segments.capacity() * size_of::<Segment>()
+    }
+
+    /// Mémoire du détail publié mais pas encore su validé en base (traîne) ; nulle après la
+    /// fin de l'indexation.
+    #[must_use]
+    pub fn pending_bytes(&self) -> usize {
+        self.frames.pending_bytes()
+    }
+
+    /// Fusionne les segments touchés par un lot (le dernier connu peut continuer).
+    fn extend_segments(&mut self, touched: &[Segment]) {
+        for s in touched {
+            match self.segments.last_mut() {
+                Some(last) if last.seg == s.seg => {
+                    last.lo = last.lo.min(s.lo);
+                    last.hi = last.hi.max(s.hi);
+                }
+                _ => self.segments.push(*s),
+            }
+        }
     }
 }
 
@@ -308,23 +529,33 @@ impl VideoIndex {
 struct Shared {
     structure: TsStructure,
     videos: Vec<VideoIndex>,
-    pcrs: BTreeMap<u16, Vec<PcrSample>>,
     progress: Progress,
 }
 
 /// Index d'un fichier, lisible pendant son indexation (verrou lecteurs/écrivain interne,
-/// tenu brièvement par l'indexeur à chaque publication).
+/// tenu brièvement par l'indexeur à chaque publication), et sa base de travail.
 #[derive(Debug)]
 pub struct TsIndex {
     format: PacketFormat,
+    store: Arc<Store>,
     inner: RwLock<Shared>,
 }
 
+/// Détail illisible relu de la base (ligne d'une autre taille ou code inconnu).
+fn bad_row(len: usize) -> StoreError {
+    StoreError::BadRowLength {
+        len,
+        row_len: RECORD_BYTES,
+    }
+}
+
 impl TsIndex {
+    /// Index vide d'un fichier de `bytes_total` octets, écrit dans `store`.
     #[must_use]
-    pub fn new(format: PacketFormat, bytes_total: u64) -> TsIndex {
+    pub fn new(format: PacketFormat, bytes_total: u64, store: Arc<Store>) -> TsIndex {
         TsIndex {
             format,
+            store,
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -333,7 +564,6 @@ impl TsIndex {
                     programs: Vec::new(),
                 },
                 videos: Vec::new(),
-                pcrs: BTreeMap::new(),
                 progress: Progress {
                     bytes_done: 0,
                     bytes_total,
@@ -349,6 +579,12 @@ impl TsIndex {
 
     fn write(&self) -> RwLockWriteGuard<'_, Shared> {
         self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Base de travail de l'index (détail, PCR, messages).
+    #[must_use]
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
     }
 
     /// Dernière structure vue (PAT, PMT, SDT).
@@ -367,15 +603,57 @@ impl TsIndex {
             .collect()
     }
 
-    /// Applique `f` à l'index du PID `pid`, sous le verrou de lecture (sans copie).
+    /// Applique `f` à l'index du PID `pid`, sous le verrou de lecture (sans copie). `f` ne doit
+    /// pas rappeler `TsIndex` (verrou non réentrant).
     pub fn with_video<R>(&self, pid: u16, f: impl FnOnce(&VideoIndex) -> R) -> Option<R> {
         self.read().videos.iter().find(|v| v.pid == pid).map(f)
     }
 
-    /// PCR publiés du PID `pcr_pid`.
+    /// Positions, horodatages et drapeaux de l'entrée `decode_idx` (publiée) du PID `pid` : de la
+    /// traîne en mémoire tant que la base ne l'a pas validée, sinon de la base, lue **hors** du
+    /// verrou (la navigation n'attend jamais l'écrivain). `None` si l'entrée n'est pas publiée.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite` (lecture en base) ; `BadRowLength` pour une ligne illisible.
+    pub fn au(&self, pid: u16, decode_idx: u32) -> Result<Option<AuInfo>, StoreError> {
+        let detail = self.with_video(pid, |v| v.frames.detail(decode_idx));
+        let row = match detail {
+            None | Some(Detail::Absent) => return Ok(None),
+            Some(Detail::Tail(row)) => row,
+            Some(Detail::Stored) => match self.store.frame_row(pid, decode_idx)? {
+                Some(row) => row,
+                None => return Ok(None),
+            },
+        };
+        Record::from_bytes(&row)
+            .map(|r| Some(r.au()))
+            .ok_or_else(|| bad_row(row.len()))
+    }
+
+    /// PCR du PID `pcr_pid` validés en base, par offset croissant (tous, une fois l'index
+    /// `complete`).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn pcrs(&self, pcr_pid: u16) -> Result<Vec<PcrSample>, StoreError> {
+        Ok(self
+            .store
+            .pcrs(pcr_pid, 0, u64::MAX)?
+            .into_iter()
+            .map(|r| PcrSample {
+                packet_index: r.packet_index,
+                offset: r.offset,
+                pcr: r.pcr,
+                discontinuity: r.discontinuity,
+            })
+            .collect())
+    }
+
+    /// Segments de PTS publiés du PID vidéo `pid`, dans l'ordre (vide pour un autre PID).
     #[must_use]
-    pub fn pcrs(&self, pcr_pid: u16) -> Vec<PcrSample> {
-        self.read().pcrs.get(&pcr_pid).cloned().unwrap_or_default()
+    pub fn segments(&self, pid: u16) -> Vec<Segment> {
+        self.with_video(pid, |v| v.segments.clone())
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -386,6 +664,24 @@ impl TsIndex {
     #[must_use]
     pub fn format(&self) -> PacketFormat {
         self.format
+    }
+}
+
+#[cfg(any(test, feature = "testutil"))]
+impl TsIndex {
+    /// Tests : index sur une base neuve d'un espace de travail temporaire (gardé vivant par la
+    /// base, supprimé avec elle).
+    ///
+    /// # Panics
+    /// Si l'espace de travail temporaire ou la base ne peuvent être créés.
+    #[must_use]
+    pub fn for_test(format: PacketFormat, bytes_total: u64) -> TsIndex {
+        let workspace =
+            Arc::new(ma_store::Workspace::temporary().expect("espace de travail temporaire"));
+        let store = workspace
+            .create_store(ma_store::StoreOptions::default())
+            .expect("base de travail");
+        TsIndex::new(format, bytes_total, store)
     }
 }
 
@@ -415,6 +711,10 @@ pub enum IndexError {
     Io(#[from] IoError),
     #[error("indexation annulée")]
     Cancelled,
+    /// La base de travail a refusé une écriture (supprimée, écrivain arrêté) : l'index publié
+    /// reste lisible tant que la base existe.
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 // ------------------------------------------------------------------ entrées d'un PID
@@ -482,6 +782,27 @@ impl PendingEntry {
 struct Batch {
     records: Vec<Record>,
     by_pres: Vec<u32>,
+    /// Segments touchés par le lot, dans l'ordre (le 1er peut continuer le dernier publié).
+    segments: Vec<Segment>,
+}
+
+impl Batch {
+    /// Lignes de détail du lot, `RECORD_BYTES` octets par entrée.
+    fn rows(&self) -> Vec<u8> {
+        let mut rows = Vec::with_capacity(self.records.len() * RECORD_BYTES);
+        for r in &self.records {
+            r.to_bytes(&mut rows);
+        }
+        rows
+    }
+
+    /// Entrées compactes (le `decode_idx` n'est pas lu par `FrameIndex::push`).
+    fn entries(&self, first: u32) -> Vec<FrameEntry> {
+        (first..)
+            .zip(&self.records)
+            .map(|(d, r)| r.entry(d))
+            .collect()
+    }
 }
 
 /// PTS récents (comptés : un PTS réel peut se répéter).
@@ -802,15 +1123,18 @@ impl EntryBuilder {
         let mut params = meta.params;
         // Un trou entre les deux champs est à la fin du 1er : `first.damaged` le compte.
         let mut damaged = first.damaged;
+        let mut captions = meta.captions;
         if let Some(s) = second {
             params.insert(s.meta.params);
             damaged |= s.damaged;
+            captions |= s.meta.captions;
         }
         let flags = if dts.is_none() {
             FLAG_ESTIMATED
         } else {
             FLAG_DTS
-        } | if damaged { FLAG_DAMAGED } else { 0 };
+        } | if damaged { FLAG_DAMAGED } else { 0 }
+            | if captions { FLAG_CAPTIONS } else { 0 };
         let rec = Record {
             start_packet: first.start.packet_offset,
             end_packet: last.end.packet_offset,
@@ -970,6 +1294,38 @@ impl EntryBuilder {
         }
     }
 
+    /// Segments touchés par un lot (PTS de l'index déjà fixés), parcouru en présentation
+    /// (`order`) : les segments s'y suivent, chacun contigu. L'ancre d'un segment est sa 1re
+    /// image en présentation, dont le PTS de l'index vaut exactement PTS du flux + décalage du
+    /// segment (une durée d'image après le précédent, jamais relevé par R20) ; pour un segment qui
+    /// continue, seule `hi` compte à la fusion.
+    fn segments_of(batch: &[PendingEntry], order: &[usize], base: u32) -> Vec<Segment> {
+        let mut out: Vec<Segment> = Vec::new();
+        for &i in order {
+            let e = &batch[i];
+            match out.last_mut() {
+                Some(s) if s.seg == e.seg => {
+                    s.lo = s.lo.min(e.rec.pts);
+                    s.hi = s.hi.max(e.rec.pts);
+                }
+                _ => {
+                    // 1re entrée du segment en ordre de décodage (segments contigus).
+                    let first = batch.iter().position(|b| b.seg == e.seg).unwrap_or(i);
+                    out.push(Segment {
+                        seg: e.seg,
+                        first_decode_idx: base + u32::try_from(first).unwrap_or(u32::MAX),
+                        start_offset: batch[first].rec.start_packet,
+                        anchor_raw33: u64::try_from(e.rec.pts_raw.rem_euclid(1 << 33)).unwrap_or(0),
+                        anchor: e.rec.pts,
+                        lo: e.rec.pts,
+                        hi: e.rec.pts,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Publie les `k` premières entrées en attente : rang de présentation par (segment, PTS du
     /// flux), lot forcé compris (R23), puis PTS de l'index dans cet ordre (R20).
     fn take(&mut self, k: usize) -> Option<Batch> {
@@ -1018,11 +1374,13 @@ impl EntryBuilder {
             self.published_seg = seg;
         }
         self.pending_bytes -= batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
+        let segments = Self::segments_of(&batch, &order, base);
         self.base = end;
         self.unresolved.retain(|&d| d >= end);
         Some(Batch {
             records: batch.into_iter().map(|e| e.rec).collect(),
             by_pres,
+            segments,
         })
     }
 }
@@ -1293,13 +1651,16 @@ impl Track {
 
 // ------------------------------------------------------------------ indexeur
 
-/// PCR d'un PID de PCR, en attente de publication.
+/// PCR d'un PID de PCR, en attente d'envoi à la base.
 struct PcrTrack {
     unwrap: TsUnwrapper,
-    buf: Vec<PcrSample>,
+    buf: Vec<PcrRow>,
     /// PID vidéo des programmes dont c'est le PID de PCR.
     videos: Vec<u16>,
 }
+
+/// Lot publié en mémoire, à envoyer à l'écrivain hors du verrou : (PID, 1re entrée, lignes).
+type Outgoing = (u16, u32, Vec<u8>);
 
 struct Indexer<'o> {
     out: &'o TsIndex,
@@ -1326,11 +1687,19 @@ impl<'o> Indexer<'o> {
         }
     }
 
-    fn packet(&mut self, p: &ScannedPacket<'_>, sink: &mut dyn MessageSink) {
+    fn store(&self) -> &Store {
+        &self.out.store
+    }
+
+    fn packet(
+        &mut self,
+        p: &ScannedPacket<'_>,
+        sink: &mut dyn MessageSink,
+    ) -> Result<(), StoreError> {
         self.structure.push(p, sink);
         if self.structure.generation() != self.generation {
             self.generation = self.structure.generation();
-            self.follow_structure(sink);
+            self.follow_structure(sink)?;
         }
         let pid = usize::from(p.packet.header.pid);
         if self.pcr_slot.get(pid) == Some(&true)
@@ -1354,7 +1723,8 @@ impl<'o> Indexer<'o> {
                 }
             }
             let base = t.unwrap.unwrap(v.base);
-            t.buf.push(PcrSample {
+            t.buf.push(PcrRow {
+                pid: p.packet.header.pid,
                 packet_index: p.index,
                 offset: p.offset,
                 pcr: base.saturating_mul(300) + i64::from(v.ext),
@@ -1362,38 +1732,36 @@ impl<'o> Indexer<'o> {
             });
             // Tampon borné quelle que soit la période de publication.
             if t.buf.len() >= MAX_PCR_PENDING {
-                self.out
-                    .write()
-                    .pcrs
-                    .entry(p.packet.header.pid)
-                    .or_default()
-                    .append(&mut t.buf);
+                let rows = std::mem::take(&mut t.buf);
+                self.out.store.put_pcrs(rows)?;
             }
         }
         let slot = usize::from(self.slot.get(pid).copied().unwrap_or(0));
         let Some(i) = slot.checked_sub(1) else {
-            return;
+            return Ok(());
         };
         if let Some(t) = self.tracks.get_mut(i).and_then(Option::as_mut) {
             t.push(p, sink);
             if let Some(b) = t.builder.forced(sink) {
-                Self::apply(&mut self.out.write(), i, b);
+                self.apply(vec![(i, b)])?;
             }
         }
+        Ok(())
     }
 
     /// Suit une nouvelle structure : PID vidéo retirés figés (fin de flux), nouveaux PID indexés,
-    /// PID de PCR mis à jour.
-    fn follow_structure(&mut self, sink: &mut dyn MessageSink) {
-        let s = self.structure.structure();
+    /// PID de PCR mis à jour. Les messages sont émis hors du verrou.
+    fn follow_structure(&mut self, sink: &mut dyn MessageSink) -> Result<(), StoreError> {
+        let structure = self.structure.structure();
         let mut wanted: Vec<(u16, Codec)> = Vec::new();
-        for st in s.programs.iter().flat_map(|p| &p.streams) {
+        for st in structure.programs.iter().flat_map(|p| &p.streams) {
             if let (true, StreamKind::Video(Some(codec))) = (st.analysed, st.kind)
                 && wanted.iter().all(|w| w.0 != st.pid)
             {
                 wanted.push((st.pid, codec));
             }
         }
+        let mut frozen = Vec::new();
         for i in 0..self.tracks.len() {
             let keep = self.tracks[i]
                 .as_ref()
@@ -1405,103 +1773,250 @@ impl<'o> Indexer<'o> {
                 self.slot[usize::from(t.pid)] = 0;
                 t.finish(sink);
                 if let Some(b) = t.builder.publish(true) {
-                    Self::apply(&mut self.out.write(), i, b);
+                    frozen.push((i, b));
                 }
             }
         }
+        self.apply(frozen)?;
+        let mut resumed = Vec::new();
+        {
+            let mut sh = self.out.write();
+            for (pid, codec) in wanted {
+                let p = usize::from(pid);
+                if self.slot[p] != 0 {
+                    continue;
+                }
+                match sh.videos.iter().position(|v| v.pid == pid) {
+                    // PID revenu : son index (figé) reprend, en ajout, dans un nouveau segment de
+                    // PTS (`ts-pts-discontinuity`).
+                    Some(i) if sh.videos[i].codec == codec && self.tracks[i].is_none() => {
+                        let v = &sh.videos[i];
+                        let base = v.published();
+                        let mut t = Track::new(pid, codec, base, v.last_pts());
+                        let seg = v.segments.last().map_or(0, |s| s.seg + 1);
+                        t.builder.seg = seg;
+                        t.builder.published_seg = seg;
+                        resumed.push((pid, base));
+                        self.tracks[i] = Some(t);
+                        self.slot[p] = u16::try_from(i + 1).unwrap_or(0);
+                    }
+                    // Même PID, autre codec : non indexé (un PID n'a qu'un index).
+                    Some(_) => {}
+                    None => {
+                        sh.videos.push(VideoIndex::new(pid, codec));
+                        self.tracks.push(Some(Track::new(pid, codec, 0, None)));
+                        self.slot[p] = u16::try_from(self.tracks.len()).unwrap_or(0);
+                    }
+                }
+            }
+            self.pcr_slot.fill(false);
+            for t in self.pcr.values_mut() {
+                t.videos.clear();
+            }
+            for prog in &structure.programs {
+                let Some(pcr) = prog.pcr_pid else {
+                    continue;
+                };
+                if let Some(f) = self.pcr_slot.get_mut(usize::from(pcr)) {
+                    *f = true;
+                }
+                let t = self.pcr.entry(pcr).or_insert_with(|| PcrTrack {
+                    unwrap: TsUnwrapper::new(33),
+                    buf: Vec::new(),
+                    videos: Vec::new(),
+                });
+                t.videos
+                    .extend(prog.streams.iter().filter(|e| e.analysed).map(|e| e.pid));
+            }
+            sh.structure = structure;
+        }
+        for (pid, base) in resumed {
+            sink.push(
+                Message::new(
+                    &PTS_DISCONTINUITY,
+                    Severity::Warning,
+                    Family::Video,
+                    SUB_FAMILY,
+                )
+                .param("pid", Param::Pid(pid))
+                .pid(pid)
+                .frame(base),
+            );
+        }
+        Ok(())
+    }
+
+    /// Publie des lots : d'abord en mémoire, sous le verrou d'écriture (table compacte, traîne,
+    /// segments), puis envoi du détail à l'écrivain hors du verrou (C14).
+    fn apply(&self, batches: Vec<(usize, Batch)>) -> Result<(), StoreError> {
+        if batches.is_empty() {
+            return Ok(());
+        }
+        let outgoing = self.publish_in_memory(batches, |_| {})?;
+        self.send(outgoing)
+    }
+
+    /// Partie « mémoire » de la publication ; `also` est appliqué sous le même verrou.
+    fn publish_in_memory(
+        &self,
+        batches: Vec<(usize, Batch)>,
+        also: impl FnOnce(&mut Shared),
+    ) -> Result<Vec<Outgoing>, StoreError> {
+        let store = self.store();
+        let pids: Vec<Option<u16>> = {
+            let sh = self.out.read();
+            batches
+                .iter()
+                .map(|(i, _)| sh.videos.get(*i).map(|v| v.pid))
+                .collect()
+        };
+        // Validations lues avant le verrou d'écriture (le magasin a son propre verrou, jamais
+        // tenu pendant une écriture en base).
+        let committed: Vec<(usize, u32, Vec<u8>, Batch)> = batches
+            .into_iter()
+            .zip(pids)
+            .filter_map(|((i, b), pid)| {
+                let rows = b.rows();
+                Some((i, store.committed_frames(pid?), rows, b))
+            })
+            .collect();
+        let mut outgoing = Vec::with_capacity(committed.len());
         let mut sh = self.out.write();
-        for (pid, codec) in wanted {
-            let p = usize::from(pid);
-            if self.slot[p] != 0 {
-                continue;
-            }
-            match sh.videos.iter().position(|v| v.pid == pid) {
-                // PID revenu : son index (figé) reprend, en ajout, dans un nouveau segment de
-                // PTS (`ts-pts-discontinuity`).
-                Some(i) if sh.videos[i].codec == codec && self.tracks[i].is_none() => {
-                    let base = sh.videos[i].published();
-                    let last_pts = sh.videos[i].last_pts();
-                    sink.push(
-                        Message::new(
-                            &PTS_DISCONTINUITY,
-                            Severity::Warning,
-                            Family::Video,
-                            SUB_FAMILY,
-                        )
-                        .param("pid", Param::Pid(pid))
-                        .pid(pid)
-                        .frame(base),
-                    );
-                    self.tracks[i] = Some(Track::new(pid, codec, base, last_pts));
-                    self.slot[p] = u16::try_from(i + 1).unwrap_or(0);
-                }
-                // Même PID, autre codec : non indexé (un PID n'a qu'un index).
-                Some(_) => {}
-                None => {
-                    sh.videos.push(VideoIndex::new(pid, codec));
-                    self.tracks.push(Some(Track::new(pid, codec, 0, None)));
-                    self.slot[p] = u16::try_from(self.tracks.len()).unwrap_or(0);
-                }
-            }
-        }
-        self.pcr_slot.fill(false);
-        for t in self.pcr.values_mut() {
-            t.videos.clear();
-        }
-        for prog in &s.programs {
-            let Some(pcr) = prog.pcr_pid else {
+        for (i, done, rows, b) in committed {
+            let Some(v) = sh.videos.get_mut(i) else {
                 continue;
             };
-            if let Some(f) = self.pcr_slot.get_mut(usize::from(pcr)) {
-                *f = true;
-            }
-            let t = self.pcr.entry(pcr).or_insert_with(|| PcrTrack {
-                unwrap: TsUnwrapper::new(33),
-                buf: Vec::new(),
-                videos: Vec::new(),
-            });
-            t.videos
-                .extend(prog.streams.iter().filter(|e| e.analysed).map(|e| e.pid));
+            let first = v.published();
+            v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
+            v.extend_segments(&b.segments);
+            outgoing.push((v.pid, first, rows));
         }
-        sh.structure = s;
+        also(&mut sh);
+        Ok(outgoing)
     }
 
-    fn apply(sh: &mut Shared, i: usize, b: Batch) {
-        if let Some(v) = sh.videos.get_mut(i) {
-            v.records.extend(b.records);
-            v.by_pres.extend(b.by_pres);
+    /// Envoie le détail publié à l'écrivain (peut attendre la file : jamais sous le verrou).
+    fn send(&self, outgoing: Vec<Outgoing>) -> Result<(), StoreError> {
+        for (pid, first, rows) in outgoing {
+            self.store().put_frames(pid, first, RECORD_BYTES, rows)?;
         }
+        Ok(())
     }
 
-    /// Publie le préfixe stable (ou tout, `all`) et l'avancement.
-    fn publish(&mut self, all: bool, done: u64) {
-        self.publish_as(all, done, all);
-    }
-
-    /// Comme `publish`, avec `complete` publié à part (faux si le contrôle de fin a échoué).
-    fn publish_as(&mut self, all: bool, done: u64, complete: bool) {
+    /// Publie le préfixe stable (ou tout, `all`) et l'avancement ; `complete` n'est jamais
+    /// publié ici (voir [`Indexer::complete`]).
+    fn publish(&mut self, all: bool, done: u64) -> Result<(), StoreError> {
         let batches: Vec<(usize, Batch)> = self
             .tracks
             .iter_mut()
             .enumerate()
             .filter_map(|(i, t)| Some((i, t.as_mut()?.builder.publish(all)?)))
             .collect();
-        let mut sh = self.out.write();
-        for (i, b) in batches {
-            Self::apply(&mut sh, i, b);
-        }
-        for (&pid, t) in &mut self.pcr {
+        // Traîne validée depuis la dernière publication : libérée même sans nouveau lot.
+        let committed: Vec<(u16, u32)> = self
+            .out
+            .read()
+            .videos
+            .iter()
+            .map(|v| (v.pid, self.store().committed_frames(v.pid)))
+            .collect();
+        let outgoing = self.publish_in_memory(batches, |sh| {
+            release(sh, &committed);
+            sh.progress.bytes_done = done;
+        })?;
+        self.send(outgoing)?;
+        for t in self.pcr.values_mut() {
             if !t.buf.is_empty() {
-                sh.pcrs.entry(pid).or_default().append(&mut t.buf);
+                self.out.store.put_pcrs(std::mem::take(&mut t.buf))?;
             }
         }
-        sh.progress.bytes_done = done;
-        sh.progress.complete = complete;
+        Ok(())
+    }
+
+    /// Fin d'une indexation allée au bout : tout est validé en base (messages compris, C9),
+    /// la traîne libérée, puis `complete` publié (faux si le contrôle de fin `checked` a échoué).
+    fn complete(&self, sink: &mut dyn IndexSink, checked: bool) -> Result<(), StoreError> {
+        sink.flush()?;
+        self.store().flush()?;
+        let committed: Vec<(u16, u32)> = self
+            .out
+            .read()
+            .videos
+            .iter()
+            .map(|v| (v.pid, self.store().committed_frames(v.pid)))
+            .collect();
+        let mut sh = self.out.write();
+        release(&mut sh, &committed);
+        sh.progress.complete = checked;
+        Ok(())
     }
 
     fn finish(&mut self, sink: &mut dyn MessageSink) {
         for t in self.tracks.iter_mut().flatten() {
             t.finish(sink);
+        }
+    }
+}
+
+/// Libère la traîne validée de chaque vidéo (`(PID, committed_frames)`).
+fn release(sh: &mut Shared, committed: &[(u16, u32)]) {
+    for v in &mut sh.videos {
+        if let Some(&(_, n)) = committed.iter().find(|(pid, _)| *pid == v.pid) {
+            v.frames.release_committed(n);
+        }
+    }
+}
+
+/// Puits de l'indexeur : messages, et validation de ceux déjà poussés avant la fin (C9).
+pub(crate) trait IndexSink: MessageSink {
+    /// Envoie et fait valider les messages en attente.
+    ///
+    /// # Errors
+    /// Celles de la base (`Discarded`, `WriterStopped`, `WriterFailed`).
+    fn flush(&mut self) -> Result<(), StoreError>;
+}
+
+impl IndexSink for StoreSink {
+    fn flush(&mut self) -> Result<(), StoreError> {
+        StoreSink::flush(self)
+    }
+}
+
+/// Puits sans validation (tests, `index`) : `flush` ne fait rien.
+struct Plain<'a>(&'a mut dyn MessageSink);
+
+impl MessageSink for Plain<'_> {
+    fn push(&mut self, m: Message) {
+        self.0.push(m);
+    }
+}
+
+impl IndexSink for Plain<'_> {
+    fn flush(&mut self) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// Puits possédé par le fil d'indexation.
+pub(crate) enum OwnedSink {
+    Plain(Box<dyn MessageSink>),
+    Store(StoreSink),
+}
+
+impl MessageSink for OwnedSink {
+    fn push(&mut self, m: Message) {
+        match self {
+            OwnedSink::Plain(s) => s.push(m),
+            OwnedSink::Store(s) => s.push(m),
+        }
+    }
+}
+
+impl IndexSink for OwnedSink {
+    fn flush(&mut self) -> Result<(), StoreError> {
+        match self {
+            OwnedSink::Plain(_) => Ok(()),
+            OwnedSink::Store(s) => s.flush(),
         }
     }
 }
@@ -1561,14 +2076,16 @@ impl ReadAt for Guarded<'_> {
 
 /// Indexe `src` à partir de `start` (octet 0x47 du 1er paquet) dans `out`, en un seul passage.
 ///
-/// Toutes les `publish_every`, le préfixe stable est publié ; `cancel` est consulté à chaque
-/// bloc de `chunk_size` octets. En fin de fichier, tout est publié et `progress().complete`
-/// devient vrai.
+/// Toutes les `publish_every`, le préfixe stable est publié (en mémoire, puis envoyé à la base
+/// de `out`) ; `cancel` et la suppression de la base sont consultés à chaque bloc de
+/// `chunk_size` octets. En fin de fichier, tout est publié, validé en base (`Store::flush`), et
+/// `progress().complete` devient vrai. Les messages vont dans `sink` (en production,
+/// [`crate::TsFile`] passe le puits de la base, vidé et validé avant `complete`).
 ///
 /// # Errors
 /// `Cancelled` si `cancel` passe à vrai, `Io` si la source échoue ou est tronquée (une lecture
-/// courte avant sa taille d'ouverture). Dans les deux cas, le préfixe stable déjà vu est publié
-/// et reste valable.
+/// courte avant sa taille d'ouverture), `Store` si la base refuse une écriture (supprimée,
+/// écrivain arrêté). Dans tous les cas, le préfixe stable déjà vu est publié et reste valable.
 pub fn index(
     src: &dyn ReadAt,
     start: u64,
@@ -1577,7 +2094,15 @@ pub fn index(
     sink: &mut dyn MessageSink,
     cancel: &AtomicBool,
 ) -> Result<(), IndexError> {
-    index_then(src, start, out, opts, sink, cancel, Box::new(|| Ok(())))
+    index_then(
+        src,
+        start,
+        out,
+        opts,
+        &mut Plain(sink),
+        cancel,
+        Box::new(|| Ok(())),
+    )
 }
 
 /// [`index`], puis `after` une fois tout lu et tout publié, mais **avant** de publier
@@ -1588,7 +2113,7 @@ fn index_then(
     start: u64,
     out: &TsIndex,
     opts: &IndexOptions,
-    sink: &mut dyn MessageSink,
+    sink: &mut dyn IndexSink,
     cancel: &AtomicBool,
     after: AfterIndex,
 ) -> Result<(), IndexError> {
@@ -1603,44 +2128,57 @@ fn index_then(
     let mut next_check = start;
     let mut last_publish = Instant::now();
     let mut done = start;
+    // Arrêt anticipé : préfixe stable publié au mieux (la base peut être déjà supprimée : son
+    // erreur passe après celle de l'arrêt), puis l'erreur. Sur une erreur de lecture, les
+    // messages déjà émis sont aussi validés (le rapport d'un fichier tronqué reste complet) ;
+    // sur une annulation, ils partent au `Drop` du puits, sans attente de leur validation.
+    let halt = |ix: &mut Indexer<'_>, sink: &mut dyn IndexSink, done: u64, e: IndexError| {
+        let _ = ix.publish(false, done);
+        if !matches!(e, IndexError::Cancelled) {
+            let _ = sink.flush();
+        }
+        e
+    };
     loop {
         if done >= next_check {
             next_check = done + step;
+            if out.store.is_discarded() {
+                return Err(IndexError::Store(StoreError::Discarded));
+            }
             if cancel.load(Ordering::Relaxed) {
-                ix.publish(false, done);
-                return Err(IndexError::Cancelled);
+                return Err(halt(&mut ix, sink, done, IndexError::Cancelled));
             }
             if last_publish.elapsed() >= opts.publish_every {
-                ix.publish(false, done);
+                ix.publish(false, done)?;
                 last_publish = Instant::now();
             }
         }
         match scanner.next(sink) {
             Ok(Some(p)) => {
                 done = p.offset + format.tail() as u64;
-                ix.packet(&p, sink);
+                ix.packet(&p, sink)?;
             }
             Ok(None) => break,
-            Err(e) => {
-                ix.publish(false, done);
-                return Err(IndexError::Io(e));
-            }
+            Err(e) => return Err(halt(&mut ix, sink, done, IndexError::Io(e))),
         }
     }
     if let Some(e) = guarded.take_failure() {
-        ix.publish(false, done);
-        return Err(IndexError::Io(e));
+        return Err(halt(&mut ix, sink, done, IndexError::Io(e)));
     }
     ix.finish(sink);
     let checked = after();
-    ix.publish_as(true, src.len(), checked.is_ok());
+    ix.publish(true, src.len())?;
+    ix.complete(sink, checked.is_ok())?;
     checked.map_err(IndexError::Io)
 }
 
-/// Indexation en tâche de fond (fil `ma-index`). L'abandon du handle annule puis attend.
+/// Indexation en tâche de fond (fil `ma-index`). L'abandon du handle annule puis attend la fin
+/// du fil ([`crate::TsFile`], lui, ne l'attend jamais).
 pub struct IndexHandle {
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<(), IndexError>>>,
+    /// Issue du fil, relevée par [`IndexHandle::settle`] avant `join`.
+    outcome: Option<Result<(), IndexError>>,
     spawn_error: Option<IoError>,
 }
 
@@ -1653,7 +2191,14 @@ pub fn spawn_index(
     opts: IndexOptions,
     sink: Box<dyn MessageSink>,
 ) -> IndexHandle {
-    spawn_index_then(src, start, out, opts, sink, Box::new(|| Ok(())))
+    spawn_index_then(
+        src,
+        start,
+        out,
+        opts,
+        OwnedSink::Plain(sink),
+        Box::new(|| Ok(())),
+    )
 }
 
 /// Contrôle lancé sur le fil d'indexation après une indexation complète.
@@ -1667,14 +2212,14 @@ pub(crate) fn spawn_index_then(
     start: u64,
     out: Arc<TsIndex>,
     opts: IndexOptions,
-    mut sink: Box<dyn MessageSink>,
+    mut sink: OwnedSink,
     after: AfterIndex,
 ) -> IndexHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
     let spawned = std::thread::Builder::new()
         .name("ma-index".into())
-        .spawn(move || index_then(&*src, start, &out, &opts, &mut *sink, &flag, after));
+        .spawn(move || index_then(&*src, start, &out, &opts, &mut sink, &flag, after));
     let (thread, spawn_error) = match spawned {
         Ok(t) => (Some(t), None),
         Err(e) => (None, Some(IoError::Os(e))),
@@ -1682,7 +2227,44 @@ pub(crate) fn spawn_index_then(
     IndexHandle {
         cancel,
         thread,
+        outcome: None,
         spawn_error,
+    }
+}
+
+/// Copie d'une erreur d'indexation (rendue par `TsFile::wait_first_frame`, gardée pour `join`) :
+/// à l'identique, sauf une erreur du système (genre et texte gardés) et une erreur SQLite
+/// (rendue comme erreur d'entrée-sortie de même texte).
+fn reissue(e: &IndexError) -> IndexError {
+    let os = |e: &std::io::Error| std::io::Error::new(e.kind(), e.to_string());
+    match e {
+        IndexError::Cancelled => IndexError::Cancelled,
+        IndexError::Io(io) => IndexError::Io(match io {
+            IoError::Truncated {
+                expected_len,
+                actual_len,
+            } => IoError::Truncated {
+                expected_len: *expected_len,
+                actual_len: *actual_len,
+            },
+            IoError::Modified => IoError::Modified,
+            IoError::InvalidData(s) => IoError::InvalidData(s),
+            IoError::Os(e) => IoError::Os(os(e)),
+        }),
+        IndexError::Store(s) => IndexError::Store(match s {
+            StoreError::Sqlite(e) => StoreError::Io(std::io::Error::other(e.to_string())),
+            StoreError::Io(e) => StoreError::Io(os(e)),
+            StoreError::WriterStopped => StoreError::WriterStopped,
+            StoreError::WriterFailed(e) => StoreError::WriterFailed(Arc::clone(e)),
+            StoreError::FrameIndexOverflow => StoreError::FrameIndexOverflow,
+            StoreError::Discarded => StoreError::Discarded,
+            StoreError::UnsafeWorkDir(m) => StoreError::UnsafeWorkDir(m.clone()),
+            StoreError::BadRowLength { len, row_len } => StoreError::BadRowLength {
+                len: *len,
+                row_len: *row_len,
+            },
+            StoreError::SearchUnavailable => StoreError::SearchUnavailable,
+        }),
     }
 }
 
@@ -1690,6 +2272,11 @@ impl IndexHandle {
     /// Demande l'arrêt ; l'indexation s'arrête au bloc suivant.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Drapeau d'annulation partagé avec le fil.
+    pub(crate) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancel)
     }
 
     /// Vrai si le fil d'indexation est terminé (ou n'a pas démarré) : `join` ne bloque plus.
@@ -1707,7 +2294,21 @@ impl IndexHandle {
         self.wait()
     }
 
-    fn wait(&mut self) -> Result<(), IndexError> {
+    /// Relève l'issue d'un fil terminé (sans bloquer) ; rend une copie de son erreur.
+    pub(crate) fn settle(&mut self) -> Option<IndexError> {
+        if self.outcome.is_none() && self.is_finished() {
+            self.outcome = Some(self.wait());
+        }
+        match &self.outcome {
+            Some(Err(e)) => Some(reissue(e)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn wait(&mut self) -> Result<(), IndexError> {
+        if let Some(r) = self.outcome.take() {
+            return r;
+        }
         if let Some(e) = self.spawn_error.take() {
             return Err(IndexError::Io(e));
         }
@@ -1715,6 +2316,13 @@ impl IndexHandle {
             Some(t) => t.join().unwrap_or(Err(IndexError::Io(PANICKED))),
             None => Ok(()),
         }
+    }
+
+    /// Annule et lâche le fil sans l'attendre (il s'arrête au bloc suivant, ou dès que la base
+    /// supprimée refuse son envoi).
+    pub(crate) fn detach(&mut self) {
+        self.cancel();
+        self.thread = None;
     }
 }
 
@@ -1845,7 +2453,7 @@ mod tests {
 
     fn run(data: Vec<u8>) -> (TsIndex, VecSink, Result<(), IndexError>, MemSource) {
         let src = MemSource::new(data);
-        let out = TsIndex::new(PacketFormat::Ts188, src.len());
+        let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
         let mut sink = VecSink::default();
         let r = index(
             &src,
@@ -1859,12 +2467,13 @@ mod tests {
     }
 
     fn all(idx: &TsIndex, pid: u16) -> Vec<(FrameEntry, AuInfo)> {
-        idx.with_video(pid, |v| {
-            (0..v.published())
-                .map(|d| (v.entry(d).unwrap(), v.au(d).unwrap()))
-                .collect()
-        })
-        .unwrap_or_default()
+        let n = idx.with_video(pid, VideoIndex::published).unwrap_or(0);
+        (0..n)
+            .map(|d| {
+                let e = idx.with_video(pid, |v| v.entry(d)).flatten().unwrap();
+                (e, idx.au(pid, d).unwrap().unwrap())
+            })
+            .collect()
     }
 
     #[test]
@@ -1995,7 +2604,7 @@ mod tests {
         ts.pes(0x100, 3600, &au(1, 3), 184);
         let (idx, _, r, _) = run(ts.bytes());
         r.unwrap();
-        let p = idx.pcrs(PCR_PID);
+        let p = idx.pcrs(PCR_PID).unwrap();
         let wrap = 1i64 << 33;
         let ticks = |b: i64| b * 300 + 7;
         assert_eq!(
@@ -2008,7 +2617,7 @@ mod tests {
         );
         assert_eq!(p[0].packet_index, first);
         assert_eq!(p[0].offset, p[0].packet_index * 188);
-        assert_eq!(idx.pcrs(0x100), []);
+        assert_eq!(idx.pcrs(0x100).unwrap(), []);
     }
 
     #[test]
@@ -2385,9 +2994,16 @@ mod tests {
         idx.with_video(0x100, |v| {
             assert_eq!((v.pid(), v.codec()), (0x100, Codec::Mpeg2));
             assert_eq!(v.entry(4), None);
-            assert_eq!(v.au(4), None);
             assert_eq!(v.decode_idx_of(4), None);
         });
+        assert_eq!(idx.au(0x100, 4).unwrap(), None);
+        // PID revenu : nouveau segment, numéroté à la suite.
+        let segs: Vec<(u32, u32)> = idx
+            .segments(0x100)
+            .iter()
+            .map(|s| (s.seg, s.first_decode_idx))
+            .collect();
+        assert_eq!(segs, [(0, 0), (1, 2)]);
         assert!(idx.with_video(0x200, |_| ()).is_none());
     }
 
@@ -2432,7 +3048,7 @@ mod tests {
         let data = ts.bytes();
         let len = data.len() as u64;
         let src = Longer(MemSource::new(data.clone()));
-        let out = TsIndex::new(PacketFormat::Ts188, src.len());
+        let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
         let mut sink = VecSink::default();
         let r = index(
             &src,
@@ -2451,7 +3067,7 @@ mod tests {
         assert_eq!(all(&out, 0x100).len(), 2);
         // Erreur dès la 1re lecture.
         let src = ma_io::testing::TruncatingSource::new(MemSource::new(data), 0);
-        let out = TsIndex::new(PacketFormat::Ts188, src.len());
+        let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
         let r = index(
             &src,
             0,
@@ -2463,7 +3079,7 @@ mod tests {
         assert!(matches!(r, Err(IndexError::Io(IoError::Truncated { .. }))));
         assert_eq!(out.progress().bytes_done, 0);
         // Fil qui panique : erreur, pas de plantage.
-        let out = Arc::new(TsIndex::new(PacketFormat::Ts188, 1000));
+        let out = Arc::new(TsIndex::for_test(PacketFormat::Ts188, 1000));
         let h = spawn_index(
             Arc::new(Panicking),
             0,
@@ -2602,6 +3218,160 @@ mod tests {
             .filter(|m| m.id == "ts-pts-discontinuity")
             .count();
         assert_eq!(n, 1);
+        // Repère de l'index (consommé par l'alignement des pistes) : un segment par coupure,
+        // ancré sur sa 1re image en présentation.
+        let segs = idx.segments(PID);
+        assert_eq!(
+            segs,
+            [
+                Segment {
+                    seg: 0,
+                    first_decode_idx: 0,
+                    start_offset: e[0].1.start.packet_offset,
+                    anchor_raw33: 1_000_000,
+                    anchor: 1_000_000,
+                    lo: 1_000_000,
+                    hi: 1_000_000 + 3600 * 7,
+                },
+                Segment {
+                    seg: 1,
+                    first_decode_idx: 8,
+                    start_offset: e[8].1.start.packet_offset,
+                    anchor_raw33: 100_000,
+                    anchor: 1_000_000 + 3600 * 8,
+                    lo: 1_000_000 + 3600 * 8,
+                    hi: 1_000_000 + 3600 * 15,
+                },
+            ]
+        );
+        for (f, a) in &e {
+            let s = segs[usize::from(f.decode_idx >= 8)];
+            let raw33 = u64::try_from(a.pts_raw.rem_euclid(1 << 33)).unwrap();
+            assert_eq!(s.anchor + wrap_diff(raw33, s.anchor_raw33), f.pts);
+        }
+        assert_eq!(idx.segments(0x1234), []);
+    }
+
+    #[test]
+    fn record_bytes_roundtrip_and_reject_garbage() {
+        let mut params = ParamSet::EMPTY;
+        params.insert(ParamSet::SPS);
+        params.insert(ParamSet::GOP_HEADER);
+        let base = Record {
+            start_packet: 0x0102_0304_0506_0708,
+            end_packet: u64::MAX,
+            pts: -5,
+            pts_raw: i64::MIN,
+            dts: i64::MAX,
+            pes_packet: 188,
+            packet_index: 7,
+            size: u32::MAX,
+            pres_idx: 3,
+            pres_span: 9,
+            start_skip: 4,
+            end_skip: u16::MAX,
+            flags: FLAG_DTS | FLAG_CAPTIONS | FLAG_DAMAGED,
+            params,
+            nal_type: 19,
+            fields: 2,
+            picture: PictureType::B,
+            rap: RapTag::None,
+            leading: Leading::Decodable,
+        };
+        let raps = [
+            RapTag::None,
+            RapTag::Idr,
+            RapTag::Cra,
+            RapTag::Bla,
+            RapTag::Recovery,
+            RapTag::Intra,
+            RapTag::IntraClosed,
+        ];
+        let pictures = [PictureType::I, PictureType::P, PictureType::B];
+        let leadings = [Leading::None, Leading::Skippable, Leading::Decodable];
+        for (i, rap) in raps.into_iter().enumerate() {
+            let r = Record {
+                rap,
+                picture: pictures[i % 3],
+                leading: leadings[i % 3],
+                ..base
+            };
+            let mut row = Vec::new();
+            r.to_bytes(&mut row);
+            assert_eq!(row.len(), RECORD_BYTES);
+            assert_eq!(Record::from_bytes(&row), Some(r));
+        }
+        let au = base.au();
+        assert!(au.captions && au.damaged && !au.pts_estimated);
+        assert_eq!(au.dts, Some(i64::MAX));
+        let mut row = Vec::new();
+        base.to_bytes(&mut row);
+        assert_eq!(Record::from_bytes(&row[..RECORD_BYTES - 1]), None);
+        for at in [RECORD_BYTES - 3, RECORD_BYTES - 2, RECORD_BYTES - 1] {
+            let mut bad = row.clone();
+            bad[at] = 0xEE;
+            assert_eq!(Record::from_bytes(&bad), None, "octet {at}");
+        }
+        assert!(matches!(
+            bad_row(3),
+            StoreError::BadRowLength {
+                len: 3,
+                row_len: RECORD_BYTES
+            }
+        ));
+    }
+
+    #[test]
+    fn index_errors_are_reissued_identically() {
+        let os = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "refus");
+        let cases = [
+            IndexError::Cancelled,
+            IndexError::Io(IoError::Truncated {
+                expected_len: 10,
+                actual_len: 4,
+            }),
+            IndexError::Io(IoError::Modified),
+            IndexError::Io(IoError::InvalidData("x")),
+            IndexError::Io(IoError::Os(os())),
+            IndexError::Store(StoreError::Io(os())),
+            IndexError::Store(StoreError::WriterStopped),
+            IndexError::Store(StoreError::FrameIndexOverflow),
+            IndexError::Store(StoreError::Discarded),
+            IndexError::Store(StoreError::BadRowLength { len: 1, row_len: 2 }),
+            IndexError::Store(StoreError::SearchUnavailable),
+            IndexError::Store(StoreError::UnsafeWorkDir(Message::new(
+                &PTS_DISCONTINUITY,
+                Severity::Error,
+                Family::Video,
+                "x",
+            ))),
+        ];
+        for e in &cases {
+            let copy = reissue(e);
+            assert_eq!(copy.to_string(), e.to_string());
+            assert_eq!(
+                std::mem::discriminant(&copy),
+                std::mem::discriminant(e),
+                "{e:?}"
+            );
+        }
+        let IndexError::Io(IoError::Os(copy)) = reissue(&cases[4]) else {
+            panic!("copie d'une erreur du système");
+        };
+        assert_eq!(copy.kind(), std::io::ErrorKind::PermissionDenied);
+        // Erreur SQLite : rendue comme erreur d'entrée-sortie de même texte.
+        let sqlite = IndexError::Store(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+        let IndexError::Store(StoreError::Io(copy)) = reissue(&sqlite) else {
+            panic!("copie d'une erreur SQLite");
+        };
+        assert_eq!(
+            copy.to_string(),
+            rusqlite::Error::QueryReturnedNoRows.to_string()
+        );
+        let failed = IndexError::Store(StoreError::WriterFailed(Arc::new(
+            rusqlite::Error::QueryReturnedNoRows,
+        )));
+        assert_eq!(reissue(&failed).to_string(), failed.to_string());
     }
 
     #[test]
@@ -2645,7 +3415,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some(4)]
         );
-        let p = idx.pcrs(PID);
+        let p = idx.pcrs(PID).unwrap();
         assert_eq!(
             p.last().map(|s| (s.pcr, s.discontinuity)),
             Some((15_000, true))
@@ -2769,14 +3539,14 @@ mod tests {
         let data = ts.bytes();
         let len = data.len() as u64;
         let spawn = |after: AfterIndex| {
-            let out = Arc::new(TsIndex::new(PacketFormat::Ts188, len));
+            let out = Arc::new(TsIndex::for_test(PacketFormat::Ts188, len));
             let src: Arc<dyn ReadAt> = Arc::new(MemSource::new(data.clone()));
             let h = spawn_index_then(
                 src,
                 0,
                 Arc::clone(&out),
                 IndexOptions::default(),
-                Box::new(VecSink::default()),
+                OwnedSink::Plain(Box::new(VecSink::default())),
                 after,
             );
             let r = h.join();
@@ -3027,7 +3797,7 @@ mod tests {
             };
             ts.packets.push(packet(PCR_PID, false, 0, Some(af), &[]));
         }
-        let out = TsIndex::new(PacketFormat::Ts188, 0);
+        let out = TsIndex::for_test(PacketFormat::Ts188, 0);
         let mut ix = Indexer::new(&out);
         let mut sink = VecSink::default();
         for (i, raw) in ts.packets.iter().enumerate() {
@@ -3036,13 +3806,15 @@ mod tests {
                 index: i as u64,
                 packet: crate::packet::parse_packet(raw).unwrap(),
             };
-            ix.packet(&sp, &mut sink);
+            ix.packet(&sp, &mut sink).unwrap();
             assert!(ix.pcr.values().all(|t| t.buf.len() < MAX_PCR_PENDING));
         }
         // Déjà versés sans publication : 2 lots de 4096 ; le reste à la publication.
-        assert_eq!(out.pcrs(PCR_PID).len(), 2 * MAX_PCR_PENDING);
-        ix.publish(true, 0);
-        let p = out.pcrs(PCR_PID);
+        out.store().flush().unwrap();
+        assert_eq!(out.pcrs(PCR_PID).unwrap().len(), 2 * MAX_PCR_PENDING);
+        ix.publish(true, 0).unwrap();
+        out.store().flush().unwrap();
+        let p = out.pcrs(PCR_PID).unwrap();
         assert_eq!(p.len(), n);
         assert!(p.windows(2).all(|w| w[0].pcr < w[1].pcr));
     }
