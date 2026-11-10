@@ -907,6 +907,120 @@ fn slice_payload_offsets() {
     assert_eq!(first_slice_payload_offset(Codec::H264, &[0, 0, 1]), None);
 }
 
+// ---------------------------------------------------------------- sous-titres CEA-608/708
+
+/// Charge `user_data_registered_itu_t_t35` : pays, fournisseur, identifiant, type, puis des
+/// `cc_data` (dont des octets nuls, qui obligent à échapper le NAL).
+fn t35(country: u8, provider: u16, id: [u8; 4], type_code: u8) -> Vec<u8> {
+    let mut v = vec![country];
+    v.extend(provider.to_be_bytes());
+    v.extend(id);
+    v.push(type_code);
+    v.extend([0x42, 0xFF, 0xFC, 0x00, 0x00, 0xFC, 0x80, 0x80]);
+    v
+}
+
+fn ga94() -> Vec<u8> {
+    t35(0xB5, 0x0031, *b"GA94", 0x03)
+}
+
+/// NAL SEI (en-tête `header`) : un message « recovery point » (pour vérifier le parcours), puis
+/// un message de type 4 portant `payload`.
+fn sei_t35(header: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut rbsp = vec![6, 1, 0b1000_0000, 4, payload.len() as u8];
+    rbsp.extend(payload);
+    rbsp.push(0x80);
+    let mut v = header.to_vec();
+    v.extend(escape(&rbsp));
+    v
+}
+
+fn h264_captions(payload: &[u8]) -> bool {
+    let i = Slice {
+        nal_type: 1,
+        kind: 0,
+        ..IDR
+    };
+    let (data, _) = es(&[
+        aud(),
+        h264_sps(MAIN),
+        h264_pps(0, 0),
+        sei_t35(&[0x06], payload),
+        h264_slice(IDR),
+        aud(),
+        h264_slice(i),
+    ]);
+    let aus = run(Codec::H264, &data);
+    assert_eq!(aus.len(), 2);
+    assert!(!aus[1].meta.captions, "AU suivante sans SEI");
+    aus[0].meta.captions
+}
+
+fn hevc_captions(header: u8, payload: &[u8]) -> bool {
+    let mut nals = hevc_params();
+    nals.push(sei_t35(&[header << 1, 1], payload));
+    nals.push(hevc_slice(19, true, 0, 0, 2));
+    nals.push(hevc_slice(1, true, 0, 0, 1));
+    let aus = run(Codec::Hevc, &es(&nals).0);
+    assert_eq!(aus.len(), 2);
+    assert!(!aus[1].meta.captions);
+    aus[0].meta.captions
+}
+
+fn mpeg2_captions(user_data: &[u8]) -> bool {
+    let mut ud = vec![0xB2];
+    ud.extend(user_data);
+    let (data, _) = mpeg2(&[
+        SH.to_vec(),
+        SEQ_EXT.to_vec(),
+        gop(true, false),
+        picture(1),
+        ud,
+        SLICE.to_vec(),
+        picture(2),
+        SLICE.to_vec(),
+    ]);
+    let aus = run(Codec::Mpeg2, &data);
+    assert_eq!(aus.len(), 2);
+    assert!(!aus[1].meta.captions);
+    aus[0].meta.captions
+}
+
+#[test]
+fn h264_cea708_sei_sets_captions() {
+    assert!(h264_captions(&ga94()));
+    assert!(!AuMeta::default().captions);
+}
+
+#[test]
+fn hevc_cea708_sei_sets_captions() {
+    assert!(hevc_captions(39, &ga94()));
+}
+
+#[test]
+fn mpeg2_ga94_user_data_sets_captions() {
+    assert!(mpeg2_captions(b"GA94\x03\x42\xFF\xFC\x80\x80"));
+}
+
+#[test]
+fn other_t35_payload_is_not_captions() {
+    for p in [
+        t35(0xB5, 0x0031, *b"DTG1", 0x03),  // AFD
+        t35(0xB5, 0x0031, *b"GA94", 0x06),  // bar data
+        t35(0xB5, 0x002F, *b"GA94", 0x03),  // autre fournisseur
+        t35(0xB4, 0x0031, *b"GA94", 0x03),  // autre pays
+        vec![0xB5, 0x00, 0x31, b'G', b'A'], // tronqué
+    ] {
+        assert!(!h264_captions(&p), "{p:x?}");
+        assert!(!hevc_captions(39, &p), "{p:x?}");
+    }
+    // SEI suffixe HEVC (NAL 40) : hors règle.
+    assert!(!hevc_captions(40, &ga94()));
+    assert!(!mpeg2_captions(b"GA94\x06\x00"));
+    assert!(!mpeg2_captions(b"DTG1\x03"));
+    assert!(!mpeg2_captions(b"GA9"));
+}
+
 // ---------------------------------------------------------------- robustesse
 
 /// Octets favorisant les codes de début et les en-têtes de NAL des trois codecs.

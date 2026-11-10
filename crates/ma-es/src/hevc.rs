@@ -3,6 +3,8 @@
 //! - Nouvelle AU sur une tranche dont `first_slice_segment_in_pic_flag` vaut 1, ou sur un NAL
 //!   32 à 35, 39, 41 à 44 ou 48 à 55 qui suit une tranche de l'AU courante (§7.4.2.4.4).
 //! - 19 et 20 ⇒ `Idr` ; 21 ⇒ `Cra` ; 16 à 18 ⇒ `Bla` ; 8 et 9 ⇒ RASL ; 6 et 7 ⇒ RADL.
+//! - SEI préfixe (NAL 39) `user_data_registered_itu_t_t35` (type 4) « GA94 » de type 3 ⇒
+//!   `captions`.
 //! - `slice_type` lu avec le `num_extra_slice_header_bits` du PPS ; PPS inconnu ⇒ I pour une
 //!   IRAP, sinon P.
 
@@ -10,6 +12,7 @@ use ma_bits::{BitError, BitReader, rbsp};
 use ma_core::PictureType;
 
 use crate::framer::{NalKind, NalParser};
+use crate::sei;
 use crate::{AuMeta, MAX_HEADER_BYTES, MAX_SLICE_HEADER_BYTES, NalLeading, ParamSet, RapClass};
 
 fn nal_type(nal: &[u8]) -> u8 {
@@ -109,7 +112,13 @@ impl NalParser for Hevc {
                 }
             }
             35 => params.insert(ParamSet::AUD),
-            39 | 40 => params.insert(ParamSet::SEI),
+            39 => {
+                params.insert(ParamSet::SEI);
+                let data = rbsp(nal.get(2..).unwrap_or_default()).data;
+                self.au.meta.captions |=
+                    sei::messages(&data).any(|(kind, p)| kind == 4 && sei::is_cea708_t35(p));
+            }
+            40 => params.insert(ParamSet::SEI),
             0..=31 if !self.au.has_slice => {
                 self.au.has_slice = true;
                 let meta = &mut self.au.meta;

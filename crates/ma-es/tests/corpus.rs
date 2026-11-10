@@ -313,3 +313,10 @@ proptest! {
         prop_assert_eq!(got.as_slice(), reference(name));
     }
 }
+
+#[test]
+fn closed_gop_file_has_no_captions() {
+    let aus = frame_file("h264_720p_closed");
+    assert!(aus.len() > 100);
+    assert!(aus.iter().all(|a| !a.meta.captions));
+}

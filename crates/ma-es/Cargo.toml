@@ -1,6 +1,6 @@
 [package]
 name = "ma-es"
-description = "Découpage d'un flux élémentaire vidéo (H.264, HEVC, MPEG-2) en unités d'accès et classification : RAP, images de tête, champs"
+description = "Découpage d'un flux élémentaire vidéo (H.264, HEVC, MPEG-2) en unités d'accès et classification : RAP, images de tête, champs, sous-titres CEA-608/708 ; trames audio (ADTS, LATM, AC-3, E-AC-3, MPEG audio)"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
