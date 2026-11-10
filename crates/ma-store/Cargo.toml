@@ -1,0 +1,21 @@
+[package]
+name = "ma-store"
+description = "Espace de travail SQLite temporaire du fichier courant : bases jetables, verrou d'instance, nettoyage au démarrage"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+thiserror = "2"
+
+[dev-dependencies]
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
+tempfile = "3"
