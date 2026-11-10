@@ -45,7 +45,16 @@ cargo install cargo-fuzz --locked
 ```
 
 `cargo xtask fuzz [--time <s>] [--target <nom>]` lance les cibles de `fuzz/` (600 s chacune par
-défaut) ; `cargo xtask ci` en lance 20 s chacune. Un plantage laisse l'entrée dans
+défaut) sur le corpus accumulé dans `fuzz/corpus/<cible>/` (ignoré par git) ; `cargo xtask ci` en
+lance 20 s chacune sur un dossier temporaire qui ne contient que les amorces (la durée de l'étape
+ne dépend pas du corpus accumulé). Quand ce corpus grossit (chargement long au démarrage d'un
+fuzzing), le réduire aux entrées qui apportent de la couverture :
+
+```bash
+cargo +nightly fuzz cmin <cible>    # ex. ts_index ; réécrit fuzz/corpus/<cible>/
+```
+
+Un plantage laisse l'entrée dans
 `fuzz/artifacts/<cible>/` (ignoré par git) : la corriger dans la crate, ajouter un test qui rejoue
 l'entrée.
 
