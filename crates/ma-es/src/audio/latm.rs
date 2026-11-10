@@ -4,9 +4,10 @@
 //! ⇒ `StreamMuxConfig` lue (seulement `audioMuxVersion == 0`) : `numSubFrames`, puis la 1re
 //! `AudioSpecificConfig` (`audioObjectType` avec échappement 31 ; `samplingFrequencyIndex`, 0xF ⇒
 //! 24 bits explicites ; SBR/PS : fréquence d'extension et type de cœur ; `frameLengthFlag` du
-//! `GASpecificConfig` ⇒ 960 au lieu de 1024 ; ER AAC-LD, AOT 23 : 480 au lieu de 512). Échantillons = (960 ou 1024) × (`numSubFrames` + 1)
-//! à la fréquence du cœur (HE-AAC : la durée ne change pas). Configuration absente, illisible,
-//! hors `GASpecificConfig` ou de version 1 ⇒ `samples = 0`, `sample_rate = 0`.
+//! `GASpecificConfig` ⇒ 960 au lieu de 1024, ou 480 au lieu de 512 pour ER AAC-LD, AOT 23).
+//! Échantillons = (1024, 960, 512 ou 480) × (`numSubFrames` + 1) à la fréquence du cœur (HE-AAC :
+//! la durée ne change pas). Configuration absente, illisible, hors `GASpecificConfig` ou de
+//! version 1 ⇒ `samples = 0`, `sample_rate = 0`.
 
 use ma_bits::{BitError, BitReader};
 
