@@ -11,7 +11,7 @@
 //! - `open_ms` : `probe`, espace de travail, base et lancement de l'indexation ;
 //! - `first_publish_ms` : retour de `TsFile::wait_first_frame` ;
 //! - `index_ms` : fin de `join` (tout est validé en base) ;
-//! - `units` : unités des autres pistes (0 avant la Tâche 8) ;
+//! - `units` : unités des autres pistes (trames audio, PES, sections), validées en base ;
 //! - `rows_per_s` : lignes écrites par seconde de travail de l'écrivain (`busy_ms`) ;
 //! - `db_bytes` : `.sqlite` et `-wal` à la fin.
 //!
@@ -128,11 +128,19 @@ fn run(args: &Args) -> Result<String, String> {
     };
     let db_bytes = file_len(store.path(), "") + file_len(store.path(), "-wal");
     let vm_hwm_kb = vm_hwm_kb();
+    // Compte relu après la mesure de la mémoire (la relecture charge les unités).
+    let mut units = 0;
+    for t in index.tracks().map_err(|e| format!("pistes : {e}"))? {
+        units += store
+            .units(t.pid, 0..u64::MAX)
+            .map_err(|e| format!("unités : {e}"))?
+            .len();
+    }
     drop(ts);
     drop(store);
     Ok(format!(
         "{{\"bytes\": {bytes}, \"open_ms\": {open_ms:.1}, \"first_publish_ms\": {first_publish_ms:.1}, \
-         \"index_ms\": {index_ms:.1}, \"frames\": {frames}, \"units\": 0, \"pcrs\": {pcrs}, \
+         \"index_ms\": {index_ms:.1}, \"frames\": {frames}, \"units\": {units}, \"pcrs\": {pcrs}, \
          \"messages\": {messages}, \"writer\": {{\"rows\": {}, \"commits\": {}, \"max_queue\": {}, \
          \"busy_ms\": {busy_ms:.1}, \"rows_per_s\": {rows_per_s:.0}}}, \"vm_hwm_kb\": {vm_hwm_kb}, \
          \"frame_index_heap_bytes\": {heap}, \"db_bytes\": {db_bytes}}}\n",

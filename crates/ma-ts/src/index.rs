@@ -86,7 +86,7 @@ use ma_core::{
 };
 use ma_es::{AuBoundary, AuFramer, AuMeta, Field, NalLeading, ParamSet, RapClass};
 use ma_io::{IoError, ReadAt};
-use ma_store::{Detail, FrameIndex, PcrRow, Store, StoreError, StoreSink};
+use ma_store::{Detail, FrameIndex, PcrRow, Store, StoreError, StoreSink, TrackRow};
 
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
@@ -95,6 +95,7 @@ use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScannedPacket};
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::tables::StreamKind;
+use crate::tracks::{RefView, Units};
 
 const SUB_FAMILY: &str = "index";
 /// Écart de PTS par défaut entre deux AU (25 images/s).
@@ -538,6 +539,12 @@ struct Shared {
     structure: TsStructure,
     videos: Vec<VideoIndex>,
     progress: Progress,
+    /// Pistes autres que les vidéos analysées, par PID (C18 : gardées en mémoire).
+    tracks: Vec<TrackRow>,
+    /// Vidéo de référence de chaque programme : (programme, PID).
+    references: Vec<(u16, u16)>,
+    /// Plus longue file d'unités en attente observée.
+    unit_peak: usize,
 }
 
 /// Index d'un fichier, lisible pendant son indexation (verrou lecteurs/écrivain interne,
@@ -580,6 +587,9 @@ impl TsIndex {
                     bytes_total,
                     complete: false,
                 },
+                tracks: Vec::new(),
+                references: Vec::new(),
+                unit_peak: 0,
             }),
         }
     }
@@ -687,6 +697,35 @@ impl TsIndex {
     #[must_use]
     pub fn progress(&self) -> Progress {
         self.read().progress
+    }
+
+    /// Pistes du fichier autres que les vidéos analysées (une par PID, 1er programme qui le
+    /// déclare), par PID croissant ; lues en mémoire (C18), donc complètes dès que la PMT est
+    /// vue, avant toute validation en base. L'unité d'une piste de données n'est connue qu'à son
+    /// 1er PUSI (`Pes` jusque-là). Elles sont aussi écrites en base (`Store::tracks`).
+    ///
+    /// # Errors
+    /// Aucune aujourd'hui (lecture en mémoire) ; le type garde la place d'une lecture en base.
+    pub fn tracks(&self) -> Result<Vec<TrackRow>, StoreError> {
+        Ok(self.read().tracks.clone())
+    }
+
+    /// Vidéo de référence du programme `program` : sa 1re vidéo analysée et indexée, dans
+    /// l'ordre de la PMT ; `None` pour un programme sans vidéo (PTS brut seul) ou inconnu.
+    #[must_use]
+    pub fn reference_video(&self, program: u16) -> Option<u16> {
+        self.read()
+            .references
+            .iter()
+            .find(|r| r.0 == program)
+            .map(|r| r.1)
+    }
+
+    /// Plus longue file d'unités en attente de résolution observée sur un programme (au plus
+    /// [`crate::MAX_PENDING_UNITS`]) ; diagnostic de la mémoire bornée.
+    #[must_use]
+    pub fn unit_queue_peak(&self) -> usize {
+        self.read().unit_peak
     }
 
     #[must_use]
@@ -908,6 +947,9 @@ struct EntryBuilder {
     last_pts: Option<i64>,
     /// Segment en cours de publication et son décalage (PTS de l'index − PTS du flux).
     offset: Option<(u32, i64)>,
+    /// Segments ouverts par une discontinuité et pas encore publiés : (segment, offset du paquet
+    /// de leur 1re entrée). Lus par la résolution des unités (C15).
+    opened: Vec<(u32, u64)>,
 }
 
 impl EntryBuilder {
@@ -933,6 +975,7 @@ impl EntryBuilder {
             published_max: None,
             last_pts,
             offset: None,
+            opened: Vec::new(),
         }
     }
 
@@ -1015,6 +1058,7 @@ impl EntryBuilder {
             }
         }
         self.seg += 1;
+        self.opened.push((self.seg, offset));
         self.seg_max = None;
         self.diffs.clear();
         self.pts_unwrap = TsUnwrapper::new(33);
@@ -1700,6 +1744,17 @@ struct Indexer<'o> {
     tracks: Vec<Option<Track>>,
     pcr_slot: Vec<bool>,
     pcr: BTreeMap<u16, PcrTrack>,
+    /// Unités des autres pistes.
+    units: Units,
+}
+
+/// Segment courant (en ordre de décodage) de l'indexation de la vidéo `pid` ; 0 sans indexation.
+fn current_seg(slot: &[u16], tracks: &[Option<Track>], pid: u16) -> u32 {
+    usize::from(slot.get(usize::from(pid)).copied().unwrap_or(0))
+        .checked_sub(1)
+        .and_then(|i| tracks.get(i))
+        .and_then(Option::as_ref)
+        .map_or(0, |t| t.builder.seg)
 }
 
 impl<'o> Indexer<'o> {
@@ -1712,7 +1767,85 @@ impl<'o> Indexer<'o> {
             tracks: Vec::new(),
             pcr_slot: vec![false; PID_COUNT],
             pcr: BTreeMap::new(),
+            units: Units::new(),
         }
+    }
+
+    fn track_mut(&mut self, pid: u16) -> Option<&mut Track> {
+        let i = usize::from(*self.slot.get(usize::from(pid))?).checked_sub(1)?;
+        self.tracks.get_mut(i)?.as_mut()
+    }
+
+    /// Segments publiés et segments ouverts non publiés de la vidéo de référence du programme ;
+    /// les segments ouverts déjà publiés sont oubliés.
+    fn reference_parts(&mut self, program: u16) -> (Vec<Segment>, Vec<(u32, u64)>) {
+        let Some(video) = self.units.reference(program) else {
+            return (Vec::new(), Vec::new());
+        };
+        let segs = self.out.segments(video);
+        let last = segs.last().map(|s| s.seg);
+        let opened = self.track_mut(video).map_or_else(Vec::new, |t| {
+            t.builder.opened.retain(|o| last.is_none_or(|l| o.0 > l));
+            t.builder.opened.clone()
+        });
+        (segs, opened)
+    }
+
+    /// Files qui débordent (résolues de force, les plus anciennes d'abord) et lots prêts pleins :
+    /// envoyés tout de suite (hors de tout verrou).
+    fn drain_units(&mut self, position: u64) -> Result<(), StoreError> {
+        for program in self.units.overflowing() {
+            let (segs, opened) = self.reference_parts(program);
+            let view = RefView {
+                segs: &segs,
+                opened: &opened,
+                finished: false,
+                position,
+            };
+            self.units.overflow(program, &view);
+        }
+        for (_, rows) in self.units.take_full() {
+            self.out.store.put_units(rows, None)?;
+        }
+        self.units.settle();
+        Ok(())
+    }
+
+    /// Résout les files de tous les programmes et envoie unités et horizons ; `finished` :
+    /// l'indexation est allée au bout (tout est publié).
+    fn publish_units(&mut self, finished: bool, position: u64) -> Result<(), StoreError> {
+        if self.units.dirty() {
+            self.drain_units(position)?;
+        }
+        for program in self.units.programs() {
+            let (segs, opened) = self.reference_parts(program);
+            let view = RefView {
+                segs: &segs,
+                opened: &opened,
+                finished,
+                position,
+            };
+            let (rows, horizon) = self.units.resolve(program, &view);
+            if !rows.is_empty() || horizon.is_some() {
+                self.out
+                    .store
+                    .put_units(rows, horizon.map(|h| (program, h)))?;
+            }
+        }
+        let peak = self.units.peak();
+        self.out.write().unit_peak = peak;
+        Ok(())
+    }
+
+    /// Piste mise à jour (unité d'une piste de données décidée) : en mémoire, puis en base.
+    fn update_track(&self, row: TrackRow) -> Result<(), StoreError> {
+        {
+            let mut sh = self.out.write();
+            if let Some(r) = sh.tracks.iter_mut().find(|r| r.pid == row.pid) {
+                *r = row.clone();
+            }
+        }
+        self.out.store.put_tracks(vec![row])
     }
 
     fn store(&self) -> &Store {
@@ -1751,11 +1884,13 @@ impl<'o> Indexer<'o> {
                 }
             }
             let base = t.unwrap.unwrap(v.base);
+            let ticks = base.saturating_mul(300) + i64::from(v.ext);
+            self.units.see_pcr(p.packet.header.pid, p.offset, ticks);
             t.buf.push(PcrRow {
                 pid: p.packet.header.pid,
                 packet_index: p.index,
                 offset: p.offset,
-                pcr: base.saturating_mul(300) + i64::from(v.ext),
+                pcr: ticks,
                 discontinuity: af.discontinuity,
             });
             // Tampon borné quelle que soit la période de publication.
@@ -1765,13 +1900,29 @@ impl<'o> Indexer<'o> {
             }
         }
         let slot = usize::from(self.slot.get(pid).copied().unwrap_or(0));
-        let Some(i) = slot.checked_sub(1) else {
-            return Ok(());
-        };
-        if let Some(t) = self.tracks.get_mut(i).and_then(Option::as_mut) {
-            t.push(p, sink);
-            if let Some(b) = t.builder.forced(sink) {
+        if let Some(i) = slot.checked_sub(1) {
+            let forced = self
+                .tracks
+                .get_mut(i)
+                .and_then(Option::as_mut)
+                .and_then(|t| {
+                    t.push(p, sink);
+                    t.builder.forced(sink)
+                });
+            if let Some(b) = forced {
                 self.apply(vec![(i, b)])?;
+            }
+        }
+        if let Some((i, program)) = self.units.track_of(p.packet.header.pid) {
+            let hint = self
+                .units
+                .reference(program)
+                .map_or(0, |v| current_seg(&self.slot, &self.tracks, v));
+            if let Some(row) = self.units.push(i, p, hint, sink) {
+                self.update_track(row)?;
+            }
+            if self.units.dirty() {
+                self.drain_units(p.offset)?;
             }
         }
         Ok(())
@@ -1789,6 +1940,7 @@ impl<'o> Indexer<'o> {
                 wanted.push((st.pid, codec));
             }
         }
+        let video_pids: Vec<u16> = wanted.iter().map(|w| w.0).collect();
         let mut frozen = Vec::new();
         for i in 0..self.tracks.len() {
             let keep = self.tracks[i]
@@ -1856,7 +2008,7 @@ impl<'o> Indexer<'o> {
                 t.videos
                     .extend(prog.streams.iter().filter(|e| e.analysed).map(|e| e.pid));
             }
-            sh.structure = structure;
+            sh.structure = structure.clone();
         }
         for (pid, base) in resumed {
             sink.push(
@@ -1870,6 +2022,52 @@ impl<'o> Indexer<'o> {
                 .pid(pid)
                 .frame(base),
             );
+        }
+        self.follow_tracks(&structure, &video_pids, sink)
+    }
+
+    /// Pistes de la nouvelle structure (hors du verrou : la fin d'une piste retirée émet des
+    /// messages) ; vidéo de référence de chaque programme : 1re vidéo analysée et indexée dans
+    /// l'ordre de la PMT.
+    fn follow_tracks(
+        &mut self,
+        structure: &TsStructure,
+        video_pids: &[u16],
+        sink: &mut dyn MessageSink,
+    ) -> Result<(), StoreError> {
+        let references: Vec<(u16, Option<u16>)> = structure
+            .programs
+            .iter()
+            .map(|prog| {
+                let video = prog
+                    .streams
+                    .iter()
+                    .find(|e| e.analysed && self.slot[usize::from(e.pid)] != 0)
+                    .map(|e| e.pid);
+                (prog.number, video)
+            })
+            .collect();
+        let (slot, tracks) = (&self.slot, &self.tracks);
+        let new_rows = self.units.follow(
+            structure,
+            &references,
+            &|pid| video_pids.contains(&pid),
+            &|v| current_seg(slot, tracks, v),
+            sink,
+        );
+        {
+            let mut sh = self.out.write();
+            sh.references = references
+                .iter()
+                .filter_map(|&(p, v)| Some((p, v?)))
+                .collect();
+            for r in &new_rows {
+                let at = sh.tracks.partition_point(|t| t.pid < r.pid);
+                sh.tracks.insert(at, r.clone());
+            }
+        }
+        if !new_rows.is_empty() {
+            self.out.store.put_tracks(new_rows)?;
         }
         Ok(())
     }
@@ -1958,7 +2156,7 @@ impl<'o> Indexer<'o> {
                 self.out.store.put_pcrs(std::mem::take(&mut t.buf))?;
             }
         }
-        Ok(())
+        self.publish_units(all, done)
     }
 
     /// Fin d'une indexation allée au bout : tout est validé en base (messages compris, C9),
@@ -1983,6 +2181,8 @@ impl<'o> Indexer<'o> {
         for t in self.tracks.iter_mut().flatten() {
             t.finish(sink);
         }
+        let (slot, tracks) = (&self.slot, &self.tracks);
+        self.units.finish(&|v| current_seg(slot, tracks, v), sink);
     }
 }
 

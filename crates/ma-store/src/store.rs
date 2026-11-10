@@ -2,7 +2,7 @@
 //! bornée) et deux connexions de lecture, « navigation » (détail d'une image) et « requêtes »
 //! (PCR, pistes, unités). En WAL, une lecture n'attend jamais l'écrivain.
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -438,6 +438,17 @@ impl Store {
     /// `Discarded`, `Sqlite`.
     pub fn units_starting_in(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
         read(&self.query, |c| units::units_starting_in(c, pid, from, to))
+    }
+
+    /// Unités validées du PID de rang dans `seqs`, par rang croissant, quel que soit leur
+    /// alignement (y compris les unités sans instant, qu'aucune requête temporelle ne rend).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units(&self, pid: u16, seqs: Range<u64>) -> Result<Vec<Unit>, StoreError> {
+        read(&self.query, |c| {
+            units::units_by_seq(c, pid, seqs.start, seqs.end)
+        })
     }
 
     /// Nombre d'unités non alignées (PTS brut connu, segment ambigu : `time == None`) dont

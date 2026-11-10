@@ -65,6 +65,8 @@ pub struct Section {
     pub crc_ok: bool,
     /// Offset du paquet où la section commence.
     pub offset: u64,
+    /// Taille de la section entière (en-tête et CRC compris), en octets.
+    pub len: usize,
 }
 
 /// Assemble les sections d'un PID : `pointer_field`, plusieurs sections par paquet, sections sur
@@ -226,6 +228,7 @@ impl SectionAssembler {
                 body: b[SHORT_HEADER..].to_vec(),
                 crc_ok: true,
                 offset: self.start_offset,
+                len: b.len(),
             });
         } else if b.len() < LONG_HEADER + CRC_LEN {
             sink.push(
@@ -243,6 +246,7 @@ impl SectionAssembler {
                 body: b[LONG_HEADER..b.len() - CRC_LEN].to_vec(),
                 crc_ok: crc32_mpeg2(b) == 0,
                 offset: self.start_offset,
+                len: b.len(),
             });
         }
         self.reset();
@@ -302,6 +306,7 @@ mod tests {
         );
         assert_eq!((s.section_number, s.last_section_number), (0, 0));
         assert_eq!(s.body, body_a);
+        assert_eq!(s.len, a.len());
         assert!(s.crc_ok);
         assert!(sink.messages.is_empty());
         // Fin de A, B et C dans le même paquet, bourrage 0xFF ensuite.
@@ -402,8 +407,8 @@ mod tests {
         let (out, sink) = run(0x1F4, &[packet(0x1F4, true, 0, None, &pl)]);
         assert!(sink.messages.is_empty());
         assert_eq!(
-            (out[0].table_id, out[0].body.clone()),
-            (0xFC, vec![1, 2, 3])
+            (out[0].table_id, out[0].body.clone(), out[0].len),
+            (0xFC, vec![1, 2, 3], 6)
         );
         // ssi = 1 mais section_length trop petite pour l'en-tête et le CRC.
         let bad = [0x00, 0xB0, 0x02, 0, 0];

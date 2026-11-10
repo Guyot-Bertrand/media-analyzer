@@ -270,3 +270,43 @@ fn large_unit_and_pcr_batches_are_split() {
     assert_eq!(st.rows, 2 * n);
     assert!(st.max_queue >= 1);
 }
+
+#[test]
+fn units_by_seq_include_unplaced_ones() {
+    const PID: u16 = 0x101;
+    let (_w, s) = store();
+    // Alignées, non alignées et sans instant, envoyées dans le désordre des rangs.
+    let mut rows: Vec<Unit> = (0..6u64)
+        .map(|i| {
+            frame(
+                PID,
+                i,
+                (i % 2 == 0).then_some(i64::try_from(i).unwrap()),
+                None,
+                0,
+            )
+        })
+        .collect();
+    rows[5].pts33 = None;
+    rows.swap(1, 4);
+    rows.push(frame(0x102, 3, Some(0), Some(0), 0));
+    s.put_units(rows.clone(), None).unwrap();
+    s.flush().unwrap();
+    let all = s.units(PID, 0..u64::MAX).unwrap();
+    assert_eq!(
+        all.iter().map(|u| u.seq).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5]
+    );
+    assert_eq!(all[5].pts33, None);
+    assert_eq!(all[1], rows[4]);
+    assert_eq!(
+        s.units(PID, 2..4)
+            .unwrap()
+            .iter()
+            .map(|u| u.seq)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(s.units(PID, 6..9).unwrap(), []);
+    assert_eq!(s.units(0x103, 0..u64::MAX).unwrap(), []);
+}
