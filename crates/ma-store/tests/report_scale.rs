@@ -1,0 +1,95 @@
+//! RPT.SCALE.01 : 5 millions de messages, pages en moins de 1 s, moins de 200 Mio de plus (D6).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
+use ma_store::{MessageFilter, PageFrom, StoreOptions, StoredMessage, TextRenderer, Workspace};
+
+const MESSAGES: u64 = 5_000_000;
+const IDS: usize = 50;
+const PIDS: u64 = 20;
+
+/// Rendu minimal : la recherche est remplie comme en production, sans coût de mise en forme.
+struct Renderer;
+
+impl TextRenderer for Renderer {
+    fn render(&self, m: &StoredMessage) -> String {
+        m.id.clone()
+    }
+}
+
+/// `VmHWM` du processus (pic de mémoire résidente), en Kio.
+fn vm_hwm_kb() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        .unwrap()
+}
+
+fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
+    let t = Instant::now();
+    let v = f();
+    (v, t.elapsed())
+}
+
+#[test]
+#[ma_trace::covers("RPT.SCALE.01")]
+fn five_million_messages_page_fast() {
+    let defs: Vec<MsgDef> = (0..IDS)
+        .map(|i| MsgDef {
+            id: Box::leak(format!("bench-msg-{i:02}").into_boxed_str()),
+            params: &["pid", "n"],
+        })
+        .collect();
+    let before = vm_hwm_kb();
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w
+        .create_store(StoreOptions {
+            renderer: Some(Arc::new(Renderer)),
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let ((), insert) = timed(|| {
+        let mut sink = s.message_sink();
+        for i in 0..MESSAGES {
+            let def = &defs[usize::try_from(i).unwrap() % IDS];
+            let pid = 0x100 + u16::try_from(i % PIDS).unwrap();
+            let severity = [Severity::Error, Severity::Warning, Severity::Info][(i % 3) as usize];
+            sink.push(
+                Message::new(def, severity, Family::Transport, "bench")
+                    .param("pid", Param::Pid(pid))
+                    .param("n", Param::UInt(i))
+                    .at(i * 188)
+                    .pid(pid),
+            );
+        }
+        sink.flush().unwrap();
+    });
+    let f = MessageFilter::default();
+    let (first, first_t) = timed(|| s.messages(&f, PageFrom::Start, 100).unwrap());
+    let (last, last_t) = timed(|| s.messages(&f, PageFrom::End, 100).unwrap());
+    let (middle, middle_t) = timed(|| s.messages_at(&f, 2_500_000, 100).unwrap());
+    let after = vm_hwm_kb();
+    let delta_kb = after.saturating_sub(before);
+    eprintln!(
+        "RPT.SCALE.01 : insertion {insert:?}, début {first_t:?}, fin {last_t:?}, milieu \
+         {middle_t:?}, VmHWM {before} → {after} kB (+{} Mio)",
+        delta_kb / 1024
+    );
+    assert_eq!(first.first().map(|m| m.seq), Some(0));
+    assert_eq!(first.len(), 100);
+    assert_eq!(last.last().map(|m| m.seq), Some(MESSAGES - 1));
+    assert_eq!(last.len(), 100);
+    assert_eq!(middle.first().map(|m| m.seq), Some(2_500_000));
+    assert_eq!(
+        middle[0].params[1],
+        ("n".to_owned(), Param::UInt(2_500_000))
+    );
+    for (name, t) in [("début", first_t), ("fin", last_t), ("milieu", middle_t)] {
+        assert!(t < Duration::from_secs(1), "page {name} : {t:?}");
+    }
+    assert!(delta_kb < 200 * 1024, "VmHWM +{delta_kb} kB");
+}

@@ -9,6 +9,8 @@
 //!   encore validé ;
 //! - [`PcrRow`], [`TrackRow`], unités ([`ma_core::Unit`]) : PCR, pistes et unités horodatées ;
 //! - [`work_dir_from`], [`default_work_dir`] : choix du dossier ;
+//! - rapport ([`Store::message_sink`], [`Store::messages`], [`MessageFilter`]…) : messages en base,
+//!   mise en sourdine par `(id, pid)`, groupes, pagination par curseur, recherche plein texte ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
@@ -17,7 +19,9 @@
 mod error;
 mod frames;
 mod messages;
+mod report;
 mod schema;
+mod search;
 mod store;
 mod units;
 mod workspace;
@@ -26,6 +30,7 @@ mod writer;
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
+pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
 pub use store::{Store, StoreOptions, StoredMessage, TextRenderer};
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow};
 pub use workspace::{

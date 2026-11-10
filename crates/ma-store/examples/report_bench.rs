@@ -1,0 +1,172 @@
+//! Mesure du rapport en base (RPT.SCALE.01) : insertion de `n` messages par le puits du magasin
+//! (50 identifiants, 20 PID, rendu factice), puis pages de 100 au début, à la fin et au milieu,
+//! compteurs, groupes et une recherche.
+//!
+//! `cargo run --release -p ma-store --example report_bench -- --messages <n> --json <sortie>`
+//! écrit `{messages, insert_ms, first_page_ms, last_page_ms, middle_page_ms, count_ms, groups_ms,
+//! search_ms, vm_hwm_delta_kb, db_bytes}`.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
+use ma_store::{
+    MessageFilter, PageFrom, StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
+};
+
+const IDS: u64 = 50;
+const PIDS: u64 = 20;
+const PAGE: u32 = 100;
+
+/// Rendu factice : l'identifiant et le PID (le vrai rendu est Fluent, côté appelant).
+struct Renderer;
+
+impl TextRenderer for Renderer {
+    fn render(&self, m: &StoredMessage) -> String {
+        format!("{} sur le PID {:?}", m.id, m.pid)
+    }
+}
+
+/// `VmHWM` du processus, en Kio (0 si illisible).
+fn vm_hwm_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1e3
+}
+
+struct Args {
+    messages: u64,
+    json: String,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut messages = None;
+    let mut json = None;
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--messages" => {
+                messages = it.next().and_then(|v| v.replace('_', "").parse().ok());
+            }
+            "--json" => json = it.next(),
+            other => return Err(format!("argument inconnu : {other}")),
+        }
+    }
+    Ok(Args {
+        messages: messages.ok_or("--messages <n> attendu")?,
+        json: json.ok_or("--json <sortie> attendu")?,
+    })
+}
+
+fn file_len(path: &std::path::Path, suffix: &str) -> u64 {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    std::fs::metadata(name).map_or(0, |m| m.len())
+}
+
+fn run(args: &Args) -> Result<String, StoreError> {
+    let defs: Vec<MsgDef> = (0..IDS)
+        .map(|i| MsgDef {
+            id: Box::leak(format!("bench-msg-{i:02}").into_boxed_str()),
+            params: &["pid", "n"],
+        })
+        .collect();
+    let before = vm_hwm_kb();
+    let w = Arc::new(Workspace::temporary()?);
+    let s = w.create_store(StoreOptions {
+        renderer: Some(Arc::new(Renderer)),
+        ..StoreOptions::default()
+    })?;
+    let t = Instant::now();
+    let mut sink = s.message_sink();
+    for i in 0..args.messages {
+        let def = &defs[usize::try_from(i % IDS).unwrap_or(0)];
+        let pid = 0x100 + u16::try_from(i % PIDS).unwrap_or(0);
+        let severity = match i % 3 {
+            0 => Severity::Error,
+            1 => Severity::Warning,
+            _ => Severity::Info,
+        };
+        sink.push(
+            Message::new(def, severity, Family::Transport, "bench")
+                .param("pid", Param::Pid(pid))
+                .param("n", Param::UInt(i))
+                .at(i * 188)
+                .pid(pid),
+        );
+    }
+    sink.flush()?;
+    let insert_ms = ms(t);
+    let f = MessageFilter::default();
+    let t = Instant::now();
+    s.messages(&f, PageFrom::Start, PAGE)?;
+    let first_page_ms = ms(t);
+    let t = Instant::now();
+    s.messages(&f, PageFrom::End, PAGE)?;
+    let last_page_ms = ms(t);
+    let t = Instant::now();
+    s.messages_at(&f, args.messages / 2, PAGE)?;
+    let middle_page_ms = ms(t);
+    let t = Instant::now();
+    s.message_counts(&f)?;
+    let count_ms = ms(t);
+    let t = Instant::now();
+    s.message_groups(&f)?;
+    let groups_ms = ms(t);
+    let t = Instant::now();
+    let search = MessageFilter {
+        text: Some("msg 07".into()),
+        ..MessageFilter::default()
+    };
+    s.messages(&search, PageFrom::Start, PAGE)?;
+    let search_ms = ms(t);
+    let vm_hwm_delta_kb = vm_hwm_kb().saturating_sub(before);
+    let db_bytes = file_len(s.path(), "") + file_len(s.path(), "-wal");
+    Ok(format!(
+        "{{\"messages\": {}, \"insert_ms\": {insert_ms:.1}, \"first_page_ms\": {first_page_ms:.3}, \
+         \"last_page_ms\": {last_page_ms:.3}, \"middle_page_ms\": {middle_page_ms:.3}, \
+         \"count_ms\": {count_ms:.3}, \"groups_ms\": {groups_ms:.3}, \"search_ms\": {search_ms:.3}, \
+         \"vm_hwm_delta_kb\": {vm_hwm_delta_kb}, \"db_bytes\": {db_bytes}}}\n",
+        args.messages
+    ))
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    // `-` ou `/dev/stdout` : sortie standard (sans tronquer un fichier vers lequel elle pointe).
+    let to_stdout = args.json == "-" || args.json == "/dev/stdout";
+    match run(&args).map(|json| {
+        if to_stdout {
+            print!("{json}");
+            Ok(())
+        } else {
+            std::fs::write(&args.json, json)
+        }
+    }) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(e)) => {
+            eprintln!("écriture de {} : {e}", args.json);
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
