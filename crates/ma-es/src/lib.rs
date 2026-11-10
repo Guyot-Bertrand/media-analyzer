@@ -145,8 +145,9 @@ pub struct AuMeta {
     /// Type de NAL de la 1re tranche (H.264, HEVC) ; 0 pour MPEG-2 ou sans tranche.
     pub first_vcl_type: u8,
     /// Sous-titres CEA-608/708 présents : SEI `user_data_registered_itu_t_t35` « GA94 » de type
-    /// 3 (H.264 NAL 6, HEVC NAL 39), ou `user_data` MPEG-2 qui commence par « GA94 » 0x03. Seuls
-    /// les octets gardés du NAL ([`MAX_HEADER_BYTES`]) sont lus.
+    /// 3 (H.264 NAL 6, HEVC NAL 39), ou `user_data` MPEG-2 qui commence par « GA94 » 0x03,
+    /// suivis d'un `cc_data` avec `process_cc_data_flag` à 1 et `cc_count` non nul. Seuls les
+    /// octets gardés du NAL ([`MAX_HEADER_BYTES`]) sont lus.
     pub captions: bool,
 }
 

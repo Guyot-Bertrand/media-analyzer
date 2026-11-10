@@ -4,14 +4,23 @@
 /// 0x0031 (ATSC), `user_identifier` « GA94 », `user_data_type_code` 0x03 (`cc_data`).
 const CEA708_T35: [u8; 8] = [0xB5, 0x00, 0x31, b'G', b'A', b'9', b'4', 0x03];
 
-/// Charge `user_data_registered_itu_t_t35` (SEI de type 4) portant des sous-titres CEA-608/708.
-pub(crate) fn is_cea708_t35(payload: &[u8]) -> bool {
-    payload.starts_with(&CEA708_T35)
+/// `cc_data()` (A/53 §6.2.3.1) annonçant au moins une paire : `process_cc_data_flag` à 1 et
+/// `cc_count` non nul, comme `ff_parse_a53_cc` (`FFmpeg`).
+fn has_cc_data(cc: &[u8]) -> bool {
+    cc.first().is_some_and(|&b| b & 0x40 != 0 && b & 0x1F != 0)
 }
 
-/// `user_data` MPEG-2 (après le code `B2`) portant des sous-titres : « GA94 » puis 0x03.
+/// Charge `user_data_registered_itu_t_t35` (SEI de type 4) portant des sous-titres CEA-608/708.
+pub(crate) fn is_cea708_t35(payload: &[u8]) -> bool {
+    payload
+        .strip_prefix(&CEA708_T35[..])
+        .is_some_and(has_cc_data)
+}
+
+/// `user_data` MPEG-2 (après le code `B2`) portant des sous-titres : « GA94 » 0x03, puis
+/// `cc_data`.
 pub(crate) fn is_ga94_user_data(data: &[u8]) -> bool {
-    data.starts_with(&CEA708_T35[3..])
+    data.strip_prefix(&CEA708_T35[3..]).is_some_and(has_cc_data)
 }
 
 /// Valeur codée par octets `0xFF` cumulés (`payloadType`, `payloadSize`).
@@ -54,7 +63,8 @@ mod tests {
         assert_eq!(v, vec![(4, &[1u8, 2][..])]);
         assert_eq!(messages(&[0xFF]).count(), 0);
         assert_eq!(messages(&[0xFF, 0xFF, 0xFF]).count(), 0);
-        assert!(is_ga94_user_data(b"GA94\x03"));
+        assert!(is_ga94_user_data(b"GA94\x03\x41"));
+        assert!(!is_ga94_user_data(b"GA94\x03"));
         assert!(!is_cea708_t35(&CEA708_T35[..7]));
     }
 }

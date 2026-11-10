@@ -4,7 +4,7 @@
 //! ⇒ `StreamMuxConfig` lue (seulement `audioMuxVersion == 0`) : `numSubFrames`, puis la 1re
 //! `AudioSpecificConfig` (`audioObjectType` avec échappement 31 ; `samplingFrequencyIndex`, 0xF ⇒
 //! 24 bits explicites ; SBR/PS : fréquence d'extension et type de cœur ; `frameLengthFlag` du
-//! `GASpecificConfig` ⇒ 960 au lieu de 1024). Échantillons = (960 ou 1024) × (`numSubFrames` + 1)
+//! `GASpecificConfig` ⇒ 960 au lieu de 1024 ; ER AAC-LD, AOT 23 : 480 au lieu de 512). Échantillons = (960 ou 1024) × (`numSubFrames` + 1)
 //! à la fréquence du cœur (HE-AAC : la durée ne change pas). Configuration absente, illisible,
 //! hors `GASpecificConfig` ou de version 1 ⇒ `samples = 0`, `sample_rate = 0`.
 
@@ -70,7 +70,14 @@ fn stream_mux_config(r: &mut BitReader<'_>) -> Result<Option<Config>, BitError> 
     if !is_ga(aot) || sample_rate == 0 {
         return Ok(None);
     }
-    let per_frame = if r.flag()? { 960 } else { 1024 };
+    // ER AAC-LD (23) : 512 ou 480 échantillons ; autres : 1024 ou 960 (`frameLengthFlag`).
+    let short = r.flag()?;
+    let per_frame = match (aot, short) {
+        (23, false) => 512,
+        (23, true) => 480,
+        (_, false) => 1024,
+        (_, true) => 960,
+    };
     Ok(Some(Config {
         samples: per_frame * sub_frames,
         sample_rate,

@@ -13,6 +13,11 @@
 //!   marquée `damaged` ; elle s'étend sur les octets reçus après le trou jusqu'à la trame suivante,
 //!   sans dépasser sa fin nominale (`start + longueur`) ; au-delà, les octets sont ignorés et
 //!   comptés. Le verrou est perdu ;
+//! - **E-AC-3** : une sous-trame dépendante (ou de `substreamid` ≠ 0) est fusionnée dans la
+//!   trame qui la précède immédiatement, y compris une trame abîmée par un trou ; une dépendante
+//!   orpheline (début de flux, après des octets ignorés) est rendue avec `samples = 0` et
+//!   `damaged` : elle ne compte pas dans la durée. Un trou juste après une trame en cours de
+//!   fusion la marque `damaged` (une dépendante a pu être perdue) ;
 //! - **fin de flux** : une dernière trame verrouillée incomplète est rendue `damaged` ;
 //! - **mémoire** : au plus une trame et l'en-tête suivant sont gardés ([`MAX_AUDIO_FRAME_BYTES`]).
 
@@ -48,6 +53,11 @@ pub struct AudioFrame {
 pub trait AudioFramer: Send {
     /// Pousse les octets suivants du flux ; les trames acceptées sont ajoutées à `out`, dans
     /// l'ordre du flux.
+    ///
+    /// Une trame peut n'être rendue que lors d'un `push` ultérieur (ou à `finish`) : hors
+    /// verrou, elle attend l'en-tête de son successeur ; en E-AC-3, la trame fusionnée attend la
+    /// trame indépendante suivante. Une trame se rattache donc aux octets du flux par
+    /// [`AudioFrame::start`], jamais par l'appel qui l'a rendue.
     fn push(&mut self, data: &[u8], out: &mut Vec<AudioFrame>);
     /// Des octets ont été perdus avant le prochain `push` : la trame partielle est gardée,
     /// marquée `damaged`, et le découpeur se resynchronise.
@@ -179,11 +189,26 @@ impl<S: Syntax> Framer<S> {
 
     /// Trame (ou sous-trame) acceptée.
     fn deliver(&mut self, f: AudioFrame, dependent: bool) {
-        self.close_damaged();
         if !S::MERGES {
+            self.close_damaged();
             self.ready.push(f);
             return;
         }
+        // Dépendante qui suit une trame abîmée par un trou : elle en fait partie.
+        if dependent
+            && let Some(d) = &self.damaged
+            && d.frame.end == f.start
+            && f.end - d.frame.start <= MAX_AUDIO_FRAME_BYTES as u64
+            && let Some(d) = self.damaged.take()
+        {
+            self.flush_held();
+            self.held = Some(AudioFrame {
+                end: f.end,
+                ..d.frame
+            });
+            return;
+        }
+        self.close_damaged();
         if let Some(h) = &mut self.held
             && dependent
             && h.end == f.start
@@ -194,7 +219,21 @@ impl<S: Syntax> Framer<S> {
             return;
         }
         self.flush_held();
-        self.held = Some(f);
+        self.held = Some(if dependent {
+            // Orpheline : sa durée appartient à une trame indépendante absente.
+            AudioFrame {
+                samples: 0,
+                damaged: true,
+                ..f
+            }
+        } else {
+            f
+        });
+    }
+
+    /// En-tête valide au début de `b`, de longueur plausible.
+    fn header(b: &[u8]) -> Option<Header> {
+        S::header(b).filter(|h| (S::HEADER_BYTES..=MAX_AUDIO_FRAME_BYTES).contains(&h.len))
     }
 
     /// Octets en attente.
@@ -226,8 +265,7 @@ impl<S: Syntax> Framer<S> {
                 }
                 break;
             }
-            let Some(h) = S::header(rest).filter(|h| (hb..=MAX_AUDIO_FRAME_BYTES).contains(&h.len))
-            else {
+            let Some(h) = Self::header(rest) else {
                 self.locked = None;
                 self.skip(at, 1);
                 pos += 1;
@@ -260,7 +298,7 @@ impl<S: Syntax> Framer<S> {
                     if !finishing {
                         break;
                     }
-                } else if S::header(next).is_none_or(|n| n.key != h.key) {
+                } else if Self::header(next).is_none_or(|n| n.key != h.key) {
                     self.locked = None;
                     self.skip(at, 1);
                     pos += 1;
@@ -311,8 +349,8 @@ impl<S: Syntax> AudioFramer for Framer<S> {
         let partial = self
             .locked
             .filter(|_| self.pending().len() >= hb)
-            .and_then(|key| S::header(self.pending()).filter(|h| h.key == key))
-            .filter(|h| self.pending().len() < h.len && h.len <= MAX_AUDIO_FRAME_BYTES);
+            .and_then(|key| Self::header(self.pending()).filter(|h| h.key == key))
+            .filter(|h| self.pending().len() < h.len);
         let start = self.base + self.head as u64;
         let n = self.pending().len() as u64;
         if let Some(h) = partial {
@@ -337,12 +375,22 @@ impl<S: Syntax> AudioFramer for Framer<S> {
                     frame.samples = held.samples;
                     frame.sample_rate = held.sample_rate;
                 }
-                Some(held) => self.ready.push(held),
-                None => {}
+                held => {
+                    if let Some(held) = held {
+                        self.ready.push(held);
+                    }
+                    if h.dependent {
+                        // Dépendante orpheline : sans durée propre.
+                        frame.samples = 0;
+                    }
+                }
             }
             self.damaged = Some(Damaged { frame, nominal_end });
         } else {
-            self.flush_held();
+            // Trou juste après une trame en cours de fusion : une dépendante a pu être perdue.
+            if let Some(h) = &mut self.held {
+                h.damaged = true;
+            }
             self.skipped += n;
         }
         self.base = start + n;
