@@ -3,7 +3,8 @@
 //! Chaque tour : attendre un lot, prendre ceux qui attendent déjà (au plus
 //! [`MAX_BATCHES_PER_COMMIT`]), les écrire dans une transaction, valider, appliquer
 //! `commit_delay` (tests ; attente interrompue par `discard`), puis publier ce qui est validé
-//! (`committed_frames`, `unit_horizon`) et répondre aux `flush`.
+//! (`committed_frames`, `unit_horizon`) et répondre aux `flush`. Les messages passent par
+//! [`ReportWriter`] (sourdine, `seq`, compteurs, texte de la recherche).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -11,9 +12,11 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::Unit;
+use ma_core::{Message, Unit};
 use rusqlite::{Connection, Transaction, params};
 
+use crate::report::ReportWriter;
+use crate::store::TextRenderer;
 use crate::units::{PcrRow, TrackRow, insert_pcrs, insert_tracks, insert_units};
 
 /// Lots au plus dans la file d'écriture ; au-delà, l'envoi bloque.
@@ -52,6 +55,10 @@ pub(crate) enum Cmd {
         rows: Vec<Unit>,
         horizon: Option<(u16, i64)>,
     },
+    /// Messages du rapport (lot de `MESSAGE_BATCH` au plus).
+    Messages(Vec<Message>),
+    /// Changer de rendu et reconstruire l'index de la recherche ; répondre une fois validé.
+    RebuildSearch(Arc<dyn TextRenderer>, Sender<()>),
     /// Répondre quand tout ce qui précède est validé.
     Flush(Sender<()>),
     #[cfg(test)]
@@ -190,7 +197,13 @@ struct Pending {
 }
 
 /// Corps du fil écrivain ; rend la main à l'arrêt, à la fermeture de la file ou sur erreur.
-pub(crate) fn run(mut conn: Connection, rx: &Receiver<Cmd>, shared: &Shared, delay: Duration) {
+pub(crate) fn run(
+    mut conn: Connection,
+    rx: &Receiver<Cmd>,
+    shared: &Shared,
+    delay: Duration,
+    mut report: ReportWriter,
+) {
     while let Ok(first) = rx.recv() {
         let mut cmds = vec![first];
         while cmds.len() < MAX_BATCHES_PER_COMMIT {
@@ -203,7 +216,7 @@ pub(crate) fn run(mut conn: Connection, rx: &Receiver<Cmd>, shared: &Shared, del
         let start = Instant::now();
         let mut cmds = cmds.into_iter();
         let mut pending = Pending::default();
-        match write(&mut conn, &mut cmds, &mut pending, shared) {
+        match write(&mut conn, &mut cmds, &mut pending, shared, &mut report) {
             Ok(true) => {}
             Ok(false) => return,
             Err(e) => {
@@ -237,19 +250,26 @@ fn write(
     cmds: &mut std::vec::IntoIter<Cmd>,
     p: &mut Pending,
     shared: &Shared,
+    report: &mut ReportWriter,
 ) -> rusqlite::Result<bool> {
     let tx = conn.transaction()?;
     for cmd in cmds.by_ref() {
         if shared.stopped() {
             return Ok(false);
         }
-        apply(&tx, cmd, p)?;
+        apply(&tx, cmd, p, report)?;
     }
+    report.finish(&tx)?;
     tx.commit()?;
     Ok(true)
 }
 
-fn apply(tx: &Transaction<'_>, cmd: Cmd, p: &mut Pending) -> rusqlite::Result<()> {
+fn apply(
+    tx: &Transaction<'_>,
+    cmd: Cmd,
+    p: &mut Pending,
+    report: &mut ReportWriter,
+) -> rusqlite::Result<()> {
     match cmd {
         Cmd::Frames {
             track,
@@ -283,6 +303,11 @@ fn apply(tx: &Transaction<'_>, cmd: Cmd, p: &mut Pending) -> rusqlite::Result<()
             insert_units(tx, &rows)?;
             p.rows += rows.len() as u64;
             p.horizons.extend(horizon);
+        }
+        Cmd::Messages(msgs) => p.rows += report.insert(tx, &msgs)?,
+        Cmd::RebuildSearch(renderer, reply) => {
+            report.rebuild_search(tx, renderer)?;
+            p.flushes.push(reply);
         }
         Cmd::Flush(reply) => p.flushes.push(reply),
         #[cfg(test)]

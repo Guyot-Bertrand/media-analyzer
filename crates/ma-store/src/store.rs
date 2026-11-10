@@ -10,11 +10,15 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ma_core::{Family, Param, Severity, Unit};
+use ma_core::{Family, Message, Param, Severity, Unit};
 use rusqlite::Connection;
 
 use crate::error::StoreError;
+use crate::report::{
+    self, MessageCounts, MessageFilter, MessageGroup, PageFrom, ReportWriter, StoreSink,
+};
 use crate::schema;
+use crate::search;
 use crate::units::{self, PcrRow, TrackRow};
 use crate::workspace::Workspace;
 use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
@@ -67,8 +71,8 @@ pub struct Store {
     discarded: AtomicBool,
     /// Suppressions de fichiers en échec (retentées par le nettoyage du démarrage suivant).
     remove_failures: AtomicUsize,
-    #[allow(dead_code)] // lues par le rapport (Tâche 5)
-    opts: StoreOptions,
+    /// Un rendu existe : la recherche plein texte est possible.
+    searchable: AtomicBool,
 }
 
 impl std::fmt::Debug for Store {
@@ -168,11 +172,13 @@ impl Store {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::sync_channel(WRITE_QUEUE);
         let delay = opts.commit_delay;
+        let searchable = AtomicBool::new(opts.renderer.is_some());
+        let report = ReportWriter::new(opts.mute_after, opts.renderer);
         let spawned = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new()
                 .name("ma-store".into())
-                .spawn(move || writer::run(conn, &rx, &shared, delay))
+                .spawn(move || writer::run(conn, &rx, &shared, delay, report))
         };
         if let Err(e) = spawned {
             drop((nav, query));
@@ -189,7 +195,7 @@ impl Store {
             query: Mutex::new(Some(query)),
             discarded: AtomicBool::new(false),
             remove_failures: AtomicUsize::new(0),
-            opts,
+            searchable,
         })
     }
 
@@ -443,6 +449,94 @@ impl Store {
         read(&self.query, |c| units::unaligned_count(c, pid, &hints))
     }
 
+    /// Puits de messages du rapport (lots de [`report::MESSAGE_BATCH`] ; sourdine selon
+    /// `StoreOptions::mute_after`). À vider par [`StoreSink::flush`] avant de lire le rapport.
+    #[must_use]
+    pub fn message_sink(self: &Arc<Self>) -> StoreSink {
+        StoreSink::new(Arc::clone(self))
+    }
+
+    /// Envoie un lot de messages à l'écrivain.
+    pub(crate) fn put_messages(&self, msgs: Vec<Message>) -> Result<(), StoreError> {
+        self.send(Cmd::Messages(msgs))
+    }
+
+    /// Expression FTS5 du filtre ; `SearchUnavailable` si un texte est cherché sans rendu.
+    fn fts(&self, f: &MessageFilter) -> Result<Option<String>, StoreError> {
+        match f.text.as_deref().and_then(search::fts_query) {
+            Some(_) if !self.searchable.load(Ordering::SeqCst) => {
+                Err(StoreError::SearchUnavailable)
+            }
+            q => Ok(q),
+        }
+    }
+
+    /// Page de `limit` messages au plus à partir de `from` (curseur sur `seq`), par `seq`
+    /// croissant ; `End` et `Before` rendent les messages les plus proches du curseur.
+    ///
+    /// # Errors
+    /// `SearchUnavailable` (texte cherché sans rendu), `Discarded`, `Sqlite`.
+    pub fn messages(
+        &self,
+        f: &MessageFilter,
+        from: PageFrom,
+        limit: u32,
+    ) -> Result<Vec<StoredMessage>, StoreError> {
+        let fts = self.fts(f)?;
+        read(&self.query, |c| {
+            report::messages(c, f, fts.as_deref(), from, limit)
+        })
+    }
+
+    /// `limit` messages au plus à partir de la ligne `row` du filtre (0 = premier) : position
+    /// d'une barre de défilement.
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn messages_at(
+        &self,
+        f: &MessageFilter,
+        row: u64,
+        limit: u32,
+    ) -> Result<Vec<StoredMessage>, StoreError> {
+        let fts = self.fts(f)?;
+        read(&self.query, |c| {
+            report::messages_at(c, f, fts.as_deref(), row, limit)
+        })
+    }
+
+    /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn message_counts(&self, f: &MessageFilter) -> Result<MessageCounts, StoreError> {
+        let fts = self.fts(f)?;
+        read(&self.query, |c| report::counts(c, f, fts.as_deref()))
+    }
+
+    /// Groupes `(id, pid)` sous le filtre, par `first_seq` croissant (RPT.GROUP.01).
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn message_groups(&self, f: &MessageFilter) -> Result<Vec<MessageGroup>, StoreError> {
+        let fts = self.fts(f)?;
+        read(&self.query, |c| report::groups(c, f, fts.as_deref()))
+    }
+
+    /// Change de rendu (changement de langue) : l'index de la recherche est reconstruit pour
+    /// tous les messages enregistrés, puis les suivants sont rendus par `renderer`. Rend la main
+    /// une fois l'index validé (tout ce qui a été envoyé avant l'est aussi).
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn rebuild_search(&self, renderer: Arc<dyn TextRenderer>) -> Result<(), StoreError> {
+        let (reply, done) = mpsc::channel();
+        self.send(Cmd::RebuildSearch(renderer, reply))?;
+        done.recv().map_err(|_| self.writer_error())?;
+        self.searchable.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
     /// Supprime tout de suite la base, `-wal` et `-shm` ; toute opération suivante rend
     /// `Err(Discarded)`. L'écrivain est réveillé et s'arrête sans être attendu. Idempotent.
     pub fn discard(&self) {
@@ -542,7 +636,24 @@ mod tests {
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .unwrap();
-        assert_eq!(tables, ["frames", "meta", "pcrs", "tracks", "units"]);
+        let tables: Vec<&str> = tables
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !t.starts_with("messages_fts_"))
+            .collect();
+        assert_eq!(
+            tables,
+            [
+                "frames",
+                "message_counts",
+                "messages",
+                "messages_fts",
+                "meta",
+                "pcrs",
+                "tracks",
+                "units"
+            ]
+        );
     }
 
     /// Minor différé de la Tâche 3 : si l'ouverture échoue, la base vide créée est supprimée.
