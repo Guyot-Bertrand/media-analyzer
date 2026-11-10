@@ -527,6 +527,12 @@ impl Store {
     /// tous les messages enregistrés, puis les suivants sont rendus par `renderer`. Rend la main
     /// une fois l'index validé (tout ce qui a été envoyé avant l'est aussi).
     ///
+    /// Durée **proportionnelle au nombre de messages enregistrés** (une seule transaction de
+    /// l'écrivain ; ordre de grandeur mesuré par `report_bench`, `rebuild_ms`) : appel bloquant,
+    /// à ne **jamais** faire depuis le fil d'interface. Pendant la reconstruction, l'écrivain
+    /// n'écrit rien d'autre : l'indexation qui envoie des images, unités ou messages attend
+    /// (file bornée pleine). Les lectures (navigation, pages du rapport) n'attendent pas.
+    ///
     /// # Errors
     /// `Discarded`, `WriterStopped`, `WriterFailed`.
     pub fn rebuild_search(&self, renderer: Arc<dyn TextRenderer>) -> Result<(), StoreError> {

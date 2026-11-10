@@ -1,10 +1,17 @@
 //! Mesure du rapport en base (RPT.SCALE.01) : insertion de `n` messages par le puits du magasin
 //! (50 identifiants, 20 PID, rendu factice), puis pages de 100 au début, à la fin et au milieu,
-//! compteurs, groupes et une recherche.
+//! compteurs, groupes, une page filtrée sur un PID rare, des recherches et la reconstruction de
+//! l'index de recherche.
 //!
 //! `cargo run --release -p ma-store --example report_bench -- --messages <n> --json <sortie>`
 //! écrit `{messages, insert_ms, first_page_ms, last_page_ms, middle_page_ms, count_ms, groups_ms,
-//! search_ms, vm_hwm_delta_kb, db_bytes}`.
+//! search_ms, rare_pid_page_ms, search_frequent_ms, search_frequent_end_ms, rebuild_ms,
+//! vm_hwm_delta_kb, db_bytes}` :
+//! - `search_ms` : « msg 07 » (un message sur 50) ;
+//! - `search_frequent_ms`, `search_frequent_end_ms` : « bench » (tous les messages), page du début
+//!   et de la fin ;
+//! - `rare_pid_page_ms` : page filtrée sur le PID 0x1FF0 (un message sur 100 000) ;
+//! - `rebuild_ms` : `rebuild_search` sur tous les messages (après les autres mesures).
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -18,6 +25,9 @@ use ma_store::{
 const IDS: u64 = 50;
 const PIDS: u64 = 20;
 const PAGE: u32 = 100;
+/// PID rare : un message sur `RARE_EVERY`.
+const RARE_PID: u16 = 0x1FF0;
+const RARE_EVERY: u64 = 100_000;
 
 /// Rendu factice : l'identifiant et le PID (le vrai rendu est Fluent, côté appelant).
 struct Renderer;
@@ -91,7 +101,11 @@ fn run(args: &Args) -> Result<String, StoreError> {
     let mut sink = s.message_sink();
     for i in 0..args.messages {
         let def = &defs[usize::try_from(i % IDS).unwrap_or(0)];
-        let pid = 0x100 + u16::try_from(i % PIDS).unwrap_or(0);
+        let pid = if i % RARE_EVERY == RARE_EVERY / 2 {
+            RARE_PID
+        } else {
+            0x100 + u16::try_from(i % PIDS).unwrap_or(0)
+        };
         let severity = match i % 3 {
             0 => Severity::Error,
             1 => Severity::Warning,
@@ -130,12 +144,34 @@ fn run(args: &Args) -> Result<String, StoreError> {
     };
     s.messages(&search, PageFrom::Start, PAGE)?;
     let search_ms = ms(t);
-    let vm_hwm_delta_kb = vm_hwm_kb().saturating_sub(before);
+    let rare = MessageFilter {
+        pids: vec![RARE_PID],
+        ..MessageFilter::default()
+    };
+    let t = Instant::now();
+    s.messages(&rare, PageFrom::Start, PAGE)?;
+    let rare_pid_page_ms = ms(t);
+    let frequent = MessageFilter {
+        text: Some("bench".into()),
+        ..MessageFilter::default()
+    };
+    let t = Instant::now();
+    s.messages(&frequent, PageFrom::Start, PAGE)?;
+    let search_frequent_ms = ms(t);
+    let t = Instant::now();
+    s.messages(&frequent, PageFrom::End, PAGE)?;
+    let search_frequent_end_ms = ms(t);
     let db_bytes = file_len(s.path(), "") + file_len(s.path(), "-wal");
+    let t = Instant::now();
+    s.rebuild_search(Arc::new(Renderer))?;
+    let rebuild_ms = ms(t);
+    let vm_hwm_delta_kb = vm_hwm_kb().saturating_sub(before);
     Ok(format!(
         "{{\"messages\": {}, \"insert_ms\": {insert_ms:.1}, \"first_page_ms\": {first_page_ms:.3}, \
          \"last_page_ms\": {last_page_ms:.3}, \"middle_page_ms\": {middle_page_ms:.3}, \
          \"count_ms\": {count_ms:.3}, \"groups_ms\": {groups_ms:.3}, \"search_ms\": {search_ms:.3}, \
+         \"rare_pid_page_ms\": {rare_pid_page_ms:.3}, \"search_frequent_ms\": {search_frequent_ms:.3}, \
+         \"search_frequent_end_ms\": {search_frequent_end_ms:.3}, \"rebuild_ms\": {rebuild_ms:.1}, \
          \"vm_hwm_delta_kb\": {vm_hwm_delta_kb}, \"db_bytes\": {db_bytes}}}\n",
         args.messages
     ))

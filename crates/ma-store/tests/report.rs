@@ -140,7 +140,7 @@ fn mute_after_100_keeps_100_and_counts_10000() {
     assert_eq!(groups.len(), 1);
     let g = &groups[0];
     assert_eq!((g.id.as_str(), g.pid), ("ts-cc-gap", Some(PID)));
-    assert_eq!((g.stored, g.total, g.first_seq), (100, 10_000, 0));
+    assert_eq!((g.stored, g.total, g.first_seq), (100, 10_000, Some(0)));
     assert_eq!(
         (g.severity, g.family),
         (Severity::Warning, Family::Transport)
@@ -179,9 +179,9 @@ fn mute_key_is_id_and_pid() {
     assert_eq!(
         got,
         [
-            ("ts-cc-gap", Some(1), 2, 3, 0),
-            ("ts-cc-gap", Some(2), 2, 3, 1),
-            ("file-short", None, 2, 3, 4),
+            ("ts-cc-gap", Some(1), 2, 3, Some(0)),
+            ("ts-cc-gap", Some(2), 2, 3, Some(1)),
+            ("file-short", None, 2, 3, Some(4)),
         ]
     );
     assert_eq!(
@@ -201,7 +201,73 @@ fn mute_after_zero_keeps_nothing_but_counts() {
     push_all(&s, [cc(1, 0), cc(1, 1)]);
     assert!(all(&s, &MessageFilter::default()).is_empty());
     let g = s.message_groups(&MessageFilter::default()).unwrap();
-    assert_eq!((g[0].stored, g[0].total), (0, 2));
+    // Aucun message enregistré : pas de première occurrence où naviguer.
+    assert_eq!((g[0].stored, g[0].total, g[0].first_seq), (0, 2, None));
+}
+
+/// Même clé `(id, pid)`, gravités différentes, sourdine active : compteurs et groupes exacts
+/// sous un filtre de gravité ; `first_seq` n'est jamais celui d'un autre message.
+#[test]
+fn mixed_severities_of_one_key_under_mute() {
+    let (_w, s) = store_with(StoreOptions {
+        mute_after: Some(2),
+        ..StoreOptions::default()
+    });
+    let m = |sev| {
+        Message::new(&PCR_LATE, sev, Family::Transport, "pcr")
+            .param("pid", Param::Pid(1))
+            .pid(1)
+    };
+    let (w, e, i) = (Severity::Warning, Severity::Error, Severity::Info);
+    // Enregistrés : W (seq 0), E (seq 1) ; puis tout est en sourdine (I, W, E, E).
+    push_all(&s, [m(w), m(e), m(i), m(w), m(e), m(e), cc(9, 0)]);
+    let sev = |v: Severity| MessageFilter {
+        severities: vec![v],
+        ids: ids(&["ts-pcr-late"]),
+        ..MessageFilter::default()
+    };
+    let group = |f: &MessageFilter| {
+        let g = s.message_groups(f).unwrap();
+        g.iter()
+            .map(|g| (g.id.clone(), g.severity, g.stored, g.total, g.first_seq))
+            .collect::<Vec<_>>()
+    };
+    let late = "ts-pcr-late".to_owned();
+    assert_eq!(group(&sev(e)), [(late.clone(), e, 1, 3, Some(1))]);
+    assert_eq!(group(&sev(w)), [(late.clone(), w, 1, 2, Some(0))]);
+    // Ligne entièrement en sourdine : `first_seq` absent (et non le `seq` d'un autre message).
+    assert_eq!(group(&sev(i)), [(late.clone(), i, 0, 1, None)]);
+    // Sans filtre : un groupe par clé, gravité de la première occurrence, dans l'ordre d'arrivée
+    // (le groupe 0x0009 vient après, son `first_seq` est le 3e message enregistré).
+    let all_groups = group(&MessageFilter::default());
+    assert_eq!(
+        all_groups,
+        [
+            (late.clone(), w, 2, 6, Some(0)),
+            ("ts-cc-gap".to_owned(), w, 1, 1, Some(2)),
+        ]
+    );
+    let c = |f: &MessageFilter| {
+        let c = s.message_counts(f).unwrap();
+        (c.errors, c.warnings, c.infos, c.muted)
+    };
+    assert_eq!(c(&sev(e)), (1, 0, 0, 2));
+    assert_eq!(c(&sev(w)), (0, 1, 0, 1));
+    assert_eq!(c(&sev(i)), (0, 0, 0, 1));
+    assert_eq!(c(&MessageFilter::default()), (1, 2, 0, 4));
+    // Groupes entièrement en sourdine triés à leur place d'arrivée, avant un groupe plus tardif.
+    let (_w2, s2) = store_with(StoreOptions {
+        mute_after: Some(0),
+        ..StoreOptions::default()
+    });
+    push_all(&s2, [cc(2, 0), cc(1, 0), cc(2, 1)]);
+    let order: Vec<_> = s2
+        .message_groups(&MessageFilter::default())
+        .unwrap()
+        .iter()
+        .map(|g| (g.pid, g.total, g.first_seq))
+        .collect();
+    assert_eq!(order, [(Some(2), 2, None), (Some(1), 1, None)]);
 }
 
 #[test]
@@ -453,7 +519,7 @@ fn search_finds_rendered_words_by_prefix() {
         .iter()
         .map(|g| (g.pid, g.stored, g.total, g.first_seq))
         .collect();
-    assert_eq!(got, [(Some(1), 1, 1, 0), (Some(2), 1, 1, 3)]);
+    assert_eq!(got, [(Some(1), 1, 1, Some(0)), (Some(2), 1, 1, Some(3))]);
     // Texte vide ou sans mot : pas de filtre.
     assert_eq!(q(text("   ")).len(), 5);
     assert_eq!(q(text("--")).len(), 5);
