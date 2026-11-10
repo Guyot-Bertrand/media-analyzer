@@ -11,11 +11,12 @@ workspace = true
 
 [dependencies]
 ma-core = { path = "../ma-core" }
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 thiserror = "2"
 
 [dev-dependencies]
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
+proptest = "1"
 tempfile = "3"

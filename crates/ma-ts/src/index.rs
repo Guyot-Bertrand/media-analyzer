@@ -65,8 +65,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ma_core::{
-    Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType, RapKind,
-    Severity, TsUnwrapper,
+    Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType, Progress,
+    RapKind, Severity, TsUnwrapper,
 };
 use ma_es::{AuBoundary, AuFramer, AuMeta, Field, NalLeading, ParamSet, RapClass};
 use ma_io::{IoError, ReadAt};
@@ -145,16 +145,6 @@ pub struct PcrSample {
     pub pcr: i64,
     /// `discontinuity_indicator` du paquet.
     pub discontinuity: bool,
-}
-
-/// Avancement de l'indexation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Progress {
-    /// Fin du dernier paquet traité (offset dans le fichier).
-    pub bytes_done: u64,
-    pub bytes_total: u64,
-    /// L'indexation est allée jusqu'à la fin du fichier.
-    pub complete: bool,
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).

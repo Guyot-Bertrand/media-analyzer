@@ -1,17 +1,23 @@
-//! Une base de travail jetable.
+//! Une base de travail jetable : un fil écrivain (`ma-store`, seule connexion d'écriture, file
+//! bornée) et deux connexions de lecture, « navigation » (détail d'une image) et « requêtes »
+//! (PCR, pistes, unités). En WAL, une lecture n'attend jamais l'écrivain.
 
+use std::ops::RangeInclusive;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ma_core::{Family, Param, Severity};
+use ma_core::{Family, Param, Severity, Unit};
 use rusqlite::Connection;
 
 use crate::error::StoreError;
 use crate::schema;
+use crate::units::{self, PcrRow, TrackRow};
 use crate::workspace::Workspace;
+use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
 
 /// Message relu depuis la base (rendu en texte par l'appelant via [`TextRenderer`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,18 +49,25 @@ pub struct StoreOptions {
     pub commit_delay: Duration,
 }
 
-/// Cache de page de la connexion d'écriture, en Mio.
+/// Cache de page de la connexion d'écriture et de la connexion « requêtes », en Mio.
 const WRITER_CACHE_MIB: u32 = 16;
+const QUERY_CACHE_MIB: u32 = 16;
+/// Cache de page de la connexion « navigation », en Mio.
+const NAV_CACHE_MIB: u32 = 4;
 
 /// Base SQLite jetable d'un fichier ouvert ; ses fichiers sont supprimés à la fermeture.
 pub struct Store {
     workspace: Arc<Workspace>,
     path: PathBuf,
-    conn: Mutex<Option<Connection>>,
+    /// File vers l'écrivain ; `None` après `discard`.
+    tx: Mutex<Option<SyncSender<Cmd>>>,
+    shared: Arc<Shared>,
+    nav: Mutex<Option<Connection>>,
+    query: Mutex<Option<Connection>>,
     discarded: AtomicBool,
     /// Suppressions de fichiers en échec (retentées par le nettoyage du démarrage suivant).
     remove_failures: AtomicUsize,
-    #[allow(dead_code)] // lues par l'écrivain et le rapport (Tâches 4 et 5)
+    #[allow(dead_code)] // lues par le rapport (Tâche 5)
     opts: StoreOptions,
 }
 
@@ -66,11 +79,61 @@ impl std::fmt::Debug for Store {
     }
 }
 
+/// Supprime la base, `-wal` et `-shm` ; rend le nombre de suppressions en échec.
+fn remove_files(path: &Path) -> usize {
+    let mut failures = 0;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = path.to_path_buf().into_os_string();
+        name.push(suffix);
+        match std::fs::remove_file(PathBuf::from(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => failures += 1,
+        }
+    }
+    failures
+}
+
+/// Connexions d'une base neuve : écrivain (schéma créé), navigation, requêtes.
+fn open_connections(
+    path: &Path,
+    open: &dyn Fn(&Path) -> rusqlite::Result<Connection>,
+) -> rusqlite::Result<(Connection, Connection, Connection)> {
+    let w = open(path)?;
+    schema::configure(&w, WRITER_CACHE_MIB)?;
+    schema::create(&w)?;
+    let nav = open(path)?;
+    schema::configure_reader(&nav, NAV_CACHE_MIB)?;
+    let query = open(path)?;
+    schema::configure_reader(&query, QUERY_CACHE_MIB)?;
+    Ok((w, nav, query))
+}
+
+/// Exécute `f` sur une connexion de lecture ; `Err(Discarded)` après `discard`.
+fn read<T>(
+    conn: &Mutex<Option<Connection>>,
+    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<T, StoreError> {
+    let guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
+    let c = guard.as_ref().ok_or(StoreError::Discarded)?;
+    Ok(f(c)?)
+}
+
 impl Store {
     pub(crate) fn create(
         workspace: Arc<Workspace>,
         path: PathBuf,
         opts: StoreOptions,
+    ) -> Result<Store, StoreError> {
+        Store::create_with(workspace, path, opts, &|p| Connection::open(p))
+    }
+
+    /// `create` avec l'ouverture des connexions injectée (tests de la branche d'erreur).
+    fn create_with(
+        workspace: Arc<Workspace>,
+        path: PathBuf,
+        opts: StoreOptions,
+        open: &dyn Fn(&Path) -> rusqlite::Result<Connection>,
     ) -> Result<Store, StoreError> {
         // Fichier créé en 0600 avant l'ouverture ; SQLite donne les mêmes droits à `-wal` et `-shm`.
         std::fs::OpenOptions::new()
@@ -78,21 +141,40 @@ impl Store {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
-        let conn = Connection::open(&path)?;
-        let store = Store {
+        // Dès ici, tout échec supprime les fichiers créés.
+        let (conn, nav, query) = match open_connections(&path, open) {
+            Ok(c) => c,
+            Err(e) => {
+                remove_files(&path);
+                return Err(e.into());
+            }
+        };
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = mpsc::sync_channel(WRITE_QUEUE);
+        let delay = opts.commit_delay;
+        let spawned = {
+            let shared = Arc::clone(&shared);
+            std::thread::Builder::new()
+                .name("ma-store".into())
+                .spawn(move || writer::run(conn, &rx, &shared, delay))
+        };
+        if let Err(e) = spawned {
+            drop((nav, query));
+            remove_files(&path);
+            return Err(e.into());
+        }
+        // Le fil n'est jamais joint : `discard` l'arrête sans attendre (C12).
+        Ok(Store {
             workspace,
             path,
-            conn: Mutex::new(Some(conn)),
+            tx: Mutex::new(Some(tx)),
+            shared,
+            nav: Mutex::new(Some(nav)),
+            query: Mutex::new(Some(query)),
             discarded: AtomicBool::new(false),
             remove_failures: AtomicUsize::new(0),
             opts,
-        };
-        // Dès ici, `Drop` supprime les fichiers si la suite échoue.
-        store.with_conn(|c| {
-            schema::configure(c, WRITER_CACHE_MIB)?;
-            schema::create(c)
-        })?;
-        Ok(store)
+        })
     }
 
     /// Chemin de la base (`.sqlite`).
@@ -107,39 +189,266 @@ impl Store {
         &self.workspace
     }
 
-    /// Exécute `f` sur la connexion ; `Err(Discarded)` si la base a été supprimée.
-    #[doc(hidden)] // provisoire : retiré en Tâche 4 (écrivain et lecteurs dédiés)
-    pub fn with_conn<T>(
+    /// Erreur d'un envoi ou d'une attente qui a échoué : écrivain arrêté.
+    fn writer_error(&self) -> StoreError {
+        if self.is_discarded() {
+            StoreError::Discarded
+        } else if let Some(e) = self.shared.take_failure() {
+            StoreError::Sqlite(e)
+        } else {
+            StoreError::WriterStopped
+        }
+    }
+
+    /// Envoie un lot ; bloque quand `WRITE_QUEUE` lots attendent (jamais sous un verrou du
+    /// magasin : `discard` reste immédiat).
+    fn send(&self, cmd: Cmd) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        let tx = self
+            .tx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or(StoreError::Discarded)?;
+        tx.send(cmd).map_err(|_| self.writer_error())
+    }
+
+    /// Envoie `rows` par lots de [`MAX_BATCH_ROWS`] au plus.
+    fn send_split<T>(
         &self,
-        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-    ) -> Result<T, StoreError> {
-        let guard = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        let conn = guard.as_ref().ok_or(StoreError::Discarded)?;
-        Ok(f(conn)?)
+        mut rows: Vec<T>,
+        wrap: impl Fn(Vec<T>) -> Cmd,
+    ) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        while rows.len() > MAX_BATCH_ROWS {
+            let rest = rows.split_off(MAX_BATCH_ROWS);
+            self.send(wrap(rows))?;
+            rows = rest;
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.send(wrap(rows))
+    }
+
+    /// Détail des images `[first, first + n)` de la piste `track` (`row_len` octets chacune).
+    ///
+    /// # Errors
+    /// `BadRowLength` si `rows` n'est pas fait de lignes entières ; `Discarded`, `WriterStopped`.
+    pub fn put_frames(
+        &self,
+        track: u16,
+        first: u32,
+        row_len: usize,
+        rows: Vec<u8>,
+    ) -> Result<(), StoreError> {
+        if row_len == 0 || !rows.len().is_multiple_of(row_len) {
+            return Err(StoreError::BadRowLength {
+                len: rows.len(),
+                row_len,
+            });
+        }
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        let step = MAX_BATCH_ROWS * row_len;
+        if rows.len() <= step {
+            if rows.is_empty() {
+                return Ok(());
+            }
+            return self.send(Cmd::Frames {
+                track,
+                first,
+                row_len,
+                rows,
+            });
+        }
+        let mut idx = first;
+        for chunk in rows.chunks(step) {
+            self.send(Cmd::Frames {
+                track,
+                first: idx,
+                row_len,
+                rows: chunk.to_vec(),
+            })?;
+            idx = idx.saturating_add(u32::try_from(MAX_BATCH_ROWS).unwrap_or(u32::MAX));
+        }
+        Ok(())
+    }
+
+    /// Échantillons de PCR.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`.
+    pub fn put_pcrs(&self, rows: Vec<PcrRow>) -> Result<(), StoreError> {
+        self.send_split(rows, Cmd::Pcrs)
+    }
+
+    /// Pistes (une ligne existante du même PID est remplacée).
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`.
+    pub fn put_tracks(&self, rows: Vec<TrackRow>) -> Result<(), StoreError> {
+        self.send_split(rows, Cmd::Tracks)
+    }
+
+    /// Unités ; `horizon` : `(programme, instant)` jusqu'où les unités de ce programme sont
+    /// complètes, publié par [`Store::unit_horizon`] après validation (il ne recule jamais).
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`.
+    pub fn put_units(
+        &self,
+        mut rows: Vec<Unit>,
+        horizon: Option<(u16, i64)>,
+    ) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        // L'horizon accompagne le dernier lot (publié une fois toutes les unités validées).
+        while rows.len() > MAX_BATCH_ROWS {
+            let rest = rows.split_off(MAX_BATCH_ROWS);
+            self.send(Cmd::Units {
+                rows,
+                horizon: None,
+            })?;
+            rows = rest;
+        }
+        self.send(Cmd::Units { rows, horizon })
+    }
+
+    /// Rend la main quand tout ce qui a été envoyé avant l'appel est validé.
+    ///
+    /// # Errors
+    /// `Discarded` ; `Sqlite` (une fois) puis `WriterStopped` si l'écrivain s'est arrêté sur erreur.
+    pub fn flush(&self) -> Result<(), StoreError> {
+        let (reply, done) = mpsc::channel();
+        self.send(Cmd::Flush(reply))?;
+        done.recv().map_err(|_| self.writer_error())
+    }
+
+    /// Lignes de détail validées `[0, n)` de la piste `track`.
+    #[must_use]
+    pub fn committed_frames(&self, track: u16) -> u32 {
+        self.shared.committed_frames(track)
+    }
+
+    /// Horizon validé des unités du programme `program` (Tâche 8).
+    #[must_use]
+    pub fn unit_horizon(&self, program: u16) -> Option<i64> {
+        self.shared.unit_horizon(program)
+    }
+
+    #[must_use]
+    pub fn writer_stats(&self) -> WriterStats {
+        self.shared.stats()
+    }
+
+    /// Détail validé d'une image (connexion « navigation ») ; `None` s'il n'est pas en base.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn frame_row(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
+        use rusqlite::OptionalExtension;
+        read(&self.nav, |c| {
+            c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
+                .query_row(rusqlite::params![track, idx], |r| r.get(0))
+                .optional()
+        })
+    }
+
+    /// PCR du PID `pid` d'offset dans `[from_offset, to_offset]`, par offset croissant.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn pcrs(
+        &self,
+        pid: u16,
+        from_offset: u64,
+        to_offset: u64,
+    ) -> Result<Vec<PcrRow>, StoreError> {
+        read(&self.query, |c| units::pcrs(c, pid, from_offset, to_offset))
+    }
+
+    /// Pistes validées, par PID croissant.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tracks(&self) -> Result<Vec<TrackRow>, StoreError> {
+        read(&self.query, units::tracks)
+    }
+
+    /// Unités du PID telles que `time < to && time + min(duration, MAX_UNIT_TICKS) > from`
+    /// (sans durée : instantanée), par instant croissant.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units_overlapping(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
+        read(&self.query, |c| units::units_overlapping(c, pid, from, to))
+    }
+
+    /// Dernière unité du segment `seg` d'instant `≤ t`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn last_unit_at_or_before(
+        &self,
+        pid: u16,
+        seg: u32,
+        t: i64,
+    ) -> Result<Option<Unit>, StoreError> {
+        read(&self.query, |c| {
+            units::last_unit_at_or_before(c, pid, seg, t)
+        })
+    }
+
+    /// Unités du PID telles que `from <= time < to`, par instant croissant.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn units_starting_in(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
+        read(&self.query, |c| units::units_starting_in(c, pid, from, to))
+    }
+
+    /// Nombre d'unités non alignées (PTS brut connu, segment ambigu : `time == None`) dont
+    /// `seg_hint` est dans `hints`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn unaligned_count(&self, pid: u16, hints: RangeInclusive<u32>) -> Result<u32, StoreError> {
+        read(&self.query, |c| units::unaligned_count(c, pid, &hints))
     }
 
     /// Supprime tout de suite la base, `-wal` et `-shm` ; toute opération suivante rend
-    /// `Err(Discarded)`. Idempotent.
+    /// `Err(Discarded)`. L'écrivain est réveillé et s'arrête sans être attendu. Idempotent.
     pub fn discard(&self) {
         self.discarded.store(true, Ordering::SeqCst);
-        // Ferme la connexion d'abord (ses fichiers sont alors libres), puis supprime.
+        self.shared.stop();
         drop(
-            self.conn
+            self.tx
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
         );
-        for suffix in ["", "-wal", "-shm"] {
-            let mut name = self.path.clone().into_os_string();
-            name.push(suffix);
-            match std::fs::remove_file(PathBuf::from(name)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    self.remove_failures.fetch_add(1, Ordering::SeqCst);
-                }
-            }
-        }
+        // Ferme les connexions de lecture d'abord (leurs fichiers sont alors libres), puis supprime.
+        drop(
+            self.nav
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+        drop(
+            self.query
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+        let failures = remove_files(&self.path);
+        self.remove_failures.fetch_add(failures, Ordering::SeqCst);
     }
 
     /// Nombre de suppressions de fichiers en échec lors de `discard` (jamais avalées).
@@ -153,10 +462,121 @@ impl Store {
     pub fn is_discarded(&self) -> bool {
         self.discarded.load(Ordering::SeqCst)
     }
+
+    /// Tests : exécute `f` sur la connexion d'écriture, dans la transaction de l'écrivain.
+    #[cfg(test)]
+    fn inspect<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection) -> T + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let (out, back) = mpsc::channel();
+        self.send(Cmd::Inspect(Box::new(move |c| {
+            let _ = out.send(f(c));
+        })))?;
+        back.recv().map_err(|_| self.writer_error())
+    }
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
         self.discard();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::types::Value;
+
+    use super::*;
+
+    #[test]
+    fn schema_and_writer_settings() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w.create_store(StoreOptions::default()).unwrap();
+        let (version, mode, sync, cache) = s
+            .inspect(|c| {
+                let q = |sql: &str| c.query_row(sql, [], |r| r.get::<_, Value>(0));
+                (
+                    q("SELECT value FROM meta WHERE key='schema_version'").unwrap(),
+                    q("PRAGMA journal_mode").unwrap(),
+                    q("PRAGMA synchronous").unwrap(),
+                    q("PRAGMA cache_size").unwrap(),
+                )
+            })
+            .unwrap();
+        assert_eq!(version, Value::Text(schema::SCHEMA_VERSION.into()));
+        assert_eq!(mode, Value::Text("wal".into()));
+        assert_eq!(sync, Value::Integer(0));
+        assert_eq!(cache, Value::Integer(-16 * 1024));
+        let nav = read(&s.nav, |c| {
+            c.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))
+        });
+        assert_eq!(nav.unwrap(), -4 * 1024);
+        let query_only = read(&s.query, |c| {
+            c.query_row("PRAGMA query_only", [], |r| r.get::<_, i64>(0))
+        });
+        assert_eq!(query_only.unwrap(), 1);
+        let tables = read(&s.query, |c| {
+            c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap();
+        assert_eq!(tables, ["frames", "meta", "pcrs", "tracks", "units"]);
+    }
+
+    /// Minor différé de la Tâche 3 : si l'ouverture échoue, la base vide créée est supprimée.
+    #[test]
+    fn failed_open_removes_the_empty_base() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let path = w.dir().join(format!("{}-99.sqlite", w.instance()));
+        let err = Store::create_with(
+            Arc::clone(&w),
+            path.clone(),
+            StoreOptions::default(),
+            &|_| Err(rusqlite::Error::InvalidQuery),
+        )
+        .unwrap_err();
+        assert!(matches!(err, StoreError::Sqlite(_)), "{err:?}");
+        assert!(!path.exists());
+        // Échec plus tard (connexion de lecture) : base, `-wal` et `-shm` supprimés.
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let err = Store::create_with(
+            Arc::clone(&w),
+            path.clone(),
+            StoreOptions::default(),
+            &|p| {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Connection::open(p)
+                } else {
+                    Err(rusqlite::Error::InvalidQuery)
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, StoreError::Sqlite(_)), "{err:?}");
+        let left: Vec<_> = std::fs::read_dir(w.dir())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n.to_string_lossy().contains("-99.sqlite"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn writer_error_is_reported_once_then_stopped() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w.create_store(StoreOptions::default()).unwrap();
+        s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
+        // Même ligne deux fois : clé primaire violée, l'écrivain s'arrête.
+        s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
+        let first = s.flush();
+        let next = s.flush();
+        assert!(matches!(first, Err(StoreError::Sqlite(_))), "{first:?}");
+        assert!(matches!(next, Err(StoreError::WriterStopped)), "{next:?}");
+        assert!(matches!(
+            s.put_tracks(vec![]),
+            Ok(()) | Err(StoreError::WriterStopped)
+        ));
     }
 }

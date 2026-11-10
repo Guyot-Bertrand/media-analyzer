@@ -23,6 +23,12 @@ fn names(dir: &Path) -> Vec<String> {
     v
 }
 
+/// Écrit une ligne et attend sa validation (base, `-wal` et `-shm` présents).
+fn write_one(s: &ma_store::Store) {
+    s.put_frames(1, 0, 4, vec![1; 4]).unwrap();
+    s.flush().unwrap();
+}
+
 #[allow(clippy::unnecessary_wraps)]
 fn os(s: &str) -> Option<OsString> {
     Some(OsString::from(s))
@@ -76,9 +82,7 @@ fn dropping_the_store_removes_its_files() {
     let w = Arc::new(w);
     let lock = format!("{}.lock", w.instance());
     let store = w.create_store(StoreOptions::default()).unwrap();
-    store
-        .with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
-        .unwrap();
+    write_one(&store);
     assert!(names(d.path()).len() >= 2);
     drop(store);
     assert_eq!(names(d.path()), vec![lock]);
@@ -93,16 +97,11 @@ fn discard_removes_files_while_still_referenced() {
     let (w, _) = Workspace::open(d.path()).unwrap();
     let w = Arc::new(w);
     let store = w.create_store(StoreOptions::default()).unwrap();
-    store
-        .with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
-        .unwrap();
+    write_one(&store);
     let clone = Arc::clone(&store);
     store.discard();
     assert_eq!(names(d.path()), vec![format!("{}.lock", w.instance())]);
-    assert!(matches!(
-        clone.with_conn(|c| c.execute_batch("SELECT 1")),
-        Err(StoreError::Discarded)
-    ));
+    assert!(matches!(clone.frame_row(1, 0), Err(StoreError::Discarded)));
     store.discard(); // idempotent
 }
 
@@ -168,9 +167,7 @@ fn child_holds_a_base() {
     let (w, _) = Workspace::open(&dir).unwrap();
     let w = Arc::new(w);
     let store = w.create_store(StoreOptions::default()).unwrap();
-    store
-        .with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
-        .unwrap();
+    write_one(&store);
     println!("READY {}", w.instance());
     std::thread::sleep(Duration::from_secs(120));
 }
@@ -267,28 +264,6 @@ fn bases_of_one_workspace_are_numbered() {
     assert!(s2.path().to_string_lossy().ends_with("-1.sqlite"));
     drop((s1, s2, w));
     assert!(!dir.exists(), "le dossier temporaire est supprimé");
-}
-
-#[test]
-fn schema_has_lifecycle_tables() {
-    let w = Arc::new(Workspace::temporary().unwrap());
-    let s = w.create_store(StoreOptions::default()).unwrap();
-    let (version, mode, sync): (String, String, i64) = s
-        .with_conn(|c| {
-            Ok((
-                c.query_row(
-                    "SELECT value FROM meta WHERE key='schema_version'",
-                    [],
-                    |r| r.get(0),
-                )?,
-                c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?,
-                c.query_row("PRAGMA synchronous", [], |r| r.get(0))?,
-            ))
-        })
-        .unwrap();
-    assert_eq!(version, "1");
-    assert_eq!(mode, "wal");
-    assert_eq!(sync, 0);
 }
 
 #[ma_trace::covers("SET.WORK.01")]
@@ -404,8 +379,7 @@ fn child_shared() {
     let w2 = ma_store::shared_workspace().unwrap();
     assert_ne!(w2.instance(), first);
     let s2 = w2.create_store(StoreOptions::default()).unwrap();
-    s2.with_conn(|c| c.execute_batch("CREATE TABLE t(x)"))
-        .unwrap();
+    write_one(&s2);
     drop((s2, w2));
     ma_store::release_shared_workspace();
     ma_store::release_shared_workspace(); // idempotent
@@ -422,8 +396,7 @@ fn locks_and_bases_are_private() {
     let (w, _) = Workspace::open(d.path()).unwrap();
     let w = Arc::new(w);
     let s = w.create_store(StoreOptions::default()).unwrap();
-    s.with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
-        .unwrap();
+    write_one(&s);
     let mut seen = 0;
     for n in names(d.path()) {
         assert_eq!(mode(&d.path().join(&n)) & 0o077, 0, "{n}");
@@ -528,8 +501,7 @@ fn store_accessors_and_discard_failures() {
     assert_eq!(s.remove_failures(), 0);
     let s2 = w.create_store(StoreOptions::default()).unwrap();
     let p2 = s2.path().to_owned();
-    s2.with_conn(|c| c.execute_batch("CREATE TABLE t(x)"))
-        .unwrap();
+    write_one(&s2);
     // Les fichiers sont déjà ouverts par SQLite : on les remplace après fermeture seulement.
     fs::remove_file(&p2).unwrap();
     fs::create_dir(&p2).unwrap();

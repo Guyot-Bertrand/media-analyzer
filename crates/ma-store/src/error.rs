@@ -19,6 +19,10 @@ pub enum StoreError {
     /// `store-workdir-unsafe`.
     #[error("dossier de travail non sûr ({})", .0.id)]
     UnsafeWorkDir(ma_core::Message),
+    /// Détail d'images qui n'est pas fait de lignes entières (`row_len` nul ou ne divisant pas
+    /// `len`).
+    #[error("lignes de détail invalides ({len} octets, lignes de {row_len})")]
+    BadRowLength { len: usize, row_len: usize },
     /// Recherche plein texte indisponible dans la SQLite embarquée.
     #[error("recherche plein texte indisponible")]
     SearchUnavailable,
