@@ -267,6 +267,20 @@ pub(crate) fn last_unit_at_or_before(
     st.query_row(params![pid, seg, t], unit_of).optional()
 }
 
+/// Unités du PID de rang dans `[from, to)`, par rang (alignées ou non, avec ou sans instant).
+pub(crate) fn units_by_seq(
+    c: &Connection,
+    pid: u16,
+    from: u64,
+    to: u64,
+) -> rusqlite::Result<Vec<Unit>> {
+    let mut st = c.prepare_cached(&format!(
+        "SELECT {UNIT_COLUMNS} FROM units WHERE pid = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq"
+    ))?;
+    st.query_map(params![pid, sql_offset(from), sql_offset(to)], unit_of)?
+        .collect()
+}
+
 /// `from <= time < to`.
 pub(crate) fn units_starting_in(
     c: &Connection,

@@ -90,6 +90,12 @@ pub(crate) const FORCED_PUBLISH: MsgDef = MsgDef {
     params: &["pid", "count"],
 };
 
+/// Octets d'une piste audio qui n'appartiennent à aucune trame (resynchronisation du découpeur).
+pub(crate) const AUDIO_RESYNC: MsgDef = MsgDef {
+    id: "ts-audio-resync",
+    params: &["pid", "skipped"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     RESYNC,
@@ -108,6 +114,7 @@ pub const MESSAGES: &[MsgDef] = &[
     AU_UNRESOLVED,
     PTS_DISCONTINUITY,
     FORCED_PUBLISH,
+    AUDIO_RESYNC,
 ];
 
 #[cfg(test)]

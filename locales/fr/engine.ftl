@@ -26,6 +26,9 @@ ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuva
 ts-pts-discontinuity = Discontinuité de PTS sur le PID { $pid } : nouveau segment de présentation.
 ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $count } images publiées sans attendre de point d'accès.
 
+# Pistes autres que la vidéo (ma-ts)
+ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame ignorés (resynchronisation).
+
 # Espace de travail (ma-store)
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
 store-workdir-unsafe = Dossier de travail de repli refusé : { $dir } n'est pas privé (motif : { $reason }).

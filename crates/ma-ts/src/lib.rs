@@ -2,7 +2,8 @@
 //! paquets de 188, 192 (TTS), 204 et 208 octets, détection du format, lecture séquentielle par
 //! blocs avec resynchronisation, messages identifiés par une clé Fluent ; indexeur progressif
 //! et source d'AU ([`TsAuSource`], `impl AuSource`) pour le décodage ; fichier ouvert sur sa base
-//! de travail ([`TsFile`] : table compacte en mémoire, détail, PCR et messages en base).
+//! de travail ([`TsFile`] : table compacte en mémoire, détail, PCR et messages en base) ;
+//! unités horodatées des autres pistes (trames audio, PES, sections) dans le repère de l'index.
 
 mod es_read;
 mod file;
@@ -17,6 +18,7 @@ mod structure;
 mod tables;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
+mod tracks;
 
 pub use es_read::read_es;
 pub use file::TsFile;
@@ -41,3 +43,4 @@ pub use tables::{
     AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, parse_pat,
     parse_pmt, parse_sdt, stream_kind,
 };
+pub use tracks::{MARGIN_TICKS, MAX_PENDING_UNITS};

@@ -33,6 +33,16 @@ fuzz_target!(|data: &[u8]| {
     // Lecture de tout ce qui a été publié (table compacte, détail en base, PCR, segments).
     let _ = out.structure();
     let _ = out.progress();
+    // Pistes et unités (trames audio, PES, sections) : rangs contigus, toutes écrites.
+    for t in out.tracks().expect("pistes en mémoire") {
+        let units = out.store().units(t.pid, 0..u64::MAX).unwrap_or_default();
+        assert!(
+            units.iter().enumerate().all(|(k, u)| u.seq == k as u64),
+            "unités du PID {:#x} non contiguës",
+            t.pid
+        );
+        let _ = out.reference_video(t.program);
+    }
     for (pid, _codec) in out.videos() {
         let _ = out.pcrs(pid);
         let _ = out.segments(pid);

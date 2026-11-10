@@ -26,6 +26,9 @@ ts-au-unresolved = Picture ignored on PID { $pid }: position or PES not found in
 ts-pts-discontinuity = PTS discontinuity on PID { $pid }: new presentation segment.
 ts-index-forced-publish = Too many pictures pending on PID { $pid }: { $count } pictures published without waiting for an access point.
 
+# Tracks other than video (ma-ts)
+ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any frame skipped (resynchronisation).
+
 # Work space (ma-store)
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
 store-workdir-unsafe = Fallback work directory refused: { $dir } is not private (reason: { $reason }).
