@@ -23,10 +23,13 @@
 //! - **PES** : du PUSI au PUSI suivant (ou à la fin) ; `offset` = paquet du PUSI, `size` = octets
 //!   d'ES reçus (en-tête PES exclu) ; PTS du PES (`Pts`), sinon instant d'arrivée (`Arrival`).
 //! - **Section** : une unité par section complète (`offset` = paquet de son début, `size` =
-//!   section entière), instant d'arrivée ; `damaged` si son CRC est faux.
+//!   section entière), instant d'arrivée de son paquet de début (calculé à sa lecture, même si
+//!   la section finit plus loin) ; `damaged` si son CRC est faux.
 //! - **Instant d'arrivée** (§10.3) : à partir des deux derniers PCR (o0, c0), (o1, c1) du PID de
 //!   PCR du programme, `c = c1 + (offset − o1) × (c1 − c0) / (o1 − o0)` si o1 > o0 et c1 > c0,
-//!   sinon c1 ; `pts33 = (c / 300) mod 2^33`. Aucun PCR vu : `TimeKind::None`.
+//!   sinon c1 ; `pts33 = (c / 300) mod 2^33`. Aucun PCR vu : `TimeKind::None`. Un PCR à
+//!   `discontinuity_indicator` ouvre une nouvelle base de temps : la paire repart de lui (ni
+//!   interpolation ni débit à travers le saut).
 //!
 //! # Repère de l'index (§10.5)
 //!
@@ -39,19 +42,32 @@
 //!   pour le dernier segment publié tant que l'indexation n'est pas finie et qu'aucun segment
 //!   suivant n'est encore ouvert ;
 //! - u est résoluble si h est publié et si h+1 est publié, ou `hi(h) ≥ t_h(u) + MARGIN_TICKS`
-//!   (et, PCR connu, l'indexation est à plus de `MARGIN_TICKS` d'arrivée au-delà de l'unité,
-//!   pour qu'un changement de segment proche soit déjà vu), ou l'indexation est finie, ou la
-//!   file dépasse [`MAX_PENDING_UNITS`] (les plus anciennes d'abord ; h non publié : non
-//!   alignée) ;
+//!   (et, PCR connu, la dernière AU traitée par l'indexation de la vidéo de référence est à plus
+//!   de `MARGIN_TICKS` d'arrivée au-delà de l'unité, pour qu'un changement de segment proche
+//!   soit déjà vu), ou l'indexation est finie, ou la file est pleine : elle ne dépasse jamais
+//!   [`MAX_PENDING_UNITS`] ; la plus ancienne sort, puis la file est ramenée à 7/8 de sa borne,
+//!   unités résolues de force comme en fin de fichier (borne `hi + MARGIN_TICKS`, h non publié :
+//!   non alignée), pour que le résultat ne dépende pas de la pression sur la file ;
 //! - **C15** : h est retenu si `fits(h, u)` et si l'unité n'est pas à moins de `MARGIN_TICKS`
 //!   (distance en octets convertie par le débit du PCR) d'un changement de segment réellement
 //!   présent dans le fichier (début de h s'il a un prédécesseur, début de h+1 s'il existe) ;
 //!   près d'un changement, `C = {s ∈ {h−1, h, h+1} publié | fits(s, u)}` : |C| = 1 ⇒ ce
 //!   segment, sinon **non alignée** (`time = None`, jamais rattachée au hasard). Sans débit
 //!   connu, la proximité d'un changement existant est supposée ;
-//! - programme sans vidéo de référence, ou `pts33 = None` : `time = None` sans attente ;
-//! - horizon du programme : `min(hi(dernier segment publié), t_h(u) − MARGIN_TICKS des unités en
-//!   attente (et PES ouverts) dont h est publié)`, envoyé avec les unités ; il ne recule jamais.
+//! - programme sans vidéo de référence, ou `pts33 = None` : `time = None` sans attente ; la
+//!   vidéo de référence d'un programme change (PMT) : ses unités en attente sont déclarées non
+//!   alignées (leur `seg_hint` désignait l'ancienne) ;
+//! - **horizon** du programme, envoyé avec les unités, qui ne recule jamais : minimum de
+//!   `hi(dernier segment publié)` ; pour chaque unité en attente et chaque PES ouvert, de
+//!   `min(t_s(u) − MARGIN_TICKS)` sur les segments publiés de {h−1, h, h+1} (ses seuls
+//!   rattachements possibles : une trame de l'ancien programme lue après le RAP du nouveau peut
+//!   finir dans h−1), ou de `hi(dernier publié) − MARGIN_TICKS` si h n'est pas publié ; et,
+//!   tant que l'indexation n'est pas finie, de la fin de la dernière trame alignée de chaque
+//!   piste audio du programme (audio en retard de plus de 2 s sur la vidéo publiée, pas encore
+//!   lu), sauf piste muette depuis plus de 2 × `MARGIN_TICKS` de lecture ;
+//! - **indexation arrêtée** (annulation, erreur de lecture ou de base) : c'est terminal pour les
+//!   unités ; celles en attente ne sont jamais écrites et l'horizon reste figé à sa dernière
+//!   valeur (seule une indexation allée au bout résout tout et porte l'horizon à `hi`).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -149,8 +165,10 @@ pub(crate) struct PcrClock {
 }
 
 impl PcrClock {
-    fn see(&mut self, offset: u64, pcr: i64) {
-        self.prev = self.last;
+    /// PCR vu ; `discontinuity` (`discontinuity_indicator`) : nouvelle base de temps, aucune
+    /// interpolation ni débit à travers le saut.
+    fn see(&mut self, offset: u64, pcr: i64, discontinuity: bool) {
+        self.prev = if discontinuity { None } else { self.last };
         self.last = Some((offset, pcr));
         if let Some(((o0, c0), (o1, c1))) = self.prev.zip(self.last)
             && o1 > o0
@@ -505,10 +523,16 @@ impl PesUnits {
     }
 }
 
+/// Instants d'arrivée gardés au plus (paquets à PUSI d'une section en cours).
+const MAX_SECTION_STARTS: usize = 64;
+
 /// Piste dont l'unité est la section.
 struct SectionUnits {
     asm: SectionAssembler,
     done: Vec<Section>,
+    /// Instant d'arrivée de chaque paquet à PUSI récent, calculé à sa lecture : une section
+    /// sur plusieurs paquets est datée par les deux derniers PCR avant son début.
+    starts: VecDeque<(u64, (Option<u64>, TimeKind))>,
 }
 
 impl SectionUnits {
@@ -520,9 +544,23 @@ impl SectionUnits {
         sink: &mut dyn MessageSink,
         out: &mut Vec<Fresh>,
     ) {
+        // Paquets de la piste seulement (`Units` aiguille par PID).
+        if pkt.packet.header.pusi {
+            if self.starts.len() >= MAX_SECTION_STARTS {
+                self.starts.pop_front();
+            }
+            self.starts
+                .push_back((pkt.offset, arrival(clock, pkt.offset)));
+        }
         self.asm.push(pkt, &mut self.done, sink);
         for s in self.done.drain(..) {
-            let (pts33, time_kind) = arrival(clock, s.offset);
+            while self.starts.front().is_some_and(|f| f.0 < s.offset) {
+                self.starts.pop_front();
+            }
+            let (pts33, time_kind) = match self.starts.front() {
+                Some(&(o, t)) if o == s.offset => t,
+                _ => arrival(clock, s.offset),
+            };
             out.push(Fresh {
                 offset: s.offset,
                 size: s.len as u64,
@@ -561,6 +599,7 @@ impl TrackState {
             (_, UnitKind::Section) => Extractor::Section(SectionUnits {
                 asm: SectionAssembler::new(row.pid),
                 done: Vec::new(),
+                starts: VecDeque::new(),
             }),
             _ if !decided => Extractor::Undecided,
             _ => Extractor::Pes(PesUnits {
@@ -597,6 +636,7 @@ impl TrackState {
             self.ex = Extractor::Section(SectionUnits {
                 asm: SectionAssembler::new(self.pid),
                 done: Vec::new(),
+                starts: VecDeque::new(),
             });
             Some(UnitKind::Section)
         }
@@ -647,6 +687,10 @@ pub(crate) struct RefView<'a> {
     pub finished: bool,
     /// Octets déjà lus.
     pub position: u64,
+    /// Offset du paquet de la dernière AU de la vidéo de référence traitée par son indexation
+    /// (en retard de quelques AU sur `position`) : un changement de segment n'est connu qu'une
+    /// fois cette AU traitée.
+    pub video_at: u64,
 }
 
 impl RefView<'_> {
@@ -699,6 +743,13 @@ fn resolve(u: &Unit, rate: Option<Rate>, view: &RefView<'_>, forced: bool) -> Ou
     let Some(p) = u.pts33 else {
         return Outcome::Done(None);
     };
+    // Sortie forcée : bornée comme en fin de fichier (`hi + MARGIN_TICKS`), pour que le résultat
+    // ne dépende pas de la pression sur la file.
+    let forced_view = RefView {
+        finished: true,
+        ..*view
+    };
+    let view = if forced { &forced_view } else { view };
     let h = u.seg_hint;
     let Some(sh) = view.find(h) else {
         return if forced || view.finished {
@@ -710,7 +761,7 @@ fn resolve(u: &Unit, rate: Option<Rate>, view: &RefView<'_>, forced: bool) -> Ou
     let t_h = t_of(sh, p);
     let next = h.checked_add(1).and_then(|n| view.find(n));
     let passed =
-        rate.is_none_or(|r| r.ticks90(view.position.saturating_sub(u.offset)) >= MARGIN_TICKS);
+        rate.is_none_or(|r| r.ticks90(view.video_at.saturating_sub(u.offset)) >= MARGIN_TICKS);
     let ready = forced
         || view.finished
         || next.is_some()
@@ -761,11 +812,48 @@ struct ProgramUnits {
     /// Vidéo de référence (indexée).
     reference: Option<u16>,
     pcr_pid: Option<u16>,
+    /// File d'attente, jamais plus de `MAX_PENDING_UNITS` unités.
     pending: VecDeque<Unit>,
+    /// Plus anciennes unités sorties de la file pleine, à résoudre de force.
+    spill: Vec<Unit>,
     /// Unités résolues, à envoyer.
     ready: Vec<Unit>,
     /// Dernier horizon envoyé.
     horizon: Option<i64>,
+}
+
+/// Dernière trame d'une piste audio : instant de fin (repère de l'index) de la plus tardive
+/// trame alignée, et offset de la dernière trame extraite.
+#[derive(Debug, Clone, Copy)]
+struct Tail {
+    program: u16,
+    end: Option<i64>,
+    offset: u64,
+}
+
+/// Fin de la trame audio alignée `u` dans la piste.
+fn note_tail(tails: &mut BTreeMap<u16, Tail>, u: &Unit) {
+    if let (UnitKind::AudioFrame, Some(t), Some(tail)) = (u.kind, u.time, tails.get_mut(&u.pid)) {
+        let end = t.saturating_add(i64::from(u.duration.unwrap_or(0)));
+        tail.end = tail.end.max(Some(end));
+    }
+}
+
+/// Instant au-dessous duquel l'unité en attente (`pts33`, h) ne peut pas tomber une fois
+/// résolue, moins `MARGIN_TICKS` : minimum de `t_s(u) − MARGIN_TICKS` sur les segments publiés
+/// de {h−1, h, h+1} (seuls candidats de la résolution) ; h non publié : `hi(dernier publié) −
+/// MARGIN_TICKS`.
+fn floor_of(view: &RefView<'_>, last_hi: i64, pts33: u64, h: u32) -> i64 {
+    if view.find(h).is_none() {
+        return last_hi.saturating_sub(MARGIN_TICKS);
+    }
+    [h.checked_sub(1), Some(h), h.checked_add(1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| view.find(s))
+        .map(|s| t_of(s, pts33).saturating_sub(MARGIN_TICKS))
+        .min()
+        .unwrap_or(i64::MIN)
 }
 
 /// Unités de toutes les pistes du fichier.
@@ -777,6 +865,8 @@ pub(crate) struct Units {
     rows: BTreeMap<u16, (TrackRow, u64)>,
     programs: BTreeMap<u16, ProgramUnits>,
     clocks: BTreeMap<u16, PcrClock>,
+    /// Pistes audio : fin de la dernière trame alignée (borne de l'horizon).
+    tails: BTreeMap<u16, Tail>,
     fresh: Vec<Fresh>,
     peak: usize,
     /// Une file déborde, ou un lot prêt est plein.
@@ -793,6 +883,7 @@ impl Units {
             rows: BTreeMap::new(),
             programs: BTreeMap::new(),
             clocks: BTreeMap::new(),
+            tails: BTreeMap::new(),
             fresh: Vec::new(),
             peak: 0,
             dirty: false,
@@ -801,8 +892,11 @@ impl Units {
     }
 
     /// PCR vu sur `pid` (27 MHz, déroulé).
-    pub(crate) fn see_pcr(&mut self, pid: u16, offset: u64, pcr: i64) {
-        self.clocks.entry(pid).or_default().see(offset, pcr);
+    pub(crate) fn see_pcr(&mut self, pid: u16, offset: u64, pcr: i64, discontinuity: bool) {
+        self.clocks
+            .entry(pid)
+            .or_default()
+            .see(offset, pcr, discontinuity);
     }
 
     /// Programmes connus.
@@ -820,7 +914,7 @@ impl Units {
         self.clocks.get(&pcr)?.rate
     }
 
-    /// Plus grande longueur de file observée (après les débordements).
+    /// Plus grande longueur de file observée (au plus `MAX_PENDING_UNITS`).
     pub(crate) fn peak(&self) -> usize {
         self.peak
     }
@@ -839,10 +933,17 @@ impl Units {
         for prog in &structure.programs {
             let p = self.programs.entry(prog.number).or_default();
             p.pcr_pid = prog.pcr_pid;
-            p.reference = references
+            let reference = references
                 .iter()
                 .find(|r| r.0 == prog.number)
                 .and_then(|r| r.1);
+            if p.reference != reference {
+                // Autre vidéo de référence : les `seg_hint` en attente ne désignent plus ses
+                // segments ; ces unités sont déclarées non alignées.
+                let stale: Vec<Unit> = p.pending.drain(..).chain(p.spill.drain(..)).collect();
+                p.ready.extend(stale);
+                p.reference = reference;
+            }
         }
         let mut wanted: Vec<(u16, u16, u8, StreamKind)> = Vec::new();
         for prog in &structure.programs {
@@ -971,6 +1072,14 @@ impl Units {
         };
         let p = self.programs.entry(program).or_default();
         for f in fresh.drain(..) {
+            if f.kind == UnitKind::AudioFrame {
+                let tail = self.tails.entry(pid).or_insert(Tail {
+                    program,
+                    end: None,
+                    offset: 0,
+                });
+                tail.offset = f.offset;
+            }
             let has_ref = p.reference.is_some();
             let unit = Unit {
                 pid,
@@ -988,12 +1097,19 @@ impl Units {
             };
             *next += 1;
             if has_ref && unit.pts33.is_some() {
+                // File pleine : la plus ancienne sort (résolue de force au drainage suivant).
+                if p.pending.len() >= MAX_PENDING_UNITS
+                    && let Some(old) = p.pending.pop_front()
+                {
+                    p.spill.push(old);
+                }
                 p.pending.push_back(unit);
+                self.peak = self.peak.max(p.pending.len());
             } else {
                 p.ready.push(unit);
             }
         }
-        self.dirty |= p.pending.len() > MAX_PENDING_UNITS || p.ready.len() >= MAX_BATCH_ROWS;
+        self.dirty |= !p.spill.is_empty() || p.ready.len() >= MAX_BATCH_ROWS;
     }
 
     /// Des files débordent ou des lots prêts sont pleins (voir [`Units::overflow`]).
@@ -1001,29 +1117,29 @@ impl Units {
         self.dirty
     }
 
-    /// Programmes dont la file déborde.
+    /// Programmes dont la file a débordé.
     pub(crate) fn overflowing(&self) -> Vec<u16> {
         self.programs
             .iter()
-            .filter(|(_, p)| p.pending.len() > MAX_PENDING_UNITS)
+            .filter(|(_, p)| !p.spill.is_empty())
             .map(|(&n, _)| n)
             .collect()
     }
 
-    /// Sort les plus anciennes unités de la file du programme (débordement) jusqu'à
-    /// `DRAIN_TO`, résolues de force.
+    /// Débordement : les unités sorties de la file, puis les plus anciennes jusqu'à `DRAIN_TO`
+    /// (un seul passage pour plusieurs milliers d'unités), résolues de force.
     pub(crate) fn overflow(&mut self, program: u16, view: &RefView<'_>) {
         let rate = self.rate(program);
         let Some(p) = self.programs.get_mut(&program) else {
             return;
         };
-        while p.pending.len() > DRAIN_TO {
-            let Some(mut u) = p.pending.pop_front() else {
-                break;
-            };
+        let excess = p.pending.len().saturating_sub(DRAIN_TO);
+        let out: Vec<Unit> = p.spill.drain(..).chain(p.pending.drain(..excess)).collect();
+        for mut u in out {
             if let Outcome::Done(Some((t, s))) = resolve(&u, rate, view, true) {
                 u.time = Some(t);
                 u.seg = Some(s);
+                note_tail(&mut self.tails, &u);
             }
             p.ready.push(u);
         }
@@ -1040,12 +1156,9 @@ impl Units {
         out
     }
 
-    /// Fin d'un traitement de débordement : pic de la file relevé.
+    /// Fin d'un traitement de débordement.
     pub(crate) fn settle(&mut self) {
         self.dirty = false;
-        for p in self.programs.values() {
-            self.peak = self.peak.max(p.pending.len());
-        }
     }
 
     /// Résout ce qui peut l'être dans la file du programme ; rend les unités prêtes et l'horizon
@@ -1064,7 +1177,6 @@ impl Units {
         let Some(p) = self.programs.get_mut(&program) else {
             return (Vec::new(), None);
         };
-        self.peak = self.peak.max(p.pending.len());
         let mut keep = VecDeque::with_capacity(p.pending.len());
         for mut u in p.pending.drain(..) {
             match resolve(&u, rate, view, false) {
@@ -1073,6 +1185,7 @@ impl Units {
                     if let Some((t, s)) = r {
                         u.time = Some(t);
                         u.seg = Some(s);
+                        note_tail(&mut self.tails, &u);
                     }
                     p.ready.push(u);
                 }
@@ -1084,9 +1197,27 @@ impl Units {
             .iter()
             .filter_map(|u| Some((u.pts33?, u.seg_hint)))
             .chain(open);
+        // Pistes audio pas encore lues jusque-là (audio en retard sur la vidéo publiée) : pas
+        // au-delà de la fin de leur dernière trame alignée, sauf piste muette depuis plus de
+        // 2 × MARGIN_TICKS de lecture (débit connu) ; plus aucune borne une fois tout lu.
+        let tails: Vec<i64> = if view.finished {
+            Vec::new()
+        } else {
+            self.tails
+                .values()
+                .filter(|t| t.program == program)
+                .filter(|t| {
+                    rate.is_none_or(|r| {
+                        r.ticks90(view.position.saturating_sub(t.offset)) <= 2 * MARGIN_TICKS
+                    })
+                })
+                .filter_map(|t| t.end)
+                .collect()
+        };
         let horizon = view.segs.last().map(|last| {
             waiting
-                .filter_map(|(pts, h)| view.find(h).map(|s| t_of(s, pts) - MARGIN_TICKS))
+                .map(|(pts, h)| floor_of(view, last.hi, pts, h))
+                .chain(tails)
                 .fold(last.hi, i64::min)
         });
         let advanced = match (horizon, p.horizon) {
@@ -1146,6 +1277,7 @@ mod tests {
             opened,
             finished,
             position: 10_000_000,
+            video_at: 10_000_000,
         }
     }
 
@@ -1249,7 +1381,7 @@ mod tests {
             Outcome::Done(Some((at, 0)))
         );
         // Lecture pas encore à MARGIN au-delà de l'unité : attente.
-        v.position = 1_000 + MARGIN_TICKS as u64 - 1;
+        v.video_at = 1_000 + MARGIN_TICKS as u64 - 1;
         assert_eq!(
             resolve(&unit(at as u64, 1_000, 0), Some(RATE), &v, false),
             Outcome::Wait
@@ -1299,20 +1431,168 @@ mod tests {
     fn arrival_follows_the_last_two_pcr() {
         let mut c = PcrClock::default();
         assert_eq!(c.arrival(0), None);
-        c.see(1_000, 300 * 90_000);
+        c.see(1_000, 300 * 90_000, false);
         assert_eq!(c.arrival(5_000), Some(90_000));
-        c.see(2_000, 300 * 91_000);
+        c.see(2_000, 300 * 91_000, false);
         assert_eq!(c.arrival(3_000), Some(92_000));
         assert_eq!(c.arrival(1_500), Some(90_500));
         assert_eq!(c.rate.unwrap().ticks90(1_000), 1_000);
         // PCR qui recule (discontinuité) : c1 seul, débit gardé.
-        c.see(3_000, 300 * 10);
+        c.see(3_000, 300 * 10, false);
         assert_eq!(c.arrival(9_000), Some(10));
         assert_eq!(c.rate.unwrap().ticks90(2_000), 2_000);
         // Bouclage 33 bits de l'instant rendu.
         let mut c = PcrClock::default();
-        c.see(0, 300 * ((1 << 33) + 5));
+        c.see(0, 300 * ((1 << 33) + 5), false);
         assert_eq!(c.arrival(0), Some(5));
+    }
+
+    #[test]
+    fn pcr_discontinuity_is_never_interpolated_across() {
+        // Saut de PCR en avant de 100 s avec `discontinuity_indicator` : ni interpolation à
+        // travers le saut, ni débit tiré de la paire qui l'enjambe.
+        let mut c = PcrClock::default();
+        c.see(1_000, 300 * 90_000, false);
+        c.see(2_000, 300 * 91_000, false);
+        c.see(3_000, 300 * 9_091_000, true);
+        assert_eq!(c.arrival(3_500), Some(9_091_000));
+        assert_eq!(c.rate.unwrap().ticks90(1_000), 1_000);
+        // La paire suivante, de part et d'autre d'aucun saut, reprend l'interpolation.
+        c.see(4_000, 300 * 9_092_000, false);
+        assert_eq!(c.arrival(4_500), Some(9_092_500));
+        // Sans l'indicateur, le même saut serait pris pour un débit.
+        let mut d = PcrClock::default();
+        d.see(1_000, 300 * 90_000, false);
+        d.see(2_000, 300 * 91_000, false);
+        d.see(3_000, 300 * 9_091_000, false);
+        assert_eq!(d.rate.unwrap().ticks90(1_000), 9_000_000);
+    }
+
+    #[test]
+    fn forced_resolution_is_bounded_like_the_end() {
+        // Dernier segment publié, indexation en cours : sans borne haute pour une résolution
+        // normale ; une sortie forcée est bornée à hi + MARGIN_TICKS, comme en fin de fichier.
+        let segs = [seg(0, 0, 90_000, 90_000, 90_000, 446_400)];
+        let v = view(&segs, &[], false);
+        let far = unit(446_400 + MARGIN_TICKS as u64 + 1_000, 1_000, 0);
+        assert_eq!(resolve(&far, Some(RATE), &v, true), Outcome::Done(None));
+        let fin = view(&segs, &[], true);
+        assert_eq!(resolve(&far, Some(RATE), &fin, false), Outcome::Done(None));
+        let near = unit(446_400, 1_000, 0);
+        assert_eq!(
+            resolve(&near, Some(RATE), &v, true),
+            resolve(&near, Some(RATE), &fin, false)
+        );
+    }
+
+    /// Important 1 : épissure dont le recul de PTS dépasse l'étendue de h. Une trame de l'ancien
+    /// programme lue après le RAP du nouveau (`seg_hint = h`) finit dans h−1 : aucun horizon
+    /// publié avant sa résolution ne la dépasse.
+    #[test]
+    fn horizon_never_passes_a_unit_that_ends_in_the_previous_segment() {
+        // h−1 : 10 s (PTS bruts 90 000 → 990 000), puis recul de 10 s ; h : 3 s.
+        let s0 = seg(0, 0, 90_000, 90_000, 90_000, 990_000);
+        let s1 = seg(1, 5_000_000, 90_000, 993_600, 993_600, 1_263_600);
+        let mut units = Units::new();
+        units.programs.insert(
+            1,
+            ProgramUnits {
+                reference: Some(0x100),
+                ..ProgramUnits::default()
+            },
+        );
+        // Trame de la fin de l'ancien programme (PTS brut 985 000), lue juste après le RAP.
+        let late = unit(985_000, 5_010_000, 1);
+        units.programs.get_mut(&1).unwrap().pending.push_back(late);
+        let mut horizons = Vec::new();
+        // Publications successives, la lecture avance (non fini) : t_h(u) est 10 s après
+        // lo(h), au-delà de hi(h) + MARGIN_TICKS : l'unité attend.
+        let segs = [s0, s1];
+        for at in [5_400_000, 7_000_000] {
+            let mut v = view(&segs, &[], false);
+            (v.position, v.video_at) = (at, at);
+            let (ready, h) = units.resolve(1, &v);
+            assert_eq!(ready, []);
+            horizons.extend(h);
+        }
+        // Fin : la trame est rattachée à h−1, à son instant d'origine.
+        let (ready, _) = units.resolve(1, &view(&segs, &[], true));
+        assert_eq!(ready.len(), 1);
+        assert_eq!((ready[0].time, ready[0].seg), (Some(985_000), Some(0)));
+        let final_time = ready[0].time.unwrap();
+        // Les horizons publiés tant qu'elle attendait : sous son instant final, à la marge près.
+        assert_eq!(horizons.len(), 1, "{horizons:?}");
+        for h in &horizons {
+            assert!(*h <= final_time - MARGIN_TICKS, "{h} > {final_time}");
+        }
+        // h non publié : borné par hi(dernier publié) − MARGIN_TICKS.
+        let mut units = Units::new();
+        units.programs.insert(
+            1,
+            ProgramUnits {
+                reference: Some(0x100),
+                ..ProgramUnits::default()
+            },
+        );
+        units
+            .programs
+            .get_mut(&1)
+            .unwrap()
+            .pending
+            .push_back(unit(985_000, 9_000_000, 2));
+        let segs = [s0, s1];
+        assert_eq!(
+            units.resolve(1, &view(&segs, &[], false)).1,
+            Some(1_263_600 - MARGIN_TICKS)
+        );
+    }
+
+    #[test]
+    fn full_queue_never_exceeds_its_bound() {
+        let mut units = Units::new();
+        units.rows.insert(
+            0x101,
+            (
+                TrackRow {
+                    pid: 0x101,
+                    program: 1,
+                    stream_type: 0x03,
+                    kind: TrackKind::Audio(Some(AudioCodec::MpegAudio)),
+                    unit: UnitKind::AudioFrame,
+                },
+                0,
+            ),
+        );
+        units.programs.insert(
+            1,
+            ProgramUnits {
+                reference: Some(0x100),
+                ..ProgramUnits::default()
+            },
+        );
+        let fresh = Fresh {
+            offset: 0,
+            size: 96,
+            kind: UnitKind::AudioFrame,
+            time_kind: TimeKind::Pts,
+            pts33: Some(0),
+            duration: Some(2160),
+            damaged: false,
+            hint: 0,
+        };
+        let mut batch = vec![fresh; MAX_PENDING_UNITS + 10];
+        units.emit(0x101, 1, &mut batch);
+        assert_eq!(units.peak(), MAX_PENDING_UNITS);
+        assert!(units.dirty());
+        assert_eq!(units.overflowing(), [1]);
+        let segs: [Segment; 0] = [];
+        units.overflow(1, &view(&segs, &[], false));
+        let p = &units.programs[&1];
+        assert_eq!((p.pending.len(), p.spill.len()), (DRAIN_TO, 0));
+        assert_eq!(p.ready.len(), MAX_PENDING_UNITS + 10 - DRAIN_TO);
+        assert!(p.ready.iter().all(|u| u.time.is_none()));
+        // Rangs des sorties : les plus anciennes d'abord.
+        assert_eq!(p.ready[0].seq, 0);
     }
 
     #[test]
@@ -1388,6 +1668,7 @@ mod tests {
         let segs = [seg(0, 0, 90_000, 90_000, 90_000, 1_200_000)];
         let mut v = view(&segs, &[], false);
         v.position = 20_000_000;
+        v.video_at = 20_000_000;
         let (ready, h) = units.resolve(1, &v);
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].time, Some(900_000));
