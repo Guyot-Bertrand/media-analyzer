@@ -72,11 +72,13 @@ fn five_million_messages_page_fast() {
     let (first, first_t) = timed(|| s.messages(&f, PageFrom::Start, 100).unwrap());
     let (last, last_t) = timed(|| s.messages(&f, PageFrom::End, 100).unwrap());
     let (middle, middle_t) = timed(|| s.messages_at(&f, 2_500_000, 100).unwrap());
+    let (counts, counts_t) = timed(|| s.message_counts(&f).unwrap());
+    let (groups, groups_t) = timed(|| s.message_groups(&f).unwrap());
     let after = vm_hwm_kb();
     let delta_kb = after.saturating_sub(before);
     eprintln!(
         "RPT.SCALE.01 : insertion {insert:?}, début {first_t:?}, fin {last_t:?}, milieu \
-         {middle_t:?}, VmHWM {before} → {after} kB (+{} Mio)",
+         {middle_t:?}, compteurs {counts_t:?}, groupes {groups_t:?}, VmHWM {before} → {after} kB (+{} Mio)",
         delta_kb / 1024
     );
     assert_eq!(first.first().map(|m| m.seq), Some(0));
@@ -88,7 +90,22 @@ fn five_million_messages_page_fast() {
         middle[0].params[1],
         ("n".to_owned(), Param::UInt(2_500_000))
     );
-    for (name, t) in [("début", first_t), ("fin", last_t), ("milieu", middle_t)] {
+    assert_eq!(
+        counts.errors + counts.warnings + counts.infos,
+        MESSAGES,
+        "{counts:?}"
+    );
+    assert_eq!(counts.muted, 0);
+    // i % 50 et i % 20 : 100 couples (identifiant, PID).
+    assert_eq!(groups.len(), 100);
+    assert_eq!(groups.iter().map(|g| g.total).sum::<u64>(), MESSAGES);
+    for (name, t) in [
+        ("début", first_t),
+        ("fin", last_t),
+        ("milieu", middle_t),
+        ("compteurs", counts_t),
+        ("groupes", groups_t),
+    ] {
         assert!(t < Duration::from_secs(1), "page {name} : {t:?}");
     }
     assert!(delta_kb < 200 * 1024, "VmHWM +{delta_kb} kB");

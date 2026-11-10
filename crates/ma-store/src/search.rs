@@ -2,6 +2,12 @@
 //! seul l'index est gardé), `rowid = seq`, tokeniseur `unicode61 remove_diacritics 2`. Le texte
 //! est rendu par l'appelant ([`TextRenderer`]) ; le moteur n'en produit jamais.
 //!
+//! Limites de `content = ''` (assumées : le texte se rend à la volée côté appelant) :
+//! - le texte n'est pas relu depuis l'index : `snippet()`, `highlight()` et la colonne `text`
+//!   rendent `NULL` ; un surlignage des mots trouvés se fait côté appelant, sur le texte rendu ;
+//! - pas de `DELETE`/`UPDATE` d'une ligne (il faudrait redonner le texte d'origine) : l'index ne
+//!   se vide qu'en entier (`'delete-all'`, [`rebuild`]) ; aucun message n'est jamais supprimé.
+//!
 //! Requête : découpée en mots aux espaces ; chaque mot qui porte au moins une lettre ou un chiffre
 //! devient `"mot"*` (préfixe d'un mot, guillemets doublés : les opérateurs FTS5 restent du texte),
 //! et les mots sont combinés par `AND`.

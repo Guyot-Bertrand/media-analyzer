@@ -7,7 +7,7 @@
 //! - `tracks` : pistes autres que les vidéos analysées ;
 //! - `units` : unités horodatées, clé `(pid, seq)`, index `(pid, time)` et `(pid, seg_hint)` ;
 //! - `messages` : messages enregistrés, `seq` = rowid, index `(id, pid)` (dépliage d'un groupe)
-//!   et `(severity)` (filtre de gravité, position dans la barre de défilement) ;
+//!   `(severity)` (filtre de gravité, position dans la barre de défilement) et `(pid)` ;
 //! - `message_counts` : compteurs par `(id, pid, severity, family, sub_family)` (sourdine par
 //!   `(id, pid)`), « aucun PID » = -1 ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`).
@@ -15,7 +15,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "3";
+pub(crate) const SCHEMA_VERSION: &str = "4";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -62,10 +62,11 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              decode_idx INTEGER, params TEXT NOT NULL);
          CREATE INDEX messages_key ON messages(id, pid);
          CREATE INDEX messages_severity ON messages(severity);
+         CREATE INDEX messages_pid ON messages(pid);
          CREATE TABLE message_counts(
              id TEXT NOT NULL, pid INTEGER NOT NULL, severity INTEGER NOT NULL,
              family INTEGER NOT NULL, sub_family TEXT NOT NULL, stored INTEGER NOT NULL,
-             total INTEGER NOT NULL, first_seq INTEGER NOT NULL,
+             total INTEGER NOT NULL, first_seq INTEGER, first_occ INTEGER NOT NULL,
              PRIMARY KEY(id, pid, severity, family, sub_family)) WITHOUT ROWID;
          CREATE VIRTUAL TABLE messages_fts USING fts5(
              text, content = '', tokenize = 'unicode61 remove_diacritics 2');",

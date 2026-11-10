@@ -5,10 +5,18 @@
 //!   dans l'ordre d'arrivée à l'écrivain ; paramètres sérialisés dans `params` (texte) ;
 //! - `message_counts` : compteurs par `(id, pid, severity, family, sub_family)` (en pratique une
 //!   ligne par clé de sourdine), « aucun PID » valant `-1` : `stored` (enregistrés), `total`
-//!   (toutes les occurrences), `first_seq` (valeur du compteur de `seq` à la première occurrence :
-//!   le `seq` du premier message enregistré, s'il y en a un). Un groupe `(id, pid)` est la somme
-//!   de ses lignes ; les compteurs et les groupes restent exacts sous un filtre de gravité, de
-//!   famille ou de sous-famille.
+//!   (toutes les occurrences), `first_seq` (`seq` du premier message **enregistré** de la ligne,
+//!   `NULL` tant qu'aucun ne l'est : jamais celui d'un autre message), `first_occ` (rang de la
+//!   première occurrence parmi toutes les occurrences, enregistrées ou non : ordre des groupes).
+//!   Un groupe `(id, pid)` est la somme de ses lignes ; les compteurs et les groupes restent
+//!   exacts sous un filtre de gravité, de famille ou de sous-famille.
+//!
+//! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`. Un filtre de famille ou
+//! de sous-famille **seul** n'a pas d'index : une page parcourt la table par `seq` jusqu'à
+//! trouver `limit` messages, donc toute la table si la (sous-)famille est rare ou absente ; de
+//! même pour `messages_at` sous un tel filtre (`OFFSET` sur la table). Les familles sont 4 et
+//! couvrent en pratique de grandes parts du rapport ; un index de sous-famille sera ajouté si
+//! l'interface (M6) filtre souvent sur une sous-famille rare.
 //!
 //! Sourdine (D3) : clé `(id, pid)`, « aucun PID » comptant comme une valeur. Au-delà de
 //! `mute_after` messages enregistrés pour une clé, les suivants ne sont plus enregistrés, seul
@@ -67,7 +75,9 @@ pub struct MessageCounts {
 }
 
 /// Groupe de messages d'une même clé `(id, pid)` (RPT.GROUP.01) : gravité et famille de sa
-/// première occurrence retenue par le filtre. Avec une recherche plein texte, `stored == total` =
+/// première occurrence retenue par le filtre. `first_seq` : `seq` du premier message enregistré
+/// du groupe (où naviguer), `None` si tous ses messages sont en sourdine. Les groupes sont rendus
+/// dans l'ordre de leur première occurrence. Avec une recherche plein texte, `stored == total` =
 /// messages enregistrés qui correspondent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageGroup {
@@ -77,7 +87,7 @@ pub struct MessageGroup {
     pub family: Family,
     pub stored: u64,
     pub total: u64,
-    pub first_seq: u64,
+    pub first_seq: Option<u64>,
 }
 
 /// Puits de messages du magasin : lots de [`MESSAGE_BATCH`] envoyés à l'écrivain (l'envoi peut
@@ -276,7 +286,10 @@ type CountKey = (&'static str, Option<u16>, Severity, Family, &'static str);
 struct KeyCount {
     stored: u64,
     total: u64,
-    first_seq: u64,
+    /// `seq` du premier message enregistré de la ligne.
+    first_seq: Option<u64>,
+    /// Rang de la première occurrence parmi toutes les occurrences.
+    first_occ: u64,
     /// Modifié depuis la dernière écriture dans `message_counts`.
     dirty: bool,
 }
@@ -286,6 +299,8 @@ pub(crate) struct ReportWriter {
     mute_after: Option<u32>,
     renderer: Option<Arc<dyn TextRenderer>>,
     next_seq: u64,
+    /// Occurrences reçues (enregistrées ou non).
+    occurrences: u64,
     /// Messages enregistrés par clé de sourdine `(id, pid)`.
     muting: HashMap<(&'static str, Option<u16>), u64>,
     counts: HashMap<CountKey, KeyCount>,
@@ -297,6 +312,7 @@ impl ReportWriter {
             mute_after,
             renderer,
             next_seq: 0,
+            occurrences: 0,
             muting: HashMap::new(),
             counts: HashMap::new(),
         }
@@ -314,14 +330,16 @@ impl ReportWriter {
         )?;
         let mut written = 0;
         for m in msgs {
-            let next_seq = self.next_seq;
+            let occ = self.occurrences;
+            self.occurrences += 1;
             let k = self
                 .counts
                 .entry((m.id, m.pid, m.severity, m.family, m.sub_family))
                 .or_insert(KeyCount {
                     stored: 0,
                     total: 0,
-                    first_seq: next_seq,
+                    first_seq: None,
+                    first_occ: occ,
                     dirty: true,
                 });
             k.total += 1;
@@ -331,9 +349,10 @@ impl ReportWriter {
                 continue;
             }
             *kept += 1;
-            k.stored += 1;
-            let seq = next_seq;
+            let seq = self.next_seq;
             self.next_seq += 1;
+            k.stored += 1;
+            k.first_seq.get_or_insert(seq);
             st.execute(params![
                 seq,
                 m.id,
@@ -357,7 +376,7 @@ impl ReportWriter {
     pub(crate) fn finish(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare_cached(
             "INSERT OR REPLACE INTO message_counts(id, pid, severity, family, sub_family, stored,
-             total, first_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             total, first_seq, first_occ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         for (&(id, pid, severity, family, sub_family), k) in &mut self.counts {
             if !k.dirty {
@@ -372,6 +391,7 @@ impl ReportWriter {
                 k.stored,
                 k.total,
                 k.first_seq,
+                k.first_occ,
             ])?;
             k.dirty = false;
         }
@@ -394,6 +414,8 @@ impl ReportWriter {
 struct Where {
     clauses: Vec<String>,
     args: Vec<Value>,
+    /// Recherche plein texte : la requête part de `messages_fts`, jointe à `messages`.
+    fts: bool,
 }
 
 impl Where {
@@ -403,6 +425,7 @@ impl Where {
         let mut w = Where {
             clauses: Vec::new(),
             args: Vec::new(),
+            fts: fts.is_some(),
         };
         w.any(
             "severity",
@@ -416,10 +439,7 @@ impl Where {
         w.any("pid", f.pids.iter().map(|&p| i64::from(p).into()));
         w.any("id", f.ids.iter().map(|s| s.clone().into()));
         if let Some(q) = fts {
-            w.push(
-                "seq IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)",
-                q.to_owned().into(),
-            );
+            w.push("messages_fts MATCH ?", q.to_owned().into());
         }
         w
     }
@@ -437,6 +457,26 @@ impl Where {
     fn push(&mut self, clause: &str, arg: Value) {
         self.clauses.push(clause.to_owned());
         self.args.push(arg);
+    }
+
+    /// Source des lignes de `messages` : avec la recherche, l'index FTS5 est parcouru dans
+    /// l'ordre de ses `rowid` (= `seq`), au fil de l'eau, et chaque entrée est jointe à son
+    /// message par la clé primaire ; aucun ensemble de correspondances n'est matérialisé.
+    fn from(&self) -> &'static str {
+        if self.fts {
+            "messages_fts JOIN messages ON messages.seq = messages_fts.rowid"
+        } else {
+            "messages"
+        }
+    }
+
+    /// Colonne d'ordre et de curseur (`seq`, ou le `rowid` de l'index FTS5 qui lui est égal).
+    fn key(&self) -> &'static str {
+        if self.fts {
+            "messages_fts.rowid"
+        } else {
+            "seq"
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -476,21 +516,23 @@ pub(crate) fn messages(
     limit: u32,
 ) -> rusqlite::Result<Vec<StoredMessage>> {
     let mut w = Where::new(f, fts);
+    let key = w.key();
     let desc = match from {
         PageFrom::Start => false,
         PageFrom::End => true,
         PageFrom::After(s) => {
-            w.push("seq > ?", int(s));
+            w.push(&format!("{key} > ?"), int(s));
             false
         }
         PageFrom::Before(s) => {
-            w.push("seq < ?", int(s));
+            w.push(&format!("{key} < ?"), int(s));
             true
         }
     };
     let order = if desc { "DESC" } else { "ASC" };
     let sql = format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE {} ORDER BY seq {order} LIMIT ?",
+        "SELECT {MESSAGE_COLUMNS} FROM {} WHERE {} ORDER BY {key} {order} LIMIT ?",
+        w.from(),
         w.sql()
     );
     w.args.push(limit.into());
@@ -517,10 +559,10 @@ pub(crate) fn messages_at(
             format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE seq >= ? ORDER BY seq LIMIT ?");
         return query_messages(c, &sql, &[int(row), limit.into()]);
     }
-    let cond = w.sql();
+    let (cond, from, key) = (w.sql(), w.from(), w.key());
     let sql = format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE {cond} AND seq >= (SELECT seq FROM messages
-         WHERE {cond} ORDER BY seq LIMIT 1 OFFSET ?) ORDER BY seq LIMIT ?"
+        "SELECT {MESSAGE_COLUMNS} FROM {from} WHERE {cond} AND {key} >= (SELECT {key} FROM {from}
+         WHERE {cond} ORDER BY {key} LIMIT 1 OFFSET ?) ORDER BY {key} LIMIT ?"
     );
     let mut args = w.args.clone();
     args.extend(w.args.iter().cloned());
@@ -544,7 +586,8 @@ pub(crate) fn counts(
         )
     } else {
         format!(
-            "SELECT severity, count(*), 0 FROM messages WHERE {} GROUP BY severity",
+            "SELECT severity, count(*), 0 FROM {} WHERE {} GROUP BY severity",
+            w.from(),
             w.sql()
         )
     };
@@ -564,42 +607,65 @@ pub(crate) fn counts(
     Ok(out)
 }
 
-/// Groupes `(id, pid)` sous le filtre, par `first_seq` croissant.
+fn group_row(r: &Row<'_>) -> rusqlite::Result<MessageGroup> {
+    let pid: Option<i64> = r.get(1)?;
+    Ok(MessageGroup {
+        id: r.get(0)?,
+        pid: pid.and_then(|p| u16::try_from(p).ok()),
+        severity: severity_of(r.get(2)?).ok_or_else(|| bad_column(2, "gravité"))?,
+        family: family_of(r.get(3)?).ok_or_else(|| bad_column(3, "famille"))?,
+        stored: r.get(4)?,
+        total: r.get(5)?,
+        first_seq: r.get(6)?,
+    })
+}
+
+/// Groupes `(id, pid)` sous le filtre, dans l'ordre de leur première occurrence.
 pub(crate) fn groups(
-    c: &Connection,
-    f: &MessageFilter,
+    conn: &Connection,
+    filter: &MessageFilter,
     fts: Option<&str>,
 ) -> rusqlite::Result<Vec<MessageGroup>> {
-    let w = Where::new(f, fts);
-    // Gravité et famille du groupe : celles de sa première occurrence (les colonnes nues
-    // viennent de la ligne du `min`, règle de SQLite).
-    let sql = if fts.is_none() {
-        format!(
-            "SELECT id, pid, severity, family, sum(stored), sum(total), min(first_seq)
-             FROM message_counts WHERE {} GROUP BY id, pid ORDER BY min(first_seq), id, pid",
+    let w = Where::new(filter, fts);
+    if fts.is_some() {
+        // Gravité et famille : celles de la ligne du `min(seq)` (colonnes nues, règle SQLite).
+        let sql = format!(
+            "SELECT id, pid, severity, family, count(*), count(*), min(seq) FROM {} WHERE {}
+             GROUP BY id, pid ORDER BY min(seq)",
+            w.from(),
             w.sql()
-        )
-    } else {
-        format!(
-            "SELECT id, pid, severity, family, count(*), count(*), min(seq) FROM messages
-             WHERE {} GROUP BY id, pid ORDER BY min(seq)",
-            w.sql()
-        )
-    };
-    c.prepare_cached(&sql)?
-        .query_map(params_from_iter(&w.args), |r| {
-            let pid: Option<i64> = r.get(1)?;
-            Ok(MessageGroup {
-                id: r.get(0)?,
-                pid: pid.and_then(|p| u16::try_from(p).ok()),
-                severity: severity_of(r.get(2)?).ok_or_else(|| bad_column(2, "gravité"))?,
-                family: family_of(r.get(3)?).ok_or_else(|| bad_column(3, "famille"))?,
-                stored: r.get(4)?,
-                total: r.get(5)?,
-                first_seq: r.get(6)?,
-            })
-        })?
-        .collect()
+        );
+        return conn
+            .prepare_cached(&sql)?
+            .query_map(params_from_iter(&w.args), group_row)?
+            .collect();
+    }
+    // Lignes de compteurs (une par clé en pratique) par première occurrence, réunies par clé :
+    // la première ligne d'une clé donne gravité et famille du groupe.
+    let sql = format!(
+        "SELECT id, pid, severity, family, stored, total, first_seq FROM message_counts
+         WHERE {} ORDER BY first_occ",
+        w.sql()
+    );
+    let mut out: Vec<MessageGroup> = Vec::new();
+    let mut index: HashMap<(String, Option<u16>), usize> = HashMap::new();
+    let mut st = conn.prepare_cached(&sql)?;
+    for row in st.query_map(params_from_iter(&w.args), group_row)? {
+        let row = row?;
+        if let Some(&pos) = index.get(&(row.id.clone(), row.pid)) {
+            let group = &mut out[pos];
+            group.stored += row.stored;
+            group.total += row.total;
+            group.first_seq = match (group.first_seq, row.first_seq) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
+            };
+        } else {
+            index.insert((row.id.clone(), row.pid), out.len());
+            out.push(row);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
