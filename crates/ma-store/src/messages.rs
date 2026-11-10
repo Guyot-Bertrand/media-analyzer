@@ -8,8 +8,14 @@ pub(crate) const WORKDIR_REMOTE: MsgDef = MsgDef {
     params: &["dir", "fallback"],
 };
 
+/// Dossier de repli refusé : lien symbolique, propriétaire différent ou droits trop ouverts.
+pub(crate) const WORKDIR_UNSAFE: MsgDef = MsgDef {
+    id: "store-workdir-unsafe",
+    params: &["dir", "reason"],
+};
+
 /// Messages déclarés par la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
-pub const MESSAGES: &[MsgDef] = &[WORKDIR_REMOTE];
+pub const MESSAGES: &[MsgDef] = &[WORKDIR_REMOTE, WORKDIR_UNSAFE];
 
 #[cfg(test)]
 mod tests {

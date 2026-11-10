@@ -28,3 +28,4 @@ ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $coun
 
 # Espace de travail (ma-store)
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
+store-workdir-unsafe = Dossier de travail de repli refusé : { $dir } n'est pas privé (motif : { $reason }).

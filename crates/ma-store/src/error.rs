@@ -15,6 +15,10 @@ pub enum StoreError {
     /// La base a été supprimée (`discard`) : toute opération rend cette erreur.
     #[error("base supprimée")]
     Discarded,
+    /// Dossier de repli refusé (lien symbolique, propriétaire ou droits) : message Fluent
+    /// `store-workdir-unsafe`.
+    #[error("dossier de travail non sûr ({})", .0.id)]
+    UnsafeWorkDir(ma_core::Message),
     /// Recherche plein texte indisponible dans la SQLite embarquée.
     #[error("recherche plein texte indisponible")]
     SearchUnavailable,

@@ -8,7 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
 
+use ma_core::Param;
 use ma_store::{StoreError, StoreOptions, Workspace, work_dir_from};
 
 fn names(dir: &Path) -> Vec<String> {
@@ -103,32 +106,53 @@ fn discard_removes_files_while_still_referenced() {
     store.discard(); // idempotent
 }
 
-fn spawn_child(dir: &Path) -> (Child, BufReader<std::process::ChildStdout>) {
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["child_holds_a_base", "--ignored", "--exact", "--nocapture"])
-        .env("MA_TEST_WORKDIR", dir)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    loop {
-        line.clear();
-        assert!(
-            out.read_line(&mut line).unwrap() > 0,
-            "enfant terminé sans « prêt »"
-        );
-        if let Some(inst) = line.trim().strip_prefix("READY ") {
-            let inst = inst.to_owned();
-            // L'instance de l'enfant est rendue par le nom de son verrou.
-            assert!(dir.join(format!("{inst}.lock")).exists());
-            break;
-        }
+/// Enfant tué puis attendu à la destruction, même si le test échoue.
+struct ChildGuard(Child);
+
+impl ChildGuard {
+    fn id(&self) -> u32 {
+        self.0.id()
     }
-    (child, out)
+    fn kill(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
-fn child_files(dir: &Path, child: &Child) -> Vec<String> {
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn spawn_child(dir: &Path) -> ChildGuard {
+    let mut child = ChildGuard(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["child_holds_a_base", "--ignored", "--exact", "--nocapture"])
+            .env("MA_TEST_WORKDIR", dir)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let out = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            // Avec `--test-threads=1`, « READY » peut suivre le préfixe de libtest sur la ligne.
+            if let Some(i) = line.find("READY ") {
+                let _ = tx.send(line[i + 6..].trim().to_owned());
+                return;
+            }
+        }
+    });
+    let inst = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("l'enfant n'a pas annoncé « READY » en 30 s");
+    assert!(dir.join(format!("{inst}.lock")).exists());
+    child
+}
+
+fn child_files(dir: &Path, child: &ChildGuard) -> Vec<String> {
     let prefix = format!("ma-{}-", child.id());
     names(dir)
         .into_iter()
@@ -148,18 +172,17 @@ fn child_holds_a_base() {
         .with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
         .unwrap();
     println!("READY {}", w.instance());
-    std::thread::sleep(std::time::Duration::from_secs(120));
+    std::thread::sleep(Duration::from_secs(120));
 }
 
 #[ma_trace::covers("SET.WORK.01")]
 #[test]
 fn stale_base_of_killed_instance_is_removed_at_startup() {
     let d = tempfile::tempdir().unwrap();
-    let (mut child, _out) = spawn_child(d.path());
+    let mut child = spawn_child(d.path());
     let before = child_files(d.path(), &child);
     assert!(before.iter().any(|n| n.ends_with(".sqlite")), "{before:?}");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.kill();
     // Une base orpheline d'un verrou disparu est aussi supprimée.
     fs::write(d.path().join("ma-4242-00ff-0.sqlite"), b"x").unwrap();
     let (w, report) = Workspace::open(d.path()).unwrap();
@@ -188,14 +211,13 @@ fn stale_base_of_killed_instance_is_removed_at_startup() {
 #[test]
 fn live_instance_base_is_kept() {
     let d = tempfile::tempdir().unwrap();
-    let (mut child, _out) = spawn_child(d.path());
+    let mut child = spawn_child(d.path());
     let before = child_files(d.path(), &child);
     let (w, report) = Workspace::open(d.path()).unwrap();
     assert_eq!(report.kept_live, 1);
     assert!(report.removed.is_empty(), "{:?}", report.removed);
     assert_eq!(child_files(d.path(), &child), before);
-    child.kill().unwrap();
-    child.wait().unwrap();
+    child.kill();
     drop(w);
 }
 
@@ -293,6 +315,7 @@ fn unwritable_workspace_is_an_error() {
 #[test]
 fn remote_work_dir_falls_back_with_a_message() {
     let (remote, fallback) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::set_permissions(fallback.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let fb = fallback.path().join("work");
     let probe_dir = remote.path().to_owned();
     let (w, report) =
@@ -304,6 +327,22 @@ fn remote_work_dir_falls_back_with_a_message() {
     );
     assert_eq!(report.messages.len(), 1);
     assert_eq!(report.messages[0].id, "store-workdir-remote");
+    assert_eq!(
+        report.messages[0].params,
+        vec![
+            (
+                "dir",
+                Param::Text(remote.path().to_string_lossy().into_owned())
+            ),
+            ("fallback", Param::Text(fb.to_string_lossy().into_owned())),
+        ]
+    );
+    // Les messages restent consultables sur l'espace (utile à `shared_workspace`).
+    assert_eq!(w.startup_messages(), &report.messages[..]);
+    // Le dossier de repli est privé : 0700 sur lui et son parent.
+    for p in [fb.as_path(), fb.parent().unwrap()] {
+        assert_eq!(fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o700);
+    }
     // Dossier local : pas de repli, pas de message.
     let (w2, report2) = Workspace::open_with_fs(remote.path(), &|_: &Path| false, &fb).unwrap();
     assert_eq!(w2.dir(), remote.path());
@@ -326,7 +365,10 @@ fn default_work_dir_is_resolved_and_local_fs_is_detected() {
     // `/tmp` ou le dossier courant : un système de fichiers local, jamais « distant ».
     let d = tempfile::tempdir().unwrap();
     assert!(!ma_store::path_is_on_remote_fs(d.path()));
-    let _ = ma_store::default_work_dir();
+    let any_set = ["MA_WORK_DIR", "XDG_CACHE_HOME", "HOME"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|x| !x.is_empty()));
+    assert_eq!(ma_store::default_work_dir().is_some(), any_set);
 }
 
 #[ma_trace::covers("SET.WORK.01")]
@@ -355,6 +397,182 @@ fn child_shared() {
     assert!(Arc::ptr_eq(&w, &ma_store::shared_workspace().unwrap()));
     let s = w.create_store(StoreOptions::default()).unwrap();
     drop(s);
+    let first = w.instance().to_owned();
+    drop(w);
     ma_store::release_shared_workspace();
+    // Après la libération : une nouvelle instance, un nouveau verrou, des bases utilisables.
+    let w2 = ma_store::shared_workspace().unwrap();
+    assert_ne!(w2.instance(), first);
+    let s2 = w2.create_store(StoreOptions::default()).unwrap();
+    s2.with_conn(|c| c.execute_batch("CREATE TABLE t(x)"))
+        .unwrap();
+    drop((s2, w2));
+    ma_store::release_shared_workspace();
+    ma_store::release_shared_workspace(); // idempotent
     println!("SHARED-OK");
+}
+
+fn mode(p: &Path) -> u32 {
+    fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn locks_and_bases_are_private() {
+    let d = tempfile::tempdir().unwrap();
+    let (w, _) = Workspace::open(d.path()).unwrap();
+    let w = Arc::new(w);
+    let s = w.create_store(StoreOptions::default()).unwrap();
+    s.with_conn(|c| c.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES (1);"))
+        .unwrap();
+    let mut seen = 0;
+    for n in names(d.path()) {
+        assert_eq!(mode(&d.path().join(&n)) & 0o077, 0, "{n}");
+        seen += 1;
+    }
+    assert!(
+        seen >= 3,
+        "verrou, base et journal attendus : {:?}",
+        names(d.path())
+    );
+}
+
+fn fallback_result(fallback: &Path) -> Result<(), StoreError> {
+    let remote = tempfile::tempdir().unwrap();
+    Workspace::open_with_fs(remote.path(), &|_: &Path| true, fallback).map(|_| ())
+}
+
+fn unsafe_reason(r: Result<(), StoreError>) -> String {
+    match r {
+        Err(StoreError::UnsafeWorkDir(m)) => {
+            assert_eq!(m.id, "store-workdir-unsafe");
+            m.params
+                .iter()
+                .find_map(|(k, v)| match (*k, v) {
+                    ("reason", Param::Text(t)) => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        }
+        other => panic!("refus attendu : {other:?}"),
+    }
+}
+
+#[test]
+fn fallback_dir_that_is_a_symlink_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let real = t.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+    // Parent en lien symbolique.
+    std::os::unix::fs::symlink(&real, t.path().join("par")).unwrap();
+    assert_eq!(
+        unsafe_reason(fallback_result(&t.path().join("par/work"))),
+        "symlink"
+    );
+    // `work` lui-même en lien symbolique.
+    let par2 = t.path().join("par2");
+    fs::create_dir(&par2).unwrap();
+    fs::set_permissions(&par2, fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(&real, par2.join("work")).unwrap();
+    assert_eq!(
+        unsafe_reason(fallback_result(&par2.join("work"))),
+        "symlink"
+    );
+    assert!(
+        fs::read_dir(&real).unwrap().next().is_none(),
+        "rien créé dans la cible du lien"
+    );
+}
+
+#[test]
+fn fallback_dir_with_open_permissions_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let par = t.path().join("par");
+    fs::create_dir(&par).unwrap();
+    fs::set_permissions(&par, fs::Permissions::from_mode(0o700)).unwrap();
+    let work = par.join("work");
+    fs::create_dir(&work).unwrap();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(unsafe_reason(fallback_result(&work)), "mode");
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&par, fs::Permissions::from_mode(0o750)).unwrap();
+    assert_eq!(unsafe_reason(fallback_result(&work)), "mode");
+}
+
+#[test]
+fn remote_work_dir_is_not_created_when_remote() {
+    let t = tempfile::tempdir().unwrap();
+    let fb = t.path().join("fb/work");
+    let target = t.path().join("net/a/b");
+    let probe_root = t.path().to_owned();
+    let (_w, rep) =
+        Workspace::open_with_fs(&target, &|p: &Path| p.starts_with(&probe_root), &fb).unwrap();
+    assert_eq!(rep.messages.len(), 1);
+    assert!(
+        !t.path().join("net").exists(),
+        "aucun dossier créé sur le réseau"
+    );
+}
+
+#[test]
+fn store_accessors_and_discard_failures() {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w.create_store(StoreOptions::default()).unwrap();
+    assert!(Arc::ptr_eq(s.workspace(), &w));
+    assert!(format!("{s:?}").contains("Store"));
+    assert!(!s.is_discarded());
+    // Un dossier à la place de la base : la suppression échoue, l'échec est compté.
+    let path = s.path().to_owned();
+    s.discard();
+    assert!(s.is_discarded());
+    assert_eq!(s.remove_failures(), 0);
+    let s2 = w.create_store(StoreOptions::default()).unwrap();
+    let p2 = s2.path().to_owned();
+    s2.with_conn(|c| c.execute_batch("CREATE TABLE t(x)"))
+        .unwrap();
+    // Les fichiers sont déjà ouverts par SQLite : on les remplace après fermeture seulement.
+    fs::remove_file(&p2).unwrap();
+    fs::create_dir(&p2).unwrap();
+    s2.discard();
+    assert_eq!(s2.remove_failures(), 1);
+    fs::remove_dir(&p2).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn error_messages_are_readable() {
+    assert_eq!(StoreError::Discarded.to_string(), "base supprimée");
+    assert_eq!(StoreError::WriterStopped.to_string(), "écrivain arrêté");
+    assert!(
+        StoreError::SearchUnavailable
+            .to_string()
+            .contains("plein texte")
+    );
+    let io: StoreError = std::io::Error::other("x").into();
+    assert!(io.to_string().starts_with("e/s"));
+}
+
+#[test]
+fn shared_workspace_without_any_directory_is_an_error() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["child_shared_no_env", "--ignored", "--exact", "--nocapture"])
+        .env_remove("MA_WORK_DIR")
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+#[ignore = "lancé par shared_workspace_without_any_directory_is_an_error"]
+fn child_shared_no_env() {
+    assert!(matches!(
+        ma_store::shared_workspace(),
+        Err(StoreError::Io(_))
+    ));
 }

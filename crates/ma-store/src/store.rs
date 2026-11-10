@@ -1,7 +1,8 @@
 //! Une base de travail jetable.
 
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -51,6 +52,8 @@ pub struct Store {
     path: PathBuf,
     conn: Mutex<Option<Connection>>,
     discarded: AtomicBool,
+    /// Suppressions de fichiers en échec (retentées par le nettoyage du démarrage suivant).
+    remove_failures: AtomicUsize,
     #[allow(dead_code)] // lues par l'écrivain et le rapport (Tâches 4 et 5)
     opts: StoreOptions,
 }
@@ -69,12 +72,19 @@ impl Store {
         path: PathBuf,
         opts: StoreOptions,
     ) -> Result<Store, StoreError> {
+        // Fichier créé en 0600 avant l'ouverture ; SQLite donne les mêmes droits à `-wal` et `-shm`.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
         let conn = Connection::open(&path)?;
         let store = Store {
             workspace,
             path,
             conn: Mutex::new(Some(conn)),
             discarded: AtomicBool::new(false),
+            remove_failures: AtomicUsize::new(0),
             opts,
         };
         // Dès ici, `Drop` supprime les fichiers si la suite échoue.
@@ -98,6 +108,7 @@ impl Store {
     }
 
     /// Exécute `f` sur la connexion ; `Err(Discarded)` si la base a été supprimée.
+    #[doc(hidden)] // provisoire : retiré en Tâche 4 (écrivain et lecteurs dédiés)
     pub fn with_conn<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
@@ -121,8 +132,20 @@ impl Store {
         for suffix in ["", "-wal", "-shm"] {
             let mut name = self.path.clone().into_os_string();
             name.push(suffix);
-            let _ = std::fs::remove_file(PathBuf::from(name));
+            match std::fs::remove_file(PathBuf::from(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    self.remove_failures.fetch_add(1, Ordering::SeqCst);
+                }
+            }
         }
+    }
+
+    /// Nombre de suppressions de fichiers en échec lors de `discard` (jamais avalées).
+    #[must_use]
+    pub fn remove_failures(&self) -> usize {
+        self.remove_failures.load(Ordering::SeqCst)
     }
 
     /// Vrai si la base a été supprimée.
