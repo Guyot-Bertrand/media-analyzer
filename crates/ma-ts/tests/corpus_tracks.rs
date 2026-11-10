@@ -281,8 +281,9 @@ fn all_programs_have_units() {
     assert_eq!(audio, 3);
 }
 
-/// Index de `ts_tracks` privé d'un paquet de 0x101 au milieu d'un PES : rang du paquet retiré.
-fn without_one_audio_packet() -> (Vec<u8>, usize) {
+/// `ts_tracks` privé d'un paquet de 0x101 au milieu de son 10e PES : rang du paquet retiré et
+/// offset (dans le flux réduit) du PUSI du PES suivant.
+fn without_one_audio_packet() -> (Vec<u8>, usize, u64) {
     let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
     let packets: Vec<&[u8]> = data.chunks(188).collect();
     let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
@@ -305,12 +306,13 @@ fn without_one_audio_packet() -> (Vec<u8>, usize) {
             out.extend_from_slice(p);
         }
     }
-    (out, removed)
+    // Le paquet retiré précède le PUSI suivant : celui-ci recule d'un paquet.
+    (out, removed, (starts[11] as u64 - 1) * 188)
 }
 
 #[test]
 fn lost_audio_packet_damages_one_frame_and_reanchors() {
-    let (data, removed) = without_one_audio_packet();
+    let (data, removed, next_pusi) = without_one_audio_packet();
     let (idx, sink) = index_bytes(data, &IndexOptions::default());
     assert!(
         sink.messages
@@ -321,6 +323,8 @@ fn lost_audio_packet_damages_one_frame_and_reanchors() {
     );
     let got = units(&idx, 0x101);
     let want = ffprobe_stream_packets(&corpus_file("ts_tracks"), 0x101);
+    // Aucune trame perdue : la trame touchée couvre les octets restants jusqu'à la suivante.
+    assert_eq!(got.len(), want.len());
     let damaged: Vec<usize> = (0..got.len()).filter(|&k| got[k].damaged).collect();
     assert_eq!(damaged.len(), 1, "{damaged:?}");
     let d = damaged[0];
@@ -331,6 +335,10 @@ fn lost_audio_packet_damages_one_frame_and_reanchors() {
         .find(|&k| got[k].time_kind == TimeKind::Pts)
         .unwrap();
     assert!(next > d + 1, "aucune trame après le trou dans le PES");
+    assert_eq!(
+        got[next].offset, next_pusi,
+        "la reprise est au PUSI du 11e PES"
+    );
     for u in &got[d + 1..next] {
         assert_eq!((u.pts33, u.time_kind, u.time), (None, TimeKind::None, None));
     }
@@ -782,10 +790,6 @@ fn back_to_back_units_are_never_aligned_at_random() {
         // Fenêtre de C15 : ± MARGIN_TICKS d'arrivée autour du changement, soit 4 s de trames
         // au plus (2 × 2 s), sur des copies de 4 s.
         let per_4s = (4 * 90_000 / got[0].duration.unwrap()) as usize + 1;
-        eprintln!(
-            "{pid:#x} : {unaligned} non alignées sur {} ({per_4s} en 4 s)",
-            got.len()
-        );
         assert!(unaligned <= per_4s, "{pid:#x} : {unaligned} non alignées");
         for copy in [0, 1] {
             assert!(
@@ -794,4 +798,70 @@ fn back_to_back_units_are_never_aligned_at_random() {
             );
         }
     }
+}
+
+/// Section sur plusieurs paquets : datée par les deux derniers PCR avant son début, même si des
+/// PCR (de débit différent) arrivent pendant qu'elle se termine.
+#[test]
+fn multi_packet_section_arrives_at_its_start() {
+    const SCTE: u16 = 0x1F4;
+    let mut ts = Ts::default();
+    ts.tables(0x100, &[(0x02, 0x100, &[]), (0x86, SCTE, &[])]);
+    ts.pcr(0x100, 100_000);
+    let o0 = ts.packets.len() - 1;
+    ts.video(0x100, 100_000, 1);
+    ts.pcr(0x100, 101_000);
+    let o1 = ts.packets.len() - 1;
+    // Section courte de 500 octets : 3 paquets, avec deux PCR très rapides entre eux.
+    let mut body = vec![0xFC, 0x31, 0xF1];
+    body.resize(500, 0x42);
+    let cc = ts.next_cc(SCTE, 0);
+    let pkts = psi_packets(SCTE, &body, cc);
+    ts.next_cc(SCTE, pkts.len());
+    assert_eq!(pkts.len(), 3);
+    let start = ts.packets.len();
+    ts.packets.push(pkts[0]);
+    ts.pcr(0x100, 900_000);
+    ts.packets.push(pkts[1]);
+    ts.pcr(0x100, 1_800_000);
+    ts.packets.push(pkts[2]);
+    let (idx, _) = index_bytes(ts.bytes(), &IndexOptions::default());
+    let got = units(&idx, SCTE);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].offset, start as u64 * 188);
+    assert_eq!(got[0].size, 500);
+    let pcrs = [
+        (o0 as u64 * 188, 100_000 * 300),
+        (o1 as u64 * 188, 101_000 * 300),
+    ];
+    assert_eq!(got[0].pts33, Some(arrival(&pcrs, got[0].offset)));
+}
+
+/// PES dont un paquet manque : unité `damaged` ; le PES suivant est intact.
+#[test]
+fn pes_with_a_lost_packet_is_damaged() {
+    const SUBS: u16 = 0x104;
+    let subs = descriptor(0x59, &[b'f', b'r', b'a', 0x10, 0, 1, 0, 1]);
+    let mut ts = Ts::default();
+    ts.tables(0x100, &[(0x02, 0x100, &[]), (0x06, SUBS, &subs)]);
+    for i in 0..3u64 {
+        ts.pcr(0x100, 90_000 + i * 3600);
+        ts.video(0x100, 90_000 + i * 3600, 1);
+        ts.pes(SUBS, 0xBD, Some(90_000 + i * 3600), &[0x20; 600]);
+    }
+    // 2e paquet du 2e PES de sous-titres retiré.
+    let pid = |p: &[u8; 188]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let pusi: Vec<usize> = (0..ts.packets.len())
+        .filter(|&i| pid(&ts.packets[i]) == SUBS && ts.packets[i][1] & 0x40 != 0)
+        .collect();
+    ts.packets.remove(pusi[1] + 1);
+    let (idx, _) = index_bytes(ts.bytes(), &IndexOptions::default());
+    let got = units(&idx, SUBS);
+    assert_eq!(got.len(), 3);
+    assert_eq!(
+        got.iter().map(|u| u.damaged).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert_eq!(got[0].size, 600);
+    assert_eq!(got[1].size, 600 - 184);
 }

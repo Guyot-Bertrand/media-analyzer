@@ -732,7 +732,7 @@ fn start_file(path: &Path, store: Arc<Store>) -> TsFile {
 #[test]
 fn published_detail_is_readable_before_commit() {
     let store = temp_store(StoreOptions {
-        commit_delay: Duration::from_millis(500),
+        commit_delay: Duration::from_secs(2),
         ..StoreOptions::default()
     });
     let t0 = Instant::now();
@@ -740,7 +740,9 @@ fn published_detail_is_readable_before_commit() {
         TsAuSource::open_progressive_in(&corpus_file("hevc_720p_main10"), Arc::clone(&store))
             .unwrap();
     let took = t0.elapsed();
-    assert!(took < Duration::from_millis(300), "{took:?}");
+    // Moitié du délai de validation : marge pour une machine chargée (tests en parallèle), sans
+    // jamais pouvoir attendre une validation.
+    assert!(took < Duration::from_secs(1), "{took:?}");
     assert_eq!(store.committed_frames(src.pid()), 0);
     let au = src.au_info(0).unwrap().expect("image 0 publiée");
     let mut buf = Vec::new();

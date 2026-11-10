@@ -950,6 +950,9 @@ struct EntryBuilder {
     /// Segments ouverts par une discontinuité et pas encore publiés : (segment, offset du paquet
     /// de leur 1re entrée). Lus par la résolution des unités (C15).
     opened: Vec<(u32, u64)>,
+    /// Offset du paquet de la dernière entrée ajoutée : jusque-là, les changements de segment
+    /// sont connus (C15).
+    added_at: u64,
 }
 
 impl EntryBuilder {
@@ -976,6 +979,7 @@ impl EntryBuilder {
             last_pts,
             offset: None,
             opened: Vec::new(),
+            added_at: 0,
         }
     }
 
@@ -1186,6 +1190,7 @@ impl EntryBuilder {
     /// Ajoute une entrée (une AU, ou une paire de champs).
     fn add(&mut self, first: ResolvedAu, second: Option<ResolvedAu>, sink: &mut dyn MessageSink) {
         let decode_idx = self.base + u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
+        self.added_at = self.added_at.max(first.start.packet_offset);
         let last = second.unwrap_or(first);
         let (pts, dts) = self.timestamps(&first, second.as_ref(), decode_idx, sink);
         let meta = first.meta;
@@ -1776,31 +1781,55 @@ impl<'o> Indexer<'o> {
         self.tracks.get_mut(i)?.as_mut()
     }
 
-    /// Segments publiés et segments ouverts non publiés de la vidéo de référence du programme ;
-    /// les segments ouverts déjà publiés sont oubliés.
-    fn reference_parts(&mut self, program: u16) -> (Vec<Segment>, Vec<(u32, u64)>) {
+    /// Vue du repère de la vidéo de référence du programme : segments publiés, segments
+    /// ouverts non publiés, offset de la dernière AU traitée.
+    fn reference_view(
+        &mut self,
+        program: u16,
+        position: u64,
+    ) -> (Vec<Segment>, Vec<(u32, u64)>, u64) {
         let Some(video) = self.units.reference(program) else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), position);
         };
         let segs = self.out.segments(video);
-        let last = segs.last().map(|s| s.seg);
-        let opened = self.track_mut(video).map_or_else(Vec::new, |t| {
-            t.builder.opened.retain(|o| last.is_none_or(|l| o.0 > l));
-            t.builder.opened.clone()
+        let (opened, at) = self.track_mut(video).map_or((Vec::new(), position), |t| {
+            (t.builder.opened.clone(), t.builder.added_at)
         });
-        (segs, opened)
+        (segs, opened, at)
+    }
+
+    /// Oublie, pour chaque vidéo indexée, les segments ouverts déjà publiés.
+    fn forget_published_openings(&mut self) {
+        let lasts: Vec<(usize, Option<u32>)> = {
+            let sh = self.out.read();
+            self.tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    let t = t.as_ref()?;
+                    let v = sh.videos.iter().find(|v| v.pid == t.pid)?;
+                    Some((i, v.segments.last().map(|s| s.seg)))
+                })
+                .collect()
+        };
+        for (i, last) in lasts {
+            if let Some(t) = self.tracks.get_mut(i).and_then(Option::as_mut) {
+                t.builder.opened.retain(|o| last.is_none_or(|l| o.0 > l));
+            }
+        }
     }
 
     /// Files qui débordent (résolues de force, les plus anciennes d'abord) et lots prêts pleins :
     /// envoyés tout de suite (hors de tout verrou).
     fn drain_units(&mut self, position: u64) -> Result<(), StoreError> {
         for program in self.units.overflowing() {
-            let (segs, opened) = self.reference_parts(program);
+            let (segs, opened, video_at) = self.reference_view(program, position);
             let view = RefView {
                 segs: &segs,
                 opened: &opened,
                 finished: false,
                 position,
+                video_at,
             };
             self.units.overflow(program, &view);
         }
@@ -1817,13 +1846,15 @@ impl<'o> Indexer<'o> {
         if self.units.dirty() {
             self.drain_units(position)?;
         }
+        self.forget_published_openings();
         for program in self.units.programs() {
-            let (segs, opened) = self.reference_parts(program);
+            let (segs, opened, video_at) = self.reference_view(program, position);
             let view = RefView {
                 segs: &segs,
                 opened: &opened,
                 finished,
                 position,
+                video_at,
             };
             let (rows, horizon) = self.units.resolve(program, &view);
             if !rows.is_empty() || horizon.is_some() {
@@ -1885,7 +1916,8 @@ impl<'o> Indexer<'o> {
             }
             let base = t.unwrap.unwrap(v.base);
             let ticks = base.saturating_mul(300) + i64::from(v.ext);
-            self.units.see_pcr(p.packet.header.pid, p.offset, ticks);
+            self.units
+                .see_pcr(p.packet.header.pid, p.offset, ticks, af.discontinuity);
             t.buf.push(PcrRow {
                 pid: p.packet.header.pid,
                 packet_index: p.index,
