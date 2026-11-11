@@ -378,7 +378,8 @@ fn abandon_during_first_frame_wait_closes_the_file() {
         "abandon ferme le média ouvert"
     );
     assert_eq!(bases(&ws), 0);
-    h.release.send(()).unwrap();
+    // Le média fermé peut déjà avoir lâché son récepteur : l'envoi échoue alors, sans effet.
+    let _ = h.release.send(());
 }
 
 #[test]

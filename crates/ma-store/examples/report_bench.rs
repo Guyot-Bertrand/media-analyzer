@@ -5,12 +5,16 @@
 //!
 //! `cargo run --release -p ma-store --example report_bench -- --messages <n> --json <sortie>`
 //! écrit `{messages, insert_ms, first_page_ms, last_page_ms, middle_page_ms, count_ms, groups_ms,
-//! search_ms, rare_pid_page_ms, search_frequent_ms, search_frequent_end_ms, rebuild_ms,
-//! vm_hwm_delta_kb, db_bytes}` :
+//! search_ms, rare_pid_page_ms, search_frequent_ms, search_frequent_end_ms, search_pid_ms,
+//! search_frequent_rare_pid_ms, rebuild_ms, vm_hwm_before_rebuild_delta_kb, vm_hwm_delta_kb,
+//! db_bytes}` :
 //! - `search_ms` : « msg 07 » (un message sur 50) ;
 //! - `search_frequent_ms`, `search_frequent_end_ms` : « bench » (tous les messages), page du début
 //!   et de la fin ;
 //! - `rare_pid_page_ms` : page filtrée sur le PID 0x1FF0 (un message sur 100 000) ;
+//! - `search_pid_ms` : « msg 07 » sur le PID 0x107 (un message sur 100) ;
+//! - `search_frequent_rare_pid_ms` : « bench » sur le PID 0x1FF0 (un message sur 100 000) ;
+//! - `vm_hwm_before_rebuild_delta_kb` : pic de mémoire avant la reconstruction ;
 //! - `rebuild_ms` : `rebuild_search` sur tous les messages (après les autres mesures).
 
 use std::process::ExitCode;
@@ -19,7 +23,8 @@ use std::time::Instant;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    MessageFilter, PageFrom, StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
+    MessageFilter, PageFrom, Store, StoreError, StoreOptions, StoredMessage, TextRenderer,
+    Workspace,
 };
 
 const IDS: u64 = 50;
@@ -82,6 +87,26 @@ fn file_len(path: &std::path::Path, suffix: &str) -> u64 {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     std::fs::metadata(name).map_or(0, |m| m.len())
+}
+
+/// Recherche combinée à un PID : « msg 07 » sur 0x107, puis « bench » sur le PID rare (ms).
+fn combined_searches(s: &Store) -> Result<(f64, f64), StoreError> {
+    let search_pid = MessageFilter {
+        text: Some("msg 07".into()),
+        pids: vec![0x107],
+        ..MessageFilter::default()
+    };
+    let t = Instant::now();
+    s.messages(&search_pid, PageFrom::Start, PAGE)?;
+    let search_pid_ms = ms(t);
+    let frequent_rare = MessageFilter {
+        text: Some("bench".into()),
+        pids: vec![RARE_PID],
+        ..MessageFilter::default()
+    };
+    let t = Instant::now();
+    s.messages(&frequent_rare, PageFrom::Start, PAGE)?;
+    Ok((search_pid_ms, ms(t)))
 }
 
 fn run(args: &Args) -> Result<String, StoreError> {
@@ -161,7 +186,9 @@ fn run(args: &Args) -> Result<String, StoreError> {
     let t = Instant::now();
     s.messages(&frequent, PageFrom::End, PAGE)?;
     let search_frequent_end_ms = ms(t);
+    let (search_pid_ms, search_frequent_rare_pid_ms) = combined_searches(&s)?;
     let db_bytes = file_len(s.path(), "") + file_len(s.path(), "-wal");
+    let vm_hwm_before_rebuild_delta_kb = vm_hwm_kb().saturating_sub(before);
     let t = Instant::now();
     s.rebuild_search(Arc::new(Renderer))?;
     let rebuild_ms = ms(t);
@@ -171,7 +198,9 @@ fn run(args: &Args) -> Result<String, StoreError> {
          \"last_page_ms\": {last_page_ms:.3}, \"middle_page_ms\": {middle_page_ms:.3}, \
          \"count_ms\": {count_ms:.3}, \"groups_ms\": {groups_ms:.3}, \"search_ms\": {search_ms:.3}, \
          \"rare_pid_page_ms\": {rare_pid_page_ms:.3}, \"search_frequent_ms\": {search_frequent_ms:.3}, \
-         \"search_frequent_end_ms\": {search_frequent_end_ms:.3}, \"rebuild_ms\": {rebuild_ms:.1}, \
+         \"search_frequent_end_ms\": {search_frequent_end_ms:.3}, \"search_pid_ms\": {search_pid_ms:.3}, \
+         \"search_frequent_rare_pid_ms\": {search_frequent_rare_pid_ms:.3}, \"rebuild_ms\": {rebuild_ms:.1}, \
+         \"vm_hwm_before_rebuild_delta_kb\": {vm_hwm_before_rebuild_delta_kb}, \
          \"vm_hwm_delta_kb\": {vm_hwm_delta_kb}, \"db_bytes\": {db_bytes}}}\n",
         args.messages
     ))
