@@ -299,10 +299,10 @@ Effets visibles de R18 :
 
 ### 6.5 Dettes reportées à M2b
 
-- **Messages d'indexation jetés** : `TsAuSource::open` et `open_progressive` passent un puits `Discard` à l'indexeur. Les messages (`ts-cc-gap`, `ts-au-no-pts`, `ts-pts-discontinuity`…) sont produits et testés, mais aucun consommateur ne les reçoit encore. RF1 reste invisible pour l'utilisateur tant que le rapport (M2b) ne les reçoit pas.
-- **Fichier qui grossit** (enregistrement en cours) : vu comme `Modified`. `open` échoue, ou la source se bloque. À décider en M2b.
-- **Un `open()` sur NFS peut bloquer environ 100 s** (période de grâce du serveur après son redémarrage, §7) et ne s'interrompt que par un signal fatal. Le moteur ne peut pas raccourcir cette attente. L'interface (M2b, PERF.JOB.01) doit donc ouvrir les fichiers **hors du fil d'interface**, avec un indicateur d'attente.
-- **La mémoire de l'index croît avec la durée et le nombre de programmes** (R21), à rattacher à l'index SQLite de M2b. Tailles relues dans le code (`size_of`) :
+- **Messages d'indexation jetés** : `TsAuSource::open` et `open_progressive` passent un puits `Discard` à l'indexeur. Les messages (`ts-cc-gap`, `ts-au-no-pts`, `ts-pts-discontinuity`…) sont produits et testés, mais aucun consommateur ne les reçoit encore. RF1 reste invisible pour l'utilisateur tant que le rapport (M2b) ne les reçoit pas. **Traité en M2b** : l'indexeur écrit dans le puits du magasin (`Store::message_sink`), voir `08-mesures-m2b.md` §5.
+- **Fichier qui grossit** (enregistrement en cours) : vu comme `Modified`. `open` échoue, ou la source se bloque. À décider en M2b. **Décidé en M2b (D5)** : hors M2b, comportement inchangé, à revoir en M8 ; limite reprise dans `08-mesures-m2b.md` §7.
+- **Un `open()` sur NFS peut bloquer environ 100 s** (période de grâce du serveur après son redémarrage, §7) et ne s'interrompt que par un signal fatal. Le moteur ne peut pas raccourcir cette attente. L'interface (M2b, PERF.JOB.01) doit donc ouvrir les fichiers **hors du fil d'interface**, avec un indicateur d'attente. **Traité en M2b** côté moteur (ouverture asynchrone et abandonnable de `ma-open`) ; l'indicateur reste à l'interface (`08-mesures-m2b.md` §7).
+- **La mémoire de l'index croît avec la durée et le nombre de programmes** (R21), à rattacher à l'index SQLite de M2b. **Traité en M2b** : mesures et projection sur 24 h dans `08-mesures-m2b.md` §4. Tailles relues dans le code (`size_of`) :
   - par image : entrée stockée `Record` de **80 octets** + 4 octets de `by_pres`, soit **84 octets** ;
   - par échantillon de PCR : `PcrSample` de **32 octets** ; un PCR toutes les 20 à 40 ms (ETSI TR 101 290 : 40 ms au plus), soit 25 à 50 par seconde ;
   - `follow_structure` indexe **toutes** les vidéos analysées de la structure, et garde les PCR de **tous** les programmes : un MPTS se paie par programme.

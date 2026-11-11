@@ -34,14 +34,15 @@
 | **M0** | Terminé, fusionné ; référentiel d'exigences MVP validé (point de passage n° 1). |
 | **M1** | Implémenté (branche `mvp/m1-transport-image`) ; mesures dans `06-mesures-m1.md`. Point de passage n° 2 franchi le 2026-10-31 : *go*, avec PERF.STEP.02 précisée (options 1 et 2 de `06` §5). |
 | **M2a** | Implémenté (branche `mvp/m2-socle-ts`) ; mesures dans `07-mesures-m2a.md`. Mesures locales et NFS faites (07 §2) ; corpus privé restant à faire (07 §7). |
-| M2b à M7 | À faire. M3 et M4 ne dépendent que de M2a. |
+| **M2b** | Implémenté (branche `mvp/m2b-espace-de-travail`) ; mesures dans `08-mesures-m2b.md`. |
+| M3 à M7 | À faire. M3 et M4 ne dépendent que de M2a. |
 
 ## Reports de M2a vers les sous-plans suivants
 
 Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5 et §6.6) :
 
-- **M2b** : base de travail SQLite temporaire (spec M2b) pour borner la mémoire de l'index, qui croît avec la durée et le nombre de programmes (entrées d'images et PCR de tous les programmes, environ 320 Mo par 24 h pour un SPTS à 25 i/s ; 07 §6.5).
-- **M2b** : ouvrir les fichiers hors du fil d'interface, avec un indicateur d'attente : un `open()` sur NFS peut bloquer environ 100 s (période de grâce d'un serveur qui redémarre) et ne s'interrompt pas (07 §6.5, §7).
+- ~~**M2b** : base de travail SQLite temporaire (spec M2b) pour borner la mémoire de l'index, qui croît avec la durée et le nombre de programmes (entrées d'images et PCR de tous les programmes, environ 320 Mo par 24 h pour un SPTS à 25 i/s ; 07 §6.5).~~ Traité : table d'images de 13 à 14 octets par image en mémoire, détail et PCR en base (`08-mesures-m2b.md` §4).
+- ~~**M2b** : ouvrir les fichiers hors du fil d'interface, avec un indicateur d'attente : un `open()` sur NFS peut bloquer environ 100 s (période de grâce d'un serveur qui redémarre) et ne s'interrompt pas (07 §6.5, §7).~~ Traité : ouverture asynchrone et abandonnable de `ma-open` (`OpenTask`), l'indicateur d'attente restant à l'interface (`08-mesures-m2b.md` §7).
 - **M3 et M6** : afficher le PTS du flux (`AuInfo::pts_raw`), jamais `FrameEntry::pts`, qui est le PTS de l'index, unique et décalé après une discontinuité (R20).
 - **M5** (API du Navigator) :
   - `FrameError::Io` typé (`Truncated`, `Modified`) au lieu d'un texte, pour que l'interface distingue un fichier tronqué d'un fichier remplacé ;

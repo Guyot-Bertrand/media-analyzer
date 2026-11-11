@@ -34,7 +34,7 @@
     - Un fichier H.264 renommé en .bin est reconnu comme H.264.
   levels: [unit]
   source: 01 §2.2, §F1
-  status: validated
+  status: implemented
 
 - id: STRUCT.OPEN.04
   title: Format non reconnu ou fichier illisible

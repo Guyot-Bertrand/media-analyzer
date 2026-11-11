@@ -44,7 +44,7 @@
     - Avec N = 100, un flux produisant 10 000 erreurs 1.4 enregistre 100 messages et un compteur total de 10 000.
   levels: [unit]
   source: 01 §F17, §F18 (Log Settings)
-  status: validated
+  status: implemented
 
 - id: RPT.NAV.01
   title: Navigation depuis un message

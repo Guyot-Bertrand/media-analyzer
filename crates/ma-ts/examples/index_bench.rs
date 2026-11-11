@@ -2,7 +2,8 @@
 //! indexation complète (validation en base comprise), écrivain, mémoire et taille de la base.
 //!
 //! ```text
-//! cargo run --release -p ma-ts --example index_bench -- --file <ts> [--work-dir <d>] --json <out>
+//! cargo run --release -p ma-ts --example index_bench -- --file <ts> [--work-dir <d>]
+//!     [--align-steps <n>] --json <out>
 //! ```
 //!
 //! écrit `{bytes, open_ms, first_publish_ms, index_ms, frames, units, pcrs, messages,
@@ -14,6 +15,13 @@
 //! - `units` : unités des autres pistes (trames audio, PES, sections), validées en base ;
 //! - `rows_per_s` : lignes écrites par seconde de travail de l'écrivain (`busy_ms`) ;
 //! - `db_bytes` : `.sqlite` et `-wal` à la fin.
+//!
+//! Avec `--align-steps <n>` (Tâche 13), le banc mesure aussi le coût de `TsIndex::aligned` sur la
+//! 1re vidéo alignable, comme à chaque pas de navigation : `align: {video_pid, tracks,
+//! during_index, far, near}`, chacun `{n, p50_us, p95_us, max_us}` (`null` si sans objet) :
+//! - `during_index` : images 0 à n−1, juste après la 1re publication (écrivain au travail) ;
+//! - `far` : n images consécutives depuis le milieu du 1er segment, index complet ;
+//! - `near` : n images centrées sur le début du 2e segment (épissure), index complet.
 //!
 //! Sans `--work-dir`, la base est dans l'espace partagé (`MA_WORK_DIR`, sinon le cache de
 //! l'utilisateur). `--json -` écrit sur la sortie standard.
@@ -27,28 +35,37 @@ use ma_io::ReadAt;
 use ma_store::{
     MessageFilter, StoreOptions, Workspace, release_shared_workspace, shared_workspace,
 };
-use ma_ts::{TsFile, probe};
+use ma_ts::{TsFile, TsIndex, VideoIndex, probe};
 
 struct Args {
     file: PathBuf,
     work_dir: Option<PathBuf>,
+    align_steps: u32,
     json: String,
 }
 
 fn parse_args() -> Result<Args, String> {
     let (mut file, mut work_dir, mut json) = (None, None, None);
+    let mut align_steps = 0;
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--file") => file = it.next().map(PathBuf::from),
             Some("--work-dir") => work_dir = it.next().map(PathBuf::from),
             Some("--json") => json = it.next().and_then(|v| v.into_string().ok()),
+            Some("--align-steps") => {
+                align_steps = it
+                    .next()
+                    .and_then(|v| v.to_str().and_then(|v| v.parse().ok()))
+                    .ok_or("--align-steps <n> attendu")?;
+            }
             _ => return Err(format!("argument inconnu : {}", a.to_string_lossy())),
         }
     }
     Ok(Args {
         file: file.ok_or("--file <ts> attendu")?,
         work_dir,
+        align_steps,
         json: json.ok_or("--json <sortie> attendu")?,
     })
 }
@@ -67,6 +84,91 @@ fn vm_hwm_kb() -> u64 {
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1e3
+}
+
+/// `{n, p50_us, p95_us, max_us}` des durées d'appel de `aligned` sur `range`, `null` si vide.
+fn align_cost(index: &TsIndex, pid: u16, range: std::ops::Range<u32>) -> Result<String, String> {
+    let mut us = Vec::new();
+    for i in range {
+        let t = Instant::now();
+        index
+            .aligned(pid, i)
+            .map_err(|e| format!("alignement de l'image {i} : {e}"))?;
+        us.push(t.elapsed().as_secs_f64() * 1e6);
+    }
+    if us.is_empty() {
+        return Ok("null".into());
+    }
+    us.sort_by(f64::total_cmp);
+    let at = |q: f64| {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let k = ((us.len() - 1) as f64 * q).round() as usize;
+        us[k]
+    };
+    Ok(format!(
+        "{{\"n\": {}, \"p50_us\": {:.1}, \"p95_us\": {:.1}, \"max_us\": {:.1}}}",
+        us.len(),
+        at(0.5),
+        at(0.95),
+        us[us.len() - 1]
+    ))
+}
+
+/// 1re vidéo dont l'image 0 est alignable (vidéo de référence de son programme).
+fn align_video(index: &TsIndex) -> Option<u16> {
+    let mut pids: Vec<u16> = index.videos().into_iter().map(|(p, _)| p).collect();
+    pids.sort_unstable();
+    pids.into_iter().find(|&p| index.aligned(p, 0).is_ok())
+}
+
+/// Coût d'`aligned` juste après la 1re publication (`None` sans `--align-steps` ou sans vidéo
+/// alignable).
+fn align_during(index: &TsIndex, n: u32) -> Result<Option<String>, String> {
+    if n == 0 {
+        return Ok(None);
+    }
+    let Some(pid) = align_video(index) else {
+        return Ok(None);
+    };
+    let published = index.with_video(pid, VideoIndex::published).unwrap_or(0);
+    align_cost(index, pid, 0..n.min(published)).map(Some)
+}
+
+/// Champ `align` du JSON, index complet (vide sans `--align-steps`).
+fn align_report(index: &TsIndex, n: u32, during: Option<&str>) -> Result<String, String> {
+    if n == 0 {
+        return Ok(String::new());
+    }
+    let Some(pid) = align_video(index) else {
+        return Ok(", \"align\": null".into());
+    };
+    let published = index.with_video(pid, VideoIndex::published).unwrap_or(0);
+    let segs = index.segments(pid);
+    let first_end = segs.get(1).map_or(published, |s| s.first_decode_idx);
+    let far_from = first_end / 2;
+    let far = align_cost(
+        index,
+        pid,
+        far_from..far_from.saturating_add(n).min(first_end),
+    )?;
+    let near = match segs.get(1) {
+        Some(s) => {
+            let from = s.first_decode_idx.saturating_sub(n / 2);
+            align_cost(index, pid, from..from.saturating_add(n).min(published))?
+        }
+        None => "null".into(),
+    };
+    let tracks = index.aligned(pid, far_from).map_or(0, |a| a.tracks.len());
+    Ok(format!(
+        ", \"align\": {{\"video_pid\": {pid}, \"tracks\": {tracks}, \"segments\": {}, \
+         \"during_index\": {}, \"far\": {far}, \"near\": {near}}}",
+        segs.len(),
+        during.unwrap_or("null")
+    ))
 }
 
 fn file_len(path: &Path, suffix: &str) -> u64 {
@@ -93,9 +195,12 @@ fn run(args: &Args) -> Result<String, String> {
     ts.wait_first_frame()
         .map_err(|e| format!("1re image : {e}"))?;
     let first_publish_ms = ms(t0);
+    let n = args.align_steps;
+    let during = align_during(ts.index(), n)?;
     ts.join().map_err(|e| format!("indexation : {e}"))?;
     let index_ms = ms(t0);
     let index = ts.index();
+    let align = align_report(index, n, during.as_deref())?;
     let (mut frames, mut heap) = (0u64, 0usize);
     for (pid, _) in index.videos() {
         if let Some((n, h)) = index.with_video(pid, |v| (v.published(), v.heap_bytes())) {
@@ -143,7 +248,7 @@ fn run(args: &Args) -> Result<String, String> {
          \"index_ms\": {index_ms:.1}, \"frames\": {frames}, \"units\": {units}, \"pcrs\": {pcrs}, \
          \"messages\": {messages}, \"writer\": {{\"rows\": {}, \"commits\": {}, \"max_queue\": {}, \
          \"busy_ms\": {busy_ms:.1}, \"rows_per_s\": {rows_per_s:.0}}}, \"vm_hwm_kb\": {vm_hwm_kb}, \
-         \"frame_index_heap_bytes\": {heap}, \"db_bytes\": {db_bytes}}}\n",
+         \"frame_index_heap_bytes\": {heap}, \"db_bytes\": {db_bytes}{align}}}\n",
         w.rows, w.commits, w.max_queue
     ))
 }
