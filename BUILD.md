@@ -73,12 +73,27 @@ temporaires est `$MA_WORK_DIR`, sinon `$XDG_CACHE_HOME/media-analyzer/work`, sin
 `$HOME/.cache/media-analyzer/work` ; `cargo xtask ci` fixe `MA_WORK_DIR=<racine>/target/work` pour
 les tests. Ce dossier doit être un vrai dossier (pas un lien symbolique) de l'utilisateur
 courant, où les autres ne peuvent pas écrire (`mode & 0o002 == 0`). L'écriture du groupe n'est
-admise que pour le groupe privé de l'utilisateur (même nom que lui, groupe effectif du processus,
-aucun autre membre, groupe primaire d'aucun autre compte, d'après `/etc/passwd` et `/etc/group`) :
-c'est le cas d'un dossier en 0775 créé avec l'umask 002 d'Ubuntu. Sinon l'ouverture est refusée
-(`store-workdir-unsafe`) et les droits ne sont jamais corrigés. Les dossiers absents sont créés en
-0700. Le repli `/var/tmp/media-analyzer-<uid>/work`, pris quand le dossier est sur un système de
-fichiers réseau, exige 0700 sur lui et son parent. `cargo xtask ci` met `target/work` en 0700.
+admise que si toutes ces conditions tiennent :
+
+- le groupe du dossier est le groupe effectif du processus, porte le nom de l'utilisateur, n'a
+  aucun autre membre et n'est le groupe primaire d'aucun autre compte (`/etc/passwd`,
+  `/etc/group`) ;
+- le dossier n'a pas d'ACL d'accès (`system.posix_acl_access`) : avec une ACL, les bits du groupe
+  ne montrent que le masque ;
+- `/etc/nsswitch.conf` limite `passwd:` et `group:` aux sources `files` et `systemd` ;
+- `/etc/passwd` et `/etc/group` n'ont aucune ligne `+` ou `-` (compat NIS).
+
+C'est le cas d'un dossier en 0775 créé avec l'umask 002 d'Ubuntu, sur un poste sans annuaire. Sinon
+l'ouverture est refusée (`store-workdir-unsafe`, motif `mode`, ou `accounts` quand les comptes,
+l'ACL ou `nsswitch.conf` ne permettent pas de conclure) et les droits ne sont jamais corrigés. Sur un
+poste LDAP ou sssd, ou avec une ACL, un dossier inscriptible par le groupe est donc refusé : retirer
+l'écriture du groupe (`chmod g-w <dossier>`) ou fixer `MA_WORK_DIR` sur un dossier en 0700.
+
+Seul le dossier lui-même est vérifié, pas ses ancêtres, et seulement à l'ouverture : un
+`MA_WORK_DIR` sous un parent où un tiers peut écrire, sans bit sticky, n'est pas protégé. Les
+dossiers absents sont créés en 0700. Le repli `/var/tmp/media-analyzer-<uid>/work`, pris quand le
+dossier est sur un système de fichiers réseau, exige 0700 sur lui et son parent. `cargo xtask ci`
+met `target/work` en 0700.
 
 ### Version de FFmpeg
 
