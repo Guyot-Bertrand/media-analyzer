@@ -316,7 +316,8 @@ const BEFORE_SQL: &str =
 const FROM_SQL: &str =
     "SELECT seq FROM units WHERE pid = ?1 AND time >= ?2 ORDER BY time, seq LIMIT 1";
 /// Unités sans `time` de rang dans `(?2, ?3)` (index partiel couvrant `units_untimed`, imposé :
-/// seules les unités sans instant ou non alignées sont parcourues, sans lecture de la table).
+/// seules les unités sans instant ou non alignées sont parcourues, sans lecture de la table ;
+/// plan vérifié par `unit_queries_use_their_indexes`).
 const UNTIMED_SQL: &str = "SELECT coalesce(sum(pts33 IS NULL), 0), \
      coalesce(sum(pts33 IS NOT NULL), 0) FROM units INDEXED BY units_untimed \
      WHERE pid = ?1 AND time IS NULL AND seq > ?2 AND seq < ?3";
@@ -420,17 +421,36 @@ mod tests {
         let tx = c.transaction().unwrap();
         insert_units(&tx, &rows).unwrap();
         tx.commit().unwrap();
-        c.execute_batch("ANALYZE").unwrap();
-        for (sql, index) in [
-            (last_sql(), "units_seg"),
-            (BEFORE_SQL.to_owned(), "units_time"),
-            (FROM_SQL.to_owned(), "units_time"),
-            (UNTIMED_SQL.to_owned(), "units_untimed"),
-            (UNALIGNED_SQL.to_owned(), "units_unaligned"),
-        ] {
-            let p = plan(&c, &sql);
-            assert!(p.contains(index) && !p.contains("SCAN"), "{sql} : {p}");
-            eprintln!("{index} : {p}");
+        // Plans sans statistiques (la production ne lance jamais `ANALYZE`), puis avec.
+        let expected = [
+            (
+                last_sql(),
+                "SEARCH units USING INDEX units_seg (pid=? AND seg=? AND time<?)",
+            ),
+            (
+                BEFORE_SQL.to_owned(),
+                "SEARCH units USING COVERING INDEX units_time (pid=? AND time<?)",
+            ),
+            (
+                FROM_SQL.to_owned(),
+                "SEARCH units USING COVERING INDEX units_time (pid=? AND time>?)",
+            ),
+            (
+                UNTIMED_SQL.to_owned(),
+                "SEARCH units USING COVERING INDEX units_untimed (pid=? AND seq>? AND seq<?)",
+            ),
+            (
+                UNALIGNED_SQL.to_owned(),
+                "SEARCH units USING COVERING INDEX units_unaligned (pid=? AND seg_hint>? AND seg_hint<?)",
+            ),
+        ];
+        for analyzed in [false, true] {
+            if analyzed {
+                c.execute_batch("ANALYZE").unwrap();
+            }
+            for (sql, want) in &expected {
+                assert_eq!(plan(&c, sql), *want, "ANALYZE {analyzed} : {sql}");
+            }
         }
         let t_end = i64::try_from(N).unwrap() * 2160;
         // Segment 2 sans unité avant l'instant : `units_seg` le dit tout de suite.
@@ -453,7 +473,6 @@ mod tests {
         assert_eq!((u.unplaced, u.unaligned), (250, 250));
         let (n, d5) = timed(|| unaligned_count(&c, 0x101, &(0..=2)).unwrap());
         assert_eq!(n, 250);
-        eprintln!("last {d1:?} ; untimed {d2:?} {d3:?} {d4:?} ; unaligned {d5:?}");
         for d in [d1, d2, d3, d4, d5] {
             assert!(d < Duration::from_millis(20), "{d:?}");
         }

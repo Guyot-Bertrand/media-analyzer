@@ -7,8 +7,8 @@
 //! - `tracks` : pistes autres que les vidéos analysées ;
 //! - `units` : unités horodatées, clé `(pid, seq)`, index `(pid, time)` (recouvrement, début),
 //!   `(pid, seg, time)` (dernière unité d'un segment) et deux index partiels sur les unités sans
-//!   `time` (rares) : `(pid, seq, pts33)` (unités sans instant entre deux rangs) et
-//!   `(pid, seg_hint)` des non alignées (`pts33` présent) ;
+//!   `time` (rares) : `(pid, seq, pts33, time)` (unités sans instant entre deux rangs, couvrant) et
+//!   `(pid, seg_hint, pts33, time)` des non alignées (`pts33` présent, couvrant) ;
 //! - `messages` : messages enregistrés, `seq` = rowid, index `(id, pid)` (dépliage d'un groupe)
 //!   `(severity)` (filtre de gravité, position dans la barre de défilement) et `(pid)` ;
 //! - `message_counts` : compteurs par `(id, pid, severity, family, sub_family)` (sourdine par
@@ -59,8 +59,8 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY(pid, seq)) WITHOUT ROWID;
          CREATE INDEX units_time ON units(pid, time);
          CREATE INDEX units_seg ON units(pid, seg, time);
-         CREATE INDEX units_untimed ON units(pid, seq, pts33) WHERE time IS NULL;
-         CREATE INDEX units_unaligned ON units(pid, seg_hint)
+         CREATE INDEX units_untimed ON units(pid, seq, pts33, time) WHERE time IS NULL;
+         CREATE INDEX units_unaligned ON units(pid, seg_hint, pts33, time)
              WHERE time IS NULL AND pts33 IS NOT NULL;
          CREATE TABLE messages(
              seq INTEGER PRIMARY KEY, id TEXT NOT NULL, severity INTEGER NOT NULL,
