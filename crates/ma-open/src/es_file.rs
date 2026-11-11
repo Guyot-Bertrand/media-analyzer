@@ -17,7 +17,12 @@
 //! - **`Recovery`** : R est la 1re AU, à partir du RAP, telle que [RAP, R) compte
 //!   `recovery_frame_cnt` AU de référence (borné à 256) ; `pres_span = R − RAP`, compté en ordre
 //!   de décodage. L'entrée attend R pour être publiée ; sans R à la fin du flux, ou au plafond de
-//!   l'attente (4 096 entrées), `pres_span` court jusqu'à la dernière entrée vue.
+//!   l'attente (4 096 entrées, contrôlé à chaque AU), `pres_span` court jusqu'à la dernière
+//!   entrée vue. **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre
+//!   de **sortie** (les images qui suivent R en sortie sont correctes) ; ici, faute d'ordre de
+//!   présentation, l'intervalle est compté en ordre de **décodage**. Une image décodée après R
+//!   mais sortie avant elle peut donc être tenue pour correcte alors qu'elle ne l'est pas
+//!   (cas de `recovery_frame_cnt` > 0 avec réordonnancement ; x264 écrit 0).
 //! - **Images de tête** : HEVC, d'après le type de NAL (RASL ⇒ `Skippable`, RADL ⇒
 //!   `Decodable`). H.264 et MPEG-2, sans PTS : les images B qui suivent un RAP en ordre de
 //!   décodage, avant toute image I ou P, sont tenues pour des images de tête (`Decodable` après
@@ -196,6 +201,8 @@ struct EsBuilder {
     pending: Vec<Pending>,
     /// `decode_idx` de `pending[0]`.
     base: u32,
+    /// Positions dans `pending` des points de reprise non résolus, croissantes.
+    unresolved: Vec<usize>,
     /// H.264, MPEG-2 : depuis le dernier RAP, seules des images B ont suivi ; `Some(vrai)` si
     /// ses images de tête sont décodables.
     leading_run: Option<bool>,
@@ -219,6 +226,7 @@ impl EsBuilder {
             held: None,
             pending: Vec::new(),
             base: 0,
+            unresolved: Vec::new(),
             leading_run: None,
         }
     }
@@ -255,12 +263,14 @@ impl EsBuilder {
             };
         }
         if meta.rap != RapClass::None {
+            // Même règle que l'index TS : décodables après une IDR ou une I de GOP fermé
+            // (`broken_link` sans effet alors, ISO/CEI 13818-2 §6.3.8).
             self.leading_run = Some(matches!(
                 meta.rap,
                 RapClass::Idr
                     | RapClass::Intra {
                         closed_gop: true,
-                        broken_link: false
+                        ..
                     }
             ));
             return Leading::None;
@@ -279,13 +289,20 @@ impl EsBuilder {
         let last = second.unwrap_or(first);
         let meta = first.meta;
         let reference = meta.reference || second.is_some_and(|s| s.meta.reference);
-        let index = u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
-        let base = self.base;
-        for (i, p) in (base..).zip(self.pending.iter_mut()) {
-            if let Some(rc) = p.recovery.as_mut() {
-                rc.see(base.wrapping_add(index).wrapping_sub(i), reference);
+        let index = self.pending.len();
+        // Seuls les points de reprise non résolus avancent (au plus un par entrée en attente).
+        for &pos in &self.unresolved {
+            if let Some(rc) = self.pending.get_mut(pos).and_then(|p| p.recovery.as_mut()) {
+                rc.see(u32::try_from(index - pos).unwrap_or(u32::MAX), reference);
             }
         }
+        let pending = &self.pending;
+        self.unresolved.retain(|&pos| {
+            pending
+                .get(pos)
+                .and_then(|p| p.recovery)
+                .is_some_and(|rc| rc.span.is_none())
+        });
         let recovery = match meta.rap {
             RapClass::Recovery { frame_cnt } => {
                 let mut rc = Recovery {
@@ -305,6 +322,9 @@ impl EsBuilder {
             captions |= s.meta.captions;
         }
         let leading = self.leading(first);
+        if recovery.is_some_and(|rc| rc.span.is_none()) {
+            self.unresolved.push(index);
+        }
         self.pending.push(Pending {
             info: EsAuInfo {
                 start: first.start,
@@ -326,18 +346,14 @@ impl EsBuilder {
     /// au plafond de l'attente, les `Recovery` non résolus courant alors jusqu'à la dernière
     /// entrée vue.
     fn publish(&mut self, all: bool) -> Option<Batch> {
-        let unresolved = self
-            .pending
-            .iter()
-            .position(|p| p.recovery.is_some_and(|rc| rc.span.is_none()));
-        let k = match unresolved {
-            Some(k) if !all && self.pending.len() < MAX_PENDING => k,
+        let k = match self.unresolved.first() {
+            Some(&k) if !all && !self.is_full() => k,
             _ => {
                 let len = self.pending.len();
-                for (i, p) in self.pending.iter_mut().enumerate() {
-                    if let Some(rc) = p.recovery.as_mut() {
+                for pos in std::mem::take(&mut self.unresolved) {
+                    if let Some(rc) = self.pending.get_mut(pos).and_then(|p| p.recovery.as_mut()) {
                         rc.span
-                            .get_or_insert(u32::try_from(len - i).unwrap_or(u32::MAX));
+                            .get_or_insert(u32::try_from(len - pos).unwrap_or(u32::MAX));
                     }
                 }
                 len
@@ -365,7 +381,16 @@ impl EsBuilder {
         self.base = self
             .base
             .saturating_add(u32::try_from(k).unwrap_or(u32::MAX));
+        // Positions relatives à `pending` : toutes au-delà du lot publié.
+        for pos in &mut self.unresolved {
+            *pos -= k;
+        }
         Some(batch)
+    }
+
+    /// L'attente a atteint son plafond : à publier (de force) avant d'ajouter une entrée.
+    fn is_full(&self) -> bool {
+        self.pending.len() >= MAX_PENDING
     }
 }
 
@@ -575,6 +600,11 @@ fn run(
         }
         framer.push(&buf[..want], &mut aus);
         for au in aus.drain(..) {
+            // Plafond de l'attente vérifié à chaque AU (un bloc de 1 Mio peut en porter des
+            // dizaines de milliers), pas seulement à la fin du bloc.
+            if builder.is_full() {
+                index.publish(builder.publish(false), offset)?;
+            }
             builder.push(au);
         }
         offset += want as u64;
@@ -582,6 +612,9 @@ fn run(
     }
     framer.finish(&mut aus);
     for au in aus.drain(..) {
+        if builder.is_full() {
+            index.publish(builder.publish(false), len)?;
+        }
         builder.push(au);
     }
     builder.flush();
@@ -970,6 +1003,10 @@ mod tests {
             closed_gop: false,
             broken_link: true,
         };
+        let closed_broken = RapClass::Intra {
+            closed_gop: true,
+            broken_link: true,
+        };
         let kinds = [
             (B, NONE), // avant le 1er RAP
             (I, open),
@@ -982,10 +1019,13 @@ mod tests {
             (I, broken),
             (B, NONE),
             (P, NONE),
+            (I, closed_broken),
+            (B, NONE),
         ];
         let e = build(Codec::Mpeg2, stream(&kinds));
         let leading: Vec<Leading> = e.iter().map(|e| e.leading).collect();
-        assert_eq!(leading, [N, N, S, S, N, N, N, D, N, S, N]);
+        assert_eq!(leading, [N, N, S, S, N, N, N, D, N, S, N, N, D]);
+        assert_eq!(e[11].rap, RapKind::Intra { closed_gop: true });
         assert_eq!(e[1].rap, RapKind::Intra { closed_gop: false });
         assert_eq!(e[6].rap, RapKind::Intra { closed_gop: true });
         assert_eq!(e[8].rap, RapKind::Bla);

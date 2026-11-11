@@ -644,6 +644,7 @@ dependencies = [
 name = "ma-open"
 version = "0.1.0"
 dependencies = [
+ "ma-bits",
  "ma-core",
  "ma-es",
  "ma-io",
