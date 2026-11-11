@@ -6,7 +6,9 @@
 //!   `start + longueur`, est valide et du même type (sauf à `finish`, où la dernière trame n'a pas
 //!   de suivant). Verrouillé, l'en-tête attendu à la fin de la trame précédente est accepté s'il
 //!   est valide et du même type, sans attendre le suivant : la trame qui précède des octets
-//!   parasites est gardée. Un en-tête invalide (ou d'un autre type) fait perdre le verrou ;
+//!   parasites est gardée. Exception : une sous-trame dépendante E-AC-3 exige son suivant même
+//!   sous verrou (sauf à `finish`), car elle se fusionne sans signal dans la trame courante. Un
+//!   en-tête invalide (ou d'un autre type) fait perdre le verrou ;
 //! - **octets ignorés** : tout octet qui n'appartient à aucune trame acceptée est compté
 //!   ([`AudioFramer::take_skipped`]) ;
 //! - **trou** ([`AudioFramer::gap`]) : la trame verrouillée en cours de réception est gardée et
@@ -318,7 +320,10 @@ impl<S: Syntax> Framer<S> {
                 }
                 break;
             }
-            if !locked {
+            // Une sous-trame dépendante exige son suivant même sous verrou : contiguë à la trame
+            // courante, un en-tête parasite s'y fusionnerait sans signal et avalerait les vraies
+            // trames qu'il recouvre.
+            if !locked || (S::MERGES && h.dependent) {
                 let next = &rest[h.len..];
                 if next.len() < hb {
                     if !finishing {
