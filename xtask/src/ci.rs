@@ -1,6 +1,7 @@
 //! Pipeline de vérification locale (`cargo xtask ci`), identique à celui de la CI.
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -189,7 +190,15 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         }
     };
     // Espace de travail SQLite des tests : dans `target/`, jamais dans le cache de l'utilisateur.
-    let work_dir = root.join("target/work").to_string_lossy().into_owned();
+    // Dossier propre à la CI, mis en 0700 : l'espace refuse un dossier où le groupe peut écrire,
+    // ce que donne un umask 002 à un dossier créé par un autre outil.
+    let work_path = root.join("target/work");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&work_path)?;
+    std::fs::set_permissions(&work_path, std::fs::Permissions::from_mode(0o700))?;
+    let work_dir = work_path.to_string_lossy().into_owned();
     let test_env: Vec<(&str, &str)> = env
         .iter()
         .copied()

@@ -480,6 +480,12 @@ fn switch_while_writer_is_backlogged_does_not_block() {
 #[test]
 fn close_leaves_the_workspace_empty() {
     let dir = tempfile::tempdir().unwrap();
+    // 0700 : avec un umask 002, `tempdir()` donne 0775, que l'espace refuse.
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let (ws, _) = Workspace::open(dir.path()).unwrap();
     let ws = Arc::new(ws);
     let mut cur = Current::new(opener(&ws, fs(), StoreOptions::default()));
@@ -529,6 +535,12 @@ fn unwritable_workspace_fails_open_cleanly() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
+    // 0700 : avec un umask 002, `tempdir()` donne 0775, que l'espace refuse.
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let (ws, _) = Workspace::open(dir.path()).unwrap();
     let ws = Arc::new(ws);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();

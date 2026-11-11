@@ -31,7 +31,7 @@ ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any fr
 
 # Work space (ma-store)
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
-store-workdir-unsafe = Fallback work directory refused: { $dir } is not private (reason: { $reason }).
+store-workdir-unsafe = Work directory refused: { $dir } is not safe (reason: { $reason }).
 
 # Opening a file (ma-open)
 open-empty = The file is empty: nothing to analyse.
