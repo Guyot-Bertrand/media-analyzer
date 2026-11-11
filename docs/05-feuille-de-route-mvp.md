@@ -48,6 +48,14 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
   - `TsAuSource` d'une autre vidéo du même fichier (`other_video`) qui partage le cache de blocs et l'identité du fichier contrôlée, au lieu de `for_video` avec un cache fourni par l'appelant.
 - **Outillage** : les cibles de fuzzing (`fuzz/`, hors workspace) ne sont compilées que si nightly est installé ; une casse d'API ne se voit pas en CI stable.
 
+## Reports de M2b vers M8
+
+Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-open`) :
+
+- **Sources autres qu'un fichier local** : le registre ne suppose plus un fichier local. `Resolver::open` rend une `ma_io::Source` (`#[non_exhaustive]`, MVP : `Source::File`) et `Input` la porte. En revanche, `ma_ts::TsFile` et `ma_open::EsFile` ne lisent encore qu'un `FileSource`, et les lecteurs du MVP refusent toute autre variante (`Unrecognized`). Leur généralisation (ressource HTTP, segment de playlist) reste à faire en M8, sous cette API.
+- **Changements cassants évités dès M2b** : `MediaFile::alignment` rend une `ma_open::AlignError` propre au registre (`#[non_exhaustive]`, convertie depuis `ma_ts::AlignError`), et non plus l'erreur de `ma-ts`. `VideoTrack.id` et les identifiants de piste de `MediaFile` sont des `u32`, ce qui laisse la place au `track_ID` MP4 (32 bits) ; un PID TS y tient sans perte.
+- **Reste à prévoir en M8** : `ma_core::Alignment::video_pid` est un `u16` (PID). Une piste MP4 demandera de l'élargir, ou un `Alignment` propre au registre.
+
 ## Points de passage avec le porteur du projet
 
 1. **Fin de M0** : validation du **référentiel d'exigences MVP** (liste, critères d'acceptation, niveaux de test).

@@ -68,7 +68,7 @@
 
 use std::ops::RangeInclusive;
 
-use ma_core::{AlignRule, AlignStatus, Alignment, TrackUnits, Unit};
+use ma_core::{AlignRule, AlignStatus, Alignment, PtsOrder, TrackUnits, Unit};
 use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow, Untimed};
 
 use crate::index::{Segment, TsIndex, VideoIndex};
@@ -245,6 +245,7 @@ impl TsIndex {
         Ok(Alignment {
             video_pid,
             pres_idx,
+            order: PtsOrder::Presentation,
             time: t,
             duration: frame.duration,
             captions,

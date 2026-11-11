@@ -36,9 +36,10 @@ store-workdir-unsafe = Fallback work directory refused: { $dir } is not private 
 # Opening a file (ma-open)
 open-empty = The file is empty: nothing to analyse.
 open-access-denied = Access denied: the file cannot be read (insufficient permissions).
-open-unrecognized = Unrecognised format: neither an MPEG-2 transport stream nor a supported video elementary stream.
+open-not-found = File not found: it may have been moved or deleted.
+open-unrecognized = Unrecognised or unsupported format.
 open-no-video = No video stream in this file.
-open-io = The file could not be read (missing, unreadable or modified while reading).
+open-io = The file could not be read (read error, file truncated or modified while reading).
 open-workspace = The work database could not be created in the work directory.
 open-abandoned = Opening abandoned: the file was closed.
 

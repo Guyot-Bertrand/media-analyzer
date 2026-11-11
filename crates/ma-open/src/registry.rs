@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ma_core::{Alignment, AuSource, Codec, Progress};
-use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, read_head};
+use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, Source, read_head};
 use ma_store::{Store, StoreError, StoreOptions, Workspace};
-use ma_ts::{AlignError, PacketFormat};
+use ma_ts::PacketFormat;
 
 use crate::messages::{
-    OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO, OPEN_UNRECOGNIZED,
-    OPEN_WORKSPACE,
+    OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND,
+    OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
 use crate::readers::{EsReader, TsReader};
 
@@ -32,12 +32,14 @@ pub enum Location {
     File(PathBuf),
 }
 
-/// Ouvre une ressource désignée par une [`Location`]. Le registre ne lit jamais le système de
+/// Ouvre une ressource désignée par une [`Location`] et rend une [`Source`] (MVP : un fichier ;
+/// M8 : d'autres variantes, `#[non_exhaustive]`). Le registre ne lit jamais le système de
 /// fichiers lui-même : un lecteur ouvre aussi par lui les ressources qu'un média désigne.
 pub trait Resolver: Send + Sync {
     /// # Errors
-    /// Celle de l'ouverture (`PermissionDenied` du système pour un refus d'accès).
-    fn open(&self, loc: &Location) -> Result<FileSource, IoError>;
+    /// Celle de l'ouverture (`PermissionDenied` pour un refus d'accès, `NotFound` pour une
+    /// ressource absente).
+    fn open(&self, loc: &Location) -> Result<Source, IoError>;
 }
 
 /// [`Resolver`] du système de fichiers local ([`FileSource::open`]).
@@ -45,9 +47,9 @@ pub trait Resolver: Send + Sync {
 pub struct FsResolver;
 
 impl Resolver for FsResolver {
-    fn open(&self, loc: &Location) -> Result<FileSource, IoError> {
+    fn open(&self, loc: &Location) -> Result<Source, IoError> {
         match loc {
-            Location::File(path) => FileSource::open(path),
+            Location::File(path) => FileSource::open(path).map(Source::File),
         }
     }
 }
@@ -56,7 +58,7 @@ impl Resolver for FsResolver {
 /// [`Resolver`] qui l'a ouverte.
 pub struct Input {
     pub location: Location,
-    pub file: FileSource,
+    pub source: Source,
     pub head: Vec<u8>,
     pub resolver: Arc<dyn Resolver>,
 }
@@ -76,13 +78,13 @@ impl Input {
     /// base.
     ///
     /// # Errors
-    /// `AccessDenied` (lecture refusée), `Empty` (taille nulle), `Io`.
+    /// `AccessDenied` (lecture refusée), `NotFound`, `Empty` (taille nulle), `Io`.
     pub fn open(loc: Location, resolver: Arc<dyn Resolver>) -> Result<Input, OpenError> {
-        let file = resolver.open(&loc).map_err(HeadError::from)?;
-        let head = read_head(&file, PROBE_BYTES)?;
+        let source = resolver.open(&loc).map_err(HeadError::from)?;
+        let head = read_head(&source, PROBE_BYTES)?;
         Ok(Input {
             location: loc,
-            file,
+            source,
             head,
             resolver,
         })
@@ -129,10 +131,11 @@ impl FormatKind {
     }
 }
 
-/// Piste vidéo d'un média : PID d'un TS, ou [`crate::ES_TRACK`] pour un ES brut.
+/// Piste vidéo d'un média : PID d'un TS, ou [`crate::ES_TRACK`] pour un ES brut (M8 : `track_ID`
+/// MP4, sur 32 bits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VideoTrack {
-    pub id: u16,
+    pub id: u32,
     pub codec: Codec,
     /// Numéro du programme (TS) ; `None` hors programme ou sans programme (ES brut).
     pub program: Option<u16>,
@@ -146,6 +149,9 @@ pub enum OpenError {
     Empty,
     #[error("accès refusé")]
     AccessDenied,
+    /// Ressource absente.
+    #[error("ressource absente")]
+    NotFound,
     #[error("format non reconnu")]
     Unrecognized,
     #[error("aucune vidéo")]
@@ -167,6 +173,7 @@ impl OpenError {
         match self {
             OpenError::Empty => OPEN_EMPTY.id,
             OpenError::AccessDenied => OPEN_ACCESS_DENIED.id,
+            OpenError::NotFound => OPEN_NOT_FOUND.id,
             OpenError::Unrecognized => OPEN_UNRECOGNIZED.id,
             OpenError::NoVideo => OPEN_NO_VIDEO.id,
             OpenError::Io(_) => OPEN_IO.id,
@@ -181,6 +188,7 @@ impl From<HeadError> for OpenError {
         match e {
             HeadError::Empty => OpenError::Empty,
             HeadError::AccessDenied => OpenError::AccessDenied,
+            HeadError::NotFound => OpenError::NotFound,
             HeadError::Io(e) => OpenError::Io(e),
         }
     }
@@ -196,6 +204,41 @@ impl From<StoreError> for OpenError {
     }
 }
 
+/// Échec d'une requête d'alignement, propre au registre (indépendant du format ; `ma_ts`
+/// convertie par `From`).
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum AlignError {
+    /// La piste n'est pas une vidéo du média.
+    #[error("vidéo inconnue")]
+    UnknownVideo,
+    /// L'image n'est pas (encore) publiée.
+    #[error("image non publiée")]
+    NotPublished,
+    /// La vidéo n'est la vidéo de référence d'aucun programme.
+    #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
+    NotReferenceVideo,
+    #[error(transparent)]
+    Store(StoreError),
+}
+
+impl From<ma_ts::AlignError> for AlignError {
+    fn from(e: ma_ts::AlignError) -> AlignError {
+        match e {
+            ma_ts::AlignError::UnknownVideo => AlignError::UnknownVideo,
+            ma_ts::AlignError::NotPublished => AlignError::NotPublished,
+            ma_ts::AlignError::NotReferenceVideo => AlignError::NotReferenceVideo,
+            ma_ts::AlignError::Store(e) => AlignError::Store(e),
+        }
+    }
+}
+
+impl From<StoreError> for AlignError {
+    fn from(e: StoreError) -> AlignError {
+        AlignError::Store(e)
+    }
+}
+
 /// Média ouvert, quel que soit son format : pistes vidéo, sources d'AU, avancement de
 /// l'indexation, alignement des autres pistes, base de travail.
 pub trait MediaFile: Send + Sync {
@@ -203,19 +246,20 @@ pub trait MediaFile: Send + Sync {
     /// Pistes vidéo connues à cet instant (la liste d'un TS grandit pendant l'indexation).
     fn videos(&self) -> Vec<VideoTrack>;
     /// Source d'AU de la piste `video` ; `None` si ce n'est pas (encore) une piste vidéo.
-    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>>;
+    fn source(&self, video: u32) -> Option<Arc<dyn AuSource>>;
     fn progress(&self) -> Progress;
-    /// Attend la piste à montrer : sa 1re image publiée, ou la fin de l'indexation.
+    /// Attend la piste à montrer : sa 1re image publiée, ou la fin de l'indexation. Un média
+    /// fermé pendant l'attente rend `Abandoned`, quel que soit le résultat de l'attente.
     ///
     /// # Errors
     /// `NoVideo` (aucune image), `Abandoned` (fermé), `Io`, `Workspace`.
-    fn wait_first_frame(&self) -> Result<u16, OpenError>;
+    fn wait_first_frame(&self) -> Result<u32, OpenError>;
     /// Unités des autres pistes rattachées à l'image `pres_idx` de `video` (ES brut : aucune
-    /// piste).
+    /// piste ; `Alignment::order` dit si `time` est un instant ou une clé interne).
     ///
     /// # Errors
     /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `Store`.
-    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError>;
+    fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
     fn store(&self) -> &Arc<Store>;
     /// Annule l'indexation (sans l'attendre) et supprime la base (`Store::discard`).
     /// Idempotent ; toute attente suivante rend `Abandoned`.
@@ -231,7 +275,8 @@ pub trait FormatReader: Send + Sync {
     /// Ouvre `input`, reconnu comme `kind`, sur la base `store` (qui appartient alors au média).
     ///
     /// # Errors
-    /// Celles de l'ouverture du format.
+    /// Celles de l'ouverture du format ; `Unrecognized` pour une variante de [`Source`] que le
+    /// lecteur ne sait pas lire.
     fn open(
         &self,
         input: Input,
@@ -287,11 +332,12 @@ impl Registry {
             .find_map(|(i, r)| r.detect(head).map(|k| (i, k)))
     }
 
-    /// `resolver.open` (permission refusée ⇒ `AccessDenied`), taille nulle ⇒ `Empty`, lecture
+    /// `resolver.open` (permission refusée ⇒ `AccessDenied`, absente ⇒ `NotFound`), taille nulle
+    /// ⇒ `Empty`, lecture
     /// de [`PROBE_BYTES`] au plus, `detect` (aucun ⇒ `Unrecognized`). Ne crée aucune base.
     ///
     /// # Errors
-    /// `AccessDenied`, `Empty`, `Io`, `Unrecognized`.
+    /// `AccessDenied`, `NotFound`, `Empty`, `Io`, `Unrecognized`.
     pub fn probe(
         &self,
         loc: Location,

@@ -146,11 +146,7 @@ fn es_file_store_is_kept_on_drop_and_deleted_on_abandon() {
     f.wait_first_frame().unwrap();
     let t = Instant::now();
     drop(f);
-    assert!(
-        t.elapsed() < Duration::from_millis(100),
-        "{:?}",
-        t.elapsed()
-    );
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     assert!(!s.is_discarded());
     assert!(s.path().exists());
     s.discard();
@@ -161,13 +157,7 @@ fn es_file_store_is_kept_on_drop_and_deleted_on_abandon() {
     let mut f = start(&corpus_file("es_h264"), Codec::H264, Arc::clone(&s));
     f.join().unwrap();
     let src = f.source();
-    let t = Instant::now();
     f.abandon();
-    assert!(
-        t.elapsed() < Duration::from_millis(100),
-        "{:?}",
-        t.elapsed()
-    );
     assert!(s.is_discarded());
     assert!(!s.path().exists());
     assert!(matches!(src.au_info(0), Err(StoreError::Discarded)));

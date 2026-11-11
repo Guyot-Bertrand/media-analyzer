@@ -36,9 +36,10 @@ store-workdir-unsafe = Dossier de travail de repli refusé : { $dir } n'est pas 
 # Ouverture d'un fichier (ma-open)
 open-empty = Le fichier est vide : aucun contenu à analyser.
 open-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
-open-unrecognized = Format non reconnu : ce n'est ni un flux de transport MPEG-2 ni un flux élémentaire vidéo pris en charge.
+open-not-found = Fichier introuvable : il a peut-être été déplacé ou supprimé.
+open-unrecognized = Format non reconnu ou non pris en charge.
 open-no-video = Aucun flux vidéo dans ce fichier.
-open-io = Le fichier n'a pas pu être lu (absent, illisible ou modifié pendant la lecture).
+open-io = Le fichier n'a pas pu être lu (erreur de lecture, fichier tronqué ou modifié pendant la lecture).
 open-workspace = La base de travail n'a pas pu être créée dans le dossier de travail.
 open-abandoned = Ouverture abandonnée : le fichier a été fermé.
 

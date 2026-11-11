@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Alignment, AuSource, Codec, Progress};
-use ma_io::{FileSource, IoError};
+use ma_core::{Alignment, AuSource, Codec, Progress, PtsOrder};
+use ma_io::{IoError, Source};
 use ma_open::{
     AlignError, ES_TRACK, FormatKind, FormatReader, FsResolver, Input, Location, MESSAGES,
     MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
@@ -32,6 +32,23 @@ fn open(reg: &Registry, path: &Path, ws: &Arc<Workspace>) -> Result<Box<dyn Medi
         ws,
         StoreOptions::default(),
     )
+}
+
+/// Numéro `n` de la base `<instance>-<n>.sqlite` du média (rang de création dans l'espace).
+fn store_number(f: &dyn MediaFile, ws: &Workspace) -> u32 {
+    let name = f
+        .store()
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let prefix = format!("{}-", ws.instance());
+    name.strip_prefix(&prefix)
+        .and_then(|r| r.strip_suffix(".sqlite"))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("nom de base inattendu : {name}"))
 }
 
 /// Bases (`*.sqlite`) présentes dans le dossier de l'espace de travail.
@@ -92,8 +109,8 @@ fn empty_text_and_unreadable_files_are_reported() {
     let missing = open(&reg, &dir.path().join("absent.ts"), &ws)
         .err()
         .unwrap();
-    assert!(matches!(missing, OpenError::Io(_)), "{missing:?}");
-    assert_eq!(missing.message_id(), "open-io");
+    assert!(matches!(missing, OpenError::NotFound), "{missing:?}");
+    assert_eq!(missing.message_id(), "open-not-found");
 
     if running_as_root() {
         eprintln!("exécuté en root : cas accès refusé non vérifiable");
@@ -108,8 +125,11 @@ fn empty_text_and_unreadable_files_are_reported() {
     }
     assert_eq!(bases(&ws), 0, "aucune base ne reste après les échecs");
 
-    // L'application reste utilisable : même registre, même espace de travail.
+    // L'application reste utilisable : même registre, même espace de travail. Sa base porte le
+    // 1er numéro de l'espace : aucune base n'a été **créée** par les échecs (une base créée
+    // puis supprimée aurait consommé un numéro).
     let f = open(&reg, &corpus_file("h264_720p_closed"), &ws).unwrap();
+    assert_eq!(store_number(&*f, &ws), 0, "{}", f.store().path().display());
     let pid = f.wait_first_frame().unwrap();
     assert!(!f.source(pid).unwrap().is_empty());
     assert_eq!(bases(&ws), 1);
@@ -144,6 +164,7 @@ fn ts_files_open_as_ts() {
         assert!(track.program.is_some(), "{name} : {track:?}");
         assert!(!f.source(pid).unwrap().is_empty(), "{name}");
         assert!(f.source(0x1FFF).is_none());
+        assert!(f.source(0x1_0000).is_none(), "identifiant hors des PID");
         f.close();
     }
     assert_eq!(bases(&ws), 0);
@@ -167,26 +188,29 @@ fn raw_es_open_as_raw_es() {
         assert_eq!(
             f.videos(),
             vec![VideoTrack {
-                id: ES_TRACK,
+                id: u32::from(ES_TRACK),
                 codec,
                 program: None
             }],
             "{name}"
         );
-        assert_eq!(f.wait_first_frame().unwrap(), ES_TRACK, "{name}");
-        let src = f.source(ES_TRACK).unwrap();
+        let es = u32::from(ES_TRACK);
+        assert_eq!(f.wait_first_frame().unwrap(), es, "{name}");
+        let src = f.source(es).unwrap();
         assert!(!src.is_empty(), "{name}");
         assert_eq!(src.codec(), codec);
-        assert!(f.source(ES_TRACK + 1).is_none());
+        assert!(f.source(es + 1).is_none());
         // ES brut : aucune autre piste.
-        let a: Alignment = f.alignment(ES_TRACK, 0).unwrap();
+        let a: Alignment = f.alignment(es, 0).unwrap();
         assert!(a.tracks.is_empty(), "{name}");
+        // `time` est une clé interne, et l'alignement le dit (C25).
+        assert_eq!(a.order, PtsOrder::Decode, "{name}");
         assert!(matches!(
-            f.alignment(ES_TRACK + 1, 0),
+            f.alignment(es + 1, 0),
             Err(AlignError::UnknownVideo)
         ));
         assert!(matches!(
-            f.alignment(ES_TRACK, u32::MAX),
+            f.alignment(es, u32::MAX),
             Err(AlignError::NotPublished)
         ));
         f.close();
@@ -213,6 +237,7 @@ fn detection_ignores_extension() {
     drop(input);
 
     let f = open(&reg, &ts, &ws).unwrap();
+    assert_eq!(store_number(&*f, &ws), 0, "probe n'a créé aucune base");
     assert!(
         matches!(f.format(), FormatKind::Ts { .. }),
         "{:?}",
@@ -233,8 +258,13 @@ fn ts_media_file_exposes_alignment() {
     wait_complete(&*f);
     let a = f.alignment(0x100, 10).unwrap();
     assert_eq!(a.tracks.len(), 7, "{a:?}");
+    assert_eq!(a.order, PtsOrder::Presentation);
     assert!(matches!(
         f.alignment(0x1FFF, 10),
+        Err(AlignError::UnknownVideo)
+    ));
+    assert!(matches!(
+        f.alignment(0x1_0000, 10),
         Err(AlignError::UnknownVideo)
     ));
     f.close();
@@ -308,7 +338,7 @@ struct Recording {
 }
 
 impl Resolver for Recording {
-    fn open(&self, loc: &Location) -> Result<FileSource, IoError> {
+    fn open(&self, loc: &Location) -> Result<Source, IoError> {
         self.opened
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -331,16 +361,16 @@ impl MediaFile for PlaylistMedia {
     fn videos(&self) -> Vec<VideoTrack> {
         self.0.videos()
     }
-    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>> {
+    fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
         self.0.source(video)
     }
     fn progress(&self) -> Progress {
         self.0.progress()
     }
-    fn wait_first_frame(&self) -> Result<u16, OpenError> {
+    fn wait_first_frame(&self) -> Result<u32, OpenError> {
         self.0.wait_first_frame()
     }
-    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
+    fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
         self.0.alignment(video, pres_idx)
     }
     fn store(&self) -> &Arc<Store> {
@@ -453,6 +483,7 @@ fn open_error_ids_are_in_catalog() {
     let errors = [
         OpenError::Empty,
         OpenError::AccessDenied,
+        OpenError::NotFound,
         OpenError::Unrecognized,
         OpenError::NoVideo,
         OpenError::Io(IoError::Modified),
@@ -465,6 +496,7 @@ fn open_error_ids_are_in_catalog() {
         [
             "open-empty",
             "open-access-denied",
+            "open-not-found",
             "open-unrecognized",
             "open-no-video",
             "open-io",
@@ -478,7 +510,30 @@ fn open_error_ids_are_in_catalog() {
             "{id} absent de MESSAGES"
         );
     }
-    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
-    let issues = ma_testkit::check_catalog(MESSAGES, &locales);
-    assert!(issues.is_empty(), "{issues:?}");
+    // Présence en fr et en, et variables : `messages::tests::catalog_is_complete`.
+}
+
+/// Média lâché sans `close` : sa base disparaît quand même (m11).
+#[test]
+fn media_dropped_without_close_frees_its_base() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    for name in ["ts_ref", "es_h264"] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        f.wait_first_frame().unwrap();
+        let path = f.store().path().to_owned();
+        assert!(path.exists());
+        drop(f);
+        // `Drop` de TsFile/EsFile annule sans attendre ; le fil d'indexation lâche sa référence
+        // à la base en s'arrêtant, puis `Drop` de `Store` la supprime.
+        let t0 = Instant::now();
+        while path.exists() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "{name} : base restée"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(bases(&ws), 0);
 }
