@@ -10,10 +10,15 @@
 //! de début, les premiers octets de chaque NAL ([`MAX_HEADER_BYTES`] au plus, 64 pour une
 //! tranche) et les jeux de paramètres déjà vus, rangés par identifiant.
 //!
+//! [`detect_es`] reconnaît un flux élémentaire vidéo brut par son contenu (STRUCT.OPEN.03) ;
+//! [`rap_kind`] est la correspondance, partagée par les index TS et ES brut, entre la classe de
+//! point d'accès lue dans l'AU et le [`ma_core::RapKind`] de l'index.
+//!
 //! Le découpeur audio ne lit que les en-têtes de trame (aucun décodage du son) et garde au plus
 //! une trame et l'en-tête suivant ([`MAX_AUDIO_FRAME_BYTES`]).
 
 mod audio;
+mod detect;
 mod framer;
 mod h264;
 mod hevc;
@@ -22,6 +27,7 @@ mod sei;
 mod startcode;
 
 pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
+pub use detect::{detect_es, rap_kind};
 pub use ma_core::{AudioCodec, Codec, PictureType};
 
 /// Octets gardés au plus pour un NAL non VCL (ou un code de début MPEG-2 hors tranche).

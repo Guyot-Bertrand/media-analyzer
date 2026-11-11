@@ -621,6 +621,8 @@ name = "ma-ffmpeg"
 version = "0.1.0"
 dependencies = [
  "ma-decode",
+ "ma-io",
+ "ma-open",
  "ma-store",
  "ma-testkit",
  "ma-trace",
@@ -636,6 +638,20 @@ dependencies = [
  "ma-trace",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "ma-open"
+version = "0.1.0"
+dependencies = [
+ "ma-core",
+ "ma-es",
+ "ma-io",
+ "ma-store",
+ "ma-testkit",
+ "ma-trace",
+ "ma-ts",
+ "tempfile",
 ]
 
 [[package]]

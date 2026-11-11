@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use crate::{
     AuSource, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, DecodedFrame, Decoder,
-    DecoderFactory, DecoderStats, FrameEntry, ModePref, NotDecodable, RapKind, Received, Rect,
-    Size, Viewport, ViewportError, start_for,
+    DecoderFactory, DecoderStats, FrameEntry, ModePref, NotDecodable, PtsOrder, RapKind, Received,
+    Rect, Size, Viewport, ViewportError, start_for,
 };
 
 /// Côté minimal de la sortie du viewport de sondage : le traitement vidéo VA-API (VPP) refuse les
@@ -152,37 +152,62 @@ impl Cache {
     }
 }
 
+/// Images envoyées et pas encore sorties suivies au plus en ordre de décodage
+/// ([`PtsOrder::Decode`]) : bien au-delà de la profondeur d'un vrai décodeur (réordonnancement
+/// d'au plus 16 images en H.264, plus la latence des threads d'images). Au-delà, la plus ancienne
+/// est oubliée : son image, si elle sortait encore, ne serait plus attribuée (jamais servie à
+/// tort, au pire redemandée).
+const DECODE_IN_FLIGHT: usize = 256;
+
 /// Décodage en cours depuis le dernier `reset`.
+///
+/// Attribution d'une image sortie à une AU envoyée, selon l'ordre des PTS de la source
+/// ([`AuSource::pts_order`]) :
+/// - [`PtsOrder::Presentation`] (R20) : le décodeur sort par PTS croissant ; une image de PTS au
+///   plus égal à la dernière sortie (`last_out`) n'est jamais attribuée, et tout ce qui est sous
+///   `last_out` est oublié.
+/// - [`PtsOrder::Decode`] (ES bruts, C21) : les PTS sont des clés internes strictement
+///   croissantes en ordre de décodage, et le décodeur sort dans un autre ordre (POC). Une image
+///   n'est attribuée que si son PTS est en attente (`in_flight`) et non ambigu ; une sortie
+///   n'oublie que son propre PTS. Un PTS envoyé qui ne dépasse pas le plus grand déjà envoyé dans
+///   la session (`max_sent` : PTS déjà en attente ou déjà sorti, ou contrat violé) est ambigu.
+///   L'attente est bornée par [`DECODE_IN_FLIGHT`].
 #[derive(Debug, Clone)]
 struct Session {
+    order: PtsOrder,
     /// RAP de départ (`decode_idx`).
     start: u32,
     /// Prochaine AU à envoyer.
     next: u32,
     eof_sent: bool,
     drained: bool,
-    /// `pts` de la dernière image sortie du décodeur.
+    /// `pts` de la dernière image sortie du décodeur (ordre de présentation seulement).
     last_out: Option<i64>,
+    /// Plus grand `pts` envoyé dans la session (ordre de décodage seulement).
+    max_sent: Option<i64>,
     /// AU corrompues envoyées (`decode_idx` → erreur).
     corrupt: HashMap<u32, DecodeError>,
     /// Une AU corrompue a été envoyée au décodeur matériel, sans image sortie ni RAP envoyé
     /// depuis : une erreur `Gpu` d'envoi est alors une AU corrompue (R18).
     after_corrupt: bool,
-    /// `pts` des AU envoyées dont l'image n'est pas encore sortie (au-delà de `last_out`).
+    /// `pts` des AU envoyées dont l'image n'est pas encore sortie (au-delà de `last_out` en ordre
+    /// de présentation).
     in_flight: BTreeSet<i64>,
-    /// `pts` envoyés deux fois sans sortie entre-temps, ou au plus `last_out` : l'image sortie
-    /// sous ce `pts` n'est jamais attribuée (R20).
+    /// `pts` dont l'image sortie n'est jamais attribuée (R20) : envoyés deux fois sans sortie
+    /// entre-temps, ou au plus `last_out` (présentation) ou `max_sent` (décodage).
     ambiguous: BTreeSet<i64>,
 }
 
 impl Session {
-    fn new(start: u32) -> Session {
+    fn new(start: u32, order: PtsOrder) -> Session {
         Session {
+            order,
             start,
             next: start,
             eof_sent: false,
             drained: false,
             last_out: None,
+            max_sent: None,
             corrupt: HashMap::new(),
             after_corrupt: false,
             in_flight: BTreeSet::new(),
@@ -192,25 +217,81 @@ impl Session {
 
     /// AU de `pts` envoyée : ambiguë si une image de même `pts` est attendue ou déjà sortie.
     fn sent(&mut self, pts: i64) {
-        let late = self.last_out.is_some_and(|out| pts <= out);
-        if !self.in_flight.insert(pts) || late {
-            self.ambiguous.insert(pts);
+        match self.order {
+            PtsOrder::Presentation => {
+                let late = self.last_out.is_some_and(|out| pts <= out);
+                if !self.in_flight.insert(pts) || late {
+                    self.ambiguous.insert(pts);
+                }
+            }
+            PtsOrder::Decode => {
+                if self.max_sent.is_some_and(|m| pts <= m) {
+                    self.ambiguous.insert(pts);
+                }
+                self.max_sent = self.max_sent.max(Some(pts));
+                self.in_flight.insert(pts);
+                while self.in_flight.len() > DECODE_IN_FLIGHT {
+                    self.in_flight.pop_first();
+                }
+                // Un PTS ambigu oublié quitte aussi l'attente : il ne redevient jamais attribuable.
+                while self.ambiguous.len() > DECODE_IN_FLIGHT {
+                    if let Some(old) = self.ambiguous.pop_first() {
+                        self.in_flight.remove(&old);
+                    }
+                }
+            }
         }
     }
 
-    /// L'image `pts` peut être attribuée : `pts` non ambigu et au-delà de la dernière sortie
-    /// (le décodeur sort par `pts` croissant ; une image de même `pts` qu'une image déjà sortie
-    /// est la seconde d'un doublon).
+    /// L'image `pts` peut être attribuée. Présentation : `pts` non ambigu et au-delà de la
+    /// dernière sortie (le décodeur sort par `pts` croissant ; une image de même `pts` qu'une
+    /// image déjà sortie est la seconde d'un doublon). Décodage : `pts` en attente et non ambigu.
     fn attributable(&self, pts: i64) -> bool {
-        !self.ambiguous.contains(&pts) && self.last_out.is_none_or(|out| pts > out)
+        if self.ambiguous.contains(&pts) {
+            return false;
+        }
+        match self.order {
+            PtsOrder::Presentation => self.last_out.is_none_or(|out| pts > out),
+            PtsOrder::Decode => self.in_flight.contains(&pts),
+        }
     }
 
-    /// Image `pts` sortie : oublie les `pts` qu'aucune image à venir ne peut plus porter.
+    /// Image `pts` sortie : oublie les `pts` qu'aucune image à venir ne peut plus porter (tous
+    /// ceux jusqu'à `pts` en présentation, `pts` seul en décodage).
     fn output(&mut self, pts: i64) {
-        self.last_out = Some(pts);
-        let keep = pts.saturating_add(1);
-        self.in_flight = self.in_flight.split_off(&keep);
-        self.ambiguous = self.ambiguous.split_off(&keep);
+        match self.order {
+            PtsOrder::Presentation => {
+                self.last_out = Some(pts);
+                let keep = pts.saturating_add(1);
+                self.in_flight = self.in_flight.split_off(&keep);
+                self.ambiguous = self.ambiguous.split_off(&keep);
+            }
+            PtsOrder::Decode => {
+                self.in_flight.remove(&pts);
+            }
+        }
+    }
+
+    /// L'image `target` peut encore sortir de cette session (pour la réutiliser) : présentation,
+    /// au-delà de la dernière sortie ; décodage, pas encore envoyée, ou envoyée et en attente.
+    fn may_still_output(&self, target: &FrameEntry) -> bool {
+        match self.order {
+            PtsOrder::Presentation => self.last_out.is_none_or(|pts| pts < target.pts),
+            PtsOrder::Decode => {
+                target.decode_idx >= self.next || self.in_flight.contains(&target.pts)
+            }
+        }
+    }
+
+    /// Après la sortie `pts`, l'image `target` ne peut plus sortir : présentation, sortie par
+    /// `pts` croissant au-delà de la cible ; décodage, cible envoyée et plus en attente.
+    fn target_passed(&self, target: &FrameEntry, pts: i64) -> bool {
+        match self.order {
+            PtsOrder::Presentation => pts > target.pts,
+            PtsOrder::Decode => {
+                target.decode_idx < self.next && !self.in_flight.contains(&target.pts)
+            }
+        }
     }
 }
 
@@ -604,13 +685,13 @@ impl Navigator {
                 && !s.drained
                 // Après `send_eof`, aucune AU ne peut plus être envoyée.
                 && (!s.eof_sent || s.next >= len)
-                && s.last_out.is_none_or(|pts| pts < target.pts)
+                && s.may_still_output(target)
         };
         let (mut session, reused) = match self.session.take() {
             Some(s) if !restart && reusable(&s) => (s, true),
             _ => {
                 self.decoder.reset();
-                (Session::new(start), false)
+                (Session::new(start, self.src.pts_order()), false)
             }
         };
         let r = self.run(&mut session, target, limit, vp, wanted, cancel);
@@ -732,7 +813,7 @@ impl Navigator {
                 );
                 if output && self.reopen_if_silent() {
                     // Décodeur neuf : nouvelle session depuis le RAP, avec sa propre latence.
-                    *s = Session::new(s.start);
+                    *s = Session::new(s.start, s.order);
                     limit = self.limit_for(target);
                     break;
                 }
@@ -772,8 +853,8 @@ impl Navigator {
                     }
                 };
                 s.output(pts);
-                if pts > target.pts {
-                    // Sortie par pts croissant : la cible a été sautée.
+                if s.target_passed(target, pts) {
+                    // La cible a été sautée (voir `Session`).
                     return Ok(missing(s));
                 }
             }
@@ -2019,6 +2100,9 @@ mod tests {
         fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
             self.inner().decode_idx_of(pres_idx)
         }
+        fn pts_order(&self) -> PtsOrder {
+            self.inner().pts_order()
+        }
         fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
             if self.fail_read == Some(decode_idx) {
                 return Err(io::Error::other("lecture impossible"));
@@ -2089,5 +2173,229 @@ mod tests {
         // Un seul essai : il partait déjà du RAP (supposé) 5, avec un décodeur remis à zéro.
         assert_eq!(nav.stats().aus_sent - sent, 3);
         get(&mut nav, 4);
+    }
+
+    // ------------------------------------------------ ordre de décodage (ES bruts, C21)
+
+    /// Source en ordre de décodage tirée de `src` (comme un ES brut) : `pres_idx = decode_idx`,
+    /// `pts = decode_idx × PTS_STEP` ; et l'ordre de sortie du décodeur, celui de la présentation
+    /// de `src` (POC d'un vrai décodeur).
+    fn in_decode_order(src: &FakeSource) -> (FakeSource, Vec<i64>) {
+        let keys = (0..src.len())
+            .map(|d| i64::from(src.entry(d).unwrap().pres_idx))
+            .collect();
+        let entries = (0..src.len())
+            .map(|d| FrameEntry {
+                pres_idx: d,
+                pts: i64::from(d) * crate::fake::PTS_STEP,
+                ..src.entry(d).unwrap()
+            })
+            .collect();
+        let out = FakeSource::from_entries(src.codec(), entries).with_pts_order(PtsOrder::Decode);
+        (out, keys)
+    }
+
+    fn decode_nav(src: &FakeSource, keys: &[i64], latency: u32) -> Navigator {
+        nav_with(FakeFactory {
+            latency,
+            output_key: Some(keys.to_vec()),
+            ..FakeFactory::new(src)
+        })
+    }
+
+    fn poc_keys(gops: u32, gop_len: u32, bframes: u32) -> Vec<i64> {
+        in_decode_order(&FakeSource::closed_gops(gops, gop_len, bframes)).1
+    }
+
+    #[test]
+    fn decode_order_source_serves_every_frame() {
+        let src = FakeSource::decode_order(3, 12, 2);
+        assert_eq!(src.pts_order(), PtsOrder::Decode);
+        let keys = poc_keys(3, 12, 2);
+        for latency in [0, 1, 4] {
+            // Sauts au hasard (avec préemptions), puis pas en avant et en arrière.
+            let mut nav = decode_nav(&src, &keys, latency);
+            let mut rng = Lcg(0xDEC0);
+            for _ in 0..60 {
+                let d = rng.below(src.len());
+                assert!(!get_maybe_preempted(&mut nav, &mut rng, d).corrupt);
+            }
+            for d in 0..src.len() {
+                get(&mut nav, d);
+            }
+            for d in (0..src.len()).rev() {
+                get(&mut nav, d);
+            }
+            assert_eq!(nav.take_events(), []);
+            // Chaque image demandée seule, sur un navigateur neuf (sans cache).
+            for d in 0..src.len() {
+                let mut nav = decode_nav(&src, &keys, latency);
+                match nav.frame(d, small(), &never) {
+                    Ok(f) => assert_eq!(oracle(&f.image), Some(d), "image {d}"),
+                    Err(e) => panic!("image {d} (latence {latency}) : {e:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decode_order_open_gops_serve_every_decodable_frame() {
+        for base in [
+            FakeSource::open_gops(4, 24, 2),
+            FakeSource::open_gops(4, 24, 3).with_radl(),
+            hierarchical(4),
+        ] {
+            let (src, keys) = in_decode_order(&base);
+            let mut nav = decode_nav(&src, &keys, 1);
+            let mut rng = Lcg(0x0DEC);
+            let decodable: Vec<u32> = (0..src.len())
+                .filter(|&d| start_for(&src, d).is_ok())
+                .collect();
+            for _ in 0..80 {
+                let d = decodable[rng.below(u32::try_from(decodable.len()).unwrap()) as usize];
+                get_maybe_preempted(&mut nav, &mut rng, d);
+            }
+            for &d in &decodable {
+                get(&mut nav, d);
+            }
+            assert_eq!(nav.take_events(), []);
+        }
+    }
+
+    #[test]
+    fn decode_order_sequential_step_continues_decoding() {
+        // `reusable` en ordre de décodage : la sortie de l'image demandée ne borne pas la session.
+        let src = FakeSource::decode_order(10, 24, 2);
+        let keys = poc_keys(10, 24, 2);
+        let mut nav = decode_nav(&src, &keys, 1);
+        get(&mut nav, 30);
+        let before = nav.stats().aus_sent;
+        for d in 31..=60 {
+            get(&mut nav, d);
+        }
+        let sent = nav.stats().aus_sent - before;
+        assert!(
+            sent <= 30 + 4,
+            "{sent} AU envoyées pour 30 images suivantes"
+        );
+        // Pas en arrière servi par le cache (fenêtre arrière), sans nouvel envoi.
+        let sent = nav.stats().aus_sent;
+        get(&mut nav, 59);
+        get(&mut nav, 58);
+        assert_eq!(nav.stats().aus_sent, sent);
+    }
+
+    #[test]
+    fn decode_order_duplicate_pts_never_serves_a_wrong_frame() {
+        // Index qui viole le contrat (PTS répété) : l'image sortie sous ce PTS n'est jamais
+        // attribuée, dans un sens comme dans l'autre.
+        let (base, keys) = in_decode_order(&FakeSource::closed_gops(1, 8, 2));
+        let dup = base.entry(1).unwrap().pts;
+        let entries: Vec<FrameEntry> = (0..base.len())
+            .map(|d| {
+                let mut e = base.entry(d).unwrap();
+                if d == 3 {
+                    e.pts = dup;
+                }
+                e
+            })
+            .collect();
+        let src = FakeSource::from_entries(base.codec(), entries).with_pts_order(PtsOrder::Decode);
+        for (d, dir) in [
+            (1, Direction::Backward),
+            (1, Direction::Forward),
+            (3, Direction::Backward),
+            (3, Direction::Forward),
+        ] {
+            let mut nav = decode_nav(&src, &keys, 4);
+            match nav.prefetch_frame(d, small(), dir, &never) {
+                Ok(frame) => assert_eq!(oracle(&frame.image), Some(d), "image {d} ({dir:?})"),
+                Err(e) => assert!(
+                    matches!(e, FrameError::DuplicatePts { pres_idx, .. } if pres_idx == d),
+                    "image {d} ({dir:?}) : erreur inattendue {e:?}"
+                ),
+            }
+            for p in [0, 2, 4, 5] {
+                let frame = nav.frame(p, small(), &never).unwrap();
+                assert_eq!(oracle(&frame.image), Some(p), "image {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn decode_order_last_frame_is_served_after_drain() {
+        let (src, keys) = in_decode_order(&FakeSource::closed_gops(2, 24, 2));
+        let last = src.len() - 1;
+        let mut nav = decode_nav(&src, &keys, 1);
+        get(&mut nav, last);
+        let mut nav = decode_nav(&src, &keys, 1);
+        for d in last - 6..=last {
+            get(&mut nav, d);
+        }
+        for d in (last - 6..last).rev() {
+            get(&mut nav, d);
+        }
+    }
+
+    #[test]
+    fn decode_order_missing_target_is_reported() {
+        // L'index annonce un IDR en 5 ; pour le décodeur c'est une P sans référence, jamais
+        // émise : erreur, jamais une autre image, puis la navigation continue.
+        let (src, _) = in_decode_order(&FakeSource::closed_gops(1, 8, 0));
+        let mut nav = patched(
+            &src,
+            Patched {
+                fake_idr: Some(5),
+                ..Patched::default()
+            },
+        );
+        let err = nav.frame(5, small(), &never).unwrap_err();
+        assert!(
+            matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
+            "{err:?}"
+        );
+        get(&mut nav, 4);
+    }
+
+    #[test]
+    fn decode_order_session_memory_is_bounded() {
+        // AU envoyées dont l'image ne sort jamais : l'attente est bornée, et une image oubliée
+        // n'est plus attribuable (jamais servie à tort).
+        let mut s = Session::new(0, PtsOrder::Decode);
+        for d in 0..10_000 {
+            s.sent(d * 3600);
+        }
+        assert!(
+            s.in_flight.len() <= DECODE_IN_FLIGHT,
+            "{}",
+            s.in_flight.len()
+        );
+        assert!(!s.attributable(0));
+        assert!(s.attributable(9_999 * 3600));
+        // Sortie hors d'ordre : seul le PTS sorti quitte l'attente.
+        s.output(9_998 * 3600);
+        assert!(s.attributable(9_999 * 3600));
+        assert!(s.attributable(9_997 * 3600));
+        assert!(!s.attributable(9_998 * 3600));
+        // PTS qui ne croît pas (contrat violé) : ambigu.
+        s.sent(9_999 * 3600);
+        assert!(!s.attributable(9_999 * 3600));
+        s.sent(5);
+        assert!(!s.attributable(5));
+    }
+
+    #[test]
+    fn presentation_session_rules_are_unchanged() {
+        let mut s = Session::new(0, PtsOrder::Presentation);
+        for pts in [0, 7200, 3600] {
+            s.sent(pts);
+        }
+        assert!(s.attributable(3600));
+        s.output(3600);
+        // R20 : rien sous la dernière sortie, même en attente.
+        assert!(!s.attributable(0));
+        assert!(s.attributable(7200));
+        s.sent(3600);
+        assert!(!s.attributable(3600));
     }
 }

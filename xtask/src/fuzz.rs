@@ -2,7 +2,8 @@
 //!
 //! Les cibles `cargo-fuzz` vivent dans `fuzz/` (hors workspace, nightly). La commande prépare un
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
-//! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`), lance
+//! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
+//! des ES bruts du corpus pour `es_detect`), lance
 //! `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
 //! plantage apparaît.
 
@@ -11,8 +12,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 6] = [
-    "ts_scan", "ts_index", "es_h264", "es_hevc", "es_mpeg2", "es_audio",
+pub const TARGETS: [&str; 7] = [
+    "ts_scan",
+    "ts_index",
+    "es_h264",
+    "es_hevc",
+    "es_mpeg2",
+    "es_audio",
+    "es_detect",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -153,6 +160,11 @@ fn write_seed(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Extensions des ES bruts du corpus (`es_*`), amorces de `es_detect` en plus des TS.
+fn is_raw_es_seed(target: &str, ext: &std::ffi::OsStr) -> bool {
+    target == "es_detect" && ["h264", "hevc", "m2v", "bin"].iter().any(|e| ext == *e)
+}
+
 /// Amorces de `target` dans `dest` ; renvoie le nombre de fichiers écrits. Un corpus absent donne
 /// zéro amorce (avertissement), pas une erreur.
 fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
@@ -165,7 +177,10 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
         .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "ts"))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e == "ts" || is_raw_es_seed(target, e))
+        })
         // Les gros fichiers ne servent qu'à la mesure de débit : leurs 64 Kio valent ceux des autres.
         .filter(|p| {
             !p.file_name()
@@ -381,6 +396,17 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
+    }
+
+    #[test]
+    fn raw_es_files_seed_only_es_detect() {
+        use std::ffi::OsStr;
+        for ext in ["h264", "hevc", "m2v", "bin"] {
+            assert!(is_raw_es_seed("es_detect", OsStr::new(ext)), "{ext}");
+            assert!(!is_raw_es_seed("ts_scan", OsStr::new(ext)), "{ext}");
+        }
+        assert!(!is_raw_es_seed("es_detect", OsStr::new("ts")));
+        assert!(!is_raw_es_seed("es_detect", OsStr::new("txt")));
     }
 
     #[test]

@@ -7,7 +7,7 @@ mod message;
 mod time;
 mod track;
 
-pub use media::{AuSource, Codec, FrameEntry, Leading, PictureType, RapKind};
+pub use media::{AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind};
 pub use message::{Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
 pub use time::{PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
 pub use track::{
