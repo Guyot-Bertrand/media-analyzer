@@ -18,11 +18,11 @@ mod readers;
 mod registry;
 
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
-pub use ma_io::PROBE_BYTES;
-pub use ma_ts::{AlignError, IndexError};
+pub use ma_io::{PROBE_BYTES, Source};
+pub use ma_ts::IndexError;
 pub use messages::MESSAGES;
 pub use readers::{EsReader, TsReader};
 pub use registry::{
-    FormatKind, FormatReader, FsResolver, Input, Location, MediaFile, OpenError, Registry,
-    Resolver, RootKind, VideoTrack,
+    AlignError, FormatKind, FormatReader, FsResolver, Input, Location, MediaFile, OpenError,
+    Registry, Resolver, RootKind, VideoTrack,
 };

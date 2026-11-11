@@ -13,6 +13,11 @@ pub(crate) const OPEN_ACCESS_DENIED: MsgDef = MsgDef {
     id: "open-access-denied",
     params: &[],
 };
+/// Ressource absente.
+pub(crate) const OPEN_NOT_FOUND: MsgDef = MsgDef {
+    id: "open-not-found",
+    params: &[],
+};
 /// Aucun lecteur du registre ne reconnaît le contenu.
 pub(crate) const OPEN_UNRECOGNIZED: MsgDef = MsgDef {
     id: "open-unrecognized",
@@ -23,7 +28,7 @@ pub(crate) const OPEN_NO_VIDEO: MsgDef = MsgDef {
     id: "open-no-video",
     params: &[],
 };
-/// Erreur d'entrée/sortie (fichier absent, illisible, tronqué ou modifié).
+/// Erreur d'entrée/sortie (fichier illisible, tronqué ou modifié).
 pub(crate) const OPEN_IO: MsgDef = MsgDef {
     id: "open-io",
     params: &[],
@@ -50,6 +55,7 @@ pub(crate) const RECOVERY_UNRESOLVED: MsgDef = MsgDef {
 pub const MESSAGES: &[MsgDef] = &[
     OPEN_EMPTY,
     OPEN_ACCESS_DENIED,
+    OPEN_NOT_FOUND,
     OPEN_UNRECOGNIZED,
     OPEN_NO_VIDEO,
     OPEN_IO,

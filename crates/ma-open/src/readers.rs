@@ -4,17 +4,44 @@
 //! La base reçue par `open` appartient au média : [`MediaFile::close`] annule l'indexation sans
 //! l'attendre et la supprime ; sinon elle disparaît avec la dernière référence à la base
 //! (`Drop` de `Store`), le média et ses sources lâchés.
+//!
+//! Les lecteurs du MVP ne lisent que [`Source::File`] (positions de l'index, cache de blocs) ;
+//! une autre variante de [`Source`] (M8) rend `Unrecognized`. Généraliser `TsFile` et `EsFile` à
+//! d'autres sources reste à faire en M8 (05, « Reports de M2b »).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ma_core::{Alignment, AuSource, Progress};
+use ma_core::{Alignment, AuSource, Progress, PtsOrder};
 use ma_es::detect_es;
+use ma_io::{FileSource, Source};
 use ma_store::Store;
-use ma_ts::{AlignError, IndexError, TsFile, detect_format};
+use ma_ts::{IndexError, TsFile, detect_format};
 
 use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
-use crate::registry::{FormatKind, FormatReader, Input, MediaFile, OpenError, VideoTrack};
+use crate::registry::{
+    AlignError, FormatKind, FormatReader, Input, MediaFile, OpenError, VideoTrack,
+};
+
+/// Fichier local d'une entrée ; une autre variante de [`Source`] n'est pas lisible par les
+/// lecteurs du MVP.
+fn local_file(source: Source) -> Result<FileSource, OpenError> {
+    match source {
+        Source::File(f) => Ok(f),
+        // `Source` est `#[non_exhaustive]` : variantes de M8.
+        _ => Err(OpenError::Unrecognized),
+    }
+}
+
+/// Issue d'une attente : un média fermé pendant l'attente rend `Abandoned`, quel que soit le
+/// résultat (course entre `close` et `wait_first_frame`).
+fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, OpenError> {
+    if closed.load(Ordering::SeqCst) {
+        Err(OpenError::Abandoned)
+    } else {
+        r
+    }
+}
 
 /// Erreur d'indexation vue par l'ouverture (`Cancelled` : seule `close` annule).
 fn index_error(e: IndexError) -> OpenError {
@@ -52,8 +79,9 @@ impl FormatReader for TsReader {
         let FormatKind::Ts { format, start } = kind else {
             return Err(OpenError::Unrecognized);
         };
+        let file = local_file(input.source)?;
         Ok(Box::new(TsMedia {
-            file: TsFile::start(input.file, format, start, store),
+            file: TsFile::start(file, format, start, store),
             kind,
             closed: AtomicBool::new(false),
         }))
@@ -68,10 +96,7 @@ struct TsMedia {
 }
 
 impl TsMedia {
-    fn error(&self, e: ma_ts::OpenError) -> OpenError {
-        if self.closed.load(Ordering::SeqCst) {
-            return OpenError::Abandoned;
-        }
+    fn error(e: ma_ts::OpenError) -> OpenError {
         match e {
             ma_ts::OpenError::Empty => OpenError::Empty,
             ma_ts::OpenError::AccessDenied => OpenError::AccessDenied,
@@ -95,7 +120,7 @@ impl MediaFile for TsMedia {
             .videos()
             .into_iter()
             .map(|(pid, codec)| VideoTrack {
-                id: pid,
+                id: u32::from(pid),
                 codec,
                 program: structure
                     .programs
@@ -106,9 +131,9 @@ impl MediaFile for TsMedia {
             .collect()
     }
 
-    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>> {
+    fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
         self.file
-            .source(video)
+            .source(u16::try_from(video).ok()?)
             .map(|s| Arc::new(s) as Arc<dyn AuSource>)
     }
 
@@ -116,15 +141,15 @@ impl MediaFile for TsMedia {
         self.file.index().progress()
     }
 
-    fn wait_first_frame(&self) -> Result<u16, OpenError> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(OpenError::Abandoned);
-        }
-        self.file.wait_first_frame().map_err(|e| self.error(e))
+    fn wait_first_frame(&self) -> Result<u32, OpenError> {
+        let r = after_wait(&self.closed, Ok(()))
+            .and_then(|()| self.file.wait_first_frame().map_err(Self::error));
+        after_wait(&self.closed, r.map(u32::from))
     }
 
-    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
-        self.file.index().aligned(video, pres_idx)
+    fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
+        let pid = u16::try_from(video).map_err(|_| AlignError::UnknownVideo)?;
+        Ok(self.file.index().aligned(pid, pres_idx)?)
     }
 
     fn store(&self) -> &Arc<Store> {
@@ -168,8 +193,9 @@ impl FormatReader for EsReader {
         let FormatKind::RawEs(codec) = kind else {
             return Err(OpenError::Unrecognized);
         };
+        let file = local_file(input.source)?;
         Ok(Box::new(EsMedia {
-            file: EsFile::start(input.file, codec, store),
+            file: EsFile::start(file, codec, store),
             closed: AtomicBool::new(false),
         }))
     }
@@ -188,14 +214,14 @@ impl MediaFile for EsMedia {
 
     fn videos(&self) -> Vec<VideoTrack> {
         vec![VideoTrack {
-            id: ES_TRACK,
+            id: u32::from(ES_TRACK),
             codec: self.file.codec(),
             program: None,
         }]
     }
 
-    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>> {
-        (video == ES_TRACK).then(|| Arc::new(self.file.source()) as Arc<dyn AuSource>)
+    fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
+        (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.source()) as Arc<dyn AuSource>)
     }
 
     fn progress(&self) -> Progress {
@@ -203,22 +229,21 @@ impl MediaFile for EsMedia {
     }
 
     /// `Ok(0)` d'[`EsFile::wait_first_frame`] (indexation complète sans image) ⇒ `NoVideo`.
-    fn wait_first_frame(&self) -> Result<u16, OpenError> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(OpenError::Abandoned);
-        }
-        match self.file.wait_first_frame() {
-            Ok(0) => Err(OpenError::NoVideo),
-            Ok(_) => Ok(ES_TRACK),
-            Err(_) if self.closed.load(Ordering::SeqCst) => Err(OpenError::Abandoned),
-            Err(e) => Err(index_error(e)),
-        }
+    fn wait_first_frame(&self) -> Result<u32, OpenError> {
+        let r =
+            after_wait(&self.closed, Ok(())).and_then(|()| match self.file.wait_first_frame() {
+                Ok(0) => Err(OpenError::NoVideo),
+                Ok(_) => Ok(u32::from(ES_TRACK)),
+                Err(e) => Err(index_error(e)),
+            });
+        after_wait(&self.closed, r)
     }
 
-    /// Aucune autre piste : `tracks` est vide. `time` est la clé interne de l'image
-    /// (`decode_idx × ES_PTS_STEP`, jamais un horodatage : spec M2b §10.2) et `duration` son pas.
-    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
-        if video != ES_TRACK {
+    /// Aucune autre piste : `tracks` est vide. `order` vaut `PtsOrder::Decode` : `time` est la
+    /// clé interne de l'image (`decode_idx × ES_PTS_STEP`, jamais un horodatage : spec M2b §10.2,
+    /// C25) et `duration` son pas.
+    fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
+        if video != u32::from(ES_TRACK) {
             return Err(AlignError::UnknownVideo);
         }
         let index = self.file.index();
@@ -230,6 +255,7 @@ impl MediaFile for EsMedia {
         Ok(Alignment {
             video_pid: ES_TRACK,
             pres_idx,
+            order: PtsOrder::Decode,
             time: entry.pts,
             duration: ES_PTS_STEP,
             captions: au.captions,
@@ -254,6 +280,47 @@ mod tests {
     use ma_core::Codec;
     use ma_io::IoError;
     use ma_store::StoreError;
+
+    #[test]
+    fn close_during_a_wait_wins_over_its_result() {
+        // `close` arrivé pendant l'attente : `Abandoned`, que l'attente ait réussi ou échoué.
+        let closed = AtomicBool::new(false);
+        assert!(matches!(after_wait(&closed, Ok(7u32)), Ok(7)));
+        assert!(matches!(
+            after_wait::<u32>(&closed, Err(OpenError::NoVideo)),
+            Err(OpenError::NoVideo)
+        ));
+        closed.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            after_wait(&closed, Ok(7u32)),
+            Err(OpenError::Abandoned)
+        ));
+        assert!(matches!(
+            after_wait::<u32>(&closed, Err(OpenError::Io(IoError::Modified))),
+            Err(OpenError::Abandoned)
+        ));
+    }
+
+    #[test]
+    fn align_errors_of_ts_map_to_registry_errors() {
+        use ma_ts::AlignError as Ts;
+        assert!(matches!(
+            AlignError::from(Ts::UnknownVideo),
+            AlignError::UnknownVideo
+        ));
+        assert!(matches!(
+            AlignError::from(Ts::NotPublished),
+            AlignError::NotPublished
+        ));
+        assert!(matches!(
+            AlignError::from(Ts::NotReferenceVideo),
+            AlignError::NotReferenceVideo
+        ));
+        assert!(matches!(
+            AlignError::from(Ts::Store(StoreError::Discarded)),
+            AlignError::Store(StoreError::Discarded)
+        ));
+    }
 
     #[test]
     fn index_errors_map_to_open_errors() {
@@ -294,7 +361,7 @@ mod tests {
         };
         assert!(matches!(media.wait_first_frame(), Err(OpenError::NoVideo)));
         assert!(matches!(
-            media.alignment(ES_TRACK, 0),
+            media.alignment(u32::from(ES_TRACK), 0),
             Err(AlignError::NotPublished)
         ));
         media.close();

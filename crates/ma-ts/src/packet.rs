@@ -372,4 +372,23 @@ mod tests {
         // Cinq synchronisations, dont la dernière manque à la fin de la tête : pas un TS.
         assert_eq!(detect_format(&data[..data.len() - 188]), None);
     }
+
+    #[test]
+    fn random_head_is_not_a_transport_stream() {
+        // 1 Mio d'octets pseudo-aléatoires (graine fixe) : aucune période de synchronisation.
+        let mut x: u64 = 0x5EED_0011;
+        let data: Vec<u8> = (0..1 << 20)
+            .map(|_| {
+                x = x
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (x >> 56) as u8
+            })
+            .collect();
+        assert!(
+            data.contains(&0x47),
+            "la tête contient des octets de synchronisation"
+        );
+        assert_eq!(detect_format(&data), None);
+    }
 }

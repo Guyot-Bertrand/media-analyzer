@@ -1,6 +1,8 @@
 //! Pistes autres que la vidéo de référence et leurs unités horodatées (spec M2b §3.2, §10.3,
 //! §10.5) : nature de la piste, unités, repère temporel, règle et résultat de l'alignement.
 
+use crate::PtsOrder;
+
 /// Codec audio reconnu par le découpeur de trames (`ma-es`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AudioCodec {
@@ -148,9 +150,13 @@ pub struct TrackUnits {
 pub struct Alignment {
     pub video_pid: u16,
     pub pres_idx: u32,
-    /// Instant de l'image dans le repère de l'index.
+    /// Sens de `time` et `duration` : `Presentation` ⇒ instant et durée de l'image dans le
+    /// repère de l'index (ticks de 90 kHz) ; `Decode` (ES brut, sans horodatage) ⇒ **clé
+    /// interne** de l'image et son pas, jamais un horodatage à présenter (spec M2b §10.2, C25).
+    pub order: PtsOrder,
+    /// Instant de l'image dans le repère de l'index (clé interne si `order` vaut `Decode`).
     pub time: i64,
-    /// Durée de l'image (ticks de 90 kHz).
+    /// Durée de l'image (ticks de 90 kHz ; pas de la clé interne si `order` vaut `Decode`).
     pub duration: i64,
     /// L'image porte des sous-titres CEA-608/708.
     pub captions: bool,
