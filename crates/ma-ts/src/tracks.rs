@@ -23,8 +23,11 @@
 //! - **PES** : du PUSI au PUSI suivant (ou à la fin) ; `offset` = paquet du PUSI, `size` = octets
 //!   d'ES reçus (en-tête PES exclu) ; PTS du PES (`Pts`), sinon instant d'arrivée (`Arrival`).
 //! - **Section** : une unité par section complète (`offset` = paquet de son début, `size` =
-//!   section entière), instant d'arrivée de son paquet de début (calculé à sa lecture, même si
-//!   la section finit plus loin) ; `damaged` si son CRC est faux.
+//!   section entière), instant d'arrivée de son paquet de début, calculé à la lecture de ce
+//!   paquet et gardé jusqu'à son émission (même si la section finit plus loin, même après un PCR
+//!   à discontinuité ; plusieurs sections peuvent commencer dans le même paquet) ; `damaged` si
+//!   son CRC est faux. La section en cours d'assemblage (`SectionAssembler::pending_start`)
+//!   borne l'horizon comme un PES ouvert ; abandonnée par l'assembleur, elle est oubliée.
 //! - **Instant d'arrivée** (§10.3) : à partir des deux derniers PCR (o0, c0), (o1, c1) du PID de
 //!   PCR du programme, `c = c1 + (offset − o1) × (c1 − c0) / (o1 − o0)` si o1 > o0 et c1 > c0,
 //!   sinon c1 ; `pts33 = (c / 300) mod 2^33`. Aucun PCR vu : `TimeKind::None`. Un PCR à
@@ -540,21 +543,20 @@ impl PesUnits {
     }
 }
 
-/// Instants d'arrivée gardés au plus (paquets à PUSI d'une section en cours).
-const MAX_SECTION_STARTS: usize = 64;
-
 /// Piste dont l'unité est la section.
 struct SectionUnits {
     asm: SectionAssembler,
     done: Vec<Section>,
-    /// Paquets à PUSI dont la section n'est pas encore émise : offset, instant d'arrivée
-    /// calculé à sa lecture (une section sur plusieurs paquets est datée par les deux derniers
-    /// PCR avant son début) et segment courant. Le plus ancien borne l'horizon tant que sa
-    /// section s'assemble (comme un PES ouvert).
-    starts: VecDeque<SectionStart>,
+    /// Section en cours d'assemblage (selon l'assembleur, seule source de vérité) : offset de son
+    /// paquet de début, arrivée calculée à la lecture de ce paquet et segment courant d'alors. Elle
+    /// borne l'horizon tant qu'elle s'assemble (comme un PES ouvert) ; oubliée quand l'assembleur
+    /// l'émet ou l'abandonne.
+    pending: Option<SectionStart>,
 }
 
-/// Début d'une section en cours d'assemblage.
+/// Début d'une section : paquet à PUSI où elle commence, instant d'arrivée calculé à la lecture
+/// de ce paquet (une section sur plusieurs paquets est datée par les deux derniers PCR avant son
+/// début, jamais par l'horloge de son émission) et segment courant.
 #[derive(Debug, Clone, Copy)]
 struct SectionStart {
     offset: u64,
@@ -563,6 +565,14 @@ struct SectionStart {
 }
 
 impl SectionUnits {
+    fn new(pid: u16) -> Self {
+        SectionUnits {
+            asm: SectionAssembler::new(pid),
+            done: Vec::new(),
+            pending: None,
+        }
+    }
+
     fn push(
         &mut self,
         pkt: &ScannedPacket<'_>,
@@ -571,32 +581,24 @@ impl SectionUnits {
         sink: &mut dyn MessageSink,
         out: &mut Vec<Fresh>,
     ) {
-        // Paquets de la piste seulement (`Units` aiguille par PID).
-        if pkt.packet.header.pusi {
-            if self.starts.len() >= MAX_SECTION_STARTS {
-                self.starts.pop_front();
-            }
-            self.starts.push_back(SectionStart {
-                offset: pkt.offset,
-                time: arrival(clock, pkt.offset),
-                hint,
-            });
-        }
+        // Paquets de la piste seulement (`Units` aiguille par PID). Seul un paquet à PUSI peut
+        // faire commencer une section : son arrivée est calculée maintenant, à sa lecture.
+        let here = pkt.packet.header.pusi.then(|| SectionStart {
+            offset: pkt.offset,
+            time: arrival(clock, pkt.offset),
+            hint,
+        });
+        let before = self.pending.take();
+        let start_at = |offset: u64| {
+            [before, here]
+                .into_iter()
+                .flatten()
+                .find(|s| s.offset == offset)
+        };
         self.asm.push(pkt, &mut self.done, sink);
         for s in self.done.drain(..) {
-            // Débuts plus anciens sans section émise (section abandonnée) : oubliés.
-            while self.starts.front().is_some_and(|f| f.offset < s.offset) {
-                self.starts.pop_front();
-            }
-            let (pts33, time_kind) = match self.starts.front() {
-                Some(f) if f.offset == s.offset => {
-                    let t = f.time;
-                    // Sa section est émise : ce début ne borne plus l'horizon.
-                    self.starts.pop_front();
-                    t
-                }
-                _ => arrival(clock, s.offset),
-            };
+            // Début inconnu (impossible sans PUSI lu) : sans instant, jamais l'horloge du moment.
+            let (pts33, time_kind) = start_at(s.offset).map_or((None, TimeKind::None), |f| f.time);
             out.push(Fresh {
                 offset: s.offset,
                 size: s.len as u64,
@@ -608,6 +610,15 @@ impl SectionUnits {
                 hint,
             });
         }
+        // Section encore en cours après ce paquet (commencée avant ou dans ce paquet) ; une
+        // section abandonnée par l'assembleur (paquet perdu, données invalides) est oubliée.
+        self.pending = self.asm.pending_start().map(|o| {
+            start_at(o).unwrap_or(SectionStart {
+                offset: o,
+                time: (None, TimeKind::None),
+                hint,
+            })
+        });
     }
 }
 
@@ -632,11 +643,7 @@ impl TrackState {
             (TrackKind::Audio(Some(codec)), UnitKind::AudioFrame) => {
                 Extractor::Audio(Box::new(AudioUnits::new(row.pid, codec)))
             }
-            (_, UnitKind::Section) => Extractor::Section(SectionUnits {
-                asm: SectionAssembler::new(row.pid),
-                done: Vec::new(),
-                starts: VecDeque::new(),
-            }),
+            (_, UnitKind::Section) => Extractor::Section(SectionUnits::new(row.pid)),
             _ if !decided => Extractor::Undecided,
             _ => Extractor::Pes(PesUnits {
                 asm: PesAssembler::new(row.pid),
@@ -669,11 +676,7 @@ impl TrackState {
             });
             Some(UnitKind::Pes)
         } else {
-            self.ex = Extractor::Section(SectionUnits {
-                asm: SectionAssembler::new(self.pid),
-                done: Vec::new(),
-                starts: VecDeque::new(),
-            });
+            self.ex = Extractor::Section(SectionUnits::new(self.pid));
             Some(UnitKind::Section)
         }
     }
@@ -707,7 +710,7 @@ impl TrackState {
     fn open(&self) -> Option<(u64, u32)> {
         match &self.ex {
             Extractor::Pes(PesUnits { open: Some(o), .. }) => Some((o.unit.pts33?, o.unit.hint)),
-            Extractor::Section(s) => s.starts.front().and_then(|f| Some((f.time.0?, f.hint))),
+            Extractor::Section(s) => s.pending.and_then(|f| Some((f.time.0?, f.hint))),
             _ => None,
         }
     }
@@ -1957,9 +1960,9 @@ mod tests {
 
     #[test]
     fn pcr_discontinuity_after_the_last_segment_holds_the_horizon() {
-        // N3 : PCR à discontinuité vu après le début du dernier segment publié (offset 0) : la
-        // nouvelle base n'a pas de segment publié, hi − MARGIN_TICKS ; voisin : discontinuité au
-        // début du segment (ou avant), borne par la valeur du PCR.
+        // N3 : PCR à discontinuité vu après le début du dernier segment publié (offset 5 000) :
+        // la nouvelle base n'a pas de segment publié, hi − MARGIN_TICKS ; voisin : discontinuité
+        // au début du segment (ou avant), borne par la valeur du PCR.
         let segs = [seg(0, 5_000, 0, 0, 0, 1_000_000)];
         let v = view(&segs, &[], false);
         let after = clock(None, (9_000, 10_000), Some(5_001));

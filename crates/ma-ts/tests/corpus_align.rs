@@ -633,6 +633,8 @@ fn stopped_indexing_stays_partial() {
     let r = index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false));
     assert!(r.is_err());
     assert!(!out.progress().complete);
+    // Lots déjà envoyés validés : l'horizon lu ici est celui que voient les requêtes.
+    out.store().flush().unwrap();
     let n = published(&out, 0x100);
     assert!(n > 0);
     let horizon = out.store().unit_horizon(1);
@@ -790,7 +792,7 @@ fn mpeg2_intra(pad: usize) -> Vec<u8> {
 /// vidéo lue au même moment, donc sous `hi` du préfixe publié, et la file est vide entre deux
 /// sections (rien d'autre ne borne l'horizon).
 fn delayed_video_with_sections(frames: u64) -> Vec<u8> {
-    delayed_video(frames, false)
+    delayed_video(frames, Scte::Short)
 }
 
 /// Section SCTE-35 de 3 600 octets : 20 paquets.
@@ -801,9 +803,54 @@ fn long_section() -> Vec<u8> {
     v
 }
 
-/// Comme [`delayed_video_with_sections`] ; `long` : à la place des sections courtes, une section
-/// de 20 paquets toutes les 16 s, ses paquets étalés sur 1 s (un toutes les 1,25 image).
-fn delayed_video(frames: u64, long: bool) -> Vec<u8> {
+/// Section SCTE-35 courte (20 octets).
+const SHORT_SECTION: [u8; 20] = [
+    0xFC, 0x30, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+/// Sections SCTE-35 du flux synthétique à délai vidéo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scte {
+    /// Une section courte toutes les 4 s.
+    Short,
+    /// Une section de 20 paquets toutes les 16 s, étalée sur 1 s.
+    Long,
+    /// Toutes les 16 s, un paquet à PUSI qui porte une section courte entière puis le début
+    /// d'une section de 20 paquets (étalée sur 1 s).
+    ShortThenLong,
+    /// Comme `ShortThenLong`, avec un PCR à discontinuité (+100 s) au milieu de l'envoi de la 1re
+    /// section longue.
+    ShortThenLongWithJump,
+    /// Une seule section longue, cassée : son 6e paquet manque, les 4 suivants arrivent, puis
+    /// plus rien sur le PID.
+    Broken,
+}
+
+/// Paquets d'une section courte puis d'une section longue commencée dans le même paquet à PUSI.
+fn short_then_long(cc: u8) -> Vec<[u8; 188]> {
+    const PID: u16 = 0x1F4;
+    let long = long_section();
+    let mut first = vec![0u8];
+    first.extend_from_slice(&SHORT_SECTION);
+    let head = 183 - SHORT_SECTION.len();
+    first.extend_from_slice(&long[..head]);
+    let mut out = vec![packet(PID, true, cc, None, &first)];
+    for (k, chunk) in long[head..].chunks(184).enumerate() {
+        out.push(packet(
+            PID,
+            false,
+            cc.wrapping_add(k as u8 + 1),
+            None,
+            chunk,
+        ));
+    }
+    out
+}
+
+/// Vidéo MPEG-2 toute intra (0x100) dont le PTS a 2 s d'avance sur le PCR, et des sections
+/// SCTE-35 (0x1F4) selon `scte` : une section encore à lire arrive 2 s avant le PTS de la vidéo
+/// lue au même moment, donc sous `hi` du préfixe publié.
+fn delayed_video(frames: u64, scte: Scte) -> Vec<u8> {
     const SCTE: u16 = 0x1F4;
     let mut packets: Vec<[u8; 188]> = Vec::new();
     packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
@@ -813,18 +860,27 @@ fn delayed_video(frames: u64, long: bool) -> Vec<u8> {
         0,
     ));
     let (mut cc_v, mut cc_s) = (0u8, 0u8);
-    // Images de 6 Kio pour la section longue : une lecture de 16 Kio couvre ~2,6 images, on
-    // observe plusieurs fois pendant son envoi (1 s).
-    let au = mpeg2_intra(if long { 6000 } else { 600 });
+    // Images de 6 Kio pour les sections longues : une lecture de 16 Kio couvre ~2,6 images, on
+    // observe plusieurs fois pendant leur envoi (1 s).
+    let au = mpeg2_intra(if scte == Scte::Short { 600 } else { 6000 });
     // Paquets de la section longue en cours d'envoi.
     let mut sending: Vec<[u8; 188]> = Vec::new();
     let mut sent = 0usize;
+    let (mut jump, mut jumped) = (0u64, false);
     for i in 0..frames {
+        let discontinuity = scte == Scte::ShortThenLongWithJump && !jumped && sent >= 10;
+        if discontinuity {
+            jumped = true;
+            jump = 9_000_000;
+        }
         let base = 90_000 + i * 3600;
         let af = AfSpec {
-            discontinuity: false,
+            discontinuity,
             random_access: false,
-            pcr: Some(Pcr { base, ext: 0 }),
+            pcr: Some(Pcr {
+                base: base + jump,
+                ext: 0,
+            }),
         };
         packets.push(packet(0x100, false, cc_v, Some(af), &[]));
         let pkts = pes_packets(
@@ -835,26 +891,37 @@ fn delayed_video(frames: u64, long: bool) -> Vec<u8> {
         );
         cc_v = cc_v.wrapping_add(pkts.len() as u8) & 0x0F;
         packets.extend(pkts);
-        if long {
-            if i % 400 == 200 {
-                sending = psi_packets(SCTE, &long_section(), cc_s);
-                assert_eq!(sending.len(), 20);
-                cc_s = cc_s.wrapping_add(20) & 0x0F;
-                sent = 0;
+        if scte == Scte::Short {
+            if i % 100 == 2 {
+                let pkts = psi_packets(SCTE, &SHORT_SECTION, cc_s);
+                cc_s = cc_s.wrapping_add(pkts.len() as u8) & 0x0F;
+                packets.extend(pkts);
             }
-            // Paquet k à l'image début + ⌊k × 25 / 20⌋ : 20 paquets sur 25 images (1 s).
-            let start = i - i % 400 + 200;
-            while sent < sending.len() && i >= start && (i - start) as usize >= sent * 25 / 20 {
-                packets.push(sending[sent]);
-                sent += 1;
+            continue;
+        }
+        let begins = if scte == Scte::Broken {
+            i == 200
+        } else {
+            i % 400 == 200
+        };
+        if begins {
+            sending = match scte {
+                Scte::Long | Scte::Broken => psi_packets(SCTE, &long_section(), cc_s),
+                _ => short_then_long(cc_s),
+            };
+            assert_eq!(sending.len(), 20);
+            cc_s = cc_s.wrapping_add(20) & 0x0F;
+            if scte == Scte::Broken {
+                sending.truncate(10);
+                sending.remove(5);
             }
-        } else if i % 100 == 2 {
-            let section = [
-                0xFC, 0x30, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            ];
-            let pkts = psi_packets(SCTE, &section, cc_s);
-            cc_s = cc_s.wrapping_add(pkts.len() as u8) & 0x0F;
-            packets.extend(pkts);
+            sent = 0;
+        }
+        // Paquet k à l'image début + ⌊k × 25 / 20⌋ : 20 paquets sur 25 images (1 s).
+        let start = (i - i % 400 + 200).min(i);
+        while sent < sending.len() && (i - start) as usize >= sent * 25 / 20 {
+            packets.push(sending[sent]);
+            sent += 1;
         }
     }
     packets.iter().flatten().copied().collect()
@@ -922,7 +989,7 @@ fn sections_still_to_read_keep_the_image_partial() {
 #[ma_trace::covers("DATA.ALIGN.01")]
 #[test]
 fn section_being_assembled_keeps_the_image_partial() {
-    let (out, seen, partial) = observe(delayed_video(1500, true), 0x1F4, 300);
+    let (out, seen, partial) = observe(delayed_video(1500, Scte::Long), 0x1F4, 300);
     let sections = units(&out, 0x1F4);
     assert_eq!(sections.len(), 4);
     assert!(sections.iter().all(|u| u.size == 3600 && u.time.is_some()));
@@ -930,4 +997,96 @@ fn section_being_assembled_keeps_the_image_partial() {
     // Une observation `Complete` au moins rend une section (sinon le test n'affirme rien).
     assert!(seen.iter().any(|(_, t)| !t.units.is_empty()));
     check_observed(&out, &seen, 0x1F4);
+}
+
+/// N1-bis (T9, tour 3) : un paquet à PUSI porte une section courte entière puis le début d'une
+/// section de 20 paquets étalée sur 1 s. L'émission de la courte ne fait pas oublier la longue :
+/// aucune image où elle arrive n'est `Complete` sans elle.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn section_started_after_another_in_the_same_packet_keeps_the_image_partial() {
+    let (out, seen, partial) = observe(delayed_video(1500, Scte::ShortThenLong), 0x1F4, 300);
+    let sections = units(&out, 0x1F4);
+    assert_eq!(
+        sections.iter().map(|u| u.size).collect::<Vec<_>>(),
+        [20, 3600, 20, 3600, 20, 3600, 20, 3600]
+    );
+    // La courte et la longue commencent dans le même paquet : même arrivée.
+    for pair in sections.chunks(2) {
+        assert_eq!(pair[0].offset, pair[1].offset);
+        assert_eq!(pair[0].pts33, pair[1].pts33);
+    }
+    assert!(partial > 0 && !seen.is_empty(), "{partial} {}", seen.len());
+    assert!(
+        seen.iter()
+            .any(|(_, t)| t.units.iter().any(|u| u.size == 3600))
+    );
+    check_observed(&out, &seen, 0x1F4);
+}
+
+/// Instant d'arrivée recalculé : deux derniers PCR avant `offset` (spec §10.3).
+fn arrival(pcrs: &[(u64, i64)], offset: u64) -> u64 {
+    let k = pcrs.partition_point(|p| p.0 <= offset);
+    let (o1, c1) = pcrs[k - 1];
+    let (o0, c0) = pcrs[k - 2];
+    let c = c1 + (offset - o1) as i64 * (c1 - c0) / (o1 - o0) as i64;
+    (c.div_euclid(300) as u64) & MASK_33
+}
+
+/// N1-bis : une section dont l'assemblage traverse un PCR à discontinuité est datée par
+/// l'arrivée de son début (base de temps d'avant le saut), jamais par l'horloge de son émission.
+#[test]
+fn section_keeps_the_time_base_of_its_start() {
+    let idx = index_bytes(delayed_video(700, Scte::ShortThenLongWithJump));
+    let pcrs: Vec<(u64, i64)> = idx
+        .pcrs(0x100)
+        .unwrap()
+        .iter()
+        .map(|p| (p.offset, p.pcr))
+        .collect();
+    assert!(idx.pcrs(0x100).unwrap().iter().any(|p| p.discontinuity));
+    let sections = units(&idx, 0x1F4);
+    assert_eq!(sections.len(), 4);
+    let long = &sections[1];
+    assert_eq!(long.size, 3600);
+    // Début avant le saut, fin après.
+    let jump = idx
+        .pcrs(0x100)
+        .unwrap()
+        .iter()
+        .find(|p| p.discontinuity)
+        .unwrap()
+        .offset;
+    assert!(long.offset < jump);
+    let want = arrival(&pcrs, long.offset);
+    let got = long.pts33.unwrap();
+    assert!(got.abs_diff(want) <= 1, "{got} contre {want}");
+    assert_eq!(sections[0].pts33, long.pts33);
+}
+
+/// N1-bis : section cassée (un paquet perdu), puis plus rien sur le PID ; l'assembleur l'abandonne
+/// et son début n'est plus compté : l'horizon n'est pas figé à son arrivée.
+#[test]
+fn broken_section_never_freezes_the_horizon() {
+    let data = delayed_video(1500, Scte::Broken);
+    // Arrêt aux trois quarts (≈ 45 s) : l'horizon reste celui de la dernière publication.
+    let cut = data.len() as u64 * 3 / 4;
+    let src = TruncatingSource::new(MemSource::new(data), cut);
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let opts = IndexOptions {
+        chunk_size: 16 << 10,
+        publish_every: Duration::ZERO,
+    };
+    let mut sink = VecSink::default();
+    assert!(index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).is_err());
+    out.store().flush().unwrap();
+    assert!(units(&out, 0x1F4).is_empty(), "section cassée émise");
+    assert!(sink.messages.iter().any(|m| m.id == "ts-psi-incomplete"));
+    // Arrivée de son début : image 200, PTS de l'index = PTS du flux = arrivée + 2 s.
+    let broken = 90_000 + 200 * 3600;
+    let horizon = out.store().unit_horizon(1).unwrap();
+    assert!(
+        horizon > broken + 20 * 90_000,
+        "{horizon} figé près de {broken}"
+    );
 }
