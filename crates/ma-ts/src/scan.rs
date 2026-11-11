@@ -280,6 +280,7 @@ impl From<HeadError> for OpenError {
         match e {
             HeadError::Empty => OpenError::Empty,
             HeadError::AccessDenied => OpenError::AccessDenied,
+            HeadError::NotFound => OpenError::Io(IoError::Os(std::io::ErrorKind::NotFound.into())),
             HeadError::Io(e) => OpenError::Io(e),
         }
     }
