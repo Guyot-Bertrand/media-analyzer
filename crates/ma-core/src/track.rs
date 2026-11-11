@@ -120,7 +120,9 @@ pub struct Unit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlignStatus {
     Complete,
-    /// L'indexation n'a pas encore validé les unités jusqu'à la fin de l'image.
+    /// L'indexation n'a pas encore validé les unités jusqu'à la fin de l'image, ou des unités
+    /// sans instant ([`TrackUnits::unplaced`]) peuvent tomber dans l'image : la liste peut être
+    /// incomplète.
     Partial,
     /// Près d'une discontinuité, `unaligned` unités voisines n'ont pas pu être rattachées.
     NearDiscontinuity {
@@ -136,6 +138,9 @@ pub struct TrackUnits {
     pub rule: AlignRule,
     pub status: AlignStatus,
     pub units: Vec<Unit>,
+    /// Unités sans instant (`pts33` absent : trames après un paquet perdu) qui peuvent tomber
+    /// dans l'image ; non nul ⇒ `Partial`, jamais `Complete`.
+    pub unplaced: u32,
 }
 
 /// « Une image et tout ce qui l'accompagne » : unités des autres pistes du programme.

@@ -1,0 +1,411 @@
+//! Alignement des unités des autres pistes sur une image (spec M2b §3.2, §5, §10.5 ;
+//! DATA.ALIGN.01) : « une image et tout ce qui l'accompagne ».
+//!
+//! # Règle
+//!
+//! Pour l'image de rang de présentation N de la vidéo V :
+//!
+//! - **T** = PTS de l'index de l'image ; **D** = PTS de l'index de l'image N + 1 − T si elle est
+//!   publiée, sinon T − PTS de l'image N − 1, sinon 3600 ; **s** = segment de l'image (le
+//!   dernier dont la 1re image en décodage précède ou est l'image) ;
+//! - V doit être la **vidéo de référence** de son programme (1re vidéo analysée et indexée dans
+//!   l'ordre de la PMT) : les instants des unités sont ramenés dans son repère seulement
+//!   (`AlignError::NotReferenceVideo` sinon ; limite : dans un programme à plusieurs vidéos,
+//!   seule la première est alignée) ;
+//! - pistes : celles du programme de V (`TrackRow::program`, 1er programme qui déclare le PID :
+//!   un PID partagé par deux programmes n'est aligné que dans le premier), par PID croissant ;
+//! - unités, selon `TrackKind::rule` :
+//!   - `Overlap` (trames audio) : `units_overlapping(pid, T, T + D)` ;
+//!   - `LastAtOrBefore` (sous-titres, Teletext, audio en PES) : `last_unit_at_or_before(pid, s,
+//!     T)` ;
+//!   - `StartsIn` (SCTE-35, données, sections) : `units_starting_in(pid, T, T + D)` ;
+//!
+//!   pour `Overlap` et `StartsIn`, seules les unités du segment s sont gardées : une unité d'un
+//!   autre segment dont l'instant tombe dans `[T, T + D)` (audio du segment suivant qui précède
+//!   sa 1re image) n'accompagne pas cette image ;
+//! - **statut** de chaque piste, dans cet ordre :
+//!   1. `Partial` si l'indexation n'est pas `complete` et si l'horizon validé du programme
+//!      (`Store::unit_horizon`) manque ou est `< T + D + MAX_UNIT_TICKS` ; une indexation arrêtée
+//!      (annulation, erreur de lecture ou de base) n'est jamais `complete` et son horizon reste
+//!      figé : tout ce qui est au-delà reste `Partial` ;
+//!   2. `Partial` si des unités **sans instant** (`pts33` absent, C20) peuvent tomber dans
+//!      l'image : `unplaced` > 0 (voir la fenêtre ci-dessous) ;
+//!   3. `NearDiscontinuity { unaligned }` si l'image est près d'un changement de segment
+//!      réellement présent (C19 : s a un précédent et T − lo(s) < `MARGIN_TICKS`, ou s a un
+//!      suivant et hi(s) − T < `MARGIN_TICKS`) et si `unaligned = unaligned_count(pid,
+//!      s−1..=s+1)` > 0 ;
+//!   4. `NearDiscontinuity { unaligned }` si des unités **non alignées** (segment ambigu)
+//!      peuvent tomber dans l'image (même fenêtre) : filet de sécurité, une image loin d'une
+//!      borne de segment n'est jamais dite `Complete` s'il lui manque une unité ;
+//!   5. `Complete` sinon.
+//! - **fenêtre des unités sans instant** (`Store::untimed_between`) : unités `time IS NULL` de
+//!   rang strictement compris entre la dernière unité d'instant `< from` et la première
+//!   d'instant `≥ to`, avec `[from, to) = [T, T + D)` (`Overlap`, `StartsIn`) ou
+//!   `[instant de l'unité rendue + 1, T + 1)` (`LastAtOrBefore` ; sans unité rendue, depuis le
+//!   début de la piste) ;
+//! - `captions` = `AuInfo::captions` de l'image (CEA-608/708 dans la vidéo).
+//!
+//! # Lectures
+//!
+//! L'avancement (`complete`) est lu avant l'horizon, et l'horizon avant les unités : une unité
+//! d'instant inférieur à l'horizon lu est déjà validée quand les requêtes la lisent. Les pistes
+//! viennent de la mémoire (C18) : une piste annoncée avant toute validation est rendue, vide et
+//! `Partial`.
+
+use std::ops::RangeInclusive;
+
+use ma_core::{AlignRule, AlignStatus, Alignment, TrackUnits, Unit};
+use ma_store::{MAX_UNIT_TICKS, StoreError, TrackRow, Untimed};
+
+use crate::index::{Segment, TsIndex, VideoIndex};
+use crate::tracks::MARGIN_TICKS;
+
+/// Durée d'une image sans voisine publiée (25 images/s).
+const DEFAULT_DURATION: i64 = 3600;
+
+/// Échec d'une requête d'alignement.
+#[derive(Debug, thiserror::Error)]
+pub enum AlignError {
+    /// Le PID n'est pas une vidéo indexée.
+    #[error("vidéo inconnue")]
+    UnknownVideo,
+    /// L'image n'est pas (encore) publiée.
+    #[error("image non publiée")]
+    NotPublished,
+    /// La vidéo n'est la vidéo de référence d'aucun programme.
+    #[error("vidéo qui n'est pas la vidéo de référence de son programme")]
+    NotReferenceVideo,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Image publiée : rang de décodage, T et D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Frame {
+    decode_idx: u32,
+    time: i64,
+    duration: i64,
+}
+
+fn frame_of(v: &VideoIndex, pres: u32) -> Option<Frame> {
+    let pts = |p: u32| v.decode_idx_of(p).and_then(|d| v.entry(d)).map(|e| e.pts);
+    let decode_idx = v.decode_idx_of(pres)?;
+    let time = v.entry(decode_idx)?.pts;
+    let duration = pres
+        .checked_add(1)
+        .and_then(pts)
+        .map(|next| next.saturating_sub(time))
+        .or_else(|| {
+            pres.checked_sub(1)
+                .and_then(pts)
+                .map(|prev| time.saturating_sub(prev))
+        })
+        .unwrap_or(DEFAULT_DURATION);
+    Some(Frame {
+        decode_idx,
+        time,
+        duration,
+    })
+}
+
+/// Position dans `segs` du segment de l'image de rang de décodage `d`.
+fn segment_index(segs: &[Segment], d: u32) -> Option<usize> {
+    segs.partition_point(|s| s.first_decode_idx <= d)
+        .checked_sub(1)
+}
+
+/// C19 : près d'un changement de segment réellement présent, du côté où il existe.
+fn near_change(segs: &[Segment], i: usize, t: i64) -> bool {
+    let s = &segs[i];
+    (i > 0 && t.saturating_sub(s.lo) < MARGIN_TICKS)
+        || (i + 1 < segs.len() && s.hi.saturating_sub(t) < MARGIN_TICKS)
+}
+
+/// Ce que le statut d'une piste prend en compte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Facts {
+    complete: bool,
+    horizon: Option<i64>,
+    /// T + D.
+    end: i64,
+    /// Image près d'un changement de segment (C19).
+    near: bool,
+    /// `unaligned_count(pid, s−1..=s+1)` (calculé seulement près d'un changement).
+    unaligned_near: u32,
+    /// Unités sans instant ou non alignées qui peuvent tomber dans l'image.
+    untimed: Untimed,
+}
+
+/// Statut d'une piste (voir le module).
+fn status(f: &Facts) -> AlignStatus {
+    let reached = f
+        .horizon
+        .is_some_and(|h| h >= f.end.saturating_add(MAX_UNIT_TICKS));
+    if (!f.complete && !reached) || f.untimed.unplaced > 0 {
+        AlignStatus::Partial
+    } else if f.near && f.unaligned_near > 0 {
+        AlignStatus::NearDiscontinuity {
+            unaligned: f.unaligned_near,
+        }
+    } else if f.untimed.unaligned > 0 {
+        AlignStatus::NearDiscontinuity {
+            unaligned: f.untimed.unaligned,
+        }
+    } else {
+        AlignStatus::Complete
+    }
+}
+
+/// Segments voisins de `s` (bornes saturées).
+fn neighbours(s: u32) -> RangeInclusive<u32> {
+    s.saturating_sub(1)..=s.saturating_add(1)
+}
+
+impl TsIndex {
+    /// Unités de chaque autre piste du programme de la vidéo `video_pid` rattachées à son image
+    /// de rang de présentation `pres_idx`, avec leur statut (règle dans le module `align`).
+    ///
+    /// # Errors
+    /// `UnknownVideo` (PID qui n'est pas une vidéo indexée), `NotPublished`, `NotReferenceVideo`,
+    /// `Store` (lecture en base).
+    pub fn aligned(&self, video_pid: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
+        // Avancement, puis horizon, puis unités (voir le module).
+        let complete = self.progress().complete;
+        let frame = self
+            .with_video(video_pid, |v| frame_of(v, pres_idx))
+            .ok_or(AlignError::UnknownVideo)?
+            .ok_or(AlignError::NotPublished)?;
+        let program = self
+            .reference_program(video_pid)
+            .ok_or(AlignError::NotReferenceVideo)?;
+        let store = self.store();
+        let horizon = store.unit_horizon(program);
+        let segs = self.segments(video_pid);
+        let i = segment_index(&segs, frame.decode_idx).ok_or(AlignError::NotPublished)?;
+        let seg = segs[i].seg;
+        let near = near_change(&segs, i, frame.time);
+        let (t, end) = (frame.time, frame.time.saturating_add(frame.duration));
+        let captions = self
+            .au(video_pid, frame.decode_idx)?
+            .is_some_and(|a| a.captions);
+        let mut tracks = Vec::new();
+        for row in self.tracks()?.into_iter().filter(|r| r.program == program) {
+            let rule = row.kind.rule(row.unit);
+            let in_seg = |u: &Unit| u.seg == Some(seg);
+            let (units, from, to) = match rule {
+                AlignRule::Overlap => {
+                    let mut v = store.units_overlapping(row.pid, t, end)?;
+                    v.retain(in_seg);
+                    (v, t, end)
+                }
+                AlignRule::StartsIn => {
+                    let mut v = store.units_starting_in(row.pid, t, end)?;
+                    v.retain(in_seg);
+                    (v, t, end)
+                }
+                AlignRule::LastAtOrBefore => {
+                    let last = store.last_unit_at_or_before(row.pid, seg, t)?;
+                    let from = last
+                        .as_ref()
+                        .and_then(|u| u.time)
+                        .map_or(i64::MIN, |x| x.saturating_add(1));
+                    (last.into_iter().collect(), from, t.saturating_add(1))
+                }
+            };
+            let untimed = store.untimed_between(row.pid, from, to)?;
+            let unaligned_near = if near {
+                store.unaligned_count(row.pid, neighbours(seg))?
+            } else {
+                0
+            };
+            let facts = Facts {
+                complete,
+                horizon,
+                end,
+                near,
+                unaligned_near,
+                untimed,
+            };
+            tracks.push(track_units(&row, rule, status(&facts), units, untimed));
+        }
+        Ok(Alignment {
+            video_pid,
+            pres_idx,
+            time: t,
+            duration: frame.duration,
+            captions,
+            tracks,
+        })
+    }
+}
+
+fn track_units(
+    row: &TrackRow,
+    rule: AlignRule,
+    status: AlignStatus,
+    units: Vec<Unit>,
+    untimed: Untimed,
+) -> TrackUnits {
+    TrackUnits {
+        pid: row.pid,
+        kind: row.kind,
+        rule,
+        status,
+        units,
+        unplaced: untimed.unplaced,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(seg: u32, first_decode_idx: u32, lo: i64, hi: i64) -> Segment {
+        Segment {
+            seg,
+            first_decode_idx,
+            start_offset: 0,
+            anchor_raw33: 0,
+            anchor: lo,
+            lo,
+            hi,
+        }
+    }
+
+    fn facts() -> Facts {
+        Facts {
+            complete: false,
+            horizon: Some(1_000_000),
+            end: 500_000,
+            near: false,
+            unaligned_near: 0,
+            untimed: Untimed::default(),
+        }
+    }
+
+    #[test]
+    fn horizon_bound_with_its_neighbour() {
+        // Horizon exactement à T + D + MAX_UNIT_TICKS : atteint ; un tick dessous : partiel.
+        let f = Facts {
+            horizon: Some(500_000 + MAX_UNIT_TICKS),
+            ..facts()
+        };
+        assert_eq!(status(&f), AlignStatus::Complete);
+        let f = Facts {
+            horizon: Some(500_000 + MAX_UNIT_TICKS - 1),
+            ..facts()
+        };
+        assert_eq!(status(&f), AlignStatus::Partial);
+        // Sans horizon : partiel, sauf indexation complète.
+        let f = Facts {
+            horizon: None,
+            ..facts()
+        };
+        assert_eq!(status(&f), AlignStatus::Partial);
+        let f = Facts {
+            complete: true,
+            horizon: None,
+            ..facts()
+        };
+        assert_eq!(status(&f), AlignStatus::Complete);
+        // Fin d'image proche de i64::MAX : pas de débordement.
+        let f = Facts {
+            end: i64::MAX,
+            horizon: Some(i64::MAX),
+            ..facts()
+        };
+        assert_eq!(status(&f), AlignStatus::Complete);
+    }
+
+    #[test]
+    fn unplaced_units_are_never_complete() {
+        // C20 : une unité sans instant possible rend `Partial`, même index complet et près d'une
+        // discontinuité ; zéro : rien ne change.
+        let f = Facts {
+            complete: true,
+            near: true,
+            unaligned_near: 3,
+            untimed: Untimed {
+                unplaced: 1,
+                unaligned: 2,
+            },
+            ..facts()
+        };
+        assert_eq!(status(&f), AlignStatus::Partial);
+        let f = Facts {
+            untimed: Untimed {
+                unplaced: 0,
+                unaligned: 0,
+            },
+            complete: true,
+            ..facts()
+        };
+        assert_eq!(status(&f), AlignStatus::Complete);
+    }
+
+    #[test]
+    fn unaligned_units_make_a_near_discontinuity() {
+        let near = Facts {
+            complete: true,
+            near: true,
+            unaligned_near: 3,
+            ..facts()
+        };
+        assert_eq!(
+            status(&near),
+            AlignStatus::NearDiscontinuity { unaligned: 3 }
+        );
+        // Près d'un changement sans unité non alignée : complet.
+        let f = Facts {
+            unaligned_near: 0,
+            ..near
+        };
+        assert_eq!(status(&f), AlignStatus::Complete);
+        // Loin d'un changement, mais une unité non alignée peut tomber dans l'image.
+        let f = Facts {
+            near: false,
+            unaligned_near: 0,
+            untimed: Untimed {
+                unplaced: 0,
+                unaligned: 1,
+            },
+            ..near
+        };
+        assert_eq!(status(&f), AlignStatus::NearDiscontinuity { unaligned: 1 });
+    }
+
+    #[test]
+    fn near_change_bounds_with_their_neighbour() {
+        // C19 : seul le côté où un segment voisin existe compte.
+        let segs = [seg(0, 0, 90_000, 450_000), seg(1, 100, 453_600, 813_600)];
+        // Segment 0 : pas de précédent ; suivant : hi − T < MARGIN_TICKS.
+        assert!(!near_change(&segs, 0, 90_000));
+        assert!(!near_change(&segs, 0, 450_000 - MARGIN_TICKS));
+        assert!(near_change(&segs, 0, 450_000 - MARGIN_TICKS + 1));
+        // Segment 1 : pas de suivant ; précédent : T − lo < MARGIN_TICKS.
+        assert!(near_change(&segs, 1, 453_600 + MARGIN_TICKS - 1));
+        assert!(!near_change(&segs, 1, 453_600 + MARGIN_TICKS));
+        assert!(!near_change(&segs, 1, 813_600));
+        // Un seul segment : jamais près d'un changement (début et fin du fichier).
+        assert!(!near_change(&segs[..1], 0, 450_000));
+        // Instants extrêmes : saturés.
+        assert!(near_change(&segs, 1, i64::MIN));
+        assert!(near_change(&segs, 0, i64::MAX));
+    }
+
+    #[test]
+    fn segment_of_a_frame_and_neighbours() {
+        let segs = [seg(0, 0, 0, 10), seg(1, 100, 20, 30), seg(2, 250, 40, 50)];
+        assert_eq!(segment_index(&segs, 0), Some(0));
+        assert_eq!(segment_index(&segs, 99), Some(0));
+        assert_eq!(segment_index(&segs, 100), Some(1));
+        assert_eq!(segment_index(&segs, 249), Some(1));
+        assert_eq!(segment_index(&segs, 250), Some(2));
+        assert_eq!(segment_index(&segs, u32::MAX), Some(2));
+        assert_eq!(segment_index(&segs[1..], 99), None);
+        assert_eq!(segment_index(&[], 0), None);
+        assert_eq!(neighbours(0), 0..=1);
+        assert_eq!(neighbours(5), 4..=6);
+        assert_eq!(neighbours(u32::MAX), u32::MAX - 1..=u32::MAX);
+    }
+}

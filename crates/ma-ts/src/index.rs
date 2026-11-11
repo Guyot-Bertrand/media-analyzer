@@ -721,6 +721,15 @@ impl TsIndex {
             .map(|r| r.1)
     }
 
+    /// Programme dont `video` est la vidéo de référence (le 1er, si plusieurs la partagent).
+    pub(crate) fn reference_program(&self, video: u16) -> Option<u16> {
+        self.read()
+            .references
+            .iter()
+            .find(|r| r.1 == video)
+            .map(|r| r.0)
+    }
+
     /// Plus longue file d'unités en attente de résolution observée sur un programme (au plus
     /// [`crate::MAX_PENDING_UNITS`]) ; diagnostic de la mémoire bornée.
     #[must_use]
