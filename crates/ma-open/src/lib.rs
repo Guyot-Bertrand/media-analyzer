@@ -1,5 +1,11 @@
-//! Ouverture d'un fichier média, hors de tout conteneur supposé.
+//! Ouverture d'un média, hors de tout conteneur supposé.
 //!
+//! - Registre de formats ([`Registry`], spec M2b §3.3) : détection par le contenu, lecteurs
+//!   ([`FormatReader`]) qui rendent un [`MediaFile`] ; ressources désignées par une
+//!   [`Location`] et ouvertes par un [`Resolver`] (rien ne suppose un fichier local unique ni du
+//!   TS : M8 y ajoute HLS, DASH, fMP4, MP4/MOV sans refonte). Erreurs d'ouverture identifiées
+//!   par une clé Fluent ([`OpenError::message_id`], STRUCT.OPEN.04).
+//! - Lecteurs du MVP : TS ([`TsReader`], sur `ma_ts::TsFile`) et ES bruts ([`EsReader`]).
 //! - [`EsFile`] : flux élémentaire vidéo brut (H.264, HEVC, MPEG-2 sans conteneur,
 //!   STRUCT.OPEN.03, détecté par `ma_es::detect_es`) indexé sur sa base de travail ; sa source
 //!   ([`EsAuSource`]) est en **ordre de décodage, sans horodatage** (`PtsOrder::Decode`,
@@ -7,6 +13,16 @@
 //! - Les erreurs d'indexation sont celles de `ma-ts` ([`IndexError`], réexportée).
 
 mod es_file;
+mod messages;
+mod readers;
+mod registry;
 
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
-pub use ma_ts::IndexError;
+pub use ma_io::PROBE_BYTES;
+pub use ma_ts::{AlignError, IndexError};
+pub use messages::MESSAGES;
+pub use readers::{EsReader, TsReader};
+pub use registry::{
+    FormatKind, FormatReader, FsResolver, Input, Location, MediaFile, OpenError, Registry,
+    Resolver, RootKind, VideoTrack,
+};

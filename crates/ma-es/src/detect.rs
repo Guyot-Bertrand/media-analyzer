@@ -22,26 +22,6 @@ const H264_MAX_SPS_ID: u32 = 31;
 /// Octets d'un SPS H.264 lus au plus (`profile_idc` … `seq_parameter_set_id`, échappement compris).
 const H264_SPS_PREFIX: usize = 16;
 
-/// Périodes des paquets TS (188, 192, 204, 208 octets).
-const TS_PERIODS: [usize; 4] = [188, 192, 204, 208];
-/// Octets de synchronisation consécutifs à la période d'un paquet TS (règle de
-/// `ma_ts::detect_format`, que `ma-es` ne peut pas appeler : `ma-ts` dépend de `ma-es`).
-const TS_SYNC_RUN: usize = 5;
-/// Fenêtre de recherche du 1er octet de synchronisation.
-const TS_WINDOW: usize = 64 * 1024;
-
-/// Tête d'un transport stream (même règle que `ma_ts::detect_format`) : ses paquets portent des
-/// NAL entiers, qui ne font pas pour autant un ES brut.
-fn looks_like_ts(head: &[u8]) -> bool {
-    let last = head.len().min(TS_WINDOW + 1);
-    (0..last).any(|off| {
-        head[off] == 0x47
-            && TS_PERIODS
-                .iter()
-                .any(|p| (1..TS_SYNC_RUN).all(|k| head.get(off + k * p) == Some(&0x47)))
-    })
-}
-
 /// Positions des premiers octets qui suivent chaque `00 00 01` de `data`.
 fn units(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let mut i = 0;
@@ -151,16 +131,18 @@ fn is_mpeg2(data: &[u8]) -> bool {
     })
 }
 
-/// Codec d'un flux élémentaire vidéo brut d'après sa tête (STRUCT.OPEN.03), à appeler après
-/// l'échec de la détection TS : une tête de transport stream (octets 0x47 à la période d'un
-/// paquet, règle de `ma_ts::detect_format`) ou un flux de programme (`00 00 01 BA` ou `BB`) ⇒
-/// `None`. Un code de début suivi d'un octet ≥ 0x80 écarte H.264 et HEVC (`forbidden_zero_bit`) :
+/// Codec d'un flux élémentaire vidéo brut d'après sa tête (STRUCT.OPEN.03), à appeler **après
+/// l'échec de la détection TS** : les paquets d'un transport stream portent des NAL entiers, qui
+/// ne font pas pour autant un ES brut. Cette garde n'est pas refaite ici (une seule règle de
+/// synchronisation TS, `ma_ts::detect_format`, que `ma-es` ne peut pas appeler : `ma-ts` dépend
+/// de `ma-es`) ; le lecteur d'ES bruts de `ma-open` l'applique avant cette fonction. Un flux de
+/// programme (`00 00 01 BA` ou `BB`) ⇒ `None`. Un code de début suivi d'un octet ≥ 0x80 écarte H.264 et HEVC (`forbidden_zero_bit`) :
 /// seul MPEG-2 reste possible. Sinon HEVC (VPS, SPS et PPS d'en-tête valide), puis H.264 (SPS
 /// plausible puis PPS, `nal_ref_idc` non nul), puis MPEG-2 (`sequence_header` plausible) : le
 /// premier qui convient est rendu.
 #[must_use]
 pub fn detect_es(head: &[u8]) -> Option<Codec> {
-    if looks_like_ts(head) || is_program_stream(head) {
+    if is_program_stream(head) {
         None
     } else if has_forbidden_nal_header(head) {
         is_mpeg2(head).then_some(Codec::Mpeg2)
@@ -256,19 +238,5 @@ mod tests {
         // Code de début sans octet d'en-tête après lui.
         assert_eq!(detect_es(&[0, 0, 1]), None);
         assert!(!is_hevc(&[0, 0, 1, 0x40]));
-    }
-
-    #[test]
-    fn transport_stream_heads_are_not_raw_es() {
-        for period in TS_PERIODS {
-            let mut ts = vec![0u8; 6 * period + 7];
-            for k in 0..TS_SYNC_RUN {
-                ts[3 + k * period] = 0x47;
-            }
-            assert!(looks_like_ts(&ts), "{period}");
-            // Quatre octets de synchronisation seulement : pas un TS.
-            ts[3 + (TS_SYNC_RUN - 1) * period] = 0;
-            assert!(!looks_like_ts(&ts), "{period}");
-        }
     }
 }

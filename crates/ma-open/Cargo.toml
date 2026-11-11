@@ -1,6 +1,6 @@
 [package]
 name = "ma-open"
-description = "Ouverture d'un fichier média : flux élémentaires bruts (EsFile, navigation en ordre de décodage), puis registre de formats"
+description = "Ouverture d'un média : registre de formats détectés par le contenu (TS, flux élémentaires bruts), erreurs d'ouverture identifiées"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -15,9 +15,11 @@ ma-es = { path = "../ma-es" }
 ma-io = { path = "../ma-io" }
 ma-store = { path = "../ma-store" }
 ma-ts = { path = "../ma-ts" }
+thiserror = "2"
 
 [dev-dependencies]
 ma-bits = { path = "../ma-bits", features = ["writer"] }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
+ma-ts = { path = "../ma-ts", features = ["testutil"] }
 tempfile = "3"

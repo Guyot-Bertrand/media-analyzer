@@ -32,3 +32,15 @@ ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame i
 # Espace de travail (ma-store)
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
 store-workdir-unsafe = Dossier de travail de repli refusé : { $dir } n'est pas privé (motif : { $reason }).
+
+# Ouverture d'un fichier (ma-open)
+open-empty = Le fichier est vide : aucun contenu à analyser.
+open-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
+open-unrecognized = Format non reconnu : ce n'est ni un flux de transport MPEG-2 ni un flux élémentaire vidéo pris en charge.
+open-no-video = Aucun flux vidéo dans ce fichier.
+open-io = Le fichier n'a pas pu être lu (absent, illisible ou modifié pendant la lecture).
+open-workspace = La base de travail n'a pas pu être créée dans le dossier de travail.
+open-abandoned = Ouverture abandonnée : le fichier a été fermé.
+
+# Index d'un flux élémentaire brut (ma-open)
+es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.

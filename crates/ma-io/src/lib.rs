@@ -1,7 +1,9 @@
 //! Entrées/sorties du moteur : lectures positionnelles (jamais de `mmap`), cache de blocs
-//! alignés avec lecture anticipée, détection de fichier tronqué ou modifié.
+//! alignés avec lecture anticipée, détection de fichier tronqué ou modifié ; lecture de la tête
+//! d'une ressource pour la détection de son format ([`read_head`], seule règle du moteur).
 
 mod cache;
+mod head;
 mod locality;
 mod source;
 #[cfg(any(test, feature = "testing"))]
@@ -10,6 +12,7 @@ pub mod testing;
 use std::io;
 
 pub use cache::{BlockCache, CacheConfig, IoStats};
+pub use head::{HeadError, PROBE_BYTES, read_head};
 pub use locality::{Locality, fs_locality, path_locality};
 pub use source::{FileIdentity, FileSource};
 

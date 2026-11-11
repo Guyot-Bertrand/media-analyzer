@@ -1,0 +1,327 @@
+//! Lecteurs du MVP : TS ([`TsReader`], sur `ma_ts::TsFile`) et ES bruts ([`EsReader`], sur
+//! [`EsFile`]), et leurs [`MediaFile`].
+//!
+//! La base reçue par `open` appartient au média : [`MediaFile::close`] annule l'indexation sans
+//! l'attendre et la supprime ; sinon elle disparaît avec la dernière référence à la base
+//! (`Drop` de `Store`), le média et ses sources lâchés.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ma_core::{Alignment, AuSource, Progress};
+use ma_es::detect_es;
+use ma_store::Store;
+use ma_ts::{AlignError, IndexError, TsFile, detect_format};
+
+use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
+use crate::registry::{FormatKind, FormatReader, Input, MediaFile, OpenError, VideoTrack};
+
+/// Erreur d'indexation vue par l'ouverture (`Cancelled` : seule `close` annule).
+fn index_error(e: IndexError) -> OpenError {
+    match e {
+        IndexError::Io(e) => OpenError::Io(e),
+        IndexError::Cancelled => OpenError::Abandoned,
+        IndexError::Store(e) => e.into(),
+    }
+}
+
+// ------------------------------------------------------------------ TS
+
+/// Lecteur des flux de transport MPEG-2 (paquets de 188, 192, 204 et 208 octets).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TsReader;
+
+impl FormatReader for TsReader {
+    fn name(&self) -> &'static str {
+        "ts"
+    }
+
+    fn detect(&self, head: &[u8]) -> Option<FormatKind> {
+        detect_format(head).map(|(format, start)| FormatKind::Ts {
+            format,
+            start: start as u64,
+        })
+    }
+
+    fn open(
+        &self,
+        input: Input,
+        kind: FormatKind,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let FormatKind::Ts { format, start } = kind else {
+            return Err(OpenError::Unrecognized);
+        };
+        Ok(Box::new(TsMedia {
+            file: TsFile::start(input.file, format, start, store),
+            kind,
+            closed: AtomicBool::new(false),
+        }))
+    }
+}
+
+/// Fichier TS ouvert (voir la documentation du module).
+struct TsMedia {
+    file: TsFile,
+    kind: FormatKind,
+    closed: AtomicBool,
+}
+
+impl TsMedia {
+    fn error(&self, e: ma_ts::OpenError) -> OpenError {
+        if self.closed.load(Ordering::SeqCst) {
+            return OpenError::Abandoned;
+        }
+        match e {
+            ma_ts::OpenError::Empty => OpenError::Empty,
+            ma_ts::OpenError::AccessDenied => OpenError::AccessDenied,
+            ma_ts::OpenError::NotTs => OpenError::Unrecognized,
+            ma_ts::OpenError::NoVideo => OpenError::NoVideo,
+            ma_ts::OpenError::Io(e) => OpenError::Io(e),
+            ma_ts::OpenError::Store(e) => e.into(),
+        }
+    }
+}
+
+impl MediaFile for TsMedia {
+    fn format(&self) -> FormatKind {
+        self.kind
+    }
+
+    fn videos(&self) -> Vec<VideoTrack> {
+        let index = self.file.index();
+        let structure = index.structure();
+        index
+            .videos()
+            .into_iter()
+            .map(|(pid, codec)| VideoTrack {
+                id: pid,
+                codec,
+                program: structure
+                    .programs
+                    .iter()
+                    .find(|p| p.streams.iter().any(|s| s.pid == pid))
+                    .map(|p| p.number),
+            })
+            .collect()
+    }
+
+    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>> {
+        self.file
+            .source(video)
+            .map(|s| Arc::new(s) as Arc<dyn AuSource>)
+    }
+
+    fn progress(&self) -> Progress {
+        self.file.index().progress()
+    }
+
+    fn wait_first_frame(&self) -> Result<u16, OpenError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(OpenError::Abandoned);
+        }
+        self.file.wait_first_frame().map_err(|e| self.error(e))
+    }
+
+    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
+        self.file.index().aligned(video, pres_idx)
+    }
+
+    fn store(&self) -> &Arc<Store> {
+        self.file.index().store()
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.file.cancel();
+        self.store().discard();
+    }
+}
+
+// ------------------------------------------------------------------ ES bruts
+
+/// Lecteur des flux élémentaires vidéo bruts (H.264, HEVC, MPEG-2, STRUCT.OPEN.03). Une tête
+/// qui est celle d'un TS n'en est jamais un, même si ce lecteur est essayé avant [`TsReader`] :
+/// la règle de synchronisation TS (`ma_ts::detect_format`, seule du moteur, sur toute la tête)
+/// est appliquée avant `ma_es::detect_es`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EsReader;
+
+impl FormatReader for EsReader {
+    fn name(&self) -> &'static str {
+        "raw-es"
+    }
+
+    fn detect(&self, head: &[u8]) -> Option<FormatKind> {
+        if detect_format(head).is_some() {
+            return None;
+        }
+        detect_es(head).map(FormatKind::RawEs)
+    }
+
+    fn open(
+        &self,
+        input: Input,
+        kind: FormatKind,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let FormatKind::RawEs(codec) = kind else {
+            return Err(OpenError::Unrecognized);
+        };
+        Ok(Box::new(EsMedia {
+            file: EsFile::start(input.file, codec, store),
+            closed: AtomicBool::new(false),
+        }))
+    }
+}
+
+/// ES brut ouvert : une piste vidéo, [`ES_TRACK`], sans programme ni autre piste.
+struct EsMedia {
+    file: EsFile,
+    closed: AtomicBool,
+}
+
+impl MediaFile for EsMedia {
+    fn format(&self) -> FormatKind {
+        FormatKind::RawEs(self.file.codec())
+    }
+
+    fn videos(&self) -> Vec<VideoTrack> {
+        vec![VideoTrack {
+            id: ES_TRACK,
+            codec: self.file.codec(),
+            program: None,
+        }]
+    }
+
+    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>> {
+        (video == ES_TRACK).then(|| Arc::new(self.file.source()) as Arc<dyn AuSource>)
+    }
+
+    fn progress(&self) -> Progress {
+        self.file.progress()
+    }
+
+    /// `Ok(0)` d'[`EsFile::wait_first_frame`] (indexation complète sans image) ⇒ `NoVideo`.
+    fn wait_first_frame(&self) -> Result<u16, OpenError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(OpenError::Abandoned);
+        }
+        match self.file.wait_first_frame() {
+            Ok(0) => Err(OpenError::NoVideo),
+            Ok(_) => Ok(ES_TRACK),
+            Err(_) if self.closed.load(Ordering::SeqCst) => Err(OpenError::Abandoned),
+            Err(e) => Err(index_error(e)),
+        }
+    }
+
+    /// Aucune autre piste : `tracks` est vide. `time` est la clé interne de l'image
+    /// (`decode_idx × ES_PTS_STEP`, jamais un horodatage : spec M2b §10.2) et `duration` son pas.
+    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
+        if video != ES_TRACK {
+            return Err(AlignError::UnknownVideo);
+        }
+        let index = self.file.index();
+        let decode_idx = index
+            .decode_idx_of(pres_idx)
+            .ok_or(AlignError::NotPublished)?;
+        let entry = index.entry(decode_idx).ok_or(AlignError::NotPublished)?;
+        let au = index.au(decode_idx)?.ok_or(AlignError::NotPublished)?;
+        Ok(Alignment {
+            video_pid: ES_TRACK,
+            pres_idx,
+            time: entry.pts,
+            duration: ES_PTS_STEP,
+            captions: au.captions,
+            tracks: Vec::new(),
+        })
+    }
+
+    fn store(&self) -> &Arc<Store> {
+        self.file.store()
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.file.cancel();
+        self.file.store().discard();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ma_core::Codec;
+    use ma_io::IoError;
+    use ma_store::StoreError;
+
+    #[test]
+    fn index_errors_map_to_open_errors() {
+        assert!(matches!(
+            index_error(IndexError::Cancelled),
+            OpenError::Abandoned
+        ));
+        assert!(matches!(
+            index_error(IndexError::Store(StoreError::Discarded)),
+            OpenError::Abandoned
+        ));
+        assert!(matches!(
+            index_error(IndexError::Store(StoreError::WriterStopped)),
+            OpenError::Workspace(StoreError::WriterStopped)
+        ));
+        assert!(matches!(
+            index_error(IndexError::Io(IoError::Modified)),
+            OpenError::Io(IoError::Modified)
+        ));
+    }
+
+    /// Indexation complète sans aucune image (`EsFile::wait_first_frame` ⇒ `Ok(0)`) : `NoVideo`.
+    /// Le registre n'y mène pas en pratique (une tête reconnue porte au moins une AU, même faite
+    /// de seuls jeux de paramètres) : l'adaptateur est vérifié sur un index vide.
+    #[test]
+    fn raw_es_without_pictures_is_no_video() {
+        let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vide.h264");
+        std::fs::write(&path, [0xFFu8; 4096]).unwrap();
+        let media = EsMedia {
+            file: EsFile::start(
+                ma_io::FileSource::open(&path).unwrap(),
+                Codec::H264,
+                ws.create_store(ma_store::StoreOptions::default()).unwrap(),
+            ),
+            closed: AtomicBool::new(false),
+        };
+        assert!(matches!(media.wait_first_frame(), Err(OpenError::NoVideo)));
+        assert!(matches!(
+            media.alignment(ES_TRACK, 0),
+            Err(AlignError::NotPublished)
+        ));
+        media.close();
+        assert!(media.store().is_discarded());
+    }
+
+    #[test]
+    fn readers_refuse_a_kind_that_is_not_theirs() {
+        let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.bin");
+        std::fs::write(&path, [1u8; 16]).unwrap();
+        let input = || {
+            Input::open(
+                crate::Location::File(path.clone()),
+                Arc::new(crate::FsResolver),
+            )
+            .unwrap()
+        };
+        let store = || ws.create_store(ma_store::StoreOptions::default()).unwrap();
+        assert!(matches!(
+            TsReader.open(input(), FormatKind::RawEs(Codec::H264), store()),
+            Err(OpenError::Unrecognized)
+        ));
+        assert!(matches!(
+            EsReader.open(input(), FormatKind::Other("x"), store()),
+            Err(OpenError::Unrecognized)
+        ));
+    }
+}
