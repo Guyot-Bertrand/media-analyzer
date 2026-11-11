@@ -94,6 +94,13 @@ impl SectionAssembler {
         }
     }
 
+    /// Offset du paquet où commence la section en cours d'assemblage (`None` hors section : rien
+    /// en cours, section émise ou abandonnée).
+    #[must_use]
+    pub fn pending_start(&self) -> Option<u64> {
+        (!self.buf.is_empty()).then_some(self.start_offset)
+    }
+
     fn message(&self, def: &'static ma_core::MsgDef, offset: u64) -> Message {
         Message::new(def, Severity::Warning, Family::Transport, SUB_FAMILY)
             .at(offset)
@@ -278,6 +285,34 @@ mod tests {
             asm.push(&sp, &mut out, &mut sink);
         }
         (out, sink)
+    }
+
+    #[test]
+    fn pending_start_follows_the_section_in_progress() {
+        // Section de 500 octets sur 3 paquets (offsets 0, 188, 376), puis une autre dont le 2e
+        // paquet manque (compteur qui saute) : abandonnée.
+        let mut body = vec![0xFC, 0x31, 0xF1];
+        body.resize(500, 0x42);
+        let mut packets = psi_packets(0x1F4, &body, 0);
+        let mut broken = psi_packets(0x1F4, &body, 3);
+        broken.remove(1);
+        packets.extend(broken);
+        let mut asm = SectionAssembler::new(0x1F4);
+        let (mut out, mut sink) = (Vec::new(), VecSink::default());
+        let mut pending = Vec::new();
+        for (i, raw) in packets.iter().enumerate() {
+            let sp = ScannedPacket {
+                offset: i as u64 * 188,
+                index: i as u64,
+                packet: parse_packet(raw).unwrap(),
+            };
+            asm.push(&sp, &mut out, &mut sink);
+            pending.push(asm.pending_start());
+        }
+        assert_eq!(pending, [Some(0), Some(0), None, Some(564), None]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(ids(&sink), ["ts-psi-incomplete"]);
+        assert_eq!(SectionAssembler::new(1).pending_start(), None);
     }
 
     fn ids(sink: &VecSink) -> Vec<&'static str> {
