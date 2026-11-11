@@ -15,12 +15,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use ma_core::{AlignRule, AlignStatus, Alignment, TimeKind, TrackUnits, Unit, VecSink};
+use ma_bits::BitWriter;
+use ma_core::{AlignRule, AlignStatus, Alignment, Pcr, TimeKind, TrackUnits, Unit, VecSink};
 use ma_io::ReadAt;
-use ma_io::testing::{MemSource, TruncatingSource};
+use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_store::{MAX_UNIT_TICKS, StoreOptions, Workspace};
 use ma_testkit::{ProbeStreamPacket, corpus_file, ffprobe_stream_packets};
-use ma_ts::testutil::{NewPes, pat, pes_bytes, pes_packets, pmt, psi_packets, rewrite_video_pes};
+use ma_ts::testutil::{
+    AfSpec, NewPes, packet, pat, pes_bytes, pes_packets, pmt, psi_packets, rewrite_video_pes,
+};
 use ma_ts::{
     AlignError, IndexOptions, MARGIN_TICKS, PacketFormat, Segment, TsFile, TsIndex, detect_format,
     index, probe,
@@ -335,19 +338,30 @@ fn alignment_is_partial_until_horizon() {
     let idx = Arc::clone(ts.index());
     let last = published(&idx, video) - 1;
     let early = idx.aligned(video, last).unwrap();
+    // Lus juste après la requête : l'horizon ne recule jamais et `complete` ne redevient jamais
+    // faux ; s'il est encore sous la fin de l'image, il l'était pendant la requête.
+    let horizon = idx.store().unit_horizon(1);
+    let complete = idx.progress().complete;
     assert!(!early.tracks.is_empty(), "pistes en mémoire (C18)");
-    assert!(
-        early
-            .tracks
-            .iter()
-            .any(|t| t.status == AlignStatus::Partial),
-        "{early:?}"
-    );
+    let end = early.time + early.duration + MAX_UNIT_TICKS;
+    if !complete && horizon.is_none_or(|h| h < end) {
+        for t in &early.tracks {
+            assert_eq!(t.status, AlignStatus::Partial, "{t:?}");
+        }
+    }
     ts.join().unwrap();
     let after = idx.aligned(video, last).unwrap();
     assert_eq!(after.tracks.len(), 7);
     for t in &after.tracks {
         assert_eq!(t.status, AlignStatus::Complete, "{t:?}");
+    }
+    // Une piste déjà `Complete` pendant l'indexation rendait les unités de l'index complet.
+    for t in early
+        .tracks
+        .iter()
+        .filter(|t| t.status == AlignStatus::Complete)
+    {
+        assert_eq!(t.units, track(&after, t.pid).units, "{:#x}", t.pid);
     }
     assert_eq!((after.time, after.duration), (early.time, early.duration));
 }
@@ -393,10 +407,13 @@ fn alignment_across_pts_wrap() {
 /// SEI H.264 `user_data_registered_itu_t_t35` « GA94 » de type 3 (CEA-708), NAL complet avec
 /// son code de début.
 fn ga94_sei() -> Vec<u8> {
+    // En-tête T.35 (8 octets), `cc_data` : drapeaux et 2 paires, `em_data`, 2 × 3 octets, puis
+    // `marker_bits` 0xFF (ATSC A/53) : 17 octets.
     let payload = [
         0xB5, 0x00, 0x31, b'G', b'A', b'9', b'4', 0x03, 0x42, 0xFF, 0xFC, 0x80, 0x80, 0xFC, 0x80,
-        0x80,
+        0x80, 0xFF,
     ];
+    assert_eq!(payload.len(), 17);
     let mut v = vec![0, 0, 0, 1, 0x06, 4, payload.len() as u8];
     v.extend(payload);
     v.push(0x80);
@@ -473,6 +490,39 @@ fn two_videos() -> Vec<u8> {
         }
     }
     packets.iter().flatten().copied().collect()
+}
+
+/// Programme d'une seule image H.264 (1re AU de `ts_tracks`) et d'une piste SCTE-35 sans unité.
+fn single_frame() -> Vec<u8> {
+    let original = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let mut first = None;
+    let _ = rewrite_video_pes(&original, 0x100, |pes| {
+        first = pes.first().map(|p| (p.pts, p.dts, p.payload.clone()));
+        pes
+    });
+    let (pts, dts, payload) = first.unwrap();
+    let mut packets: Vec<[u8; 188]> = Vec::new();
+    packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
+    packets.extend(psi_packets(
+        PMT_PID,
+        &pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[]), (0x86, 0x1F4, &[])]),
+        0,
+    ));
+    packets.extend(pes_packets(0x100, 0, &pes_bytes(pts, dts, &payload), 184));
+    packets.iter().flatten().copied().collect()
+}
+
+/// Une seule image publiée : ni suivante ni précédente, D = 3600 (`DEFAULT_DURATION`).
+#[test]
+fn single_frame_has_the_default_duration() {
+    let idx = index_bytes(single_frame());
+    assert_eq!(published(&idx, 0x100), 1);
+    let al = idx.aligned(0x100, 0).unwrap();
+    assert_eq!(al.time, index_pts(&idx, 0x100, 0).unwrap());
+    assert_eq!(al.duration, 3600);
+    assert_eq!(al.tracks.len(), 1);
+    assert_eq!(al.tracks[0].status, AlignStatus::Complete);
+    assert!(al.tracks[0].units.is_empty(), "{al:?}");
 }
 
 #[test]
@@ -563,12 +613,15 @@ fn unplaced_frames_make_the_image_partial() {
     assert!(partial > 0 && complete > 0, "{partial} {complete}");
 }
 
-/// Indexation arrêtée (erreur de lecture aux trois quarts du fichier) : c'est terminal, l'index n'est
+/// Indexation arrêtée (erreur de lecture aux trois quarts d'un flux de 60 s) : c'est terminal, l'index n'est
 /// jamais `complete` et l'horizon reste figé ; au-delà de l'horizon, toute piste est `Partial`.
 #[test]
 fn stopped_indexing_stays_partial() {
-    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
-    // Aux trois quarts : le 1er GOP est publié, pas le reste.
+    // 60 s (sur `ts_tracks`, 4 s, l'horizon reste sous la 1re image jusqu'à la fin : les unités
+    // en attente le tiennent à plus de 4 s sous `hi`, rien ne serait `Complete` à comparer).
+    let data = delayed_video_with_sections(1500);
+    let full = index_bytes(data.clone());
+    // Aux trois quarts : l'indexation s'arrête sur une erreur de lecture.
     let cut = data.len() as u64 * 3 / 4;
     let src = TruncatingSource::new(MemSource::new(data), cut);
     let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
@@ -598,4 +651,223 @@ fn stopped_indexing_stays_partial() {
     assert!(partial > 0);
     let last = out.aligned(0x100, n - 1).unwrap();
     assert!(last.tracks.iter().all(|t| t.status == AlignStatus::Partial));
+    // Sous l'horizon figé, une piste `Complete` rend les unités de l'index complet du fichier.
+    let mut complete = 0;
+    for pres in 0..n {
+        let al = out.aligned(0x100, pres).unwrap();
+        let fin = full.aligned(0x100, pres).unwrap();
+        assert_eq!((al.time, al.duration), (fin.time, fin.duration));
+        for t in al
+            .tracks
+            .iter()
+            .filter(|t| t.status == AlignStatus::Complete)
+        {
+            assert_eq!(
+                t.units,
+                track(&fin, t.pid).units,
+                "image {pres} {:#x}",
+                t.pid
+            );
+            complete += 1;
+        }
+    }
+    assert!(complete > 0, "aucune piste complète sous l'horizon figé");
+}
+
+/// Important 1 (T9, tour 1) : `ts_tracks` sans ses PID audio (sous-titres, Teletext, SCTE-35 et
+/// sections seulement : aucune traîne audio ne borne l'horizon), indexé pas à pas. À chaque
+/// observation pendant l'indexation, toute piste `Complete` d'une image rend exactement les
+/// unités de l'index complet : une section ou un PES encore à lire n'est jamais oublié.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn sparse_tracks_are_never_complete_too_early() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let data: Vec<u8> = data
+        .chunks(188)
+        .filter(|p| !AUDIO.contains(&pid(p)))
+        .flatten()
+        .copied()
+        .collect();
+    let src = LatencySource::new(MemSource::new(data), Duration::from_millis(3));
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let opts = IndexOptions {
+        chunk_size: 16 << 10,
+        publish_every: Duration::ZERO,
+    };
+    let mut seen: Vec<(u32, TrackUnits)> = Vec::new();
+    let mut passes = 0;
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| {
+            let mut sink = VecSink::default();
+            index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false))
+        });
+        while !h.is_finished() {
+            let n = out
+                .with_video(0x100, ma_ts::VideoIndex::published)
+                .unwrap_or(0);
+            if out.progress().complete {
+                break;
+            }
+            for pres in 0..n {
+                let al = out.aligned(0x100, pres).unwrap();
+                seen.extend(
+                    al.tracks
+                        .into_iter()
+                        .filter(|t| t.status == AlignStatus::Complete)
+                        .map(|t| (pres, t)),
+                );
+            }
+            passes += 1;
+        }
+        h.join().unwrap().unwrap();
+    });
+    assert!(out.progress().complete);
+    assert!(passes > 1, "{passes}");
+    assert!(
+        seen.iter().any(|(_, t)| !t.units.is_empty()),
+        "aucune piste complète non vide pendant l'indexation"
+    );
+    for (pres, t) in &seen {
+        let fin = out.aligned(0x100, *pres).unwrap();
+        assert_eq!(
+            &t.units,
+            &track(&fin, t.pid).units,
+            "image {pres} {:#x}",
+            t.pid
+        );
+    }
+}
+
+// ------------------------------------------------------------------ flux synthétique à délai vidéo
+
+const SH: [u8; 9] = [0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+const SEQ_EXT: [u8; 7] = [0xB5, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00];
+const SLICE: [u8; 4] = [0x01, 0x2B, 0x7E, 0x7F];
+
+fn start_code(bytes: &[u8]) -> Vec<u8> {
+    let mut v = vec![0, 0, 1];
+    v.extend_from_slice(bytes);
+    v
+}
+
+/// AU MPEG-2 intra avec en-tête de séquence et GOP fermé (chaque image est un RAP).
+fn mpeg2_intra() -> Vec<u8> {
+    let mut v = Vec::new();
+    let mut w = BitWriter::new();
+    w.u(25, 0x0800);
+    w.u(1, 1);
+    w.u(1, 0);
+    w.u(5, 0);
+    let mut gop = vec![0xB8];
+    gop.extend(w.finish());
+    v.extend(start_code(&SH));
+    v.extend(start_code(&SEQ_EXT));
+    v.extend(start_code(&gop));
+    let mut w = BitWriter::new();
+    w.u(10, 5);
+    w.u(3, 1);
+    w.u(16, 0xFFFF);
+    let mut pic = vec![0x00];
+    pic.extend(w.finish());
+    v.extend(start_code(&pic));
+    let mut w = BitWriter::new();
+    w.u(4, 8);
+    w.u(16, 0xFFFF);
+    w.u(2, 0);
+    w.u(2, 3);
+    w.u(8, 0x80);
+    let mut pce = vec![0xB5];
+    pce.extend(w.finish());
+    v.extend(start_code(&pce));
+    v.extend(start_code(&SLICE));
+    v.extend([0x55; 600]);
+    v
+}
+
+/// Vidéo MPEG-2 toute intra (0x100) dont le PTS a 2 s d'avance sur le PCR, et une section
+/// SCTE-35 (0x1F4) toutes les 4 s : une section encore à lire arrive 2 s avant le PTS de la
+/// vidéo lue au même moment, donc sous `hi` du préfixe publié, et la file est vide entre deux
+/// sections (rien d'autre ne borne l'horizon).
+fn delayed_video_with_sections(frames: u64) -> Vec<u8> {
+    const SCTE: u16 = 0x1F4;
+    let mut packets: Vec<[u8; 188]> = Vec::new();
+    packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
+    packets.extend(psi_packets(
+        PMT_PID,
+        &pmt(1, 0, 0x100, &[], &[(0x02, 0x100, &[]), (0x86, SCTE, &[])]),
+        0,
+    ));
+    let (mut cc_v, mut cc_s) = (0u8, 0u8);
+    let au = mpeg2_intra();
+    for i in 0..frames {
+        let base = 90_000 + i * 3600;
+        let af = AfSpec {
+            discontinuity: false,
+            random_access: false,
+            pcr: Some(Pcr { base, ext: 0 }),
+        };
+        packets.push(packet(0x100, false, cc_v, Some(af), &[]));
+        let pkts = pes_packets(
+            0x100,
+            cc_v,
+            &pes_bytes(Some(base + 180_000), None, &au),
+            184,
+        );
+        cc_v = cc_v.wrapping_add(pkts.len() as u8) & 0x0F;
+        packets.extend(pkts);
+        if i % 100 == 2 {
+            let section = [
+                0xFC, 0x30, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ];
+            let pkts = psi_packets(SCTE, &section, cc_s);
+            cc_s = cc_s.wrapping_add(pkts.len() as u8) & 0x0F;
+            packets.extend(pkts);
+        }
+    }
+    packets.iter().flatten().copied().collect()
+}
+
+/// Important 1 (T9, tour 1), cas qui ouvre la fenêtre : publication qui suit la lecture de près
+/// (tout intra) et vidéo en avance de 2 s sur l'arrivée. Pendant l'indexation, une piste SCTE-35
+/// `Complete` rend exactement les sections de l'index complet.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn sections_still_to_read_keep_the_image_partial() {
+    let data = delayed_video_with_sections(1500);
+    let src = LatencySource::new(MemSource::new(data), Duration::from_millis(2));
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let opts = IndexOptions {
+        chunk_size: 16 << 10,
+        publish_every: Duration::ZERO,
+    };
+    let mut seen: Vec<(u32, TrackUnits)> = Vec::new();
+    let mut partial = 0;
+    std::thread::scope(|sc| {
+        let h = sc.spawn(|| {
+            let mut sink = VecSink::default();
+            index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false))
+        });
+        while !h.is_finished() && !out.progress().complete {
+            let n = out
+                .with_video(0x100, ma_ts::VideoIndex::published)
+                .unwrap_or(0);
+            // Les 4 dernières secondes publiées : là où l'horizon se joue.
+            for pres in n.saturating_sub(100)..n {
+                let al = out.aligned(0x100, pres).unwrap();
+                let t = track(&al, 0x1F4).clone();
+                if t.status == AlignStatus::Complete {
+                    seen.push((pres, t));
+                } else {
+                    partial += 1;
+                }
+            }
+        }
+        h.join().unwrap().unwrap();
+    });
+    assert!(partial > 0 && !seen.is_empty(), "{partial} {}", seen.len());
+    for (pres, t) in &seen {
+        let fin = out.aligned(0x100, *pres).unwrap();
+        assert_eq!(&t.units, &track(&fin, 0x1F4).units, "image {pres}");
+    }
 }

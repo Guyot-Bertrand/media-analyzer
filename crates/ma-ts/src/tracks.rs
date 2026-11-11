@@ -66,7 +66,9 @@
 //!   piste audio du programme (audio en retard de plus de 2 s sur la vidéo publiée, pas encore
 //!   lu), sauf piste muette — aucune trame placée (`pts33` présent) — depuis plus de
 //!   2 × `MARGIN_TICKS` de lecture (au débit du PCR ; sans PCR, plus de `SILENT_BYTES`
-//!   octets, 4 s au débit TS maximal) ;
+//!   octets, 4 s au débit TS maximal) ; et, PCR connu et indexation non finie, de l'arrivée de
+//!   la position de lecture ramenée dans le repère de l'index, moins 100 ms : une unité pas
+//!   encore lue (section, PES, trame de toute piste) n'a jamais un instant antérieur (T-STD) ;
 //! - **indexation arrêtée** (annulation, erreur de lecture ou de base) : c'est terminal pour les
 //!   unités ; celles en attente ne sont jamais écrites et l'horizon reste figé à sa dernière
 //!   valeur (seule une indexation allée au bout résout tout et porte l'horizon à `hi`).
@@ -864,6 +866,29 @@ fn floor_of(view: &RefView<'_>, last_hi: i64, pts33: u64, h: u32) -> i64 {
         .unwrap_or(i64::MIN)
 }
 
+/// Marge sous l'arrivée de la position de lecture : intervalle maximal entre deux PCR (100 ms,
+/// ISO/IEC 13818-1 §2.7.2), écart possible entre l'arrivée extrapolée depuis les deux derniers
+/// PCR et celle d'une unité lue plus loin (débit qui change au PCR suivant).
+const ARRIVAL_SLACK: i64 = 9_000;
+
+/// Borne de l'horizon par la position de lecture (arrivée `arrival33`, 33 bits) : une unité pas
+/// encore lue a un instant ≥ cette arrivée (T-STD). Elle sera rattachée au segment courant de la
+/// vidéo de référence ou à un voisin : minimum de son instant dans les segments publiés du
+/// dernier et de son précédent, moins `ARRIVAL_SLACK` ; un segment plus récent ouvert mais pas
+/// encore publié : `hi(dernier publié) − MARGIN_TICKS` (comme une unité dont h n'est pas publié).
+fn read_floor(view: &RefView<'_>, last: &Segment, arrival33: u64) -> i64 {
+    if view.opened.iter().any(|&(o, _)| o > last.seg) {
+        return last.hi.saturating_sub(MARGIN_TICKS);
+    }
+    [last.seg.checked_sub(1), Some(last.seg)]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| view.find(s))
+        .map(|s| t_of(s, arrival33).saturating_sub(ARRIVAL_SLACK))
+        .min()
+        .unwrap_or(i64::MIN)
+}
+
 /// Unités de toutes les pistes du fichier.
 pub(crate) struct Units {
     /// PID → 1 + position dans `states` ; 0 : pas une piste suivie.
@@ -1177,6 +1202,17 @@ impl Units {
     /// s'il a avancé.
     pub(crate) fn resolve(&mut self, program: u16, view: &RefView<'_>) -> (Vec<Unit>, Option<i64>) {
         let rate = self.rate(program);
+        // Unités pas encore lues (toutes pistes) : T-STD, leur instant (PTS ou arrivée) n'est
+        // jamais avant l'arrivée de la position de lecture courante.
+        let read_at = if view.finished {
+            None
+        } else {
+            self.programs
+                .get(&program)
+                .and_then(|p| p.pcr_pid)
+                .and_then(|pcr| self.clocks.get(&pcr))
+                .and_then(|c| c.arrival(view.position))
+        };
         // PES encore ouverts du programme : ils bornent l'horizon.
         let open: Vec<(u64, u32)> = self
             .states
@@ -1233,6 +1269,7 @@ impl Units {
             waiting
                 .map(|(pts, h)| floor_of(view, last.hi, pts, h))
                 .chain(tails)
+                .chain(read_at.map(|a| read_floor(view, last, a)))
                 .fold(last.hi, i64::min)
         });
         let advanced = match (horizon, p.horizon) {
@@ -1791,5 +1828,56 @@ mod tests {
         assert_eq!(h, Some(500_000));
         v.position += 1;
         assert_eq!(units.resolve(1, &v).1, Some(1_000_000));
+    }
+
+    #[test]
+    fn read_position_bounds_the_horizon() {
+        // PCR : 1 tick de 90 kHz par octet ; arrivée de l'octet 10 000 = 10 000. Segment 0 :
+        // PTS brut = PTS de l'index. File vide, aucune traîne : seule la lecture borne.
+        let fresh_units = || {
+            let mut units = audio_program(Some(0x100));
+            units.clocks.insert(
+                0x100,
+                PcrClock {
+                    prev: Some((0, 0)),
+                    last: Some((1_000, 300_000)),
+                    rate: Some(RATE),
+                },
+            );
+            units
+        };
+        let segs = [seg(0, 0, 0, 0, 0, 1_000_000)];
+        let mut v = view(&segs, &[], false);
+        v.position = 10_000;
+        assert_eq!(fresh_units().resolve(1, &v).1, Some(10_000 - ARRIVAL_SLACK));
+        // Un tick de lecture de plus : la borne avance d'autant.
+        v.position = 10_001;
+        assert_eq!(fresh_units().resolve(1, &v).1, Some(10_001 - ARRIVAL_SLACK));
+        // Lecture loin devant : `hi` borne.
+        v.position = 5_000_000;
+        assert_eq!(fresh_units().resolve(1, &v).1, Some(1_000_000));
+        // Segment suivant ouvert, pas publié : hi − MARGIN_TICKS.
+        let mut v = view(&segs, &[(1, 4_000_000)], false);
+        v.position = 5_000_000;
+        assert_eq!(
+            fresh_units().resolve(1, &v).1,
+            Some(1_000_000 - MARGIN_TICKS)
+        );
+        // Fin d'indexation : plus de borne de lecture.
+        let mut v = view(&segs, &[], true);
+        v.position = 10_000;
+        assert_eq!(fresh_units().resolve(1, &v).1, Some(1_000_000));
+        // Sans PCR : aucune borne de lecture.
+        let mut v = view(&segs, &[], false);
+        v.position = 10_000;
+        assert_eq!(audio_program(None).resolve(1, &v).1, Some(1_000_000));
+        // Deux segments : minimum sur le dernier et son précédent.
+        let segs = [
+            seg(0, 0, 0, 0, 0, 1_000_000),
+            seg(1, 2_000, 0, 1_003_600, 1_003_600, 2_000_000),
+        ];
+        let mut v = view(&segs, &[], false);
+        v.position = 10_000;
+        assert_eq!(fresh_units().resolve(1, &v).1, Some(10_000 - ARRIVAL_SLACK));
     }
 }
