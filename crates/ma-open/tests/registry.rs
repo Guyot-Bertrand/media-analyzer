@@ -1,0 +1,484 @@
+//! Registre de formats (spec M2b §3.3) : détection par le contenu, erreurs d'ouverture
+//! identifiées (STRUCT.OPEN.04), ES bruts (STRUCT.OPEN.03), lecteur qui ouvre d'autres
+//! ressources par le `Resolver` (anti-objectif : registre « fichier unique » ou « TS »).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use ma_core::{Alignment, AuSource, Codec, Progress};
+use ma_io::{FileSource, IoError};
+use ma_open::{
+    AlignError, ES_TRACK, FormatKind, FormatReader, FsResolver, Input, Location, MESSAGES,
+    MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
+};
+use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_testkit::corpus_file;
+use ma_ts::PacketFormat;
+use ma_ts::testutil::{pat, pmt, psi_packets};
+
+fn workspace() -> Arc<Workspace> {
+    Arc::new(Workspace::temporary().unwrap())
+}
+
+fn fs() -> Arc<dyn Resolver> {
+    Arc::new(FsResolver)
+}
+
+fn open(reg: &Registry, path: &Path, ws: &Arc<Workspace>) -> Result<Box<dyn MediaFile>, OpenError> {
+    reg.open(
+        Location::File(path.to_owned()),
+        fs(),
+        ws,
+        StoreOptions::default(),
+    )
+}
+
+/// Bases (`*.sqlite`) présentes dans le dossier de l'espace de travail.
+fn bases(ws: &Workspace) -> usize {
+    std::fs::read_dir(ws.dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "sqlite"))
+        .count()
+}
+
+fn running_as_root() -> bool {
+    std::fs::read_to_string("/proc/self/status").is_ok_and(|s| {
+        s.lines()
+            .any(|l| l.starts_with("Uid:") && l.split_whitespace().nth(1) == Some("0"))
+    })
+}
+
+/// Attend la fin de l'indexation (bornée à 60 s).
+fn wait_complete(f: &dyn MediaFile) -> Progress {
+    let t0 = Instant::now();
+    loop {
+        let p = f.progress();
+        if p.complete {
+            return p;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "indexation trop longue"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[ma_trace::covers("STRUCT.OPEN.04")]
+#[test]
+fn empty_text_and_unreadable_files_are_reported() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let dir = tempfile::tempdir().unwrap();
+
+    let empty = dir.path().join("vide.ts");
+    std::fs::write(&empty, []).unwrap();
+    let e = open(&reg, &empty, &ws).err().unwrap();
+    assert!(matches!(e, OpenError::Empty), "{e:?}");
+    assert_eq!(e.message_id(), "open-empty");
+
+    let text = dir.path().join("notes.ts");
+    std::fs::write(
+        &text,
+        "Ceci est un fichier texte, ni un flux de transport ni un flux élémentaire.\n".repeat(500),
+    )
+    .unwrap();
+    let e = open(&reg, &text, &ws).err().unwrap();
+    assert!(matches!(e, OpenError::Unrecognized), "{e:?}");
+    assert_eq!(e.message_id(), "open-unrecognized");
+
+    let missing = open(&reg, &dir.path().join("absent.ts"), &ws)
+        .err()
+        .unwrap();
+    assert!(matches!(missing, OpenError::Io(_)), "{missing:?}");
+    assert_eq!(missing.message_id(), "open-io");
+
+    if running_as_root() {
+        eprintln!("exécuté en root : cas accès refusé non vérifiable");
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("verrouille.ts");
+        std::fs::copy(corpus_file("ts_ref"), &locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let e = open(&reg, &locked, &ws).err().unwrap();
+        assert!(matches!(e, OpenError::AccessDenied), "{e:?}");
+        assert_eq!(e.message_id(), "open-access-denied");
+    }
+    assert_eq!(bases(&ws), 0, "aucune base ne reste après les échecs");
+
+    // L'application reste utilisable : même registre, même espace de travail.
+    let f = open(&reg, &corpus_file("h264_720p_closed"), &ws).unwrap();
+    let pid = f.wait_first_frame().unwrap();
+    assert!(!f.source(pid).unwrap().is_empty());
+    assert_eq!(bases(&ws), 1);
+    f.close();
+    assert_eq!(bases(&ws), 0, "close supprime la base");
+}
+
+#[test]
+fn ts_files_open_as_ts() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    for (name, want) in [
+        ("ts_ref", PacketFormat::Ts188),
+        ("ts204_h264", PacketFormat::Rs204),
+        ("tts_h264", PacketFormat::Tts192),
+    ] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        let FormatKind::Ts { format, start } = f.format() else {
+            panic!("{name} : {:?}", f.format());
+        };
+        assert_eq!(format, want, "{name}");
+        if name == "ts_ref" {
+            assert_eq!(start, 0);
+        }
+        assert_eq!(
+            f.format().root(),
+            RootKind::TransportStream { format: want }
+        );
+        let pid = f.wait_first_frame().unwrap();
+        let videos = f.videos();
+        let track = videos.iter().find(|v| v.id == pid).unwrap();
+        assert!(track.program.is_some(), "{name} : {track:?}");
+        assert!(!f.source(pid).unwrap().is_empty(), "{name}");
+        assert!(f.source(0x1FFF).is_none());
+        f.close();
+    }
+    assert_eq!(bases(&ws), 0);
+}
+
+#[ma_trace::covers("STRUCT.OPEN.03")]
+#[test]
+fn raw_es_open_as_raw_es() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    for (name, codec) in [
+        ("es_h264", Codec::H264),
+        ("es_hevc", Codec::Hevc),
+        ("es_mpeg2", Codec::Mpeg2),
+        ("es_h264_bin", Codec::H264),
+    ] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        assert_eq!(f.format(), FormatKind::RawEs(codec), "{name}");
+        // Racine de l'arbre côté moteur (C30) : « Fichier ES brut » et son codec.
+        assert_eq!(f.format().root(), RootKind::RawEs { codec }, "{name}");
+        assert_eq!(
+            f.videos(),
+            vec![VideoTrack {
+                id: ES_TRACK,
+                codec,
+                program: None
+            }],
+            "{name}"
+        );
+        assert_eq!(f.wait_first_frame().unwrap(), ES_TRACK, "{name}");
+        let src = f.source(ES_TRACK).unwrap();
+        assert!(!src.is_empty(), "{name}");
+        assert_eq!(src.codec(), codec);
+        assert!(f.source(ES_TRACK + 1).is_none());
+        // ES brut : aucune autre piste.
+        let a: Alignment = f.alignment(ES_TRACK, 0).unwrap();
+        assert!(a.tracks.is_empty(), "{name}");
+        assert!(matches!(
+            f.alignment(ES_TRACK + 1, 0),
+            Err(AlignError::UnknownVideo)
+        ));
+        assert!(matches!(
+            f.alignment(ES_TRACK, u32::MAX),
+            Err(AlignError::NotPublished)
+        ));
+        f.close();
+    }
+    assert_eq!(bases(&ws), 0);
+}
+
+#[test]
+fn detection_ignores_extension() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let dir = tempfile::tempdir().unwrap();
+    let ts = dir.path().join("x.h264");
+    std::fs::copy(corpus_file("ts_ref"), &ts).unwrap();
+    let es = dir.path().join("x.ts");
+    std::fs::copy(corpus_file("es_h264"), &es).unwrap();
+
+    // `probe` seul ne crée aucune base.
+    let (input, _, kind) = reg.probe(Location::File(ts.clone()), fs()).unwrap();
+    assert!(matches!(kind, FormatKind::Ts { .. }), "{kind:?}");
+    assert_eq!(input.location, Location::File(ts.clone()));
+    assert!(!input.head.is_empty() && input.head.len() <= ma_open::PROBE_BYTES);
+    assert_eq!(bases(&ws), 0);
+    drop(input);
+
+    let f = open(&reg, &ts, &ws).unwrap();
+    assert!(
+        matches!(f.format(), FormatKind::Ts { .. }),
+        "{:?}",
+        f.format()
+    );
+    f.close();
+    let f = open(&reg, &es, &ws).unwrap();
+    assert_eq!(f.format(), FormatKind::RawEs(Codec::H264));
+    f.close();
+}
+
+#[test]
+fn ts_media_file_exposes_alignment() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_tracks"), &ws).unwrap();
+    assert_eq!(f.wait_first_frame().unwrap(), 0x100);
+    wait_complete(&*f);
+    let a = f.alignment(0x100, 10).unwrap();
+    assert_eq!(a.tracks.len(), 7, "{a:?}");
+    assert!(matches!(
+        f.alignment(0x1FFF, 10),
+        Err(AlignError::UnknownVideo)
+    ));
+    f.close();
+}
+
+/// TS valide sans aucun flux vidéo (PAT et PMT d'un seul flux audio).
+fn audio_only() -> Vec<u8> {
+    let mut v = Vec::new();
+    for cc in 0..8u8 {
+        for p in psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), cc) {
+            v.extend_from_slice(&p);
+        }
+        for p in psi_packets(0x1000, &pmt(1, 0, 0x101, &[], &[(0x0F, 0x101, &[])]), cc) {
+            v.extend_from_slice(&p);
+        }
+    }
+    v
+}
+
+#[test]
+fn files_without_video_are_no_video() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.ts");
+    std::fs::write(&audio, audio_only()).unwrap();
+    let f = open(&reg, &audio, &ws).unwrap();
+    let e = f.wait_first_frame().unwrap_err();
+    assert!(matches!(e, OpenError::NoVideo), "{e:?}");
+    assert_eq!(e.message_id(), "open-no-video");
+    f.close();
+
+    assert_eq!(bases(&ws), 0);
+}
+
+#[test]
+fn closed_file_reports_abandoned() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    for name in ["ts_ref", "es_h264"] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        f.close();
+        assert!(f.store().is_discarded(), "{name}");
+        let e = f.wait_first_frame().unwrap_err();
+        assert!(matches!(e, OpenError::Abandoned), "{name} : {e:?}");
+        assert_eq!(e.message_id(), "open-abandoned");
+        f.close(); // idempotent
+    }
+    assert_eq!(bases(&ws), 0);
+}
+
+#[test]
+fn unusable_workspace_is_a_workspace_error() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let dir = ws.dir().to_owned();
+    // Dossier de travail supprimé sous l'espace : la base ne peut pas être créée.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let e = open(&reg, &corpus_file("ts_ref"), &ws).err().unwrap();
+    assert!(matches!(e, OpenError::Workspace(_)), "{e:?}");
+    assert_eq!(e.message_id(), "open-workspace");
+    std::fs::create_dir_all(&dir).unwrap();
+}
+
+// ------------------------------------------------------------------ lecteur de playlist de test
+
+/// Résolveur qui note chaque ressource ouverte (et délègue au système de fichiers).
+#[derive(Default)]
+struct Recording {
+    opened: Mutex<Vec<Location>>,
+}
+
+impl Resolver for Recording {
+    fn open(&self, loc: &Location) -> Result<FileSource, IoError> {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(loc.clone());
+        FsResolver.open(loc)
+    }
+}
+
+/// Lecteur de test : une « playlist » `#EXTM3U` dont la 2e ligne nomme un segment TS, ouvert
+/// par le `Resolver` (comme le fera HLS en M8).
+struct Playlist;
+
+/// `MediaFile` d'un segment, présenté comme la playlist.
+struct PlaylistMedia(Box<dyn MediaFile>);
+
+impl MediaFile for PlaylistMedia {
+    fn format(&self) -> FormatKind {
+        FormatKind::Other("test-playlist")
+    }
+    fn videos(&self) -> Vec<VideoTrack> {
+        self.0.videos()
+    }
+    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>> {
+        self.0.source(video)
+    }
+    fn progress(&self) -> Progress {
+        self.0.progress()
+    }
+    fn wait_first_frame(&self) -> Result<u16, OpenError> {
+        self.0.wait_first_frame()
+    }
+    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError> {
+        self.0.alignment(video, pres_idx)
+    }
+    fn store(&self) -> &Arc<Store> {
+        self.0.store()
+    }
+    fn close(&self) {
+        self.0.close();
+    }
+}
+
+impl FormatReader for Playlist {
+    fn name(&self) -> &'static str {
+        "test-playlist"
+    }
+
+    fn detect(&self, head: &[u8]) -> Option<FormatKind> {
+        head.starts_with(b"#EXTM3U")
+            .then_some(FormatKind::Other("test-playlist"))
+    }
+
+    fn open(
+        &self,
+        input: Input,
+        _kind: FormatKind,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let text = String::from_utf8_lossy(&input.head).into_owned();
+        let line = text.lines().nth(1).ok_or(OpenError::Unrecognized)?;
+        let Location::File(list) = &input.location else {
+            return Err(OpenError::Unrecognized);
+        };
+        let segment: PathBuf = list.parent().unwrap_or(Path::new("")).join(line.trim());
+        let seg = Input::open(Location::File(segment), Arc::clone(&input.resolver))?;
+        let kind = TsReader.detect(&seg.head).ok_or(OpenError::Unrecognized)?;
+        Ok(Box::new(PlaylistMedia(TsReader.open(seg, kind, store)?)))
+    }
+}
+
+#[test]
+fn reader_can_open_other_locations_through_the_resolver() {
+    let mut readers: Vec<Box<dyn FormatReader>> = vec![Box::new(Playlist)];
+    readers.extend(Registry::mvp_readers());
+    let reg = Registry::with(readers);
+    let ws = workspace();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(corpus_file("ts_ref"), dir.path().join("seg0.ts")).unwrap();
+    let list = dir.path().join("list.m3u8");
+    std::fs::write(&list, "#EXTM3U\nseg0.ts\n").unwrap();
+
+    let resolver = Arc::new(Recording::default());
+    let f = reg
+        .open(
+            Location::File(list.clone()),
+            Arc::clone(&resolver) as Arc<dyn Resolver>,
+            &ws,
+            StoreOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(f.format(), FormatKind::Other("test-playlist"));
+    assert_eq!(f.format().root(), RootKind::Other("test-playlist"));
+    let pid = f.wait_first_frame().unwrap();
+    assert!(!f.source(pid).unwrap().is_empty());
+    assert_eq!(
+        *resolver.opened.lock().unwrap(),
+        vec![
+            Location::File(list),
+            Location::File(dir.path().join("seg0.ts"))
+        ],
+        "la playlist et son segment sont ouverts par le Resolver"
+    );
+    assert_eq!(
+        reg.detect(b"#EXTM3U\n"),
+        Some((0, FormatKind::Other("test-playlist")))
+    );
+    f.close();
+}
+
+#[test]
+fn registry_order_and_names() {
+    let reg = Registry::mvp();
+    assert_eq!(reg.names(), vec!["ts", "raw-es"]);
+    let ts = std::fs::read(corpus_file("ts_ref")).unwrap();
+    assert!(matches!(reg.detect(&ts), Some((0, FormatKind::Ts { .. }))));
+    let es = std::fs::read(corpus_file("es_hevc")).unwrap();
+    assert_eq!(reg.detect(&es), Some((1, FormatKind::RawEs(Codec::Hevc))));
+    assert_eq!(reg.detect(b"texte"), None);
+    // Même placé en tête, le lecteur d'ES ne prend jamais un TS pour un ES brut (une seule règle
+    // de synchronisation TS, celle de `ma_ts::detect_format`, sur toute la tête).
+    let mut readers = Registry::mvp_readers();
+    readers.reverse();
+    let reversed = Registry::with(readers);
+    assert!(matches!(
+        reversed.detect(&ts),
+        Some((1, FormatKind::Ts { .. }))
+    ));
+    // TS précédé de plus de 64 Kio d'octets parasites qui contiennent un SPS et un PPS H.264 :
+    // reconnu comme TS, jamais comme ES brut.
+    let es_head = std::fs::read(corpus_file("es_h264")).unwrap();
+    let mut late = es_head[..100_000].to_vec();
+    late.extend_from_slice(&ts[..20 * 188]);
+    assert!(
+        matches!(reversed.detect(&late), Some((1, FormatKind::Ts { .. }))),
+        "{:?}",
+        reversed.detect(&late)
+    );
+}
+
+#[test]
+fn open_error_ids_are_in_catalog() {
+    let errors = [
+        OpenError::Empty,
+        OpenError::AccessDenied,
+        OpenError::Unrecognized,
+        OpenError::NoVideo,
+        OpenError::Io(IoError::Modified),
+        OpenError::Workspace(StoreError::WriterStopped),
+        OpenError::Abandoned,
+    ];
+    let ids: Vec<&str> = errors.iter().map(OpenError::message_id).collect();
+    assert_eq!(
+        ids,
+        [
+            "open-empty",
+            "open-access-denied",
+            "open-unrecognized",
+            "open-no-video",
+            "open-io",
+            "open-workspace",
+            "open-abandoned"
+        ]
+    );
+    for id in ids {
+        assert!(
+            MESSAGES.iter().any(|m| m.id == id),
+            "{id} absent de MESSAGES"
+        );
+    }
+    let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+    let issues = ma_testkit::check_catalog(MESSAGES, &locales);
+    assert!(issues.is_empty(), "{issues:?}");
+}

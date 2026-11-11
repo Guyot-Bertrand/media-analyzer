@@ -8,10 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ma_core::{AuSource, Codec, PtsOrder, RapKind};
+use ma_core::{AuSource, Codec, Param, PtsOrder, RapKind};
 use ma_io::{FileSource, IoError, ReadAt};
 use ma_open::{ES_PTS_STEP, ES_TRACK, EsFile, IndexError};
-use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_store::{MessageFilter, PageFrom, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::{corpus_file, ffprobe_packets};
 
 const ES: [(&str, Codec); 4] = [
@@ -427,6 +427,50 @@ fn pending_entries_stay_bounded_at_the_real_read_cadence() {
         "pres_span {pres_span} : attente non bornée"
     );
     assert!(pres_span > 0);
+    // Le plafond qui coupe le point de reprise non résolu est signalé (une fois, sur son image).
+    let cut: Vec<_> = f
+        .store()
+        .messages(&MessageFilter::default(), PageFrom::Start, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.id == "es-recovery-unresolved")
+        .collect();
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert_eq!(cut[0].decode_idx, Some(0));
+    assert_eq!(
+        cut[0].params,
+        vec![("frames".to_owned(), Param::UInt(u64::from(pres_span)))]
+    );
+}
+
+#[test]
+fn recovery_resolved_or_cut_by_the_end_is_not_reported() {
+    // Point de reprise résolu (images de référence après lui), puis un autre que la fin du flux
+    // coupe avant sa résolution : aucun message (seul le plafond de l'attente en produit un).
+    let mut units = vec![
+        synth::sps(),
+        synth::pps(),
+        synth::sei_recovery(1),
+        synth::slice(3, 2, 0),
+        synth::slice(3, 0, 1),
+        synth::slice(3, 0, 2),
+        synth::sei_recovery(200),
+        synth::slice(3, 2, 3),
+    ];
+    units.extend(std::iter::repeat_n(synth::slice(0, 1, 4), 10));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recovery_ok.h264");
+    std::fs::write(&path, synth::stream(&units)).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let all = f
+        .store()
+        .messages(&MessageFilter::default(), PageFrom::Start, 100)
+        .unwrap();
+    assert!(
+        all.iter().all(|m| m.id != "es-recovery-unresolved"),
+        "{all:?}"
+    );
 }
 
 #[test]

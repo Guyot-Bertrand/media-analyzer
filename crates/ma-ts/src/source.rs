@@ -101,6 +101,12 @@ impl TsAuSource {
     /// l'indexation est déjà finie, sinon au `join` du handle ; l'index publié reste lisible mais
     /// n'est jamais `complete`.
     ///
+    /// La base est créée en interne et supprimée avec la dernière source : lâcher la dernière
+    /// [`TsAuSource`] (`for_video` comprises) **abandonne la base** pendant que l'indexation
+    /// continue peut-être ; le fil s'arrête alors sur la base supprimée et `join` du handle peut
+    /// rendre `Err(Store(Discarded))` (abandon, pas une panne). Garder une source tant que
+    /// l'index sert.
+    ///
     /// # Errors
     /// Celles de [`probe`] ; `Io` ou `Store` si l'indexation a déjà échoué, ou échoue avant toute
     /// image ; `NoVideo` si elle se termine sans flux vidéo.
@@ -142,6 +148,11 @@ impl TsAuSource {
 
     /// Source du PID vidéo `pid` d'un index déjà construit (autre vidéo du même fichier), lue
     /// par `io` ; `None` si `pid` n'est pas une vidéo de l'index.
+    ///
+    /// Un `Arc<TsIndex>` seul **ne garde pas la base** : la source ainsi construite prend le
+    /// jeton de la base tant qu'un [`TsFile`] ou une autre source le tient encore ; si tous ont
+    /// disparu, la base interne est déjà supprimée et seule la table compacte reste lisible
+    /// (`au_info`, `read_au` ⇒ `Discarded`).
     #[must_use]
     pub fn for_video(
         index: Arc<TsIndex>,
@@ -174,6 +185,10 @@ impl TsAuSource {
         })
     }
 
+    /// Index du fichier. Un `Arc<TsIndex>` cloné ici **ne garde pas la base** : c'est la source
+    /// (ou le [`TsFile`]) qui la garde ; la source lâchée, une base interne peut être supprimée
+    /// et le détail validé devient illisible (`StoreError::Discarded`), la table compacte restant
+    /// lisible.
     #[must_use]
     pub fn index(&self) -> &Arc<TsIndex> {
         &self.index

@@ -9,8 +9,6 @@ pub(crate) const SYNC_BYTE: u8 = 0x47;
 pub const TS_PACKET_SIZE: usize = 188;
 /// Nombre de synchronisations consécutives exigées pour reconnaître le format.
 pub(crate) const SYNC_RUN: usize = 5;
-/// Zone explorée par `detect_format` pour la première synchronisation.
-const DETECT_WINDOW: usize = 64 * 1024;
 
 /// Format d'enregistrement des paquets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,13 +64,16 @@ const FORMATS: [PacketFormat; 4] = [
     PacketFormat::Ts208,
 ];
 
-/// Cherche le plus petit offset (< 64 Kio) où `SYNC_RUN` octets 0x47 consécutifs tombent à la
-/// période d'un format (essayés dans l'ordre 188, 192, 204, 208). Renvoie le format et l'offset
-/// du premier octet 0x47 (pour `Tts192`, le préfixe horodaté de 4 octets le précède).
+/// Cherche, sur **toute** la tête donnée (bornée par l'appelant : `ma_io::PROBE_BYTES` pour une
+/// ouverture), le plus petit offset où `SYNC_RUN` octets 0x47 consécutifs tombent à la période
+/// d'un format (essayés dans l'ordre 188, 192, 204, 208). Renvoie le format et l'offset du
+/// premier octet 0x47 (pour `Tts192`, le préfixe horodaté de 4 octets le précède).
+///
+/// Seule règle de reconnaissance d'un TS du moteur : le lecteur d'ES bruts de `ma-open` l'utilise
+/// aussi pour écarter une tête de TS (m6 de la Tâche 10).
 #[must_use]
 pub fn detect_format(head: &[u8]) -> Option<(PacketFormat, usize)> {
-    let last = head.len().min(DETECT_WINDOW + 1);
-    (0..last).find_map(|off| {
+    (0..head.len()).find_map(|off| {
         if head[off] != SYNC_BYTE {
             return None;
         }
@@ -356,12 +357,19 @@ mod tests {
     }
 
     #[test]
-    fn detection_gives_up_beyond_64_kib() {
+    fn detection_searches_the_whole_head() {
+        // Plus de 64 Kio d'octets parasites : la synchronisation est cherchée sur toute la tête
+        // donnée (bornée par l'appelant, `ma_io::PROBE_BYTES`), comme les règles des ES bruts.
         let mut data = vec![0u8; 70_000];
         data.extend(stream(10));
-        assert_eq!(detect_format(&data), None);
-        let mut data = vec![0u8; 65_536];
-        data.extend(stream(10));
-        assert_eq!(detect_format(&data), Some((PacketFormat::Ts188, 65_536)));
+        assert_eq!(detect_format(&data), Some((PacketFormat::Ts188, 70_000)));
+        let mut data = vec![0u8; (1 << 20) - 5 * 188];
+        data.extend(stream(5));
+        assert_eq!(
+            detect_format(&data),
+            Some((PacketFormat::Ts188, (1 << 20) - 5 * 188))
+        );
+        // Cinq synchronisations, dont la dernière manque à la fin de la tête : pas un TS.
+        assert_eq!(detect_format(&data[..data.len() - 188]), None);
     }
 }

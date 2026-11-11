@@ -46,7 +46,8 @@ fn raw_es_codecs_are_detected() {
     ] {
         assert_eq!(detect_es(&head_of(name)), Some(codec), "{name}");
     }
-    assert_eq!(detect_es(&head_of("ts_ref")), None, "ts_ref");
+    // Une tête de TS est écartée avant `detect_es` (règle `ma_ts::detect_format`, appliquée par
+    // le lecteur d'ES bruts de `ma-open` ; testé dans `ma-open/tests/registry.rs`).
     let text = "Media Analyzer : ceci est un fichier texte, pas un flux vidéo.\n".repeat(4096);
     assert_eq!(detect_es(text.as_bytes()), None, "texte");
     assert_eq!(

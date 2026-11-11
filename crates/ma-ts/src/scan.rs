@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use ma_core::{Family, Message, MessageSink, Param, Severity};
-use ma_io::{FileSource, IoError, ReadAt};
+use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, read_head};
 
 use crate::messages::{ADAPTATION_LENGTH, RESYNC, TRUNCATED_PACKET};
 use crate::packet::{
@@ -15,8 +15,6 @@ use crate::packet::{
 const BLOCK: usize = 4 << 20;
 /// Plus petit bloc accepté par `with_block` : la recherche de synchronisation doit tenir dedans.
 const MIN_BLOCK: usize = 16 << 10;
-/// Zone lue par `probe` pour détecter le format.
-const PROBE_BYTES: usize = 1 << 20;
 /// Invariant interne rompu (ne doit pas arriver) : erreur explicite, jamais de panique.
 const INCONSISTENT: IoError = IoError::InvalidData("ts-scanner-inconsistent");
 const SUB_FAMILY: &str = "sync";
@@ -277,22 +275,25 @@ pub enum OpenError {
     Store(#[from] ma_store::StoreError),
 }
 
-/// Ouvre `path` et détecte le format dans le premier Mio. Renvoie la source, le format et
-/// l'offset du premier octet 0x47.
-pub fn probe(path: &Path) -> Result<(FileSource, PacketFormat, u64), OpenError> {
-    let src = FileSource::open(path).map_err(|e| match e {
-        IoError::Os(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
-            OpenError::AccessDenied
+impl From<HeadError> for OpenError {
+    fn from(e: HeadError) -> OpenError {
+        match e {
+            HeadError::Empty => OpenError::Empty,
+            HeadError::AccessDenied => OpenError::AccessDenied,
+            HeadError::Io(e) => OpenError::Io(e),
         }
-        other => OpenError::Io(other),
-    })?;
-    if src.is_empty() {
-        return Err(OpenError::Empty);
     }
-    let want = usize::try_from(src.len()).map_or(PROBE_BYTES, |n| n.min(PROBE_BYTES));
-    let mut head = vec![0u8; want];
-    let got = src.read_at(0, &mut head)?;
-    head.truncate(got);
+}
+
+/// Ouvre `path` et détecte le format dans sa tête (`ma_io::PROBE_BYTES`, lue par
+/// `ma_io::read_head`, seule règle de lecture de tête du moteur, partagée avec le registre de
+/// `ma-open`). Renvoie la source, le format et l'offset du premier octet 0x47.
+///
+/// # Errors
+/// `AccessDenied` (lecture refusée), `Empty`, `NotTs`, `Io`.
+pub fn probe(path: &Path) -> Result<(FileSource, PacketFormat, u64), OpenError> {
+    let src = FileSource::open(path).map_err(HeadError::from)?;
+    let head = read_head(&src, PROBE_BYTES)?;
     let (format, offset) = detect_format(&head).ok_or(OpenError::NotTs)?;
     Ok((src, format, offset as u64))
 }

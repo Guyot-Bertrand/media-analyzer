@@ -1,0 +1,72 @@
+//! Messages de `ma-open` (identifiants Fluent, jamais de phrase) : erreurs d'ouverture
+//! ([`crate::OpenError::message_id`], STRUCT.OPEN.04) et index des ES bruts.
+
+use ma_core::MsgDef;
+
+/// Ressource de taille nulle.
+pub(crate) const OPEN_EMPTY: MsgDef = MsgDef {
+    id: "open-empty",
+    params: &[],
+};
+/// Lecture refusée par le système (droits).
+pub(crate) const OPEN_ACCESS_DENIED: MsgDef = MsgDef {
+    id: "open-access-denied",
+    params: &[],
+};
+/// Aucun lecteur du registre ne reconnaît le contenu.
+pub(crate) const OPEN_UNRECOGNIZED: MsgDef = MsgDef {
+    id: "open-unrecognized",
+    params: &[],
+};
+/// Format reconnu, mais aucune image vidéo.
+pub(crate) const OPEN_NO_VIDEO: MsgDef = MsgDef {
+    id: "open-no-video",
+    params: &[],
+};
+/// Erreur d'entrée/sortie (fichier absent, illisible, tronqué ou modifié).
+pub(crate) const OPEN_IO: MsgDef = MsgDef {
+    id: "open-io",
+    params: &[],
+};
+/// Base de travail indisponible (dossier de travail, création de la base).
+pub(crate) const OPEN_WORKSPACE: MsgDef = MsgDef {
+    id: "open-workspace",
+    params: &[],
+};
+/// Ouverture abandonnée (fichier fermé, base supprimée).
+pub(crate) const OPEN_ABANDONED: MsgDef = MsgDef {
+    id: "open-abandoned",
+    params: &[],
+};
+
+/// ES brut : point de reprise (`Recovery`) sans image de reprise avant le plafond de l'attente ;
+/// l'intervalle de reprise est borné à `frames` images (m2 de la Tâche 10).
+pub(crate) const RECOVERY_UNRESOLVED: MsgDef = MsgDef {
+    id: "es-recovery-unresolved",
+    params: &["frames"],
+};
+
+/// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
+pub const MESSAGES: &[MsgDef] = &[
+    OPEN_EMPTY,
+    OPEN_ACCESS_DENIED,
+    OPEN_UNRECOGNIZED,
+    OPEN_NO_VIDEO,
+    OPEN_IO,
+    OPEN_WORKSPACE,
+    OPEN_ABANDONED,
+    RECOVERY_UNRESOLVED,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn catalog_is_complete() {
+        let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+        let issues = ma_testkit::check_catalog(MESSAGES, &locales);
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+}

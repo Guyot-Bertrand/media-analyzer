@@ -1,0 +1,342 @@
+//! Registre de formats (spec M2b §3.3) : détection par le **contenu** (jamais par l'extension)
+//! et aiguillage vers un lecteur ([`FormatReader`]) qui rend un [`MediaFile`].
+//!
+//! Rien ici ne suppose qu'un média est un fichier local unique ni du TS : une ressource est
+//! désignée par une [`Location`] et ouverte par un [`Resolver`], que le lecteur reçoit
+//! ([`Input::resolver`]) pour ouvrir d'autres ressources (segments d'une playlist en M8) ; le
+//! format détecté ([`FormatKind`]) est extensible (`#[non_exhaustive]`, [`FormatKind::Other`]).
+//!
+//! Ordre d'une ouverture ([`Registry::open`]) : [`Registry::probe`] (ouverture, tête, détection ;
+//! aucune base), puis création de la base de travail, puis [`Registry::open_probed`]. Une base
+//! n'existe donc qu'après une détection réussie, et elle est supprimée si le lecteur échoue.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ma_core::{Alignment, AuSource, Codec, Progress};
+use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, read_head};
+use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_ts::{AlignError, PacketFormat};
+
+use crate::messages::{
+    OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO, OPEN_UNRECOGNIZED,
+    OPEN_WORKSPACE,
+};
+use crate::readers::{EsReader, TsReader};
+
+/// Désignation d'une ressource à ouvrir. M8 : URL, segments de playlist.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Location {
+    /// Fichier local (ou monté).
+    File(PathBuf),
+}
+
+/// Ouvre une ressource désignée par une [`Location`]. Le registre ne lit jamais le système de
+/// fichiers lui-même : un lecteur ouvre aussi par lui les ressources qu'un média désigne.
+pub trait Resolver: Send + Sync {
+    /// # Errors
+    /// Celle de l'ouverture (`PermissionDenied` du système pour un refus d'accès).
+    fn open(&self, loc: &Location) -> Result<FileSource, IoError>;
+}
+
+/// [`Resolver`] du système de fichiers local ([`FileSource::open`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FsResolver;
+
+impl Resolver for FsResolver {
+    fn open(&self, loc: &Location) -> Result<FileSource, IoError> {
+        match loc {
+            Location::File(path) => FileSource::open(path),
+        }
+    }
+}
+
+/// Ressource ouverte et sa tête (au plus [`PROBE_BYTES`] octets), remise au lecteur avec le
+/// [`Resolver`] qui l'a ouverte.
+pub struct Input {
+    pub location: Location,
+    pub file: FileSource,
+    pub head: Vec<u8>,
+    pub resolver: Arc<dyn Resolver>,
+}
+
+impl std::fmt::Debug for Input {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Input")
+            .field("location", &self.location)
+            .field("head", &self.head.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Input {
+    /// Ouvre `loc` par `resolver` et lit sa tête : seule lecture de tête de `ma-open` (C27),
+    /// par la règle commune `ma_io::read_head` (aussi celle de `ma_ts::probe`). Ne crée aucune
+    /// base.
+    ///
+    /// # Errors
+    /// `AccessDenied` (lecture refusée), `Empty` (taille nulle), `Io`.
+    pub fn open(loc: Location, resolver: Arc<dyn Resolver>) -> Result<Input, OpenError> {
+        let file = resolver.open(&loc).map_err(HeadError::from)?;
+        let head = read_head(&file, PROBE_BYTES)?;
+        Ok(Input {
+            location: loc,
+            file,
+            head,
+            resolver,
+        })
+    }
+}
+
+/// Format détecté par un lecteur. M8 ajoute ses variantes sans casser les `match` des
+/// appelants (`#[non_exhaustive]`) ; un lecteur hors du moteur se nomme par [`FormatKind::Other`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FormatKind {
+    /// Flux de transport MPEG-2 : format des paquets et offset du premier octet 0x47.
+    Ts { format: PacketFormat, start: u64 },
+    /// Flux élémentaire vidéo brut (STRUCT.OPEN.03).
+    RawEs(Codec),
+    /// Format d'un autre lecteur, nommé par lui.
+    Other(&'static str),
+}
+
+/// Nature de la racine de l'arbre d'un média, côté moteur (C30) : le libellé affiché
+/// (« Fichier ES brut »…) est rendu par l'interface (M6).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RootKind {
+    TransportStream {
+        format: PacketFormat,
+    },
+    /// « Fichier ES brut » avec le codec détecté (STRUCT.OPEN.03).
+    RawEs {
+        codec: Codec,
+    },
+    Other(&'static str),
+}
+
+impl FormatKind {
+    /// Nature de la racine de l'arbre de ce format.
+    #[must_use]
+    pub fn root(&self) -> RootKind {
+        match *self {
+            FormatKind::Ts { format, .. } => RootKind::TransportStream { format },
+            FormatKind::RawEs(codec) => RootKind::RawEs { codec },
+            FormatKind::Other(name) => RootKind::Other(name),
+        }
+    }
+}
+
+/// Piste vidéo d'un média : PID d'un TS, ou [`crate::ES_TRACK`] pour un ES brut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VideoTrack {
+    pub id: u16,
+    pub codec: Codec,
+    /// Numéro du programme (TS) ; `None` hors programme ou sans programme (ES brut).
+    pub program: Option<u16>,
+}
+
+/// Échec d'une ouverture. Le moteur n'émet aucun texte : [`OpenError::message_id`] donne
+/// l'identifiant Fluent du message à montrer (STRUCT.OPEN.04).
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error("ressource vide")]
+    Empty,
+    #[error("accès refusé")]
+    AccessDenied,
+    #[error("format non reconnu")]
+    Unrecognized,
+    #[error("aucune vidéo")]
+    NoVideo,
+    #[error(transparent)]
+    Io(IoError),
+    /// Base de travail indisponible (dossier, création, écrivain arrêté sur erreur).
+    #[error("base de travail : {0}")]
+    Workspace(StoreError),
+    /// Média fermé ([`MediaFile::close`]) ou base supprimée pendant l'ouverture.
+    #[error("ouverture abandonnée")]
+    Abandoned,
+}
+
+impl OpenError {
+    /// Identifiant Fluent du message (présent dans `locales/{fr,en}/engine.ftl`).
+    #[must_use]
+    pub fn message_id(&self) -> &'static str {
+        match self {
+            OpenError::Empty => OPEN_EMPTY.id,
+            OpenError::AccessDenied => OPEN_ACCESS_DENIED.id,
+            OpenError::Unrecognized => OPEN_UNRECOGNIZED.id,
+            OpenError::NoVideo => OPEN_NO_VIDEO.id,
+            OpenError::Io(_) => OPEN_IO.id,
+            OpenError::Workspace(_) => OPEN_WORKSPACE.id,
+            OpenError::Abandoned => OPEN_ABANDONED.id,
+        }
+    }
+}
+
+impl From<HeadError> for OpenError {
+    fn from(e: HeadError) -> OpenError {
+        match e {
+            HeadError::Empty => OpenError::Empty,
+            HeadError::AccessDenied => OpenError::AccessDenied,
+            HeadError::Io(e) => OpenError::Io(e),
+        }
+    }
+}
+
+impl From<StoreError> for OpenError {
+    /// Base supprimée ⇒ `Abandoned` ; le reste ⇒ `Workspace`.
+    fn from(e: StoreError) -> OpenError {
+        match e {
+            StoreError::Discarded => OpenError::Abandoned,
+            other => OpenError::Workspace(other),
+        }
+    }
+}
+
+/// Média ouvert, quel que soit son format : pistes vidéo, sources d'AU, avancement de
+/// l'indexation, alignement des autres pistes, base de travail.
+pub trait MediaFile: Send + Sync {
+    fn format(&self) -> FormatKind;
+    /// Pistes vidéo connues à cet instant (la liste d'un TS grandit pendant l'indexation).
+    fn videos(&self) -> Vec<VideoTrack>;
+    /// Source d'AU de la piste `video` ; `None` si ce n'est pas (encore) une piste vidéo.
+    fn source(&self, video: u16) -> Option<Arc<dyn AuSource>>;
+    fn progress(&self) -> Progress;
+    /// Attend la piste à montrer : sa 1re image publiée, ou la fin de l'indexation.
+    ///
+    /// # Errors
+    /// `NoVideo` (aucune image), `Abandoned` (fermé), `Io`, `Workspace`.
+    fn wait_first_frame(&self) -> Result<u16, OpenError>;
+    /// Unités des autres pistes rattachées à l'image `pres_idx` de `video` (ES brut : aucune
+    /// piste).
+    ///
+    /// # Errors
+    /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `Store`.
+    fn alignment(&self, video: u16, pres_idx: u32) -> Result<Alignment, AlignError>;
+    fn store(&self) -> &Arc<Store>;
+    /// Annule l'indexation (sans l'attendre) et supprime la base (`Store::discard`).
+    /// Idempotent ; toute attente suivante rend `Abandoned`.
+    fn close(&self);
+}
+
+/// Lecteur d'un format.
+pub trait FormatReader: Send + Sync {
+    /// Nom stable du lecteur (identifiant, jamais affiché).
+    fn name(&self) -> &'static str;
+    /// Format reconnu dans `head` (au plus [`PROBE_BYTES`] octets), sinon `None`.
+    fn detect(&self, head: &[u8]) -> Option<FormatKind>;
+    /// Ouvre `input`, reconnu comme `kind`, sur la base `store` (qui appartient alors au média).
+    ///
+    /// # Errors
+    /// Celles de l'ouverture du format.
+    fn open(
+        &self,
+        input: Input,
+        kind: FormatKind,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError>;
+}
+
+/// Lecteurs essayés dans l'ordre ; le premier qui reconnaît la tête l'emporte.
+pub struct Registry {
+    readers: Vec<Box<dyn FormatReader>>,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry")
+            .field("readers", &self.names())
+            .finish()
+    }
+}
+
+impl Registry {
+    /// Lecteurs du MVP, dans l'ordre : TS, puis ES bruts (à compléter par M8 sans refonte :
+    /// [`Registry::with`]).
+    #[must_use]
+    pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
+        vec![Box::new(TsReader), Box::new(EsReader)]
+    }
+
+    /// Registre du MVP : TS, puis ES bruts.
+    #[must_use]
+    pub fn mvp() -> Registry {
+        Registry::with(Self::mvp_readers())
+    }
+
+    #[must_use]
+    pub fn with(readers: Vec<Box<dyn FormatReader>>) -> Registry {
+        Registry { readers }
+    }
+
+    /// Noms des lecteurs, dans l'ordre.
+    #[must_use]
+    pub fn names(&self) -> Vec<&'static str> {
+        self.readers.iter().map(|r| r.name()).collect()
+    }
+
+    /// Premier lecteur qui reconnaît `head` : son rang et le format.
+    #[must_use]
+    pub fn detect(&self, head: &[u8]) -> Option<(usize, FormatKind)> {
+        self.readers
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| r.detect(head).map(|k| (i, k)))
+    }
+
+    /// `resolver.open` (permission refusée ⇒ `AccessDenied`), taille nulle ⇒ `Empty`, lecture
+    /// de [`PROBE_BYTES`] au plus, `detect` (aucun ⇒ `Unrecognized`). Ne crée aucune base.
+    ///
+    /// # Errors
+    /// `AccessDenied`, `Empty`, `Io`, `Unrecognized`.
+    pub fn probe(
+        &self,
+        loc: Location,
+        resolver: Arc<dyn Resolver>,
+    ) -> Result<(Input, usize, FormatKind), OpenError> {
+        let input = Input::open(loc, resolver)?;
+        let (reader, kind) = self.detect(&input.head).ok_or(OpenError::Unrecognized)?;
+        Ok((input, reader, kind))
+    }
+
+    /// Ouvre une ressource sondée par [`Registry::probe`] avec le lecteur `reader`, sur `store`.
+    /// La base est supprimée si l'ouverture échoue (elle n'a alors rien à rapporter de plus que
+    /// l'erreur).
+    ///
+    /// # Errors
+    /// `Unrecognized` si `reader` n'est pas un rang du registre ; celles du lecteur.
+    pub fn open_probed(
+        &self,
+        input: Input,
+        reader: usize,
+        kind: FormatKind,
+        store: Arc<Store>,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let Some(r) = self.readers.get(reader) else {
+            store.discard();
+            return Err(OpenError::Unrecognized);
+        };
+        let keep = Arc::clone(&store);
+        r.open(input, kind, store).inspect_err(|_| keep.discard())
+    }
+
+    /// [`Registry::probe`], puis `ws.create_store(opts)` (erreur ⇒ `Workspace`), puis
+    /// [`Registry::open_probed`].
+    ///
+    /// # Errors
+    /// Celles de ces trois étapes.
+    pub fn open(
+        &self,
+        loc: Location,
+        resolver: Arc<dyn Resolver>,
+        ws: &Arc<Workspace>,
+        opts: StoreOptions,
+    ) -> Result<Box<dyn MediaFile>, OpenError> {
+        let (input, reader, kind) = self.probe(loc, resolver)?;
+        let store = ws.create_store(opts).map_err(OpenError::Workspace)?;
+        self.open_probed(input, reader, kind, store)
+    }
+}

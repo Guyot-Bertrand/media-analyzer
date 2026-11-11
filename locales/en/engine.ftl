@@ -32,3 +32,15 @@ ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any fr
 # Work space (ma-store)
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
 store-workdir-unsafe = Fallback work directory refused: { $dir } is not private (reason: { $reason }).
+
+# Opening a file (ma-open)
+open-empty = The file is empty: nothing to analyse.
+open-access-denied = Access denied: the file cannot be read (insufficient permissions).
+open-unrecognized = Unrecognised format: neither an MPEG-2 transport stream nor a supported video elementary stream.
+open-no-video = No video stream in this file.
+open-io = The file could not be read (missing, unreadable or modified while reading).
+open-workspace = The work database could not be created in the work directory.
+open-abandoned = Opening abandoned: the file was closed.
+
+# Raw elementary stream index (ma-open)
+es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.

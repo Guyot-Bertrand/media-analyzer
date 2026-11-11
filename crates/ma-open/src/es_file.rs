@@ -18,7 +18,8 @@
 //!   `recovery_frame_cnt` AU de référence (borné à 256) ; `pres_span = R − RAP`, compté en ordre
 //!   de décodage. L'entrée attend R pour être publiée ; sans R à la fin du flux, ou au plafond de
 //!   l'attente (4 096 entrées, contrôlé à chaque AU), `pres_span` court jusqu'à la dernière
-//!   entrée vue. **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre
+//!   entrée vue ; au plafond, le message `es-recovery-unresolved` (image du point de reprise,
+//!   `frames` = `pres_span` retenu) le signale. **Limite (spec §10.2, sans POC)** : H.264 définit le point de reprise en ordre
 //!   de **sortie** (les images qui suivent R en sortie sont correctes) ; ici, faute d'ordre de
 //!   présentation, l'intervalle est compté en ordre de **décodage**. Une image décodée après R
 //!   mais sortie avant elle peut donc être tenue pour correcte alors qu'elle ne l'est pas
@@ -47,11 +48,16 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGua
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, Progress, PtsOrder};
+use ma_core::{
+    AuSource, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType,
+    Progress, PtsOrder, Severity,
+};
 use ma_es::{AuBoundary, Field, NalLeading, ParamSet, RapClass, rap_kind};
 use ma_io::{BlockCache, CacheConfig, FileSource, IoError, ReadAt};
-use ma_store::{Detail, FrameIndex, Store, StoreError};
+use ma_store::{Detail, FrameIndex, Store, StoreError, StoreSink};
 use ma_ts::{IndexError, MAX_AU_BYTES, REVALIDATE_EVERY};
+
+use crate::messages::RECOVERY_UNRESOLVED;
 
 /// Identifiant de la piste vidéo d'un ES brut (piste unique ; dans la base, `frames.track`).
 pub const ES_TRACK: u16 = 0;
@@ -74,6 +80,8 @@ const POLL: Duration = Duration::from_millis(1);
 const PANICKED: IoError = IoError::InvalidData("ma-index-panic");
 const OUT_OF_INDEX: &str = "au-out-of-index";
 const AU_TOO_LARGE: &str = "es-au-too-large";
+/// Sous-famille des messages de l'index d'un ES brut.
+const SUB_FAMILY: &str = "index";
 /// Aucune troncature constatée.
 const NO_LIMIT: u64 = u64::MAX;
 
@@ -206,6 +214,9 @@ struct EsBuilder {
     /// H.264, MPEG-2 : depuis le dernier RAP, seules des images B ont suivi ; `Some(vrai)` si
     /// ses images de tête sont décodables.
     leading_run: Option<bool>,
+    /// Points de reprise non résolus coupés par le plafond de l'attente, à signaler
+    /// (`es-recovery-unresolved`) : `(decode_idx, pres_span retenu)`.
+    cut: Vec<(u32, u32)>,
 }
 
 /// `b` est le champ complémentaire de `a`, qu'il suit immédiatement.
@@ -228,6 +239,7 @@ impl EsBuilder {
             base: 0,
             unresolved: Vec::new(),
             leading_run: None,
+            cut: Vec::new(),
         }
     }
 
@@ -344,7 +356,8 @@ impl EsBuilder {
 
     /// Entrées publiables : jusqu'au 1er `Recovery` non résolu ; tout en fin de flux (`all`) ou
     /// au plafond de l'attente, les `Recovery` non résolus courant alors jusqu'à la dernière
-    /// entrée vue.
+    /// entrée vue. Au plafond seulement (pas en fin de flux, qui coupe naturellement un point de
+    /// reprise), chaque point de reprise ainsi coupé est retenu dans `cut` pour être signalé.
     fn publish(&mut self, all: bool) -> Option<Batch> {
         let k = match self.unresolved.first() {
             Some(&k) if !all && !self.is_full() => k,
@@ -352,8 +365,12 @@ impl EsBuilder {
                 let len = self.pending.len();
                 for pos in std::mem::take(&mut self.unresolved) {
                     if let Some(rc) = self.pending.get_mut(pos).and_then(|p| p.recovery.as_mut()) {
-                        rc.span
-                            .get_or_insert(u32::try_from(len - pos).unwrap_or(u32::MAX));
+                        let span = u32::try_from(len - pos).unwrap_or(u32::MAX);
+                        rc.span = Some(span);
+                        if !all {
+                            let at = u32::try_from(pos).unwrap_or(u32::MAX);
+                            self.cut.push((self.base.saturating_add(at), span));
+                        }
                     }
                 }
                 len
@@ -571,8 +588,35 @@ fn read_full(src: &FileSource, offset: u64, buf: &mut [u8]) -> Result<(), IoErro
     Ok(())
 }
 
+/// Publie ce que le constructeur rend (`all` : fin du flux), après avoir signalé les points de
+/// reprise que le plafond de l'attente vient de couper (`es-recovery-unresolved`, m2 de la
+/// Tâche 10).
+fn step(
+    index: &EsIndex,
+    builder: &mut EsBuilder,
+    sink: &mut StoreSink,
+    all: bool,
+    done: u64,
+) -> Result<(), StoreError> {
+    let batch = builder.publish(all);
+    for (decode_idx, span) in builder.cut.drain(..) {
+        sink.push(
+            Message::new(
+                &RECOVERY_UNRESOLVED,
+                Severity::Warning,
+                Family::Video,
+                SUB_FAMILY,
+            )
+            .param("frames", Param::UInt(u64::from(span)))
+            .frame(decode_idx),
+        );
+    }
+    index.publish(batch, done)
+}
+
 /// Indexation (fil `ma-index`) : un passage du découpeur, publication à chaque bloc ; contrôle
-/// de l'identité du fichier à la fin, avant de publier l'index complet.
+/// de l'identité du fichier à la fin, avant de publier l'index complet. Les messages vont dans
+/// `Store::message_sink()`, validés avant que l'index soit publié complet (C9).
 fn run(
     io: &BlockCache<FileSource>,
     index: &EsIndex,
@@ -582,6 +626,7 @@ fn run(
     let len = src.len();
     let mut framer = ma_es::framer(index.codec);
     let mut builder = EsBuilder::new(index.codec);
+    let mut sink = index.store.message_sink();
     let mut buf = vec![0u8; READ_BLOCK];
     let mut aus = Vec::new();
     let mut offset = 0u64;
@@ -590,12 +635,14 @@ fn run(
             return Err(IndexError::Store(StoreError::Discarded));
         }
         if cancel.load(Ordering::Relaxed) {
-            let _ = index.publish(builder.publish(false), offset);
+            let _ = step(index, &mut builder, &mut sink, false, offset);
+            let _ = sink.flush();
             return Err(IndexError::Cancelled);
         }
         let want = usize::try_from(len - offset).map_or(READ_BLOCK, |r| r.min(READ_BLOCK));
         if let Err(e) = read_full(src, offset, &mut buf[..want]) {
-            let _ = index.publish(builder.publish(false), offset);
+            let _ = step(index, &mut builder, &mut sink, false, offset);
+            let _ = sink.flush();
             return Err(IndexError::Io(e));
         }
         framer.push(&buf[..want], &mut aus);
@@ -603,23 +650,24 @@ fn run(
             // Plafond de l'attente vérifié à chaque AU (un bloc de 1 Mio peut en porter des
             // dizaines de milliers), pas seulement à la fin du bloc.
             if builder.is_full() {
-                index.publish(builder.publish(false), offset)?;
+                step(index, &mut builder, &mut sink, false, offset)?;
             }
             builder.push(au);
         }
         offset += want as u64;
-        index.publish(builder.publish(false), offset)?;
+        step(index, &mut builder, &mut sink, false, offset)?;
     }
     framer.finish(&mut aus);
     for au in aus.drain(..) {
         if builder.is_full() {
-            index.publish(builder.publish(false), len)?;
+            step(index, &mut builder, &mut sink, false, len)?;
         }
         builder.push(au);
     }
     builder.flush();
-    index.publish(builder.publish(true), len)?;
+    step(index, &mut builder, &mut sink, true, len)?;
     src.check_unchanged()?;
+    sink.flush()?;
     index.complete()?;
     Ok(())
 }
@@ -1127,6 +1175,19 @@ mod tests {
             assert!(b.pending.len() <= MAX_PENDING);
         }
         assert!(published >= MAX_PENDING);
+        // Le point de reprise coupé par le plafond est retenu pour être signalé, une fois.
+        assert_eq!(b.cut, [(0, u32::try_from(MAX_PENDING).unwrap())]);
+    }
+
+    #[test]
+    fn recovery_cut_by_the_end_of_stream_is_not_reported() {
+        let mut b = EsBuilder::new(Codec::H264);
+        b.push(au(0, 10, I, RapClass::Recovery { frame_cnt: 200 }));
+        b.push(au(10, 20, B, NONE));
+        assert!(b.publish(false).is_none());
+        let batch = b.publish(true).unwrap();
+        assert_eq!(batch.entries[0].rap, RapKind::Recovery { pres_span: 2 });
+        assert_eq!(b.cut, []);
     }
 
     #[test]

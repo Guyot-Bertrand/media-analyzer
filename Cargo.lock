@@ -653,6 +653,7 @@ dependencies = [
  "ma-trace",
  "ma-ts",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]
