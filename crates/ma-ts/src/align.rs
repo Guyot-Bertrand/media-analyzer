@@ -45,6 +45,20 @@
 //!   début de la piste) ;
 //! - `captions` = `AuInfo::captions` de l'image (CEA-608/708 dans la vidéo).
 //!
+//! # Limites (prudence large des pistes clairsemées)
+//!
+//! La fenêtre des unités sans instant va d'une unité alignée à la suivante : sur une piste
+//! clairsemée (SCTE-35, données en sections, sous-titres), elle couvre plusieurs secondes.
+//!
+//! - Une section **non alignée** (segment ambigu près d'une épissure) met en
+//!   `NearDiscontinuity` toutes les images jusqu'à la section datée suivante, même loin de
+//!   l'épissure.
+//! - Une section lue **avant le 2e PCR** (arrivée non calculable, `pts33` absent) rend la piste
+//!   `Partial` pour toutes les images jusqu'à la section suivante.
+//!
+//! C'est voulu (« inconnu plutôt que faux », spec §5) : on ne sait pas dire où tombe une unité
+//! sans instant, donc aucune image de la fenêtre n'est déclarée complète.
+//!
 //! # Lectures
 //!
 //! L'avancement (`complete`) est lu avant l'horizon, et l'horizon avant les unités : une unité
