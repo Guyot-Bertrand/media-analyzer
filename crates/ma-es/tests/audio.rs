@@ -688,17 +688,28 @@ fn eac3_gaps_keep_the_duration() {
             frame(1552, 2136, 1536, 48_000),
         ]
     );
-    // Flux qui commence par une dépendante : orpheline, sans durée, abîmée.
+    // Flux qui commence par une dépendante : orpheline, ce n'est pas une trame ; ses octets sont
+    // ignorés et comptés, rien n'est abîmé.
     let (out, skipped) = eac3_run(&[&[d.clone(), g.clone(), g.clone()].concat()]);
     assert_eq!(
         out,
         vec![
-            bad(0, 200, 0),
             frame(200, 784, 1536, 48_000),
-            frame(784, 1368, 1536, 48_000),
+            frame(784, 1368, 1536, 48_000)
         ]
     );
-    assert_eq!((total_samples(&out), skipped), (2 * 1536, 0));
+    assert_eq!((total_samples(&out), skipped), (2 * 1536, 200));
+    // Trou, puis une dépendante orpheline touchée par un 2e trou : ignorée, sans trame abîmée.
+    let (out, skipped) = eac3_run(&[
+        &[g.clone(), i.clone()].concat(),
+        &[0x11; 10],
+        &d[..50],
+        &[g.clone(), g.clone()].concat(),
+    ]);
+    assert_eq!(out.len(), 4);
+    assert_eq!(out[1], bad(584, 968, 1536));
+    assert!(out[2..].iter().all(|f| !f.damaged));
+    assert_eq!(skipped, 60);
     // Trou au milieu d'une indépendante, puis deux dépendantes : une seule trame abîmée.
     let (out, _) = eac3_run(&[
         &[g.clone(), i[..100].to_vec()].concat(),
@@ -714,6 +725,43 @@ fn eac3_gaps_keep_the_duration() {
     assert_eq!(out.len(), 4);
     assert_eq!(out[1], bad(584, 1168, 1536));
     assert_eq!(total_samples(&out), 4 * 1536);
+}
+
+/// Cas trouvé par proptest (`audio.proptest-regressions`) : 68 octets parasites qui commencent
+/// par un en-tête de dépendante E-AC-3 annonçant 3 740 octets, dont le « successeur » tombe sur
+/// une vraie trame. L'en-tête parasite était accepté comme dépendante orpheline `damaged` et
+/// avalait les cinq vraies trames qu'il recouvrait.
+#[test]
+fn false_dependent_header_does_not_swallow_frames() {
+    let (i, d) = (eac3(0, 0, 383, 0, 3), eac3(1, 0, 99, 0, 3));
+    let mut fake = vec![0x0B, 0x77, 71, 77, 0, 88];
+    fake.resize(68, 0);
+    let data = [
+        fake,
+        i.clone(),
+        d.clone(),
+        i.clone(),
+        d.clone(),
+        i.clone(),
+        i.clone(),
+        d.clone(),
+        i.clone(),
+    ]
+    .concat();
+    // L'en-tête parasite annonce bien 3 740 octets et tombe sur la dernière indépendante.
+    assert_eq!(data.len(), 3740 + 768);
+    let (out, skipped) = run(AudioCodec::Eac3, &data);
+    assert_eq!(
+        out,
+        vec![
+            frame(68, 1036, 1536, 48_000),
+            frame(1036, 2004, 1536, 48_000),
+            frame(2004, 2772, 1536, 48_000),
+            frame(2772, 3740, 1536, 48_000),
+            frame(3740, 4508, 1536, 48_000),
+        ]
+    );
+    assert_eq!(skipped, 68);
 }
 
 #[test]

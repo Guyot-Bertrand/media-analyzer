@@ -15,10 +15,11 @@
 //!   comptés. Le verrou est perdu ;
 //! - **E-AC-3** : une sous-trame dépendante (ou de `substreamid` ≠ 0) est fusionnée dans la
 //!   trame qui la précède immédiatement, y compris une trame abîmée par un trou ; une dépendante
-//!   orpheline (début de flux, après des octets ignorés) est rendue avec `samples = 0` et
-//!   `damaged` : elle ne compte pas dans la durée. Si le flux a déjà montré une dépendante, un
-//!   trou juste après une trame en cours de fusion la marque `damaged` (une dépendante a pu être
-//!   perdue) ; sans dépendante vue, un trou entre deux trames n'abîme rien ;
+//!   orpheline (début de flux, après des octets ignorés) n'est pas une trame : ses octets sont
+//!   ignorés et comptés, et elle ne sert jamais de point de verrouillage. Si le flux a déjà
+//!   montré une dépendante, un trou juste après une trame en cours de fusion la marque `damaged`
+//!   (une dépendante a pu être perdue) ; sans dépendante vue, un trou entre deux trames n'abîme
+//!   rien ;
 //! - **fin de flux** : une dernière trame verrouillée incomplète est rendue `damaged` ;
 //! - **mémoire** : au plus une trame et l'en-tête suivant sont gardés ([`MAX_AUDIO_FRAME_BYTES`]).
 
@@ -225,17 +226,27 @@ impl<S: Syntax> Framer<S> {
             h.damaged |= f.damaged;
             return;
         }
+        if dependent {
+            // Orpheline (filtrée par `process` et `gap`, gardé par prudence) : ignorée.
+            self.skip(f.start, f.end - f.start);
+            return;
+        }
         self.flush_held();
-        self.held = Some(if dependent {
-            // Orpheline : sa durée appartient à une trame indépendante absente.
-            AudioFrame {
-                samples: 0,
-                damaged: true,
-                ..f
-            }
-        } else {
-            f
-        });
+        self.held = Some(f);
+    }
+
+    /// Vrai si une sous-trame dépendante `[at, end)` se fusionne dans la trame qui la précède
+    /// (trame en cours de fusion ou trame abîmée par un trou, contiguë, et la trame fusionnée
+    /// reste ≤ [`MAX_AUDIO_FRAME_BYTES`]). Sinon elle est orpheline : son instant appartient à une
+    /// trame indépendante absente, et elle n'est pas une trame.
+    fn joins(&self, at: u64, end: u64) -> bool {
+        let max = MAX_AUDIO_FRAME_BYTES as u64;
+        self.held
+            .is_some_and(|h| h.end == at && end - h.start <= max)
+            || self
+                .damaged
+                .as_ref()
+                .is_some_and(|d| d.frame.end == at && end - d.frame.start <= max)
     }
 
     /// En-tête valide au début de `b`, de longueur plausible.
@@ -278,6 +289,14 @@ impl<S: Syntax> Framer<S> {
                 pos += 1;
                 continue;
             };
+            // Dépendante orpheline : jamais une trame, ni un point de verrouillage (un en-tête
+            // parasite qui annonce une longue dépendante avalerait sinon les vraies trames).
+            if S::MERGES && h.dependent && !self.joins(at, at + h.len as u64) {
+                self.locked = None;
+                self.skip(at, 1);
+                pos += 1;
+                continue;
+            }
             let locked = self.locked == Some(h.key);
             if rest.len() < h.len {
                 if finishing {
@@ -353,12 +372,13 @@ impl<S: Syntax> AudioFramer for Framer<S> {
     fn gap(&mut self) {
         self.close_damaged();
         let hb = S::HEADER_BYTES;
+        let start = self.base + self.head as u64;
         let partial = self
             .locked
             .filter(|_| self.pending().len() >= hb)
             .and_then(|key| Self::header(self.pending()).filter(|h| h.key == key))
-            .filter(|h| self.pending().len() < h.len);
-        let start = self.base + self.head as u64;
+            .filter(|h| self.pending().len() < h.len)
+            .filter(|h| !S::MERGES || !h.dependent || self.joins(start, start + h.len as u64));
         let n = self.pending().len() as u64;
         if let Some(h) = partial {
             self.seen_dependent |= h.dependent;
@@ -383,15 +403,8 @@ impl<S: Syntax> AudioFramer for Framer<S> {
                     frame.samples = held.samples;
                     frame.sample_rate = held.sample_rate;
                 }
-                held => {
-                    if let Some(held) = held {
-                        self.ready.push(held);
-                    }
-                    if h.dependent {
-                        // Dépendante orpheline : sans durée propre.
-                        frame.samples = 0;
-                    }
-                }
+                Some(held) => self.ready.push(held),
+                None => {}
             }
             self.damaged = Some(Damaged { frame, nominal_end });
         } else {
