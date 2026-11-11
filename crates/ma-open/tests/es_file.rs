@@ -318,3 +318,154 @@ fn oversized_au_is_refused_without_reading() {
     assert_eq!(f.codec(), Codec::H264);
     assert_eq!(f.io().source().len(), data.len() as u64);
 }
+
+// ------------------------------------------------------------ flux H.264 synthétiques (m1, m8)
+
+mod synth {
+    use ma_bits::{BitWriter, escape};
+
+    fn nal(header: u8, w: BitWriter) -> Vec<u8> {
+        let mut v = vec![header];
+        v.extend(escape(&w.finish()));
+        v
+    }
+
+    /// SPS Main, `log2_max_frame_num` = 4, POC de type 2, images seules.
+    pub fn sps() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(8, 77);
+        w.u(8, 0);
+        w.u(8, 40);
+        w.ue(0);
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(2); // pic_order_cnt_type
+        w.ue(1); // max_num_ref_frames
+        w.u(1, 0);
+        w.ue(79);
+        w.ue(44);
+        w.u(1, 1); // frame_mbs_only_flag
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.u(1, 1);
+        nal(0x67, w)
+    }
+
+    pub fn pps() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.ue(0);
+        w.u(1, 1);
+        nal(0x68, w)
+    }
+
+    /// SEI « recovery point » de `recovery_frame_cnt` = `cnt`.
+    pub fn sei_recovery(cnt: u32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(cnt);
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(2, 0);
+        let payload = w.finish();
+        let mut v = vec![0x06, 6, u8::try_from(payload.len()).unwrap()];
+        v.extend(escape(&payload));
+        v.push(0x80);
+        v
+    }
+
+    /// 1re tranche d'une image (NAL 1) de type `kind` (2 : I, 1 : B, 0 : P).
+    pub fn slice(ref_idc: u8, kind: u32, frame_num: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0); // first_mb_in_slice
+        w.ue(kind);
+        w.ue(0); // pic_parameter_set_id
+        w.u(4, frame_num);
+        w.ue(0);
+        w.u(16, 0xA5A5);
+        nal((ref_idc << 5) | 1, w)
+    }
+
+    pub fn stream(units: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for u in units {
+            v.extend_from_slice(&[0, 0, 0, 1]);
+            v.extend_from_slice(u);
+        }
+        v
+    }
+}
+
+#[test]
+fn pending_entries_stay_bounded_at_the_real_read_cadence() {
+    // Point de reprise jamais résolu (aucune image de référence après lui), suivi de 300 000
+    // petites AU (plus de 2 Mio, plusieurs blocs de lecture de 1 Mio) : l'attente reste sous son
+    // plafond de 4 096 entrées, pas seulement à la fin de chaque bloc.
+    let mut units = vec![
+        synth::sps(),
+        synth::pps(),
+        synth::sei_recovery(200),
+        synth::slice(3, 2, 0),
+    ];
+    units.extend(std::iter::repeat_n(synth::slice(0, 1, 1), 300_000));
+    let data = synth::stream(&units);
+    assert!(data.len() > 2 << 20, "{}", data.len());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recovery.h264");
+    std::fs::write(&path, &data).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let src = f.source();
+    assert_eq!(src.len(), 300_001);
+    let RapKind::Recovery { pres_span } = src.entry(0).unwrap().rap else {
+        panic!("{:?}", src.entry(0));
+    };
+    assert!(
+        pres_span <= 4096,
+        "pres_span {pres_span} : attente non bornée"
+    );
+    assert!(pres_span > 0);
+}
+
+#[test]
+fn stream_starting_mid_access_unit_is_indexed() {
+    // ES coupé au milieu d'une AU : les octets de tête (sans code de début) ne forment pas
+    // d'entrée, la suite est indexée comme le fichier entier, décalée.
+    let full = std::fs::read(corpus_file("es_h264")).unwrap();
+    let whole = indexed("es_h264", Codec::H264);
+    let first = whole.source().au_info(1).unwrap().unwrap();
+    let cut = first.start + 1000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut.h264");
+    std::fs::write(&path, &full[cut as usize..]).unwrap();
+    let mut cut_file = start(&path, Codec::H264, store());
+    cut_file.join().unwrap();
+    let (a, b) = (whole.source(), cut_file.source());
+    assert_eq!(
+        b.len(),
+        a.len() - 2,
+        "AU 0 et 1 perdues (coupure dans l'AU 1)"
+    );
+    for d in 0..b.len() {
+        let (x, y) = (
+            a.au_info(d + 2).unwrap().unwrap(),
+            b.au_info(d).unwrap().unwrap(),
+        );
+        assert_eq!((y.start + cut, y.end + cut), (x.start, x.end), "AU {d}");
+        assert_eq!(
+            b.entry(d).unwrap().rap,
+            a.entry(d + 2).unwrap().rap,
+            "AU {d}"
+        );
+    }
+    // Avant le 1er RAP : rien n'est un point d'accès.
+    assert_eq!(b.entry(0).unwrap().rap, RapKind::None);
+    let mut buf = Vec::new();
+    b.read_au(0, &mut buf).unwrap();
+    assert_eq!(
+        buf,
+        full[(cut + b.au_info(0).unwrap().unwrap().start) as usize..][..buf.len()]
+    );
+}

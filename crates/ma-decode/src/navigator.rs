@@ -84,6 +84,13 @@ pub enum FrameError {
     /// PTS ne peut pas être attribuée (index qui viole l'unicité des PTS, R20).
     #[error("image {pres_idx} : PTS {pts} porté par plusieurs AU, image non identifiable")]
     DuplicatePts { pres_idx: u32, pts: i64 },
+    /// Ordre de décodage ([`PtsOrder::Decode`], ES brut) : la clé interne de l'image demandée
+    /// est portée par plusieurs AU envoyées (index qui viole son contrat). La clé n'est pas un
+    /// horodatage : elle n'est pas affichée.
+    #[error(
+        "image {pres_idx} : identifiée par plusieurs AU (ordre de décodage), image non identifiable"
+    )]
+    DuplicateKey { pres_idx: u32 },
 }
 
 /// Sens de navigation : choisit la fenêtre d'images converties autour de la cible.
@@ -270,6 +277,22 @@ impl Session {
                 self.in_flight.remove(&pts);
             }
         }
+    }
+
+    /// Erreur d'une cible dont le PTS est ambigu : en ordre de décodage, la clé interne n'est pas
+    /// présentée comme un PTS.
+    fn ambiguity(&self, target: &FrameEntry) -> Option<FrameError> {
+        self.ambiguous
+            .contains(&target.pts)
+            .then_some(match self.order {
+                PtsOrder::Presentation => FrameError::DuplicatePts {
+                    pres_idx: target.pres_idx,
+                    pts: target.pts,
+                },
+                PtsOrder::Decode => FrameError::DuplicateKey {
+                    pres_idx: target.pres_idx,
+                },
+            })
     }
 
     /// L'image `target` peut encore sortir de cette session (pour la réutiliser) : présentation,
@@ -777,14 +800,7 @@ impl Navigator {
         let missing = |s: &Session| Outcome::Missing {
             corrupt: s.corrupt.get(&target.decode_idx).cloned(),
         };
-        let ambiguous = |s: &Session| {
-            s.ambiguous
-                .contains(&target.pts)
-                .then_some(FrameError::DuplicatePts {
-                    pres_idx: target.pres_idx,
-                    pts: target.pts,
-                })
-        };
+        let ambiguous = |s: &Session| s.ambiguity(target);
         let mut receive_errors = 0;
         loop {
             if let Some(e) = ambiguous(s) {
@@ -2301,6 +2317,7 @@ mod tests {
             })
             .collect();
         let src = FakeSource::from_entries(base.codec(), entries).with_pts_order(PtsOrder::Decode);
+        let mut refused = 0;
         for (d, dir) in [
             (1, Direction::Backward),
             (1, Direction::Forward),
@@ -2310,16 +2327,27 @@ mod tests {
             let mut nav = decode_nav(&src, &keys, 4);
             match nav.prefetch_frame(d, small(), dir, &never) {
                 Ok(frame) => assert_eq!(oracle(&frame.image), Some(d), "image {d} ({dir:?})"),
-                Err(e) => assert!(
-                    matches!(e, FrameError::DuplicatePts { pres_idx, .. } if pres_idx == d),
-                    "image {d} ({dir:?}) : erreur inattendue {e:?}"
-                ),
+                Err(e) => {
+                    // m4 : la clé interne n'est jamais présentée comme un PTS.
+                    assert_eq!(
+                        e,
+                        FrameError::DuplicateKey { pres_idx: d },
+                        "image {d} ({dir:?})"
+                    );
+                    assert!(!e.to_string().contains("PTS"), "{e}");
+                    assert!(!e.to_string().contains(&dup.to_string()), "{e}");
+                    refused += 1;
+                }
             }
             for p in [0, 2, 4, 5] {
                 let frame = nav.frame(p, small(), &never).unwrap();
                 assert_eq!(oracle(&frame.image), Some(p), "image {p}");
             }
         }
+        assert!(
+            refused > 0,
+            "aucune demande refusée : le cas du doublon n'est pas exercé"
+        );
     }
 
     #[test]

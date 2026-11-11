@@ -17,6 +17,7 @@ ma-store = { path = "../ma-store" }
 ma-ts = { path = "../ma-ts" }
 
 [dev-dependencies]
+ma-bits = { path = "../ma-bits", features = ["writer"] }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
 tempfile = "3"
