@@ -162,7 +162,11 @@ fn align_report(index: &TsIndex, n: u32, during: Option<&str>) -> Result<String,
         }
         None => "null".into(),
     };
-    let tracks = index.aligned(pid, far_from).map_or(0, |a| a.tracks.len());
+    let tracks = index
+        .aligned(pid, far_from)
+        .map_err(|e| format!("alignement de l'image {far_from} : {e}"))?
+        .tracks
+        .len();
     Ok(format!(
         ", \"align\": {{\"video_pid\": {pid}, \"tracks\": {tracks}, \"segments\": {}, \
          \"during_index\": {}, \"far\": {far}, \"near\": {near}}}",
