@@ -231,12 +231,15 @@ fn program_stream_pack_is_not_raw_es() {
 
 #[test]
 fn first_matching_codec_wins() {
-    // HEVC avant H.264 avant MPEG-2.
-    let mut s = seq_header(720, 576, 2, 3);
-    s.extend(stream(&[h264_sps(77, 30, 0), h264_pps()]));
+    // HEVC avant H.264.
+    let mut s = stream(&[h264_sps(77, 30, 0), h264_pps()]);
     assert_eq!(detect_es(&s), Some(Codec::H264));
     s.extend(stream(&[hevc(32, 0, 1), hevc(33, 0, 1), hevc(34, 0, 1)]));
     assert_eq!(detect_es(&s), Some(Codec::Hevc));
+    // Un en-tête de séquence MPEG-2 (`B3`, bit de poids fort à 1) écarte les deux : MPEG-2.
+    let mut m = seq_header(720, 576, 2, 3);
+    m.extend(s);
+    assert_eq!(detect_es(&m), Some(Codec::Mpeg2));
 }
 
 proptest! {
@@ -256,5 +259,90 @@ proptest! {
             data.extend(body);
         }
         let _ = detect_es(&data);
+    }
+}
+
+/// ES MPEG-2 encodé par `ffmpeg` (outil de génération) : `testsrc2` 50 images, `rate` = `-q:v` ou
+/// `-b:v`.
+fn ffmpeg_mpeg2(size: &str, rate: (&str, &str)) -> Vec<u8> {
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc2=size={size}:rate=25"))
+        .args(["-frames:v", "50", "-c:v", "mpeg2video", rate.0, rate.1])
+        .args(["-f", "mpeg2video", "-"])
+        .output()
+        .expect("ffmpeg absent");
+    assert!(out.status.success(), "ffmpeg : {size} {rate:?}");
+    out.stdout
+}
+
+#[ma_trace::covers("STRUCT.OPEN.03")]
+#[test]
+fn mpeg2_slices_are_not_taken_for_h264_parameter_sets() {
+    // Codes de tranche `07`/`27` (lus comme un SPS H.264) et `08`/`28` (un PPS) : relevés par la
+    // relecture de T10 sur q8 (576, 720, 1080), 2 Mbit/s (576, 720) et 8 Mbit/s (1080).
+    let mut cases: Vec<(&str, (&str, &str))> = Vec::new();
+    for size in ["720x576", "1280x720", "1920x1080"] {
+        for rate in [("-q:v", "8"), ("-b:v", "2M"), ("-b:v", "8M")] {
+            cases.push((size, rate));
+        }
+    }
+    for q in ["2", "4", "16", "31"] {
+        cases.push(("720x576", ("-q:v", q)));
+    }
+    for (size, rate) in cases {
+        let es = ffmpeg_mpeg2(size, rate);
+        let head = &es[..es.len().min(1 << 20)];
+        assert_eq!(detect_es(head), Some(Codec::Mpeg2), "{size} {rate:?}");
+    }
+    // Non-régression : les ES H.264 et HEVC du corpus.
+    for (name, codec) in [
+        ("es_h264", Codec::H264),
+        ("es_h264_bin", Codec::H264),
+        ("es_hevc", Codec::Hevc),
+    ] {
+        assert_eq!(detect_es(&head_of(name)), Some(codec), "{name}");
+    }
+}
+
+#[test]
+fn h264_parameter_sets_need_nal_ref_idc() {
+    // SPS ou PPS de `nal_ref_idc` 0 (interdit, 7.4.1) : pas un ES H.264.
+    let mut sps = h264_sps(77, 30, 0);
+    sps[0] = 0x07;
+    assert_eq!(detect_es(&stream(&[sps, h264_pps()])), None);
+    let mut pps = h264_pps();
+    pps[0] = 0x08;
+    assert_eq!(detect_es(&stream(&[h264_sps(77, 30, 0), pps])), None);
+    // `nal_ref_idc` 1 suffit.
+    let mut sps = h264_sps(77, 30, 0);
+    sps[0] = 0x27;
+    let mut pps = h264_pps();
+    pps[0] = 0x28;
+    assert_eq!(detect_es(&stream(&[sps, pps])), Some(Codec::H264));
+}
+
+#[test]
+fn a_start_code_with_forbidden_bit_rules_out_h264_and_hevc() {
+    // Un seul code de début suivi d'un octet ≥ 0x80 (en MPEG-2 : `B3`, `B5`, `B8`, `B2`…) :
+    // ce n'est ni du H.264 ni du HEVC, même avec des en-têtes valides par ailleurs.
+    let marker = vec![0xB5, 0x14];
+    let h264 = stream(&[h264_sps(77, 30, 0), h264_pps(), marker.clone()]);
+    assert_eq!(detect_es(&h264), None);
+    let hevc = stream(&[hevc(32, 0, 1), marker, hevc(33, 0, 1), hevc(34, 0, 1)]);
+    assert_eq!(detect_es(&hevc), None);
+}
+
+#[test]
+fn stream_starting_mid_access_unit_is_detected() {
+    // Fichier coupé au milieu d'une AU : les octets de tête (fin de tranche, sans code de début)
+    // ne gênent pas la détection.
+    for (name, codec, cut) in [
+        ("es_h264", Codec::H264, 12_345),
+        ("es_hevc", Codec::Hevc, 7_777),
+        ("es_mpeg2", Codec::Mpeg2, 20_001),
+    ] {
+        let head = head_of(name);
+        assert_eq!(detect_es(&head[cut..]), Some(codec), "{name}");
     }
 }

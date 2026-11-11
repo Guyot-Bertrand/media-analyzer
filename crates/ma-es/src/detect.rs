@@ -62,6 +62,15 @@ fn is_program_stream(data: &[u8]) -> bool {
     units(data).any(|s| matches!(data.get(s), Some(0xBA | 0xBB)))
 }
 
+/// Un code de début suivi d'un octet dont le bit de poids fort vaut 1 : `forbidden_zero_bit` à 1
+/// en H.264 et en HEVC, alors qu'en MPEG-2 ce sont les codes `B2` à `B8` (en-têtes de séquence,
+/// d'extension, de GOP…). Un ES H.264 ou HEVC n'en a jamais (l'échappement interdit `00 00 01`
+/// dans un NAL) : un seul suffit à écarter ces deux codecs. Sans cette règle, les codes de
+/// tranche MPEG-2 `07`/`27` et `08`/`28` passaient pour un SPS et un PPS H.264 (relecture T10).
+fn has_forbidden_nal_header(data: &[u8]) -> bool {
+    units(data).any(|s| data.get(s).is_some_and(|&b| b & 0x80 != 0))
+}
+
 /// VPS, SPS et PPS HEVC présents, d'en-tête valide (`forbidden_zero_bit` 0, `nuh_layer_id` 0,
 /// `nuh_temporal_id_plus1` 1).
 fn is_hevc(data: &[u8]) -> bool {
@@ -106,12 +115,13 @@ fn plausible_h264_sps(payload: &[u8]) -> bool {
     })
 }
 
-/// Un SPS H.264 plausible, puis un PPS.
+/// Un SPS H.264 plausible, puis un PPS, tous deux de `nal_ref_idc` non nul (7.4.1 : un jeu de
+/// paramètres est toujours une référence).
 fn is_h264(data: &[u8]) -> bool {
     let mut sps = false;
     for s in units(data) {
         let Some(&b) = data.get(s) else { continue };
-        if b & 0x80 != 0 {
+        if b & 0x80 != 0 || b & 0x60 == 0 {
             continue;
         }
         match b & 0x1F {
@@ -144,13 +154,16 @@ fn is_mpeg2(data: &[u8]) -> bool {
 /// Codec d'un flux élémentaire vidéo brut d'après sa tête (STRUCT.OPEN.03), à appeler après
 /// l'échec de la détection TS : une tête de transport stream (octets 0x47 à la période d'un
 /// paquet, règle de `ma_ts::detect_format`) ou un flux de programme (`00 00 01 BA` ou `BB`) ⇒
-/// `None` ; sinon
-/// HEVC (VPS, SPS et PPS d'en-tête valide), puis H.264 (SPS plausible puis PPS), puis MPEG-2
-/// (`sequence_header` plausible) : le premier qui convient est rendu.
+/// `None`. Un code de début suivi d'un octet ≥ 0x80 écarte H.264 et HEVC (`forbidden_zero_bit`) :
+/// seul MPEG-2 reste possible. Sinon HEVC (VPS, SPS et PPS d'en-tête valide), puis H.264 (SPS
+/// plausible puis PPS, `nal_ref_idc` non nul), puis MPEG-2 (`sequence_header` plausible) : le
+/// premier qui convient est rendu.
 #[must_use]
 pub fn detect_es(head: &[u8]) -> Option<Codec> {
     if looks_like_ts(head) || is_program_stream(head) {
         None
+    } else if has_forbidden_nal_header(head) {
+        is_mpeg2(head).then_some(Codec::Mpeg2)
     } else if is_hevc(head) {
         Some(Codec::Hevc)
     } else if is_h264(head) {
@@ -163,7 +176,10 @@ pub fn detect_es(head: &[u8]) -> Option<Codec> {
 }
 
 /// Point d'accès de l'index ([`RapKind`]) d'une classe lue dans l'AU (correspondance partagée
-/// par les index TS et ES brut) : `Intra { broken_link: true }` donne `Bla` ; `pres_span` est
+/// par les index TS et ES brut) : `Intra { closed_gop: false, broken_link: true }` donne `Bla`.
+/// Avec `closed_gop` à 1, `broken_link` est sans effet (ISO/CEI 13818-2 §6.3.8 : les B qui
+/// suivent l'I ne sont prédites que depuis elle, la référence manquante n'est jamais lue) :
+/// `Intra { closed_gop: true }`. Le reste : `pres_span` est
 /// celui d'un `Recovery` (calculé par l'index, en présentation pour un TS, en décodage pour un
 /// ES brut), ignoré pour les autres classes.
 #[must_use]
@@ -174,13 +190,11 @@ pub fn rap_kind(rap: RapClass, pres_span: u32) -> RapKind {
         RapClass::Cra => RapKind::Cra,
         RapClass::Bla
         | RapClass::Intra {
-            broken_link: true, ..
+            closed_gop: false,
+            broken_link: true,
         } => RapKind::Bla,
         RapClass::Recovery { .. } => RapKind::Recovery { pres_span },
-        RapClass::Intra {
-            closed_gop,
-            broken_link: false,
-        } => RapKind::Intra { closed_gop },
+        RapClass::Intra { closed_gop, .. } => RapKind::Intra { closed_gop },
     }
 }
 
@@ -209,17 +223,28 @@ mod tests {
                 ),
                 RapKind::Intra { closed_gop }
             );
-            assert_eq!(
-                rap_kind(
-                    RapClass::Intra {
-                        closed_gop,
-                        broken_link: true
-                    },
-                    0
-                ),
-                RapKind::Bla
-            );
         }
+        // ISO/CEI 13818-2 §6.3.8 : `broken_link` n'a d'effet que sur un GOP ouvert.
+        assert_eq!(
+            rap_kind(
+                RapClass::Intra {
+                    closed_gop: false,
+                    broken_link: true
+                },
+                0
+            ),
+            RapKind::Bla
+        );
+        assert_eq!(
+            rap_kind(
+                RapClass::Intra {
+                    closed_gop: true,
+                    broken_link: true
+                },
+                0
+            ),
+            RapKind::Intra { closed_gop: true }
+        );
     }
 
     #[test]

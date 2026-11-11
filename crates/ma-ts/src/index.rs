@@ -931,7 +931,8 @@ fn wrap_diff(a: u64, b: u64) -> i64 {
 /// Construit les entrées d'un PID à partir des AU résolues, en ordre de décodage, et décide du
 /// préfixe publiable.
 ///
-/// - `RapClass` devient `RapKind` ; `Intra { broken_link: true }` donne `Bla`.
+/// - `RapClass` devient `RapKind` (`ma_es::rap_kind`) ; `Intra { closed_gop: false,
+///   broken_link: true }` donne `Bla` (avec `closed_gop`, `broken_link` est sans effet).
 /// - `Recovery { frame_cnt }` (borné à 256) : R est la 1re AU, à partir du RAP, telle que
 ///   [RAP, R) compte `frame_cnt` AU de référence ; `pres_span = pres(R) − pres(RAP)`, borné à 0.
 ///   Sans R en fin de flux (ou de lot forcé), `pres_span` couvre toutes les images présentées à
@@ -3103,6 +3104,17 @@ mod tests {
                 },
                 RapKind::Bla,
                 Leading::Skippable,
+            ),
+            // ISO/CEI 13818-2 §6.3.8 : GOP fermé, les B de tête ne dépendent que de l'I ;
+            // `broken_link` est alors sans effet.
+            (
+                Codec::Mpeg2,
+                RapClass::Intra {
+                    closed_gop: true,
+                    broken_link: true,
+                },
+                RapKind::Intra { closed_gop: true },
+                Leading::Decodable,
             ),
             (Codec::Hevc, RapClass::Bla, RapKind::Bla, Leading::None),
         ];
