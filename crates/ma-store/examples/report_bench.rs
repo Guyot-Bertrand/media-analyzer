@@ -14,7 +14,8 @@
 //! - `rare_pid_page_ms` : page filtrée sur le PID 0x1FF0 (un message sur 100 000) ;
 //! - `search_pid_ms` : « msg 07 » sur le PID 0x107 (un message sur 100) ;
 //! - `search_frequent_rare_pid_ms` : « bench » sur le PID 0x1FF0 (un message sur 100 000) ;
-//! - `vm_hwm_before_rebuild_delta_kb` : pic de mémoire avant la reconstruction ;
+//! - `vm_hwm_before_rebuild_delta_kb` : pic de mémoire atteint avant la reconstruction (insertion,
+//!   pages et recherches comprises ; la mémoire juste après l'insertion n'est pas relevée) ;
 //! - `rebuild_ms` : `rebuild_search` sur tous les messages (après les autres mesures).
 
 use std::process::ExitCode;

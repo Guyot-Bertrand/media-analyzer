@@ -9,16 +9,17 @@
 
 ## 1. Verdict
 
-**M2b est implémenté. Selon le critère D4, la navigation est dégradée sur un point : le pas arrière p95 en VA-API (16,4 ms contre 13,2 ms, rapport 1,24). Le saut p95 et le pas avant p95 ne le sont pas. Le porteur doit trancher avant la fusion (§2.4).**
+**M2b est implémenté. Selon le critère D4, appliqué aux séries retenues, la navigation est dégradée sur un point : le pas arrière p95 en VA-API (16,45 ms contre 13,15 ms, rapport 1,25). Le saut p95 et le pas avant p95 ne le sont pas. Ce verdict dépend de l'exclusion d'une série (voir ci-dessous et §2.3). Le porteur doit trancher avant la fusion (§2.4).**
 
 - **Saut et pas avant** (D4, `uhd_big`) : rapports M2b / M2a des médianes du p95 entre **0,98 et 1,02**, en VA-API comme en logiciel (§2).
-- **Pas arrière p95** : **1,24 en VA-API** (+3,2 ms), 1,08 en logiciel. L'écart va dans le même sens dans les 3 paires de séries VA-API (1,07 à 1,24). Mais cette mesure varie de 1,24 à 1,73 d'une exécution à l'autre au sein d'une même série. La cause n'est pas établie (§2.4). La valeur reste très loin du seuil de 100 ms de PERF.STEP.02.
-- **1re image sous écriture** (PERF.OPEN.01, moteur) : sur `uhd_big`, **200–207 ms** contre 192–196 ms pour M2a (rapport 1,04). Sur `mpts_long`, l'écrivain est saturé (file 16/16) : **137–155 ms** contre **127 ms** pour M2a. Le rapport vaut 1,16 > 1,10, mais il repose sur **une seule** exécution M2a retenue. Il est publié comme **régression possible** (§3). Les deux restent loin du seuil de 2 s.
+- **Séries non appariées** : les séries VA-API retenues ne forment pas une paire. Celle de M2a vient de la 2e paire, celle de M2b de la 3e (§2.2). À paire égale, le pas arrière donne **1,25, 1,23 et 1,08** (paires 1 à 3). La 3e paire seule donnerait donc « non dégradée ». Mais sa série M2a est écartée pour 1,102 sur l'indexation, une autre mesure que le pas arrière.
+- **Pas arrière p95** : **1,25 en VA-API** (+3,3 ms), 1,08 en logiciel. L'écart va dans le même sens dans les 3 paires de séries VA-API (1,08 à 1,25). Mais d'une exécution à l'autre, cette mesure varie **jusqu'à 1,73 au sein d'une même série**. La cause n'est pas établie (§2.4). La valeur reste très loin du seuil de 100 ms de PERF.STEP.02.
+- **1re image sous écriture** (PERF.OPEN.01, moteur) : sur `uhd_big`, **200–207 ms** contre 192–196 ms pour M2a (rapport 1,04). Sur `mpts_long`, l'écrivain est saturé (file 16/16) : **137–155 ms** contre **127 ms** pour M2a. Le rapport vaut 1,16 (147,4 / 126,9) > 1,10, mais il repose sur **une seule** exécution M2a retenue. Il est publié comme **régression possible** (§3). Les deux restent loin du seuil de 2 s.
 - **Indexation de `mpts_long` deux fois plus lente** : 4,28–4,36 s contre 2,24 s pour M2a. L'écrivain y travaille 4,2 s sur 4,3 s, et la contre-pression (C14) freine l'indexeur. Sur `uhd_big` (sans pistes), l'indexation ne bouge pas (§3).
-- **Mémoire bornée** : 13,3 à 13,8 octets par image en mémoire (≤ 16). La mémoire ne croît plus avec les PCR. Pour 1 h de MPTS, M2b n'est pas plus sobre que M2a : 53 à 75 Mio contre 64 à 66 Mio, à cause d'un socle constant (caches SQLite, file d'écriture). Mais sur 24 h, la projection donne environ **0,2 Go** pour un MPTS de 6 programmes, contre 1,9 Go en M2a. En contrepartie, la **base sur disque pèse environ 195 Mo par heure** pour ce MPTS, soit environ 4,7 Go par 24 h (§4).
-- **5 millions de messages** (RPT.SCALE.01, moteur) : pages en 0,11 à 0,18 ms, compteurs et groupes en 0,1 à 0,2 ms, **+101 Mio** de VmHWM (le pic est atteint à l'insertion, pas à la reconstruction de la recherche). La recherche d'un mot fréquent prend 140 à 200 ms. **Un mot fréquent combiné à un PID rare prend 0,64 à 0,82 s** (1,07 s sur la machine chargée) (§5).
+- **Mémoire bornée** : 13,3 à 13,8 octets par image en mémoire (≤ 16). La mémoire ne croît plus avec les PCR. Pour 1 h de MPTS, M2b n'est pas plus sobre que M2a. **Au calme, M2b prend environ +10 Mio de plus que M2a** : 74,2 Mio contre 64,3 Mio, une exécution chacun à 13 h 20 (70,5 à 74,9 Mio avec `index_bench`). C'est l'effet d'un socle constant (caches SQLite, file d'écriture). La mémoire de M2b **dépend de la charge** : sous charge, elle tombe à 52,9–56,2 Mio, selon le remplissage de la file. Celle de M2a n'en dépend pas (64,3 à 66,2 Mio sous charge). Les deux versions ne se comparent donc que dans les mêmes conditions (§4.1). Sur 24 h, la projection donne environ **0,2 Go** pour un MPTS de 6 programmes, contre 1,9 Go en M2a. En contrepartie, la **base sur disque pèse environ 195 Mo par heure** pour ce MPTS, soit environ 4,7 Go par 24 h (§4).
+- **5 millions de messages** (RPT.SCALE.01, moteur) : pages en 0,11 à 0,18 ms, compteurs et groupes en 0,1 à 0,2 ms, **+101 Mio** de VmHWM (le pic est atteint avant la reconstruction de la recherche, qui ne l'augmente pas). La recherche d'un mot fréquent prend 140 à 200 ms. **Un mot fréquent combiné à un PID rare prend 0,64 à 0,82 s** (1,07 s sur la machine chargée) (§5).
 - **Alignement** : exact sur le corpus (tests des Tâches 8 et 9). Environ **365 000 unités par seconde** indexées sur `mpts_long`. `aligned` coûte **0,13 à 0,27 ms au p95** par appel, près d'une épissure comme loin d'elle (§6).
-- **Machine chargée** : un build Gradle/Kotlin d'un autre projet a occupé la machine de 13 h 52 à au moins 18 h 16 (charge de 3 à 15, `java` jusqu'à 590 %). Sur 6 séries VA-API lancées, 3 sont retenues (une par version et par mode au plus). Les mesures de temps prévues après 16 h n'ont pas toutes pu être refaites au calme (§9).
+- **Machine chargée** : un build Gradle/Kotlin d'un autre projet a occupé la machine de 13 h 52 jusqu'à la fin de la CI, à 18 h 35 (charge de 3 à 15, `java` jusqu'à 590 %). Sur 8 séries VA-API lancées (4 paires), 2 sont retenues, une par version, et elles ne sont pas de la même paire. En logiciel, la seule paire lancée est retenue en entier. Les mesures de temps prévues après 16 h n'ont pas toutes pu être refaites au calme (§9).
 - `mpts_long` dure **1 h** et non 2 h (C3 : la génération à 2 h aurait pris environ 66 min). **La borne haute de 2 h du domaine cible est extrapolée** linéairement à partir de 1 h : voir §4.4.
 
 ## 2. Navigation face à M2a (D4)
@@ -37,11 +38,14 @@ Protocole de 07 §2.1 (graine fixe) : `open_progressive`, 1re image, fin de l'in
 - **Alternance** : pour chaque mode, 3 paires d'exécutions, M2a puis M2b à la 1re et à la 3e paire, M2b puis M2a à la 2e.
 - **Charge** : `/proc/loadavg` et les 5 processus les plus gourmands (`top`, 2e relevé à 1 s) sont relevés avant et après chaque exécution (`target/bench/m2b/machine.log`). Avant chaque exécution, le script attend que la charge sur 1 min passe sous 1,5, pendant 300 s au plus.
 - **Critère d'écartement** (07 §2.1) : une série de 3 exécutions est écartée si le saut p95 ou la durée d'indexation varie de plus de 10 % (max/min > 1,10). Il est appliqué strictement (1,102 écarte).
-- **Rapport D4** : médiane des 3 p95 de la série M2b retenue, divisée par celle de la série M2a retenue, pour le saut, le pas avant et le pas arrière. La navigation est déclarée dégradée si l'un de ces rapports dépasse 1,10.
+- **Rapport D4** : médiane des 3 p95 de la série M2b retenue, divisée par celle de la série M2a retenue, pour le saut, le pas avant et le pas arrière. Les rapports sont calculés sur les valeurs brutes des JSON, puis arrondis à 2 décimales. La navigation est déclarée dégradée si l'un de ces rapports dépasse 1,10.
+- **Appariement** : le critère d'écartement s'applique série par série. En VA-API, il a écarté une série de chaque paire, sauf à la 1re paire, où il a écarté les deux. Les séries retenues sont donc **M2a de la 2e paire** et **M2b de la 3e paire**, et non une même paire. Les rapports à paire égale sont donnés au §2.3.
 
 ### 2.2 Séries retenues
 
 Durées en ms. « 1er » : 1er pas de la série.
+
+Séries retenues : M2a VA-API de la **2e paire**, M2b VA-API de la **3e paire** (non appariées), et la 1re paire logicielle pour les deux versions.
 
 | Version | Mode | Exéc. | 1re image | Indexation | Saut p50 / **p95** / max | Avant p50 / **p95** / max (1er) | Arrière p50 / **p95** / max (1er) | RSS max |
 |---|---|---|---|---|---|---|---|---|
@@ -73,21 +77,24 @@ Les exécutions logicielles chargent elles-mêmes la machine : la charge sur 1 m
 
 | Mesure | VA-API : M2a / M2b (médianes) | Rapport | Logiciel : M2a / M2b | Rapport |
 |---|---|---|---|---|
-| Saut p95 | 271,6 / 275,8 ms | **1,015** | 503,4 / 506,4 ms | **1,006** |
-| Pas avant p95 | 12,7 / 12,9 ms | **1,016** | 12,9 / 12,6 ms | **0,977** |
-| Pas arrière p95 | 13,2 / 16,4 ms | **1,242** | 24,1 / 26,0 ms | **1,079** |
-| 1re image (pour mémoire) | 195,4 / 202,8 ms | 1,038 | 487,0 / 486,4 ms | 0,999 |
+| Saut p95 | 271,6 / 275,8 ms | **1,02** | 503,4 / 506,4 ms | **1,01** |
+| Pas avant p95 | 12,65 / 12,90 ms | **1,02** | 12,93 / 12,63 ms | **0,98** |
+| Pas arrière p95 | 13,15 / 16,45 ms | **1,25** | 24,12 / 26,01 ms | **1,08** |
+| 1re image (pour mémoire) | 195,4 / 202,8 ms | 1,04 | 487,0 / 486,4 ms | 1,00 |
 | RSS max (pour mémoire) | 394 / 396 Mo | — | 961 / 964 Mo | — |
 
-**Verdict D4 : dégradée**, par le pas arrière p95 en VA-API. Le saut et le pas avant ne le sont pas.
+**Verdict D4 : dégradée**, par le pas arrière p95 en VA-API (séries retenues, non appariées). Le saut et le pas avant ne le sont pas.
+
+**Ce verdict dépend d'une exclusion.** À paire égale, le pas arrière donne 1,25 (1re paire), 1,23 (2e) et 1,08 (3e) (tableau ci-dessous). Si la série M2a de la 3e paire avait été retenue, la 3e paire seule aurait conclu « non dégradée ». Or cette série est écartée pour une indexation à 1,102, une mesure qui n'est pas le pas arrière, et son pas arrière (15,26 ms) est le plus haut des séries M2a. Les deux autres paires, elles, dépassent toutes les deux 1,10.
 
 Le pas arrière p95 dans **toutes** les séries VA-API, retenues ou écartées (médiane de chaque série de 3) :
 
-| Série | M2a | M2b | Rapport |
+| Paire | M2a | M2b | Rapport |
 |---|---|---|---|
-| 1re (écartée, indexation) | 13,1 | 16,3 | 1,24 |
-| 2e (M2b écartée) | 13,2 | 16,2 | 1,23 |
-| 3e (M2a écartée, 1,102) | 15,3 | 16,4 | 1,07 |
+| 1re (les deux écartées, indexation) | 13,07 | 16,35 | 1,25 |
+| 2e (M2b écartée) | 13,15 | 16,21 | 1,23 |
+| 3e (M2a écartée, indexation 1,102) | 15,26 | 16,45 | 1,08 |
+| Séries retenues (M2a 2e, M2b 3e) | 13,15 | 16,45 | 1,25 |
 
 Sur les 9 exécutions VA-API de chaque version : M2a a une médiane de 13,2 ms et dépasse 15 ms 3 fois sur 9 ; M2b a une médiane de 16,3 ms et dépasse 15 ms 6 fois sur 9. Les valeurs se groupent autour de 12–13 ms et de 16–17 ms dans les deux versions ; M2b tombe plus souvent dans le 2e groupe.
 
@@ -162,16 +169,19 @@ target/release/examples/index_bench --file <ts> --work-dir target/work --align-s
 
 ### 4.1 Même scénario pour M2a et M2b (C29)
 
-Programme temporaire `index_mem`, identique dans les deux arbres, hors l'appel final à `release_shared_workspace` côté M2b : `TsAuSource::open` (indexation complète de toutes les vidéos, comme `follow_structure`), puis `VmHWM`. 3 paires alternées par fichier. La machine était chargée (Gradle) : les durées ne sont pas publiées, la mémoire en dépend peu. Pour M2b, une exécution supplémentaire faite au calme est ajoutée.
+Programme temporaire `index_mem`, identique dans les deux arbres, hors l'appel final à `release_shared_workspace` côté M2b : `TsAuSource::open` (indexation complète de toutes les vidéos, comme `follow_structure`), puis `VmHWM`. 3 paires alternées par fichier. La machine était chargée (Gradle) : les durées ne sont pas publiées. **La mémoire de M2b dépend elle aussi de la charge** (ci-dessous). Une exécution de chaque version faite au calme, à 13 h 20, est ajoutée ; c'était un essai de contrôle du programme, pas une série.
 
-| Fichier | M2a : VmHWM (3 exéc.) | M2b : VmHWM (3 exéc.) | M2b au calme (13 h 20) |
-|---|---|---|---|
-| `mpts_long` (1 h, 6 × 90 000 images) | 64,3 / 65,0 / 66,2 Mio | 52,9 / 53,1 / 56,2 Mio | 74,2 Mio |
-| `uhd_big` (20 min, 62 000 images) | 11,9 / 11,5 / 12,0 Mio | 17,6 / 17,3 / 17,3 Mio | — |
+| Fichier | M2a sous charge (3 exéc.) | M2b sous charge (3 exéc.) | M2a au calme (13 h 20) | M2b au calme (13 h 20) |
+|---|---|---|---|---|
+| `mpts_long` (1 h, 6 × 90 000 images) | 64,3 / 65,0 / 66,2 Mio | 52,9 / 53,1 / 56,2 Mio | 64,3 Mio | 74,2 Mio |
+| `uhd_big` (20 min, 62 000 images) | 11,9 / 11,5 / 12,0 Mio | 17,6 / 17,3 / 17,3 Mio | — | — |
+
+À 13 h 20, la charge sur 1 min valait 1,8 juste après ces deux exécutions, à cause des compilations qui venaient de se terminer ; aucun processus tiers n'était actif.
 
 `index_bench` au calme (§3) : 70,5 à 74,9 Mio sur `mpts_long`, 18,2 à 18,3 Mio sur `uhd_big`. `engine_bench` (même scénario de navigation, VA-API) : RSS max 204 Mo pour les deux versions sur `mpts_long` ; 394 Mo (M2a) et 396 Mo (M2b) sur `uhd_big`.
 
-- **Sur ces durées, M2b n'est pas plus sobre que M2a.** M2a garde 84 octets par image et 32 par PCR : environ 54 Mo pour `mpts_long`. M2b ne garde que 7,2 Mo de table compacte, mais ajoute un socle **constant** : caches SQLite (16 Mio pour l'écrivain, 16 pour les requêtes, 4 pour la navigation), file d'écriture (16 lots de 8 192 lignes au plus). Ce socle s'atteint plus ou moins selon le remplissage de la file : de 53 à 75 Mio sur `mpts_long`.
+- **Sur ces durées, M2b n'est pas plus sobre que M2a.** Au calme, M2b prend 74,2 Mio contre 64,3 Mio pour M2a, soit environ +10 Mio sur 1 h de MPTS (une exécution chacun). M2a garde 84 octets par image et 32 par PCR, soit environ 54 Mo pour `mpts_long`. M2b ne garde que 7,2 Mo de table compacte, mais ajoute un socle **constant** : caches SQLite (16 Mio pour l'écrivain, 16 pour les requêtes, 4 pour la navigation) et file d'écriture (16 lots de 8 192 lignes au plus).
+- **La mémoire de M2b dépend de la charge**, à travers le remplissage de la file d'écriture et des caches. Sous charge, l'indexeur ralenti remplit moins la file : 52,9 à 56,2 Mio. Au calme, la file est pleine (16/16) : 70,5 à 74,9 Mio avec `index_bench`, 74,2 Mio avec `index_mem`. M2a, sans file, ne varie pas (64,3 à 66,2 Mio). **Les deux versions ne se comparent que dans les mêmes conditions** : sous charge, M2b paraît plus sobre que M2a, au calme il ne l'est pas.
 - **Table d'images** (`FrameIndex::heap_bytes`) : 7 188 834 octets pour 540 000 images, soit **13,31 o/image** ; 852 352 octets pour 62 000 images, soit **13,75 o/image**. Les deux sont sous la borne de 16 o/image. PERF.INDEX.02 (< 200 Mo sur `uhd_big`) reste vrai : 18 Mio.
 - Traîne non validée et trous : 0 après le `flush` final (tests `final_flush_leaves_no_gap_and_no_tail`, `mpts_long_memory_is_bounded`).
 
@@ -206,6 +216,8 @@ cargo build --release -p ma-store --example report_bench
 target/release/examples/report_bench --messages 5000000 --json <out>
 ```
 
+Depuis M2b, les messages de l'indexeur ne sont plus jetés (fin du puits `Discard` de M2a) : en production, l'indexeur écrit dans `Store::message_sink()`, et ils arrivent dans ce rapport en base. Par exemple, `ts-cc-gap` est vérifié en base par `messages_reach_the_store` et, à 199 999 messages, par `message_flood_keeps_memory_bounded` (`ma-ts`). Le banc ci-dessous passe par le même puits.
+
 50 identifiants, 20 PID, 3 gravités, rendu factice `"{id} sur le PID {pid:?}"`, base dans un `Workspace::temporary` (disque local). Ajouts de cette tâche au banc : `search_pid_ms` (« msg 07 » sur le PID 0x107, 1 message sur 100), `search_frequent_rare_pid_ms` (« bench », présent dans tous les messages, sur le PID 0x1FF0, 1 message sur 100 000) et `vm_hwm_before_rebuild_delta_kb` (pic avant `rebuild_search`). Durées en ms.
 
 | Mesure | Exéc. 1 | Exéc. 3 | Seuil |
@@ -224,7 +236,7 @@ target/release/examples/report_bench --messages 5000000 --json <out>
 
 - **Écartées** : les exécutions 2 (charge de 2,61 au lancement) et 4 (charge de 5,00). Leurs chiffres sont dans les JSON : pages à 0,11–0,23 ms ; « bench » sur le PID rare à 662,8 ms et **1 071,7 ms**.
 - Les pages, les compteurs et les groupes sont environ 5 000 fois sous le seuil d'une seconde, et la mémoire est 2 fois sous celui de 200 Mo. Le test D6 (`five_million_messages_page_fast`, profil dev) le vérifie en CI.
-- **Le pic de mémoire vient de l'insertion, pas de la reconstruction** : la valeur est la même avant et après `rebuild_search`. La Tâche 5 attribuait la hausse de 66 à 103 Mio à la reconstruction ; à l'insertion, ce pic vient plutôt de l'index `messages(pid)` et de FTS5. Aucune mesure n'a départagé ces deux causes.
+- **Le pic de mémoire est atteint avant la reconstruction**, qui ne l'augmente pas : la valeur est la même avant et après `rebuild_search`. La Tâche 5 attribuait la hausse de 66 à 103 Mio à la reconstruction. Le banc ne relève pas la mémoire juste après l'insertion : le pic peut venir de l'insertion (index `messages(pid)`, FTS5) ou des pages et recherches qui la suivent. Ce point n'est pas départagé.
 - **Recherche combinée à un PID** (T5). Avec un mot peu fréquent, la recherche coûte ce qu'elle coûte sans PID (140 ms) : c'est la fusion en préfixe de FTS5 (D2) qui domine. Avec un **mot très fréquent et un PID rare**, elle parcourt les correspondances du mot jusqu'à remplir la page : **0,64 à 0,82 s**, et 1,07 s sur la machine chargée. C'est sous la seconde au calme, mais sans marge. RPT.SCALE.01 n'exige que les pages sans filtre ; ce cas est à garder en tête pour M6 (recherche plus filtre PID dans le rapport).
 - Le défilement côté interface (e2e) reste à mesurer en M6/M7. RPT.SCALE.01 reste `validated`.
 
@@ -295,7 +307,7 @@ Celles qui touchent l'utilisateur :
 **Charge.** Relevés de `/proc/loadavg` et des 5 processus les plus gourmands avant et après chaque exécution : `target/bench/m2b/machine.log`.
 
 - De 13 h 17 à 13 h 51 : machine calme (charge sur 1 min de 0,4 à 1,0 au lancement). Processus visibles : Firefox (10 %), PyCharm, `claude`, `claude-desktop` (une fois 45 %). Le démon Gradle `java` était présent mais inactif.
-- À partir de 13 h 52 : builds Gradle/Kotlin d'un autre projet (`java`, PID 13933, de 200 à 590 % ; démon Kotlin à 220–350 %), avec une charge de 3 à 15, et de courts creux.
+- De 13 h 52 jusqu'à la fin de la CI, à 18 h 35 : builds Gradle/Kotlin d'un autre projet (`java`, PID 13933, de 200 à 590 % ; démon Kotlin à 220–350 %), avec une charge de 3 à 15, et de courts creux. La CI finale (18 h 26 à 18 h 35) a tourné sous cette charge.
 - Mémoire : 6,6 Go disponibles au départ, échange de 2 Go plein ; `uhd_big` (4 Go) ne tient qu'en partie dans le cache de pages. C'est la cause probable des 1res séries écartées.
 
 **Fichiers bruts** (non versionnés) :
