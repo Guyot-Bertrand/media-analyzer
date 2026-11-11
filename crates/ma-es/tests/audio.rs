@@ -734,10 +734,8 @@ fn eac3_gaps_keep_the_duration() {
 #[test]
 fn false_dependent_header_does_not_swallow_frames() {
     let (i, d) = (eac3(0, 0, 383, 0, 3), eac3(1, 0, 99, 0, 3));
-    let mut fake = vec![0x0B, 0x77, 71, 77, 0, 88];
-    fake.resize(68, 0);
     let data = [
-        fake,
+        fake_dependent(),
         i.clone(),
         d.clone(),
         i.clone(),
@@ -761,6 +759,64 @@ fn false_dependent_header_does_not_swallow_frames() {
             frame(3740, 4508, 1536, 48_000),
         ]
     );
+    assert_eq!(skipped, 68);
+}
+
+/// En-tête parasite de 68 octets : dépendante E-AC-3 (`strmtyp` 1, `bsid` 11) qui annonce
+/// 3 740 octets, suivie de zéros.
+fn fake_dependent() -> Vec<u8> {
+    let mut fake = vec![0x0B, 0x77, 71, 77, 0, 88];
+    fake.resize(68, 0);
+    fake
+}
+
+/// Sonde du tour 4 : faux en-tête de dépendante contigu à une trame verrouillée. Sous verrou, il
+/// se fusionnait sans vérification de son suivant et avalait les vraies trames qu'il recouvrait
+/// (trame `0..4324` non abîmée, 416 octets ignorés, 7 trames au lieu de 14).
+#[test]
+fn locked_false_dependent_header_needs_its_successor() {
+    let (i, d) = eac3_group();
+    let g = [i.clone(), d.clone()].concat();
+    let fake = fake_dependent();
+    // 14 groupes I+D, le faux en-tête après le 1er.
+    let mut data = g.clone();
+    data.extend(&fake);
+    for _ in 1..14 {
+        data.extend(&g);
+    }
+    let (out, skipped) = run(AudioCodec::Eac3, &data);
+    let mut want = vec![frame(0, 584, 1536, 48_000)];
+    want.extend((0..13).map(|k| frame(652 + 584 * k, 652 + 584 * (k + 1), 1536, 48_000)));
+    assert_eq!(out, want);
+    assert_eq!(total_samples(&out), 21_504);
+    assert!(out.iter().all(|f| !f.damaged));
+    assert_eq!(skipped, 68);
+    // Une vraie dépendante en fin de flux reste acceptée sans suivant (`finish`).
+    let (out, skipped) = run(AudioCodec::Eac3, &[g.clone(), g].concat());
+    assert_eq!(
+        out,
+        vec![frame(0, 584, 1536, 48_000), frame(584, 1168, 1536, 48_000)]
+    );
+    assert_eq!(skipped, 0);
+}
+
+/// Même sonde sur un flux sans dépendantes : 14 indépendantes, le faux en-tête après la 1re
+/// (trame `0..4124` avant correction).
+#[test]
+fn locked_false_dependent_header_needs_its_successor_without_dependents() {
+    let (i, _) = eac3_group();
+    let fake = fake_dependent();
+    let mut data = i.clone();
+    data.extend(&fake);
+    for _ in 1..14 {
+        data.extend(&i);
+    }
+    let (out, skipped) = run(AudioCodec::Eac3, &data);
+    let mut want = vec![frame(0, 384, 1536, 48_000)];
+    want.extend((0..13).map(|k| frame(452 + 384 * k, 452 + 384 * (k + 1), 1536, 48_000)));
+    assert_eq!(out, want);
+    assert_eq!(total_samples(&out), 21_504);
+    assert!(out.iter().all(|f| !f.damaged));
     assert_eq!(skipped, 68);
 }
 
