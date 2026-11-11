@@ -72,12 +72,13 @@ cargo xtask ci          # formatage, clippy, licences, tests + couverture, traç
 temporaires est `$MA_WORK_DIR`, sinon `$XDG_CACHE_HOME/media-analyzer/work`, sinon
 `$HOME/.cache/media-analyzer/work` ; `cargo xtask ci` fixe `MA_WORK_DIR=<racine>/target/work` pour
 les tests. Ce dossier doit être un vrai dossier (pas un lien symbolique) de l'utilisateur
-courant, où ni le groupe ni les autres ne peuvent écrire (`mode & 0o022 == 0`, 0755 convient) :
-sinon l'ouverture est refusée (`store-workdir-unsafe`) et ses droits ne sont jamais corrigés. Le
-repli `/var/tmp/media-analyzer-<uid>/work`, pris quand le dossier est sur un système de fichiers
-réseau, exige 0700 sur lui et son parent. Les dossiers absents sont créés en 0700 ; avec un umask
-002 (Ubuntu), un dossier existant créé par un autre outil est souvent en 0775 et doit être passé en
-0755 ou 0700 à la main (`chmod go-w <dossier>`). `cargo xtask ci` met `target/work` en 0700.
+courant, où les autres ne peuvent pas écrire (`mode & 0o002 == 0`). L'écriture du groupe n'est
+admise que pour le groupe privé de l'utilisateur (même nom que lui, groupe effectif du processus,
+aucun autre membre, groupe primaire d'aucun autre compte, d'après `/etc/passwd` et `/etc/group`) :
+c'est le cas d'un dossier en 0775 créé avec l'umask 002 d'Ubuntu. Sinon l'ouverture est refusée
+(`store-workdir-unsafe`) et les droits ne sont jamais corrigés. Les dossiers absents sont créés en
+0700. Le repli `/var/tmp/media-analyzer-<uid>/work`, pris quand le dossier est sur un système de
+fichiers réseau, exige 0700 sur lui et son parent. `cargo xtask ci` met `target/work` en 0700.
 
 ### Version de FFmpeg
 

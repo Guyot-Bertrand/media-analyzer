@@ -109,9 +109,9 @@ pub struct CleanupReport {
 
 /// Espace de travail d'une instance de l'application : un dossier, un verrou, des bases.
 ///
-/// Le dossier doit être un vrai dossier (pas un lien symbolique) de l'utilisateur courant, où ni
-/// le groupe ni les autres ne peuvent écrire ; sinon l'ouverture est refusée
-/// (`store-workdir-unsafe`, voir [`Workspace::open`]).
+/// Le dossier doit être un vrai dossier (pas un lien symbolique) de l'utilisateur courant, où les
+/// autres ne peuvent pas écrire, et le groupe seulement si c'est le groupe privé de l'utilisateur ;
+/// sinon l'ouverture est refusée (`store-workdir-unsafe`, voir [`Workspace::open`]).
 #[derive(Debug)]
 pub struct Workspace {
     dir: PathBuf,
@@ -329,15 +329,14 @@ fn unsafe_dir(path: &Path, reason: &'static str) -> StoreError {
     )
 }
 
-/// Droits interdits sur le dossier de repli : aucun pour le groupe ni les autres (0700).
-const PRIVATE_FORBIDDEN: u32 = 0o077;
-/// Droits interdits sur le dossier de travail principal : écriture pour le groupe ou les autres.
-const SHARED_WRITE_FORBIDDEN: u32 = 0o022;
-
 /// Vérifie (sans suivre les liens) que `path` est un dossier du propriétaire `uid` dont le mode
-/// n'a aucun des bits de `forbidden`. Motifs de refus : `symlink`, `not-a-directory`, `owner`,
-/// `mode`. Les droits ne sont jamais corrigés.
-fn check_dir(path: &Path, uid: u32, forbidden: u32) -> Result<(), StoreError> {
+/// est accepté par `mode_ok`. Motifs de refus : `symlink`, `not-a-directory`, `owner`, `mode`.
+/// Les droits ne sont jamais corrigés.
+fn check_dir(
+    path: &Path,
+    uid: u32,
+    mode_ok: &dyn Fn(&fs::Metadata) -> bool,
+) -> Result<(), StoreError> {
     let md = fs::symlink_metadata(path)?;
     if md.file_type().is_symlink() {
         return Err(unsafe_dir(path, "symlink"));
@@ -348,22 +347,135 @@ fn check_dir(path: &Path, uid: u32, forbidden: u32) -> Result<(), StoreError> {
     if md.uid() != uid {
         return Err(unsafe_dir(path, "owner"));
     }
-    if md.mode() & forbidden != 0 {
+    if !mode_ok(&md) {
         return Err(unsafe_dir(path, "mode"));
     }
     Ok(())
 }
 
-/// Dossier de repli : à `uid`, sans droit pour le groupe ni les autres.
+/// Droits interdits sur le dossier de repli : aucun pour le groupe ni les autres (0700).
+const PRIVATE_FORBIDDEN: u32 = 0o077;
+
+/// Dossier de repli : à `uid`, sans aucun droit pour le groupe ni les autres (0700).
 fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
-    check_dir(path, uid, PRIVATE_FORBIDDEN)
+    check_dir(path, uid, &|md| md.mode() & PRIVATE_FORBIDDEN == 0)
 }
 
-/// Dossier de travail principal : à `uid`, pas un lien, sans écriture pour le groupe ni les
-/// autres. Les noms des bases sont prévisibles et SQLite ouvre `-wal` et `-shm` par leur chemin
-/// en suivant les liens : un tiers qui peut écrire dans le dossier pourrait y poser un lien.
+/// Dossier de travail principal : à `uid`, pas un lien, jamais inscriptible par les autres, et
+/// inscriptible par le groupe seulement si ce groupe est le groupe privé de l'utilisateur (voir
+/// [`main_dir_mode_ok`]). Les noms des bases sont prévisibles et SQLite ouvre `-wal` et `-shm`
+/// par leur chemin en suivant les liens : un tiers qui peut écrire dans le dossier pourrait y
+/// poser un lien.
 fn check_work_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
-    check_dir(path, uid, SHARED_WRITE_FORBIDDEN)
+    check_dir(path, uid, &|md| {
+        // Comptes lus seulement si le groupe peut écrire (cas d'un umask 002).
+        let accounts = || Accounts::read(uid, md.gid());
+        main_dir_mode_ok(
+            md.mode(),
+            md.gid(),
+            rustix::process::getegid().as_raw(),
+            accounts,
+        )
+    })
+}
+
+/// Ce que les fichiers de comptes disent du groupe d'un dossier et de l'utilisateur courant.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Accounts {
+    /// Nom de l'utilisateur courant ; `None` s'il est introuvable ou ambigu.
+    user: Option<String>,
+    /// Nom et membres déclarés du groupe ; `None` s'il est introuvable ou ambigu.
+    group: Option<(String, Vec<String>)>,
+    /// Un autre compte a ce groupe pour groupe primaire (membre implicite).
+    other_primary: bool,
+}
+
+impl Accounts {
+    /// Lit `/etc/passwd` et `/etc/group`. `getpwuid` et `getgrgid` demanderaient de l'`unsafe`
+    /// (interdit hors `ma-ffmpeg`) : un compte qui n'est pas dans ces fichiers (LDAP, systemd)
+    /// est donc introuvable, et le doute se résout par un refus.
+    fn read(uid: u32, gid: u32) -> Accounts {
+        let passwd = fs::read_to_string("/etc/passwd").unwrap_or_default();
+        let group = fs::read_to_string("/etc/group").unwrap_or_default();
+        Accounts::parse(&passwd, &group, uid, gid)
+    }
+
+    /// Analyse les textes de `passwd` et de `group` : une entrée en double (même uid, même gid)
+    /// rend la réponse introuvable.
+    fn parse(passwd: &str, group: &str, uid: u32, gid: u32) -> Accounts {
+        let mut user = None;
+        let mut users = 0;
+        let mut other_primary = false;
+        for f in passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()) {
+            let (Some(name), Some(u), Some(g)) = (f.first(), f.get(2), f.get(3)) else {
+                continue;
+            };
+            let (Ok(u), Ok(g)) = (u.parse::<u32>(), g.parse::<u32>()) else {
+                continue;
+            };
+            if u == uid {
+                users += 1;
+                user = Some((*name).to_owned());
+            } else if g == gid {
+                other_primary = true;
+            }
+        }
+        let mut grp = None;
+        let mut groups = 0;
+        for f in group.lines().map(|l| l.split(':').collect::<Vec<_>>()) {
+            let (Some(name), Some(g)) = (f.first(), f.get(2)) else {
+                continue;
+            };
+            if g.parse::<u32>() != Ok(gid) {
+                continue;
+            }
+            groups += 1;
+            let members = f
+                .get(3)
+                .map(|m| {
+                    m.split(',')
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            grp = Some(((*name).to_owned(), members));
+        }
+        Accounts {
+            user: user.filter(|_| users == 1),
+            group: grp.filter(|_| groups == 1),
+            other_primary,
+        }
+    }
+}
+
+/// Mode du dossier de travail principal accepté ? Jamais d'écriture pour les autres (0o002).
+/// L'écriture du groupe (0o020) n'est acceptée que si le groupe du dossier (`dir_gid`) est le
+/// groupe effectif du processus (`egid`) et un groupe privé de l'utilisateur : même nom que lui,
+/// aucun membre déclaré autre que lui, et groupe primaire d'aucun autre compte. Utilisateur ou
+/// groupe introuvable : refus.
+fn main_dir_mode_ok(
+    mode: u32,
+    dir_gid: u32,
+    egid: u32,
+    accounts: impl FnOnce() -> Accounts,
+) -> bool {
+    if mode & 0o002 != 0 {
+        return false;
+    }
+    if mode & 0o020 == 0 {
+        return true;
+    }
+    if dir_gid != egid {
+        return false;
+    }
+    let a = accounts();
+    match (a.user, a.group) {
+        (Some(user), Some((name, members))) => {
+            name == user && !a.other_primary && members.iter().all(|m| *m == user)
+        }
+        _ => false,
+    }
 }
 
 /// Crée (0700) puis vérifie le dossier de repli et son parent ; jamais de repli silencieux.
@@ -397,8 +509,13 @@ impl Workspace {
     /// Le dossier effectif est vérifié sans suivre les liens, et refusé
     /// ([`StoreError::UnsafeWorkDir`], message `store-workdir-unsafe`, motif `symlink`,
     /// `not-a-directory`, `owner` ou `mode`) s'il est un lien symbolique, n'appartient pas à
-    /// l'utilisateur courant, ou si le groupe ou les autres peuvent y écrire (`mode & 0o022`) ;
-    /// le repli exige en plus 0700 sur lui et son parent. Les droits ne sont jamais corrigés.
+    /// l'utilisateur courant, si les autres peuvent y écrire (`mode & 0o002`), ou si le groupe
+    /// peut y écrire (`mode & 0o020`) sans être le groupe privé de l'utilisateur. Un groupe est
+    /// privé s'il est le groupe effectif du processus, porte le nom de l'utilisateur, n'a aucun
+    /// autre membre déclaré et n'est le groupe primaire d'aucun autre compte (`/etc/passwd`,
+    /// `/etc/group` ; compte introuvable : refus). C'est le cas d'un dossier en 0775 créé avec un
+    /// umask 002 sous Ubuntu. Le repli exige 0700 sur lui et son parent. Les dossiers absents
+    /// sont créés en 0700 ; les droits d'un dossier existant ne sont jamais corrigés.
     pub fn open(dir: &Path) -> Result<(Workspace, CleanupReport), StoreError> {
         Self::open_with_fs(dir, &path_is_on_remote_fs, &fallback_dir())
     }
@@ -544,6 +661,7 @@ pub fn release_shared_workspace() {
 mod tests {
     use super::*;
     use crate::store::StoreOptions;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn names_are_parsed_strictly() {
@@ -652,6 +770,123 @@ mod tests {
         cleanup_listing(&d, "ma-9-cd", &listing(&d), Duration::ZERO, &mut r);
         assert_eq!(r.failed, vec![p.clone()]);
         fs::remove_dir(&p).unwrap();
+        fs::remove_dir(&d).unwrap();
+    }
+
+    fn acc(user: &str, group: &str, members: &[&str], other_primary: bool) -> Accounts {
+        Accounts {
+            user: Some(user.to_owned()),
+            group: Some((
+                group.to_owned(),
+                members.iter().map(|m| (*m).to_owned()).collect(),
+            )),
+            other_primary,
+        }
+    }
+
+    #[test]
+    fn main_dir_mode_rule() {
+        let private = || acc("bob", "bob", &[], false);
+        let never = || -> Accounts { panic!("comptes lus sans écriture du groupe") };
+        // Sans écriture du groupe ni des autres : accepté sans lire les comptes.
+        for m in [0o700, 0o750, 0o755] {
+            assert!(main_dir_mode_ok(m, 7, 7, never), "{m:o}");
+        }
+        // Écriture des autres : toujours refusée, même avec un groupe privé.
+        for m in [0o757, 0o777, 0o702] {
+            assert!(!main_dir_mode_ok(m, 7, 7, private), "{m:o}");
+        }
+        // 0775 avec le groupe privé de l'utilisateur : accepté (umask 002).
+        assert!(main_dir_mode_ok(0o775, 7, 7, private));
+        assert!(main_dir_mode_ok(0o770, 7, 7, || acc(
+            "bob",
+            "bob",
+            &["bob"],
+            false
+        )));
+        // Groupe partagé : membres, autre nom, groupe primaire d'un autre compte.
+        assert!(!main_dir_mode_ok(0o775, 7, 7, || acc(
+            "bob",
+            "bob",
+            &["eve"],
+            false
+        )));
+        assert!(!main_dir_mode_ok(0o775, 7, 7, || acc(
+            "bob",
+            "staff",
+            &[],
+            false
+        )));
+        assert!(!main_dir_mode_ok(0o775, 7, 7, || acc(
+            "bob",
+            "bob",
+            &[],
+            true
+        )));
+        // Groupe du dossier autre que le groupe effectif.
+        assert!(!main_dir_mode_ok(0o775, 8, 7, private));
+        // Utilisateur ou groupe introuvable : refus.
+        let no_user = || Accounts {
+            user: None,
+            ..acc("bob", "bob", &[], false)
+        };
+        let no_group = || Accounts {
+            group: None,
+            ..acc("bob", "bob", &[], false)
+        };
+        assert!(!main_dir_mode_ok(0o775, 7, 7, no_user));
+        assert!(!main_dir_mode_ok(0o775, 7, 7, no_group));
+    }
+
+    #[test]
+    fn accounts_are_parsed_from_passwd_and_group() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\nbob:x:1000:1000::/home/bob:/bin/sh\n\
+                      bad line\neve:x:1001:1001::/home/eve:/bin/sh\n";
+        let group = "root:x:0:\nbob:x:1000:\nstaff:x:50:bob,eve\nodd\n";
+        assert_eq!(
+            Accounts::parse(passwd, group, 1000, 1000),
+            acc("bob", "bob", &[], false)
+        );
+        assert_eq!(
+            Accounts::parse(passwd, group, 1000, 50),
+            acc("bob", "staff", &["bob", "eve"], false)
+        );
+        // Un autre compte a ce groupe pour groupe primaire.
+        let shared = format!("{passwd}carl:x:1002:1000::/:/bin/sh\n");
+        assert!(Accounts::parse(&shared, group, 1000, 1000).other_primary);
+        // Introuvable ou en double : `None`.
+        let a = Accounts::parse(passwd, group, 4242, 4242);
+        assert_eq!((a.user, a.group), (None, None));
+        let dup_user = format!("{passwd}alias:x:1000:1000::/:/bin/sh\n");
+        assert_eq!(Accounts::parse(&dup_user, group, 1000, 1000).user, None);
+        let dup_group = format!("{group}bob2:x:1000:\n");
+        assert_eq!(Accounts::parse(passwd, &dup_group, 1000, 1000).group, None);
+    }
+
+    /// Dossier en 0775 de l'utilisateur, avec le groupe primaire réel : accepté si ce groupe est
+    /// privé d'après les fichiers de comptes de la machine, refusé (`mode`) sinon.
+    #[test]
+    fn group_writable_dir_follows_the_real_primary_group() {
+        let d = tempdir();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o775)).unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let gid = fs::metadata(&d).unwrap().gid();
+        let egid = rustix::process::getegid().as_raw();
+        let accounts = Accounts::read(uid, gid);
+        let private = gid == egid
+            && !accounts.other_primary
+            && matches!(
+                (&accounts.user, &accounts.group),
+                (Some(user), Some((name, members)))
+                    if name == user && members.iter().all(|x| x == user)
+            );
+        let res = check_work_dir(&d, uid);
+        if private {
+            res.unwrap();
+        } else {
+            eprintln!("groupe primaire non privé ({accounts:?}) : refus attendu");
+            assert!(matches!(res, Err(StoreError::UnsafeWorkDir(_))), "{res:?}");
+        }
         fs::remove_dir(&d).unwrap();
     }
 

@@ -29,8 +29,8 @@ fn write_one(s: &ma_store::Store) {
     s.flush().unwrap();
 }
 
-/// Dossier temporaire en 0700 : avec un umask 002, `tempdir()` donne 0775, que l'espace refuse
-/// (écriture du groupe).
+/// Dossier temporaire en 0700 : avec un umask 002, `tempdir()` donne 0775, que l'espace refuse si
+/// le groupe primaire n'est pas privé (tests indépendants des comptes de la machine).
 fn private_tempdir() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -491,7 +491,8 @@ fn local_work_dir_writable_by_others_is_refused() {
     let t = private_tempdir();
     let work = t.path().join("work");
     fs::create_dir(&work).unwrap();
-    for m in [0o777, 0o775, 0o757] {
+    // 0775 (groupe privé ou partagé) : voir les tests unitaires de `main_dir_mode_ok`.
+    for m in [0o777, 0o757] {
         fs::set_permissions(&work, fs::Permissions::from_mode(m)).unwrap();
         assert_eq!(unsafe_reason(local_result(&work)), "mode", "{m:o}");
         assert!(names(&work).is_empty(), "rien créé dans un dossier refusé");

@@ -480,7 +480,7 @@ fn switch_while_writer_is_backlogged_does_not_block() {
 #[test]
 fn close_leaves_the_workspace_empty() {
     let dir = tempfile::tempdir().unwrap();
-    // 0700 : avec un umask 002, `tempdir()` donne 0775, que l'espace refuse.
+    // 0700 : avec un umask 002, `tempdir()` donne 0775, refusé si le groupe n'est pas privé.
     std::fs::set_permissions(
         dir.path(),
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
@@ -535,7 +535,7 @@ fn unwritable_workspace_fails_open_cleanly() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    // 0700 : avec un umask 002, `tempdir()` donne 0775, que l'espace refuse.
+    // 0700 : avec un umask 002, `tempdir()` donne 0775, refusé si le groupe n'est pas privé.
     std::fs::set_permissions(
         dir.path(),
         std::os::unix::fs::PermissionsExt::from_mode(0o700),
