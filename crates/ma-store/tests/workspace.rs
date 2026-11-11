@@ -516,6 +516,9 @@ fn local_work_dir_of_the_user_in_0755_is_accepted() {
     let fresh = t.path().join("a/b/work");
     let (w2, _) = Workspace::open_with_fs(&fresh, &|_: &Path| false, &t.path().join("fb")).unwrap();
     assert_eq!(w2.dir(), fresh);
+    for p in ["a", "a/b", "a/b/work"] {
+        assert_eq!(mode(&t.path().join(p)), 0o700, "{p} créé en 0700");
+    }
 }
 
 #[ma_trace::covers("SET.WORK.01")]
