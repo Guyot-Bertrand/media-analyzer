@@ -190,13 +190,20 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         }
     };
     // Espace de travail SQLite des tests : dans `target/`, jamais dans le cache de l'utilisateur.
-    // Dossier propre à la CI, mis en 0700 : l'espace refuse un dossier où le groupe peut écrire,
-    // ce que donne un umask 002 à un dossier créé par un autre outil.
+    // Dossier propre à la CI, mis en 0700 (jamais à travers un lien) : les tests ne dépendent
+    // pas des comptes de la machine. En contrepartie, la CI n'exerce pas le cas d'un dossier en
+    // 0775 avec le groupe privé de l'utilisateur (couvert par les tests unitaires de ma-store).
     let work_path = root.join("target/work");
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&work_path)?;
+    let md = std::fs::symlink_metadata(&work_path)?;
+    anyhow::ensure!(
+        md.is_dir() && !md.file_type().is_symlink(),
+        "{} n'est pas un dossier (lien symbolique ?) : refusé",
+        work_path.display()
+    );
     std::fs::set_permissions(&work_path, std::fs::Permissions::from_mode(0o700))?;
     let work_dir = work_path.to_string_lossy().into_owned();
     let test_env: Vec<(&str, &str)> = env
