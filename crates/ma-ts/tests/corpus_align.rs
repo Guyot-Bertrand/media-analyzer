@@ -752,7 +752,7 @@ fn start_code(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// AU MPEG-2 intra avec en-tête de séquence et GOP fermé (chaque image est un RAP).
-fn mpeg2_intra() -> Vec<u8> {
+fn mpeg2_intra(pad: usize) -> Vec<u8> {
     let mut v = Vec::new();
     let mut w = BitWriter::new();
     w.u(25, 0x0800);
@@ -781,7 +781,7 @@ fn mpeg2_intra() -> Vec<u8> {
     pce.extend(w.finish());
     v.extend(start_code(&pce));
     v.extend(start_code(&SLICE));
-    v.extend([0x55; 600]);
+    v.extend(std::iter::repeat_n(0x55, pad));
     v
 }
 
@@ -790,6 +790,20 @@ fn mpeg2_intra() -> Vec<u8> {
 /// vidéo lue au même moment, donc sous `hi` du préfixe publié, et la file est vide entre deux
 /// sections (rien d'autre ne borne l'horizon).
 fn delayed_video_with_sections(frames: u64) -> Vec<u8> {
+    delayed_video(frames, false)
+}
+
+/// Section SCTE-35 de 3 600 octets : 20 paquets.
+fn long_section() -> Vec<u8> {
+    let len: usize = 3600 - 3;
+    let mut v = vec![0xFC, 0x30 | (len >> 8) as u8, (len & 0xFF) as u8];
+    v.resize(3600, 0x42);
+    v
+}
+
+/// Comme [`delayed_video_with_sections`] ; `long` : à la place des sections courtes, une section
+/// de 20 paquets toutes les 16 s, ses paquets étalés sur 1 s (un toutes les 1,25 image).
+fn delayed_video(frames: u64, long: bool) -> Vec<u8> {
     const SCTE: u16 = 0x1F4;
     let mut packets: Vec<[u8; 188]> = Vec::new();
     packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
@@ -799,7 +813,12 @@ fn delayed_video_with_sections(frames: u64) -> Vec<u8> {
         0,
     ));
     let (mut cc_v, mut cc_s) = (0u8, 0u8);
-    let au = mpeg2_intra();
+    // Images de 6 Kio pour la section longue : une lecture de 16 Kio couvre ~2,6 images, on
+    // observe plusieurs fois pendant son envoi (1 s).
+    let au = mpeg2_intra(if long { 6000 } else { 600 });
+    // Paquets de la section longue en cours d'envoi.
+    let mut sending: Vec<[u8; 188]> = Vec::new();
+    let mut sent = 0usize;
     for i in 0..frames {
         let base = 90_000 + i * 3600;
         let af = AfSpec {
@@ -816,7 +835,20 @@ fn delayed_video_with_sections(frames: u64) -> Vec<u8> {
         );
         cc_v = cc_v.wrapping_add(pkts.len() as u8) & 0x0F;
         packets.extend(pkts);
-        if i % 100 == 2 {
+        if long {
+            if i % 400 == 200 {
+                sending = psi_packets(SCTE, &long_section(), cc_s);
+                assert_eq!(sending.len(), 20);
+                cc_s = cc_s.wrapping_add(20) & 0x0F;
+                sent = 0;
+            }
+            // Paquet k à l'image début + ⌊k × 25 / 20⌋ : 20 paquets sur 25 images (1 s).
+            let start = i - i % 400 + 200;
+            while sent < sending.len() && i >= start && (i - start) as usize >= sent * 25 / 20 {
+                packets.push(sending[sent]);
+                sent += 1;
+            }
+        } else if i % 100 == 2 {
             let section = [
                 0xFC, 0x30, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
             ];
@@ -828,13 +860,10 @@ fn delayed_video_with_sections(frames: u64) -> Vec<u8> {
     packets.iter().flatten().copied().collect()
 }
 
-/// Important 1 (T9, tour 1), cas qui ouvre la fenêtre : publication qui suit la lecture de près
-/// (tout intra) et vidéo en avance de 2 s sur l'arrivée. Pendant l'indexation, une piste SCTE-35
-/// `Complete` rend exactement les sections de l'index complet.
-#[ma_trace::covers("DATA.ALIGN.01")]
-#[test]
-fn sections_still_to_read_keep_the_image_partial() {
-    let data = delayed_video_with_sections(1500);
+/// Indexe `data` pas à pas et rend, pour la piste `pid`, les observations `Complete` faites
+/// pendant l'indexation (les `window` dernières images publiées à chaque passage) et le nombre
+/// d'observations non complètes ; l'index est complet au retour.
+fn observe(data: Vec<u8>, pid: u16, window: u32) -> (TsIndex, Vec<(u32, TrackUnits)>, usize) {
     let src = LatencySource::new(MemSource::new(data), Duration::from_millis(2));
     let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
     let opts = IndexOptions {
@@ -852,10 +881,9 @@ fn sections_still_to_read_keep_the_image_partial() {
             let n = out
                 .with_video(0x100, ma_ts::VideoIndex::published)
                 .unwrap_or(0);
-            // Les 4 dernières secondes publiées : là où l'horizon se joue.
-            for pres in n.saturating_sub(100)..n {
+            for pres in n.saturating_sub(window)..n {
                 let al = out.aligned(0x100, pres).unwrap();
-                let t = track(&al, 0x1F4).clone();
+                let t = track(&al, pid).clone();
                 if t.status == AlignStatus::Complete {
                     seen.push((pres, t));
                 } else {
@@ -865,9 +893,41 @@ fn sections_still_to_read_keep_the_image_partial() {
         }
         h.join().unwrap().unwrap();
     });
-    assert!(partial > 0 && !seen.is_empty(), "{partial} {}", seen.len());
-    for (pres, t) in &seen {
+    assert!(out.progress().complete);
+    (out, seen, partial)
+}
+
+/// Toute observation `Complete` rend les unités de l'index complet.
+fn check_observed(out: &TsIndex, seen: &[(u32, TrackUnits)], pid: u16) {
+    for (pres, t) in seen {
         let fin = out.aligned(0x100, *pres).unwrap();
-        assert_eq!(&t.units, &track(&fin, 0x1F4).units, "image {pres}");
+        assert_eq!(&t.units, &track(&fin, pid).units, "image {pres}");
     }
+}
+
+/// Important 1 (T9, tour 1), cas qui ouvre la fenêtre : publication qui suit la lecture de près
+/// (tout intra) et vidéo en avance de 2 s sur l'arrivée. Pendant l'indexation, une piste SCTE-35
+/// `Complete` rend exactement les sections de l'index complet.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn sections_still_to_read_keep_the_image_partial() {
+    let (out, seen, partial) = observe(delayed_video_with_sections(1500), 0x1F4, 100);
+    assert!(partial > 0 && !seen.is_empty(), "{partial} {}", seen.len());
+    check_observed(&out, &seen, 0x1F4);
+}
+
+/// N1 (T9, tour 2) : section de 20 paquets étalés sur 1 s, datée par l'arrivée de son 1er
+/// paquet mais émise une fois complète. Pendant son assemblage, elle borne l'horizon : aucune
+/// image où elle arrive n'est `Complete` sans elle.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn section_being_assembled_keeps_the_image_partial() {
+    let (out, seen, partial) = observe(delayed_video(1500, true), 0x1F4, 300);
+    let sections = units(&out, 0x1F4);
+    assert_eq!(sections.len(), 4);
+    assert!(sections.iter().all(|u| u.size == 3600 && u.time.is_some()));
+    assert!(partial > 0 && !seen.is_empty(), "{partial} {}", seen.len());
+    // Une observation `Complete` au moins rend une section (sinon le test n'affirme rien).
+    assert!(seen.iter().any(|(_, t)| !t.units.is_empty()));
+    check_observed(&out, &seen, 0x1F4);
 }
