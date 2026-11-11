@@ -57,6 +57,7 @@ Décidés à la revue finale de M2b :
 - **Erreurs de lecture typées** : `TsAuSource::read` et `EsAuSource::read` emballent une `StoreError` en `IoError::Os(io::Error::other)`, au lieu d'un `FrameError::Io` typé avec une variante `Discarded` (base supprimée).
 - **`Store::discard` bloquant** : il peut bloquer l'appelant jusqu'à environ 1 s derrière une requête longue sur la connexion `query`. Piste : interrompre la requête (`get_interrupt_handle` de `rusqlite`).
 - **Repli `/var/tmp`** : il n'est pas vérifié comme local (un `/var/tmp` sur le réseau n'est pas détecté), et le nettoyage au démarrage ne porte que sur le dossier effectif (les bases laissées dans l'autre dossier, principal ou de repli, ne sont pas nettoyées).
+- **Dossier de travail : ancêtres et moment de la vérification** : seul le dossier lui-même est vérifié (lien, propriétaire, droits), pas ses ancêtres, et seulement à l'ouverture de l'espace. Un `MA_WORK_DIR` placé sous un parent où un tiers peut écrire, sans bit sticky, n'est pas protégé : le tiers peut renommer ou remplacer le dossier après la vérification.
 
 ## Reports de M2b vers M8
 
@@ -69,7 +70,7 @@ Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-ope
 Décidé à la revue finale de M2b : la duplication entre `TsFile` (ma-ts) et `EsFile` (ma-open) est à factoriser avec la généralisation de `Source` :
 
 - boucles d'attente en `sleep(1 ms)` dans `TsFile` et dans `EsFile` ;
-- revalidation dupliquée : `Health` d'un côté, `revalidate` et `gate` de l'autre ;
+- `revalidate` et `gate` dupliqués entre `TsAuSource` (état dans `Health`) et `EsAuSource` ;
 - traductions divergentes de `IndexError::Cancelled` (`ma_ts::file::index_error` et `ma_open::readers::index_error`) ;
 - `wait_first_frame` qui rend un PID (`u16`) côté TS et un nombre d'images (`u32`) côté ES ;
 - `AuInfo` (ma-ts) et `EsAuInfo` (ma-open), deux descriptions d'une unité d'accès ;
