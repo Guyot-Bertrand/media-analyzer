@@ -22,8 +22,8 @@ pub enum StoreError {
     /// La base a été supprimée (`discard`) : toute opération rend cette erreur.
     #[error("base supprimée")]
     Discarded,
-    /// Dossier de repli refusé (lien symbolique, propriétaire ou droits) : message Fluent
-    /// `store-workdir-unsafe`.
+    /// Dossier de travail (principal ou de repli) refusé (lien symbolique, propriétaire ou
+    /// droits) : message Fluent `store-workdir-unsafe`.
     #[error("dossier de travail non sûr ({})", .0.id)]
     UnsafeWorkDir(ma_core::Message),
     /// Détail d'images qui n'est pas fait de lignes entières (`row_len` nul ou ne divisant pas

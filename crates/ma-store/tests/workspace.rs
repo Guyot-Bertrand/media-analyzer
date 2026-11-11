@@ -29,6 +29,14 @@ fn write_one(s: &ma_store::Store) {
     s.flush().unwrap();
 }
 
+/// Dossier temporaire en 0700 : avec un umask 002, `tempdir()` donne 0775, que l'espace refuse
+/// (écriture du groupe).
+fn private_tempdir() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    fs::set_permissions(d.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    d
+}
+
 #[allow(clippy::unnecessary_wraps)]
 fn os(s: &str) -> Option<OsString> {
     Some(OsString::from(s))
@@ -59,7 +67,7 @@ fn work_dir_precedence() {
 #[ma_trace::covers("SET.LOG.01")]
 #[test]
 fn store_is_created_in_the_chosen_dir() {
-    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (private_tempdir(), private_tempdir());
     let (wa, _) = Workspace::open(a.path()).unwrap();
     let (wb, _) = Workspace::open(b.path()).unwrap();
     let (wa, wb) = (Arc::new(wa), Arc::new(wb));
@@ -77,7 +85,7 @@ fn store_is_created_in_the_chosen_dir() {
 #[ma_trace::covers("SET.WORK.01")]
 #[test]
 fn dropping_the_store_removes_its_files() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let (w, _) = Workspace::open(d.path()).unwrap();
     let w = Arc::new(w);
     let lock = format!("{}.lock", w.instance());
@@ -93,7 +101,7 @@ fn dropping_the_store_removes_its_files() {
 #[ma_trace::covers("SET.WORK.01")]
 #[test]
 fn discard_removes_files_while_still_referenced() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let (w, _) = Workspace::open(d.path()).unwrap();
     let w = Arc::new(w);
     let store = w.create_store(StoreOptions::default()).unwrap();
@@ -175,7 +183,7 @@ fn child_holds_a_base() {
 #[ma_trace::covers("SET.WORK.01")]
 #[test]
 fn stale_base_of_killed_instance_is_removed_at_startup() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let mut child = spawn_child(d.path());
     let before = child_files(d.path(), &child);
     assert!(before.iter().any(|n| n.ends_with(".sqlite")), "{before:?}");
@@ -207,7 +215,7 @@ fn stale_base_of_killed_instance_is_removed_at_startup() {
 #[ma_trace::covers("SET.WORK.01")]
 #[test]
 fn live_instance_base_is_kept() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let mut child = spawn_child(d.path());
     let before = child_files(d.path(), &child);
     let (w, report) = Workspace::open(d.path()).unwrap();
@@ -220,7 +228,7 @@ fn live_instance_base_is_kept() {
 
 #[test]
 fn foreign_files_are_never_deleted() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     for n in [
         "README.txt",
         "ma-foo.sqlite",
@@ -241,7 +249,7 @@ fn foreign_files_are_never_deleted() {
 
 #[test]
 fn two_workspaces_in_one_process_are_two_instances() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let (a, _) = Workspace::open(d.path()).unwrap();
     let (b, rb) = Workspace::open(d.path()).unwrap();
     assert_ne!(a.instance(), b.instance());
@@ -269,7 +277,7 @@ fn bases_of_one_workspace_are_numbered() {
 #[ma_trace::covers("SET.WORK.01")]
 #[test]
 fn unwritable_workspace_is_an_error() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let dir = d.path().join("ro");
     fs::create_dir(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
@@ -289,7 +297,7 @@ fn unwritable_workspace_is_an_error() {
 
 #[test]
 fn remote_work_dir_falls_back_with_a_message() {
-    let (remote, fallback) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (remote, fallback) = (private_tempdir(), private_tempdir());
     fs::set_permissions(fallback.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let fb = fallback.path().join("work");
     let probe_dir = remote.path().to_owned();
@@ -338,7 +346,7 @@ fn remote_filesystem_types_are_recognised() {
 #[test]
 fn default_work_dir_is_resolved_and_local_fs_is_detected() {
     // `/tmp` ou le dossier courant : un système de fichiers local, jamais « distant ».
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     assert!(!ma_store::path_is_on_remote_fs(d.path()));
     let any_set = ["MA_WORK_DIR", "XDG_CACHE_HOME", "HOME"]
         .iter()
@@ -350,7 +358,7 @@ fn default_work_dir_is_resolved_and_local_fs_is_detected() {
 #[test]
 fn shared_workspace_lock_is_removed_on_release() {
     // Processus enfant : MA_WORK_DIR fixé, espace partagé pris puis libéré normalement.
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["child_shared", "--ignored", "--exact", "--nocapture"])
         .env("MA_WORK_DIR", d.path())
@@ -392,7 +400,7 @@ fn mode(p: &Path) -> u32 {
 
 #[test]
 fn locks_and_bases_are_private() {
-    let d = tempfile::tempdir().unwrap();
+    let d = private_tempdir();
     let (w, _) = Workspace::open(d.path()).unwrap();
     let w = Arc::new(w);
     let s = w.create_store(StoreOptions::default()).unwrap();
@@ -410,7 +418,7 @@ fn locks_and_bases_are_private() {
 }
 
 fn fallback_result(fallback: &Path) -> Result<(), StoreError> {
-    let remote = tempfile::tempdir().unwrap();
+    let remote = private_tempdir();
     Workspace::open_with_fs(remote.path(), &|_: &Path| true, fallback).map(|_| ())
 }
 
@@ -432,7 +440,7 @@ fn unsafe_reason(r: Result<(), StoreError>) -> String {
 
 #[test]
 fn fallback_dir_that_is_a_symlink_is_refused() {
-    let t = tempfile::tempdir().unwrap();
+    let t = private_tempdir();
     let real = t.path().join("real");
     fs::create_dir(&real).unwrap();
     fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
@@ -459,7 +467,7 @@ fn fallback_dir_that_is_a_symlink_is_refused() {
 
 #[test]
 fn fallback_dir_with_open_permissions_is_refused() {
-    let t = tempfile::tempdir().unwrap();
+    let t = private_tempdir();
     let par = t.path().join("par");
     fs::create_dir(&par).unwrap();
     fs::set_permissions(&par, fs::Permissions::from_mode(0o700)).unwrap();
@@ -472,9 +480,59 @@ fn fallback_dir_with_open_permissions_is_refused() {
     assert_eq!(unsafe_reason(fallback_result(&work)), "mode");
 }
 
+fn local_result(dir: &Path) -> Result<(), StoreError> {
+    let fb = private_tempdir();
+    Workspace::open_with_fs(dir, &|_: &Path| false, &fb.path().join("work")).map(|_| ())
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn local_work_dir_writable_by_others_is_refused() {
+    let t = private_tempdir();
+    let work = t.path().join("work");
+    fs::create_dir(&work).unwrap();
+    for m in [0o777, 0o775, 0o757] {
+        fs::set_permissions(&work, fs::Permissions::from_mode(m)).unwrap();
+        assert_eq!(unsafe_reason(local_result(&work)), "mode", "{m:o}");
+        assert!(names(&work).is_empty(), "rien créé dans un dossier refusé");
+    }
+    // Droits jamais corrigés en silence.
+    assert_eq!(mode(&work), 0o757);
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn local_work_dir_of_the_user_in_0755_is_accepted() {
+    let t = private_tempdir();
+    let work = t.path().join("work");
+    fs::create_dir(&work).unwrap();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o755)).unwrap();
+    let (w, report) =
+        Workspace::open_with_fs(&work, &|_: &Path| false, &t.path().join("fb")).unwrap();
+    assert_eq!(w.dir(), work);
+    assert!(report.messages.is_empty());
+    // Dossier créé par l'espace lui-même (absent au départ) : accepté aussi.
+    let fresh = t.path().join("a/b/work");
+    let (w2, _) = Workspace::open_with_fs(&fresh, &|_: &Path| false, &t.path().join("fb")).unwrap();
+    assert_eq!(w2.dir(), fresh);
+}
+
+#[ma_trace::covers("SET.WORK.01")]
+#[test]
+fn local_work_dir_that_is_a_symlink_is_refused() {
+    let t = private_tempdir();
+    let real = t.path().join("real");
+    fs::create_dir(&real).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+    let link = t.path().join("work");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(unsafe_reason(local_result(&link)), "symlink");
+    assert!(names(&real).is_empty(), "rien créé dans la cible du lien");
+}
+
 #[test]
 fn remote_work_dir_is_not_created_when_remote() {
-    let t = tempfile::tempdir().unwrap();
+    let t = private_tempdir();
     let fb = t.path().join("fb/work");
     let target = t.path().join("net/a/b");
     let probe_root = t.path().to_owned();

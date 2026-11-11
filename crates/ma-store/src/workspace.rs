@@ -108,6 +108,10 @@ pub struct CleanupReport {
 }
 
 /// Espace de travail d'une instance de l'application : un dossier, un verrou, des bases.
+///
+/// Le dossier doit être un vrai dossier (pas un lien symbolique) de l'utilisateur courant, où ni
+/// le groupe ni les autres ne peuvent écrire ; sinon l'ouverture est refusée
+/// (`store-workdir-unsafe`, voir [`Workspace::open`]).
 #[derive(Debug)]
 pub struct Workspace {
     dir: PathBuf,
@@ -316,7 +320,7 @@ fn cleanup_listing(
     }
 }
 
-/// Raison pour laquelle un dossier de repli est refusé.
+/// Raison pour laquelle un dossier de travail (principal ou de repli) est refusé.
 fn unsafe_dir(path: &Path, reason: &'static str) -> StoreError {
     StoreError::UnsafeWorkDir(
         Message::new(&WORKDIR_UNSAFE, Severity::Error, Family::File, "store")
@@ -325,9 +329,15 @@ fn unsafe_dir(path: &Path, reason: &'static str) -> StoreError {
     )
 }
 
-/// Vérifie (sans suivre les liens) que `path` est un dossier du propriétaire `uid`, sans droit
-/// pour le groupe ni les autres.
-fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
+/// Droits interdits sur le dossier de repli : aucun pour le groupe ni les autres (0700).
+const PRIVATE_FORBIDDEN: u32 = 0o077;
+/// Droits interdits sur le dossier de travail principal : écriture pour le groupe ou les autres.
+const SHARED_WRITE_FORBIDDEN: u32 = 0o022;
+
+/// Vérifie (sans suivre les liens) que `path` est un dossier du propriétaire `uid` dont le mode
+/// n'a aucun des bits de `forbidden`. Motifs de refus : `symlink`, `not-a-directory`, `owner`,
+/// `mode`. Les droits ne sont jamais corrigés.
+fn check_dir(path: &Path, uid: u32, forbidden: u32) -> Result<(), StoreError> {
     let md = fs::symlink_metadata(path)?;
     if md.file_type().is_symlink() {
         return Err(unsafe_dir(path, "symlink"));
@@ -338,10 +348,22 @@ fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
     if md.uid() != uid {
         return Err(unsafe_dir(path, "owner"));
     }
-    if md.mode() & 0o077 != 0 {
+    if md.mode() & forbidden != 0 {
         return Err(unsafe_dir(path, "mode"));
     }
     Ok(())
+}
+
+/// Dossier de repli : à `uid`, sans droit pour le groupe ni les autres.
+fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
+    check_dir(path, uid, PRIVATE_FORBIDDEN)
+}
+
+/// Dossier de travail principal : à `uid`, pas un lien, sans écriture pour le groupe ni les
+/// autres. Les noms des bases sont prévisibles et SQLite ouvre `-wal` et `-shm` par leur chemin
+/// en suivant les liens : un tiers qui peut écrire dans le dossier pourrait y poser un lien.
+fn check_work_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
+    check_dir(path, uid, SHARED_WRITE_FORBIDDEN)
 }
 
 /// Crée (0700) puis vérifie le dossier de repli et son parent ; jamais de repli silencieux.
@@ -371,6 +393,12 @@ impl Workspace {
     /// Ouvre l'espace dans `dir` (créé au besoin) : prend le verrou de l'instance, puis nettoie
     /// les fichiers des instances mortes. Un dossier sur système de fichiers réseau est remplacé
     /// par `/var/tmp/media-analyzer-<uid>/work` (message `store-workdir-remote` dans le rapport).
+    ///
+    /// Le dossier effectif est vérifié sans suivre les liens, et refusé
+    /// ([`StoreError::UnsafeWorkDir`], message `store-workdir-unsafe`, motif `symlink`,
+    /// `not-a-directory`, `owner` ou `mode`) s'il est un lien symbolique, n'appartient pas à
+    /// l'utilisateur courant, ou si le groupe ou les autres peuvent y écrire (`mode & 0o022`) ;
+    /// le repli exige en plus 0700 sur lui et son parent. Les droits ne sont jamais corrigés.
     pub fn open(dir: &Path) -> Result<(Workspace, CleanupReport), StoreError> {
         Self::open_with_fs(dir, &path_is_on_remote_fs, &fallback_dir())
     }
@@ -384,7 +412,9 @@ impl Workspace {
     ) -> Result<(Workspace, CleanupReport), StoreError> {
         // `statfs` avant de créer quoi que ce soit : jamais de dossier créé sur le réseau.
         if !is_remote(existing_ancestor(dir)) {
-            fs::create_dir_all(dir)?;
+            // Dossiers absents créés en 0700 ; un dossier existant garde ses droits.
+            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            check_work_dir(dir, rustix::process::getuid().as_raw())?;
             return Self::open_in(dir, false, Vec::new());
         }
         let msg = Message::new(&WORKDIR_REMOTE, Severity::Warning, Family::File, "store")
@@ -425,7 +455,7 @@ impl Workspace {
     pub fn temporary() -> Result<Workspace, StoreError> {
         let dir =
             std::env::temp_dir().join(format!("ma-store-{}-{:016x}", std::process::id(), nonce()));
-        fs::create_dir_all(&dir)?;
+        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
         match Self::open_in(&dir, true, Vec::new()) {
             Ok((ws, _)) => Ok(ws),
             Err(e) => {
