@@ -4,7 +4,37 @@
 
 use std::io;
 
-use crate::{IoError, ReadAt};
+use crate::{FileSource, IoError, ReadAt};
+
+/// Ressource ouverte par un résolveur (`ma_open::Resolver`). MVP : un fichier lu par lectures
+/// positionnelles. M8 ajoute ses variantes (ressource HTTP, segment de playlist…) sans casser les
+/// appelants (`#[non_exhaustive]`) ; un lecteur qui ne sait pas lire une variante la refuse.
+#[non_exhaustive]
+pub enum Source {
+    File(FileSource),
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Source::File(s) => f.debug_tuple("File").field(&s.len()).finish(),
+        }
+    }
+}
+
+impl ReadAt for Source {
+    fn len(&self) -> u64 {
+        match self {
+            Source::File(f) => f.len(),
+        }
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        match self {
+            Source::File(f) => f.read_at(offset, buf),
+        }
+    }
+}
 
 /// Octets lus au plus en tête d'une ressource pour en détecter le format.
 pub const PROBE_BYTES: usize = 1 << 20;
@@ -15,6 +45,9 @@ pub enum HeadError {
     /// Ressource de taille nulle.
     #[error("ressource vide")]
     Empty,
+    /// Ressource absente (`NotFound` du système).
+    #[error("ressource absente")]
+    NotFound,
     /// Droit de lecture refusé (`PermissionDenied` du système).
     #[error("accès refusé")]
     AccessDenied,
@@ -24,13 +57,14 @@ pub enum HeadError {
 }
 
 impl From<IoError> for HeadError {
-    /// `PermissionDenied` ⇒ [`HeadError::AccessDenied`] ; le reste ⇒ [`HeadError::Io`]. Sert
-    /// aussi à classer l'erreur d'ouverture de la ressource.
+    /// `PermissionDenied` ⇒ [`HeadError::AccessDenied`], `NotFound` ⇒ [`HeadError::NotFound`] ;
+    /// le reste ⇒ [`HeadError::Io`]. Sert aussi à classer l'erreur d'ouverture de la ressource.
     fn from(e: IoError) -> HeadError {
         match e {
             IoError::Os(ref os) if os.kind() == io::ErrorKind::PermissionDenied => {
                 HeadError::AccessDenied
             }
+            IoError::Os(ref os) if os.kind() == io::ErrorKind::NotFound => HeadError::NotFound,
             other => HeadError::Io(other),
         }
     }
@@ -90,6 +124,19 @@ mod tests {
     }
 
     #[test]
+    fn file_source_reads_like_its_file() {
+        let dir = std::env::temp_dir().join(format!("ma-io-head-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.bin");
+        std::fs::write(&path, b"abcdef").unwrap();
+        let src = Source::File(FileSource::open(&path).unwrap());
+        assert_eq!(src.len(), 6);
+        assert_eq!(format!("{src:?}"), "File(6)");
+        assert_eq!(read_head(&src, 4).unwrap(), b"abcd");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn empty_source_and_errors_are_classified() {
         assert!(matches!(
             read_head(&MemSource::new(Vec::new()), 10),
@@ -103,6 +150,11 @@ mod tests {
         let missing = io::Error::from(io::ErrorKind::NotFound);
         assert!(matches!(
             HeadError::from(IoError::Os(missing)),
+            HeadError::NotFound
+        ));
+        let other = io::Error::from(io::ErrorKind::InvalidInput);
+        assert!(matches!(
+            HeadError::from(IoError::Os(other)),
             HeadError::Io(IoError::Os(_))
         ));
         assert!(matches!(

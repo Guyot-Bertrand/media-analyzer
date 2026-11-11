@@ -12,7 +12,7 @@ pub mod testing;
 use std::io;
 
 pub use cache::{BlockCache, CacheConfig, IoStats};
-pub use head::{HeadError, PROBE_BYTES, read_head};
+pub use head::{HeadError, PROBE_BYTES, Source, read_head};
 pub use locality::{Locality, fs_locality, path_locality};
 pub use source::{FileIdentity, FileSource};
 
