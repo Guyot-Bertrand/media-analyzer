@@ -60,6 +60,21 @@ pub struct FrameEntry {
     pub leading: Leading,
 }
 
+/// Ordre que suivent les PTS de l'index ([`FrameEntry::pts`]) à la sortie du décodeur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PtsOrder {
+    /// PTS de l'index uniques et croissants avec `pres_idx` : le décodeur sort les images par PTS
+    /// croissant (R20). Cas d'un conteneur horodaté (TS).
+    #[default]
+    Presentation,
+    /// Aucun horodatage (flux élémentaire brut, spec M2b §10.2) : les entrées sont rangées en
+    /// **ordre de décodage** (`pres_idx = decode_idx`) et leur PTS est une clé d'identification
+    /// interne, unique et strictement croissante avec `decode_idx`, jamais un horodatage à
+    /// présenter. Le décodeur sort les images dans un ordre qui n'est pas celui de ces clés.
+    /// Cet indicateur dit à l'appelant « ordre de décodage, pas d'horodatage ».
+    Decode,
+}
+
 /// Source d'unités d'accès (une AU par image), indexée en ordre de décodage.
 pub trait AuSource: Send + Sync {
     fn codec(&self) -> Codec;
@@ -72,5 +87,10 @@ pub trait AuSource: Send + Sync {
 
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Ordre des PTS de l'index à la sortie du décodeur ([`PtsOrder`]).
+    fn pts_order(&self) -> PtsOrder {
+        PtsOrder::Presentation
     }
 }

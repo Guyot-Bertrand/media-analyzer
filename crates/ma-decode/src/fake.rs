@@ -3,7 +3,8 @@
 //! tests des autres crates.
 //!
 //! Les entrées sont en ordre de décodage. Les images B sont réordonnées : `pres_idx` suit l'ordre de
-//! présentation, `pts = pres_idx × PTS_STEP`. Le contenu d'une AU est `decode_idx` sur 4 octets
+//! présentation, `pts = pres_idx × PTS_STEP` ; sauf pour une source en ordre de décodage
+//! ([`FakeSource::decode_order`], comme un ES brut : `pres_idx = decode_idx`). Le contenu d'une AU est `decode_idx` sur 4 octets
 //! petit-boutistes, de sorte qu'un décodeur factice sait quelle image il reçoit.
 //!
 //! Corruption : `with_corrupt` ne modifie pas les octets de l'AU (ils restent les 4 octets de
@@ -17,8 +18,8 @@ use std::time::Duration;
 
 use crate::{
     AuSource, Codec, DecodeError, DecodeErrorKind, DecodeMode, Decoder, DecoderFactory,
-    DecoderStats, FrameEntry, Leading, ModePref, PictureType, PixelLayout, Planes, RapKind,
-    Received, Rect, Size, Viewport,
+    DecoderStats, FrameEntry, Leading, ModePref, PictureType, PixelLayout, Planes, PtsOrder,
+    RapKind, Received, Rect, Size, Viewport,
 };
 
 /// Durée d'une image en unités de `pts`.
@@ -33,6 +34,7 @@ pub struct FakeSource {
     entries: Vec<FrameEntry>,
     by_pres: Vec<u32>,
     corrupt: HashSet<u32>,
+    order: PtsOrder,
 }
 
 /// Images d'une suite `count` images après `start` (en présentation), `bframes` B par ancre P.
@@ -82,6 +84,7 @@ impl FakeSource {
             entries,
             by_pres,
             corrupt: HashSet::new(),
+            order: PtsOrder::Presentation,
         }
     }
 
@@ -105,6 +108,27 @@ impl FakeSource {
     #[must_use]
     pub fn closed_gops(gops: u32, gop_len: u32, bframes: u32) -> FakeSource {
         FakeSource::from_raw(Codec::H264, closed_raw(gops, gop_len, bframes, 0))
+    }
+
+    /// Comme [`Self::closed_gops`], mais en ordre de décodage, comme un ES brut sans
+    /// horodatage : `pres_idx = decode_idx`, `pts = decode_idx × PTS_STEP` (clé interne),
+    /// [`PtsOrder::Decode`]. Le décodeur factice sort alors les images par `pts` croissant, sauf
+    /// si la fabrique impose l'ordre de présentation réel ([`FakeFactory::output_key`]).
+    #[must_use]
+    pub fn decode_order(gops: u32, gop_len: u32, bframes: u32) -> FakeSource {
+        let raw = closed_raw(gops, gop_len, bframes, 0)
+            .into_iter()
+            .zip(0u32..)
+            .map(|((_, picture, rap, leading), d)| (d, picture, rap, leading))
+            .collect();
+        FakeSource::from_raw(Codec::H264, raw).with_pts_order(PtsOrder::Decode)
+    }
+
+    /// Change l'ordre annoncé des PTS de l'index ([`AuSource::pts_order`]).
+    #[must_use]
+    pub fn with_pts_order(mut self, order: PtsOrder) -> FakeSource {
+        self.order = order;
+        self
     }
 
     /// GOP ouverts HEVC : chaque GOP commence par un CRA suivi de ses `bframes` images RASL
@@ -223,6 +247,10 @@ impl AuSource for FakeSource {
 
     fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
         self.by_pres.get(pres_idx as usize).copied()
+    }
+
+    fn pts_order(&self) -> PtsOrder {
+        self.order
     }
 
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
@@ -718,6 +746,25 @@ mod tests {
         let radl = FakeSource::open_gops(2, 8, 2).with_radl();
         assert_eq!(radl.entry(1).unwrap().leading, Leading::Skippable);
         assert_eq!(radl.entry(2).unwrap().leading, Leading::Decodable);
+    }
+
+    #[test]
+    fn decode_order_shape() {
+        let s = FakeSource::decode_order(3, 12, 2);
+        assert_eq!(s.len(), 36);
+        assert_eq!(s.pts_order(), PtsOrder::Decode);
+        assert_eq!(
+            FakeSource::closed_gops(1, 4, 0).pts_order(),
+            PtsOrder::Presentation
+        );
+        let closed = FakeSource::closed_gops(3, 12, 2);
+        for d in 0..36 {
+            let (e, c) = (s.entry(d).unwrap(), closed.entry(d).unwrap());
+            assert_eq!((e.decode_idx, e.pres_idx), (d, d));
+            assert_eq!(e.pts, i64::from(d) * PTS_STEP);
+            assert_eq!((e.picture, e.rap, e.leading), (c.picture, c.rap, c.leading));
+            assert_eq!(s.decode_idx_of(d), Some(d));
+        }
     }
 
     #[test]

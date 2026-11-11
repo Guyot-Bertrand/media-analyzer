@@ -287,3 +287,66 @@ fn framemd5_oracle_checks_out_on_the_generated_corpus() {
         check_framemd5(&corpus_file(name), 4);
     }
 }
+
+/// ES brut `name` (dérivé de `derived`) indexé en entier sur une base temporaire.
+fn raw_es_source(name: &str, codec: ma_decode::Codec) -> Arc<ma_open::EsAuSource> {
+    quiet_ffmpeg();
+    let store = Arc::new(ma_store::Workspace::temporary().unwrap())
+        .create_store(ma_store::StoreOptions::default())
+        .unwrap();
+    let file = ma_io::FileSource::open(&corpus_file(name)).unwrap();
+    let mut es = ma_open::EsFile::start(file, codec, store);
+    es.join().unwrap();
+    Arc::new(es.source())
+}
+
+/// `count` images de l'ES brut `name` tirées au hasard (graine fixe), demandées par leur rang de
+/// décodage en logiciel : numéro incrusté = rang de présentation du paquet de même rang de
+/// décodage dans `derived` (le fichier TS d'où l'ES a été extrait), c.-à-d. le rang de son PTS
+/// parmi ceux de `ffprobe_packets`.
+fn check_raw_es(name: &str, derived: &str, codec: ma_decode::Codec, count: u32) {
+    let src = raw_es_source(name, codec);
+    assert_eq!(src.pts_order(), ma_decode::PtsOrder::Decode);
+    let pts: Vec<i64> = ma_testkit::ffprobe_packets(&corpus_file(derived))
+        .iter()
+        .map(|p| p.pts.unwrap())
+        .collect();
+    assert_eq!(pts.len(), src.len() as usize, "{name}");
+    let mut sorted = pts.clone();
+    sorted.sort_unstable();
+    let rank = |d: u32| u32::try_from(sorted.binary_search(&pts[d as usize]).unwrap()).unwrap();
+    let m = manifest(name);
+    let vp = band(m.dims());
+    let mut nav = navigator(
+        Arc::clone(&src) as Arc<dyn AuSource>,
+        ModePref::SoftwareOnly,
+    );
+    let mut rng = Lcg(0x5EED_00E5);
+    let mut asked: Vec<u32> = (0..count).map(|_| rng.below(src.len())).collect();
+    // Et quelques pas en avant puis en arrière (session poursuivie, cache).
+    let mid = src.len() / 2;
+    asked.extend(mid..mid + 8);
+    asked.extend((mid - 4..mid + 7).rev());
+    for d in asked {
+        let f = nav
+            .frame(d, vp, &never)
+            .unwrap_or_else(|e| panic!("{name} : image {d} : {e}"));
+        assert_eq!(f.pres_idx, d);
+        assert_eq!(
+            common::code_of(&f, vp),
+            Some(rank(d) % m.code_modulo),
+            "{name} : image de décodage {d}"
+        );
+    }
+    assert!(
+        nav.take_events().is_empty(),
+        "{name} : événements inattendus"
+    );
+}
+
+#[ma_trace::covers("STRUCT.OPEN.03")]
+#[test]
+fn raw_h264_navigation_shows_the_right_frames() {
+    check_raw_es("es_h264", "h264_720p_closed", ma_decode::Codec::H264, 20);
+    check_raw_es("es_hevc", "hevc_720p_main10", ma_decode::Codec::Hevc, 10);
+}

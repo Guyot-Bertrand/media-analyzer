@@ -1,0 +1,1157 @@
+//! Flux élémentaire vidéo brut (H.264, HEVC, MPEG-2 sans conteneur, STRUCT.OPEN.03) ouvert sur
+//! sa base de travail : index construit en un passage du découpeur de `ma-es` (fil `ma-index`),
+//! table compacte en mémoire, détail en base ([`Store::put_frames`], piste [`ES_TRACK`]).
+//!
+//! # Ordre de décodage, pas d'horodatage (spec M2b §10.2)
+//!
+//! Un ES brut ne porte aucun PTS, et l'index n'en calcule pas (ni POC ni PTS synthétique) : les
+//! images sont rangées en **ordre de décodage** (`pres_idx = decode_idx`) et la source le dit
+//! ([`AuSource::pts_order`] rend [`PtsOrder::Decode`]). [`FrameEntry::pts`] vaut
+//! `decode_idx × ES_PTS_STEP` : c'est une **clé d'identification interne** (contrat R20 :
+//! unique, strictement croissante), jamais un horodatage à présenter ; le détail
+//! ([`EsAuInfo`]) ne porte ni PTS ni DTS.
+//!
+//! # Règles de l'index (C22)
+//!
+//! - **RAP** : `ma_es::rap_kind`, correspondance partagée avec l'index TS.
+//! - **`Recovery`** : R est la 1re AU, à partir du RAP, telle que [RAP, R) compte
+//!   `recovery_frame_cnt` AU de référence (borné à 256) ; `pres_span = R − RAP`, compté en ordre
+//!   de décodage. L'entrée attend R pour être publiée ; sans R à la fin du flux, ou au plafond de
+//!   l'attente (4 096 entrées), `pres_span` court jusqu'à la dernière entrée vue.
+//! - **Images de tête** : HEVC, d'après le type de NAL (RASL ⇒ `Skippable`, RADL ⇒
+//!   `Decodable`). H.264 et MPEG-2, sans PTS : les images B qui suivent un RAP en ordre de
+//!   décodage, avant toute image I ou P, sont tenues pour des images de tête (`Decodable` après
+//!   une `Idr` ou une `Intra` de GOP fermé, `Skippable` sinon). C'est la règle exacte de MPEG-2
+//!   (une B précède en présentation la dernière ancre décodée) ; en H.264 c'est une prudence :
+//!   une B non de tête ainsi marquée fait seulement repartir le décodage du RAP précédent, alors
+//!   qu'une image de tête non marquée serait décodée sans ses références.
+//! - **Champs** : deux AU consécutives et contiguës `Top`/`Bottom` complémentaires (H.264 : même
+//!   `frame_num`) forment une entrée (`fields = 2`), comme dans l'index TS.
+//!
+//! # Base de travail et abandon
+//!
+//! Comme `ma_ts::TsFile` : la base fournie à [`EsFile::start`] appartient à l'appelant ; `Drop`
+//! annule l'indexation **sans attendre** son fil et ne supprime jamais la base ;
+//! [`EsFile::abandon`] la supprime tout de suite (`Store::discard`, qui arrête aussi le fil). Un
+//! `Arc<EsIndex>` ou une [`EsAuSource`] seuls ne gardent **pas** la base : après l'abandon, la
+//! table compacte reste lisible mais le détail validé ne l'est plus (`StoreError::Discarded`).
+
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, Progress, PtsOrder};
+use ma_es::{AuBoundary, Field, NalLeading, ParamSet, RapClass, rap_kind};
+use ma_io::{BlockCache, CacheConfig, FileSource, IoError, ReadAt};
+use ma_store::{Detail, FrameIndex, Store, StoreError};
+use ma_ts::{IndexError, MAX_AU_BYTES, REVALIDATE_EVERY};
+
+/// Identifiant de la piste vidéo d'un ES brut (piste unique ; dans la base, `frames.track`).
+pub const ES_TRACK: u16 = 0;
+
+/// Pas de la clé interne [`FrameEntry::pts`] d'un ES brut : `pts = decode_idx × ES_PTS_STEP`
+/// (voir la documentation du module : jamais un horodatage).
+pub const ES_PTS_STEP: i64 = 3600;
+
+/// Octets d'une ligne de détail en base ([`EsAuInfo`] sérialisé, petit-boutiste).
+pub const ES_RECORD_BYTES: usize = 24;
+
+/// Lectures de l'indexeur : blocs de 1 Mio ; publication à chaque bloc.
+const READ_BLOCK: usize = 1 << 20;
+/// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
+const MAX_PENDING: usize = 4096;
+/// `recovery_frame_cnt` pris en compte au plus.
+const MAX_RECOVERY_FRAMES: u32 = 256;
+/// Attente entre deux consultations de l'index pendant [`EsFile::wait_first_frame`].
+const POLL: Duration = Duration::from_millis(1);
+const PANICKED: IoError = IoError::InvalidData("ma-index-panic");
+const OUT_OF_INDEX: &str = "au-out-of-index";
+const AU_TOO_LARGE: &str = "es-au-too-large";
+/// Aucune troncature constatée.
+const NO_LIMIT: u64 = u64::MAX;
+
+/// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
+const PARAM_BITS: [ParamSet; 8] = [
+    ParamSet::VPS,
+    ParamSet::SPS,
+    ParamSet::PPS,
+    ParamSet::SEI,
+    ParamSet::AUD,
+    ParamSet::SEQ_HEADER,
+    ParamSet::SEQ_EXT,
+    ParamSet::GOP_HEADER,
+];
+const FLAG_CAPTIONS: u8 = 1;
+
+/// Détail d'une entrée d'ES brut (une AU, ou une paire de champs). Ni PTS ni DTS : voir la
+/// documentation du module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EsAuInfo {
+    /// Premier octet de l'entrée dans le fichier (code de début compris).
+    pub start: u64,
+    /// Fin exclusive (début de l'AU suivante : octets nuls de fin compris).
+    pub end: u64,
+    /// `end − start`.
+    pub size: u32,
+    pub params: ParamSet,
+    /// Type de NAL de la 1re tranche (0 pour MPEG-2).
+    pub nal_type: u8,
+    /// 1, ou 2 pour une paire de champs.
+    pub fields: u8,
+    /// Sous-titres CEA-608/708 présents (`AuMeta::captions`, d'un des champs).
+    pub captions: bool,
+}
+
+impl EsAuInfo {
+    /// Ligne de détail ([`ES_RECORD_BYTES`] octets) ajoutée à `out`.
+    fn to_bytes(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.start.to_le_bytes());
+        out.extend_from_slice(&self.end.to_le_bytes());
+        out.extend_from_slice(&self.size.to_le_bytes());
+        let params = PARAM_BITS
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| self.params.contains(**p))
+            .fold(0u8, |acc, (i, _)| acc | (1 << i));
+        let flags = if self.captions { FLAG_CAPTIONS } else { 0 };
+        out.extend_from_slice(&[params, self.nal_type, self.fields, flags]);
+    }
+
+    /// Inverse de [`EsAuInfo::to_bytes`] ; `None` si la ligne n'a pas la bonne taille.
+    fn from_bytes(row: &[u8]) -> Option<EsAuInfo> {
+        let row: &[u8; ES_RECORD_BYTES] = row.try_into().ok()?;
+        let (start, rest) = row.split_first_chunk::<8>()?;
+        let (end, rest) = rest.split_first_chunk::<8>()?;
+        let (size, rest) = rest.split_first_chunk::<4>()?;
+        let &[bits, nal_type, fields, flags] = rest else {
+            return None;
+        };
+        let mut params = ParamSet::EMPTY;
+        for (i, p) in PARAM_BITS.iter().enumerate() {
+            if bits & (1 << i) != 0 {
+                params.insert(*p);
+            }
+        }
+        Some(EsAuInfo {
+            start: u64::from_le_bytes(*start),
+            end: u64::from_le_bytes(*end),
+            size: u32::from_le_bytes(*size),
+            params,
+            nal_type,
+            fields,
+            captions: flags & FLAG_CAPTIONS != 0,
+        })
+    }
+}
+
+// ------------------------------------------------------------------ construction de l'index
+
+/// Point de reprise en attente de son image R.
+#[derive(Debug, Clone, Copy)]
+struct Recovery {
+    frame_cnt: u32,
+    /// AU de référence vues dans [RAP, AU courante).
+    refs: u32,
+    /// `R − RAP` (ordre de décodage), une fois R vue.
+    span: Option<u32>,
+}
+
+impl Recovery {
+    /// Prend en compte l'AU à `offset` AU du RAP.
+    fn see(&mut self, offset: u32, reference: bool) {
+        if self.span.is_some() {
+            return;
+        }
+        if self.refs == self.frame_cnt {
+            self.span = Some(offset);
+        } else {
+            self.refs += u32::from(reference);
+        }
+    }
+}
+
+/// Entrée vue, pas encore publiée.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    info: EsAuInfo,
+    picture: PictureType,
+    rap: RapClass,
+    leading: Leading,
+    recovery: Option<Recovery>,
+}
+
+/// Entrées à publier : table compacte et lignes de détail.
+#[derive(Debug, Default)]
+struct Batch {
+    entries: Vec<FrameEntry>,
+    rows: Vec<u8>,
+}
+
+/// Construit les entrées en ordre de décodage (voir la documentation du module).
+struct EsBuilder {
+    codec: Codec,
+    held: Option<AuBoundary>,
+    pending: Vec<Pending>,
+    /// `decode_idx` de `pending[0]`.
+    base: u32,
+    /// H.264, MPEG-2 : depuis le dernier RAP, seules des images B ont suivi ; `Some(vrai)` si
+    /// ses images de tête sont décodables.
+    leading_run: Option<bool>,
+}
+
+/// `b` est le champ complémentaire de `a`, qu'il suit immédiatement.
+fn pairs(codec: Codec, a: &AuBoundary, b: &AuBoundary) -> bool {
+    let opposite = matches!(
+        (a.meta.field, b.meta.field),
+        (Field::Top, Field::Bottom) | (Field::Bottom, Field::Top)
+    );
+    let same_frame = codec != Codec::H264
+        || (a.meta.frame_num.is_some() && a.meta.frame_num == b.meta.frame_num);
+    opposite && same_frame && a.end == b.start
+}
+
+impl EsBuilder {
+    fn new(codec: Codec) -> EsBuilder {
+        EsBuilder {
+            codec,
+            held: None,
+            pending: Vec::new(),
+            base: 0,
+            leading_run: None,
+        }
+    }
+
+    fn push(&mut self, au: AuBoundary) {
+        if let Some(first) = self.held.take() {
+            if pairs(self.codec, &first, &au) {
+                self.add(&first, Some(&au));
+                return;
+            }
+            self.add(&first, None);
+        }
+        if au.meta.field == Field::Frame {
+            self.add(&au, None);
+        } else {
+            self.held = Some(au);
+        }
+    }
+
+    /// Fin du flux : un champ seul devient une entrée.
+    fn flush(&mut self) {
+        if let Some(first) = self.held.take() {
+            self.add(&first, None);
+        }
+    }
+
+    fn leading(&mut self, first: &AuBoundary) -> Leading {
+        let meta = &first.meta;
+        if self.codec == Codec::Hevc {
+            return match meta.leading {
+                Some(NalLeading::Skippable) => Leading::Skippable,
+                Some(NalLeading::Decodable) => Leading::Decodable,
+                None => Leading::None,
+            };
+        }
+        if meta.rap != RapClass::None {
+            self.leading_run = Some(matches!(
+                meta.rap,
+                RapClass::Idr
+                    | RapClass::Intra {
+                        closed_gop: true,
+                        broken_link: false
+                    }
+            ));
+            return Leading::None;
+        }
+        if meta.picture != PictureType::B {
+            self.leading_run = None;
+        }
+        match self.leading_run {
+            Some(true) => Leading::Decodable,
+            Some(false) => Leading::Skippable,
+            None => Leading::None,
+        }
+    }
+
+    fn add(&mut self, first: &AuBoundary, second: Option<&AuBoundary>) {
+        let last = second.unwrap_or(first);
+        let meta = first.meta;
+        let reference = meta.reference || second.is_some_and(|s| s.meta.reference);
+        let index = u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
+        let base = self.base;
+        for (i, p) in (base..).zip(self.pending.iter_mut()) {
+            if let Some(rc) = p.recovery.as_mut() {
+                rc.see(base.wrapping_add(index).wrapping_sub(i), reference);
+            }
+        }
+        let recovery = match meta.rap {
+            RapClass::Recovery { frame_cnt } => {
+                let mut rc = Recovery {
+                    frame_cnt: frame_cnt.min(MAX_RECOVERY_FRAMES),
+                    refs: 0,
+                    span: None,
+                };
+                rc.see(0, reference);
+                Some(rc)
+            }
+            _ => None,
+        };
+        let mut params = meta.params;
+        let mut captions = meta.captions;
+        if let Some(s) = second {
+            params.insert(s.meta.params);
+            captions |= s.meta.captions;
+        }
+        let leading = self.leading(first);
+        self.pending.push(Pending {
+            info: EsAuInfo {
+                start: first.start,
+                end: last.end,
+                size: u32::try_from(last.end.saturating_sub(first.start)).unwrap_or(u32::MAX),
+                params,
+                nal_type: meta.first_vcl_type,
+                fields: 1 + u8::from(second.is_some()),
+                captions,
+            },
+            picture: meta.picture,
+            rap: meta.rap,
+            leading,
+            recovery,
+        });
+    }
+
+    /// Entrées publiables : jusqu'au 1er `Recovery` non résolu ; tout en fin de flux (`all`) ou
+    /// au plafond de l'attente, les `Recovery` non résolus courant alors jusqu'à la dernière
+    /// entrée vue.
+    fn publish(&mut self, all: bool) -> Option<Batch> {
+        let unresolved = self
+            .pending
+            .iter()
+            .position(|p| p.recovery.is_some_and(|rc| rc.span.is_none()));
+        let k = match unresolved {
+            Some(k) if !all && self.pending.len() < MAX_PENDING => k,
+            _ => {
+                let len = self.pending.len();
+                for (i, p) in self.pending.iter_mut().enumerate() {
+                    if let Some(rc) = p.recovery.as_mut() {
+                        rc.span
+                            .get_or_insert(u32::try_from(len - i).unwrap_or(u32::MAX));
+                    }
+                }
+                len
+            }
+        };
+        if k == 0 {
+            return None;
+        }
+        let mut batch = Batch {
+            entries: Vec::with_capacity(k),
+            rows: Vec::with_capacity(k * ES_RECORD_BYTES),
+        };
+        for (d, p) in (self.base..).zip(self.pending.drain(..k)) {
+            let span = p.recovery.and_then(|rc| rc.span).unwrap_or(0);
+            batch.entries.push(FrameEntry {
+                decode_idx: d,
+                pres_idx: d,
+                pts: i64::from(d) * ES_PTS_STEP,
+                picture: p.picture,
+                rap: rap_kind(p.rap, span),
+                leading: p.leading,
+            });
+            p.info.to_bytes(&mut batch.rows);
+        }
+        self.base = self
+            .base
+            .saturating_add(u32::try_from(k).unwrap_or(u32::MAX));
+        Some(batch)
+    }
+}
+
+// ------------------------------------------------------------------ index partagé
+
+#[derive(Debug)]
+struct Shared {
+    frames: FrameIndex,
+    progress: Progress,
+}
+
+/// Index d'un ES brut, lisible pendant son indexation (verrou lecteurs/écrivain tenu brièvement
+/// à chaque publication), et sa base de travail. Un `Arc<EsIndex>` seul ne garde pas la base
+/// (voir la documentation du module).
+#[derive(Debug)]
+pub struct EsIndex {
+    codec: Codec,
+    store: Arc<Store>,
+    inner: RwLock<Shared>,
+}
+
+impl EsIndex {
+    fn new(codec: Codec, bytes_total: u64, store: Arc<Store>) -> EsIndex {
+        EsIndex {
+            codec,
+            store,
+            inner: RwLock::new(Shared {
+                frames: FrameIndex::new(ES_TRACK, ES_RECORD_BYTES),
+                progress: Progress {
+                    bytes_done: 0,
+                    bytes_total,
+                    complete: false,
+                },
+            }),
+        }
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Shared> {
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Shared> {
+        self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    /// Base de travail (détail des entrées).
+    #[must_use]
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    #[must_use]
+    pub fn progress(&self) -> Progress {
+        self.read().progress
+    }
+
+    /// Nombre d'entrées publiées : `[0, published())` est définitif.
+    #[must_use]
+    pub fn published(&self) -> u32 {
+        self.read().frames.published()
+    }
+
+    #[must_use]
+    pub fn entry(&self, decode_idx: u32) -> Option<FrameEntry> {
+        self.read().frames.entry(decode_idx)
+    }
+
+    #[must_use]
+    pub fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+        self.read().frames.decode_idx_of(pres_idx)
+    }
+
+    /// Mémoire de la table compacte (au plus 16 octets par image).
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        self.read().frames.heap_bytes()
+    }
+
+    /// Mémoire du détail publié mais pas encore su validé en base ; nulle après la fin.
+    #[must_use]
+    pub fn pending_bytes(&self) -> usize {
+        self.read().frames.pending_bytes()
+    }
+
+    /// Détail de l'entrée `decode_idx` : de la traîne en mémoire tant que la base ne l'a pas
+    /// validé, sinon de la base, lue hors du verrou (la navigation n'attend jamais l'écrivain).
+    /// `None` si l'entrée n'est pas publiée.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite` (lecture en base) ; `MissingFrameRow` (invariant rompu) ;
+    /// `BadRowLength` pour une ligne illisible.
+    pub fn au(&self, decode_idx: u32) -> Result<Option<EsAuInfo>, StoreError> {
+        let detail = self.read().frames.detail(decode_idx);
+        let row =
+            match detail {
+                Detail::Absent => return Ok(None),
+                Detail::Tail(row) => row,
+                Detail::Stored => self.store.frame_row(ES_TRACK, decode_idx)?.ok_or(
+                    StoreError::MissingFrameRow {
+                        track: ES_TRACK,
+                        idx: decode_idx,
+                    },
+                )?,
+            };
+        EsAuInfo::from_bytes(&row)
+            .map(Some)
+            .ok_or(StoreError::BadRowLength {
+                len: row.len(),
+                row_len: ES_RECORD_BYTES,
+            })
+    }
+
+    /// Publie un lot (d'abord en mémoire, sous le verrou ; puis envoi du détail à l'écrivain,
+    /// hors du verrou) et l'avancement ; libère la traîne validée depuis la dernière fois.
+    fn publish(&self, batch: Option<Batch>, done: u64) -> Result<(), StoreError> {
+        let committed = self.store.committed_frames(ES_TRACK);
+        let outgoing = {
+            let mut sh = self.write();
+            let first = sh.frames.published();
+            let out = if let Some(b) = batch {
+                sh.frames
+                    .push(&b.entries, &b.entries_by_pres(), &b.rows, committed)?;
+                Some((first, b.rows))
+            } else {
+                sh.frames.release_committed(committed);
+                None
+            };
+            sh.progress.bytes_done = done;
+            out
+        };
+        match outgoing {
+            Some((first, rows)) => self
+                .store
+                .put_frames(ES_TRACK, first, ES_RECORD_BYTES, rows),
+            None => Ok(()),
+        }
+    }
+
+    /// Fin d'une indexation allée au bout : tout est validé en base, la traîne libérée, puis
+    /// `complete` publié.
+    fn complete(&self) -> Result<(), StoreError> {
+        self.store.flush()?;
+        let committed = self.store.committed_frames(ES_TRACK);
+        let mut sh = self.write();
+        sh.frames.release_committed(committed);
+        sh.progress.complete = true;
+        Ok(())
+    }
+}
+
+impl Batch {
+    /// Rangs de présentation : l'ordre de décodage lui-même.
+    fn entries_by_pres(&self) -> Vec<u32> {
+        self.entries.iter().map(|e| e.decode_idx).collect()
+    }
+}
+
+/// Lit `buf.len()` octets à `offset` ; une lecture courte avant la fin est une troncature.
+fn read_full(src: &FileSource, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+    let mut done = 0;
+    while done < buf.len() {
+        let at = offset + done as u64;
+        match src.read_at(at, &mut buf[done..])? {
+            0 => {
+                return Err(IoError::Truncated {
+                    expected_len: src.len(),
+                    actual_len: at,
+                });
+            }
+            n => done += n,
+        }
+    }
+    Ok(())
+}
+
+/// Indexation (fil `ma-index`) : un passage du découpeur, publication à chaque bloc ; contrôle
+/// de l'identité du fichier à la fin, avant de publier l'index complet.
+fn run(
+    io: &BlockCache<FileSource>,
+    index: &EsIndex,
+    cancel: &AtomicBool,
+) -> Result<(), IndexError> {
+    let src = io.source();
+    let len = src.len();
+    let mut framer = ma_es::framer(index.codec);
+    let mut builder = EsBuilder::new(index.codec);
+    let mut buf = vec![0u8; READ_BLOCK];
+    let mut aus = Vec::new();
+    let mut offset = 0u64;
+    while offset < len {
+        if index.store.is_discarded() {
+            return Err(IndexError::Store(StoreError::Discarded));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            let _ = index.publish(builder.publish(false), offset);
+            return Err(IndexError::Cancelled);
+        }
+        let want = usize::try_from(len - offset).map_or(READ_BLOCK, |r| r.min(READ_BLOCK));
+        if let Err(e) = read_full(src, offset, &mut buf[..want]) {
+            let _ = index.publish(builder.publish(false), offset);
+            return Err(IndexError::Io(e));
+        }
+        framer.push(&buf[..want], &mut aus);
+        for au in aus.drain(..) {
+            builder.push(au);
+        }
+        offset += want as u64;
+        index.publish(builder.publish(false), offset)?;
+    }
+    framer.finish(&mut aus);
+    for au in aus.drain(..) {
+        builder.push(au);
+    }
+    builder.flush();
+    index.publish(builder.publish(true), len)?;
+    src.check_unchanged()?;
+    index.complete()?;
+    Ok(())
+}
+
+/// Fil d'indexation et son issue.
+struct Worker {
+    thread: Option<JoinHandle<Result<(), IndexError>>>,
+    /// Issue relevée (une copie y reste après `wait`).
+    outcome: Option<Result<(), IndexError>>,
+}
+
+impl Worker {
+    fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    fn reap(&mut self) -> Result<(), IndexError> {
+        match self.thread.take() {
+            Some(t) => t.join().unwrap_or(Err(IndexError::Io(PANICKED))),
+            None => Ok(()),
+        }
+    }
+
+    /// Issue d'un fil fini (sans bloquer) : copie de son erreur.
+    fn settle(&mut self) -> Option<IndexError> {
+        if self.outcome.is_none() && self.is_finished() {
+            self.outcome = Some(self.reap());
+        }
+        match &self.outcome {
+            Some(Err(e)) => Some(e.reissue()),
+            _ => None,
+        }
+    }
+
+    /// Issue du fil, attendue s'il le faut ; une copie reste pour les appels suivants.
+    fn wait(&mut self) -> Result<(), IndexError> {
+        let r = match self.outcome.take() {
+            Some(r) => r,
+            None => self.reap(),
+        };
+        self.outcome = Some(match &r {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e.reissue()),
+        });
+        r
+    }
+}
+
+/// ES brut en cours d'indexation sur sa base de travail (voir la documentation du module).
+pub struct EsFile {
+    index: Arc<EsIndex>,
+    io: Arc<BlockCache<FileSource>>,
+    cancel: Arc<AtomicBool>,
+    worker: Mutex<Worker>,
+}
+
+impl EsFile {
+    /// Lance l'indexation en fond de `file`, ES brut de codec `codec` (donné par
+    /// `ma_es::detect_es`), dans `store` (piste [`ES_TRACK`]). L'identité du fichier est
+    /// contrôlée à la fin (`Io(Modified)` au `join`, index jamais `complete`).
+    ///
+    /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
+    /// [`EsFile::abandon`].
+    #[must_use]
+    pub fn start(file: FileSource, codec: Codec, store: Arc<Store>) -> EsFile {
+        let cfg = CacheConfig::for_locality(file.locality());
+        let len = file.len();
+        let io = Arc::new(BlockCache::new(file, cfg));
+        let index = Arc::new(EsIndex::new(codec, len, store));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (i, c, flag) = (Arc::clone(&io), Arc::clone(&index), Arc::clone(&cancel));
+        let spawned = std::thread::Builder::new()
+            .name("ma-index".into())
+            .spawn(move || run(&i, &c, &flag));
+        let worker = match spawned {
+            Ok(t) => Worker {
+                thread: Some(t),
+                outcome: None,
+            },
+            Err(e) => Worker {
+                thread: None,
+                outcome: Some(Err(IndexError::Io(IoError::Os(e)))),
+            },
+        };
+        EsFile {
+            index,
+            io,
+            cancel,
+            worker: Mutex::new(worker),
+        }
+    }
+
+    #[must_use]
+    pub fn codec(&self) -> Codec {
+        self.index.codec
+    }
+
+    #[must_use]
+    pub fn index(&self) -> &Arc<EsIndex> {
+        &self.index
+    }
+
+    /// Base de travail du fichier (celle de l'appelant).
+    #[must_use]
+    pub fn store(&self) -> &Arc<Store> {
+        &self.index.store
+    }
+
+    /// Cache de blocs de la navigation.
+    #[must_use]
+    pub fn io(&self) -> &Arc<BlockCache<FileSource>> {
+        &self.io
+    }
+
+    /// Source d'AU de la piste [`ES_TRACK`] ; `len()` croît au fil des publications.
+    #[must_use]
+    pub fn source(&self) -> EsAuSource {
+        EsAuSource {
+            index: Arc::clone(&self.index),
+            io: Arc::clone(&self.io),
+            reads: AtomicU32::new(0),
+            modified: AtomicBool::new(false),
+            limit: AtomicU64::new(NO_LIMIT),
+        }
+    }
+
+    #[must_use]
+    pub fn progress(&self) -> Progress {
+        self.index.progress()
+    }
+
+    fn worker(&self) -> std::sync::MutexGuard<'_, Worker> {
+        self.worker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Attend la 1re image publiée, ou la fin de l'indexation ; rend le nombre d'images publiées
+    /// (0 : indexation complète sans aucune image).
+    ///
+    /// # Errors
+    /// Celle de l'indexation si elle a échoué (`Io`, `Cancelled`, `Store`), même après avoir
+    /// publié des images (copie : `join` la rend aussi).
+    pub fn wait_first_frame(&self) -> Result<u32, IndexError> {
+        loop {
+            // Lu dans cet ordre : un fil fini a déjà publié son état final.
+            let finished = self.is_finished();
+            let complete = self.index.progress().complete;
+            if finished && !complete {
+                return Err(self.worker().settle().unwrap_or(IndexError::Io(PANICKED)));
+            }
+            let n = self.index.published();
+            if n > 0 || complete {
+                return Ok(n);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Demande l'arrêt de l'indexation (au bloc suivant) ; l'index partiel reste valable.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Vrai si le fil d'indexation est terminé : `join` ne bloque plus.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.worker().is_finished()
+    }
+
+    /// Attend la fin de l'indexation (seule attente explicite du fil).
+    ///
+    /// # Errors
+    /// Celle de l'indexation (`Io`, `Cancelled`, `Store`).
+    pub fn join(&mut self) -> Result<(), IndexError> {
+        self.worker
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .wait()
+    }
+
+    /// Abandon explicite : annule l'indexation sans l'attendre et supprime la base tout de suite
+    /// (même fournie par l'appelant), ce qui arrête aussi un indexeur bloqué sur la file.
+    pub fn abandon(self) {
+        self.cancel();
+        self.index.store.discard();
+    }
+}
+
+impl Drop for EsFile {
+    fn drop(&mut self) {
+        // Annule et lâche le fil (jamais attendu : `JoinHandle` lâché sans `join`).
+        self.cancel();
+    }
+}
+
+// ------------------------------------------------------------------ source d'AU
+
+/// Source d'AU d'un ES brut (`impl AuSource`, [`PtsOrder::Decode`]) : `read_au` lit
+/// `[start, end)` par le cache de blocs. L'identité du fichier est contrôlée toutes les
+/// `REVALIDATE_EVERY` lectures et après une lecture en échec, comme pour un TS : `Modified` est
+/// définitif, une troncature borne les AU servies. Elle ne garde pas la base (voir la
+/// documentation du module).
+pub struct EsAuSource {
+    index: Arc<EsIndex>,
+    io: Arc<BlockCache<FileSource>>,
+    reads: AtomicU32,
+    modified: AtomicBool,
+    /// Taille après troncature, `NO_LIMIT` sinon.
+    limit: AtomicU64,
+}
+
+impl EsAuSource {
+    #[must_use]
+    pub fn index(&self) -> &Arc<EsIndex> {
+        &self.index
+    }
+
+    /// Détail de l'entrée `decode_idx` ([`EsIndex::au`]) ; `Ok(None)` si elle n'est pas publiée.
+    ///
+    /// # Errors
+    /// Celles de la lecture en base.
+    pub fn au_info(&self, decode_idx: u32) -> Result<Option<EsAuInfo>, StoreError> {
+        self.index.au(decode_idx)
+    }
+
+    fn revalidate(&self) -> Result<(), IoError> {
+        match self.io.source().check_unchanged() {
+            Err(IoError::Modified) => {
+                self.modified.store(true, Ordering::Relaxed);
+                Err(IoError::Modified)
+            }
+            Err(IoError::Truncated { actual_len, .. }) => {
+                self.limit.fetch_min(actual_len, Ordering::Relaxed);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    fn gate(&self, au: &EsAuInfo) -> Result<(), IoError> {
+        if self.modified.load(Ordering::Relaxed) {
+            return Err(IoError::Modified);
+        }
+        let limit = self.limit.load(Ordering::Relaxed);
+        if au.end > limit {
+            return Err(IoError::Truncated {
+                expected_len: self.io.len(),
+                actual_len: limit,
+            });
+        }
+        Ok(())
+    }
+
+    fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), IoError> {
+        let au = self
+            .au_info(decode_idx)
+            .map_err(|e| IoError::Os(io::Error::other(e)))?
+            .ok_or(IoError::InvalidData(OUT_OF_INDEX))?;
+        if self.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY == REVALIDATE_EVERY - 1 {
+            self.revalidate()?;
+        }
+        self.gate(&au)?;
+        let size = usize::try_from(au.end - au.start).unwrap_or(usize::MAX);
+        if size > MAX_AU_BYTES {
+            return Err(IoError::InvalidData(AU_TOO_LARGE));
+        }
+        buf.resize(size, 0);
+        self.io.read_exact_at(au.start, buf).or_else(|e| {
+            buf.clear();
+            self.revalidate()?;
+            self.gate(&au)?;
+            Err(e)
+        })
+    }
+}
+
+impl AuSource for EsAuSource {
+    fn codec(&self) -> Codec {
+        self.index.codec
+    }
+
+    fn len(&self) -> u32 {
+        self.index.published()
+    }
+
+    fn entry(&self, decode_idx: u32) -> Option<FrameEntry> {
+        self.index.entry(decode_idx)
+    }
+
+    fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+        self.index.decode_idx_of(pres_idx)
+    }
+
+    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
+        self.read(decode_idx, buf).map_err(|e| match e {
+            IoError::InvalidData(OUT_OF_INDEX) => io::Error::new(io::ErrorKind::InvalidInput, e),
+            other => other.into(),
+        })
+    }
+
+    /// Ordre de décodage, pas d'horodatage (spec M2b §10.2).
+    fn pts_order(&self) -> PtsOrder {
+        PtsOrder::Decode
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ma_core::RapKind;
+    use ma_es::AuMeta;
+
+    use super::*;
+
+    fn au(start: u64, end: u64, picture: PictureType, rap: RapClass) -> AuBoundary {
+        AuBoundary {
+            start,
+            end,
+            meta: AuMeta {
+                picture,
+                rap,
+                reference: picture != PictureType::B,
+                ..AuMeta::default()
+            },
+        }
+    }
+
+    /// AU de 10 octets consécutives, d'après leur type.
+    fn stream(kinds: &[(PictureType, RapClass)]) -> Vec<AuBoundary> {
+        (0u64..)
+            .zip(kinds)
+            .map(|(i, &(p, r))| au(10 * i, 10 * i + 10, p, r))
+            .collect()
+    }
+
+    fn build(codec: Codec, aus: Vec<AuBoundary>) -> Vec<FrameEntry> {
+        let mut b = EsBuilder::new(codec);
+        let mut out = Vec::new();
+        for a in aus {
+            b.push(a);
+            if let Some(batch) = b.publish(false) {
+                out.extend(batch.entries);
+            }
+        }
+        b.flush();
+        if let Some(batch) = b.publish(true) {
+            out.extend(batch.entries);
+        }
+        out
+    }
+
+    const I: PictureType = PictureType::I;
+    const P: PictureType = PictureType::P;
+    const B: PictureType = PictureType::B;
+    const NONE: RapClass = RapClass::None;
+
+    #[test]
+    fn entries_are_in_decode_order_with_internal_keys() {
+        let e = build(
+            Codec::H264,
+            stream(&[(I, RapClass::Idr), (P, NONE), (B, NONE)]),
+        );
+        for (d, e) in (0u32..).zip(&e) {
+            assert_eq!((e.decode_idx, e.pres_idx), (d, d));
+            assert_eq!(e.pts, i64::from(d) * ES_PTS_STEP);
+        }
+        assert_eq!(e[0].rap, RapKind::Idr);
+        assert_eq!(e[1].rap, RapKind::None);
+    }
+
+    #[test]
+    fn b_pictures_right_after_a_rap_are_leading() {
+        use Leading::{Decodable as D, None as N, Skippable as S};
+        let open = RapClass::Intra {
+            closed_gop: false,
+            broken_link: false,
+        };
+        let closed = RapClass::Intra {
+            closed_gop: true,
+            broken_link: false,
+        };
+        let broken = RapClass::Intra {
+            closed_gop: false,
+            broken_link: true,
+        };
+        let kinds = [
+            (B, NONE), // avant le 1er RAP
+            (I, open),
+            (B, NONE),
+            (B, NONE),
+            (P, NONE),
+            (B, NONE),
+            (I, closed),
+            (B, NONE),
+            (I, broken),
+            (B, NONE),
+            (P, NONE),
+        ];
+        let e = build(Codec::Mpeg2, stream(&kinds));
+        let leading: Vec<Leading> = e.iter().map(|e| e.leading).collect();
+        assert_eq!(leading, [N, N, S, S, N, N, N, D, N, S, N]);
+        assert_eq!(e[1].rap, RapKind::Intra { closed_gop: false });
+        assert_eq!(e[6].rap, RapKind::Intra { closed_gop: true });
+        assert_eq!(e[8].rap, RapKind::Bla);
+        // H.264 : IDR ⇒ décodables, point de reprise ⇒ à sauter.
+        let e = build(
+            Codec::H264,
+            stream(&[
+                (I, RapClass::Idr),
+                (B, NONE),
+                (P, NONE),
+                (I, RapClass::Recovery { frame_cnt: 0 }),
+                (B, NONE),
+            ]),
+        );
+        let leading: Vec<Leading> = e.iter().map(|e| e.leading).collect();
+        assert_eq!(leading, [N, D, N, N, S]);
+    }
+
+    #[test]
+    fn hevc_leading_comes_from_the_nal_type() {
+        let mut aus = stream(&[(I, RapClass::Cra), (B, NONE), (B, NONE), (B, NONE)]);
+        aus[1].meta.leading = Some(NalLeading::Skippable);
+        aus[2].meta.leading = Some(NalLeading::Decodable);
+        let e = build(Codec::Hevc, aus);
+        let leading: Vec<Leading> = e.iter().map(|e| e.leading).collect();
+        assert_eq!(
+            leading,
+            [
+                Leading::None,
+                Leading::Skippable,
+                Leading::Decodable,
+                Leading::None
+            ]
+        );
+        assert_eq!(e[0].rap, RapKind::Cra);
+    }
+
+    #[test]
+    fn recovery_span_is_counted_in_decode_order() {
+        // `recovery_frame_cnt` = 2 : R est la 1re AU après 2 AU de référence à partir du RAP
+        // (le RAP compris) ; les B ne comptent pas.
+        let kinds = [
+            (I, RapClass::Idr),
+            (I, RapClass::Recovery { frame_cnt: 2 }),
+            (B, NONE),
+            (P, NONE),
+            (B, NONE),
+            (P, NONE),
+        ];
+        let mut b = EsBuilder::new(Codec::H264);
+        let aus = stream(&kinds);
+        // Rien n'est publié derrière le point de reprise tant que R n'est pas vue.
+        b.push(aus[0]);
+        b.push(aus[1]);
+        assert_eq!(b.publish(false).unwrap().entries.len(), 1);
+        b.push(aus[2]);
+        b.push(aus[3]);
+        assert!(b.publish(false).is_none());
+        b.push(aus[4]);
+        let e = b.publish(false).unwrap().entries;
+        assert_eq!(e[0].rap, RapKind::Recovery { pres_span: 3 });
+        assert_eq!(e.len(), 4);
+        // `recovery_frame_cnt` = 0 : R est le RAP lui-même.
+        let e = build(
+            Codec::H264,
+            stream(&[(I, RapClass::Recovery { frame_cnt: 0 })]),
+        );
+        assert_eq!(e[0].rap, RapKind::Recovery { pres_span: 0 });
+        // Sans R à la fin du flux : jusqu'à la dernière entrée.
+        let e = build(
+            Codec::H264,
+            stream(&[
+                (I, RapClass::Recovery { frame_cnt: 9 }),
+                (P, NONE),
+                (B, NONE),
+            ]),
+        );
+        assert_eq!(e[0].rap, RapKind::Recovery { pres_span: 3 });
+    }
+
+    #[test]
+    fn pending_entries_are_bounded() {
+        let mut b = EsBuilder::new(Codec::H264);
+        b.push(au(0, 10, I, RapClass::Recovery { frame_cnt: 200 }));
+        let mut published = 0;
+        for i in 1..10_000u64 {
+            b.push(au(10 * i, 10 * i + 10, B, NONE));
+            if let Some(batch) = b.publish(false) {
+                if published == 0 {
+                    assert_eq!(
+                        batch.entries[0].rap,
+                        RapKind::Recovery {
+                            pres_span: u32::try_from(MAX_PENDING).unwrap()
+                        }
+                    );
+                }
+                published += batch.entries.len();
+            }
+            assert!(b.pending.len() <= MAX_PENDING);
+        }
+        assert!(published >= MAX_PENDING);
+    }
+
+    #[test]
+    fn complementary_fields_form_one_entry() {
+        let field = |start, end, f: Field, frame_num| {
+            let mut a = au(start, end, I, NONE);
+            a.meta.field = f;
+            a.meta.frame_num = frame_num;
+            a
+        };
+        let mut first = field(0, 10, Field::Top, Some(1));
+        first.meta.rap = RapClass::Idr;
+        first.meta.captions = true;
+        let mut second = field(10, 25, Field::Bottom, Some(1));
+        second.meta.params = ParamSet::SEI;
+        let mut b = EsBuilder::new(Codec::H264);
+        b.push(first);
+        b.push(second);
+        // Autre `frame_num` (H.264) : pas une paire ; champ seul en fin de flux.
+        b.push(field(25, 30, Field::Top, Some(2)));
+        b.push(field(30, 40, Field::Bottom, Some(3)));
+        b.flush();
+        let batch = b.publish(true).unwrap();
+        assert_eq!(batch.entries.len(), 3);
+        let rows: Vec<EsAuInfo> = batch
+            .rows
+            .chunks(ES_RECORD_BYTES)
+            .map(|r| EsAuInfo::from_bytes(r).unwrap())
+            .collect();
+        assert_eq!((rows[0].start, rows[0].end, rows[0].size), (0, 25, 25));
+        assert_eq!(rows[0].fields, 2);
+        assert!(rows[0].captions && rows[0].params.contains(ParamSet::SEI));
+        assert_eq!((rows[1].start, rows[1].end, rows[1].fields), (25, 30, 1));
+        assert_eq!((rows[2].start, rows[2].end, rows[2].fields), (30, 40, 1));
+        // MPEG-2 : pas de `frame_num`, contiguïté seule.
+        let mut b = EsBuilder::new(Codec::Mpeg2);
+        b.push(field(0, 10, Field::Bottom, None));
+        b.push(field(11, 20, Field::Top, None));
+        b.flush();
+        assert_eq!(b.publish(true).unwrap().entries.len(), 2);
+        let mut b = EsBuilder::new(Codec::Mpeg2);
+        b.push(field(0, 10, Field::Bottom, None));
+        b.push(field(10, 20, Field::Top, None));
+        assert_eq!(b.publish(true).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn detail_rows_roundtrip_and_reject_garbage() {
+        let mut params = ParamSet::EMPTY;
+        for p in PARAM_BITS {
+            params.insert(p);
+            let info = EsAuInfo {
+                start: 1 << 40,
+                end: (1 << 40) + 77,
+                size: 77,
+                params,
+                nal_type: 5,
+                fields: 2,
+                captions: true,
+            };
+            let mut row = Vec::new();
+            info.to_bytes(&mut row);
+            assert_eq!(row.len(), ES_RECORD_BYTES);
+            assert_eq!(EsAuInfo::from_bytes(&row), Some(info));
+            assert_eq!(EsAuInfo::from_bytes(&row[1..]), None);
+        }
+    }
+}

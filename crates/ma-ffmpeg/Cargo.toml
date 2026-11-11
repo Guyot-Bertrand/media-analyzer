@@ -26,6 +26,8 @@ ma-decode = { path = "../ma-decode" }
 rsmpeg = { version = "0.18", default-features = false, features = ["link_system_ffmpeg"] }
 
 [dev-dependencies]
+ma-io = { path = "../ma-io" }
+ma-open = { path = "../ma-open" }
 ma-store = { path = "../ma-store" }
 ma-testkit = { path = "../ma-testkit" }
 ma-ts = { path = "../ma-ts" }

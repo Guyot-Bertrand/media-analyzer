@@ -180,6 +180,20 @@ enum RapTag {
     IntraClosed,
 }
 
+impl RapTag {
+    fn of(kind: RapKind) -> RapTag {
+        match kind {
+            RapKind::None => RapTag::None,
+            RapKind::Idr => RapTag::Idr,
+            RapKind::Cra => RapTag::Cra,
+            RapKind::Bla => RapTag::Bla,
+            RapKind::Recovery { .. } => RapTag::Recovery,
+            RapKind::Intra { closed_gop: false } => RapTag::Intra,
+            RapKind::Intra { closed_gop: true } => RapTag::IntraClosed,
+        }
+    }
+}
+
 const FLAG_ESTIMATED: u8 = 1;
 const FLAG_DAMAGED: u8 = 2;
 const FLAG_DTS: u8 = 4;
@@ -1132,23 +1146,13 @@ impl EntryBuilder {
 
     /// Point d'accès et image de tête d'une entrée de PTS `pts`.
     fn classify(&mut self, meta: &AuMeta, pts: i64) -> (RapTag, Leading) {
-        let (rap, decodable_leading) = match meta.rap {
-            RapClass::None => (RapTag::None, false),
-            RapClass::Idr => (RapTag::Idr, true),
-            RapClass::Cra => (RapTag::Cra, false),
-            RapClass::Bla => (RapTag::Bla, false),
-            RapClass::Recovery { .. } => (RapTag::Recovery, false),
-            RapClass::Intra {
-                closed_gop,
-                broken_link,
-            } => (
-                match (broken_link, closed_gop) {
-                    (true, _) => RapTag::Bla,
-                    (false, true) => RapTag::IntraClosed,
-                    (false, false) => RapTag::Intra,
-                },
-                closed_gop,
-            ),
+        // Correspondance partagée avec l'index d'ES brut (`ma_es::rap_kind`) ; le `pres_span` d'un
+        // `Recovery` est gardé à part (`Record::pres_span`).
+        let rap = RapTag::of(ma_es::rap_kind(meta.rap, 0));
+        let decodable_leading = match meta.rap {
+            RapClass::Idr => true,
+            RapClass::Intra { closed_gop, .. } => closed_gop,
+            _ => false,
         };
         let leading = if self.codec == Codec::Hevc {
             match meta.leading {
@@ -2546,6 +2550,17 @@ fn reissue(e: &IndexError) -> IndexError {
                 idx: *idx,
             },
         }),
+    }
+}
+
+impl IndexError {
+    /// Copie de l'erreur (`IndexError` n'est pas `Clone`) : à l'identique, sauf une erreur du
+    /// système (genre et texte gardés) et une erreur SQLite (rendue comme erreur d'entrée-sortie
+    /// de même texte). Sert aux fichiers ouverts qui rendent l'erreur d'un fil fini à plusieurs
+    /// appelants (`wait_first_frame`, puis `join`).
+    #[must_use]
+    pub fn reissue(&self) -> IndexError {
+        reissue(self)
     }
 }
 

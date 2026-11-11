@@ -15,7 +15,7 @@ pub use decoder::{
     ConvertPath, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, Decoder, DecoderFactory,
     DecoderStats, ModePref, Received,
 };
-pub use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, RapKind};
+pub use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind};
 pub use navigator::{Direction, FrameError, NavConfig, NavStats, Navigator};
 pub use plan::{NotDecodable, start_for};
 pub use service::{FrameService, PrefetchConfig, Readiness};
