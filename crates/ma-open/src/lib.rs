@@ -10,12 +10,16 @@
 //!   STRUCT.OPEN.03, détecté par `ma_es::detect_es`) indexé sur sa base de travail ; sa source
 //!   ([`EsAuSource`]) est en **ordre de décodage, sans horodatage** (`PtsOrder::Decode`,
 //!   spec M2b §10.2).
+//! - Ouverture hors du fil appelant ([`Opener`], [`OpenTask`], spec M2b §3.4, PERF.JOB.01) :
+//!   état observable, abandon qui n'attend jamais un `open(2)` bloqué ; fichier courant
+//!   ([`Current`]) dont le changement supprime la base précédente (SET.WORK.01).
 //! - Les erreurs d'indexation sont celles de `ma-ts` ([`IndexError`], réexportée).
 
 mod es_file;
 mod messages;
 mod readers;
 mod registry;
+mod task;
 
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
 pub use ma_io::{PROBE_BYTES, Source};
@@ -26,3 +30,4 @@ pub use registry::{
     AlignError, FormatKind, FormatReader, FsResolver, Input, Location, MediaFile, OpenError,
     Registry, Resolver, RootKind, VideoTrack,
 };
+pub use task::{Current, OpenStatus, OpenTask, Opener};
