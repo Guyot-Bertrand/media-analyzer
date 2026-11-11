@@ -1,0 +1,601 @@
+//! Alignement des unités des autres pistes sur une image (DATA.ALIGN.01, spec M2b §3.2, §5,
+//! §10.5) : recouvrement des trames audio comparé à `ffprobe`, dernier sous-titre, sections
+//! SCTE-35 qui arrivent pendant l'image, épissure, MPTS, statut partiel tant que l'horizon n'est
+//! pas validé, bouclage du PTS, sous-titres CEA-708, unités sans instant.
+
+// Positions, tailles et compteurs de tests : bornés par construction.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use ma_core::{AlignRule, AlignStatus, Alignment, TimeKind, TrackUnits, Unit, VecSink};
+use ma_io::ReadAt;
+use ma_io::testing::{MemSource, TruncatingSource};
+use ma_store::{MAX_UNIT_TICKS, StoreOptions, Workspace};
+use ma_testkit::{ProbeStreamPacket, corpus_file, ffprobe_stream_packets};
+use ma_ts::testutil::{NewPes, pat, pes_bytes, pes_packets, pmt, psi_packets, rewrite_video_pes};
+use ma_ts::{
+    AlignError, IndexOptions, MARGIN_TICKS, PacketFormat, Segment, TsFile, TsIndex, detect_format,
+    index, probe,
+};
+
+const MASK_33: u64 = (1 << 33) - 1;
+const WRAP: i64 = 1 << 33;
+const AUDIO: [u16; 3] = [0x101, 0x102, 0x103];
+
+// ------------------------------------------------------------------ outils
+
+/// Index complet de `data` (en mémoire).
+fn index_bytes(data: Vec<u8>) -> TsIndex {
+    let (format, start) = detect_format(&data).unwrap_or((PacketFormat::Ts188, 0));
+    let src = MemSource::new(data);
+    let out = TsIndex::for_test(format, src.len());
+    let mut sink = VecSink::default();
+    index(
+        &src,
+        start as u64,
+        &out,
+        &IndexOptions::default(),
+        &mut sink,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(out.progress().complete);
+    out
+}
+
+fn index_file(name: &str) -> TsIndex {
+    index_bytes(std::fs::read(corpus_file(name)).unwrap())
+}
+
+/// Unités validées du PID, par rang.
+fn units(idx: &TsIndex, pid: u16) -> Vec<Unit> {
+    idx.store().units(pid, 0..u64::MAX).unwrap()
+}
+
+fn published(idx: &TsIndex, video: u16) -> u32 {
+    idx.with_video(video, ma_ts::VideoIndex::published).unwrap()
+}
+
+/// PTS de l'index de l'image `pres`.
+fn index_pts(idx: &TsIndex, video: u16, pres: u32) -> Option<i64> {
+    idx.with_video(video, |v| {
+        v.decode_idx_of(pres)
+            .and_then(|d| v.entry(d))
+            .map(|e| e.pts)
+    })
+    .flatten()
+}
+
+fn decode_idx(idx: &TsIndex, video: u16, pres: u32) -> u32 {
+    idx.with_video(video, |v| v.decode_idx_of(pres))
+        .flatten()
+        .unwrap()
+}
+
+/// Signé de `a − b` modulo 2^33.
+fn wrap_diff(a: u64, b: u64) -> i64 {
+    let d = (a.wrapping_sub(b) & MASK_33) as i64;
+    if d >= 1 << 32 { d - WRAP } else { d }
+}
+
+/// Instants (repère de l'index, segment `seg`) des trames `ffprobe` qui recouvrent
+/// `[from, to)` : leurs PTS sur 33 bits.
+fn probe_overlapping(want: &[ProbeStreamPacket], seg: &Segment, from: i64, to: i64) -> Vec<u64> {
+    want.iter()
+        .filter_map(|p| {
+            let pts33 = p.pts? as u64 & MASK_33;
+            let t = seg.anchor + wrap_diff(pts33, seg.anchor_raw33);
+            let d = p.duration.unwrap();
+            (t < to && t + d > from).then_some(pts33)
+        })
+        .collect()
+}
+
+fn track(al: &Alignment, pid: u16) -> &TrackUnits {
+    al.tracks
+        .iter()
+        .find(|t| t.pid == pid)
+        .unwrap_or_else(|| panic!("piste {pid:#x} absente : {al:?}"))
+}
+
+fn pts_set(t: &TrackUnits) -> Vec<u64> {
+    t.units.iter().map(|u| u.pts33.unwrap()).collect()
+}
+
+/// Segment (numéro) de l'image de rang de décodage `d`.
+fn segment_of(segs: &[Segment], d: u32) -> &Segment {
+    segs.iter().rev().find(|s| s.first_decode_idx <= d).unwrap()
+}
+
+// ------------------------------------------------------------------ corpus
+
+/// Pour chaque image de `ts_tracks`, les trames MP2 (0x101), AC-3 (0x102) et AAC LATM (0x103)
+/// rendues sont exactement celles de `ffprobe` qui recouvrent `[T, T + D)`.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn audio_overlap_matches_ffprobe() {
+    let path = corpus_file("ts_tracks");
+    let idx = index_file("ts_tracks");
+    let segs = idx.segments(0x100);
+    assert_eq!(segs.len(), 1, "{segs:?}");
+    // Un seul segment, décalage nul : PTS de l'index = PTS du flux.
+    assert_eq!(segs[0].anchor, segs[0].anchor_raw33 as i64);
+    let want: BTreeMap<u16, Vec<ProbeStreamPacket>> = AUDIO
+        .iter()
+        .map(|&pid| (pid, ffprobe_stream_packets(&path, pid)))
+        .collect();
+    let n = published(&idx, 0x100);
+    assert_eq!(n, 100);
+    for pres in 0..n {
+        let al = idx.aligned(0x100, pres).unwrap();
+        let t = index_pts(&idx, 0x100, pres).unwrap();
+        let d = index_pts(&idx, 0x100, pres + 1).map_or_else(
+            || t - index_pts(&idx, 0x100, pres - 1).unwrap(),
+            |next| next - t,
+        );
+        assert_eq!(
+            (al.video_pid, al.pres_idx, al.time, al.duration),
+            (0x100, pres, t, d)
+        );
+        for pid in AUDIO {
+            let tr = track(&al, pid);
+            assert_eq!(tr.rule, AlignRule::Overlap);
+            assert_eq!(tr.status, AlignStatus::Complete, "image {pres} {pid:#x}");
+            assert_eq!(tr.unplaced, 0);
+            let expected = probe_overlapping(&want[&pid], &segs[0], t, t + d);
+            assert!(!expected.is_empty(), "image {pres} {pid:#x}");
+            assert_eq!(pts_set(tr), expected, "image {pres} {pid:#x}");
+        }
+    }
+}
+
+/// Sous-titres DVB : le dernier PES de son segment dont l'instant est ≤ T (aucun avant l'image
+/// 10) ; SCTE-35 : exactement les sections arrivées pendant `[T, T + D)`, marquées « arrivée ».
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn subtitles_last_at_or_before_and_scte35_starts_in() {
+    let idx = index_file("ts_tracks");
+    let subs = units(&idx, 0x104);
+    assert_eq!(subs.len(), 4);
+    let scte = units(&idx, 0x1F4);
+    let mut sections = 0;
+    for pres in 0..published(&idx, 0x100) {
+        let al = idx.aligned(0x100, pres).unwrap();
+        let (t, end) = (al.time, al.time + al.duration);
+        let sub = track(&al, 0x104);
+        assert_eq!(sub.rule, AlignRule::LastAtOrBefore);
+        assert_eq!(sub.status, AlignStatus::Complete, "image {pres}");
+        let last: Vec<Unit> = subs
+            .iter()
+            .rfind(|u| u.time.unwrap() <= t)
+            .cloned()
+            .into_iter()
+            .collect();
+        assert_eq!(sub.units, last, "image {pres}");
+        assert_eq!(sub.units.is_empty(), pres < 10, "image {pres}");
+        let sc = track(&al, 0x1F4);
+        assert_eq!(sc.rule, AlignRule::StartsIn);
+        assert_eq!(sc.status, AlignStatus::Complete, "image {pres}");
+        let arrived: Vec<Unit> = scte
+            .iter()
+            .filter(|u| (t..end).contains(&u.time.unwrap()))
+            .cloned()
+            .collect();
+        assert_eq!(sc.units, arrived, "image {pres}");
+        assert!(sc.units.iter().all(|u| u.time_kind == TimeKind::Arrival));
+        sections += sc.units.len();
+    }
+    assert!(sections >= 3, "{sections}");
+}
+
+/// Trames non alignées au plus, par piste, sur `ts_tracks` bout à bout : la fenêtre de C15
+/// (± `MARGIN_TICKS` d'arrivée autour du raccord, soit 4 s de trames) ; mesuré en Tâche 8 :
+/// 166, 125 et 188 ; borne = mesure + 1 trame.
+const SPLICE_UNALIGNED: [(u16, usize); 3] = [(0x101, 167), (0x102, 126), (0x103, 189)];
+
+/// Épissure (`ts_tracks` mis deux fois bout à bout : le PTS recule de 4 s, deux segments qui
+/// couvrent les mêmes PTS bruts) : chaque trame rendue a l'instant de son propre segment, celui
+/// de l'image, jamais celui de l'autre copie ; les non alignées restent dans la fenêtre de C15 ;
+/// une image à plus de 2 s du raccord est `Complete` sauf si une trame non alignée de sa copie
+/// la recouvre, une image plus proche ou qui manque une trame est `NearDiscontinuity`.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn splice_never_aligns_a_unit_to_the_wrong_segment() {
+    let one = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let cut = one.len() as u64;
+    let idx = index_bytes([one.clone(), one].concat());
+    let segs = idx.segments(0x100);
+    assert_eq!(segs.len(), 2, "{segs:?}");
+    for (pid, bound) in SPLICE_UNALIGNED {
+        let unaligned = units(&idx, pid)
+            .iter()
+            .filter(|u| u.pts33.is_some() && u.time.is_none())
+            .count();
+        assert!(unaligned <= bound, "{pid:#x} : {unaligned} non alignées");
+        assert!(unaligned > 0, "{pid:#x} : raccord sans trame ambiguë");
+    }
+    // Trames non alignées de chaque piste : (copie, instant qu'elles auraient dans le segment de
+    // leur copie, durée).
+    let ambiguous: BTreeMap<u16, Vec<(u32, i64, i64)>> = AUDIO
+        .iter()
+        .map(|&pid| {
+            let v = units(&idx, pid)
+                .iter()
+                .filter(|u| u.pts33.is_some() && u.time.is_none())
+                .map(|u| {
+                    let copy = u32::from(u.offset >= cut);
+                    let s = &segs[copy as usize];
+                    let t = s.anchor + wrap_diff(u.pts33.unwrap(), s.anchor_raw33);
+                    (copy, t, i64::from(u.duration.unwrap()))
+                })
+                .collect();
+            (pid, v)
+        })
+        .collect();
+    let (mut complete, mut near, mut missing_far) = (0, 0, 0);
+    for pres in 0..published(&idx, 0x100) {
+        let al = idx.aligned(0x100, pres).unwrap();
+        let s = segment_of(&segs, decode_idx(&idx, 0x100, pres));
+        let far = (s.seg == 0 || al.time - s.lo >= MARGIN_TICKS)
+            && (s.seg == 1 || s.hi - al.time >= MARGIN_TICKS);
+        let end = al.time + al.duration;
+        for pid in AUDIO {
+            let tr = track(&al, pid);
+            // Une trame non alignée de sa copie recouvre l'image : il lui manque une trame,
+            // elle n'est jamais `Complete`, même à plus de 2 s du raccord (l'audio est
+            // multiplexé en avance : la fenêtre d'arrivée de C15 déborde de 2 s en PTS).
+            let missing = ambiguous[&pid]
+                .iter()
+                .any(|&(c, t, d)| c == s.seg && t < end && t + d > al.time);
+            for u in &tr.units {
+                let (Some(t), Some(seg), Some(p)) = (u.time, u.seg, u.pts33) else {
+                    panic!("image {pres} : unité rendue non alignée {u:?}");
+                };
+                assert_eq!(seg, s.seg, "image {pres} {pid:#x} : mauvais segment");
+                let us = &segs[seg as usize];
+                let raw = t - (us.anchor - us.anchor_raw33 as i64);
+                assert_eq!(raw.rem_euclid(WRAP) as u64, p, "image {pres} {pid:#x}");
+                // Jamais la mauvaise copie.
+                assert_eq!(u32::from(u.offset >= cut), seg, "image {pres} {pid:#x}");
+            }
+            if far && !missing {
+                assert_eq!(tr.status, AlignStatus::Complete, "image {pres} {pid:#x}");
+                complete += 1;
+            } else if let AlignStatus::NearDiscontinuity { unaligned } = tr.status {
+                assert!(unaligned > 0);
+                near += 1;
+                missing_far += usize::from(far);
+            } else {
+                panic!("image {pres} {pid:#x} près du raccord : {:?}", tr.status);
+            }
+        }
+    }
+    assert!(complete > 0 && near > 0, "{complete} {near}");
+    // Sur ce corpus : 5 images (de 2 s à 2,16 s avant le raccord) × 3 pistes.
+    assert!(missing_far > 0, "{missing_far}");
+}
+
+/// MPTS : l'image 10 de chaque vidéo n'a que les trames MPEG audio de son propre programme,
+/// égales à `ffprobe`.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn mpts_all_programs_aligned() {
+    let name = "mpts_tracks";
+    let path = corpus_file(name);
+    let idx = index_file(name);
+    let structure = idx.structure();
+    assert_eq!(structure.programs.len(), 3);
+    for prog in &structure.programs {
+        let video = idx.reference_video(prog.number).unwrap();
+        let al = idx.aligned(video, 10).unwrap();
+        let own: BTreeSet<u16> = prog.streams.iter().map(|e| e.pid).collect();
+        let segs = idx.segments(video);
+        let mut audio = 0;
+        for tr in &al.tracks {
+            assert!(
+                own.contains(&tr.pid),
+                "{tr:?} hors du programme {}",
+                prog.number
+            );
+            assert_eq!(tr.status, AlignStatus::Complete);
+            if tr.rule == AlignRule::Overlap {
+                let want = ffprobe_stream_packets(&path, tr.pid);
+                let expected = probe_overlapping(&want, &segs[0], al.time, al.time + al.duration);
+                assert!(!expected.is_empty(), "programme {}", prog.number);
+                assert_eq!(pts_set(tr), expected, "programme {}", prog.number);
+                audio += 1;
+            }
+        }
+        assert_eq!(audio, 1, "programme {}", prog.number);
+    }
+}
+
+/// Pendant l'indexation, avant toute validation de l'horizon, l'alignement est `Partial` ; après
+/// `join`, la même requête est `Complete`.
+#[test]
+fn alignment_is_partial_until_horizon() {
+    let workspace = Arc::new(Workspace::temporary().unwrap());
+    let store = workspace
+        .create_store(StoreOptions {
+            commit_delay: Duration::from_millis(300),
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let (file, format, start) = probe(&corpus_file("ts_tracks")).unwrap();
+    let mut ts = TsFile::start(file, format, start, store);
+    let video = ts.wait_first_frame().unwrap();
+    let idx = Arc::clone(ts.index());
+    let last = published(&idx, video) - 1;
+    let early = idx.aligned(video, last).unwrap();
+    assert!(!early.tracks.is_empty(), "pistes en mémoire (C18)");
+    assert!(
+        early
+            .tracks
+            .iter()
+            .any(|t| t.status == AlignStatus::Partial),
+        "{early:?}"
+    );
+    ts.join().unwrap();
+    let after = idx.aligned(video, last).unwrap();
+    assert_eq!(after.tracks.len(), 7);
+    for t in &after.tracks {
+        assert_eq!(t.status, AlignStatus::Complete, "{t:?}");
+    }
+    assert_eq!((after.time, after.duration), (early.time, early.duration));
+}
+
+/// Review Focus 5 : autour du bouclage du PTS (2^33), les trames 0x101 rendues ne sont jamais
+/// vides et sont celles de `ffprobe`.
+#[test]
+fn alignment_across_pts_wrap() {
+    let name = "ts_tracks_wrap";
+    let path = corpus_file(name);
+    let idx = index_file(name);
+    let segs = idx.segments(0x100);
+    assert_eq!(segs.len(), 1);
+    let want = ffprobe_stream_packets(&path, 0x101);
+    let (mut before, mut after) = (0, 0);
+    for pres in 0..published(&idx, 0x100) {
+        let raw = idx
+            .au(0x100, decode_idx(&idx, 0x100, pres))
+            .unwrap()
+            .unwrap()
+            .pts_raw;
+        // Images à moins d'1 s du bouclage, de chaque côté.
+        if (raw - WRAP).abs() > 90_000 {
+            continue;
+        }
+        if raw < WRAP {
+            before += 1;
+        } else {
+            after += 1;
+        }
+        let al = idx.aligned(0x100, pres).unwrap();
+        let tr = track(&al, 0x101);
+        let expected = probe_overlapping(&want, &segs[0], al.time, al.time + al.duration);
+        assert!(!tr.units.is_empty(), "image {pres}");
+        assert_eq!(pts_set(tr), expected, "image {pres}");
+        assert_eq!(tr.status, AlignStatus::Complete);
+    }
+    assert!(before > 0 && after > 0, "{before} {after}");
+}
+
+// ------------------------------------------------------------------ synthétiques
+
+/// SEI H.264 `user_data_registered_itu_t_t35` « GA94 » de type 3 (CEA-708), NAL complet avec
+/// son code de début.
+fn ga94_sei() -> Vec<u8> {
+    let payload = [
+        0xB5, 0x00, 0x31, b'G', b'A', b'9', b'4', 0x03, 0x42, 0xFF, 0xFC, 0x80, 0x80, 0xFC, 0x80,
+        0x80,
+    ];
+    let mut v = vec![0, 0, 0, 1, 0x06, 4, payload.len() as u8];
+    v.extend(payload);
+    v.push(0x80);
+    v
+}
+
+/// Insère `nal` avant la 1re tranche (NAL 1 ou 5) de l'AU `es`.
+fn insert_before_first_slice(es: &[u8], nal: &[u8]) -> Vec<u8> {
+    let at = (0..es.len().saturating_sub(3))
+        .find(|&i| es[i..i + 3] == [0, 0, 1] && matches!(es[i + 3] & 0x1F, 1 | 5))
+        .unwrap();
+    // Code de début sur 4 octets si l'octet précédent est nul.
+    let at = if at > 0 && es[at - 1] == 0 {
+        at - 1
+    } else {
+        at
+    };
+    [&es[..at], nal, &es[at..]].concat()
+}
+
+/// `ts_tracks` (H.264, un PES par AU) dont l'AU 3 (décodage) porte un SEI CEA-708 : seule
+/// cette image a `captions`.
+#[test]
+fn captions_flag_is_reported() {
+    let original = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let data = rewrite_video_pes(&original, 0x100, |pes| {
+        pes.into_iter()
+            .enumerate()
+            .map(|(k, p)| NewPes {
+                payload: if k == 3 {
+                    insert_before_first_slice(&p.payload, &ga94_sei())
+                } else {
+                    p.payload
+                },
+                ..p
+            })
+            .collect()
+    });
+    let idx = index_bytes(data);
+    let n = published(&idx, 0x100);
+    assert_eq!(n, 100);
+    let mut with = Vec::new();
+    for pres in 0..n {
+        if idx.aligned(0x100, pres).unwrap().captions {
+            with.push(decode_idx(&idx, 0x100, pres));
+        }
+    }
+    assert_eq!(with, [3]);
+}
+
+const PMT_PID: u16 = 0x1000;
+
+/// Programme à deux vidéos H.264 (0x100 puis 0x110) : PES copiés de `ts_tracks`.
+fn two_videos() -> Vec<u8> {
+    let original = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let mut aus = Vec::new();
+    let _ = rewrite_video_pes(&original, 0x100, |pes| {
+        aus.clone_from(&pes);
+        pes
+    });
+    let mut packets: Vec<[u8; 188]> = Vec::new();
+    packets.extend(psi_packets(0, &pat(1, 0, &[(1, PMT_PID)]), 0));
+    packets.extend(psi_packets(
+        PMT_PID,
+        &pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[]), (0x1B, 0x110, &[])]),
+        0,
+    ));
+    let mut cc = [0u8; 2];
+    for p in aus.iter().take(30) {
+        for (k, pid) in [0x100, 0x110].into_iter().enumerate() {
+            let pkts = pes_packets(pid, cc[k], &pes_bytes(p.pts, p.dts, &p.payload), 184);
+            cc[k] = cc[k].wrapping_add(pkts.len() as u8) & 0x0F;
+            packets.extend(pkts);
+        }
+    }
+    packets.iter().flatten().copied().collect()
+}
+
+#[test]
+fn unknown_video_and_unpublished_frame_are_errors() {
+    let idx = index_file("ts_tracks");
+    assert!(matches!(
+        idx.aligned(0x999, 0),
+        Err(AlignError::UnknownVideo)
+    ));
+    // PID connu mais pas une vidéo indexée (piste audio).
+    assert!(matches!(
+        idx.aligned(0x101, 0),
+        Err(AlignError::UnknownVideo)
+    ));
+    let n = published(&idx, 0x100);
+    assert!(idx.aligned(0x100, n - 1).is_ok());
+    assert!(matches!(
+        idx.aligned(0x100, n),
+        Err(AlignError::NotPublished)
+    ));
+    assert!(matches!(
+        idx.aligned(0x100, u32::MAX),
+        Err(AlignError::NotPublished)
+    ));
+    // Deuxième vidéo d'un programme : pas la vidéo de référence.
+    let idx = index_bytes(two_videos());
+    assert_eq!(idx.reference_video(1), Some(0x100));
+    assert!(published(&idx, 0x110) > 0);
+    assert!(idx.aligned(0x100, 0).is_ok());
+    assert!(matches!(
+        idx.aligned(0x110, 0),
+        Err(AlignError::NotReferenceVideo)
+    ));
+}
+
+/// C20 : `ts_tracks` privé d'un paquet de 0x101 : les trames sans instant qui suivent le trou
+/// rendent `Partial` (avec leur nombre) toute image qu'elles peuvent recouvrir, jamais
+/// `Complete` ; loin du trou, les images restent `Complete`.
+#[ma_trace::covers("DATA.ALIGN.01")]
+#[test]
+fn unplaced_frames_make_the_image_partial() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    let packets: Vec<&[u8]> = data.chunks(188).collect();
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let audio: Vec<usize> = (0..packets.len())
+        .filter(|&i| pid(packets[i]) == 0x101)
+        .collect();
+    let starts: Vec<usize> = audio
+        .iter()
+        .copied()
+        .filter(|&i| packets[i][1] & 0x40 != 0)
+        .collect();
+    let k = audio.iter().position(|&i| i == starts[10]).unwrap();
+    let removed = audio[k + 1];
+    let cut: Vec<u8> = packets
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != removed)
+        .flat_map(|(_, p)| p.iter().copied())
+        .collect();
+    let idx = index_bytes(cut);
+    let got = units(&idx, 0x101);
+    let unplaced: Vec<&Unit> = got.iter().filter(|u| u.pts33.is_none()).collect();
+    assert!(!unplaced.is_empty(), "aucune trame sans instant");
+    // Instants des trames alignées qui encadrent les non placées.
+    let first = unplaced[0].seq as usize;
+    let last = unplaced[unplaced.len() - 1].seq as usize;
+    let before = got[..first].iter().rev().find_map(|u| u.time).unwrap();
+    let after = got[last + 1..].iter().find_map(|u| u.time).unwrap();
+    let (mut partial, mut complete) = (0, 0);
+    for pres in 0..published(&idx, 0x100) {
+        let al = idx.aligned(0x100, pres).unwrap();
+        let tr = track(&al, 0x101);
+        let end = al.time + al.duration;
+        // L'image peut recouvrir une trame non placée : entre les deux trames qui les encadrent.
+        if end > before && al.time < after {
+            assert_eq!(tr.status, AlignStatus::Partial, "image {pres}");
+            assert_eq!(tr.unplaced as usize, unplaced.len(), "image {pres}");
+            partial += 1;
+        } else if end + MARGIN_TICKS < before || al.time > after + MARGIN_TICKS {
+            assert_eq!(tr.status, AlignStatus::Complete, "image {pres}");
+            assert_eq!(tr.unplaced, 0);
+            complete += 1;
+        }
+        // Les autres pistes ne sont pas touchées.
+        assert_eq!(track(&al, 0x102).status, AlignStatus::Complete);
+    }
+    assert!(partial > 0 && complete > 0, "{partial} {complete}");
+}
+
+/// Indexation arrêtée (erreur de lecture aux trois quarts du fichier) : c'est terminal, l'index n'est
+/// jamais `complete` et l'horizon reste figé ; au-delà de l'horizon, toute piste est `Partial`.
+#[test]
+fn stopped_indexing_stays_partial() {
+    let data = std::fs::read(corpus_file("ts_tracks")).unwrap();
+    // Aux trois quarts : le 1er GOP est publié, pas le reste.
+    let cut = data.len() as u64 * 3 / 4;
+    let src = TruncatingSource::new(MemSource::new(data), cut);
+    let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+    let opts = IndexOptions {
+        chunk_size: 16 << 10,
+        publish_every: Duration::ZERO,
+    };
+    let mut sink = VecSink::default();
+    let r = index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false));
+    assert!(r.is_err());
+    assert!(!out.progress().complete);
+    let n = published(&out, 0x100);
+    assert!(n > 0);
+    let horizon = out.store().unit_horizon(1);
+    let mut partial = 0;
+    for pres in 0..n {
+        let al = out.aligned(0x100, pres).unwrap();
+        let end = al.time + al.duration + MAX_UNIT_TICKS;
+        if horizon.is_none_or(|h| h < end) {
+            for t in &al.tracks {
+                assert_eq!(t.status, AlignStatus::Partial, "image {pres} {t:?}");
+            }
+            partial += 1;
+        }
+    }
+    // La dernière image publiée est au-delà de l'horizon figé.
+    assert!(partial > 0);
+    let last = out.aligned(0x100, n - 1).unwrap();
+    assert!(last.tracks.iter().all(|t| t.status == AlignStatus::Partial));
+}

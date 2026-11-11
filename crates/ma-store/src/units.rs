@@ -295,6 +295,42 @@ pub(crate) fn units_starting_in(
     st.query_map(params![pid, from, to], unit_of)?.collect()
 }
 
+/// Unités sans instant de la piste entre deux instants (voir [`crate::Store::untimed_between`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Untimed {
+    /// Sans instant (`pts33` absent).
+    pub unplaced: u32,
+    /// Non alignées (`pts33` présent, `time` absent).
+    pub unaligned: u32,
+}
+
+/// Unités `time IS NULL` de rang strictement compris entre celui de la dernière unité d'instant
+/// `< from` et celui de la première d'instant `≥ to` (bornes ouvertes si elles manquent ; dans
+/// l'ordre des rangs, quel que soit celui des instants).
+pub(crate) fn untimed_between(
+    c: &Connection,
+    pid: u16,
+    from: i64,
+    to: i64,
+) -> rusqlite::Result<Untimed> {
+    let mut st = c.prepare_cached(
+        "WITH b AS (SELECT \
+           coalesce((SELECT seq FROM units WHERE pid = ?1 AND time < ?2 \
+                     ORDER BY time DESC, seq DESC LIMIT 1), -1) AS lo, \
+           coalesce((SELECT seq FROM units WHERE pid = ?1 AND time >= ?3 \
+                     ORDER BY time, seq LIMIT 1), ?4) AS hi) \
+         SELECT coalesce(sum(pts33 IS NULL), 0), coalesce(sum(pts33 IS NOT NULL), 0) \
+         FROM units, b WHERE pid = ?1 AND time IS NULL \
+         AND seq > min(b.lo, b.hi) AND seq < max(b.lo, b.hi)",
+    )?;
+    st.query_row(params![pid, from, to, i64::MAX], |r| {
+        Ok(Untimed {
+            unplaced: r.get(0)?,
+            unaligned: r.get(1)?,
+        })
+    })
+}
+
 /// Unités non alignées (instant brut connu, segment ambigu) dont `seg_hint` est dans `hints`.
 pub(crate) fn unaligned_count(
     c: &Connection,

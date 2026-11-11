@@ -64,7 +64,9 @@
 //!   finir dans h−1), ou de `hi(dernier publié) − MARGIN_TICKS` si h n'est pas publié ; et,
 //!   tant que l'indexation n'est pas finie, de la fin de la dernière trame alignée de chaque
 //!   piste audio du programme (audio en retard de plus de 2 s sur la vidéo publiée, pas encore
-//!   lu), sauf piste muette depuis plus de 2 × `MARGIN_TICKS` de lecture ;
+//!   lu), sauf piste muette — aucune trame placée (`pts33` présent) — depuis plus de
+//!   2 × `MARGIN_TICKS` de lecture (au débit du PCR ; sans PCR, plus de `SILENT_BYTES`
+//!   octets, 4 s au débit TS maximal) ;
 //! - **indexation arrêtée** (annulation, erreur de lecture ou de base) : c'est terminal pour les
 //!   unités ; celles en attente ne sont jamais écrites et l'horizon reste figé à sa dernière
 //!   valeur (seule une indexation allée au bout résout tout et porte l'horizon à `hi`).
@@ -98,6 +100,12 @@ const PID_COUNT: usize = 8192;
 const AUDIO_WINDOW: u64 = 4 * MAX_AUDIO_FRAME_BYTES as u64;
 /// Chunks, PES et trous gardés au plus par piste audio.
 const MAX_AUDIO_MARKS: usize = 4096;
+/// Débit TS maximal pris en compte (ASI, 270 Mbit/s), en octets par seconde.
+const MAX_TS_BYTES_PER_S: u64 = 270_000_000 / 8;
+/// Sans débit connu (aucun PCR), octets lus au-delà de la dernière trame placée d'une piste
+/// audio pour la juger muette : 2 × `MARGIN_TICKS` (4 s) au débit maximal, pour qu'aucune piste
+/// en retard de moins de 4 s ne soit jugée muette à tort.
+pub(crate) const SILENT_BYTES: u64 = 4 * MAX_TS_BYTES_PER_S;
 /// Après un débordement, la file est ramenée à ce nombre d'unités.
 const DRAIN_TO: usize = MAX_PENDING_UNITS - MAX_PENDING_UNITS / 8;
 
@@ -1076,9 +1084,13 @@ impl Units {
                 let tail = self.tails.entry(pid).or_insert(Tail {
                     program,
                     end: None,
-                    offset: 0,
+                    offset: f.offset,
                 });
-                tail.offset = f.offset;
+                // Seule une trame placée prouve que la piste avance : une piste qui ne produit
+                // plus que des trames non placées finit jugée muette.
+                if f.pts33.is_some() {
+                    tail.offset = f.offset;
+                }
             }
             let has_ref = p.reference.is_some();
             let unit = Unit {
@@ -1198,8 +1210,9 @@ impl Units {
             .filter_map(|u| Some((u.pts33?, u.seg_hint)))
             .chain(open);
         // Pistes audio pas encore lues jusque-là (audio en retard sur la vidéo publiée) : pas
-        // au-delà de la fin de leur dernière trame alignée, sauf piste muette depuis plus de
-        // 2 × MARGIN_TICKS de lecture (débit connu) ; plus aucune borne une fois tout lu.
+        // au-delà de la fin de leur dernière trame alignée, sauf piste muette (aucune trame
+        // placée) depuis plus de 2 × MARGIN_TICKS de lecture, jugé en octets au débit maximal
+        // sans débit connu ; plus aucune borne une fois tout lu.
         let tails: Vec<i64> = if view.finished {
             Vec::new()
         } else {
@@ -1207,9 +1220,11 @@ impl Units {
                 .values()
                 .filter(|t| t.program == program)
                 .filter(|t| {
-                    rate.is_none_or(|r| {
-                        r.ticks90(view.position.saturating_sub(t.offset)) <= 2 * MARGIN_TICKS
-                    })
+                    let read = view.position.saturating_sub(t.offset);
+                    match rate {
+                        Some(r) => r.ticks90(read) <= 2 * MARGIN_TICKS,
+                        None => read <= SILENT_BYTES,
+                    }
                 })
                 .filter_map(|t| t.end)
                 .collect()
@@ -1674,5 +1689,107 @@ mod tests {
         assert_eq!(ready[0].time, Some(900_000));
         assert_eq!(h, Some(1_200_000));
         assert_eq!(units.resolve(2, &v), (Vec::new(), None));
+    }
+
+    /// Programme 1 (vidéo 0x100, PCR `pcr`) et piste audio 0x101 connue.
+    fn audio_program(pcr: Option<u16>) -> Units {
+        let mut units = Units::new();
+        units.programs.insert(
+            1,
+            ProgramUnits {
+                reference: Some(0x100),
+                pcr_pid: pcr,
+                ..ProgramUnits::default()
+            },
+        );
+        units.rows.insert(
+            0x101,
+            (
+                TrackRow {
+                    pid: 0x101,
+                    program: 1,
+                    stream_type: 0x03,
+                    kind: TrackKind::Audio(Some(AudioCodec::MpegAudio)),
+                    unit: UnitKind::AudioFrame,
+                },
+                0,
+            ),
+        );
+        units
+    }
+
+    fn fresh(offset: u64, pts33: Option<u64>) -> Fresh {
+        Fresh {
+            offset,
+            size: 96,
+            kind: UnitKind::AudioFrame,
+            time_kind: if pts33.is_some() {
+                TimeKind::Pts
+            } else {
+                TimeKind::None
+            },
+            pts33,
+            duration: Some(2160),
+            damaged: false,
+            hint: 0,
+        }
+    }
+
+    #[test]
+    fn without_rate_silence_is_judged_in_bytes() {
+        // Sans PCR (aucun débit) : une piste audio dont rien n'est lu depuis plus de
+        // SILENT_BYTES ne borne plus l'horizon ; chaque borne avec son voisin.
+        let mut units = audio_program(None);
+        units.tails.insert(
+            0x101,
+            Tail {
+                program: 1,
+                end: Some(500_000),
+                offset: 1_000,
+            },
+        );
+        let segs = [seg(0, 0, 90_000, 90_000, 90_000, 1_000_000)];
+        let mut v = view(&segs, &[], false);
+        v.position = 1_000 + SILENT_BYTES;
+        assert_eq!(units.resolve(1, &v).1, Some(500_000));
+        v.position = 1_000 + SILENT_BYTES + 1;
+        assert_eq!(units.resolve(1, &v).1, Some(1_000_000));
+        assert_eq!(SILENT_BYTES, 4 * 270_000_000 / 8);
+    }
+
+    #[test]
+    fn unplaced_frames_do_not_refresh_the_tail() {
+        // Débit connu (1 octet = 1 tick) : une piste qui ne produit plus que des trames non
+        // placées est jugée muette après 2 × MARGIN_TICKS de lecture.
+        let mut units = audio_program(Some(0x100));
+        units.clocks.insert(
+            0x100,
+            PcrClock {
+                prev: None,
+                last: None,
+                rate: Some(RATE),
+            },
+        );
+        let mut f = vec![fresh(1_000, Some(90_000))];
+        units.emit(0x101, 1, &mut f);
+        assert_eq!(units.tails[&0x101].offset, 1_000);
+        let mut f = vec![fresh(2_000, None), fresh(3_000, None)];
+        units.emit(0x101, 1, &mut f);
+        assert_eq!(
+            units.tails[&0x101].offset, 1_000,
+            "non placées : traîne inchangée"
+        );
+        units.tails.get_mut(&0x101).unwrap().end = Some(500_000);
+        // L'unité placée en attente est résolue (lecture loin devant) ; seules les non placées
+        // suivent, déjà prêtes.
+        let segs = [seg(0, 0, 90_000, 90_000, 90_000, 1_000_000)];
+        let mut v = view(&segs, &[], false);
+        v.position = 1_000 + 2 * MARGIN_TICKS as u64;
+        v.video_at = v.position;
+        let (ready, h) = units.resolve(1, &v);
+        assert_eq!(ready.len(), 3);
+        assert_eq!(h, Some(500_000));
+        v.position += 1;
+        assert_eq!(units.resolve(1, &v).1, Some(1_000_000));
     }
 }

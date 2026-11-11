@@ -32,7 +32,7 @@ pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
 pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
 pub use store::{Store, StoreOptions, StoredMessage, TextRenderer};
-pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow};
+pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
 pub use workspace::{
     CleanupReport, WORK_DIR_ENV, Workspace, default_work_dir, is_remote_fs_type,
     path_is_on_remote_fs, release_shared_workspace, shared_workspace, work_dir_from,

@@ -3,8 +3,10 @@
 //! blocs avec resynchronisation, messages identifiés par une clé Fluent ; indexeur progressif
 //! et source d'AU ([`TsAuSource`], `impl AuSource`) pour le décodage ; fichier ouvert sur sa base
 //! de travail ([`TsFile`] : table compacte en mémoire, détail, PCR et messages en base) ;
-//! unités horodatées des autres pistes (trames audio, PES, sections) dans le repère de l'index.
+//! unités horodatées des autres pistes (trames audio, PES, sections) dans le repère de l'index ;
+//! alignement de ces unités sur une image ([`TsIndex::aligned`]).
 
+mod align;
 mod es_read;
 mod file;
 mod index;
@@ -20,6 +22,7 @@ mod tables;
 pub mod testutil;
 mod tracks;
 
+pub use align::AlignError;
 pub use es_read::read_es;
 pub use file::TsFile;
 pub use index::{

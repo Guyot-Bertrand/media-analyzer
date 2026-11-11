@@ -310,3 +310,50 @@ fn units_by_seq_include_unplaced_ones() {
     assert_eq!(s.units(PID, 6..9).unwrap(), []);
     assert_eq!(s.units(0x103, 0..u64::MAX).unwrap(), []);
 }
+
+/// C20 : unités sans instant (`pts33` absent) et non alignées (`pts33` présent, `time` absent)
+/// entre la dernière unité d'instant `< from` et la première d'instant `≥ to` (par rang) ;
+/// chaque borne avec son voisin.
+#[test]
+fn untimed_units_between_two_instants() {
+    const PID: u16 = 0x101;
+    let (_w, s) = store();
+    // Rangs 0 à 10 : instants 0 à 21 600 ; 11 et 12 sans instant ; 13 à 30 000 ; 14 non
+    // alignée ; 15 à 40 000.
+    let mut rows: Vec<Unit> = (0..=10u64)
+        .map(|i| frame(PID, i, Some(i64::try_from(i).unwrap() * 2160), Some(0), 0))
+        .collect();
+    for i in [11, 12] {
+        let mut u = frame(PID, i, None, None, 0);
+        u.pts33 = None;
+        u.time_kind = TimeKind::None;
+        rows.push(u);
+    }
+    rows.push(frame(PID, 13, Some(30_000), Some(0), 0));
+    rows.push(frame(PID, 14, None, None, 0));
+    rows.push(frame(PID, 15, Some(40_000), Some(0), 0));
+    let mut other = frame(0x102, 0, None, None, 0);
+    other.pts33 = None;
+    rows.push(other);
+    s.put_units(rows, None).unwrap();
+    s.flush().unwrap();
+    let u = |from, to| {
+        let c = s.untimed_between(PID, from, to).unwrap();
+        (c.unplaced, c.unaligned)
+    };
+    assert_eq!(u(25_000, 26_000), (2, 0));
+    assert_eq!(u(30_001, 35_000), (0, 1));
+    assert_eq!(u(30_000, 35_000), (2, 1));
+    assert_eq!(u(0, 21_600), (0, 0));
+    assert_eq!(u(0, 21_601), (2, 0));
+    assert_eq!(u(40_000, 50_000), (0, 1));
+    assert_eq!(u(40_001, 50_000), (0, 0));
+    assert_eq!(u(i64::MIN, i64::MAX), (2, 1));
+    assert_eq!(
+        s.untimed_between(0x102, 0, 1).unwrap(),
+        ma_store::Untimed {
+            unplaced: 1,
+            unaligned: 0
+        }
+    );
+}

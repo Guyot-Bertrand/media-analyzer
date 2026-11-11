@@ -19,7 +19,7 @@ use crate::report::{
 };
 use crate::schema;
 use crate::search;
-use crate::units::{self, PcrRow, TrackRow};
+use crate::units::{self, PcrRow, TrackRow, Untimed};
 use crate::workspace::Workspace;
 use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
 
@@ -449,6 +449,18 @@ impl Store {
         read(&self.query, |c| {
             units::units_by_seq(c, pid, seqs.start, seqs.end)
         })
+    }
+
+    /// Unités sans instant (`pts33` absent) et non alignées (`pts33` présent, `time` absent) qui
+    /// peuvent tomber dans `[from, to)` : de rang strictement compris entre celui de la dernière
+    /// unité d'instant `< from` et celui de la première d'instant `≥ to` (début ou fin de la piste
+    /// si l'une manque). Spec M2b §5 et C20 : une unité sans instant n'est rendue par aucune
+    /// requête temporelle, ce décompte dit qu'elle peut manquer.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn untimed_between(&self, pid: u16, from: i64, to: i64) -> Result<Untimed, StoreError> {
+        read(&self.query, |c| units::untimed_between(c, pid, from, to))
     }
 
     /// Nombre d'unités non alignées (PTS brut connu, segment ambigu : `time == None`) dont
