@@ -254,16 +254,21 @@ pub(crate) fn units_overlapping(
     .collect()
 }
 
+/// Dernière unité d'un segment (index `units_seg`).
+fn last_sql() -> String {
+    format!(
+        "SELECT {UNIT_COLUMNS} FROM units WHERE pid = ?1 AND seg = ?2 AND time <= ?3 \
+         ORDER BY time DESC, seq DESC LIMIT 1"
+    )
+}
+
 pub(crate) fn last_unit_at_or_before(
     c: &Connection,
     pid: u16,
     seg: u32,
     t: i64,
 ) -> rusqlite::Result<Option<Unit>> {
-    let mut st = c.prepare_cached(&format!(
-        "SELECT {UNIT_COLUMNS} FROM units WHERE pid = ?1 AND seg = ?2 AND time <= ?3 \
-         ORDER BY time DESC, seq DESC LIMIT 1"
-    ))?;
+    let mut st = c.prepare_cached(&last_sql())?;
     st.query_row(params![pid, seg, t], unit_of).optional()
 }
 
@@ -304,6 +309,18 @@ pub struct Untimed {
     pub unaligned: u32,
 }
 
+/// Rang de la dernière unité d'instant `< ?2` (index `units_time`).
+const BEFORE_SQL: &str =
+    "SELECT seq FROM units WHERE pid = ?1 AND time < ?2 ORDER BY time DESC, seq DESC LIMIT 1";
+/// Rang de la première unité d'instant `≥ ?2` (index `units_time`).
+const FROM_SQL: &str =
+    "SELECT seq FROM units WHERE pid = ?1 AND time >= ?2 ORDER BY time, seq LIMIT 1";
+/// Unités sans `time` de rang dans `(?2, ?3)` (index partiel couvrant `units_untimed`, imposé :
+/// seules les unités sans instant ou non alignées sont parcourues, sans lecture de la table).
+const UNTIMED_SQL: &str = "SELECT coalesce(sum(pts33 IS NULL), 0), \
+     coalesce(sum(pts33 IS NOT NULL), 0) FROM units INDEXED BY units_untimed \
+     WHERE pid = ?1 AND time IS NULL AND seq > ?2 AND seq < ?3";
+
 /// Unités `time IS NULL` de rang strictement compris entre celui de la dernière unité d'instant
 /// `< from` et celui de la première d'instant `≥ to` (bornes ouvertes si elles manquent ; dans
 /// l'ordre des rangs, quel que soit celui des instants).
@@ -313,23 +330,25 @@ pub(crate) fn untimed_between(
     from: i64,
     to: i64,
 ) -> rusqlite::Result<Untimed> {
-    let mut st = c.prepare_cached(
-        "WITH b AS (SELECT \
-           coalesce((SELECT seq FROM units WHERE pid = ?1 AND time < ?2 \
-                     ORDER BY time DESC, seq DESC LIMIT 1), -1) AS lo, \
-           coalesce((SELECT seq FROM units WHERE pid = ?1 AND time >= ?3 \
-                     ORDER BY time, seq LIMIT 1), ?4) AS hi) \
-         SELECT coalesce(sum(pts33 IS NULL), 0), coalesce(sum(pts33 IS NOT NULL), 0) \
-         FROM units, b WHERE pid = ?1 AND time IS NULL \
-         AND seq > min(b.lo, b.hi) AND seq < max(b.lo, b.hi)",
-    )?;
-    st.query_row(params![pid, from, to, i64::MAX], |r| {
-        Ok(Untimed {
-            unplaced: r.get(0)?,
-            unaligned: r.get(1)?,
+    let seq_of = |sql: &str, t: i64| -> rusqlite::Result<Option<i64>> {
+        c.prepare_cached(sql)?
+            .query_row(params![pid, t], |r| r.get(0))
+            .optional()
+    };
+    let lo = seq_of(BEFORE_SQL, from)?.unwrap_or(-1);
+    let hi = seq_of(FROM_SQL, to)?.unwrap_or(i64::MAX);
+    c.prepare_cached(UNTIMED_SQL)?
+        .query_row(params![pid, lo.min(hi), lo.max(hi)], |r| {
+            Ok(Untimed {
+                unplaced: r.get(0)?,
+                unaligned: r.get(1)?,
+            })
         })
-    })
 }
+
+/// Non alignées d'une plage de `seg_hint` (index partiel `units_unaligned`, couvrant).
+const UNALIGNED_SQL: &str = "SELECT count(*) FROM units WHERE pid = ?1 \
+     AND seg_hint BETWEEN ?2 AND ?3 AND time IS NULL AND pts33 IS NOT NULL";
 
 /// Unités non alignées (instant brut connu, segment ambigu) dont `seg_hint` est dans `hints`.
 pub(crate) fn unaligned_count(
@@ -337,9 +356,106 @@ pub(crate) fn unaligned_count(
     pid: u16,
     hints: &RangeInclusive<u32>,
 ) -> rusqlite::Result<u32> {
-    let mut st = c.prepare_cached(
-        "SELECT count(*) FROM units WHERE pid = ?1 AND seg_hint BETWEEN ?2 AND ?3 \
-         AND time IS NULL AND pts33 IS NOT NULL",
-    )?;
+    let mut st = c.prepare_cached(UNALIGNED_SQL)?;
     st.query_row(params![pid, hints.start(), hints.end()], |r| r.get(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Plan SQLite d'une requête (lignes `detail`).
+    fn plan(c: &Connection, sql: &str) -> String {
+        let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let zeros = vec![0i64; st.parameter_count()];
+        let rows: Vec<String> = st
+            .query_map(rusqlite::params_from_iter(zeros), |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        rows.join(" ; ")
+    }
+
+    fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
+        let t0 = Instant::now();
+        let v = f();
+        (v, t0.elapsed())
+    }
+
+    /// 250 000 unités d'une piste (3 segments ; le segment 2 commence loin) : chaque requête de
+    /// l'alignement passe par son index, et reste rapide là où le segment n'a aucune unité avant
+    /// l'instant demandé ou là où toute la piste précède la fenêtre (minors 2 et 3, T9 tour 1).
+    #[test]
+    fn unit_queries_use_their_indexes() {
+        const N: u64 = 250_000;
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let rows: Vec<Unit> = (0..N)
+            .map(|i| {
+                let seg = u32::try_from(i * 3 / N).unwrap();
+                // 1 sur 1000 non alignée, 1 sur 1000 sans instant.
+                let (time, pts33) = match i % 1000 {
+                    0 => (None, Some(i)),
+                    1 => (None, None),
+                    _ => (Some(i64::try_from(i).unwrap() * 2160), Some(i)),
+                };
+                Unit {
+                    pid: 0x101,
+                    seq: i,
+                    offset: i * 188,
+                    size: 96,
+                    kind: UnitKind::AudioFrame,
+                    time_kind: TimeKind::Pts,
+                    pts33,
+                    duration: Some(2160),
+                    time,
+                    seg: time.map(|_| seg),
+                    seg_hint: seg,
+                    damaged: false,
+                }
+            })
+            .collect();
+        let tx = c.transaction().unwrap();
+        insert_units(&tx, &rows).unwrap();
+        tx.commit().unwrap();
+        c.execute_batch("ANALYZE").unwrap();
+        for (sql, index) in [
+            (last_sql(), "units_seg"),
+            (BEFORE_SQL.to_owned(), "units_time"),
+            (FROM_SQL.to_owned(), "units_time"),
+            (UNTIMED_SQL.to_owned(), "units_untimed"),
+            (UNALIGNED_SQL.to_owned(), "units_unaligned"),
+        ] {
+            let p = plan(&c, &sql);
+            assert!(p.contains(index) && !p.contains("SCAN"), "{sql} : {p}");
+            eprintln!("{index} : {p}");
+        }
+        let t_end = i64::try_from(N).unwrap() * 2160;
+        // Segment 2 sans unité avant l'instant : `units_seg` le dit tout de suite.
+        let (last, d1) = timed(|| last_unit_at_or_before(&c, 0x101, 2, 1000).unwrap());
+        assert_eq!(last, None);
+        // Fenêtre au-delà de toute la piste : la borne basse est la dernière unité, aucune haute.
+        let (u, d2) = timed(|| untimed_between(&c, 0x101, t_end + 10, t_end + 20).unwrap());
+        assert_eq!(u, Untimed::default());
+        // Fenêtre avant toute la piste : borne basse absente, toute la piste avant la haute.
+        let (u, d3) = timed(|| untimed_between(&c, 0x101, -20, 4320).unwrap());
+        assert_eq!(
+            u,
+            Untimed {
+                unplaced: 1,
+                unaligned: 1
+            }
+        );
+        // Fenêtre sans borne : tout l'index partiel (500 unités).
+        let (u, d4) = timed(|| untimed_between(&c, 0x101, i64::MIN, i64::MAX).unwrap());
+        assert_eq!((u.unplaced, u.unaligned), (250, 250));
+        let (n, d5) = timed(|| unaligned_count(&c, 0x101, &(0..=2)).unwrap());
+        assert_eq!(n, 250);
+        eprintln!("last {d1:?} ; untimed {d2:?} {d3:?} {d4:?} ; unaligned {d5:?}");
+        for d in [d1, d2, d3, d4, d5] {
+            assert!(d < Duration::from_millis(20), "{d:?}");
+        }
+    }
 }

@@ -5,7 +5,10 @@
 //! - `frames` : détail des images, `(track, idx) → data` ;
 //! - `pcrs` : échantillons de PCR, clé `(pid, offset)` ;
 //! - `tracks` : pistes autres que les vidéos analysées ;
-//! - `units` : unités horodatées, clé `(pid, seq)`, index `(pid, time)` et `(pid, seg_hint)` ;
+//! - `units` : unités horodatées, clé `(pid, seq)`, index `(pid, time)` (recouvrement, début),
+//!   `(pid, seg, time)` (dernière unité d'un segment) et deux index partiels sur les unités sans
+//!   `time` (rares) : `(pid, seq, pts33)` (unités sans instant entre deux rangs) et
+//!   `(pid, seg_hint)` des non alignées (`pts33` présent) ;
 //! - `messages` : messages enregistrés, `seq` = rowid, index `(id, pid)` (dépliage d'un groupe)
 //!   `(severity)` (filtre de gravité, position dans la barre de défilement) et `(pid)` ;
 //! - `message_counts` : compteurs par `(id, pid, severity, family, sub_family)` (sourdine par
@@ -15,7 +18,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "4";
+pub(crate) const SCHEMA_VERSION: &str = "5";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -55,7 +58,10 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              seg_hint INTEGER NOT NULL, damaged INTEGER NOT NULL,
              PRIMARY KEY(pid, seq)) WITHOUT ROWID;
          CREATE INDEX units_time ON units(pid, time);
-         CREATE INDEX units_hint ON units(pid, seg_hint);
+         CREATE INDEX units_seg ON units(pid, seg, time);
+         CREATE INDEX units_untimed ON units(pid, seq, pts33) WHERE time IS NULL;
+         CREATE INDEX units_unaligned ON units(pid, seg_hint)
+             WHERE time IS NULL AND pts33 IS NOT NULL;
          CREATE TABLE messages(
              seq INTEGER PRIMARY KEY, id TEXT NOT NULL, severity INTEGER NOT NULL,
              family INTEGER NOT NULL, sub_family TEXT NOT NULL, offset INTEGER, pid INTEGER,
