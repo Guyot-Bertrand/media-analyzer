@@ -80,8 +80,12 @@ admise que si toutes ces conditions tiennent :
   `/etc/group`) ;
 - le dossier n'a pas d'ACL d'accès (`system.posix_acl_access`) : avec une ACL, les bits du groupe
   ne montrent que le masque ;
-- `/etc/nsswitch.conf` limite `passwd:` et `group:` aux sources `files` et `systemd` ;
-- `/etc/passwd` et `/etc/group` n'ont aucune ligne `+` ou `-` (compat NIS).
+- `/etc/nsswitch.conf` limite `passwd:`, `group:` et, si elle est présente, `initgroups:` aux
+  sources `files` et `systemd` (une ligne par base, noms insensibles à la casse). `systemd`
+  (userdb, utilisateurs dynamiques) est accepté sans être lu : ses déclarations ne s'écrivent que
+  par root, hors du modèle de menace (un autre utilisateur local) ;
+- `/etc/passwd` et `/etc/group` sont lisibles, en UTF-8 valide, et n'ont aucune ligne `+` ou `-`
+  (compat NIS). Des comptes ou un `nsswitch.conf` illisibles valent refus.
 
 C'est le cas d'un dossier en 0775 créé avec l'umask 002 d'Ubuntu, sur un poste sans annuaire. Sinon
 l'ouverture est refusée (`store-workdir-unsafe`, motif `mode`, ou `accounts` quand les comptes,

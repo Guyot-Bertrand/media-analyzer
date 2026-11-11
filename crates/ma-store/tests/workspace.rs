@@ -531,6 +531,12 @@ fn local_work_dir_that_is_a_symlink_is_refused() {
     let link = t.path().join("work");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     assert_eq!(unsafe_reason(local_result(&link)), "symlink");
+    // Avec un `/` final, `lstat` suivrait le lien : le chemin est normalisé avant la vérification.
+    let mut slash = link.clone().into_os_string();
+    slash.push("/");
+    assert_eq!(unsafe_reason(local_result(Path::new(&slash))), "symlink");
+    slash.push("/");
+    assert_eq!(unsafe_reason(local_result(Path::new(&slash))), "symlink");
     assert!(names(&real).is_empty(), "rien créé dans la cible du lien");
 }
 

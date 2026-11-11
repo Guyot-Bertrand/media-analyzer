@@ -462,34 +462,53 @@ impl AccountSources {
     }
 }
 
-/// Vrai si les lignes `passwd:` et `group:` de `nsswitch.conf` existent, une seule fois chacune,
-/// et ne citent que les sources `files` et `systemd` (commentaires et actions `[...]` ignorés).
-/// Toute autre source (`ldap`, `sss`, `nis`, `compat`…), une ligne absente, en double ou mal
-/// formée : faux.
-fn nsswitch_is_local(text: &str) -> bool {
-    ["passwd", "group"].iter().all(|db| {
-        let mut lines = text.lines().filter_map(|l| {
-            let l = l.split('#').next().unwrap_or("").trim();
-            let (name, rest) = l.split_once(':')?;
-            (name.trim() == *db).then_some(rest)
-        });
-        let (Some(rest), None) = (lines.next(), lines.next()) else {
-            return false;
-        };
-        let mut sources = String::new();
-        let mut depth = 0u32;
-        for c in rest.chars() {
-            match c {
-                '[' => depth += 1,
-                ']' if depth > 0 => depth -= 1,
-                ']' => return false,
-                _ if depth == 0 => sources.push(c),
-                _ => {}
-            }
+/// Sources de la base `db` dans `nsswitch.conf` (nom insensible à la casse, commentaires ôtés) :
+/// `Ok(None)` si aucune ligne, `Err(())` si plusieurs.
+fn nss_line<'a>(text: &'a str, db: &str) -> Result<Option<&'a str>, ()> {
+    let mut lines = text.lines().filter_map(|l| {
+        let l = l.split('#').next().unwrap_or("").trim();
+        let (name, rest) = l.split_once(':')?;
+        name.trim().eq_ignore_ascii_case(db).then_some(rest)
+    });
+    match (lines.next(), lines.next()) {
+        (first, None) => Ok(first),
+        _ => Err(()),
+    }
+}
+
+/// Vrai si la liste ne cite que `files` et `systemd`, au moins une fois, actions `[...]` ôtées.
+fn nss_sources_are_local(rest: &str) -> bool {
+    let mut sources = String::new();
+    let mut depth = 0u32;
+    for c in rest.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' if depth > 0 => depth -= 1,
+            ']' => return false,
+            _ if depth == 0 => sources.push(c),
+            _ => {}
         }
-        let mut words = sources.split_whitespace().peekable();
-        depth == 0 && words.peek().is_some() && words.all(|w| w == "files" || w == "systemd")
-    })
+    }
+    let mut words = sources.split_whitespace().peekable();
+    depth == 0 && words.peek().is_some() && words.all(|w| w == "files" || w == "systemd")
+}
+
+/// Vrai si `nsswitch.conf` a une seule ligne `passwd:` et une seule ligne `group:`, et au plus une
+/// ligne `initgroups:` (absente, glibc reprend `group`), chacune limitée aux sources `files` et
+/// `systemd` (noms de base insensibles à la casse, commentaires et actions `[...]` ignorés).
+/// `systemd` (userdb, utilisateurs dynamiques) est admis sans être lu : ses déclarations ne
+/// s'écrivent que par root. Toute autre source (`ldap`, `sss`, `nis`, `compat`…), une ligne
+/// `passwd`/`group` absente, une ligne en double ou mal formée : faux.
+fn nsswitch_is_local(text: &str) -> bool {
+    let required = ["passwd", "group"]
+        .iter()
+        .all(|db| matches!(nss_line(text, db), Ok(Some(rest)) if nss_sources_are_local(rest)));
+    let initgroups = match nss_line(text, "initgroups") {
+        Ok(None) => true,
+        Ok(Some(rest)) => nss_sources_are_local(rest),
+        Err(()) => false,
+    };
+    required && initgroups
 }
 
 /// Vrai si une ligne commence par `+` ou `-` (inclusion NIS de l'ancien mode `compat`).
@@ -603,7 +622,9 @@ fn main_dir_verdict(
     ) else {
         return Verdict::Accounts;
     };
-    if !nsswitch_is_local(ns) || has_compat_lines(pw) || has_compat_lines(gr) {
+    // U+FFFD : octets invalides remplacés par `from_utf8_lossy`, fichier de comptes douteux.
+    let lossy = pw.contains('\u{FFFD}') || gr.contains('\u{FFFD}');
+    if lossy || !nsswitch_is_local(ns) || has_compat_lines(pw) || has_compat_lines(gr) {
         return Verdict::Accounts;
     }
     if is_private_group(&Accounts::parse(pw, gr, uid, dir_gid)) {
@@ -629,6 +650,16 @@ fn prepare_fallback(fallback: &Path, uid: u32) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// `dir` sans ses `/` de fin (`/` lui-même reste intact).
+fn without_trailing_slashes(dir: &Path) -> &Path {
+    use std::os::unix::ffi::OsStrExt;
+    let mut b = dir.as_os_str().as_bytes();
+    while b.len() > 1 && b.ends_with(b"/") {
+        b = &b[..b.len() - 1];
+    }
+    Path::new(std::ffi::OsStr::from_bytes(b))
+}
+
 /// Premier ancêtre existant de `dir` (ou `dir` lui-même) : sert au `statfs` avant toute création.
 fn existing_ancestor(dir: &Path) -> &Path {
     dir.ancestors()
@@ -648,8 +679,9 @@ impl Workspace {
     /// ou si le groupe peut y écrire (`mode & 0o020`) sans que toutes ces conditions tiennent :
     /// - le groupe du dossier est le groupe effectif du processus (sinon `mode`) ;
     /// - le dossier n'a pas d'ACL d'accès (`system.posix_acl_access`) ;
-    /// - `/etc/nsswitch.conf` limite `passwd` et `group` aux sources `files` et `systemd` ;
-    /// - `/etc/passwd` et `/etc/group` sont lisibles, sans ligne `+` ou `-` (compat NIS) ;
+    /// - `/etc/nsswitch.conf` limite `passwd`, `group` et `initgroups` (si présente) aux sources
+    ///   `files` et `systemd` (`systemd` n'est pas lu : il ne s'écrit que par root) ;
+    /// - `/etc/passwd` et `/etc/group` sont lisibles, en UTF-8 valide, sans ligne `+` ou `-` ;
     /// - le groupe porte le nom de l'utilisateur, n'a aucun autre membre déclaré et n'est le
     ///   groupe primaire d'aucun autre compte.
     ///
@@ -657,8 +689,9 @@ impl Workspace {
     /// 0775 créé avec un umask 002 sous Ubuntu, sans annuaire. Sur un poste LDAP ou sssd, ou avec
     /// une ACL, un dossier inscriptible par le groupe est refusé : `chmod g-w`, ou un
     /// `MA_WORK_DIR` en 0700. Seul le dossier est vérifié, pas ses ancêtres, et seulement ici, à
-    /// l'ouverture. Le repli exige 0700 sur lui et son parent. Les dossiers absents sont créés en
-    /// 0700 ; les droits d'un dossier existant ne sont jamais corrigés.
+    /// l'ouverture, sur `dir` sans ses `/` de fin. Le repli exige 0700 sur lui et son parent.
+    /// Les dossiers absents sont créés en 0700 ; les droits d'un dossier existant ne sont jamais
+    /// corrigés.
     pub fn open(dir: &Path) -> Result<(Workspace, CleanupReport), StoreError> {
         Self::open_with_fs(dir, &path_is_on_remote_fs, &fallback_dir())
     }
@@ -670,6 +703,8 @@ impl Workspace {
         is_remote: &dyn Fn(&Path) -> bool,
         fallback: &Path,
     ) -> Result<(Workspace, CleanupReport), StoreError> {
+        // Sans `/` final : `lstat` et `lgetxattr` suivraient un lien sur le dernier composant.
+        let dir = without_trailing_slashes(dir);
         // `statfs` avant de créer quoi que ce soit : jamais de dossier créé sur le réseau.
         if !is_remote(existing_ancestor(dir)) {
             // Dossiers absents créés en 0700 ; un dossier existant garde ses droits.
@@ -1079,6 +1114,52 @@ mod tests {
     }
 
     #[test]
+    fn nsswitch_initgroups_and_case() {
+        for ok in [
+            "passwd: files\ngroup: files\ninitgroups: files\n",
+            "passwd: files\ngroup: files\ninitgroups: files systemd\n",
+            "passwd:\tfiles\ngroup:\tfiles\tsystemd\n",
+            "Passwd: files\nGROUP: files\n",
+        ] {
+            assert!(nsswitch_is_local(ok), "{ok:?}");
+        }
+        for bad in [
+            "passwd: files\ngroup: files\ninitgroups: sss\n",
+            "passwd: files\ngroup: files\ninitgroups: files\ninitgroups: files\n",
+            "Passwd: ldap\npasswd: files\ngroup: files\n",
+            "passwd: files\ngroup: files\nGroup: files\n",
+        ] {
+            assert!(!nsswitch_is_local(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn lossy_account_files_are_refused() {
+        let pw = format!("{PASSWD}x\u{FFFD}y:x:9:9::/:/bin/sh\n");
+        let gr = format!("{GROUP}g\u{FFFD}:x:9:\n");
+        for (p, g) in [(pw.as_str(), GROUP), (PASSWD, gr.as_str())] {
+            assert_eq!(
+                verdict(0o775, 7, sources(AclState::Absent, NSS, p, g)),
+                Verdict::Accounts
+            );
+        }
+        // Le remplacement vient bien de `from_utf8_lossy` sur des octets invalides.
+        assert!(String::from_utf8_lossy(b"bob\xff:x:7:").contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn trailing_slashes_are_removed() {
+        assert_eq!(
+            without_trailing_slashes(Path::new("/a/b//")),
+            Path::new("/a/b")
+        );
+        assert_eq!(without_trailing_slashes(Path::new("a/")), Path::new("a"));
+        assert_eq!(without_trailing_slashes(Path::new("/")), Path::new("/"));
+        assert_eq!(without_trailing_slashes(Path::new("//")), Path::new("/"));
+        assert_eq!(without_trailing_slashes(Path::new("a")), Path::new("a"));
+    }
+
+    #[test]
     fn nis_compat_lines_are_refused() {
         assert!(!has_compat_lines(PASSWD));
         for (pw, gr) in [
@@ -1122,7 +1203,7 @@ mod tests {
 
     /// Test de câblage : un dossier en 0775 de l'utilisateur, avec le groupe primaire réel, est
     /// accepté ou refusé par `check_work_dir` exactement comme la fonction pure le décide sur les
-    /// sources de la machine (ici, `files systemd` et groupe privé : accepté).
+    /// sources de la machine (accepté sur le poste de dev, d'après la dernière exécution).
     #[test]
     fn check_work_dir_applies_the_pure_verdict() {
         let d = tempdir();
@@ -1136,7 +1217,6 @@ mod tests {
         match (expected, &res) {
             (Ok(()), Ok(())) => {}
             (Err(reason), Err(StoreError::UnsafeWorkDir(m))) => {
-                eprintln!("dossier 0775 refusé sur cette machine (motif {reason})");
                 assert!(
                     m.params
                         .contains(&("reason", Param::Text(reason.to_owned())))
