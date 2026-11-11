@@ -34,7 +34,7 @@
 | **M0** | Terminé, fusionné ; référentiel d'exigences MVP validé (point de passage n° 1). |
 | **M1** | Implémenté (branche `mvp/m1-transport-image`) ; mesures dans `06-mesures-m1.md`. Point de passage n° 2 franchi le 2026-10-31 : *go*, avec PERF.STEP.02 précisée (options 1 et 2 de `06` §5). |
 | **M2a** | Implémenté (branche `mvp/m2-socle-ts`) ; mesures dans `07-mesures-m2a.md`. Mesures locales et NFS faites (07 §2) ; corpus privé restant à faire (07 §7). |
-| **M2b** | Implémenté (branche `mvp/m2b-espace-de-travail`) ; mesures dans `08-mesures-m2b.md`. |
+| **M2b** | Implémenté (branche `mvp/m2b-espace-de-travail`) ; mesures dans `08-mesures-m2b.md`. **Décision D4 attendue du porteur avant la fusion** : le pas arrière p95 en VA-API est à 1,25 × M2a, sur des séries non appariées (`08` §2.3, §2.4). |
 | M3 à M7 | À faire. M3 et M4 ne dépendent que de M2a. |
 
 ## Reports de M2a vers les sous-plans suivants
@@ -49,6 +49,15 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
   - `TsAuSource` d'une autre vidéo du même fichier (`other_video`) qui partage le cache de blocs et l'identité du fichier contrôlée, au lieu de `for_video` avec un cache fourni par l'appelant.
 - **Outillage** : les cibles de fuzzing (`fuzz/`, hors workspace) ne sont compilées que si nightly est installé ; une casse d'API ne se voit pas en CI stable.
 
+## Reports de M2b vers M5
+
+Décidés à la revue finale de M2b :
+
+- **Erreurs du cycle de vie non remontées de bout en bout** : `shared_workspace` jette le `CleanupReport` ; `Workspace::startup_messages` n'est lu par personne, donc `store-workdir-remote` n'atteint pas l'interface ; `MediaFile::close` ignore `Store::remove_failures`. L'API devra rendre ces messages et ces échecs à l'appelant.
+- **Erreurs de lecture typées** : `TsAuSource::read` et `EsAuSource::read` emballent une `StoreError` en `IoError::Os(io::Error::other)`, au lieu d'un `FrameError::Io` typé avec une variante `Discarded` (base supprimée).
+- **`Store::discard` bloquant** : il peut bloquer l'appelant jusqu'à environ 1 s derrière une requête longue sur la connexion `query`. Piste : interrompre la requête (`get_interrupt_handle` de `rusqlite`).
+- **Repli `/var/tmp`** : il n'est pas vérifié comme local (un `/var/tmp` sur le réseau n'est pas détecté), et le nettoyage au démarrage ne porte que sur le dossier effectif (les bases laissées dans l'autre dossier, principal ou de repli, ne sont pas nettoyées).
+
 ## Reports de M2b vers M8
 
 Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-open`) :
@@ -56,6 +65,15 @@ Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-ope
 - **Sources autres qu'un fichier local** : le registre ne suppose plus un fichier local. `Resolver::open` rend une `ma_io::Source` (`#[non_exhaustive]`, MVP : `Source::File`) et `Input` la porte. En revanche, `ma_ts::TsFile` et `ma_open::EsFile` ne lisent encore qu'un `FileSource`, et les lecteurs du MVP refusent toute autre variante (`Unrecognized`). Leur généralisation (ressource HTTP, segment de playlist) reste à faire en M8, sous cette API.
 - **Changements cassants évités dès M2b** : `MediaFile::alignment` rend une `ma_open::AlignError` propre au registre (`#[non_exhaustive]`, convertie depuis `ma_ts::AlignError`), et non plus l'erreur de `ma-ts`. `VideoTrack.id` et les identifiants de piste de `MediaFile` sont des `u32`, ce qui laisse la place au `track_ID` MP4 (32 bits) ; un PID TS y tient sans perte.
 - **Reste à prévoir en M8** : `ma_core::Alignment::video_pid` est un `u16` (PID). Une piste MP4 demandera de l'élargir, ou un `Alignment` propre au registre.
+
+Décidé à la revue finale de M2b : la duplication entre `TsFile` (ma-ts) et `EsFile` (ma-open) est à factoriser avec la généralisation de `Source` :
+
+- boucles d'attente en `sleep(1 ms)` dans `TsFile` et dans `EsFile` ;
+- revalidation dupliquée : `Health` d'un côté, `revalidate` et `gate` de l'autre ;
+- traductions divergentes de `IndexError::Cancelled` (`ma_ts::file::index_error` et `ma_open::readers::index_error`) ;
+- `wait_first_frame` qui rend un PID (`u16`) côté TS et un nombre d'images (`u32`) côté ES ;
+- `AuInfo` (ma-ts) et `EsAuInfo` (ma-open), deux descriptions d'une unité d'accès ;
+- base gardée par la source TS (`TsAuSource`), pas par la source ES.
 
 ## Points de passage avec le porteur du projet
 
