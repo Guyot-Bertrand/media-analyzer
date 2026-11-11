@@ -58,17 +58,19 @@
 //!   vidéo de référence d'un programme change (PMT) : ses unités en attente sont déclarées non
 //!   alignées (leur `seg_hint` désignait l'ancienne) ;
 //! - **horizon** du programme, envoyé avec les unités, qui ne recule jamais : minimum de
-//!   `hi(dernier segment publié)` ; pour chaque unité en attente et chaque PES ouvert, de
-//!   `min(t_s(u) − MARGIN_TICKS)` sur les segments publiés de {h−1, h, h+1} (ses seuls
-//!   rattachements possibles : une trame de l'ancien programme lue après le RAP du nouveau peut
-//!   finir dans h−1), ou de `hi(dernier publié) − MARGIN_TICKS` si h n'est pas publié ; et,
+//!   `hi(dernier segment publié)` ; pour chaque unité en attente, chaque PES ouvert et chaque
+//!   section en cours d'assemblage (arrivée de son 1er paquet), de `min(t_s(u) −
+//!   MARGIN_TICKS)` sur les segments publiés de {h−1, h, h+1} (ses seuls rattachements
+//!   possibles : une trame de l'ancien programme lue après le RAP du nouveau peut finir dans
+//!   h−1), ou de `hi(dernier publié) − MARGIN_TICKS` si h n'est pas publié ; et,
 //!   tant que l'indexation n'est pas finie, de la fin de la dernière trame alignée de chaque
 //!   piste audio du programme (audio en retard de plus de 2 s sur la vidéo publiée, pas encore
 //!   lu), sauf piste muette — aucune trame placée (`pts33` présent) — depuis plus de
 //!   2 × `MARGIN_TICKS` de lecture (au débit du PCR ; sans PCR, plus de `SILENT_BYTES`
-//!   octets, 4 s au débit TS maximal) ; et, PCR connu et indexation non finie, de l'arrivée de
-//!   la position de lecture ramenée dans le repère de l'index, moins 100 ms : une unité pas
-//!   encore lue (section, PES, trame de toute piste) n'a jamais un instant antérieur (T-STD) ;
+//!   octets, 4 s au débit TS maximal) ; et, PCR connu et indexation non finie, de la valeur du
+//!   dernier PCR reçu ramenée dans le repère de l'index : une unité pas encore lue (section,
+//!   PES, trame de toute piste) n'a jamais un instant antérieur (T-STD) ; `hi − MARGIN_TICKS`
+//!   après un PCR à discontinuité plus récent que le dernier segment publié ;
 //! - **indexation arrêtée** (annulation, erreur de lecture ou de base) : c'est terminal pour les
 //!   unités ; celles en attente ne sont jamais écrites et l'horizon reste figé à sa dernière
 //!   valeur (seule une indexation allée au bout résout tout et porte l'horizon à `hi`).
@@ -172,6 +174,8 @@ pub(crate) struct PcrClock {
     prev: Option<(u64, i64)>,
     last: Option<(u64, i64)>,
     rate: Option<Rate>,
+    /// Offset du dernier PCR à `discontinuity_indicator`.
+    discontinuity_at: Option<u64>,
 }
 
 impl PcrClock {
@@ -179,6 +183,9 @@ impl PcrClock {
     /// interpolation ni débit à travers le saut.
     fn see(&mut self, offset: u64, pcr: i64, discontinuity: bool) {
         self.prev = if discontinuity { None } else { self.last };
+        if discontinuity {
+            self.discontinuity_at = Some(offset);
+        }
         self.last = Some((offset, pcr));
         if let Some(((o0, c0), (o1, c1))) = self.prev.zip(self.last)
             && o1 > o0
@@ -540,9 +547,19 @@ const MAX_SECTION_STARTS: usize = 64;
 struct SectionUnits {
     asm: SectionAssembler,
     done: Vec<Section>,
-    /// Instant d'arrivée de chaque paquet à PUSI récent, calculé à sa lecture : une section
-    /// sur plusieurs paquets est datée par les deux derniers PCR avant son début.
-    starts: VecDeque<(u64, (Option<u64>, TimeKind))>,
+    /// Paquets à PUSI dont la section n'est pas encore émise : offset, instant d'arrivée
+    /// calculé à sa lecture (une section sur plusieurs paquets est datée par les deux derniers
+    /// PCR avant son début) et segment courant. Le plus ancien borne l'horizon tant que sa
+    /// section s'assemble (comme un PES ouvert).
+    starts: VecDeque<SectionStart>,
+}
+
+/// Début d'une section en cours d'assemblage.
+#[derive(Debug, Clone, Copy)]
+struct SectionStart {
+    offset: u64,
+    time: (Option<u64>, TimeKind),
+    hint: u32,
 }
 
 impl SectionUnits {
@@ -559,16 +576,25 @@ impl SectionUnits {
             if self.starts.len() >= MAX_SECTION_STARTS {
                 self.starts.pop_front();
             }
-            self.starts
-                .push_back((pkt.offset, arrival(clock, pkt.offset)));
+            self.starts.push_back(SectionStart {
+                offset: pkt.offset,
+                time: arrival(clock, pkt.offset),
+                hint,
+            });
         }
         self.asm.push(pkt, &mut self.done, sink);
         for s in self.done.drain(..) {
-            while self.starts.front().is_some_and(|f| f.0 < s.offset) {
+            // Débuts plus anciens sans section émise (section abandonnée) : oubliés.
+            while self.starts.front().is_some_and(|f| f.offset < s.offset) {
                 self.starts.pop_front();
             }
             let (pts33, time_kind) = match self.starts.front() {
-                Some(&(o, t)) if o == s.offset => t,
+                Some(f) if f.offset == s.offset => {
+                    let t = f.time;
+                    // Sa section est émise : ce début ne borne plus l'horizon.
+                    self.starts.pop_front();
+                    t
+                }
                 _ => arrival(clock, s.offset),
             };
             out.push(Fresh {
@@ -676,10 +702,12 @@ impl TrackState {
         }
     }
 
-    /// PES en cours (unité pas encore rendue), pour l'horizon.
-    fn open(&self) -> Option<&Fresh> {
+    /// Unité commencée mais pas encore rendue (PES ouvert, section en cours d'assemblage : la
+    /// plus ancienne), pour l'horizon : `(pts33, seg_hint)`.
+    fn open(&self) -> Option<(u64, u32)> {
         match &self.ex {
-            Extractor::Pes(PesUnits { open: Some(o), .. }) => Some(&o.unit),
+            Extractor::Pes(PesUnits { open: Some(o), .. }) => Some((o.unit.pts33?, o.unit.hint)),
+            Extractor::Section(s) => s.starts.front().and_then(|f| Some((f.time.0?, f.hint))),
             _ => None,
         }
     }
@@ -866,27 +894,31 @@ fn floor_of(view: &RefView<'_>, last_hi: i64, pts33: u64, h: u32) -> i64 {
         .unwrap_or(i64::MIN)
 }
 
-/// Marge sous l'arrivée de la position de lecture : intervalle maximal entre deux PCR (100 ms,
-/// ISO/IEC 13818-1 §2.7.2), écart possible entre l'arrivée extrapolée depuis les deux derniers
-/// PCR et celle d'une unité lue plus loin (débit qui change au PCR suivant).
-const ARRIVAL_SLACK: i64 = 9_000;
-
-/// Borne de l'horizon par la position de lecture (arrivée `arrival33`, 33 bits) : une unité pas
-/// encore lue a un instant ≥ cette arrivée (T-STD). Elle sera rattachée au segment courant de la
-/// vidéo de référence ou à un voisin : minimum de son instant dans les segments publiés du
-/// dernier et de son précédent, moins `ARRIVAL_SLACK` ; un segment plus récent ouvert mais pas
-/// encore publié : `hi(dernier publié) − MARGIN_TICKS` (comme une unité dont h n'est pas publié).
-fn read_floor(view: &RefView<'_>, last: &Segment, arrival33: u64) -> i64 {
-    if view.opened.iter().any(|&(o, _)| o > last.seg) {
-        return last.hi.saturating_sub(MARGIN_TICKS);
+/// Borne de l'horizon par la lecture : une unité pas encore lue a un instant (PTS ou arrivée)
+/// au moins égal à la valeur du dernier PCR reçu (T-STD ; valeur exacte, pas une extrapolation :
+/// l'arrivée d'une unité lue plus loin dans la même base de temps ne lui est jamais inférieure,
+/// même si le débit change). Elle sera rattachée au segment courant de la vidéo de référence ou
+/// à son précédent : minimum de cet instant dans les segments publiés du dernier et de son
+/// précédent. `hi(dernier publié) − MARGIN_TICKS` (comme une unité dont h n'est pas publié) si
+/// un segment plus récent est ouvert mais pas publié, ou si l'horloge a vu un PCR à
+/// discontinuité après le début du dernier segment publié (nouvelle base de temps, pas encore
+/// dans un segment publié).
+fn read_floor(view: &RefView<'_>, last: &Segment, clock: &PcrClock) -> Option<i64> {
+    let (_, pcr) = clock.last?;
+    if view.opened.iter().any(|&(o, _)| o > last.seg)
+        || clock
+            .discontinuity_at
+            .is_some_and(|d| d > last.start_offset)
+    {
+        return Some(last.hi.saturating_sub(MARGIN_TICKS));
     }
+    let pcr33 = u64::try_from(pcr.div_euclid(300).rem_euclid(1 << 33)).ok()?;
     [last.seg.checked_sub(1), Some(last.seg)]
         .into_iter()
         .flatten()
         .filter_map(|s| view.find(s))
-        .map(|s| t_of(s, arrival33).saturating_sub(ARRIVAL_SLACK))
+        .map(|s| t_of(s, pcr33))
         .min()
-        .unwrap_or(i64::MIN)
 }
 
 /// Unités de toutes les pistes du fichier.
@@ -1203,24 +1235,24 @@ impl Units {
     pub(crate) fn resolve(&mut self, program: u16, view: &RefView<'_>) -> (Vec<Unit>, Option<i64>) {
         let rate = self.rate(program);
         // Unités pas encore lues (toutes pistes) : T-STD, leur instant (PTS ou arrivée) n'est
-        // jamais avant l'arrivée de la position de lecture courante.
-        let read_at = if view.finished {
+        // jamais avant la valeur du dernier PCR reçu.
+        let clock = if view.finished {
             None
         } else {
             self.programs
                 .get(&program)
                 .and_then(|p| p.pcr_pid)
                 .and_then(|pcr| self.clocks.get(&pcr))
-                .and_then(|c| c.arrival(view.position))
+                .copied()
         };
-        // PES encore ouverts du programme : ils bornent l'horizon.
+        // PES encore ouverts et sections en cours d'assemblage du programme : ils bornent
+        // l'horizon.
         let open: Vec<(u64, u32)> = self
             .states
             .iter()
             .flatten()
             .filter(|s| s.program == program)
             .filter_map(TrackState::open)
-            .filter_map(|f| Some((f.pts33?, f.hint)))
             .collect();
         let Some(p) = self.programs.get_mut(&program) else {
             return (Vec::new(), None);
@@ -1269,7 +1301,7 @@ impl Units {
             waiting
                 .map(|(pts, h)| floor_of(view, last.hi, pts, h))
                 .chain(tails)
-                .chain(read_at.map(|a| read_floor(view, last, a)))
+                .chain(clock.and_then(|c| read_floor(view, last, &c)))
                 .fold(last.hi, i64::min)
         });
         let advanced = match (horizon, p.horizon) {
@@ -1805,6 +1837,7 @@ mod tests {
                 prev: None,
                 last: None,
                 rate: Some(RATE),
+                discontinuity_at: None,
             },
         );
         let mut f = vec![fresh(1_000, Some(90_000))];
@@ -1830,54 +1863,116 @@ mod tests {
         assert_eq!(units.resolve(1, &v).1, Some(1_000_000));
     }
 
-    #[test]
-    fn read_position_bounds_the_horizon() {
-        // PCR : 1 tick de 90 kHz par octet ; arrivée de l'octet 10 000 = 10 000. Segment 0 :
-        // PTS brut = PTS de l'index. File vide, aucune traîne : seule la lecture borne.
-        let fresh_units = || {
-            let mut units = audio_program(Some(0x100));
-            units.clocks.insert(
-                0x100,
-                PcrClock {
-                    prev: Some((0, 0)),
-                    last: Some((1_000, 300_000)),
-                    rate: Some(RATE),
-                },
-            );
-            units
+    /// Horloge de PCR : `prev`, `last` (offset, instant en ticks de 90 kHz), discontinuité.
+    fn clock(
+        prev: Option<(u64, i64)>,
+        last: (u64, i64),
+        discontinuity_at: Option<u64>,
+    ) -> PcrClock {
+        let mut c = PcrClock {
+            prev: prev.map(|(o, t)| (o, t * 300)),
+            last: Some((last.0, last.1 * 300)),
+            rate: None,
+            discontinuity_at,
         };
+        if let Some((o0, t0)) = prev {
+            c.rate = Some(Rate {
+                ticks: u128::try_from((last.1 - t0) * 300).unwrap(),
+                bytes: u128::from(last.0 - o0),
+            });
+        }
+        c
+    }
+
+    fn with_clock(c: PcrClock) -> Units {
+        let mut units = audio_program(Some(0x100));
+        units.clocks.insert(0x100, c);
+        units
+    }
+
+    #[test]
+    fn last_pcr_bounds_the_horizon() {
+        // Dernier PCR à 10 000 (90 kHz) ; segment 0 : PTS brut = PTS de l'index. File vide,
+        // aucune traîne : seule la lecture borne, par la valeur du PCR, quelle que soit la
+        // position.
+        let c = clock(Some((0, 0)), (10_000, 10_000), None);
         let segs = [seg(0, 0, 0, 0, 0, 1_000_000)];
-        let mut v = view(&segs, &[], false);
-        v.position = 10_000;
-        assert_eq!(fresh_units().resolve(1, &v).1, Some(10_000 - ARRIVAL_SLACK));
-        // Un tick de lecture de plus : la borne avance d'autant.
-        v.position = 10_001;
-        assert_eq!(fresh_units().resolve(1, &v).1, Some(10_001 - ARRIVAL_SLACK));
-        // Lecture loin devant : `hi` borne.
-        v.position = 5_000_000;
-        assert_eq!(fresh_units().resolve(1, &v).1, Some(1_000_000));
-        // Segment suivant ouvert, pas publié : hi − MARGIN_TICKS.
-        let mut v = view(&segs, &[(1, 4_000_000)], false);
-        v.position = 5_000_000;
+        for position in [10_000, 10_001, 5_000_000] {
+            let mut v = view(&segs, &[], false);
+            v.position = position;
+            assert_eq!(with_clock(c).resolve(1, &v).1, Some(10_000), "{position}");
+        }
+        // PCR au-delà de `hi` : `hi` borne.
+        let far = clock(Some((0, 0)), (10_000, 2_000_000), None);
         assert_eq!(
-            fresh_units().resolve(1, &v).1,
+            with_clock(far).resolve(1, &view(&segs, &[], false)).1,
+            Some(1_000_000)
+        );
+        // Segment suivant ouvert, pas publié : hi − MARGIN_TICKS.
+        assert_eq!(
+            with_clock(far)
+                .resolve(1, &view(&segs, &[(1, 4_000_000)], false))
+                .1,
             Some(1_000_000 - MARGIN_TICKS)
         );
         // Fin d'indexation : plus de borne de lecture.
-        let mut v = view(&segs, &[], true);
-        v.position = 10_000;
-        assert_eq!(fresh_units().resolve(1, &v).1, Some(1_000_000));
+        assert_eq!(
+            with_clock(c).resolve(1, &view(&segs, &[], true)).1,
+            Some(1_000_000)
+        );
         // Sans PCR : aucune borne de lecture.
-        let mut v = view(&segs, &[], false);
-        v.position = 10_000;
-        assert_eq!(audio_program(None).resolve(1, &v).1, Some(1_000_000));
+        assert_eq!(
+            audio_program(None).resolve(1, &view(&segs, &[], false)).1,
+            Some(1_000_000)
+        );
         // Deux segments : minimum sur le dernier et son précédent.
         let segs = [
             seg(0, 0, 0, 0, 0, 1_000_000),
             seg(1, 2_000, 0, 1_003_600, 1_003_600, 2_000_000),
         ];
+        assert_eq!(
+            with_clock(c).resolve(1, &view(&segs, &[], false)).1,
+            Some(10_000)
+        );
+    }
+
+    #[test]
+    fn rate_change_never_lets_the_horizon_pass_a_later_unit() {
+        // N2 : PCR toutes les 100 ms à 1 tick par octet, puis le débit est multiplié par 4. Juste
+        // avant le PCR suivant, l'arrivée extrapolée de la position (44 999) dépasse de 300 ms
+        // celle d'une unité lue après ce PCR (~18 000) ; la borne par la valeur du dernier PCR
+        // (9 000) ne la dépasse jamais.
+        let mut c = clock(Some((0, 0)), (9_000, 9_000), None);
+        assert_eq!(c.arrival(44_999), Some(44_999));
+        let segs = [seg(0, 0, 0, 0, 0, 1_000_000)];
         let mut v = view(&segs, &[], false);
-        v.position = 10_000;
-        assert_eq!(fresh_units().resolve(1, &v).1, Some(10_000 - ARRIVAL_SLACK));
+        v.position = 44_999;
+        let h = with_clock(c).resolve(1, &v).1.unwrap();
+        assert_eq!(h, 9_000);
+        c.see(45_000, 18_000 * 300, false);
+        let later = i64::try_from(c.arrival(45_100).unwrap()).unwrap();
+        assert!((18_000..18_100).contains(&later), "{later}");
+        assert!(h <= later);
+    }
+
+    #[test]
+    fn pcr_discontinuity_after_the_last_segment_holds_the_horizon() {
+        // N3 : PCR à discontinuité vu après le début du dernier segment publié (offset 0) : la
+        // nouvelle base n'a pas de segment publié, hi − MARGIN_TICKS ; voisin : discontinuité au
+        // début du segment (ou avant), borne par la valeur du PCR.
+        let segs = [seg(0, 5_000, 0, 0, 0, 1_000_000)];
+        let v = view(&segs, &[], false);
+        let after = clock(None, (9_000, 10_000), Some(5_001));
+        assert_eq!(
+            with_clock(after).resolve(1, &v).1,
+            Some(1_000_000 - MARGIN_TICKS)
+        );
+        let at_start = clock(None, (9_000, 10_000), Some(5_000));
+        assert_eq!(with_clock(at_start).resolve(1, &v).1, Some(10_000));
+        let mut c = PcrClock::default();
+        c.see(5_001, 10_000 * 300, true);
+        assert_eq!(c.discontinuity_at, Some(5_001));
+        c.see(6_000, 10_100 * 300, false);
+        assert_eq!(c.discontinuity_at, Some(5_001));
     }
 }
