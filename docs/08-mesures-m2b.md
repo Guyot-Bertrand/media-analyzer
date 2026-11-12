@@ -1,7 +1,7 @@
 # Mesures de M2b : espace de travail, alignement multi-pistes, registre de formats
 
 > Plan : `docs/superpowers/plans/2026-11-09-mvp-m2b-espace-de-travail.md` (Tâche 13). Branche `mvp/m2b-espace-de-travail`.
-> Date : 2026-11-11. Suite de `07-mesures-m2a.md`.
+> Date : 2026-11-11 ; remesure D4 du 2026-11-12 (§2.6). Suite de `07-mesures-m2a.md`.
 > Machine de référence : Intel NUC, i7-10710U (12 fils), 31 Gio de RAM, GPU Intel Comet Lake UHD, pilote iHD **non libre** (VPP présente), Ubuntu 24.04, FFmpeg 6.1.
 > Fichiers : `uhd_big` (TS HEVC Main 10, 3840×2160, 50 i/s, 62 000 images, 4 056 183 096 octets, SPTS sans piste audio) et `mpts_long` (TS de **1 h**, 6 programmes, chacun H.264 320×180 à 25 i/s + MPEG-1 Layer II + AC-3, 90 000 images par programme, 1 598 916 312 octets).
 > Référence M2a : remesurée **dans la même session** (décision D4), depuis un worktree à `177fedd` (`git worktree add ../ma-m2a 177fedd`, retiré à la fin), en séries alternées avec M2b.
@@ -9,11 +9,13 @@
 
 ## 1. Verdict
 
-**M2b est implémenté. Selon le critère D4, appliqué aux séries retenues, la navigation est dégradée sur un point : le pas arrière p95 en VA-API (16,45 ms contre 13,15 ms, rapport 1,25). Le saut p95 et le pas avant p95 ne le sont pas. Ce verdict dépend de l'exclusion d'une série (voir ci-dessous et §2.3). Le porteur doit trancher avant la fusion (§2.4).**
+**M2b est implémenté. Navigation non dégradée en VA-API, d'après la remesure D4 du 2026-11-12 (§2.6). Le rapport de 1,25 du pas arrière p95 relevé le 2026-11-11 (16,45 ms contre 13,15 ms, séries non appariées) était un artefact de quantile : le nombre de pas de plus de 15 ms est le même pour les deux versions (87 pour M2a, 86 pour M2b, sur 9 exécutions chacune), et le p95 de 200 pas tombe à la frontière d'un paquet lent d'environ 5 % des pas. Le pas arrière n'est plus une condition de fusion. En logiciel, la remesure est non concluante (machine perturbée) ; le verdict de la Tâche 13 (rapport ≤ 1,08) est maintenu.**
+
+- **Remesure D4 du 2026-11-12** (§2.6) : 3 paires de séries VA-API au calme, appariées. Rapports par paire, sur les médianes du p95 : saut **1,01 / 1,02 / 0,99**, pas arrière **1,17 / 1,00 / 1,04**. Le critère strict de 07 §2.1 n'est pas applicable (une seule série VA-API sur 6 le satisfait) : la décision s'appuie sur la distribution complète des pas. Les autres points ci-dessous viennent de la mesure du 2026-11-11 et restent valables (saut, pas avant, 1res images, mémoire).
 
 - **Saut et pas avant** (D4, `uhd_big`) : rapports M2b / M2a des médianes du p95 entre **0,98 et 1,02**, en VA-API comme en logiciel (§2).
-- **Séries non appariées** : les séries VA-API retenues ne forment pas une paire. Celle de M2a vient de la 2e paire, celle de M2b de la 3e (§2.2). À paire égale, le pas arrière donne **1,25, 1,23 et 1,08** (paires 1 à 3). La 3e paire seule donnerait donc « non dégradée ». Mais sa série M2a est écartée pour 1,102 sur l'indexation, une autre mesure que le pas arrière.
-- **Pas arrière p95** : **1,25 en VA-API** (+3,3 ms), 1,08 en logiciel. L'écart va dans le même sens dans les 4 paires de séries VA-API : 1,08 à 1,25 dans les 3 premières, 1,68 dans la 4e, écartée pour la charge (§2.3). Mais d'une exécution à l'autre, cette mesure varie **jusqu'à 1,73 au sein d'une même série**. La cause n'est pas établie (§2.4). La valeur reste très loin du seuil de 100 ms de PERF.STEP.02.
+- **Séries non appariées** (mesure du 2026-11-11) : les séries VA-API retenues ne forment pas une paire. Celle de M2a vient de la 2e paire, celle de M2b de la 3e (§2.2). À paire égale, le pas arrière donnait **1,25, 1,23 et 1,08** (paires 1 à 3). La remesure du 2026-11-12 (§2.6) lève cette incertitude : des paires appariées, et la même distribution de pas lents des deux côtés.
+- **Pas arrière p95** (mesure du 2026-11-11) : 1,25 en VA-API (+3,3 ms), 1,08 en logiciel. L'écart allait dans le même sens dans les 4 paires de séries VA-API (1,08 à 1,25 dans les 3 premières, 1,68 dans la 4e, écartée pour la charge), et la mesure variait jusqu'à 1,73 au sein d'une même série. **La remesure du 2026-11-12 (§2.6) montre que ce rapport est un artefact de quantile** (H3 confirmée), et non une régression. La valeur reste très loin du seuil de 100 ms de PERF.STEP.02.
 - **1re image sous écriture** (PERF.OPEN.01, moteur) : sur `uhd_big`, **200–207 ms** contre 192–196 ms pour M2a (rapport 1,04). Sur `mpts_long`, l'écrivain est saturé (file 16/16) : **137–155 ms** contre **127 ms** pour M2a. Le rapport vaut 1,16 (147,4 / 126,9) > 1,10, mais il repose sur **une seule** exécution M2a retenue. Il est publié comme **régression possible** (§3). Les deux restent loin du seuil de 2 s.
 - **Indexation de `mpts_long` deux fois plus lente** : 4,28–4,36 s contre 2,24 s pour M2a. L'écrivain y travaille 4,2 s sur 4,3 s, et la contre-pression (C14) freine l'indexeur. Sur `uhd_big` (sans pistes), l'indexation ne bouge pas (§3).
 - **Mémoire bornée** : 13,3 à 13,8 octets par image en mémoire (≤ 16). La mémoire ne croît plus avec les PCR. Pour 1 h de MPTS, M2b n'est pas plus sobre que M2a. **Au calme, M2b prend environ +10 Mio de plus que M2a** : 74,2 Mio contre 64,3 Mio, une exécution chacun à 13 h 21 (70,5 à 74,9 Mio avec `index_bench`). C'est l'effet d'un socle constant (caches SQLite, file d'écriture). La mémoire de M2b **dépend de la charge** : sous charge, elle tombe à 52,9–56,2 Mio. L'explication par le remplissage de la file d'écriture est une hypothèse : `max_queue` n'a pas été relevé sous charge. Celle de M2a n'en dépend pas (64,3 à 66,2 Mio sous charge). Les deux versions ne se comparent donc que dans les mêmes conditions (§4.1). Sur 24 h, la projection donne environ **0,2 Go** pour un MPTS de 6 programmes, contre 1,9 Go en M2a. En contrepartie, la **base sur disque pèse environ 195 Mo par heure** pour ce MPTS, soit environ 4,7 Go par 24 h (§4).
@@ -84,9 +86,9 @@ Les exécutions logicielles chargent elles-mêmes la machine : la charge sur 1 m
 | 1re image (pour mémoire) | 195,4 / 202,8 ms | 1,04 | 487,0 / 486,4 ms | 1,00 |
 | RSS max (pour mémoire) | 394 / 396 Mo | — | 961 / 964 Mo | — |
 
-**Verdict D4 : dégradée**, par le pas arrière p95 en VA-API (séries retenues, non appariées). Le saut et le pas avant ne le sont pas.
+**Verdict D4 du 2026-11-11 : dégradée**, par le pas arrière p95 en VA-API (séries retenues, non appariées). Le saut et le pas avant ne le sont pas. **Ce verdict est levé par la remesure du 2026-11-12 (§2.6) : navigation non dégradée en VA-API.** Les valeurs de ce paragraphe et du tableau ci-dessus restent publiées telles que mesurées.
 
-**Ce verdict dépend d'une exclusion.** À paire de séries égale, le pas arrière donne 1,25 (1re paire), 1,23 (2e), 1,08 (3e) et 1,68 (4e, lancée sous charge) (tableau ci-dessous). Si la série M2a de la 3e paire avait été retenue, la 3e paire seule aurait conclu « non dégradée ». Or cette série est écartée pour une indexation à 1,102, une mesure qui n'est pas le pas arrière, et son pas arrière (15,26 ms) est le plus haut des séries M2a. Les 2 autres paires lancées au calme dépassent toutes les deux 1,10, comme la 4e, lancée sous charge.
+**Ce verdict dépendait d'une exclusion.** À paire de séries égale, le pas arrière donne 1,25 (1re paire), 1,23 (2e), 1,08 (3e) et 1,68 (4e, lancée sous charge) (tableau ci-dessous). Si la série M2a de la 3e paire avait été retenue, la 3e paire seule aurait conclu « non dégradée ». Or cette série est écartée pour une indexation à 1,102, une mesure qui n'est pas le pas arrière, et son pas arrière (15,26 ms) est le plus haut des séries M2a. Les 2 autres paires lancées au calme dépassent toutes les deux 1,10, comme la 4e, lancée sous charge.
 
 Le pas arrière p95 dans **toutes** les paires de séries VA-API, retenues ou écartées (médiane de chaque série de 3) :
 
@@ -98,11 +100,13 @@ Le pas arrière p95 dans **toutes** les paires de séries VA-API, retenues ou é
 | 4e (les deux écartées, charge : build Gradle, §2.5) | 24,42 | 40,99 | 1,68 |
 | Séries retenues (M2a 2e, M2b 3e) | 13,15 | 16,45 | 1,25 |
 
-Sur les 9 exécutions VA-API de chaque version faites au calme (3 premières paires de séries) : M2a a une médiane de 13,2 ms et dépasse 15 ms 3 fois sur 9 ; M2b a une médiane de 16,3 ms et dépasse 15 ms 6 fois sur 9. Les valeurs se groupent autour de 12–13 ms et de 16–17 ms dans les deux versions ; M2b tombe plus souvent dans le 2e groupe.
+Sur les 9 exécutions VA-API de chaque version faites au calme (3 premières paires de séries) : M2a a une médiane de 13,2 ms et dépasse 15 ms 3 fois sur 9 ; M2b a une médiane de 16,3 ms et dépasse 15 ms 6 fois sur 9. Les valeurs se groupent autour de 12–13 ms et de 16–17 ms dans les deux versions ; M2b tombait plus souvent dans le 2e groupe sur ces 9 exécutions. La remesure du §2.6 n'a pas retrouvé cette asymétrie : 5 exécutions sur 9 pour M2a et 6 sur 9 pour M2b ont un p95 au-dessus de 15 ms.
 
 **Dispersion de la mesure.** Le critère d'écartement ne porte que sur le saut et l'indexation. Au sein d'une même série, le pas arrière p95 varie bien plus que 10 % : 1,31 (M2a, 1re série), 1,73 (M2b, 1re série), 1,24 (M2b, 3e série). En M2a, 07 §2.1 publiait déjà 10,4 à 20,1 ms. Le p95 de 200 pas arrière est la 10e plus longue durée : 4 pas sur 200 décodent un GOP entier (environ 400 ms), les autres sont presque tous servis par le cache (p50 = 0). Le p95 tombe donc dans la petite queue des pas qui attendent la fin du préchargement arrière.
 
-### 2.4 Cause cherchée (non établie)
+### 2.4 Cause cherchée (levée par la remesure du 2026-11-12, §2.6)
+
+La cause cherchée ici pour un « +3 ms » du pas arrière n'existe pas : la remesure du §2.6 montre un artefact de quantile. Les pistes ci-dessous sont gardées comme historique de la recherche.
 
 Ce qui a changé sur le chemin de la navigation entre `177fedd` et M2b :
 
@@ -117,14 +121,14 @@ Ce qui a changé sur le chemin de la navigation entre `177fedd` et M2b :
   Le détail en base coûte environ 40 fois plus cher, mais en valeur absolue cela fait environ 0,08 ms pour les 50 AU d'un GOP. **Cela n'explique pas, à lui seul, +3 ms** sur un pas arrière, sauf si le détail est relu bien plus de 50 fois par pas, ce qui n'a pas été compté.
 - **Autres pistes, sans mesure** : la connexion de navigation est unique et protégée par un verrou, partagé entre la demande au premier plan et le préchargement arrière ; un processus qui tient en plus les caches SQLite et la file d'écriture.
 
-**Hypothèses à mesurer** (revue finale de M2b ; aucune n'est établie) :
+**Hypothèses** (revue finale de M2b ; état après la remesure du §2.6) :
 
-- **H1 : pages du détail lues à froid.** Le cache de la connexion de navigation fait 4 Mio (`NAV_CACHE_MIB`), alors que la table `frames` d'`uhd_big` pèse environ 5,5 Mo, et la machine était sous pression mémoire (échange plein). Un pas arrière qui relit le détail d'un GOP peut alors lire des pages hors cache. À mesurer : base sur tmpfs, `NAV_CACHE_MIB` à 16 ou `mmap_size`, base préchauffée avant les pas, défauts de page majeurs et `read_bytes` (`/proc/self/io`) pendant les pas.
-- **H2 : coût fixe par `read_au`.** Expérience décisive : une variante qui ne libère jamais la traîne (`release_committed` inopérant), donc où tout le détail reste en mémoire comme en M2a. Si le p95 revient vers 13 ms, le passage par la base est en cause. Correctif possible ensuite : lire le détail d'un GOP par une seule requête de plage.
-- **H3 : effet de phase.** Les pas forment deux paquets, 12–13 ms et 16–17 ms (§2.3). Un p95 sur 200 pas, qui tombe à la frontière entre les deux, est donc fragile. Mieux vaut compter les pas au-dessus de 15 ms sur plus d'exécutions, ou comparer p90 et p99.
-- **H4 : validations de l'écrivain pendant les pas.** L'indexation est finie avant les pas, mais il faut vérifier que `writer_stats().commits` reste stable pendant les pas arrière.
+- **H1 : pages du détail lues à froid.** *Non mesurée, sans objet : aucune régression à expliquer (§2.6).* Le cache de la connexion de navigation fait 4 Mio (`NAV_CACHE_MIB`), alors que la table `frames` d'`uhd_big` pèse environ 5,5 Mo, et la machine était sous pression mémoire (échange plein). Un pas arrière qui relit le détail d'un GOP peut alors lire des pages hors cache. À mesurer : base sur tmpfs, `NAV_CACHE_MIB` à 16 ou `mmap_size`, base préchauffée avant les pas, défauts de page majeurs et `read_bytes` (`/proc/self/io`) pendant les pas.
+- **H2 : coût fixe par `read_au`.** *Non mesurée, sans objet : aucune régression à expliquer (§2.6).* Expérience décisive : une variante qui ne libère jamais la traîne (`release_committed` inopérant), donc où tout le détail reste en mémoire comme en M2a. Si le p95 revient vers 13 ms, le passage par la base est en cause. Correctif possible ensuite : lire le détail d'un GOP par une seule requête de plage.
+- **H3 : effet de phase.** *Confirmée par la remesure (§2.6).* Les pas forment deux paquets, 12–13 ms et 16–17 ms (§2.3). Un p95 sur 200 pas, qui tombe à la frontière entre les deux, est donc fragile. Mieux vaut compter les pas au-dessus de 15 ms sur plus d'exécutions, ou comparer p90 et p99.
+- **H4 : validations de l'écrivain pendant les pas.** *Non mesurée pour elle-même ; le banc patché relevait en passant `writer_stats().commits` : le compte est identique avant et après les pas arrière dans les 14 exécutions M2b relevées (9 VA-API, 5 logiciel), voir §2.6. Écartée.* L'indexation est finie avant les pas, mais il faut vérifier que `writer_stats().commits` reste stable pendant les pas arrière.
 
-À faire avant toute correction : profil du pas arrière M2a contre M2b sur machine calme, nombre d'appels à `TsIndex::au` par pas, et les expériences ci-dessus. **Aucune correction n'a été faite** : la décision revient au porteur (D4).
+Le profil du pas arrière et les expériences H1 et H2 ne sont plus à faire en VA-API : il n'y a pas de régression à corriger (§2.6). **Aucune correction n'a été faite.** Le coût mesuré de `au_info` en base (tableau ci-dessus) reste un fait, sans effet visible sur la navigation.
 
 ### 2.5 Séries écartées
 
@@ -137,6 +141,62 @@ Ce qui a changé sur le chemin de la navigation entre `177fedd` et M2b :
 | M2a et M2b VA-API, 4e | saut p95 de 471 à 731 ms ; indexation de 5,4 à 23,2 s | — | Build Gradle d'un autre projet (`java` à 380–590 %), charge de 6 à 15 au lancement, après 300 s d'attente. |
 
 Une 5e série était prévue pour confirmer le pas arrière. Elle n'a pas pu être lancée : il n'y a eu aucune fenêtre calme (charge < 1,5 et aucun `java` au-dessus de 30 %) en 80 min, de 16 h 56 à 18 h 16.
+
+### 2.6 Remesure D4 (2026-11-12)
+
+Remesure demandée par le porteur après le verdict du 2026-11-11, pour lever l'incertitude sur le pas arrière (séries non appariées, p95 fragile). Seules les valeurs des fichiers de `target/bench/m2b/d4bis/` sont publiées ici.
+
+**Protocole.**
+
+- **Binaires** : `engine_bench` en release, construit à `177fedd` (M2a, worktree dédié) et à `a964cfe` (M2b), chaque worktree avec son propre `target/` (un `target/` partagé casse la compilation de M2b). Un patch du banc, non versionné (`d4bis/patch_bench.py`), ajoute au JSON les latences brutes (`"ms"`) de chaque scénario, ce qui permet de calculer p90, p99 et le nombre de pas de plus de 15 ms. Côté M2b, il imprime aussi `writer_stats()` sur stderr, avant les sauts et avant et après les pas arrière. Il ne touche pas aux chemins mesurés.
+- **Séries** : 3 paires de séries VA-API (`auto-p1` à `auto-p3`) et 2 paires logicielles (`sw-p1`, `sw-p2`), chaque paire de séries en 3 paires d'exécutions AB, BA, AB (comme au §2.1). Le scénario est celui du §2.1 (`uhd_big`, `--view fit:1920x1080`, `--progressive`). Le banc mesure 199 pas arrière par exécution (le p95 est la 10e plus longue durée, comme au §2.3).
+- **Charge** : avant chaque exécution, attente d'une charge sur 1 min inférieure à 1,5 (`launch.csv`, `machine.log`). La charge au lancement vaut de 0,54 à 1,49 sur les 28 exécutions mesurées. Deux exécutions de chauffe (une par version) précèdent les séries, hors mesure.
+- **Arrêt à 22 h 20, faute de fenêtre calme.** Relance à 19 h 20 ; 28 exécutions mesurées : 18 VA-API (3 paires complètes), 10 logiciel (la 1re paire complète, la 2e à 4 exécutions sur 6). Pas de fenêtre calme pendant 60 min avant `sw-p2-m2a-3` : un build d'un autre projet occupait la machine (Gradle, `java` à environ 440 %, et un build C++ : `cc1plus`, `lto1-wpa`, `ld` visibles dans `machine.log` à 21 h 20). **Les expériences H1 et H2 n'ont pas été lancées**, et elles sont sans objet puisqu'il n'y a pas de régression à expliquer.
+
+**Résultats VA-API.** Médianes des 3 exécutions de chaque série. « Pas lents » : nombre de pas arrière de plus de 15 ms, par exécution.
+
+| Paire | Version | Saut p95 | Pas avant p95 | Arrière p50 | Arrière p90 | Arrière p95 | Arrière p99 | Pas > 15 ms (exéc. 1, 2, 3) |
+|---|---|---|---|---|---|---|---|---|
+| 1 | M2a | 267,4 | 10,98 | 0,003 | 8,46 | 13,60 | 355,8 | 10, 9, 9 |
+| 1 | M2b | 269,1 | 12,81 | 0,003 | 9,16 | 15,97 | 365,5 | 10, 8, 10 |
+| 2 | M2a | 256,1 | 11,07 | 0,003 | 9,04 | 16,02 | 369,7 | 11, 8, 10 |
+| 2 | M2b | 261,2 | 11,35 | 0,003 | 8,59 | 16,04 | 374,5 | 10, 10, 9 |
+| 3 | M2a | 260,1 | 12,52 | 0,003 | 9,37 | 15,55 | 358,2 | 11, 10, 9 |
+| 3 | M2b | 258,2 | 10,97 | 0,003 | 8,69 | 16,10 | 369,4 | 9, 10, 10 |
+
+Rapports M2b / M2a par paire (calculés sur les valeurs brutes, arrondis à 2 décimales) :
+
+| Paire | Saut p95 | Pas avant p95 | Arrière p90 | Arrière p95 | Arrière p99 | Pas > 15 ms (M2a, M2b) |
+|---|---|---|---|---|---|---|
+| 1 | 1,01 | 1,17 | 1,08 | **1,17** | 1,03 | 28, 28 |
+| 2 | 1,02 | 1,03 | 0,95 | **1,00** | 1,01 | 29, 29 |
+| 3 | 0,99 | 0,88 | 0,93 | **1,04** | 1,03 | 30, 29 |
+
+**Constat principal : le pas arrière n'est pas dégradé.**
+
+- Le **nombre de pas de plus de 15 ms est le même** : **87 pour M2a, 86 pour M2b**, sommes sur 9 exécutions chacune (8 à 11 pas par exécution, des deux côtés).
+- Le **p90 est le même** : médiane des 9 exécutions 9,04 ms (M2a) et 8,69 ms (M2b). Le p99 aussi : 358,2 et 369,4 ms (un pas sur 200 décode un GOP entier).
+- Le **p95 est un artefact de quantile.** Sur 199 pas, le p95 est la 10e plus longue durée. Les pas forment deux paquets (12–13 ms, puis 16–17 ms), et le paquet lent compte environ 5 % des pas (8 à 11 pas par exécution), si bien que la 10e valeur tombe **juste à la frontière** : avec 10 pas lents ou plus, le p95 vaut 15,55 à 16,79 ms ; avec 9 pas lents ou moins, il vaut 9,23 à 13,61 ms (18 exécutions). Un seul pas lent de plus ou de moins fait donc basculer le p95 d'environ 13,6 à environ 16 ms. **H3 est confirmée.** Le rapport de 1,25 de la Tâche 13 était un artefact de quantile, et non une régression. Les rapports du p95 par paire (1,17, 1,00, 1,04) en sont une autre illustration : ils vont dans les deux sens avec des nombres de pas lents identiques.
+- Le saut p95 est à 0,99–1,02. Le pas avant p95 varie de 0,88 à 1,17 selon la paire, dans les deux sens (10,97 à 12,81 ms) : du bruit, pas une tendance. Le p50 du pas arrière vaut 0,003 ms des deux côtés (cache).
+- **H4** : `writer_stats().commits` est identique avant et après les pas arrière dans les 9 exécutions M2b VA-API (114, 76, 73, 74, 99, 73, 72, 73, 74 commits) : l'écrivain ne valide rien pendant les pas.
+
+**Critère strict de 07 §2.1 : non applicable.** Le critère écarte une série dont le saut p95 ou l'indexation varie de plus de 10 % (max/min > 1,10). Sur les 6 séries VA-API, une seule le satisfait (M2a, 2e paire : saut 1,010, indexation 1,029). Les 5 autres sont écartées : indexation de M2a à 1,200 (1re paire) et 1,275 (3e) ; indexation de M2b à 1,671 (1re) et 1,475 (2e), saut de M2b à 1,168 (2e) et 1,258 (3e, une exécution à 323,9 ms ; son indexation, 1,004, est stable). La dispersion de l'indexation de M2b dépasse donc 1,10 dans 2 des 3 séries VA-API, et la 1re exécution de la 1re paire de M2b (6 301 ms d'indexation) suit une attente de 33 min pour la charge. Aucune paire M2a et M2b n'est retenue : le rapport D4 « médiane retenue sur médiane retenue » ne peut pas être calculé. **La décision s'appuie donc sur la distribution complète des 199 pas de chacune des 18 exécutions**, pas sur un p95 par série.
+
+**Logiciel : non concluant.** Seule la 1re paire d'exécutions (`sw-p1-m2a-1`, `sw-p1-m2b-1`) est propre : saut p95 501,4 et 501,4 ms, pas avant p95 13,35 et 12,64 ms, pas arrière p95 25,11 et 29,33 ms, pas arrière p90 1,32 et 1,33 ms, pas lents 15 et 15, indexation 3 867 et 3 960 ms. Les autres exécutions M2b sont dégradées (saut p95 de 582,1 à 870,9 ms, pas avant p95 de 22,27 à 34,14 ms) et **coïncident avec un processus `java` à plus de 350 % dans le `top` de `machine.log`** :
+
+| Exécution M2b | Saut p95 | Pas avant p95 | `java` dans le `top` |
+|---|---|---|---|
+| `sw-p1-m2b-2` | 870,9 | 34,14 | 20 h 18 : 364 % et 168 % ; 20 h 19 : 511 % et 354 % |
+| `sw-p1-m2b-3` | 582,1 | 22,27 | 20 h 32 : 440 % |
+| `sw-p2-m2b-1` | 851,1 | 32,65 | 20 h 44 : 417 % |
+
+Deux réserves. Le `top` ne donne que le nom `java` : l'attribution à Gradle d'un autre projet vient des constats antérieurs (§9), pas d'une ligne de `machine.log`. Et deux exécutions M2a sont aussi dégradées sans `java` visible dans le `top` (`sw-p1-m2a-3` : saut p95 579,4 ms ; `sw-p2-m2a-1` : 757,2 ms, pas avant 18,20 ms) ; les exécutions logicielles chargent elles-mêmes la machine (charge de 4,5 à 13,1 juste après chacune). Le rapport en logiciel n'est donc pas calculable proprement. **Le verdict de la Tâche 13 en logiciel (rapport du pas arrière p95 ≤ 1,08, §2.3) est maintenu**, sans nouvelle preuve ni infirmation.
+
+**Verdict : navigation non dégradée en VA-API.** Le pas arrière n'est plus une condition de fusion. La décision D4 est levée.
+
+**Recommandation pour la suite.** Dans le critère D4 des prochains jalons, remplacer le p95 des pas arrière par le **nombre de pas lents** (au-dessus d'un seuil fixé d'avance, par exemple 15 ms) ou par **p90 et p99**. Un p95 sur 200 pas dépend d'un seul pas quand un paquet lent pèse environ 5 %. Garder des séries appariées et des latences brutes (le banc patché les fournit ; à intégrer au banc versionné).
+
+Fichiers : `target/bench/m2b/d4bis/` (JSON et `.err` par exécution, `launch.csv`, `machine.log`, `all.log`, `analyze.py`).
 
 ## 3. 1re image sous charge d'écriture (PERF.OPEN.01, moteur)
 
@@ -303,7 +363,7 @@ Celles qui touchent l'utilisateur :
 
 ## 8. Mesures restant à faire
 
-- **Pas arrière p95 en VA-API** (§2.4) : profil M2a contre M2b sur une machine calme, et nombre d'appels à `TsIndex::au` par pas. C'est la condition de la décision D4.
+- **Pas arrière en VA-API** : fait (§2.6), pas de régression ; plus de condition de fusion. **Reste en logiciel** : une paire de séries appariée au calme, pour remplacer le verdict non concluant du §2.6. Les expériences H1 et H2 ne sont pas à faire.
 - **Pas et sauts pendant l'indexation de `mpts_long`, face à M2a** : non mesurés (les pas du §2 suivent la fin de l'indexation). En WAL, la connexion de navigation vide son cache à chaque nouvelle transaction de l'écrivain : pendant l'indexation, chaque pas peut relire ses pages en base. À mesurer avec `engine_bench` en lançant les pas avant la fin de l'indexation, M2a et M2b alternés.
 - **1re image sur `mpts_long` face à M2a** : seule 1 exécution M2a a été faite au calme (§3). Refaire 3 paires alternées au calme.
 - **Côté interface (e2e)** : PERF.OPEN.01, PERF.SEEK.01, PERF.STEP.01/02, défilement du rapport à 5 M de messages (RPT.SCALE.01), ouverture asynchrone avec indicateur (PERF.JOB.01). En M6/M7.
@@ -324,6 +384,7 @@ Celles qui touchent l'utilisateur :
 
 | Mesure | Fichiers |
 |---|---|
+| D4, remesure du 2026-11-12 (§2.6) | `target/bench/m2b/d4bis/{auto,sw}-p{1,2,3}-{m2a,m2b}-{1,2,3}.{json,err}`, `launch.csv`, `machine.log`, `all.log`, `analyze.py` |
 | D4, séries 1 (auto, sw), 2, 3, 4 | `target/bench/m2b/d4/{m2a,m2b}-{auto,sw}-{1,2,3}.json`, `d4/s{2,3,4}-{m2a,m2b}-auto-{1,2,3}.json` |
 | 1re image, `index_bench` | `target/bench/m2b/open/index-{uhd_big,mpts_long}-{1..4}.json` |
 | 1re image, `engine_bench` sur `mpts_long` | `target/bench/m2b/open/engine-m2b-mpts_long-{1,2,3}.json`, `open/engine2-{m2a,m2b}-mpts_long-{1,2,3}.json` (`engine-m2a-*` : échecs, `.err`) |
