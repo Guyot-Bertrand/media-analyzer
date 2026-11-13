@@ -4,7 +4,9 @@
 //! et source d'AU ([`TsAuSource`], `impl AuSource`) pour le décodage ; fichier ouvert sur sa base
 //! de travail ([`TsFile`] : table compacte en mémoire, détail, PCR et messages en base) ;
 //! unités horodatées des autres pistes (trames audio, PES, sections) dans le repère de l'index ;
-//! alignement de ces unités sur une image ([`TsIndex::aligned`]).
+//! alignement de ces unités sur une image ([`TsIndex::aligned`]) ; observateurs par paquet
+//! ([`PacketObserver`]) branchés dans la passe d'indexation ou dans une passe d'observation
+//! seule ([`observe`]), image courante d'une position ([`TsIndex::frame_at`]).
 
 mod align;
 mod clock;
@@ -12,6 +14,7 @@ mod es_read;
 mod file;
 mod index;
 mod messages;
+mod observe;
 mod packet;
 mod pes;
 mod psi;
@@ -29,11 +32,12 @@ pub use es_read::read_es;
 pub use file::TsFile;
 pub use index::{
     AuInfo, IndexError, IndexHandle, IndexOptions, PcrSample, RECORD_BYTES, Segment, TsIndex,
-    VideoIndex, index, spawn_index,
+    VideoIndex, index, spawn_index, spawn_index_observed,
 };
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
 pub use messages::MESSAGES;
+pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
     AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, TS_PACKET_SIZE,
     detect_format, parse_packet, parse_packet_unsynced,

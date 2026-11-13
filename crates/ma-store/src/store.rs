@@ -497,6 +497,20 @@ impl Store {
         })
     }
 
+    /// Comme [`Store::frame_row`], sur la connexion « requêtes » : lectures des analyses
+    /// (`TsIndex::frame_at`), qui ne prennent jamais le verrou de la navigation.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn frame_row_query(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
+        use rusqlite::OptionalExtension;
+        read(&self.query, |c| {
+            c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
+                .query_row(rusqlite::params![track, idx], |r| r.get(0))
+                .optional()
+        })
+    }
+
     /// PCR du PID `pid` d'offset dans `[from_offset, to_offset]`, par offset croissant.
     ///
     /// # Errors
