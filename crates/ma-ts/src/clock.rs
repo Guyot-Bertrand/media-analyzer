@@ -90,14 +90,19 @@ impl PidPcr {
 /// d'avant la mise à jour) ; `arrival(o) = A_k + (o − o_k) × débit`. Origine 0 au premier PCR de
 /// référence ; `None` tant que deux intervalles valides n'ont pas été vus. Si le PID de référence
 /// n'a plus de PCR pendant 1 s d'arrivée alors qu'un autre PID en porte, la référence passe à
-/// celui-ci (le PID qui porte le PCR le plus récent), sans saut d'arrivée. Un PCR faux (décalé,
-/// sauté, qui recule) ne déplace donc pas l'horloge.
+/// celui-ci (le PID qui porte le PCR le plus récent), sans saut d'arrivée. De même, si la
+/// référence n'a toujours pas de débit 1 s après son premier PCR (mesurée au débit du PID
+/// candidat) alors qu'un autre PID de PCR a un débit établi, la référence passe à ce PID ; aucune
+/// arrivée n'existait, l'origine reste au premier PCR de l'ancienne référence. Un PCR faux
+/// (décalé, sauté, qui recule) ne déplace donc pas l'horloge.
 ///
 /// Mémoire bornée : un état de taille fixe par PID de PCR (8 192 au plus).
 #[derive(Debug, Default)]
 pub struct ArrivalClock {
     pids: HashMap<u16, PidPcr>,
     reference: Option<u16>,
+    /// Offset du premier PCR du PID de référence (depuis qu'il l'est).
+    reference_first: u64,
     /// Offset du dernier PCR du PID de référence.
     reference_last: u64,
     /// (offset `o_k`, arrivée `A_k` en virgule fixe `FRAC_BITS`) du dernier point d'ancrage.
@@ -122,6 +127,7 @@ impl ArrivalClock {
         match self.reference {
             None => {
                 self.reference = Some(pid);
+                self.reference_first = offset;
                 self.reference_last = offset;
                 self.anchor = (offset, 0);
                 self.rate = median;
@@ -136,12 +142,20 @@ impl ArrivalClock {
                 let Some(rate) = self.rate.or(median) else {
                     return;
                 };
-                let silent = u128::from(offset.saturating_sub(self.reference_last))
-                    * u128::from(rate.ticks)
-                    / u128::from(rate.bytes);
-                if silent > SWITCH_AFTER_TICKS {
+                let since = |from: u64| {
+                    u128::from(offset.saturating_sub(from)) * u128::from(rate.ticks)
+                        / u128::from(rate.bytes)
+                };
+                let silent = since(self.reference_last) > SWITCH_AFTER_TICKS;
+                // Référence toujours sans débit 1 s après son premier PCR, alors que ce PID en a
+                // un : il la remplace (PCR trop espacés ou tous en discontinuité).
+                let rateless = self.rate.is_none()
+                    && median.is_some()
+                    && since(self.reference_first) > SWITCH_AFTER_TICKS;
+                if silent || rateless {
                     self.move_anchor(offset);
                     self.reference = Some(pid);
+                    self.reference_first = offset;
                     self.reference_last = offset;
                     self.rate = median.or(self.rate);
                 }
@@ -308,6 +322,48 @@ mod tests {
         let at = switched_at.expect("référence passée à B");
         assert!((3_960..=4_050).contains(&at), "bascule à {at} ms");
         assert_eq!(c.reference_pid(), Some(0x200));
+    }
+
+    #[test]
+    fn reference_without_rate_switches_to_pid_with_rate() {
+        // PID A : premier PCR, puis un toutes les 150 ms (intervalles jamais valides), sans
+        // jamais se taire 1 s ; PID B : PCR toutes les 30 ms, débit établi.
+        let mut c = ArrivalClock::new();
+        let mut switched_at = None;
+        for (o, pcr) in cbr(4_000) {
+            let t_ms = o * TPB as u64 / MS;
+            if let Some(n) = pcr
+                && n % 5 == 0
+            {
+                c.see(0x100, o, pcr_of(o * TPB as u64), false);
+            }
+            if pcr.is_none() && (o / 188) % 80 == 40 {
+                c.see(0x200, o, pcr_of(o * TPB as u64 + 555), false);
+            }
+            if switched_at.is_none() && c.reference_pid() == Some(0x200) {
+                switched_at = Some(t_ms);
+            }
+            if switched_at.is_some() {
+                on_line(&c, o);
+            } else {
+                assert_eq!(c.reference_pid(), Some(0x100), "{t_ms} ms");
+                assert_eq!(c.arrival(o), None, "{t_ms} ms");
+            }
+        }
+        let at = switched_at.expect("référence passée à B");
+        assert!((990..=1_060).contains(&at), "bascule à {at} ms");
+        // Tous à `discontinuity_indicator` : même bascule.
+        let mut c = ArrivalClock::new();
+        for (o, pcr) in cbr(3_000) {
+            if pcr.is_some() {
+                c.see(0x100, o, pcr_of(o * TPB as u64), true);
+            }
+            if pcr.is_none() && (o / 188) % 80 == 40 {
+                c.see(0x200, o, pcr_of(o * TPB as u64), false);
+            }
+        }
+        assert_eq!(c.reference_pid(), Some(0x200));
+        on_line(&c, 3_000 * 500 - 188);
     }
 
     #[test]
