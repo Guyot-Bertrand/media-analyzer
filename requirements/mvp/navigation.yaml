@@ -115,9 +115,9 @@
   domain: F2
   lot: MVP
   acceptance:
-    - Depuis l'image 0 du TS de référence, « erreur suivante » mène à l'image de la première erreur de continuity counter (image 6 670).
+    - Depuis l'image 0 du fichier tr_cc du corpus à défauts injectés, « erreur suivante » mène à l'image courante de la première erreur 1.4 inscrite au manifeste.
   levels: [ui, e2e]
-  source: 03 §2 ; maquette TitleBar.dc.html
+  source: 03 §2 ; maquette TitleBar.dc.html ; critère reformulé en M3 (spec M3 §7, §10)
   status: validated
 
 - id: NAV.ORACLE.01
