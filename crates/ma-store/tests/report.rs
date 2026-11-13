@@ -35,8 +35,13 @@ fn store_with(opts: StoreOptions) -> (Arc<Workspace>, Arc<Store>) {
     (w, s)
 }
 
+/// Sans sourdine (C7 de M3 : la sourdine par défaut est à 1 000) ; les tests de sourdine
+/// passent leur seuil explicitement.
 fn store() -> (Arc<Workspace>, Arc<Store>) {
-    store_with(StoreOptions::default())
+    store_with(StoreOptions {
+        mute_after: None,
+        ..StoreOptions::default()
+    })
 }
 
 /// Écrit `msgs` par le puits du magasin et attend leur validation.
@@ -477,6 +482,7 @@ fn messages_at_matches_the_filtered_order() {
 fn search_finds_rendered_words_by_prefix() {
     let (_w, s) = store_with(StoreOptions {
         renderer: Some(renderer(false)),
+        mute_after: None,
         ..StoreOptions::default()
     });
     let late = |pid| {
@@ -529,6 +535,7 @@ fn search_finds_rendered_words_by_prefix() {
 fn rebuild_search_switches_language() {
     let (_w, s) = store_with(StoreOptions {
         renderer: Some(renderer(false)),
+        mute_after: None,
         ..StoreOptions::default()
     });
     push_all(&s, [cc(1, 0), cc(2, 0)]);

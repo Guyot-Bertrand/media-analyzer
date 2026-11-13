@@ -121,6 +121,7 @@ fn run(args: &Args) -> Result<String, StoreError> {
     let w = Arc::new(Workspace::temporary()?);
     let s = w.create_store(StoreOptions {
         renderer: Some(Arc::new(Renderer)),
+        mute_after: None,
         ..StoreOptions::default()
     })?;
     let t = Instant::now();

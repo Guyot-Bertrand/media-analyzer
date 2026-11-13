@@ -323,11 +323,11 @@ fn cleanup_listing(
 
 /// Raison pour laquelle un dossier de travail (principal ou de repli) est refusé.
 fn unsafe_dir(path: &Path, reason: &'static str) -> StoreError {
-    StoreError::UnsafeWorkDir(
+    StoreError::UnsafeWorkDir(Box::new(
         Message::new(&WORKDIR_UNSAFE, Severity::Error, Family::File, "store")
             .param("dir", Param::Text(path.to_string_lossy().into_owned()))
             .param("reason", Param::Text(reason.to_owned())),
-    )
+    ))
 }
 
 /// Vérifie (sans suivre les liens) que `path` est un dossier du propriétaire `uid`, puis passe

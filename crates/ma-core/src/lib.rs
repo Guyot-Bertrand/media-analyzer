@@ -1,15 +1,17 @@
 //! Types partagés du moteur de Media Analyzer : codec et entrées d'index (`media`), horodatages
 //! et déroulement des compteurs 33 bits (`time`), messages identifiés par une clé Fluent
-//! (`message`), pistes et unités horodatées (`track`). Aucune dépendance, aucun `unsafe`, aucun texte en langue naturelle.
+//! (`message`), indicateurs TR 101 290 (`tr`), pistes et unités horodatées (`track`). Aucune dépendance, aucun `unsafe`, aucun texte en langue naturelle.
 
 mod media;
 mod message;
 mod time;
+mod tr;
 mod track;
 
 pub use media::{AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind};
 pub use message::{Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
 pub use time::{PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
+pub use tr::{Cause, Indicator, IndicatorState, TICKS_PER_SECOND};
 pub use track::{
     AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackKind, TrackUnits, Unit, UnitKind,
 };
