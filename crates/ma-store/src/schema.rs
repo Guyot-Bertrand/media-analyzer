@@ -16,12 +16,14 @@
 //! - `message_counts` : compteurs par `(run, id, pid, severity, family, sub_family)` (sourdine par
 //!   `(run, id, pid)`), « aucun PID » = -1 ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
-//! - `runs` : analyse courante de chaque genre (voir `runs.rs`).
+//! - `runs` : analyse courante de chaque genre (voir `runs.rs`) ;
+//! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
+//! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`).
 
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "6";
+pub(crate) const SCHEMA_VERSION: &str = "7";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -85,7 +87,43 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              text, content = '', tokenize = 'unicode61 remove_diacritics 2');
          CREATE TABLE runs(
              run INTEGER PRIMARY KEY, kind INTEGER NOT NULL, config TEXT NOT NULL,
-             status INTEGER NOT NULL, bytes_done INTEGER NOT NULL, bytes_total INTEGER NOT NULL);",
+             status INTEGER NOT NULL, bytes_done INTEGER NOT NULL, bytes_total INTEGER NOT NULL);
+         CREATE TABLE tr_states(
+             run INTEGER NOT NULL, indicator TEXT NOT NULL, pid INTEGER NOT NULL,
+             program INTEGER NOT NULL, state INTEGER NOT NULL, checks INTEGER NOT NULL,
+             mean_bps INTEGER,
+             PRIMARY KEY(run, indicator, pid, program)) WITHOUT ROWID;
+         CREATE TABLE tr_summary(
+             run INTEGER NOT NULL, indicator TEXT NOT NULL, pid INTEGER NOT NULL,
+             total INTEGER NOT NULL,
+             first_packet INTEGER NOT NULL, first_offset INTEGER NOT NULL, first_arrival INTEGER,
+             first_decode INTEGER,
+             last_packet INTEGER NOT NULL, last_offset INTEGER NOT NULL, last_arrival INTEGER,
+             last_decode INTEGER,
+             PRIMARY KEY(run, indicator, pid)) WITHOUT ROWID;
+         CREATE TABLE tr_hist(
+             run INTEGER NOT NULL, indicator TEXT NOT NULL, pid INTEGER NOT NULL,
+             bucket INTEGER NOT NULL, count INTEGER NOT NULL,
+             PRIMARY KEY(run, indicator, pid, bucket)) WITHOUT ROWID;
+         CREATE TABLE tr_pcr_info(
+             run INTEGER NOT NULL, pid INTEGER NOT NULL, slice INTEGER NOT NULL,
+             mean_bps INTEGER NOT NULL, dev_min_ns INTEGER NOT NULL, dev_max_ns INTEGER NOT NULL,
+             pcrs INTEGER NOT NULL,
+             PRIMARY KEY(run, pid, slice)) WITHOUT ROWID;
+         CREATE TABLE br_slices(
+             run INTEGER NOT NULL, pid INTEGER NOT NULL, slice INTEGER NOT NULL,
+             packets INTEGER NOT NULL,
+             PRIMARY KEY(run, pid, slice)) WITHOUT ROWID;
+         CREATE TABLE br_slice_pos(
+             run INTEGER NOT NULL, slice INTEGER NOT NULL, offset INTEGER NOT NULL,
+             packet INTEGER NOT NULL,
+             PRIMARY KEY(run, slice)) WITHOUT ROWID;
+         CREATE TABLE br_totals(
+             run INTEGER NOT NULL, pid INTEGER NOT NULL, packets INTEGER NOT NULL,
+             PRIMARY KEY(run, pid)) WITHOUT ROWID;
+         CREATE TABLE br_timing(
+             run INTEGER PRIMARY KEY, first_offset INTEGER NOT NULL, last_offset INTEGER NOT NULL,
+             ticks INTEGER NOT NULL, packet_size INTEGER NOT NULL) WITHOUT ROWID;",
     )?;
     conn.execute(
         "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)",

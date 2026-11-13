@@ -17,7 +17,7 @@
 //! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`, `run`. Un filtre de famille ou
 //! de sous-famille **seul** n'a pas d'index : une page parcourt la table par `seq` jusqu'à
 //! trouver `limit` messages, donc toute la table si la (sous-)famille est rare ou absente ; de
-//! même pour `messages_at` sous un tel filtre (`OFFSET` sur la table). Les familles sont 4 et
+//! même pour `messages_at` sous un tel filtre (`OFFSET` sur la table). Les familles sont 5 et
 //! couvrent en pratique de grandes parts du rapport ; un index de sous-famille sera ajouté si
 //! l'interface (M6) filtre souvent sur une sous-famille rare. Les `seq` n'étant pas denses,
 //! `messages_at` cherche la ligne par `OFFSET` même sans filtre (parcours de la table par `seq`).

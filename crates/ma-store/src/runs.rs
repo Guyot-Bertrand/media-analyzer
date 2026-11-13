@@ -56,7 +56,18 @@ pub struct RunInfo {
 
 /// Tables qui portent la colonne `run`, vidées des lignes d'une analyse remplacée. Chaque table
 /// de résultats d'une analyse s'ajoute ici.
-pub(crate) const RUN_TABLES: &[&str] = &["messages", "message_counts"];
+pub(crate) const RUN_TABLES: &[&str] = &[
+    "messages",
+    "message_counts",
+    "tr_states",
+    "tr_summary",
+    "tr_hist",
+    "tr_pcr_info",
+    "br_slices",
+    "br_slice_pos",
+    "br_totals",
+    "br_timing",
+];
 
 impl RunKind {
     /// Rang du genre (tableaux d'analyses courantes).

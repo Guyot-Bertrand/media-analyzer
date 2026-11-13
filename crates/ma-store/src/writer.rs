@@ -17,9 +17,11 @@ use std::time::{Duration, Instant};
 use ma_core::{Message, Unit};
 use rusqlite::{Connection, Transaction, params};
 
+use crate::bitrate::{self, BrBatch};
 use crate::report::ReportWriter;
 use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
 use crate::store::TextRenderer;
+use crate::tr::{self, TrBatch};
 use crate::units::{PcrRow, TrackRow, insert_pcrs, insert_tracks, insert_units};
 
 /// Lots au plus dans la file d'écriture ; au-delà, l'envoi bloque.
@@ -34,7 +36,7 @@ pub const MAX_UNCOMMITTED_BATCHES: usize = WRITE_QUEUE + MAX_BATCHES_PER_COMMIT;
 /// Statistiques de l'écrivain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriterStats {
-    /// Lignes écrites (images, PCR, pistes, unités).
+    /// Lignes écrites (images, PCR, pistes, unités, messages, résultats TR et débits).
     pub rows: u64,
     /// Transactions validées.
     pub commits: u64,
@@ -62,6 +64,16 @@ pub(crate) enum Cmd {
     Messages {
         run: RunId,
         msgs: Vec<Message>,
+    },
+    /// Résultats TR 101 290 de l'analyse `run` ([`crate::TrBatch`], `MAX_BATCH_ROWS` lignes au plus).
+    Tr {
+        run: RunId,
+        batch: TrBatch,
+    },
+    /// Débits de l'analyse `run` ([`crate::BrBatch`], `MAX_BATCH_ROWS` lignes au plus).
+    Bitrate {
+        run: RunId,
+        batch: BrBatch,
     },
     /// Commencer l'analyse `run` et supprimer l'analyse remplacée du même genre.
     BeginRun {
@@ -339,6 +351,17 @@ fn apply(
             // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
             if live.is_live(run) {
                 p.rows += report.insert(tx, run, &msgs)?;
+            }
+        }
+        // Lots TR et débits d'une analyse remplacée (ou jamais commencée) : jetés.
+        Cmd::Tr { run, batch } => {
+            if live.is_live(run) {
+                p.rows += tr::insert(tx, run, &batch)?;
+            }
+        }
+        Cmd::Bitrate { run, batch } => {
+            if live.is_live(run) {
+                p.rows += bitrate::insert(tx, run, &batch)?;
             }
         }
         Cmd::BeginRun {
