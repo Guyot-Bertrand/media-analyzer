@@ -8,6 +8,21 @@
 # Champs : name, file, codec (nom ffprobe), profile (profil ffprobe), size (WxH), fps, frames,
 # gop, bframes, code_bits, code_modulo, features, big.
 # Champs optionnels : bitrate (débit cible), derived_from (fichier source d'un fichier dérivé).
+#
+# Corpus TR 101 290 (M3) :
+# - muxrate : débit du multiplex CBR (`-muxrate`, bit/s) ; fingerprint : empreinte FNV-1a 64 bits du fichier entier
+#   (source des injections : si FFmpeg la change, la génération échoue avec « source modifiée : mettre à jour le
+#   manifeste ») ;
+#   expected_bps : débit attendu par PID (`{ 0x100 = … }`), relevé par `tsanalyze` à la génération.
+# - [[file.inject]] : opérations de l'injecteur (`xtask/src/inject.rs`), appliquées dans l'ordre à la source, en place
+#   (taille, nombre de paquets et cadence conservés). `at` en secondes : paquet = round(at × muxrate / 1504), puis le
+#   premier paquet du PID qui convient. `cargo xtask corpus inject-report <name>` imprime les paquets réels.
+# - [[file.expect]] : liste EXHAUSTIVE des occurrences attendues, conséquences comprises (ind = code de l'indicateur,
+#   pid, packet = numéro du créneau sur la grille comme `ScanEvent`, since = paquet du dernier événement d'un
+#   indicateur à intervalle, cause = « code@paquet » de l'occurrence citée). Hors 2.4, la génération vérifie qu'elle
+#   égale la prévision de `inject::forecast` (règles des Tâches 7 à 9 du plan M3).
+# - [[file.tsduck_gap]] : écart à TSDuck consigné ; [[file.tr_gap]] : occurrence admise sur un TS propre (ind, pid,
+#   packet facultatifs, reason).
 
 [[file]]
 name = "h264_720p_closed"
@@ -532,3 +547,783 @@ code_modulo = 65536
 features = ["closed_gop", "mpts", "tracks", "long"]
 big = true
 bitrate = "200k"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Corpus TR 101 290 (M3)
+# ---------------------------------------------------------------------------------------------------------------
+
+# Base des injections : MPTS CBR à 4 Mb/s, 20 s, 53 300 paquets. « TR1 » (programme 1, PMT 0x1000) : H.264 High
+# 640x360 25 i/s, GOP 25, 2 B (0x100, PCR) + MPEG-1 Layer II 128k (0x101) ; « TR2 » (programme 2, PMT 0x1001) :
+# MPEG-1 Layer II 128k seul (0x201, PCR). `-muxrate 4M -pcr_period 30 -pat_period 0.1 -sdt_period 0.5
+# -pes_payload_size 0` (un PES audio par trame de 24 ms). `xtask` place ensuite dans des paquets nuls : CAT vide
+# (0x0001) toutes les 0,5 s, NIT (0x40, 0x0010) toutes les 1 s, BAT (0x4A, 0x0011, compteurs renumérotés avec la
+# SDT) toutes les 2 s, EIT p/f (0x4E, 0x0012, sections 0 et 1 dans un paquet) toutes les 1 s, TDT (0x70, sans CRC)
+# puis TOT (0x73, CRC) sur 0x0014 toutes les 5 s, la première à 0,3765 s : TDT au paquet 1 001, TOT au 1 002 (les
+# créneaux 998 à 1 009 de FFmpeg sont nuls ; la perte de synchro de tr_sync coûte ainsi la TOT). Le premier PCR du fichier est celui de 0x201 (paquet 4) :
+# l'horloge d'arrivée suit 0x201. La génération vérifie qu'aucune occurrence n'est prévue sur ce fichier.
+[[file]]
+name = "ts_tr"
+file = "ts_tr.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_base"]
+big = false
+bitrate = "1500k"
+muxrate = 4000000
+fingerprint = "fnv1a64:1bf2584832efc243"
+
+# CBR à 25 Mb/s (TS.BR.01) : H.264 High 1280x720 25 i/s, 250 images, x264 `nal-hrd=cbr` à 24 550 kb/s
+# (minrate = maxrate, VBV de 12 Mbit) pour un PID 0x100 voisin de 25 Mb/s, `-muxrate 27M`. `expected_bps` relevé
+# par `tsanalyze` à la génération ; la génération vérifie le multiplex et 0x100 à ±1 %.
+[[file]]
+name = "ts_cbr25"
+file = "ts_cbr25.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "cbr"]
+big = false
+bitrate = "24550k"
+muxrate = 27000000
+expected_bps = { 0x100 = 25001237 }
+
+# Fichiers dérivés de ts_tr par l'injecteur (`tr_injected`). Les numéros de paquet suivent la grille de
+# `ma_ts::ScanEvent`. Le manifeste liste toutes les occurrences, conséquences comprises (spec M3 §3.5).
+
+# Synchro (TS.TR1.SYNC.01, TS.TR1.SBYTE.01) : 1 octet de synchro faux au paquet 500 ; 3 consécutifs à partir de
+# 1 000 ; 2 consécutifs à partir de 20 000.
+[[file]]
+name = "tr_sync"
+file = "tr_sync.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "sync"
+at = 0.188
+count = 1
+
+[[file.inject]]
+op = "sync"
+at = 0.376
+count = 3
+
+[[file.inject]]
+op = "sync"
+at = 7.52
+count = 2
+
+# 1 octet de synchro faux au paquet 500 (nul) : un 1.2, rien d'autre.
+[[file.expect]]
+ind = "1.2"
+packet = 500
+
+# 3 octets faux à partir de 1 000 : un 1.2 sur chacun ; au 3e (1 002), perte de synchro (1.1).
+[[file.expect]]
+ind = "1.2"
+packet = 1000
+
+[[file.expect]]
+ind = "1.2"
+packet = 1001
+
+[[file.expect]]
+ind = "1.2"
+packet = 1002
+
+[[file.expect]]
+ind = "1.1"
+packet = 1002
+
+# Conséquence (C4) : les créneaux 1 002 à 1 006 ne sont pas analysés (reprise au 5e créneau correct, 1 007,
+# analysé). 1 001 (TDT, analysée malgré sa synchro fausse) et 1 002 (TOT, perdue) sont sur 0x0014, 1 003 à 1 007 sont
+# nuls : seule la TOT est perdue. Le paquet suivant de 0x0014 (TDT de 5,38 s, cc 2) donne « attendu 1, reçu 2 », cause
+# le 1.1 de 1 002. `verify` vérifie le PID de 1 002 et de 14 299.
+[[file.expect]]
+ind = "1.4"
+pid = 0x0014
+packet = 14299
+cause = "1.1@1002"
+
+# 2 octets faux à partir de 20 000 (vidéo 0x100) : deux 1.2, pas de perte, paquets analysés.
+[[file.expect]]
+ind = "1.2"
+packet = 20000
+
+[[file.expect]]
+ind = "1.2"
+packet = 20001
+
+[[file.tsduck_gap]]
+ind = "1.4"
+packet = 500
+reason = "tsp s'arrête au premier octet de synchro faux (« synchronization lost after 500 packets ») : pas de contre-vérification TSDuck sur ce fichier"
+
+# Continuité (TS.TR1.CC.01 ; critères reformulés de TS.TR.VIEW.01, NAV.ERR.01 et RPT.NAV.01) : sur 0x101, un paquet
+# sans PUSI retiré, un dupliqué une fois, un dupliqué deux fois, deux permutés, un saut de 5 annoncé ; sur 0x100, un
+# paquet sans PUSI retiré.
+[[file]]
+name = "tr_cc"
+file = "tr_cc.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "drop"
+pid = 0x101
+at = 2.0
+select = "no_pusi"
+
+[[file.inject]]
+op = "dup"
+pid = 0x101
+at = 4.0
+times = 1
+
+[[file.inject]]
+op = "dup"
+pid = 0x101
+at = 6.0
+times = 2
+
+[[file.inject]]
+op = "swap"
+pid = 0x101
+at = 8.0
+
+[[file.inject]]
+op = "discontinuity"
+pid = 0x101
+at = 10.0
+skip = 5
+
+[[file.inject]]
+op = "drop"
+pid = 0x100
+at = 12.0
+select = "no_pusi"
+
+# 0x101 : paquet sans PUSI 5 402 retiré (nul, compteur non renuméroté) : 1.4 au paquet suivant, 5 403
+# (« attendu n+1, reçu n+2 », C3). Duplication simple de 10 728 (copie en 10 732) : rien.
+[[file.expect]]
+ind = "1.4"
+pid = 0x101
+packet = 5403
+
+# Duplication double de 16 055 (copies en 16 059 et 16 060) : 1.4 (doublon) sur la 3e occurrence.
+[[file.expect]]
+ind = "1.4"
+pid = 0x101
+packet = 16060
+
+# Permutation de 21 361 et 21 362 (C2 : trois 1.4, comme le plugin continuity) : le paquet sauté (21 361),
+# le paquet en retard (21 362) et la reprise (21 378).
+[[file.expect]]
+ind = "1.4"
+pid = 0x101
+packet = 21361
+
+[[file.expect]]
+ind = "1.4"
+pid = 0x101
+packet = 21362
+
+[[file.expect]]
+ind = "1.4"
+pid = 0x101
+packet = 21378
+
+# Saut de 5 avec discontinuity_indicator sur 26 682 (PUSI à champ d'adaptation) : rien.
+# 0x100 : paquet sans PUSI ni PCR 31 921 retiré : 1.4 au suivant, 31 922.
+[[file.expect]]
+ind = "1.4"
+pid = 0x100
+packet = 31922
+
+# Tables (TS.TR1.PAT.01, TS.TR1.PMT.01, TS.TR2.CAT.01) : PAT retirées 1 s ; une PAT sur quatre pendant 5 s ; PAT de
+# table_id 0x02 ; paquet de PAT embrouillé ; PMT du programme 1 retirées 1 s ; paquet de PMT embrouillé ; section de
+# table_id 0x02 sur 0x0001.
+[[file]]
+name = "tr_psi"
+file = "tr_psi.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "cut"
+pid = 0x0000
+at = 2.0
+seconds = 1.0
+whole_pes = false
+
+[[file.inject]]
+op = "keep_one_in"
+pid = 0x0000
+at = 4.0
+seconds = 5.0
+n = 4
+
+[[file.inject]]
+op = "table_id"
+pid = 0x0000
+at = 10.0
+table_id = 0x02
+
+[[file.inject]]
+op = "scramble"
+pid = 0x0000
+at = 11.0
+seconds = 0.0
+
+[[file.inject]]
+op = "cut"
+pid = 0x1000
+at = 12.0
+seconds = 1.0
+whole_pes = false
+
+[[file.inject]]
+op = "scramble"
+pid = 0x1000
+at = 14.0
+seconds = 0.0
+
+[[file.inject]]
+op = "table_id"
+pid = 0x0001
+at = 15.0
+table_id = 0x02
+
+# PAT retirées de 2 s à 3 s (paquets 5 565 à 7 959, compteur renuméroté) : un seul 1.3 « intervalle », au
+# premier paquet dont l'arrivée dépasse celle de la dernière PAT (5 299) de 500 ms. Une PAT sur quatre pendant 5 s
+# (intervalles de 400 ms environ) : rien.
+[[file.expect]]
+ind = "1.3"
+pid = 0x0000
+packet = 6629
+since = 5299
+
+# PAT de table_id 0x02 (CRC recalculé) : 1.3 « table_id » (pas de 2.2 : CRC juste).
+[[file.expect]]
+ind = "1.3"
+pid = 0x0000
+packet = 26820
+
+# Paquet de PAT à scrambling_control = 10 : 1.3 « embrouillage » (une CAT valide a été vue : pas de 2.6).
+[[file.expect]]
+ind = "1.3"
+pid = 0x0000
+packet = 29501
+
+# PMT du programme 1 retirées de 12 s à 13 s (31 918 à 34 534) : un 1.5 « intervalle » sur 0x1000 seulement
+# (la PMT du programme 2, 0x1001, continue), dernière PMT 31 896.
+[[file.expect]]
+ind = "1.5"
+pid = 0x1000
+packet = 33226
+since = 31896
+
+# Paquet de PMT du programme 1 embrouillé : 1.5 « embrouillage ».
+[[file.expect]]
+ind = "1.5"
+pid = 0x1000
+packet = 37481
+
+# Section de table_id 0x02 sur 0x0001 (CRC recalculé) : 2.6 « table_id ».
+[[file.expect]]
+ind = "2.6"
+pid = 0x0001
+packet = 40060
+
+# PID manquant (TS.TR1.PID.01) : 0x101 coupé 4 s à partir de 3 s, puis 6 s à partir de 10 s (PES entiers).
+[[file]]
+name = "tr_pid"
+file = "tr_pid.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "cut"
+pid = 0x101
+at = 3.0
+seconds = 4.0
+whole_pes = true
+
+[[file.inject]]
+op = "cut"
+pid = 0x101
+at = 10.0
+seconds = 6.0
+whole_pes = true
+
+# 0x101 coupé (PES entiers, compteur renuméroté) de 8 066 à 18 705 (≈ 4 s) : 2.5 au premier paquet dont
+# l'arrivée dépasse de 700 ms celle du dernier PTS (7 974). Pas de 1.6 : 4,03 s de silence < 5 s.
+[[file.expect]]
+ind = "2.5"
+pid = 0x101
+packet = 9836
+since = 7974
+
+# 0x101 coupé de 26 682 à 42 634 (≈ 6 s) : 2.5 (dernier PTS 26 548) et 1.6 (dernier paquet 26 550, 5 s).
+[[file.expect]]
+ind = "2.5"
+pid = 0x101
+packet = 28410
+since = 26548
+
+[[file.expect]]
+ind = "1.6"
+pid = 0x101
+packet = 39848
+since = 26550
+
+# TEI (TS.TR2.TEI.01, TS.TR.TEI.01) : TEI = 1 sur un paquet de 0x100, 0x101 (compteur décalé de 5), 0x0000, 0x201.
+[[file]]
+name = "tr_tei"
+file = "tr_tei.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "tei"
+pid = 0x100
+at = 2.0
+cc_shift = 0
+
+[[file.inject]]
+op = "tei"
+pid = 0x101
+at = 4.0
+cc_shift = 5
+
+[[file.inject]]
+op = "tei"
+pid = 0x0000
+at = 6.0
+cc_shift = 0
+
+[[file.inject]]
+op = "tei"
+pid = 0x201
+at = 8.0
+cc_shift = 0
+
+# TEI = 1 sur quatre paquets à charge utile sans PCR (option TEI « analyser » : ils restent contrôlés).
+[[file.expect]]
+ind = "2.1"
+pid = 0x100
+packet = 5322
+
+[[file.expect]]
+ind = "2.1"
+pid = 0x101
+packet = 10720
+
+# Le paquet TEI de 0x101 a son compteur décalé de 5 : 1.4 sur lui (attendu n+1, reçu n+6) et sur le
+# suivant, 10 721 (attendu n+7, reçu n+2), tous deux avec la cause 2.1.
+[[file.expect]]
+ind = "1.4"
+pid = 0x101
+packet = 10720
+cause = "2.1@10720"
+
+[[file.expect]]
+ind = "1.4"
+pid = 0x101
+packet = 10721
+cause = "2.1@10720"
+
+[[file.expect]]
+ind = "2.1"
+pid = 0x0000
+packet = 15960
+
+[[file.expect]]
+ind = "2.1"
+pid = 0x201
+packet = 21364
+
+# CRC (TS.TR2.CRC.01) : un octet de CRC faux sur une section de PAT, CAT, PMT, NIT, SDT, BAT, EIT et TOT.
+[[file]]
+name = "tr_crc"
+file = "tr_crc.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "crc"
+pid = 0x0000
+table_id = 0x00
+at = 2.0
+
+[[file.inject]]
+op = "crc"
+pid = 0x0001
+table_id = 0x01
+at = 3.0
+
+[[file.inject]]
+op = "crc"
+pid = 0x1000
+table_id = 0x02
+at = 4.0
+
+[[file.inject]]
+op = "crc"
+pid = 0x0010
+table_id = 0x40
+at = 5.0
+
+[[file.inject]]
+op = "crc"
+pid = 0x0011
+table_id = 0x42
+at = 6.0
+
+[[file.inject]]
+op = "crc"
+pid = 0x0011
+table_id = 0x4A
+at = 7.0
+
+[[file.inject]]
+op = "crc"
+pid = 0x0012
+table_id = 0x4E
+at = 8.0
+
+[[file.inject]]
+op = "crc"
+pid = 0x0014
+table_id = 0x73
+at = 9.0
+
+# Dernier octet du CRC inversé sur une section de chaque type ; 2.2 au paquet où la section commence (C15).
+# PAT : la section compte pour l'intervalle de 1.3 malgré son CRC (pas de 1.3).
+[[file.expect]]
+ind = "2.2"
+pid = 0x0000
+packet = 5565
+
+# CAT
+[[file.expect]]
+ind = "2.2"
+pid = 0x0001
+packet = 8143
+
+# PMT du programme 1
+[[file.expect]]
+ind = "2.2"
+pid = 0x1000
+packet = 10864
+
+# NIT
+[[file.expect]]
+ind = "2.2"
+pid = 0x0010
+packet = 13697
+
+# SDT
+[[file.expect]]
+ind = "2.2"
+pid = 0x0011
+packet = 15964
+
+# BAT
+[[file.expect]]
+ind = "2.2"
+pid = 0x0011
+packet = 21948
+
+# EIT p/f (section 0 du paquet)
+[[file.expect]]
+ind = "2.2"
+pid = 0x0012
+packet = 22207
+
+# TOT (section courte à CRC ; la TDT n'en a pas)
+[[file.expect]]
+ind = "2.2"
+pid = 0x0014
+packet = 27598
+
+# PCR (TS.TR2.PCRREP.01, PCRDIS.01, PCRACC.01) sur 0x100 : un PCR retiré ; +11 ticks ; +16 ticks ; +500 ms sur ce PCR
+# et les suivants ; −200 ms de même ; +1 s annoncé ; un paquet porteur de PCR retiré.
+[[file]]
+name = "tr_pcr"
+file = "tr_pcr.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "pcr_remove"
+pid = 0x100
+at = 2.1
+
+[[file.inject]]
+op = "pcr_shift"
+pid = 0x100
+at = 4.0
+ticks = 11
+
+[[file.inject]]
+op = "pcr_shift"
+pid = 0x100
+at = 6.0
+ticks = 16
+
+[[file.inject]]
+op = "pcr_jump"
+pid = 0x100
+at = 8.0
+ms = 500
+discontinuity = false
+
+[[file.inject]]
+op = "pcr_jump"
+pid = 0x100
+at = 10.0
+ms = -200
+discontinuity = false
+
+[[file.inject]]
+op = "pcr_jump"
+pid = 0x100
+at = 12.0
+ms = 1000
+discontinuity = true
+
+[[file.inject]]
+op = "drop"
+pid = 0x100
+at = 14.1
+select = "pcr"
+
+# PCR de 5 586 retiré (indicateur à 0, octets en bourrage) : 60 ms entre les PCR de 5 507 et 5 666 ; 2.3a au
+# premier paquet dont l'arrivée dépasse de 40 ms celle de 5 507. Les autres intervalles restent valides : pas de 2.4.
+# PCR de 10 639 décalé de +11 ticks (407 ns) : rien.
+[[file.expect]]
+ind = "2.3a"
+pid = 0x100
+packet = 5614
+since = 5507
+
+# PCR de 15 958 décalé de +16 ticks (593 ns > 500 ns) : un 2.4 (écrit à la main, hors prévision).
+[[file.expect]]
+ind = "2.4"
+pid = 0x100
+packet = 15958
+
+# +500 ms sur le PCR de 21 277 et les suivants : 2.3b au premier (ΔPCR = 530 ms), aucun 2.4 (fenêtres
+# arrêtées à l'intervalle invalide, C5), horloge d'arrivée sur 0x201 inchangée.
+[[file.expect]]
+ind = "2.3b"
+pid = 0x100
+packet = 21277
+
+# −200 ms de même à partir de 26 596 : 2.3b (ΔPCR négatif). +1 s avec discontinuity_indicator à 31 915 : rien.
+[[file.expect]]
+ind = "2.3b"
+pid = 0x100
+packet = 26596
+
+# Paquet porteur de PCR 37 581 retiré (compteur non renuméroté) : 1.4 au suivant de 0x100 (37 582), puis 2.3a
+# (60 ms entre les PCR de 37 500 et 37 660) dont l'intervalle contient ce 1.4 : cause 1.4@37582.
+[[file.expect]]
+ind = "1.4"
+pid = 0x100
+packet = 37582
+
+[[file.expect]]
+ind = "2.3a"
+pid = 0x100
+packet = 37607
+since = 37500
+cause = "1.4@37582"
+
+[[file.tsduck_gap]]
+ind = "2.4"
+pid = 0x100
+packet = 15963
+reason = "pcrverify compare chaque PCR au précédent : le PCR qui suit le PCR décalé (+16 ticks) montre −16 ticks ; la norme (annexe I) juge l'écart de chaque PCR à la droite de ses voisins, et ce PCR est juste"
+
+[[file.tsduck_gap]]
+ind = "2.4"
+pid = 0x100
+packet = 21277
+reason = "saut de +500 ms : pcrverify le compte en gigue ; la norme en fait une discontinuité (2.3b), et 2.4 n'est pas évaluable autour (fenêtre arrêtée à l'intervalle invalide)"
+
+[[file.tsduck_gap]]
+ind = "2.4"
+pid = 0x100
+packet = 26596
+reason = "saut de −200 ms : même écart qu'au saut de +500 ms"
+
+[[file.tsduck_gap]]
+ind = "2.4"
+pid = 0x100
+packet = 31915
+reason = "saut de +1 s annoncé par discontinuity_indicator : pcrverify ignore l'indicateur, la norme ne compte rien"
+
+# PTS (TS.TR2.PTS.01) sur 0x101 : PES retirés pour un intervalle de PTS de 600 ms, puis de 800 ms (792 ms).
+[[file]]
+name = "tr_pts"
+file = "tr_pts.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "pts_gap"
+pid = 0x101
+at = 3.0
+ms = 600
+
+[[file.inject]]
+op = "pts_gap"
+pid = 0x101
+at = 8.0
+ms = 800
+
+# 0x101 : PES retirés (compteur renuméroté) pour 600 ms de PTS entre 8 066 et 9 633 (589 ms d'arrivée) : rien ;
+# puis 792 ms (trames de 24 ms) entre 21 360 et 23 437 (781 ms d'arrivée) : 2.5 au premier paquet à 700 ms de 21 360.
+[[file.expect]]
+ind = "2.5"
+pid = 0x101
+packet = 23222
+since = 21360
+
+# Embrouillage sans CAT (TS.TR2.CAT.01) : toutes les CAT retirées ; 0x201 embrouillé pendant 2 s à partir de 5 s.
+[[file]]
+name = "tr_scrambled"
+file = "tr_scrambled.ts"
+codec = "h264"
+profile = "High"
+size = "640x360"
+fps = 25
+frames = 500
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "mpts", "tr_injected"]
+big = false
+derived_from = "ts_tr"
+muxrate = 4000000
+
+[[file.inject]]
+op = "remove_all"
+pid = 0x0001
+
+[[file.inject]]
+op = "scramble"
+pid = 0x201
+at = 5.0
+seconds = 2.0
+
+# Toutes les CAT retirées ; paquets à charge utile de 0x201 embrouillés (10) de 5 s à 7 s : un 2.6 au premier
+# (13 384). Le PCR reste lisible (champ d'adaptation en clair) ; un PUSI embrouillé remet à zéro le compteur de 2.5.
+[[file.expect]]
+ind = "2.6"
+pid = 0x201
+packet = 13384

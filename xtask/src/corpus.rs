@@ -3,13 +3,19 @@
 //! Chaque image porte son numéro de présentation (modulo `code_modulo`) sur 16 bits dans une bande
 //! en haut de l'image. Les fichiers sont décrits par `corpus/manifest.toml` et créés dans
 //! `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`). La génération est idempotente.
+//!
+//! Corpus TR 101 290 (M3) : `ts_tr` (multiplex de base à deux programmes et tables SI), `ts_cbr25`
+//! (CBR à 25 Mb/s) et les fichiers `tr_*` dérivés de `ts_tr` par l'injecteur ([`crate::inject`]).
 
 use anyhow::{Context, bail};
 use ma_ts::PacketFormat;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::inject::{self, Inject};
 
 /// Taille d'un paquet TS.
 const TS_PACKET: usize = 188;
@@ -42,6 +48,32 @@ pub struct Entry {
     pub big: bool,
     pub bitrate: Option<String>,
     pub derived_from: Option<String>,
+    /// Débit du multiplex CBR (`-muxrate`), en bit/s.
+    pub muxrate: Option<u64>,
+    /// Empreinte du fichier entier (« fnv1a64:<16 chiffres hexadécimaux> ») : une source
+    /// d'injections dont `FFmpeg` changerait le contenu fait échouer la génération (« source
+    /// modifiée : mettre à jour le manifeste »).
+    pub fingerprint: Option<String>,
+    /// Débit attendu par PID (clé « 0x100 »), relevé par `tsanalyze` à la génération.
+    #[serde(default)]
+    pub expected_bps: BTreeMap<String, u64>,
+    /// Injections (fichiers `tr_injected`), appliquées dans l'ordre à la source.
+    #[serde(default)]
+    pub inject: Vec<Inject>,
+    /// Occurrences TR 101 290 attendues (liste exhaustive, conséquences comprises).
+    #[serde(default)]
+    pub expect: Vec<Expect>,
+}
+
+/// Occurrence attendue (`[[file.expect]]`), lue aussi par `ma-testkit`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expect {
+    pub ind: String,
+    pub pid: Option<u16>,
+    pub packet: u64,
+    pub since: Option<u64>,
+    pub cause: Option<String>,
 }
 
 impl Entry {
@@ -178,9 +210,11 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     } else {
         ""
     };
+    // CBR (`ts_cbr25`) : x264 bourre le flux (NAL de remplissage) pour un débit constant.
+    let cbr = if entry.has("cbr") { ":nal-hrd=cbr" } else { "" };
     let params = if entry.codec == "h264" {
         format!(
-            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:{b_adapt}:open-gop={open}{interlaced}"
+            "keyint={gop}:min-keyint={gop}:scenecut=0:bframes={bframes}:{b_adapt}:open-gop={open}{interlaced}{cbr}"
         )
     } else {
         format!(
@@ -262,8 +296,20 @@ fn encode(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     if e.has("pts_wrap") {
         cmd.args(["-output_ts_offset", PTS_WRAP_OFFSET]);
     }
+    if e.has("cbr") {
+        let rate = e
+            .bitrate
+            .as_deref()
+            .context("CBR : débit `bitrate` attendu")?;
+        let muxrate = e.muxrate.context("CBR : `muxrate` attendu")?;
+        cmd.args(["-minrate", rate, "-maxrate", rate, "-bufsize", CBR_BUFSIZE])
+            .args(["-muxrate", &muxrate.to_string()]);
+    }
     run(cmd.args(["-f", "mpegts"]).arg(tmp_path(dest)))
 }
+
+/// Tampon VBV de `ts_cbr25` (une demi-seconde au débit de l'ES).
+const CBR_BUFSIZE: &str = "12M";
 
 /// Verbose mais explicite : lecture ffprobe d'une valeur de flux.
 fn probe_raw(path: &Path, entries: &str, extra: &[&str]) -> anyhow::Result<String> {
@@ -737,6 +783,498 @@ fn make_long(e: &Entry, dest: &Path) -> anyhow::Result<()> {
         ]);
     }
     run(cmd.args(["-f", "mpegts"]).arg(tmp_path(dest)))
+}
+
+/// MJD du 13/11/2026 (EN 300 468, annexe C), date des tables de temps de `ts_tr`.
+const TR_MJD: u16 = 61_357;
+/// Identifiants de `ts_tr` : flux de transport, réseau d'origine (ceux de la SDT de `FFmpeg`),
+/// bouquet.
+const TR_TS_ID: u16 = 0x0001;
+const TR_ONID: u16 = 0xFF01;
+const TR_BOUQUET: u16 = 0x0001;
+/// PID des tables SI ajoutées à `ts_tr` (EN 300 468 §5.1.3).
+const CAT_PID: u16 = 0x0001;
+const NIT_PID: u16 = 0x0010;
+const SDT_BAT_PID: u16 = 0x0011;
+const EIT_PID: u16 = 0x0012;
+const TDT_TOT_PID: u16 = 0x0014;
+
+/// Première TDT/TOT de `ts_tr` : la TDT tombe au paquet 1 001 et la TOT au paquet 1 002, où
+/// `tr_sync` perd la synchro. Les créneaux 998 à 1 009 de la sortie de `FFmpeg` sont tous nuls :
+/// sans ce placement, la perte ne coûterait aucun paquet, et la règle « un 1.4 au premier paquet
+/// d'un PID après une perte de synchro renvoie au 1.1 » n'aurait aucun cas dans le corpus.
+const TDT_TOT_FIRST: f64 = 0.3765;
+
+/// Octet BCD de `v` (< 100).
+fn bcd(v: u32) -> u8 {
+    u8::try_from(((v / 10) << 4) | (v % 10)).unwrap_or(0)
+}
+
+/// Heure UTC (MJD + hh:mm:ss BCD) `seconds` après le 13/11/2026 à 12:00:00.
+fn utc(seconds: u32) -> [u8; 5] {
+    let [hi, lo] = TR_MJD.to_be_bytes();
+    let t = 12 * 3600 + seconds;
+    [hi, lo, bcd(t / 3600 % 24), bcd(t / 60 % 60), bcd(t % 60)]
+}
+
+/// Boucle de longueur sur 12 bits (4 bits réservés à 1) suivie de son contenu.
+fn loop12(content: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(content.len()).unwrap_or(0) & 0x0FFF;
+    let mut v = (0xF000 | len).to_be_bytes().to_vec();
+    v.extend_from_slice(content);
+    v
+}
+
+/// Boucle des flux de transport de la NIT et de la BAT : `ts_tr`, ses deux services
+/// (`service_list_descriptor`, type 0x01).
+fn ts_loop() -> Vec<u8> {
+    use ma_ts::testutil::descriptor;
+    let services = descriptor(0x41, &[0x00, 0x01, 0x01, 0x00, 0x02, 0x01]);
+    let mut entry = [TR_TS_ID.to_be_bytes(), TR_ONID.to_be_bytes()].concat();
+    entry.extend(loop12(&services));
+    loop12(&entry)
+}
+
+/// Section longue de table DVB (EN 300 468 §5.2) : le bit qui suit `section_syntax_indicator`
+/// est `reserved_future_use` (1), et non le 0 des tables MPEG ; CRC recalculé.
+fn dvb_si(mut s: Vec<u8>) -> Vec<u8> {
+    s[1] |= 0x40;
+    let n = s.len();
+    let crc = ma_ts::crc32_mpeg2(&s[..n - 4]);
+    s[n - 4..].copy_from_slice(&crc.to_be_bytes());
+    s
+}
+
+/// CAT vide (`table_id` 0x01).
+fn cat_section() -> Vec<u8> {
+    ma_ts::testutil::section(0x01, 0xFFFF, 0, &[])
+}
+
+/// NIT du réseau courant (0x40) : `network_name_descriptor` « MA Réseau », boucle des flux.
+fn nit_section() -> Vec<u8> {
+    let mut body = loop12(&ma_ts::testutil::descriptor(0x40, b"MA Reseau"));
+    body.extend(ts_loop());
+    dvb_si(ma_ts::testutil::section(0x40, TR_ONID, 0, &body))
+}
+
+/// BAT (0x4A) : `bouquet_name_descriptor` « MA Bouquet », boucle des flux.
+fn bat_section() -> Vec<u8> {
+    let mut body = loop12(&ma_ts::testutil::descriptor(0x47, b"MA Bouquet"));
+    body.extend(ts_loop());
+    dvb_si(ma_ts::testutil::section(0x4A, TR_BOUQUET, 0, &body))
+}
+
+/// EIT présent/suivant du flux courant (0x4E) pour le service 1 : sections 0 (en cours) et 1
+/// (suivant), un événement de 20 min chacune avec un `short_event_descriptor`.
+fn eit_pf_sections() -> Vec<Vec<u8>> {
+    (0u8..2)
+        .map(|number| {
+            let mut body = [TR_TS_ID.to_be_bytes(), TR_ONID.to_be_bytes()].concat();
+            body.extend([0x01, 0x4E]); // segment_last_section_number, last_table_id
+            body.extend(u16::from(number + 1).to_be_bytes()); // event_id
+            body.extend(utc(u32::from(number) * 1200));
+            body.extend([0x00, 0x20, 0x00]); // durée 00:20:00
+            let name: &[u8] = if number == 0 { b"Mire" } else { b"Suite" };
+            let mut short = b"fra".to_vec();
+            short.push(u8::try_from(name.len()).unwrap_or(0));
+            short.extend_from_slice(name);
+            short.push(0); // texte vide
+            let desc = ma_ts::testutil::descriptor(0x4D, &short);
+            // running_status : 4 (en cours) ou 1 (pas encore), free_CA_mode 0.
+            let running: u16 = if number == 0 { 4 } else { 1 };
+            let len = u16::try_from(desc.len()).unwrap_or(0);
+            body.extend((running << 13 | len).to_be_bytes());
+            body.extend(desc);
+            dvb_si(ma_ts::testutil::section_numbered(
+                0x4E,
+                1,
+                0,
+                (number, 1),
+                &body,
+            ))
+        })
+        .collect()
+}
+
+/// Section courte (`section_syntax_indicator` = 0) : `table_id`, longueur, corps.
+fn short_section(table_id: u8, body: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(body.len()).unwrap_or(0) & 0x0FFF;
+    let mut s = vec![table_id];
+    s.extend((0x7000 | len).to_be_bytes());
+    s.extend_from_slice(body);
+    s
+}
+
+/// TDT (0x70) : heure UTC, sans CRC.
+fn tdt_section(seconds: u32) -> Vec<u8> {
+    short_section(0x70, &utc(seconds))
+}
+
+/// TOT (0x73) : heure UTC, boucle de descripteurs vide, CRC-32.
+fn tot_section(seconds: u32) -> Vec<u8> {
+    let mut body = utc(seconds).to_vec();
+    body.extend(loop12(&[]));
+    body.extend([0; 4]);
+    let mut s = short_section(0x73, &body);
+    let n = s.len();
+    let crc = ma_ts::crc32_mpeg2(&s[..n - 4]);
+    s[n - 4..].copy_from_slice(&crc.to_be_bytes());
+    s
+}
+
+/// Paquet à PUSI portant `sections` à la suite (`pointer_field` 0, bourrage 0xFF).
+fn sections_packet(pid: u16, cc: u8, sections: &[Vec<u8>]) -> [u8; TS_PACKET] {
+    let mut payload = vec![0u8];
+    for s in sections {
+        payload.extend_from_slice(s);
+    }
+    ma_ts::testutil::packet(pid, true, cc, None, &payload)
+}
+
+/// Paquets SI de `ts_tr` à placer dans des paquets nuls : (paquet visé, paquet), par PID dans
+/// l'ordre des positions. CAT toutes les 0,5 s (à partir de 0,05 s), NIT toutes les 1 s (0,15 s),
+/// BAT toutes les 2 s (0,25 s), EIT p/f toutes les 1 s (0,35 s), TDT puis TOT toutes les 5 s
+/// (0,3765 s, `TDT_TOT_FIRST`). Les instants de la TDT et de la TOT suivent leur position.
+fn tr_base_si_packets(packets: usize, muxrate: u64) -> Vec<(usize, [u8; TS_PACKET])> {
+    let schedule = |first: f64, period: f64| {
+        (0..)
+            .map(move |k| first + period * f64::from(k))
+            .map(move |t| (t, inject::start_packet(t, muxrate)))
+            .take_while(move |&(_, p)| p < packets)
+    };
+    let mut out = Vec::new();
+    let mut add = |pid: u16, first: f64, period: f64, make: &dyn Fn(f64) -> Vec<Vec<u8>>| {
+        let mut cc = 0u8;
+        for (t, at) in schedule(first, period) {
+            for s in make(t) {
+                out.push((at, sections_packet(pid, cc, &[s])));
+                cc = (cc + 1) & 0x0F;
+            }
+        }
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "instants de 0 à 20 s"
+    )]
+    let secs = |t: f64| t as u32;
+    add(CAT_PID, 0.05, 0.5, &|_| vec![cat_section()]);
+    add(NIT_PID, 0.15, 1.0, &|_| vec![nit_section()]);
+    add(SDT_BAT_PID, 0.25, 2.0, &|_| vec![bat_section()]);
+    add(TDT_TOT_PID, TDT_TOT_FIRST, 5.0, &|t| {
+        vec![tdt_section(secs(t)), tot_section(secs(t))]
+    });
+    // EIT p/f : les deux sections dans un même paquet.
+    for (k, (_, at)) in schedule(0.35, 1.0).enumerate() {
+        let cc = u8::try_from(k % 16).unwrap_or(0);
+        out.push((at, sections_packet(EIT_PID, cc, &eit_pf_sections())));
+    }
+    out
+}
+
+/// Renumérote les compteurs de `pid` (paquets tous à charge utile) dans l'ordre du fichier.
+fn renumber(ts: &mut [u8], pid: u16) {
+    let mut cc = 0u8;
+    for p in ts.as_chunks_mut::<TS_PACKET>().0 {
+        if p[0] == 0x47 && pid_of(p) == pid {
+            p[3] = p[3] & 0xF0 | cc;
+            cc = (cc + 1) & 0x0F;
+        }
+    }
+}
+
+/// `ts_tr` : tables SI ajoutées dans des paquets nuls (positions et nombre de paquets
+/// conservés), compteurs de 0x0011 (SDT de `FFmpeg` et BAT) renumérotés.
+fn finish_tr(raw: &[u8], muxrate: u64) -> anyhow::Result<Vec<u8>> {
+    let si = tr_base_si_packets(raw.len() / TS_PACKET, muxrate);
+    let mut ts = raw.to_vec();
+    for pid in [CAT_PID, NIT_PID, SDT_BAT_PID, EIT_PID, TDT_TOT_PID] {
+        let list: Vec<&(usize, [u8; TS_PACKET])> =
+            si.iter().filter(|(_, p)| pid_of(p) == pid).collect();
+        let targets: Vec<usize> = list.iter().map(|x| x.0).collect();
+        ts = ma_ts::testutil::fill_nulls(&ts, &targets, |_, k| list[k].1)
+            .map_err(anyhow::Error::msg)?;
+    }
+    renumber(&mut ts, SDT_BAT_PID);
+    Ok(ts)
+}
+
+/// Recette de `ts_tr` : deux programmes (« TR1 » H.264 + MPEG-1 L2 sur 0x100/0x101, PCR 0x100 ;
+/// « TR2 » MPEG-1 L2 sur 0x201, PCR 0x201), CBR, puis `finish_tr`. `-pes_payload_size 0` : un PES
+/// par trame audio de 24 ms.
+fn make_tr_base(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    let (w, h) = e.dims()?;
+    let muxrate = e.muxrate.context("ts_tr : `muxrate` attendu")?;
+    let src = format!("testsrc2=size={w}x{h}:rate={}", e.fps);
+    let filter = code_filter(w, h, e.code_modulo, "yuv420p");
+    let part = tmp_path(dest);
+    let raw = part.with_extension("raw");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"])
+        .args(["-map", "0:v", "-map", "1:a", "-map", "1:a"])
+        .args(["-frames:v", &e.frames.to_string(), "-vf", &filter])
+        .args(encoder_args(e)?)
+        .args(["-c:a", "mp2", "-b:a", "128k", "-ar", "48000", "-ac", "2"])
+        .args(["-shortest", "-streamid", "0:256", "-streamid", "1:257"])
+        .args(["-streamid", "2:513"])
+        .args(["-program", "title=TR1:program_num=1:st=0:st=1"])
+        .args(["-program", "title=TR2:program_num=2:st=2"])
+        .args(["-muxrate", &muxrate.to_string(), "-pcr_period", "30"])
+        .args(["-pat_period", "0.1", "-sdt_period", "0.5"])
+        .args(["-pes_payload_size", "0", "-f", "mpegts"])
+        .arg(&raw);
+    run(&mut cmd)?;
+    let ts = finish_tr(&std::fs::read(&raw)?, muxrate)?;
+    std::fs::remove_file(&raw)?;
+    std::fs::write(part, ts)?;
+    Ok(())
+}
+
+/// Empreinte FNV-1a sur 64 bits. Le CRC-32/MPEG-2 du fichier ne convient pas : il est linéaire,
+/// et une section modifiée dont le CRC est recalculé le laisse inchangé.
+fn fnv1a64(data: &[u8]) -> u64 {
+    data.iter().fold(0xCBF2_9CE4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3)
+    })
+}
+
+/// Source modifiée : l'empreinte du fichier diffère de celle du manifeste.
+fn check_fingerprint(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
+    let want = e
+        .fingerprint
+        .as_deref()
+        .with_context(|| format!("{} : `fingerprint` attendu", e.name))?;
+    let got = format!("fnv1a64:{:016x}", fnv1a64(data));
+    if got != want {
+        bail!(
+            "{} : source modifiée : mettre à jour le manifeste (empreinte {got} au lieu de {want})",
+            e.name
+        );
+    }
+    Ok(())
+}
+
+/// `ts_tr` : empreinte du manifeste, tables SI présentes, aucune occurrence prévue.
+fn verify_tr_base(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let data = std::fs::read(path)?;
+    check_fingerprint(e, &data)?;
+    for (pid, table_id) in [
+        (CAT_PID, 0x01),
+        (NIT_PID, 0x40),
+        (SDT_BAT_PID, 0x42),
+        (SDT_BAT_PID, 0x4A),
+        (EIT_PID, 0x4E),
+        (TDT_TOT_PID, 0x70),
+        (TDT_TOT_PID, 0x73),
+    ] {
+        let found = data.as_chunks::<TS_PACKET>().0.iter().any(|p| {
+            p[0] == 0x47 && pid_of(p) == pid && p[1] & 0x40 != 0 && p[4] == 0 && p[5] == table_id
+        });
+        if !found {
+            bail!(
+                "{} : table {table_id:#04x} absente du PID {pid:#06x}",
+                e.name
+            );
+        }
+    }
+    let occurrences = inject::forecast(&data);
+    if !occurrences.is_empty() {
+        bail!("{} : occurrences sur la base : {occurrences:?}", e.name);
+    }
+    Ok(())
+}
+
+/// `tsanalyze --json` : débit du multiplex et de chaque PID.
+fn tsanalyze_bitrates(path: &Path) -> anyhow::Result<(u64, BTreeMap<u16, u64>)> {
+    let out = Command::new("tsanalyze")
+        .arg("--json")
+        .arg(path)
+        .output()
+        .context("TSDuck absent : voir BUILD.md §4")?;
+    if !out.status.success() {
+        bail!("tsanalyze a échoué sur {}", path.display());
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let mux = json["ts"]["bitrate"]
+        .as_u64()
+        .context("tsanalyze : débit absent")?;
+    let pids = json["pids"]
+        .as_array()
+        .context("tsanalyze : PID absents")?
+        .iter()
+        .filter_map(|p| {
+            Some((
+                u16::try_from(p["id"].as_u64()?).ok()?,
+                p["bitrate"].as_u64()?,
+            ))
+        })
+        .collect();
+    Ok((mux, pids))
+}
+
+/// Écart relatif au plus de 1 %.
+fn within_one_percent(got: u64, want: u64) -> bool {
+    got.abs_diff(want).saturating_mul(100) <= want
+}
+
+/// `ts_cbr25` : multiplex à ±1 % de `muxrate`, chaque PID de `expected_bps` à ±1 % (`tsanalyze`).
+fn verify_cbr(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let (mux, pids) = tsanalyze_bitrates(path)?;
+    let want = e.muxrate.context("CBR : `muxrate` attendu")?;
+    if !within_one_percent(mux, want) {
+        bail!("{} : multiplex à {mux} b/s au lieu de {want}", e.name);
+    }
+    for (key, &bps) in &e.expected_bps {
+        let pid = parse_pid(key)?;
+        let got = pids.get(&pid).copied().unwrap_or(0);
+        if !within_one_percent(got, bps) {
+            bail!("{} : PID {key} à {got} b/s au lieu de {bps}", e.name);
+        }
+    }
+    Ok(())
+}
+
+/// PID écrit « 0x100 » (ou en décimal) dans une clé du manifeste.
+fn parse_pid(key: &str) -> anyhow::Result<u16> {
+    Ok(match key.strip_prefix("0x") {
+        Some(h) => u16::from_str_radix(h, 16)?,
+        None => key.parse()?,
+    })
+}
+
+/// `tr_*` : dérivé de `ts_tr` par l'injecteur.
+fn make_injected(e: &Entry, src_e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
+    let mut ts = std::fs::read(source)?;
+    check_fingerprint(src_e, &ts)?;
+    let muxrate = e.muxrate.context("injection : `muxrate` attendu")?;
+    inject::apply(&mut ts, muxrate, &e.inject)?;
+    std::fs::write(tmp_path(dest), ts)?;
+    Ok(())
+}
+
+/// `tr_*` : même nombre de paquets que la source ; les injections rejouées sur la source donnent
+/// le même fichier (donc le même rapport) ; les attendus désignent des paquets qui existent, du
+/// bon PID ; et ils sont exactement les occurrences prévues par [`inject::forecast`] (2.4 à part :
+/// sur un paquet porteur d'un PCR du PID).
+fn verify_injected(e: &Entry, src_e: &Entry, path: &Path, source: &Path) -> anyhow::Result<()> {
+    let data = std::fs::read(path)?;
+    let mut again = std::fs::read(source)?;
+    check_fingerprint(src_e, &again)?;
+    if data.len() != again.len() {
+        bail!(
+            "{} : {} octets au lieu de {}",
+            e.name,
+            data.len(),
+            again.len()
+        );
+    }
+    if e.muxrate != src_e.muxrate {
+        bail!("{} : `muxrate` différent de celui de la source", e.name);
+    }
+    inject::apply(&mut again, e.muxrate.unwrap_or(0), &e.inject)?;
+    if again != data {
+        bail!(
+            "{} : les injections rejouées sur la source donnent un autre fichier",
+            e.name
+        );
+    }
+    check_expectations(e, &data)
+}
+
+/// Attendus d'un fichier injecté : positions, PID, causes, et accord avec la prévision.
+fn check_expectations(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
+    let slot = |i: u64| {
+        let i = usize::try_from(i).unwrap_or(usize::MAX);
+        data.get(i * TS_PACKET..(i + 1) * TS_PACKET)
+    };
+    for x in &e.expect {
+        let at =
+            |i: u64| slot(i).with_context(|| format!("{} : paquet {i} hors du fichier", e.name));
+        let p = at(x.packet)?;
+        match (x.ind.as_str(), x.pid, x.since) {
+            ("1.1" | "1.2", None, None) if p[0] != 0x47 => {}
+            ("1.1" | "1.2", ..) => bail!("{} : {x:?} : créneau à synchro correcte", e.name),
+            (_, Some(pid), Some(since)) if since < x.packet && pid_of(at(since)?) == pid => {}
+            (_, Some(pid), None) if pid_of(p) == pid => {}
+            _ => bail!(
+                "{} : {x:?} : paquet d'un autre PID (ou depuis incohérent)",
+                e.name
+            ),
+        }
+        if x.ind == "2.4" && inject::pcr_of(p).is_none() {
+            bail!("{} : {x:?} : 2.4 hors d'un paquet porteur de PCR", e.name);
+        }
+        if let Some(c) = &x.cause {
+            let (ind, at) = c.split_once('@').context("cause « ind@paquet »")?;
+            if !e
+                .expect
+                .iter()
+                .any(|y| y.ind == ind && y.packet.to_string() == at)
+            {
+                bail!("{} : cause {c} absente des attendus", e.name);
+            }
+        }
+    }
+    let want: Vec<Expect> = inject::forecast(data)
+        .into_iter()
+        .map(|o| Expect {
+            ind: o.ind.to_owned(),
+            pid: o.pid,
+            packet: o.packet,
+            since: o.since,
+            cause: o.cause,
+        })
+        .collect();
+    let have: Vec<&Expect> = e.expect.iter().filter(|x| x.ind != "2.4").collect();
+    let missing: Vec<&Expect> = want.iter().filter(|w| !have.contains(w)).collect();
+    let extra: Vec<&&Expect> = have.iter().filter(|h| !want.contains(h)).collect();
+    if !missing.is_empty() || !extra.is_empty() {
+        bail!(
+            "{} : attendus en désaccord avec la prévision ; manquants : {missing:?} ; en trop : {extra:?}",
+            e.name
+        );
+    }
+    Ok(())
+}
+
+/// Rapport d'injection de `name` (sous-commande `corpus inject-report`) : les injections sont
+/// rejouées sur la source du corpus.
+pub fn inject_report(root: &Path, name: &str, out: Option<PathBuf>) -> anyhow::Result<String> {
+    let dir = corpus_dir(out)?;
+    let entries = load_manifest(root)?;
+    let e = entries
+        .iter()
+        .find(|e| e.name == name)
+        .with_context(|| format!("{name} : inconnu du manifeste"))?;
+    let src_e = source_of(e, &entries)?.with_context(|| format!("{name} : pas de source"))?;
+    let source = dir.join(&src_e.file);
+    let mut ts = std::fs::read(&source).with_context(|| {
+        format!(
+            "lecture de {} : lancer cargo xtask corpus gen",
+            source.display()
+        )
+    })?;
+    check_fingerprint(src_e, &ts)?;
+    let applied = inject::apply(&mut ts, e.muxrate.unwrap_or(0), &e.inject)?;
+    Ok(format!(
+        "{name} (source {}) : {}",
+        src_e.name,
+        inject::report(&ts, &e.inject, &applied)
+    ))
+}
+
+/// Entrée source d'un fichier dérivé.
+fn source_of<'a>(e: &Entry, entries: &'a [Entry]) -> anyhow::Result<Option<&'a Entry>> {
+    e.derived_from
+        .as_ref()
+        .map(|src| {
+            entries
+                .iter()
+                .find(|s| &s.name == src)
+                .with_context(|| format!("source {src} inconnue"))
+        })
+        .transpose()
 }
 
 /// Séquence de `codec_name` de chaque programme d'un fichier, d'après `ffprobe`.
@@ -1239,6 +1777,9 @@ fn check_tools() -> anyhow::Result<()> {
 /// Recette de génération d'une entrée du manifeste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recipe {
+    Inject,
+    TrBase,
+    Cbr,
     RawEs,
     Repacketized(PacketFormat),
     LonePcr,
@@ -1257,7 +1798,9 @@ enum Recipe {
 /// Recette d'une entrée : dérivée (`derived_from`) ou générée.
 fn recipe(e: &Entry) -> Recipe {
     if e.derived_from.is_some() {
-        return if e.has("raw_es") {
+        return if e.has("tr_injected") {
+            Recipe::Inject
+        } else if e.has("raw_es") {
             Recipe::RawEs
         } else if let Some(f) = packet_format(e) {
             Recipe::Repacketized(f)
@@ -1271,7 +1814,11 @@ fn recipe(e: &Entry) -> Recipe {
             Recipe::Cut
         };
     }
-    if e.has("long") {
+    if e.has("tr_base") {
+        Recipe::TrBase
+    } else if e.has("cbr") {
+        Recipe::Cbr
+    } else if e.has("long") {
         Recipe::Long
     } else if e.big {
         Recipe::Big
@@ -1288,6 +1835,27 @@ fn recipe(e: &Entry) -> Recipe {
     }
 }
 
+/// Vérification complète d'un fichier : celle de `verify`, puis celle de sa recette (empreinte et
+/// tables de `ts_tr`, débits de `ts_cbr25`, injections et attendus des `tr_*`, PES réécrits).
+fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Result<()> {
+    verify(e, path)?;
+    let source = source_of(e, entries)?;
+    let source_path = source.map(|s| dir.join(&s.file));
+    match (recipe(e), source, &source_path) {
+        (Recipe::TrBase, ..) => verify_tr_base(e, path),
+        (Recipe::Cbr, ..) => verify_cbr(e, path),
+        (Recipe::Inject, Some(src_e), Some(src)) => verify_injected(e, src_e, path, src),
+        (Recipe::Pes, _, Some(src)) => verify_pes(e, path, src),
+        _ => Ok(()),
+    }
+}
+
+/// Fichiers revérifiés même déjà présents : `big` (génération longue, parfois interrompue) et le
+/// corpus TR 101 290, dont les attendus dépendent du contenu exact.
+fn recheck_present(e: &Entry) -> bool {
+    e.big || matches!(recipe(e), Recipe::TrBase | Recipe::Cbr | Recipe::Inject)
+}
+
 /// Génère les fichiers manquants du corpus ; renvoie les noms créés.
 pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<Vec<String>> {
     let dir = corpus_dir(out)?;
@@ -1298,7 +1866,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
     for e in entries.iter().filter(|e| big || !e.big) {
         let dest = dir.join(&e.file);
         if non_empty(&dest) {
-            if !e.big || verify(e, &dest).is_ok() {
+            if !recheck_present(e) || check(e, &dest, &entries, &dir).is_ok() {
                 println!("    {} : déjà présent", e.name);
                 continue;
             }
@@ -1308,17 +1876,14 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             );
         }
         println!("    {} : génération", e.name);
-        let source = match &e.derived_from {
-            Some(src) => {
-                let src_entry = entries
-                    .iter()
-                    .find(|s| &s.name == src)
-                    .with_context(|| format!("source {src} inconnue"))?;
-                dir.join(&src_entry.file)
-            }
-            None => PathBuf::new(),
-        };
+        let src_e = source_of(e, &entries)?;
+        let source = src_e.map_or_else(PathBuf::new, |s| dir.join(&s.file));
         match recipe(e) {
+            Recipe::Inject => {
+                make_injected(e, src_e.context("injection sans source")?, &source, &dest)?;
+            }
+            Recipe::TrBase => make_tr_base(e, &dest)?,
+            Recipe::Cbr | Recipe::Encode => encode(e, &dest)?,
             Recipe::RawEs => make_raw_es(e, &source, &dest)?,
             Recipe::Repacketized(f) => make_repacketized(f, &source, &dest)?,
             Recipe::LonePcr => make_lone_pcr(&source, &dest)?,
@@ -1331,15 +1896,9 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::MptsTracks => make_mpts_tracks(e, &dest)?,
             Recipe::Tracks => make_tracks(e, &dest)?,
             Recipe::Mpts => make_mpts(e, &dest)?,
-            Recipe::Encode => encode(e, &dest)?,
         }
         let part = tmp_path(&dest);
-        verify(e, &part).with_context(|| format!("vérification de {}", e.name))?;
-        if let (Some(src), true) = (&e.derived_from, e.has("pes_split") || e.has("pes_grouped")) {
-            let src_entry = entries.iter().find(|s| &s.name == src);
-            let source = dir.join(src_entry.map_or("", |s| s.file.as_str()));
-            verify_pes(e, &part, &source).with_context(|| format!("vérification de {}", e.name))?;
-        }
+        check(e, &part, &entries, &dir).with_context(|| format!("vérification de {}", e.name))?;
         std::fs::rename(&part, &dest)?;
         created.push(e.name.clone());
     }
@@ -1381,7 +1940,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 30);
+        assert_eq!(entries.len(), 41);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
         for e in &entries {
             let kinds = [
@@ -1609,6 +2168,117 @@ mod tests {
         assert_eq!(of("mpts_3prog"), Recipe::Mpts);
         assert_eq!(of("uhd_big"), Recipe::Big);
         assert_eq!(of("h264_720p_closed"), Recipe::Encode);
+        assert_eq!(of("ts_tr"), Recipe::TrBase);
+        assert_eq!(of("ts_cbr25"), Recipe::Cbr);
+        for n in TR_INJECTED {
+            assert_eq!(of(n), Recipe::Inject, "{n}");
+        }
+    }
+
+    /// Fichiers dérivés de `ts_tr` par l'injecteur.
+    const TR_INJECTED: [&str; 9] = [
+        "tr_sync",
+        "tr_cc",
+        "tr_psi",
+        "tr_pid",
+        "tr_tei",
+        "tr_crc",
+        "tr_pcr",
+        "tr_pts",
+        "tr_scrambled",
+    ];
+
+    #[test]
+    fn injected_entries_are_consistent() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let base = entries.iter().find(|e| e.name == "ts_tr").unwrap();
+        assert_eq!(base.muxrate, Some(4_000_000));
+        assert!(base.has("tr_base") && base.has("mpts"));
+        for n in TR_INJECTED {
+            let e = entries.iter().find(|e| e.name == n).unwrap();
+            assert_eq!(e.derived_from.as_deref(), Some("ts_tr"), "{n}");
+            assert_eq!(e.muxrate, base.muxrate, "{n}");
+            assert!(!e.inject.is_empty(), "{n} : aucune injection");
+            assert!(!e.expect.is_empty(), "{n} : aucun attendu");
+            // Chaque cause désigne un attendu du même fichier.
+            for x in &e.expect {
+                if let Some(c) = &x.cause {
+                    let (ind, at) = c.split_once('@').expect("cause « ind@paquet »");
+                    let at: u64 = at.parse().expect("paquet de la cause");
+                    assert!(
+                        e.expect.iter().any(|y| y.ind == ind && y.packet == at),
+                        "{n} : cause {c} absente des attendus"
+                    );
+                }
+            }
+        }
+        let cbr = entries.iter().find(|e| e.name == "ts_cbr25").unwrap();
+        assert_eq!(cbr.muxrate, Some(27_000_000));
+        let bps = cbr.expected_bps.get("0x100").copied().unwrap();
+        assert!((24_500_000..25_500_000).contains(&bps), "{bps}");
+    }
+
+    #[test]
+    fn fingerprint_sees_a_section_rewritten_with_its_crc() {
+        // Le CRC-32/MPEG-2 du fichier ne voit pas une section réécrite avec son CRC ; l'empreinte si.
+        let a = [vec![0x55; 7], nit_section(), vec![0xAA; 9]].concat();
+        let mut nit = nit_section();
+        nit[1] &= !0x40;
+        let n = nit.len();
+        let crc = ma_ts::crc32_mpeg2(&nit[..n - 4]);
+        nit[n - 4..].copy_from_slice(&crc.to_be_bytes());
+        let b = [vec![0x55; 7], nit, vec![0xAA; 9]].concat();
+        assert_eq!(ma_ts::crc32_mpeg2(&a), ma_ts::crc32_mpeg2(&b));
+        assert_ne!(fnv1a64(&a), fnv1a64(&b));
+        assert_eq!(fnv1a64(b""), 0xCBF2_9CE4_8422_2325);
+        assert_eq!(fnv1a64(b"a"), 0xAF63_DC4C_8601_EC8C);
+    }
+
+    #[test]
+    fn tr_base_sections_have_valid_crc() {
+        for (name, s, table_id) in [
+            ("CAT", cat_section(), 0x01),
+            ("NIT", nit_section(), 0x40),
+            ("BAT", bat_section(), 0x4A),
+            ("EIT", eit_pf_sections().remove(0), 0x4E),
+            ("EIT suivant", eit_pf_sections().remove(1), 0x4E),
+            ("TOT", tot_section(3), 0x73),
+        ] {
+            assert_eq!(s[0], table_id, "{name}");
+            let length = usize::from(s[1] & 0x0F) << 8 | usize::from(s[2]);
+            assert_eq!(s.len(), 3 + length, "{name}");
+            assert_eq!(ma_ts::crc32_mpeg2(&s), 0, "{name} : CRC");
+            assert!(s.len() <= 183, "{name} : tient dans un paquet");
+            // Tables DVB : `reserved_future_use` à 1 après `section_syntax_indicator`.
+            let dvb = table_id >= 0x40;
+            assert_eq!(s[1] & 0x40 != 0, dvb, "{name} : octet 1 {:#04x}", s[1]);
+        }
+        // TOT et TDT : sections courtes (section_syntax_indicator = 0) ; la TDT n'a pas de CRC.
+        assert_eq!(tot_section(0)[1] & 0x80, 0);
+        let tdt = tdt_section(0);
+        assert_eq!((tdt[0], tdt[1] & 0x80, tdt.len()), (0x70, 0, 8));
+        // Heure UTC : MJD du 13/11/2026 puis 12:00:05 en BCD, 5 s après l'origine.
+        assert_eq!(&tdt_section(5)[3..], &[0xEF, 0xAD, 0x12, 0x00, 0x05]);
+        // Le PAT de la base annonce les deux programmes de FFmpeg.
+        let si = tr_base_si_packets(53_300, 4_000_000);
+        let pids: std::collections::BTreeSet<u16> = si.iter().map(|(_, p)| pid_of(p)).collect();
+        assert_eq!(
+            pids.into_iter().collect::<Vec<_>>(),
+            vec![0x0001, 0x0010, 0x0011, 0x0012, 0x0014]
+        );
+        // TDT au paquet 1 001, TOT au 1 002 (synchro perdue de tr_sync).
+        let tdt_tot: Vec<usize> = si
+            .iter()
+            .filter(|(_, p)| pid_of(p) == 0x0014)
+            .map(|x| x.0)
+            .take(2)
+            .collect();
+        assert_eq!(tdt_tot, vec![1_001, 1_001]);
+        // Cadences : CAT toutes les 0,5 s, TOT et TDT toutes les 5 s, sur 20 s.
+        let count = |pid: u16| si.iter().filter(|(_, p)| pid_of(p) == pid).count();
+        assert_eq!(count(0x0001), 40);
+        assert_eq!(count(0x0014), 8);
     }
 
     #[test]
