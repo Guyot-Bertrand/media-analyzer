@@ -247,6 +247,237 @@ pub fn tsduck_analyze(path: &Path) -> Value {
     serde_json::from_slice(&out.stdout).expect("sortie JSON de tsanalyze invalide")
 }
 
+/// Événement d'un plugin `TSDuck` : paquet (rang dans le fichier, à partir de 0), PID, valeur
+/// (paquets manquants pour `continuity`, gigue en ns pour `pcrverify`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TsduckEvent {
+    pub packet: u64,
+    pub pid: u16,
+    pub value: Option<i64>,
+}
+
+/// PCR ou PTS relevé par `pcrextract` : paquet, PID, valeur (PCR en ticks de 27 MHz, PTS en
+/// 90 kHz).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TsduckPcr {
+    pub packet: u64,
+    pub pid: u16,
+    pub pcr: Option<u64>,
+    pub pts: Option<u64>,
+}
+
+const TSDUCK_ABSENT: &str = "TSDuck absent : voir BUILD.md §4";
+
+/// `tsp -I file <path> <plugins…> -O drop` ; renvoie la sortie d'erreur (journal des plugins).
+fn tsp(path: &Path, plugins: &[&str]) -> String {
+    let out = run_checked(
+        Command::new("tsp")
+            .args(["-I", "file"])
+            .arg(path)
+            .args(plugins)
+            .args(["-O", "drop"]),
+        TSDUCK_ABSENT,
+        path,
+    );
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// Discontinuités de compteur relevées par `tsp -P continuity` (une par paquet signalé, au paquet
+/// qui révèle le défaut ; `value` = paquets manquants annoncés).
+///
+/// # Panics
+/// Si `TSDuck` est absent (« `TSDuck` absent : voir BUILD.md §4 ») ou échoue.
+#[must_use]
+pub fn tsduck_continuity(path: &Path) -> Vec<TsduckEvent> {
+    tsp(path, &["-P", "continuity", "--json-line"])
+        .lines()
+        .filter_map(|l| l.split_once("continuity: ").map(|x| x.1))
+        .filter_map(|j| serde_json::from_str::<Value>(j).ok())
+        .map(|v| TsduckEvent {
+            packet: v["index"].as_u64().expect("continuity : index absent"),
+            pid: u16::try_from(v["pid"].as_u64().expect("continuity : PID absent"))
+                .expect("continuity : PID hors plage"),
+            value: v["packets"].as_i64(),
+        })
+        .collect()
+}
+
+/// PCR et PTS de chaque PID, dans l'ordre du fichier (`tsp -P pcrextract --csv`).
+///
+/// # Panics
+/// Si `TSDuck` est absent ou échoue, ou si une ligne CSV est inattendue.
+#[must_use]
+pub fn tsduck_pcrextract(path: &Path) -> Vec<TsduckPcr> {
+    // Le CSV va sur la sortie d'erreur ; les lignes de journal de tsp n'ont pas 8 champs numériques.
+    tsp(
+        path,
+        &["-P", "pcrextract", "--csv", "--noheader", "--pcr", "--pts"],
+    )
+    .lines()
+    .filter_map(|l| {
+        let c: Vec<&str> = l.split(',').collect();
+        if c.len() < 6 {
+            return None;
+        }
+        let pid = c[0].parse::<u16>().ok()?;
+        let packet = c[1].parse::<u64>().ok()?;
+        let value = c[5].parse::<u64>().ok()?;
+        let (pcr, pts) = match c[3] {
+            "PCR" => (Some(value), None),
+            "PTS" => (None, Some(value)),
+            _ => return None,
+        };
+        Some(TsduckPcr {
+            packet,
+            pid,
+            pcr,
+            pts,
+        })
+    })
+    .collect()
+}
+
+/// Débit du multiplex (bit/s) : médiane des débits des intervalles entre PCR consécutifs d'un même
+/// PID (0 < ΔPCR ≤ 100 ms). Contrairement à l'estimation de `tsanalyze`, un PCR qui saute (fichier
+/// `tr_pcr`) ne la fausse pas.
+fn median_bitrate(pcrs: &[TsduckPcr]) -> u64 {
+    let mut last: std::collections::HashMap<u16, (u64, u64)> = std::collections::HashMap::new();
+    let mut rates: Vec<u128> = Vec::new();
+    for r in pcrs {
+        let Some(pcr) = r.pcr else { continue };
+        if let Some((p0, v0)) = last.insert(r.pid, (r.packet, pcr))
+            && pcr > v0
+            && pcr - v0 <= 2_700_000
+            && r.packet > p0
+        {
+            let (bits, ticks) = (u128::from(r.packet - p0) * 188 * 8, u128::from(pcr - v0));
+            rates.push((bits * 27_000_000 + ticks / 2) / ticks);
+        }
+    }
+    assert!(
+        !rates.is_empty(),
+        "pcrverify : aucun intervalle de PCR exploitable"
+    );
+    rates.sort_unstable();
+    u64::try_from(rates[rates.len() / 2]).expect("débit hors plage")
+}
+
+/// PCR dont la gigue dépasse `max_ns` d'après `tsp -P pcrverify` (chaque PCR comparé au précédent
+/// du même PID, au débit du multiplex : médiane des intervalles de PCR) ; `value` = gigue signée
+/// en ns.
+///
+/// `pcrverify` ne donne pas le numéro du paquet : chaque PCR signalé est rapproché, dans l'ordre,
+/// du PCR de `pcrextract` dont la gigue recalculée est la même (à 1 tick près).
+///
+/// # Panics
+/// Si `TSDuck` est absent ou échoue, ou si un PCR signalé n'a pas de correspondant.
+#[must_use]
+pub fn tsduck_pcrverify(path: &Path, max_ns: u32) -> Vec<TsduckEvent> {
+    let pcrs = tsduck_pcrextract(path);
+    let bitrate = median_bitrate(&pcrs);
+    let max_ticks = u64::from(max_ns) * 27 / 1000;
+    let log = tsp(
+        path,
+        &[
+            "-P",
+            "pcrverify",
+            "--absolute",
+            "--bitrate",
+            &bitrate.to_string(),
+            "--jitter-max",
+            &max_ticks.to_string(),
+        ],
+    );
+    let reported: Vec<(u16, i64)> = log
+        .lines()
+        .filter_map(|l| {
+            let rest = l.split_once("pcrverify: PID ")?.1;
+            let pid = u16::from_str_radix(rest.get(2..6)?, 16).ok()?;
+            let jitter = rest
+                .split_once("PCR jitter: ")?
+                .1
+                .split_whitespace()
+                .next()?;
+            Some((pid, jitter.replace(',', "").parse().ok()?))
+        })
+        .collect();
+    // Gigue recalculée de chaque PCR (sauf le premier de son PID) : (PID, paquet, gigue).
+    let mut last: std::collections::HashMap<u16, (u64, u64)> = std::collections::HashMap::new();
+    let mut computed = Vec::new();
+    for r in &pcrs {
+        let Some(pcr) = r.pcr else { continue };
+        if let Some((p0, v0)) = last.insert(r.pid, (r.packet, pcr)) {
+            let expected = i128::from(r.packet - p0) * 188 * 8 * 27_000_000 / i128::from(bitrate);
+            let jitter = i128::from(pcr) - i128::from(v0) - expected;
+            computed.push((r.pid, r.packet, jitter));
+        }
+    }
+    let mut cursor = 0;
+    reported
+        .into_iter()
+        .map(|(pid, jitter)| {
+            let k = computed[cursor..]
+                .iter()
+                .position(|c| c.0 == pid && (c.2 - i128::from(jitter)).abs() <= 1)
+                .unwrap_or_else(|| {
+                    panic!("pcrverify : gigue {jitter} sur {pid:#x} sans PCR correspondant")
+                });
+            let packet = computed[cursor + k].1;
+            cursor += k + 1;
+            TsduckEvent {
+                packet,
+                pid,
+                value: Some((jitter * 1000 + jitter.signum() * 13) / 27),
+            }
+        })
+        .collect()
+}
+
+/// Débit (`tsanalyze --json`, paquets TEI exclus) et nombre de paquets TEI de chaque PID
+/// (`tsp -P filter --valid --negate -P count`, qui compte aussi les paquets à octet de synchro
+/// faux).
+///
+/// # Panics
+/// Si `TSDuck` est absent ou échoue, ou si sa sortie est inattendue.
+#[must_use]
+pub fn tsduck_pid_stats(path: &Path) -> Vec<(u16, u64, u64)> {
+    let json = tsduck_analyze(path);
+    let invalid: Vec<(u16, u64)> = tsp(
+        path,
+        &[
+            "-P",
+            "filter",
+            "--valid",
+            "--negate",
+            "-P",
+            "count",
+            "--summary",
+        ],
+    )
+    .lines()
+    .filter_map(|l| {
+        let rest = l.split_once("count: PID")?.1;
+        let (pid, n) = rest.split_once("):")?;
+        let pid = pid.split_once("(0x")?.1;
+        Some((
+            u16::from_str_radix(pid, 16).ok()?,
+            n.split_whitespace().next()?.replace(',', "").parse().ok()?,
+        ))
+    })
+    .collect();
+    json["pids"]
+        .as_array()
+        .expect("tsanalyze : « pids » absent")
+        .iter()
+        .map(|p| {
+            let pid = u16::try_from(p["id"].as_u64().expect("tsanalyze : id absent"))
+                .expect("tsanalyze : PID hors plage");
+            let tei = invalid.iter().find(|x| x.0 == pid).map_or(0, |x| x.1);
+            (pid, p["bitrate"].as_u64().unwrap_or(0), tei)
+        })
+        .collect()
+}
+
 /// Racine du dépôt (deux niveaux au-dessus de la crate).
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -394,6 +625,92 @@ mod tests {
     fn tsduck_reports_the_video_service() {
         let v = tsduck_analyze(&corpus_file("h264_720p_closed"));
         assert!(v["pids"].as_array().is_some_and(|p| !p.is_empty()), "{v}");
+    }
+
+    #[test]
+    fn tsduck_continuity_finds_a_removed_packet() {
+        let entry = crate::manifest("tr_cc");
+        let events = tsduck_continuity(&corpus_file("tr_cc"));
+        // Le premier attendu 1.4 du manifeste suit le paquet retiré : TSDuck le voit au même
+        // paquet, sur le même PID, avec un paquet manquant.
+        let first = entry
+            .expect()
+            .iter()
+            .find(|x| x.ind == "1.4")
+            .expect("tr_cc : aucun 1.4 attendu");
+        let found = events
+            .iter()
+            .find(|e| e.packet == first.packet)
+            .unwrap_or_else(|| panic!("TSDuck : rien au paquet {} ({events:?})", first.packet));
+        assert_eq!(Some(found.pid), first.pid);
+        assert_eq!(found.value, Some(1));
+        assert_eq!(tsduck_continuity(&corpus_file("ts_tr")), vec![]);
+    }
+
+    #[test]
+    fn tsduck_pcrextract_lists_pcrs() {
+        let rows = tsduck_pcrextract(&corpus_file("ts_tr"));
+        let pcrs = |pid: u16| {
+            rows.iter()
+                .filter(|r| r.pid == pid && r.pcr.is_some())
+                .count()
+        };
+        // 20 s, PCR toutes les 30 ms au plus sur chaque PID de PCR.
+        assert!(pcrs(0x100) >= 600, "{}", pcrs(0x100));
+        assert!(pcrs(0x201) >= 600, "{}", pcrs(0x201));
+        let pts = rows
+            .iter()
+            .filter(|r| r.pid == 0x101 && r.pts.is_some())
+            .count();
+        assert!(pts >= 800, "{pts}");
+        assert!(rows.iter().all(|r| r.pcr.is_some() != r.pts.is_some()));
+        assert!(rows.windows(2).all(|w| w[0].packet <= w[1].packet));
+    }
+
+    #[test]
+    fn tsduck_pcrverify_reports_the_shifted_pcr() {
+        let entry = crate::manifest("tr_pcr");
+        let accuracy = entry
+            .expect()
+            .iter()
+            .find(|x| x.ind == "2.4")
+            .expect("tr_pcr : 2.4 attendu");
+        let events = tsduck_pcrverify(&corpus_file("tr_pcr"), 500);
+        // pcrverify compare chaque PCR au précédent du PID : +593 ns sur le PCR décalé.
+        let e = events
+            .iter()
+            .find(|e| e.packet == accuracy.packet)
+            .unwrap_or_else(|| {
+                panic!(
+                    "pcrverify : rien au paquet {} ({events:?})",
+                    accuracy.packet
+                )
+            });
+        assert_eq!(e.pid, 0x100);
+        assert!((580..=600).contains(&e.value.unwrap()), "{e:?}");
+        assert_eq!(tsduck_pcrverify(&corpus_file("ts_tr"), 500), vec![]);
+    }
+
+    #[test]
+    fn tsduck_pid_stats_of_cbr25() {
+        let entry = crate::manifest("ts_cbr25");
+        let stats = tsduck_pid_stats(&corpus_file("ts_cbr25"));
+        let mux: u64 = stats.iter().map(|s| s.1).sum();
+        let want = entry.muxrate().unwrap();
+        assert!(mux.abs_diff(want) * 100 <= want, "multiplex {mux} b/s");
+        let video = stats.iter().find(|s| s.0 == 0x100).unwrap();
+        let bps = entry.expected_bps(0x100).unwrap();
+        assert!(video.1.abs_diff(bps) * 100 <= bps, "{video:?} contre {bps}");
+        assert!(stats.iter().all(|s| s.2 == 0), "aucun TEI");
+        // TEI comptés par PID (tr_tei : un paquet sur chacun des quatre PID).
+        let tei = tsduck_pid_stats(&corpus_file("tr_tei"));
+        for pid in [0x100, 0x101, 0x0000, 0x201] {
+            assert_eq!(
+                tei.iter().find(|s| s.0 == pid).map(|s| s.2),
+                Some(1),
+                "{pid:#x}"
+            );
+        }
     }
 
     #[test]
