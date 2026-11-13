@@ -440,8 +440,12 @@ fn indexing_error_fails_the_run() {
         assert!(!log.publishes.is_empty(), "préfixe publié au mieux");
     }
 
-    // Annulation : l'observateur la demande lui-même à mi-chemin.
-    let src: Arc<dyn ReadAt> = Arc::new(MemSource::new(data));
+    // Annulation : l'observateur la demande lui-même à mi-chemin ; la source bridée (8 Mio/s,
+    // blocs de 64 Kio) laisse toujours le temps au relais d'annuler avant la fin.
+    let src: Arc<dyn ReadAt> = Arc::new(Throttled {
+        inner: MemSource::new(data),
+        bytes_per_s: 8 << 20,
+    });
     let out = Arc::new(TsIndex::for_test(format, src.len()));
     let (mut rec, log) = Recorder::new();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -457,7 +461,10 @@ fn indexing_error_fails_the_run() {
         src,
         start,
         Arc::clone(&out),
-        IndexOptions::default(),
+        IndexOptions {
+            chunk_size: 64 << 10,
+            ..IndexOptions::default()
+        },
         Box::new(VecSink::default()),
         vec![Box::new(rec)],
     );
@@ -469,16 +476,115 @@ fn indexing_error_fails_the_run() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let r = handle.join();
+    assert!(matches!(r, Err(IndexError::Cancelled)), "{r:?}");
     let log = lock(&log);
-    match r {
-        Err(IndexError::Cancelled) => {
-            assert_eq!(log.abort, Some(RunStatus::Cancelled));
-            assert!(log.finish.is_none());
-        }
-        // Machine assez rapide pour finir avant le relais : passe complète.
-        Ok(()) => assert!(log.finish.is_some() && log.abort.is_none()),
-        Err(e) => panic!("{e:?}"),
+    assert_eq!(log.abort, Some(RunStatus::Cancelled));
+    assert!(log.finish.is_none());
+}
+
+/// Observateur qui échoue à sa 1re publication.
+struct Failing {
+    log: Shared,
+}
+
+impl PacketObserver for Failing {
+    fn event(&mut self, ev: &ScanEvent<'_>, arrival: Option<i64>) {
+        lock(&self.log).events.push(seen(ev, arrival));
     }
+
+    fn publish(&mut self, _: &TsIndex, done: u64) -> Result<(), StoreError> {
+        lock(&self.log).publishes.push((Instant::now(), done));
+        Err(StoreError::Discarded)
+    }
+
+    fn finish(&mut self, _: &TsIndex, end: u64) -> Result<(), StoreError> {
+        lock(&self.log).finish = Some((Instant::now(), end));
+        Ok(())
+    }
+
+    fn abort(&mut self, status: RunStatus) {
+        lock(&self.log).abort = Some(status);
+    }
+}
+
+/// L'échec d'un observateur l'isole (`abort(Failed)`, plus aucun appel) sans arrêter
+/// l'indexation : l'index est complet et les autres observateurs vont jusqu'à `finish`.
+#[test]
+fn failing_observer_is_isolated() {
+    let (data, format, start) = load("h264_720p_closed");
+    let failing = Shared::default();
+    let (rec, log) = Recorder::new();
+    let opts = IndexOptions {
+        publish_every: Duration::ZERO,
+        ..IndexOptions::default()
+    };
+    let (index, r, _) = index_observed(
+        mem(data),
+        format,
+        start,
+        opts,
+        vec![
+            Box::new(Failing {
+                log: Arc::clone(&failing),
+            }),
+            Box::new(rec),
+        ],
+    );
+    r.unwrap();
+    assert!(index.progress().complete);
+    let (failing, log) = (lock(&failing), lock(&log));
+    assert_eq!(failing.abort, Some(RunStatus::Failed));
+    assert!(failing.finish.is_none());
+    assert_eq!(failing.publishes.len(), 1, "plus rien après l'échec");
+    assert!(failing.events.len() < log.events.len());
+    assert!(log.finish.is_some());
+    assert_eq!(log.abort, None);
+    assert!(log.publishes.len() > 1);
+}
+
+/// Observateur qui panique au 100e créneau.
+struct Panicking;
+
+impl PacketObserver for Panicking {
+    fn event(&mut self, ev: &ScanEvent<'_>, _: Option<i64>) {
+        if let ScanEvent::Packet(p) = ev {
+            assert!(p.index < 100, "panique voulue du test");
+        }
+    }
+
+    fn publish(&mut self, _: &TsIndex, _: u64) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn finish(&mut self, _: &TsIndex, _: u64) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn abort(&mut self, _: RunStatus) {}
+}
+
+/// Panique du fil d'indexation : les observateurs encore ouverts reçoivent `abort(Failed)`.
+#[test]
+fn panicking_observer_fails_the_run() {
+    let (data, format, start) = load("ts_ref");
+    let (rec, log) = Recorder::new();
+    let (_, r, _) = index_observed(
+        mem(data),
+        format,
+        start,
+        IndexOptions::default(),
+        vec![Box::new(rec), Box::new(Panicking)],
+    );
+    assert!(
+        matches!(
+            r,
+            Err(IndexError::Io(IoError::InvalidData("ma-index-panic")))
+        ),
+        "{r:?}"
+    );
+    let log = lock(&log);
+    assert_eq!(log.abort, Some(RunStatus::Failed));
+    assert!(log.finish.is_none());
 }
 
 // ------------------------------------------------------------------ passe d'observation seule
@@ -528,8 +634,12 @@ fn observe_honours_cancel() {
     let log = lock(&log);
     assert_eq!(log.abort, Some(RunStatus::Cancelled));
     assert!(log.finish.is_none());
+    // Annulation vue au plus `PUBLISH_CHECK_PACKETS` créneaux après la demande.
     let last = log.events.last().unwrap().offset;
-    assert!(last < data.len() as u64, "arrêtée avant la fin");
+    assert!(
+        last <= half + (PUBLISH_CHECK_PACKETS + 2) * 188,
+        "{last} pour une annulation à {half}"
+    );
 }
 
 /// `observe` exige un index complet.
@@ -635,20 +745,13 @@ fn frame_at_is_the_last_started_frame() {
     );
 }
 
-/// Pendant l'indexation (validation en base retardée), `Pending` au-delà de la dernière image
-/// publiée, et avant que la vidéo du programme soit connue (C11) ; `Frame` une fois tout publié.
+/// Pendant l'indexation, `Pending` au-delà de la dernière image publiée ; `Frame` une fois tout
+/// publié. Déterministe : contrôlé depuis chaque `publish` d'un observateur, la publication étant
+/// testée tous les `PUBLISH_CHECK_PACKETS` créneaux (`publish_every` nul).
 #[test]
 fn frame_at_is_pending_until_published() {
-    let path = corpus_file("h264_720p_closed");
-    let (file, format, start) = probe(&path).unwrap();
-    let store = Arc::new(Workspace::temporary().unwrap())
-        .create_store(StoreOptions {
-            commit_delay: Duration::from_millis(200),
-            ..StoreOptions::default()
-        })
-        .unwrap();
+    let (data, format, start) = load("h264_720p_closed");
     let (mut rec, log) = Recorder::new();
-    let first: Arc<Mutex<Option<FrameLookup>>> = Arc::default();
     rec.on_publish = Some(Box::new(move |index, notes| {
         let Some(pid) = index.reference_video(1) else {
             return;
@@ -669,33 +772,23 @@ fn frame_at_is_pending_until_published() {
         }
         notes.push(format!("ok {last}"));
     }));
-    let f = Arc::clone(&first);
-    let early: Arc<Mutex<Option<Arc<TsIndex>>>> = Arc::default();
-    let e = Arc::clone(&early);
-    rec.on_event = Some(Box::new(move |_| {
-        // Premier événement (PAT seule, PMT pas encore vue) : vidéo du programme inconnue.
-        let mut f = f.lock().unwrap();
-        if f.is_none()
-            && let Some(index) = e.lock().unwrap().as_ref()
-        {
-            *f = Some(index.frame_at(1, 0, false).unwrap());
-        }
-    }));
-    let mut file = TsFile::start_observed(file, format, start, store, vec![Box::new(rec)]);
-    *early.lock().unwrap() = Some(Arc::clone(file.index()));
-    file.join().unwrap();
-    let index = file.index();
+    let opts = IndexOptions {
+        publish_every: Duration::ZERO,
+        ..IndexOptions::default()
+    };
+    let (index, r, _) = index_observed(mem(data), format, start, opts, vec![Box::new(rec)]);
+    r.unwrap();
     assert!(index.progress().complete);
     let log = lock(&log);
     let checked: Vec<&String> = log.notes.iter().filter(|n| n.starts_with("ok")).collect();
-    assert!(!checked.is_empty(), "aucune publication vérifiée");
+    assert!(checked.len() >= 2, "{:?}", log.notes);
     assert!(
         log.notes.iter().all(|n| n.starts_with("ok")),
         "{:?}",
         log.notes
     );
     let pid = index.reference_video(1).unwrap();
-    let s = starts(index, pid);
+    let s = starts(&index, pid);
     for n in checked {
         let last: u64 = n[3..].parse().unwrap();
         assert_eq!(index.frame_at(1, last, true).unwrap(), expected(&s, last));
@@ -709,9 +802,45 @@ fn frame_at_is_pending_until_published() {
     assert_eq!(empty.frame_at(1, 0, false).unwrap(), FrameLookup::Pending);
     assert_eq!(empty.frame_at(1, 0, true).unwrap(), FrameLookup::NoVideo);
     assert_eq!(empty.first_program(), None);
-    if let Some(r) = *first.lock().unwrap() {
-        assert_eq!(r, FrameLookup::Pending);
+}
+
+/// C11 : PMT vue qui déclare une vidéo analysée, pas (encore) référencée ⇒ `Pending`, jamais
+/// `NoVideo` avant la fin. Flux synthétique : la PMT v1 change le codec du PID vidéo (H.264 puis
+/// HEVC), que l'index n'indexe donc plus ; la vidéo déclarée reste sans référence.
+#[test]
+fn frame_at_is_pending_while_declared_video_is_unreferenced() {
+    let mut data = Vec::new();
+    for p in psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0) {
+        data.extend_from_slice(&p);
     }
+    for p in psi_packets(0x1000, &pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[])]), 0) {
+        data.extend_from_slice(&p);
+    }
+    for p in psi_packets(0x1000, &pmt(1, 1, 0x100, &[], &[(0x24, 0x100, &[])]), 1) {
+        data.extend_from_slice(&p);
+    }
+    for k in 0..3 * PUBLISH_CHECK_PACKETS {
+        data.extend_from_slice(&packet(0x1FFF, false, k as u8, None, &[]));
+    }
+    let (mut rec, log) = Recorder::new();
+    rec.on_publish = Some(Box::new(|index, notes| {
+        notes.push(format!("{:?}", index.frame_at(1, 0, false).unwrap()));
+    }));
+    let opts = IndexOptions {
+        publish_every: Duration::ZERO,
+        ..IndexOptions::default()
+    };
+    let (index, r, _) =
+        index_observed(mem(data), PacketFormat::Ts188, 0, opts, vec![Box::new(rec)]);
+    r.unwrap();
+    let program = index.structure().programs[0].clone();
+    assert!(program.streams.iter().any(|e| e.analysed), "{program:?}");
+    assert_eq!(index.reference_video(1), None);
+    let log = lock(&log);
+    assert!(log.notes.len() >= 2, "{:?}", log.notes);
+    assert!(log.notes.iter().all(|n| n == "Pending"), "{:?}", log.notes);
+    assert_eq!(index.frame_at(1, 0, false).unwrap(), FrameLookup::Pending);
+    assert_eq!(index.frame_at(1, 0, true).unwrap(), FrameLookup::NoVideo);
 }
 
 /// Programme radio (PMT sans vidéo) : `NoVideo`, dès que la PMT est connue.

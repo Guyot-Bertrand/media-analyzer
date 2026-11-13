@@ -127,6 +127,20 @@ fn remove_files(path: &Path) -> usize {
     failures
 }
 
+/// Détail validé d'une image, lu sur la connexion `conn` (navigation ou requêtes).
+fn frame_row_on(
+    conn: &Mutex<Option<Connection>>,
+    track: u16,
+    idx: u32,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    use rusqlite::OptionalExtension;
+    read(conn, |c| {
+        c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
+            .query_row(rusqlite::params![track, idx], |r| r.get(0))
+            .optional()
+    })
+}
+
 /// Connexions d'une base neuve : écrivain (schéma créé), navigation, requêtes.
 fn open_connections(
     path: &Path,
@@ -489,12 +503,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn frame_row(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
-        use rusqlite::OptionalExtension;
-        read(&self.nav, |c| {
-            c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
-                .query_row(rusqlite::params![track, idx], |r| r.get(0))
-                .optional()
-        })
+        frame_row_on(&self.nav, track, idx)
     }
 
     /// Comme [`Store::frame_row`], sur la connexion « requêtes » : lectures des analyses
@@ -503,12 +512,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn frame_row_query(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
-        use rusqlite::OptionalExtension;
-        read(&self.query, |c| {
-            c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
-                .query_row(rusqlite::params![track, idx], |r| r.get(0))
-                .optional()
-        })
+        frame_row_on(&self.query, track, idx)
     }
 
     /// PCR du PID `pid` d'offset dans `[from_offset, to_offset]`, par offset croissant.

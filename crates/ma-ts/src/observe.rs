@@ -3,7 +3,8 @@
 //! ([`ArrivalClock`]), dans la passe d'indexation ([`crate::spawn_index_observed`],
 //! [`crate::TsFile::start_observed`]) ou dans une passe d'observation seule ([`observe`],
 //! réanalyse sur un index complet). Les deux passes appellent le **même** code d'observation
-//! (`Observers`) : horloge mise à jour par chaque PCR, puis chaque observateur dans l'ordre.
+//! (`Observers`) : horloge mise à jour par chaque PCR, puis chaque observateur dans l'ordre ; et
+//! la même cadence de contrôle (`Checks`).
 //!
 //! # Contrat d'une passe
 //!
@@ -13,13 +14,16 @@
 //!   (`IndexOptions`) ; le test a lieu à chaque bloc lu et tous les [`PUBLISH_CHECK_PACKETS`]
 //!   créneaux.
 //! - `finish` : fin de passe allée au bout, tout l'index publié ; rien d'autre ensuite.
-//! - `abort` (C10) : passe interrompue (annulation, lecture, base, contrôle de fin, ou échec d'un
-//!   observateur) ; rien d'autre ensuite. Sur une annulation ou une erreur de lecture, un dernier
-//!   `publish` (au mieux, erreurs ignorées) le précède, comme la publication au mieux de
-//!   l'indexeur.
+//! - `abort` (C10) : passe interrompue (annulation, lecture, base, contrôle de fin, panique du
+//!   fil, fil qui n'a pas pu démarrer), ou échec de l'observateur lui-même ; rien d'autre
+//!   ensuite. Sur une annulation ou une erreur de lecture, un dernier `publish` (au mieux) le
+//!   précède, comme la publication au mieux de l'indexeur.
+//! - **Isolement** : l'erreur d'un observateur (`publish`, `finish`) ne touche que lui : il reçoit
+//!   `abort(Failed)` et plus rien ensuite ; l'indexation et les autres observateurs continuent
+//!   (la navigation passe avant l'analyse).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ma_core::{Message, MessageSink};
 use ma_io::{IoError, ReadAt};
@@ -43,7 +47,7 @@ pub enum FrameLookup {
     Frame(u32),
     /// Position antérieure au début de la 1re image.
     BeforeFirst,
-    /// Programme sans vidéo de référence (PMT connue sans vidéo indexée, ou tout publié).
+    /// Programme sans vidéo de référence : PMT connue sans flux vidéo analysé, ou tout publié.
     NoVideo,
     /// Pas encore décidable : vidéo du programme pas encore connue, ou aucune image publiée ne
     /// commence après la position.
@@ -51,6 +55,11 @@ pub enum FrameLookup {
 }
 
 /// Observateur d'une passe sur les paquets (voir la documentation du module).
+///
+/// Contrat d'erreur : une erreur rendue par `publish` ou `finish` **isole** l'observateur (il
+/// reçoit aussitôt `abort(Failed)`, puis plus aucun appel) sans arrêter la passe : l'index est
+/// publié jusqu'au bout et les autres observateurs continuent. `abort` ne doit pas paniquer (il
+/// peut être appelé pendant le déroulement d'une panique du fil).
 pub trait PacketObserver: Send {
     /// Chaque événement du scanner, après son traitement par l'indexeur ; `arrival` de l'horloge
     /// de la passe.
@@ -59,17 +68,17 @@ pub trait PacketObserver: Send {
     /// Après chaque publication de l'index (au moins toutes les `publish_every`).
     ///
     /// # Errors
-    /// Celles de la base : elles arrêtent la passe (`IndexError::Store`).
+    /// Celles de la base : l'observateur est isolé (`abort(Failed)`), la passe continue.
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError>;
 
     /// Fin de passe allée au bout, tout l'index publié.
     ///
     /// # Errors
-    /// Celles de la base : elles arrêtent la passe (`IndexError::Store`).
+    /// Celles de la base : l'observateur reçoit `abort(Failed)`, la passe se termine normalement.
     fn finish(&mut self, index: &TsIndex, end: u64) -> Result<(), StoreError>;
 
-    /// Passe interrompue (C10) : `Cancelled` sur une annulation, `Failed` sinon. L'observateur
-    /// écrit ses résultats partiels et clôt son analyse.
+    /// Passe interrompue ou observateur en échec (C10) : `Cancelled` sur une annulation, `Failed`
+    /// sinon. L'observateur écrit ses résultats partiels et clôt son analyse.
     fn abort(&mut self, status: RunStatus);
 }
 
@@ -91,19 +100,22 @@ pub(crate) fn status_of(e: &IndexError) -> RunStatus {
 }
 
 /// Observateurs d'une passe et leur horloge : seul code d'observation, commun aux deux passes.
+///
+/// Chaque observateur est « ouvert » jusqu'à son `finish`, son `abort` ou son échec. Au `Drop`,
+/// un observateur encore ouvert (panique du fil, sortie imprévue) reçoit `abort(Failed)`.
 pub(crate) struct Observers<'a> {
     list: &'a mut [Box<dyn PacketObserver>],
     clock: ArrivalClock,
-    /// `finish` ou `abort` déjà appelé.
-    ended: bool,
+    open: Vec<bool>,
 }
 
 impl<'a> Observers<'a> {
     pub(crate) fn new(list: &'a mut [Box<dyn PacketObserver>]) -> Self {
+        let open = vec![true; list.len()];
         Observers {
             list,
             clock: ArrivalClock::new(),
-            ended: false,
+            open,
         }
     }
 
@@ -111,7 +123,7 @@ impl<'a> Observers<'a> {
         self.list.is_empty()
     }
 
-    /// Un événement : l'horloge prend le PCR du paquet, puis chaque observateur reçoit
+    /// Un événement : l'horloge prend le PCR du paquet, puis chaque observateur ouvert reçoit
     /// l'événement et son arrivée. Sans observateur, rien n'est calculé.
     pub(crate) fn event(&mut self, ev: &ScanEvent<'_>) {
         if self.list.is_empty() {
@@ -125,40 +137,114 @@ impl<'a> Observers<'a> {
                 .see(p.packet.header.pid, p.offset, pcr, af.discontinuity);
         }
         let arrival = self.clock.arrival(event_offset(ev));
-        for o in self.list.iter_mut() {
-            o.event(ev, arrival);
-        }
-    }
-
-    pub(crate) fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
-        for o in self.list.iter_mut() {
-            o.publish(index, done)?;
-        }
-        Ok(())
-    }
-
-    /// Fin de passe ; sur l'échec d'un observateur, lui et les suivants reçoivent `abort(Failed)`.
-    pub(crate) fn finish(&mut self, index: &TsIndex, end: u64) -> Result<(), StoreError> {
-        self.ended = true;
-        for i in 0..self.list.len() {
-            if let Err(e) = self.list[i].finish(index, end) {
-                for o in &mut self.list[i..] {
-                    o.abort(RunStatus::Failed);
-                }
-                return Err(e);
+        for (o, open) in self.list.iter_mut().zip(&self.open) {
+            if *open {
+                o.event(ev, arrival);
             }
         }
-        Ok(())
     }
 
-    /// Passe interrompue : `abort` de chaque observateur, une seule fois, jamais après `finish`.
+    /// `publish` de chaque observateur ouvert ; un observateur en échec est isolé.
+    pub(crate) fn publish(&mut self, index: &TsIndex, done: u64) {
+        for (o, open) in self.list.iter_mut().zip(&mut self.open) {
+            if *open && o.publish(index, done).is_err() {
+                *open = false;
+                o.abort(RunStatus::Failed);
+            }
+        }
+    }
+
+    /// Fin de passe : `finish` de chaque observateur ouvert ; `abort(Failed)` pour celui qui
+    /// échoue.
+    pub(crate) fn finish(&mut self, index: &TsIndex, end: u64) {
+        for (o, open) in self.list.iter_mut().zip(&mut self.open) {
+            if std::mem::replace(open, false) && o.finish(index, end).is_err() {
+                o.abort(RunStatus::Failed);
+            }
+        }
+    }
+
+    /// Passe interrompue : `abort` de chaque observateur encore ouvert, une seule fois.
     pub(crate) fn abort(&mut self, status: RunStatus) {
-        if !self.ended {
-            self.ended = true;
-            for o in self.list.iter_mut() {
+        for (o, open) in self.list.iter_mut().zip(&mut self.open) {
+            if std::mem::replace(open, false) {
                 o.abort(status);
             }
         }
+    }
+}
+
+impl Drop for Observers<'_> {
+    fn drop(&mut self) {
+        self.abort(RunStatus::Failed);
+    }
+}
+
+/// Observateurs d'une passe pas encore commencée (fil `ma-index`) : s'ils sont lâchés sans avoir
+/// servi (le fil n'a pas pu démarrer), chacun reçoit `abort(Failed)`.
+pub(crate) struct PendingObservers(pub(crate) Vec<Box<dyn PacketObserver>>);
+
+impl PendingObservers {
+    /// Prend la liste pour la passe : ce garde n'en est plus responsable.
+    pub(crate) fn take(&mut self) -> Vec<Box<dyn PacketObserver>> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for PendingObservers {
+    fn drop(&mut self) {
+        for o in &mut self.0 {
+            o.abort(RunStatus::Failed);
+        }
+    }
+}
+
+/// Cadence de contrôle commune aux deux passes : test à chaque bloc de `chunk_size` octets et
+/// tous les [`PUBLISH_CHECK_PACKETS`] créneaux ; publication toutes les `publish_every`.
+pub(crate) struct Checks {
+    step: u64,
+    next_check: u64,
+    since_check: u64,
+    last_publish: Instant,
+    publish_every: Duration,
+}
+
+impl Checks {
+    pub(crate) fn new(start: u64, opts: &IndexOptions) -> Self {
+        Checks {
+            step: opts.chunk_size.max(1) as u64,
+            next_check: start,
+            since_check: 0,
+            last_publish: Instant::now(),
+            publish_every: opts.publish_every,
+        }
+    }
+
+    /// Un créneau de plus.
+    pub(crate) fn slot(&mut self) {
+        self.since_check += 1;
+    }
+
+    /// Vrai si les tests (base, annulation, publication) sont dus à la position `done`.
+    pub(crate) fn due(&mut self, done: u64) -> bool {
+        let block = done >= self.next_check;
+        if !block && self.since_check < PUBLISH_CHECK_PACKETS {
+            return false;
+        }
+        if block {
+            self.next_check = done + self.step;
+        }
+        self.since_check = 0;
+        true
+    }
+
+    /// Vrai si une publication est due (l'horloge repart alors).
+    pub(crate) fn publish_due(&mut self) -> bool {
+        if self.last_publish.elapsed() >= self.publish_every {
+            self.last_publish = Instant::now();
+            return true;
+        }
+        false
     }
 }
 
@@ -177,12 +263,13 @@ impl MessageSink for Discard {
 /// `opts.chunk_size` octets et tous les [`PUBLISH_CHECK_PACKETS`] créneaux, test de la base
 /// supprimée, de `cancel` et de l'horloge de publication (`publish` des observateurs et
 /// `progress(octets lus)` toutes les `opts.publish_every`) ; en fin de fichier, `finish` puis
-/// `progress(src.len())`. Les messages du scanner sont jetés (C33).
+/// `progress(src.len())`. Les messages du scanner sont jetés (C33). Un observateur en échec est
+/// isolé (voir [`PacketObserver`]) ; la passe continue.
 ///
 /// # Errors
 /// `Io(InvalidData("observe-incomplete-index"))` si l'index n'est pas complet ; `Cancelled` si
 /// `cancel` passe à vrai ; `Io` si la source échoue ou est tronquée ; `Store` si la base est
-/// supprimée ou si un observateur échoue. Sur toute erreur, chaque observateur reçoit `abort`.
+/// supprimée. Sur toute erreur, chaque observateur encore ouvert reçoit `abort`.
 pub fn observe(
     src: &dyn ReadAt,
     start: u64,
@@ -216,38 +303,30 @@ fn observe_pass(
     let format = index.format();
     let mut scanner = PacketScanner::new(&guarded, format, start, None).with_block(opts.chunk_size);
     let mut sink = Discard;
-    let step = opts.chunk_size.max(1) as u64;
-    let mut next_check = start;
-    let mut since_check = 0u64;
-    let mut last_publish = Instant::now();
+    let mut checks = Checks::new(start, opts);
     let mut done = start;
     // Arrêt sur annulation ou lecture : dernière publication au mieux, puis l'erreur.
     let halt = |obs: &mut Observers<'_>, progress: &mut dyn FnMut(u64), done: u64, e| {
-        let _ = obs.publish(index, done);
+        obs.publish(index, done);
         progress(done);
         e
     };
     loop {
-        if done >= next_check || since_check >= PUBLISH_CHECK_PACKETS {
-            if done >= next_check {
-                next_check = done + step;
-            }
-            since_check = 0;
+        if checks.due(done) {
             if index.store().is_discarded() {
                 return Err(IndexError::Store(StoreError::Discarded));
             }
             if cancel.load(Ordering::Relaxed) {
                 return Err(halt(obs, progress, done, IndexError::Cancelled));
             }
-            if last_publish.elapsed() >= opts.publish_every {
-                obs.publish(index, done)?;
+            if checks.publish_due() {
+                obs.publish(index, done);
                 progress(done);
-                last_publish = Instant::now();
             }
         }
         match scanner.next_event(&mut sink) {
             Ok(Some(ev)) => {
-                since_check += 1;
+                checks.slot();
                 if let ScanEvent::Packet(p) = &ev {
                     done = p.offset + format.tail() as u64;
                 }
@@ -260,7 +339,7 @@ fn observe_pass(
     if let Some(e) = guarded.take_failure() {
         return Err(halt(obs, progress, done, IndexError::Io(e)));
     }
-    obs.finish(index, src.len())?;
+    obs.finish(index, src.len());
     progress(src.len());
     Ok(())
 }
