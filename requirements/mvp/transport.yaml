@@ -43,12 +43,12 @@
   domain: F6
   lot: MVP
   acceptance:
-    - Un paquet supprimé sur le PID 0x0101 produit une erreur 1.4 « attendu n, reçu n+2 » à la position du paquet suivant.
+    - "Un paquet supprimé sur le PID 0x0101 produit une erreur 1.4 « attendu n+1, reçu n+2 » (n : compteur du dernier paquet reçu) à la position du paquet suivant."
     - Un paquet dupliqué une fois ne produit pas d'erreur ; dupliqué deux fois, il en produit une.
     - Un saut de compteur avec discontinuity_indicator = 1 ne produit pas d'erreur.
     - Les paquets sans charge utile (adaptation_field seul) n'incrémentent pas le compteur attendu.
   levels: [unit]
-  source: 01 §F6 ; maquette Report.dc.html (« attendu 7, reçu 9 »)
+  source: 01 §F6 ; maquette Report.dc.html (« attendu 7, reçu 9 ») ; exemple du critère corrigé en M3 (pre-flight C3)
   status: validated
 
 - id: TS.TR1.PMT.01
@@ -184,10 +184,10 @@
   domain: F6
   lot: MVP
   acceptance:
-    - Sur le TS de référence, 1.4 affiche LED erreur, 3 occurrences, et la première occurrence mène à l'image 6 670 ; 2.4 affiche LED avertissement et 1 occurrence.
+    - Sur le fichier tr_cc du corpus à défauts injectés, 1.4 affiche LED erreur, le nombre d'occurrences inscrit au manifeste, et la première occurrence mène à l'image courante du paquet inscrit au manifeste ; sur tr_pcr, 2.4 affiche LED avertissement et le nombre d'occurrences inscrit au manifeste.
     - Filtrer sur le PID 0x0100 masque les occurrences de 0x0101.
   levels: [ui, e2e]
-  source: 03 §4.6 ; maquette TransportView.dc.html
+  source: 03 §4.6 ; maquette TransportView.dc.html ; critère reformulé en M3 (spec M3 §7, §10)
   status: validated
 
 - id: TS.TR.PARTIAL.01
@@ -202,14 +202,16 @@
   status: validated
 
 - id: TS.ORACLE.01
-  title: Concordance avec TSDuck
-  description: Sur le corpus à défauts injectés, les erreurs TR 101 290 détectées concordent avec celles de TSDuck (outil de référence).
+  title: Défauts injectés trouvés à leur position, contre-vérification TSDuck
+  description: Sur le corpus à défauts injectés, chaque défaut est trouvé à sa position exacte, sans occurrence absente du manifeste ; TSDuck sert de contre-vérification pour les indicateurs où il a un équivalent.
   domain: F6
   lot: MVP
   acceptance:
-    - Pour chaque fichier du corpus, le nombre d'erreurs par indicateur égale celui de TSDuck, sauf écart justifié par la norme et consigné dans le manifeste du corpus.
+    - Pour chaque fichier du corpus à défauts injectés, chaque occurrence inscrite au manifeste (indicateur, PID, numéro de paquet, cause) est produite, et aucune occurrence absente du manifeste n'apparaît.
+    - Pour les indicateurs où TSDuck a un équivalent (1.4, 2.1, 2.3a, 2.3b, 2.4, 2.5, débits), les occurrences concordent avec TSDuck ; tout écart est justifié par la norme et consigné dans le manifeste du corpus.
+    - Sur les TS propres du corpus, aucune occurrence, sauf écart consigné dans le manifeste.
   levels: [unit]
-  source: 02 §9 (validation par les outils de référence)
+  source: 02 §9 (validation par les outils de référence) ; reformulée en M3 (spec M3 §10)
   status: validated
 
 - id: TS.BR.01
