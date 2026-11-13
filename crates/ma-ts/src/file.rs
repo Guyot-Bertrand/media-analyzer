@@ -22,6 +22,7 @@ use ma_io::{BlockCache, CacheConfig, FileSource, IoError, IoStats, ReadAt};
 use ma_store::Store;
 
 use crate::index::{IndexError, IndexHandle, IndexOptions, OwnedSink, TsIndex, spawn_index_then};
+use crate::observe::PacketObserver;
 use crate::packet::PacketFormat;
 use crate::scan::OpenError;
 use crate::source::TsAuSource;
@@ -149,7 +150,20 @@ impl TsFile {
     /// [`TsFile::abandon`].
     #[must_use]
     pub fn start(file: FileSource, format: PacketFormat, start: u64, store: Arc<Store>) -> TsFile {
-        Self::start_with(file, format, start, store, false)
+        Self::start_observed(file, format, start, store, Vec::new())
+    }
+
+    /// Comme [`TsFile::start`], avec des observateurs branchés dans la passe d'indexation (voir
+    /// [`crate::PacketObserver`]) : une seule lecture du fichier pour l'index et les analyses.
+    #[must_use]
+    pub fn start_observed(
+        file: FileSource,
+        format: PacketFormat,
+        start: u64,
+        store: Arc<Store>,
+        observers: Vec<Box<dyn PacketObserver>>,
+    ) -> TsFile {
+        Self::start_with(file, format, start, store, false, observers)
     }
 
     /// Comme [`TsFile::start`] sur une base créée en interne : supprimée avec le fichier et sa
@@ -160,7 +174,7 @@ impl TsFile {
         start: u64,
         store: Arc<Store>,
     ) -> TsFile {
-        Self::start_with(file, format, start, store, true)
+        Self::start_with(file, format, start, store, true, Vec::new())
     }
 
     fn start_with(
@@ -169,6 +183,7 @@ impl TsFile {
         start: u64,
         store: Arc<Store>,
         owned: bool,
+        observers: Vec<Box<dyn PacketObserver>>,
     ) -> TsFile {
         let cfg = CacheConfig::for_locality(file.locality());
         let len = file.len();
@@ -193,6 +208,7 @@ impl TsFile {
             IndexOptions::default(),
             sink,
             Box::new(move || check.source().check_unchanged()),
+            observers,
         );
         TsFile {
             index,
@@ -207,6 +223,13 @@ impl TsFile {
     #[must_use]
     pub fn index(&self) -> &Arc<TsIndex> {
         &self.index
+    }
+
+    /// Lecture directe du fichier (lectures comptées comme celles de l'indexeur), hors du cache
+    /// de navigation : source de la passe d'observation (réanalyse).
+    #[must_use]
+    pub fn reader(&self) -> Arc<dyn ReadAt> {
+        Arc::clone(&self.direct) as Arc<dyn ReadAt>
     }
 
     /// Cache de blocs de la navigation.
