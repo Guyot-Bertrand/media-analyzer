@@ -1,0 +1,363 @@
+//! Analyses successives (Tâche 2 de M3) : identifiants, remplacement au lancement, lots périmés
+//! jetés, sourdine par analyse, message positionné, état d'une analyse.
+#![allow(clippy::assert_is_empty)]
+
+use std::sync::Arc;
+
+use ma_core::{Cause, Family, Indicator, Message, MessageSink, MsgDef, Param, Severity};
+use ma_store::{
+    DEFAULT_MUTE_AFTER, MessageFilter, PageFrom, RunInfo, RunKind, RunStatus, Store, StoreError,
+    StoreOptions, StoredMessage, TextRenderer, Workspace,
+};
+
+const OCC: MsgDef = MsgDef {
+    id: "tr-test-occurrence",
+    params: &["n"],
+};
+
+fn store_with(mute_after: Option<u32>) -> (Arc<Workspace>, Arc<Store>) {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w
+        .create_store(StoreOptions {
+            mute_after,
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    (w, s)
+}
+
+/// Message d'identifiant `id` (même définition de paramètres que `OCC`), paramètre `n`.
+fn msg(id: &'static str, n: u64) -> Message {
+    let def = MsgDef { id, params: &["n"] };
+    Message::new(&def, Severity::Error, Family::Tr101290, "1.4")
+        .param("n", Param::UInt(n))
+        .pid(0x101)
+}
+
+fn push(sink: &mut impl MessageSink, msgs: impl IntoIterator<Item = Message>) {
+    for m in msgs {
+        sink.push(m);
+    }
+}
+
+/// Tous les messages enregistrés, par pages de 100.
+fn all(s: &Store) -> Vec<StoredMessage> {
+    let f = MessageFilter::default();
+    let mut out: Vec<StoredMessage> = Vec::new();
+    let mut from = PageFrom::Start;
+    loop {
+        let page = s.messages(&f, from, 100).unwrap();
+        let Some(last) = page.last() else { break };
+        from = PageFrom::After(last.seq);
+        out.extend(page);
+    }
+    out
+}
+
+fn n_of(m: &StoredMessage) -> u64 {
+    match m.params.first() {
+        Some((_, Param::UInt(n))) => *n,
+        other => panic!("paramètre inattendu : {other:?}"),
+    }
+}
+
+#[test]
+fn default_mute_is_one_thousand() {
+    assert_eq!(DEFAULT_MUTE_AFTER, 1_000);
+    let d = StoreOptions::default();
+    assert_eq!(d.mute_after, Some(1_000));
+    assert!(d.renderer.is_none());
+    assert!(d.commit_delay.is_zero());
+}
+
+#[test]
+fn new_run_deletes_previous_run_of_same_kind() {
+    let (_w, s) = store_with(None);
+    let tr1 = s.begin_run(RunKind::Tr, "a".into(), 0).unwrap();
+    let br = s.begin_run(RunKind::Bitrate, String::new(), 0).unwrap();
+    assert_eq!((tr1, br), (1, 2));
+    let mut tr_sink = s.message_sink_in(tr1);
+    let mut br_sink = s.message_sink_in(br);
+    let mut ix_sink = s.message_sink();
+    push(&mut tr_sink, (0..10).map(|n| msg("tr-run-one", n)));
+    push(&mut br_sink, (0..5).map(|n| msg("br-run", n)));
+    push(&mut ix_sink, (0..3).map(|n| msg("index-msg", n)));
+    tr_sink.flush().unwrap();
+    br_sink.flush().unwrap();
+    ix_sink.flush().unwrap();
+    assert_eq!(all(&s).len(), 18);
+    let tr2 = s.begin_run(RunKind::Tr, "b".into(), 0).unwrap();
+    assert_eq!(tr2, 3);
+    assert_eq!(s.current_run(RunKind::Tr), Some(tr2));
+    s.flush().unwrap();
+    let left = all(&s);
+    let per_run = |r| left.iter().filter(|m| m.run == r).count();
+    assert_eq!((per_run(tr1), per_run(br), per_run(0)), (0, 5, 3));
+    assert!(left.iter().all(|m| m.id != "tr-run-one"));
+    let groups = s.message_groups(&MessageFilter::default()).unwrap();
+    let ids: Vec<(&str, u64)> = groups.iter().map(|g| (g.id.as_str(), g.total)).collect();
+    assert_eq!(ids, [("br-run", 5), ("index-msg", 3)]);
+    let c = s.message_counts(&MessageFilter::default()).unwrap();
+    assert_eq!((c.errors, c.muted), (8, 0));
+}
+
+#[test]
+fn stale_run_batches_are_dropped() {
+    let (_w, s) = store_with(None);
+    let tr1 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let mut old = s.message_sink_in(tr1);
+    let tr2 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    assert_ne!(tr1, tr2);
+    push(&mut old, (0..50).map(|n| msg("tr-stale", n)));
+    old.flush().unwrap();
+    // L'analyse courante, elle, écrit.
+    let mut cur = s.message_sink_in(tr2);
+    push(&mut cur, [msg("tr-live", 0)]);
+    cur.flush().unwrap();
+    let left = all(&s);
+    assert!(left.iter().all(|m| m.run != tr1), "{left:?}");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].run, tr2);
+    let groups = s.message_groups(&MessageFilter::default()).unwrap();
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    // Une analyse jamais commencée n'écrit rien non plus.
+    let mut ghost = s.message_sink_in(99);
+    push(&mut ghost, [msg("tr-ghost", 0)]);
+    ghost.flush().unwrap();
+    assert_eq!(all(&s).len(), 1);
+}
+
+#[test]
+fn mute_counts_per_run() {
+    let (_w, s) = store_with(Some(2));
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let br = s.begin_run(RunKind::Bitrate, String::new(), 0).unwrap();
+    for run in [tr, br] {
+        let mut sink = s.message_sink_in(run);
+        push(&mut sink, (0..5).map(|n| msg("tr-same", n)));
+        sink.flush().unwrap();
+    }
+    let left = all(&s);
+    let per_run = |r| left.iter().filter(|m| m.run == r).count();
+    assert_eq!((per_run(tr), per_run(br)), (2, 2));
+    let g = s.message_groups(&MessageFilter::default()).unwrap();
+    assert_eq!((g.len(), g[0].stored, g[0].total), (1, 4, 10));
+    let c = s.message_counts(&MessageFilter::default()).unwrap();
+    assert_eq!((c.errors, c.muted), (4, 6));
+    // Remplacer l'analyse Tr laisse les compteurs propres à l'analyse Bitrate : 2 sur 5.
+    s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    s.flush().unwrap();
+    let g = s.message_groups(&MessageFilter::default()).unwrap();
+    assert_eq!((g.len(), g[0].stored, g[0].total), (1, 2, 5));
+    let c = s.message_counts(&MessageFilter::default()).unwrap();
+    assert_eq!((c.errors, c.muted), (2, 3));
+}
+
+#[test]
+fn stored_message_keeps_positions_and_cause() {
+    let (_w, s) = store_with(None);
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let cause = Cause {
+        indicator: Indicator::PcrDiscontinuity,
+        packet: u64::from(u32::MAX) + 7,
+    };
+    let full = Message::new(&OCC, Severity::Warning, Family::Tr101290, "2.3a")
+        .param("n", Param::UInt(1))
+        .at(188 * 1_234)
+        .pid(0x1FFF)
+        .packet(1_234)
+        .program(65_535)
+        .arrival(-5)
+        .cause(cause);
+    let bare =
+        Message::new(&OCC, Severity::Error, Family::Tr101290, "1.1").param("n", Param::UInt(2));
+    let mut sink = s.message_sink_in(tr);
+    push(&mut sink, [full, bare]);
+    sink.flush().unwrap();
+    let got = all(&s);
+    assert_eq!(got.len(), 2);
+    let a = &got[0];
+    assert_eq!(
+        (a.run, a.family, a.sub_family.as_str()),
+        (tr, Family::Tr101290, "2.3a")
+    );
+    assert_eq!(
+        (a.offset, a.pid, a.packet, a.program, a.arrival, a.cause),
+        (
+            Some(188 * 1_234),
+            Some(0x1FFF),
+            Some(1_234),
+            Some(65_535),
+            Some(-5),
+            Some(cause)
+        )
+    );
+    let b = &got[1];
+    assert_eq!(
+        (b.run, b.packet, b.program, b.arrival, b.cause),
+        (tr, None, None, None, None)
+    );
+    // Chaque indicateur relu tel qu'écrit.
+    let (_w2, s2) = store_with(None);
+    let mut sink = s2.message_sink();
+    for (k, &ind) in Indicator::ALL.iter().enumerate() {
+        let cause = Cause {
+            indicator: ind,
+            packet: k as u64,
+        };
+        push(&mut sink, [msg("tr-cause", k as u64).cause(cause)]);
+    }
+    sink.flush().unwrap();
+    let causes: Vec<_> = all(&s2)
+        .iter()
+        .map(|m| m.cause.unwrap().indicator)
+        .collect();
+    assert_eq!(causes, Indicator::ALL);
+}
+
+#[test]
+fn messages_at_after_run_replacement() {
+    let (_w, s) = store_with(None);
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let mut ix = s.message_sink();
+    let mut trs = s.message_sink_in(tr);
+    // Entrelacés par paquets de 10 : les `seq` des deux analyses alternent.
+    for chunk in 0..100u64 {
+        push(&mut ix, (0..10).map(|k| msg("index-msg", chunk * 10 + k)));
+        ix.flush().unwrap();
+        push(&mut trs, (0..10).map(|k| msg("tr-msg", chunk * 10 + k)));
+        trs.flush().unwrap();
+    }
+    s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    s.flush().unwrap();
+    let page = s.messages_at(&MessageFilter::default(), 500, 10).unwrap();
+    assert_eq!(page.len(), 10);
+    assert!(page.iter().all(|m| m.run == 0 && m.id == "index-msg"));
+    assert_eq!(
+        page.iter().map(n_of).collect::<Vec<_>>(),
+        (500..510).collect::<Vec<_>>()
+    );
+    // Bornes : premier, dernier, au-delà.
+    let f = MessageFilter::default();
+    assert_eq!(n_of(&s.messages_at(&f, 0, 1).unwrap()[0]), 0);
+    assert_eq!(n_of(&s.messages_at(&f, 999, 5).unwrap()[0]), 999);
+    assert!(s.messages_at(&f, 1_000, 5).unwrap().is_empty());
+}
+
+#[test]
+fn run_info_tracks_progress_and_status() {
+    let (_w, s) = store_with(None);
+    assert_eq!(s.run_info(RunKind::Tr).unwrap(), None);
+    assert_eq!(s.current_run(RunKind::Tr), None);
+    let tr = s.begin_run(RunKind::Tr, "pat=500".into(), 1_000).unwrap();
+    assert_eq!(s.current_run(RunKind::Tr), Some(tr));
+    assert_eq!(s.current_run(RunKind::Bitrate), None);
+    s.flush().unwrap();
+    let info = |k| s.run_info(k).unwrap().unwrap();
+    assert_eq!(
+        info(RunKind::Tr),
+        RunInfo {
+            run: tr,
+            kind: RunKind::Tr,
+            config: "pat=500".into(),
+            status: RunStatus::Running,
+            bytes_done: 0,
+            bytes_total: 1_000,
+        }
+    );
+    s.set_run_progress(tr, 400).unwrap();
+    s.flush().unwrap();
+    assert_eq!(info(RunKind::Tr).bytes_done, 400);
+    s.end_run(tr, RunStatus::Complete).unwrap();
+    s.flush().unwrap();
+    assert_eq!(info(RunKind::Tr).status, RunStatus::Complete);
+    assert_eq!(s.run_info(RunKind::Bitrate).unwrap(), None);
+    // Genre Bitrate, interrompu sur erreur.
+    let br = s.begin_run(RunKind::Bitrate, String::new(), 50).unwrap();
+    s.end_run(br, RunStatus::Failed).unwrap();
+    // Nouvelle analyse Tr, annulée : la précédente disparaît, ses mises à jour tardives aussi.
+    let tr2 = s.begin_run(RunKind::Tr, "pat=200".into(), 2_000).unwrap();
+    s.set_run_progress(tr2, 700).unwrap();
+    s.end_run(tr2, RunStatus::Cancelled).unwrap();
+    s.set_run_progress(tr, 999).unwrap();
+    s.end_run(tr, RunStatus::Failed).unwrap();
+    s.flush().unwrap();
+    let t = info(RunKind::Tr);
+    assert_eq!(
+        (
+            t.run,
+            t.config.as_str(),
+            t.status,
+            t.bytes_done,
+            t.bytes_total
+        ),
+        (tr2, "pat=200", RunStatus::Cancelled, 700, 2_000)
+    );
+    let b = info(RunKind::Bitrate);
+    assert_eq!(
+        (b.run, b.kind, b.status),
+        (br, RunKind::Bitrate, RunStatus::Failed)
+    );
+    assert_eq!(s.current_run(RunKind::Tr), Some(tr2));
+    s.discard();
+    assert!(matches!(
+        s.begin_run(RunKind::Tr, String::new(), 0),
+        Err(StoreError::Discarded)
+    ));
+    assert!(matches!(
+        s.run_info(RunKind::Tr),
+        Err(StoreError::Discarded)
+    ));
+}
+
+struct IdRenderer;
+
+impl TextRenderer for IdRenderer {
+    fn render(&self, m: &StoredMessage) -> String {
+        m.id.replace('-', " ")
+    }
+}
+
+/// Les lignes de l'index plein texte d'une analyse supprimée restent, mais aucune recherche ne
+/// les rend ; après une reconstruction, l'index ne les contient plus.
+#[test]
+fn search_ignores_replaced_run() {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w
+        .create_store(StoreOptions {
+            renderer: Some(Arc::new(IdRenderer)),
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let mut sink = s.message_sink_in(tr);
+    push(&mut sink, (0..4).map(|n| msg("tr-gone", n)));
+    sink.flush().unwrap();
+    let mut ix = s.message_sink();
+    push(&mut ix, [msg("index-kept", 0)]);
+    ix.flush().unwrap();
+    let f = |t: &str| MessageFilter {
+        text: Some(t.to_owned()),
+        ..MessageFilter::default()
+    };
+    assert_eq!(
+        s.messages(&f("gone"), PageFrom::Start, 10).unwrap().len(),
+        4
+    );
+    s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    s.flush().unwrap();
+    for q in ["gone", "tr"] {
+        assert!(s.messages(&f(q), PageFrom::Start, 10).unwrap().is_empty());
+        assert!(s.messages_at(&f(q), 0, 10).unwrap().is_empty());
+        assert!(s.message_groups(&f(q)).unwrap().is_empty());
+        assert_eq!(s.message_counts(&f(q)).unwrap().errors, 0);
+    }
+    s.rebuild_search(Arc::new(IdRenderer)).unwrap();
+    let kept = s.messages(&f("kept"), PageFrom::Start, 10).unwrap();
+    assert_eq!((kept.len(), kept[0].seq), (1, 4));
+    assert!(
+        s.messages(&f("gone"), PageFrom::Start, 10)
+            .unwrap()
+            .is_empty()
+    );
+}

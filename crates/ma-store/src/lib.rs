@@ -10,7 +10,10 @@
 //! - [`PcrRow`], [`TrackRow`], unités ([`ma_core::Unit`]) : PCR, pistes et unités horodatées ;
 //! - [`work_dir_from`], [`default_work_dir`] : choix du dossier ;
 //! - rapport ([`Store::message_sink`], [`Store::messages`], [`MessageFilter`]…) : messages en base,
-//!   mise en sourdine par `(id, pid)`, groupes, pagination par curseur, recherche plein texte ;
+//!   mise en sourdine par `(analyse, id, pid)` ([`DEFAULT_MUTE_AFTER`]), groupes, pagination par
+//!   curseur, recherche plein texte ;
+//! - analyses successives ([`Store::begin_run`], [`RunKind`], [`RunInfo`]) : remplacement au
+//!   lancement, lots d'une analyse périmée jetés ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
@@ -20,6 +23,7 @@ mod error;
 mod frames;
 mod messages;
 mod report;
+mod runs;
 mod schema;
 mod search;
 mod store;
@@ -31,7 +35,8 @@ pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
 pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
-pub use store::{Store, StoreOptions, StoredMessage, TextRenderer};
+pub use runs::{RunId, RunInfo, RunKind, RunStatus};
+pub use store::{DEFAULT_MUTE_AFTER, Store, StoreOptions, StoredMessage, TextRenderer};
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
 pub use workspace::{
     CleanupReport, WORK_DIR_ENV, Workspace, default_work_dir, is_remote_fs_type,

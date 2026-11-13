@@ -3661,12 +3661,12 @@ mod tests {
             IndexError::Store(StoreError::BadRowLength { len: 1, row_len: 2 }),
             IndexError::Store(StoreError::SearchUnavailable),
             IndexError::Store(StoreError::MissingFrameRow { track: 1, idx: 2 }),
-            IndexError::Store(StoreError::UnsafeWorkDir(Message::new(
+            IndexError::Store(StoreError::UnsafeWorkDir(Box::new(Message::new(
                 &PTS_DISCONTINUITY,
                 Severity::Error,
                 Family::Video,
                 "x",
-            ))),
+            )))),
         ];
         for e in &cases {
             let copy = reissue(e);

@@ -1,36 +1,42 @@
 //! Rapport en base (spec M2b §3.1, RPT.SCALE.01) : messages, mise en sourdine, groupes,
 //! pagination par curseur, compteurs.
 //!
-//! - `messages` : un message enregistré par ligne, `seq` (rowid) dense et croissant `0, 1, 2…`
-//!   dans l'ordre d'arrivée à l'écrivain ; paramètres sérialisés dans `params` (texte) ;
-//! - `message_counts` : compteurs par `(id, pid, severity, family, sub_family)` (en pratique une
-//!   ligne par clé de sourdine), « aucun PID » valant `-1` : `stored` (enregistrés), `total`
+//! - `messages` : un message enregistré par ligne, `seq` (rowid) croissant `0, 1, 2…` dans
+//!   l'ordre d'arrivée à l'écrivain, **avec des trous** : les messages d'une analyse remplacée
+//!   sont supprimés (`runs.rs`) ; `run` : analyse du message (0 : indexation) ; paramètres
+//!   sérialisés dans `params` (texte) ; position TR 101 290 (`packet`, `program`, `arrival`) et
+//!   cause (`cause_ind` : code de l'indicateur, `cause_packet`), toutes deux présentes ou absentes ;
+//! - `message_counts` : compteurs par `(run, id, pid, severity, family, sub_family)` (en pratique
+//!   une ligne par clé de sourdine), « aucun PID » valant `-1` : `stored` (enregistrés), `total`
 //!   (toutes les occurrences), `first_seq` (`seq` du premier message **enregistré** de la ligne,
 //!   `NULL` tant qu'aucun ne l'est : jamais celui d'un autre message), `first_occ` (rang de la
 //!   première occurrence parmi toutes les occurrences, enregistrées ou non : ordre des groupes).
-//!   Un groupe `(id, pid)` est la somme de ses lignes ; les compteurs et les groupes restent
-//!   exacts sous un filtre de gravité, de famille ou de sous-famille.
+//!   Un groupe `(id, pid)` est la somme de ses lignes, toutes analyses confondues ; les compteurs
+//!   et les groupes restent exacts sous un filtre de gravité, de famille ou de sous-famille.
 //!
-//! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`. Un filtre de famille ou
+//! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`, `run`. Un filtre de famille ou
 //! de sous-famille **seul** n'a pas d'index : une page parcourt la table par `seq` jusqu'à
 //! trouver `limit` messages, donc toute la table si la (sous-)famille est rare ou absente ; de
 //! même pour `messages_at` sous un tel filtre (`OFFSET` sur la table). Les familles sont 4 et
 //! couvrent en pratique de grandes parts du rapport ; un index de sous-famille sera ajouté si
-//! l'interface (M6) filtre souvent sur une sous-famille rare.
+//! l'interface (M6) filtre souvent sur une sous-famille rare. Les `seq` n'étant pas denses,
+//! `messages_at` cherche la ligne par `OFFSET` même sans filtre (parcours de la table par `seq`).
 //!
-//! Sourdine (D3) : clé `(id, pid)`, « aucun PID » comptant comme une valeur. Au-delà de
-//! `mute_after` messages enregistrés pour une clé, les suivants ne sont plus enregistrés, seul
-//! `total` augmente. Les compteurs sont tenus par l'écrivain (cartes en mémoire, une entrée par
-//! clé) et écrits dans `message_counts` à chaque transaction.
+//! Sourdine (D3 de M2b, D2 de M3) : clé `(run, id, pid)`, « aucun PID » comptant comme une
+//! valeur. Au-delà de `mute_after` messages enregistrés pour une clé, les suivants ne sont plus
+//! enregistrés, seul `total` augmente. Les compteurs sont tenus par l'écrivain (cartes en
+//! mémoire, une entrée par clé) et écrits dans `message_counts` à chaque transaction ; les
+//! entrées d'une analyse remplacée sont oubliées ([`ReportWriter::forget_run`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ma_core::{Family, Message, MessageSink, Param, Severity};
+use ma_core::{Cause, Family, Indicator, Message, MessageSink, Param, Severity};
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, Transaction, params, params_from_iter};
 
 use crate::error::StoreError;
+use crate::runs::RunId;
 use crate::search;
 use crate::store::{Store, StoredMessage, TextRenderer};
 
@@ -90,26 +96,30 @@ pub struct MessageGroup {
     pub first_seq: Option<u64>,
 }
 
-/// Puits de messages du magasin : lots de [`MESSAGE_BATCH`] envoyés à l'écrivain (l'envoi peut
-/// bloquer : file bornée). `Drop` envoie le reste sans attendre sa validation ; une erreur
+/// Puits de messages du magasin pour l'analyse `run` (0 : indexation) : lots de
+/// [`MESSAGE_BATCH`] envoyés à l'écrivain (l'envoi peut bloquer : file bornée), jetés par
+/// l'écrivain si l'analyse n'est plus courante. `Drop` envoie le reste sans attendre sa validation ; une erreur
 /// d'envoi est gardée par le magasin et rendue par [`StoreSink::flush`] ou [`Store::flush`].
 pub struct StoreSink {
     store: Arc<Store>,
+    run: RunId,
     batch: Vec<Message>,
 }
 
 impl std::fmt::Debug for StoreSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoreSink")
+            .field("run", &self.run)
             .field("pending", &self.batch.len())
             .finish_non_exhaustive()
     }
 }
 
 impl StoreSink {
-    pub(crate) fn new(store: Arc<Store>) -> StoreSink {
+    pub(crate) fn new(store: Arc<Store>, run: RunId) -> StoreSink {
         StoreSink {
             store,
+            run,
             batch: Vec::with_capacity(MESSAGE_BATCH),
         }
     }
@@ -119,7 +129,7 @@ impl StoreSink {
             return Ok(());
         }
         let batch = std::mem::replace(&mut self.batch, Vec::with_capacity(MESSAGE_BATCH));
-        self.store.put_messages(batch)
+        self.store.put_messages(self.run, batch)
     }
 
     /// Envoie le lot en cours et attend la validation de tout ce qui a été envoyé.
@@ -171,6 +181,7 @@ fn family_code(f: Family) -> i64 {
         Family::Transport => 1,
         Family::Video => 2,
         Family::Decode => 3,
+        Family::Tr101290 => 4,
     }
 }
 
@@ -180,6 +191,7 @@ fn family_of(code: i64) -> Option<Family> {
         1 => Family::Transport,
         2 => Family::Video,
         3 => Family::Decode,
+        4 => Family::Tr101290,
         _ => return None,
     })
 }
@@ -233,8 +245,8 @@ pub(crate) fn decode_params(mut s: &str) -> Option<Vec<(String, Param)>> {
 }
 
 /// Colonnes lues par [`read_message`], dans l'ordre.
-pub(crate) const MESSAGE_COLUMNS: &str =
-    "seq, id, severity, family, sub_family, offset, pid, decode_idx, params";
+pub(crate) const MESSAGE_COLUMNS: &str = "seq, id, severity, family, sub_family, offset, pid, \
+     decode_idx, params, run, packet, program, arrival, cause_ind, cause_packet";
 
 fn bad_column(col: usize, what: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -244,11 +256,26 @@ fn bad_column(col: usize, what: &str) -> rusqlite::Error {
     )
 }
 
+/// Cause relue : code de l'indicateur et paquet, tous deux présents ou absents.
+fn read_cause(r: &Row<'_>) -> rusqlite::Result<Option<Cause>> {
+    let ind: Option<String> = r.get(13)?;
+    let packet: Option<u64> = r.get(14)?;
+    match (ind, packet) {
+        (None, None) => Ok(None),
+        (Some(code), Some(packet)) => {
+            let indicator = Indicator::from_code(&code).ok_or_else(|| bad_column(13, "cause"))?;
+            Ok(Some(Cause { indicator, packet }))
+        }
+        _ => Err(bad_column(13, "cause")),
+    }
+}
+
 /// Lit un message (colonnes [`MESSAGE_COLUMNS`]).
 pub(crate) fn read_message(r: &Row<'_>) -> rusqlite::Result<StoredMessage> {
     let params: String = r.get(8)?;
     Ok(StoredMessage {
         seq: r.get(0)?,
+        run: r.get(9)?,
         id: r.get(1)?,
         severity: severity_of(r.get(2)?).ok_or_else(|| bad_column(2, "gravité"))?,
         family: family_of(r.get(3)?).ok_or_else(|| bad_column(3, "famille"))?,
@@ -257,13 +284,18 @@ pub(crate) fn read_message(r: &Row<'_>) -> rusqlite::Result<StoredMessage> {
         pid: r.get(6)?,
         decode_idx: r.get(7)?,
         params: decode_params(&params).ok_or_else(|| bad_column(8, "paramètres"))?,
+        packet: r.get(10)?,
+        program: r.get(11)?,
+        arrival: r.get(12)?,
+        cause: read_cause(r)?,
     })
 }
 
 /// Message tel qu'il sera relu, pour le rendu du texte de la recherche.
-fn to_stored(seq: u64, m: &Message) -> StoredMessage {
+fn to_stored(seq: u64, run: RunId, m: &Message) -> StoredMessage {
     StoredMessage {
         seq,
+        run,
         id: m.id.to_owned(),
         severity: m.severity,
         family: m.family,
@@ -276,11 +308,24 @@ fn to_stored(seq: u64, m: &Message) -> StoredMessage {
             .iter()
             .map(|(n, v)| ((*n).to_owned(), v.clone()))
             .collect(),
+        packet: m.packet,
+        program: m.program,
+        arrival: m.arrival,
+        cause: m.cause,
     }
 }
 
-/// Ligne de `message_counts` : `(id, pid, gravité, famille, sous-famille)`.
-type CountKey = (&'static str, Option<u16>, Severity, Family, &'static str);
+/// Ligne de `message_counts` : `(analyse, id, pid, gravité, famille, sous-famille)`.
+type CountKey = (
+    RunId,
+    &'static str,
+    Option<u16>,
+    Severity,
+    Family,
+    &'static str,
+);
+/// Clé de sourdine : `(analyse, id, pid)`.
+type MuteKey = (RunId, &'static str, Option<u16>);
 
 /// Compteurs d'une ligne de `message_counts`, tenus par l'écrivain.
 struct KeyCount {
@@ -301,8 +346,8 @@ pub(crate) struct ReportWriter {
     next_seq: u64,
     /// Occurrences reçues (enregistrées ou non).
     occurrences: u64,
-    /// Messages enregistrés par clé de sourdine `(id, pid)`.
-    muting: HashMap<(&'static str, Option<u16>), u64>,
+    /// Messages enregistrés par clé de sourdine `(run, id, pid)`.
+    muting: HashMap<MuteKey, u64>,
     counts: HashMap<CountKey, KeyCount>,
 }
 
@@ -318,15 +363,18 @@ impl ReportWriter {
         }
     }
 
-    /// Écrit les messages non mis en sourdine ; rend le nombre de lignes écrites.
+    /// Écrit les messages non mis en sourdine de l'analyse `run` ; rend le nombre de lignes
+    /// écrites.
     pub(crate) fn insert(
         &mut self,
         tx: &Transaction<'_>,
+        run: RunId,
         msgs: &[Message],
     ) -> rusqlite::Result<u64> {
         let mut st = tx.prepare_cached(
             "INSERT INTO messages(seq, id, severity, family, sub_family, offset, pid, decode_idx,
-             params) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             params, run, packet, program, arrival, cause_ind, cause_packet)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )?;
         let mut written = 0;
         for m in msgs {
@@ -334,7 +382,7 @@ impl ReportWriter {
             self.occurrences += 1;
             let k = self
                 .counts
-                .entry((m.id, m.pid, m.severity, m.family, m.sub_family))
+                .entry((run, m.id, m.pid, m.severity, m.family, m.sub_family))
                 .or_insert(KeyCount {
                     stored: 0,
                     total: 0,
@@ -344,7 +392,7 @@ impl ReportWriter {
                 });
             k.total += 1;
             k.dirty = true;
-            let kept = self.muting.entry((m.id, m.pid)).or_insert(0);
+            let kept = self.muting.entry((run, m.id, m.pid)).or_insert(0);
             if self.mute_after.is_some_and(|n| *kept >= u64::from(n)) {
                 continue;
             }
@@ -363,9 +411,15 @@ impl ReportWriter {
                 m.pid,
                 m.decode_idx,
                 encode_params(m.params.iter().map(|(n, v)| (*n, v))),
+                run,
+                m.packet,
+                m.program,
+                m.arrival,
+                m.cause.map(|c| c.indicator.code()),
+                m.cause.map(|c| c.packet),
             ])?;
             if let Some(r) = &self.renderer {
-                search::index(tx, seq, &r.render(&to_stored(seq, m)))?;
+                search::index(tx, seq, &r.render(&to_stored(seq, run, m)))?;
             }
             written += 1;
         }
@@ -375,14 +429,16 @@ impl ReportWriter {
     /// Écrit les compteurs modifiés (avant la validation de la transaction).
     pub(crate) fn finish(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare_cached(
-            "INSERT OR REPLACE INTO message_counts(id, pid, severity, family, sub_family, stored,
-             total, first_seq, first_occ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT OR REPLACE INTO message_counts(run, id, pid, severity, family, sub_family,
+             stored, total, first_seq, first_occ)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
-        for (&(id, pid, severity, family, sub_family), k) in &mut self.counts {
+        for (&(run, id, pid, severity, family, sub_family), k) in &mut self.counts {
             if !k.dirty {
                 continue;
             }
             st.execute(params![
+                run,
                 id,
                 pid_key(pid),
                 severity_code(severity),
@@ -396,6 +452,18 @@ impl ReportWriter {
             k.dirty = false;
         }
         Ok(())
+    }
+
+    /// Oublie les compteurs et la sourdine de l'analyse `run`, remplacée (ses lignes sont
+    /// supprimées dans la même transaction) : les cartes ne croissent pas d'une réanalyse à
+    /// l'autre.
+    /// L'indexation (0) n'est jamais remplacée : sans effet.
+    pub(crate) fn forget_run(&mut self, run: RunId) {
+        if run == 0 {
+            return;
+        }
+        self.counts.retain(|k, _| k.0 != run);
+        self.muting.retain(|k, _| k.0 != run);
     }
 
     /// Change de rendu et reconstruit l'index de la recherche.
@@ -479,10 +547,6 @@ impl Where {
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.clauses.is_empty()
-    }
-
     fn sql(&self) -> String {
         if self.clauses.is_empty() {
             "1".to_owned()
@@ -543,9 +607,9 @@ pub(crate) fn messages(
     Ok(v)
 }
 
-/// `limit` messages au plus à partir de la ligne `row` (0 = premier message du filtre). Sans
-/// filtre, `seq` est dense : la ligne `row` est le message `seq = row`. Avec un filtre, le `seq`
-/// de la ligne est trouvé par `OFFSET` (sur un index quand le filtre en a un).
+/// `limit` messages au plus à partir de la ligne `row` (0 = premier message du filtre). Le `seq`
+/// de la ligne est trouvé par `OFFSET` (sur un index quand le filtre en a un) : `seq` n'est pas
+/// dense, une analyse remplacée y laisse des trous.
 pub(crate) fn messages_at(
     c: &Connection,
     f: &MessageFilter,
@@ -554,11 +618,6 @@ pub(crate) fn messages_at(
     limit: u32,
 ) -> rusqlite::Result<Vec<StoredMessage>> {
     let w = Where::new(f, fts);
-    if w.is_empty() {
-        let sql =
-            format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE seq >= ? ORDER BY seq LIMIT ?");
-        return query_messages(c, &sql, &[int(row), limit.into()]);
-    }
     let (cond, from, key) = (w.sql(), w.from(), w.key());
     let sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM {from} WHERE {cond} AND {key} >= (SELECT {key} FROM {from}
@@ -702,6 +761,77 @@ mod tests {
         }
     }
 
+    /// Cause mal formée en base (code inconnu, moitié de cause) : erreur de lecture.
+    #[test]
+    fn bad_cause_is_an_error() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        for (seq, ind, packet) in [
+            (0, Some("2.3"), Some(1)),
+            (1, Some("1.4"), None),
+            (2, None, Some(1)),
+            (3, Some("2.3b"), Some(9)),
+        ] {
+            c.execute(
+                "INSERT INTO messages(seq, run, id, severity, family, sub_family, params,
+                 cause_ind, cause_packet) VALUES (?1, 0, 'x', 0, 4, '', '', ?2, ?3)",
+                params![seq, ind, packet],
+            )
+            .unwrap();
+        }
+        let read = |seq: i64| {
+            c.query_row(
+                &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE seq = ?1"),
+                [seq],
+                read_message,
+            )
+        };
+        for seq in 0..3 {
+            assert!(read(seq).is_err(), "{seq}");
+        }
+        let ok = read(3).unwrap();
+        assert_eq!(
+            (ok.family, ok.cause),
+            (
+                Family::Tr101290,
+                Some(Cause {
+                    indicator: Indicator::PcrDiscontinuity,
+                    packet: 9
+                })
+            )
+        );
+    }
+
+    /// C26 : l'écrivain oublie en mémoire les clés (compteurs, sourdine) d'une analyse remplacée.
+    #[test]
+    fn forgets_keys_of_replaced_run() {
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let mut w = ReportWriter::new(Some(1), None);
+        let def = ma_core::MsgDef {
+            id: "tr-x",
+            params: &[],
+        };
+        let m = |pid| Message::new(&def, Severity::Error, Family::Tr101290, "1.4").pid(pid);
+        let tx = c.transaction().unwrap();
+        w.insert(&tx, 0, &[m(1)]).unwrap();
+        w.insert(&tx, 1, &[m(1), m(2), m(2)]).unwrap();
+        w.insert(&tx, 2, &[m(1)]).unwrap();
+        assert_eq!((w.counts.len(), w.muting.len()), (4, 4));
+        // Aucune analyse remplacée (0) : rien n'est oublié, l'indexation non plus.
+        w.forget_run(0);
+        assert_eq!((w.counts.len(), w.muting.len()), (4, 4));
+        w.forget_run(1);
+        assert_eq!((w.counts.len(), w.muting.len()), (2, 2));
+        assert!(w.counts.keys().all(|k| k.0 != 1));
+        assert!(w.muting.keys().all(|k| k.0 != 1));
+        w.finish(&tx).unwrap();
+        let rows: i64 = tx
+            .query_row("SELECT count(*) FROM message_counts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 2);
+    }
+
     #[test]
     fn codes_roundtrip() {
         for s in [Severity::Error, Severity::Warning, Severity::Info] {
@@ -712,6 +842,7 @@ mod tests {
             Family::Transport,
             Family::Video,
             Family::Decode,
+            Family::Tr101290,
         ] {
             assert_eq!(family_of(family_code(f)), Some(f));
         }

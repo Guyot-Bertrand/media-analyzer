@@ -5,18 +5,19 @@
 use std::ops::{Range, RangeInclusive};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ma_core::{Family, Message, Param, Severity, Unit};
+use ma_core::{Cause, Family, Message, Param, Severity, Unit};
 use rusqlite::Connection;
 
 use crate::error::StoreError;
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, PageFrom, ReportWriter, StoreSink,
 };
+use crate::runs::{self, RunId, RunInfo, RunKind, RunStatus};
 use crate::schema;
 use crate::search;
 use crate::units::{self, PcrRow, TrackRow, Untimed};
@@ -27,6 +28,8 @@ use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
     pub seq: u64,
+    /// Analyse du message (0 : indexation).
+    pub run: RunId,
     pub id: String,
     pub severity: Severity,
     pub family: Family,
@@ -35,6 +38,12 @@ pub struct StoredMessage {
     pub pid: Option<u16>,
     pub decode_idx: Option<u32>,
     pub params: Vec<(String, Param)>,
+    /// Numéro du paquet (rang dans le fichier).
+    pub packet: Option<u64>,
+    pub program: Option<u16>,
+    /// Instant d'arrivée, en ticks de 27 MHz.
+    pub arrival: Option<i64>,
+    pub cause: Option<Cause>,
 }
 
 /// Rend un message en texte (Fluent, côté appelant) ; le moteur n'émet jamais de phrase.
@@ -42,15 +51,29 @@ pub trait TextRenderer: Send + Sync {
     fn render(&self, m: &StoredMessage) -> String;
 }
 
+/// Sourdine par défaut : messages enregistrés au plus par clé (analyse, identifiant, PID).
+pub const DEFAULT_MUTE_AFTER: u32 = 1_000;
+
 /// Options de création d'une base.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StoreOptions {
-    /// Seuil de mise en sourdine des messages répétitifs (Tâche 5).
+    /// Seuil de mise en sourdine des messages répétitifs, par clé (analyse, identifiant, PID) ;
+    /// `None` : tout est enregistré. Par défaut [`DEFAULT_MUTE_AFTER`].
     pub mute_after: Option<u32>,
     /// Rendu texte pour la recherche plein texte (Tâche 5).
     pub renderer: Option<Arc<dyn TextRenderer>>,
     /// Tests : retard de chaque validation.
     pub commit_delay: Duration,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        StoreOptions {
+            mute_after: Some(DEFAULT_MUTE_AFTER),
+            renderer: None,
+            commit_delay: Duration::ZERO,
+        }
+    }
 }
 
 /// Cache de page de la connexion d'écriture et de la connexion « requêtes », en Mio.
@@ -73,6 +96,10 @@ pub struct Store {
     remove_failures: AtomicUsize,
     /// Un rendu existe : la recherche plein texte est possible.
     searchable: AtomicBool,
+    /// Prochain identifiant d'analyse (à partir de 1).
+    next_run: AtomicU32,
+    /// Analyse courante de chaque genre (0 : aucune), par `RunKind::slot`.
+    current_runs: [AtomicU32; 2],
 }
 
 impl std::fmt::Debug for Store {
@@ -196,6 +223,8 @@ impl Store {
             discarded: AtomicBool::new(false),
             remove_failures: AtomicUsize::new(0),
             searchable,
+            next_run: AtomicU32::new(1),
+            current_runs: [AtomicU32::new(0), AtomicU32::new(0)],
         })
     }
 
@@ -472,16 +501,87 @@ impl Store {
         read(&self.query, |c| units::unaligned_count(c, pid, &hints))
     }
 
-    /// Puits de messages du rapport (lots de [`report::MESSAGE_BATCH`] ; sourdine selon
-    /// `StoreOptions::mute_after`). À vider par [`StoreSink::flush`] avant de lire le rapport.
+    /// Puits de messages du rapport pour l'indexation (`message_sink_in(0)`).
     #[must_use]
     pub fn message_sink(self: &Arc<Self>) -> StoreSink {
-        StoreSink::new(Arc::clone(self))
+        self.message_sink_in(0)
     }
 
-    /// Envoie un lot de messages à l'écrivain.
-    pub(crate) fn put_messages(&self, msgs: Vec<Message>) -> Result<(), StoreError> {
-        self.send(Cmd::Messages(msgs))
+    /// Puits de messages du rapport pour l'analyse `run` (0 : indexation) : lots de
+    /// [`report::MESSAGE_BATCH`], sourdine selon `StoreOptions::mute_after` par (analyse,
+    /// identifiant, PID). Les lots d'une analyse qui n'est plus courante sont jetés par
+    /// l'écrivain. À vider par [`StoreSink::flush`] avant de lire le rapport.
+    #[must_use]
+    pub fn message_sink_in(self: &Arc<Self>, run: RunId) -> StoreSink {
+        StoreSink::new(Arc::clone(self), run)
+    }
+
+    /// Envoie un lot de messages de l'analyse `run` à l'écrivain.
+    pub(crate) fn put_messages(&self, run: RunId, msgs: Vec<Message>) -> Result<(), StoreError> {
+        self.send(Cmd::Messages { run, msgs })
+    }
+
+    /// Commence une analyse du genre `kind` (réglages `config`, sérialisés par l'appelant ;
+    /// `bytes_total` octets à parcourir) et rend son identifiant (croissant à partir de 1). Elle
+    /// devient tout de suite l'analyse courante du genre ([`Store::current_run`]). L'écrivain,
+    /// dans l'ordre des envois, l'enregistre et supprime l'analyse précédente du même genre
+    /// (messages, compteurs et résultats) ; les lots de l'analyse remplacée envoyés ensuite sont
+    /// jetés. Ne rend pas la main sur la validation : [`Store::flush`] l'attend.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn begin_run(
+        &self,
+        kind: RunKind,
+        config: String,
+        bytes_total: u64,
+    ) -> Result<RunId, StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        let run = self.next_run.fetch_add(1, Ordering::SeqCst);
+        self.current_runs[kind.slot()].fetch_max(run, Ordering::SeqCst);
+        self.send(Cmd::BeginRun {
+            run,
+            kind,
+            config,
+            bytes_total,
+        })?;
+        Ok(run)
+    }
+
+    /// Analyse courante du genre `kind` (la dernière commencée), avant même sa validation.
+    #[must_use]
+    pub fn current_run(&self, kind: RunKind) -> Option<RunId> {
+        match self.current_runs[kind.slot()].load(Ordering::SeqCst) {
+            0 => None,
+            run => Some(run),
+        }
+    }
+
+    /// Octets parcourus par l'analyse `run` (sans effet si elle a été remplacée).
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn set_run_progress(&self, run: RunId, bytes_done: u64) -> Result<(), StoreError> {
+        self.send(Cmd::RunProgress { run, bytes_done })
+    }
+
+    /// Fin de l'analyse `run` : `Complete`, ou `Cancelled`/`Failed` pour une passe interrompue
+    /// (résultats partiels gardés). Sans effet si elle a été remplacée.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn end_run(&self, run: RunId, status: RunStatus) -> Result<(), StoreError> {
+        self.send(Cmd::EndRun { run, status })
+    }
+
+    /// Dernière analyse validée du genre `kind` (connexion « requêtes »).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn run_info(&self, kind: RunKind) -> Result<Option<RunInfo>, StoreError> {
+        read(&self.query, |c| runs::info(c, kind))
     }
 
     /// Expression FTS5 du filtre ; `SearchUnavailable` si un texte est cherché sans rendu.
@@ -679,6 +779,7 @@ mod tests {
                 "messages_fts",
                 "meta",
                 "pcrs",
+                "runs",
                 "tracks",
                 "units"
             ]
