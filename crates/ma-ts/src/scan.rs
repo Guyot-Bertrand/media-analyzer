@@ -979,7 +979,16 @@ mod tests {
             let mut sink = VecSink::default();
             let mut sc = PacketScanner::new(&src, f, start, end);
             let mut last = None;
-            while let Ok(Some(p)) = sc.next(&mut sink) {
+            loop {
+                // Une erreur (`ts-scanner-inconsistent` sur une source en mémoire) est un défaut.
+                let p = match sc.next(&mut sink) {
+                    Ok(Some(p)) => p,
+                    Ok(None) => break,
+                    Err(e) => {
+                        prop_assert!(false, "erreur du scanner : {:?}", e);
+                        break;
+                    }
+                };
                 // Les offsets progressent strictement.
                 if let Some(l) = last { prop_assert!(p.offset > l); }
                 last = Some(p.offset);
