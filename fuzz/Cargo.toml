@@ -28,6 +28,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ts_scan_events"
+path = "fuzz_targets/ts_scan_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ts_index"
 path = "fuzz_targets/ts_index.rs"
 test = false

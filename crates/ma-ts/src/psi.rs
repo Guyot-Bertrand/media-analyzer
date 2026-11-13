@@ -43,7 +43,12 @@ static CRC_TABLE: [u32; 256] = crc_table();
 /// complément final. Calculé sur une section complète (CRC compris), il vaut 0.
 #[must_use]
 pub fn crc32_mpeg2(data: &[u8]) -> u32 {
-    data.iter().fold(0xFFFF_FFFF, |crc, &b| {
+    crc_update(0xFFFF_FFFF, data)
+}
+
+/// Poursuit un CRC-32 MPEG-2 sur `data` (calcul en plusieurs morceaux).
+fn crc_update(crc: u32, data: &[u8]) -> u32 {
+    data.iter().fold(crc, |crc, &b| {
         (crc << 8) ^ CRC_TABLE[usize::from((crc >> 24) as u8 ^ b)]
     })
 }
@@ -51,7 +56,8 @@ pub fn crc32_mpeg2(data: &[u8]) -> u32 {
 /// Section PSI/SI complète. Pour une section courte (`section_syntax_indicator = 0`, par
 /// exemple SCTE-35), `table_id_ext`, `version`, `section_number` et `last_section_number` valent
 /// 0, `current` est vrai, `body` contient tout ce qui suit l'en-tête de 3 octets et `crc_ok` est
-/// vrai (le CRC n'est pas vérifié).
+/// vrai (le CRC n'est pas vérifié ici : une section courte n'en porte pas toujours, voir
+/// [`Section::short_crc_ok`] pour celles qui en ont un, comme la TOT).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
     pub table_id: u8,
@@ -65,6 +71,10 @@ pub struct Section {
     pub crc_ok: bool,
     /// Offset du paquet où la section commence.
     pub offset: u64,
+    /// Numéro (`ScannedPacket::index`) du paquet où la section commence.
+    pub packet: u64,
+    /// Trois premiers octets de la section : `table_id` et `section_length` avec ses drapeaux.
+    pub head: [u8; 3],
     /// Taille de la section entière (en-tête et CRC compris), en octets.
     pub len: usize,
 }
@@ -79,7 +89,20 @@ pub struct SectionAssembler {
     /// Longueur totale de la section en cours, connue après les 3 premiers octets.
     total: Option<usize>,
     start_offset: u64,
+    start_packet: u64,
     last_cc: Option<u8>,
+}
+
+impl Section {
+    /// CRC-32 d'une section courte qui en porte un en fin de `body` (TOT, ETSI EN 300 468
+    /// §5.2.6) : `crc32_mpeg2(head ‖ body) == 0`. Pour une section longue, renvoie `crc_ok`.
+    #[must_use]
+    pub fn short_crc_ok(&self) -> bool {
+        if self.head[1] & 0x80 != 0 {
+            return self.crc_ok;
+        }
+        crc_update(crc32_mpeg2(&self.head), &self.body) == 0
+    }
 }
 
 impl SectionAssembler {
@@ -90,6 +113,7 @@ impl SectionAssembler {
             buf: Vec::new(),
             total: None,
             start_offset: 0,
+            start_packet: 0,
             last_cc: None,
         }
     }
@@ -168,11 +192,11 @@ impl SectionAssembler {
                 self.reset();
                 return;
             }
-            self.feed(&rest[..pointer], false, pkt.offset, out, sink);
+            self.feed(&rest[..pointer], false, pkt, out, sink);
             self.abandon(sink);
-            self.feed(&rest[pointer..], true, pkt.offset, out, sink);
+            self.feed(&rest[pointer..], true, pkt, out, sink);
         } else {
-            self.feed(payload, false, pkt.offset, out, sink);
+            self.feed(payload, false, pkt, out, sink);
         }
     }
 
@@ -182,7 +206,7 @@ impl SectionAssembler {
         &mut self,
         mut data: &[u8],
         can_start: bool,
-        offset: u64,
+        pkt: &ScannedPacket,
         out: &mut Vec<Section>,
         sink: &mut dyn MessageSink,
     ) {
@@ -191,7 +215,8 @@ impl SectionAssembler {
                 if !can_start || data[0] == 0xFF {
                     return;
                 }
-                self.start_offset = offset;
+                self.start_offset = pkt.offset;
+                self.start_packet = pkt.index;
             }
             let want = self.total.unwrap_or(SHORT_HEADER) - self.buf.len();
             let take = want.min(data.len());
@@ -224,6 +249,7 @@ impl SectionAssembler {
     fn finish(&mut self, out: &mut Vec<Section>, sink: &mut dyn MessageSink) {
         let b = &self.buf;
         let table_id = b[0];
+        let head = [b[0], b[1], b[2]];
         if b[1] & 0x80 == 0 {
             out.push(Section {
                 table_id,
@@ -235,6 +261,8 @@ impl SectionAssembler {
                 body: b[SHORT_HEADER..].to_vec(),
                 crc_ok: true,
                 offset: self.start_offset,
+                packet: self.start_packet,
+                head,
                 len: b.len(),
             });
         } else if b.len() < LONG_HEADER + CRC_LEN {
@@ -253,6 +281,8 @@ impl SectionAssembler {
                 body: b[LONG_HEADER..b.len() - CRC_LEN].to_vec(),
                 crc_ok: crc32_mpeg2(b) == 0,
                 offset: self.start_offset,
+                packet: self.start_packet,
+                head,
                 len: b.len(),
             });
         }
@@ -456,6 +486,64 @@ mod tests {
         let (out, sink) = run(0, &[packet(0, true, 0, None, &[250, 1, 2])]);
         assert!(out.is_empty());
         assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
+    }
+
+    /// TOT (ETSI EN 300 468 §5.2.6) : section courte (`ssi = 0`) terminée par un CRC-32.
+    fn tot() -> Vec<u8> {
+        // UTC_time (5 octets), descriptors_loop_length = 0.
+        let mut b = vec![0x73, 0x70, 0x00, 0xE7, 0x2E, 0x12, 0x34, 0x56, 0xF0, 0x00];
+        let len = b.len() - 3 + 4;
+        b[1] |= ((len >> 8) & 0x0F) as u8;
+        b[2] = (len & 0xFF) as u8;
+        let crc = crc32_mpeg2(&b);
+        b.extend(crc.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn short_crc_checks_tot() {
+        let t = tot();
+        let mut pl = vec![0u8];
+        pl.extend(&t);
+        let (out, sink) = run(0x14, &[packet(0x14, true, 0, None, &pl)]);
+        assert!(sink.messages.is_empty(), "{:?}", ids(&sink));
+        let s = &out[0];
+        assert_eq!(s.head, [t[0], t[1], t[2]]);
+        assert_eq!(s.body, t[3..]);
+        assert!(s.short_crc_ok());
+        // Un octet changé : CRC faux.
+        // (L'octet 0 appartient à `head` : il entre dans le CRC.)
+        for at in [0, 3, 8, t.len() - 1] {
+            let mut bad = t.clone();
+            bad[at] ^= 0x40;
+            let mut pl = vec![0u8];
+            pl.extend(&bad);
+            let (out, _) = run(0x14, &[packet(0x14, true, 0, None, &pl)]);
+            assert!(!out[0].short_crc_ok(), "octet {at}");
+        }
+        // Section longue : `head` = 3 premiers octets, contrôle = CRC de la section longue.
+        let long = section(0x42, 1, 0, &[1, 2, 3]);
+        let (out, _) = run(0x11, &psi_packets(0x11, &long, 0));
+        assert_eq!(out[0].head, [long[0], long[1], long[2]]);
+        assert!(out[0].short_crc_ok() && out[0].crc_ok);
+    }
+
+    #[test]
+    fn section_carries_the_number_of_its_first_packet() {
+        // Section sur deux paquets, numérotés 40 et 41 (offset sans rapport avec le numéro).
+        let long = section(0x40, 1, 0, &[0xAA; 300]);
+        let mut asm = SectionAssembler::new(0x30);
+        let (mut out, mut sink) = (Vec::new(), VecSink::default());
+        for (k, raw) in psi_packets(0x30, &long, 0).iter().enumerate() {
+            let sp = ScannedPacket {
+                offset: 1000 + k as u64 * 188,
+                index: 40 + k as u64,
+                packet: parse_packet(raw).unwrap(),
+            };
+            asm.push(&sp, &mut out, &mut sink);
+        }
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].offset, out[0].packet), (1000, 40));
     }
 
     #[test]

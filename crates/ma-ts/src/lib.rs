@@ -7,6 +7,7 @@
 //! alignement de ces unités sur une image ([`TsIndex::aligned`]).
 
 mod align;
+mod clock;
 mod es_read;
 mod file;
 mod index;
@@ -23,6 +24,7 @@ pub mod testutil;
 mod tracks;
 
 pub use align::AlignError;
+pub use clock::ArrivalClock;
 pub use es_read::read_es;
 pub use file::TsFile;
 pub use index::{
@@ -33,13 +35,14 @@ pub use index::{
 pub use ma_core::Progress;
 pub use messages::MESSAGES;
 pub use packet::{
-    AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, detect_format, parse_packet,
+    AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, TS_PACKET_SIZE,
+    detect_format, parse_packet, parse_packet_unsynced,
 };
 pub use pes::{
     EsChunk, EsPos, MAX_AU_BYTES, PesAssembler, PesError, PesHeader, PesStart, parse_pes_header,
 };
 pub use psi::{Section, SectionAssembler, crc32_mpeg2};
-pub use scan::{OpenError, PacketScanner, ScannedPacket, probe};
+pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe};
 pub use source::{REVALIDATE_EVERY, TsAuSource};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
 pub use tables::{

@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 7] = [
+pub const TARGETS: [&str; 8] = [
     "ts_scan",
+    "ts_scan_events",
     "ts_index",
     "es_h264",
     "es_hevc",
