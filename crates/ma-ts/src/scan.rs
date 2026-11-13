@@ -363,6 +363,13 @@ impl<'s> PacketScanner<'s> {
         sink: &mut dyn MessageSink,
     ) -> Result<Option<ScannedPacket<'_>>, IoError> {
         loop {
+            // Créneaux sautés restants : `next` ne les rend pas, inutile de les relire.
+            if self.pos < self.bad_until {
+                let period = self.format.size() as u64;
+                let slots = (self.bad_until - self.pos).div_ceil(period);
+                self.index += slots;
+                self.pos += slots * period;
+            }
             match self.advance(sink)? {
                 None => return Ok(None),
                 Some(step @ Step::Packet(..)) => {
@@ -1014,7 +1021,16 @@ mod tests {
             if small_blocks { sc = sc.with_block(MIN_BLOCK); }
             let mut next_index = 0u64;
             let mut last_offset: Option<u64> = None;
-            while let Ok(Some(ev)) = sc.next_event(&mut sink) {
+            loop {
+                // Une erreur (`ts-scanner-inconsistent` sur une source en mémoire) est un défaut.
+                let ev = match sc.next_event(&mut sink) {
+                    Ok(Some(ev)) => ev,
+                    Ok(None) => break,
+                    Err(e) => {
+                        prop_assert!(false, "erreur du scanner : {:?}", e);
+                        break;
+                    }
+                };
                 let (offset, index, slot) = match ev {
                     ScanEvent::Packet(p) => (p.offset, p.index, true),
                     ScanEvent::BadSync { offset, index, .. }

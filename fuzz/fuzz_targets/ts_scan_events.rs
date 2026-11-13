@@ -18,7 +18,13 @@ fuzz_target!(|data: &[u8]| {
     let mut clock = ArrivalClock::new();
     let mut next_index = 0u64;
     let mut last_offset: Option<u64> = None;
-    while let Ok(Some(ev)) = scanner.next_event(&mut sink) {
+    loop {
+        // Source en mémoire : toute erreur (`ts-scanner-inconsistent`) est un défaut.
+        let ev = match scanner.next_event(&mut sink) {
+            Ok(Some(ev)) => ev,
+            Ok(None) => break,
+            Err(e) => panic!("erreur du scanner : {e:?}"),
+        };
         let (offset, index, slot) = match ev {
             ScanEvent::Packet(p) => {
                 if let Some(af) = p.packet.adaptation
