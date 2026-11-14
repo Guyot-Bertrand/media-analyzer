@@ -590,6 +590,77 @@ fn pending_indicators_are_pending_early() {
     assert!(pat.checks > 0, "{pat:?}");
 }
 
+/// I1 : des occurrences arrivées entre la PAT et la PMT attendent leur image ; la PMT (audio
+/// seul) rend `NoVideo`, définitif, sans que l'index publie d'image. Elles sont écrites pendant
+/// la passe, ainsi que les suivantes, sans attendre `finish` ni l'éviction.
+#[test]
+fn audio_only_program_is_resolved_during_the_pass() {
+    const PACKETS: u64 = 20_000;
+    const BEFORE: u64 = 5_000;
+    let mut data = Vec::new();
+    for p in psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0) {
+        data.extend_from_slice(&p);
+    }
+    // Avant la PMT, sur plus d'un bloc lu (donc examinées au moins une fois en attente) :
+    // 4 999 ruptures sur 0x101 (programme de repli : le 1er de la PAT).
+    let broken = |i: u64| packet(0x101, false, ((i * 2) & 0x0F) as u8, None, &[0xFF; 184]);
+    for i in 0..BEFORE {
+        data.extend_from_slice(&broken(i));
+    }
+    let streams: [(u8, u16, &[u8]); 1] = [(0x0F, 0x101, &[])];
+    for p in psi_packets(0x1000, &pmt(1, 0, 0x101, &[], &streams), 0) {
+        data.extend_from_slice(&p);
+    }
+    for i in BEFORE..BEFORE + PACKETS {
+        data.extend_from_slice(&broken(i));
+    }
+    let len = data.len() as u64;
+    let store = temp_store(StoreOptions {
+        mute_after: None,
+        ..StoreOptions::default()
+    });
+    let run = begin(&store, len);
+    let (mut probe, end) = Probe::new(observer(&store, run, PacketFormat::Ts188, len));
+    let written: Arc<Mutex<Vec<(u64, u64)>>> = Arc::default();
+    let (st, w) = (Arc::clone(&store), Arc::clone(&written));
+    probe.on_publish = Some(Box::new(move |_, done, _| {
+        st.flush().unwrap();
+        // Compteurs du rapport : pas de parcours des messages à chaque lot.
+        let n = st
+            .message_groups(&MessageFilter {
+                ids: vec!["tr-cc-error".to_owned()],
+                ..MessageFilter::default()
+            })
+            .unwrap()
+            .first()
+            .map_or(0, |g| g.stored);
+        lock(&w).push((done, n));
+    }));
+    let (_index, handle) = spawn(
+        Arc::new(MemSource::new(data)),
+        &store,
+        IndexOptions {
+            chunk_size: 16 << 10,
+            publish_every: Duration::ZERO,
+        },
+        vec![Box::new(probe)],
+    );
+    handle.join().unwrap();
+    let written = lock(&written);
+    let during = written.iter().map(|w| w.1).max().unwrap_or(0);
+    assert!(during >= 20_000, "écrites pendant la passe : {written:?}");
+    let (stats, aborted) = lock(&end).unwrap();
+    assert_eq!(aborted, None);
+    assert_eq!(stats.unresolved, 0, "{stats:?}");
+    let all = tr_messages(&store, run);
+    let cc: Vec<_> = all.iter().filter(|m| m.id == "tr-cc-error").collect();
+    assert_eq!(cc.len() as u64, BEFORE + PACKETS - 1);
+    assert!(
+        cc.iter()
+            .all(|m| m.program == Some(1) && m.decode_idx.is_none())
+    );
+}
+
 /// Une nouvelle analyse Tr lancée pendant l'indexation détache l'ancien observateur : plus
 /// aucun travail (statistiques figées), plus aucune ligne de l'ancienne analyse.
 #[test]
