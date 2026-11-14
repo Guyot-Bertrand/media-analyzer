@@ -166,6 +166,7 @@ dependencies = [
  "ma-es",
  "ma-io",
  "ma-store",
+ "ma-tr101290",
  "ma-ts",
 ]
 
@@ -184,6 +185,16 @@ dependencies = [
  "rusqlite",
  "rustix",
  "thiserror",
+]
+
+[[package]]
+name = "ma-tr101290"
+version = "0.1.0"
+dependencies = [
+ "ma-core",
+ "ma-io",
+ "ma-store",
+ "ma-ts",
 ]
 
 [[package]]

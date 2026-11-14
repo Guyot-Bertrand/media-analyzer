@@ -268,18 +268,83 @@ pub struct TsduckPcr {
 
 const TSDUCK_ABSENT: &str = "TSDuck absent : voir BUILD.md §4";
 
-/// `tsp -I file <path> <plugins…> -O drop` ; renvoie la sortie d'erreur (journal des plugins).
+/// Étiquette du compteur placé en tête de chaque chaîne `tsp` (paquets lus dans le fichier).
+const READ_TAG: &str = "lus";
+
+/// Nombre de paquets du fichier : taille repérée sur cinq octets de synchro consécutifs (188,
+/// 192 avec préfixe de 4 octets, 204 ou 208), puis longueur / taille.
+///
+/// # Panics
+/// Si le fichier est illisible ou si aucune taille ne convient.
+fn packets_in(path: &Path) -> u64 {
+    let len = std::fs::metadata(path)
+        .unwrap_or_else(|e| panic!("{} : {e}", path.display()))
+        .len();
+    let mut head = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(
+            std::fs::File::open(path).unwrap_or_else(|e| panic!("{} : {e}", path.display())),
+            5 * 208 + 4,
+        ),
+        &mut head,
+    )
+    .unwrap_or_else(|e| panic!("{} : {e}", path.display()));
+    let size = [(188usize, 0usize), (192, 4), (204, 0), (208, 0)]
+        .into_iter()
+        .find(|&(size, at)| (0..5).all(|k| head.get(at + k * size) == Some(&0x47)))
+        .unwrap_or_else(|| panic!("{} : taille de paquet introuvable", path.display()))
+        .0;
+    len / size as u64
+}
+
+/// Paquets lus d'après la ligne du compteur de tête (« count: lus: total: counted N packets »).
+fn packets_read(log: &str) -> Option<u64> {
+    let rest = log.lines().find_map(|l| {
+        l.split_once(&format!("count: {READ_TAG}: total: counted "))?
+            .1
+            .into()
+    })?;
+    rest.split_whitespace()
+        .next()?
+        .replace(',', "")
+        .parse()
+        .ok()
+}
+
+/// Vérifie que `tsp` a lu tout le fichier (`want` paquets) : la ligne du compteur de tête est
+/// exigée. Sans elle (outil muet, format changé) ou avec un compte inférieur (`tsp` s'arrête au
+/// premier octet de synchro faux, ou sur une taille de paquet qu'il ne lit pas), la comparaison
+/// se ferait à vide : l'oracle échoue.
+fn check_read_all(log: &str, want: u64, path: &Path) {
+    match packets_read(log) {
+        Some(n) => assert!(
+            n == want,
+            "TSDuck n'a lu que {n} paquets sur {want} de {} : {log}",
+            path.display()
+        ),
+        None => panic!(
+            "TSDuck : ligne « count: {READ_TAG}: total » absente pour {} : {log}",
+            path.display()
+        ),
+    }
+}
+
+/// `tsp -I file <path> -P count --total --tag lus <plugins…> -O drop` ; renvoie la sortie
+/// d'erreur (journal des plugins), après avoir vérifié que tout le fichier a été lu.
 fn tsp(path: &Path, plugins: &[&str]) -> String {
     let out = run_checked(
         Command::new("tsp")
             .args(["-I", "file"])
             .arg(path)
+            .args(["-P", "count", "--total", "--tag", READ_TAG])
             .args(plugins)
             .args(["-O", "drop"]),
         TSDUCK_ABSENT,
         path,
     );
-    String::from_utf8_lossy(&out.stderr).into_owned()
+    let log = String::from_utf8_lossy(&out.stderr).into_owned();
+    check_read_all(&log, packets_in(path), path);
+    log
 }
 
 /// Discontinuités de compteur relevées par `tsp -P continuity` (une par paquet signalé, au paquet
@@ -289,15 +354,22 @@ fn tsp(path: &Path, plugins: &[&str]) -> String {
 /// Si `TSDuck` est absent (« `TSDuck` absent : voir BUILD.md §4 ») ou échoue.
 #[must_use]
 pub fn tsduck_continuity(path: &Path) -> Vec<TsduckEvent> {
-    tsp(path, &["-P", "continuity", "--json-line"])
-        .lines()
+    parse_continuity(&tsp(path, &["-P", "continuity", "--json-line"]))
+}
+
+/// Lignes `continuity: {json}` du journal ; toute ligne du plugin doit être reconnue.
+fn parse_continuity(log: &str) -> Vec<TsduckEvent> {
+    log.lines()
         .filter_map(|l| l.split_once("continuity: ").map(|x| x.1))
-        .filter_map(|j| serde_json::from_str::<Value>(j).ok())
-        .map(|v| TsduckEvent {
-            packet: v["index"].as_u64().expect("continuity : index absent"),
-            pid: u16::try_from(v["pid"].as_u64().expect("continuity : PID absent"))
-                .expect("continuity : PID hors plage"),
-            value: v["packets"].as_i64(),
+        .map(|j| {
+            let v: Value = serde_json::from_str(j)
+                .unwrap_or_else(|e| panic!("continuity : ligne non reconnue ({e}) : {j}"));
+            TsduckEvent {
+                packet: v["index"].as_u64().expect("continuity : index absent"),
+                pid: u16::try_from(v["pid"].as_u64().expect("continuity : PID absent"))
+                    .expect("continuity : PID hors plage"),
+                value: v["packets"].as_i64(),
+            }
         })
         .collect()
 }
@@ -308,33 +380,75 @@ pub fn tsduck_continuity(path: &Path) -> Vec<TsduckEvent> {
 /// Si `TSDuck` est absent ou échoue, ou si une ligne CSV est inattendue.
 #[must_use]
 pub fn tsduck_pcrextract(path: &Path) -> Vec<TsduckPcr> {
-    // Le CSV va sur la sortie d'erreur ; les lignes de journal de tsp n'ont pas 8 champs numériques.
+    // Le CSV va dans un fichier à part : sur la sortie d'erreur, il se mêlerait au journal de tsp.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let csv = std::env::temp_dir().join(format!(
+        "ma-pcrextract-{}-{}.csv",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let csv_arg = csv.to_string_lossy().into_owned();
     tsp(
         path,
-        &["-P", "pcrextract", "--csv", "--noheader", "--pcr", "--pts"],
-    )
-    .lines()
-    .filter_map(|l| {
-        let c: Vec<&str> = l.split(',').collect();
-        if c.len() < 6 {
-            return None;
-        }
-        let pid = c[0].parse::<u16>().ok()?;
-        let packet = c[1].parse::<u64>().ok()?;
-        let value = c[5].parse::<u64>().ok()?;
-        let (pcr, pts) = match c[3] {
-            "PCR" => (Some(value), None),
-            "PTS" => (None, Some(value)),
-            _ => return None,
-        };
-        Some(TsduckPcr {
-            packet,
-            pid,
-            pcr,
-            pts,
+        &[
+            "-P",
+            "pcrextract",
+            "--csv",
+            "--pcr",
+            "--pts",
+            "--output-file",
+            &csv_arg,
+        ],
+    );
+    let text = std::fs::read_to_string(&csv)
+        .unwrap_or_else(|e| panic!("pcrextract : {} illisible : {e}", csv.display()));
+    let _ = std::fs::remove_file(&csv);
+    parse_pcrextract(&text)
+}
+
+/// En-tête du CSV de `pcrextract`, exigé (l'outil a bien produit son tableau).
+const PCREXTRACT_HEADER: &str = "PID,Packet index in TS,Packet index in PID,Type,";
+
+/// CSV de `pcrextract` : l'en-tête est exigé, et toute ligne qui commence
+/// par un PID numérique doit être reconnue.
+fn parse_pcrextract(log: &str) -> Vec<TsduckPcr> {
+    assert!(
+        log.lines().any(|l| l.starts_with(PCREXTRACT_HEADER)),
+        "pcrextract : en-tête du CSV absent : {log}"
+    );
+    log.lines()
+        .filter(|l| {
+            l.split(',')
+                .next()
+                .is_some_and(|c| c.parse::<u16>().is_ok())
         })
+        .map(|l| {
+            parse_pcrextract_row(l)
+                .unwrap_or_else(|| panic!("pcrextract : ligne non reconnue : {l}"))
+        })
+        .collect()
+}
+
+/// Une ligne de données du CSV de `pcrextract`.
+fn parse_pcrextract_row(l: &str) -> Option<TsduckPcr> {
+    let c: Vec<&str> = l.split(',').collect();
+    if c.len() < 6 {
+        return None;
+    }
+    let pid = c[0].parse::<u16>().ok()?;
+    let packet = c[1].parse::<u64>().ok()?;
+    let value = c[5].parse::<u64>().ok()?;
+    let (pcr, pts) = match c[3] {
+        "PCR" => (Some(value), None),
+        "PTS" => (None, Some(value)),
+        _ => return None,
+    };
+    Some(TsduckPcr {
+        packet,
+        pid,
+        pcr,
+        pts,
     })
-    .collect()
 }
 
 /// Débit du multiplex (bit/s) : médiane des débits des intervalles entre PCR consécutifs d'un même
@@ -388,19 +502,7 @@ pub fn tsduck_pcrverify(path: &Path, max_ns: u32) -> Vec<TsduckEvent> {
             &max_ticks.to_string(),
         ],
     );
-    let reported: Vec<(u16, i64)> = log
-        .lines()
-        .filter_map(|l| {
-            let rest = l.split_once("pcrverify: PID ")?.1;
-            let pid = u16::from_str_radix(rest.get(2..6)?, 16).ok()?;
-            let jitter = rest
-                .split_once("PCR jitter: ")?
-                .1
-                .split_whitespace()
-                .next()?;
-            Some((pid, jitter.replace(',', "").parse().ok()?))
-        })
-        .collect();
+    let reported = parse_pcrverify(&log);
     // Gigue recalculée de chaque PCR (sauf le premier de son PID) : (PID, paquet, gigue).
     let mut last: std::collections::HashMap<u16, (u64, u64)> = std::collections::HashMap::new();
     let mut computed = Vec::new();
@@ -433,6 +535,32 @@ pub fn tsduck_pcrverify(path: &Path, max_ns: u32) -> Vec<TsduckEvent> {
         .collect()
 }
 
+/// Journal de `pcrverify` : la ligne de bilan (« pcrverify: N PCR OK ») est exigée, et chaque
+/// ligne « pcrverify: PID » doit être reconnue ; rend (PID, gigue en ticks) des PCR signalés.
+fn parse_pcrverify(log: &str) -> Vec<(u16, i64)> {
+    assert!(
+        log.lines().any(|l| l
+            .split_once("pcrverify: ")
+            .is_some_and(|x| x.1.contains(" PCR OK"))),
+        "pcrverify : ligne de bilan absente : {log}"
+    );
+    log.lines()
+        .filter_map(|l| l.split_once("pcrverify: PID ").map(|x| x.1))
+        .map(|rest| {
+            let parsed = (|| {
+                let pid = u16::from_str_radix(rest.get(2..6)?, 16).ok()?;
+                let jitter = rest
+                    .split_once("PCR jitter: ")?
+                    .1
+                    .split_whitespace()
+                    .next()?;
+                Some((pid, jitter.replace(',', "").parse().ok()?))
+            })();
+            parsed.unwrap_or_else(|| panic!("pcrverify : ligne non reconnue : {rest}"))
+        })
+        .collect()
+}
+
 /// Débit (`tsanalyze --json`, paquets TEI exclus) et nombre de paquets TEI de chaque PID
 /// (`tsp -P filter --valid --negate -P count`, qui compte aussi les paquets à octet de synchro
 /// faux).
@@ -442,7 +570,17 @@ pub fn tsduck_pcrverify(path: &Path, max_ns: u32) -> Vec<TsduckEvent> {
 #[must_use]
 pub fn tsduck_pid_stats(path: &Path) -> Vec<(u16, u64, u64)> {
     let json = tsduck_analyze(path);
-    let invalid: Vec<(u16, u64)> = tsp(
+    // tsanalyze aussi doit avoir lu tout le fichier (il s'arrête, comme tsp, à la synchro perdue).
+    let read = json["ts"]["packets"]["total"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("tsanalyze : « ts.packets.total » absent : {json}"));
+    let want = packets_in(path);
+    assert!(
+        read == want,
+        "tsanalyze n'a lu que {read} paquets sur {want} de {}",
+        path.display()
+    );
+    let invalid = parse_invalid_counts(&tsp(
         path,
         &[
             "-P",
@@ -452,19 +590,9 @@ pub fn tsduck_pid_stats(path: &Path) -> Vec<(u16, u64, u64)> {
             "-P",
             "count",
             "--summary",
+            "--total",
         ],
-    )
-    .lines()
-    .filter_map(|l| {
-        let rest = l.split_once("count: PID")?.1;
-        let (pid, n) = rest.split_once("):")?;
-        let pid = pid.split_once("(0x")?.1;
-        Some((
-            u16::from_str_radix(pid, 16).ok()?,
-            n.split_whitespace().next()?.replace(',', "").parse().ok()?,
-        ))
-    })
-    .collect();
+    ));
     json["pids"]
         .as_array()
         .expect("tsanalyze : « pids » absent")
@@ -476,6 +604,44 @@ pub fn tsduck_pid_stats(path: &Path) -> Vec<(u16, u64, u64)> {
             (pid, p["bitrate"].as_u64().unwrap_or(0), tei)
         })
         .collect()
+}
+
+/// Comptes par PID du second `count` (paquets invalides) : la ligne de total (« count: total:
+/// counted N packets ») est exigée, chaque ligne « count: PID » doit être reconnue, et leur somme
+/// doit égaler le total.
+fn parse_invalid_counts(log: &str) -> Vec<(u16, u64)> {
+    let total: u64 = log
+        .lines()
+        .find_map(|l| {
+            let rest = l.split_once("count: total: counted ")?.1;
+            rest.split_whitespace()
+                .next()?
+                .replace(',', "")
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("count : ligne de total absente : {log}"));
+    let per_pid: Vec<(u16, u64)> = log
+        .lines()
+        .filter_map(|l| l.split_once("count: PID").map(|x| x.1))
+        .map(|rest| {
+            let parsed = (|| {
+                let (pid, n) = rest.split_once("):")?;
+                let pid = pid.split_once("(0x")?.1;
+                Some((
+                    u16::from_str_radix(pid, 16).ok()?,
+                    n.split_whitespace().next()?.replace(',', "").parse().ok()?,
+                ))
+            })();
+            parsed.unwrap_or_else(|| panic!("count : ligne non reconnue : {rest}"))
+        })
+        .collect();
+    assert_eq!(
+        per_pid.iter().map(|x| x.1).sum::<u64>(),
+        total,
+        "count : somme des PID différente du total : {log}"
+    );
+    per_pid
 }
 
 /// Racine du dépôt (deux niveaux au-dessus de la crate).
@@ -689,6 +855,62 @@ mod tests {
         assert_eq!(e.pid, 0x100);
         assert!((580..=600).contains(&e.value.unwrap()), "{e:?}");
         assert_eq!(tsduck_pcrverify(&corpus_file("ts_tr"), 500), vec![]);
+    }
+
+    /// Report de T6 (m7) : un fichier que `TSDuck` ne lit qu'en partie (`tsp` s'arrête au premier
+    /// octet de synchro faux de `tr_sync`, au paquet 500) fait échouer l'oracle au lieu de rendre
+    /// une liste vide.
+    #[test]
+    #[should_panic(expected = "TSDuck n'a lu que 500 paquets sur 53300")]
+    fn tsduck_oracle_refuses_a_partial_read() {
+        let _ = tsduck_continuity(&corpus_file("tr_sync"));
+    }
+
+    /// Report de T6 (m7) : chaque oracle exige au moins une ligne reconnue de l'outil.
+    #[test]
+    fn tsduck_logs_need_a_recognised_line() {
+        let silent = "";
+        for f in [
+            (|l: &str| assert!(packets_read(l).is_some())) as fn(&str),
+            |l| drop(parse_pcrextract(l)),
+            |l| drop(parse_pcrverify(l)),
+            |l| drop(parse_invalid_counts(l)),
+        ] {
+            let r = std::panic::catch_unwind(|| f(silent));
+            assert!(r.is_err());
+        }
+        // Lignes du plugin au format inconnu : refusées, jamais ignorées.
+        for (f, log) in [
+            (
+                (|l: &str| drop(parse_continuity(l))) as fn(&str),
+                "* continuity: PID 0x0101, missing 1",
+            ),
+            (
+                |l| drop(parse_pcrextract(l)),
+                "PID,Packet index in TS,Packet index in PID,Type,Count\n256,x,0,PCR,1,5",
+            ),
+            (
+                |l| drop(parse_pcrverify(l)),
+                "* pcrverify: PID 0x0100, jitter 593 ns\n* pcrverify: 10 PCR OK",
+            ),
+            (
+                |l| drop(parse_invalid_counts(l)),
+                "* count: PID 256: 1\n* count: total: counted 1 packets out of 1",
+            ),
+        ] {
+            let r = std::panic::catch_unwind(|| f(log));
+            assert!(r.is_err(), "{log}");
+        }
+        assert_eq!(
+            packets_read("* count: lus: total: counted 53,300 packets out of 53,300"),
+            Some(53_300)
+        );
+        assert_eq!(
+            parse_invalid_counts(
+                "* count: PID  256 (0x0100):          1 packets\n* count: total: counted 1 packets out of 1"
+            ),
+            vec![(0x100, 1)]
+        );
     }
 
     #[test]

@@ -829,6 +829,11 @@ impl Forecast {
         let Some(now) = arrival else {
             return;
         };
+        // Aucune PAT avant la première arrivée : le compteur de 1.3 part de ce créneau (arbitrage
+        // de T8, comme l'analyseur).
+        if !self.timers.contains_key(&("1.3", 0)) {
+            self.reset("1.3", 0, i, Some(now), PAT_TICKS);
+        }
         let mut fired = Vec::new();
         for (&(ind, pid_), t) in &mut self.timers {
             match t.at {
@@ -872,12 +877,16 @@ impl Forecast {
         let arrival = self.clock.arrival(offset);
         self.timers(i, arrival);
         let pid_ = pid(raw);
-        if !analyzed || pid_ == NULL_PID {
+        if !analyzed {
             return;
         }
+        // 2.1 : la norme n'exclut aucun PID, le paquet nul compris (comme l'analyseur).
         if raw[1] & 0x80 != 0 {
             self.emit("2.1", Some(pid_), i);
             self.cc.entry(pid_).or_default().tei = Some((i, 2));
+        }
+        if pid_ == NULL_PID {
+            return;
         }
         self.continuity(i, raw);
         self.content(i, raw, arrival);
@@ -1191,6 +1200,10 @@ mod tests {
 
     fn slot(ts: &[u8], i: usize) -> &[u8] {
         &ts[i * PACKET..(i + 1) * PACKET]
+    }
+
+    fn slot_mut(ts: &mut [u8], i: usize) -> &mut [u8] {
+        &mut ts[i * PACKET..(i + 1) * PACKET]
     }
 
     fn pid_at(ts: &[u8], i: usize) -> u16 {
@@ -1708,6 +1721,56 @@ mod tests {
                 Inject::RemoveAll { pid: 1 },
             ]
         );
+    }
+
+    /// Report de T7 : la norme n'exclut aucun PID de 2.1, et l'analyseur le compte sur 0x1FFF.
+    #[test]
+    fn forecast_counts_tei_on_null_packets() {
+        let mut ts = synth();
+        let i = 4;
+        assert_eq!(pid_at(&ts, i), NULL_PID);
+        ts[i * PACKET + 1] |= 0x80;
+        let got: Vec<_> = forecast(&ts)
+            .into_iter()
+            .filter(|o| o.ind == "2.1")
+            .collect();
+        assert_eq!(
+            got,
+            vec![Occurrence {
+                ind: "2.1",
+                pid: Some(NULL_PID),
+                packet: 4,
+                since: None,
+                cause: None,
+            }]
+        );
+    }
+
+    /// Arbitrage de T8 : sans PAT, le compteur de 1.3 part de la première arrivée (paquet 65,
+    /// troisième PCR, arrivée 60 ms), comme dans l'analyseur ; 1.3 au premier paquet dont
+    /// l'arrivée dépasse 560 ms.
+    #[test]
+    fn forecast_pat_counter_starts_at_first_arrival() {
+        let mut ts = synth();
+        for i in packets_of(&ts, 0) {
+            slot_mut(&mut ts, i).copy_from_slice(&null_packet());
+        }
+        let pat: Vec<_> = forecast(&ts)
+            .into_iter()
+            .filter(|o| o.ind == "1.3")
+            .collect();
+        assert_eq!(
+            pat.first(),
+            Some(&Occurrence {
+                ind: "1.3",
+                pid: Some(0),
+                packet: 566,
+                since: Some(65),
+                cause: None,
+            }),
+            "{pat:?}"
+        );
+        assert_eq!(pat.len(), 1, "{pat:?}");
     }
 
     #[test]

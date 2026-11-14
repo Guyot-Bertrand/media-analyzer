@@ -22,7 +22,9 @@
 #   indicateur à intervalle, cause = « code@paquet » de l'occurrence citée). Hors 2.4, la génération vérifie qu'elle
 #   égale la prévision de `inject::forecast` (règles des Tâches 7 à 9 du plan M3).
 # - [[file.tsduck_gap]] : écart à TSDuck consigné ; [[file.tr_gap]] : occurrence admise sur un TS propre (ind, pid,
-#   packet facultatifs, reason).
+#   packet facultatifs, reason). `ind = "*"` vaut tout indicateur ; sans pid ni packet, un tsduck_gap « * » vaut le
+#   fichier entier (TSDuck ne le lit pas jusqu'au bout : aucune contre-vérification). Pour les débits, ind = "débit"
+#   et packet = débit de l'écart en kb/s.
 
 [[file]]
 name = "h264_720p_closed"
@@ -39,6 +41,14 @@ code_modulo = 65536
 features = ["closed_gop"]
 big = false
 
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
 [[file]]
 name = "hevc_720p_main10"
 file = "hevc_720p_main10.ts"
@@ -54,6 +64,14 @@ code_modulo = 65536
 features = ["closed_gop"]
 big = false
 
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -3,5 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
+
 [[file]]
 name = "hevc_720p_open_gop"
 file = "hevc_720p_open_gop.ts"
@@ -68,6 +86,18 @@ code_bits = 16
 code_modulo = 65536
 features = ["open_gop", "cra", "rasl"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -16,2 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # x264 : `open-gop=1` + keyint fixe + scenecut=0 (+ `b-adapt=2`, `b-pyramid=none`, 3 B : des B précèdent
 # l'I de reprise en présentation et le suivent en décodage) produit des I non IDR (une seule IDR, la première)
@@ -87,6 +117,18 @@ code_modulo = 65536
 features = ["open_gop", "recovery_point", "single_idr"]
 big = false
 
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -3,0 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
+
 [[file]]
 name = "mpeg2_576i_closed"
 file = "mpeg2_576i_closed.ts"
@@ -101,6 +143,18 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "interlaced"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à +2,6 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # Profil non supporté en VA-API sur Comet Lake : sert aux tests de repli logiciel.
 [[file]]
@@ -117,6 +171,18 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "unsupported_vaapi"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à +3,8 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # Dérivé de hevc_720p_main10 : tronqué au paquet de 188 octets près au milieu du 2e GOP, début coupé
 # au milieu du 1er GOP (premier PES vidéo complet après le milieu), tables PAT/PMT ré-injectées en
@@ -136,6 +202,32 @@ code_modulo = 65536
 features = ["closed_gop", "truncated", "starts_mid_gop"]
 big = false
 derived_from = "hevc_720p_main10"
+
+[[file.tr_gap]]
+ind = "1.4"
+pid = 0x0000
+packet = 234
+reason = "fichier coupé : la PAT ré-injectée en tête a un compteur qui ne suit pas celui de la suite du fichier source ; rupture de continuité vraie (ISO/IEC 13818-1 §2.4.3.3), vue aussi par TSDuck (continuity)"
+
+[[file.tr_gap]]
+ind = "1.4"
+pid = 0x1000
+packet = 235
+reason = "fichier coupé : même rupture sur la PMT ré-injectée"
+
+[[file.tr_gap]]
+ind = "1.4"
+pid = 0x0011
+packet = 1357
+reason = "fichier coupé : la SDT de la suite du fichier source ne suit pas le compteur de la première SDT gardée"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -2,5 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # Dérivé de hevc_720p_open_gop : commence au 2e point d'accès (1er CRA, après l'IDR initiale), tables
 # PAT/PMT conservées en tête, jusqu'à la fin. Les RASL de ce premier CRA dépendent d'images absentes :
@@ -157,6 +249,36 @@ features = ["open_gop", "cra", "rasl", "starts_at_cra"]
 big = false
 derived_from = "hevc_720p_open_gop"
 
+[[file.tr_gap]]
+ind = "1.4"
+pid = 0x0011
+packet = 195
+reason = "fichier coupé au premier CRA : la SDT gardée en tête et celle de la suite du fichier source n'ont pas des compteurs consécutifs ; rupture de continuité vraie (ISO/IEC 13818-1 §2.4.3.3), vue aussi par TSDuck (continuity)"
+
+[[file.tr_gap]]
+ind = "1.4"
+pid = 0x0000
+packet = 413
+reason = "fichier coupé : même rupture sur la PAT gardée en tête"
+
+[[file.tr_gap]]
+ind = "1.4"
+pid = 0x1000
+packet = 414
+reason = "fichier coupé : même rupture sur la PMT gardée en tête"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -17,2 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
+
 # Encodé en 1920x1088 puis `-bsf:v h264_metadata=crop_top=8:crop_bottom=0` : le SPS porte un rognage en
 # haut de 8 lignes, l'image affichée fait 1920x1080 (`size`). Le numéro incrusté est dans la bande du
 # haut de l'image encodée (1088/24 lignes), donc partiellement rognée : la ligne affichée la plus
@@ -176,6 +298,18 @@ code_modulo = 65536
 features = ["crop_top"]
 big = false
 
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à +11,2 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
+
 # Entrelacé TFF, MBAFF (x264 `interlaced` via `-flags +ildct+ilme`, `tff=1`).
 [[file]]
 name = "h264_1080i_mbaff"
@@ -191,6 +325,18 @@ code_bits = 16
 code_modulo = 65536
 features = ["interlaced", "mbaff"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à +2,5 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # Recette de h264_720p_closed avec `-output_ts_offset 95438.52` (`PTS_WRAP_OFFSET` de xtask/src/corpus.rs ;
 # le muxeur ajoute 1,48 s) : PTS et PCR franchissent 2^33, le PTS vers l'image 93.
@@ -209,6 +355,14 @@ code_modulo = 65536
 features = ["closed_gop", "pts_wrap"]
 big = false
 
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
 # Sans B (`-bf 0`) : base des fichiers dérivés de la Tâche 8.
 [[file]]
 name = "h264_720p_nob"
@@ -224,6 +378,18 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -2,4 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # Dérivé de h264_720p_closed par `ma_ts::testutil::repacketize` : paquets de 204 octets (16 octets 0x00 de trailer).
 # Pas de vérification ffprobe (la détection de format de FFmpeg n'est pas l'objet) : taille et format.
@@ -243,6 +409,14 @@ features = ["closed_gop", "packet_204"]
 big = false
 derived_from = "h264_720p_closed"
 
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
 # Dérivé de h264_720p_closed par `ma_ts::testutil::repacketize` : paquets de 208 octets (20 octets 0x00 de trailer).
 # Pas de vérification ffprobe (la détection de format de FFmpeg n'est pas l'objet) : taille et format.
 [[file]]
@@ -260,6 +434,14 @@ code_modulo = 65536
 features = ["closed_gop", "packet_208"]
 big = false
 derived_from = "h264_720p_closed"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # Dérivé de h264_720p_closed par `ma_ts::testutil::repacketize` : paquets de 192 octets (préfixe de 4 octets, compteur 27 MHz croissant).
 # Pas de vérification ffprobe (la détection de format de FFmpeg n'est pas l'objet) : taille et format.
@@ -337,6 +519,26 @@ features = ["closed_gop", "extra_streams"]
 big = false
 derived_from = "ts_ref"
 
+[[file.tr_gap]]
+ind = "2.5"
+pid = 0x104
+reason = "0x104 (VC-1) est déclaré par la PMT sans qu'aucun paquet ne le porte : aucun PTS pendant plus de 0,7 s, occurrence vraie (ISO/IEC 13818-1 §2.7.4 : un PTS au moins toutes les 0,7 s pour chaque flux vidéo et audio ; TR 101 290 2.5). Le fichier (2 s) est trop court pour 1.6 (5 s)"
+
+[[file.tr_gap]]
+ind = "2.5"
+pid = 0x105
+reason = "0x105 (AC-4) : même cas que 0x104, flux audio déclaré sans aucun paquet"
+
+[[file.tsduck_gap]]
+ind = "2.5"
+pid = 0x104
+reason = "flux déclaré sans aucun PES : pcrextract ne liste que les PTS lus et n'a rien à comparer ; l'analyseur suit la PMT, qui déclare un flux vidéo dont aucun PTS n'arrive (ISO/IEC 13818-1 §2.7.4)"
+
+[[file.tsduck_gap]]
+ind = "2.5"
+pid = 0x105
+reason = "même cas que 0x104 (flux audio AC-4 déclaré sans aucun PES)"
+
 # MPTS : 3 programmes H.264 640x360 (`-program` × 3), services « P1 », « P2 », « P3 ».
 [[file]]
 name = "mpts_3prog"
@@ -352,6 +554,18 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -12,8 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # Recette du spike : segment de 20 s (1000 images) bouclé jusqu'à ≥ 4 Go. Généré avec `--big` seulement.
 [[file]]
@@ -388,6 +602,14 @@ features = ["closed_gop", "pes_split"]
 big = false
 derived_from = "h264_720p_closed"
 
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
 # Dérivé de h264_720p_nob par `ma_ts::testutil::rewrite_video_pes` : 2 AU par PES, avec le PTS de la première seulement.
 [[file]]
 name = "h264_720p_pes_grouped"
@@ -404,6 +626,18 @@ code_modulo = 65536
 features = ["closed_gop", "pes_grouped"]
 big = false
 derived_from = "h264_720p_nob"
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -2,4 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # --- M2b : pistes, MPTS, ES bruts ---
 
@@ -429,6 +663,16 @@ code_modulo = 65536
 features = ["closed_gop", "tracks"]
 big = false
 
+[[file.tsduck_gap]]
+ind = "2.5"
+pid = 0x104
+reason = "sous-titres DVB, PES espacés de 1 s : ISO/IEC 13818-1 §2.7.4 n'impose un PTS au moins toutes les 0,7 s qu'aux flux vidéo et audio, et l'analyseur ne contrôle 2.5 que sur eux ; pcrextract liste les PTS de tout PES"
+
+[[file.tsduck_gap]]
+ind = "2.5"
+pid = 0x105
+reason = "Teletext (un PES à PTS, un sans) : hors du champ de 2.5 pour la même raison que 0x104"
+
 # Recette de ts_tracks avec `-output_ts_offset` (celui de h264_720p_pts_wrap) : les PTS de toutes les pistes franchissent 2^33 vers 3,7 s.
 
 [[file]]
@@ -446,6 +690,16 @@ code_modulo = 65536
 features = ["closed_gop", "tracks", "pts_wrap"]
 big = false
 
+[[file.tsduck_gap]]
+ind = "2.5"
+pid = 0x104
+reason = "sous-titres DVB, PES espacés de 1 s : ISO/IEC 13818-1 §2.7.4 n'impose un PTS au moins toutes les 0,7 s qu'aux flux vidéo et audio, et l'analyseur ne contrôle 2.5 que sur eux ; pcrextract liste les PTS de tout PES"
+
+[[file.tsduck_gap]]
+ind = "2.5"
+pid = 0x105
+reason = "Teletext (un PES à PTS, un sans) : hors du champ de 2.5 pour la même raison que 0x104"
+
 # MPTS : 3 programmes « P1 » à « P3 », chacun H.264 320x180 + MPEG-1 Layer II 128k.
 
 [[file]]
@@ -462,6 +716,18 @@ code_bits = 16
 code_modulo = 65536
 features = ["closed_gop", "mpts", "tracks"]
 big = false
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+[[file.tsduck_gap]]
+ind = "2.3a"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : sur ce multiplex à débit variable, l'horloge d'arrivée du plan M3 (temps intégré au débit médian des 15 derniers intervalles du PID de référence) s'écarte du temps des PCR (ISO/IEC 13818-1 §2.4.2.2 : l'instant d'un octet est donné par les PCR, interpolé entre deux PCR) ; des intervalles de PCR de 40,000 ms exactement y sont comptés en 2.3a, ou un intervalle de plus de 40 ms ne l'est pas. Écart dû au choix de conception de l'horloge, non à la norme"
+
+[[file.tsduck_gap]]
+ind = "débit"
+reason = "EN ATTENTE D'ARBITRAGE (rapport T13) : débit moyen = part en paquets × débit du multiplex mesuré sur l'arrivée (pre-flight C6) ; sur ce multiplex à débit variable, l'horloge à débit médian s'écarte du temps des PCR que suit tsanalyze (octets entre le premier et le dernier PCR / écart de ces PCR, ISO/IEC 13818-1 §2.4.2.2) : multiplex à -4,9 % de tsanalyze. Écart dû au choix de conception de l'horloge, non à la norme"
 
 # ES bruts, dérivés de leur source par `ffmpeg -map 0:v:0 -c copy -f h264|hevc|mpeg2video`.
 
@@ -679,9 +945,8 @@ ind = "1.2"
 packet = 20001
 
 [[file.tsduck_gap]]
-ind = "1.4"
-packet = 500
-reason = "tsp s'arrête au premier octet de synchro faux (« synchronization lost after 500 packets ») : pas de contre-vérification TSDuck sur ce fichier"
+ind = "*"
+reason = "fichier entier : tsp et tsanalyze s'arrêtent au premier octet de synchro faux (« synchronization lost after 500 packets »), sans hystérésis ; la norme (§5.2.1, 1.1) ne perd la synchro qu'au 3e octet faux consécutif et analyse les créneaux d'un octet faux isolé. Aucune contre-vérification TSDuck n'est possible sur ce fichier"
 
 # Continuité (TS.TR1.CC.01 ; critères reformulés de TS.TR.VIEW.01, NAV.ERR.01 et RPT.NAV.01) : sur 0x101, un paquet
 # sans PUSI retiré, un dupliqué une fois, un dupliqué deux fois, deux permutés, un saut de 5 annoncé ; sur 0x100, un
@@ -1255,6 +1520,12 @@ pid = 0x100
 packet = 31915
 reason = "saut de +1 s annoncé par discontinuity_indicator : pcrverify ignore l'indicateur, la norme ne compte rien"
 
+[[file.tsduck_gap]]
+ind = "2.3b"
+pid = 0x100
+packet = 31915
+reason = "saut de +1 s annoncé par discontinuity_indicator : la norme (TR 101 290 §5.2.2, 2.3b) n'en fait pas une erreur ; pcrextract ne donne pas l'indicateur, le recalcul depuis ses PCR compte l'écart"
+
 # PTS (TS.TR2.PTS.01) sur 0x101 : PES retirés pour un intervalle de PTS de 600 ms, puis de 800 ms (792 ms).
 [[file]]
 name = "tr_pts"
@@ -1327,3 +1598,9 @@ seconds = 2.0
 ind = "2.6"
 pid = 0x201
 packet = 13384
+
+[[file.tsduck_gap]]
+ind = "2.5"
+pid = 0x201
+packet = 13275
+reason = "PES de 0x201 embrouillés au niveau du paquet de 5 s à 7 s : l'en-tête PES et son PTS sont illisibles (ISO/IEC 13818-1 §2.4.3.3, la charge utile d'un paquet embrouillé l'est entièrement) ; pcrextract n'en lit aucun et voit 2 s sans PTS après le dernier PES en clair (13 275). Un PTS illisible ne peut être jugé : l'analyseur compte un début de PES embrouillé comme une présence (interprétation de T6, manifeste de tr_scrambled) et ne donne pas de 2.5"
