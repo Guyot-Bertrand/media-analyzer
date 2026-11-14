@@ -773,8 +773,12 @@ fn pts_intervals_match_pcrextract() {
 /// les données de `TSDuck` selon la norme ([`tsduck_pid_mean_rates`] : part en paquets de
 /// `tsanalyze` × paquets / durée en PCR de `pcrextract`, ISO/IEC 13818-1 §2.4.2.2). Le débit de
 /// `tsanalyze` lui-même est la moyenne non pondérée des débits des intervalles de PCR, biaisée sur
-/// un VBR (voir `ma-testkit`). Clés (PID, débit en kb/s arrondi) quand l'écart dépasse la
-/// tolérance ; un PID déclaré sans paquet (absent de l'analyseur) vaut 0.
+/// un VBR (voir `ma-testkit`). Le débit du multiplex est pris sur l'étendue que mesure
+/// l'analyseur, selon **notre convention d'horloge** : du début de la base de temps (`start`, deux
+/// intervalles valides du PID de référence) au dernier paquet, les octets qui suivent le dernier
+/// PCR étant extrapolés au débit du dernier intervalle valide (la norme ne les date pas). Clés
+/// (PID, débit en kb/s arrondi) quand l'écart dépasse la tolérance ; un PID déclaré sans paquet
+/// (absent de l'analyseur) vaut 0.
 #[ma_trace::covers("TS.ORACLE.01")]
 #[test]
 fn bitrates_match_tsanalyze() {

@@ -21,7 +21,7 @@ use ma_ts::{ArrivalClock, PacketFormat, PacketScanner, ScanEvent, detect_format}
 /// Marque du mode synthétique.
 const SYNTH: u8 = 0xA5;
 /// Paquets synthétiques au plus (borne le coût d'une exécution).
-const MAX_PACKETS: usize = 20_000;
+const MAX_PACKETS: usize = 3_000;
 /// PCR sur 42 bits (base de 33 bits × 300).
 const PCR_WRAP: u64 = (1 << 33) * 300;
 /// Relevé des lots tous les `BATCH` événements (comme `publish`).
