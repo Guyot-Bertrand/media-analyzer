@@ -1,6 +1,9 @@
-//! Horloge d'arrivée des analyses (TR 101 290, débits) : temps en ticks de 27 MHz intégré par le
-//! débit du multiplex, et non lu dans les PCR.
+//! Horloge d'arrivée des analyses (TR 101 290, débits) : temps en ticks de 27 MHz donné par les PCR
+//! du PID de référence sur chaque intervalle valide (ISO/IEC 13818-1 §2.4.2.2), extrapolé au débit
+//! du dernier intervalle valide entre deux PCR, et au débit sur un intervalle invalide (un PCR faux
+//! ne déplace pas l'horloge).
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -20,7 +23,7 @@ const FRAC_BITS: u32 = 32;
 /// PID sur 13 bits.
 const PID_MASK: u16 = 0x1FFF;
 
-/// Intervalle valide entre deux PCR consécutifs d'un PID : écart de PCR et d'offsets.
+/// Intervalle valide entre deux PCR d'un PID : écart de PCR et d'offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Interval {
     ticks: u64,
@@ -28,6 +31,16 @@ struct Interval {
 }
 
 impl Interval {
+    /// Intervalle de `(o0, t0)` à `(offset, ticks)` s'il est valide : sans
+    /// `discontinuity_indicator`, 0 < ΔPCR ≤ 100 ms (bouclage déroulé), Δoffset > 0.
+    fn between(o0: u64, t0: u64, offset: u64, ticks: u64, discontinuity: bool) -> Option<Interval> {
+        let dt = (ticks + PCR_WRAP - t0) % PCR_WRAP;
+        (!discontinuity && dt > 0 && dt <= MAX_INTERVAL_TICKS && offset > o0).then_some(Interval {
+            ticks: dt,
+            bytes: offset - o0,
+        })
+    }
+
     /// Compare les débits (ticks par octet) sans division.
     fn cmp_rate(self, other: Interval) -> Ordering {
         (u128::from(self.ticks) * u128::from(other.bytes))
@@ -50,15 +63,9 @@ impl PidPcr {
     /// `discontinuity_indicator`, 0 < ΔPCR ≤ 100 ms, Δoffset > 0). L'écart de PCR est déroulé
     /// modulo `PCR_WRAP` : le bouclage de la base n'invalide pas l'intervalle.
     fn see(&mut self, offset: u64, ticks: u64, discontinuity: bool) {
-        let interval = self.last.and_then(|(o0, t0)| {
-            let dt = (ticks + PCR_WRAP - t0) % PCR_WRAP;
-            (!discontinuity && dt > 0 && dt <= MAX_INTERVAL_TICKS && offset > o0).then_some(
-                Interval {
-                    ticks: dt,
-                    bytes: offset - o0,
-                },
-            )
-        });
+        let interval = self
+            .last
+            .and_then(|(o0, t0)| Interval::between(o0, t0, offset, ticks, discontinuity));
         self.last = Some((offset, ticks));
         if let Some(iv) = interval {
             if self.intervals.len() < MEDIAN_OF {
@@ -83,18 +90,38 @@ impl PidPcr {
 
 /// Horloge du temps d'arrivée des analyses, une par passe, partagée par tous les observateurs.
 ///
-/// Le temps (ticks de 27 MHz) est **intégré par le débit** et non lu dans les PCR. L'horloge
-/// suit un PID de PCR de référence : le premier PID qui porte un PCR. Débit courant = médiane des
-/// 15 derniers intervalles valides de ce PID (sans `discontinuity_indicator`, 0 < ΔPCR ≤ 100 ms,
-/// Δoffset > 0). À chaque PCR de référence k : `A_k = A_{k-1} + (o_k − o_{k-1}) × débit` (débit
-/// d'avant la mise à jour) ; `arrival(o) = A_k + (o − o_k) × débit`. Origine 0 au premier PCR de
-/// référence ; `None` tant que deux intervalles valides n'ont pas été vus. Si le PID de référence
-/// n'a plus de PCR pendant 1 s d'arrivée alors qu'un autre PID en porte, la référence passe à
-/// celui-ci (le PID qui porte le PCR le plus récent), sans saut d'arrivée. De même, si la
-/// référence n'a toujours pas de débit 1 s après son premier PCR (mesurée au débit du PID
-/// candidat) alors qu'un autre PID de PCR a un débit établi, la référence passe à ce PID ; aucune
-/// arrivée n'existait, l'origine reste au premier PCR de l'ancienne référence. Un PCR faux
-/// (décalé, sauté, qui recule) ne déplace donc pas l'horloge.
+/// L'horloge suit un PID de PCR de référence : le premier PID qui porte un PCR. Origine 0 au
+/// premier PCR de référence ; `None` tant que ce PID n'a pas eu deux intervalles valides (sans
+/// `discontinuity_indicator`, 0 < ΔPCR ≤ 100 ms, Δoffset > 0).
+///
+/// - **Temps des PCR** (ISO/IEC 13818-1 §2.4.2.2). À chaque PCR de référence k dont l'intervalle
+///   avec le précédent est valide, le temps des PCR avance de ΔPCR : `T_k = T_{k-1} + ΔPCR`, et
+///   l'ancre devient `A_k = T_k` (voir la monotonie).
+/// - **Intervalle invalide** (saut, recul, plus de 100 ms, indicateur) : `A_k = A_{k-1} + Δo ×
+///   débit`, comme si le PCR manquait. Un PCR faux ne déplace donc pas l'horloge ; un saut de PCR
+///   n'en déplace pas l'origine, puisque seuls les écarts de PCR comptent. Le temps des PCR gardé
+///   pour l'intervalle suivant est alors `T_{k-2} + (PCR_k − PCR_{k-2})` si l'intervalle k−2 → k
+///   est valide (le PCR k−1 était un aberrant isolé : un PCR qui recule n'avance pas l'horloge
+///   au PCR suivant), sinon l'extrapolation. Limite connue : un saut de PCR qui reste valide
+///   (moins de 100 ms en avant) est indiscernable d'un débit variable et déplace l'horloge
+///   d'autant ; un recul permanent de moins de 100 ms la fait attendre (plancher) d'autant.
+/// - **Entre deux PCR de référence** : `arrival(o) = A_k + (o − o_k) × débit`, au débit du dernier
+///   intervalle valide du PID de référence qui ne part pas d'un PCR aberrant (exact sur un CBR, au plus près du débit local sur un
+///   VBR ; une médiane, plus lente à suivre un débit variable, extrapolerait plus mal).
+/// - **Arrivée non décroissante** : si une arrivée déjà rendue (extrapolée dans l'intervalle
+///   précédent) dépasse `T_k` quand le PCR k arrive, l'arrivée ne recule pas : `A_k = max(T_k,
+///   dernière arrivée rendue)`, et elle reste à ce plancher jusqu'à ce que la droite `T_k + (o −
+///   o_k) × débit` le rattrape. La droite part toujours du temps des PCR, l'écart ne s'accumule
+///   donc pas : `0 ≤ arrivée − (T_k + (o − o_k) × débit) ≤ (Δo × débit − ΔPCR)⁺`, l'erreur
+///   d'extrapolation du seul intervalle précédent (moins de 100 ms ; quelques millisecondes sur un
+///   VBR ordinaire), qui décroît jusqu'à zéro dans l'intervalle suivant. Une arrivée demandée
+///   seulement aux PCR (sans position intermédiaire) vaut donc exactement le temps des PCR.
+/// - **Bascule** : si le PID de référence n'a plus de PCR pendant 1 s d'arrivée alors qu'un autre
+///   PID en porte, la référence passe à celui-ci (le PID qui porte le PCR le plus récent), sans
+///   saut d'arrivée. De même, si la référence n'a toujours pas de débit 1 s après son premier PCR
+///   (mesurée au débit du PID candidat) alors qu'un autre PID de PCR a un débit établi, la
+///   référence passe à ce PID ; aucune arrivée n'existait, l'origine reste au premier PCR de
+///   l'ancienne référence.
 ///
 /// Mémoire bornée : un état de taille fixe par PID de PCR (8 192 au plus).
 #[derive(Debug, Default)]
@@ -105,10 +132,33 @@ pub struct ArrivalClock {
     reference_first: u64,
     /// Offset du dernier PCR du PID de référence.
     reference_last: u64,
-    /// (offset `o_k`, arrivée `A_k` en virgule fixe `FRAC_BITS`) du dernier point d'ancrage.
+    /// (offset `o_k`, temps `T_k` en virgule fixe `FRAC_BITS`) du dernier point d'ancrage : la
+    /// droite d'extrapolation part de lui.
     anchor: (u64, i128),
-    /// Débit courant (ticks par octet, en fraction).
+    /// Plancher de l'arrivée à partir de `o_k` (virgule fixe) : la plus grande arrivée déjà
+    /// rendue avant ce point d'ancrage, pour que l'arrivée ne recule pas quand `T_k` est sous
+    /// l'extrapolation précédente.
+    floor: i128,
+    /// Plus grande arrivée rendue (virgule fixe) depuis le point d'ancrage, pour une position
+    /// qui le suit.
+    returned: Cell<Option<i128>>,
+    /// Débit courant (ticks par octet, en fraction) : celui du dernier intervalle valide du PID
+    /// de référence, connu à partir de deux intervalles valides.
     rate: Option<Interval>,
+    /// Deux derniers PCR de référence : (offset, valeur ramenée sous `PCR_WRAP`, temps des PCR
+    /// `T` en virgule fixe s'il est connu). `[0]` : le dernier.
+    history: [Option<RefPcr>; 2],
+}
+
+/// PCR de référence retenu pour le temps des PCR.
+#[derive(Debug, Clone, Copy)]
+struct RefPcr {
+    offset: u64,
+    ticks: u64,
+    time: Option<i128>,
+    /// L'intervalle qui mène à ce PCR était valide : un intervalle qui part de lui peut donner
+    /// le débit (un intervalle qui part d'un PCR aberrant donnerait un débit faux).
+    clean: bool,
 }
 
 impl ArrivalClock {
@@ -121,8 +171,9 @@ impl ArrivalClock {
     /// `discontinuity` : `discontinuity_indicator` du paquet.
     pub fn see(&mut self, pid: u16, offset: u64, pcr: Pcr, discontinuity: bool) {
         let pid = pid & PID_MASK;
+        let ticks = pcr.ticks() % PCR_WRAP;
         let state = self.pids.entry(pid).or_default();
-        state.see(offset, pcr.ticks() % PCR_WRAP, discontinuity);
+        state.see(offset, ticks, discontinuity);
         let median = state.median();
         match self.reference {
             None => {
@@ -130,12 +181,21 @@ impl ArrivalClock {
                 self.reference_first = offset;
                 self.reference_last = offset;
                 self.anchor = (offset, 0);
+                self.floor = 0;
                 self.rate = median;
+                self.history = [
+                    Some(RefPcr {
+                        offset,
+                        ticks,
+                        time: Some(0),
+                        clean: true,
+                    }),
+                    None,
+                ];
             }
             Some(r) if r == pid => {
-                self.move_anchor(offset);
+                self.reference_pcr(offset, ticks, discontinuity, median);
                 self.reference_last = offset;
-                self.rate = median.or(self.rate);
             }
             Some(_) => {
                 // Silence de la référence mesuré au débit courant, à défaut à celui de ce PID.
@@ -158,9 +218,76 @@ impl ArrivalClock {
                     self.reference_first = offset;
                     self.reference_last = offset;
                     self.rate = median.or(self.rate);
+                    // Le temps des PCR du nouveau PID part de l'arrivée de ce PCR (sans saut).
+                    let time = self.arrival_fixed(offset);
+                    self.history = [
+                        Some(RefPcr {
+                            offset,
+                            ticks,
+                            time,
+                            clean: false,
+                        }),
+                        None,
+                    ];
                 }
             }
         }
+    }
+
+    /// PCR du PID de référence (`median` : débit médian de ce PID, connu à partir de deux
+    /// intervalles valides) : temps des PCR, débit et ancre (voir la documentation de
+    /// [`ArrivalClock`]).
+    fn reference_pcr(
+        &mut self,
+        offset: u64,
+        ticks: u64,
+        discontinuity: bool,
+        median: Option<Interval>,
+    ) {
+        // Droite rendue jusqu'ici, prolongée jusqu'à ce PCR (débit d'avant la mise à jour).
+        let extrapolated = self.arrival_fixed(offset);
+        let [last, before] = self.history;
+        // Intervalle valide avec le PCR précédent, sinon avec l'avant-dernier (PCR k−1 aberrant).
+        let timed = |p: Option<RefPcr>| {
+            let p = p?;
+            let iv = Interval::between(p.offset, p.ticks, offset, ticks, discontinuity)?;
+            Some((iv, p.time))
+        };
+        let direct = timed(last);
+        if median.is_some() {
+            let trusted = direct.filter(|_| last.is_some_and(|p| p.clean));
+            self.rate = trusted.map(|v| v.0).or(self.rate).or(median);
+        }
+        let time = match direct {
+            Some((iv, Some(t))) => Some(t + (i128::from(iv.ticks) << FRAC_BITS)),
+            // Temps du PCR précédent inconnu (aucun débit à l'époque) : la droite au débit
+            // courant.
+            Some((_, None)) => self.arrival_fixed(offset),
+            None => extrapolated,
+        };
+        if let Some(t) = time {
+            // Intervalle valide : la droite repart du temps des PCR ; l'arrivée ne passe jamais
+            // sous celle déjà rendue en ce point (plancher), jusqu'à ce que la droite la
+            // rattrape. Intervalle invalide : la droite continue (t = extrapolation).
+            self.anchor = (offset, t);
+            self.floor = self.returned.take().unwrap_or(t);
+        }
+        // Temps des PCR gardé pour l'intervalle suivant : sur un intervalle invalide, celui que
+        // donne l'avant-dernier PCR si l'intervalle qui saute le précédent est valide (le PCR
+        // précédent était l'aberrant), sinon l'extrapolation.
+        let time = match (direct, timed(before)) {
+            (None, Some((iv, Some(t)))) => Some(t + (i128::from(iv.ticks) << FRAC_BITS)),
+            _ => time,
+        };
+        self.history = [
+            Some(RefPcr {
+                offset,
+                ticks,
+                time,
+                clean: direct.is_some(),
+            }),
+            last,
+        ];
     }
 
     /// Nouveau point d'ancrage à `offset`, sur la droite courante (aucun saut). Sans débit,
@@ -168,6 +295,7 @@ impl ArrivalClock {
     fn move_anchor(&mut self, offset: u64) {
         if let Some(a) = self.arrival_fixed(offset) {
             self.anchor = (offset, a);
+            self.floor = self.returned.take().map_or(a, |r| r.max(a));
         }
     }
 
@@ -177,7 +305,12 @@ impl ArrivalClock {
         let (o, a) = self.anchor;
         let bytes = i128::from(offset) - i128::from(o);
         let d = ((bytes * i128::from(rate.ticks)) << FRAC_BITS) / i128::from(rate.bytes);
-        Some(a + d)
+        // Plancher à partir de l'ancre seulement (une position antérieure suit la droite).
+        Some(if bytes >= 0 {
+            (a + d).max(self.floor)
+        } else {
+            a + d
+        })
     }
 
     /// Instant d'arrivée (ticks de 27 MHz, origine 0 au premier PCR de référence) de l'octet
@@ -185,6 +318,10 @@ impl ArrivalClock {
     #[must_use]
     pub fn arrival(&self, offset: u64) -> Option<i64> {
         let a = self.arrival_fixed(offset)?;
+        if offset >= self.anchor.0 {
+            self.returned
+                .set(Some(self.returned.get().map_or(a, |r| r.max(a))));
+        }
         let ticks = (a + (1 << (FRAC_BITS - 1))) >> FRAC_BITS;
         Some(i64::try_from(ticks).unwrap_or(if ticks < 0 { i64::MIN } else { i64::MAX }))
     }
@@ -386,25 +523,99 @@ mod tests {
         assert!(last.is_some_and(|l| l > 4_900 * MS as i64));
     }
 
+    /// Multiplex VBR synthétique, un PCR exactement toutes les 40 ms, octets par intervalle très
+    /// variables (5 000 à 60 000) : l'arrivée des PCR avance de 40 ms ±1 tick, qu'on la demande
+    /// aux seuls PCR ou à chaque paquet (plancher de monotonie au plus le temps d'un paquet
+    /// au-dessus quand l'extrapolation a dépassé, jamais en cumul) ; elle ne décroît jamais.
     #[test]
-    fn median_resists_a_burst_of_wrong_intervals() {
-        // Débit réel 54 ticks/octet ; 5 intervalles valides mais faux (débit ×1,5) sur 15.
-        let mut c = ArrivalClock::new();
-        let mut v = 0u64;
-        let mut o = 0u64;
-        for k in 0..40u64 {
-            let step = 15_000u64;
-            let dv = if (20..25).contains(&k) {
-                step * 81
-            } else {
-                step * 54
-            };
-            c.see(0x100, o, pcr_of(v), false);
-            if k >= 3 {
-                on_line(&c, o);
+    fn vbr_pcrs_at_40ms_give_40ms_arrival_intervals() {
+        let sizes = [5_000u64, 60_000, 12_000, 30_000, 7_520, 45_000, 20_000];
+        for every_packet in [false, true] {
+            let mut c = ArrivalClock::new();
+            let (mut o, mut v) = (0u64, 0u64);
+            let mut prev: Option<i64> = None;
+            let mut last = i64::MIN;
+            for k in 0..60usize {
+                c.see(0x100, o, pcr_of(v), false);
+                if let Some(a) = c.arrival(o) {
+                    assert!(a >= last, "k = {k} : {a} < {last}");
+                    last = a;
+                    // Le temps des PCR (origine au premier PCR) est rattrapé à chaque PCR, ou
+                    // dans l'intervalle suivant quand l'extrapolation l'a dépassé.
+                    if every_packet {
+                        assert!(a >= v as i64 - 1, "k = {k} : {a} sous {v}");
+                    } else {
+                        assert!((a - v as i64).abs() <= 1, "k = {k} : {a} au lieu de {v}");
+                        if let Some(p) = prev {
+                            assert!((a - p - 40 * MS as i64).abs() <= 1, "k = {k}");
+                        }
+                    }
+                    prev = Some(a);
+                }
+                let step = sizes[k % sizes.len()];
+                if every_packet {
+                    for q in (o + 188..o + step).step_by(188) {
+                        if let Some(a) = c.arrival(q) {
+                            assert!(a >= last, "k = {k}, offset {q} : {a} < {last}");
+                            last = a;
+                        }
+                    }
+                }
+                o += step;
+                v += 40 * MS;
             }
-            o += step;
-            v += dv;
+            assert!(prev.is_some());
         }
+    }
+
+    /// Un PCR de référence qui saute (+500 ms, puis tous les suivants décalés, intervalle à
+    /// `discontinuity_indicator` compris) ne déplace pas l'horloge.
+    #[test]
+    fn reference_pcr_jump_does_not_move_the_clock() {
+        for flagged in [false, true] {
+            let mut c = ArrivalClock::new();
+            for (o, pcr) in cbr(4_000) {
+                if let Some(n) = pcr {
+                    let jump = if n >= 40 { 500 * MS } else { 0 };
+                    c.see(0x100, o, pcr_of(o * TPB as u64 + jump), flagged && n == 40);
+                }
+                if o >= 3 * 15_040 {
+                    on_line(&c, o);
+                }
+            }
+        }
+    }
+
+    /// Ré-ancrage sous la droite déjà rendue (intervalle plus lent que le précédent) : l'arrivée
+    /// ne recule pas, reste au plancher puis rejoint le temps des PCR.
+    #[test]
+    fn arrival_never_decreases_at_reanchoring() {
+        let mut c = ArrivalClock::new();
+        // Trois intervalles de 30 ms à 15 000 octets, puis 30 000 octets en 30 ms (débit ×2) :
+        // l'extrapolation dépasse de 30 ms au PCR suivant.
+        let pcrs = [
+            (0u64, 0u64),
+            (15_000, 30),
+            (30_000, 60),
+            (45_000, 90),
+            (60_000, 120),
+            (90_000, 150),
+            (105_000, 180),
+        ];
+        let mut last = i64::MIN;
+        let mut idx = 0;
+        for o in (0..120_000u64).step_by(188) {
+            while idx < pcrs.len() && pcrs[idx].0 <= o {
+                c.see(0x100, pcrs[idx].0, pcr_of(pcrs[idx].1 * MS), false);
+                idx += 1;
+            }
+            if let Some(a) = c.arrival(o) {
+                assert!(a >= last, "offset {o} : {a} < {last}");
+                last = a;
+            }
+        }
+        // À 105 000 (PCR à 180 ms), l'arrivée a rejoint le temps des PCR.
+        let a = c.arrival(105_000).unwrap();
+        assert!((a - 180 * MS as i64).abs() <= 1, "{a}");
     }
 }
