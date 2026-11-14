@@ -119,6 +119,12 @@ impl LiveRuns {
         run == 0 || self.current.contains(&run)
     }
 
+    /// Vrai si `run` est l'analyse courante du genre `kind` : seuls lots TR et de débits écrits
+    /// (jamais sous l'indexation, 0, ni sous l'analyse de l'autre genre).
+    pub(crate) fn is_live_as(&self, run: RunId, kind: RunKind) -> bool {
+        run != 0 && self.current[kind.slot()] == run
+    }
+
     /// Commence `run` du genre `kind` ; rend l'analyse remplacée (0 : aucune), ou `None` si
     /// `run` est plus ancienne que l'analyse courante (commencement périmé, sans effet).
     pub(crate) fn begin(&mut self, kind: RunKind, run: RunId) -> Option<RunId> {
@@ -218,6 +224,11 @@ mod tests {
         assert_eq!(l.begin(RunKind::Tr, 4), Some(1));
         assert_eq!(l.begin(RunKind::Tr, 3), None);
         assert!(l.is_live(4) && !l.is_live(3) && !l.is_live(1));
+        // Lots TR et de débits : analyse courante de leur genre seulement.
+        assert!(l.is_live_as(4, RunKind::Tr) && l.is_live_as(2, RunKind::Bitrate));
+        assert!(!l.is_live_as(0, RunKind::Tr) && !l.is_live_as(0, RunKind::Bitrate));
+        assert!(!l.is_live_as(2, RunKind::Tr) && !l.is_live_as(4, RunKind::Bitrate));
+        assert!(!l.is_live_as(1, RunKind::Tr));
     }
 
     #[test]

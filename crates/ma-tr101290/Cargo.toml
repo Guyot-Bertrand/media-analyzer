@@ -15,6 +15,7 @@ testutil = ["ma-ts/testutil"]
 
 [dependencies]
 ma-core = { path = "../ma-core" }
+ma-io = { path = "../ma-io" }
 ma-store = { path = "../ma-store" }
 ma-ts = { path = "../ma-ts" }
 

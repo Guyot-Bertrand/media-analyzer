@@ -353,14 +353,15 @@ fn apply(
                 p.rows += report.insert(tx, run, &msgs)?;
             }
         }
-        // Lots TR et débits d'une analyse remplacée (ou jamais commencée) : jetés.
+        // Lots TR et débits d'une analyse remplacée, jamais commencée, de l'indexation (0) ou
+        // de l'autre genre : jetés.
         Cmd::Tr { run, batch } => {
-            if live.is_live(run) {
+            if live.is_live_as(run, RunKind::Tr) {
                 p.rows += tr::insert(tx, run, &batch)?;
             }
         }
         Cmd::Bitrate { run, batch } => {
-            if live.is_live(run) {
+            if live.is_live_as(run, RunKind::Bitrate) {
                 p.rows += bitrate::insert(tx, run, &batch)?;
             }
         }

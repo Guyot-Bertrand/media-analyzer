@@ -19,6 +19,7 @@ use ma_open::{
 };
 use ma_store::{Store, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
+use ma_tr101290::{AnalysisOptions, Launch};
 
 /// Ce qui ne doit pas attendre rend la main en moins de 1 s.
 const PROMPT: Duration = Duration::from_secs(1);
@@ -262,13 +263,27 @@ fn stalling(stall: Stall) -> (Registry, StallingHandles) {
     )
 }
 
+/// Lecteur TS des ouvertures bloquées : analyses de transport à la demande. Un lecteur qui finit
+/// après l'abandon reçoit une base déjà supprimée ; avec les analyses lancées à l'ouverture,
+/// `begin_run` y échoue (`Abandoned`) et aucun média tardif n'est rendu : ces tests vérifient au
+/// contraire qu'un média tardif est fermé, jamais publié.
+fn late_reader() -> TsReader {
+    TsReader {
+        analysis: AnalysisOptions {
+            tr: Launch::OnDemand,
+            bitrate: Launch::OnDemand,
+            ..AnalysisOptions::default()
+        },
+    }
+}
+
 impl FormatReader for Stalling {
     fn name(&self) -> &'static str {
         "test-stalling"
     }
 
     fn detect(&self, head: &[u8]) -> Option<FormatKind> {
-        TsReader.detect(head)
+        TsReader::default().detect(head)
     }
 
     fn open(
@@ -284,7 +299,7 @@ impl FormatReader for Stalling {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         else {
-            return TsReader.open(input, kind, store);
+            return late_reader().open(input, kind, store);
         };
         let _ = self
             .entered
@@ -294,7 +309,7 @@ impl FormatReader for Stalling {
         if self.stall == Stall::Open {
             let _ = release.recv_timeout(BLOCK);
         }
-        let inner = TsReader.open(input, kind, store)?;
+        let inner = late_reader().open(input, kind, store)?;
         let media = Probe {
             inner,
             closed: Arc::clone(&self.closed),
@@ -571,7 +586,7 @@ impl FormatReader for Panicking {
     }
 
     fn detect(&self, head: &[u8]) -> Option<FormatKind> {
-        TsReader.detect(head)
+        TsReader::default().detect(head)
     }
 
     fn open(

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use ma_core::{Alignment, AuSource, Codec, Progress};
 use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, Source, read_head};
 use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_tr101290::{AnalysisOptions, TransportAnalysis};
 use ma_ts::PacketFormat;
 
 use crate::messages::{
@@ -261,9 +262,14 @@ pub trait MediaFile: Send + Sync {
     /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `Store`.
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
     fn store(&self) -> &Arc<Store>;
-    /// Annule l'indexation (sans l'attendre) et supprime la base (`Store::discard`).
-    /// Idempotent ; toute attente suivante rend `Abandoned`.
+    /// Annule l'indexation (sans l'attendre), l'analyse de transport s'il y en a une, et
+    /// supprime la base (`Store::discard`). Idempotent ; toute attente suivante rend `Abandoned`.
     fn close(&self);
+    /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour
+    /// un autre format.
+    fn transport(&self) -> Option<Arc<TransportAnalysis>> {
+        None
+    }
 }
 
 /// Lecteur d'un format.
@@ -303,13 +309,23 @@ impl Registry {
     /// [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
-        vec![Box::new(TsReader), Box::new(EsReader)]
+        Self::mvp_readers_with(AnalysisOptions::default())
     }
 
-    /// Registre du MVP : TS, puis ES bruts.
+    fn mvp_readers_with(analysis: AnalysisOptions) -> Vec<Box<dyn FormatReader>> {
+        vec![Box::new(TsReader { analysis }), Box::new(EsReader)]
+    }
+
+    /// Registre du MVP : TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
     #[must_use]
     pub fn mvp() -> Registry {
-        Registry::with(Self::mvp_readers())
+        Registry::mvp_with(AnalysisOptions::default())
+    }
+
+    /// Registre du MVP dont le lecteur TS lance l'analyse de transport selon `analysis`.
+    #[must_use]
+    pub fn mvp_with(analysis: AnalysisOptions) -> Registry {
+        Registry::with(Self::mvp_readers_with(analysis))
     }
 
     #[must_use]

@@ -18,6 +18,10 @@
 //! [`BitrateObserver`] le branche sur les passes et écrit tranches, totaux et base de temps du
 //! multiplex : parts en paquets, débit moyen, minimum et maximum sur fenêtre glissante et série du
 //! graphe sont calculés à la requête par `ma-store`.
+//!
+//! [`TransportAnalysis`] tient l'analyse de transport d'un fichier ouvert : greffons lancés avec
+//! l'indexation ou à la demande ([`Launch`], [`AnalysisOptions`]), réanalyse qui remplace la
+//! précédente (D4), annulable, attendant l'index complet, et requêtes sur les résultats courants.
 
 mod analyzer;
 mod bitrate;
@@ -28,6 +32,7 @@ mod observer;
 mod pcr;
 mod programs;
 mod pts;
+mod session;
 mod sync;
 mod tables;
 #[cfg(any(test, feature = "testutil"))]
@@ -40,6 +45,9 @@ pub use messages::MESSAGES;
 pub use observer::{MAX_PENDING_OCCURRENCES, TrObserver, TrObserverStats};
 pub use pcr::{
     ACCURACY_HALF_WINDOW, ACCURACY_MIN_INTERVALS, MEAN_RATE_DECIMATION_TICKS, VBR_TOLERANCE_PPM,
+};
+pub use session::{
+    AnalysisOptions, DEFAULT_BITRATE_LAUNCH, DEFAULT_TR_LAUNCH, Launch, TransportAnalysis,
 };
 #[cfg(any(test, feature = "testutil"))]
 pub use testmux::SynthMux;
