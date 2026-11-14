@@ -67,6 +67,11 @@ pub trait PacketObserver: Send {
 
     /// Avant chaque événement : PID de référence de l'horloge et temps des PCR de son dernier
     /// PCR ([`crate::ArrivalClock::reference_time`]). Par défaut, ignoré.
+    ///
+    /// **Un observateur qui en enveloppe un autre doit le lui transmettre** (comme `event`) :
+    /// la méthode par défaut l'ignore sans erreur, et l'observateur enveloppé perdrait alors,
+    /// en silence, ce qui en dépend (la confirmation anticipée du 2.3a d'un PID de PCR qui n'est
+    /// pas la référence, donnée seulement à son PCR suivant ou à la fin).
     fn reference_time(&mut self, _time: Option<(u16, i64)>) {}
 
     /// Après chaque publication de l'index (au moins toutes les `publish_every`).
