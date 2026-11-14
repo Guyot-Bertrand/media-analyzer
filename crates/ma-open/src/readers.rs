@@ -393,6 +393,86 @@ mod tests {
         assert!(media.store().is_discarded());
     }
 
+    /// Source en mémoire bridée (`latency` par lecture), lectures comptées.
+    struct Slow {
+        data: Vec<u8>,
+        latency: std::time::Duration,
+        reads: std::sync::atomic::AtomicU64,
+    }
+
+    impl ReadAt for Slow {
+        fn len(&self) -> u64 {
+            self.data.len() as u64
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(self.latency);
+            let from = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(self.data.len());
+            let n = buf.len().min(self.data.len() - from);
+            buf[..n].copy_from_slice(&self.data[from..from + n]);
+            Ok(n)
+        }
+    }
+
+    /// `close` arrête une réanalyse en cours de lecture : le fil s'arrête au bloc en lecture
+    /// (une passe complète de `ts_tr` lit 3 blocs de 4 Mio).
+    #[test]
+    fn close_stops_a_running_reanalysis() {
+        use ma_store::RunKind;
+        use ma_tr101290::{Launch, TrConfig};
+        use std::time::{Duration, Instant};
+
+        let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let path = ma_testkit::corpus_file("ts_tr");
+        let (file, format, start) = ma_ts::probe(&path).unwrap();
+        let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+        let opts = AnalysisOptions {
+            tr: Launch::OnDemand,
+            bitrate: Launch::OnDemand,
+            ..AnalysisOptions::default()
+        };
+        let (transport, observers) =
+            TransportAnalysis::prepare(Arc::clone(&store), format, start, file.len(), opts)
+                .unwrap();
+        let mut ts = TsFile::start_observed(file, format, start, store, observers);
+        ts.join().unwrap();
+        let slow = Arc::new(Slow {
+            data: std::fs::read(&path).unwrap(),
+            latency: Duration::from_millis(300),
+            reads: std::sync::atomic::AtomicU64::new(0),
+        });
+        transport.attach(Arc::clone(ts.index()), Arc::clone(&slow) as Arc<dyn ReadAt>);
+        let media = TsMedia {
+            file: ts,
+            kind: FormatKind::Ts { format, start },
+            transport: Arc::clone(&transport),
+            closed: AtomicBool::new(false),
+        };
+        transport
+            .analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+            .unwrap();
+        // Premier bloc traité, deuxième en lecture.
+        let t0 = Instant::now();
+        while slow.reads.load(Ordering::SeqCst) < 2 {
+            assert!(
+                t0.elapsed() < Duration::from_secs(60),
+                "la réanalyse ne lit pas"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        media.close();
+        assert!(media.store().is_discarded());
+        assert!(
+            transport.wait_idle(Duration::from_secs(10)),
+            "réanalyse non arrêtée"
+        );
+        assert_eq!(slow.reads.load(Ordering::SeqCst), 2, "passe allée au bout");
+        assert!(media.transport().is_some());
+    }
+
     #[test]
     fn readers_refuse_a_kind_that_is_not_theirs() {
         let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
