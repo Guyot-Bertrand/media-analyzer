@@ -235,6 +235,14 @@ impl TrAnalyzer {
         }
     }
 
+    /// Temps de référence de l'horloge de la passe, avant chaque événement
+    /// ([`ma_ts::ArrivalClock::reference_time`]) : sert à confirmer un 2.3a sur un PID de PCR qui
+    /// n'est pas la référence (voir `pcr.rs`). Sans lui, une candidate de ce PID attend le PCR
+    /// suivant.
+    pub fn reference_time(&mut self, time: Option<(u16, i64)>) {
+        self.pcr.reference_time(time);
+    }
+
     /// Fin du flux.
     pub fn finish(&mut self, out: &mut Vec<TrOutput>) {
         if self.unsupported {
