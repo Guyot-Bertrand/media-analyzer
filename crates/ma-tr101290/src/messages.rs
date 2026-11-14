@@ -46,6 +46,57 @@ pub(crate) const PMT_BUDGET: MsgDef = MsgDef {
     id: "tr-pmt-budget",
     params: &["program"],
 };
+/// 1.3 : aucune section de PAT pendant plus de `limit_ms` ms depuis le paquet `since_packet`.
+pub(crate) const PAT_INTERVAL: MsgDef = MsgDef {
+    id: "tr-pat-interval",
+    params: &["limit_ms", "since_packet"],
+};
+/// 1.3 : section de `table_id` autre que 0x00 sur le PID 0x0000.
+pub(crate) const PAT_TABLE_ID: MsgDef = MsgDef {
+    id: "tr-pat-table-id",
+    params: &["table_id"],
+};
+/// 1.3 : paquet du PID 0x0000 à `transport_scrambling_control` = `scrambling`.
+pub(crate) const PAT_SCRAMBLED: MsgDef = MsgDef {
+    id: "tr-pat-scrambled",
+    params: &["scrambling"],
+};
+/// 1.5 : aucune PMT du programme `program` pendant plus de `limit_ms` ms depuis le paquet
+/// `since_packet`.
+pub(crate) const PMT_INTERVAL: MsgDef = MsgDef {
+    id: "tr-pmt-interval",
+    params: &["program", "limit_ms", "since_packet"],
+};
+/// 1.5 : paquet de PMT du programme `program` à `transport_scrambling_control` = `scrambling`.
+pub(crate) const PMT_SCRAMBLED: MsgDef = MsgDef {
+    id: "tr-pmt-scrambled",
+    params: &["program", "scrambling"],
+};
+/// 1.6 : PID déclaré sans paquet pendant plus de `limit_ms` ms depuis le paquet `since_packet`.
+pub(crate) const PID_MISSING: MsgDef = MsgDef {
+    id: "tr-pid-missing",
+    params: &["limit_ms", "since_packet"],
+};
+/// 2.2 : CRC faux d'une section de la table `table` (nom normatif) de `table_id`.
+pub(crate) const CRC: MsgDef = MsgDef {
+    id: "tr-crc",
+    params: &["table", "table_id"],
+};
+/// 2.6 : paquet embrouillé alors qu'aucune CAT valide n'a été vue (premier du PID).
+pub(crate) const CAT_MISSING: MsgDef = MsgDef {
+    id: "tr-cat-missing",
+    params: &[],
+};
+/// 2.6 : section de `table_id` autre que 0x01 sur le PID 0x0001.
+pub(crate) const CAT_TABLE_ID: MsgDef = MsgDef {
+    id: "tr-cat-table-id",
+    params: &["table_id"],
+};
+/// Information : aucune base de temps (aucune arrivée) ; les intervalles ne sont pas évaluables.
+pub(crate) const NO_TIMEBASE: MsgDef = MsgDef {
+    id: "tr-no-timebase",
+    params: &[],
+};
 /// Information : format de paquet hors du périmètre de la norme (`format` : taille du paquet).
 pub(crate) const FORMAT_UNSUPPORTED: MsgDef = MsgDef {
     id: "tr-format-unsupported",
@@ -63,6 +114,16 @@ pub const MESSAGES: &[MsgDef] = &[
     TRANSPORT_ERROR,
     FORMAT_UNSUPPORTED,
     PMT_BUDGET,
+    PAT_INTERVAL,
+    PAT_TABLE_ID,
+    PAT_SCRAMBLED,
+    PMT_INTERVAL,
+    PMT_SCRAMBLED,
+    PID_MISSING,
+    CRC,
+    CAT_MISSING,
+    CAT_TABLE_ID,
+    NO_TIMEBASE,
 ];
 
 /// Sous-famille d'un indicateur : sa priorité.

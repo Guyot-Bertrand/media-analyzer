@@ -1,8 +1,9 @@
 //! Analyseur TR 101 290 : un état par flux, nourri événement par événement du scanner
 //! ([`ScanEvent`]) avec l'instant d'arrivée de la passe.
 //!
-//! Ordre des contrôles d'un créneau : synchronisation (1.2, 1.1, hystérésis) ; si le créneau est
-//! analysé, 2.1, puis 1.4, puis les tables (carte des programmes). Les créneaux à octet de synchro
+//! Ordre des contrôles d'un créneau : synchronisation (1.2, 1.1, hystérésis) ; échéances des
+//! intervalles (1.3, 1.5, 1.6, créneau analysé ou non) ; si le créneau est analysé, 2.1, puis
+//! 1.4, puis les tables (contenu, sections, carte des programmes). Les créneaux à octet de synchro
 //! faux reçus pendant que la synchro tient sont analysés (en-tête lu sans l'octet 0x47) ; le
 //! créneau de la perte et les suivants ne le sont pas, jusqu'au 5e créneau correct, analysé.
 //! Un indicateur désactivé n'est jamais contrôlé. Les paquets de 192 octets (TTS) sont hors du
@@ -25,10 +26,12 @@ use crate::messages::{
 };
 use crate::programs::Programs;
 use crate::sync::{SyncState, Verdict};
+use crate::tables::Tables;
 
 const SYNC: u8 = 0x47;
 const NULL_PID: u16 = 0x1FFF;
-const PAT_PID: u16 = 0x0000;
+/// PID des tables assemblées en permanence : PAT, CAT, NIT, SDT/BAT, EIT, TDT/TOT.
+const TABLE_PIDS: [u16; 6] = [0x0000, 0x0001, 0x0010, 0x0011, 0x0012, 0x0014];
 /// Taille d'un paquet TTS, citée par `tr-format-unsupported`.
 const TTS_SIZE: u64 = 192;
 
@@ -52,13 +55,13 @@ impl MessageSink for Discard {
 
 /// Contrôles faits et occurrences d'un indicateur.
 #[derive(Debug, Clone, Copy, Default)]
-struct Counts {
-    checks: u64,
-    errors: u64,
+pub(crate) struct Counts {
+    pub(crate) checks: u64,
+    pub(crate) errors: u64,
 }
 
 impl Counts {
-    fn state(self, indicator: Indicator) -> IndicatorState {
+    pub(crate) fn state(self, indicator: Indicator) -> IndicatorState {
         if self.errors > 0 {
             if indicator.priority() == 1 {
                 IndicatorState::Error
@@ -75,10 +78,25 @@ impl Counts {
 
 /// Position d'un créneau (ou du premier octet perdu d'une reprise hors grille).
 #[derive(Debug, Clone, Copy)]
-struct Slot {
-    offset: u64,
-    index: u64,
-    arrival: Option<i64>,
+pub(crate) struct Slot {
+    pub(crate) offset: u64,
+    pub(crate) index: u64,
+    pub(crate) arrival: Option<i64>,
+}
+
+/// Position d'un message : offset, numéro de paquet, arrivée, et PID avec son programme.
+pub(crate) fn place(programs: &Programs, m: Message, slot: Slot, pid: Option<u16>) -> Message {
+    let mut m = m.at(slot.offset).packet(slot.index);
+    if let Some(pid) = pid {
+        m = m.pid(pid);
+        if let Some(p) = programs.program_of(pid) {
+            m = m.program(p);
+        }
+    }
+    if let Some(a) = slot.arrival {
+        m = m.arrival(a);
+    }
+    m
 }
 
 /// Défaut de synchronisation d'un créneau, pour le message 1.2.
@@ -103,7 +121,9 @@ pub struct TrAnalyzer {
     /// 2.1 par PID.
     tei: Vec<Counts>,
     programs: Programs,
-    /// Assembleurs de la PAT et des PMT de la PAT courante.
+    /// 1.3, 1.5, 1.6, 2.2, 2.6.
+    tables: Tables,
+    /// Assembleurs des PID de tables fixes ([`TABLE_PIDS`]) et des PMT de la PAT courante.
     assemblers: BTreeMap<u16, SectionAssembler>,
     sections: Vec<Section>,
     /// Assembleurs ajoutés ou retirés (PID de PMT apparus ou disparus).
@@ -114,9 +134,12 @@ pub struct TrAnalyzer {
 impl TrAnalyzer {
     #[must_use]
     pub fn new(cfg: TrConfig, format: PacketFormat) -> TrAnalyzer {
-        let mut assemblers = BTreeMap::new();
-        assemblers.insert(PAT_PID, SectionAssembler::new(PAT_PID));
+        let assemblers = TABLE_PIDS
+            .iter()
+            .map(|&p| (p, SectionAssembler::new(p)))
+            .collect();
         TrAnalyzer {
+            tables: Tables::new(&cfg),
             cfg,
             unsupported: format == PacketFormat::Tts192,
             announced: false,
@@ -197,6 +220,7 @@ impl TrAnalyzer {
                     SyncFault::OffGrid(resumed.saturating_sub(*lost)),
                     out,
                 );
+                self.tables.tick(slot, &self.programs, out);
             }
         }
     }
@@ -205,10 +229,13 @@ impl TrAnalyzer {
     pub fn finish(&mut self, out: &mut Vec<TrOutput>) {
         if self.unsupported {
             self.announce(out);
+        } else {
+            self.tables.finish(out);
         }
     }
 
-    /// États des indicateurs : 1.1 et 1.2 pour le multiplex, 1.4 et 2.1 par PID. Un indicateur
+    /// États des indicateurs : 1.1 et 1.2 pour le multiplex, 1.4 et 2.1 par PID, puis ceux des
+    /// tables (1.3 sur le PID 0, 1.5 par programme, 1.6 et 2.2 par PID, 2.6 sur le PID 1). Un indicateur
     /// désactivé a une seule ligne, sans PID, `Disabled` ; pour un format hors périmètre, chaque
     /// indicateur actif est `NotEvaluable`.
     #[must_use]
@@ -265,6 +292,7 @@ impl TrAnalyzer {
         } else {
             v.push(disabled(te));
         }
+        self.tables.rows(&self.programs, &mut v);
         v
     }
 
@@ -277,19 +305,8 @@ impl TrAnalyzer {
         }
     }
 
-    /// Position d'un message : offset, numéro de paquet, arrivée, et PID avec son programme.
     fn place(&self, m: Message, slot: Slot, pid: Option<u16>) -> Message {
-        let mut m = m.at(slot.offset).packet(slot.index);
-        if let Some(pid) = pid {
-            m = m.pid(pid);
-            if let Some(p) = self.programs.program_of(pid) {
-                m = m.program(p);
-            }
-        }
-        if let Some(a) = slot.arrival {
-            m = m.arrival(a);
-        }
-        m
+        place(&self.programs, m, slot, pid)
     }
 
     /// Hystérésis de synchro pour un créneau de la grille ; vrai si le créneau est analysé.
@@ -302,6 +319,7 @@ impl TrAnalyzer {
     ) -> bool {
         let v = self.sync.slot(ok);
         self.sync_outputs(v, slot, fault, out);
+        self.tables.tick(slot, &self.programs, out);
         v.analyzed
     }
 
@@ -404,13 +422,15 @@ impl TrAnalyzer {
                 });
             }
         }
+        self.tables.packet(slot, header, &self.programs, out);
         if let Some(p) = pkt {
-            self.tables(slot, p, out);
+            self.sections(slot, p, out);
         }
     }
 
-    /// Sections de la PAT et des PMT : carte des programmes.
-    fn tables(&mut self, slot: Slot, pkt: &Packet<'_>, out: &mut Vec<TrOutput>) {
+    /// Sections des tables : contrôles (1.3, 1.5, 2.2, 2.6), puis carte des programmes ; les
+    /// programmes et PID déclarés qui changent sont transmis aux compteurs (1.5, 1.6).
+    fn sections(&mut self, slot: Slot, pkt: &Packet<'_>, out: &mut Vec<TrOutput>) {
         let pid = pkt.header.pid;
         let Some(asm) = self.assemblers.get_mut(&pid) else {
             return;
@@ -423,6 +443,7 @@ impl TrAnalyzer {
         self.sections.clear();
         asm.push(&scanned, &mut self.sections, &mut Discard);
         for s in &self.sections {
+            self.tables.section(pid, s, slot, &self.programs, out);
             self.programs.on_section(pid, s);
         }
         if let Some(program) = self.programs.take_budget_refusal() {
@@ -432,7 +453,7 @@ impl TrAnalyzer {
         // Seuls les assembleurs des PID de PMT apparus ou disparus sont revus : le coût suit la
         // taille de la section changée, jamais celle de la PAT.
         for (p, added) in self.programs.take_pmt_pid_changes() {
-            if p == PAT_PID {
+            if TABLE_PIDS.contains(&p) {
                 continue;
             }
             #[cfg(test)]
@@ -446,6 +467,13 @@ impl TrAnalyzer {
             } else {
                 self.assemblers.remove(&p);
             }
+        }
+        for (n, pmt_pid) in self.programs.take_program_changes() {
+            self.tables.program_changed(n, pmt_pid, slot);
+        }
+        for p in self.programs.take_declared_changes() {
+            let declared = self.programs.is_declared(p);
+            self.tables.declared(p, declared, slot);
         }
     }
 }
@@ -1259,7 +1287,7 @@ mod tests {
             let _ = a.states();
             for o in &out {
                 let m = match o { TrOutput::Occurrence { message, .. } | TrOutput::Info(message) => message };
-                prop_assert!(m.offset.is_some() || m.id == "tr-format-unsupported");
+                prop_assert!(m.offset.is_some() || m.id == "tr-format-unsupported" || m.id == "tr-no-timebase");
             }
         }
     }
