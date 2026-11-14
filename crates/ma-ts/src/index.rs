@@ -75,7 +75,7 @@
 //! - **Messages** : jamais envoyés sous le verrou (l'envoi peut bloquer).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -560,6 +560,30 @@ struct Shared {
     references: Vec<(u16, u16)>,
     /// Plus longue file d'unités en attente observée.
     unit_peak: usize,
+    /// Générations publiées : structure (et vidéos de référence), images.
+    generations: IndexGenerations,
+}
+
+/// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
+/// Deux relevés égaux garantissent que ni la structure, ni les vidéos de référence, ni le nombre
+/// d'images publiées d'aucune vidéo n'ont changé entre eux.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndexGenerations {
+    /// Structure (PAT, PMT) et vidéos de référence des programmes.
+    pub structure: u64,
+    /// Images publiées, toutes vidéos confondues.
+    pub frames: u64,
+}
+
+/// Marques de l'index ([`TsIndex::marks_since`]), relevées sous un seul verrou.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexMarks {
+    pub generations: IndexGenerations,
+    /// Vidéo de référence de chaque programme (programme, PID), si la génération de structure a
+    /// changé depuis le relevé connu ; sinon `None`.
+    pub references: Option<Vec<(u16, u16)>>,
+    /// Images publiées de chaque vidéo indexée (PID, nombre).
+    pub published: Vec<(u16, u32)>,
 }
 
 /// Index d'un fichier, lisible pendant son indexation (verrou lecteurs/écrivain interne,
@@ -573,6 +597,8 @@ pub struct TsIndex {
     guard: WeakGuard,
     /// Dernier résultat de [`TsIndex::frame_at`] par vidéo (hors du verrou de l'index).
     cursors: Mutex<Vec<FrameCursor>>,
+    /// Lectures en base faites par [`TsIndex::frame_at`] (diagnostic du coût).
+    frame_reads: AtomicU64,
 }
 
 /// Curseur de [`TsIndex::frame_at`] : l'image `k` de la vidéo `pid` est l'image courante de
@@ -604,6 +630,7 @@ impl TsIndex {
             store,
             guard: Mutex::new(Weak::new()),
             cursors: Mutex::new(Vec::new()),
+            frame_reads: AtomicU64::new(0),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -620,6 +647,7 @@ impl TsIndex {
                 tracks: Vec::new(),
                 references: Vec::new(),
                 unit_peak: 0,
+                generations: IndexGenerations::default(),
             }),
         }
     }
@@ -749,6 +777,35 @@ impl TsIndex {
             .iter()
             .find(|r| r.0 == program)
             .map(|r| r.1)
+    }
+
+    /// Générations publiées (un verrou de lecture, O(1)).
+    #[must_use]
+    pub fn generations(&self) -> IndexGenerations {
+        self.read().generations
+    }
+
+    /// Marques de l'index sous un seul verrou de lecture, si elles ont changé depuis `known` :
+    /// `None` si les générations sont celles de `known` (O(1)) ; sinon les images publiées de
+    /// chaque vidéo, et les vidéos de référence si la structure a changé.
+    #[must_use]
+    pub fn marks_since(&self, known: Option<IndexGenerations>) -> Option<IndexMarks> {
+        let sh = self.read();
+        if known == Some(sh.generations) {
+            return None;
+        }
+        let structure_changed = known.is_none_or(|k| k.structure != sh.generations.structure);
+        Some(IndexMarks {
+            generations: sh.generations,
+            references: structure_changed.then(|| sh.references.clone()),
+            published: sh.videos.iter().map(|v| (v.pid, v.published())).collect(),
+        })
+    }
+
+    /// Lectures en base faites par [`TsIndex::frame_at`] depuis la création de l'index.
+    #[must_use]
+    pub fn frame_reads(&self) -> u64 {
+        self.frame_reads.load(Ordering::Relaxed)
     }
 
     /// 1er programme de la PAT (dernière structure vue) ; `None` avant la PAT.
@@ -890,10 +947,12 @@ impl TsIndex {
         let row = match self.with_video(pid, |v| v.frames.detail(decode_idx)) {
             None | Some(Detail::Absent) => return Err(missing),
             Some(Detail::Tail(row)) => row,
-            Some(Detail::Stored) => self
-                .store
-                .frame_row_query(pid, decode_idx)?
-                .ok_or(missing)?,
+            Some(Detail::Stored) => {
+                self.frame_reads.fetch_add(1, Ordering::Relaxed);
+                self.store
+                    .frame_row_query(pid, decode_idx)?
+                    .ok_or(missing)?
+            }
         };
         Record::from_bytes(&row)
             .map(|r| r.au().start.packet_offset)
@@ -2246,6 +2305,7 @@ impl<'o> Indexer<'o> {
                 .filter_map(|&(p, v)| Some((p, v?)))
                 .collect();
             sh.structure = structure.clone();
+            sh.generations.structure += 1;
         }
         for (pid, base) in resumed {
             sink.push(
@@ -2337,6 +2397,7 @@ impl<'o> Indexer<'o> {
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
             v.extend_segments(&b.segments);
             outgoing.push((v.pid, first, rows));
+            sh.generations.frames += 1;
         }
         also(&mut sh);
         Ok(outgoing)

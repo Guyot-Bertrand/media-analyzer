@@ -16,14 +16,18 @@
 //!   la résolution ne suppose aucun ordre. Comme `Pending` est monotone en offset dans un
 //!   programme (si `o` attend, tout `o' ≥ o` attend), la file est **indexée par programme** :
 //!   chaque programme bloqué garde un seuil (plus petit offset en attente) et une marque de
-//!   l'index (vidéo de référence, images publiées). À chaque lot, un programme bloqué coûte
-//!   une recherche au seuil : si la marque a changé ou si la recherche ne rend plus `Pending`
-//!   (image publiée, ou PMT arrivée sans vidéo : `NoVideo`), toute sa file est revue ; sinon
-//!   seules ses nouvelles occurrences, une occurrence au-delà du seuil ne coûtant qu'une
-//!   comparaison. Une file bloquée sans nouvelle image ne coûte donc rien, et un programme qui
-//!   avance ne fait pas revoir les autres. L'éviction suit l'ordre d'arrivée, tous programmes
-//!   confondus. Le curseur de `frame_at` évite toute lecture
-//!   en base tant que l'image ne change pas (C12).
+//!   l'index (vidéo de référence, images publiées). À chaque lot, les marques sont relevées
+//!   sous un seul verrou ([`TsIndex::marks_since`]) : O(1) si les générations de l'index n'ont
+//!   pas bougé. Seuls sont revus les programmes dont la vidéo de référence a de nouvelles images
+//!   (coût O(vidéos), celui de la publication de l'indexeur), ou tous les programmes bloqués
+//!   quand la structure a changé. Une marque inchangée avec vidéo de référence vaut `Pending`
+//!   sans recherche (les images publiées ne changent plus) ; sans vidéo de référence, une
+//!   recherche au seuil, après un changement de structure seulement, peut rendre `NoVideo`
+//!   (définitif). Un programme revu repasse toute sa file ; sinon seules ses nouvelles
+//!   occurrences sont examinées, une occurrence au-delà du seuil ne coûtant qu'une
+//!   comparaison. Un programme bloqué sans nouvelle occurrence ni nouvelle marque ne coûte
+//!   rien. Les occurrences résolues d'un lot sont écrites dans leur ordre d'arrivée ;
+//!   l'éviction suit aussi l'ordre d'arrivée, tous programmes confondus.
 //! - **Résumé** par (indicateur, PID) : total exact, première et dernière occurrence **par
 //!   numéro de paquet** (minimum et maximum, pas l'ordre d'arrivée), tenu ici et non par la
 //!   sourdine du rapport ; **histogramme** : une tranche par occurrence,
@@ -46,7 +50,7 @@
 //!   touchés, leur état pouvant être incohérent.
 //! - Les informations ([`TrOutput::Info`]) vont au rapport telles quelles, sans résumé.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,7 +60,7 @@ use ma_store::{
     HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS, OccurrencePos, RunId, RunKind, RunReporter, RunStatus,
     Store, StoreError, StoreSink, TrBatch, TrStateRow, TrSummaryRow,
 };
-use ma_ts::{FrameLookup, PacketFormat, PacketObserver, ScanEvent, TsIndex};
+use ma_ts::{FrameLookup, IndexGenerations, PacketFormat, PacketObserver, ScanEvent, TsIndex};
 
 use crate::analyzer::{TrAnalyzer, TrOutput};
 use crate::config::TrConfig;
@@ -133,6 +137,17 @@ pub struct TrObserver {
     /// Occurrences en file, tous programmes confondus.
     queued: usize,
     next_seq: u64,
+    /// Programmes qui ont des occurrences pas encore examinées.
+    fresh: BTreeSet<u16>,
+    /// Programmes bloqués, par vidéo de référence de leur marque ; `blind` : bloqués sans vidéo
+    /// de référence connue (revus seulement quand la structure de l'index change).
+    watch: HashMap<u16, BTreeSet<u16>>,
+    blind: BTreeSet<u16>,
+    /// Dernières marques relevées de l'index : générations, vidéos de référence, images
+    /// publiées.
+    known: Option<IndexGenerations>,
+    references: HashMap<u16, u16>,
+    published: HashMap<u16, u32>,
     summaries: HashMap<SummaryKey, Summary>,
     dirty: Vec<SummaryKey>,
     hist: HashMap<(Indicator, Option<u16>, u32), u64>,
@@ -146,6 +161,9 @@ pub struct TrObserver {
     /// faites pour elles, lignes d'état envoyées.
     visits: u64,
     lookups: u64,
+    /// Recherches de contrôle d'un constat d'attente (programme sans vidéo de référence, après
+    /// un changement de structure).
+    probes: u64,
     state_rows: u64,
 }
 
@@ -185,6 +203,12 @@ impl TrObserver {
             order: VecDeque::new(),
             queued: 0,
             next_seq: 0,
+            fresh: BTreeSet::new(),
+            watch: HashMap::new(),
+            blind: BTreeSet::new(),
+            known: None,
+            references: HashMap::new(),
+            published: HashMap::new(),
             summaries: HashMap::new(),
             dirty: Vec::new(),
             hist: HashMap::new(),
@@ -195,6 +219,7 @@ impl TrObserver {
             states_at: None,
             visits: 0,
             lookups: 0,
+            probes: 0,
             state_rows: 0,
         }
     }
@@ -246,6 +271,7 @@ impl TrObserver {
         p.seq = self.next_seq;
         self.next_seq += 1;
         self.order.push_back((p.seq, p.program));
+        self.fresh.insert(p.program);
         let q = self.queues.entry(p.program).or_default();
         q.items.push_back(p);
         q.fresh += 1;
@@ -267,7 +293,7 @@ impl TrObserver {
                 let p = q.items.pop_front();
                 q.fresh = q.fresh.min(q.items.len());
                 if q.items.is_empty() {
-                    self.queues.remove(&program);
+                    self.forget(program);
                 }
                 self.queued -= 1;
                 return p;
@@ -356,71 +382,154 @@ impl TrObserver {
         u32::try_from(b).unwrap_or(u32::MAX).min(HIST_BUCKETS - 1)
     }
 
-    /// Marque de l'index pour `program` : vidéo de référence et nombre d'images publiées.
-    fn mark(index: &TsIndex, program: u16) -> Mark {
-        let video = index.reference_video(program);
+    /// File vide : le programme n'est plus suivi.
+    fn forget(&mut self, program: u16) {
+        if let Some(q) = self.queues.remove(&program) {
+            self.unwatch(program, q.blocked.as_ref());
+        }
+        self.fresh.remove(&program);
+    }
+
+    fn unwatch(&mut self, program: u16, b: Option<&Blocked>) {
+        match b.map(|b| b.mark.0) {
+            Some(Some(pid)) => {
+                if let Some(set) = self.watch.get_mut(&pid) {
+                    set.remove(&program);
+                    if set.is_empty() {
+                        self.watch.remove(&pid);
+                    }
+                }
+            }
+            Some(None) => {
+                self.blind.remove(&program);
+            }
+            None => {}
+        }
+    }
+
+    /// Marque d'un programme d'après le dernier relevé : vidéo de référence, images publiées.
+    fn mark_of(&self, program: u16) -> Mark {
+        let video = self.references.get(&program).copied();
         let published = video
-            .and_then(|pid| index.with_video(pid, ma_ts::VideoIndex::published))
+            .and_then(|pid| self.published.get(&pid).copied())
             .unwrap_or(0);
         (video, published)
     }
 
-    /// Le constat d'attente d'un programme bloqué tient-il encore ? Il tombe si la marque de
-    /// l'index a changé (image publiée, vidéo de référence connue) ou si la recherche au seuil
-    /// ne rend plus `Pending` (PMT arrivée sans vidéo : `NoVideo`, définitif). Un appel à
-    /// `frame_at` par programme bloqué et par lot.
-    fn still_blocked(index: &TsIndex, program: u16, b: &Blocked) -> Result<bool, StoreError> {
-        Ok(Self::mark(index, program) == b.mark
-            && index.frame_at(program, b.min, false)? == FrameLookup::Pending)
+    /// Relève les marques de l'index (un verrou, O(1) si rien n'a changé) et rend les programmes
+    /// bloqués dont le constat est à revoir : tous si la structure a changé, sinon ceux dont la
+    /// vidéo de référence a de nouvelles images. Coût O(vidéos) quand des images ont été
+    /// publiées (le prix de la publication de l'indexeur), O(bloqués) quand la structure a
+    /// changé.
+    fn refresh(&mut self, index: &TsIndex) -> BTreeSet<u16> {
+        let Some(m) = index.marks_since(self.known) else {
+            return BTreeSet::new();
+        };
+        self.known = Some(m.generations);
+        let structure = m.references.is_some();
+        if let Some(r) = m.references {
+            self.references = r.into_iter().collect();
+        }
+        let published: HashMap<u16, u32> = m.published.into_iter().collect();
+        let mut changed = BTreeSet::new();
+        if structure {
+            changed.extend(self.blind.iter().copied());
+            changed.extend(self.watch.values().flatten().copied());
+        } else {
+            for (pid, n) in &published {
+                if self.published.get(pid) != Some(n)
+                    && let Some(set) = self.watch.get(pid)
+                {
+                    changed.extend(set.iter().copied());
+                }
+            }
+        }
+        self.published = published;
+        changed
     }
 
-    /// Passe de résolution, programme par programme : chaque occurrence dont l'image est
-    /// décidable est écrite, les autres restent dans leur ordre. Dans un programme dont le
-    /// constat d'attente tient, seules les nouvelles occurrences sont examinées ; sinon (ou avec
-    /// `all_published`), toute sa file. Avec `all_published`, rien ne reste.
+    /// Le constat d'attente de `program` tient-il encore ? Marque inchangée avec une vidéo de
+    /// référence : oui, sans recherche (les images publiées ne changent plus). Sans vidéo de
+    /// référence (revu seulement après un changement de structure) : une recherche au seuil,
+    /// qui peut rendre `NoVideo`, définitif.
+    fn still_blocked(
+        &mut self,
+        index: &TsIndex,
+        program: u16,
+        b: Blocked,
+    ) -> Result<bool, StoreError> {
+        let mark = self.mark_of(program);
+        if mark != b.mark {
+            return Ok(false);
+        }
+        if mark.0.is_some() {
+            return Ok(true);
+        }
+        self.probes += 1;
+        Ok(index.frame_at(program, b.min, false)? == FrameLookup::Pending)
+    }
+
+    /// Passe de résolution. Les programmes bloqués dont la marque a changé sont revus (toute
+    /// leur file) ; les autres n'examinent que leurs nouvelles occurrences ; un programme
+    /// bloqué sans nouvelle occurrence ni nouvelle marque ne coûte rien. Avec `all_published`,
+    /// toute la file est résolue. Les occurrences résolues d'un lot sont écrites dans leur
+    /// ordre d'arrivée.
     fn resolve_pending(&mut self, index: &TsIndex, all_published: bool) -> Result<(), StoreError> {
-        let programs: Vec<u16> = self.queues.keys().copied().collect();
-        for program in programs {
+        let work: Vec<u16> = if all_published {
+            self.watch.clear();
+            self.blind.clear();
+            self.fresh.clear();
+            let mut v: Vec<u16> = self.queues.keys().copied().collect();
+            v.sort_unstable();
+            for program in &v {
+                if let Some(q) = self.queues.get_mut(program) {
+                    q.blocked = None;
+                    q.fresh = q.items.len();
+                }
+            }
+            v
+        } else {
+            for program in self.refresh(index) {
+                let Some(b) = self.queues.get(&program).and_then(|q| q.blocked) else {
+                    continue;
+                };
+                if !self.still_blocked(index, program, b)? {
+                    self.unwatch(program, Some(&b));
+                    if let Some(q) = self.queues.get_mut(&program) {
+                        q.blocked = None;
+                        q.fresh = q.items.len();
+                    }
+                    self.fresh.insert(program);
+                }
+            }
+            std::mem::take(&mut self.fresh).into_iter().collect()
+        };
+        let mut resolved: Vec<(Pending, Option<u32>, bool)> = Vec::new();
+        let mut result = Ok(());
+        for program in work {
             let Some(mut q) = self.queues.remove(&program) else {
                 continue;
             };
-            let keep_blocked = match (&q.blocked, all_published) {
-                (Some(b), false) => match Self::still_blocked(index, program, b) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.queues.insert(program, q);
-                        return Err(e);
-                    }
-                },
-                _ => false,
-            };
-            if !keep_blocked {
-                q.blocked = None;
-                q.fresh = q.items.len();
-            }
-            let n = q.fresh;
+            let was_blocked = q.blocked;
+            let n = q.fresh.min(q.items.len());
             let todo: Vec<Pending> = q.items.drain(q.items.len() - n..).collect();
             q.fresh = 0;
-            let mut result = Ok(());
             for p in todo {
                 self.visits += 1;
                 if result.is_err() || q.blocked.as_ref().is_some_and(|b| b.min <= p.offset) {
                     q.items.push_back(p);
                     continue;
                 }
-                // Marque relevée avant la recherche : une image publiée entre les deux fera
-                // revoir la file au lot suivant.
-                let mark = Self::mark(index, program);
+                // Marque du relevé du lot, antérieur à la recherche : une image publiée entre
+                // les deux fera revoir le programme au lot suivant.
+                let mark = self.mark_of(program);
                 self.lookups += 1;
                 match index.frame_at(program, p.offset, all_published) {
-                    Ok(FrameLookup::Frame(k)) => self.resolve_queued(p, Some(k)),
+                    Ok(FrameLookup::Frame(k)) => resolved.push((p, Some(k), false)),
                     Ok(FrameLookup::BeforeFirst | FrameLookup::NoVideo) => {
-                        self.resolve_queued(p, None);
+                        resolved.push((p, None, false));
                     }
-                    Ok(FrameLookup::Pending) if all_published => {
-                        self.stats.unresolved += 1;
-                        self.resolve_queued(p, None);
-                    }
+                    Ok(FrameLookup::Pending) if all_published => resolved.push((p, None, true)),
                     Ok(FrameLookup::Pending) => {
                         let b = q.blocked.get_or_insert(Blocked {
                             mark,
@@ -435,12 +544,37 @@ impl TrObserver {
                     }
                 }
             }
-            if !q.items.is_empty() {
+            if q.items.is_empty() {
+                self.unwatch(program, q.blocked.as_ref());
+            } else {
+                if was_blocked.is_none()
+                    && let Some(b) = q.blocked
+                {
+                    match b.mark.0 {
+                        Some(pid) => {
+                            self.watch.entry(pid).or_default().insert(program);
+                        }
+                        None => {
+                            self.blind.insert(program);
+                        }
+                    }
+                }
+                if result.is_err() {
+                    // Rien n'est perdu : le programme sera revu au prochain lot.
+                    q.fresh = q.items.len();
+                    self.fresh.insert(program);
+                }
                 self.queues.insert(program, q);
             }
-            result?;
         }
-        Ok(())
+        resolved.sort_unstable_by_key(|r| r.0.seq);
+        for (p, frame, unresolved) in resolved {
+            if unresolved {
+                self.stats.unresolved += 1;
+            }
+            self.resolve_queued(p, frame);
+        }
+        result
     }
 
     fn resolve_queued(&mut self, p: Pending, frame: Option<u32>) {
@@ -448,15 +582,20 @@ impl TrObserver {
         self.resolve(p.indicator, p.message, frame);
     }
 
-    /// Toute la file, sans image (fin interrompue).
+    /// Toute la file, sans image et dans l'ordre d'arrivée (fin interrompue).
     fn drain_queues(&mut self) {
-        let queues = std::mem::take(&mut self.queues);
+        let mut all: Vec<Pending> = std::mem::take(&mut self.queues)
+            .into_values()
+            .flat_map(|q| q.items)
+            .collect();
+        all.sort_unstable_by_key(|p| p.seq);
         self.order.clear();
-        for (_, q) in queues {
-            for p in q.items {
-                self.stats.unresolved += 1;
-                self.resolve_queued(p, None);
-            }
+        self.fresh.clear();
+        self.watch.clear();
+        self.blind.clear();
+        for p in all {
+            self.stats.unresolved += 1;
+            self.resolve_queued(p, None);
         }
     }
 
@@ -520,6 +659,9 @@ impl TrObserver {
         self.queues = HashMap::new();
         self.order = VecDeque::new();
         self.queued = 0;
+        self.fresh = BTreeSet::new();
+        self.watch = HashMap::new();
+        self.blind = BTreeSet::new();
         self.summaries = HashMap::new();
         self.dirty = Vec::new();
         self.hist = HashMap::new();
@@ -793,6 +935,54 @@ mod tests {
         assert!(o.state_rows > first);
         assert!(o.queues.is_empty() && o.queued == 0);
         assert_eq!(store.tr_summary(run, &[0x101]).unwrap()[0].total, 10_002);
+    }
+
+    /// N1 : des milliers de programmes bloqués, sans nouvelle image ni nouvelle structure ⇒ un
+    /// lot ne fait aucune recherche d'image, aucune lecture en base, n'examine aucune
+    /// occurrence. Programmes sans vidéo connue (3 000) et programme à vidéo, bloqué en fin
+    /// d'index publié.
+    #[test]
+    fn blocked_programs_cost_nothing_without_new_marks() {
+        let path = ma_testkit::corpus_file("tr_cc");
+        let (file, format, start) = ma_ts::probe(&path).unwrap();
+        let (mut o, store, _run) = observer(0..1);
+        let mut f = ma_ts::TsFile::start(file, format, start, Arc::clone(&store));
+        f.join().unwrap();
+        let index = f.index();
+        let packets = f.reader().len() / 188;
+        for program in 1_000..4_000u16 {
+            o.enqueue(Pending {
+                seq: 0,
+                indicator: Indicator::Continuity,
+                program,
+                offset: 188,
+                message: cc(1),
+            });
+        }
+        for p in packets - 100..packets {
+            o.enqueue(Pending {
+                seq: 0,
+                indicator: Indicator::Continuity,
+                program: 1,
+                offset: p * 188,
+                message: cc(p),
+            });
+        }
+        o.resolve_pending(index, false).unwrap();
+        assert_eq!(o.queued, 3_100, "tout attend");
+        assert_eq!(o.blind.len(), 3_000);
+        assert_eq!(o.watch.values().map(BTreeSet::len).sum::<usize>(), 1);
+        let before = (o.visits, o.lookups, o.probes, index.frame_reads());
+        for _ in 0..10 {
+            o.resolve_pending(index, false).unwrap();
+        }
+        assert_eq!(
+            (o.visits, o.lookups, o.probes, index.frame_reads()),
+            before,
+            "un lot sans changement de l'index ne coûte rien"
+        );
+        o.resolve_pending(index, true).unwrap();
+        assert_eq!(o.queued, 0);
     }
 
     /// `abort` pendant le déroulement d'une panique : seul l'état de l'analyse est écrit, la

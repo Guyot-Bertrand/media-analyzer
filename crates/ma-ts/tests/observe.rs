@@ -897,3 +897,50 @@ fn reader_reads_the_file_directly() {
     assert_eq!(&buf[..n], &bytes[188 * 3..188 * 3 + n]);
     assert_eq!(f.io().stats().hits, 0);
 }
+
+/// Générations et marques de l'index (N1 de la Tâche 10) : elles avancent avec la structure et
+/// les images publiées ; un relevé à jour ne rend rien ; `frame_reads` compte les lectures en
+/// base de `frame_at`.
+#[test]
+fn generations_and_marks_follow_publication() {
+    let (data, format, start) = load("h264_720p_closed");
+    let fresh = TsIndex::for_test(format, data.len() as u64);
+    assert_eq!(fresh.generations(), ma_ts::IndexGenerations::default());
+    let (index, r, _) = index_observed(mem(data), format, start, IndexOptions::default(), vec![]);
+    r.unwrap();
+    let g = index.generations();
+    assert!(g.structure >= 1 && g.frames >= 1, "{g:?}");
+    assert_eq!(index.marks_since(Some(g)), None);
+    let m = index.marks_since(None).unwrap();
+    assert_eq!(m.generations, g);
+    let refs = m.references.unwrap();
+    let program = index.first_program().unwrap();
+    let video = index.reference_video(program).unwrap();
+    assert!(refs.contains(&(program, video)), "{refs:?}");
+    let published = index
+        .with_video(video, ma_ts::VideoIndex::published)
+        .unwrap();
+    assert!(m.published.contains(&(video, published)));
+    // Structure inchangée : pas de vidéos de référence dans le relevé.
+    let only_frames = index
+        .marks_since(Some(ma_ts::IndexGenerations {
+            frames: g.frames - 1,
+            ..g
+        }))
+        .unwrap();
+    assert_eq!(only_frames.references, None);
+    // Lectures en base : une position du milieu, hors curseur, lue depuis la base validée.
+    index.store().flush().unwrap();
+    let before = index.frame_reads();
+    let mid = index
+        .au(video, published / 2)
+        .unwrap()
+        .unwrap()
+        .start
+        .packet_offset;
+    assert!(matches!(
+        index.frame_at(program, mid, true).unwrap(),
+        FrameLookup::Frame(_)
+    ));
+    assert!(index.frame_reads() > before);
+}
