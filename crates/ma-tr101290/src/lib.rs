@@ -9,11 +9,16 @@
 //! Indicateurs évalués ici : synchronisation (1.1, 1.2, avec hystérésis), continuité (1.4),
 //! erreur de transport (2.1, avec l'option TEI), tables (1.3, 1.5, 1.6, 2.2, 2.6), PCR (2.3a,
 //! 2.3b, 2.4, avec la mesure informative du débit moyen d'une minute) et PTS (2.5).
+//!
+//! [`TrObserver`] branche l'analyseur sur les passes de `ma-ts` ([`ma_ts::PacketObserver`]) et
+//! écrit en base, sous l'identifiant de son analyse, les occurrences (position, programme,
+//! arrivée, image courante, cause), le résumé et l'histogramme (hors sourdine) et les états.
 
 mod analyzer;
 mod config;
 mod continuity;
 mod messages;
+mod observer;
 mod pcr;
 mod programs;
 mod pts;
@@ -25,6 +30,7 @@ pub mod testmux;
 pub use analyzer::{TrAnalyzer, TrOutput};
 pub use config::{TeiPolicy, TrConfig};
 pub use messages::MESSAGES;
+pub use observer::{MAX_PENDING_OCCURRENCES, TrObserver, TrObserverStats};
 pub use pcr::{
     ACCURACY_HALF_WINDOW, ACCURACY_MIN_INTERVALS, MEAN_RATE_DECIMATION_TICKS, VBR_TOLERANCE_PPM,
 };

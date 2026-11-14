@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use ma_core::{Cause, Family, Indicator, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    DEFAULT_MUTE_AFTER, MessageFilter, PageFrom, RunInfo, RunKind, RunStatus, Store, StoreError,
-    StoreOptions, StoredMessage, TextRenderer, Workspace,
+    DEFAULT_MUTE_AFTER, MessageFilter, PageFrom, RunInfo, RunKind, RunReporter, RunStatus, Store,
+    StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
 };
 
 const OCC: MsgDef = MsgDef {
@@ -360,4 +360,71 @@ fn search_ignores_replaced_run() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// `RunReporter` : avancement et fin d'une analyse courante, une seule fin.
+#[test]
+fn reporter_reports_progress_and_ends_once() {
+    let (_w, s) = store_with(None);
+    let run = s.begin_run(RunKind::Tr, String::new(), 1_000).unwrap();
+    let mut r = RunReporter::new(Arc::clone(&s), RunKind::Tr, run);
+    assert_eq!(r.run(), run);
+    assert!(r.check());
+    r.progress(400).unwrap();
+    s.flush().unwrap();
+    assert_eq!(s.run_info(RunKind::Tr).unwrap().unwrap().bytes_done, 400);
+    r.complete(1_000).unwrap();
+    // Après la fin : plus rien, `abort` compris.
+    assert!(!r.check());
+    r.abort(RunStatus::Cancelled);
+    r.progress(10).unwrap();
+    s.flush().unwrap();
+    let info = s.run_info(RunKind::Tr).unwrap().unwrap();
+    assert_eq!((info.status, info.bytes_done), (RunStatus::Complete, 1_000));
+
+    // Passe interrompue : `abort` clôt l'analyse avec son état, validé au retour.
+    let run = s.begin_run(RunKind::Tr, String::new(), 1_000).unwrap();
+    let mut r = RunReporter::new(Arc::clone(&s), RunKind::Tr, run);
+    r.abort(RunStatus::Cancelled);
+    assert_eq!(
+        s.run_info(RunKind::Tr).unwrap().unwrap().status,
+        RunStatus::Cancelled
+    );
+    assert!(!r.check());
+}
+
+/// `RunReporter` : une analyse remplacée détache le rapporteur, définitivement ; il n'écrit plus
+/// rien, pas même sa fin.
+#[test]
+fn reporter_detaches_from_a_replaced_run() {
+    let (_w, s) = store_with(None);
+    let old = s.begin_run(RunKind::Tr, String::new(), 1_000).unwrap();
+    let mut r = RunReporter::new(Arc::clone(&s), RunKind::Tr, old);
+    // Une analyse d'un autre genre ne la remplace pas.
+    s.begin_run(RunKind::Bitrate, String::new(), 1_000).unwrap();
+    assert!(r.check());
+    let new = s.begin_run(RunKind::Tr, String::new(), 2_000).unwrap();
+    assert!(!r.check());
+    assert!(r.is_detached());
+    r.progress(500).unwrap();
+    r.complete(1_000).unwrap();
+    r.abort(RunStatus::Failed);
+    s.flush().unwrap();
+    let info = s.run_info(RunKind::Tr).unwrap().unwrap();
+    assert_eq!(
+        (info.run, info.status, info.bytes_done),
+        (new, RunStatus::Running, 0)
+    );
+}
+
+/// `StoreSink::discard` : le lot en cours est abandonné, rien n'est envoyé.
+#[test]
+fn discarded_sink_sends_nothing() {
+    let (_w, s) = store_with(None);
+    let run = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let mut sink = s.message_sink_in(run);
+    push(&mut sink, (0..10).map(|n| msg("tr-test-occurrence", n)));
+    sink.discard();
+    s.flush().unwrap();
+    assert!(all(&s).is_empty());
 }

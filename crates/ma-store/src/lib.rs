@@ -13,7 +13,8 @@
 //!   mise en sourdine par `(analyse, id, pid)` ([`DEFAULT_MUTE_AFTER`]), groupes, pagination par
 //!   curseur, recherche plein texte ;
 //! - analyses successives ([`Store::begin_run`], [`RunKind`], [`RunInfo`]) : remplacement au
-//!   lancement, lots d'une analyse périmée jetés ;
+//!   lancement, lots d'une analyse périmée jetés ; [`RunReporter`] : avancement, détachement et
+//!   fin d'une analyse, pour les observateurs de passe ;
 //! - résultats TR 101 290 ([`Store::put_tr`], [`Store::tr_states`], [`Store::tr_summary`],
 //!   [`Store::tr_histogram`], [`Store::pcr_info`]) et débits ([`Store::put_bitrate`],
 //!   [`Store::bitrate_stats`], [`Store::bitrate_series`]) d'une analyse, ramenés à N points ;
@@ -27,6 +28,7 @@ mod error;
 mod frames;
 mod messages;
 mod report;
+mod reporter;
 mod runs;
 mod schema;
 mod search;
@@ -43,6 +45,7 @@ pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
 pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
+pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
 pub use store::{DEFAULT_MUTE_AFTER, Store, StoreOptions, StoredMessage, TextRenderer};
 pub use tr::{
