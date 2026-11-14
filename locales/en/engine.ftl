@@ -55,3 +55,4 @@ tr-cc-error = Continuity count error (1.4): expected counter { $expected }, got 
 tr-cc-duplicate = Continuity count error (1.4): counter { $cc } repeated more than once.
 tr-transport-error = Transport error (2.1): transport error indicator set.
 tr-format-unsupported = { $format }-byte (timestamped) packets: outside the scope of TR 101 290, indicators not evaluable.
+tr-pmt-budget = PMT of program { $program } ignored: too many streams declared by PMTs (analysis limit reached).

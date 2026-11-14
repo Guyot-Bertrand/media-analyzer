@@ -15,7 +15,10 @@
 //! - une PMT modifiée ne revisite que les PID de son ancienne et de sa nouvelle version ;
 //! - les PMT de tous les programmes sont gardées, y compris celles qui partagent un PID de PMT
 //!   (ISO/IEC 13818-1 le permet), dans la limite de [`MAX_DECLARATIONS`] déclarations (flux et
-//!   PID de PCR) au total : une PMT qui ferait dépasser ce budget est refusée.
+//!   PID de PCR) au total. Le budget suit l'ordre de la PAT : une PMT qui le ferait dépasser
+//!   évince les PMT des programmes placés après elle ; à défaut elle est refusée, et le premier
+//!   refus est signalé ([`Programs::take_budget_refusal`]). La PMT du programme de référence est
+//!   donc toujours acceptée.
 //! - les PID de PMT qui apparaissent ou disparaissent sont signalés un à un
 //!   ([`Programs::take_pmt_pid_changes`]) : l'analyseur ne revoit que ces assembleurs.
 
@@ -83,6 +86,11 @@ pub(crate) struct Programs {
     /// PID de PMT → programmes qui l'annoncent.
     pmt_claims: Vec<BTreeSet<Key>>,
     pmts: HashMap<u16, ProgramInfo>,
+    /// Programmes dont la PMT est gardée, dans l'ordre de la PAT (éviction des derniers).
+    kept: BTreeSet<Key>,
+    /// Premier programme dont la PMT a été refusée faute de budget, à signaler une fois.
+    refused: Option<u16>,
+    refusal_reported: bool,
     /// Déclarations des PMT gardées (budget [`MAX_DECLARATIONS`]).
     declarations: usize,
     /// PID d'ES ou de PCR → programmes qui le déclarent, avec le genre du flux (`None` : PCR).
@@ -110,6 +118,9 @@ impl Programs {
             ranks: BTreeSet::new(),
             pmt_claims: vec![BTreeSet::new(); PIDS],
             pmts: HashMap::new(),
+            kept: BTreeSet::new(),
+            refused: None,
+            refusal_reported: false,
             declarations: 0,
             declarers: vec![BTreeMap::new(); PIDS],
             pmt_pid_changes: Vec::new(),
@@ -171,6 +182,11 @@ impl Programs {
     /// PID de PMT apparus (`true`) ou disparus (`false`) depuis le dernier appel, dans l'ordre.
     pub(crate) fn take_pmt_pid_changes(&mut self) -> Vec<(u16, bool)> {
         std::mem::take(&mut self.pmt_pid_changes)
+    }
+
+    /// Premier programme dont la PMT a été refusée faute de budget : rendu une seule fois.
+    pub(crate) fn take_budget_refusal(&mut self) -> Option<u16> {
+        self.refused.take()
     }
 
     /// PMT du programme `number`, si elle a été vue et gardée.
@@ -289,7 +305,7 @@ impl Programs {
             .collect();
         for (i, &(n, p)) in old.iter().enumerate() {
             if !after.contains(&(i, n, p)) {
-                self.remove_entry(n, rank(sec, i));
+                self.remove_entry(n, rank(sec, i), p);
             }
         }
     }
@@ -301,9 +317,14 @@ impl Programs {
         self.retarget(n, before, after);
     }
 
-    fn remove_entry(&mut self, n: u16, r: u32) {
+    /// Retire l'occurrence du programme `n` au rang `r` si elle annonce encore `pmt_pid` : un
+    /// ajout au même rang (PID de PMT changé) l'a déjà remplacée.
+    fn remove_entry(&mut self, n: u16, r: u32, pmt_pid: u16) {
         let before = self.effective(n);
         if let Some(m) = self.occurrences.get_mut(&n) {
+            if m.get(&r) != Some(&pmt_pid) {
+                return;
+            }
             m.remove(&r);
             if m.is_empty() {
                 self.occurrences.remove(&n);
@@ -330,6 +351,7 @@ impl Programs {
             }
             if let Some(info) = &info {
                 self.declare((r, n), info, false);
+                self.kept.remove(&(r, n));
             }
         }
         if let Some((r, p)) = after {
@@ -344,6 +366,7 @@ impl Programs {
             match (before, after) {
                 (Some((_, p0)), Some((r, p1))) if p0 == p1 => {
                     self.declare((r, n), &info, true);
+                    self.kept.insert((r, n));
                     self.pmts.insert(n, info);
                 }
                 _ => self.declarations -= info.cost(),
@@ -398,15 +421,37 @@ impl Programs {
         if old == Some(&info) {
             return false;
         }
-        let kept = self.declarations - old.map_or(0, ProgramInfo::cost);
-        if kept + info.cost() > MAX_DECLARATIONS {
+        let key = (rank, number);
+        let need = info.cost();
+        let mut kept = self.declarations - old.map_or(0, ProgramInfo::cost);
+        // Budget dans l'ordre de la PAT : les PMT placées après celle-ci cèdent leur place.
+        while kept + need > MAX_DECLARATIONS {
+            let Some(&last) = self.kept.last() else {
+                break;
+            };
+            if last <= key {
+                break;
+            }
+            self.kept.remove(&last);
+            if let Some(evicted) = self.pmts.remove(&last.1) {
+                self.declare(last, &evicted, false);
+                kept -= evicted.cost();
+                self.declarations -= evicted.cost();
+            }
+        }
+        if kept + need > MAX_DECLARATIONS {
+            if !self.refusal_reported {
+                self.refusal_reported = true;
+                self.refused = Some(number);
+            }
             return false;
         }
         if let Some(old) = self.pmts.remove(&number) {
-            self.declare((rank, number), &old, false);
+            self.declare(key, &old, false);
         }
-        self.declare((rank, number), &info, true);
-        self.declarations = kept + info.cost();
+        self.declare(key, &info, true);
+        self.declarations = kept + need;
+        self.kept.insert(key);
         self.pmts.insert(number, info);
         true
     }
@@ -634,6 +679,65 @@ mod tests {
         let last = u16::try_from(kept).unwrap();
         assert!(p.program(last).is_some());
         assert!(p.program(last + 1).is_none());
+    }
+
+    #[test]
+    fn pmt_pid_change_at_the_same_rank_keeps_the_program() {
+        let mut p = Programs::new();
+        assert!(sec(
+            &mut p,
+            0,
+            &section_of(&pat(1, 0, &[(1, 0x1000), (2, 0x1001)]))
+        ));
+        assert!(sec(&mut p, 0x1000, &pmt_of(1, 0, 0x100, 2)));
+        p.take_pmt_pid_changes();
+        // Même version, même place, autre PID de PMT.
+        assert!(sec(
+            &mut p,
+            0,
+            &section_of(&pat(1, 0, &[(1, 0x1002), (2, 0x1001)]))
+        ));
+        assert_eq!(p.pmt_pids().collect::<Vec<_>>(), [(1, 0x1002), (2, 0x1001)]);
+        assert_eq!(p.take_pmt_pid_changes(), [(0x1000, false), (0x1002, true)]);
+        assert_eq!(p.program_of(0x1002), Some(1));
+        assert_eq!(p.program_of(0x1000), None);
+        // L'ancienne PMT est oubliée ; celle du nouveau PID est acceptée et cartographiée.
+        assert!(p.program(1).is_none());
+        assert_eq!(p.program_of(0x100), None);
+        assert!(!sec(&mut p, 0x1000, &pmt_of(1, 0, 0x100, 2)));
+        assert!(sec(&mut p, 0x1002, &pmt_of(1, 0, 0x100, 2)));
+        assert_eq!(p.program_of(0x101), Some(1));
+        assert_eq!(p.declarations, 3);
+    }
+
+    #[test]
+    fn budget_follows_the_pat_order() {
+        let mut p = with_huge_pat();
+        // PMT de programmes placés en fin de PAT d'abord (dans l'ordre), jusqu'au refus.
+        let first = 50_000u16;
+        let mut n = first;
+        while sec(&mut p, 0x20 + (n - 1) % 8_000, &pmt_of(n, 0, 0x1000, 10)) {
+            n += 1;
+        }
+        let refused = n;
+        let kept = usize::from(refused - first);
+        assert_eq!(kept, MAX_DECLARATIONS / 11);
+        assert_eq!(p.take_budget_refusal(), Some(refused));
+        // Programme de référence : accepté, la PMT du programme placé en dernier est évincée.
+        assert!(sec(&mut p, 0x20, &pmt_of(1, 0, 0x1F70, 10)));
+        assert!(p.program(1).is_some());
+        assert!(p.program(refused - 1).is_none());
+        assert!(p.program(first).is_some());
+        assert_eq!(p.program_of(0x1F70), Some(1));
+        assert!(p.declarations <= MAX_DECLARATIONS);
+        assert_eq!(p.pmts.len(), kept);
+        // Un refus suivant n'est plus signalé.
+        assert!(!sec(
+            &mut p,
+            0x20 + (refused - 2) % 8_000,
+            &pmt_of(refused - 1, 0, 0x1000, 10)
+        ));
+        assert_eq!(p.take_budget_refusal(), None);
     }
 
     #[test]

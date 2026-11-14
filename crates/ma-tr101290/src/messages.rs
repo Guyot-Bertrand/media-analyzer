@@ -40,6 +40,12 @@ pub(crate) const TRANSPORT_ERROR: MsgDef = MsgDef {
     id: "tr-transport-error",
     params: &[],
 };
+/// Information : PMT du programme `program` refusée, le budget de déclarations des PMT est plein
+/// (signalé une fois).
+pub(crate) const PMT_BUDGET: MsgDef = MsgDef {
+    id: "tr-pmt-budget",
+    params: &["program"],
+};
 /// Information : format de paquet hors du périmètre de la norme (`format` : taille du paquet).
 pub(crate) const FORMAT_UNSUPPORTED: MsgDef = MsgDef {
     id: "tr-format-unsupported",
@@ -56,6 +62,7 @@ pub const MESSAGES: &[MsgDef] = &[
     CC_DUPLICATE,
     TRANSPORT_ERROR,
     FORMAT_UNSUPPORTED,
+    PMT_BUDGET,
 ];
 
 /// Sous-famille d'un indicateur : sa priorité.
