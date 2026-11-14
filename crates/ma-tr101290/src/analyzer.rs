@@ -616,6 +616,8 @@ mod tests {
             ScanEvent::BadSync { offset, .. } | ScanEvent::BadAdaptation { offset, .. } => *offset,
             ScanEvent::Resync { lost, .. } => *lost,
         };
+        // Comme `ma_ts::Observers::event` en production.
+        a.reference_time(clock.reference_time());
         a.event(ev, clock.arrival(at), out);
     }
 
