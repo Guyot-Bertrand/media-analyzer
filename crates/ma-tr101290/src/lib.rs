@@ -6,14 +6,17 @@
 //! ([`TrConfig`]) suivent les valeurs de la norme. Aucun `unsafe`, aucun texte en langue
 //! naturelle, aucune panique sur une donnée invalide.
 //!
-//! Indicateurs évalués ici : synchronisation (1.1, 1.2, avec hystérésis), continuité (1.4) et
-//! erreur de transport (2.1, avec l'option TEI).
+//! Indicateurs évalués ici : synchronisation (1.1, 1.2, avec hystérésis), continuité (1.4),
+//! erreur de transport (2.1, avec l'option TEI), tables (1.3, 1.5, 1.6, 2.2, 2.6), PCR (2.3a,
+//! 2.3b, 2.4, avec la mesure informative du débit moyen d'une minute) et PTS (2.5).
 
 mod analyzer;
 mod config;
 mod continuity;
 mod messages;
+mod pcr;
 mod programs;
+mod pts;
 mod sync;
 mod tables;
 #[cfg(any(test, feature = "testutil"))]
@@ -22,5 +25,8 @@ pub mod testmux;
 pub use analyzer::{TrAnalyzer, TrOutput};
 pub use config::{TeiPolicy, TrConfig};
 pub use messages::MESSAGES;
+pub use pcr::{
+    ACCURACY_HALF_WINDOW, ACCURACY_MIN_INTERVALS, MEAN_RATE_DECIMATION_TICKS, VBR_TOLERANCE_PPM,
+};
 #[cfg(any(test, feature = "testutil"))]
 pub use testmux::SynthMux;

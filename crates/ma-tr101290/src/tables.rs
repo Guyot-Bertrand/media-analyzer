@@ -86,11 +86,11 @@ impl Timer {
     }
 }
 
-fn ticks(d: Duration) -> i64 {
+pub(crate) fn ticks(d: Duration) -> i64 {
     i64::try_from(d.as_nanos().saturating_mul(27) / 1_000).unwrap_or(i64::MAX)
 }
 
-fn millis(d: Duration) -> u64 {
+pub(crate) fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -112,6 +112,11 @@ pub(crate) struct Deadlines {
 }
 
 impl Deadlines {
+    /// Compteurs par PID seuls ([`Key::Pid`]), de seuil `limit` (2.3a, 2.5).
+    pub(crate) fn per_pid(limit: Duration) -> Deadlines {
+        Deadlines::new(limit, limit, limit)
+    }
+
     pub(crate) fn new(pat: Duration, pmt: Duration, pid: Duration) -> Deadlines {
         Deadlines {
             limits: [ticks(pat), ticks(pmt), ticks(pid)],
@@ -278,6 +283,8 @@ pub(crate) struct Tables {
     pid_on: bool,
     crc_on: bool,
     cat_on: bool,
+    /// Un indicateur lié à l'horloge d'arrivée est actif (1.3, 1.5, 1.6, 2.3a, 2.4, 2.5).
+    timed_on: bool,
     limits_ms: [u64; 3],
     deadlines: Deadlines,
     pat: Counts,
@@ -305,6 +312,16 @@ impl Tables {
             pid_on: cfg.is_enabled(Indicator::PidMissing),
             crc_on: cfg.is_enabled(Indicator::Crc),
             cat_on: cfg.is_enabled(Indicator::Cat),
+            timed_on: [
+                Indicator::Pat,
+                Indicator::Pmt,
+                Indicator::PidMissing,
+                Indicator::PcrRepetition,
+                Indicator::PcrAccuracy,
+                Indicator::Pts,
+            ]
+            .iter()
+            .any(|&i| cfg.is_enabled(i)),
             limits_ms: [
                 millis(cfg.pat_interval),
                 millis(cfg.pmt_interval),
@@ -559,13 +576,10 @@ impl Tables {
         }
     }
 
-    /// Fin du flux : `tr-no-timebase` si un indicateur à intervalle est actif et qu'aucune
-    /// arrivée n'a été vue (une fois).
+    /// Fin du flux : `tr-no-timebase` si un indicateur lié à l'horloge d'arrivée est actif
+    /// (1.3, 1.5, 1.6, 2.3a, 2.4, 2.5) et qu'aucune arrivée n'a été vue (une fois).
     pub(crate) fn finish(&mut self, out: &mut Vec<TrOutput>) {
-        if !self.timebase
-            && !self.no_timebase_reported
-            && (self.pat_on || self.pmt_on || self.pid_on)
-        {
+        if !self.timebase && !self.no_timebase_reported && self.timed_on {
             self.no_timebase_reported = true;
             out.push(TrOutput::Info(info(&NO_TIMEBASE)));
         }

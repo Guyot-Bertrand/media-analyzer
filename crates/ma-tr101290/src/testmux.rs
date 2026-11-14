@@ -151,6 +151,7 @@ pub struct SynthMuxBuilder {
     si_period: Duration,
     extra: Vec<(u16, Duration)>,
     bursts: Option<(Duration, u32)>,
+    drift_ppm: i64,
 }
 
 impl SynthMuxBuilder {
@@ -237,6 +238,15 @@ impl SynthMuxBuilder {
         self
     }
 
+    /// Débit qui dérive lentement : il gagne `ppm` millionièmes par minute d'arrivée (négatif :
+    /// il en perd). Le PCR suit l'arrivée, donc la dérive : localement constant, il s'écarte
+    /// de la droite d'une minute.
+    #[must_use]
+    pub fn drift_ppm_per_minute(mut self, ppm: i64) -> Self {
+        self.drift_ppm = ppm;
+        self
+    }
+
     #[must_use]
     pub fn build(mut self) -> SynthMux {
         if self.programs.is_empty() {
@@ -318,6 +328,7 @@ impl SynthMux {
             si_period: Duration::from_millis(100),
             extra: Vec::new(),
             bursts: None,
+            drift_ppm: 0,
         }
     }
 
@@ -347,7 +358,16 @@ impl SynthMux {
             }
         };
         let t = units * PACKET_BITS * TICKS / (u128::from(self.spec.muxrate) * f);
-        i64::try_from(t).unwrap_or(i64::MAX)
+        let t = i128::try_from(t).unwrap_or(i128::MAX);
+        // Dérive : durée d'un paquet T₀ × (1 − d × i / N), N paquets par minute, d en ppm ;
+        // arrivée T₀ × (i − d × i² / 2N).
+        let rate = i128::from(self.spec.muxrate);
+        let i2 = i128::try_from(i * i).unwrap_or(i128::MAX);
+        let drift = i2
+            .saturating_mul(1504 * 27_000_000 * 1504)
+            .saturating_mul(i128::from(self.spec.drift_ppm))
+            / (rate * rate * 60 * 2_000_000);
+        i64::try_from(t - drift).unwrap_or(i64::MAX)
     }
 
     /// Paquets, un à un (mémoire bornée, pour les longs multiplex).

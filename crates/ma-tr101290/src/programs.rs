@@ -35,10 +35,12 @@
 //! - les PID de PMT qui apparaissent ou disparaissent sont signalés un à un
 //!   ([`Programs::take_pmt_pid_changes`]) : l'analyseur ne revoit que ces assembleurs. De même,
 //!   les programmes dont le PID de PMT change (apparition, retrait) sont signalés par
-//!   [`Programs::take_program_changes`] (intervalle 1.5), et les PID d'ES ou de PCR qui
-//!   deviennent déclarés ou cessent de l'être par [`Programs::take_declared_changes`]
-//!   (surveillance 1.6) : chaque relevé coûte ce que la section a changé, au plus un signalement
-//!   par PID entre deux relevés.
+//!   [`Programs::take_program_changes`] (intervalle 1.5), et les PID d'ES ou de PCR touchés par
+//!   une PMT gardée ou retirée par [`Programs::take_declared_changes`] (surveillance 1.6, PID de
+//!   PCR de 2.3 et 2.4, flux audio et vidéo de 2.5) : chaque relevé coûte ce que la section a
+//!   changé, au plus un signalement par PID entre deux relevés ;
+//! - le rôle de PID de PCR est compté par PID (nombre de PMT gardées qui le donnent) : lecture
+//!   en O(1).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -144,6 +146,8 @@ pub(crate) struct Programs {
     /// signalement par PID au plus (`declared_dirty`).
     declared_changes: Vec<u16>,
     declared_dirty: Vec<bool>,
+    /// PID → nombre de PMT gardées qui le donnent comme PID de PCR.
+    pcr_refs: Vec<u32>,
     /// Pas de travail (entrées de PAT et PID parcourus), borne de coût vérifiée par les tests.
     #[cfg(test)]
     pub(crate) work: u64,
@@ -178,6 +182,7 @@ impl Programs {
             program_changes: Vec::new(),
             declared_changes: Vec::new(),
             declared_dirty: vec![false; PIDS],
+            pcr_refs: vec![0; PIDS],
             #[cfg(test)]
             work: 0,
         }
@@ -231,7 +236,6 @@ impl Programs {
     }
 
     /// Genre du flux élémentaire `pid` d'après la première PMT qui le déclare comme flux.
-    #[allow(dead_code, reason = "utilisé par 2.5 (Tâche 9)")]
     pub(crate) fn kind_of(&self, pid: u16) -> Option<StreamKind> {
         self.resolve(pid).1
     }
@@ -269,8 +273,9 @@ impl Programs {
         std::mem::take(&mut self.program_changes)
     }
 
-    /// PID dont l'état « déclaré » ([`Programs::is_declared`]) a pu changer depuis le dernier
-    /// appel ; chacun une fois au plus. L'état courant se relit avec `is_declared`.
+    /// PID dont la déclaration a pu changer depuis le dernier appel (déclaré ou non, genre, PID
+    /// de PCR ou non) ; chacun une fois au plus. L'état courant se relit avec `is_declared`,
+    /// `kind_of` et `is_pcr_pid`.
     pub(crate) fn take_declared_changes(&mut self) -> Vec<u16> {
         let v = std::mem::take(&mut self.declared_changes);
         for &p in &v {
@@ -282,6 +287,11 @@ impl Programs {
     /// Vrai si une PMT gardée déclare `pid` comme flux ou comme PID de PCR.
     pub(crate) fn is_declared(&self, pid: u16) -> bool {
         !self.declarers[usize::from(pid) % PIDS].is_empty()
+    }
+
+    /// Vrai si une PMT gardée donne `pid` comme PID de PCR.
+    pub(crate) fn is_pcr_pid(&self, pid: u16) -> bool {
+        self.pcr_refs[usize::from(pid) % PIDS] > 0
     }
 
     /// Vrai si `pid` est le PID de PMT d'un programme de la PAT en vigueur.
@@ -499,37 +509,36 @@ impl Programs {
         }
     }
 
-    /// Déclare (`on`) ou retire les flux et le PID de PCR d'une PMT.
+    /// Déclare (`on`) ou retire les flux et le PID de PCR d'une PMT. Chaque PID touché est
+    /// signalé ([`Programs::take_declared_changes`]) : sa déclaration, son genre ou son rôle de
+    /// PID de PCR ont pu changer. Coût : la taille de la PMT.
     fn declare(&mut self, key: u16, info: &ProgramInfo, on: bool) {
         self.step(info.cost());
         self.epoch += 1;
         for &(pid, kind) in &info.streams {
             let d = &mut self.declarers[usize::from(pid) % PIDS];
-            let was = d.is_empty();
             if on {
                 d.insert(key, Some(kind));
             } else {
                 d.remove(&key);
             }
-            if was != d.is_empty() {
-                self.declared_changed(pid);
-            }
+            self.declared_changed(pid);
         }
         if let Some(pcr) = info.pcr_pid {
-            let d = &mut self.declarers[usize::from(pcr) % PIDS];
-            let was = d.is_empty();
+            let at = usize::from(pcr) % PIDS;
+            let d = &mut self.declarers[at];
             if on {
                 d.entry(key).or_insert(None);
+                self.pcr_refs[at] += 1;
             } else {
                 d.remove(&key);
+                self.pcr_refs[at] = self.pcr_refs[at].saturating_sub(1);
             }
-            if was != d.is_empty() {
-                self.declared_changed(pcr);
-            }
+            self.declared_changed(pcr);
         }
     }
 
-    /// `pid` devient déclaré ou cesse de l'être : signalé une fois jusqu'au prochain relevé.
+    /// La déclaration de `pid` a pu changer : signalé une fois jusqu'au prochain relevé.
     fn declared_changed(&mut self, pid: u16) {
         let at = usize::from(pid) % PIDS;
         if !self.declared_dirty[at] {
