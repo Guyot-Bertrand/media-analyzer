@@ -14,8 +14,15 @@
 //!   dépasse le seuil — ΔPCR quand l'intervalle est valide (sans indicateur, 0 < ΔPCR ≤ 100 ms,
 //!   octets croissants : le temps des PCR, ISO/IEC 13818-1 §2.4.2.2), sinon l'écart des arrivées
 //!   — et oubliée sinon. Un intervalle trop long sans candidate (extrapolation en retard, ou PCR
-//!   précédent arrivé avant la base de temps) donne l'occurrence à ce PCR, s'il a une arrivée. Une candidate sans PCR suivant (PID arrêté, fin du flux) est
-//!   confirmée. L'occurrence sort donc au PCR suivant, à sa position d'origine.
+//!   précédent arrivé avant la base de temps) donne l'occurrence à ce PCR, s'il a une arrivée.
+//!   Sur un intervalle invalide en avant sans indicateur, la mesure est l'écart d'arrivée, ou
+//!   ΔPCR borné par la durée de ses octets au débit médian des derniers intervalles valides du
+//!   PID si c'est plus (un trou réel est compté même quand l'arrivée est figée au plancher ; un saut de PCR,
+//!   dont les octets ne durent pas, ne l'est pas). Une candidate est confirmée sans attendre le
+//!   PCR suivant dès que l'arrivée dépasse celle de son franchissement de
+//!   [`CONFIRM_MARGIN_TICKS`] (100 ms, l'avance maximale de l'arrivée extrapolée : PCR arrêté),
+//!   à défaut au retrait du PID ou à la fin du flux. L'occurrence sort donc après sa position,
+//!   à sa position d'origine.
 //! - **2.3b** : ΔPCR hors de [0, `pcr_discontinuity`] sans `discontinuity_indicator` ; occurrence
 //!   au second PCR, `delta_ms` signé. Le PCR qui suit un indicateur (dans son paquet ou dans un
 //!   paquet du PID depuis le PCR précédent) n'est pas comparé. 2.3b compare des valeurs : il est
@@ -56,7 +63,7 @@
 //! cesse d'être un PID de PCR. L'état lourd d'un PID est libéré quand il n'est plus PID de PCR ;
 //! l'état léger est un tableau de 8 192.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ma_core::{Cause, Indicator, IndicatorState, Message, Param};
 use ma_store::{PcrInfoRow, SLICE_TICKS, TrStateRow};
@@ -89,6 +96,55 @@ const PCR_WRAP: i128 = (1 << 33) * 300;
 const MEAN_RESTART_TICKS: i64 = 27_000_000;
 /// Intervalle valide : 0 < ΔPCR ≤ 100 ms.
 const VALID_INTERVAL_TICKS: i64 = 2_700_000;
+/// 2.3a : marge de confirmation d'une candidate sans PCR suivant. Une candidate naît quand
+/// l'arrivée dépasse celle du PCR précédent `A_p` de 40 ms ; l'arrivée extrapolée n'a jamais plus
+/// de 100 ms d'avance sur le temps réel (plafond de `ma_ts::ArrivalClock`), et `A_p` n'est jamais
+/// sous le temps des PCR du PCR précédent. Une arrivée qui dépasse le franchissement de 100 ms de
+/// plus (donc `A_p + 140 ms`) prouve que plus de 40 ms réelles se sont écoulées sans PCR.
+const CONFIRM_MARGIN_TICKS: i64 = 2_700_000;
+/// 2.3a : intervalles valides gardés par PID pour son débit médian.
+const RATES_OF: usize = 15;
+
+/// Intervalle 2.3a de `prev` à `slot` (ticks) : ΔPCR `d` s'il est valide ; sinon l'écart
+/// d'arrivée, ou plus si l'intervalle va en avant (`forward`, sans indicateur) : ΔPCR borné par la
+/// durée de ses octets au débit médian `rates` du PID. Un trou réel a les octets de sa durée ; un
+/// saut de PCR, non (ce n'est pas un 2.3a). L'arrivée seule peut sous-estimer le trou quand elle
+/// est figée au plancher de l'horloge.
+fn repetition_interval(
+    rates: &VecDeque<(i64, u64)>,
+    prev: Slot,
+    slot: Slot,
+    d: i64,
+    valid: bool,
+    forward: bool,
+) -> Option<i64> {
+    let arrived = slot.arrival.zip(prev.arrival).map(|(a1, a0)| a1 - a0);
+    if valid {
+        return Some(d);
+    }
+    if !(forward && d > 0) {
+        return arrived;
+    }
+    let gap = median_rate(rates).map(|(t, b)| {
+        let bytes = i128::from(slot.offset.saturating_sub(prev.offset));
+        i64::try_from(bytes * i128::from(t) / i128::from(b.max(1)))
+            .unwrap_or(i64::MAX)
+            .min(d)
+    });
+    match (arrived, gap) {
+        (Some(a), Some(g)) => Some(a.max(g)),
+        (a, g) => a.or(g),
+    }
+}
+
+/// Débit médian (ΔPCR, Δoctets) d'intervalles valides ; `None` sans intervalle.
+fn median_rate(rates: &VecDeque<(i64, u64)>) -> Option<(i64, u64)> {
+    let mut v: Vec<(i64, u64)> = rates.iter().copied().collect();
+    v.sort_unstable_by(|a, b| {
+        (i128::from(a.0) * i128::from(b.1)).cmp(&(i128::from(b.0) * i128::from(a.1)))
+    });
+    v.get(v.len().checked_sub(1)? / 2).copied()
+}
 /// Paniers de la droite de la minute (fenêtre / 60 chacun).
 pub(crate) const MEAN_BUCKETS: usize = 60;
 #[allow(clippy::cast_possible_wrap, reason = "60")]
@@ -394,6 +450,9 @@ struct Track {
     ring: VecDeque<Entry>,
     mean: MeanLine,
     slice: Option<PcrInfoRow>,
+    /// Derniers intervalles valides du PID : (ΔPCR, Δoctets) ; leur débit médian est le débit
+    /// propre du PID pour 2.3a.
+    rates: VecDeque<(i64, u64)>,
 }
 
 impl Track {
@@ -404,6 +463,7 @@ impl Track {
             ring: VecDeque::with_capacity(RING + 1),
             mean: MeanLine::new(width),
             slice: None,
+            rates: VecDeque::with_capacity(RATES_OF),
         }
     }
 }
@@ -449,7 +509,9 @@ pub(crate) struct PcrChecks {
     finished: bool,
     fired: Vec<(Key, u64)>,
     /// 2.3a candidats (échéance franchie entre deux PCR), en attente du PCR suivant du PID.
-    rep_pending: BTreeMap<u16, Message>,
+    rep_pending: BTreeMap<u16, (Message, i64)>,
+    /// Échéances de confirmation sans PCR suivant : (arrivée, PID).
+    rep_confirm: BTreeSet<(i64, u16)>,
     /// Pas de travail par PCR (jugement, droite) : borne de coût des tests.
     steps: u64,
 }
@@ -473,6 +535,7 @@ impl PcrChecks {
             finished: false,
             fired: Vec::new(),
             rep_pending: BTreeMap::new(),
+            rep_confirm: BTreeSet::new(),
             steps: 0,
         }
     }
@@ -520,7 +583,14 @@ impl PcrChecks {
             // Après un PCR, candidate jusqu'au PCR suivant ; sans PCR encore (compteur parti de
             // la PMT), rien à mesurer : l'occurrence sort.
             if self.tracks[at].as_ref().is_some_and(|t| t.last.is_some()) {
-                self.rep_pending.insert(pid, m);
+                // Confirmée sans attendre le PCR suivant dès que l'arrivée dépasse celle du
+                // franchissement de la marge d'extrapolation (voir `CONFIRM_MARGIN_TICKS`).
+                let when = slot
+                    .arrival
+                    .unwrap_or(0)
+                    .saturating_add(CONFIRM_MARGIN_TICKS);
+                self.rep_pending.insert(pid, (m, when));
+                self.rep_confirm.insert((when, pid));
             } else {
                 st.rep.errors += 1;
                 out.push(TrOutput::Occurrence {
@@ -530,6 +600,17 @@ impl PcrChecks {
             }
         }
         self.fired = fired;
+        // Candidates dont l'échéance de confirmation est dépassée : PCR toujours absent.
+        let now = slot.arrival.unwrap_or(i64::MIN);
+        while let Some(&(when, pid)) = self.rep_confirm.first() {
+            if now <= when {
+                break;
+            }
+            self.rep_confirm.pop_first();
+            if self.rep_pending.get(&pid).is_some_and(|p| p.1 == when) {
+                self.confirm_repetition(pid, out);
+            }
+        }
     }
 
     /// 2.3a au PCR `slot` du PID (`since` : paquet du PCR précédent, `measured` : intervalle
@@ -550,10 +631,14 @@ impl PcrChecks {
             .unwrap_or(i64::MAX)
             .saturating_mul(27_000);
         let late = measured.map(|m| m > limit);
-        let message = match (self.rep_pending.remove(&pid), late) {
+        let pending = self.rep_pending.remove(&pid);
+        if let Some((_, when)) = &pending {
+            self.rep_confirm.remove(&(*when, pid));
+        }
+        let message = match (pending, late) {
             // Candidate démentie par le PCR : l'extrapolation avait dépassé.
             (Some(_), Some(false)) | (None, None | Some(false)) => return,
-            (Some(m), _) => m,
+            (Some((m, _)), _) => m,
             // Intervalle trop long sans candidate (extrapolation en retard, ou PCR précédent
             // d'avant la base de temps) : au PCR, s'il a une arrivée.
             (None, Some(true)) => {
@@ -579,7 +664,8 @@ impl PcrChecks {
 
     /// Confirme la candidate 2.3a du PID, s'il y en a une.
     fn confirm_repetition(&mut self, pid: u16, out: &mut Vec<TrOutput>) {
-        if let Some(m) = self.rep_pending.remove(&pid) {
+        if let Some((m, when)) = self.rep_pending.remove(&pid) {
+            self.rep_confirm.remove(&(when, pid));
             self.pids[usize::from(pid) % PIDS].rep.errors += 1;
             out.push(TrOutput::Occurrence {
                 indicator: Indicator::PcrRepetition,
@@ -687,12 +773,14 @@ impl PcrChecks {
                     _ => d > MEAN_RESTART_TICKS,
                 };
                 let continuous = forward && d >= 0 && !jump;
-                // 2.3a : intervalle en temps des PCR s'il est valide, sinon en arrivée.
-                let measured = if valid {
-                    Some(d)
-                } else {
-                    slot.arrival.zip(prev.arrival).map(|(a1, a0)| a1 - a0)
-                };
+                // 2.3a : voir `repetition_interval`.
+                let measured = repetition_interval(&track.rates, prev, slot, d, valid, forward);
+                if valid {
+                    if track.rates.len() == RATES_OF {
+                        track.rates.pop_front();
+                    }
+                    track.rates.push_back((d, slot.offset - prev.offset));
+                }
                 rep_check = Some((prev.index, measured));
                 (valid, continuous, py.wrapping_add(d))
             }
@@ -1052,6 +1140,13 @@ pub(crate) mod tests {
 
     /// Analyse complète : scanner, horloge d'arrivée de la passe, analyseur, `finish`.
     pub(crate) fn run(p: &[[u8; 188]], cfg: TrConfig) -> (Vec<TrOutput>, TrAnalyzer) {
+        let (mut out, mut a) = run_open(p, cfg);
+        a.finish(&mut out);
+        (out, a)
+    }
+
+    /// [`run`] sans `finish` : état de l'analyse pendant la passe.
+    pub(crate) fn run_open(p: &[[u8; 188]], cfg: TrConfig) -> (Vec<TrOutput>, TrAnalyzer) {
         let bytes: Vec<u8> = p.iter().flatten().copied().collect();
         let src = MemSource::new(bytes);
         let mut sink = VecSink::default();
@@ -1076,7 +1171,6 @@ pub(crate) mod tests {
             };
             a.event(&ev, clock.arrival(at), &mut out);
         }
-        a.finish(&mut out);
         (out, a)
     }
 
@@ -1981,5 +2075,72 @@ pub(crate) mod tests {
             assert!(since.contains(w), "PCR {w} sans 2.3a : {since:?}");
         }
         assert!(since.iter().all(|s| carriers.contains(s)), "{since:?}");
+        // Un seul 2.3a par trou.
+        let mut unique = since.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), since.len(), "{since:?}");
+    }
+
+    /// Ruling T13 (constat 3) : multiplex VBR à la main (PCR toutes les 40 ms), un intervalle
+    /// « I » à 12 fois les octets (l'arrivée prend 60 ms d'avance et reste au plancher), aussitôt
+    /// suivi d'un vrai trou de 120 ms (octets de 120 ms) : l'écart d'arrivée des deux PCR du trou
+    /// est nul, mais c'est un 2.3a, au PCR qui précède le trou ; aucun autre.
+    #[test]
+    fn real_120ms_gap_during_freeze_is_a_repetition_error() {
+        use ma_ts::testutil::{AfSpec, packet, pat, pmt, psi_packets};
+        let mut p: Vec<[u8; 188]> = Vec::new();
+        p.extend(psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0));
+        p.extend(psi_packets(
+            0x1000,
+            &pmt(1, 0, VIDEO, &[], &[(0x1B, VIDEO, &[][..])]),
+            0,
+        ));
+        let (mut cc, mut t) = (0u8, 0u64);
+        let mut gap_from = None;
+        for k in 0..40usize {
+            let af = AfSpec {
+                pcr: Some(ma_core::Pcr {
+                    base: t / 300,
+                    ext: (t % 300) as u16,
+                }),
+                ..AfSpec::default()
+            };
+            if k == 11 {
+                gap_from = Some(p.len() as u64);
+            }
+            p.push(packet(VIDEO, false, cc, Some(af), &[0x11; 20]));
+            cc = (cc + 1) & 0x0F;
+            let (ms, fill) = match k {
+                10 => (40, 26 * 12),
+                11 => (120, 26 * 3),
+                _ => (40, 26),
+            };
+            p.extend(std::iter::repeat_n(packet(NULL, false, 0, None, &[]), fill));
+            t += ms * MS as u64;
+        }
+        let (out, _) = run(&p, TrConfig::default());
+        let rep = occ(&out, Indicator::PcrRepetition);
+        assert_eq!(rep.len(), 1, "{rep:?}");
+        assert_eq!(uint(rep[0], "since_packet"), gap_from.unwrap());
+    }
+
+    /// Ruling T13 (constat 4) : PCR arrêté définitivement ⇒ le 2.3a sort pendant la passe (sans
+    /// attendre `finish`), et l'état est « avertissement » (priorité 2) avant la fin.
+    #[test]
+    fn stopped_pcr_gives_repetition_error_before_finish() {
+        let (_, mut p) = mux(3.0);
+        let list = pcrs(&p, VIDEO);
+        for &i in &list[30..] {
+            p[i][5] &= !0x10;
+        }
+        let (out, a) = run_open(&p, TrConfig::default());
+        let rep = occ(&out, Indicator::PcrRepetition);
+        assert_eq!(rep.len(), 1, "{rep:?}");
+        assert_eq!(uint(rep[0], "since_packet"), list[29] as u64);
+        assert_eq!(
+            state(&a, Indicator::PcrRepetition, VIDEO),
+            Some(IndicatorState::Warning)
+        );
     }
 }
