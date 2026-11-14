@@ -670,6 +670,10 @@ impl TrObserver {
 }
 
 impl PacketObserver for TrObserver {
+    fn reference_time(&mut self, time: Option<(u16, i64)>) {
+        self.analyzer.reference_time(time);
+    }
+
     fn event(&mut self, ev: &ScanEvent<'_>, arrival: Option<i64>) {
         if self.sink.is_none() {
             return;

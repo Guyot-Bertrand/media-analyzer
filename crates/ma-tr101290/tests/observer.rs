@@ -137,6 +137,10 @@ impl PacketObserver for Probe {
         self.inner.event(ev, arrival);
     }
 
+    fn reference_time(&mut self, time: Option<(u16, i64)>) {
+        self.inner.reference_time(time);
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         self.inner.publish(index, done)?;
         if let Some(h) = &mut self.on_publish {

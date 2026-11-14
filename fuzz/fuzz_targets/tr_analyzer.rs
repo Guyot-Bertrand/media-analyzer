@@ -155,6 +155,7 @@ fuzz_target!(|data: &[u8]| {
             ScanEvent::Resync { lost, .. } => *lost,
         };
         let arrival = clock.arrival(offset);
+        analyzer.reference_time(clock.reference_time());
         analyzer.event(&ev, arrival, &mut out);
         meter.event(&ev, arrival);
         last_arrival = arrival.or(last_arrival);

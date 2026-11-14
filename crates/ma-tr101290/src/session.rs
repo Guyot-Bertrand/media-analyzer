@@ -289,6 +289,10 @@ impl PacketObserver for Gated {
         }
     }
 
+    fn reference_time(&mut self, time: Option<(u16, i64)>) {
+        self.inner.reference_time(time);
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         if !self.live() {
             return Ok(());

@@ -750,6 +750,7 @@ mod tests {
                 }
                 ScanEvent::Resync { lost, .. } => *lost,
             };
+            a.reference_time(clock.reference_time());
             a.event(&ev, clock.arrival(at), &mut out);
         }
         a.finish(&mut out);
