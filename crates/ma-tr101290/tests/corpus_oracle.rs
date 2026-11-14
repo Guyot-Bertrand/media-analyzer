@@ -17,7 +17,7 @@
     clippy::cast_sign_loss
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -420,9 +420,9 @@ struct TimeBase {
     /// Ticks par paquet (médiane des intervalles valides) : intervalles invalides et instants
     /// avant le premier PCR.
     tpp: f64,
-    /// Ticks par paquet du dernier intervalle valide du PID de référence : après le dernier PCR,
-    /// aucun PCR ne date les octets (ISO/IEC 13818-1 §2.4.2.2) ; ils sont extrapolés à ce débit,
-    /// la convention de l'horloge d'arrivée.
+    /// Ticks par paquet, débit médian des 15 derniers intervalles valides du PID de référence :
+    /// après le dernier PCR, aucun PCR ne date les octets (ISO/IEC 13818-1 §2.4.2.2) ; ils sont
+    /// extrapolés à ce débit, la convention de l'horloge d'arrivée.
     tail_tpp: f64,
     start: u64,
 }
@@ -453,13 +453,16 @@ impl TimeBase {
         let reference = pcrs.first().expect("pcrextract : aucun PCR").0;
         let mut points: Vec<(u64, f64)> = Vec::new();
         let mut prev: Option<(u64, i64)> = None;
-        let mut tail_tpp = tpp;
+        let mut recent: VecDeque<f64> = VecDeque::new();
         for &(pid, packet, v) in pcrs.iter().filter(|x| x.0 == reference) {
             let t = match (prev, points.last()) {
                 (Some((p0, v0)), Some(&(_, t0))) => {
                     let d = wrapped(v - v0, PCR_WRAP);
                     if d > 0 && d <= PCR_DISCONTINUITY && packet > p0 {
-                        tail_tpp = d as f64 / (packet - p0) as f64;
+                        if recent.len() == 15 {
+                            recent.pop_front();
+                        }
+                        recent.push_back(d as f64 / (packet - p0) as f64);
                         t0 + d as f64
                     } else {
                         t0 + (packet - p0) as f64 * tpp
@@ -485,6 +488,16 @@ impl TimeBase {
                 clock.arrival(packet * 188).map(|_| packet)
             })
             .unwrap_or(u64::MAX);
+        // Comme l'horloge : moyenne de deux intervalles, médiane basse au-delà.
+        let tail_tpp = match recent.len() {
+            0 => tpp,
+            1 | 2 => recent.iter().sum::<f64>() / recent.len() as f64,
+            n => {
+                let mut v: Vec<f64> = recent.into_iter().collect();
+                v.sort_by(f64::total_cmp);
+                v[(n - 1) / 2]
+            }
+        };
         TimeBase {
             points,
             tpp,
