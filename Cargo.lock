@@ -686,6 +686,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-tr101290"
+version = "0.1.0"
+dependencies = [
+ "ma-core",
+ "ma-io",
+ "ma-store",
+ "ma-testkit",
+ "ma-trace",
+ "ma-ts",
+ "proptest",
+]
+
+[[package]]
 name = "ma-trace"
 version = "0.1.0"
 dependencies = [

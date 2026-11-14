@@ -45,3 +45,13 @@ open-abandoned = Opening abandoned: the file was closed.
 
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
+
+# TR 101 290 checks (ma-tr101290)
+tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes.
+tr-sync-byte = Sync byte error (1.2): { $value } instead of 0x47.
+tr-sync-offgrid = Sync byte error (1.2): { $skipped } stray bytes in place of the expected packet.
+tr-sync-regained = Sync regained: five consecutive correct sync bytes.
+tr-cc-error = Continuity count error (1.4): expected counter { $expected }, got { $got }.
+tr-cc-duplicate = Continuity count error (1.4): counter { $cc } repeated more than once.
+tr-transport-error = Transport error (2.1): transport error indicator set.
+tr-format-unsupported = { $format }-byte (timestamped) packets: outside the scope of TR 101 290, indicators not evaluable.
