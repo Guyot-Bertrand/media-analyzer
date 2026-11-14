@@ -1,0 +1,816 @@
+//! Analyse de transport d'un fichier ouvert ([`TransportAnalysis`]) : contrôles TR 101 290
+//! ([`TrObserver`]) et débits ([`BitrateObserver`]), lancés avec l'indexation ou à la demande,
+//! relancés par une réanalyse qui remplace la précédente (D4), annulable et suivie.
+//!
+//! # Lancement
+//!
+//! - **avec l'indexation** ([`Launch::WithIndex`]) : [`TransportAnalysis::prepare`] commence
+//!   l'analyse du genre (`begin_run`) et rend son observateur, à brancher sur la passe
+//!   d'indexation (`TsFile::start_observed`) : une seule lecture du fichier ;
+//! - **à la demande** ([`Launch::OnDemand`]) : rien à l'ouverture (états vides, aucune analyse
+//!   en base) ; [`TransportAnalysis::analyze`] la lance.
+//!
+//! # Réanalyse
+//!
+//! [`TransportAnalysis::analyze`] commence une analyse de chaque genre demandé (le
+//! commencement supprime l'analyse précédente du genre et ses résultats, D4), arrête le travail
+//! en cours de ces genres sans l'attendre, puis lance un fil `ma-tr` : attente **annulable** de
+//! l'index complet (`TsIndex::progress().complete`), puis passe `ma_ts::observe` sur le lecteur
+//! attaché ([`TransportAnalysis::attach`] : lectures directes comptées, jamais le cache de
+//! navigation), avec `IndexOptions::default()` (annulation consultée à chaque bloc et tous les
+//! `PUBLISH_CHECK_PACKETS` créneaux). Le code d'observation est celui de la passe d'indexation.
+//!
+//! # Une seule analyse courante par genre (Review Focus 2)
+//!
+//! - les lancements (`analyze`, `cancel`) sont sérialisés par un verrou : la dernière analyse
+//!   lancée est la dernière commencée, donc la courante de son genre ;
+//! - une analyse remplacée ne peut plus rien écrire : l'écrivain jette tout lot d'une analyse
+//!   qui n'est plus la courante de son genre (`Store::current_run`, `is_live`), et ses
+//!   observateurs se détachent dès qu'ils le constatent ;
+//! - chaque observateur lancé est enveloppé dans une **barrière** (`Gated`) qui partage avec
+//!   l'analyse un « couloir » (`Lane`) : un couloir arrêté ferme son observateur au prochain
+//!   événement (`abort(Cancelled)`), et la fin de passe (`finish`) et l'annulation s'excluent
+//!   (une passe arrivée au bout reste `Complete`, une annulation gagnée reste `Cancelled`).
+//!
+//! # Annulation
+//!
+//! [`TransportAnalysis::cancel`] arrête les couloirs en cours et écrit lui-même
+//! `end_run(Cancelled)` (validation attendue) : l'état est lisible dès son retour, sans attendre
+//! que le fil termine sa lecture en cours. L'observateur, fermé ensuite par sa barrière, écrit ses
+//! résultats partiels (gardés, C10). `abort` ne passe pas par `TrAnalyzer::finish` : une analyse
+//! annulée peut garder des indicateurs `Pending` (résultat partiel accepté).
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use ma_core::Indicator;
+use ma_io::ReadAt;
+use ma_store::{
+    BitrateStats, PcrInfoRow, RunId, RunInfo, RunKind, RunStatus, SLICE_TICKS, SeriesPoint, Store,
+    StoreError, TrStateRow, TrSummaryRow,
+};
+use ma_ts::{IndexOptions, PacketFormat, PacketObserver, ScanEvent, TsIndex, observe};
+
+use crate::bitrate::BitrateObserver;
+use crate::config::TrConfig;
+use crate::observer::TrObserver;
+
+/// Moment du lancement d'un greffon d'analyse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// Greffé sur la passe d'indexation (une seule lecture du fichier).
+    WithIndex,
+    /// Lancé seulement par [`TransportAnalysis::analyze`].
+    OnDemand,
+}
+
+/// Lancement par défaut des contrôles TR 101 290 (fixé par la mesure de la Tâche 14).
+pub const DEFAULT_TR_LAUNCH: Launch = Launch::WithIndex;
+/// Lancement par défaut des débits (fixé par la mesure de la Tâche 14).
+pub const DEFAULT_BITRATE_LAUNCH: Launch = Launch::WithIndex;
+
+/// Réglages de l'analyse de transport d'un fichier.
+#[derive(Debug, Clone)]
+pub struct AnalysisOptions {
+    /// Réglages des contrôles de l'analyse d'ouverture.
+    pub config: TrConfig,
+    pub tr: Launch,
+    pub bitrate: Launch,
+}
+
+impl Default for AnalysisOptions {
+    /// Réglages de la norme, lancements [`DEFAULT_TR_LAUNCH`] et [`DEFAULT_BITRATE_LAUNCH`].
+    fn default() -> AnalysisOptions {
+        AnalysisOptions {
+            config: TrConfig::default(),
+            tr: DEFAULT_TR_LAUNCH,
+            bitrate: DEFAULT_BITRATE_LAUNCH,
+        }
+    }
+}
+
+/// Attente entre deux consultations de l'index pendant l'attente de l'index complet.
+const WAIT_POLL: Duration = Duration::from_millis(2);
+
+/// Durée d'une tranche de débit (`SLICE_TICKS` à 27 MHz) : 100 ms.
+const SLICE: Duration = Duration::from_millis(100);
+
+const _: () = assert!(SLICE_TICKS == 2_700_000);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// ------------------------------------------------------------------ travail en cours
+
+/// Compte du travail en cours (couloirs ouverts, fils `ma-tr` vivants) et attente de sa fin.
+#[derive(Default)]
+struct Busy {
+    count: Mutex<usize>,
+    idle: Condvar,
+}
+
+impl Busy {
+    fn enter(&self) {
+        *lock(&self.count) += 1;
+    }
+
+    fn leave(&self) {
+        let mut n = lock(&self.count);
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            self.idle.notify_all();
+        }
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        let n = lock(&self.count);
+        let (n, _) = self
+            .idle
+            .wait_timeout_while(n, timeout, |n| *n > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        *n == 0
+    }
+}
+
+/// Fil compté tant qu'il vit (panique comprise).
+struct BusyGuard(Arc<Busy>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
+// ------------------------------------------------------------------ couloirs
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Passe en cours.
+    Running,
+    /// Arrêté (annulation, remplacement) : l'observateur sera fermé.
+    Stopped,
+    /// Fin de passe engagée : l'analyse finit `Complete`, l'annulation arrive trop tard.
+    Finishing,
+}
+
+/// Analyse lancée d'un genre : partagée par l'analyse de transport et la barrière de son
+/// observateur.
+struct Lane {
+    kind: RunKind,
+    run: RunId,
+    phase: Mutex<Phase>,
+    /// Miroir de `Phase::Stopped`, lu à chaque événement sans verrou.
+    stopped: AtomicBool,
+    ended: AtomicBool,
+    busy: Arc<Busy>,
+}
+
+impl Lane {
+    fn new(kind: RunKind, run: RunId, busy: &Arc<Busy>) -> Arc<Lane> {
+        busy.enter();
+        Arc::new(Lane {
+            kind,
+            run,
+            phase: Mutex::new(Phase::Running),
+            stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            busy: Arc::clone(busy),
+        })
+    }
+
+    /// Arrête le couloir ; vrai s'il était en cours (ni arrêté, ni en fin de passe).
+    fn stop(&self) -> bool {
+        let mut phase = lock(&self.phase);
+        if *phase != Phase::Running {
+            return false;
+        }
+        *phase = Phase::Stopped;
+        self.stopped.store(true, Ordering::SeqCst);
+        true
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// Engage la fin de passe ; faux si le couloir est arrêté.
+    fn start_finish(&self) -> bool {
+        let mut phase = lock(&self.phase);
+        if *phase == Phase::Stopped {
+            return false;
+        }
+        *phase = Phase::Finishing;
+        true
+    }
+
+    /// L'observateur du couloir est fermé (une seule fois).
+    fn end(&self) {
+        if !self.ended.swap(true, Ordering::SeqCst) {
+            self.busy.leave();
+        }
+    }
+}
+
+/// Passe d'indexation vue par les barrières des observateurs d'ouverture.
+const PASS_RUNNING: u8 = 0;
+const PASS_DONE: u8 = 1;
+const PASS_FAILED: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateState {
+    Open,
+    /// `finish` de l'observateur a échoué : seul `abort` lui est encore dû.
+    Failing,
+    Closed,
+}
+
+/// Barrière d'un observateur (voir la documentation du module).
+struct Gated {
+    inner: Box<dyn PacketObserver>,
+    lane: Arc<Lane>,
+    state: GateState,
+    /// Passe d'indexation (observateurs d'ouverture seulement) : fin ou échec, pour l'attente des
+    /// réanalyses.
+    pass: Option<Arc<AtomicU8>>,
+    /// La dernière erreur rendue vient de l'observateur : l'`abort` qui suit l'isole, la passe
+    /// continue.
+    isolated: bool,
+}
+
+impl Gated {
+    fn boxed(
+        inner: Box<dyn PacketObserver>,
+        lane: Arc<Lane>,
+        pass: Option<Arc<AtomicU8>>,
+    ) -> Box<dyn PacketObserver> {
+        Box::new(Gated {
+            inner,
+            lane,
+            state: GateState::Open,
+            pass,
+            isolated: false,
+        })
+    }
+
+    fn mark_pass(&self, to: u8) {
+        if let Some(p) = &self.pass {
+            let _ = p.compare_exchange(PASS_RUNNING, to, Ordering::SeqCst, Ordering::SeqCst);
+        }
+    }
+
+    fn close(&mut self, status: RunStatus) {
+        if self.state != GateState::Closed {
+            self.state = GateState::Closed;
+            self.inner.abort(status);
+            self.lane.end();
+        }
+    }
+
+    /// Ferme l'observateur si son couloir est arrêté ; vrai s'il reste ouvert.
+    fn live(&mut self) -> bool {
+        if self.state != GateState::Open {
+            return false;
+        }
+        if self.lane.is_stopped() {
+            self.close(RunStatus::Cancelled);
+            return false;
+        }
+        true
+    }
+}
+
+impl PacketObserver for Gated {
+    fn event(&mut self, ev: &ScanEvent<'_>, arrival: Option<i64>) {
+        if self.live() {
+            self.inner.event(ev, arrival);
+        }
+    }
+
+    fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        if !self.live() {
+            return Ok(());
+        }
+        let r = self.inner.publish(index, done);
+        self.isolated = r.is_err();
+        r
+    }
+
+    fn finish(&mut self, index: &TsIndex, end: u64) -> Result<(), StoreError> {
+        self.mark_pass(PASS_DONE);
+        if self.state != GateState::Open {
+            return Ok(());
+        }
+        if !self.lane.start_finish() {
+            self.close(RunStatus::Cancelled);
+            return Ok(());
+        }
+        let r = self.inner.finish(index, end);
+        if r.is_err() {
+            self.isolated = true;
+            self.state = GateState::Failing;
+        } else {
+            self.state = GateState::Closed;
+            self.lane.end();
+        }
+        r
+    }
+
+    fn abort(&mut self, status: RunStatus) {
+        if !self.isolated {
+            // Passe interrompue (annulation, lecture, base) : l'index ne sera pas complet.
+            self.mark_pass(PASS_FAILED);
+        }
+        self.close(status);
+    }
+}
+
+impl Drop for Gated {
+    /// Observateur jamais branché, ou lâché sans fin : son analyse finit `Failed`.
+    fn drop(&mut self) {
+        if !self.isolated {
+            self.mark_pass(PASS_FAILED);
+        }
+        self.close(RunStatus::Failed);
+    }
+}
+
+// ------------------------------------------------------------------ analyse de transport
+
+/// Réanalyse lancée par un fil `ma-tr` : ses couloirs et le drapeau d'annulation de sa passe
+/// (levé quand tous ses couloirs sont arrêtés).
+struct Job {
+    cancel: AtomicBool,
+    lanes: Vec<Arc<Lane>>,
+}
+
+impl Job {
+    fn settle(&self) {
+        if self.lanes.iter().all(|l| l.is_stopped()) {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Analyse courante d'un genre.
+struct Current {
+    lane: Arc<Lane>,
+    /// `None` : analyse d'ouverture (passe d'indexation, arrêtée par la barrière seule).
+    job: Option<Arc<Job>>,
+}
+
+impl Current {
+    fn stop(&self) -> bool {
+        let was_running = self.lane.stop();
+        if let Some(job) = &self.job {
+            job.settle();
+        }
+        was_running
+    }
+}
+
+struct Control {
+    config: TrConfig,
+    current: [Option<Current>; 2],
+}
+
+/// Couloirs et observateurs enveloppés d'un lancement.
+type Launched = Vec<(Arc<Lane>, Box<dyn PacketObserver>)>;
+
+/// Index et lecteur attachés.
+type Attached = (Arc<TsIndex>, Arc<dyn ReadAt>);
+
+/// État partagé avec les fils `ma-tr` (jamais l'analyse elle-même : son `Drop` les arrête).
+struct Shared {
+    store: Arc<Store>,
+    attached: Mutex<Option<Attached>>,
+    pass: Arc<AtomicU8>,
+    busy: Arc<Busy>,
+}
+
+/// Analyse de transport d'un fichier ouvert (voir la documentation du module).
+pub struct TransportAnalysis {
+    shared: Arc<Shared>,
+    format: PacketFormat,
+    start: u64,
+    bytes_total: u64,
+    ctl: Mutex<Control>,
+}
+
+impl std::fmt::Debug for TransportAnalysis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransportAnalysis")
+            .field("format", &self.format)
+            .field("start", &self.start)
+            .field("bytes_total", &self.bytes_total)
+            .finish_non_exhaustive()
+    }
+}
+
+fn slot(kind: RunKind) -> usize {
+    match kind {
+        RunKind::Tr => 0,
+        RunKind::Bitrate => 1,
+    }
+}
+
+impl TransportAnalysis {
+    /// Analyse de transport d'un fichier de format `format` dont la 1re synchro est à `start`
+    /// et la taille `bytes_total`. Commence l'analyse de chaque greffon [`Launch::WithIndex`]
+    /// (`begin_run`) et rend ses observateurs, à brancher sur la passe d'indexation ; puis
+    /// [`TransportAnalysis::attach`].
+    ///
+    /// # Errors
+    /// Celles de `begin_run` (`Discarded`, `WriterStopped`, `WriterFailed`).
+    #[allow(clippy::type_complexity)] // signature de la fiche
+    pub fn prepare(
+        store: Arc<Store>,
+        format: PacketFormat,
+        start: u64,
+        bytes_total: u64,
+        opts: AnalysisOptions,
+    ) -> Result<(Arc<TransportAnalysis>, Vec<Box<dyn PacketObserver>>), StoreError> {
+        let AnalysisOptions {
+            config,
+            tr,
+            bitrate,
+        } = opts;
+        let shared = Arc::new(Shared {
+            store,
+            attached: Mutex::new(None),
+            pass: Arc::new(AtomicU8::new(PASS_RUNNING)),
+            busy: Arc::default(),
+        });
+        let ta = TransportAnalysis {
+            shared,
+            format,
+            start,
+            bytes_total,
+            ctl: Mutex::new(Control {
+                config: TrConfig::default(),
+                current: [None, None],
+            }),
+        };
+        let kinds: Vec<RunKind> = [(RunKind::Tr, tr), (RunKind::Bitrate, bitrate)]
+            .into_iter()
+            .filter(|(_, l)| *l == Launch::WithIndex)
+            .map(|(k, _)| k)
+            .collect();
+        let launched = ta.launch(&kinds, &config, Some(&ta.shared.pass))?;
+        let mut ctl = lock(&ta.ctl);
+        ctl.config = config;
+        let mut observers = Vec::with_capacity(launched.len());
+        for (lane, obs) in launched {
+            let k = slot(lane.kind);
+            ctl.current[k] = Some(Current { lane, job: None });
+            observers.push(obs);
+        }
+        drop(ctl);
+        Ok((Arc::new(ta), observers))
+    }
+
+    /// Commence une analyse de chaque genre de `kinds` et rend son couloir et son observateur
+    /// enveloppé. Sur une erreur, les observateurs déjà faits sont lâchés (`Failed`).
+    fn launch(
+        &self,
+        kinds: &[RunKind],
+        cfg: &TrConfig,
+        pass: Option<&Arc<AtomicU8>>,
+    ) -> Result<Launched, StoreError> {
+        let store = &self.shared.store;
+        let mut out = Vec::with_capacity(kinds.len());
+        for &kind in kinds {
+            let (run, inner): (RunId, Box<dyn PacketObserver>) = match kind {
+                RunKind::Tr => {
+                    let run = store.begin_run(kind, cfg.to_text(), self.bytes_total)?;
+                    let obs = TrObserver::new(
+                        Arc::clone(store),
+                        run,
+                        cfg.clone(),
+                        self.format,
+                        self.span(),
+                    );
+                    (run, Box::new(obs))
+                }
+                RunKind::Bitrate => {
+                    let run = store.begin_run(kind, String::new(), self.bytes_total)?;
+                    (
+                        run,
+                        Box::new(BitrateObserver::new(Arc::clone(store), run, self.format)),
+                    )
+                }
+            };
+            let lane = Lane::new(kind, run, &self.shared.busy);
+            let gated = Gated::boxed(inner, Arc::clone(&lane), pass.map(Arc::clone));
+            out.push((lane, gated));
+        }
+        Ok(out)
+    }
+
+    fn span(&self) -> Range<u64> {
+        self.start..self.bytes_total
+    }
+
+    /// Index du fichier et lecteur des réanalyses (lectures directes comptées, jamais le cache
+    /// de navigation : `TsFile::reader`). Une réanalyse demandée avant attend l'attachement.
+    pub fn attach(&self, index: Arc<TsIndex>, src: Arc<dyn ReadAt>) {
+        *lock(&self.shared.attached) = Some((index, src));
+    }
+
+    /// Réglages des contrôles de l'analyse TR courante (ceux de la dernière lancée).
+    #[must_use]
+    pub fn config(&self) -> TrConfig {
+        lock(&self.ctl).config.clone()
+    }
+
+    /// Annule le travail en cours (sans l'attendre), `begin_run` de chaque genre, fil « ma-tr » :
+    /// attente annulable de l'index complet, puis `observe`. Les résultats précédents sont
+    /// remplacés au lancement (D4).
+    ///
+    /// Seuls les genres de `kinds` sont arrêtés et relancés ; `cfg` devient la configuration
+    /// courante si `kinds` contient [`RunKind::Tr`]. `kinds` vide : rien.
+    ///
+    /// # Errors
+    /// Celles de `begin_run` (`Discarded` après `close` du média…) ; `Io` si le fil ne peut pas
+    /// être créé (ses analyses finissent alors `Failed`).
+    pub fn analyze(&self, kinds: &[RunKind], cfg: TrConfig) -> Result<(), StoreError> {
+        let mut wanted: Vec<RunKind> = Vec::with_capacity(2);
+        for &k in kinds {
+            if !wanted.contains(&k) {
+                wanted.push(k);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let mut ctl = lock(&self.ctl);
+        if self.shared.store.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        // Commencer d'abord : les observateurs remplacés se détachent sans rien écrire.
+        let launched = self.launch(&wanted, &cfg, None)?;
+        for &k in &wanted {
+            if let Some(cur) = ctl.current[slot(k)].take() {
+                cur.stop();
+            }
+        }
+        if wanted.contains(&RunKind::Tr) {
+            ctl.config = cfg;
+        }
+        let (lanes, observers): (Vec<_>, Vec<_>) = launched.into_iter().unzip();
+        let job = Arc::new(Job {
+            cancel: AtomicBool::new(false),
+            lanes,
+        });
+        for lane in &job.lanes {
+            ctl.current[slot(lane.kind)] = Some(Current {
+                lane: Arc::clone(lane),
+                job: Some(Arc::clone(&job)),
+            });
+        }
+        drop(ctl);
+
+        self.shared.busy.enter();
+        let shared = Arc::clone(&self.shared);
+        let thread_job = Arc::clone(&job);
+        let start = self.start;
+        let spawned = std::thread::Builder::new()
+            .name("ma-tr".into())
+            .spawn(move || run_job(&shared, &thread_job, observers, start));
+        if let Err(e) = spawned {
+            // Les observateurs sont lâchés avec la fermeture : leurs analyses finissent `Failed`.
+            self.shared.busy.leave();
+            for lane in &job.lanes {
+                lane.stop();
+            }
+            job.settle();
+            return Err(StoreError::Io(e));
+        }
+        Ok(())
+    }
+
+    /// Annule le travail en cours : chaque analyse en cours passe à `Cancelled` (validation
+    /// attendue : lisible au retour) ; ses résultats partiels restent. Les fils s'arrêtent au
+    /// bloc suivant, sans être attendus ([`TransportAnalysis::wait_idle`]).
+    pub fn cancel(&self) {
+        let store = &self.shared.store;
+        let mut wrote = false;
+        let ctl = lock(&self.ctl);
+        for cur in ctl.current.iter().flatten() {
+            if cur.stop()
+                && store.current_run(cur.lane.kind) == Some(cur.lane.run)
+                && store.end_run(cur.lane.run, RunStatus::Cancelled).is_ok()
+            {
+                wrote = true;
+            }
+        }
+        drop(ctl);
+        if wrote {
+            let _ = store.flush();
+        }
+    }
+
+    /// Analyse courante validée du genre `kind` (`None` : jamais lancée).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn run(&self, kind: RunKind) -> Result<Option<RunInfo>, StoreError> {
+        self.shared.store.run_info(kind)
+    }
+
+    /// Attend la fin de tout le travail en cours (analyses d'ouverture, fils `ma-tr`) au plus
+    /// `timeout` ; vrai s'il n'y en a plus.
+    #[must_use]
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        self.shared.busy.wait(timeout)
+    }
+
+    fn current(&self, kind: RunKind) -> Option<RunId> {
+        self.shared.store.current_run(kind)
+    }
+
+    /// États des indicateurs de l'analyse TR courante (vide sans analyse).
+    ///
+    /// Une clé d'état devenue périmée (un PID passé dans un autre programme, ou retiré d'une
+    /// PMT) reste en base avec son dernier état : chaque ligne était vraie pendant sa période.
+    /// Deux lignes d'un même (indicateur, PID) avec des programmes différents sont donc
+    /// possibles ; le filtrage revient à l'interface.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn states(&self) -> Result<Vec<TrStateRow>, StoreError> {
+        match self.current(RunKind::Tr) {
+            Some(run) => self.shared.store.tr_states(run),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Résumés de l'analyse TR courante pour les PID `pids` (vide : tous).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn summary(&self, pids: &[u16]) -> Result<Vec<TrSummaryRow>, StoreError> {
+        match self.current(RunKind::Tr) {
+            Some(run) => self.shared.store.tr_summary(run, pids),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Histogramme des occurrences de `ind` (sur `pid`, ou tous) de l'analyse TR courante,
+    /// ramené à `points` sommes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn histogram(
+        &self,
+        ind: Indicator,
+        pid: Option<u16>,
+        points: u32,
+    ) -> Result<Vec<u64>, StoreError> {
+        match self.current(RunKind::Tr) {
+            Some(run) => self.shared.store.tr_histogram(run, ind, pid, points),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Informations PCR du PID `pid` de l'analyse TR courante, ramenées à `points` groupes.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn pcr_info(&self, pid: u16, points: u32) -> Result<Vec<PcrInfoRow>, StoreError> {
+        match self.current(RunKind::Tr) {
+            Some(run) => self.shared.store.pcr_info(run, pid, points),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Débits de l'analyse de débits courante ; extrêmes sur une fenêtre glissante de `window`
+    /// (arrondie à la tranche de 100 ms supérieure, au moins une).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn bitrate_stats(&self, window: Duration) -> Result<BitrateStats, StoreError> {
+        match self.current(RunKind::Bitrate) {
+            Some(run) => self.shared.store.bitrate_stats(run, window_slices(window)),
+            None => Ok(BitrateStats {
+                total_packets: 0,
+                mux_bps: None,
+                pids: Vec::new(),
+            }),
+        }
+    }
+
+    /// Série du graphe des débits courants pour `pids` (vide : tous), ramenée à `points` points.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn bitrate_series(
+        &self,
+        pids: &[u16],
+        points: u32,
+    ) -> Result<Vec<SeriesPoint>, StoreError> {
+        match self.current(RunKind::Bitrate) {
+            Some(run) => self.shared.store.bitrate_series(run, pids, points),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+impl Drop for TransportAnalysis {
+    /// Arrête le travail en cours sans rien écrire : les fils `ma-tr` s'arrêtent au bloc suivant.
+    fn drop(&mut self) {
+        let ctl = self.ctl.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for cur in ctl.current.iter().flatten() {
+            cur.stop();
+        }
+    }
+}
+
+/// Tranches de 100 ms de `window`, arrondi supérieur, au moins une.
+fn window_slices(window: Duration) -> u32 {
+    let n = window.as_nanos().div_ceil(SLICE.as_nanos()).max(1);
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Fil `ma-tr` : attente annulable de l'index complet, puis passe d'observation.
+fn run_job(
+    shared: &Arc<Shared>,
+    job: &Arc<Job>,
+    mut observers: Vec<Box<dyn PacketObserver>>,
+    start: u64,
+) {
+    let _alive = BusyGuard(Arc::clone(&shared.busy));
+    match wait_index(shared, job) {
+        Ok((index, src)) => {
+            // L'erreur (annulation, lecture, base) est rendue aux observateurs par `abort`.
+            let _ = observe(
+                src.as_ref(),
+                start,
+                &index,
+                &mut observers,
+                &IndexOptions::default(),
+                &job.cancel,
+                &mut |_| {},
+            );
+        }
+        Err(status) => {
+            for o in &mut observers {
+                o.abort(status);
+            }
+        }
+    }
+}
+
+/// Attend un index attaché et complet ; `Err` : annulation ou base supprimée (`Cancelled`),
+/// passe d'indexation interrompue (`Failed`). L'interruption de la passe d'indexation n'est vue
+/// que par les barrières des observateurs d'ouverture : sans greffon [`Launch::WithIndex`], une
+/// indexation qui échoue sans finir (fichier modifié) laisse l'attente en place jusqu'à
+/// `cancel`, une nouvelle réanalyse du genre, `close` du média ou le `Drop` de l'analyse.
+fn wait_index(shared: &Shared, job: &Job) -> Result<Attached, RunStatus> {
+    loop {
+        if job.cancel.load(Ordering::SeqCst) || shared.store.is_discarded() {
+            return Err(RunStatus::Cancelled);
+        }
+        if shared.pass.load(Ordering::SeqCst) == PASS_FAILED {
+            return Err(RunStatus::Failed);
+        }
+        if let Some((index, src)) = lock(&shared.attached).as_ref()
+            && index.progress().complete
+        {
+            return Ok((Arc::clone(index), Arc::clone(src)));
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_is_rounded_up_to_whole_slices() {
+        assert_eq!(window_slices(Duration::ZERO), 1);
+        assert_eq!(window_slices(Duration::from_millis(1)), 1);
+        assert_eq!(window_slices(Duration::from_millis(100)), 1);
+        assert_eq!(window_slices(Duration::from_millis(101)), 2);
+        assert_eq!(window_slices(Duration::from_secs(1)), 10);
+        assert_eq!(window_slices(Duration::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn busy_waits_for_every_leave() {
+        let b = Busy::default();
+        assert!(b.wait(Duration::ZERO));
+        b.enter();
+        b.enter();
+        assert!(!b.wait(Duration::from_millis(1)));
+        b.leave();
+        assert!(!b.wait(Duration::from_millis(1)));
+        b.leave();
+        assert!(b.wait(Duration::ZERO));
+        b.leave(); // jamais négatif
+        assert!(b.wait(Duration::ZERO));
+    }
+}

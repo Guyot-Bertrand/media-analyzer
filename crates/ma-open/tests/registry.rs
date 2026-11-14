@@ -12,8 +12,9 @@ use ma_open::{
     AlignError, ES_TRACK, FormatKind, FormatReader, FsResolver, Input, Location, MESSAGES,
     MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
 };
-use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_store::{RunKind, RunStatus, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
+use ma_tr101290::{AnalysisOptions, Launch, TrConfig};
 use ma_ts::PacketFormat;
 use ma_ts::testutil::{pat, pmt, psi_packets};
 
@@ -404,8 +405,9 @@ impl FormatReader for Playlist {
         };
         let segment: PathBuf = list.parent().unwrap_or(Path::new("")).join(line.trim());
         let seg = Input::open(Location::File(segment), Arc::clone(&input.resolver))?;
-        let kind = TsReader.detect(&seg.head).ok_or(OpenError::Unrecognized)?;
-        Ok(Box::new(PlaylistMedia(TsReader.open(seg, kind, store)?)))
+        let ts = TsReader::default();
+        let kind = ts.detect(&seg.head).ok_or(OpenError::Unrecognized)?;
+        Ok(Box::new(PlaylistMedia(ts.open(seg, kind, store)?)))
     }
 }
 
@@ -535,5 +537,86 @@ fn media_dropped_without_close_frees_its_base() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+    assert_eq!(bases(&ws), 0);
+}
+
+// ------------------------------------------------------------------ analyse de transport
+
+/// Un TS expose son analyse de transport : lancée avec l'indexation (réglages par défaut),
+/// terminée avec elle, états et débits en base.
+#[test]
+fn ts_media_file_exposes_transport() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
+    let t = f.transport().expect("analyse de transport d'un TS");
+    wait_complete(f.as_ref());
+    assert!(t.wait_idle(Duration::from_secs(60)));
+    for kind in [RunKind::Tr, RunKind::Bitrate] {
+        let run = t.run(kind).unwrap().expect("analyse d'ouverture");
+        assert_eq!(run.status, RunStatus::Complete, "{kind:?}");
+    }
+    assert!(t.states().unwrap().len() > 1);
+    assert!(
+        t.bitrate_stats(Duration::from_secs(1))
+            .unwrap()
+            .total_packets
+            > 0
+    );
+    f.close();
+}
+
+/// Les greffons « à la demande » du registre ne lancent rien à l'ouverture.
+#[test]
+fn registry_passes_analysis_options_to_ts_reader() {
+    let reg = Registry::mvp_with(AnalysisOptions {
+        tr: Launch::OnDemand,
+        bitrate: Launch::OnDemand,
+        ..AnalysisOptions::default()
+    });
+    assert_eq!(reg.names(), Registry::mvp().names());
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
+    let t = f.transport().unwrap();
+    wait_complete(f.as_ref());
+    assert!(t.wait_idle(Duration::from_secs(60)));
+    assert_eq!(t.run(RunKind::Tr).unwrap(), None);
+    assert_eq!(t.states().unwrap().len(), 0);
+    t.analyze(&[RunKind::Tr], TrConfig::default()).unwrap();
+    assert!(t.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        t.run(RunKind::Tr).unwrap().unwrap().status,
+        RunStatus::Complete
+    );
+    f.close();
+}
+
+/// Un ES brut n'a pas d'analyse de transport.
+#[test]
+fn raw_es_has_no_transport() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("es_h264"), &ws).unwrap();
+    assert!(f.transport().is_none());
+    f.close();
+}
+
+/// `close` arrête aussi l'analyse de transport : analyses d'ouverture et réanalyse en attente de
+/// l'index s'arrêtent, et plus rien ne peut être lancé.
+#[test]
+fn close_cancels_transport_analysis() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
+    let t = f.transport().unwrap();
+    t.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+        .unwrap();
+    f.close();
+    assert!(t.wait_idle(Duration::from_secs(10)), "analyse non arrêtée");
+    assert!(matches!(
+        t.analyze(&[RunKind::Tr], TrConfig::default()),
+        Err(StoreError::Discarded)
+    ));
+    drop(f);
     assert_eq!(bases(&ws), 0);
 }

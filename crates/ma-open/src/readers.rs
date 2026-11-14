@@ -1,8 +1,8 @@
 //! Lecteurs du MVP : TS ([`TsReader`], sur `ma_ts::TsFile`) et ES bruts ([`EsReader`], sur
 //! [`EsFile`]), et leurs [`MediaFile`].
 //!
-//! La base reçue par `open` appartient au média : [`MediaFile::close`] annule l'indexation sans
-//! l'attendre et la supprime ; sinon elle disparaît avec la dernière référence à la base
+//! La base reçue par `open` appartient au média : [`MediaFile::close`] annule l'indexation (et
+//! l'analyse de transport d'un TS) sans l'attendre et la supprime ; sinon elle disparaît avec la dernière référence à la base
 //! (`Drop` de `Store`), le média et ses sources lâchés.
 //!
 //! Les lecteurs du MVP ne lisent que [`Source::File`] (positions de l'index, cache de blocs) ;
@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Alignment, AuSource, Progress, PtsOrder};
 use ma_es::detect_es;
-use ma_io::{FileSource, Source};
+use ma_io::{FileSource, ReadAt, Source};
 use ma_store::Store;
+use ma_tr101290::{AnalysisOptions, TransportAnalysis};
 use ma_ts::{IndexError, TsFile, detect_format};
 
 use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
@@ -54,9 +55,13 @@ fn index_error(e: IndexError) -> OpenError {
 
 // ------------------------------------------------------------------ TS
 
-/// Lecteur des flux de transport MPEG-2 (paquets de 188, 192, 204 et 208 octets).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TsReader;
+/// Lecteur des flux de transport MPEG-2 (paquets de 188, 192, 204 et 208 octets). L'ouverture
+/// prépare l'analyse de transport selon `analysis` (greffons lancés avec l'indexation ou à la
+/// demande) ; `Default` : `AnalysisOptions::default()`.
+#[derive(Debug, Clone, Default)]
+pub struct TsReader {
+    pub analysis: AnalysisOptions,
+}
 
 impl FormatReader for TsReader {
     fn name(&self) -> &'static str {
@@ -80,9 +85,21 @@ impl FormatReader for TsReader {
             return Err(OpenError::Unrecognized);
         };
         let file = local_file(input.source)?;
+        // Greffons « avec l'indexation » sur la passe d'indexation (une seule lecture) ; les
+        // réanalyses lisent par le lecteur direct du fichier, jamais par le cache de navigation.
+        let (transport, observers) = TransportAnalysis::prepare(
+            Arc::clone(&store),
+            format,
+            start,
+            file.len(),
+            self.analysis.clone(),
+        )?;
+        let file = TsFile::start_observed(file, format, start, store, observers);
+        transport.attach(Arc::clone(file.index()), file.reader());
         Ok(Box::new(TsMedia {
-            file: TsFile::start(file, format, start, store),
+            file,
             kind,
+            transport,
             closed: AtomicBool::new(false),
         }))
     }
@@ -92,6 +109,7 @@ impl FormatReader for TsReader {
 struct TsMedia {
     file: TsFile,
     kind: FormatKind,
+    transport: Arc<TransportAnalysis>,
     closed: AtomicBool,
 }
 
@@ -156,10 +174,17 @@ impl MediaFile for TsMedia {
         self.file.index().store()
     }
 
+    /// Annule l'indexation et supprime la base, puis arrête l'analyse de transport (ses fils
+    /// s'arrêtent au bloc suivant ; base supprimée, rien n'est plus écrit).
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.file.cancel();
         self.store().discard();
+        self.transport.cancel();
+    }
+
+    fn transport(&self) -> Option<Arc<TransportAnalysis>> {
+        Some(Arc::clone(&self.transport))
     }
 }
 
@@ -383,7 +408,7 @@ mod tests {
         };
         let store = || ws.create_store(ma_store::StoreOptions::default()).unwrap();
         assert!(matches!(
-            TsReader.open(input(), FormatKind::RawEs(Codec::H264), store()),
+            TsReader::default().open(input(), FormatKind::RawEs(Codec::H264), store()),
             Err(OpenError::Unrecognized)
         ));
         assert!(matches!(

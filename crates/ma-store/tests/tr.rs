@@ -716,3 +716,23 @@ fn constants_are_the_plan_values() {
     assert_eq!(SLICE_TICKS, 2_700_000);
     assert_eq!(SLICE_TICKS * 10, ma_core::TICKS_PER_SECOND);
 }
+
+/// Report T3 (m3) : un lot TR ou de débits n'est écrit que sous l'analyse courante de **son**
+/// genre ; ni l'indexation (0) ni l'analyse courante de l'autre genre ne le reçoivent.
+#[test]
+fn batches_need_a_live_run_of_their_kind() {
+    let (_w, s) = store();
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let br = s.begin_run(RunKind::Bitrate, String::new(), 0).unwrap();
+    s.put_tr(0, some_tr()).unwrap();
+    s.put_bitrate(0, some_br()).unwrap();
+    s.put_tr(br, some_tr()).unwrap();
+    s.put_bitrate(tr, some_br()).unwrap();
+    s.flush().unwrap();
+    assert!(tr_is_empty(&s, 0) && br_is_empty(&s, 0));
+    assert!(tr_is_empty(&s, br) && br_is_empty(&s, tr));
+    s.put_tr(tr, some_tr()).unwrap();
+    s.put_bitrate(br, some_br()).unwrap();
+    s.flush().unwrap();
+    assert!(!tr_is_empty(&s, tr) && !br_is_empty(&s, br));
+}
