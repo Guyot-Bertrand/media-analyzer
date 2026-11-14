@@ -142,6 +142,13 @@ impl StoreSink {
     }
 }
 
+impl StoreSink {
+    /// Abandonne le lot en cours sans l'envoyer (analyse remplacée : rien ne doit plus partir).
+    pub fn discard(mut self) {
+        self.batch.clear();
+    }
+}
+
 impl MessageSink for StoreSink {
     fn push(&mut self, m: Message) {
         self.batch.push(m);

@@ -252,6 +252,12 @@ impl TrAnalyzer {
         self.pcr.take_info()
     }
 
+    /// Premier programme de la PAT en vigueur (programme d'une occurrence sur un PID hors
+    /// programme, C25).
+    pub(crate) fn reference_program(&self) -> Option<u16> {
+        self.programs.reference_program()
+    }
+
     /// États des indicateurs : 1.1 et 1.2 pour le multiplex, 1.4 et 2.1 par PID, puis ceux des
     /// tables (1.3 sur le PID 0, 1.5 par programme, 1.6 et 2.2 par PID, 2.6 sur le PID 1). Un indicateur
     /// désactivé a une seule ligne, sans PID, `Disabled` ; pour un format hors périmètre, chaque
@@ -1142,9 +1148,14 @@ mod tests {
     fn states_start_pending() {
         let a = TrAnalyzer::new(TrConfig::default(), PacketFormat::Ts188);
         let states = a.states();
-        assert_eq!(states.len(), 2);
+        // 1.1 et 1.2 sur le multiplex, 1.3 sur le PID 0 : clés présentes dès le départ.
+        assert_eq!(states.len(), 3);
         assert_eq!(
             state(&a, Indicator::SyncLoss, None),
+            Some(IndicatorState::Pending)
+        );
+        assert_eq!(
+            state(&a, Indicator::Pat, Some(0)),
             Some(IndicatorState::Pending)
         );
         assert_eq!(

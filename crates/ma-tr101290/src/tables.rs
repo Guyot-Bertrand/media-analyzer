@@ -614,10 +614,9 @@ impl Tables {
             checks: 0,
             mean_bps: None,
         };
+        // 1.3 a sa ligne dès le départ (`Pending` avant la 1re PAT) : sa clé ne change jamais.
         let i = Indicator::Pat;
-        if !self.pat_on {
-            v.push(disabled(i));
-        } else if self.pat.checks > 0 || self.pat.errors > 0 {
+        if self.pat_on {
             v.push(row(
                 i,
                 PAT_PID,
@@ -625,6 +624,8 @@ impl Tables {
                 self.timed_state(self.pat, i),
                 self.pat.checks,
             ));
+        } else {
+            v.push(disabled(i));
         }
         let i = Indicator::Pmt;
         if self.pmt_on {
