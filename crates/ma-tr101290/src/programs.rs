@@ -3,19 +3,21 @@
 //! PID → programme (le premier programme de la PAT qui le déclare) et genre de flux. Le programme
 //! de référence est le premier de la PAT.
 //!
-//! Coût et mémoire bornés quelle que soit l'entrée (PAT de 256 sections de 253 programmes, PMT
-//! qui changent à chaque répétition) :
-//! - le rang d'un programme est sa place (section, position) dans la PAT : il ne dépend pas des
-//!   autres sections ;
-//! - une section de PAT identique à celle retenue ne coûte que sa comparaison ; une PAT modifiée
-//!   (complète) est recomposée en temps linéaire, et seuls les programmes dont le rang ou le PID
-//!   de PMT change sont retirés ou ajoutés ;
+//! Coût et mémoire bornés quelle que soit l'entrée (PAT de 256 sections de 253 programmes,
+//! sections ou PMT qui changent à chaque répétition) :
+//! - le rang d'une entrée de PAT est sa place (section, position) : il ne dépend pas des autres
+//!   sections. Chaque programme garde l'ensemble de ses rangs ; son rang effectif est le premier
+//!   (lecture en O(log)) ;
+//! - une section de PAT identique à celle retenue ne coûte que sa comparaison ; une section
+//!   modifiée (même version) ne coûte que la différence entre son ancien et son nouveau contenu ;
+//!   une nouvelle version est rassemblée à part, puis appliquée section par section quand elle
+//!   est complète (chaque entrée reçue est ajoutée et retirée au plus une fois) ;
 //! - une PMT modifiée ne revisite que les PID de son ancienne et de sa nouvelle version ;
-//! - seule la PMT du premier programme (dans l'ordre de la PAT) de chaque PID de PMT est gardée :
-//!   au plus 8 192 PMT, chacune de 204 flux au plus (section de 1 021 octets).
-//!
-//! Les programmes qui partagent le PID de PMT d'un programme antérieur gardent leur programme
-//! (PID de PMT) mais leurs flux ne sont pas cartographiés.
+//! - les PMT de tous les programmes sont gardées, y compris celles qui partagent un PID de PMT
+//!   (ISO/IEC 13818-1 le permet), dans la limite de [`MAX_DECLARATIONS`] déclarations (flux et
+//!   PID de PCR) au total : une PMT qui ferait dépasser ce budget est refusée.
+//! - les PID de PMT qui apparaissent ou disparaissent sont signalés un à un
+//!   ([`Programs::take_pmt_pid_changes`]) : l'analyseur ne revoit que ces assembleurs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -27,6 +29,10 @@ const PAT_PID: u16 = 0x0000;
 const TABLE_PAT: u8 = 0x00;
 const TABLE_PMT: u8 = 0x02;
 const NULL_PID: u16 = 0x1FFF;
+
+/// Déclarations (flux et PID de PCR) de toutes les PMT gardées, au plus. Un MPTS réel en compte
+/// quelques centaines ; la borne tient la mémoire à quelques Mio.
+pub(crate) const MAX_DECLARATIONS: usize = 65_536;
 
 /// (rang dans la PAT, programme) : ordonne les programmes comme la PAT.
 type Key = (u32, u16);
@@ -41,49 +47,72 @@ pub(crate) struct ProgramInfo {
     pub(crate) streams: Vec<(u16, StreamKind)>,
 }
 
+impl ProgramInfo {
+    /// Déclarations comptées dans le budget.
+    fn cost(&self) -> usize {
+        self.streams.len() + 1
+    }
+}
+
 /// Ce qu'une section a changé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Change {
     None,
-    /// La PAT courante (programmes ou PID de PMT).
+    /// La PAT courante.
     Pat,
     /// La PMT d'un programme.
     Pmt,
 }
 
+/// Version d'une PAT : (`version_number`, `last_section_number`).
+type PatId = (u8, u8);
+
 /// Carte des programmes du flux.
 #[derive(Debug)]
 pub(crate) struct Programs {
-    pat_version: Option<u8>,
-    /// Programmes de chaque section de la PAT courante.
-    pat_sections: BTreeMap<u8, Vec<(u16, u16)>>,
-    /// Programme → (rang, PID de PMT) de la PAT courante.
-    pat: HashMap<u16, (u32, u16)>,
-    /// Programmes de la PAT dans son ordre.
+    /// PAT en vigueur : sections par numéro.
+    applied_id: Option<PatId>,
+    applied: BTreeMap<u8, Vec<(u16, u16)>>,
+    /// Nouvelle version en cours de rassemblement.
+    pending_id: Option<PatId>,
+    pending: BTreeMap<u8, Vec<(u16, u16)>>,
+    /// Programme → ses rangs dans la PAT en vigueur, avec le PID de PMT annoncé à ce rang.
+    occurrences: HashMap<u16, BTreeMap<u32, u16>>,
+    /// Programmes de la PAT dans son ordre (rang effectif).
     ranks: BTreeSet<Key>,
-    /// PID de PMT → programmes qui l'annoncent (le premier en est le propriétaire).
+    /// PID de PMT → programmes qui l'annoncent.
     pmt_claims: Vec<BTreeSet<Key>>,
-    /// PID de PMT → programme dont la PMT est gardée.
-    pmt_kept: Vec<Option<u16>>,
     pmts: HashMap<u16, ProgramInfo>,
+    /// Déclarations des PMT gardées (budget [`MAX_DECLARATIONS`]).
+    declarations: usize,
     /// PID d'ES ou de PCR → programmes qui le déclarent, avec le genre du flux (`None` : PCR).
     declarers: Vec<BTreeMap<Key, Option<StreamKind>>>,
+    /// PID de PMT apparus (`true`) ou disparus depuis le dernier relevé.
+    pmt_pid_changes: Vec<(u16, bool)>,
     /// Pas de travail (entrées de PAT et PID parcourus), borne de coût vérifiée par les tests.
     #[cfg(test)]
     pub(crate) work: u64,
 }
 
+/// Rang d'une entrée : (section, position).
+fn rank(section: u8, i: usize) -> u32 {
+    u32::from(section) << 16 | u32::try_from(i).unwrap_or(u32::MAX) & 0xFFFF
+}
+
 impl Programs {
     pub(crate) fn new() -> Programs {
         Programs {
-            pat_version: None,
-            pat_sections: BTreeMap::new(),
-            pat: HashMap::new(),
+            applied_id: None,
+            applied: BTreeMap::new(),
+            pending_id: None,
+            pending: BTreeMap::new(),
+            occurrences: HashMap::new(),
             ranks: BTreeSet::new(),
             pmt_claims: vec![BTreeSet::new(); PIDS],
-            pmt_kept: vec![None; PIDS],
             pmts: HashMap::new(),
+            declarations: 0,
             declarers: vec![BTreeMap::new(); PIDS],
+            pmt_pid_changes: Vec::new(),
             #[cfg(test)]
             work: 0,
         }
@@ -123,21 +152,25 @@ impl Programs {
         self.ranks.first().map(|k| k.1)
     }
 
-    /// (programme, PID de PMT) de la PAT courante, dans son ordre.
+    /// Rang effectif et PID de PMT du programme `n`.
+    fn effective(&self, n: u16) -> Option<(u32, u16)> {
+        self.occurrences
+            .get(&n)
+            .and_then(|m| m.first_key_value())
+            .map(|(&r, &p)| (r, p))
+    }
+
+    /// (programme, PID de PMT) de la PAT en vigueur, dans son ordre.
     #[allow(dead_code, reason = "utilisé par les tables (Tâche 8)")]
     pub(crate) fn pmt_pids(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
         self.ranks
             .iter()
-            .filter_map(|&(_, n)| self.pat.get(&n).map(|&(_, p)| (n, p)))
+            .filter_map(|&(_, n)| self.effective(n).map(|(_, p)| (n, p)))
     }
 
-    /// PID de PMT distincts de la PAT courante (8 192 au plus).
-    pub(crate) fn pmt_pid_set(&self) -> impl Iterator<Item = u16> + '_ {
-        self.pmt_claims
-            .iter()
-            .zip(0u16..)
-            .filter(|(c, _)| !c.is_empty())
-            .map(|(_, p)| p)
+    /// PID de PMT apparus (`true`) ou disparus (`false`) depuis le dernier appel, dans l'ordre.
+    pub(crate) fn take_pmt_pid_changes(&mut self) -> Vec<(u16, bool)> {
+        std::mem::take(&mut self.pmt_pid_changes)
     }
 
     /// PMT du programme `number`, si elle a été vue et gardée.
@@ -165,8 +198,7 @@ impl Programs {
         Change::None
     }
 
-    /// Section de PAT : appliquée quand toutes les sections de sa version sont là et que l'une
-    /// d'elles change.
+    /// Section de PAT ; vrai si la PAT en vigueur a changé.
     fn on_pat(&mut self, s: &Section) -> bool {
         if s.section_number > s.last_section_number {
             return false;
@@ -174,88 +206,154 @@ impl Programs {
         let Some(pat) = parse_pat(s) else {
             return false;
         };
-        if self.pat_version != Some(s.version) {
-            self.pat_version = Some(s.version);
-            self.pat_sections.clear();
+        let id = (s.version, s.last_section_number);
+        let sec = s.section_number;
+        let programs: Vec<(u16, u16)> =
+            pat.programs.iter().map(|&(n, p)| (n, p & 0x1FFF)).collect();
+        if self.applied_id == Some(id) {
+            // Même version : seule la différence de cette section est appliquée.
+            if self.applied.get(&sec) == Some(&programs) {
+                return false;
+            }
+            let old = self
+                .applied
+                .insert(sec, programs.clone())
+                .unwrap_or_default();
+            self.replace_section(sec, &old, &programs);
+            return true;
         }
-        let before = self.pat_sections.len();
-        self.pat_sections.retain(|&n, _| n <= s.last_section_number);
-        if self.pat_sections.len() == before
-            && self.pat_sections.get(&s.section_number) == Some(&pat.programs)
-        {
+        if self.pending_id != Some(id) {
+            self.pending_id = Some(id);
+            self.pending.clear();
+        }
+        if self.pending.get(&sec) == Some(&programs) {
             return false;
         }
-        self.pat_sections.insert(s.section_number, pat.programs);
-        // PAT incomplète : la précédente reste en vigueur.
-        if self.pat_sections.len() != usize::from(s.last_section_number) + 1 {
+        self.pending.insert(sec, programs);
+        // Version incomplète : la PAT en vigueur reste.
+        if self.pending.len() != usize::from(s.last_section_number) + 1 {
             return false;
         }
-        // Recomposition linéaire : premier rang de chaque programme.
-        let mut next: HashMap<u16, (u32, u16)> = HashMap::new();
-        let mut visited = 0;
-        for (&sec, list) in &self.pat_sections {
-            for (i, &(n, pmt_pid)) in list.iter().enumerate() {
-                visited += 1;
-                let rank = u32::from(sec) << 16 | u32::try_from(i).unwrap_or(u32::MAX) & 0xFFFF;
-                next.entry(n).or_insert((rank, pmt_pid & 0x1FFF));
-            }
+        let old = std::mem::take(&mut self.applied);
+        let new = std::mem::take(&mut self.pending);
+        self.applied_id = self.pending_id.take();
+        let numbers: BTreeSet<u8> = old.keys().chain(new.keys()).copied().collect();
+        // Ajouts de toutes les sections d'abord : un programme qui change de place garde sa
+        // PMT (elle est ré-indexée), au lieu de disparaître entre-temps.
+        for &n in &numbers {
+            let (o, w) = (
+                old.get(&n).map_or(&[][..], Vec::as_slice),
+                new.get(&n).map_or(&[][..], Vec::as_slice),
+            );
+            self.section_adds(n, o, w);
         }
-        self.step(visited);
-        if next == self.pat {
-            return false;
+        for &n in &numbers {
+            let (o, w) = (
+                old.get(&n).map_or(&[][..], Vec::as_slice),
+                new.get(&n).map_or(&[][..], Vec::as_slice),
+            );
+            self.section_removes(n, o, w);
         }
-        let removed: Vec<(u16, (u32, u16))> = self
-            .pat
-            .iter()
-            .filter(|(n, v)| next.get(n) != Some(v))
-            .map(|(&n, &v)| (n, v))
-            .collect();
-        let added: Vec<(u16, (u32, u16))> = next
-            .iter()
-            .filter(|(n, v)| self.pat.get(n) != Some(v))
-            .map(|(&n, &v)| (n, v))
-            .collect();
-        self.step(self.pat.len() + next.len());
-        let mut touched = HashSet::new();
-        for &(n, (rank, pmt_pid)) in &removed {
-            self.ranks.remove(&(rank, n));
-            self.pmt_claims[usize::from(pmt_pid)].remove(&(rank, n));
-            touched.insert(pmt_pid);
-            if self.pmt_kept[usize::from(pmt_pid)] == Some(n) {
-                self.drop_pmt(pmt_pid, (rank, n));
-            }
-        }
-        for &(n, (rank, pmt_pid)) in &added {
-            self.ranks.insert((rank, n));
-            self.pmt_claims[usize::from(pmt_pid)].insert((rank, n));
-            touched.insert(pmt_pid);
-        }
-        self.pat = next;
-        // Un PID de PMT qui change de propriétaire perd la PMT gardée.
-        for pmt_pid in touched {
-            let at = usize::from(pmt_pid);
-            let owner = self.pmt_claims[at].first().map(|k| k.1);
-            if let Some(kept) = self.pmt_kept[at]
-                && owner != Some(kept)
-                && let Some(&(rank, _)) = self.pat.get(&kept)
-            {
-                self.drop_pmt(pmt_pid, (rank, kept));
-            }
-        }
+        self.applied = new;
         true
     }
 
-    /// Oublie la PMT gardée sur `pmt_pid` (programme `key`) et ses déclarations.
-    fn drop_pmt(&mut self, pmt_pid: u16, key: Key) {
-        self.pmt_kept[usize::from(pmt_pid)] = None;
-        if let Some(info) = self.pmts.remove(&key.1) {
-            self.declare(key, &info, false);
+    /// Remplace le contenu `old` de la section `sec` par `new`.
+    fn replace_section(&mut self, sec: u8, old: &[(u16, u16)], new: &[(u16, u16)]) {
+        self.section_adds(sec, old, new);
+        self.section_removes(sec, old, new);
+    }
+
+    /// Entrées de `new` absentes de `old` (à la même place).
+    fn section_adds(&mut self, sec: u8, old: &[(u16, u16)], new: &[(u16, u16)]) {
+        self.step(old.len() + new.len());
+        let before: HashSet<(usize, u16, u16)> = old
+            .iter()
+            .enumerate()
+            .map(|(i, &(n, p))| (i, n, p))
+            .collect();
+        for (i, &(n, p)) in new.iter().enumerate() {
+            if !before.contains(&(i, n, p)) {
+                self.add_entry(n, rank(sec, i), p);
+            }
+        }
+    }
+
+    /// Entrées de `old` absentes de `new` (à la même place).
+    fn section_removes(&mut self, sec: u8, old: &[(u16, u16)], new: &[(u16, u16)]) {
+        self.step(old.len() + new.len());
+        let after: HashSet<(usize, u16, u16)> = new
+            .iter()
+            .enumerate()
+            .map(|(i, &(n, p))| (i, n, p))
+            .collect();
+        for (i, &(n, p)) in old.iter().enumerate() {
+            if !after.contains(&(i, n, p)) {
+                self.remove_entry(n, rank(sec, i));
+            }
+        }
+    }
+
+    fn add_entry(&mut self, n: u16, r: u32, pmt_pid: u16) {
+        let before = self.effective(n);
+        self.occurrences.entry(n).or_default().insert(r, pmt_pid);
+        let after = self.effective(n);
+        self.retarget(n, before, after);
+    }
+
+    fn remove_entry(&mut self, n: u16, r: u32) {
+        let before = self.effective(n);
+        if let Some(m) = self.occurrences.get_mut(&n) {
+            m.remove(&r);
+            if m.is_empty() {
+                self.occurrences.remove(&n);
+            }
+        }
+        let after = self.effective(n);
+        self.retarget(n, before, after);
+    }
+
+    /// Le rang effectif ou le PID de PMT du programme `n` change : il est ré-indexé ; sa PMT est
+    /// gardée (ré-indexée) si son PID de PMT reste le même, oubliée sinon.
+    fn retarget(&mut self, n: u16, before: Option<(u32, u16)>, after: Option<(u32, u16)>) {
+        if before == after {
+            return;
+        }
+        self.step(1);
+        let info = self.pmts.remove(&n);
+        if let Some((r, p)) = before {
+            self.ranks.remove(&(r, n));
+            let claims = &mut self.pmt_claims[usize::from(p) % PIDS];
+            claims.remove(&(r, n));
+            if claims.is_empty() {
+                self.pmt_pid_changes.push((p, false));
+            }
+            if let Some(info) = &info {
+                self.declare((r, n), info, false);
+            }
+        }
+        if let Some((r, p)) = after {
+            self.ranks.insert((r, n));
+            let claims = &mut self.pmt_claims[usize::from(p) % PIDS];
+            if claims.is_empty() {
+                self.pmt_pid_changes.push((p, true));
+            }
+            claims.insert((r, n));
+        }
+        if let Some(info) = info {
+            match (before, after) {
+                (Some((_, p0)), Some((r, p1))) if p0 == p1 => {
+                    self.declare((r, n), &info, true);
+                    self.pmts.insert(n, info);
+                }
+                _ => self.declarations -= info.cost(),
+            }
         }
     }
 
     /// Déclare (`on`) ou retire les flux et le PID de PCR d'une PMT.
     fn declare(&mut self, key: Key, info: &ProgramInfo, on: bool) {
-        self.step(info.streams.len() + 1);
+        self.step(info.cost());
         for &(pid, kind) in &info.streams {
             let d = &mut self.declarers[usize::from(pid) % PIDS];
             if on {
@@ -274,14 +372,14 @@ impl Programs {
         }
     }
 
-    /// PMT du propriétaire de son PID de PMT : ne revisite que ses anciens et nouveaux PID.
+    /// PMT d'un programme de la PAT sur son PID de PMT : ne revisite que ses anciens et nouveaux
+    /// PID. Refusée si elle ferait dépasser le budget de déclarations.
     fn on_pmt(&mut self, pid: u16, s: &Section) -> bool {
         let number = s.table_id_ext;
-        let Some(&(rank, pmt_pid)) = self.pat.get(&number) else {
+        let Some((rank, pmt_pid)) = self.effective(number) else {
             return false;
         };
-        let at = usize::from(pid) % PIDS;
-        if pmt_pid != pid || self.pmt_claims[at].first() != Some(&(rank, number)) {
+        if pmt_pid != pid {
             return false;
         }
         let Some(pmt) = parse_pmt(s) else {
@@ -296,15 +394,20 @@ impl Programs {
                 .map(|st| (st.pid, stream_kind(st.stream_type, &st.descriptors)))
                 .collect(),
         };
-        if self.pmts.get(&number) == Some(&info) {
+        let old = self.pmts.get(&number);
+        if old == Some(&info) {
+            return false;
+        }
+        let kept = self.declarations - old.map_or(0, ProgramInfo::cost);
+        if kept + info.cost() > MAX_DECLARATIONS {
             return false;
         }
         if let Some(old) = self.pmts.remove(&number) {
             self.declare((rank, number), &old, false);
         }
         self.declare((rank, number), &info, true);
+        self.declarations = kept + info.cost();
         self.pmts.insert(number, info);
-        self.pmt_kept[at] = Some(number);
         true
     }
 }
@@ -313,6 +416,8 @@ impl Programs {
 mod tests {
     use ma_ts::testutil::{descriptor, pat, pmt, section_of};
     use ma_ts::{AudioKind, crc32_mpeg2};
+
+    use std::collections::BTreeSet;
 
     use super::*;
 
@@ -449,31 +554,54 @@ mod tests {
         }
         let entries = 256 * 253;
         assert_eq!(p.pmt_pids().count(), entries);
-        assert_eq!(p.pmt_pid_set().count(), 8_000);
+        let distinct: BTreeSet<u16> = p.pmt_pids().map(|(_, pid)| pid).collect();
+        assert_eq!(distinct.len(), 8_000);
+        assert_eq!(p.take_pmt_pid_changes().len(), 8_000);
         assert_eq!(p.reference_program(), Some(1));
-        // Une seule recomposition (lecture des sections et différence avec la PAT vide) ; les
-        // 19 répétitions ne coûtent que leurs comparaisons. Une analyse quadratique ferait des
-        // milliards de pas.
+        // Une application de la version complète (ajouts, retraits, ré-indexation de chaque
+        // programme) ; les 19 répétitions ne coûtent que leurs comparaisons.
         let built = p.work;
-        assert!(built <= 2 * entries as u64, "{built}");
-        // Une section modifiée : une recomposition de plus, linéaire.
-        let changed = section_of(&ma_ts::testutil::pat_section(
-            1,
-            0,
-            7,
-            255,
-            &[(60_000, 0x30)],
-        ));
-        assert!(sec(&mut p, 0, &changed));
-        assert!(p.work - built <= 3 * entries as u64, "{}", p.work - built);
+        assert_eq!(built, 3 * entries as u64);
         assert_eq!(p.program_of(0x30), Some(17));
+    }
+
+    #[test]
+    fn changed_pat_section_costs_its_own_size() {
+        use ma_ts::testutil::pat_section;
+        let mut p = with_huge_pat();
+        p.take_pmt_pid_changes();
+        let built = p.work;
+        // Section 7 (253 programmes) remplacée par un programme, puis alternée 1 000 fois entre
+        // deux contenus d'un programme, à version constante.
+        let a = section_of(&pat_section(1, 0, 7, 255, &[(60_000, 0x1F70)]));
+        let b = section_of(&pat_section(1, 0, 7, 255, &[(60_001, 0x1F71)]));
+        assert!(sec(&mut p, 0, &a));
+        // Différence de la section : 2 × (253 + 1) entrées lues, 254 programmes ré-indexés.
+        assert_eq!(p.work - built, 2 * 254 + 254);
+        let first = p.work;
+        for _ in 0..1_000 {
+            assert!(sec(&mut p, 0, &b));
+            assert!(sec(&mut p, 0, &a));
+        }
+        // Chaque bascule : 2 × 2 entrées lues, 2 programmes ré-indexés ; rien de la PAT entière.
+        assert_eq!(p.work - first, 2_000 * 6);
+        assert_eq!(p.program_of(0x1F70), Some(60_000));
+        assert_eq!(p.program_of(0x1F71), None);
+        // L'analyseur ne reçoit que les PID de PMT apparus ou disparus.
+        let changes = p.take_pmt_pid_changes();
+        assert_eq!(changes.len(), 1 + 2 * 2_000);
+        assert!(
+            changes
+                .iter()
+                .all(|&(pid, _)| pid == 0x1F70 || pid == 0x1F71)
+        );
     }
 
     #[test]
     fn pmt_toggle_under_huge_pat_revisits_only_its_pids() {
         let mut p = with_huge_pat();
         let built = p.work;
-        // Programme 1 (propriétaire de 0x20) : PMT v0 et v1 alternées, 5 flux chacune.
+        // Programme 1 (PID de PMT 0x20) : PMT v0 et v1 alternées, 5 flux chacune.
         let v0 = pmt_of(1, 0, 0x1F70, 5);
         let v1 = pmt_of(1, 1, 0x1F78, 5);
         for _ in 0..1_000 {
@@ -487,11 +615,11 @@ mod tests {
     }
 
     #[test]
-    fn pmt_accumulation_is_linear_and_bounded() {
+    fn pmt_accumulation_is_bounded_by_the_budget() {
         let mut p = with_huge_pat();
         let built = p.work;
-        // Une PMT de 10 flux pour chacun des 64 768 programmes : seuls les 8 000 propriétaires
-        // d'un PID de PMT sont gardés.
+        // Une PMT de 10 flux (11 déclarations) pour chacun des 64 768 programmes : gardées
+        // jusqu'au budget, y compris celles qui partagent un PID de PMT.
         let mut kept = 0;
         for n in 1..=(256 * 253u16) {
             let pid = 0x20 + (n - 1) % 8_000;
@@ -499,11 +627,46 @@ mod tests {
                 kept += 1;
             }
         }
-        assert_eq!(kept, 8_000);
-        assert_eq!(p.pmts.len(), 8_000);
-        assert_eq!(p.work - built, 8_000 * 11);
-        assert_eq!(p.program_of(0x1000 + 1), Some(1));
-        assert!(p.program(8_001).is_none());
+        assert_eq!(kept, MAX_DECLARATIONS / 11);
+        assert_eq!(p.pmts.len(), kept);
+        assert_eq!(p.declarations, kept * 11);
+        assert_eq!(p.work - built, kept as u64 * 11);
+        let last = u16::try_from(kept).unwrap();
+        assert!(p.program(last).is_some());
+        assert!(p.program(last + 1).is_none());
+    }
+
+    #[test]
+    fn programs_sharing_a_pmt_pid_keep_their_streams() {
+        let mut p = Programs::new();
+        assert!(sec(
+            &mut p,
+            0,
+            &section_of(&pat(1, 0, &[(1, 0x1000), (2, 0x1000)]))
+        ));
+        assert_eq!(p.take_pmt_pid_changes(), [(0x1000, true)]);
+        let p1 = pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[]), (0x0F, 0x101, &[])]);
+        let p2 = pmt(2, 0, 0x200, &[], &[(0x1B, 0x200, &[]), (0x0F, 0x201, &[])]);
+        assert!(sec(&mut p, 0x1000, &section_of(&p1)));
+        assert!(sec(&mut p, 0x1000, &section_of(&p2)));
+        for (pid, prog) in [(0x100, 1), (0x101, 1), (0x200, 2), (0x201, 2), (0x1000, 1)] {
+            assert_eq!(p.program_of(pid), Some(prog), "{pid:#x}");
+        }
+        assert_eq!(
+            p.kind_of(0x201),
+            Some(StreamKind::Audio(Some(AudioKind::Aac)))
+        );
+        assert_eq!(p.program(2).and_then(|i| i.pcr_pid), Some(0x200));
+        // Nouvelle version où le programme 1 change de place : sa PMT est gardée (ré-indexée).
+        assert!(sec(
+            &mut p,
+            0,
+            &section_of(&pat(1, 1, &[(2, 0x1000), (1, 0x1000)]))
+        ));
+        assert_eq!(p.program_of(0x1000), Some(2));
+        assert_eq!(p.program_of(0x100), Some(1));
+        assert!(p.program(1).is_some());
+        assert_eq!(p.declarations, 6);
     }
 
     #[test]

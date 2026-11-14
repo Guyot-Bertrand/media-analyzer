@@ -8,7 +8,7 @@
 //! Un indicateur désactivé n'est jamais contrôlé. Les paquets de 192 octets (TTS) sont hors du
 //! périmètre de la norme : tout y est « non évaluable ».
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ma_core::{Indicator, IndicatorState, Message, MessageSink, Param};
 use ma_store::TrStateRow;
@@ -23,7 +23,7 @@ use crate::messages::{
     CC_DUPLICATE, CC_ERROR, FORMAT_UNSUPPORTED, SYNC_BYTE, SYNC_LOSS, SYNC_OFFGRID, SYNC_REGAINED,
     TRANSPORT_ERROR, info, occurrence,
 };
-use crate::programs::{Change, Programs};
+use crate::programs::Programs;
 use crate::sync::{SyncState, Verdict};
 
 const SYNC: u8 = 0x47;
@@ -106,7 +106,7 @@ pub struct TrAnalyzer {
     /// Assembleurs de la PAT et des PMT de la PAT courante.
     assemblers: BTreeMap<u16, SectionAssembler>,
     sections: Vec<Section>,
-    /// Revues des assembleurs (changements de PAT).
+    /// Assembleurs ajoutés ou retirés (PID de PMT apparus ou disparus).
     #[cfg(test)]
     assembler_syncs: u64,
 }
@@ -422,24 +422,25 @@ impl TrAnalyzer {
         };
         self.sections.clear();
         asm.push(&scanned, &mut self.sections, &mut Discard);
-        let mut pat_changed = false;
         for s in &self.sections {
-            pat_changed |= self.programs.on_section(pid, s) == Change::Pat;
+            self.programs.on_section(pid, s);
         }
-        // Assembleurs revus seulement quand la PAT change (une PMT ne les touche pas).
-        if pat_changed {
+        // Seuls les assembleurs des PID de PMT apparus ou disparus sont revus : le coût suit la
+        // taille de la section changée, jamais celle de la PAT.
+        for (p, added) in self.programs.take_pmt_pid_changes() {
+            if p == PAT_PID {
+                continue;
+            }
             #[cfg(test)]
             {
                 self.assembler_syncs += 1;
             }
-            let wanted: BTreeSet<u16> = std::iter::once(PAT_PID)
-                .chain(self.programs.pmt_pid_set())
-                .collect();
-            self.assemblers.retain(|p, _| wanted.contains(p));
-            for p in wanted {
+            if added {
                 self.assemblers
                     .entry(p)
                     .or_insert_with(|| SectionAssembler::new(p));
+            } else {
+                self.assemblers.remove(&p);
             }
         }
     }
@@ -1116,7 +1117,7 @@ mod tests {
         let m = SynthMux::builder().change_program_at(1.0, v1).build();
         let (out, a) = run(&m.packets(), TrConfig::default());
         assert!(out.is_empty(), "{out:?}");
-        // Une seule PAT (vue 20 fois) : une seule revue ; la PMT v1 n'en provoque pas.
+        // Une seule PAT (vue 20 fois) : un seul assembleur ajouté (0x1000) ; la PMT v1 rien.
         assert_eq!(a.assembler_syncs, 1);
         assert_eq!(a.programs.program_of(0x101), None);
         assert_eq!(a.programs.program_of(0x100), Some(1));
