@@ -2,8 +2,10 @@
 //! ([`ScanEvent`]) avec l'instant d'arrivée de la passe.
 //!
 //! Ordre des contrôles d'un créneau : synchronisation (1.2, 1.1, hystérésis) ; échéances des
-//! intervalles (1.3, 1.5, 1.6, créneau analysé ou non) ; si le créneau est analysé, 2.1, puis
-//! 1.4, puis les tables (contenu, sections, carte des programmes). Les créneaux à octet de synchro
+//! intervalles (1.3, 1.5, 1.6, 2.3a, 2.5, créneau analysé ou non) ; si le créneau est analysé,
+//! 2.1, puis 1.4, puis le contenu des tables, le PCR (2.3b, 2.4 ; un 2.4 est donné au jugement
+//! du PCR, huit PCR plus tard, à la position de ce PCR), le PTS (2.5), et enfin les sections et
+//! la carte des programmes (PID de PCR et flux suivis). Les créneaux à octet de synchro
 //! faux reçus pendant que la synchro tient sont analysés (en-tête lu sans l'octet 0x47) ; le
 //! créneau de la perte et les suivants ne le sont pas, jusqu'au 5e créneau correct, analysé.
 //! Un indicateur désactivé n'est jamais contrôlé. Les paquets de 192 octets (TTS) sont hors du
@@ -12,10 +14,10 @@
 use std::collections::BTreeMap;
 
 use ma_core::{Indicator, IndicatorState, Message, MessageSink, Param};
-use ma_store::TrStateRow;
+use ma_store::{PcrInfoRow, TrStateRow};
 use ma_ts::{
     Packet, PacketFormat, PacketHeader, ScanEvent, ScannedPacket, Section, SectionAssembler,
-    parse_header, parse_packet_unsynced,
+    StreamKind, parse_header, parse_packet_unsynced,
 };
 
 use crate::config::{TeiPolicy, TrConfig};
@@ -24,7 +26,9 @@ use crate::messages::{
     CC_DUPLICATE, CC_ERROR, FORMAT_UNSUPPORTED, PMT_BUDGET, SYNC_BYTE, SYNC_LOSS, SYNC_OFFGRID,
     SYNC_REGAINED, TRANSPORT_ERROR, info, occurrence,
 };
+use crate::pcr::PcrChecks;
 use crate::programs::Programs;
+use crate::pts::PtsChecks;
 use crate::sync::{SyncState, Verdict};
 use crate::tables::Tables;
 
@@ -123,6 +127,10 @@ pub struct TrAnalyzer {
     programs: Programs,
     /// 1.3, 1.5, 1.6, 2.2, 2.6.
     tables: Tables,
+    /// 2.3a, 2.3b, 2.4.
+    pcr: PcrChecks,
+    /// 2.5.
+    pts: PtsChecks,
     /// Assembleurs des PID de tables fixes ([`TABLE_PIDS`]) et des PMT de la PAT courante.
     assemblers: BTreeMap<u16, SectionAssembler>,
     sections: Vec<Section>,
@@ -140,6 +148,8 @@ impl TrAnalyzer {
             .collect();
         TrAnalyzer {
             tables: Tables::new(&cfg),
+            pcr: PcrChecks::new(&cfg),
+            pts: PtsChecks::new(&cfg),
             cfg,
             unsupported: format == PacketFormat::Tts192,
             announced: false,
@@ -220,7 +230,7 @@ impl TrAnalyzer {
                     SyncFault::OffGrid(resumed.saturating_sub(*lost)),
                     out,
                 );
-                self.tables.tick(slot, &self.programs, out);
+                self.tick(slot, out);
             }
         }
     }
@@ -231,7 +241,15 @@ impl TrAnalyzer {
             self.announce(out);
         } else {
             self.tables.finish(out);
+            self.pcr.finish(&self.programs, out);
         }
+    }
+
+    /// Informations PCR (mesure informative de 2.4) des tranches de 100 ms closes depuis le
+    /// dernier appel ; `finish` clôt les tranches ouvertes. À relever régulièrement : les lignes
+    /// attendent ici jusqu'au relevé.
+    pub fn take_pcr_info(&mut self) -> Vec<PcrInfoRow> {
+        self.pcr.take_info()
     }
 
     /// États des indicateurs : 1.1 et 1.2 pour le multiplex, 1.4 et 2.1 par PID, puis ceux des
@@ -293,6 +311,8 @@ impl TrAnalyzer {
             v.push(disabled(te));
         }
         self.tables.rows(&self.programs, &mut v);
+        self.pcr.rows(&self.programs, &mut v);
+        self.pts.rows(&self.programs, &mut v);
         v
     }
 
@@ -309,6 +329,13 @@ impl TrAnalyzer {
         place(&self.programs, m, slot, pid)
     }
 
+    /// Échéances d'un créneau, analysé ou non : 1.3, 1.5, 1.6, puis 2.3a et 2.5.
+    fn tick(&mut self, slot: Slot, out: &mut Vec<TrOutput>) {
+        self.tables.tick(slot, &self.programs, out);
+        self.pcr.tick(slot, &self.programs, out);
+        self.pts.tick(slot, &self.programs, out);
+    }
+
     /// Hystérésis de synchro pour un créneau de la grille ; vrai si le créneau est analysé.
     fn sync_slot(
         &mut self,
@@ -319,7 +346,7 @@ impl TrAnalyzer {
     ) -> bool {
         let v = self.sync.slot(ok);
         self.sync_outputs(v, slot, fault, out);
-        self.tables.tick(slot, &self.programs, out);
+        self.tick(slot, out);
         v.analyzed
     }
 
@@ -412,6 +439,7 @@ impl TrAnalyzer {
                 CcVerdict::Unchecked | CcVerdict::Ok => None,
             };
             if let Some(m) = m {
+                self.pcr.cc_error(pid, slot.index);
                 let mut m = self.place(m, slot, Some(pid));
                 if let Some(c) = cause {
                     m = m.cause(c);
@@ -423,6 +451,14 @@ impl TrAnalyzer {
             }
         }
         self.tables.packet(slot, header, &self.programs, out);
+        self.pcr.packet(
+            slot,
+            pid,
+            pkt.and_then(|p| p.adaptation),
+            &self.programs,
+            out,
+        );
+        self.pts.packet(slot, header, pkt.map(|p| p.payload));
         if let Some(p) = pkt {
             self.sections(slot, p, out);
         }
@@ -474,6 +510,13 @@ impl TrAnalyzer {
         for p in self.programs.take_declared_changes() {
             let declared = self.programs.is_declared(p);
             self.tables.declared(p, declared, slot);
+            let pcr = self.programs.is_pcr_pid(p);
+            self.pcr.watch(p, pcr, &self.programs, out);
+            let av = matches!(
+                self.programs.kind_of(p),
+                Some(StreamKind::Video(_) | StreamKind::Audio(_))
+            );
+            self.pts.watch(p, av, slot);
         }
     }
 }

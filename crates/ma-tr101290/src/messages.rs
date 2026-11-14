@@ -92,6 +92,40 @@ pub(crate) const CAT_TABLE_ID: MsgDef = MsgDef {
     id: "tr-cat-table-id",
     params: &["table_id"],
 };
+/// 2.3a : aucun PCR pendant plus de `limit_ms` ms d'arrivée depuis le PCR du paquet
+/// `since_packet`.
+pub(crate) const PCR_REPETITION: MsgDef = MsgDef {
+    id: "tr-pcr-repetition",
+    params: &["limit_ms", "since_packet"],
+};
+/// 2.3b : écart `delta_ms` (signé) entre deux PCR consécutifs hors de [0, seuil], sans
+/// `discontinuity_indicator`.
+pub(crate) const PCR_DISCONTINUITY: MsgDef = MsgDef {
+    id: "tr-pcr-discontinuity",
+    params: &["delta_ms"],
+};
+/// 2.4 : écart `error_ns` (signé) du PCR à la droite de ses voisins.
+pub(crate) const PCR_ACCURACY: MsgDef = MsgDef {
+    id: "tr-pcr-accuracy",
+    params: &["error_ns"],
+};
+/// Information : débit local variable, 2.4 non évaluable sur ce PID (une fois par PID).
+pub(crate) const PCR_ACCURACY_VBR: MsgDef = MsgDef {
+    id: "tr-pcr-accuracy-vbr",
+    params: &[],
+};
+/// 2.5 : aucun PTS pendant plus de `limit_ms` ms d'arrivée depuis le paquet `since_packet` ;
+/// `last_pts` : PTS brut (33 bits) du dernier PES lu.
+pub(crate) const PTS_REPETITION: MsgDef = MsgDef {
+    id: "tr-pts-repetition",
+    params: &["limit_ms", "since_packet", "last_pts"],
+};
+/// 2.5 : aucun PTS lu depuis la PMT qui déclare le flux (paquet `since_packet`) pendant plus de
+/// `limit_ms` ms d'arrivée.
+pub(crate) const PTS_ABSENT: MsgDef = MsgDef {
+    id: "tr-pts-absent",
+    params: &["limit_ms", "since_packet"],
+};
 /// Information : aucune base de temps (aucune arrivée) ; les intervalles ne sont pas évaluables.
 pub(crate) const NO_TIMEBASE: MsgDef = MsgDef {
     id: "tr-no-timebase",
@@ -124,6 +158,12 @@ pub const MESSAGES: &[MsgDef] = &[
     CAT_MISSING,
     CAT_TABLE_ID,
     NO_TIMEBASE,
+    PCR_REPETITION,
+    PCR_DISCONTINUITY,
+    PCR_ACCURACY,
+    PCR_ACCURACY_VBR,
+    PTS_REPETITION,
+    PTS_ABSENT,
 ];
 
 /// Sous-famille d'un indicateur : sa priorité.
