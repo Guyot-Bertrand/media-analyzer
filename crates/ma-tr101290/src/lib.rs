@@ -13,8 +13,14 @@
 //! [`TrObserver`] branche l'analyseur sur les passes de `ma-ts` ([`ma_ts::PacketObserver`]) et
 //! écrit en base, sous l'identifiant de son analyse, les occurrences (position, programme,
 //! arrivée, image courante, cause), le résumé et l'histogramme (hors sourdine) et les états.
+//!
+//! [`BitrateMeter`] compte les paquets par PID en tranches de 100 ms d'arrivée ;
+//! [`BitrateObserver`] le branche sur les passes et écrit tranches, totaux et base de temps du
+//! multiplex : parts en paquets, débit moyen, minimum et maximum sur fenêtre glissante et série du
+//! graphe sont calculés à la requête par `ma-store`.
 
 mod analyzer;
+mod bitrate;
 mod config;
 mod continuity;
 mod messages;
@@ -28,6 +34,7 @@ mod tables;
 pub mod testmux;
 
 pub use analyzer::{TrAnalyzer, TrOutput};
+pub use bitrate::{BitrateMeter, BitrateObserver};
 pub use config::{TeiPolicy, TrConfig};
 pub use messages::MESSAGES;
 pub use observer::{MAX_PENDING_OCCURRENCES, TrObserver, TrObserverStats};
