@@ -65,6 +65,10 @@ pub trait PacketObserver: Send {
     /// de la passe.
     fn event(&mut self, ev: &ScanEvent<'_>, arrival: Option<i64>);
 
+    /// Avant chaque événement : PID de référence de l'horloge et temps des PCR de son dernier
+    /// PCR ([`crate::ArrivalClock::reference_time`]). Par défaut, ignoré.
+    fn reference_time(&mut self, _time: Option<(u16, i64)>) {}
+
     /// Après chaque publication de l'index (au moins toutes les `publish_every`).
     ///
     /// # Errors
@@ -137,8 +141,10 @@ impl<'a> Observers<'a> {
                 .see(p.packet.header.pid, p.offset, pcr, af.discontinuity);
         }
         let arrival = self.clock.arrival(event_offset(ev));
+        let reference = self.clock.reference_time();
         for (o, open) in self.list.iter_mut().zip(&self.open) {
             if *open {
+                o.reference_time(reference);
                 o.event(ev, arrival);
             }
         }
