@@ -101,6 +101,13 @@ const VALID_INTERVAL_TICKS: i64 = 2_700_000;
 /// de 100 ms d'avance sur le temps réel (plafond de `ma_ts::ArrivalClock`), et `A_p` n'est jamais
 /// sous le temps des PCR du PCR précédent. Une arrivée qui dépasse le franchissement de 100 ms de
 /// plus (donc `A_p + 140 ms`) prouve que plus de 40 ms réelles se sont écoulées sans PCR.
+///
+/// Ruling T13 (tour 2) : la confirmation suppose aussi que le plafond de l'horloge a été levé.
+/// C'est implicite : pour le PID de référence, l'arrivée reste sous `T_p + 100 ms ≤ A_p + 100 ms`
+/// tant que le plafond n'est pas levé, donc elle ne peut dépasser `A_p + 140 ms` qu'une fois levé
+/// (par le temps d'un autre PID de PCR, ou après 1 s d'octets au débit médian) ; pour un autre
+/// PID, la référence elle-même prouve que le temps avance. Hors de l'hypothèse de l'horloge
+/// (rafale de plus d'1 s au débit médian), une candidate peut être confirmée à tort.
 const CONFIRM_MARGIN_TICKS: i64 = 2_700_000;
 /// 2.3a : intervalles valides gardés par PID pour son débit médian.
 const RATES_OF: usize = 15;
@@ -483,6 +490,9 @@ struct PidState {
     /// Dernier 1.4 du PID, et premier 1.4 depuis le dernier PCR (inclus).
     cc_last: Option<u64>,
     cc_pending: Option<u64>,
+    /// 2.3a : `since_packet` du dernier trou confirmé sans attendre le PCR suivant (ce PCR ne
+    /// le redonne pas).
+    rep_confirmed: Option<u64>,
     /// Dernier PCR (placement de `tr-pcr-accuracy-vbr`).
     last_slot: Option<Slot>,
     vbr_reported: bool,
@@ -640,9 +650,11 @@ impl PcrChecks {
             (Some(_), Some(false)) | (None, None | Some(false)) => return,
             (Some((m, _)), _) => m,
             // Intervalle trop long sans candidate (extrapolation en retard, ou PCR précédent
-            // d'avant la base de temps) : au PCR, s'il a une arrivée.
+            // d'avant la base de temps) : au PCR, s'il a une arrivée et si ce trou n'a pas déjà
+            // été confirmé sans attendre ce PCR (une seule occurrence par trou).
             (None, Some(true)) => {
-                if slot.arrival.is_none() {
+                let st = &self.pids[usize::from(pid) % PIDS];
+                if slot.arrival.is_none() || st.rep_confirmed == Some(since) {
                     return;
                 }
                 let m = occurrence(&PCR_REPETITION, Indicator::PcrRepetition)
@@ -666,7 +678,12 @@ impl PcrChecks {
     fn confirm_repetition(&mut self, pid: u16, out: &mut Vec<TrOutput>) {
         if let Some((m, when)) = self.rep_pending.remove(&pid) {
             self.rep_confirm.remove(&(when, pid));
-            self.pids[usize::from(pid) % PIDS].rep.errors += 1;
+            let st = &mut self.pids[usize::from(pid) % PIDS];
+            st.rep.errors += 1;
+            st.rep_confirmed = m.params.iter().find_map(|(n, v)| match v {
+                Param::UInt(x) if *n == "since_packet" => Some(*x),
+                _ => None,
+            });
             out.push(TrOutput::Occurrence {
                 indicator: Indicator::PcrRepetition,
                 message: m,
@@ -2142,5 +2159,53 @@ pub(crate) mod tests {
             state(&a, Indicator::PcrRepetition, VIDEO),
             Some(IndicatorState::Warning)
         );
+    }
+
+    /// Ruling T13 (tour 2) : un trou de PCR de 180, 330 ou 630 ms suivi d'une reprise donne
+    /// exactement un 2.3a (confirmé sans attendre le PCR suivant, que ce PCR ne redonne pas).
+    #[test]
+    fn long_pcr_gap_gives_exactly_one_repetition_error() {
+        for missing in [5usize, 10, 20] {
+            let (_, mut p) = mux(3.0);
+            let list = pcrs(&p, VIDEO);
+            for &i in &list[30..30 + missing] {
+                p[i][5] &= !0x10;
+            }
+            let (out, _) = run(&p, TrConfig::default());
+            let rep = occ(&out, Indicator::PcrRepetition);
+            assert_eq!(rep.len(), 1, "{missing} PCR retirés : {rep:?}");
+            assert_eq!(uint(rep[0], "since_packet"), list[29] as u64);
+        }
+    }
+
+    /// Ruling T13 (tour 2) : rafale VBR dense mais dans l'hypothèse de l'horloge (image I de 24
+    /// fois une P, PCR toutes les 40 ms), sans aucun trou : aucun 2.3a.
+    #[test]
+    fn dense_vbr_burst_without_gap_is_not_a_repetition_error() {
+        use ma_ts::testutil::{AfSpec, packet, pat, pmt, psi_packets};
+        let mut p: Vec<[u8; 188]> = Vec::new();
+        p.extend(psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0));
+        p.extend(psi_packets(
+            0x1000,
+            &pmt(1, 0, VIDEO, &[], &[(0x1B, VIDEO, &[][..])]),
+            0,
+        ));
+        let (mut cc, mut t) = (0u8, 0u64);
+        for k in 0..40usize {
+            let af = AfSpec {
+                pcr: Some(ma_core::Pcr {
+                    base: t / 300,
+                    ext: (t % 300) as u16,
+                }),
+                ..AfSpec::default()
+            };
+            p.push(packet(VIDEO, false, cc, Some(af), &[0x11; 20]));
+            cc = (cc + 1) & 0x0F;
+            let fill = if k == 10 { 10 * 24 } else { 10 };
+            p.extend(std::iter::repeat_n(packet(NULL, false, 0, None, &[]), fill));
+            t += 40 * MS as u64;
+        }
+        let (out, _) = run(&p, TrConfig::default());
+        assert_none(&out, Indicator::PcrRepetition);
     }
 }
