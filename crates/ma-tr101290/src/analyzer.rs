@@ -14,7 +14,7 @@ use ma_core::{Indicator, IndicatorState, Message, MessageSink, Param};
 use ma_store::TrStateRow;
 use ma_ts::{
     Packet, PacketFormat, PacketHeader, ScanEvent, ScannedPacket, Section, SectionAssembler,
-    TS_PACKET_SIZE, parse_packet_unsynced,
+    parse_header, parse_packet_unsynced,
 };
 
 use crate::config::{TeiPolicy, TrConfig};
@@ -23,7 +23,7 @@ use crate::messages::{
     CC_DUPLICATE, CC_ERROR, FORMAT_UNSUPPORTED, SYNC_BYTE, SYNC_LOSS, SYNC_OFFGRID, SYNC_REGAINED,
     TRANSPORT_ERROR, info, occurrence,
 };
-use crate::programs::Programs;
+use crate::programs::{Change, Programs};
 use crate::sync::{SyncState, Verdict};
 
 const SYNC: u8 = 0x47;
@@ -106,19 +106,9 @@ pub struct TrAnalyzer {
     /// Assembleurs de la PAT et des PMT de la PAT courante.
     assemblers: BTreeMap<u16, SectionAssembler>,
     sections: Vec<Section>,
-}
-
-/// En-tête des octets 1 à 3 d'un créneau dont le champ d'adaptation est illisible.
-fn header_of(raw: &[u8; TS_PACKET_SIZE]) -> PacketHeader {
-    PacketHeader {
-        tei: raw[1] & 0x80 != 0,
-        pusi: raw[1] & 0x40 != 0,
-        priority: raw[1] & 0x20 != 0,
-        pid: u16::from(raw[1] & 0x1F) << 8 | u16::from(raw[2]),
-        scrambling: raw[3] >> 6,
-        afc: (raw[3] >> 4) & 3,
-        cc: raw[3] & 0x0F,
-    }
+    /// Revues des assembleurs (changements de PAT).
+    #[cfg(test)]
+    assembler_syncs: u64,
 }
 
 impl TrAnalyzer {
@@ -138,6 +128,8 @@ impl TrAnalyzer {
             programs: Programs::new(),
             assemblers,
             sections: Vec::new(),
+            #[cfg(test)]
+            assembler_syncs: 0,
         }
     }
 
@@ -170,7 +162,7 @@ impl TrAnalyzer {
                 if self.sync_slot(raw[0] == SYNC, slot, SyncFault::Byte(raw[0]), out) {
                     match parse_packet_unsynced(raw) {
                         Ok(pkt) => self.packet(slot, pkt.header, Some(&pkt), out),
-                        Err(_) => self.packet(slot, header_of(raw), None, out),
+                        Err(_) => self.packet(slot, parse_header(raw), None, out),
                     }
                 }
             }
@@ -430,13 +422,18 @@ impl TrAnalyzer {
         };
         self.sections.clear();
         asm.push(&scanned, &mut self.sections, &mut Discard);
-        let mut changed = false;
+        let mut pat_changed = false;
         for s in &self.sections {
-            changed |= self.programs.on_section(pid, s);
+            pat_changed |= self.programs.on_section(pid, s) == Change::Pat;
         }
-        if changed {
+        // Assembleurs revus seulement quand la PAT change (une PMT ne les touche pas).
+        if pat_changed {
+            #[cfg(test)]
+            {
+                self.assembler_syncs += 1;
+            }
             let wanted: BTreeSet<u16> = std::iter::once(PAT_PID)
-                .chain(self.programs.pmt_pids().map(|(_, p)| p))
+                .chain(self.programs.pmt_pid_set())
                 .collect();
             self.assemblers.retain(|p, _| wanted.contains(p));
             for p in wanted {
@@ -1109,6 +1106,20 @@ mod tests {
             state(&a, Indicator::SyncLoss, None),
             Some(IndicatorState::Disabled)
         );
+    }
+
+    #[test]
+    fn pmt_change_does_not_resync_assemblers() {
+        let mut v1 = crate::testmux::SynthProgram::standard(1, 0x1000, 0x100, 0x101, 2_000_000);
+        v1.pmt_version = 1;
+        v1.streams.pop();
+        let m = SynthMux::builder().change_program_at(1.0, v1).build();
+        let (out, a) = run(&m.packets(), TrConfig::default());
+        assert!(out.is_empty(), "{out:?}");
+        // Une seule PAT (vue 20 fois) : une seule revue ; la PMT v1 n'en provoque pas.
+        assert_eq!(a.assembler_syncs, 1);
+        assert_eq!(a.programs.program_of(0x101), None);
+        assert_eq!(a.programs.program_of(0x100), Some(1));
     }
 
     #[test]

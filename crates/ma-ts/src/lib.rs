@@ -40,7 +40,7 @@ pub use messages::MESSAGES;
 pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
     AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, TS_PACKET_SIZE,
-    detect_format, parse_packet, parse_packet_unsynced,
+    detect_format, parse_header, parse_packet, parse_packet_unsynced,
 };
 pub use pes::{
     EsChunk, EsPos, MAX_AU_BYTES, PesAssembler, PesError, PesHeader, PesStart, parse_pes_header,

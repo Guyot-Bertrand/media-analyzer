@@ -131,8 +131,10 @@ pub(crate) fn adaptation_length(p: &[u8; TS_PACKET_SIZE]) -> Option<u8> {
     (p[3] & 0x20 != 0).then_some(p[4])
 }
 
-/// En-tête des octets 1 à 3, sans regarder l'octet de synchronisation.
-pub(crate) fn parse_header(p: &[u8; TS_PACKET_SIZE]) -> PacketHeader {
+/// En-tête des octets 1 à 3, sans regarder l'octet de synchronisation ni le champ d'adaptation :
+/// lisible même quand [`parse_packet_unsynced`] échoue (contrôles TR 101 290).
+#[must_use]
+pub fn parse_header(p: &[u8; TS_PACKET_SIZE]) -> PacketHeader {
     PacketHeader {
         tei: p[1] & 0x80 != 0,
         pusi: p[1] & 0x40 != 0,
