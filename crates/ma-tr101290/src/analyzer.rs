@@ -8,7 +8,7 @@
 //! Un indicateur désactivé n'est jamais contrôlé. Les paquets de 192 octets (TTS) sont hors du
 //! périmètre de la norme : tout y est « non évaluable ».
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ma_core::{Indicator, IndicatorState, Message, MessageSink, Param};
 use ma_store::TrStateRow;
@@ -435,7 +435,7 @@ impl TrAnalyzer {
             changed |= self.programs.on_section(pid, s);
         }
         if changed {
-            let wanted: Vec<u16> = std::iter::once(PAT_PID)
+            let wanted: BTreeSet<u16> = std::iter::once(PAT_PID)
                 .chain(self.programs.pmt_pids().map(|(_, p)| p))
                 .collect();
             self.assemblers.retain(|p, _| wanted.contains(p));
