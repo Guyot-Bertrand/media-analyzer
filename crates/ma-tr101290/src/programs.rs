@@ -3,7 +3,7 @@
 //! PID → programme (le premier programme de la PAT qui le déclare) et genre de flux. Le programme
 //! de référence est le premier de la PAT. Mémoire constante : tableaux de 8 192 PID.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ma_ts::{Section, StreamKind, parse_pat, parse_pmt, stream_kind};
 
@@ -32,6 +32,11 @@ pub(crate) struct Programs {
     pat_sections: BTreeMap<u8, Vec<(u16, u16)>>,
     /// (programme, PID de PMT), dans l'ordre de la PAT, sans doublon de programme.
     pat: Vec<(u16, u16)>,
+    /// Programme → PID de PMT de `pat` (recherches en temps constant).
+    pat_index: HashMap<u16, u16>,
+    /// Entrées de PAT parcourues (borne de coût vérifiée par les tests).
+    #[cfg(test)]
+    work: u64,
     pmts: BTreeMap<u16, ProgramInfo>,
     pid_program: Vec<Option<u16>>,
     pid_kind: Vec<Option<StreamKind>>,
@@ -43,6 +48,9 @@ impl Programs {
             pat_version: None,
             pat_sections: BTreeMap::new(),
             pat: Vec::new(),
+            pat_index: HashMap::new(),
+            #[cfg(test)]
+            work: 0,
             pmts: BTreeMap::new(),
             pid_program: vec![None; PIDS],
             pid_kind: vec![None; PIDS],
@@ -100,7 +108,14 @@ impl Programs {
         changed
     }
 
+    /// Section de PAT. Coût borné (une PAT hostile peut compter 256 sections de 253
+    /// programmes, répétées toutes les 100 ms) : une section identique à celle déjà retenue ne
+    /// coûte que sa comparaison ; la PAT n'est recomposée (en temps linéaire, doublons écartés par
+    /// un ensemble) que lorsqu'une section change et que toutes ses sections sont présentes.
     fn on_pat(&mut self, s: &Section) -> bool {
+        if s.section_number > s.last_section_number {
+            return false;
+        }
         let Some(pat) = parse_pat(s) else {
             return false;
         };
@@ -108,32 +123,45 @@ impl Programs {
             self.pat_version = Some(s.version);
             self.pat_sections.clear();
         }
+        let before = self.pat_sections.len();
         self.pat_sections.retain(|&n, _| n <= s.last_section_number);
+        if self.pat_sections.len() == before
+            && self.pat_sections.get(&s.section_number) == Some(&pat.programs)
+        {
+            return false;
+        }
         self.pat_sections.insert(s.section_number, pat.programs);
+        // PAT incomplète : la précédente reste en vigueur.
+        if self.pat_sections.len() != usize::from(s.last_section_number) + 1 {
+            return false;
+        }
+        let mut seen = HashSet::new();
         let mut programs: Vec<(u16, u16)> = Vec::new();
         for &(n, pmt_pid) in self.pat_sections.values().flatten() {
-            if !programs.iter().any(|&(m, _)| m == n) {
+            #[cfg(test)]
+            {
+                self.work += 1;
+            }
+            if seen.insert(n) {
                 programs.push((n, pmt_pid));
             }
         }
         if programs == self.pat {
             return false;
         }
+        let index: HashMap<u16, u16> = programs.iter().copied().collect();
         // Une PMT reste valable tant que son programme garde son PID de PMT.
-        let pmt_pid =
-            |list: &[(u16, u16)], n: u16| list.iter().find(|&&(m, _)| m == n).map(|&(_, p)| p);
-        let old = std::mem::take(&mut self.pat);
-        self.pmts.retain(|&n, _| {
-            let after = pmt_pid(&programs, n);
-            after.is_some() && after == pmt_pid(&old, n)
-        });
+        let old = std::mem::replace(&mut self.pat_index, index);
+        let new = &self.pat_index;
+        self.pmts
+            .retain(|n, _| new.get(n).is_some_and(|p| old.get(n) == Some(p)));
         self.pat = programs;
         true
     }
 
     fn on_pmt(&mut self, pid: u16, s: &Section) -> bool {
         let number = s.table_id_ext;
-        if !self.pat.iter().any(|&(n, p)| n == number && p == pid) {
+        if self.pat_index.get(&number) != Some(&pid) {
             return false;
         }
         let Some(pmt) = parse_pmt(s) else {
@@ -254,6 +282,49 @@ mod tests {
         assert!(!p.on_section(0x1000, &section_of(&pat(1, 2, &[(9, 0x1009)]))));
         assert_eq!(p.program_of(0x150), None);
         assert_eq!(p.reference_program(), Some(1));
+    }
+
+    #[test]
+    fn huge_pat_costs_linear_work() {
+        use ma_ts::testutil::pat_section;
+        // 256 sections pleines de 253 programmes (tous distincts), répétées 20 fois.
+        let sections: Vec<Section> = (0..=255u8)
+            .map(|k| {
+                let programs: Vec<(u16, u16)> = (0..253u16)
+                    .map(|j| (u16::from(k) * 253 + j + 1, 0x20 + j))
+                    .collect();
+                section_of(&pat_section(1, 0, k, 255, &programs))
+            })
+            .collect();
+        let mut p = Programs::new();
+        for _ in 0..20 {
+            for s in &sections {
+                p.on_section(0, s);
+            }
+        }
+        let entries = 256 * 253;
+        assert_eq!(p.pmt_pids().count(), entries);
+        assert_eq!(p.reference_program(), Some(1));
+        // Une seule recomposition : la PAT complète, une fois (une analyse quadratique ferait
+        // des milliards de pas).
+        assert_eq!(p.work, entries as u64);
+        // Une section modifiée : une recomposition de plus, linéaire.
+        let changed = section_of(&pat_section(1, 0, 7, 255, &[(60_000, 0x30)]));
+        assert!(p.on_section(0, &changed));
+        assert!(p.work <= 2 * entries as u64);
+        assert_eq!(p.program_of(0x30), Some(17));
+    }
+
+    #[test]
+    fn incomplete_pat_is_not_applied() {
+        use ma_ts::testutil::pat_section;
+        let mut p = Programs::new();
+        assert!(!p.on_section(0, &section_of(&pat_section(1, 0, 0, 1, &[(1, 0x1000)]))));
+        assert_eq!(p.reference_program(), None);
+        // Numéro de section au-delà de la dernière : ignorée.
+        assert!(!p.on_section(0, &section_of(&pat_section(1, 0, 3, 1, &[(3, 0x1003)]))));
+        assert!(p.on_section(0, &section_of(&pat_section(1, 0, 1, 1, &[(2, 0x1001)]))));
+        assert_eq!(p.pmt_pids().collect::<Vec<_>>(), [(1, 0x1000), (2, 0x1001)]);
     }
 
     #[test]
