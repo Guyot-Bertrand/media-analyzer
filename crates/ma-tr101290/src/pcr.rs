@@ -29,9 +29,10 @@
 //!   [`MEAN_RATE_DECIMATION_TICKS`] au plus. Sa pente donne le débit moyen ; l'écart de chaque PCR
 //!   à cette droite est agrégé par tranche de 100 ms d'arrivée ([`PcrInfoRow`]). Ces écarts ne
 //!   sont jamais comptés en 2.4. La droite repart d'un PCR qui porte (ou suit) un
-//!   `discontinuity_indicator`, qui recule, qui s'écarte du précédent de plus de
-//!   `pcr_discontinuity` (les cas de 2.3b) ou dont l'offset n'avance pas ; un PCR simplement
-//!   espacé de plus de 100 ms (défaut 2.3a) ne l'interrompt pas. Au redémarrage, le débit moyen
+//!   `discontinuity_indicator`, qui recule, dont l'offset n'avance pas, ou qui saute : si les
+//!   deux PCR ont une arrivée, |ΔPCR − Δarrivée| > `pcr_discontinuity` ; sinon ΔPCR >
+//!   [`MEAN_RESTART_TICKS`] (1 s). Des PCR espacés mais réguliers (150 ms, 500 ms : défauts 2.3a,
+//!   voire 2.3b) ne l'interrompent donc pas. Au redémarrage, le débit moyen
 //!   de l'état 2.4 est effacé (pas de valeur périmée) jusqu'à ce que la nouvelle droite ait deux
 //!   PCR. La fenêtre est découpée en
 //!   [`MEAN_BUCKETS`] paniers de `mean_rate_window` / 60 (10 s au plus) ; elle couvre donc les
@@ -76,6 +77,9 @@ pub const MEAN_RATE_DECIMATION_TICKS: i64 = 270_000;
 const RING: usize = 2 * ACCURACY_HALF_WINDOW + 1;
 /// Cycle du PCR (base sur 33 bits × 300).
 const PCR_WRAP: i128 = (1 << 33) * 300;
+/// Droite de la minute : saut de PCR qui la fait repartir quand l'un des deux PCR n'a pas
+/// d'arrivée (pas d'horloge pour mesurer le saut) : ΔPCR > 1 s.
+const MEAN_RESTART_TICKS: i64 = 27_000_000;
 /// Intervalle valide : 0 < ΔPCR ≤ 100 ms.
 const VALID_INTERVAL_TICKS: i64 = 2_700_000;
 /// Paniers de la droite de la minute (fenêtre / 60 chacun).
@@ -523,7 +527,7 @@ impl PcrChecks {
             })
         };
         // `valid` : intervalle valide pour 2.4 ; `continuous` : la droite de la minute continue
-        // (ni indicateur, ni recul, ni écart au-delà de `pcr_discontinuity`, octets croissants).
+        // (ni indicateur, ni recul, ni saut, octets croissants).
         let (valid, continuous, y) = match track.last {
             None => (false, false, 0),
             Some((prev, praw, py)) => {
@@ -549,7 +553,15 @@ impl PcrChecks {
                 }
                 let forward = !disc && slot.offset > prev.offset;
                 let valid = forward && d > 0 && d <= VALID_INTERVAL_TICKS;
-                let continuous = forward && d >= 0 && d <= self.disc_ticks;
+                // Saut mesuré contre l'horloge d'arrivée, à défaut contre MEAN_RESTART_TICKS.
+                let jump = match (prev.arrival, slot.arrival) {
+                    (Some(a0), Some(a1)) => {
+                        (i128::from(d) - (i128::from(a1) - i128::from(a0))).abs()
+                            > i128::from(self.disc_ticks)
+                    }
+                    _ => d > MEAN_RESTART_TICKS,
+                };
+                let continuous = forward && d >= 0 && !jump;
                 (valid, continuous, py.wrapping_add(d))
             }
         };
@@ -1300,27 +1312,27 @@ pub(crate) mod tests {
 
     #[test]
     fn sparse_pcr_still_gives_the_mean_rate() {
-        // PCR toutes les 150 ms : 2.3a à chaque intervalle, 2.4 non évaluable, mais la mesure
-        // informative continue tant que l'écart reste sous `pcr_discontinuity` (ici 200 ms).
+        // PCR toutes les 150 ms, réglages par défaut : 2.3a et 2.3b à chaque intervalle, 2.4
+        // non évaluable, mais l'horloge (programme 1) montre des PCR réguliers : la mesure
+        // informative continue.
         let (m, p) = sparse_second_program();
-        let cfg = TrConfig {
-            pcr_discontinuity: Duration::from_millis(200),
-            ..TrConfig::default()
+        let (out, mut a) = run(&p, TrConfig::default());
+        let of = |ind| {
+            occ(&out, ind)
+                .into_iter()
+                .filter(|m| m.pid == Some(0x200))
+                .count()
         };
-        let (out, mut a) = run(&p, cfg);
-        let rep: Vec<_> = occ(&out, Indicator::PcrRepetition)
-            .into_iter()
-            .filter(|m| m.pid == Some(0x200))
-            .collect();
-        assert!(rep.len() >= 15, "{out:?}");
-        assert_none(&out, Indicator::PcrDiscontinuity);
-        assert_none(&out, Indicator::PcrAccuracy);
+        assert!(of(Indicator::PcrRepetition) >= 15, "{out:?}");
+        assert!(of(Indicator::PcrDiscontinuity) >= 15, "{out:?}");
+        assert_eq!(of(Indicator::PcrAccuracy), 0);
         let rate = m.muxrate() as f64;
         let row = a
             .states()
             .into_iter()
             .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(0x200))
             .unwrap();
+        assert_eq!(row.state, IndicatorState::NotEvaluable);
         let bps = row.mean_bps.expect("débit moyen") as f64;
         assert!((bps / rate - 1.0).abs() <= 0.001, "{bps}");
         let info: Vec<_> = a
@@ -1331,18 +1343,37 @@ pub(crate) mod tests {
         assert!(info.len() >= 15, "{info:?}");
         for r in &info {
             assert!((r.mean_bps as f64 / rate - 1.0).abs() <= 0.001, "{r:?}");
+            assert!(r.dev_min_ns >= -50 && r.dev_max_ns <= 50, "{r:?}");
         }
-        // Réglages par défaut : 150 ms est aussi un 2.3b (> 100 ms) ; la droite repart à chaque
-        // PCR, sans débit périmé.
-        let (out, mut a) = run(&p, TrConfig::default());
-        assert!(occ(&out, Indicator::PcrDiscontinuity).len() >= 15);
+    }
+
+    #[test]
+    fn jump_with_clock_restarts_the_mean_line() {
+        // Saut de +500 ms au PCR 60 (horloge d'arrivée établie) : la droite repart, `mean_bps`
+        // est effacé au saut puis rétabli ; les tranches d'après le saut gardent des écarts
+        // nuls (pas de droite faussée par le saut).
+        let (_, mut p) = mux(4.0);
+        let at = jump(&mut p, 60, 500 * MS) as u64;
+        let (_, mut a) = run(&p, TrConfig::default());
+        let info = a.take_pcr_info();
+        assert!(!info.is_empty());
+        for r in &info {
+            assert!(r.dev_min_ns >= -50 && r.dev_max_ns <= 50, "{r:?}");
+        }
         let row = a
             .states()
             .into_iter()
-            .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(0x200))
+            .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(VIDEO))
+            .unwrap();
+        assert!(row.mean_bps.is_some());
+        // Arrêté au PCR du saut : effacé.
+        let (_, a) = run(&p[..=at as usize], TrConfig::default());
+        let row = a
+            .states()
+            .into_iter()
+            .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(VIDEO))
             .unwrap();
         assert_eq!(row.mean_bps, None);
-        assert!(a.take_pcr_info().iter().all(|r| r.pid != 0x200));
     }
 
     #[test]
