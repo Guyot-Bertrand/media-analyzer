@@ -1,0 +1,869 @@
+//! Oracles sur le corpus (Tâche 13, TS.ORACLE.01) : chaque défaut injecté est trouvé à sa
+//! position, sans occurrence absente du manifeste ; aucune occurrence sur les TS propres, sauf
+//! écart consigné (`[[file.tr_gap]]`) ; contre-vérification `TSDuck` sur tout le corpus non `big`
+//! pour 1.4, 2.1, 2.3a, 2.3b, 2.4, 2.5 et les débits, tout écart étant consigné avec sa
+//! justification (`[[file.tsduck_gap]]`).
+//!
+//! L'analyse est celle de l'ouverture d'un fichier par `ma-open` (`TransportAnalysis` avec les
+//! options par défaut de `Registry::mvp()` : deux greffons lancés avec l'indexation) ; `ma-open`
+//! dépendant de cette crate, la séquence de `TsReader` est reprise ici (`prepare`, indexation
+//! observée, `attach`).
+
+// Positions, tailles et compteurs de tests : bornés par construction.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ma_core::{Family, Indicator, IndicatorState, Param, Severity};
+use ma_store::{
+    BitrateStats, MessageFilter, PageFrom, RunKind, RunStatus, Store, StoreOptions, StoredMessage,
+    TrStateRow, Workspace,
+};
+use ma_testkit::{
+    CorpusEntry, Expected, Gap, TsduckPcr, all, corpus_file, manifest, tsduck_continuity,
+    tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_stats,
+};
+use ma_tr101290::{AnalysisOptions, TransportAnalysis};
+use ma_ts::{FrameLookup, PacketFormat, TsFile, probe};
+
+/// Borne des attentes de fin (jamais atteinte sur une machine saine).
+const IDLE: Duration = Duration::from_secs(300);
+/// Ticks de 27 MHz par milliseconde.
+const MS: i64 = 27_000;
+/// Seuils de la norme (valeurs par défaut de `TrConfig`) : 2.3a 40 ms, 2.3b 100 ms, 2.4 500 ns,
+/// 2.5 700 ms.
+const PCR_REPETITION: i64 = 40 * MS;
+const PCR_DISCONTINUITY: i64 = 100 * MS;
+const PCR_ACCURACY_NS: u32 = 500;
+const PTS_REPETITION: i64 = 700 * MS;
+/// Bouclage du PCR (33 bits de base × 300).
+const PCR_WRAP: i64 = (1 << 33) * 300;
+
+// ------------------------------------------------------------------ analyse d'un fichier
+
+/// Résultats de l'analyse d'ouverture d'un fichier du corpus.
+struct Analysis {
+    /// Occurrences (messages TR 101 290 hors informations) de l'analyse TR courante.
+    occurrences: Vec<StoredMessage>,
+    /// Informations (gravité `Info`).
+    infos: Vec<StoredMessage>,
+    states: Vec<TrStateRow>,
+    rates: BitrateStats,
+    ta: Arc<TransportAnalysis>,
+    file: TsFile,
+    format: PacketFormat,
+}
+
+fn temp_store() -> Arc<Store> {
+    Arc::new(Workspace::temporary().unwrap())
+        .create_store(StoreOptions::default())
+        .unwrap()
+}
+
+/// Ouvre `name` comme `ma-open` (analyses d'ouverture par défaut) et relève les résultats.
+fn analyze(name: &str) -> Analysis {
+    let path = corpus_file(name);
+    let (src, format, start) = probe(&path).unwrap();
+    let len = std::fs::metadata(&path).unwrap().len();
+    let store = temp_store();
+    let (ta, observers) = TransportAnalysis::prepare(
+        Arc::clone(&store),
+        format,
+        start,
+        len,
+        AnalysisOptions::default(),
+    )
+    .unwrap();
+    let mut file = TsFile::start_observed(src, format, start, Arc::clone(&store), observers);
+    ta.attach(Arc::clone(file.index()), file.reader());
+    file.join().unwrap();
+    assert!(ta.wait_idle(IDLE), "{name} : analyses non terminées");
+    for kind in [RunKind::Tr, RunKind::Bitrate] {
+        let info = ta.run(kind).unwrap().expect("analyse attendue");
+        assert_eq!(info.status, RunStatus::Complete, "{name} : {kind:?}");
+    }
+    let run = ta.run(RunKind::Tr).unwrap().unwrap().run;
+    let (infos, occurrences) = tr_messages(&store, run)
+        .into_iter()
+        .partition(|m| m.severity == Severity::Info);
+    Analysis {
+        occurrences,
+        infos,
+        states: ta.states().unwrap(),
+        rates: ta.bitrate_stats(Duration::from_secs(1)).unwrap(),
+        ta,
+        file,
+        format,
+    }
+}
+
+fn tr_messages(store: &Store, run: ma_store::RunId) -> Vec<StoredMessage> {
+    let f = MessageFilter {
+        families: vec![Family::Tr101290],
+        ..MessageFilter::default()
+    };
+    let mut out = Vec::new();
+    let mut from = PageFrom::Start;
+    loop {
+        let page = store.messages(&f, from, 1_000).unwrap();
+        let Some(last) = page.last() else { break };
+        from = PageFrom::After(last.seq);
+        out.extend(page.into_iter().filter(|m| m.run == run));
+    }
+    out
+}
+
+/// Code de l'indicateur d'une occurrence, d'après son identifiant.
+fn code_of(id: &str) -> &'static str {
+    match id {
+        "tr-sync-loss" => "1.1",
+        "tr-sync-byte" | "tr-sync-offgrid" => "1.2",
+        "tr-pat-interval" | "tr-pat-table-id" | "tr-pat-scrambled" => "1.3",
+        "tr-cc-error" | "tr-cc-duplicate" => "1.4",
+        "tr-pmt-interval" | "tr-pmt-scrambled" => "1.5",
+        "tr-pid-missing" => "1.6",
+        "tr-transport-error" => "2.1",
+        "tr-crc" => "2.2",
+        "tr-pcr-repetition" => "2.3a",
+        "tr-pcr-discontinuity" => "2.3b",
+        "tr-pcr-accuracy" => "2.4",
+        "tr-pts-repetition" | "tr-pts-absent" => "2.5",
+        "tr-cat-missing" | "tr-cat-table-id" => "2.6",
+        other => panic!("occurrence d'identifiant inconnu : {other}"),
+    }
+}
+
+fn uint(m: &StoredMessage, name: &str) -> Option<u64> {
+    m.params
+        .iter()
+        .find(|(k, _)| k == name)
+        .and_then(|(_, v)| match v {
+            Param::UInt(x) => Some(*x),
+            _ => None,
+        })
+}
+
+/// Occurrence ramenée aux champs d'un attendu du manifeste.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Occ {
+    ind: &'static str,
+    pid: Option<u16>,
+    packet: u64,
+    since: Option<u64>,
+    cause: Option<(String, u64)>,
+}
+
+impl std::fmt::Display for Occ {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} paquet {}", self.ind, self.packet)?;
+        if let Some(p) = self.pid {
+            write!(f, " PID {p:#06x}")?;
+        }
+        if let Some(s) = self.since {
+            write!(f, " depuis {s}")?;
+        }
+        if let Some((c, p)) = &self.cause {
+            write!(f, " cause {c}@{p}")?;
+        }
+        Ok(())
+    }
+}
+
+fn occ(m: &StoredMessage) -> Occ {
+    Occ {
+        ind: code_of(&m.id),
+        pid: m.pid,
+        packet: m.packet.expect("occurrence sans numéro de paquet"),
+        since: uint(m, "since_packet"),
+        cause: m.cause.map(|c| (c.indicator.code().to_owned(), c.packet)),
+    }
+}
+
+fn expected(x: &Expected) -> Occ {
+    let ind = Indicator::from_code(&x.ind)
+        .unwrap_or_else(|| panic!("indicateur inconnu au manifeste : {}", x.ind))
+        .code();
+    Occ {
+        ind,
+        pid: x.pid,
+        packet: x.packet,
+        since: x.since,
+        cause: x.cause_parts().map(|(c, p)| (c.to_owned(), p)),
+    }
+}
+
+/// Un attendu et une occurrence se correspondent : même code, même PID, même paquet (±2 pour un
+/// indicateur à intervalle, D6 : le premier paquet hors seuil dépend de l'arrondi du débit
+/// estimé), même `since_packet` et même cause.
+fn matches(want: &Occ, got: &Occ) -> bool {
+    let near = if want.since.is_some() {
+        want.packet.abs_diff(got.packet) <= 2
+    } else {
+        want.packet == got.packet
+    };
+    want.ind == got.ind
+        && want.pid == got.pid
+        && near
+        && want.since == got.since
+        && want.cause == got.cause
+}
+
+/// Écarts entre attendus et occurrences : (manquants, en trop), appariés un à un.
+fn diff(want: &[Occ], got: &[Occ]) -> (Vec<Occ>, Vec<Occ>) {
+    let mut extra: Vec<Occ> = got.to_vec();
+    let mut missing = Vec::new();
+    for w in want {
+        match extra.iter().position(|g| matches(w, g)) {
+            Some(k) => {
+                extra.remove(k);
+            }
+            None => missing.push(w.clone()),
+        }
+    }
+    (missing, extra)
+}
+
+/// Le gap couvre l'occurrence (indicateur `ind`, PID, paquet) : « * » vaut tout indicateur ; un
+/// PID ou un paquet absent vaut tous.
+fn covers(g: &Gap, ind: &str, pid: Option<u16>, packet: Option<u64>) -> bool {
+    (g.ind == "*" || g.ind == ind)
+        && g.pid.is_none_or(|p| pid == Some(p))
+        && g.packet.is_none_or(|p| packet == Some(p))
+}
+
+/// Écart consigné « fichier entier » (`ind = "*"`, sans PID ni paquet) : `TSDuck` ne lit pas ce
+/// fichier jusqu'au bout, aucune contre-vérification n'est possible.
+fn whole_file_gap(e: &CorpusEntry) -> Option<&Gap> {
+    e.tsduck_gaps()
+        .iter()
+        .find(|g| g.ind == "*" && g.pid.is_none() && g.packet.is_none())
+}
+
+// ------------------------------------------------------------------ sélection du corpus
+
+/// TS du corpus (hors ES bruts et fichiers `big`).
+fn ts_corpus() -> Vec<&'static CorpusEntry> {
+    all()
+        .iter()
+        .filter(|e| !e.big && Path::new(&e.file).extension().is_some_and(|x| x == "ts"))
+        .collect()
+}
+
+/// TS dans le périmètre de TR 101 290 (hors TTS, dont tous les indicateurs sont « non
+/// évaluables » par construction).
+fn tr_corpus() -> Vec<&'static CorpusEntry> {
+    ts_corpus()
+        .into_iter()
+        .filter(|e| !e.has("packet_tts"))
+        .collect()
+}
+
+/// Fichier lu par `TSDuck` : le fichier du corpus, ou sa copie en paquets de 188 octets pour les
+/// paquets de 208 octets (`TSDuck` 3.45 ne les lit pas ; les numéros de paquet sont conservés).
+struct TsduckInput {
+    path: PathBuf,
+    temp: bool,
+}
+
+impl TsduckInput {
+    fn new(name: &str) -> TsduckInput {
+        let path = corpus_file(name);
+        let (_, format, start) = probe(&path).unwrap();
+        if format != PacketFormat::Ts208 {
+            return TsduckInput { path, temp: false };
+        }
+        let data = std::fs::read(&path).unwrap();
+        let out: Vec<u8> = data[start as usize..]
+            .chunks_exact(format.size())
+            .flat_map(|c| c[..188].iter().copied())
+            .collect();
+        let dst = std::env::temp_dir().join(format!(
+            "ma-oracle-188-{name}-{}-{:?}.ts",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&dst, out).unwrap();
+        TsduckInput {
+            path: dst,
+            temp: true,
+        }
+    }
+}
+
+impl Drop for TsduckInput {
+    fn drop(&mut self) {
+        if self.temp {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Comparaison d'un indicateur à `TSDuck` sur le corpus : pour chaque fichier, l'ensemble de
+/// l'analyseur et celui de `TSDuck` (clés (PID, paquet)) ; tout écart non couvert par un
+/// `[[file.tsduck_gap]]` de l'indicateur est rapporté. Un gap qui ne couvre aucun écart est
+/// rapporté aussi : le manifeste reste exact.
+fn compare_to_tsduck(
+    ind: &str,
+    files: &[&'static CorpusEntry],
+    sets: impl Fn(&CorpusEntry, &Path) -> (BTreeSet<(u16, u64)>, BTreeSet<(u16, u64)>),
+) {
+    let report = tsduck_report(ind, files, sets);
+    assert!(report.is_empty(), "{report}");
+}
+
+/// Rapport de [`compare_to_tsduck`] (vide : accord).
+fn tsduck_report(
+    ind: &str,
+    files: &[&'static CorpusEntry],
+    sets: impl Fn(&CorpusEntry, &Path) -> (BTreeSet<(u16, u64)>, BTreeSet<(u16, u64)>),
+) -> String {
+    let mut report = String::new();
+    let mut compared = 0;
+    for e in files {
+        if let Some(g) = whole_file_gap(e) {
+            eprintln!(
+                "{} : contre-vérification TSDuck non faite ({})",
+                e.name, g.reason
+            );
+            continue;
+        }
+        let input = TsduckInput::new(&e.name);
+        let (ours, theirs) = sets(e, &input.path);
+        compared += 1;
+        let gaps: Vec<&Gap> = e
+            .tsduck_gaps()
+            .iter()
+            .filter(|g| g.ind == ind || g.ind == "*")
+            .collect();
+        let mut used = vec![false; gaps.len()];
+        for (side, set, other) in [
+            ("analyseur seul", &ours, &theirs),
+            ("TSDuck seul", &theirs, &ours),
+        ] {
+            for &(pid, packet) in set.difference(other) {
+                match gaps
+                    .iter()
+                    .position(|g| covers(g, ind, Some(pid), Some(packet)))
+                {
+                    Some(k) => used[k] = true,
+                    None => {
+                        let _ = writeln!(
+                            report,
+                            "{} : {ind} PID {pid:#06x} paquet {packet} : {side}",
+                            e.name
+                        );
+                    }
+                }
+            }
+        }
+        for (g, u) in gaps.iter().zip(&used) {
+            if !u {
+                let _ = writeln!(report, "{} : gap {ind} sans écart : {g:?}", e.name);
+            }
+        }
+    }
+    assert!(compared > 0, "{ind} : aucun fichier comparé");
+    if report.is_empty() {
+        report
+    } else {
+        format!("{ind} face à TSDuck :\n{report}")
+    }
+}
+
+/// Occurrences de l'indicateur `code` : (PID, paquet).
+fn occ_keys(a: &Analysis, code: &str) -> BTreeSet<(u16, u64)> {
+    a.occurrences
+        .iter()
+        .map(occ)
+        .filter(|o| o.ind == code)
+        .map(|o| (o.pid.expect("occurrence sans PID"), o.packet))
+        .collect()
+}
+
+/// Occurrences à intervalle de `code` : (PID, `since_packet`).
+fn since_keys(a: &Analysis, code: &str) -> BTreeSet<(u16, u64)> {
+    a.occurrences
+        .iter()
+        .map(occ)
+        .filter(|o| o.ind == code)
+        .map(|o| {
+            (
+                o.pid.expect("occurrence sans PID"),
+                o.since.expect("occurrence sans since_packet"),
+            )
+        })
+        .collect()
+}
+
+/// Base de temps reconstruite depuis les PCR de `pcrextract`, indépendamment de l'horloge de
+/// l'analyseur : l'instant d'un octet est celui que lui donnent les PCR (ISO/IEC 13818-1
+/// §2.4.2.2 : valeur du PCR au paquet qui le porte, interpolation linéaire entre deux PCR) sur le
+/// PID de référence (le premier qui porte un PCR, comme l'horloge d'arrivée). Un intervalle
+/// invalide de ce PID (ΔPCR ≤ 0 ou > 100 ms : saut, recul) compte au débit médian des intervalles
+/// valides, comme dans l'analyseur : un PCR faux ne déplace pas la base de temps.
+///
+/// `start` : premier paquet doté d'une arrivée dans l'analyseur (deux intervalles valides du PID
+/// de référence, plan M3 « Horloge d'arrivée ») ; avant lui, aucun indicateur à intervalle n'est
+/// évaluable (Review Focus 1), et un compteur armé avant lui part de lui.
+struct TimeBase {
+    /// (paquet, instant en ticks) des PCR du PID de référence.
+    points: Vec<(u64, f64)>,
+    /// Ticks par paquet (médiane des intervalles valides) : extrapolation et intervalles invalides.
+    tpp: f64,
+    start: u64,
+}
+
+impl TimeBase {
+    fn new(rows: &[TsduckPcr]) -> TimeBase {
+        let pcrs: Vec<(u16, u64, i64)> = rows
+            .iter()
+            .filter_map(|r| r.pcr.map(|v| (r.pid, r.packet, v as i64)))
+            .collect();
+        // Débit médian (ticks par paquet) des intervalles valides de tous les PID.
+        let mut last: BTreeMap<u16, (u64, i64)> = BTreeMap::new();
+        let mut rates: Vec<f64> = Vec::new();
+        for &(pid, packet, v) in &pcrs {
+            if let Some((p0, v0)) = last.insert(pid, (packet, v)) {
+                let d = wrapped(v - v0, PCR_WRAP);
+                if d > 0 && d <= PCR_DISCONTINUITY && packet > p0 {
+                    rates.push(d as f64 / (packet - p0) as f64);
+                }
+            }
+        }
+        assert!(
+            !rates.is_empty(),
+            "pcrextract : aucun intervalle de PCR valide"
+        );
+        rates.sort_by(f64::total_cmp);
+        let tpp = rates[rates.len() / 2];
+        let reference = pcrs.first().expect("pcrextract : aucun PCR").0;
+        let mut points: Vec<(u64, f64)> = Vec::new();
+        let mut prev: Option<(u64, i64)> = None;
+        for &(pid, packet, v) in pcrs.iter().filter(|x| x.0 == reference) {
+            let t = match (prev, points.last()) {
+                (Some((p0, v0)), Some(&(_, t0))) => {
+                    let d = wrapped(v - v0, PCR_WRAP);
+                    if d > 0 && d <= PCR_DISCONTINUITY && packet > p0 {
+                        t0 + d as f64
+                    } else {
+                        t0 + (packet - p0) as f64 * tpp
+                    }
+                }
+                _ => 0.0,
+            };
+            debug_assert_eq!(pid, reference);
+            points.push((packet, t));
+            prev = Some((packet, v));
+        }
+        // Début de l'arrivée de l'analyseur : son horloge nourrie des mêmes PCR.
+        let mut clock = ma_ts::ArrivalClock::new();
+        let start = pcrs
+            .iter()
+            .find_map(|&(pid, packet, v)| {
+                let v = v as u64;
+                let pcr = ma_core::Pcr {
+                    base: v / 300,
+                    ext: (v % 300) as u16,
+                };
+                clock.see(pid, packet * 188, pcr, false);
+                clock.arrival(packet * 188).map(|_| packet)
+            })
+            .unwrap_or(u64::MAX);
+        TimeBase { points, tpp, start }
+    }
+
+    /// Instant du paquet `p` (ticks).
+    fn at(&self, p: u64) -> f64 {
+        let k = self.points.partition_point(|x| x.0 <= p);
+        if k == 0 {
+            let (p0, t0) = self.points[0];
+            return t0 - (p0 - p) as f64 * self.tpp;
+        }
+        let (p0, t0) = self.points[k - 1];
+        match self.points.get(k) {
+            Some(&(p1, t1)) => t0 + (t1 - t0) * (p - p0) as f64 / (p1 - p0) as f64,
+            None => t0 + (p - p0) as f64 * self.tpp,
+        }
+    }
+
+    /// Événements d'intervalle recalculés : (PID, paquet du dernier événement) que ne suit aucun
+    /// autre événement du PID (ni la fin du fichier, `last` = dernier paquet) avant plus de
+    /// `limit` ticks. Un compteur armé avant `start` part de `start` ; rien n'est jugé avant.
+    fn late(
+        &self,
+        events: &BTreeMap<u16, Vec<(u64, i64)>>,
+        limit: i64,
+        last: u64,
+    ) -> BTreeSet<(u16, u64)> {
+        let mut out = BTreeSet::new();
+        for (&pid, list) in events {
+            let nexts = list.iter().skip(1).map(|x| x.0).chain([last]);
+            for (&(p0, _), p1) in list.iter().zip(nexts) {
+                if p1 < self.start {
+                    continue;
+                }
+                let from = self.at(p0.max(self.start));
+                if self.at(p1) - from > limit as f64 {
+                    out.insert((pid, p0));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Paquets (dans l'ordre) portant un PCR, ou un PTS, de chaque PID.
+fn by_pid(rows: &[TsduckPcr], pts: bool) -> BTreeMap<u16, Vec<(u64, i64)>> {
+    let mut m: BTreeMap<u16, Vec<(u64, i64)>> = BTreeMap::new();
+    for r in rows {
+        let v = if pts { r.pts } else { r.pcr };
+        if let Some(v) = v {
+            m.entry(r.pid).or_default().push((r.packet, v as i64));
+        }
+    }
+    m
+}
+
+/// Écart signé ramené au plus court sur un compteur qui boucle à `wrap`.
+fn wrapped(d: i64, wrap: i64) -> i64 {
+    if d > wrap / 2 {
+        d - wrap
+    } else if d < -wrap / 2 {
+        d + wrap
+    } else {
+        d
+    }
+}
+
+fn packets_of(a: &Analysis) -> u64 {
+    a.file.reader().len() / a.format.size() as u64
+}
+
+// ------------------------------------------------------------------ attendus du manifeste
+
+/// TS.ORACLE.01 : sur chaque fichier à défauts injectés, les occurrences sont exactement les
+/// attendus du manifeste (aucun manquant, aucun en trop), causes comprises.
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn injected_defects_are_found_at_their_positions() {
+    let files: Vec<_> = all().iter().filter(|e| e.has("tr_injected")).collect();
+    assert_eq!(files.len(), 9);
+    let mut report = String::new();
+    for e in files {
+        assert!(!e.expect().is_empty(), "{} : aucun attendu", e.name);
+        let a = analyze(&e.name);
+        let got: Vec<Occ> = a.occurrences.iter().map(occ).collect();
+        let want: Vec<Occ> = e.expect().iter().map(expected).collect();
+        let (missing, extra) = diff(&want, &got);
+        for m in &missing {
+            let _ = writeln!(report, "{} : manquant : {m}", e.name);
+        }
+        for x in &extra {
+            let _ = writeln!(report, "{} : en trop : {x}", e.name);
+        }
+    }
+    assert!(report.is_empty(), "écarts au manifeste :\n{report}");
+}
+
+/// TS.ORACLE.01 : aucune occurrence sur les TS propres du corpus (hors `tr_injected`, `big` et
+/// TTS), sauf `[[file.tr_gap]]` ; 2.4 « correct » sur `ts_ref` et `ts_tr` (CBR), « non
+/// évaluable » sur `h264_720p_closed` (débit variable).
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn clean_corpus_has_no_occurrence() {
+    let files: Vec<_> = tr_corpus()
+        .into_iter()
+        .filter(|e| !e.has("tr_injected"))
+        .collect();
+    assert!(files.len() >= 20, "{}", files.len());
+    let mut report = String::new();
+    for e in &files {
+        let a = analyze(&e.name);
+        let mut used = vec![false; e.tr_gaps().len()];
+        for o in a.occurrences.iter().map(occ) {
+            match e
+                .tr_gaps()
+                .iter()
+                .position(|g| covers(g, o.ind, o.pid, Some(o.packet)))
+            {
+                Some(k) => used[k] = true,
+                None => {
+                    let _ = writeln!(report, "{} : {o}", e.name);
+                }
+            }
+        }
+        // Un écart consigné qui ne couvre plus aucune occurrence est périmé.
+        for (g, u) in e.tr_gaps().iter().zip(&used) {
+            if !u {
+                let _ = writeln!(report, "{} : tr_gap sans occurrence : {g:?}", e.name);
+            }
+        }
+        let accuracy: Vec<IndicatorState> = a
+            .states
+            .iter()
+            .filter(|s| s.indicator == Indicator::PcrAccuracy)
+            .map(|s| s.state)
+            .collect();
+        let want = match e.name.as_str() {
+            "ts_ref" | "ts_tr" => Some(IndicatorState::Correct),
+            "h264_720p_closed" => Some(IndicatorState::NotEvaluable),
+            _ => None,
+        };
+        if let Some(w) = want {
+            assert!(
+                !accuracy.is_empty() && accuracy.iter().all(|&s| s == w),
+                "{} : 2.4 {accuracy:?} au lieu de {w:?}",
+                e.name
+            );
+        }
+    }
+    assert!(
+        report.is_empty(),
+        "occurrences sur le corpus propre :\n{report}"
+    );
+}
+
+// ------------------------------------------------------------------ contre-vérification TSDuck
+
+/// 1.4 ⇔ `tsp -P continuity` (même paquet, même PID).
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn continuity_matches_tsduck() {
+    compare_to_tsduck("1.4", &tr_corpus(), |e, path| {
+        let a = analyze(&e.name);
+        let theirs = tsduck_continuity(path)
+            .into_iter()
+            .map(|t| (t.pid, t.packet))
+            .collect();
+        (occ_keys(&a, "1.4"), theirs)
+    });
+}
+
+/// 2.1 ⇔ paquets invalides par PID de `tsduck_pid_stats` (TEI ; `filter --valid` compte aussi
+/// les octets de synchro faux). Clés (PID, nombre).
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn tei_matches_tsanalyze() {
+    compare_to_tsduck("2.1", &tr_corpus(), |e, path| {
+        let a = analyze(&e.name);
+        let mut ours: BTreeMap<u16, u64> = BTreeMap::new();
+        for (pid, _) in occ_keys(&a, "2.1") {
+            *ours.entry(pid).or_default() += 1;
+        }
+        let theirs = tsduck_pid_stats(path)
+            .into_iter()
+            .filter(|s| s.2 > 0)
+            .map(|s| (s.0, s.2))
+            .collect();
+        (ours.into_iter().collect(), theirs)
+    });
+}
+
+/// 2.3a et 2.3b ⇔ PCR de `pcrextract` : 2.3a pour chaque PCR suivi d'aucun autre du PID pendant
+/// plus de 40 ms d'arrivée (clés (PID, `since_packet`)) ; 2.3b pour chaque PCR à moins de 0 ou à
+/// plus de 100 ms du précédent du PID (clés (PID, paquet)).
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn pcr_intervals_match_pcrextract() {
+    let files = tr_corpus();
+    let repetition = tsduck_report("2.3a", &files, |e, path| {
+        let a = analyze(&e.name);
+        let rows = tsduck_pcrextract(path);
+        let theirs =
+            TimeBase::new(&rows).late(&by_pid(&rows, false), PCR_REPETITION, packets_of(&a) - 1);
+        (since_keys(&a, "2.3a"), theirs)
+    });
+    let discontinuity = tsduck_report("2.3b", &files, |e, path| {
+        let a = analyze(&e.name);
+        let mut theirs = BTreeSet::new();
+        for (pid, list) in by_pid(&tsduck_pcrextract(path), false) {
+            for w in list.windows(2) {
+                let d = wrapped(w[1].1 - w[0].1, PCR_WRAP);
+                if !(0..=PCR_DISCONTINUITY).contains(&d) {
+                    theirs.insert((pid, w[1].0));
+                }
+            }
+        }
+        (occ_keys(&a, "2.3b"), theirs)
+    });
+    assert!(
+        repetition.is_empty() && discontinuity.is_empty(),
+        "{repetition}{discontinuity}"
+    );
+}
+
+/// 2.4 ⇔ `pcrverify` à 500 ns, sur les fichiers CBR (`muxrate`) seulement.
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn pcr_accuracy_matches_pcrverify() {
+    let files: Vec<_> = tr_corpus()
+        .into_iter()
+        .filter(|e| e.muxrate().is_some())
+        .collect();
+    assert!(files.len() >= 10, "{}", files.len());
+    compare_to_tsduck("2.4", &files, |e, path| {
+        let a = analyze(&e.name);
+        let theirs = tsduck_pcrverify(path, PCR_ACCURACY_NS)
+            .into_iter()
+            .map(|t| (t.pid, t.packet))
+            .collect();
+        (occ_keys(&a, "2.4"), theirs)
+    });
+}
+
+/// 2.5 ⇔ PTS de `pcrextract` : chaque PTS suivi d'aucun autre du PID pendant plus de 700 ms
+/// d'arrivée (clés (PID, `since_packet`)).
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn pts_intervals_match_pcrextract() {
+    compare_to_tsduck("2.5", &tr_corpus(), |e, path| {
+        let a = analyze(&e.name);
+        let rows = tsduck_pcrextract(path);
+        let theirs =
+            TimeBase::new(&rows).late(&by_pid(&rows, true), PTS_REPETITION, packets_of(&a) - 1);
+        (since_keys(&a, "2.5"), theirs)
+    });
+}
+
+/// Écart toléré face à `tsanalyze` : 1 %, ou 2 kb/s (PID de tables, très lents).
+fn close_to_tsduck(got: f64, want: u64) -> bool {
+    let d = (got - want as f64).abs();
+    d * 100.0 <= want as f64 || d <= 2_000.0
+}
+
+/// Débits ⇔ `tsanalyze` : mêmes PID, débit moyen de chaque PID à 1 % (ou 2 kb/s). Clés (PID,
+/// débit en kb/s arrondi) quand l'écart dépasse la tolérance.
+#[ma_trace::covers("TS.ORACLE.01")]
+#[test]
+fn bitrates_match_tsanalyze() {
+    compare_to_tsduck("débit", &ts_corpus(), |e, path| {
+        let a = analyze(&e.name);
+        let oracle = tsduck_pid_stats(path);
+        let (mut ours, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+        for p in &a.rates.pids {
+            let want = oracle.iter().find(|o| o.0 == p.pid).map(|o| o.1);
+            let got = p.mean_bps.unwrap_or(f64::NAN);
+            if want.is_none_or(|w| !close_to_tsduck(got, w)) {
+                ours.insert((p.pid, (got / 1000.0).round() as u64));
+            }
+        }
+        for o in &oracle {
+            // PID déclaré sans paquet : tsanalyze le liste à 0 b/s, l'analyseur ne le liste pas.
+            let got = match a.rates.pids.iter().find(|p| p.pid == o.0) {
+                Some(p) => p.mean_bps,
+                None => Some(0.0),
+            };
+            if got.is_none_or(|g| !close_to_tsduck(g, o.1)) {
+                theirs.insert((o.0, (o.1 as f64 / 1000.0).round() as u64));
+            }
+        }
+        (ours, theirs)
+    });
+}
+
+// ------------------------------------------------------------------ critères sur fichier réel
+
+/// TS.TR1.SYNC.01 sur `tr_sync` : 3 octets de synchro faux à partir du paquet 1 000 ⇒ 1.1 au
+/// paquet 1 002, retour à la normale après 5 paquets corrects (1 007) ; 2 octets faux à partir
+/// de 20 000 ⇒ deux 1.2 et aucun 1.1.
+#[ma_trace::covers("TS.TR1.SYNC.01")]
+#[test]
+fn corpus_sync_loss_at_1002() {
+    let a = analyze("tr_sync");
+    let at = |ind: &str| -> Vec<u64> {
+        a.occurrences
+            .iter()
+            .map(occ)
+            .filter(|o| o.ind == ind)
+            .map(|o| o.packet)
+            .collect()
+    };
+    assert_eq!(at("1.1"), vec![1_002]);
+    let byte = at("1.2");
+    assert!(byte.contains(&20_000) && byte.contains(&20_001), "{byte:?}");
+    let regained: Vec<_> = a
+        .infos
+        .iter()
+        .filter(|m| m.id == "tr-sync-regained")
+        .map(|m| m.packet)
+        .collect();
+    assert_eq!(regained, vec![Some(1_007)]);
+    let sync_loss = a
+        .states
+        .iter()
+        .find(|s| s.indicator == Indicator::SyncLoss)
+        .unwrap();
+    assert_eq!(sync_loss.state, IndicatorState::Error);
+}
+
+/// TS.TR1.CC.01 sur `tr_cc` : le paquet retiré de 0x101 donne un 1.4 « attendu n+1, reçu n+2 »
+/// au paquet suivant (5 403), n étant le compteur du dernier paquet reçu ; un doublon simple ne
+/// donne rien, un doublon double un 1.4 ; le saut annoncé par `discontinuity_indicator` rien.
+#[ma_trace::covers("TS.TR1.CC.01")]
+#[test]
+fn corpus_cc_loss_reports_expected_and_got() {
+    let a = analyze("tr_cc");
+    let data = std::fs::read(corpus_file("tr_cc")).unwrap();
+    let pkt = |i: u64| &data[i as usize * 188..(i as usize + 1) * 188];
+    let pid = |i: u64| u16::from_be_bytes([pkt(i)[1] & 0x1F, pkt(i)[2]]);
+    // Dernier paquet de 0x101 reçu avant 5 403.
+    let prev = (0..5_403u64).rev().find(|&i| pid(i) == 0x101).unwrap();
+    let n = u64::from(pkt(prev)[3] & 0x0F);
+    let m = a
+        .occurrences
+        .iter()
+        .find(|m| m.pid == Some(0x101) && m.packet == Some(5_403))
+        .expect("1.4 au paquet 5 403");
+    assert_eq!(m.id, "tr-cc-error");
+    assert_eq!(uint(m, "expected"), Some((n + 1) & 0x0F));
+    assert_eq!(uint(m, "got"), Some((n + 2) & 0x0F));
+    let cc: BTreeSet<u64> = occ_keys(&a, "1.4").into_iter().map(|k| k.1).collect();
+    // Doublon simple (copie en 10 732) : rien ; doublon double : la 3e occurrence (16 060).
+    assert!(!cc.iter().any(|p| (10_728..=10_732).contains(p)), "{cc:?}");
+    let dup = a
+        .occurrences
+        .iter()
+        .find(|m| m.packet == Some(16_060))
+        .expect("1.4 au paquet 16 060");
+    assert_eq!(dup.id, "tr-cc-duplicate");
+    // Saut de 5 annoncé sur 26 682 : rien sur 0x101 jusqu'à 31 922 (0x100).
+    assert!(!cc.iter().any(|p| (21_379..31_922).contains(p)), "{cc:?}");
+}
+
+/// Critères reformulés de TS.TR.VIEW.01, NAV.ERR.01 et RPT.NAV.01, côté moteur : le premier 1.4
+/// du résumé de `tr_cc` mène à son image (`frame_at` du programme 1 à son offset, sur l'index
+/// complet) et se trouve au premier attendu 1.4 du manifeste.
+#[test]
+fn first_cc_error_of_tr_cc_leads_to_its_frame() {
+    let a = analyze("tr_cc");
+    let first =
+        a.ta.summary(&[])
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.indicator == Indicator::Continuity)
+            .map(|s| s.first)
+            .min_by_key(|f| f.packet)
+            .expect("1.4 au résumé");
+    let want = manifest("tr_cc")
+        .expect()
+        .iter()
+        .filter(|x| x.ind == "1.4")
+        .map(|x| x.packet)
+        .min()
+        .unwrap();
+    assert_eq!(first.packet, want);
+    let frame = match a.file.index().frame_at(1, first.offset, true).unwrap() {
+        FrameLookup::Frame(k) => Some(k),
+        other => panic!("pas d'image à l'offset {} : {other:?}", first.offset),
+    };
+    assert_eq!(first.decode_idx, frame);
+}

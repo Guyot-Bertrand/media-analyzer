@@ -1,6 +1,6 @@
 [package]
 name = "ma-fuzz"
-description = "Cibles cargo-fuzz des parseurs TS et ES (hors workspace, nightly)"
+description = "Cibles cargo-fuzz des parseurs TS et ES et de l'analyseur TR 101 290 (hors workspace, nightly)"
 edition = "2024"
 license = "GPL-3.0-or-later"
 version = "0.0.0"
@@ -15,7 +15,9 @@ ma-core = { path = "../crates/ma-core" }
 ma-es = { path = "../crates/ma-es" }
 ma-io = { path = "../crates/ma-io", features = ["testing"] }
 ma-store = { path = "../crates/ma-store" }
-ma-ts = { path = "../crates/ma-ts" }
+ma-tr101290 = { path = "../crates/ma-tr101290" }
+# `testutil` : multiplex synthétique de la cible `tr_analyzer`.
+ma-ts = { path = "../crates/ma-ts", features = ["testutil"] }
 
 # Hors du workspace racine (D5) : nightly et sanitizers.
 [workspace]
@@ -30,6 +32,13 @@ bench = false
 [[bin]]
 name = "ts_scan_events"
 path = "fuzz_targets/ts_scan_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tr_analyzer"
+path = "fuzz_targets/tr_analyzer.rs"
 test = false
 doc = false
 bench = false

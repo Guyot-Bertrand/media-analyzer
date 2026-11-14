@@ -89,8 +89,11 @@ const MEAN_BUCKETS_I64: i64 = MEAN_BUCKETS as i64;
 /// Largeur maximale d'un panier : 10 s (fenêtre de 10 min au plus). Borne le nombre de PCR
 /// retenus (6 000 par minute au plus) et donc les sommes, sans dépassement sur 128 bits.
 const MAX_BUCKET_TICKS: i64 = 270_000_000;
-/// Coordonnées de la droite de la minute bornées à ±2⁴⁰ (octets ou ticks) depuis son origine :
-/// au-delà, l'origine est déplacée (sommes exactes, sans dépassement sur 128 bits).
+/// Écart (octets ou ticks) d'un nouveau PCR à l'origine de la droite de la minute au-delà duquel
+/// l'origine est déplacée sur lui. Cela garde petites les coordonnées des PCR d'un flux régulier ;
+/// ce n'est pas une borne de celles des PCR déjà retenus (un PCR peut en être loin). Les sommes
+/// sont donc calculées en arithmétique vérifiée : une somme qui dépasserait 128 bits fait repartir
+/// la droite de ce PCR (report de T9, m5), sans panique.
 const MEAN_SPAN: i128 = 1 << 40;
 /// 2.4 : PCR évalués nécessaires, en dixièmes des PCR jugés.
 const EVALUATED_TENTHS: u64 = 9;
@@ -147,12 +150,15 @@ struct Sums {
 }
 
 impl Sums {
-    fn add(&mut self, x: i128, y: i128) {
-        self.n += 1;
-        self.sx += x;
-        self.sy += y;
-        self.sxx += x * x;
-        self.sxy += x * y;
+    /// Sommes avec le point (`x`, `y`) en plus ; `None` si l'une dépasse 128 bits.
+    fn with(&self, x: i128, y: i128) -> Option<Sums> {
+        Some(Sums {
+            n: self.n.checked_add(1)?,
+            sx: self.sx.checked_add(x)?,
+            sy: self.sy.checked_add(y)?,
+            sxx: self.sxx.checked_add(x.checked_mul(x)?)?,
+            sxy: self.sxy.checked_add(x.checked_mul(y)?)?,
+        })
     }
 
     fn sub(&mut self, o: &Sums) {
@@ -163,8 +169,9 @@ impl Sums {
         self.sxy -= o.sxy;
     }
 
-    /// Mêmes points, origine déplacée de (`cx`, `cy`) : exact.
-    fn shift(&mut self, cx: i128, cy: i128) {
+    /// Mêmes points, origine déplacée de (`cx`, `cy`) : exact ; `None` si une somme dépasse
+    /// 128 bits.
+    fn shifted(&self, cx: i128, cy: i128) -> Option<Sums> {
         let Sums {
             n,
             sx,
@@ -172,10 +179,19 @@ impl Sums {
             sxx,
             sxy,
         } = *self;
-        self.sxx = sxx - 2 * cx * sx + n * cx * cx;
-        self.sxy = sxy - cy * sx - cx * sy + n * cx * cy;
-        self.sx = sx - n * cx;
-        self.sy = sy - n * cy;
+        let ncx = n.checked_mul(cx)?;
+        Some(Sums {
+            n,
+            sxx: sxx
+                .checked_sub(cx.checked_mul(sx)?.checked_mul(2)?)?
+                .checked_add(ncx.checked_mul(cx)?)?,
+            sxy: sxy
+                .checked_sub(cy.checked_mul(sx)?)?
+                .checked_sub(cx.checked_mul(sy)?)?
+                .checked_add(ncx.checked_mul(cy)?)?,
+            sx: sx.checked_sub(ncx)?,
+            sy: sy.checked_sub(n.checked_mul(cy)?)?,
+        })
     }
 }
 
@@ -214,8 +230,14 @@ impl Line {
     #[allow(clippy::cast_precision_loss, reason = "écarts au centre, petits")]
     fn deviation(&self, x: i128, y: i128) -> f64 {
         let n = self.sums.n;
-        let cy = (n * y - self.sums.sy) as f64;
-        let cx = (n * x - self.sums.sx) as f64;
+        // Centré exact sur 128 bits, à défaut en flottant (jamais de panique).
+        let centred = |v: i128, s: i128| {
+            n.checked_mul(v)
+                .and_then(|nv| nv.checked_sub(s))
+                .map_or_else(|| n as f64 * v as f64 - s as f64, |c| c as f64)
+        };
+        let cy = centred(y, self.sums.sy);
+        let cx = centred(x, self.sums.sx);
         (cy - self.slope * cx) / n as f64
     }
 
@@ -269,12 +291,20 @@ impl MeanLine {
         if x.abs() > MEAN_SPAN || dy.abs() > MEAN_SPAN {
             // Origine déplacée sur ce PCR : sommes recalculées exactement.
             *steps += MEAN_BUCKETS as u64;
-            for b in &mut self.buckets {
-                b.sums.shift(x, dy);
+            let shifted: Option<Vec<Sums>> =
+                self.buckets.iter().map(|b| b.sums.shifted(x, dy)).collect();
+            match (shifted, self.total.shifted(x, dy)) {
+                (Some(buckets), Some(total)) => {
+                    for (b, s) in self.buckets.iter_mut().zip(buckets) {
+                        b.sums = s;
+                    }
+                    self.total = total;
+                    self.origin = Some((offset, y));
+                    (x, dy) = (0, 0);
+                }
+                // Sommes hors de 128 bits : la droite repart de ce PCR.
+                _ => return self.restart_at(offset, y, steps),
             }
-            self.total.shift(x, dy);
-            self.origin = Some((offset, y));
-            (x, dy) = (0, 0);
         }
         *steps += 1;
         if self
@@ -299,11 +329,24 @@ impl MeanLine {
             self.total.sub(&front.sums);
             self.buckets.pop_front();
         }
-        if let Some(b) = self.buckets.back_mut() {
-            b.sums.add(x, dy);
+        let bucket = self.buckets.back().and_then(|b| b.sums.with(x, dy));
+        match (bucket, self.total.with(x, dy)) {
+            (Some(b), Some(total)) => {
+                if let Some(back) = self.buckets.back_mut() {
+                    back.sums = b;
+                }
+                self.total = total;
+                (x, dy)
+            }
+            // Sommes hors de 128 bits : la droite repart de ce PCR.
+            _ => self.restart_at(offset, y, steps),
         }
-        self.total.add(x, dy);
-        (x, dy)
+    }
+
+    /// La droite repart du PCR (`offset`, `y`), qui devient son origine et son premier point.
+    fn restart_at(&mut self, offset: u64, y: i64, steps: &mut u64) -> (i128, i128) {
+        self.restart();
+        self.add(offset, y, steps)
     }
 
     /// Droite courante (au moins deux PCR retenus, offsets distincts).
@@ -313,11 +356,19 @@ impl MeanLine {
     )]
     fn line(&self) -> Option<Line> {
         let s = self.total;
-        let den = s.n * s.sxx - s.sx * s.sx;
-        if s.n < 2 || den <= 0 {
+        if s.n < 2 {
             return None;
         }
-        let num = s.n * s.sxy - s.sx * s.sy;
+        // Arithmétique vérifiée : hors de 128 bits, pas de droite (jamais de panique).
+        let den =
+            s.n.checked_mul(s.sxx)?
+                .checked_sub(s.sx.checked_mul(s.sx)?)?;
+        if den <= 0 {
+            return None;
+        }
+        let num =
+            s.n.checked_mul(s.sxy)?
+                .checked_sub(s.sx.checked_mul(s.sy)?)?;
         Some(Line {
             sums: s,
             slope: num as f64 / den as f64,
@@ -1770,5 +1821,32 @@ pub(crate) mod tests {
             state(&a, Indicator::PcrAccuracy, 0x1FF),
             Some(IndicatorState::Correct)
         );
+    }
+
+    /// Report de T9 (m5) : la droite de la minute reçoit des coordonnées extrêmes (offsets
+    /// espacés de 2⁴¹ et plus, PCR déroulés aux bornes de i64, reculs) ; avec les contrôles de
+    /// débordement (tests, fuzzing), aucune somme ne doit paniquer.
+    #[test]
+    fn mean_line_survives_extreme_coordinates() {
+        let mut steps = 0;
+        for width in [1, MAX_BUCKET_TICKS] {
+            let mut line = MeanLine::new(width);
+            let mut offset = 0u64;
+            for k in 0..400u64 {
+                let y = match k % 5 {
+                    0 => i64::MAX - k as i64,
+                    1 => i64::MIN + k as i64,
+                    2 => 0,
+                    3 => (k as i64) << 50,
+                    _ => -((k as i64) << 50),
+                };
+                offset = offset.wrapping_add(1 << (41 + k % 22));
+                let (x, dy) = line.add(offset, y, &mut steps);
+                if let Some(l) = line.line() {
+                    let _ = l.deviation(x, dy);
+                    let _ = l.bps();
+                }
+            }
+        }
     }
 }
