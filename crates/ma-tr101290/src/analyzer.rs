@@ -1128,10 +1128,35 @@ mod tests {
     }
 
     #[test]
+    fn declarers_cap_eviction_is_reported() {
+        use ma_ts::testutil::{pat, pmt, psi_packets};
+        // 33 programmes déclarent le flux 0x1000 ; la PMT du premier de la PAT arrive en dernier.
+        let programs: Vec<(u16, u16)> = (1..=33u16).map(|n| (n, 0x20 + n)).collect();
+        let mut p = psi_packets(0, &pat(1, 0, &programs), 0);
+        for n in (2..=33u16).chain([1]) {
+            let streams: [(u8, u16, &[u8]); 1] = [(0x0F, 0x1000, &[])];
+            p.extend(psi_packets(0x20 + n, &pmt(n, 0, 0x1000, &[], &streams), 0));
+        }
+        let (out, a) = run(&p, TrConfig::default());
+        let budget: Vec<_> = infos(&out)
+            .into_iter()
+            .filter(|m| m.id == "tr-pmt-budget")
+            .collect();
+        // La PMT du programme 33 (le dernier de la PAT) est évincée par celle du programme 1.
+        assert_eq!(budget.len(), 1, "{out:?}");
+        assert_eq!(param(budget[0], "program"), Some(Param::UInt(33)));
+        assert_eq!(budget[0].pid, Some(0x21));
+        assert_eq!(a.programs.program_of(0x1000), Some(1));
+        assert!(a.programs.program(33).is_none());
+        assert!(a.programs.program(32).is_some());
+    }
+
+    #[test]
     fn pmt_budget_refusal_is_reported_once() {
         use ma_ts::testutil::{pat_section, pmt, psi_packets};
-        // 330 programmes dont la PMT déclare 200 flux (201 déclarations) : le budget en garde
-        // 326, la PMT du programme 327 est la première refusée.
+        // 330 programmes dont la PMT déclare 200 flux (201 déclarations), communs par groupes de
+        // 32 programmes (le plafond par PID n'est pas dépassé) : le budget en garde 326, la PMT
+        // du programme 327 est la première refusée.
         let programs: Vec<(u16, u16)> = (1..=330u16).map(|n| (n, 0x20 + n)).collect();
         let mut p = Vec::new();
         let mut cc = 0u8;
@@ -1141,8 +1166,6 @@ mod tests {
             cc = cc.wrapping_add(u8::try_from(pk.len()).unwrap()) & 0x0F;
             p.extend(pk);
         }
-        let streams: Vec<(u8, u16, &[u8])> =
-            (0..200u16).map(|i| (0x0F, 0x1000 + i, &[][..])).collect();
         for _ in 0..2 {
             for &(n, pid) in &programs {
                 let first = if p.iter().any(|x| super::parse_header(x).pid == pid) {
@@ -1150,7 +1173,10 @@ mod tests {
                 } else {
                     0
                 };
-                p.extend(psi_packets(pid, &pmt(n, 0, 0x1000, &[], &streams), first));
+                let base = 0x1000 + (n - 1) / 32 * 200;
+                let streams: Vec<(u8, u16, &[u8])> =
+                    (0..200u16).map(|i| (0x0F, base + i, &[][..])).collect();
+                p.extend(psi_packets(pid, &pmt(n, 0, base, &[], &streams), first));
             }
         }
         let (out, a) = run(&p, TrConfig::default());

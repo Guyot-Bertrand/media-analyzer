@@ -15,15 +15,23 @@
 //! - une PMT modifiée ne revisite que les PID de son ancienne et de sa nouvelle version ;
 //! - les déclarations de flux sont indexées par numéro de programme, jamais par rang : un
 //!   programme qui change de rang (section réordonnée) ne touche aucune déclaration. « Le premier
-//!   programme de la PAT qui déclare le PID » est résolu à la lecture, en O(déclarants du PID ×
-//!   log), puis mis en cache jusqu'au prochain changement de la carte. Les déclarants d'un PID
-//!   sont bornés par le budget (au plus [`MAX_DECLARATIONS`] / 2 PMT gardées) ;
+//!   programme de la PAT qui déclare le PID » est résolu à la lecture parmi les déclarants gardés
+//!   du PID, puis mis en cache jusqu'au prochain changement de la carte ;
+//! - un PID garde au plus [`MAX_DECLARERS`] programmes déclarants (flux et PCR confondus) : une
+//!   lecture coûte O([`MAX_DECLARERS`] × log) au plus, cache périmé ou non, même si chaque paquet
+//!   est précédé d'un changement de la carte. Le budget global ne borne pas les déclarants d'un
+//!   PID : une PMT sans flux ne coûte qu'une déclaration, donc jusqu'à [`MAX_DECLARATIONS`] PMT
+//!   peuvent être gardées ;
 //! - les PMT de tous les programmes sont gardées, y compris celles qui partagent un PID de PMT
 //!   (ISO/IEC 13818-1 le permet), dans la limite de [`MAX_DECLARATIONS`] déclarations (flux et
-//!   PID de PCR) au total. Le budget suit l'ordre de la PAT : une PMT qui le ferait dépasser
-//!   évince les PMT des programmes placés après elle ; à défaut elle est refusée, et le premier
-//!   refus est signalé ([`Programs::take_budget_refusal`]). La PMT du programme de référence est
-//!   donc toujours acceptée.
+//!   PID de PCR) au total et du plafond par PID. Les deux limites suivent l'ordre de la PAT : une
+//!   PMT qui ferait dépasser le budget évince les PMT gardées des programmes placés après elle ;
+//!   une PMT qui ferait dépasser le plafond d'un PID évince la PMT gardée du dernier programme de
+//!   la PAT qui déclare ce PID, s'il est placé après elle. À défaut elle est refusée entière. Le
+//!   premier refus ou la première éviction est signalé, une fois
+//!   ([`Programs::take_budget_refusal`]). La PMT du programme de référence est donc toujours
+//!   acceptée. Une PMT acceptée coûte O(sa taille), plus O([`MAX_DECLARERS`] × log) par PID au
+//!   plafond et la taille des PMT qu'elle évince (payée par leur envoi) ;
 //! - les PID de PMT qui apparaissent ou disparaissent sont signalés un à un
 //!   ([`Programs::take_pmt_pid_changes`]) : l'analyseur ne revoit que ces assembleurs.
 
@@ -43,6 +51,11 @@ const NULL_PID: u16 = 0x1FFF;
 /// quelques centaines ; la borne tient la mémoire à quelques Mio.
 pub(crate) const MAX_DECLARATIONS: usize = 65_536;
 
+/// Programmes déclarants (flux ou PCR) gardés par PID, au plus : borne le coût d'une lecture de
+/// la carte (« premier programme de la PAT qui déclare le PID »), quel que soit l'état du cache.
+/// Un PID partagé par plus de programmes (PCR commun, flux d'un bouquet) est très rare.
+pub(crate) const MAX_DECLARERS: usize = 32;
+
 /// (rang dans la PAT, programme) : ordonne les programmes comme la PAT.
 type Key = (u32, u16);
 
@@ -60,6 +73,11 @@ impl ProgramInfo {
     /// Déclarations comptées dans le budget.
     fn cost(&self) -> usize {
         self.streams.len() + 1
+    }
+
+    /// PID déclarés : flux, puis PID de PCR.
+    fn pids(&self) -> impl Iterator<Item = u16> + '_ {
+        self.streams.iter().map(|s| s.0).chain(self.pcr_pid)
     }
 }
 
@@ -97,7 +115,8 @@ pub(crate) struct Programs {
     pmts: HashMap<u16, ProgramInfo>,
     /// Programmes dont la PMT est gardée, dans l'ordre de la PAT (éviction des derniers).
     kept: BTreeSet<Key>,
-    /// Premier programme dont la PMT a été refusée faute de budget, à signaler une fois.
+    /// Premier programme dont la PMT a été refusée ou évincée (budget ou plafond par PID), à
+    /// signaler une fois.
     refused: Option<u16>,
     refusal_reported: bool,
     /// Déclarations des PMT gardées (budget [`MAX_DECLARATIONS`]).
@@ -160,7 +179,8 @@ impl Programs {
 
     /// Programme du PID et genre du flux, résolus à la lecture : le premier programme de la PAT
     /// (rang effectif) qui déclare le PID comme flux, PCR ou PID de PMT, et le genre donné par le
-    /// premier qui le déclare comme flux. Mis en cache jusqu'au changement suivant de la carte.
+    /// premier qui le déclare comme flux. Mis en cache jusqu'au changement suivant de la carte ;
+    /// sans cache, au plus [`MAX_DECLARERS`] déclarants sont relus.
     fn resolve(&self, pid: u16) -> (Option<u16>, Option<StreamKind>) {
         let at = usize::from(pid) % PIDS;
         if let Some((epoch, program, kind)) = self.resolved[at].get()
@@ -228,7 +248,8 @@ impl Programs {
         std::mem::take(&mut self.pmt_pid_changes)
     }
 
-    /// Premier programme dont la PMT a été refusée faute de budget : rendu une seule fois.
+    /// Premier programme dont la PMT a été refusée ou évincée, faute de budget ou de place sous
+    /// le plafond d'un PID : rendu une seule fois.
     pub(crate) fn take_budget_refusal(&mut self) -> Option<u16> {
         self.refused.take()
     }
@@ -444,7 +465,8 @@ impl Programs {
     }
 
     /// PMT d'un programme de la PAT sur son PID de PMT : ne revisite que ses anciens et nouveaux
-    /// PID. Refusée si elle ferait dépasser le budget de déclarations.
+    /// PID. Refusée si elle ferait dépasser le budget de déclarations ou le plafond d'un PID sans
+    /// pouvoir évincer une PMT placée après elle.
     fn on_pmt(&mut self, pid: u16, s: &Section) -> bool {
         let number = s.table_id_ext;
         let Some((rank, pmt_pid)) = self.effective(number) else {
@@ -470,38 +492,92 @@ impl Programs {
             return false;
         }
         let key = (rank, number);
+        // Plafond par PID, sans rien modifier : une PMT qui n'a personne à évincer sur un de ses
+        // PID est refusée entière.
+        let mut capped = false;
+        for pid in info.pids() {
+            match self.cap_victim(pid, key) {
+                Ok(None) => {}
+                Ok(Some(_)) => capped = true,
+                Err(()) => {
+                    self.report(number);
+                    return false;
+                }
+            }
+        }
         let need = info.cost();
-        let mut kept = self.declarations - old.map_or(0, ProgramInfo::cost);
+        let own = self.pmts.get(&number).map_or(0, ProgramInfo::cost);
         // Budget dans l'ordre de la PAT : les PMT placées après celle-ci cèdent leur place.
-        while kept + need > MAX_DECLARATIONS {
+        while self.declarations - own + need > MAX_DECLARATIONS {
             let Some(&last) = self.kept.last() else {
                 break;
             };
             if last <= key {
                 break;
             }
-            self.kept.remove(&last);
-            if let Some(evicted) = self.pmts.remove(&last.1) {
-                self.declare(last.1, &evicted, false);
-                kept -= evicted.cost();
-                self.declarations -= evicted.cost();
-            }
+            self.evict(last);
         }
-        if kept + need > MAX_DECLARATIONS {
-            if !self.refusal_reported {
-                self.refusal_reported = true;
-                self.refused = Some(number);
-            }
+        if self.declarations - own + need > MAX_DECLARATIONS {
+            self.report(number);
             return false;
+        }
+        // Plafond par PID : le dernier déclarant dans l'ordre de la PAT cède sa place (il existe
+        // encore, ou le budget l'a déjà évincé).
+        if capped {
+            for pid in info.pids() {
+                if let Ok(Some(victim)) = self.cap_victim(pid, key) {
+                    self.evict(victim);
+                }
+            }
         }
         if let Some(old) = self.pmts.remove(&number) {
             self.declare(number, &old, false);
+            self.declarations -= old.cost();
         }
         self.declare(number, &info, true);
-        self.declarations = kept + need;
+        self.declarations += need;
         self.kept.insert(key);
         self.pmts.insert(number, info);
         true
+    }
+
+    /// Plafond de [`MAX_DECLARERS`] sur `pid` pour la PMT du programme `key` : `Ok(None)` s'il
+    /// reste une place (ou si le programme le déclare déjà), `Ok(Some(k))` si le déclarant `k`,
+    /// le dernier dans l'ordre de la PAT, doit céder la sienne, `Err` si tous les déclarants
+    /// gardés sont placés avant `key`. Coût : O(1) sous le plafond, O([`MAX_DECLARERS`] × log)
+    /// au plafond.
+    fn cap_victim(&mut self, pid: u16, key: Key) -> Result<Option<Key>, ()> {
+        let d = &self.declarers[usize::from(pid) % PIDS];
+        if d.len() < MAX_DECLARERS || d.contains_key(&key.1) {
+            return Ok(None);
+        }
+        let last = d
+            .keys()
+            .filter_map(|&n| self.effective(n).map(|(r, _)| (r, n)))
+            .max();
+        self.step(MAX_DECLARERS);
+        match last {
+            Some(k) if k > key => Ok(Some(k)),
+            _ => Err(()),
+        }
+    }
+
+    /// Évince la PMT gardée du programme `key` (budget ou plafond par PID), et le signale.
+    fn evict(&mut self, key: Key) {
+        self.kept.remove(&key);
+        if let Some(evicted) = self.pmts.remove(&key.1) {
+            self.declare(key.1, &evicted, false);
+            self.declarations -= evicted.cost();
+            self.report(key.1);
+        }
+    }
+
+    /// Retient le premier programme dont la PMT est refusée ou évincée (signalé une fois).
+    fn report(&mut self, number: u16) {
+        if !self.refusal_reported {
+            self.refusal_reported = true;
+            self.refused = Some(number);
+        }
     }
 }
 
@@ -761,10 +837,12 @@ mod tests {
     #[test]
     fn budget_follows_the_pat_order() {
         let mut p = with_huge_pat();
-        // PMT de programmes placés en fin de PAT d'abord (dans l'ordre), jusqu'au refus.
+        // PMT de programmes placés en fin de PAT d'abord (dans l'ordre), jusqu'au refus. Leurs
+        // flux sont répartis (au plus 21 déclarants par PID) : seul le budget global joue.
+        let late = |n: u16| pmt_of(n, 0, 0x1000 + n % 4_000, 10);
         let first = 50_000u16;
         let mut n = first;
-        while sec(&mut p, 0x20 + (n - 1) % 8_000, &pmt_of(n, 0, 0x1000, 10)) {
+        while sec(&mut p, 0x20 + (n - 1) % 8_000, &late(n)) {
             n += 1;
         }
         let refused = n;
@@ -783,13 +861,14 @@ mod tests {
         assert!(!sec(
             &mut p,
             0x20 + (refused - 2) % 8_000,
-            &pmt_of(refused - 1, 0, 0x1000, 10)
+            &late(refused - 1)
         ));
         assert_eq!(p.take_budget_refusal(), None);
     }
 
-    /// Section unique de 253 programmes (PMT 0x20 + n), PMT gardées de `streams` flux communs
-    /// (0x1000…), puis 100 inversions de l'ordre de la section : (pas, déclarants lus).
+    /// Section unique de 253 programmes (PMT 0x20 + n), PMT gardées de `streams` flux communs à
+    /// un programme sur 9 (les programmes 1, 10, …, 253 déclarent 0x1000… : 29 déclarants, sous
+    /// le plafond), puis 100 inversions de l'ordre de la section : (pas, déclarants lus).
     fn reorder_cost(streams: u16) -> (u64, u64) {
         let order: Vec<(u16, u16)> = (1..=253u16).map(|n| (n, 0x20 + n)).collect();
         let reversed: Vec<(u16, u16)> = order.iter().rev().copied().collect();
@@ -798,7 +877,8 @@ mod tests {
         let mut p = Programs::new();
         assert!(sec(&mut p, 0, &a));
         for n in 1..=253u16 {
-            assert!(sec(&mut p, 0x20 + n, &pmt_of(n, 0, 0x1000, streams)));
+            let first = 0x1000 + (n - 1) % 9 * 200;
+            assert!(sec(&mut p, 0x20 + n, &pmt_of(n, 0, first, streams)));
         }
         assert_eq!(p.pmts.len(), 253);
         assert_eq!(p.program_of(0x1000), Some(1));
@@ -828,9 +908,68 @@ mod tests {
         // Par bascule : 4 × 253 entrées de section lues, 252 programmes ré-indexés (celui du
         // milieu garde sa place). Avant correction : 20 513 600 pas avec des PMT de 200 flux.
         assert_eq!(big, 200 * (4 * 253 + 252));
-        // Lecture : une résolution par bascule, 253 déclarants (bornés par le budget).
-        assert_eq!(big_reads, 200 * 253);
+        // Lecture : une résolution par bascule, les 29 déclarants du PID (bornés par le plafond).
+        assert_eq!(big_reads, 200 * 29);
         assert_eq!(small_reads, big_reads);
+    }
+
+    #[test]
+    fn hostile_read_is_bounded_by_the_declarers_cap() {
+        let mut p = with_huge_pat();
+        // 2 000 PMT sans flux, toutes à PCR_PID = 0x1000 (une déclaration chacune).
+        for n in 1..=2_000u16 {
+            sec(&mut p, 0x20 + (n - 1), &pmt_of(n, 0, 0x1000, 0));
+        }
+        // La PMT du programme de référence alterne entre deux versions (la carte change, le
+        // cache est périmé), et chaque bascule est suivie d'une lecture du PID.
+        let (v0, v1) = (pmt_of(1, 0, 0x1000, 0), pmt_of(1, 1, 0x1000, 0));
+        let mut worst = 0;
+        for _ in 0..100 {
+            for v in [&v1, &v0] {
+                assert!(sec(&mut p, 0x20, v));
+                let before = p.reads.get();
+                assert_eq!(p.program_of(0x1000), Some(1));
+                worst = worst.max(p.reads.get() - before);
+            }
+        }
+        // Au plus `MAX_DECLARERS` déclarants relus par lecture, cache périmé compris.
+        assert!(worst <= MAX_DECLARERS as u64, "{worst} déclarants relus");
+        assert_eq!(p.declarers[0x1000].len(), MAX_DECLARERS);
+        assert_eq!(p.pmts.len(), MAX_DECLARERS);
+    }
+
+    #[test]
+    fn declarers_cap_evicts_the_last_program_of_the_pat() {
+        let count = u16::try_from(MAX_DECLARERS).unwrap() + 1;
+        let order: Vec<(u16, u16)> = (1..=count).map(|n| (n, 0x20 + n)).collect();
+        let mut p = Programs::new();
+        assert!(sec(&mut p, 0, &section_of(&pat(1, 0, &order))));
+        // Les programmes 2 à K + 1 déclarent le flux 0x1000 ; le premier de la PAT arrive après.
+        for n in 2..=count {
+            assert!(sec(&mut p, 0x20 + n, &pmt_of(n, 0, 0x1000, 1)));
+        }
+        assert_eq!(p.program_of(0x1000), Some(2));
+        assert_eq!(p.take_budget_refusal(), None);
+        assert!(sec(&mut p, 0x21, &pmt_of(1, 0, 0x1000, 1)));
+        // Le premier est gardé, le dernier par rang est évincé, et l'éviction est signalée.
+        assert!(p.program(1).is_some());
+        assert_eq!(p.program_of(0x1000), Some(1));
+        assert!(p.program(count).is_none());
+        assert!(p.program(count - 1).is_some());
+        assert_eq!(p.declarers[0x1000].len(), MAX_DECLARERS);
+        assert_eq!(p.pmts.len(), MAX_DECLARERS);
+        assert_eq!(p.kept.len(), MAX_DECLARERS);
+        assert_eq!(p.declarations, 2 * MAX_DECLARERS);
+        assert_eq!(p.take_budget_refusal(), Some(count));
+        // Le dernier programme de la PAT n'a personne à évincer : sa PMT est refusée entière, et
+        // ce refus (le signalement a déjà eu lieu) n'est plus signalé.
+        assert!(!sec(&mut p, 0x20 + count, &pmt_of(count, 0, 0x1000, 1)));
+        assert!(p.program(count).is_none());
+        assert_eq!(p.declarers[0x1000].len(), MAX_DECLARERS);
+        assert_eq!(p.take_budget_refusal(), None);
+        // Un PID sous le plafond reste libre pour lui.
+        assert!(sec(&mut p, 0x20 + count, &pmt_of(count, 0, 0x1100, 1)));
+        assert_eq!(p.program_of(0x1100), Some(count));
     }
 
     #[test]
