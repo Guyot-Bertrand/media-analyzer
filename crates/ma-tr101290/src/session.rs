@@ -525,9 +525,10 @@ impl TransportAnalysis {
         lock(&self.ctl).config.clone()
     }
 
-    /// Annule le travail en cours (sans l'attendre), `begin_run` de chaque genre, fil « ma-tr » :
-    /// attente annulable de l'index complet, puis `observe`. Les résultats précédents sont
-    /// remplacés au lancement (D4).
+    /// `begin_run` de chaque genre (les résultats précédents sont remplacés au lancement, D4),
+    /// puis arrêt du travail en cours de ces genres (sans l'attendre : ses observateurs, déjà
+    /// remplacés, se détachent sans rien écrire), puis fil « ma-tr » : attente annulable de
+    /// l'index complet, puis `observe`.
     ///
     /// Seuls les genres de `kinds` sont arrêtés et relancés ; `cfg` devient la configuration
     /// courante si `kinds` contient [`RunKind::Tr`]. `kinds` vide : rien.
@@ -764,10 +765,9 @@ fn run_job(
 }
 
 /// Attend un index attaché et complet ; `Err` : annulation ou base supprimée (`Cancelled`),
-/// passe d'indexation interrompue (`Failed`). L'interruption de la passe d'indexation n'est vue
-/// que par les barrières des observateurs d'ouverture : sans greffon [`Launch::WithIndex`], une
-/// indexation qui échoue sans finir (fichier modifié) laisse l'attente en place jusqu'à
-/// `cancel`, une nouvelle réanalyse du genre, `close` du média ou le `Drop` de l'analyse.
+/// passe d'indexation terminée sans index complet (`Failed` : `TsIndex::pass_ended` sans
+/// `complete`, quelle qu'en soit la cause, avec ou sans greffon d'ouverture), ou observateurs
+/// d'ouverture jamais branchés ni finis (`Failed`, vu par leurs barrières).
 fn wait_index(shared: &Shared, job: &Job) -> Result<Attached, RunStatus> {
     loop {
         if job.cancel.load(Ordering::SeqCst) || shared.store.is_discarded() {
@@ -776,10 +776,15 @@ fn wait_index(shared: &Shared, job: &Job) -> Result<Attached, RunStatus> {
         if shared.pass.load(Ordering::SeqCst) == PASS_FAILED {
             return Err(RunStatus::Failed);
         }
-        if let Some((index, src)) = lock(&shared.attached).as_ref()
-            && index.progress().complete
-        {
-            return Ok((Arc::clone(index), Arc::clone(src)));
+        if let Some((index, src)) = lock(&shared.attached).as_ref() {
+            // `pass_ended` est posé après `complete` : lu d'abord, il rend `complete` définitif.
+            let ended = index.pass_ended();
+            if index.progress().complete {
+                return Ok((Arc::clone(index), Arc::clone(src)));
+            }
+            if ended {
+                return Err(RunStatus::Failed);
+            }
         }
         std::thread::sleep(WAIT_POLL);
     }

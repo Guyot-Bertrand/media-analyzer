@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ma_core::{Cause, Family, Indicator, IndicatorState, Param};
-use ma_io::testing::{LatencySource, MemSource};
+use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
     BitrateStats, MessageFilter, PageFrom, RunId, RunKind, RunStatus, SeriesPoint, Store,
@@ -493,11 +493,14 @@ fn reanalysis_storm_never_mixes_runs() {
 
 // ------------------------------------------------------------------ PERF.JOB.01
 
-/// Fichier indexé à l'ouverture sans analyse, réanalyse lue par une source bridée : 1,2 s par
-/// bloc de 4 Mio, soit plus de 3 s pour les 10 Mo de `ts_tr`/`tr_cc`.
-fn throttled_reanalysis(name: &str) -> (Opened, Arc<Watched>) {
+/// Lectures d'une passe complète de `tr_cc` et `ts_tr` (10 Mo) : 3 blocs de 4 Mio, au moins.
+const FULL_PASS_READS: u64 = 3;
+
+/// Fichier indexé à l'ouverture sans analyse, réanalyse lue par une source bridée (`latency`
+/// par bloc de 4 Mio : 3 blocs pour les 10 Mo de `ts_tr`/`tr_cc`).
+fn throttled_reanalysis(name: &str, latency: Duration) -> (Opened, Arc<Watched>) {
     let o = open(name, on_demand());
-    let slow = LatencySource::new(mem(name), Duration::from_millis(1_200));
+    let slow = LatencySource::new(mem(name), latency);
     let watched = Watched::new(Box::new(slow));
     o.ta.attach(
         Arc::clone(o.file.index()),
@@ -513,7 +516,8 @@ fn throttled_reanalysis(name: &str) -> (Opened, Arc<Watched>) {
 #[ma_trace::covers("PERF.JOB.01")]
 #[test]
 fn reanalysis_cancel_under_500ms() {
-    let (o, watched) = throttled_reanalysis("tr_cc");
+    // 1,2 s par bloc : passe de plus de 3 s.
+    let (o, watched) = throttled_reanalysis("tr_cc", Duration::from_millis(1_200));
     // Premier bloc traité, deuxième en lecture : passe en cours.
     watched.wait_reads_over(1);
     assert_eq!(run_of(&o.ta, RunKind::Tr).status, RunStatus::Running);
@@ -540,16 +544,33 @@ fn reanalysis_cancel_under_500ms() {
         summary.iter().any(|s| s.indicator == Indicator::Continuity),
         "{summary:?}"
     );
-    assert!(watched.reads() < 4, "la passe n'est pas allée au bout");
+    // Le fil s'est arrêté au bloc en lecture lors de l'annulation : une passe allée au bout en
+    // aurait lu au moins 3, et son avancement serait la taille du fichier.
+    assert_eq!(watched.reads(), 2, "la passe n'a pas été arrêtée");
+    let run = run_of(&o.ta, RunKind::Tr);
+    assert!(run.bytes_done < run.bytes_total, "{run:?}");
 }
 
-/// Pendant une réanalyse bridée, 500 requêtes de navigation (AU, image courante, alignement, page
-/// de messages) répondent chacune en moins de 100 ms.
+/// Repère : une passe complète lit bien plus de 2 blocs (sinon l'affirmation du test
+/// d'annulation ne prouverait rien).
+#[test]
+fn full_pass_reads_three_blocks() {
+    let (o, watched) = throttled_reanalysis("tr_cc", Duration::ZERO);
+    assert!(o.ta.wait_idle(IDLE));
+    assert_eq!(run_of(&o.ta, RunKind::Tr).status, RunStatus::Complete);
+    assert!(watched.reads() >= FULL_PASS_READS, "{}", watched.reads());
+}
+
+/// Pendant une réanalyse bridée, les requêtes de navigation (AU, image courante, alignement, page
+/// de messages) répondent chacune en moins de 100 ms : au moins 500, et tant que deux blocs de la
+/// réanalyse n'ont pas été traités (analyse et envois à l'écrivain pendant les requêtes).
 #[ma_trace::covers("PERF.JOB.01")]
 #[test]
 fn index_queries_stay_under_100ms_during_reanalysis() {
-    let (o, watched) = throttled_reanalysis("ts_tr");
+    let (o, watched) = throttled_reanalysis("ts_tr", Duration::from_millis(80));
     watched.wait_reads_over(0);
+    let first = watched.reads();
+    let t_start = Instant::now();
     let index = o.file.index();
     let (pid, _) = index.videos()[0];
     let frames = index.with_video(pid, ma_ts::VideoIndex::published).unwrap();
@@ -557,8 +578,11 @@ fn index_queries_stay_under_100ms_during_reanalysis() {
     let program = index.first_program().unwrap();
     let len = index.progress().bytes_total;
     let mut worst = Duration::ZERO;
-    for i in 0..500u32 {
-        let k = (i * 7_919) % frames;
+    let mut i = 0u32;
+    // Lecture n° `first + 2` commencée : les blocs `first` et `first + 1` ont été traités.
+    while i < 500 || watched.reads() < first + 2 {
+        assert!(t_start.elapsed() < IDLE, "la réanalyse n'avance pas");
+        let k = i.wrapping_mul(7_919) % frames;
         let t0 = Instant::now();
         match i % 4 {
             0 => assert!(index.au(pid, k).unwrap().is_some()),
@@ -579,11 +603,12 @@ fn index_queries_stay_under_100ms_during_reanalysis() {
         let took = t0.elapsed();
         worst = worst.max(took);
         assert!(took < Duration::from_millis(100), "requête {i} : {took:?}");
+        i += 1;
     }
-    eprintln!("requête la plus lente : {worst:?}");
-    // La réanalyse était bien en cours pendant les requêtes.
-    assert!(watched.reads() < 4);
-    assert_eq!(run_of(&o.ta, RunKind::Tr).status, RunStatus::Running);
+    eprintln!(
+        "{i} requêtes, la plus lente : {worst:?} ; lectures {first} → {}",
+        watched.reads()
+    );
     o.ta.cancel();
     assert!(o.ta.wait_idle(IDLE));
 }
@@ -667,6 +692,31 @@ fn on_demand_launch_does_nothing_until_asked() {
             .total_packets,
         0
     );
+}
+
+/// Indexation en échec (fichier tronqué) sans greffon d'ouverture : une réanalyse demandée ne
+/// reste pas en attente, elle finit `Failed` en temps borné (`TsIndex::pass_ended`).
+#[test]
+fn reanalysis_fails_when_indexing_fails_without_opening_analyses() {
+    let data = mem("ts_tr");
+    let cut = data.len() / 2;
+    let src: Arc<dyn ReadAt> = Arc::new(TruncatingSource::new(data, cut));
+    let m = index_in_memory(src, 64 << 10, on_demand(), |_| {
+        Arc::new(mem("ts_tr")) as Arc<dyn ReadAt>
+    });
+    m.ta.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+        .unwrap();
+    assert!(m.handle.join().is_err(), "indexation en échec");
+    assert!(!m.index.progress().complete && m.index.pass_ended());
+    let t0 = Instant::now();
+    assert!(
+        m.ta.wait_idle(Duration::from_secs(10)),
+        "réanalyse restée en attente"
+    );
+    eprintln!("fin de la réanalyse après l'échec : {:?}", t0.elapsed());
+    for kind in [RunKind::Tr, RunKind::Bitrate] {
+        assert_eq!(run_of(&m.ta, kind).status, RunStatus::Failed, "{kind:?}");
+    }
 }
 
 /// Réglages par défaut : lancement avec l'indexation pour les deux greffons (Tâche 14 les fixe).

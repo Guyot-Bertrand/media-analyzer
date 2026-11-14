@@ -599,6 +599,8 @@ pub struct TsIndex {
     cursors: Mutex<Vec<FrameCursor>>,
     /// Lectures en base faites par [`TsIndex::frame_at`] (diagnostic du coût).
     frame_reads: AtomicU64,
+    /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`TsIndex::pass_ended`]).
+    ended: AtomicBool,
 }
 
 /// Curseur de [`TsIndex::frame_at`] : l'image `k` de la vidéo `pid` est l'image courante de
@@ -631,6 +633,7 @@ impl TsIndex {
             guard: Mutex::new(Weak::new()),
             cursors: Mutex::new(Vec::new()),
             frame_reads: AtomicU64::new(0),
+            ended: AtomicBool::new(false),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -755,6 +758,19 @@ impl TsIndex {
     #[must_use]
     pub fn progress(&self) -> Progress {
         self.read().progress
+    }
+
+    /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue : allée au bout,
+    /// annulée, en échec (lecture, base, contrôle de fin), fil qui panique ou qui n'a pas pu
+    /// démarrer. Posé **après** `progress().complete` : lu vrai, `complete` est définitif, et
+    /// faux signifie que l'index ne sera jamais complet.
+    #[must_use]
+    pub fn pass_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    fn end_pass(&self) {
+        self.ended.store(true, Ordering::SeqCst);
     }
 
     /// Pistes du fichier autres que les vidéos analysées (une par PID, 1er programme qui le
@@ -2645,6 +2661,14 @@ fn index_then(
     after: AfterIndex,
     observers: &mut [Box<dyn PacketObserver>],
 ) -> Result<(), IndexError> {
+    // Fin de passe signalée dans tous les cas, panique comprise (après `complete`).
+    struct Ended<'a>(&'a TsIndex);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.end_pass();
+        }
+    }
+    let _ended = Ended(out);
     let mut obs = Observers::new(observers);
     let r = index_pass(src, start, out, opts, sink, cancel, after, &mut obs);
     if let Err(e) = &r {
@@ -2814,6 +2838,7 @@ pub(crate) fn spawn_index_then(
 ) -> IndexHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
+    let index = Arc::clone(&out);
     // Fil qui ne démarre pas : la fermeture est lâchée, le garde prévient les observateurs.
     let mut pending = PendingObservers(observers);
     let spawned = std::thread::Builder::new()
@@ -2833,7 +2858,10 @@ pub(crate) fn spawn_index_then(
         });
     let (thread, spawn_error) = match spawned {
         Ok(t) => (Some(t), None),
-        Err(e) => (None, Some(IoError::Os(e))),
+        Err(e) => {
+            index.end_pass();
+            (None, Some(IoError::Os(e)))
+        }
     };
     IndexHandle {
         cancel,
@@ -4203,6 +4231,8 @@ mod tests {
             );
             let r = h.join();
             let n = out.with_video(0x100, VideoIndex::published);
+            // Passe terminée dans les deux cas, réussie ou non.
+            assert!(out.pass_ended());
             (r, out.progress().complete, n)
         };
         let (r, complete, n) = spawn(Box::new(|| Err(IoError::Modified)));
@@ -4213,6 +4243,41 @@ mod tests {
         assert_eq!(n, Some(1));
         let (r, complete, n) = spawn(Box::new(|| Ok(())));
         assert!(r.is_ok() && complete && n == Some(1));
+    }
+
+    /// `pass_ended` : faux avant la passe, vrai après une passe annulée (index jamais complet) ou
+    /// une passe synchrone allée au bout.
+    #[test]
+    fn pass_ended_follows_every_outcome() {
+        let mut ts = Ts::default();
+        ts.tables(0, 0x100, 0x100);
+        ts.pes(0x100, 3600, &au(1, 3), 184);
+        let data = ts.bytes();
+        let len = data.len() as u64;
+        let out = TsIndex::for_test(PacketFormat::Ts188, len);
+        assert!(!out.pass_ended());
+        let cancelled = AtomicBool::new(true);
+        let r = index(
+            &MemSource::new(data.clone()),
+            0,
+            &out,
+            &IndexOptions::default(),
+            &mut VecSink::default(),
+            &cancelled,
+        );
+        assert!(matches!(r, Err(IndexError::Cancelled)), "{r:?}");
+        assert!(out.pass_ended() && !out.progress().complete);
+        let out = TsIndex::for_test(PacketFormat::Ts188, len);
+        index(
+            &MemSource::new(data),
+            0,
+            &out,
+            &IndexOptions::default(),
+            &mut VecSink::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(out.pass_ended() && out.progress().complete);
     }
 
     #[test]
