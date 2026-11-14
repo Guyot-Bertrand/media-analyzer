@@ -301,6 +301,9 @@ pub(crate) struct Tables {
     /// Une arrivée a été vue.
     timebase: bool,
     no_timebase_reported: bool,
+    /// `finish` reçu : sans base de temps, un indicateur à intervalle sans occurrence est
+    /// « non évaluable », même sans aucun contrôle (flux sans PAT ni PCR).
+    finished: bool,
     fired: Vec<(Key, u64)>,
 }
 
@@ -339,6 +342,7 @@ impl Tables {
             scrambled_seen: vec![false; PIDS],
             timebase: false,
             no_timebase_reported: false,
+            finished: false,
             fired: Vec::new(),
         }
     }
@@ -579,6 +583,7 @@ impl Tables {
     /// Fin du flux : `tr-no-timebase` si un indicateur lié à l'horloge d'arrivée est actif
     /// (1.3, 1.5, 1.6, 2.3a, 2.4, 2.5) et qu'aucune arrivée n'a été vue (une fois).
     pub(crate) fn finish(&mut self, out: &mut Vec<TrOutput>) {
+        self.finished = true;
         if !self.timebase && !self.no_timebase_reported && self.timed_on {
             self.no_timebase_reported = true;
             out.push(TrOutput::Info(info(&NO_TIMEBASE)));
@@ -586,9 +591,9 @@ impl Tables {
     }
 
     /// État d'un indicateur à intervalle : sans base de temps, « non évaluable » sauf
-    /// occurrence (ou « en attente » sans aucun contrôle).
+    /// occurrence (ou « en attente » sans aucun contrôle, jusqu'à la fin du flux).
     fn timed_state(&self, c: Counts, indicator: Indicator) -> IndicatorState {
-        if !self.timebase && c.errors == 0 && c.checks > 0 {
+        if !self.timebase && c.errors == 0 && (c.checks > 0 || self.finished) {
             IndicatorState::NotEvaluable
         } else {
             c.state(indicator)
@@ -1387,6 +1392,42 @@ mod tests {
     // ---------------------------------------------------------------------------------------
     // Sans base de temps
     // ---------------------------------------------------------------------------------------
+
+    /// Flux sans PAT ni PCR : 1.3 `Pending` pendant la passe, `NotEvaluable` à la fin (Review
+    /// Focus 1) ; de même 1.5 d'un programme dont la PMT n'est jamais vue, et 1.6.
+    #[test]
+    fn no_pat_and_no_pcr_end_not_evaluable() {
+        use ma_ts::testutil::{packet, pat, psi_packets};
+        let p: Vec<[u8; 188]> = (0..200u64)
+            .map(|i| packet(0x100, false, (i & 0x0F) as u8, None, &[0xFF; 184]))
+            .collect();
+        let (_, a) = run(&p, TrConfig::default());
+        assert_eq!(
+            state(&a, Indicator::Pat, 0),
+            Some(IndicatorState::NotEvaluable)
+        );
+        // PAT seule (PMT 0x1000 jamais vue), sans PCR.
+        let mut p = psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0);
+        p.extend((0..200u64).map(|i| packet(0x100, false, (i & 0x0F) as u8, None, &[0xFF; 184])));
+        let (_, a) = run(&p, TrConfig::default());
+        assert_eq!(
+            state(&a, Indicator::Pat, 0),
+            Some(IndicatorState::NotEvaluable)
+        );
+        let pmt = a
+            .states()
+            .into_iter()
+            .filter(|r| r.indicator == Indicator::Pmt)
+            .map(|r| r.state)
+            .collect::<Vec<_>>();
+        assert!(
+            pmt.iter().all(|&s| s == IndicatorState::NotEvaluable),
+            "{pmt:?}"
+        );
+        // Pendant la passe (avant `finish`), 1.3 sans contrôle reste `Pending`.
+        let a = TrAnalyzer::new(TrConfig::default(), PacketFormat::Ts188);
+        assert_eq!(state(&a, Indicator::Pat, 0), Some(IndicatorState::Pending));
+    }
 
     #[test]
     fn interval_checks_without_timebase_are_not_evaluable() {
