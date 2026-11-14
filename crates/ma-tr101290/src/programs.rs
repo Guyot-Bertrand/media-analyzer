@@ -13,6 +13,11 @@
 //!   une nouvelle version est rassemblée à part, puis appliquée section par section quand elle
 //!   est complète (chaque entrée reçue est ajoutée et retirée au plus une fois) ;
 //! - une PMT modifiée ne revisite que les PID de son ancienne et de sa nouvelle version ;
+//! - les déclarations de flux sont indexées par numéro de programme, jamais par rang : un
+//!   programme qui change de rang (section réordonnée) ne touche aucune déclaration. « Le premier
+//!   programme de la PAT qui déclare le PID » est résolu à la lecture, en O(déclarants du PID ×
+//!   log), puis mis en cache jusqu'au prochain changement de la carte. Les déclarants d'un PID
+//!   sont bornés par le budget (au plus [`MAX_DECLARATIONS`] / 2 PMT gardées) ;
 //! - les PMT de tous les programmes sont gardées, y compris celles qui partagent un PID de PMT
 //!   (ISO/IEC 13818-1 le permet), dans la limite de [`MAX_DECLARATIONS`] déclarations (flux et
 //!   PID de PCR) au total. Le budget suit l'ordre de la PAT : une PMT qui le ferait dépasser
@@ -22,6 +27,7 @@
 //! - les PID de PMT qui apparaissent ou disparaissent sont signalés un à un
 //!   ([`Programs::take_pmt_pid_changes`]) : l'analyseur ne revoit que ces assembleurs.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ma_ts::{Section, StreamKind, parse_pat, parse_pmt, stream_kind};
@@ -67,6 +73,9 @@ pub(crate) enum Change {
     Pmt,
 }
 
+/// Résolution mise en cache d'un PID : (époque, programme, genre du flux).
+type Resolved = Option<(u64, Option<u16>, Option<StreamKind>)>;
+
 /// Version d'une PAT : (`version_number`, `last_section_number`).
 type PatId = (u8, u8);
 
@@ -94,7 +103,14 @@ pub(crate) struct Programs {
     /// Déclarations des PMT gardées (budget [`MAX_DECLARATIONS`]).
     declarations: usize,
     /// PID d'ES ou de PCR → programmes qui le déclarent, avec le genre du flux (`None` : PCR).
-    declarers: Vec<BTreeMap<Key, Option<StreamKind>>>,
+    declarers: Vec<BTreeMap<u16, Option<StreamKind>>>,
+    /// Époque de la carte : change à chaque modification des rangs ou des déclarations.
+    epoch: u64,
+    /// Par PID : (époque, programme, genre) résolus à la lecture.
+    resolved: Vec<Cell<Resolved>>,
+    /// Déclarants parcourus par les lectures (borne de coût vérifiée par les tests).
+    #[cfg(test)]
+    reads: Cell<u64>,
     /// PID de PMT apparus (`true`) ou disparus depuis le dernier relevé.
     pmt_pid_changes: Vec<(u16, bool)>,
     /// Pas de travail (entrées de PAT et PID parcourus), borne de coût vérifiée par les tests.
@@ -123,6 +139,10 @@ impl Programs {
             refusal_reported: false,
             declarations: 0,
             declarers: vec![BTreeMap::new(); PIDS],
+            epoch: 0,
+            resolved: (0..PIDS).map(|_| Cell::new(None)).collect(),
+            #[cfg(test)]
+            reads: Cell::new(0),
             pmt_pid_changes: Vec::new(),
             #[cfg(test)]
             work: 0,
@@ -138,23 +158,47 @@ impl Programs {
     #[allow(clippy::unused_self, reason = "compteur de pas des seuls tests")]
     fn step(&mut self, _: usize) {}
 
+    /// Programme du PID et genre du flux, résolus à la lecture : le premier programme de la PAT
+    /// (rang effectif) qui déclare le PID comme flux, PCR ou PID de PMT, et le genre donné par le
+    /// premier qui le déclare comme flux. Mis en cache jusqu'au changement suivant de la carte.
+    fn resolve(&self, pid: u16) -> (Option<u16>, Option<StreamKind>) {
+        let at = usize::from(pid) % PIDS;
+        if let Some((epoch, program, kind)) = self.resolved[at].get()
+            && epoch == self.epoch
+        {
+            return (program, kind);
+        }
+        let mut best: Option<Key> = self.pmt_claims[at].first().copied();
+        let mut kind: Option<(u32, StreamKind)> = None;
+        for (&n, &k) in &self.declarers[at] {
+            #[cfg(test)]
+            self.reads.set(self.reads.get() + 1);
+            let Some((r, _)) = self.effective(n) else {
+                continue;
+            };
+            if best.is_none_or(|b| (r, n) < b) {
+                best = Some((r, n));
+            }
+            if let Some(k) = k
+                && kind.is_none_or(|(kr, _)| r < kr)
+            {
+                kind = Some((r, k));
+            }
+        }
+        let out = (best.map(|b| b.1), kind.map(|k| k.1));
+        self.resolved[at].set(Some((self.epoch, out.0, out.1)));
+        out
+    }
+
     /// Programme du PID : le premier de la PAT qui le déclare (flux, PCR ou PID de PMT).
     pub(crate) fn program_of(&self, pid: u16) -> Option<u16> {
-        let at = usize::from(pid) % PIDS;
-        let es = self.declarers[at].keys().next();
-        let pmt = self.pmt_claims[at].first();
-        match (es, pmt) {
-            (Some(a), Some(b)) => Some(a.min(b).1),
-            (a, b) => a.or(b).map(|k| k.1),
-        }
+        self.resolve(pid).0
     }
 
     /// Genre du flux élémentaire `pid` d'après la première PMT qui le déclare comme flux.
     #[allow(dead_code, reason = "utilisé par 2.5 (Tâche 9)")]
     pub(crate) fn kind_of(&self, pid: u16) -> Option<StreamKind> {
-        self.declarers[usize::from(pid) % PIDS]
-            .values()
-            .find_map(|k| *k)
+        self.resolve(pid).1
     }
 
     /// Premier programme de la PAT.
@@ -341,17 +385,14 @@ impl Programs {
             return;
         }
         self.step(1);
-        let info = self.pmts.remove(&n);
+        self.epoch += 1;
         if let Some((r, p)) = before {
             self.ranks.remove(&(r, n));
+            self.kept.remove(&(r, n));
             let claims = &mut self.pmt_claims[usize::from(p) % PIDS];
             claims.remove(&(r, n));
             if claims.is_empty() {
                 self.pmt_pid_changes.push((p, false));
-            }
-            if let Some(info) = &info {
-                self.declare((r, n), info, false);
-                self.kept.remove(&(r, n));
             }
         }
         if let Some((r, p)) = after {
@@ -362,21 +403,28 @@ impl Programs {
             }
             claims.insert((r, n));
         }
-        if let Some(info) = info {
-            match (before, after) {
-                (Some((_, p0)), Some((r, p1))) if p0 == p1 => {
-                    self.declare((r, n), &info, true);
-                    self.kept.insert((r, n));
-                    self.pmts.insert(n, info);
+        if !self.pmts.contains_key(&n) {
+            return;
+        }
+        match (before, after) {
+            // Même PID de PMT : la PMT reste, ses déclarations (par programme) ne bougent pas ;
+            // seule sa place dans l'ordre du budget suit le nouveau rang.
+            (Some((_, p0)), Some((r, p1))) if p0 == p1 => {
+                self.kept.insert((r, n));
+            }
+            _ => {
+                if let Some(info) = self.pmts.remove(&n) {
+                    self.declare(n, &info, false);
+                    self.declarations -= info.cost();
                 }
-                _ => self.declarations -= info.cost(),
             }
         }
     }
 
     /// Déclare (`on`) ou retire les flux et le PID de PCR d'une PMT.
-    fn declare(&mut self, key: Key, info: &ProgramInfo, on: bool) {
+    fn declare(&mut self, key: u16, info: &ProgramInfo, on: bool) {
         self.step(info.cost());
+        self.epoch += 1;
         for &(pid, kind) in &info.streams {
             let d = &mut self.declarers[usize::from(pid) % PIDS];
             if on {
@@ -434,7 +482,7 @@ impl Programs {
             }
             self.kept.remove(&last);
             if let Some(evicted) = self.pmts.remove(&last.1) {
-                self.declare(last, &evicted, false);
+                self.declare(last.1, &evicted, false);
                 kept -= evicted.cost();
                 self.declarations -= evicted.cost();
             }
@@ -447,9 +495,9 @@ impl Programs {
             return false;
         }
         if let Some(old) = self.pmts.remove(&number) {
-            self.declare(key, &old, false);
+            self.declare(number, &old, false);
         }
-        self.declare(key, &info, true);
+        self.declare(number, &info, true);
         self.declarations = kept + need;
         self.kept.insert(key);
         self.pmts.insert(number, info);
@@ -738,6 +786,51 @@ mod tests {
             &pmt_of(refused - 1, 0, 0x1000, 10)
         ));
         assert_eq!(p.take_budget_refusal(), None);
+    }
+
+    /// Section unique de 253 programmes (PMT 0x20 + n), PMT gardées de `streams` flux communs
+    /// (0x1000…), puis 100 inversions de l'ordre de la section : (pas, déclarants lus).
+    fn reorder_cost(streams: u16) -> (u64, u64) {
+        let order: Vec<(u16, u16)> = (1..=253u16).map(|n| (n, 0x20 + n)).collect();
+        let reversed: Vec<(u16, u16)> = order.iter().rev().copied().collect();
+        let a = section_of(&pat(1, 0, &order));
+        let b = section_of(&pat(1, 0, &reversed));
+        let mut p = Programs::new();
+        assert!(sec(&mut p, 0, &a));
+        for n in 1..=253u16 {
+            assert!(sec(&mut p, 0x20 + n, &pmt_of(n, 0, 0x1000, streams)));
+        }
+        assert_eq!(p.pmts.len(), 253);
+        assert_eq!(p.program_of(0x1000), Some(1));
+        let (work, reads) = (p.work, p.reads.get());
+        for _ in 0..100 {
+            assert!(sec(&mut p, 0, &b));
+            assert_eq!(p.program_of(0x1000), Some(253));
+            assert!(sec(&mut p, 0, &a));
+            assert_eq!(p.program_of(0x1000), Some(1));
+            // Lecture en cache : aucun déclarant relu.
+            let r = p.reads.get();
+            assert_eq!(p.program_of(0x1000), Some(1));
+            assert_eq!(p.reads.get(), r);
+        }
+        // Aucune PMT renvoyée, aucune perdue.
+        assert_eq!(p.pmts.len(), 253);
+        assert_eq!(p.kept.len(), 253);
+        (p.work - work, p.reads.get() - reads)
+    }
+
+    #[test]
+    fn reordered_section_costs_its_size_whatever_the_pmts() {
+        let (big, big_reads) = reorder_cost(200);
+        let (small, small_reads) = reorder_cost(1);
+        // Le coût d'une section réordonnée ne dépend pas de la taille des PMT gardées.
+        assert_eq!(big, small);
+        // Par bascule : 4 × 253 entrées de section lues, 252 programmes ré-indexés (celui du
+        // milieu garde sa place). Avant correction : 20 513 600 pas avec des PMT de 200 flux.
+        assert_eq!(big, 200 * (4 * 253 + 252));
+        // Lecture : une résolution par bascule, 253 déclarants (bornés par le budget).
+        assert_eq!(big_reads, 200 * 253);
+        assert_eq!(small_reads, big_reads);
     }
 
     #[test]
