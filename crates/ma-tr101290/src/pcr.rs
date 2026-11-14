@@ -28,8 +28,12 @@
 //!   dernière minute (`mean_rate_window`), PCR retenus à un par
 //!   [`MEAN_RATE_DECIMATION_TICKS`] au plus. Sa pente donne le débit moyen ; l'écart de chaque PCR
 //!   à cette droite est agrégé par tranche de 100 ms d'arrivée ([`PcrInfoRow`]). Ces écarts ne
-//!   sont jamais comptés en 2.4. La droite repart d'un PCR relié au précédent par un intervalle
-//!   invalide (saut, recul, indicateur), comme la fenêtre de 2.4. La fenêtre est découpée en
+//!   sont jamais comptés en 2.4. La droite repart d'un PCR qui porte (ou suit) un
+//!   `discontinuity_indicator`, qui recule, qui s'écarte du précédent de plus de
+//!   `pcr_discontinuity` (les cas de 2.3b) ou dont l'offset n'avance pas ; un PCR simplement
+//!   espacé de plus de 100 ms (défaut 2.3a) ne l'interrompt pas. Au redémarrage, le débit moyen
+//!   de l'état 2.4 est effacé (pas de valeur périmée) jusqu'à ce que la nouvelle droite ait deux
+//!   PCR. La fenêtre est découpée en
 //!   [`MEAN_BUCKETS`] paniers de `mean_rate_window` / 60 (10 s au plus) ; elle couvre donc les
 //!   59 derniers paniers complets et le panier en cours.
 //!
@@ -518,8 +522,10 @@ impl PcrChecks {
                 packet,
             })
         };
-        let (valid, y) = match track.last {
-            None => (false, 0),
+        // `valid` : intervalle valide pour 2.4 ; `continuous` : la droite de la minute continue
+        // (ni indicateur, ni recul, ni écart au-delà de `pcr_discontinuity`, octets croissants).
+        let (valid, continuous, y) = match track.last {
+            None => (false, false, 0),
             Some((prev, praw, py)) => {
                 let d = wrapped_delta(praw, raw);
                 if self.rep_on {
@@ -541,9 +547,10 @@ impl PcrChecks {
                         });
                     }
                 }
-                let valid =
-                    !disc && d > 0 && d <= VALID_INTERVAL_TICKS && slot.offset > prev.offset;
-                (valid, py.wrapping_add(d))
+                let forward = !disc && slot.offset > prev.offset;
+                let valid = forward && d > 0 && d <= VALID_INTERVAL_TICKS;
+                let continuous = forward && d >= 0 && d <= self.disc_ticks;
+                (valid, continuous, py.wrapping_add(d))
             }
         };
         track.last = Some((slot, raw, y));
@@ -568,17 +575,20 @@ impl PcrChecks {
             let k = track.ring.len() - 1 - ACCURACY_HALF_WINDOW;
             self.judge(pid, k, programs, out);
         }
-        self.mean(pid, slot, valid, y);
+        self.mean(pid, slot, continuous, y);
     }
 
-    /// Mesure informative du PCR (`valid` : intervalle depuis le précédent).
-    fn mean(&mut self, pid: u16, slot: Slot, valid: bool, y: i64) {
+    /// Mesure informative du PCR (`continuous` : la droite continue depuis le PCR précédent ;
+    /// sinon elle repart de ce PCR, et le débit moyen périmé est effacé jusqu'à la nouvelle
+    /// droite).
+    fn mean(&mut self, pid: u16, slot: Slot, continuous: bool, y: i64) {
         let at = usize::from(pid) % PIDS;
         let Some(track) = self.tracks[at].as_mut() else {
             return;
         };
-        if !valid {
+        if !continuous {
             track.mean.restart();
+            self.pids[at].mean_bps = None;
         }
         let (x, dy) = track.mean.add(slot.offset, y, &mut self.steps);
         let Some(line) = track.mean.line() else {
@@ -1269,6 +1279,95 @@ pub(crate) mod tests {
         }
         let judged: u64 = info.iter().map(|r| u64::from(r.pcrs)).sum();
         assert!((90..=100).contains(&judged), "{judged}");
+    }
+
+    /// Multiplex à deux programmes : 0x100 porte le PCR toutes les 30 ms (référence de
+    /// l'horloge d'arrivée), 0x200 un PCR sur cinq, soit toutes les 150 ms.
+    fn sparse_second_program() -> (SynthMux, Vec<[u8; 188]>) {
+        let m = SynthMux::builder()
+            .seconds(3.0)
+            .program(SynthProgram::standard(1, 0x1000, VIDEO, AUDIO, 1_500_000))
+            .program(SynthProgram::standard(2, 0x1001, 0x200, 0x201, 1_500_000))
+            .build();
+        let mut p = m.packets();
+        for (n, i) in pcrs(&p, 0x200).into_iter().enumerate() {
+            if n % 5 != 0 {
+                p[i][5] &= !0x10;
+            }
+        }
+        (m, p)
+    }
+
+    #[test]
+    fn sparse_pcr_still_gives_the_mean_rate() {
+        // PCR toutes les 150 ms : 2.3a à chaque intervalle, 2.4 non évaluable, mais la mesure
+        // informative continue tant que l'écart reste sous `pcr_discontinuity` (ici 200 ms).
+        let (m, p) = sparse_second_program();
+        let cfg = TrConfig {
+            pcr_discontinuity: Duration::from_millis(200),
+            ..TrConfig::default()
+        };
+        let (out, mut a) = run(&p, cfg);
+        let rep: Vec<_> = occ(&out, Indicator::PcrRepetition)
+            .into_iter()
+            .filter(|m| m.pid == Some(0x200))
+            .collect();
+        assert!(rep.len() >= 15, "{out:?}");
+        assert_none(&out, Indicator::PcrDiscontinuity);
+        assert_none(&out, Indicator::PcrAccuracy);
+        let rate = m.muxrate() as f64;
+        let row = a
+            .states()
+            .into_iter()
+            .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(0x200))
+            .unwrap();
+        let bps = row.mean_bps.expect("débit moyen") as f64;
+        assert!((bps / rate - 1.0).abs() <= 0.001, "{bps}");
+        let info: Vec<_> = a
+            .take_pcr_info()
+            .into_iter()
+            .filter(|r| r.pid == 0x200)
+            .collect();
+        assert!(info.len() >= 15, "{info:?}");
+        for r in &info {
+            assert!((r.mean_bps as f64 / rate - 1.0).abs() <= 0.001, "{r:?}");
+        }
+        // Réglages par défaut : 150 ms est aussi un 2.3b (> 100 ms) ; la droite repart à chaque
+        // PCR, sans débit périmé.
+        let (out, mut a) = run(&p, TrConfig::default());
+        assert!(occ(&out, Indicator::PcrDiscontinuity).len() >= 15);
+        let row = a
+            .states()
+            .into_iter()
+            .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(0x200))
+            .unwrap();
+        assert_eq!(row.mean_bps, None);
+        assert!(a.take_pcr_info().iter().all(|r| r.pid != 0x200));
+    }
+
+    #[test]
+    fn jump_restarts_the_mean_line_without_stale_rate() {
+        // Après un saut de 500 ms (2.3b), la droite repart : le débit d'avant n'est pas gardé,
+        // puis il revient avec la nouvelle droite.
+        let (_, mut p) = mux(4.0);
+        let final_pcr = pcrs(&p, VIDEO).len() - 1;
+        jump(&mut p, final_pcr, 500 * MS);
+        let (_, a) = run(&p, TrConfig::default());
+        let row = a
+            .states()
+            .into_iter()
+            .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(VIDEO))
+            .unwrap();
+        assert_eq!(row.mean_bps, None);
+        let (_, mut p) = mux(4.0);
+        jump(&mut p, final_pcr - 2, 500 * MS);
+        let (_, a) = run(&p, TrConfig::default());
+        let row = a
+            .states()
+            .into_iter()
+            .find(|r| r.indicator == Indicator::PcrAccuracy && r.pid == Some(VIDEO))
+            .unwrap();
+        assert!(row.mean_bps.is_some());
     }
 
     #[test]
