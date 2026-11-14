@@ -45,3 +45,13 @@ open-abandoned = Ouverture abandonnée : le fichier a été fermé.
 
 # Index d'un flux élémentaire brut (ma-open)
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
+
+# Contrôles TR 101 290 (ma-tr101290)
+tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs.
+tr-sync-byte = Octet de synchronisation faux (1.2) : { $value } au lieu de 0x47.
+tr-sync-offgrid = Octet de synchronisation faux (1.2) : { $skipped } octets parasites à la place du paquet attendu.
+tr-sync-regained = Synchronisation retrouvée : cinq octets de synchronisation corrects consécutifs.
+tr-cc-error = Erreur de continuité (1.4) : compteur attendu { $expected }, reçu { $got }.
+tr-cc-duplicate = Erreur de continuité (1.4) : compteur { $cc } répété plus d'une fois.
+tr-transport-error = Erreur de transport (2.1) : indicateur d'erreur de transport à 1.
+tr-format-unsupported = Paquets de { $format } octets (horodatés) : hors du périmètre de la TR 101 290, indicateurs non évaluables.
