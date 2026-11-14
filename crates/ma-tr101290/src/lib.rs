@@ -15,6 +15,7 @@ mod continuity;
 mod messages;
 mod programs;
 mod sync;
+mod tables;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testmux;
 
