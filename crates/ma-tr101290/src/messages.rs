@@ -40,8 +40,8 @@ pub(crate) const TRANSPORT_ERROR: MsgDef = MsgDef {
     id: "tr-transport-error",
     params: &[],
 };
-/// Information : PMT du programme `program` refusée, le budget de déclarations des PMT est plein
-/// (signalé une fois).
+/// Information : PMT du programme `program` refusée ou évincée, le budget de déclarations des PMT
+/// est plein ou un de ses PID a atteint son plafond de programmes déclarants (signalé une fois).
 pub(crate) const PMT_BUDGET: MsgDef = MsgDef {
     id: "tr-pmt-budget",
     params: &["program"],
