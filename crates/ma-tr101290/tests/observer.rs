@@ -297,13 +297,30 @@ fn every_occurrence_has_the_frame_of_its_position() {
             assert!(msgs.iter().any(|m| m.id == "tr-pcr-accuracy"), "{msgs:?}");
         }
         for m in &msgs {
-            let program = m.program.unwrap_or(1);
+            // C25 : le programme de la recherche d'image est celui du message.
+            let Some(program) = m.program else {
+                assert_eq!(m.decode_idx, None, "{name} : {m:?}");
+                continue;
+            };
             let want = image(
                 f.index()
                     .frame_at(program, m.offset.unwrap(), true)
                     .unwrap(),
             );
             assert_eq!(m.decode_idx, want, "{name} : {m:?}");
+        }
+        // 1.1 et 1.2 (multiplex, sans PID) : programme de repli, le premier de la PAT.
+        if name == "tr_sync" {
+            let sync: Vec<_> = msgs
+                .iter()
+                .filter(|m| m.id.starts_with("tr-sync"))
+                .collect();
+            assert!(!sync.is_empty());
+            assert!(
+                sync.iter()
+                    .all(|m| m.program == Some(1) && m.decode_idx.is_some()),
+                "{sync:?}"
+            );
         }
     }
 }

@@ -6,37 +6,50 @@
 //!   lui donne l'analyseur, et reçoit l'**image courante** de [`TsIndex::frame_at`] (règle
 //!   unique des deux passes). Le programme de la recherche est celui du PID dans la carte de
 //!   l'analyseur au moment de l'événement, sinon le premier programme de la PAT selon
-//!   l'analyseur (C25). Sans aucun programme connu (avant la 1re PAT), l'occurrence n'a pas
-//!   d'image : aucune image indexée ne peut commencer avant la PMT.
+//!   l'analyseur (C25) ; ce programme est aussi celui du message, pour que son image soit
+//!   lisible. Sans aucun programme connu (avant la 1re PAT), l'occurrence n'a ni programme ni
+//!   image : aucune image indexée ne peut commencer avant la PMT.
 //! - **File d'attente d'image** : une occurrence attend que l'index ait publié une image qui
 //!   commence après elle (`Pending`). La file est bornée à [`MAX_PENDING_OCCURRENCES`] : au-delà,
 //!   la plus ancienne est écrite sans image et comptée dans `unresolved`. Les occurrences n'y
 //!   sont pas dans l'ordre des paquets (un 2.4 sort huit PCR après le PCR jugé, à sa position) :
 //!   la résolution ne suppose aucun ordre. Comme `Pending` est monotone en offset dans un
-//!   programme (si `o` attend, tout `o' ≥ o` attend), une passe de résolution ne consulte
-//!   l'index que pour les occurrences résolues et celles qui abaissent le seuil d'attente de leur
-//!   programme ; les autres ne coûtent qu'une comparaison. Le curseur de `frame_at` évite toute
-//!   lecture en base tant que l'image ne change pas (C12).
+//!   programme (si `o` attend, tout `o' ≥ o` attend), chaque programme bloqué garde un seuil
+//!   (plus petit offset en attente) et une **marque** de son index (vidéo de référence, images
+//!   publiées) : une occurrence au-delà du seuil ne coûte qu'une comparaison, sans `frame_at`.
+//!   La file est en deux parts : les occurrences déjà examinées (toutes bloquées) et les
+//!   nouvelles. Un lot n'examine que les nouvelles, sauf si la marque d'un programme bloqué a
+//!   changé (une image a été publiée) : alors toute la file est revue. Une file bloquée sans
+//!   nouvelle image ne coûte donc rien. Un programme dont la PMT arrive sans vidéo (`NoVideo`)
+//!   ne change pas de marque : ses occurrences attendent alors la fin de passe, où elles sont
+//!   résolues (sans image) comme dans `observe`. Le curseur de `frame_at` évite toute lecture
+//!   en base tant que l'image ne change pas (C12).
 //! - **Résumé** par (indicateur, PID) : total exact, première et dernière occurrence **par
 //!   numéro de paquet** (minimum et maximum, pas l'ordre d'arrivée), tenu ici et non par la
 //!   sourdine du rapport ; **histogramme** : une tranche par occurrence,
 //!   `(offset − début) × HIST_BUCKETS / (fin − début)`. Au plus 13 × 8 193 résumés ; les deltas
 //!   d'histogramme sont envoyés au plus tard à 8 192 tranches touchées.
-//! - **Lots** (`publish`) : états qui ont changé depuis le lot précédent, résumés modifiés,
-//!   deltas d'histogramme, informations PCR closes ([`TrAnalyzer::take_pcr_info`]), puis
-//!   l'avancement. Le coût suit ce qui a changé. Une clé d'état déjà émise garde sa ligne :
+//! - **Lots** (`publish`) : résumés modifiés, deltas d'histogramme, informations PCR closes
+//!   ([`TrAnalyzer::take_pcr_info`]), puis l'avancement : le coût suit ce qui a changé. Les
+//!   **états** sont relevés à cadence lente ([`STATES_EVERY`], 1 s d'horloge murale ; au 1er lot,
+//!   puis à `finish` et `abort`) : le relevé complet de l'analyseur (jusqu'à 13 × 8 193 lignes,
+//!   dont les `checks` changent sans cesse) n'est fait qu'une fois par seconde au plus, et seules
+//!   les lignes changées depuis le relevé précédent partent. Une clé d'état déjà émise garde sa ligne :
 //!   les états sont remplacés clé par clé, jamais supprimés ; une clé que l'analyseur ne rend
 //!   plus (PID passé dans un autre programme, PID retiré) garde son dernier état.
 //! - **Détachement** : dès qu'une autre analyse Tr est lancée, l'observateur cesse tout travail
 //!   et toute écriture (lot en cours abandonné, file vidée).
 //! - **Fin** : `finish` clôt l'analyse en `Complete` ; `abort` (passe interrompue ou observateur
 //!   en échec) écrit ce qu'il tient (file comprise, sans image) et la clôt en `Cancelled` ou
-//!   `Failed`, résultats partiels gardés.
+//!   `Failed`, résultats partiels gardés. Pendant le déroulement d'une panique (`abort` appelé
+//!   par un `Drop`), seul l'état de l'analyse est écrit : ni l'analyseur ni le puits ne sont
+//!   touchés, leur état pouvant être incohérent.
 //! - Les informations ([`TrOutput::Info`]) vont au rapport telles quelles, sans résumé.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ma_core::{Indicator, Message, MessageSink};
 use ma_store::{
@@ -50,6 +63,9 @@ use crate::config::TrConfig;
 
 /// Occurrences en attente d'image, au plus.
 pub const MAX_PENDING_OCCURRENCES: usize = 65_536;
+
+/// Intervalle minimal entre deux relevés des états pendant la passe.
+pub const STATES_EVERY: Duration = Duration::from_secs(1);
 
 /// Compteurs d'un observateur.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,6 +92,16 @@ struct Summary {
     dirty: bool,
 }
 
+/// Programme bloqué : marque de l'index lors du constat, plus petit offset en attente.
+#[derive(Debug, Clone, Copy)]
+struct Blocked {
+    mark: Mark,
+    min: u64,
+}
+
+/// Marque de l'index pour un programme : vidéo de référence et images publiées.
+type Mark = (Option<u16>, u32);
+
 type SummaryKey = (Indicator, Option<u16>);
 /// (indicateur, PID, programme pour une ligne sans PID) : une ligne par PID et par indicateur
 /// chez l'analyseur, le programme d'un PID pouvant changer.
@@ -88,22 +114,33 @@ pub struct TrObserver {
     /// Puits de l'analyse ; `None` une fois l'observateur détaché ou clos.
     sink: Option<StoreSink>,
     out: Vec<TrOutput>,
+    /// Occurrences déjà examinées, toutes en attente (bloquées), de la plus ancienne à la plus
+    /// récente.
     pending: VecDeque<Pending>,
+    /// Occurrences arrivées depuis la dernière passe de résolution.
+    incoming: VecDeque<Pending>,
     summaries: HashMap<SummaryKey, Summary>,
     dirty: Vec<SummaryKey>,
     hist: HashMap<(Indicator, Option<u16>, u32), u64>,
     sent: HashMap<StateKey, TrStateRow>,
-    /// Seuil d'attente par programme pendant une passe de résolution.
-    blocked: HashMap<u16, u64>,
+    /// Programmes bloqués (seuil et marque), gardés d'un lot à l'autre.
+    blocked: HashMap<u16, Blocked>,
     span: Range<u64>,
     stats: TrObserverStats,
+    states_every: Duration,
+    /// Dernier relevé des états.
+    states_at: Option<Instant>,
+    /// Compteurs de coût (tests) : occurrences examinées par la résolution, lignes d'état
+    /// envoyées.
+    visits: u64,
+    state_rows: u64,
 }
 
 impl std::fmt::Debug for TrObserver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrObserver")
             .field("reporter", &self.reporter)
-            .field("pending", &self.pending.len())
+            .field("pending", &(self.pending.len() + self.incoming.len()))
             .field("stats", &self.stats)
             .finish_non_exhaustive()
     }
@@ -132,6 +169,7 @@ impl TrObserver {
             reporter: RunReporter::new(store, RunKind::Tr, run),
             out: Vec::new(),
             pending: VecDeque::new(),
+            incoming: VecDeque::new(),
             summaries: HashMap::new(),
             dirty: Vec::new(),
             hist: HashMap::new(),
@@ -139,6 +177,10 @@ impl TrObserver {
             blocked: HashMap::new(),
             span,
             stats: TrObserverStats::default(),
+            states_every: STATES_EVERY,
+            states_at: None,
+            visits: 0,
+            state_rows: 0,
         }
     }
 
@@ -165,7 +207,8 @@ impl TrObserver {
                             indicator,
                             program,
                             offset,
-                            message,
+                            // Programme de la recherche d'image : celui du message (C25).
+                            message: message.program(program),
                         }),
                         _ => self.resolve(indicator, message, None),
                     }
@@ -177,14 +220,20 @@ impl TrObserver {
 
     /// File bornée : la plus ancienne part sans image quand la file est pleine.
     fn enqueue(&mut self, p: Pending) {
-        if self.pending.len() >= MAX_PENDING_OCCURRENCES
-            && let Some(old) = self.pending.pop_front()
+        if self.pending.len() + self.incoming.len() >= MAX_PENDING_OCCURRENCES
+            && let Some(old) = self
+                .pending
+                .pop_front()
+                .or_else(|| self.incoming.pop_front())
         {
             self.stats.unresolved += 1;
             self.resolve(old.indicator, old.message, None);
         }
-        self.pending.push_back(p);
-        self.stats.pending_peak = self.stats.pending_peak.max(self.pending.len());
+        self.incoming.push_back(p);
+        self.stats.pending_peak = self
+            .stats
+            .pending_peak
+            .max(self.pending.len() + self.incoming.len());
     }
 
     /// Occurrence écrite (avec son image si elle en a une) : résumé, histogramme, rapport.
@@ -255,23 +304,53 @@ impl TrObserver {
         u32::try_from(b).unwrap_or(u32::MAX).min(HIST_BUCKETS - 1)
     }
 
-    /// Passe de résolution de la file : chaque occurrence dont l'image est décidable est écrite,
-    /// les autres restent dans leur ordre. Avec `all_published`, rien ne reste.
+    /// Marque de l'index pour `program` : vidéo de référence et nombre d'images publiées.
+    fn mark(index: &TsIndex, program: u16) -> Mark {
+        let video = index.reference_video(program);
+        let published = video
+            .and_then(|pid| index.with_video(pid, ma_ts::VideoIndex::published))
+            .unwrap_or(0);
+        (video, published)
+    }
+
+    /// Passe de résolution : chaque occurrence dont l'image est décidable est écrite, les autres
+    /// restent dans leur ordre. Seules les nouvelles sont examinées, sauf si un programme bloqué
+    /// a changé de marque (ou `all_published`) : alors toute la file. Avec `all_published`, rien
+    /// ne reste.
     fn resolve_pending(&mut self, index: &TsIndex, all_published: bool) -> Result<(), StoreError> {
-        self.blocked.clear();
-        for _ in 0..self.pending.len() {
-            let Some(p) = self.pending.pop_front() else {
-                break;
-            };
-            if self.blocked.get(&p.program).is_some_and(|&b| b <= p.offset) {
+        let rescan = all_published
+            || self
+                .blocked
+                .iter()
+                .any(|(&program, b)| Self::mark(index, program) != b.mark);
+        let mut queue = std::mem::take(&mut self.incoming);
+        if rescan {
+            self.blocked.clear();
+            let mut all = std::mem::take(&mut self.pending);
+            all.append(&mut queue);
+            queue = all;
+        }
+        let mut result = Ok(());
+        while let Some(p) = queue.pop_front() {
+            self.visits += 1;
+            if result.is_err()
+                || self
+                    .blocked
+                    .get(&p.program)
+                    .is_some_and(|b| b.min <= p.offset)
+            {
                 self.pending.push_back(p);
                 continue;
             }
+            // Marque relevée avant la recherche : une image publiée entre les deux fera revoir
+            // la file au lot suivant.
+            let mark = Self::mark(index, p.program);
             let lookup = match index.frame_at(p.program, p.offset, all_published) {
                 Ok(l) => l,
                 Err(e) => {
                     self.pending.push_back(p);
-                    return Err(e);
+                    result = Err(e);
+                    continue;
                 }
             };
             match lookup {
@@ -284,13 +363,16 @@ impl TrObserver {
                     self.resolve(p.indicator, p.message, None);
                 }
                 FrameLookup::Pending => {
-                    let b = self.blocked.entry(p.program).or_insert(p.offset);
-                    *b = (*b).min(p.offset);
+                    let b = self.blocked.entry(p.program).or_insert(Blocked {
+                        mark,
+                        min: p.offset,
+                    });
+                    b.min = b.min.min(p.offset);
                     self.pending.push_back(p);
                 }
             }
         }
-        Ok(())
+        result
     }
 
     fn take_hist(&mut self) -> Vec<HistDelta> {
@@ -322,12 +404,15 @@ impl TrObserver {
         v
     }
 
-    /// Lot de ce qui a changé depuis le précédent : états, résumés, histogramme, PCR.
-    fn send_batch(&mut self) -> Result<(), StoreError> {
-        let mut b = TrBatch {
-            states: self.state_changes(),
-            ..TrBatch::default()
-        };
+    /// Lot de ce qui a changé depuis le précédent : résumés, histogramme, PCR, et les états
+    /// si `states` (relevé à cadence lente, ou de fin).
+    fn send_batch(&mut self, states: bool) -> Result<(), StoreError> {
+        let mut b = TrBatch::default();
+        if states {
+            b.states = self.state_changes();
+            self.state_rows += b.states.len() as u64;
+            self.states_at = Some(Instant::now());
+        }
         for key in self.dirty.drain(..) {
             if let Some(s) = self.summaries.get_mut(&key) {
                 s.dirty = false;
@@ -348,6 +433,8 @@ impl TrObserver {
             s.discard();
         }
         self.pending = VecDeque::new();
+        self.incoming = VecDeque::new();
+        self.blocked = HashMap::new();
         self.summaries = HashMap::new();
         self.dirty = Vec::new();
         self.hist = HashMap::new();
@@ -373,7 +460,10 @@ impl PacketObserver for TrObserver {
             return Ok(());
         }
         self.resolve_pending(index, false)?;
-        self.send_batch()?;
+        let states = self
+            .states_at
+            .is_none_or(|t| t.elapsed() >= self.states_every);
+        self.send_batch(states)?;
         self.reporter.progress(done)
     }
 
@@ -388,7 +478,7 @@ impl PacketObserver for TrObserver {
         self.analyzer.finish(&mut self.out);
         self.take_outputs();
         self.resolve_pending(index, true)?;
-        self.send_batch()?;
+        self.send_batch(true)?;
         if let Some(mut s) = self.sink.take() {
             s.flush()?;
         }
@@ -396,13 +486,22 @@ impl PacketObserver for TrObserver {
     }
 
     fn abort(&mut self, status: RunStatus) {
+        if std::thread::panicking() {
+            // Déroulement d'une panique : l'état de l'analyse seul, rien d'autre n'est touché.
+            self.reporter.abort(status);
+            return;
+        }
         if self.sink.is_some() && self.reporter.check() {
             // Résultats partiels : la file part sans image.
-            while let Some(p) = self.pending.pop_front() {
+            while let Some(p) = self
+                .pending
+                .pop_front()
+                .or_else(|| self.incoming.pop_front())
+            {
                 self.stats.unresolved += 1;
                 self.resolve(p.indicator, p.message, None);
             }
-            let _ = self.send_batch();
+            let _ = self.send_batch(true);
             // Lot en cours envoyé sans attendre ; `abort` du rapporteur attend la validation.
             drop(self.sink.take());
         } else {
@@ -457,7 +556,7 @@ mod tests {
                 Some(u32::try_from(p).unwrap()),
             );
         }
-        o.send_batch().unwrap();
+        o.send_batch(true).unwrap();
         o.sink.as_mut().unwrap().flush().unwrap();
         let s = store.tr_summary(run, &[0x101]).unwrap();
         assert_eq!(s.len(), 1);
@@ -528,7 +627,7 @@ mod tests {
         o.resolve_pending(index, true).unwrap();
         assert!(o.pending.is_empty());
         assert_eq!(o.stats.unresolved, 0);
-        o.send_batch().unwrap();
+        o.send_batch(true).unwrap();
         o.sink.as_mut().unwrap().flush().unwrap();
         let s = store.tr_summary(run, &[0x101]).unwrap();
         let frame = |p: u64| match index.frame_at(1, p * 188, true).unwrap() {
@@ -539,6 +638,106 @@ mod tests {
         assert_eq!(s[0].first.decode_idx, frame(500));
         assert!(s[0].first.decode_idx.is_some());
         assert_eq!(s[0].last.decode_idx, frame(len / 188 - 1));
+    }
+
+    /// Coût d'un lot (compteurs, sans minutage) : 8 192 PID actifs ⇒ le relevé complet des
+    /// états n'a lieu qu'au 1er lot et à la fin (cadence lente, ici jamais atteinte) ; une file
+    /// bloquée sans nouvelle image n'est pas revue, seules les nouvelles occurrences le sont.
+    #[test]
+    fn publish_cost_follows_changes() {
+        use ma_core::VecSink;
+        use ma_io::testing::MemSource;
+        use ma_ts::PacketScanner;
+        use ma_ts::testutil::packet;
+
+        let (mut o, store, run) = observer(0..1);
+        o.states_every = Duration::from_secs(3_600);
+        let index = TsIndex::for_test(PacketFormat::Ts188, 0);
+        let round = |o: &mut TrObserver, cc: u8| {
+            let bytes: Vec<u8> = (0..8_192u16)
+                .flat_map(|pid| packet(pid, false, cc, None, &[0xFF; 184]))
+                .collect();
+            let src = MemSource::new(bytes);
+            let mut sc = PacketScanner::new(&src, PacketFormat::Ts188, 0, None);
+            let mut sink = VecSink::default();
+            while let Some(ev) = sc.next_event(&mut sink).unwrap() {
+                o.event(&ev, None);
+            }
+        };
+        round(&mut o, 0);
+        o.publish(&index, 1).unwrap();
+        let first = o.state_rows;
+        // 1.4 et 2.1 sur chaque PID (le PID nul n'a pas de 1.4).
+        assert!(first >= 2 * 8_191, "{first}");
+        for cc in 1..6 {
+            round(&mut o, cc);
+            o.publish(&index, 2).unwrap();
+        }
+        assert_eq!(o.state_rows, first, "relevé complet hors cadence");
+
+        // File bloquée : programme dont la vidéo n'est jamais publiée.
+        for p in 0..10_000 {
+            o.enqueue(Pending {
+                indicator: Indicator::Continuity,
+                program: 7,
+                offset: p * 188,
+                message: cc(p),
+            });
+        }
+        let v0 = o.visits;
+        o.publish(&index, 3).unwrap();
+        assert_eq!(o.visits - v0, 10_000);
+        assert_eq!(o.pending.len(), 10_000);
+        let v1 = o.visits;
+        for _ in 0..5 {
+            o.publish(&index, 4).unwrap();
+        }
+        assert_eq!(o.visits, v1, "file bloquée revue sans nouvelle image");
+        for p in [20_000, 5] {
+            o.enqueue(Pending {
+                indicator: Indicator::Continuity,
+                program: 7,
+                offset: p * 188,
+                message: cc(p),
+            });
+        }
+        o.publish(&index, 5).unwrap();
+        assert_eq!(o.visits - v1, 2);
+        // Fin : relevé complet et file résolue (sans image : vidéo jamais connue).
+        o.finish(&index, 6).unwrap();
+        assert!(o.state_rows > first);
+        assert!(o.pending.is_empty() && o.incoming.is_empty());
+        assert_eq!(store.tr_summary(run, &[0x101]).unwrap()[0].total, 10_002);
+    }
+
+    /// `abort` pendant le déroulement d'une panique : seul l'état de l'analyse est écrit, la
+    /// file et l'analyseur ne sont pas touchés.
+    #[test]
+    fn abort_while_panicking_only_ends_the_run() {
+        struct Guard(TrObserver);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.abort(RunStatus::Failed);
+                assert_eq!(self.0.stats.unresolved, 0);
+                assert_eq!(self.0.incoming.len(), 1);
+            }
+        }
+        let (mut o, store, run) = observer(0..1);
+        o.enqueue(Pending {
+            indicator: Indicator::Continuity,
+            program: 1,
+            offset: 188,
+            message: cc(1),
+        });
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _g = Guard(o);
+            panic!("panique voulue");
+        }));
+        assert!(r.is_err());
+        store.flush().unwrap();
+        let info = store.run_info(RunKind::Tr).unwrap().unwrap();
+        assert_eq!((info.run, info.status), (run, RunStatus::Failed));
+        assert!(store.tr_summary(run, &[]).unwrap().is_empty());
     }
 
     #[test]
@@ -566,7 +765,7 @@ mod tests {
             o.resolve(Indicator::Continuity, m, None);
             assert!(o.hist.len() < MAX_BATCH_ROWS);
         }
-        o.send_batch().unwrap();
+        o.send_batch(true).unwrap();
         store.flush().unwrap();
         let h = store
             .tr_histogram(run, Indicator::Continuity, None, HIST_BUCKETS)
