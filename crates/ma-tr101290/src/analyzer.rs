@@ -20,8 +20,8 @@ use ma_ts::{
 use crate::config::{TeiPolicy, TrConfig};
 use crate::continuity::{CcVerdict, Continuity, PIDS};
 use crate::messages::{
-    CC_DUPLICATE, CC_ERROR, FORMAT_UNSUPPORTED, SYNC_BYTE, SYNC_LOSS, SYNC_OFFGRID, SYNC_REGAINED,
-    TRANSPORT_ERROR, info, occurrence,
+    CC_DUPLICATE, CC_ERROR, FORMAT_UNSUPPORTED, PMT_BUDGET, SYNC_BYTE, SYNC_LOSS, SYNC_OFFGRID,
+    SYNC_REGAINED, TRANSPORT_ERROR, info, occurrence,
 };
 use crate::programs::Programs;
 use crate::sync::{SyncState, Verdict};
@@ -405,12 +405,12 @@ impl TrAnalyzer {
             }
         }
         if let Some(p) = pkt {
-            self.tables(slot, p);
+            self.tables(slot, p, out);
         }
     }
 
     /// Sections de la PAT et des PMT : carte des programmes.
-    fn tables(&mut self, slot: Slot, pkt: &Packet<'_>) {
+    fn tables(&mut self, slot: Slot, pkt: &Packet<'_>, out: &mut Vec<TrOutput>) {
         let pid = pkt.header.pid;
         let Some(asm) = self.assemblers.get_mut(&pid) else {
             return;
@@ -424,6 +424,10 @@ impl TrAnalyzer {
         asm.push(&scanned, &mut self.sections, &mut Discard);
         for s in &self.sections {
             self.programs.on_section(pid, s);
+        }
+        if let Some(program) = self.programs.take_budget_refusal() {
+            let m = info(&PMT_BUDGET).param("program", Param::UInt(u64::from(program)));
+            out.push(TrOutput::Info(self.place(m, slot, Some(pid))));
         }
         // Seuls les assembleurs des PID de PMT apparus ou disparus sont revus : le coût suit la
         // taille de la section changée, jamais celle de la PAT.
@@ -1121,6 +1125,44 @@ mod tests {
         assert_eq!(a.assembler_syncs, 1);
         assert_eq!(a.programs.program_of(0x101), None);
         assert_eq!(a.programs.program_of(0x100), Some(1));
+    }
+
+    #[test]
+    fn pmt_budget_refusal_is_reported_once() {
+        use ma_ts::testutil::{pat_section, pmt, psi_packets};
+        // 330 programmes dont la PMT déclare 200 flux (201 déclarations) : le budget en garde
+        // 326, la PMT du programme 327 est la première refusée.
+        let programs: Vec<(u16, u16)> = (1..=330u16).map(|n| (n, 0x20 + n)).collect();
+        let mut p = Vec::new();
+        let mut cc = 0u8;
+        for (k, chunk) in programs.chunks(253).enumerate() {
+            let sec = pat_section(1, 0, u8::try_from(k).unwrap(), 1, chunk);
+            let pk = psi_packets(0, &sec, cc);
+            cc = cc.wrapping_add(u8::try_from(pk.len()).unwrap()) & 0x0F;
+            p.extend(pk);
+        }
+        let streams: Vec<(u8, u16, &[u8])> =
+            (0..200u16).map(|i| (0x0F, 0x1000 + i, &[][..])).collect();
+        for _ in 0..2 {
+            for &(n, pid) in &programs {
+                let first = if p.iter().any(|x| super::parse_header(x).pid == pid) {
+                    6
+                } else {
+                    0
+                };
+                p.extend(psi_packets(pid, &pmt(n, 0, 0x1000, &[], &streams), first));
+            }
+        }
+        let (out, a) = run(&p, TrConfig::default());
+        let budget: Vec<_> = infos(&out)
+            .into_iter()
+            .filter(|m| m.id == "tr-pmt-budget")
+            .collect();
+        assert_eq!(budget.len(), 1, "{out:?}");
+        assert_eq!(param(budget[0], "program"), Some(Param::UInt(327)));
+        assert_eq!(budget[0].pid, Some(0x20 + 327));
+        assert_eq!(a.programs.program_of(0x1000), Some(1));
+        assert!(occ(&out, Indicator::Continuity).is_empty(), "{out:?}");
     }
 
     #[test]

@@ -55,3 +55,4 @@ tr-cc-error = Erreur de continuité (1.4) : compteur attendu { $expected }, reç
 tr-cc-duplicate = Erreur de continuité (1.4) : compteur { $cc } répété plus d'une fois.
 tr-transport-error = Erreur de transport (2.1) : indicateur d'erreur de transport à 1.
 tr-format-unsupported = Paquets de { $format } octets (horodatés) : hors du périmètre de la TR 101 290, indicateurs non évaluables.
+tr-pmt-budget = PMT du programme { $program } ignorée : trop de flux déclarés par les PMT (limite de l'analyse atteinte).
