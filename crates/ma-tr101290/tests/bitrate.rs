@@ -19,7 +19,9 @@ use ma_store::{
     BitrateStats, RunId, RunKind, RunStatus, SLICE_TICKS, Store, StoreError, StoreOptions,
     Workspace,
 };
-use ma_testkit::{corpus_file, corpus_file_if_present, manifest, tsduck_pid_stats};
+use ma_testkit::{
+    corpus_file, corpus_file_if_present, manifest, tsduck_pid_mean_rates, tsduck_pid_stats,
+};
 use ma_tr101290::BitrateObserver;
 use ma_ts::testutil::{packet, pat, pmt, psi_packets};
 use ma_ts::{
@@ -193,8 +195,11 @@ fn stripped_188(path: &Path, start: u64, size: usize) -> std::path::PathBuf {
 }
 
 /// C27 : en 204 et 208 octets, le débit du multiplex compte 188 octets par paquet, comme
-/// `tsanalyze` (sans cela, l'écart atteint 8,5 à 10,6 %). `tsanalyze` lit le fichier de 204
-/// octets tel quel ; celui de 208 octets lui est donné ramené à 188 octets par paquet.
+/// `TSDuck` (sans cela, l'écart atteint 8,5 à 10,6 %). `TSDuck` lit le fichier de 204 octets tel
+/// quel ; celui de 208 octets lui est donné ramené à 188 octets par paquet. Ces fichiers sont à
+/// débit variable : la référence est le débit moyen selon la norme tiré des données de `TSDuck`
+/// (`tsduck_pid_mean_rates`), et non le débit de `tsanalyze`, moyenne non pondérée des
+/// intervalles de PCR (+1,4 % ici ; Tâche 13).
 #[test]
 fn mux_rate_counts_188_bytes_per_packet() {
     for name in ["ts204_h264", "ts208_h264"] {
@@ -204,22 +209,23 @@ fn mux_rate_counts_188_bytes_per_packet() {
         let mux = s.mux_bps.expect(name);
         let oracle = if format == PacketFormat::Ts208 {
             let tmp = stripped_188(&path, start, format.size());
-            let o = tsduck_pid_stats(&tmp);
+            let o = tsduck_pid_mean_rates(&tmp);
             std::fs::remove_file(tmp).unwrap();
             o
         } else {
             assert_eq!(format, PacketFormat::Rs204, "{name}");
-            tsduck_pid_stats(&path)
+            tsduck_pid_mean_rates(&path)
         };
-        let want: u64 = oracle.iter().map(|o| o.1).sum();
+        let want: f64 = oracle.iter().map(|o| o.1).sum();
         assert!(
-            within(mux, want as f64, 0.01),
-            "{name} : multiplex {mux} contre {want} (tsanalyze)"
+            within(mux, want, 0.01),
+            "{name} : multiplex {mux} contre {want} (TSDuck)"
         );
-        for &(pid, bps, _) in &oracle {
+        for &(pid, bps) in &oracle {
             let got = rate_of(&s, pid);
+            let d = (got - bps).abs();
             assert!(
-                close_to_tsduck(got, bps),
+                d * 100.0 <= bps || d <= 2_000.0,
                 "{name} PID {pid:#x} : {got} contre {bps}"
             );
         }

@@ -569,17 +569,7 @@ fn parse_pcrverify(log: &str) -> Vec<(u16, i64)> {
 /// Si `TSDuck` est absent ou échoue, ou si sa sortie est inattendue.
 #[must_use]
 pub fn tsduck_pid_stats(path: &Path) -> Vec<(u16, u64, u64)> {
-    let json = tsduck_analyze(path);
-    // tsanalyze aussi doit avoir lu tout le fichier (il s'arrête, comme tsp, à la synchro perdue).
-    let read = json["ts"]["packets"]["total"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("tsanalyze : « ts.packets.total » absent : {json}"));
-    let want = packets_in(path);
-    assert!(
-        read == want,
-        "tsanalyze n'a lu que {read} paquets sur {want} de {}",
-        path.display()
-    );
+    let json = tsduck_analyze_all(path);
     let invalid = parse_invalid_counts(&tsp(
         path,
         &[
@@ -603,6 +593,84 @@ pub fn tsduck_pid_stats(path: &Path) -> Vec<(u16, u64, u64)> {
             let tei = invalid.iter().find(|x| x.0 == pid).map_or(0, |x| x.1);
             (pid, p["bitrate"].as_u64().unwrap_or(0), tei)
         })
+        .collect()
+}
+
+/// `tsanalyze --json`, après avoir vérifié qu'il a lu tout le fichier (il s'arrête, comme `tsp`,
+/// à la synchro perdue).
+fn tsduck_analyze_all(path: &Path) -> Value {
+    let json = tsduck_analyze(path);
+    let read = json["ts"]["packets"]["total"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("tsanalyze : « ts.packets.total » absent : {json}"));
+    let want = packets_in(path);
+    assert!(
+        read == want,
+        "tsanalyze n'a lu que {read} paquets sur {want} de {}",
+        path.display()
+    );
+    json
+}
+
+/// Débit moyen de chaque PID (bit/s, 188 octets par paquet) selon la norme, tiré des données de
+/// `TSDuck` : part en paquets du PID (`tsanalyze`) × débit moyen du multiplex, soit les paquets
+/// des intervalles valides (0 < ΔPCR ≤ 100 ms) du premier PID de PCR divisés par leur durée en
+/// PCR (`pcrextract`). ISO/IEC 13818-1 §2.4.2.2 (équation 2-4) donne le débit de chaque intervalle
+/// entre deux PCR ; le débit moyen sur une durée est donc le total des octets divisé par le total
+/// du temps.
+///
+/// Le débit de `tsanalyze` n'est pas celui-là sur un multiplex à débit variable : il vaut la
+/// moyenne **non pondérée** des débits des intervalles de PCR (vérifié à l'unité près sur
+/// `h264_720p_closed`, `hevc_720p_main10`, `hevc_720p_open_gop` et `h264_1080p_crop_top`), qui
+/// surpondère les intervalles courts (jusqu'à +15 % sur `hevc_720p_open_gop`). Les deux
+/// coïncident sur un CBR.
+///
+/// # Panics
+/// Si `TSDuck` est absent ou échoue, si sa sortie est inattendue, ou sans intervalle de PCR
+/// valide.
+#[must_use]
+pub fn tsduck_pid_mean_rates(path: &Path) -> Vec<(u16, f64)> {
+    let json = tsduck_analyze_all(path);
+    let pcrs = tsduck_pcrextract(path);
+    let reference = pcrs
+        .iter()
+        .find(|r| r.pcr.is_some())
+        .expect("pcrextract : aucun PCR")
+        .pid;
+    let (mut packets, mut ticks) = (0u64, 0u64);
+    let mut last: Option<(u64, u64)> = None;
+    for r in pcrs.iter().filter(|r| r.pid == reference) {
+        let Some(v) = r.pcr else { continue };
+        if let Some((p0, v0)) = last {
+            let wrap = (1u64 << 33) * 300;
+            let d = (v + wrap - v0) % wrap;
+            if d > 0 && d <= 2_700_000 && r.packet > p0 {
+                packets += r.packet - p0;
+                ticks += d;
+            }
+        }
+        last = Some((r.packet, v));
+    }
+    assert!(ticks > 0, "pcrextract : aucun intervalle de PCR valide");
+    #[allow(clippy::cast_precision_loss)]
+    let mux = packets as f64 * 1504.0 * 27e6 / ticks as f64;
+    let pids: Vec<(u16, u64)> = json["pids"]
+        .as_array()
+        .expect("tsanalyze : « pids » absent")
+        .iter()
+        .map(|p| {
+            (
+                u16::try_from(p["id"].as_u64().expect("tsanalyze : id absent"))
+                    .expect("tsanalyze : PID hors plage"),
+                p["packets"]["total"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    let total: u64 = pids.iter().map(|p| p.1).sum();
+    assert!(total > 0, "tsanalyze : aucun paquet");
+    #[allow(clippy::cast_precision_loss)]
+    pids.into_iter()
+        .map(|(pid, n)| (pid, n as f64 / total as f64 * mux))
         .collect()
 }
 

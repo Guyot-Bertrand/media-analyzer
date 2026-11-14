@@ -30,7 +30,7 @@ use ma_store::{
 };
 use ma_testkit::{
     CorpusEntry, Expected, Gap, TsduckPcr, all, corpus_file, manifest, tsduck_continuity,
-    tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_stats,
+    tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_mean_rates, tsduck_pid_stats,
 };
 use ma_tr101290::{AnalysisOptions, TransportAnalysis};
 use ma_ts::{FrameLookup, PacketFormat, TsFile, probe};
@@ -417,8 +417,13 @@ fn since_keys(a: &Analysis, code: &str) -> BTreeSet<(u16, u64)> {
 struct TimeBase {
     /// (paquet, instant en ticks) des PCR du PID de référence.
     points: Vec<(u64, f64)>,
-    /// Ticks par paquet (médiane des intervalles valides) : extrapolation et intervalles invalides.
+    /// Ticks par paquet (médiane des intervalles valides) : intervalles invalides et instants
+    /// avant le premier PCR.
     tpp: f64,
+    /// Ticks par paquet du dernier intervalle valide du PID de référence : après le dernier PCR,
+    /// aucun PCR ne date les octets (ISO/IEC 13818-1 §2.4.2.2) ; ils sont extrapolés à ce débit,
+    /// la convention de l'horloge d'arrivée.
+    tail_tpp: f64,
     start: u64,
 }
 
@@ -448,11 +453,13 @@ impl TimeBase {
         let reference = pcrs.first().expect("pcrextract : aucun PCR").0;
         let mut points: Vec<(u64, f64)> = Vec::new();
         let mut prev: Option<(u64, i64)> = None;
+        let mut tail_tpp = tpp;
         for &(pid, packet, v) in pcrs.iter().filter(|x| x.0 == reference) {
             let t = match (prev, points.last()) {
                 (Some((p0, v0)), Some(&(_, t0))) => {
                     let d = wrapped(v - v0, PCR_WRAP);
                     if d > 0 && d <= PCR_DISCONTINUITY && packet > p0 {
+                        tail_tpp = d as f64 / (packet - p0) as f64;
                         t0 + d as f64
                     } else {
                         t0 + (packet - p0) as f64 * tpp
@@ -478,7 +485,12 @@ impl TimeBase {
                 clock.arrival(packet * 188).map(|_| packet)
             })
             .unwrap_or(u64::MAX);
-        TimeBase { points, tpp, start }
+        TimeBase {
+            points,
+            tpp,
+            tail_tpp,
+            start,
+        }
     }
 
     /// Instant du paquet `p` (ticks).
@@ -491,28 +503,43 @@ impl TimeBase {
         let (p0, t0) = self.points[k - 1];
         match self.points.get(k) {
             Some(&(p1, t1)) => t0 + (t1 - t0) * (p - p0) as f64 / (p1 - p0) as f64,
-            None => t0 + (p - p0) as f64 * self.tpp,
+            None => t0 + (p - p0) as f64 * self.tail_tpp,
         }
     }
 
     /// Événements d'intervalle recalculés : (PID, paquet du dernier événement) que ne suit aucun
     /// autre événement du PID (ni la fin du fichier, `last` = dernier paquet) avant plus de
     /// `limit` ticks. Un compteur armé avant `start` part de `start` ; rien n'est jugé avant.
+    /// `own_clock` (PCR) : un intervalle valide du PID (0 < ΔPCR ≤ 100 ms) se mesure en ΔPCR, le
+    /// temps du programme de ce PID (TR 101 290 2.3a, « intervalle entre deux valeurs de PCR
+    /// consécutives ») ; les autres en temps de la base.
     fn late(
         &self,
         events: &BTreeMap<u16, Vec<(u64, i64)>>,
         limit: i64,
         last: u64,
+        own_clock: bool,
     ) -> BTreeSet<(u16, u64)> {
         let mut out = BTreeSet::new();
         for (&pid, list) in events {
-            let nexts = list.iter().skip(1).map(|x| x.0).chain([last]);
-            for (&(p0, _), p1) in list.iter().zip(nexts) {
+            let nexts = list
+                .iter()
+                .skip(1)
+                .map(|&(p, v)| (p, Some(v)))
+                .chain([(last, None)]);
+            for (&(p0, v0), (p1, v1)) in list.iter().zip(nexts) {
                 if p1 < self.start {
                     continue;
                 }
-                let from = self.at(p0.max(self.start));
-                if self.at(p1) - from > limit as f64 {
+                let own = v1
+                    .filter(|_| own_clock)
+                    .map(|v1| wrapped(v1 - v0, PCR_WRAP))
+                    .filter(|&d| d > 0 && d <= PCR_DISCONTINUITY && p1 > p0);
+                let interval = match own {
+                    Some(d) => d as f64,
+                    None => self.at(p1) - self.at(p0.max(self.start)),
+                };
+                if interval > limit as f64 {
                     out.insert((pid, p0));
                 }
             }
@@ -678,8 +705,12 @@ fn pcr_intervals_match_pcrextract() {
     let repetition = tsduck_report("2.3a", &files, |e, path| {
         let a = analyze(&e.name);
         let rows = tsduck_pcrextract(path);
-        let theirs =
-            TimeBase::new(&rows).late(&by_pid(&rows, false), PCR_REPETITION, packets_of(&a) - 1);
+        let theirs = TimeBase::new(&rows).late(
+            &by_pid(&rows, false),
+            PCR_REPETITION,
+            packets_of(&a) - 1,
+            true,
+        );
         (since_keys(&a, "2.3a"), theirs)
     });
     let discontinuity = tsduck_report("2.3b", &files, |e, path| {
@@ -728,42 +759,59 @@ fn pts_intervals_match_pcrextract() {
     compare_to_tsduck("2.5", &tr_corpus(), |e, path| {
         let a = analyze(&e.name);
         let rows = tsduck_pcrextract(path);
-        let theirs =
-            TimeBase::new(&rows).late(&by_pid(&rows, true), PTS_REPETITION, packets_of(&a) - 1);
+        let theirs = TimeBase::new(&rows).late(
+            &by_pid(&rows, true),
+            PTS_REPETITION,
+            packets_of(&a) - 1,
+            false,
+        );
         (since_keys(&a, "2.5"), theirs)
     });
 }
 
-/// Écart toléré face à `tsanalyze` : 1 %, ou 2 kb/s (PID de tables, très lents).
-fn close_to_tsduck(got: f64, want: u64) -> bool {
-    let d = (got - want as f64).abs();
-    d * 100.0 <= want as f64 || d <= 2_000.0
-}
-
-/// Débits ⇔ `tsanalyze` : mêmes PID, débit moyen de chaque PID à 1 % (ou 2 kb/s). Clés (PID,
-/// débit en kb/s arrondi) quand l'écart dépasse la tolérance.
+/// Débits ⇔ `TSDuck` : mêmes PID, débit moyen de chaque PID à 1 % (ou 2 kb/s) de celui que donnent
+/// les données de `TSDuck` selon la norme ([`tsduck_pid_mean_rates`] : part en paquets de
+/// `tsanalyze` × paquets / durée en PCR de `pcrextract`, ISO/IEC 13818-1 §2.4.2.2). Le débit de
+/// `tsanalyze` lui-même est la moyenne non pondérée des débits des intervalles de PCR, biaisée sur
+/// un VBR (voir `ma-testkit`). Clés (PID, débit en kb/s arrondi) quand l'écart dépasse la
+/// tolérance ; un PID déclaré sans paquet (absent de l'analyseur) vaut 0.
 #[ma_trace::covers("TS.ORACLE.01")]
 #[test]
 fn bitrates_match_tsanalyze() {
     compare_to_tsduck("débit", &ts_corpus(), |e, path| {
         let a = analyze(&e.name);
-        let oracle = tsduck_pid_stats(path);
+        // Débit du multiplex sur l'étendue mesurée par l'analyseur (C6 : du premier paquet doté
+        // d'une arrivée au dernier paquet), en temps des PCR de `pcrextract` ; parts de
+        // `tsanalyze`.
+        let shares = tsduck_pid_mean_rates(path);
+        let sum: f64 = shares.iter().map(|o| o.1).sum();
+        let rows = tsduck_pcrextract(path);
+        let tb = TimeBase::new(&rows);
+        let last = packets_of(&a) - 1;
+        let mux = (last - tb.start) as f64 * 1504.0 * 27e6 / (tb.at(last) - tb.at(tb.start));
+        let oracle: Vec<(u16, f64)> = shares
+            .iter()
+            .map(|&(pid, r)| (pid, r / sum * mux))
+            .collect();
         let (mut ours, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+        let close = |got: f64, want: f64| {
+            let d = (got - want).abs();
+            d * 100.0 <= want || d <= 2_000.0
+        };
         for p in &a.rates.pids {
             let want = oracle.iter().find(|o| o.0 == p.pid).map(|o| o.1);
             let got = p.mean_bps.unwrap_or(f64::NAN);
-            if want.is_none_or(|w| !close_to_tsduck(got, w)) {
+            if want.is_none_or(|w| !close(got, w)) {
                 ours.insert((p.pid, (got / 1000.0).round() as u64));
             }
         }
         for o in &oracle {
-            // PID déclaré sans paquet : tsanalyze le liste à 0 b/s, l'analyseur ne le liste pas.
             let got = match a.rates.pids.iter().find(|p| p.pid == o.0) {
                 Some(p) => p.mean_bps,
                 None => Some(0.0),
             };
-            if got.is_none_or(|g| !close_to_tsduck(g, o.1)) {
-                theirs.insert((o.0, (o.1 as f64 / 1000.0).round() as u64));
+            if got.is_none_or(|g| !close(g, o.1)) {
+                theirs.insert((o.0, (o.1 / 1000.0).round() as u64));
             }
         }
         (ours, theirs)
