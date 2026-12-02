@@ -66,10 +66,13 @@ pub enum Launch {
     OnDemand,
 }
 
-/// Lancement par défaut des contrôles TR 101 290 (fixé par la mesure de la Tâche 14).
-pub const DEFAULT_TR_LAUNCH: Launch = Launch::WithIndex;
-/// Lancement par défaut des débits (fixé par la mesure de la Tâche 14).
-pub const DEFAULT_BITRATE_LAUNCH: Launch = Launch::WithIndex;
+/// Lancement par défaut des contrôles TR 101 290 : à la demande. Règle des 10 % (spec §6) : greffés
+/// sur l'indexation, ils la ralentissent de 98 % sur `uhd_big` et de 22 % sur `mpts_long`
+/// (`docs/09-mesures-m3.md` §1).
+pub const DEFAULT_TR_LAUNCH: Launch = Launch::OnDemand;
+/// Lancement par défaut des débits : à la demande. Règle des 10 % : greffés sur l'indexation, ils
+/// la ralentissent de 43 % sur `uhd_big` et de 22 % sur `mpts_long` (`docs/09-mesures-m3.md` §1).
+pub const DEFAULT_BITRATE_LAUNCH: Launch = Launch::OnDemand;
 
 /// Réglages de l'analyse de transport d'un fichier.
 #[derive(Debug, Clone)]
