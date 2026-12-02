@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release -p ma-ffmpeg --example engine_bench -- \
 //!     --file <ts> --mode auto|sw --view fit:1920x1080|1to1:1920x1080 --dwell-ms <n> \
-//!     [--progressive] [--json <out>]
+//!     [--progressive] [--analysis on|off] [--json <out>]
 //! ```
 //!
 //! Les scénarios de pas publient à part le premier pas (`first_ms`, juste après le placement,
@@ -28,11 +28,28 @@
 //! navigation) rapportés à la taille du fichier. Les deux premiers temps séparent une ouverture
 //! bloquée dans le noyau (période de grâce d'un serveur NFS, par exemple) du décodage de la
 //! 1re image.
+//!
+//! Avec `--analysis on|off` (M3, Tâche 14, D8 ; implique `--progressive`), le fichier est ouvert
+//! par le registre de formats (`ma_open::Registry::mvp_with`), comme le fera le moteur, au lieu de
+//! `TsAuSource::open_progressive` :
+//! - `on` : contrôles TR 101 290 et débits greffés sur la passe d'indexation
+//!   (`Launch::WithIndex`), puis, dès la fin de l'indexation et pendant tous les scénarios, une
+//!   réanalyse des deux genres relancée dès qu'elle finit (`TransportAnalysis::analyze`) : la
+//!   navigation est mesurée **pendant** l'analyse (lecture du fichier, analyse, écrivain) ;
+//! - `off` : les deux greffons à la demande, jamais lancés.
+//!
+//! L'objet `analysis` du JSON donne le mode et le nombre de réanalyses finies pendant les
+//! scénarios ; les octets lus par l'indexeur et la navigation ne sont pas connus par le registre
+//! (`null`).
+//!
+//! Chaque scénario publie aussi ses latences brutes en régime établi (`"ms"`, dans l'ordre des
+//! demandes), pour compter les pas lents et calculer p90 et p99 (leçon de 08 §2.6).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use ma_decode::{
@@ -40,7 +57,10 @@ use ma_decode::{
     Navigator, PrefetchConfig, Readiness, Rect, Size, Viewport,
 };
 use ma_ffmpeg::{FfmpegFactory, vaapi_available, vaapi_has_vpp};
+use ma_open::{FsResolver, Location, MediaFile, Registry};
+use ma_store::{RunKind, StoreOptions, shared_workspace};
 use ma_testkit::{manifest, read_frame_code_bits};
+use ma_tr101290::{AnalysisOptions, Launch, TrConfig, TransportAnalysis};
 use ma_ts::TsAuSource;
 
 /// Graine fixe des sauts aléatoires.
@@ -61,6 +81,8 @@ struct Args {
     dwell: Duration,
     json: Option<PathBuf>,
     progressive: bool,
+    /// `--analysis on|off` : ouverture par le registre, analyse active ou non.
+    analysis: Option<bool>,
 }
 
 fn parse_size(s: &str) -> Result<Size, String> {
@@ -76,6 +98,7 @@ fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args().skip(1);
     let (mut file, mut pref, mut view, mut dwell, mut json) = (None, None, None, None, None);
     let mut progressive = false;
+    let mut analysis = None;
     while let Some(flag) = it.next() {
         let mut value = || it.next().ok_or(format!("{flag} attend une valeur"));
         match flag.as_str() {
@@ -101,6 +124,13 @@ fn parse_args() -> Result<Args, String> {
             }
             "--json" => json = Some(PathBuf::from(value()?)),
             "--progressive" => progressive = true,
+            "--analysis" => {
+                analysis = Some(match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => return Err(format!("--analysis on|off, pas {other}")),
+                });
+            }
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -110,7 +140,8 @@ fn parse_args() -> Result<Args, String> {
         view: view.ok_or("--view requis")?,
         dwell: dwell.ok_or("--dwell-ms requis")?,
         json,
-        progressive,
+        progressive: progressive || analysis.is_some(),
+        analysis,
     })
 }
 
@@ -258,6 +289,14 @@ fn stem_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+fn opt_u(v: Option<u64>) -> String {
+    v.map_or("null".into(), |v| v.to_string())
+}
+
+fn opt_f(v: Option<f64>) -> String {
+    v.map_or("null".into(), |v| format!("{v:.4}"))
+}
+
 fn json_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -274,15 +313,15 @@ struct Progressive {
     index_ms: f64,
     file_bytes: u64,
     /// Octets lus par l'indexeur (lecture directe) et par la navigation (cache), à la fin de
-    /// l'indexation.
-    indexer_bytes: u64,
-    nav_bytes: u64,
+    /// l'indexation (`None` : ouverture par le registre).
+    indexer_bytes: Option<u64>,
+    nav_bytes: Option<u64>,
 }
 
 impl Progressive {
     #[allow(clippy::cast_precision_loss)]
-    fn ratio(&self, bytes: u64) -> f64 {
-        bytes as f64 / self.file_bytes.max(1) as f64
+    fn ratio(&self, bytes: Option<u64>) -> Option<f64> {
+        bytes.map(|b| b as f64 / self.file_bytes.max(1) as f64)
     }
 }
 
@@ -321,24 +360,148 @@ fn open_progressive(
         first_frame_ms,
         index_ms: t0.elapsed().as_secs_f64() * 1000.0,
         file_bytes: src.index().progress().bytes_total,
-        indexer_bytes: src.indexer_io_stats().bytes_read,
-        nav_bytes: src.io_stats().bytes_read,
+        indexer_bytes: Some(src.indexer_io_stats().bytes_read),
+        nav_bytes: Some(src.io_stats().bytes_read),
     };
     Ok((src, service, full, p))
 }
 
+fn launch(on: bool) -> Launch {
+    if on {
+        Launch::WithIndex
+    } else {
+        Launch::OnDemand
+    }
+}
+
+/// Fichier ouvert par le registre (`--analysis`) : gardé ouvert jusqu'à la fin des mesures.
+struct Opened {
+    media: Box<dyn MediaFile>,
+    src: Arc<dyn AuSource>,
+}
+
+/// Ouvre `args.file` par `Registry::mvp_with`, mesure la 1re image puis attend la fin de
+/// l'indexation (mêmes temps que [`open_progressive`]).
+fn open_registry(
+    args: &Args,
+    on: bool,
+) -> Result<(Opened, FrameService, Size, Progressive), String> {
+    let t0 = Instant::now();
+    let ws = shared_workspace().map_err(|e| format!("espace de travail : {e}"))?;
+    let registry = Registry::mvp_with(AnalysisOptions {
+        config: TrConfig::default(),
+        tr: launch(on),
+        bitrate: launch(on),
+    });
+    let media = registry
+        .open(
+            Location::File(args.file.clone()),
+            Arc::new(FsResolver),
+            &ws,
+            StoreOptions::default(),
+        )
+        .map_err(|e| format!("ouverture : {e}"))?;
+    let video = media
+        .wait_first_frame()
+        .map_err(|e| format!("1re image : {e}"))?;
+    let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let src = media.source(video).ok_or("aucune source pour la vidéo")?;
+    let mut nav_cfg = NavConfig::default();
+    nav_cfg.cache_frames = nav_cfg.cache_frames.max(48);
+    let nav = Navigator::new(
+        Arc::clone(&src),
+        Arc::new(FfmpegFactory::default()),
+        args.pref,
+        nav_cfg,
+    )
+    .map_err(|e| format!("navigateur : {e}"))?;
+    let service = FrameService::start(nav, PrefetchConfig::default());
+    let full = service.probe_size().map_err(|e| format!("taille : {e}"))?;
+    let probe_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    service
+        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }))
+        .map_err(|e| format!("image 0 : {e}"))?;
+    let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    while !media.progress().complete {
+        if media.transport().is_none() {
+            return Err("pas d'analyse de transport".into());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let p = Progressive {
+        open_ms,
+        probe_ms,
+        first_frame_ms,
+        index_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        file_bytes: media.progress().bytes_total,
+        indexer_bytes: None,
+        nav_bytes: None,
+    };
+    Ok((Opened { media, src }, service, full, p))
+}
+
+/// Réanalyses relancées en boucle pendant les scénarios (`--analysis on`).
+struct Reanalysis {
+    stop: Arc<AtomicBool>,
+    done: Arc<AtomicU32>,
+    handle: std::thread::JoinHandle<Result<(), String>>,
+    ta: Arc<TransportAnalysis>,
+}
+
+impl Reanalysis {
+    fn start(ta: Arc<TransportAnalysis>) -> Reanalysis {
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicU32::new(0));
+        let (s, d, t) = (Arc::clone(&stop), Arc::clone(&done), Arc::clone(&ta));
+        let handle = std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                t.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+                    .map_err(|e| format!("réanalyse : {e}"))?;
+                while !t.wait_idle(Duration::from_millis(10)) {
+                    if s.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                }
+                d.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        });
+        Reanalysis {
+            stop,
+            done,
+            handle,
+            ta,
+        }
+    }
+
+    /// Arrête la boucle, annule la réanalyse en cours ; nombre de réanalyses finies.
+    fn stop(self) -> Result<u32, String> {
+        self.stop.store(true, Ordering::SeqCst);
+        let r = self.handle.join().map_err(|_| "fil de réanalyse paniqué")?;
+        self.ta.cancel();
+        let _ = self.ta.wait_idle(Duration::from_secs(60));
+        r.map(|()| self.done.load(Ordering::SeqCst))
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 fn real_main() -> Result<(), String> {
     let args = parse_args()?;
-    let (src, service, full, progressive) = if args.progressive {
+    let mut opened = None;
+    let (total, service, full, progressive) = if let Some(on) = args.analysis {
+        let (o, service, full, p) = open_registry(&args, on)?;
+        let total = o.src.len();
+        opened = Some(o);
+        (total, service, full, Some(p))
+    } else if args.progressive {
         let (src, service, full, p) = open_progressive(&args)?;
-        (src, service, full, Some(p))
+        (src.len(), service, full, Some(p))
     } else {
         let src = Arc::new(TsAuSource::open(&args.file).map_err(|e| format!("ouverture : {e}"))?);
         let service = FrameService::start(navigator(&src, args.pref)?, PrefetchConfig::default());
         let full = service.probe_size().map_err(|e| format!("taille : {e}"))?;
-        (src, service, full, None)
+        (src.len(), service, full, None)
     };
-    let total = src.len();
     if total < 5 {
         return Err(format!("{total} image(s) : le banc en demande au moins 5"));
     }
@@ -377,6 +540,13 @@ fn real_main() -> Result<(), String> {
     // Échauffement (ouverture du décodeur, graphes GPU) hors mesure.
     bench.seek(0)?;
 
+    let looping = match (&opened, args.analysis) {
+        (Some(o), Some(true)) => Some(Reanalysis::start(
+            o.media.transport().ok_or("pas d'analyse de transport")?,
+        )),
+        _ => None,
+    };
+
     let mut rng = Rng(SEED);
     let jumps: Vec<u32> = (0..JUMPS).map(|_| rng.below(bench.total)).collect();
     let steps = STEPS.min(total.saturating_sub(1) / 2);
@@ -391,6 +561,11 @@ fn real_main() -> Result<(), String> {
     bench.seek(back_from)?;
     let bwd: Vec<u32> = (1..=steps).map(|i| back_from - i).collect();
     scenarios.push(bench.run("step_backward", &bwd, true)?);
+
+    let reanalyses = match looping {
+        Some(r) => Some(r.stop()?),
+        None => None,
+    };
 
     std::thread::sleep(Duration::from_secs(1));
     let ready = service.readiness();
@@ -421,6 +596,8 @@ fn real_main() -> Result<(), String> {
         fell_back,
         rss_kib: peak_rss_kib(),
         progressive,
+        analysis: args.analysis,
+        reanalyses,
     };
     report.print();
     if let Some(out) = &args.json {
@@ -444,6 +621,9 @@ struct Report<'a> {
     fell_back: bool,
     rss_kib: u64,
     progressive: Option<Progressive>,
+    analysis: Option<bool>,
+    /// Réanalyses finies pendant les scénarios (`--analysis on`).
+    reanalyses: Option<u32>,
 }
 
 impl Report<'_> {
@@ -495,15 +675,23 @@ impl Report<'_> {
         );
         println!("RSS max : {} Mo", self.rss_kib / 1024);
         if let Some(p) = &self.progressive {
+            let r = |v: Option<f64>| v.map_or("-".into(), |v| format!("{v:.3}"));
             println!(
                 "progressif : ouverture {:.1} ms, taille {:.1} ms, 1re image {:.1} ms, \
-                 indexation {:.1} ms, octets lus / fichier : indexeur {:.3}, navigation {:.3}",
+                 indexation {:.1} ms, octets lus / fichier : indexeur {}, navigation {}",
                 p.open_ms,
                 p.probe_ms,
                 p.first_frame_ms,
                 p.index_ms,
-                p.ratio(p.indexer_bytes),
-                p.ratio(p.nav_bytes)
+                r(p.ratio(p.indexer_bytes)),
+                r(p.ratio(p.nav_bytes))
+            );
+        }
+        if let Some(on) = self.analysis {
+            println!(
+                "analyse : {} ; réanalyses finies pendant les scénarios : {}",
+                if on { "active" } else { "inactive" },
+                self.reanalyses.unwrap_or(0)
             );
         }
     }
@@ -532,7 +720,7 @@ impl Report<'_> {
         for (i, s) in self.scenarios.iter().enumerate() {
             let _ = write!(
                 j,
-                "{}\n    {{\"name\": \"{}\", \"n\": {}, \"p50_ms\": {:.3}, \"p95_ms\": {:.3}, \"max_ms\": {:.3}, \"first_ms\": {}, \"full_res_transfers\": {}, \"bytes_per_frame\": {}}}",
+                "{}\n    {{\"name\": \"{}\", \"n\": {}, \"p50_ms\": {:.3}, \"p95_ms\": {:.3}, \"max_ms\": {:.3}, \"first_ms\": {}, \"full_res_transfers\": {}, \"bytes_per_frame\": {}, \"ms\": [{}]}}",
                 if i == 0 { "" } else { "," },
                 s.name,
                 s.ms.len(),
@@ -541,24 +729,35 @@ impl Report<'_> {
                 s.percentile(1000),
                 s.first_ms.map_or("null".into(), |v| format!("{v:.3}")),
                 s.full_res_transfers,
-                s.bytes_per_frame
+                s.bytes_per_frame,
+                s.ms.iter()
+                    .map(|v| format!("{v:.3}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
         j.push_str("\n  ]");
         if let Some(p) = &self.progressive {
             let _ = write!(
                 j,
-                ",\n  \"progressive\": {{\"first_frame_ms\": {:.3}, \"index_ms\": {:.3}, \"open_ms\": {:.3}, \"probe_ms\": {:.3}, \"file_bytes\": {}, \"indexer_bytes_read\": {}, \"nav_bytes_read\": {}, \"indexer_read_ratio\": {:.4}, \"nav_read_ratio\": {:.4}, \"read_ratio\": {:.4}}}",
+                ",\n  \"progressive\": {{\"first_frame_ms\": {:.3}, \"index_ms\": {:.3}, \"open_ms\": {:.3}, \"probe_ms\": {:.3}, \"file_bytes\": {}, \"indexer_bytes_read\": {}, \"nav_bytes_read\": {}, \"indexer_read_ratio\": {}, \"nav_read_ratio\": {}, \"read_ratio\": {}}}",
                 p.first_frame_ms,
                 p.index_ms,
                 p.open_ms,
                 p.probe_ms,
                 p.file_bytes,
-                p.indexer_bytes,
-                p.nav_bytes,
-                p.ratio(p.indexer_bytes),
-                p.ratio(p.nav_bytes),
-                p.ratio(p.indexer_bytes + p.nav_bytes)
+                opt_u(p.indexer_bytes),
+                opt_u(p.nav_bytes),
+                opt_f(p.ratio(p.indexer_bytes)),
+                opt_f(p.ratio(p.nav_bytes)),
+                opt_f(p.ratio(p.indexer_bytes.zip(p.nav_bytes).map(|(a, b)| a + b)))
+            );
+        }
+        if let Some(on) = self.analysis {
+            let _ = write!(
+                j,
+                ",\n  \"analysis\": {{\"on\": {on}, \"reanalyses\": {}}}",
+                opt_u(self.reanalyses.map(u64::from))
             );
         }
         j.push_str("\n}\n");

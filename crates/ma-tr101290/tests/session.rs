@@ -40,6 +40,16 @@ fn temp_store() -> Arc<Store> {
         .unwrap()
 }
 
+/// Les deux greffons lancés avec l'indexation (analyses d'ouverture) ; les réglages par défaut
+/// les lancent à la demande depuis la mesure de la Tâche 14 (09 §1).
+fn with_index() -> AnalysisOptions {
+    AnalysisOptions {
+        tr: Launch::WithIndex,
+        bitrate: Launch::WithIndex,
+        ..AnalysisOptions::default()
+    }
+}
+
 fn on_demand() -> AnalysisOptions {
     AnalysisOptions {
         tr: Launch::OnDemand,
@@ -275,7 +285,7 @@ fn keys(msgs: &[StoredMessage]) -> BTreeSet<(String, Option<u16>, Option<u64>)> 
 #[ma_trace::covers("TS.TR.CFG.01")]
 #[test]
 fn disabling_cc_removes_only_cc_errors_on_reanalysis() {
-    let o = open("tr_cc", AnalysisOptions::default());
+    let o = open("tr_cc", with_index());
     // C32 : relevé avant la réanalyse, qui supprime l'analyse d'ouverture à son lancement.
     let opening = tr_messages(&o.store, run_of(&o.ta, RunKind::Tr).run);
     assert!(opening.iter().any(|m| CC_IDS.contains(&m.id.as_str())));
@@ -322,7 +332,7 @@ fn disabling_cc_removes_only_cc_errors_on_reanalysis() {
 fn reanalysis_with_3s_limit_flags_the_4s_cut() {
     // Coupures de 0x101 (manifeste) : paquets 8 066 à 18 705, puis 26 682 à 42 634.
     const FIRST_CUT: std::ops::Range<u64> = 8_066..18_705;
-    let o = open("tr_pid", AnalysisOptions::default());
+    let o = open("tr_pid", with_index());
     let missing = |run: RunId| -> Vec<u64> {
         tr_messages(&o.store, run)
             .iter()
@@ -359,7 +369,7 @@ fn reanalysis_with_3s_limit_flags_the_4s_cut() {
 #[test]
 fn reanalysis_equals_opening_analysis() {
     for name in ["tr_sync", "tr_pcr", "ts_tr"] {
-        let o = open(name, AnalysisOptions::default());
+        let o = open(name, with_index());
         // C32 : relevé avant le lancement de la réanalyse.
         let opening = snapshot(&o.ta, &o.store);
         assert!(!opening.states.is_empty(), "{name}");
@@ -419,7 +429,7 @@ fn reanalysis_storm_never_mixes_runs() {
         inner: data,
     });
     let w = Arc::clone(&watched);
-    let m = index_in_memory(src, 64 << 10, AnalysisOptions::default(), move |_| w);
+    let m = index_in_memory(src, 64 << 10, with_index(), move |_| w);
 
     let mut last = 0;
     for i in 0..10 {
@@ -626,7 +636,7 @@ fn reanalysis_waits_for_indexing() {
         inner: data,
     });
     let w = Arc::clone(&watched);
-    let m = index_in_memory(src, 64 << 10, AnalysisOptions::default(), move |ix| {
+    let m = index_in_memory(src, 64 << 10, with_index(), move |ix| {
         w.index.set(Arc::clone(ix)).unwrap();
         w
     });
@@ -719,14 +729,23 @@ fn reanalysis_fails_when_indexing_fails_without_opening_analyses() {
     }
 }
 
-/// Réglages par défaut : lancement avec l'indexation pour les deux greffons (Tâche 14 les fixe).
+/// Réglages par défaut : lancement à la demande pour les deux greffons, fixé par la mesure de la
+/// Tâche 14 (règle des 10 %, 09 §1) : aucun observateur greffé, aucune analyse en base.
 #[test]
-fn default_options_launch_with_index() {
+fn default_options_launch_on_demand() {
     let o = AnalysisOptions::default();
-    assert_eq!(o.tr, Launch::WithIndex);
-    assert_eq!(o.bitrate, Launch::WithIndex);
+    assert_eq!(o.tr, Launch::OnDemand);
+    assert_eq!(o.bitrate, Launch::OnDemand);
     assert_eq!(o.config, TrConfig::default());
+    let store = temp_store();
+    let (ta, observers) =
+        TransportAnalysis::prepare(Arc::clone(&store), PacketFormat::Ts188, 0, 1_000, o).unwrap();
+    assert!(observers.is_empty());
+    assert!(ta.run(RunKind::Tr).unwrap().is_none());
+    assert!(ta.run(RunKind::Bitrate).unwrap().is_none());
+    // Avec l'indexation : un observateur par greffon.
     let (_ta, observers) =
-        TransportAnalysis::prepare(temp_store(), PacketFormat::Ts188, 0, 1_000, o).unwrap();
+        TransportAnalysis::prepare(temp_store(), PacketFormat::Ts188, 0, 1_000, with_index())
+            .unwrap();
     assert_eq!(observers.len(), 2);
 }

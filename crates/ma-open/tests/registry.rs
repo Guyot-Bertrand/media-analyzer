@@ -542,11 +542,21 @@ fn media_dropped_without_close_frees_its_base() {
 
 // ------------------------------------------------------------------ analyse de transport
 
-/// Un TS expose son analyse de transport : lancée avec l'indexation (réglages par défaut),
-/// terminée avec elle, états et débits en base.
+/// Registre dont les deux greffons sont lancés avec l'indexation (les réglages par défaut les
+/// lancent à la demande depuis la Tâche 14, 09 §1).
+fn with_index() -> Registry {
+    Registry::mvp_with(AnalysisOptions {
+        tr: Launch::WithIndex,
+        bitrate: Launch::WithIndex,
+        ..AnalysisOptions::default()
+    })
+}
+
+/// Un TS expose son analyse de transport : greffons lancés avec l'indexation, terminée avec
+/// elle, états et débits en base.
 #[test]
 fn ts_media_file_exposes_transport() {
-    let reg = Registry::mvp();
+    let reg = with_index();
     let ws = workspace();
     let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
     let t = f.transport().expect("analyse de transport d'un TS");
@@ -566,7 +576,8 @@ fn ts_media_file_exposes_transport() {
     f.close();
 }
 
-/// Les greffons « à la demande » du registre ne lancent rien à l'ouverture.
+/// Les greffons « à la demande » du registre (réglages par défaut depuis la Tâche 14) ne lancent
+/// rien à l'ouverture.
 #[test]
 fn registry_passes_analysis_options_to_ts_reader() {
     let reg = Registry::mvp_with(AnalysisOptions {
@@ -605,7 +616,7 @@ fn raw_es_has_no_transport() {
 /// l'index s'arrêtent, et plus rien ne peut être lancé.
 #[test]
 fn close_cancels_transport_analysis() {
-    let reg = Registry::mvp();
+    let reg = with_index();
     let ws = workspace();
     let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
     let t = f.transport().unwrap();

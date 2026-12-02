@@ -393,13 +393,21 @@ fn abandoning_while_blocked_deletes_the_base() {
     assert_eq!(bases(&ws), 0);
 }
 
-/// Lecteur TS par défaut (analyses lancées avec l'indexation) bloqué dans `open` puis abandonné :
-/// il reçoit une base supprimée, `begin_run` y échoue et l'ouverture rend `Abandoned` ; aucun
-/// média n'est rendu, la base est supprimée.
+/// Lecteur TS à analyses lancées avec l'indexation (explicites : les réglages par défaut les lancent
+/// à la demande depuis la Tâche 14, 09 §1) bloqué dans `open` puis abandonné : il reçoit une base
+/// supprimée, `begin_run` y échoue et l'ouverture rend `Abandoned` ; aucun média n'est rendu, la
+/// base est supprimée.
 #[test]
 fn abandoned_open_with_index_analyses_returns_no_media() {
     let ws = workspace();
-    let (reg, h) = stalling_with(Stall::Open, TsReader::default());
+    let with_index = TsReader {
+        analysis: AnalysisOptions {
+            tr: Launch::WithIndex,
+            bitrate: Launch::WithIndex,
+            ..AnalysisOptions::default()
+        },
+    };
+    let (reg, h) = stalling_with(Stall::Open, with_index);
     let op = Opener::new(
         Arc::new(reg),
         Arc::clone(&ws),

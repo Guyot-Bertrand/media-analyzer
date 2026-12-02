@@ -4,8 +4,9 @@
 //! pour 1.4, 2.1, 2.3a, 2.3b, 2.4, 2.5 et les débits, tout écart étant consigné avec sa
 //! justification (`[[file.tsduck_gap]]`).
 //!
-//! L'analyse est celle de l'ouverture d'un fichier par `ma-open` (`TransportAnalysis` avec les
-//! options par défaut de `Registry::mvp()` : deux greffons lancés avec l'indexation) ; `ma-open`
+//! L'analyse est celle de l'ouverture d'un fichier par `ma-open` (`TransportAnalysis`, deux
+//! greffons lancés avec l'indexation : `Launch::WithIndex`, explicite depuis que les réglages par
+//! défaut les lancent à la demande, 09 §1) ; `ma-open`
 //! dépendant de cette crate, la séquence de `TsReader` est reprise ici (`prepare`, indexation
 //! observée, `attach`).
 
@@ -32,7 +33,7 @@ use ma_testkit::{
     CorpusEntry, Expected, Gap, TsduckPcr, all, corpus_file, manifest, tsduck_continuity,
     tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_mean_rates, tsduck_pid_stats,
 };
-use ma_tr101290::{AnalysisOptions, TransportAnalysis};
+use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
 use ma_ts::{FrameLookup, PacketFormat, TsFile, probe};
 
 /// Borne des attentes de fin (jamais atteinte sur une machine saine).
@@ -69,7 +70,8 @@ fn temp_store() -> Arc<Store> {
         .unwrap()
 }
 
-/// Ouvre `name` comme `ma-open` (analyses d'ouverture par défaut) et relève les résultats.
+/// Ouvre `name` comme `ma-open` (analyses d'ouverture greffées sur l'indexation) et relève les
+/// résultats.
 fn analyze(name: &str) -> Analysis {
     let path = corpus_file(name);
     let (src, format, start) = probe(&path).unwrap();
@@ -80,7 +82,11 @@ fn analyze(name: &str) -> Analysis {
         format,
         start,
         len,
-        AnalysisOptions::default(),
+        AnalysisOptions {
+            tr: Launch::WithIndex,
+            bitrate: Launch::WithIndex,
+            ..AnalysisOptions::default()
+        },
     )
     .unwrap();
     let mut file = TsFile::start_observed(src, format, start, Arc::clone(&store), observers);

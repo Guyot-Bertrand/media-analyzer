@@ -28,6 +28,7 @@ rsmpeg = { version = "0.18", default-features = false, features = ["link_system_
 [dev-dependencies]
 ma-io = { path = "../ma-io" }
 ma-open = { path = "../ma-open" }
+ma-tr101290 = { path = "../ma-tr101290" }
 ma-store = { path = "../ma-store" }
 ma-testkit = { path = "../ma-testkit" }
 ma-ts = { path = "../ma-ts" }
