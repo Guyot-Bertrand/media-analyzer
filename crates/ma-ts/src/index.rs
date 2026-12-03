@@ -4691,4 +4691,56 @@ mod tests {
         assert_eq!(src.pid(), 0x100);
         assert!(src.index().progress().complete);
     }
+
+    /// Un programme dont la PMT déclare deux vidéos MPEG-2, 0x200 puis 0x100 ; `with_200` : 0x200
+    /// a des images (après celles de 0x100 dans le fichier), sinon elle n'en a aucune.
+    fn two_videos_200_first(with_200: bool) -> Vec<u8> {
+        let mut ts = Ts::default();
+        ts.psi(0, &pat(1, 0, &[(1, PMT_PID)]));
+        ts.psi(
+            PMT_PID,
+            &pmt(1, 0, 0x100, &[], &[(0x02, 0x200, &[]), (0x02, 0x100, &[])]),
+        );
+        let pids: &[u16] = if with_200 { &[0x100, 0x200] } else { &[0x100] };
+        for &pid in pids {
+            for i in 0..24u64 {
+                ts.pes(
+                    pid,
+                    3600 * (i + 1),
+                    &au(if i % 12 == 0 { 1 } else { 2 }, 3),
+                    184,
+                );
+            }
+        }
+        ts.bytes()
+    }
+
+    /// STRUCT.TREE.06 : la 1re vidéo dans l'ordre de la PMT, pas le plus petit PID ni la 1re
+    /// publiée (les images de 0x100 précèdent celles de 0x200 dans le fichier).
+    #[test]
+    fn open_follows_the_pmt_order_not_the_pid_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pmt_200_first.ts");
+        std::fs::write(&path, two_videos_200_first(true)).unwrap();
+        let src = crate::TsAuSource::open(&path).unwrap();
+        assert_eq!(src.pid(), 0x200);
+        let (src, handle) = crate::TsAuSource::open_progressive(&path).unwrap();
+        assert_eq!(src.pid(), 0x200);
+        drop(handle);
+    }
+
+    /// `open_progressive` (`TsFile::wait_first_frame`) : la 1re vidéo de la PMT n'a aucune image ;
+    /// à la fin de l'indexation, la 1re qui en a est choisie.
+    #[test]
+    fn progressive_open_skips_a_first_video_without_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pmt_200_empty.ts");
+        std::fs::write(&path, two_videos_200_first(false)).unwrap();
+        let (src, handle) = crate::TsAuSource::open_progressive(&path).unwrap();
+        assert_eq!(src.pid(), 0x100);
+        assert!(src.index().progress().complete);
+        assert_eq!(src.index().videos().first().map(|v| v.0), Some(0x200));
+        drop(handle);
+        assert_eq!(crate::TsAuSource::open(&path).unwrap().pid(), 0x100);
+    }
 }
