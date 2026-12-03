@@ -321,6 +321,48 @@ fn cleanup_listing(
     }
 }
 
+/// PID d'un dossier `ma-store-<pid>-<nonce hex de 16 chiffres>` de [`Workspace::temporary`].
+fn temporary_pid(name: &str) -> Option<u32> {
+    let (pid, nonce) = name.strip_prefix("ma-store-")?.split_once('-')?;
+    let hex = nonce.len() == 16
+        && nonce
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    if !hex || pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Supprime les dossiers de [`Workspace::temporary`] laissés dans `tmp` par des processus tués
+/// (jamais de `Drop`). Un dossier n'est touché que si son PID n'est pas `own_pid` et n'existe
+/// plus (`alive` faux : un PID réutilisé par un processus vivant garde son dossier), et s'il passe
+/// les vérifications du dossier de repli (`check_private_dir` : pas un lien, à `uid`, 0700). Son
+/// contenu passe par le nettoyage du dossier de travail (seuls les fichiers d'instances mortes,
+/// verrou sondé, sont supprimés), puis le dossier est supprimé s'il est vide : un fichier
+/// étranger le garde. Au mieux : aucune erreur n'est rendue.
+fn sweep_temporaries(tmp: &Path, own_pid: u32, uid: u32, alive: &dyn Fn(u32) -> bool) {
+    let Ok(entries) = fs::read_dir(tmp) else {
+        return;
+    };
+    for e in entries.filter_map(Result::ok) {
+        let Some(pid) = e.file_name().to_str().and_then(temporary_pid) else {
+            continue;
+        };
+        if pid == own_pid || alive(pid) {
+            continue;
+        }
+        let dir = e.path();
+        if check_private_dir(&dir, uid).is_err() {
+            continue;
+        }
+        let mut report = CleanupReport::default();
+        if cleanup(&dir, "", &mut report).is_ok() {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+}
+
 /// Raison pour laquelle un dossier de travail (principal ou de repli) est refusé.
 fn unsafe_dir(path: &Path, reason: &'static str) -> StoreError {
     StoreError::UnsafeWorkDir(Box::new(
@@ -746,10 +788,20 @@ impl Workspace {
         Ok((ws, report))
     }
 
-    /// Espace dans un dossier neuf sous `temp_dir()`, supprimé au `Drop` (tests, fuzz).
+    /// Espace dans un dossier neuf sous `temp_dir()`, supprimé au `Drop` (tests, fuzz). Les
+    /// dossiers `ma-store-<pid>-<nonce>` laissés par des processus tués sont d'abord supprimés
+    /// (voir `sweep_temporaries`).
     pub fn temporary() -> Result<Workspace, StoreError> {
-        let dir =
-            std::env::temp_dir().join(format!("ma-store-{}-{:016x}", std::process::id(), nonce()));
+        let tmp = std::env::temp_dir();
+        if Path::new("/proc/self").exists() {
+            sweep_temporaries(
+                &tmp,
+                std::process::id(),
+                rustix::process::getuid().as_raw(),
+                &|pid| Path::new("/proc").join(pid.to_string()).exists(),
+            );
+        }
+        let dir = tmp.join(format!("ma-store-{}-{:016x}", std::process::id(), nonce()));
         // Création exclusive : échoue si le nom existe déjà (lien ou dossier posé par un tiers).
         DirBuilder::new().mode(0o700).create(&dir)?;
         match Self::open_in(&dir, true, Vec::new()) {
@@ -1295,6 +1347,73 @@ mod tests {
         assert!(matches!(r, Err(StoreError::Io(_))), "{r:?}");
         fs::remove_file(&file).unwrap();
         fs::remove_dir(&d).unwrap();
+    }
+
+    /// Dossiers `ma-store-<pid>-<nonce>` laissés par des processus tués : supprimés seulement si
+    /// le PID n'existe plus, que le dossier est à nous (0700, pas un lien) et qu'il ne reste rien
+    /// d'autre que les fichiers d'instances mortes.
+    #[test]
+    fn orphan_temporary_dirs_of_dead_pids_are_swept() {
+        let root = tempdir();
+        let uid = rustix::process::getuid().as_raw();
+        let mk = |name: &str| {
+            let d = root.join(name);
+            DirBuilder::new().mode(0o700).create(&d).unwrap();
+            d
+        };
+        let dead = mk("ma-store-1001-00000000000000aa");
+        fs::write(dead.join("ma-1001-00000000000000aa.lock"), b"").unwrap();
+        fs::write(dead.join("ma-1001-00000000000000aa-0.sqlite"), b"").unwrap();
+        let empty_dead = mk("ma-store-1002-00000000000000bb");
+        let alive = mk("ma-store-2001-00000000000000cc");
+        fs::write(alive.join("ma-2001-00000000000000cc.lock"), b"").unwrap();
+        let own = mk("ma-store-3001-00000000000000dd");
+        // Fichier étranger : jamais supprimé, le dossier reste.
+        let foreign = mk("ma-store-1003-00000000000000ee");
+        fs::write(foreign.join("ma-1003-00000000000000ee.lock"), b"").unwrap();
+        fs::write(foreign.join("notes.txt"), b"").unwrap();
+        // Droits trop ouverts : laissé tel quel.
+        let open = mk("ma-store-1004-00000000000000ff");
+        fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fs::write(open.join("ma-1004-00000000000000ff.lock"), b"").unwrap();
+        // Lien vers un dossier : ni suivi ni supprimé.
+        let target = mk("cible");
+        fs::write(target.join("ma-1005-0000000000000011.lock"), b"").unwrap();
+        let link = root.join("ma-store-1005-0000000000000011");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        // Noms hors du motif.
+        let odd = [
+            mk("ma-store-1006"),
+            mk("ma-store-x-0000000000000022"),
+            mk("ma-store-1007-zz"),
+            mk("ma-store-ut-0000000000000033"),
+        ];
+
+        let alive_pids = |pid: u32| pid == 2001;
+        sweep_temporaries(&root, 3001, uid, &alive_pids);
+
+        assert!(!dead.exists(), "dossier d'un PID mort supprimé");
+        assert!(!empty_dead.exists());
+        assert!(alive.join("ma-2001-00000000000000cc.lock").exists());
+        assert!(own.exists());
+        assert_eq!(listing(&foreign), ["notes.txt"]);
+        assert!(open.join("ma-1004-00000000000000ff.lock").exists());
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(target.join("ma-1005-0000000000000011.lock").exists());
+        for d in &odd {
+            assert!(d.exists(), "{}", d.display());
+        }
+        // Autre propriétaire : laissé (vérifié avec un uid qui n'est pas le nôtre).
+        let other = mk("ma-store-1008-0000000000000044");
+        sweep_temporaries(&root, 3001, uid + 1, &alive_pids);
+        assert!(other.exists());
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
