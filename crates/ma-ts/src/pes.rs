@@ -160,12 +160,13 @@ enum Phase {
     Data,
 }
 
-/// Assembleur de PES d'un PID : suit le compteur de continuité et sépare l'en-tête PES des
-/// octets d'ES, paquet par paquet.
+/// Assembleur de PES d'un PID : suit le compteur de continuité et sépare, paquet par paquet,
+/// l'en-tête PES des octets d'ES.
 ///
-/// L'en-tête est mis en tampon jusqu'à être décodable : `Truncated` signifie que le tampon est
-/// plus court que l'en-tête annoncé (264 octets au plus), donc le tampon reste sous
-/// `MAX_PES_HEADER` octets plus une charge de paquet.
+/// Un en-tête PES peut s'étendre sur plusieurs paquets : il est mis en tampon jusqu'à être
+/// décodable ([`parse_pes_header`] rend `Truncated` tant que le tampon est plus court que
+/// l'en-tête annoncé). Un en-tête fait au plus `MAX_PES_HEADER` (9 + 255 = 264) octets : le
+/// tampon ne dépasse donc jamais `MAX_PES_HEADER` octets plus la charge d'un paquet (184).
 pub struct PesAssembler {
     pid: u16,
     phase: Phase,

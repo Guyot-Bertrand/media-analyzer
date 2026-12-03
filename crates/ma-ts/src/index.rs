@@ -1927,9 +1927,10 @@ impl Track {
         // Trou après le 1er octet et au plus à la fin : la fin de l'AU (dernier paquet d'un
         // PES perdu, PES sauté) compte ; un trou juste avant son début, non.
         let damaged = self.gaps.iter().any(|&g| g > b.start && g <= b.end);
-        // Le PES de l'AU est celui de la fin de son code de début (`b.start + 2`) : l'octet nul
-        // qui précède `00 00 01` (`zero_byte`, ou zéro de fin de l'image précédente en MPEG-2)
-        // peut être le dernier octet du PES précédent.
+        // Le PES de l'AU est celui qui porte l'octet `b.start + 2` (le `01` d'un code de début de
+        // 3 octets, le 2e `00` d'un code de 4 octets) : le `zero_byte` d'un code de 4 octets
+        // (H.264, HEVC) peut être le dernier octet du PES précédent. En MPEG-2, l'AU commence à
+        // `00 00 01` (ma-es laisse les zéros qui précèdent à l'image précédente).
         let mark = (b.start + 2).min(b.end - 1);
         let owner = self.chunk_at(mark).map_or(first.pes, |c| c.pes);
         let front = self.pes.front().map_or(0, |p| p.id);

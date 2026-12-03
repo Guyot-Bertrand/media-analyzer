@@ -508,6 +508,12 @@ pub type NewPes = OrigPes;
 /// nuls, ceux qui manquent sont insérés après le dernier paquet vidéo. Les compteurs de
 /// continuité de `pid` sont renumérotés. Les paquets des autres PID sont conservés tels quels.
 ///
+/// Les octets d'ES ne restent pas dans leur paquet d'origine : ils remplissent les emplacements
+/// vidéo dans l'ordre, et chaque écart de taille entre les nouveaux PES et ceux d'origine (en-têtes,
+/// découpage) décale toute la suite. L'écart s'accumule le long du flux : les positions (paquet,
+/// octet) des AU, et donc leurs instants d'arrivée, diffèrent de la source, alors que les PCR,
+/// gardés à leur emplacement, sont inchangés.
+///
 /// # Panics
 /// Si `ts` contient des paquets de `pid` sans en-tête PES valide, ou si un PES dépasse la
 /// capacité d'un en-tête.
