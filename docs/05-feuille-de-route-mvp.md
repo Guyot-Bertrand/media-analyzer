@@ -47,8 +47,20 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
 - **M3 et M6** : afficher le PTS du flux (`AuInfo::pts_raw`), jamais `FrameEntry::pts`, qui est le PTS de l'index, unique et décalé après une discontinuité (R20). M3 traité (2.5, `last_pts` brut) ; reste M6.
 - **M5** (API du Navigator) :
   - `FrameError::Io` typé (`Truncated`, `Modified`) au lieu d'un texte, pour que l'interface distingue un fichier tronqué d'un fichier remplacé ;
-  - `TsAuSource` d'une autre vidéo du même fichier (`other_video`) qui partage le cache de blocs et l'identité du fichier contrôlée, au lieu de `for_video` avec un cache fourni par l'appelant.
+  - `TsAuSource` d'une autre vidéo du même fichier (`other_video`) qui partage le cache de blocs et l'identité du fichier contrôlée, au lieu de `for_video` avec un cache fourni par l'appelant ;
+  - (M1 T4) taille d'image du `Navigator` figée à la 1re image décodée (`ma-decode/src/navigator.rs`, `self.size.get_or_insert` dans `run`) : après un changement de résolution en cours de flux, les viewports sont bornés contre l'ancienne taille. Piste : taille par séquence (index ou SPS, M4) ;
+  - (M1 T6) le `FrameService` déduit le sens du préchargement de tout recul entre deux demandes (`ma-decode/src/service.rs`, `self.last`) : un saut arrière lointain fait précharger vers l'arrière. À revoir avec la politique de préchargement et R8.
+- **M5** : la SDT ne fait qu'ajouter ou remplacer des services ; un service retiré de la SDT reste dans `TsStructure` (`ma-ts/src/structure.rs`, `apply`, branche `PID_SDT`).
 - ~~**Outillage** : les cibles de fuzzing (`fuzz/`, hors workspace) ne sont compilées que si nightly est installé ; une casse d'API ne se voit pas en CI stable.~~ Traité (branche `fix/dette-mineure`) : sans nightly ou sans `cargo-fuzz`, l'étape de fuzzing de `cargo xtask ci` compile les cibles sur la stable (`cargo check --manifest-path fuzz/Cargo.toml --bins --locked`) et échoue si elles ne compilent pas (`BUILD.md`).
+
+## Reports de M2a vers M4
+
+Relevés à la passe sur les journaux de M1, M2a et M2b (2026-12-03) :
+
+- **M4** : `Rbsp::nal_bit` parcourt la liste des octets d'échappement retirés à chaque appel (`ma-bits/src/rbsp.rs`) ; l'arbre syntaxique détaillé l'appellera pour chaque champ. Piste : recherche dichotomique.
+- **M4** : une erreur de lecture dans un `group` imbriqué de `Syntax` n'est pas testée (arbre partiel, étiquette de l'erreur sur deux niveaux, `ma-bits/src/syntax.rs`) ; à couvrir avec les premiers arbres de M4.
+- **M4** : un SPS H.264 dont `pic_order_cnt_type` vaut plus de 2 (interdit) est lu comme le type 2, sans champ propre, et la suite du SPS est lue comme si de rien n'était (`ma-es/src/h264.rs`, `parse_sps`, branche `_ => {}`) ; le rejeter ou le signaler dans l'arbre.
+- **M4** : la 1re tranche H.264 est désemballée (`rbsp`, sur les 64 premiers octets gardés du NAL) deux fois, pour le classement (`kind`) puis pour l'en-tête (`first_slice`) (`ma-es/src/h264.rs`) ; à fusionner quand M4 reprendra la lecture des en-têtes de tranche. HEVC n'est pas concerné (`kind` lit l'octet sans désemballer).
 
 ## Reports de M3
 
@@ -72,7 +84,7 @@ Décidés pendant l'exécution de M3 (`09-mesures-m3.md` §6 à §8) :
 - **Après le MVP** (T13, Minor B) : un saut de PCR non signalé pendant une image I peut donner un faux 2.3a à côté du 2.3b vrai (09 §6, limites en débit variable).
 - **Après le MVP** (T13) : un trou de 41 à 140 ms sur un PID de PCR hors référence n'est confirmé qu'au PCR suivant (pas de confirmation anticipée) ; en fin de flux VBR avec PCR aberrants, 21 cas sur 495 donnent un faux 2.3a (règle de `finish`, 09 §8.2).
 - ~~**M5** : la série `bitrate_series` (`points`) n'est pas bornée ; la plafonner.~~ Traité (branche `fix/dette-mineure`) : `points` plafonné à `MAX_SERIES_POINTS` (4 096, la largeur d'un écran 4K).
-- **M5** : API publiques sans appelant à revoir : `TsIndex::first_program`, `generations`, `RunReporter::is_detached`, `ArrivalClock::reference_pid` ; `TrConfig::to_text` rend un `Debug` non relisible ; `TrConfig::enabled` (`[bool; 13]`) est public et indexé par rang.
+- **M5** : API publiques sans appelant à revoir : `TsIndex::first_program`, `generations`, `RunReporter::is_detached`, `ArrivalClock::reference_pid` ; `TrConfig::to_text` rend un `Debug` non relisible ; `TrConfig::enabled` (`[bool; 13]`) est public et indexé par rang. Même chose pour `TsIndex::pcrs` (passe du 2026-12-03), qui charge en mémoire tous les PCR d'un PID, sans borne ; hors tests, seuls l'exemple `index_bench` et la cible de fuzzing `ts_index` l'appellent. À borner par plage ou à retirer.
 
 ## Dette restante (hors jalons)
 
@@ -80,7 +92,11 @@ Points connus rattachés à aucun jalon, non traités par le lot de la branche `
 
 - **PAT en plusieurs sections** : une PAT dont une section manque n'est jamais complète, et rien ne le signale (`ma-ts/src/structure.rs`, `PatParts::add` et son appel dans `apply`).
 - **`ma_ts::probe` et `NotFound`** : `HeadError::NotFound` ne porte pas l'`io::Error`, le message du système est perdu à la conversion (`ma-ts/src/scan.rs`, `From<HeadError> for OpenError`).
-- **Événements du `Navigator` non bornés** : `DecodeEvent::CorruptAu` est empilé sans limite si personne ne lit les événements (`ma-decode/src/navigator.rs`, champ `events` et `record_corrupt`).
+- **Événements du `Navigator` et du `FrameService` non bornés** : `DecodeEvent::CorruptAu` est empilé sans limite si personne ne lit les événements (`ma-decode/src/navigator.rs`, champ `events` et `record_corrupt`) ; de même, `Published.events` du `FrameService` n'est vidé que par `take_events` (`ma-decode/src/service.rs`).
+- **Sections courtes sur PAT, PMT et SDT** : une section de table_id 0x00, 0x02 ou 0x42 avec `section_syntax_indicator = 0` (sans CRC) est appliquée si elle est lisible (`ma-ts/src/psi.rs`, `finish` ; `ma-ts/src/structure.rs`, `apply`). Piste : `ts-psi-invalid` pour ces tables en section courte.
+- **Discontinuité de PCR décalée d'une AU** : le `discontinuity_indicator` arme le prochain RAP poussé (`ma-ts/src/index.rs`, champ `discontinuity` du constructeur de piste) ; si l'AU que termine ce paquet est un RAP de l'ancienne base de temps, le segment s'ouvre une AU trop tôt.
+- **Amorces des cibles de fuzzing `es_h264`, `es_hevc`, `es_mpeg2`** : l'ES extrait commence par `00`, que la cible prend pour la taille des blocs (un octet) : environ 200 exécutions par seconde. Piste : un octet de sélection en tête de l'amorce (`xtask/src/fuzz.rs`, `write_seed`).
+- **Artefacts de fuzzing anciens** : ceux qui restent dans `fuzz/artifacts/<cible>/` font échouer chaque fuzzing court (`xtask/src/fuzz.rs`, `crash_artifacts`). Piste : ne compter que les fichiers `crash-`, `leak-`, `oom-` et `timeout-` créés pendant l'exécution.
 - **Constats mineurs des revues de M3** : ceux qui n'ont été repris ni dans les commits de la branche `mvp/m3-tr101290-debits` ni dans ces listes n'étaient consignés que dans le registre de suivi (*ledger*) de l'exécution de M3, non versionné, qui n'existe plus. Ils sont perdus ; une relecture de M3 pourrait en retrouver une partie.
 
 ## Reports de M2b vers M5
@@ -91,6 +107,9 @@ Décidés à la revue finale de M2b :
 - **Erreurs de lecture typées** : `TsAuSource::read` et `EsAuSource::read` emballent une `StoreError` en `IoError::Os(io::Error::other)`, au lieu d'un `FrameError::Io` typé avec une variante `Discarded` (base supprimée).
 - **`Store::discard` bloquant** : il peut bloquer l'appelant jusqu'à environ 1 s derrière une requête longue sur la connexion `query`. Piste : interrompre la requête (`get_interrupt_handle` de `rusqlite`).
 - **Repli `/var/tmp`** : il n'est pas vérifié comme local (un `/var/tmp` sur le réseau n'est pas détecté), et le nettoyage au démarrage ne porte que sur le dossier effectif (les bases laissées dans l'autre dossier, principal ou de repli, ne sont pas nettoyées).
+- **Filtre « sans PID »** : `MessageFilter.pids` (`Vec<u16>`) ne peut pas désigner les messages sans PID ; un groupe `(id, pid = None)` ne se déplie donc pas exactement (`ma-store/src/report.rs`). Piste : `Option<u16>`.
+- **`OpenStatus::Abandoned` sert aussi d'état « rien d'ouvert »** (`Current::new`, `ma-open/src/task.rs`) ; prévoir un état `Idle`.
+- **`OpenTask::take` attend sans borne la fin de l'ouverture** (`ma-open/src/task.rs`) : documenter qu'il ne faut pas l'appeler depuis le fil d'interface avant `Ready` ou `Failed`, ou le borner.
 - **Dossier de travail : ancêtres et moment de la vérification** : seul le dossier lui-même est vérifié (lien, propriétaire, droits), pas ses ancêtres, et seulement à l'ouverture de l'espace. Un `MA_WORK_DIR` placé sous un parent où un tiers peut écrire, sans bit sticky, n'est pas protégé : le tiers peut renommer ou remplacer le dossier après la vérification.
 
 ## Reports de M2b vers M8
@@ -100,6 +119,7 @@ Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-ope
 - **Sources autres qu'un fichier local** : le registre ne suppose plus un fichier local. `Resolver::open` rend une `ma_io::Source` (`#[non_exhaustive]`, MVP : `Source::File`) et `Input` la porte. En revanche, `ma_ts::TsFile` et `ma_open::EsFile` ne lisent encore qu'un `FileSource`, et les lecteurs du MVP refusent toute autre variante (`Unrecognized`). Leur généralisation (ressource HTTP, segment de playlist) reste à faire en M8, sous cette API.
 - **Changements cassants évités dès M2b** : `MediaFile::alignment` rend une `ma_open::AlignError` propre au registre (`#[non_exhaustive]`, convertie depuis `ma_ts::AlignError`), et non plus l'erreur de `ma-ts`. `VideoTrack.id` et les identifiants de piste de `MediaFile` sont des `u32`, ce qui laisse la place au `track_ID` MP4 (32 bits) ; un PID TS y tient sans perte.
 - **Reste à prévoir en M8** : `ma_core::Alignment::video_pid` est un `u16` (PID). Une piste MP4 demandera de l'élargir, ou un `Alignment` propre au registre.
+- **Fichier qui grossit** (enregistrement en cours, D5 de M2b) : il est vu comme `Modified`, l'ouverture échoue ou la source se bloque ; à traiter avec HLS en direct (`08-mesures-m2b.md` §7).
 
 Décidé à la revue finale de M2b : la duplication entre `TsFile` (ma-ts) et `EsFile` (ma-open) est à factoriser avec la généralisation de `Source` :
 
@@ -109,6 +129,16 @@ Décidé à la revue finale de M2b : la duplication entre `TsFile` (ma-ts) et `E
 - `wait_first_frame` qui rend un PID (`u16`) côté TS et un nombre d'images (`u32`) côté ES ;
 - `AuInfo` (ma-ts) et `EsAuInfo` (ma-open), deux descriptions d'une unité d'accès ;
 - base gardée par la source TS (`TsAuSource`), pas par la source ES.
+
+## Reports de M1 à M2b vers M6, M7, M9 et M10
+
+Relevés à la passe sur les journaux de M1, M2a et M2b (2026-12-03) :
+
+- **M6** (M1 T2) : `Viewport::normalized` borne la région, puis la sortie, axe par axe ; l'échelle change alors (différemment selon l'axe), mais `DecodedFrame.viewport` reste le viewport demandé (`ma-decode/src/types.rs`, `ma-decode/src/navigator.rs`). À trancher avant `VideoView`.
+- **M6** : `AlignStatus::NearDiscontinuity { unaligned }` est un majorant (unités non alignées des segments s−1 à s+1, `ma-ts/src/align.rs`) ; l'afficher comme « jusqu'à N unités ».
+- **M7** : `xtask` dépend de `ma-ts` avec la feature `testutil` en dépendance normale (`xtask/Cargo.toml`) ; vérifier que le paquet livré est construit sans.
+- **M9** (audio) : `seen_dependent` (E-AC-3) ne redescend jamais (`ma-es/src/audio/mod.rs`) ; dans un flux qui cesse de porter des trames dépendantes, toute trame suivie d'un trou reste marquée `damaged`.
+- **M10** (sections, SCTE-35) : le `seg_hint` d'une section sur plusieurs paquets est celui du paquet qui la termine, pas celui du paquet où elle commence (`ma-ts/src/tracks.rs`, `SectionUnits::push`, alors que `SectionStart` garde le bon) ; une section à cheval sur une épissure peut être rattachée au segment suivant.
 
 ## Points de passage avec le porteur du projet
 
