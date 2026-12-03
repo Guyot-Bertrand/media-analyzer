@@ -6,7 +6,9 @@
 //! extension, modulo 2³³ × 300) est déroulée : l'écart à la valeur précédente est pris au
 //! bouclage près, dans ]−cycle/2, cycle/2].
 //!
-//! - **2.3a** : compteur d'arrivée par PID (échéances de [`Deadlines`]), parti de chaque PCR ; une
+//! - **2.3a** : compteur d'arrivée par PID (échéances de [`Deadlines`]), parti de la PMT qui
+//!   déclare le PID de PCR puis de chaque PCR ; un PID sans aucun PCR depuis sa PMT donne
+//!   `tr-pcr-absent` (rien à mesurer, l'occurrence sort à l'échéance). Une
 //!   occurrence par trou (D6), `since_packet` = paquet du PCR précédent, au premier créneau dont
 //!   l'arrivée dépasse l'échéance. Cause : le premier 1.4 du PID dans [PCR précédent, paquet de
 //!   l'occurrence] (C18). Entre deux PCR de référence, l'arrivée est extrapolée : l'échéance
@@ -58,7 +60,7 @@
 //!   59 derniers paniers complets et le panier en cours.
 //!
 //! **Sans base de temps** : 2.3a et 2.4 sont « non évaluables » ; un PID de PCR sans aucun PCR
-//! l'est pour les trois indicateurs. Si aucun PID de PCR n'a été déclaré, une ligne sans PID
+//! l'est pour les trois indicateurs (avec une base de temps, 2.3a y donne `tr-pcr-absent`). Si aucun PID de PCR n'a été déclaré, une ligne sans PID
 //! « non évaluable » est donnée à la fin pour chacun.
 //!
 //! **Coût et mémoire bornés** : par PID suivi, une fenêtre de 17 PCR (jugement en O(17)) et la
@@ -78,7 +80,7 @@ use crate::analyzer::{Counts, Slot, TrOutput, place};
 use crate::config::TrConfig;
 use crate::continuity::PIDS;
 use crate::messages::{
-    PCR_ACCURACY, PCR_ACCURACY_VBR, PCR_DISCONTINUITY, PCR_REPETITION, info, occurrence,
+    PCR_ABSENT, PCR_ACCURACY, PCR_ACCURACY_VBR, PCR_DISCONTINUITY, PCR_REPETITION, info, occurrence,
 };
 use crate::programs::Programs;
 use crate::tables::{Deadlines, Key, millis, ticks};
@@ -744,10 +746,14 @@ impl PcrChecks {
                     },
                 );
             } else {
+                // Aucun PCR depuis la PMT qui déclare le PID : rien à mesurer, l'occurrence sort.
                 st.rep.errors += 1;
+                let m = occurrence(&PCR_ABSENT, Indicator::PcrRepetition)
+                    .param("limit_ms", Param::UInt(self.rep_ms))
+                    .param("since_packet", Param::UInt(since));
                 out.push(TrOutput::Occurrence {
                     indicator: Indicator::PcrRepetition,
-                    message: m,
+                    message: place(programs, m, slot, Some(pid)),
                 });
             }
         }
@@ -1098,6 +1104,7 @@ impl PcrChecks {
         &mut self,
         pid: u16,
         on: bool,
+        slot: Slot,
         programs: &Programs,
         out: &mut Vec<TrOutput>,
     ) {
@@ -1108,6 +1115,12 @@ impl PcrChecks {
         self.pids[at].watched = on;
         if on {
             self.pids[at].ever = true;
+            // 2.3a dès la PMT qui le déclare : un PID de PCR sans aucun PCR est un défaut
+            // (`tr-pcr-absent`), sauf sans aucune base de temps (l'échéance n'échoit jamais).
+            if self.rep_on && self.tracks[at].as_ref().is_none_or(|t| t.last.is_none()) {
+                self.deadlines
+                    .start(Key::Pid(pid), slot.index, slot.arrival);
+            }
         } else {
             self.flush(pid, programs, out);
             self.settle_repetition(pid, out);
@@ -1186,8 +1199,9 @@ impl PcrChecks {
             }
             for (st, pid) in self.pids.iter().zip(0u16..).filter(|(s, _)| s.ever) {
                 let none = st.pcrs == 0;
+                // Sans aucun PCR, « non évaluable », sauf 2.3a donné (`tr-pcr-absent`).
                 let timed = |c: Counts| {
-                    if none || (!self.timebase && c.errors == 0) {
+                    if c.errors == 0 && (none || !self.timebase) {
                         IndicatorState::NotEvaluable
                     } else {
                         c.state(indicator)
@@ -1992,6 +2006,58 @@ pub(crate) mod tests {
         assert_eq!(occ(&out, Indicator::PcrDiscontinuity).len(), 1, "{out:?}");
     }
 
+    /// Report de la revue finale (I3) : MPTS dont le programme 1 porte le PCR toutes les 15 ms
+    /// (base de temps), et dont le PID de PCR du programme 2 (0x200) est présent mais sans aucun
+    /// PCR pendant 4 s : un 2.3a « aucun PCR depuis la PMT », un seul, cité depuis la première PMT
+    /// qui le déclare ; 2.3b et 2.4 restent « non évaluables » sur 0x200.
+    #[test]
+    fn declared_pcr_pid_without_any_pcr_is_a_repetition_error() {
+        let m = SynthMux::builder()
+            .seconds(4.0)
+            .pcr_period(Duration::from_millis(15))
+            .program(SynthProgram::standard(1, 0x1000, VIDEO, AUDIO, 1_500_000))
+            .program(SynthProgram::standard(2, 0x1001, 0x200, 0x201, 1_500_000))
+            .build();
+        let mut p = m.packets();
+        for i in pcrs(&p, 0x200) {
+            p[i][5] &= !0x10;
+        }
+        let (out, a) = run(&p, TrConfig::default());
+        let rep: Vec<_> = occ(&out, Indicator::PcrRepetition)
+            .into_iter()
+            .filter(|m| m.pid == Some(0x200))
+            .collect();
+        assert_eq!(rep.len(), 1, "{rep:?}");
+        assert_eq!(rep[0].id, "tr-pcr-absent");
+        let since = uint(rep[0], "since_packet");
+        let pmt = (0..p.len())
+            .find(|&i| u16::from(p[i][1] & 0x1F) << 8 | u16::from(p[i][2]) == 0x1001)
+            .expect("PMT du programme 2") as u64;
+        assert_eq!(since, pmt);
+        let packet = rep[0].packet.unwrap();
+        // Compteur parti de la PMT, ou de la première arrivée si la PMT la précède (horloge
+        // établie au second PCR de 0x100) : signalé dans les 100 premières ms.
+        let late = m.arrival(packet) - m.arrival(since);
+        assert!(late > 40 * MS && late <= 100 * MS, "{late}");
+        assert_eq!(
+            state(&a, Indicator::PcrRepetition, 0x200),
+            Some(IndicatorState::Warning)
+        );
+        for i in [Indicator::PcrDiscontinuity, Indicator::PcrAccuracy] {
+            assert_eq!(
+                state(&a, i, 0x200),
+                Some(IndicatorState::NotEvaluable),
+                "{i:?}"
+            );
+        }
+        // Programme 1 intact.
+        assert!(
+            occ(&out, Indicator::PcrRepetition)
+                .iter()
+                .all(|m| m.pid == Some(0x200))
+        );
+    }
+
     #[test]
     fn pcr_moves_to_the_new_pcr_pid() {
         // PMT v1 à 1 s : le PCR passe sur un PID dédié 0x1FF. 2.3a et 2.4 suivent ce PID.
@@ -2049,11 +2115,18 @@ pub(crate) mod tests {
 
     // --- Coût et mémoire : contrôles nourris directement, sans analyseur. ---
 
+    /// Créneau de déclaration des tests directs (avant toute arrivée).
+    const SLOT0: Slot = Slot {
+        offset: 0,
+        index: 0,
+        arrival: None,
+    };
+
     fn checks(cfg: &TrConfig) -> (PcrChecks, Programs) {
         let mut c = PcrChecks::new(cfg);
         let programs = Programs::new();
         let mut out = Vec::new();
-        c.watch(VIDEO, true, &programs, &mut out);
+        c.watch(VIDEO, true, SLOT0, &programs, &mut out);
         (c, programs)
     }
 
@@ -2124,7 +2197,7 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         let crowd = 0x200..0x200 + 4_000u16;
         for p in crowd.clone() {
-            c.watch(p, true, &programs, &mut out);
+            c.watch(p, true, SLOT0, &programs, &mut out);
         }
         for n in 61_000..61_040 {
             for p in crowd.clone() {
@@ -2626,11 +2699,14 @@ pub(crate) mod tests {
                 p.insert(last, extra);
             }
             let (out, _) = run(&p, TrConfig::default());
+            // Le silence de 0x200 depuis sa PMT (paquet 2) jusqu'à son premier PCR est lui aussi
+            // un 2.3a (`tr-pcr-absent`, revue finale I3).
             assert_eq!(
                 repetitions_on(&out, |pid| pid == 0x200),
-                vec![(0x200, last as u64)],
+                vec![(0x200, 2), (0x200, last as u64)],
                 "aberrant : {outlier}"
             );
+            assert_eq!(occ(&out, Indicator::PcrRepetition)[0].id, "tr-pcr-absent");
             assert_none(&out, Indicator::Continuity);
         }
     }

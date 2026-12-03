@@ -67,6 +67,7 @@ tr-cat-missing = Erreur de CAT (2.6) : paquet embrouillé sans CAT valide.
 tr-cat-table-id = Erreur de CAT (2.6) : section de table_id { $table_id } sur le PID 0x0001.
 tr-no-timebase = Aucune base de temps (pas de PCR exploitable) : les contrôles d'intervalle ne sont pas évaluables.
 tr-pcr-repetition = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-pcr-absent = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms depuis la PMT qui déclare ce PID de PCR (paquet { $since_packet }).
 tr-pcr-discontinuity = Discontinuité du PCR (2.3b) : écart de { $delta_ms } ms entre deux PCR consécutifs, sans indicateur de discontinuité.
 tr-pcr-accuracy = Erreur de précision du PCR (2.4) : écart de { $error_ns } ns à la droite des PCR voisins.
 tr-pcr-accuracy-vbr = Précision du PCR (2.4) non évaluable : débit local variable sur ce PID.

@@ -67,6 +67,7 @@ tr-cat-missing = CAT error (2.6): scrambled packet without a valid CAT.
 tr-cat-table-id = CAT error (2.6): section with table_id { $table_id } on PID 0x0001.
 tr-no-timebase = No time base (no usable PCR): interval checks cannot be evaluated.
 tr-pcr-repetition = PCR repetition error (2.3a): no PCR for more than { $limit_ms } ms (since packet { $since_packet }).
+tr-pcr-absent = PCR repetition error (2.3a): no PCR for more than { $limit_ms } ms since the PMT that declares this PCR PID (packet { $since_packet }).
 tr-pcr-discontinuity = PCR discontinuity (2.3b): { $delta_ms } ms between two consecutive PCRs, without a discontinuity indicator.
 tr-pcr-accuracy = PCR accuracy error (2.4): { $error_ns } ns away from the line of the neighbouring PCRs.
 tr-pcr-accuracy-vbr = PCR accuracy (2.4) cannot be evaluated: variable local bitrate on this PID.
