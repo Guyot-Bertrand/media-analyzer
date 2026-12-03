@@ -287,11 +287,12 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(12))]
 
     /// La taille de bloc parcourt toute la plage du lecteur (16 Kio à 4 Mio, `scan.rs`), sans
-    /// multiple de 188 imposé ; un instantané partiel n'est exigé que si le fichier compte au
+    /// multiple de 188 imposé ; les petits blocs (16 à 64 Kio, beaucoup de publications) restent
+    /// tirés une fois sur deux. Un instantané partiel n'est exigé que si le fichier compte au
     /// moins deux blocs.
     #[test]
     fn published_entries_never_change(
-        block in (16usize << 10)..=(4 << 20),
+        block in prop_oneof![(16usize << 10)..(64 << 10), (16usize << 10)..=(4 << 20)],
         file in 0usize..STABLE_FILES.len(),
     ) {
         let (l, full) = reference(file);
