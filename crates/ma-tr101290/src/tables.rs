@@ -22,7 +22,9 @@
 //!
 //! **Contenu** : 1.3 (`table_id` ≠ 0x00 sur le PID 0, paquet du PID 0 embrouillé), 1.5 (paquet de
 //! PMT embrouillé), 2.6 (`table_id` ≠ 0x01 sur le PID 1 ; premier paquet embrouillé de chaque PID
-//! tant qu'aucune CAT valide n'a été vue), 2.2 (sections longues de la PAT, de la CAT, des PMT, de
+//! tant qu'aucune CAT valide n'a été vue, confirmé seulement si aucune CAT valide n'arrive dans
+//! la seconde d'arrivée qui suit — [`CAT_GRACE`] — ou à la fin du flux ; l'occurrence garde sa
+//! position d'origine), 2.2 (sections longues de la PAT, de la CAT, des PMT, de
 //! la NIT, de la SDT, de la BAT et de l'EIT à CRC faux ; TOT à CRC faux ; la TDT et les tables
 //! hors de cette liste ne sont pas contrôlées). Une occurrence de section est placée sur le
 //! paquet où la section commence (C15).
@@ -33,7 +35,7 @@
 //! Mémoire bornée : tableaux de 8 192 par PID, un état par numéro de programme (65 536 au plus),
 //! une échéance par compteur.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use ma_core::{Indicator, IndicatorState, Message, Param};
@@ -56,6 +58,12 @@ const TABLE_PAT: u8 = 0x00;
 const TABLE_CAT: u8 = 0x01;
 const TABLE_PMT: u8 = 0x02;
 const TABLE_TOT: u8 = 0x73;
+
+/// Délai d'arrivée accordé à une CAT après le premier paquet embrouillé d'un PID (2.6) : une
+/// capture qui commence juste avant sa première CAT ne donne pas d'occurrence. Les CAT sont
+/// émises bien plus souvent en pratique (ETSI TR 101 154 : au moins toutes les 10 s, usuellement
+/// toutes les 100 à 500 ms).
+pub(crate) const CAT_GRACE: Duration = Duration::from_secs(1);
 
 /// Compteur d'intervalle : PAT, programme (numéro), PID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -298,6 +306,10 @@ pub(crate) struct Tables {
     cat: Counts,
     cat_seen: bool,
     scrambled_seen: Vec<bool>,
+    /// Candidates 2.6 (premier paquet embrouillé d'un PID sans CAT valide vue), dans l'ordre des
+    /// échéances : (échéance d'arrivée, `None` avant la première arrivée ; occurrence placée à sa
+    /// position d'origine). Une par PID au plus.
+    cat_pending: VecDeque<(Option<i64>, Message)>,
     /// Une arrivée a été vue.
     timebase: bool,
     no_timebase_reported: bool,
@@ -340,6 +352,7 @@ impl Tables {
             cat: Counts::default(),
             cat_seen: false,
             scrambled_seen: vec![false; PIDS],
+            cat_pending: VecDeque::new(),
             timebase: false,
             no_timebase_reported: false,
             finished: false,
@@ -356,12 +369,21 @@ impl Tables {
         out.push(TrOutput::Occurrence { indicator, message });
     }
 
-    /// Échéances d'un créneau (analysé ou non) : occurrences 1.3, 1.5 et 1.6 des trous.
+    /// Échéances d'un créneau (analysé ou non) : occurrences 1.3, 1.5 et 1.6 des trous, et
+    /// candidates 2.6 échues.
     pub(crate) fn tick(&mut self, slot: Slot, programs: &Programs, out: &mut Vec<TrOutput>) {
-        if slot.arrival.is_none() {
+        let Some(now) = slot.arrival else {
             return;
+        };
+        if !self.timebase {
+            // Première arrivée : les candidates 2.6 nées avant partent d'elle (toutes en tête).
+            let due = now.saturating_add(ticks(CAT_GRACE));
+            for c in self.cat_pending.iter_mut().filter(|c| c.0.is_none()) {
+                c.0 = Some(due);
+            }
         }
         self.timebase = true;
+        self.settle_cat(Some(now), out);
         let mut fired = std::mem::take(&mut self.fired);
         fired.clear();
         if self.deadlines.tick(slot.arrival, &mut fired)
@@ -427,10 +449,19 @@ impl Tables {
         if self.cat_on {
             self.cat.checks += 1;
             if scrambled && !self.cat_seen && !self.scrambled_seen[at] {
+                // Candidate : donnée si aucune CAT valide n'arrive dans `CAT_GRACE`.
                 self.scrambled_seen[at] = true;
-                self.cat.errors += 1;
-                let m = occurrence(&CAT_MISSING, Indicator::Cat);
-                Self::emit(out, Indicator::Cat, place(programs, m, slot, Some(pid)));
+                let m = place(
+                    programs,
+                    occurrence(&CAT_MISSING, Indicator::Cat),
+                    slot,
+                    Some(pid),
+                );
+                let due = slot
+                    .arrival
+                    .or(self.deadlines.now)
+                    .map(|a| a.saturating_add(ticks(CAT_GRACE)));
+                self.cat_pending.push_back((due, m));
             }
         }
         if self.pat_on && pid == PAT_PID {
@@ -503,6 +534,8 @@ impl Tables {
                     Self::emit(out, Indicator::Cat, place(programs, m, start, Some(pid)));
                 } else if s.head[1] & 0x80 != 0 && s.crc_ok {
                     self.cat_seen = true;
+                    // CAT arrivée à temps : les candidates en attente tombent.
+                    self.cat_pending.clear();
                 }
             }
             _ => {}
@@ -533,6 +566,22 @@ impl Tables {
                     .param("table", Param::Text(table.to_string()))
                     .param("table_id", table_id());
                 Self::emit(out, Indicator::Crc, place(programs, m, start, Some(pid)));
+            }
+        }
+    }
+
+    /// Candidates 2.6 échues à l'arrivée `now` (strictement dépassées), ou toutes (`None`, fin du
+    /// flux) : occurrences, à leur position d'origine.
+    fn settle_cat(&mut self, now: Option<i64>, out: &mut Vec<TrOutput>) {
+        while let Some((due, _)) = self.cat_pending.front() {
+            if let (Some(now), Some(d)) = (now, due)
+                && now <= *d
+            {
+                break;
+            }
+            if let Some((_, m)) = self.cat_pending.pop_front() {
+                self.cat.errors += 1;
+                Self::emit(out, Indicator::Cat, m);
             }
         }
     }
@@ -582,6 +631,8 @@ impl Tables {
     /// (1.3, 1.5, 1.6, 2.3a, 2.4, 2.5) et qu'aucune arrivée n'a été vue (une fois).
     pub(crate) fn finish(&mut self, out: &mut Vec<TrOutput>) {
         self.finished = true;
+        // Fin du flux sans CAT : les candidates restantes sont confirmées.
+        self.settle_cat(None, out);
         if !self.timebase && !self.no_timebase_reported && self.timed_on {
             self.no_timebase_reported = true;
             out.push(TrOutput::Info(info(&NO_TIMEBASE)));
@@ -1403,6 +1454,73 @@ mod tests {
         let (out, a) = run(&p, TrConfig::default());
         assert_no_table_error(&out);
         assert_eq!(state(&a, Indicator::Cat, 1), Some(IndicatorState::Correct));
+    }
+
+    /// Capture qui commence avant sa première CAT : des paquets embrouillés avant la CAT ne sont
+    /// pas un 2.6 si une CAT valide arrive dans la seconde (d'arrivée) qui suit le premier ; sans
+    /// CAT, ou avec une CAT trop tardive, une occurrence par PID, au premier paquet embrouillé.
+    #[test]
+    fn scrambled_before_first_cat_waits_for_it() {
+        let m = SynthMux::builder()
+            .seconds(4.0)
+            .si(SynthSi {
+                cat: true,
+                ..SynthSi::default()
+            })
+            .build();
+        let base = m.packets();
+        // CAT retirées avant `cat_from` s ; dix paquets vidéo embrouillés à partir de 0,2 s.
+        let case = |cat_from: f64| {
+            let mut p = base.clone();
+            cut(&m, &mut p, 1, 0.0, cat_from);
+            let video: Vec<usize> = of_pid(&p, 0x100)
+                .into_iter()
+                .filter(|&i| m.arrival(i as u64) > 5_400_000)
+                .take(10)
+                .collect();
+            for &i in &video {
+                scramble(&mut p[i]);
+            }
+            let (out, a) = run(&p, TrConfig::default());
+            (out, a, video[0] as u64)
+        };
+        // CAT à 0,7 s : rien.
+        let (out, a, _) = case(0.7);
+        assert_none(&out, Indicator::Cat);
+        assert_eq!(state(&a, Indicator::Cat, 1), Some(IndicatorState::Correct));
+        // CAT à 2,5 s : plus d'une seconde après le premier paquet embrouillé.
+        let (out, a, first) = case(2.5);
+        let cat = occ(&out, Indicator::Cat);
+        assert_eq!(cat.len(), 1, "{cat:?}");
+        assert_eq!((cat[0].pid, cat[0].packet), (Some(0x100), Some(first)));
+        // Occurrence à sa position et à son arrivée d'origine (comme le 2.3a).
+        let at = cat[0].arrival.expect("arrivée");
+        assert!((at - m.arrival(first)).abs() < 27_000, "{at}");
+        assert_eq!(state(&a, Indicator::Cat, 1), Some(IndicatorState::Warning));
+        // Aucune CAT : une occurrence.
+        let (out, _, first) = case(10.0);
+        let cat = occ(&out, Indicator::Cat);
+        assert_eq!(cat.len(), 1, "{cat:?}");
+        assert_eq!((cat[0].pid, cat[0].packet), (Some(0x100), Some(first)));
+    }
+
+    /// Flux embrouillé sans base de temps (aucun PCR) : la candidate 2.6 est donnée à la fin.
+    #[test]
+    fn scrambled_without_cat_nor_timebase_is_reported_at_the_end() {
+        let m = SynthMux::new(4_000_000, 1.0);
+        let mut p = m.packets();
+        // Plus aucun PCR : champs d'adaptation des paquets vidéo remplacés par des nuls.
+        for i in of_pid(&p, 0x100) {
+            if p[i][3] & 0x20 != 0 {
+                p[i] = ma_ts::testutil::packet(NULL, false, 0, None, &[]);
+            }
+        }
+        let k = of_pid(&p, 0x101)[20];
+        scramble(&mut p[k]);
+        let (out, _) = run(&p, TrConfig::default());
+        let cat = occ(&out, Indicator::Cat);
+        assert_eq!(cat.len(), 1, "{cat:?}");
+        assert_eq!((cat[0].pid, cat[0].packet), (Some(0x101), Some(k as u64)));
     }
 
     #[ma_trace::covers("TS.TR2.CAT.01")]
