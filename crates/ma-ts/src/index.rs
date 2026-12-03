@@ -4259,6 +4259,26 @@ mod tests {
         assert!(r.is_ok() && complete && n == Some(1));
     }
 
+    /// TS qui finit par une AU faite seulement de jeux de paramètres (en-tête de séquence,
+    /// extension, GOP, sans image ni tranche) : ni entrée finale, ni `ts-au-unresolved`.
+    #[test]
+    fn trailing_parameter_sets_give_no_entry() {
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        ts.pes(PID, 3600, &au(1, 3), 184);
+        ts.pes(PID, 7200, &au(2, 3), 184);
+        let mut params = unit(&SH);
+        params.extend(unit(&SEQ_EXT));
+        params.extend(unit(&gop()));
+        ts.pes(PID, 10800, &params, 184);
+        let (idx, sink, r, _) = run(ts.bytes());
+        r.unwrap();
+        assert_eq!(all(&idx, PID).len(), 2);
+        let ids: Vec<&str> = sink.messages.iter().map(|m| m.id).collect();
+        assert!(!ids.contains(&"ts-au-unresolved"), "{ids:?}");
+    }
+
     /// `pass_ended` : faux avant la passe, vrai après une passe annulée (index jamais complet) ou
     /// une passe synchrone allée au bout ; `pass_cancelled` : vrai après l'annulation seulement.
     #[test]
