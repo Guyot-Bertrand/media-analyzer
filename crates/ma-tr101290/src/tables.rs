@@ -466,24 +466,22 @@ impl Tables {
 
     /// Section complète du PID `pid`, reçue au créneau `slot`, avant son effet sur la carte des
     /// programmes : `table_id` (1.3, 2.6), CRC (2.2), compteurs de la PAT et des PMT.
+    /// `start_arrival` : arrivée du paquet où la section commence (mémorisée par l'analyseur pour
+    /// une section sur plusieurs paquets).
     pub(crate) fn section(
         &mut self,
         pid: u16,
         s: &Section,
         slot: Slot,
+        start_arrival: Option<i64>,
         programs: &Programs,
         out: &mut Vec<TrOutput>,
     ) {
-        // Occurrence au paquet où la section commence (C15) ; son arrivée n'est connue que si
-        // c'est le créneau courant.
+        // Occurrence au paquet où la section commence (C15), avec l'arrivée de ce paquet.
         let start = Slot {
             offset: s.offset,
             index: s.packet,
-            arrival: if s.packet == slot.index {
-                slot.arrival
-            } else {
-                None
-            },
+            arrival: start_arrival,
         };
         let table_id = || Param::UInt(u64::from(s.table_id));
         match pid {
@@ -1300,6 +1298,46 @@ mod tests {
         let (out, a) = run(&p, TrConfig::default());
         assert_none(&out, Indicator::Crc);
         assert_eq!(state(&a, Indicator::Crc, 0x14), None);
+    }
+
+    /// Section sur trois paquets (NIT de 400 octets, CRC faux, dans des créneaux nuls passé
+    /// 1 s) : le 2.2 est placé au paquet où elle commence (C15), avec l'arrivée de ce paquet.
+    #[test]
+    fn multi_packet_section_occurrence_has_its_start_arrival() {
+        let m = SynthMux::new(4_000_000, 2.0);
+        let mut p = m.packets();
+        let slots: Vec<usize> = of_pid(&p, NULL)
+            .into_iter()
+            .filter(|&i| m.arrival(i as u64) > 27_000_000)
+            .take(3)
+            .collect();
+        let len: usize = 400;
+        let mut sec = vec![
+            0x40,
+            0xB0 | (((len - 3) >> 8) as u8),
+            ((len - 3) & 0xFF) as u8,
+        ];
+        sec.extend_from_slice(&[0x00, 0x01, 0xC1, 0x00, 0x00]);
+        sec.resize(len - 4, 0x00);
+        let crc = crc32_mpeg2(&sec) ^ 0x5A5A_5A5A;
+        sec.extend_from_slice(&crc.to_be_bytes());
+        let mut payload = vec![0x00];
+        payload.extend_from_slice(&sec);
+        for (k, chunk) in payload.chunks(184).enumerate() {
+            p[slots[k]] = ma_ts::testutil::packet(0x10, k == 0, k as u8, None, chunk);
+        }
+        let (out, _) = run(&p, TrConfig::default());
+        let start = slots[0] as u64;
+        assert_eq!(crc_of(&out), [(0x10, start, "NIT".to_string(), 0x40)]);
+        let at = occ(&out, Indicator::Crc)[0]
+            .arrival
+            .expect("arrivée du paquet où la section commence");
+        // Horloge à débit constant : l'arrivée du paquet de début, à une milliseconde près.
+        assert!(
+            (at - m.arrival(start)).abs() < 27_000,
+            "{at} / {}",
+            m.arrival(start)
+        );
     }
 
     #[test]
