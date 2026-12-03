@@ -45,3 +45,31 @@ open-abandoned = Opening abandoned: the file was closed.
 
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
+
+# TR 101 290 checks (ma-tr101290)
+tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronisation off the packet grid.
+tr-sync-byte = Sync byte error (1.2): { $value } instead of 71 (decimal values; 71 = 0x47).
+tr-sync-offgrid = Sync byte error (1.2): { $skipped } stray bytes in place of the expected packet.
+tr-sync-regained = Sync regained: five consecutive correct sync bytes.
+tr-cc-error = Continuity count error (1.4): expected counter { $expected }, got { $got }.
+tr-cc-duplicate = Continuity count error (1.4): counter { $cc } repeated more than once.
+tr-transport-error = Transport error (2.1): transport error indicator set.
+tr-format-unsupported = { $format }-byte (timestamped) packets: outside the scope of TR 101 290, indicators not evaluable.
+tr-pmt-budget = PMT of program { $program } ignored: analysis limit reached (too many streams declared by PMTs, or more than 32 programs declaring the same PID).
+tr-pat-interval = PAT error (1.3): no PAT for more than { $limit_ms } ms (since packet { $since_packet }).
+tr-pat-table-id = PAT error (1.3): section with table_id { $table_id } on PID 0x0000.
+tr-pat-scrambled = PAT error (1.3): PID 0x0000 packet scrambled (scrambling_control { $scrambling }).
+tr-pmt-interval = PMT error (1.5): no PMT of program { $program } for more than { $limit_ms } ms (since packet { $since_packet }).
+tr-pmt-scrambled = PMT error (1.5): PMT packet of program { $program } scrambled (scrambling_control { $scrambling }).
+tr-pid-missing = PID error (1.6): no packet for more than { $limit_ms } ms (since packet { $since_packet }).
+tr-crc = CRC error (2.2): { $table } section (table_id { $table_id }) with a wrong CRC.
+tr-cat-missing = CAT error (2.6): scrambled packet without a valid CAT.
+tr-cat-table-id = CAT error (2.6): section with table_id { $table_id } on PID 0x0001.
+tr-no-timebase = No time base (no usable PCR): interval checks cannot be evaluated.
+tr-pcr-repetition = PCR repetition error (2.3a): no PCR for more than { $limit_ms } ms (since packet { $since_packet }).
+tr-pcr-absent = PCR repetition error (2.3a): no PCR for more than { $limit_ms } ms since the PMT that declares this PCR PID (packet { $since_packet }).
+tr-pcr-discontinuity = PCR discontinuity (2.3b): { $delta_ms } ms between two consecutive PCRs, without a discontinuity indicator.
+tr-pcr-accuracy = PCR accuracy error (2.4): { $error_ns } ns away from the line of the neighbouring PCRs.
+tr-pcr-accuracy-vbr = PCR accuracy (2.4) cannot be evaluated: fewer than 90% of this PID's PCRs could be judged (variable local bitrate, or PCRs more than 100 ms apart).
+tr-pts-repetition = PTS error (2.5): no PTS for more than { $limit_ms } ms (since packet { $since_packet }, last PTS { $last_pts }).
+tr-pts-absent = PTS error (2.5): no PTS for more than { $limit_ms } ms since the PMT that declares the stream (packet { $since_packet }).

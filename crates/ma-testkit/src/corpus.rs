@@ -1,5 +1,6 @@
 //! Accès au corpus généré par `cargo xtask corpus gen` et à son manifeste.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -36,6 +37,54 @@ pub struct CorpusEntry {
     pub big: bool,
     pub bitrate: Option<String>,
     pub derived_from: Option<String>,
+    /// Débit du multiplex CBR (`-muxrate`), en bit/s ; voir [`CorpusEntry::muxrate`].
+    #[serde(default)]
+    muxrate: Option<u64>,
+    /// Débit attendu par PID (clé « 0x100 ») ; voir [`CorpusEntry::expected_bps`].
+    #[serde(default)]
+    expected_bps: BTreeMap<String, u64>,
+    #[serde(default)]
+    expect: Vec<Expected>,
+    #[serde(default)]
+    tsduck_gap: Vec<Gap>,
+    #[serde(default)]
+    tr_gap: Vec<Gap>,
+}
+
+/// Occurrence TR 101 290 attendue d'un fichier à défauts injectés (`[[file.expect]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expected {
+    /// Code de l'indicateur : « 1.4 », « 2.3a »…
+    pub ind: String,
+    /// PID (ou PID de PMT pour 1.5) ; `None` pour 1.1 et 1.2, qui visent le multiplex.
+    pub pid: Option<u16>,
+    /// Numéro du paquet de l'occurrence (créneau de la grille, comme `ScanEvent`).
+    pub packet: u64,
+    /// Indicateur à intervalle : paquet du dernier événement (`since_packet`).
+    pub since: Option<u64>,
+    /// Lien de cause attendu, « 1.1@1002 » : code et paquet de l'occurrence citée.
+    pub cause: Option<String>,
+}
+
+impl Expected {
+    /// Cause découpée : (code, paquet).
+    #[must_use]
+    pub fn cause_parts(&self) -> Option<(&str, u64)> {
+        let (ind, at) = self.cause.as_deref()?.split_once('@')?;
+        Some((ind, at.parse().ok()?))
+    }
+}
+
+/// Écart consigné (`[[file.tsduck_gap]]` face à `TSDuck`, `[[file.tr_gap]]` occurrence admise
+/// sur un TS propre), avec sa justification.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gap {
+    pub ind: String,
+    pub pid: Option<u16>,
+    pub packet: Option<u64>,
+    pub reason: String,
 }
 
 impl CorpusEntry {
@@ -53,6 +102,47 @@ impl CorpusEntry {
     pub fn dims(&self) -> Size {
         parse_dims(&self.size).expect("taille « WxH » attendue")
     }
+
+    /// Occurrences attendues (liste exhaustive, conséquences comprises ; vide hors `tr_injected`).
+    #[must_use]
+    pub fn expect(&self) -> &[Expected] {
+        &self.expect
+    }
+
+    /// Écarts à `TSDuck` consignés.
+    #[must_use]
+    pub fn tsduck_gaps(&self) -> &[Gap] {
+        &self.tsduck_gap
+    }
+
+    /// Occurrences admises sur ce fichier propre.
+    #[must_use]
+    pub fn tr_gaps(&self) -> &[Gap] {
+        &self.tr_gap
+    }
+
+    /// Débit du multiplex CBR, en bit/s.
+    #[must_use]
+    pub fn muxrate(&self) -> Option<u64> {
+        self.muxrate
+    }
+
+    /// Débit attendu du PID `pid` (relevé par `tsanalyze` à la génération), en bit/s.
+    #[must_use]
+    pub fn expected_bps(&self, pid: u16) -> Option<u64> {
+        self.expected_bps
+            .iter()
+            .find(|(k, _)| parse_pid(k) == Some(pid))
+            .map(|(_, &v)| v)
+    }
+}
+
+/// PID écrit « 0x100 » (ou en décimal).
+fn parse_pid(key: &str) -> Option<u16> {
+    match key.strip_prefix("0x") {
+        Some(h) => u16::from_str_radix(h, 16).ok(),
+        None => key.parse().ok(),
+    }
 }
 
 fn parse_dims(s: &str) -> Option<Size> {
@@ -61,6 +151,12 @@ fn parse_dims(s: &str) -> Option<Size> {
         w: w.parse().ok()?,
         h: h.parse().ok()?,
     })
+}
+
+/// Toutes les entrées du manifeste, dans son ordre.
+#[must_use]
+pub fn all() -> &'static [CorpusEntry] {
+    entries()
 }
 
 fn entries() -> &'static [CorpusEntry] {
@@ -194,7 +290,9 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 30);
+        assert_eq!(entries().len(), 41);
+        assert_eq!(all().len(), 41);
+        assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         let e = manifest("hevc_720p_main10");
         assert_eq!(e.codec, "hevc");
         assert_eq!(e.dims(), Size { w: 1280, h: 720 });
@@ -206,6 +304,97 @@ mod tests {
             manifest("hevc_720p_cut").derived_from.as_deref(),
             Some("hevc_720p_main10")
         );
+    }
+
+    #[test]
+    fn expectations_parse() {
+        let m: Manifest = toml::from_str(
+            r#"
+            [[file]]
+            name = "x"
+            file = "x.ts"
+            codec = "h264"
+            profile = "High"
+            size = "640x360"
+            fps = 25
+            frames = 1
+            gop = 1
+            bframes = 0
+            code_bits = 16
+            code_modulo = 65536
+            features = []
+            big = false
+            muxrate = 4000000
+            expected_bps = { 0x100 = 25000000, 0x1FF = 12 }
+            [[file.inject]]
+            op = "sync"
+            at = 0.376
+            count = 3
+            [[file.expect]]
+            ind = "1.1"
+            packet = 1002
+            [[file.expect]]
+            ind = "1.4"
+            pid = 0x101
+            packet = 1010
+            cause = "1.1@1002"
+            [[file.expect]]
+            ind = "1.3"
+            pid = 0x0000
+            packet = 9000
+            since = 6400
+            [[file.tsduck_gap]]
+            ind = "2.4"
+            reason = "pcrverify mesure sur tout le fichier"
+            [[file.tr_gap]]
+            ind = "1.6"
+            pid = 0x103
+            packet = 7
+            reason = "sous-titres clairsemés"
+            "#,
+        )
+        .unwrap();
+        let e = &m.file[0];
+        assert_eq!(e.muxrate(), Some(4_000_000));
+        assert_eq!(e.expected_bps(0x100), Some(25_000_000));
+        assert_eq!(e.expected_bps(0x1FF), Some(12));
+        assert_eq!(e.expected_bps(0x101), None);
+        let x = e.expect();
+        assert_eq!(x.len(), 3);
+        assert_eq!(
+            x[0],
+            Expected {
+                ind: "1.1".into(),
+                pid: None,
+                packet: 1002,
+                since: None,
+                cause: None
+            }
+        );
+        assert_eq!((x[1].pid, x[1].packet), (Some(0x101), 1010));
+        assert_eq!(x[1].cause.as_deref(), Some("1.1@1002"));
+        assert_eq!(x[1].cause_parts(), Some(("1.1", 1002)));
+        assert_eq!(x[2].since, Some(6400));
+        assert_eq!(x[2].cause_parts(), None);
+        assert_eq!(e.tsduck_gaps()[0].packet, None);
+        assert_eq!(e.tsduck_gaps()[0].ind, "2.4");
+        assert_eq!(e.tr_gaps()[0].pid, Some(0x103));
+        assert_eq!(e.tr_gaps()[0].packet, Some(7));
+        // Les fichiers du dépôt : causes et attendus de tr_sync.
+        let sync = manifest("tr_sync");
+        assert!(
+            sync.expect()
+                .iter()
+                .any(|x| x.ind == "1.1" && x.packet == 1002)
+        );
+        assert!(
+            sync.expect()
+                .iter()
+                .any(|x| x.ind == "1.4" && x.cause.as_deref() == Some("1.1@1002"))
+        );
+        assert_eq!(manifest("ts_tr").expect(), &[] as &[Expected]);
+        assert_eq!(manifest("ts_cbr25").muxrate(), Some(27_000_000));
+        assert!(manifest("ts_cbr25").expected_bps(0x100).is_some());
     }
 
     #[test]

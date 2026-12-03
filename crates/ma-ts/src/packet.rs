@@ -131,13 +131,11 @@ pub(crate) fn adaptation_length(p: &[u8; TS_PACKET_SIZE]) -> Option<u8> {
     (p[3] & 0x20 != 0).then_some(p[4])
 }
 
-/// Décode un paquet de 188 octets. Pour 192/204/208, l'appelant fournit la fenêtre de 188 octets
-/// qui commence à l'octet 0x47.
-pub fn parse_packet(p: &[u8; TS_PACKET_SIZE]) -> Result<Packet<'_>, PacketError> {
-    if p[0] != SYNC_BYTE {
-        return Err(PacketError::SyncByte);
-    }
-    let header = PacketHeader {
+/// En-tête des octets 1 à 3, sans regarder l'octet de synchronisation ni le champ d'adaptation :
+/// lisible même quand [`parse_packet_unsynced`] échoue (contrôles TR 101 290).
+#[must_use]
+pub fn parse_header(p: &[u8; TS_PACKET_SIZE]) -> PacketHeader {
+    PacketHeader {
         tei: p[1] & 0x80 != 0,
         pusi: p[1] & 0x40 != 0,
         priority: p[1] & 0x20 != 0,
@@ -145,7 +143,29 @@ pub fn parse_packet(p: &[u8; TS_PACKET_SIZE]) -> Result<Packet<'_>, PacketError>
         scrambling: p[3] >> 6,
         afc: (p[3] >> 4) & 3,
         cc: p[3] & 0x0F,
-    };
+    }
+}
+
+/// Décode un paquet de 188 octets. Pour 192/204/208, l'appelant fournit la fenêtre de 188 octets
+/// qui commence à l'octet 0x47.
+///
+/// # Errors
+/// `SyncByte` si le premier octet n'est pas 0x47, `AdaptationLength` si le champ d'adaptation
+/// dépasse le paquet.
+pub fn parse_packet(p: &[u8; TS_PACKET_SIZE]) -> Result<Packet<'_>, PacketError> {
+    if p[0] != SYNC_BYTE {
+        return Err(PacketError::SyncByte);
+    }
+    parse_packet_unsynced(p)
+}
+
+/// Comme [`parse_packet`], sans exiger l'octet 0x47 : lecture d'un créneau de la grille dont
+/// l'octet de synchronisation est faux (`ScanEvent::BadSync`, contrôles TR 101 290).
+///
+/// # Errors
+/// `AdaptationLength` si le champ d'adaptation dépasse le paquet.
+pub fn parse_packet_unsynced(p: &[u8; TS_PACKET_SIZE]) -> Result<Packet<'_>, PacketError> {
+    let header = parse_header(p);
     let mut payload_start = 4;
     let mut adaptation = None;
     if let Some(len) = adaptation_length(p) {
@@ -295,6 +315,33 @@ mod tests {
         let mut raw = packet(0x30, false, 0, None, &[]);
         raw[0] = 0x46;
         assert_eq!(parse_packet(&raw).err(), Some(PacketError::SyncByte));
+    }
+
+    #[test]
+    fn unsynced_parse_reads_the_header() {
+        let af = AfSpec {
+            pcr: Some(Pcr {
+                base: 12345,
+                ext: 7,
+            }),
+            ..AfSpec::default()
+        };
+        let mut raw = packet(0x1234 & 0x1FFF, true, 9, Some(af), &[5, 6]);
+        let original = raw;
+        let synced = parse_packet(&original).unwrap();
+        raw[0] = 0x00;
+        assert_eq!(parse_packet(&raw).err(), Some(PacketError::SyncByte));
+        let p = parse_packet_unsynced(&raw).unwrap();
+        assert_eq!(p.header, synced.header);
+        assert_eq!(p.adaptation, synced.adaptation);
+        assert_eq!(p.payload, &[5, 6]);
+        // Le champ d'adaptation reste contrôlé.
+        raw[4] = 190;
+        assert_eq!(
+            parse_packet_unsynced(&raw).err(),
+            Some(PacketError::AdaptationLength)
+        );
+        assert_eq!(parse_header(&raw), synced.header);
     }
 
     #[test]

@@ -10,28 +10,47 @@
 //! - [`PcrRow`], [`TrackRow`], unités ([`ma_core::Unit`]) : PCR, pistes et unités horodatées ;
 //! - [`work_dir_from`], [`default_work_dir`] : choix du dossier ;
 //! - rapport ([`Store::message_sink`], [`Store::messages`], [`MessageFilter`]…) : messages en base,
-//!   mise en sourdine par `(id, pid)`, groupes, pagination par curseur, recherche plein texte ;
+//!   mise en sourdine par `(analyse, id, pid)` ([`DEFAULT_MUTE_AFTER`]), groupes, pagination par
+//!   curseur, recherche plein texte ;
+//! - analyses successives ([`Store::begin_run`], [`RunKind`], [`RunInfo`]) : remplacement au
+//!   lancement, lots d'une analyse périmée jetés ; [`RunReporter`] : avancement, détachement et
+//!   fin d'une analyse, pour les observateurs de passe ;
+//! - résultats TR 101 290 ([`Store::put_tr`], [`Store::tr_states`], [`Store::tr_summary`],
+//!   [`Store::tr_histogram`], [`Store::pcr_info`]) et débits ([`Store::put_bitrate`],
+//!   [`Store::bitrate_stats`], [`Store::bitrate_series`]) d'une analyse, ramenés à N points ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
 //! `ma-<pid>-<nonce hex>-<n>.sqlite` et ses `-wal`, `-shm`. Aucun autre fichier n'est supprimé.
 
+mod bitrate;
 mod error;
 mod frames;
 mod messages;
 mod report;
+mod reporter;
+mod runs;
 mod schema;
 mod search;
 mod store;
+mod tr;
 mod units;
 mod workspace;
 mod writer;
 
+pub use bitrate::{
+    BitrateStats, BrBatch, BrSlicePos, BrSliceRow, BrTiming, PidRate, SLICE_TICKS, SeriesPoint,
+};
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
 pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
-pub use store::{Store, StoreOptions, StoredMessage, TextRenderer};
+pub use reporter::RunReporter;
+pub use runs::{RunId, RunInfo, RunKind, RunStatus};
+pub use store::{DEFAULT_MUTE_AFTER, Store, StoreOptions, StoredMessage, TextRenderer};
+pub use tr::{
+    HIST_BUCKETS, HistDelta, OccurrencePos, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow,
+};
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
 pub use workspace::{
     CleanupReport, WORK_DIR_ENV, Workspace, default_work_dir, is_remote_fs_type,

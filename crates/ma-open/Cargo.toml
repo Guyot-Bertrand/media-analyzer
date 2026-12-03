@@ -14,6 +14,7 @@ ma-core = { path = "../ma-core" }
 ma-es = { path = "../ma-es" }
 ma-io = { path = "../ma-io" }
 ma-store = { path = "../ma-store" }
+ma-tr101290 = { path = "../ma-tr101290" }
 ma-ts = { path = "../ma-ts" }
 thiserror = "2"
 

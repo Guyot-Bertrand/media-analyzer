@@ -19,6 +19,7 @@ use ma_open::{
 };
 use ma_store::{Store, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
+use ma_tr101290::{AnalysisOptions, Launch};
 
 /// Ce qui ne doit pas attendre rend la main en moins de 1 s.
 const PROMPT: Duration = Duration::from_secs(1);
@@ -224,9 +225,13 @@ enum Stall {
 /// signal (au plus [`BLOCK`]) ; avertit quand `open` est atteint et quand il rend le média.
 struct Stalling {
     stall: Stall,
+    /// Lecteur TS des ouvertures bloquées.
+    ts: TsReader,
     entered: Mutex<Sender<()>>,
     release: Mutex<Option<Receiver<()>>>,
     opened: Mutex<Sender<()>>,
+    /// Ouverture bloquée rendue en erreur.
+    refused: Mutex<Sender<()>>,
     closed: Arc<AtomicBool>,
 }
 
@@ -234,19 +239,27 @@ struct StallingHandles {
     entered: Receiver<()>,
     release: Sender<()>,
     opened: Receiver<()>,
+    refused: Receiver<()>,
     closed: Arc<AtomicBool>,
 }
 
 fn stalling(stall: Stall) -> (Registry, StallingHandles) {
+    stalling_with(stall, late_reader())
+}
+
+fn stalling_with(stall: Stall, ts: TsReader) -> (Registry, StallingHandles) {
     let (entered_tx, entered) = channel();
     let (release, release_rx) = channel();
     let (opened_tx, opened) = channel();
+    let (refused_tx, refused) = channel();
     let closed = Arc::new(AtomicBool::new(false));
     let reader = Stalling {
         stall,
+        ts,
         entered: Mutex::new(entered_tx),
         release: Mutex::new(Some(release_rx)),
         opened: Mutex::new(opened_tx),
+        refused: Mutex::new(refused_tx),
         closed: Arc::clone(&closed),
     };
     let mut readers: Vec<Box<dyn FormatReader>> = vec![Box::new(reader)];
@@ -257,9 +270,24 @@ fn stalling(stall: Stall) -> (Registry, StallingHandles) {
             entered,
             release,
             opened,
+            refused,
             closed,
         },
     )
+}
+
+/// Lecteur TS des ouvertures bloquées : analyses de transport à la demande. Un lecteur qui finit
+/// après l'abandon reçoit une base déjà supprimée ; avec les analyses lancées à l'ouverture,
+/// `begin_run` y échoue (`Abandoned`) et aucun média tardif n'est rendu : ces tests vérifient au
+/// contraire qu'un média tardif est fermé, jamais publié.
+fn late_reader() -> TsReader {
+    TsReader {
+        analysis: AnalysisOptions {
+            tr: Launch::OnDemand,
+            bitrate: Launch::OnDemand,
+            ..AnalysisOptions::default()
+        },
+    }
 }
 
 impl FormatReader for Stalling {
@@ -268,7 +296,7 @@ impl FormatReader for Stalling {
     }
 
     fn detect(&self, head: &[u8]) -> Option<FormatKind> {
-        TsReader.detect(head)
+        TsReader::default().detect(head)
     }
 
     fn open(
@@ -284,7 +312,7 @@ impl FormatReader for Stalling {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         else {
-            return TsReader.open(input, kind, store);
+            return self.ts.open(input, kind, store);
         };
         let _ = self
             .entered
@@ -294,7 +322,17 @@ impl FormatReader for Stalling {
         if self.stall == Stall::Open {
             let _ = release.recv_timeout(BLOCK);
         }
-        let inner = TsReader.open(input, kind, store)?;
+        let inner = match self.ts.open(input, kind, store) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = self
+                    .refused
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .send(());
+                return Err(e);
+            }
+        };
         let media = Probe {
             inner,
             closed: Arc::clone(&self.closed),
@@ -355,6 +393,39 @@ fn abandoning_while_blocked_deletes_the_base() {
     assert_eq!(bases(&ws), 0);
 }
 
+/// Lecteur TS à analyses lancées avec l'indexation (explicites : les réglages par défaut les lancent
+/// à la demande depuis la Tâche 14, 09 §1) bloqué dans `open` puis abandonné : il reçoit une base
+/// supprimée, `begin_run` y échoue et l'ouverture rend `Abandoned` ; aucun média n'est rendu, la
+/// base est supprimée.
+#[test]
+fn abandoned_open_with_index_analyses_returns_no_media() {
+    let ws = workspace();
+    let with_index = TsReader {
+        analysis: AnalysisOptions {
+            tr: Launch::WithIndex,
+            bitrate: Launch::WithIndex,
+            ..AnalysisOptions::default()
+        },
+    };
+    let (reg, h) = stalling_with(Stall::Open, with_index);
+    let op = Opener::new(
+        Arc::new(reg),
+        Arc::clone(&ws),
+        fs(),
+        StoreOptions::default(),
+    );
+    let task = op.start(loc("ts_ref"));
+    h.entered.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(bases(&ws), 1);
+    task.abandon();
+    assert_eq!(bases(&ws), 0);
+    h.release.send(()).unwrap();
+    h.refused.recv_timeout(PATIENCE).unwrap();
+    assert!(h.opened.try_recv().is_err(), "aucun média rendu");
+    assert!(!h.closed.load(Ordering::SeqCst));
+    assert_eq!(bases(&ws), 0);
+}
+
 #[test]
 fn abandon_during_first_frame_wait_closes_the_file() {
     let ws = workspace();
@@ -373,11 +444,12 @@ fn abandon_during_first_frame_wait_closes_the_file() {
     let t0 = Instant::now();
     task.abandon();
     assert!(t0.elapsed() < PROMPT);
-    assert!(
-        h.closed.load(Ordering::SeqCst),
-        "abandon ferme le média ouvert"
-    );
-    assert_eq!(bases(&ws), 0);
+    // La fermeture se fait sur le fil de l'ouverture, qui sort de son attente de la première
+    // image après le retour d'`abandon` : on l'attend (bornée), sans relâcher l'exigence.
+    eventually("abandon ferme le média ouvert", || {
+        h.closed.load(Ordering::SeqCst)
+    });
+    eventually("base supprimée", || bases(&ws) == 0);
     // Le média fermé peut déjà avoir lâché son récepteur : l'envoi échoue alors, sans effet.
     let _ = h.release.send(());
 }
@@ -571,7 +643,7 @@ impl FormatReader for Panicking {
     }
 
     fn detect(&self, head: &[u8]) -> Option<FormatKind> {
-        TsReader.detect(head)
+        TsReader::default().detect(head)
     }
 
     fn open(

@@ -12,8 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use ma_bits::BitWriter;
 use ma_core::{AlignRule, AlignStatus, Alignment, Pcr, TimeKind, TrackUnits, Unit, VecSink};
@@ -676,6 +676,51 @@ fn stopped_indexing_stays_partial() {
     assert!(complete > 0, "aucune piste complète sous l'horizon figé");
 }
 
+/// Source pas à pas : chaque lecture attend que la boucle d'observation ait fini un tour depuis
+/// la lecture précédente (délai de garde [`Lockstep::GUARD`], jamais d'interblocage). Chaque bloc
+/// lu est ainsi observé au moins une fois, quelle que soit la charge de la machine (une latence
+/// fixe ne le garantissait pas).
+struct Lockstep {
+    inner: MemSource,
+    /// Tours d'observation finis.
+    rounds: AtomicU64,
+    /// Tours vus à la lecture précédente.
+    seen: AtomicU64,
+}
+
+impl Lockstep {
+    const GUARD: Duration = Duration::from_secs(2);
+
+    fn new(inner: MemSource) -> Self {
+        Lockstep {
+            inner,
+            rounds: AtomicU64::new(0),
+            seen: AtomicU64::new(0),
+        }
+    }
+
+    fn round_done(&self) {
+        self.rounds.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl ReadAt for Lockstep {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ma_io::IoError> {
+        let seen = self.seen.load(Ordering::SeqCst);
+        let t0 = Instant::now();
+        while self.rounds.load(Ordering::SeqCst) <= seen && t0.elapsed() < Self::GUARD {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        self.seen
+            .store(self.rounds.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.inner.read_at(offset, buf)
+    }
+}
+
 /// Important 1 (T9, tour 1) : `ts_tracks` sans ses PID audio (sous-titres, Teletext, SCTE-35 et
 /// sections seulement : aucune traîne audio ne borne l'horizon), indexé pas à pas. À chaque
 /// observation pendant l'indexation, toute piste `Complete` d'une image rend exactement les
@@ -691,7 +736,7 @@ fn sparse_tracks_are_never_complete_too_early() {
         .flatten()
         .copied()
         .collect();
-    let src = LatencySource::new(MemSource::new(data), Duration::from_millis(3));
+    let src = Lockstep::new(MemSource::new(data));
     let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
     let opts = IndexOptions {
         chunk_size: 16 << 10,
@@ -721,6 +766,7 @@ fn sparse_tracks_are_never_complete_too_early() {
                 );
             }
             passes += 1;
+            src.round_done();
         }
         h.join().unwrap().unwrap();
     });

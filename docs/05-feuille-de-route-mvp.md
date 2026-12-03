@@ -19,7 +19,7 @@
 | **M1** | **Transport d'image** (conditions du spike) | `ma-decode` : trait `Decoder`, FFmpeg/rsmpeg, VA-API avec détection réelle du mode et repli, **réduction sur GPU (VPP)**, région visible, **préchargement**, modèle de blocs générique (vide). Mesure : image suivante côté interface ≤ 100 ms p95, sans arrêt en arrière | M0 |
 | **M2a** | **Socle moteur et démultiplexage TS** | `ma-core` (types partagés, horodatages, messages identifiés), `ma-bits` (lecteur de bits instrumenté), `ma-io` (lectures positionnelles, cache de blocs, lecture anticipée locale ou distante, troncature), `ma-es` (découpage des AU H.264/HEVC/MPEG-2), `ma-ts` (PSI/SI, PES, PCR, GOP ouverts / points de reprise, indexation progressive **en mémoire**, `TsAuSource`), corrections de `ma-ffmpeg` reportées de M1, fuzzing, mesures | M0 |
 | **M2b** | **Espace de travail, alignement multi-pistes, registre de formats** | ma-store (base SQLite temporaire du fichier courant : détail de l'index, PCR, unités horodatées de chaque piste, messages du rapport ; verrou d'instance et nettoyage), trames audio (AAC ADTS/LATM, AC-3, E-AC-3, MPEG-1 Layer II), PES et sections de chaque PID de chaque programme alignés sur l'image, ma-open (ES bruts, registre de formats, ouverture hors du fil appelant), mesures dans 08 | M2a |
-| **M3** | **TR 101 290 et débits** | `ma-tr101290` (P1/P2, seuils), débits par PID, oracle TSDuck | M2a |
+| **M3** | **TR 101 290 et débits** | ma-tr101290 (13 indicateurs P1/P2 aux seuils de la norme, réglables, sur la passe d'indexation ou en réanalyse annulable ; occurrences positionnées : paquet, octet, PID, programme, arrivée, image ; résumé hors sourdine), débits par PID (tranches de 100 ms en base), corpus à défauts injectés, oracle TSDuck, mesures dans 09 | M2b |
 | **M4** | **Syntaxe vidéo** | `ma-h264`, `ma-h265`, `ma-mpeg2v` : arbres syntaxiques (mode rapide / détaillé), paramètres actifs, données Séquence/Image, grilles de slices/tiles | M2a |
 | **M5** | **Moteur applicatif** | `ma-engine` : session, jobs annulables avec progression, API de requêtes (structure, images, syntaxe, rapport paginé, débits, TR 101 290), exports, intégration de M1 à M4 | M1, M3, M4 |
 | **M6** | **Interface** | Application Tauri : couche `api` (Tauri + mock), i18n Fluent FR/EN, composants des maquettes (AppShell, TitleBar, StructureTree, ThumbnailBar, VideoView, SyntaxView, TransportView, BitrateView, DataPanel, ReportTable, StatusBar, Welcome, Settings), tests Vitest + Playwright (mock) | M0 (contrat `api`), M5 pour le branchement réel |
@@ -35,7 +35,8 @@
 | **M1** | Implémenté (branche `mvp/m1-transport-image`) ; mesures dans `06-mesures-m1.md`. Point de passage n° 2 franchi le 2026-10-31 : *go*, avec PERF.STEP.02 précisée (options 1 et 2 de `06` §5). |
 | **M2a** | Implémenté (branche `mvp/m2-socle-ts`) ; mesures dans `07-mesures-m2a.md`. Mesures locales et NFS faites (07 §2) ; corpus privé restant à faire (07 §7). |
 | **M2b** | Implémenté (branche `mvp/m2b-espace-de-travail`) ; mesures dans `08-mesures-m2b.md`. **D4 levée** : remesure du 2026-11-12, pas de régression en VA-API (le 1,25 du pas arrière p95 était un artefact du p95) ; logiciel non concluant, Tâche 13 maintenue (`08` §2.6). |
-| M3 à M7 | À faire. M3 et M4 ne dépendent que de M2a. |
+| **M3** | Implémenté (branche mvp/m3-tr101290-debits) ; mesures dans 09-mesures-m3.md ; lancement des contrôles et des débits : à la demande (09 §1). |
+| M4 à M7 | À faire. M4 ne dépend que de M2a. |
 
 ## Reports de M2a vers les sous-plans suivants
 
@@ -43,11 +44,36 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
 
 - ~~**M2b** : base de travail SQLite temporaire (spec M2b) pour borner la mémoire de l'index, qui croît avec la durée et le nombre de programmes (entrées d'images et PCR de tous les programmes, environ 320 Mo par 24 h pour un SPTS à 25 i/s ; 07 §6.5).~~ Traité : table d'images de 13 à 14 octets par image en mémoire, détail et PCR en base (`08-mesures-m2b.md` §4).
 - ~~**M2b** : ouvrir les fichiers hors du fil d'interface, avec un indicateur d'attente : un `open()` sur NFS peut bloquer environ 100 s (période de grâce d'un serveur qui redémarre) et ne s'interrompt pas (07 §6.5, §7).~~ Traité : ouverture asynchrone et abandonnable de `ma-open` (`OpenTask`), l'indicateur d'attente restant à l'interface (`08-mesures-m2b.md` §7).
-- **M3 et M6** : afficher le PTS du flux (`AuInfo::pts_raw`), jamais `FrameEntry::pts`, qui est le PTS de l'index, unique et décalé après une discontinuité (R20).
+- **M3 et M6** : afficher le PTS du flux (`AuInfo::pts_raw`), jamais `FrameEntry::pts`, qui est le PTS de l'index, unique et décalé après une discontinuité (R20). M3 traité (2.5, `last_pts` brut) ; reste M6.
 - **M5** (API du Navigator) :
   - `FrameError::Io` typé (`Truncated`, `Modified`) au lieu d'un texte, pour que l'interface distingue un fichier tronqué d'un fichier remplacé ;
   - `TsAuSource` d'une autre vidéo du même fichier (`other_video`) qui partage le cache de blocs et l'identité du fichier contrôlée, au lieu de `for_video` avec un cache fourni par l'appelant.
 - **Outillage** : les cibles de fuzzing (`fuzz/`, hors workspace) ne sont compilées que si nightly est installé ; une casse d'API ne se voit pas en CI stable.
+
+## Reports de M3
+
+Décidés pendant l'exécution de M3 (`09-mesures-m3.md` §6 à §8) :
+
+- **M5/M6** : contrôles et débits lancés **à la demande** (règle des 10 % : +98 % et +43 % sur l'indexation de `uhd_big`, 09 §1). L'interface doit proposer ou lancer l'analyse après l'indexation. Revenir au lancement avec l'indexation demande de profiler et réduire le coût par paquet (09 §7).
+- **M5** : pendant une réanalyse, des requêtes d'index enchaînées sans pause ralentissent la réanalyse de `mpts_long` d'un facteur 6,6 (connexion « requêtes » partagée, hypothèse, 09 §3.2). Piste : une connexion propre aux analyses.
+- **M5/M6** : navigation dégradée en logiciel pendant une analyse (D8 non atteint, 09 §2), à reprendre : priorité ou nombre de fils de la réanalyse en décodage logiciel ; à remesurer en e2e (PERF.JOB.01, M6).
+- **M5/M6** : clés d'état périmées (PID passé dans un autre programme) gardées en base, à filtrer par l'interface ; 1.1 et 1.2 sans PID (09 §8.5).
+- **Après le MVP** : limites en débit variable acceptées. Un `discontinuity_indicator` pendant une rafale, ou une fin de flux dense, peut donner un faux 2.3a. Piste : prendre la preuve d'un autre PID de PCR (09 §6).
+- **M5** : `messages_at` sans filtre (OFFSET) à 65–86 ms pour la page du milieu à 5 M de messages (remesuré à 78–90 ms à la revue finale), sous 100 ms mais sans marge, contre 0,11 ms en M2b (09 §3.4). Piste : pagination par rang (`seq`) au lieu de l'OFFSET.
+- **M5/M6** (T2) : les groupes et compteurs du rapport sont sommés sur toutes les analyses présentes en base ; à restreindre aux analyses courantes.
+- **M5** (T6) : l'indexeur saute les créneaux à octet de synchro faux ; une image peut être perdue (une sur `tr_sync`).
+- **M5** (T9) : une même (PID, tranche) peut arriver deux fois ; `INSERT OR REPLACE` garde la seconde et perd une demi-tranche d'information PCR.
+- **M5** (T9) : `mean_rate_window` est plafonné à 10 min sans le dire ; à refuser ou signaler au réglage.
+- **M6** (T10, C25) : un PID hors programme est rangé sous le premier programme de la PAT ; à confirmer à l'interface.
+- **M5** (T10) : sur un MPTS, le sous-ensemble de messages gardé par la sourdine dépend de l'ordre d'un `HashMap` (non déterministe d'une exécution à l'autre ; totaux exacts).
+- **M5** (T12) : `run()` rend l'analyse précédente juste après `analyze` (la nouvelle n'est pas encore en base) ; à documenter dans l'API.
+- **M5** (T12, ordonnanceur) : sur E/S lente, des fils de réanalyse remplacés peuvent s'accumuler ; l'attente de l'index sonde toutes les 2 ms.
+- **M5** (T12) : une indexation annulée sans `discard` laisse la réanalyse en `Failed` et non en `Cancelled`.
+- **Après le MVP** (T13, Minor B) : un saut de PCR non signalé pendant une image I peut donner un faux 2.3a à côté du 2.3b vrai (09 §6, limites en débit variable).
+- **Après le MVP** (T13) : un trou de 41 à 140 ms sur un PID de PCR hors référence n'est confirmé qu'au PCR suivant (pas de confirmation anticipée) ; en fin de flux VBR avec PCR aberrants, 21 cas sur 495 donnent un faux 2.3a (règle de `finish`, 09 §8.2).
+- **M5** : la série `bitrate_series` (`points`) n'est pas bornée ; la plafonner.
+- **M5** : API publiques sans appelant à revoir : `TsIndex::first_program`, `generations`, `RunReporter::is_detached`, `ArrivalClock::reference_pid` ; `TrConfig::to_text` rend un `Debug` non relisible ; `TrConfig::enabled` (`[bool; 13]`) est public et indexé par rang.
+- **Dette interne de M3** : les constats mineurs des revues de tâches non repris ici sont dans l'historique git des revues de la branche `mvp/m3-tr101290-debits` (commits `fix:` et leurs messages).
 
 ## Reports de M2b vers M5
 
@@ -91,7 +117,7 @@ Les lots de `01-analyse-fonctionnelle.md` §6 sont rattachés ici à des étapes
 |---|---|---|---|
 | **M8** | V4 avancé (porteur, 2026-11-09) | **HLS (dont HLS sur TS) et MPEG-DASH ; fMP4, MP4/MOV** | M2b (registre de formats), M5 |
 | **M9** | V1 : timing et audio | PTS/DTS, buffers T-STD et HRD, conformité (profils, niveaux, DVB, ordre de sortie), audio (forme d'onde, lecture, export), loudness EBU R128 / ATSC A/85, synchronisation A/V, métadonnées HDR, découpe TS et extraction ES | M2b (alignement multi-pistes), M5 |
-| **M10** | V2 : données broadcast et qualité | **sous-titres et données** : CEA-608/708, SCTE-20, DVB Subtitles, Teletext, VPS/WSS, DVB-TTML, affichés sur l'image et alignés image par image ; SCTE-35 ; lecteur TS ; qualité d'image PSNR, SSIM, VMAF | M2b (unités horodatées de chaque piste), M5, M6 |
+| **M10** | V2 : données broadcast et qualité | **sous-titres et données** : CEA-608/708, SCTE-20, DVB Subtitles, Teletext, VPS/WSS, DVB-TTML, affichés sur l'image et alignés image par image ; SCTE-35 ; lecteur TS ; **fenêtre de paquets autour d'un défaut** (en-têtes de quelques centaines de paquets, tous PID, avant et après une position : PID, CC, indicateurs, PCR ; relus à la demande, sans stockage supplémentaire ; spec M3 §8) ; qualité d'image PSNR, SSIM, VMAF | M2b (unités horodatées de chaque piste), M5, M6 |
 | **M11** | V3 : décodeurs instrumentés | overlays de blocs H.264/HEVC/MPEG-2 (type, QP, vecteurs, partitions), Data view Slice/MB, coefficients et étapes du décodage, modèle de blocs générique | M1 (modèle de blocs), M4 |
 | **M12** | V4 restant | MKV/WebM, Opus ; **WebVTT, SMPTE-TT/IMSC** ; AV1, VP9, VVC | M8, M11 |
 | **M13** | V5 : audio nouvelle génération | MPEG-H 3D Audio, AC-4 : parsing, métadonnées, conformité, puis décodage et loudness selon faisabilité (01 §7) | M9 |

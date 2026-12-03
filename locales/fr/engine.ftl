@@ -45,3 +45,31 @@ open-abandoned = Ouverture abandonnée : le fichier a été fermé.
 
 # Index d'un flux élémentaire brut (ma-open)
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
+
+# Contrôles TR 101 290 (ma-tr101290)
+tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.
+tr-sync-byte = Octet de synchronisation faux (1.2) : { $value } au lieu de 71 (valeurs décimales ; 71 = 0x47).
+tr-sync-offgrid = Octet de synchronisation faux (1.2) : { $skipped } octets parasites à la place du paquet attendu.
+tr-sync-regained = Synchronisation retrouvée : cinq octets de synchronisation corrects consécutifs.
+tr-cc-error = Erreur de continuité (1.4) : compteur attendu { $expected }, reçu { $got }.
+tr-cc-duplicate = Erreur de continuité (1.4) : compteur { $cc } répété plus d'une fois.
+tr-transport-error = Erreur de transport (2.1) : indicateur d'erreur de transport à 1.
+tr-format-unsupported = Paquets de { $format } octets (horodatés) : hors du périmètre de la TR 101 290, indicateurs non évaluables.
+tr-pmt-budget = PMT du programme { $program } ignorée : limite de l'analyse atteinte (trop de flux déclarés par les PMT, ou plus de 32 programmes qui déclarent un même PID).
+tr-pat-interval = Erreur de PAT (1.3) : aucune PAT pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-pat-table-id = Erreur de PAT (1.3) : section de table_id { $table_id } sur le PID 0x0000.
+tr-pat-scrambled = Erreur de PAT (1.3) : paquet du PID 0x0000 embrouillé (scrambling_control { $scrambling }).
+tr-pmt-interval = Erreur de PMT (1.5) : aucune PMT du programme { $program } pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-pmt-scrambled = Erreur de PMT (1.5) : paquet de la PMT du programme { $program } embrouillé (scrambling_control { $scrambling }).
+tr-pid-missing = PID manquant (1.6) : aucun paquet pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-crc = Erreur de CRC (2.2) : section { $table } (table_id { $table_id }) à CRC faux.
+tr-cat-missing = Erreur de CAT (2.6) : paquet embrouillé sans CAT valide.
+tr-cat-table-id = Erreur de CAT (2.6) : section de table_id { $table_id } sur le PID 0x0001.
+tr-no-timebase = Aucune base de temps (pas de PCR exploitable) : les contrôles d'intervalle ne sont pas évaluables.
+tr-pcr-repetition = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-pcr-absent = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms depuis la PMT qui déclare ce PID de PCR (paquet { $since_packet }).
+tr-pcr-discontinuity = Discontinuité du PCR (2.3b) : écart de { $delta_ms } ms entre deux PCR consécutifs, sans indicateur de discontinuité.
+tr-pcr-accuracy = Erreur de précision du PCR (2.4) : écart de { $error_ns } ns à la droite des PCR voisins.
+tr-pcr-accuracy-vbr = Précision du PCR (2.4) non évaluable : moins de 90 % des PCR de ce PID ont pu être jugés (débit local variable, ou PCR espacés de plus de 100 ms).
+tr-pts-repetition = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }, dernier PTS { $last_pts }).
+tr-pts-absent = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms depuis la PMT qui déclare le flux (paquet { $since_packet }).

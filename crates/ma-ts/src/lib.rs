@@ -4,13 +4,17 @@
 //! et source d'AU ([`TsAuSource`], `impl AuSource`) pour le décodage ; fichier ouvert sur sa base
 //! de travail ([`TsFile`] : table compacte en mémoire, détail, PCR et messages en base) ;
 //! unités horodatées des autres pistes (trames audio, PES, sections) dans le repère de l'index ;
-//! alignement de ces unités sur une image ([`TsIndex::aligned`]).
+//! alignement de ces unités sur une image ([`TsIndex::aligned`]) ; observateurs par paquet
+//! ([`PacketObserver`]) branchés dans la passe d'indexation ou dans une passe d'observation
+//! seule ([`observe`]), image courante d'une position ([`TsIndex::frame_at`]).
 
 mod align;
+mod clock;
 mod es_read;
 mod file;
 mod index;
 mod messages;
+mod observe;
 mod packet;
 mod pes;
 mod psi;
@@ -23,23 +27,26 @@ pub mod testutil;
 mod tracks;
 
 pub use align::AlignError;
+pub use clock::ArrivalClock;
 pub use es_read::read_es;
 pub use file::TsFile;
 pub use index::{
-    AuInfo, IndexError, IndexHandle, IndexOptions, PcrSample, RECORD_BYTES, Segment, TsIndex,
-    VideoIndex, index, spawn_index,
+    AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, PcrSample,
+    RECORD_BYTES, Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
 };
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
 pub use messages::MESSAGES;
+pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
-    AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, detect_format, parse_packet,
+    AdaptationField, Packet, PacketError, PacketFormat, PacketHeader, TS_PACKET_SIZE,
+    detect_format, parse_header, parse_packet, parse_packet_unsynced,
 };
 pub use pes::{
     EsChunk, EsPos, MAX_AU_BYTES, PesAssembler, PesError, PesHeader, PesStart, parse_pes_header,
 };
 pub use psi::{Section, SectionAssembler, crc32_mpeg2};
-pub use scan::{OpenError, PacketScanner, ScannedPacket, probe};
+pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe};
 pub use source::{REVALIDATE_EVERY, TsAuSource};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
 pub use tables::{

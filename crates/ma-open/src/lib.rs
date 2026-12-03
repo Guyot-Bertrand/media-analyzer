@@ -6,6 +6,9 @@
 //!   TS : M8 y ajoute HLS, DASH, fMP4, MP4/MOV sans refonte). Erreurs d'ouverture identifiées
 //!   par une clé Fluent ([`OpenError::message_id`], STRUCT.OPEN.04).
 //! - Lecteurs du MVP : TS ([`TsReader`], sur `ma_ts::TsFile`) et ES bruts ([`EsReader`]).
+//!   Un TS expose son analyse de transport ([`MediaFile::transport`],
+//!   `ma_tr101290::TransportAnalysis`) : greffons lancés avec l'indexation ou à la demande selon
+//!   les réglages du registre ([`Registry::mvp_with`]), réanalyse, annulée par `close`.
 //! - [`EsFile`] : flux élémentaire vidéo brut (H.264, HEVC, MPEG-2 sans conteneur,
 //!   STRUCT.OPEN.03, détecté par `ma_es::detect_es`) indexé sur sa base de travail ; sa source
 //!   ([`EsAuSource`]) est en **ordre de décodage, sans horodatage** (`PtsOrder::Decode`,
