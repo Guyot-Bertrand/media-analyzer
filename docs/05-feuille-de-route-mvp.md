@@ -59,7 +59,21 @@ Décidés pendant l'exécution de M3 (`09-mesures-m3.md` §6 à §8) :
 - **M5/M6** : navigation dégradée en logiciel pendant une analyse (D8 non atteint, 09 §2), à reprendre : priorité ou nombre de fils de la réanalyse en décodage logiciel ; à remesurer en e2e (PERF.JOB.01, M6).
 - **M5/M6** : clés d'état périmées (PID passé dans un autre programme) gardées en base, à filtrer par l'interface ; 1.1 et 1.2 sans PID (09 §8.5).
 - **Après le MVP** : limites en débit variable acceptées. Un `discontinuity_indicator` pendant une rafale, ou une fin de flux dense, peut donner un faux 2.3a. Piste : prendre la preuve d'un autre PID de PCR (09 §6).
-- **Revue finale de M3** : `messages_at` sans filtre (OFFSET) à 65–86 ms pour la page du milieu à 5 M de messages, contre 0,11 ms en M2b (09 §3.4).
+- **M5** : `messages_at` sans filtre (OFFSET) à 65–86 ms pour la page du milieu à 5 M de messages (remesuré à 78–90 ms à la revue finale), sous 100 ms mais sans marge, contre 0,11 ms en M2b (09 §3.4). Piste : pagination par rang (`seq`) au lieu de l'OFFSET.
+- **M5/M6** (T2) : les groupes et compteurs du rapport sont sommés sur toutes les analyses présentes en base ; à restreindre aux analyses courantes.
+- **M5** (T6) : l'indexeur saute les créneaux à octet de synchro faux ; une image peut être perdue (une sur `tr_sync`).
+- **M5** (T9) : une même (PID, tranche) peut arriver deux fois ; `INSERT OR REPLACE` garde la seconde et perd une demi-tranche d'information PCR.
+- **M5** (T9) : `mean_rate_window` est plafonné à 10 min sans le dire ; à refuser ou signaler au réglage.
+- **M6** (T10, C25) : un PID hors programme est rangé sous le premier programme de la PAT ; à confirmer à l'interface.
+- **M5** (T10) : sur un MPTS, le sous-ensemble de messages gardé par la sourdine dépend de l'ordre d'un `HashMap` (non déterministe d'une exécution à l'autre ; totaux exacts).
+- **M5** (T12) : `run()` rend l'analyse précédente juste après `analyze` (la nouvelle n'est pas encore en base) ; à documenter dans l'API.
+- **M5** (T12, ordonnanceur) : sur E/S lente, des fils de réanalyse remplacés peuvent s'accumuler ; l'attente de l'index sonde toutes les 2 ms.
+- **M5** (T12) : une indexation annulée sans `discard` laisse la réanalyse en `Failed` et non en `Cancelled`.
+- **Après le MVP** (T13, Minor B) : un saut de PCR non signalé pendant une image I peut donner un faux 2.3a à côté du 2.3b vrai (09 §6, limites en débit variable).
+- **Après le MVP** (T13) : un trou de 41 à 140 ms sur un PID de PCR hors référence n'est confirmé qu'au PCR suivant (pas de confirmation anticipée) ; en fin de flux VBR avec PCR aberrants, 21 cas sur 495 donnent un faux 2.3a (règle de `finish`, 09 §8.2).
+- **M5** : la série `bitrate_series` (`points`) n'est pas bornée ; la plafonner.
+- **M5** : API publiques sans appelant à revoir : `TsIndex::first_program`, `generations`, `RunReporter::is_detached`, `ArrivalClock::reference_pid` ; `TrConfig::to_text` rend un `Debug` non relisible ; `TrConfig::enabled` (`[bool; 13]`) est public et indexé par rang.
+- **Dette interne de M3** : les constats mineurs des revues de tâches non repris ici sont dans l'historique git des revues de la branche `mvp/m3-tr101290-debits` (commits `fix:` et leurs messages).
 
 ## Reports de M2b vers M5
 
