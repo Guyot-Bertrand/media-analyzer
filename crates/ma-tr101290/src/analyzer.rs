@@ -133,6 +133,9 @@ pub struct TrAnalyzer {
     pts: PtsChecks,
     /// Assembleurs des PID de tables fixes ([`TABLE_PIDS`]) et des PMT de la PAT courante.
     assemblers: BTreeMap<u16, SectionAssembler>,
+    /// Paquet et arrivée où commence la section en cours de chaque assembleur : une occurrence
+    /// d'une section sur plusieurs paquets est placée là, avec cette arrivée (C15).
+    section_starts: BTreeMap<u16, (u64, Option<i64>)>,
     sections: Vec<Section>,
     /// Assembleurs ajoutés ou retirés (PID de PMT apparus ou disparus).
     #[cfg(test)]
@@ -160,6 +163,7 @@ impl TrAnalyzer {
             tei: vec![Counts::default(); PIDS],
             programs: Programs::new(),
             assemblers,
+            section_starts: BTreeMap::new(),
             sections: Vec::new(),
             #[cfg(test)]
             assembler_syncs: 0,
@@ -492,9 +496,20 @@ impl TrAnalyzer {
         };
         self.sections.clear();
         asm.push(&scanned, &mut self.sections, &mut Discard);
+        let pending = asm.pending_start() == Some(slot.offset);
+        let earlier = self.section_starts.get(&pid).copied();
         for s in &self.sections {
-            self.tables.section(pid, s, slot, &self.programs, out);
+            let arrival = if s.packet == slot.index {
+                slot.arrival
+            } else {
+                earlier.and_then(|(packet, a)| if packet == s.packet { a } else { None })
+            };
+            self.tables
+                .section(pid, s, slot, arrival, &self.programs, out);
             self.programs.on_section(pid, s);
+        }
+        if pending {
+            self.section_starts.insert(pid, (slot.index, slot.arrival));
         }
         if let Some(program) = self.programs.take_budget_refusal() {
             let m = info(&PMT_BUDGET).param("program", Param::UInt(u64::from(program)));
@@ -516,6 +531,7 @@ impl TrAnalyzer {
                     .or_insert_with(|| SectionAssembler::new(p));
             } else {
                 self.assemblers.remove(&p);
+                self.section_starts.remove(&p);
             }
         }
         for (n, pmt_pid) in self.programs.take_program_changes() {
