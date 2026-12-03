@@ -2056,6 +2056,32 @@ mod tests {
         assert_eq!(nav.mode(), mode);
     }
 
+    /// Image jetée sans erreur par le décodeur pendant un décodage poursuivi : un seul nouvel
+    /// essai, depuis le RAP (branche « poursuivi, absente »), puis `InvalidData` ; la suite reste
+    /// lisible.
+    #[test]
+    fn frame_silently_dropped_is_retried_once_from_the_rap() {
+        let src = FakeSource::closed_gops(1, 24, 0);
+        let mut nav = nav_with(FakeFactory {
+            silent_drop: HashSet::from([10]),
+            ..FakeFactory::new(&src)
+        });
+        for p in 5..10 {
+            get(&mut nav, p);
+        }
+        let sent = nav.stats().aus_sent;
+        let err = nav.frame(10, small(), &never).unwrap_err();
+        assert!(
+            matches!(&err, FrameError::Decoder(e)
+                if e.kind == DecodeErrorKind::InvalidData && e.detail.contains("absente")),
+            "{err:?}"
+        );
+        // Décodage poursuivi (AU 10 et suivantes), puis nouvel essai depuis l'IDR 0.
+        assert!(nav.stats().aus_sent - sent > 11, "{:?}", nav.stats());
+        assert_eq!(nav.take_events(), []);
+        get(&mut nav, 11);
+    }
+
     #[test]
     fn navigator_can_move_to_a_worker_thread() {
         fn assert_send<T: Send>() {}
