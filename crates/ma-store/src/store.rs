@@ -422,27 +422,32 @@ impl Store {
         Ok(())
     }
 
-    /// Échantillons de PCR.
+    /// Échantillons de PCR, ajoutés à la table `pcrs`. Mis en file pour l'écrivain par lots de
+    /// [`MAX_BATCH_ROWS`] lignes au plus (bloque si la file est pleine) : `Ok` ne dit pas qu'ils
+    /// sont écrits ([`Store::flush`] l'attend).
     ///
     /// # Errors
-    /// `Discarded`, `WriterStopped`.
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
     pub fn put_pcrs(&self, rows: Vec<PcrRow>) -> Result<(), StoreError> {
         self.send_split(rows, Cmd::Pcrs, Cmd::Pcrs)
     }
 
-    /// Pistes (une ligne existante du même PID est remplacée).
+    /// Pistes (une ligne existante du même PID est remplacée), mises en file comme
+    /// [`Store::put_pcrs`].
     ///
     /// # Errors
-    /// `Discarded`, `WriterStopped`.
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
     pub fn put_tracks(&self, rows: Vec<TrackRow>) -> Result<(), StoreError> {
         self.send_split(rows, Cmd::Tracks, Cmd::Tracks)
     }
 
-    /// Unités ; `horizon` : `(programme, instant)` jusqu'où les unités de ce programme sont
-    /// complètes, publié par [`Store::unit_horizon`] après validation (il ne recule jamais).
+    /// Unités, ajoutées à la table `units` et mises en file comme [`Store::put_pcrs`] ;
+    /// `horizon` : `(programme, instant)` jusqu'où les unités de ce programme sont complètes. Il
+    /// part avec le dernier lot (seul si `rows` est vide) et n'est publié par
+    /// [`Store::unit_horizon`] qu'une fois ce lot validé (il ne recule jamais).
     ///
     /// # Errors
-    /// `Discarded`, `WriterStopped`.
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
     pub fn put_units(
         &self,
         rows: Vec<Unit>,
