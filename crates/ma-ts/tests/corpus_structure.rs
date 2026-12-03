@@ -351,6 +351,7 @@ fn tracks_kinds() -> Vec<(u16, StreamKind)> {
 
 #[test]
 fn tracks_wrap_file_declares_its_streams_and_wraps_every_track() {
+    const MINUTE: u64 = 60 * 90_000;
     let (st, msgs) = structure_of("ts_tracks_wrap");
     assert!(msgs.is_empty(), "{msgs:?}");
     assert_eq!(kinds(&st), tracks_kinds());
@@ -361,8 +362,9 @@ fn tracks_wrap_file_declares_its_streams_and_wraps_every_track() {
             .filter(|u| u.0 == pid)
             .filter_map(|u| ma_ts::parse_pes_header(&u.1).ok()?.pts)
             .collect();
+        // Franchissement : un PTS dans la dernière minute avant 2^33, un dans la première après.
         assert!(
-            pts.iter().any(|&t| t >= 1 << 32) && pts.iter().any(|&t| t < 1 << 32),
+            pts.iter().any(|&t| t > (1 << 33) - MINUTE) && pts.iter().any(|&t| t < MINUTE),
             "PID {pid:#x} : le PTS ne franchit pas 2^33"
         );
     }
