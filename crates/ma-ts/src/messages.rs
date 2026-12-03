@@ -38,10 +38,16 @@ pub(crate) const PSI_TOO_LONG: MsgDef = MsgDef {
     id: "ts-psi-too-long",
     params: &["length"],
 };
-/// Section dont la structure est invalide (en-tête, `pointer_field` ou contenu de table).
+/// Section dont la structure est invalide (en-tête ou contenu de table).
 pub(crate) const PSI_INVALID: MsgDef = MsgDef {
     id: "ts-psi-invalid",
     params: &["table_id"],
+};
+/// `pointer_field` au-delà de la charge utile du paquet (`available` octets après lui) : la
+/// section en cours et le début de la suivante sont perdus.
+pub(crate) const PSI_POINTER: MsgDef = MsgDef {
+    id: "ts-psi-pointer",
+    params: &["pointer", "available"],
 };
 
 /// Rupture du compteur de continuité d'un PID : paquets perdus ou dupliqués plus d'une fois.
@@ -106,6 +112,7 @@ pub const MESSAGES: &[MsgDef] = &[
     PMT_CHANGED,
     PSI_TOO_LONG,
     PSI_INVALID,
+    PSI_POINTER,
     CC_GAP,
     SCRAMBLED,
     PES_INVALID,

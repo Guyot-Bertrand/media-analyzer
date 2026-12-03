@@ -2,7 +2,7 @@
 
 use ma_core::{Family, Message, MessageSink, Param, Severity};
 
-use crate::messages::{PSI_INCOMPLETE, PSI_INVALID, PSI_TOO_LONG};
+use crate::messages::{PSI_INCOMPLETE, PSI_INVALID, PSI_POINTER, PSI_TOO_LONG};
 use crate::scan::ScannedPacket;
 
 const SUB_FAMILY: &str = "psi";
@@ -186,8 +186,9 @@ impl SectionAssembler {
             let rest = &payload[1..];
             if pointer > rest.len() {
                 sink.push(
-                    self.message(&PSI_INVALID, pkt.offset)
-                        .param("table_id", Param::UInt(0xFF)),
+                    self.message(&PSI_POINTER, pkt.offset)
+                        .param("pointer", Param::UInt(pointer as u64))
+                        .param("available", Param::UInt(rest.len() as u64)),
                 );
                 self.reset();
                 return;
@@ -482,10 +483,18 @@ mod tests {
         let (out, sink) = run(0, &[packet(0, true, 0, None, &pl)]);
         assert!(out.is_empty());
         assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
-        // pointer_field qui dépasse le paquet.
+        // pointer_field qui dépasse le paquet : message dédié (pas de table_id lisible).
         let (out, sink) = run(0, &[packet(0, true, 0, None, &[250, 1, 2])]);
         assert!(out.is_empty());
-        assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
+        assert_eq!(ids(&sink), vec!["ts-psi-pointer"]);
+        // 184 octets de charge utile, dont le pointer_field : 183 octets après lui.
+        assert_eq!(
+            sink.messages[0].params,
+            vec![
+                ("pointer", Param::UInt(250)),
+                ("available", Param::UInt(183))
+            ]
+        );
     }
 
     /// TOT (ETSI EN 300 468 §5.2.6) : section courte (`ssi = 0`) terminée par un CRC-32.
