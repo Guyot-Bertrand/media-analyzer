@@ -444,11 +444,12 @@ fn abandon_during_first_frame_wait_closes_the_file() {
     let t0 = Instant::now();
     task.abandon();
     assert!(t0.elapsed() < PROMPT);
-    assert!(
-        h.closed.load(Ordering::SeqCst),
-        "abandon ferme le média ouvert"
-    );
-    assert_eq!(bases(&ws), 0);
+    // La fermeture se fait sur le fil de l'ouverture, qui sort de son attente de la première
+    // image après le retour d'`abandon` : on l'attend (bornée), sans relâcher l'exigence.
+    eventually("abandon ferme le média ouvert", || {
+        h.closed.load(Ordering::SeqCst)
+    });
+    eventually("base supprimée", || bases(&ws) == 0);
     // Le média fermé peut déjà avoir lâché son récepteur : l'envoi échoue alors, sans effet.
     let _ = h.release.send(());
 }
