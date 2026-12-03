@@ -160,9 +160,11 @@ fn blocked_open_can_be_abandoned() {
     assert_eq!(bases(&ws), 0);
 
     // Le résolveur se débloque : le fil d'ouverture constate l'abandon et ne crée aucune base.
+    // Sa fin est observée : il ne tient plus l'espace de travail (seul `ws` reste).
     release.send(()).unwrap();
     returned.recv_timeout(PATIENCE).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    drop(op);
+    eventually("fin du fil d'ouverture", || Arc::strong_count(&ws) == 1);
     assert_eq!(bases(&ws), 0, "aucune base après le déblocage");
     // Aucune base n'a même été créée : la suivante porte le 1er numéro de l'espace.
     let s = ws.create_store(StoreOptions::default()).unwrap();
@@ -468,7 +470,6 @@ fn dropping_a_ready_task_closes_its_file() {
     h.release.send(()).unwrap();
     assert_eq!(task.wait(PATIENCE), OpenStatus::Ready);
     assert_eq!(bases(&ws), 1);
-    drop(task);
     assert!(h.closed.load(Ordering::SeqCst), "média jamais pris : fermé");
     assert_eq!(bases(&ws), 0);
 }
