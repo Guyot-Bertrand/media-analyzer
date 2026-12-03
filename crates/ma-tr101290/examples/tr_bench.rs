@@ -444,6 +444,19 @@ fn run(args: &Args) -> Result<String, String> {
     };
     if cancel_opening && let Some(after) = args.cancel_after {
         std::thread::sleep(after.saturating_sub(t0.elapsed()));
+        // L'annulation ne mesure quelque chose que si les analyses d'ouverture tournent encore.
+        for (kind, on) in [(RunKind::Tr, args.tr), (RunKind::Bitrate, args.bitrate)] {
+            let current = ta
+                .run(kind)
+                .map_err(|e| format!("état : {e}"))?
+                .map(|r| r.status);
+            if on && current != Some(RunStatus::Running) {
+                return Err(format!(
+                    "annulation à l'ouverture : analyse {kind:?} déjà {current:?} après {} ms",
+                    after.as_millis()
+                ));
+            }
+        }
         let (c, idle) = cancel(&ta)?;
         out.cancel_ms = Some(c);
         out.cancel_idle_ms = Some(idle);

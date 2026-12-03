@@ -602,6 +602,21 @@ fn registry_passes_analysis_options_to_ts_reader() {
     f.close();
 }
 
+/// Réglages par défaut (Tâche 14, `docs/09-mesures-m3.md` §1) : `Registry::mvp()` ouvre un TS
+/// du corpus sans lancer ni contrôles ni débits.
+#[test]
+fn default_registry_opens_ts_without_analysis() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
+    let t = f.transport().unwrap();
+    wait_complete(f.as_ref());
+    assert!(t.wait_idle(Duration::from_secs(60)));
+    assert_eq!(t.run(RunKind::Tr).unwrap(), None);
+    assert_eq!(t.run(RunKind::Bitrate).unwrap(), None);
+    f.close();
+}
+
 /// Un ES brut n'a pas d'analyse de transport.
 #[test]
 fn raw_es_has_no_transport() {
