@@ -59,10 +59,12 @@ pub struct Pcr {
 }
 
 impl Pcr {
-    /// Valeur en ticks de 27 MHz : `base × 300 + ext`.
+    /// Valeur en ticks de 27 MHz : `base × 300 + ext`. La base est masquée à ses 33 bits (une
+    /// valeur construite à la main au-delà ne fait jamais déborder le calcul) ; `ext` est pris
+    /// tel quel (au plus 65 535 : la somme tient toujours sur 64 bits).
     #[must_use]
     pub fn ticks(&self) -> u64 {
-        self.base * 300 + u64::from(self.ext)
+        (self.base & ((1 << 33) - 1)) * 300 + u64::from(self.ext)
     }
 }
 
@@ -88,5 +90,43 @@ mod tests {
     #[test]
     fn pcr_ticks() {
         assert_eq!(Pcr { base: 1, ext: 299 }.ticks(), 599);
+    }
+
+    /// Base hors de ses 33 bits (valeur construite à la main) : masquée, jamais de dépassement.
+    #[test]
+    fn pcr_ticks_masks_base_to_33_bits() {
+        let max = (1u64 << 33) - 1;
+        assert_eq!(
+            Pcr {
+                base: max,
+                ext: 299
+            }
+            .ticks(),
+            max * 300 + 299
+        );
+        assert_eq!(
+            Pcr {
+                base: u64::MAX,
+                ext: 0
+            }
+            .ticks(),
+            max * 300
+        );
+        assert_eq!(
+            Pcr {
+                base: (1 << 33) + 5,
+                ext: 1
+            }
+            .ticks(),
+            1_501
+        );
+        assert_eq!(
+            Pcr {
+                base: u64::MAX,
+                ext: u16::MAX
+            }
+            .ticks(),
+            max * 300 + u64::from(u16::MAX)
+        );
     }
 }
