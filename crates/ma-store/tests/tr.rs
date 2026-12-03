@@ -310,22 +310,32 @@ fn pcr_info_regroups_slices() {
         },
     )
     .unwrap();
-    // Une tranche renvoyée remplace la précédente.
-    let fixed = PcrInfoRow {
+    // Une tranche renvoyée (même PID, même tranche) se fusionne avec la précédente : écarts
+    // extrêmes des deux, PCR additionnés, débit moyen de la seconde (la plus récente).
+    let again = PcrInfoRow {
         mean_bps: 2_000,
+        dev_min_ns: -200,
+        dev_max_ns: 50,
+        pcrs: 3,
         ..rows[99]
     };
     s.put_tr(
         run,
         TrBatch {
-            pcr_info: vec![fixed],
+            pcr_info: vec![again],
             ..TrBatch::default()
         },
     )
     .unwrap();
     s.flush().unwrap();
     let mut want = rows.clone();
-    want[99] = fixed;
+    want[99] = PcrInfoRow {
+        mean_bps: 2_000,
+        dev_min_ns: -200,
+        dev_max_ns: 99,
+        pcrs: 7,
+        ..rows[99]
+    };
     assert_eq!(s.pcr_info(run, 0x100, 100).unwrap(), want);
     assert_eq!(s.pcr_info(run, 0x100, 1_000).unwrap(), want);
     assert_eq!(s.pcr_info(run, 0x200, 10).unwrap(), [other]);
@@ -347,10 +357,12 @@ fn pcr_info_regroups_slices() {
     );
     assert_eq!(
         (ten[9].slice, ten[9].dev_min_ns, ten[9].dev_max_ns),
-        (90, -99, 99)
+        (90, -200, 99)
     );
-    // Tranches 90 à 98 à 1 090…1 098, tranche 99 à 2 000 : (Σ 1 090..=1 098 + 2 000) / 10.
-    assert_eq!(ten[9].mean_bps, (9_846 + 2_000) / 10);
+    // Tranches 90 à 98 à 1 090…1 098 (4 PCR chacune), tranche 99 à 2 000 (7 PCR) : moyenne
+    // pondérée par les PCR.
+    assert_eq!(ten[9].pcrs, 9 * 4 + 7);
+    assert_eq!(ten[9].mean_bps, (9_846 * 4 + 2_000 * 7) / 43);
 }
 
 /// Base de débits : `per_slice[pid]` paquets dans chacune des tranches `slices`, positions
