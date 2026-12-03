@@ -35,9 +35,11 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y      # la version est fixée par ru
 cargo install cargo-nextest cargo-llvm-cov cargo-deny --locked
 ```
 
-Fuzzing des parseurs (facultatif ; sans nightly, `cargo xtask ci` affiche `nightly absent : fuzzing
-court non exécuté` et continue) : `cargo-fuzz` demande la chaîne nightly, installée à côté de la
-stable, sans changer la version par défaut du dépôt.
+Fuzzing des parseurs (facultatif ; sans nightly ou sans `cargo-fuzz`, `cargo xtask ci` affiche
+`nightly absent : fuzzing court non exécuté` ou `cargo-fuzz absent : fuzzing court non exécuté`,
+compile seulement les cibles sur la stable, `cargo check --manifest-path fuzz/Cargo.toml --bins
+--locked`, et échoue si elles ne compilent pas) : `cargo-fuzz` demande la chaîne nightly,
+installée à côté de la stable, sans changer la version par défaut du dépôt.
 
 ```bash
 rustup toolchain install nightly --profile minimal
