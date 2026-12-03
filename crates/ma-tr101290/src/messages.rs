@@ -98,6 +98,12 @@ pub(crate) const PCR_REPETITION: MsgDef = MsgDef {
     id: "tr-pcr-repetition",
     params: &["limit_ms", "since_packet"],
 };
+/// 2.3a : aucun PCR sur un PID de PCR depuis la PMT qui le déclare (paquet `since_packet`) ; il
+/// n'y a pas d'intervalle à mesurer.
+pub(crate) const PCR_ABSENT: MsgDef = MsgDef {
+    id: "tr-pcr-absent",
+    params: &["limit_ms", "since_packet"],
+};
 /// 2.3b : écart `delta_ms` (signé) entre deux PCR consécutifs hors de [0, seuil], sans
 /// `discontinuity_indicator`.
 pub(crate) const PCR_DISCONTINUITY: MsgDef = MsgDef {
@@ -159,6 +165,7 @@ pub const MESSAGES: &[MsgDef] = &[
     CAT_TABLE_ID,
     NO_TIMEBASE,
     PCR_REPETITION,
+    PCR_ABSENT,
     PCR_DISCONTINUITY,
     PCR_ACCURACY,
     PCR_ACCURACY_VBR,

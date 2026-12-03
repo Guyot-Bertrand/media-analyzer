@@ -541,7 +541,7 @@ impl TrAnalyzer {
             let declared = self.programs.is_declared(p);
             self.tables.declared(p, declared, slot);
             let pcr = self.programs.is_pcr_pid(p);
-            self.pcr.watch(p, pcr, &self.programs, out);
+            self.pcr.watch(p, pcr, slot, &self.programs, out);
             let av = matches!(
                 self.programs.kind_of(p),
                 Some(StreamKind::Video(_) | StreamKind::Audio(_))

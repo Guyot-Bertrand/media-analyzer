@@ -275,6 +275,7 @@ Hypothèse et limites : §6.
 | `tr-sync-offgrid` | `skipped` | 1.2 | Reprise hors grille (`ScanEvent::Resync`) : aucun octet de synchro n'a été lu à citer, seulement le nombre d'octets parasites (Tâche 7). |
 | `tr-pmt-budget` | `program` (Info) | — | PMT refusée ou évincée : budget de déclarations plein, ou plafond de 32 programmes déclarants par PID atteint (§4.2, Tâche 7). |
 | `tr-pts-absent` | `limit_ms`, `since_packet` | 2.5 | Aucun PTS depuis la PMT qui déclare le flux : il n'y a pas de `last_pts` à citer (Tâche 9). |
+| `tr-pcr-absent` | `limit_ms`, `since_packet` | 2.3a | Aucun PCR sur un PID de PCR depuis la PMT qui le déclare : il n'y a pas d'intervalle à mesurer (revue finale, I3). |
 
 Le catalogue du plan (Tâches 7 et 9) les mentionne désormais. La spec n'a pas de catalogue de messages.
 
