@@ -73,9 +73,13 @@ fn temp_store() -> Arc<Store> {
 /// Ouvre `name` comme `ma-open` (analyses d'ouverture greffées sur l'indexation) et relève les
 /// résultats.
 fn analyze(name: &str) -> Analysis {
-    let path = corpus_file(name);
-    let (src, format, start) = probe(&path).unwrap();
-    let len = std::fs::metadata(&path).unwrap().len();
+    analyze_path(&corpus_file(name), name)
+}
+
+/// [`analyze`] d'un fichier quelconque (`name` : libellé des messages d'échec).
+fn analyze_path(path: &Path, name: &str) -> Analysis {
+    let (src, format, start) = probe(path).unwrap();
+    let len = std::fs::metadata(path).unwrap().len();
     let store = temp_store();
     let (ta, observers) = TransportAnalysis::prepare(
         Arc::clone(&store),
@@ -908,6 +912,64 @@ fn corpus_cc_loss_reports_expected_and_got() {
     assert_eq!(dup.id, "tr-cc-duplicate");
     // Saut de 5 annoncé sur 26 682 : rien sur 0x101 jusqu'à 31 922 (0x100).
     assert!(!cc.iter().any(|p| (21_379..31_922).contains(p)), "{cc:?}");
+}
+
+/// Paquet à champ d'adaptation seul portant `discontinuity_indicator` (copie de `tr_cc` : à 15 s,
+/// un paquet de 0x101 remplacé par un tel paquet au compteur sauté de 7, les suivants renumérotés
+/// d'autant) : ni l'analyseur ni `tsp -P continuity` ne signalent de 1.4 à partir de ce paquet.
+#[test]
+fn adaptation_only_discontinuity_matches_tsduck() {
+    const PID: u16 = 0x101;
+    const SKIP: u8 = 7;
+    let mut data = std::fs::read(corpus_file("tr_cc")).unwrap();
+    assert_eq!(
+        data.len() % 188,
+        0,
+        "tr_cc : paquets de 188 octets attendus"
+    );
+    let pid_of = |p: &[u8]| u16::from_be_bytes([p[1] & 0x1F, p[2]]);
+    let count = data.len() / 188;
+    // Premier paquet de 0x101 à charge utile, sans PUSI, passé 15 s (4 Mb/s).
+    let from = 15 * 4_000_000 / (188 * 8);
+    let at = (from..count)
+        .find(|&i| {
+            let p = &data[i * 188..(i + 1) * 188];
+            pid_of(p) == PID && p[1] & 0x40 == 0 && p[3] & 0x10 != 0
+        })
+        .expect("paquet de 0x101 après 15 s");
+    let p = &mut data[at * 188..(at + 1) * 188];
+    let cc = (p[3] & 0x0F).wrapping_add(SKIP) & 0x0F;
+    // En-tête gardé (PID, priorité) ; champ d'adaptation seul, discontinuity_indicator, bourrage.
+    p[3] = 0x20 | cc;
+    p[4] = 183;
+    p[5] = 0x80;
+    p[6..].fill(0xFF);
+    for i in at + 1..count {
+        let p = &mut data[i * 188..(i + 1) * 188];
+        if pid_of(p) == PID {
+            p[3] = (p[3] & 0xF0) | ((p[3] & 0x0F).wrapping_add(SKIP) & 0x0F);
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "ma-oracle-afdisc-{}-{:?}.ts",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&path, &data).unwrap();
+    let at = at as u64;
+    let theirs: BTreeSet<(u16, u64)> = tsduck_continuity(&path)
+        .into_iter()
+        .filter(|ev| ev.packet >= at)
+        .map(|ev| (ev.pid, ev.packet))
+        .collect();
+    let a = analyze_path(&path, "tr_cc (AF seul à discontinuité)");
+    let _ = std::fs::remove_file(&path);
+    let ours: BTreeSet<(u16, u64)> = occ_keys(&a, "1.4")
+        .into_iter()
+        .filter(|k| k.1 >= at)
+        .collect();
+    assert!(theirs.is_empty(), "TSDuck : {theirs:?}");
+    assert_eq!(ours, theirs, "1.4 après le paquet {at}");
 }
 
 /// Critères reformulés de TS.TR.VIEW.01, NAV.ERR.01 et RPT.NAV.01, côté moteur : le premier 1.4
