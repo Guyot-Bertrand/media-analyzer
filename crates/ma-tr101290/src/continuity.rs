@@ -1,7 +1,8 @@
 //! Continuité (1.4) : compteur de continuité de chaque PID (sauf 0x1FFF).
 //!
-//! Règles : le premier paquet d'un PID n'est pas contrôlé ; un paquet sans charge utile n'est ni
-//! contrôlé ni retenu ; `discontinuity_indicator` ré-ancre sans erreur ; un compteur égal au
+//! Règles : le premier paquet d'un PID n'est pas contrôlé ; un paquet sans charge utile n'est pas
+//! contrôlé, et n'est retenu que s'il porte `discontinuity_indicator` (il devient alors la
+//! référence) ; `discontinuity_indicator` ré-ancre sans erreur ; un compteur égal au
 //! précédent est un doublon, toléré une fois (le second consécutif est une erreur) ; le précédent
 //! plus un est correct ; tout autre compteur est une erreur (attendu = précédent + 1) et devient
 //! la référence.
@@ -102,10 +103,15 @@ impl Continuity {
         let (epoch, loss_packet) = (self.loss_epoch, self.loss_packet);
         let st = self.pid(pid);
         st.seen = true;
+        let cc = cc & 0x0F;
         if !payload {
+            if discontinuity {
+                // Discontinuité annoncée par un champ d'adaptation seul : nouvelle référence.
+                st.last = Some(cc);
+                st.dups = 0;
+            }
             return (CcVerdict::Unchecked, None);
         }
-        let cc = cc & 0x0F;
         let mut cause = None;
         if st.loss_seen != epoch {
             st.loss_seen = epoch;
@@ -213,6 +219,43 @@ mod tests {
                 Ok,
             ]
         );
+    }
+
+    /// Paquet à champ d'adaptation seul portant `discontinuity_indicator` : il ré-ancre le compteur
+    /// sans erreur (comme `tsp -P continuity`), le paquet à charge utile suivant est contrôlé
+    /// contre lui.
+    #[test]
+    fn adaptation_only_discontinuity_reanchors() {
+        use CcVerdict::{Error, Ok, Unchecked};
+        let v = verdicts(&[
+            (0, true, false),
+            (1, true, false),
+            (2, true, false),
+            (9, false, true), // AF seul, discontinuité annoncée : nouvelle référence
+            (10, true, false),
+            (11, true, false),
+            (12, true, false),
+            (14, true, false), // saut ordinaire : toujours une erreur
+        ]);
+        assert_eq!(
+            v,
+            [
+                Unchecked,
+                Ok,
+                Ok,
+                Unchecked,
+                Ok,
+                Ok,
+                Ok,
+                Error {
+                    expected: 13,
+                    got: 14
+                },
+            ]
+        );
+        // Premier paquet du PID à champ d'adaptation seul avec discontinuité : il ancre aussi.
+        let v = verdicts(&[(5, false, true), (6, true, false)]);
+        assert_eq!(v, [Unchecked, Ok]);
     }
 
     #[test]
