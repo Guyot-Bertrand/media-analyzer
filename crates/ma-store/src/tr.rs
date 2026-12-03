@@ -9,7 +9,10 @@
 //! - `tr_summary(run, indicator, pid, total, first_*, last_*)` : remplacée par chaque lot ;
 //! - `tr_hist(run, indicator, pid, bucket, count)` : les deltas s'ajoutent
 //!   (`count = count + excluded.count`) ;
-//! - `tr_pcr_info(run, pid, slice, …)` : une ligne par tranche, remplacée par chaque lot.
+//! - `tr_pcr_info(run, pid, slice, …)` : une ligne par tranche ; une tranche qui revient (même
+//!   PID, même tranche, en deux lots) se fusionne : écarts extrêmes des deux, PCR additionnés
+//!   (plafonnés à `u32::MAX`), débit moyen de la plus récente (pente de la droite à son dernier
+//!   PCR, comme dans une tranche gardée en mémoire).
 //!
 //! Les requêtes lisent sur la connexion « requêtes » et ramènent les séries à `points` valeurs
 //! par regroupement de tranches contiguës ([`group_of`]).
@@ -89,7 +92,8 @@ pub struct TrBatch {
     pub summary: Vec<TrSummaryRow>,
     /// S'ajoutent aux tranches.
     pub hist: Vec<HistDelta>,
-    /// Remplacent les lignes de même (PID, tranche).
+    /// Se fusionnent avec les lignes de même (PID, tranche) : `dev_min_ns` et `dev_max_ns`
+    /// extrêmes, `pcrs` additionnés, `mean_bps` de la ligne nouvelle.
     pub pcr_info: Vec<PcrInfoRow>,
 }
 
@@ -209,8 +213,13 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: u32, b: &TrBatch) -> rusqlite::R
         ])?;
     }
     let mut st = tx.prepare_cached(
-        "INSERT OR REPLACE INTO tr_pcr_info(run, pid, slice, mean_bps, dev_min_ns, dev_max_ns, pcrs)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO tr_pcr_info(run, pid, slice, mean_bps, dev_min_ns, dev_max_ns, pcrs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(run, pid, slice) DO UPDATE SET
+             mean_bps = excluded.mean_bps,
+             dev_min_ns = min(dev_min_ns, excluded.dev_min_ns),
+             dev_max_ns = max(dev_max_ns, excluded.dev_max_ns),
+             pcrs = min(pcrs + excluded.pcrs, 4294967295)",
     )?;
     for r in &b.pcr_info {
         st.execute(params![

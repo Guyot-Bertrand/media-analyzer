@@ -778,7 +778,8 @@ impl Store {
     }
 
     /// Série du graphe de l'analyse `run` pour les PID `pids` (vide : tous), ramenée à `points`
-    /// groupes de tranches contiguës au plus (voir [`SeriesPoint`]).
+    /// groupes de tranches contiguës au plus (voir [`SeriesPoint`]), `points` étant plafonné à
+    /// [`MAX_SERIES_POINTS`](crate::MAX_SERIES_POINTS).
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.

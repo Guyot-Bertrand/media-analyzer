@@ -634,7 +634,8 @@ fn unwritable_workspace_fails_open_cleanly() {
     assert_eq!(bases(&ws), 0);
 }
 
-/// Lecteur qui panique : la tâche ne reste pas « en cours » pour toujours.
+/// Lecteur qui panique : la tâche ne reste pas « en cours » pour toujours, et l'échec n'est pas
+/// présenté comme un abandon (personne n'a abandonné).
 struct Panicking;
 
 impl FormatReader for Panicking {
@@ -666,7 +667,14 @@ fn panicking_reader_does_not_leave_the_task_opening() {
         StoreOptions::default(),
     );
     let task = op.start(loc("ts_ref"));
-    assert_eq!(task.wait(PATIENCE), OpenStatus::Abandoned);
-    assert!(matches!(task.take(), Err(OpenError::Abandoned)));
+    assert_eq!(task.wait(PATIENCE), OpenStatus::Failed);
+    let e = task.take().err();
+    assert!(
+        matches!(
+            e,
+            Some(OpenError::Io(IoError::InvalidData("ma-open-panic")))
+        ),
+        "{e:?}"
+    );
     assert_eq!(bases(&ws), 0, "base de l'ouverture interrompue supprimée");
 }

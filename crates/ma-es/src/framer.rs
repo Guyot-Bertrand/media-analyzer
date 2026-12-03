@@ -171,11 +171,14 @@ impl<P: NalParser> AuFramer for Framer<P> {
         }
     }
 
+    /// Termine le flux : l'AU ouverte n'est rendue que si elle a une tranche. Des jeux de
+    /// paramètres, AUD ou SEI seuls (flux fait seulement de SPS/PPS, ou fin de flux après la
+    /// dernière image) ne font pas une image : leurs octets ne sont dans aucune AU.
     fn finish(&mut self, out: &mut Vec<AuBoundary>) {
         self.end_nal(out);
         self.buf.clear();
         self.zeros = 0;
-        if let Some(a) = self.au.take() {
+        if let Some(a) = self.au.take().filter(|a| a.has_slice) {
             out.push(AuBoundary {
                 start: a.start,
                 end: self.offset,

@@ -35,9 +35,11 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y      # la version est fixée par ru
 cargo install cargo-nextest cargo-llvm-cov cargo-deny --locked
 ```
 
-Fuzzing des parseurs (facultatif ; sans nightly, `cargo xtask ci` affiche `nightly absent : fuzzing
-court non exécuté` et continue) : `cargo-fuzz` demande la chaîne nightly, installée à côté de la
-stable, sans changer la version par défaut du dépôt.
+Fuzzing des parseurs (facultatif ; sans nightly ou sans `cargo-fuzz`, `cargo xtask ci` affiche
+`nightly absent : fuzzing court non exécuté` ou `cargo-fuzz absent : fuzzing court non exécuté`,
+compile seulement les cibles sur la stable, `cargo check --manifest-path fuzz/Cargo.toml --bins
+--locked`, et échoue si elles ne compilent pas) : `cargo-fuzz` demande la chaîne nightly,
+installée à côté de la stable, sans changer la version par défaut du dépôt.
 
 ```bash
 rustup toolchain install nightly --profile minimal
@@ -137,7 +139,7 @@ périphérique existe, et `MA_REQUIRE_VPP=1` seulement si `vainfo` annonce `VAEn
 ## 4. Outils de test uniquement (non requis pour construire)
 
 - **TSDuck** (oracle TS ; version de référence 3.45) : paquet `.deb` / `.rpm` des releases https://github.com/tsduck/tsduck/releases. Outils et plugins utilisés : `tsanalyze --json` (débits par PID, débit du multiplex) ; `tsp` avec les plugins `continuity` (discontinuités de compteur), `pcrverify` (gigue des PCR), `pcrextract` (PCR et PTS), `filter` et `count` (paquets TEI par PID) ; chaque chaîne `tsp` commence par `count --total --tag lus` : un oracle échoue si TSDuck n'a pas lu tout le fichier (il s'arrête au premier octet de synchro faux et ne lit pas les paquets de 208 octets) ou si sa sortie n'a pas la ligne attendue ; la génération du corpus (`ts_cbr25`) appelle aussi `tsanalyze`. **Requis par `cargo xtask ci`** : les tests qui l'utilisent échouent s'il est absent (« TSDuck absent : voir BUILD.md §4 »).
-- **Corpus privé** (fichiers `.ts` réels, jamais versionnés) : à déposer dans `corpus/private/` (git-ignoré, voir son `README.md`) ou dans le dossier désigné par `MA_CORPUS_PRIVATE`. Sans fichier, les tests concernés affichent « corpus privé absent : test non exécuté » et passent.
+- **Corpus privé** (fichiers `.ts` réels, jamais versionnés) : à déposer dans `corpus/private/` (git-ignoré, voir son `README.md`) ou dans le dossier désigné par `MA_CORPUS_PRIVATE`. Sans fichier, les tests concernés affichent « corpus privé absent : test non exécuté » et passent. Si `MA_CORPUS_PRIVATE` est défini, son dossier doit être lisible et contenir au moins un `.ts` : sinon les tests concernés échouent en citant le chemin.
 - **Tests d'interface de bout en bout** : `webkit2gtk-driver` (Ubuntu) / `webkit2gtk4.1` fournit `WebKitWebDriver` (Fedora), `xvfb` / `xorg-x11-server-Xvfb`, `cargo install tauri-driver --locked`
 - **Banc interface du transport d'image** (`tools/transport-bench`, hors workspace et hors CI) : Node 24 et npm en plus des outils ci-dessus ; `cd tools/transport-bench && npm ci && npm run tauri build`, puis `npm run e2e -- --spec e2e/transport.e2e.ts [--smoke] [--release] [--native]` (voir son `README.md`). Résultats dans `target/bench/ui-*.json`.
 - **Corpus généré** (`cargo xtask corpus gen`, `--big` pour `uhd_big`, ≥ 4 Go, et `mpts_long`, 6 programmes de 1 h, environ 1,6 Go et une demi-heure environ) : `ffmpeg` et `ffprobe` avec `libx264` et `libx265` (`sudo apt install ffmpeg` ; sous Fedora, `sudo dnf install -y ffmpeg` depuis RPM Fusion, le paquet `ffmpeg-free` n'ayant pas ces encodeurs). Les fichiers vont dans `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`), hors Git.

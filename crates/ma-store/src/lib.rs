@@ -39,7 +39,8 @@ mod workspace;
 mod writer;
 
 pub use bitrate::{
-    BitrateStats, BrBatch, BrSlicePos, BrSliceRow, BrTiming, PidRate, SLICE_TICKS, SeriesPoint,
+    BitrateStats, BrBatch, BrSlicePos, BrSliceRow, BrTiming, MAX_SERIES_POINTS, PidRate,
+    SLICE_TICKS, SeriesPoint,
 };
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};

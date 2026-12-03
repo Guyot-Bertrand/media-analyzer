@@ -7,8 +7,8 @@ use std::sync::Arc;
 use ma_core::{Indicator, IndicatorState};
 use ma_store::{
     BrBatch, BrSlicePos, BrSliceRow, BrTiming, HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS,
-    OccurrencePos, PcrInfoRow, RunKind, SLICE_TICKS, Store, StoreOptions, TrBatch, TrStateRow,
-    TrSummaryRow, Workspace,
+    MAX_SERIES_POINTS, OccurrencePos, PcrInfoRow, RunKind, SLICE_TICKS, Store, StoreOptions,
+    TrBatch, TrStateRow, TrSummaryRow, Workspace,
 };
 
 fn store() -> (Arc<Workspace>, Arc<Store>) {
@@ -310,22 +310,32 @@ fn pcr_info_regroups_slices() {
         },
     )
     .unwrap();
-    // Une tranche renvoyée remplace la précédente.
-    let fixed = PcrInfoRow {
+    // Une tranche renvoyée (même PID, même tranche) se fusionne avec la précédente : écarts
+    // extrêmes des deux, PCR additionnés, débit moyen de la seconde (la plus récente).
+    let again = PcrInfoRow {
         mean_bps: 2_000,
+        dev_min_ns: -200,
+        dev_max_ns: 50,
+        pcrs: 3,
         ..rows[99]
     };
     s.put_tr(
         run,
         TrBatch {
-            pcr_info: vec![fixed],
+            pcr_info: vec![again],
             ..TrBatch::default()
         },
     )
     .unwrap();
     s.flush().unwrap();
     let mut want = rows.clone();
-    want[99] = fixed;
+    want[99] = PcrInfoRow {
+        mean_bps: 2_000,
+        dev_min_ns: -200,
+        dev_max_ns: 99,
+        pcrs: 7,
+        ..rows[99]
+    };
     assert_eq!(s.pcr_info(run, 0x100, 100).unwrap(), want);
     assert_eq!(s.pcr_info(run, 0x100, 1_000).unwrap(), want);
     assert_eq!(s.pcr_info(run, 0x200, 10).unwrap(), [other]);
@@ -347,10 +357,12 @@ fn pcr_info_regroups_slices() {
     );
     assert_eq!(
         (ten[9].slice, ten[9].dev_min_ns, ten[9].dev_max_ns),
-        (90, -99, 99)
+        (90, -200, 99)
     );
-    // Tranches 90 à 98 à 1 090…1 098, tranche 99 à 2 000 : (Σ 1 090..=1 098 + 2 000) / 10.
-    assert_eq!(ten[9].mean_bps, (9_846 + 2_000) / 10);
+    // Tranches 90 à 98 à 1 090…1 098 (4 PCR chacune), tranche 99 à 2 000 (7 PCR) : moyenne
+    // pondérée par les PCR.
+    assert_eq!(ten[9].pcrs, 9 * 4 + 7);
+    assert_eq!(ten[9].mean_bps, (9_846 * 4 + 2_000 * 7) / 43);
 }
 
 /// Base de débits : `per_slice[pid]` paquets dans chacune des tranches `slices`, positions
@@ -540,6 +552,20 @@ fn series_has_n_points_and_positions() {
     for p in &odd {
         assert!(close(p.total_bps, slice_bps(15)), "{p:?}");
     }
+}
+
+/// `points` est plafonné à `MAX_SERIES_POINTS` : la mémoire et le nombre de requêtes de la
+/// série ne dépendent pas de la valeur demandée.
+#[test]
+fn series_points_are_capped() {
+    let (_w, s) = store();
+    let run = bitrate_run(&s, &[(0x100, 10)], &[0, 100_000], None);
+    let pts = s.bitrate_series(run, &[], u32::MAX).unwrap();
+    assert_eq!(pts.len(), MAX_SERIES_POINTS as usize);
+    assert_eq!(pts.first().unwrap().slice_from, 0);
+    assert_eq!(pts.last().unwrap().slice_to, 100_001);
+    let below = s.bitrate_series(run, &[], MAX_SERIES_POINTS - 1).unwrap();
+    assert_eq!(below.len(), MAX_SERIES_POINTS as usize - 1);
 }
 
 #[test]

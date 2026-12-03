@@ -26,7 +26,8 @@ use ma_store::{
 use ma_testkit::corpus_file;
 use ma_tr101290::{AnalysisOptions, Launch, TrConfig, TransportAnalysis};
 use ma_ts::{
-    IndexHandle, IndexOptions, PacketFormat, TsFile, TsIndex, probe, spawn_index_observed,
+    IndexError, IndexHandle, IndexOptions, PacketFormat, TsFile, TsIndex, probe,
+    spawn_index_observed,
 };
 
 /// Borne des attentes de fin (jamais atteinte sur une machine saine).
@@ -726,6 +727,40 @@ fn reanalysis_fails_when_indexing_fails_without_opening_analyses() {
     eprintln!("fin de la réanalyse après l'échec : {:?}", t0.elapsed());
     for kind in [RunKind::Tr, RunKind::Bitrate] {
         assert_eq!(run_of(&m.ta, kind).status, RunStatus::Failed, "{kind:?}");
+    }
+}
+
+/// Indexation annulée (sans `discard` de la base), avec ou sans greffons d'ouverture : la
+/// réanalyse demandée pendant l'indexation finit `Cancelled`, pas `Failed` (la passe n'a pas
+/// échoué).
+#[test]
+fn reanalysis_is_cancelled_when_indexing_is_cancelled() {
+    for opts in [with_index(), on_demand()] {
+        reanalysis_after_cancelled_indexing(opts);
+    }
+}
+
+fn reanalysis_after_cancelled_indexing(opts: AnalysisOptions) {
+    let data = mem("ts_tr");
+    let src: Arc<dyn ReadAt> = Arc::new(Throttled {
+        bytes_per_s: data.len() / 4,
+        inner: data,
+    });
+    let m = index_in_memory(src, 64 << 10, opts, |_| {
+        Arc::new(mem("ts_tr")) as Arc<dyn ReadAt>
+    });
+    m.ta.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+        .unwrap();
+    m.handle.cancel();
+    assert!(matches!(m.handle.join(), Err(IndexError::Cancelled)));
+    assert!(!m.index.progress().complete && m.index.pass_ended());
+    assert!(!m.store.is_discarded());
+    assert!(
+        m.ta.wait_idle(Duration::from_secs(10)),
+        "réanalyse restée en attente"
+    );
+    for kind in [RunKind::Tr, RunKind::Bitrate] {
+        assert_eq!(run_of(&m.ta, kind).status, RunStatus::Cancelled, "{kind:?}");
     }
 }
 
