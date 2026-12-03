@@ -1,7 +1,7 @@
 //! Horloge d'arrivée des analyses (TR 101 290, débits) : temps en ticks de 27 MHz donné par les PCR
-//! du PID de référence sur chaque intervalle valide (ISO/IEC 13818-1 §2.4.2.2), extrapolé au débit
-//! du dernier intervalle valide entre deux PCR, et au débit sur un intervalle invalide (un PCR faux
-//! ne déplace pas l'horloge).
+//! du PID de référence sur chaque intervalle valide (ISO/IEC 13818-1 §2.4.2.2), extrapolé entre
+//! deux PCR au débit médian des 15 derniers intervalles valides (leur moyenne sous trois), et à ce
+//! même débit sur un intervalle invalide (un PCR faux ne déplace pas l'horloge).
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -171,8 +171,9 @@ pub struct ArrivalClock {
     /// Plus grande arrivée rendue (virgule fixe) depuis le point d'ancrage, pour une position
     /// qui le suit.
     returned: Cell<Option<i128>>,
-    /// Débit courant (ticks par octet, en fraction) : celui du dernier intervalle valide du PID
-    /// de référence, connu à partir de deux intervalles valides.
+    /// Débit courant (ticks par octet, en fraction) : le débit médian des 15 derniers intervalles
+    /// valides du PID de référence (leur moyenne sous trois), connu à partir de deux intervalles
+    /// valides ; jamais celui d'un seul intervalle.
     rate: Option<Interval>,
     /// Débit médian des 15 derniers intervalles valides du PID de référence : lève le plafond
     /// quand les octets reçus depuis l'ancre dépassent 1 s à ce débit (PCR perdu).
