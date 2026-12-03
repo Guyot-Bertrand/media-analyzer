@@ -716,7 +716,8 @@ impl TransportAnalysis {
         }
     }
 
-    /// Série du graphe des débits courants pour `pids` (vide : tous), ramenée à `points` points.
+    /// Série du graphe des débits courants pour `pids` (vide : tous), ramenée à `points` points
+    /// (plafonné à `ma_store::MAX_SERIES_POINTS`, 4 096).
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.

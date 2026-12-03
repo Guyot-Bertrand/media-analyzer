@@ -7,8 +7,8 @@ use std::sync::Arc;
 use ma_core::{Indicator, IndicatorState};
 use ma_store::{
     BrBatch, BrSlicePos, BrSliceRow, BrTiming, HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS,
-    OccurrencePos, PcrInfoRow, RunKind, SLICE_TICKS, Store, StoreOptions, TrBatch, TrStateRow,
-    TrSummaryRow, Workspace,
+    MAX_SERIES_POINTS, OccurrencePos, PcrInfoRow, RunKind, SLICE_TICKS, Store, StoreOptions,
+    TrBatch, TrStateRow, TrSummaryRow, Workspace,
 };
 
 fn store() -> (Arc<Workspace>, Arc<Store>) {
@@ -552,6 +552,20 @@ fn series_has_n_points_and_positions() {
     for p in &odd {
         assert!(close(p.total_bps, slice_bps(15)), "{p:?}");
     }
+}
+
+/// `points` est plafonné à `MAX_SERIES_POINTS` : la mémoire et le nombre de requêtes de la
+/// série ne dépendent pas de la valeur demandée.
+#[test]
+fn series_points_are_capped() {
+    let (_w, s) = store();
+    let run = bitrate_run(&s, &[(0x100, 10)], &[0, 100_000], None);
+    let pts = s.bitrate_series(run, &[], u32::MAX).unwrap();
+    assert_eq!(pts.len(), MAX_SERIES_POINTS as usize);
+    assert_eq!(pts.first().unwrap().slice_from, 0);
+    assert_eq!(pts.last().unwrap().slice_to, 100_001);
+    let below = s.bitrate_series(run, &[], MAX_SERIES_POINTS - 1).unwrap();
+    assert_eq!(below.len(), MAX_SERIES_POINTS as usize - 1);
 }
 
 #[test]
