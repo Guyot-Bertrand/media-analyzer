@@ -380,12 +380,30 @@ fn run_target(
 /// présents ; sinon un avertissement (D5) et la seule compilation des cibles ([`CHECK_ARGS`]).
 /// Renvoie `false` si une cible plante ou ne compile pas.
 pub fn short_run(root: &Path) -> anyhow::Result<bool> {
-    if let Err(why) = fuzz_available() {
-        eprintln!("avertissement : {why} : fuzzing court non exécuté ({INSTALL})");
-        return check_targets(root);
-    }
-    println!("==> fuzzing court ({SHORT_SECS} s par cible, amorces seules)");
-    let ok = run_with(root, SHORT_SECS, None, true)?;
+    short_run_with(
+        fuzz_available(),
+        || check_targets(root),
+        || run_with(root, SHORT_SECS, None, true),
+    )
+}
+
+/// [`short_run`], disponibilité du fuzzing (`available`), compilation seule des cibles (`check`)
+/// et fuzzing court (`fuzz`) injectés : sans fuzzing, seul `check` est lancé, et son résultat est
+/// celui de l'étape.
+fn short_run_with(
+    available: Result<String, &'static str>,
+    check: impl FnOnce() -> anyhow::Result<bool>,
+    fuzz: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    let version = match available {
+        Ok(v) => v,
+        Err(why) => {
+            eprintln!("avertissement : {why} : fuzzing court non exécuté ({INSTALL})");
+            return check();
+        }
+    };
+    println!("==> fuzzing court ({SHORT_SECS} s par cible, amorces seules, cargo {version})");
+    let ok = fuzz()?;
     if !ok {
         eprintln!("échec de l'étape : fuzzing court");
     }
@@ -515,7 +533,36 @@ mod tests {
         );
     }
 
-    /// Sans fuzzing, les cibles sont au moins compilées sur la chaîne courante.
+    /// Sans fuzzing, l'étape compile les cibles et rend le résultat de cette compilation ; le
+    /// fuzzing n'est jamais lancé. Avec le fuzzing, la compilation seule n'est pas lancée.
+    #[test]
+    fn short_run_checks_targets_when_fuzzing_is_unavailable() {
+        use std::cell::Cell;
+        for (check_ok, why) in [(true, "nightly absent"), (false, "cargo-fuzz absent")] {
+            let checked = Cell::new(false);
+            let ok = short_run_with(
+                Err(why),
+                || {
+                    checked.set(true);
+                    Ok(check_ok)
+                },
+                || panic!("fuzzing lancé sans fuzzing disponible"),
+            )
+            .unwrap();
+            assert!(checked.get(), "{why}");
+            assert_eq!(ok, check_ok, "{why}");
+        }
+        for fuzz_ok in [true, false] {
+            let ok = short_run_with(
+                Ok("1.97.0-nightly".to_owned()),
+                || panic!("compilation seule avec le fuzzing disponible"),
+                || Ok(fuzz_ok),
+            )
+            .unwrap();
+            assert_eq!(ok, fuzz_ok);
+        }
+    }
+
     #[test]
     fn targets_are_checked_without_fuzzing() {
         assert_eq!(
