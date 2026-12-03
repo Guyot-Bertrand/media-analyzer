@@ -207,17 +207,21 @@ const ISO6937_MARKS: [(u8, char, &str, &str); 13] = [
     (0xCF, '\u{30C}', "CDELNRSTZcdelnrstz", "ČĎĚĽŇŘŠŤŽčďěľňřšťž"),
 ];
 
-/// Décode du texte ISO 6937 (table par défaut de DVB). Un diacritique suivi d'une lettre donne le
-/// caractère précomposé s'il existe, sinon la lettre suivie du signe combinant ; sans lettre
-/// derrière, ou pour un octet non défini : U+FFFD.
+/// Décode du texte ISO 6937 (table par défaut de DVB). Un diacritique suivi d'un caractère de G0
+/// (0x20 à 0x7E) donne le caractère précomposé s'il existe, sinon ce caractère suivi du signe
+/// combinant. Un diacritique non défini (0xC0, 0xC9, 0xCC), en fin de texte ou suivi d'un octet
+/// hors G0 (autre diacritique, contrôle, symbole de G1) donne U+FFFD **sans consommer** l'octet
+/// suivant, qui est décodé pour lui-même ; un octet non défini donne aussi U+FFFD.
 fn iso6937(b: &[u8]) -> String {
     let mut out = String::new();
-    let mut bytes = b.iter().copied();
+    let mut bytes = b.iter().copied().peekable();
     while let Some(c) = bytes.next() {
         match c {
-            0xC1..=0xCF => {
+            0xC0..=0xCF => {
                 let mark = ISO6937_MARKS.iter().find(|m| m.0 == c);
-                match (mark, bytes.next()) {
+                // La base n'est consommée que si le diacritique est défini.
+                let base = mark.and_then(|_| bytes.next_if(|b| (0x20..=0x7E).contains(b)));
+                match (mark, base) {
                     (Some(&(_, combining, bases, composed)), Some(base)) => {
                         let base = char::from(base);
                         let pre = bases
@@ -379,6 +383,31 @@ mod tests {
             "\u{d8}\u{df}\u{c6}\u{20ac}\u{b5}"
         );
         assert_eq!(dvb_string(&[0xC8, b'u', 0xC8, b'O']), "\u{fc}\u{d6}");
+    }
+
+    /// Un diacritique ne consomme l'octet suivant que si c'est un caractère de G0 (0x20 à 0x7E)
+    /// et que le diacritique est défini ; sinon U+FFFD, et l'octet suivant est décodé pour
+    /// lui-même.
+    #[test]
+    fn iso6937_mark_never_swallows_a_non_g0_byte() {
+        // Diacritique suivi d'un diacritique : le second s'applique à la lettre.
+        assert_eq!(dvb_string(&[0xC2, 0xC1, b'a']), "\u{FFFD}\u{e0}");
+        // Diacritiques non définis (0xC9, 0xCC) : U+FFFD, la lettre suivante reste.
+        assert_eq!(dvb_string(&[0xC9, b'a']), "\u{FFFD}a");
+        assert_eq!(dvb_string(&[0xCC, b'u', b'b']), "\u{FFFD}ub");
+        assert_eq!(dvb_string(&[0xC0, b'a']), "\u{FFFD}a");
+        // Contrôle C1 derrière : U+FFFD, puis le contrôle est retiré comme ailleurs.
+        assert_eq!(dvb_string(&[b'x', 0xC2, 0x8A, b'b']), "x\u{FFFD}b");
+        // Octet de G1 (≥ 0xA0) derrière : décodé pour lui-même.
+        assert_eq!(dvb_string(&[b'x', 0xC2, 0xE9]), "x\u{FFFD}\u{d8}");
+        assert_eq!(dvb_string(&[b'x', 0xC2, 0xFF]), "x\u{FFFD}\u{AD}");
+        // Contrôle C0 (0x7F) derrière : non consommé.
+        assert_eq!(dvb_string(&[b'x', 0xC5, 0x7F]), "x\u{FFFD}\u{7F}");
+        // Diacritique en fin de chaîne, seul ou après un autre.
+        assert_eq!(dvb_string(&[b'x', 0xCF]), "x\u{FFFD}");
+        assert_eq!(dvb_string(&[b'x', 0xC1, 0xCF]), "x\u{FFFD}\u{FFFD}");
+        // Espace derrière : consommée (espace + signe combinant, forme isolée du diacritique).
+        assert_eq!(dvb_string(&[b'x', 0xC8, b' ']), "x \u{308}");
     }
 
     #[test]
