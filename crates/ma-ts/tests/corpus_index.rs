@@ -286,15 +286,23 @@ fn reference(i: usize) -> &'static (Loaded, Entries) {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(12))]
 
+    /// La taille de bloc parcourt toute la plage du lecteur (16 Kio à 4 Mio, `scan.rs`), sans
+    /// multiple de 188 imposé ; un instantané partiel n'est exigé que si le fichier compte au
+    /// moins deux blocs.
     #[test]
-    fn published_entries_never_change(k in 1usize..=64, file in 0usize..STABLE_FILES.len()) {
+    fn published_entries_never_change(
+        block in (16usize << 10)..=(4 << 20),
+        file in 0usize..STABLE_FILES.len(),
+    ) {
         let (l, full) = reference(file);
-        let (snaps, run) = snapshots(l, 188 * k);
+        let (snaps, run) = snapshots(l, block);
         run.result.unwrap();
         let fin = entries(&run.index, main_video(&run.index));
         prop_assert_eq!(&fin, full);
         let partial = snaps.iter().filter(|s| !s.is_empty() && s.len() < full.len()).count();
-        prop_assert!(partial > 0, "aucun instantané partiel");
+        if 2 * block <= l.data.len() {
+            prop_assert!(partial > 0, "aucun instantané partiel");
+        }
         for s in &snaps {
             prop_assert!(s.len() <= full.len());
             prop_assert_eq!(&s[..], &full[..s.len()]);
