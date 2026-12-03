@@ -470,6 +470,7 @@ fn dropping_a_ready_task_closes_its_file() {
     h.release.send(()).unwrap();
     assert_eq!(task.wait(PATIENCE), OpenStatus::Ready);
     assert_eq!(bases(&ws), 1);
+    drop(task);
     assert!(h.closed.load(Ordering::SeqCst), "média jamais pris : fermé");
     assert_eq!(bases(&ws), 0);
 }
