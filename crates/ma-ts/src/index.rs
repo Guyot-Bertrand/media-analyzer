@@ -601,6 +601,8 @@ pub struct TsIndex {
     frame_reads: AtomicU64,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`TsIndex::pass_ended`]).
     ended: AtomicBool,
+    /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
+    cancelled: AtomicBool,
 }
 
 /// Curseur de [`TsIndex::frame_at`] : l'image `k` de la vidéo `pid` est l'image courante de
@@ -634,6 +636,7 @@ impl TsIndex {
             cursors: Mutex::new(Vec::new()),
             frame_reads: AtomicU64::new(0),
             ended: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -767,6 +770,14 @@ impl TsIndex {
     #[must_use]
     pub fn pass_ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
+    }
+
+    /// Vrai si la passe d'indexation s'est terminée sur une annulation (`IndexError::Cancelled`).
+    /// Posé **avant** [`TsIndex::pass_ended`] : une passe vue terminée et non annulée a échoué
+    /// ou est allée au bout.
+    #[must_use]
+    pub fn pass_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
     }
 
     fn end_pass(&self) {
@@ -2673,6 +2684,9 @@ fn index_then(
     let r = index_pass(src, start, out, opts, sink, cancel, after, &mut obs);
     if let Err(e) = &r {
         obs.abort(status_of(e));
+        if matches!(e, IndexError::Cancelled) {
+            out.cancelled.store(true, Ordering::SeqCst);
+        }
     }
     r
 }
@@ -4246,7 +4260,7 @@ mod tests {
     }
 
     /// `pass_ended` : faux avant la passe, vrai après une passe annulée (index jamais complet) ou
-    /// une passe synchrone allée au bout.
+    /// une passe synchrone allée au bout ; `pass_cancelled` : vrai après l'annulation seulement.
     #[test]
     fn pass_ended_follows_every_outcome() {
         let mut ts = Ts::default();
@@ -4267,6 +4281,7 @@ mod tests {
         );
         assert!(matches!(r, Err(IndexError::Cancelled)), "{r:?}");
         assert!(out.pass_ended() && !out.progress().complete);
+        assert!(out.pass_cancelled());
         let out = TsIndex::for_test(PacketFormat::Ts188, len);
         index(
             &MemSource::new(data),
@@ -4278,6 +4293,7 @@ mod tests {
         )
         .unwrap();
         assert!(out.pass_ended() && out.progress().complete);
+        assert!(!out.pass_cancelled());
     }
 
     #[test]
