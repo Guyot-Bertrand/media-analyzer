@@ -2043,10 +2043,18 @@ mod tests {
         )
         .unwrap();
         get(&mut nav, 7);
+        let mode = nav.mode();
+        assert_eq!(nav.take_events(), []);
         get(&mut nav, 12);
         for p in 13..src.len() {
             get(&mut nav, p);
         }
+        // Une AU envoyée après `send_eof` ferait échouer le faux décodeur (erreur interne) : le
+        // navigateur changerait alors de décodeur en le signalant. Le faux décodeur vidé rendant
+        // `Drained` (comme FFmpeg), `run` ne l'atteint pas même si `attempt` reprenait la session
+        // vidée : ces assertions gardent le résultat, pas chacune des deux gardes.
+        assert_eq!(nav.take_events(), []);
+        assert_eq!(nav.mode(), mode);
     }
 
     #[test]
