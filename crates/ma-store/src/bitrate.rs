@@ -25,6 +25,13 @@ use crate::tr::{group_of, group_start};
 /// Largeur d'une tranche de débit : 100 ms d'arrivée, en ticks de 27 MHz.
 pub const SLICE_TICKS: i64 = 2_700_000;
 
+/// Points d'une série de débits ([`crate::Store::bitrate_series`]) au plus : une demande au-delà
+/// est ramenée à cette valeur. 4 096 couvre un graphe de la largeur d'un écran 4K (3 840 pixels)
+/// à un point par pixel ; la mémoire de la requête (un compteur de 8 octets par PID et par
+/// point) reste sous 32 Kio par PID, et le nombre de requêtes de position (une par point) est
+/// borné.
+pub const MAX_SERIES_POINTS: u32 = 4_096;
+
 /// Tranches par seconde.
 const SLICES_PER_SECOND: f64 = 10.0;
 /// Bits utiles d'un paquet.
@@ -362,7 +369,7 @@ pub(crate) fn series(
         return Ok(Vec::new());
     };
     let n = last.abs_diff(first) + 1;
-    let points = u64::from(points).min(n);
+    let points = u64::from(points.min(MAX_SERIES_POINTS)).min(n);
     let groups = usize::try_from(points).unwrap_or(usize::MAX);
     let mut wanted: Vec<u16> = pids.to_vec();
     wanted.sort_unstable();
