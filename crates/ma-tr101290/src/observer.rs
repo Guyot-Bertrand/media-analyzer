@@ -11,7 +11,8 @@
 //!   image : aucune image indexée ne peut commencer avant la PMT.
 //! - **File d'attente d'image** : une occurrence attend que l'index ait publié une image qui
 //!   commence après elle (`Pending`). La file est bornée à [`MAX_PENDING_OCCURRENCES`] : au-delà,
-//!   la plus ancienne est écrite sans image et comptée dans `unresolved`. Les occurrences n'y
+//!   l'occurrence entrante est écrite sans image (aussitôt) et comptée dans `unresolved` ; les
+//!   plus anciennes, dont la première du résumé, gardent leur place. Les occurrences n'y
 //!   sont pas dans l'ordre des paquets (un 2.4 sort huit PCR après le PCR jugé, à sa position) :
 //!   la résolution ne suppose aucun ordre. Comme `Pending` est monotone en offset dans un
 //!   programme (si `o` attend, tout `o' ≥ o` attend), la file est **indexée par programme** :
@@ -26,8 +27,7 @@
 //!   (définitif). Un programme revu repasse toute sa file ; sinon seules ses nouvelles
 //!   occurrences sont examinées, une occurrence au-delà du seuil ne coûtant qu'une
 //!   comparaison. Un programme bloqué sans nouvelle occurrence ni nouvelle marque ne coûte
-//!   rien. Les occurrences résolues d'un lot sont écrites dans leur ordre d'arrivée ;
-//!   l'éviction suit aussi l'ordre d'arrivée, tous programmes confondus.
+//!   rien. Les occurrences résolues d'un lot sont écrites dans leur ordre d'arrivée.
 //! - **Résumé** par (indicateur, PID) : total exact, première et dernière occurrence **par
 //!   numéro de paquet** (minimum et maximum, pas l'ordre d'arrivée), tenu ici et non par la
 //!   sourdine du rapport ; **histogramme** : une tranche par occurrence,
@@ -131,9 +131,6 @@ pub struct TrObserver {
     out: Vec<TrOutput>,
     /// Files d'attente d'image, par programme.
     queues: HashMap<u16, Queue>,
-    /// Ordre d'arrivée (rang, programme) de toutes les occurrences en file, plus celles déjà
-    /// résolues (entrées périmées, sautées à l'éviction, purgées par `compact_order`).
-    order: VecDeque<(u64, u16)>,
     /// Occurrences en file, tous programmes confondus.
     queued: usize,
     next_seq: u64,
@@ -200,7 +197,6 @@ impl TrObserver {
             reporter: RunReporter::new(store, RunKind::Tr, run),
             out: Vec::new(),
             queues: HashMap::new(),
-            order: VecDeque::new(),
             queued: 0,
             next_seq: 0,
             fresh: BTreeSet::new(),
@@ -259,59 +255,23 @@ impl TrObserver {
         self.out = out;
     }
 
-    /// File bornée : la plus ancienne (tous programmes confondus) part sans image quand la file
-    /// est pleine.
+    /// File bornée : quand elle est pleine, l'occurrence **entrante** part sans image. Les
+    /// premières d'un déluge gardent la leur (elles sont la première occurrence du résumé, celle
+    /// que l'on ouvre) ; en réanalyse, l'index complet les résout toutes à la publication.
     fn enqueue(&mut self, mut p: Pending) {
-        if self.queued >= MAX_PENDING_OCCURRENCES
-            && let Some(old) = self.pop_oldest()
-        {
+        if self.queued >= MAX_PENDING_OCCURRENCES {
             self.stats.unresolved += 1;
-            self.resolve(old.indicator, old.message, None);
+            self.resolve(p.indicator, p.message, None);
+            return;
         }
         p.seq = self.next_seq;
         self.next_seq += 1;
-        self.order.push_back((p.seq, p.program));
         self.fresh.insert(p.program);
         let q = self.queues.entry(p.program).or_default();
         q.items.push_back(p);
         q.fresh += 1;
         self.queued += 1;
         self.stats.pending_peak = self.stats.pending_peak.max(self.queued);
-        if self.order.len() > 2 * self.queued + 1_024 {
-            self.compact_order();
-        }
-    }
-
-    /// Retire la plus ancienne occurrence en file. Elle est en tête de la file de son programme
-    /// (ordre d'arrivée gardé) ; une entrée d'ordre qui n'est plus une tête est périmée.
-    fn pop_oldest(&mut self) -> Option<Pending> {
-        while let Some((seq, program)) = self.order.pop_front() {
-            let Some(q) = self.queues.get_mut(&program) else {
-                continue;
-            };
-            if q.items.front().is_some_and(|p| p.seq == seq) {
-                let p = q.items.pop_front();
-                q.fresh = q.fresh.min(q.items.len());
-                if q.items.is_empty() {
-                    self.forget(program);
-                }
-                self.queued -= 1;
-                return p;
-            }
-        }
-        None
-    }
-
-    /// Ordre d'arrivée reconstruit depuis les files (entrées périmées retirées) : coût amorti
-    /// sur au moins autant d'arrivées.
-    fn compact_order(&mut self) {
-        let mut v: Vec<(u64, u16)> = self
-            .queues
-            .iter()
-            .flat_map(|(&program, q)| q.items.iter().map(move |p| (p.seq, program)))
-            .collect();
-        v.sort_unstable();
-        self.order = v.into();
     }
 
     /// Occurrence écrite (avec son image si elle en a une) : résumé, histogramme, rapport.
@@ -380,14 +340,6 @@ impl TrObserver {
         let b = u128::from(offset.saturating_sub(start)) * u128::from(HIST_BUCKETS)
             / u128::from(end - start);
         u32::try_from(b).unwrap_or(u32::MAX).min(HIST_BUCKETS - 1)
-    }
-
-    /// File vide : le programme n'est plus suivi.
-    fn forget(&mut self, program: u16) {
-        if let Some(q) = self.queues.remove(&program) {
-            self.unwatch(program, q.blocked.as_ref());
-        }
-        self.fresh.remove(&program);
     }
 
     fn unwatch(&mut self, program: u16, b: Option<&Blocked>) {
@@ -589,7 +541,6 @@ impl TrObserver {
             .flat_map(|q| q.items)
             .collect();
         all.sort_unstable_by_key(|p| p.seq);
-        self.order.clear();
         self.fresh.clear();
         self.watch.clear();
         self.blind.clear();
@@ -657,7 +608,6 @@ impl TrObserver {
             s.discard();
         }
         self.queues = HashMap::new();
-        self.order = VecDeque::new();
         self.queued = 0;
         self.fresh = BTreeSet::new();
         self.watch = HashMap::new();

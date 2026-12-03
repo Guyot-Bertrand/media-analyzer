@@ -487,6 +487,71 @@ fn pending_queue_is_bounded() {
     assert_eq!(s[0].total, PACKETS - 1);
 }
 
+/// Revue finale (I4) : en réanalyse (passe `observe`, index complet), un déluge de plus de
+/// `MAX_PENDING_OCCURRENCES` occurrences entre deux publications ne prive pas les premières de
+/// leur image : file pleine, c'est l'occurrence entrante qui part sans image. Copie de `tr_cc`
+/// suivie de 70 000 paquets de 0x101 à compteur cassé ; aucune publication pendant la passe.
+#[test]
+fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
+    const PID: u16 = 0x101;
+    const FLOOD: u64 = 70_000;
+    let mut data = std::fs::read(corpus_file("tr_cc")).unwrap();
+    for i in 0..FLOOD {
+        data.extend_from_slice(&packet(
+            PID,
+            false,
+            ((i * 2) & 0x0F) as u8,
+            None,
+            &[0xFF; 184],
+        ));
+    }
+    let len = data.len() as u64;
+    let src: Arc<dyn ReadAt> = Arc::new(MemSource::new(data));
+    let store = temp_store(StoreOptions::default());
+    let (index, handle) = spawn(
+        Arc::clone(&src),
+        &store,
+        IndexOptions::default(),
+        Vec::new(),
+    );
+    handle.join().unwrap();
+    let run = begin(&store, len);
+    let (probe, end) = Probe::new(observer(&store, run, PacketFormat::Ts188, len));
+    let mut observers: Vec<Box<dyn PacketObserver>> = vec![Box::new(probe)];
+    let opts = IndexOptions {
+        publish_every: Duration::from_secs(3_600),
+        ..IndexOptions::default()
+    };
+    observe(
+        &*src,
+        0,
+        &index,
+        &mut observers,
+        &opts,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let (stats, aborted) = lock(&end).unwrap();
+    assert_eq!(aborted, None);
+    assert!(stats.unresolved > 0, "file jamais pleine : {stats:?}");
+    let summary = store.tr_summary(run, &[PID]).unwrap();
+    let cc = summary
+        .iter()
+        .find(|s| s.indicator == Indicator::Continuity)
+        .expect("1.4 sur 0x101");
+    assert!(cc.total > FLOOD, "{cc:?}");
+    let want = manifest("tr_cc")
+        .expect()
+        .iter()
+        .filter(|x| x.ind == "1.4" && x.pid == Some(PID))
+        .map(|x| x.packet)
+        .min()
+        .unwrap();
+    assert_eq!(cc.first.packet, want);
+    assert!(cc.first.decode_idx.is_some(), "{cc:?}");
+}
+
 // ------------------------------------------------------------------ états et analyse
 
 /// Source bridée : pendant la passe, les états sont en base et l'avancement de l'analyse croît
