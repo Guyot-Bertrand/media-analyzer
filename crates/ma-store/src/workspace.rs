@@ -336,7 +336,9 @@ fn temporary_pid(name: &str) -> Option<u32> {
 
 /// Supprime les dossiers de [`Workspace::temporary`] laissés dans `tmp` par des processus tués
 /// (jamais de `Drop`). Un dossier n'est touché que si son PID n'est pas `own_pid` et n'existe
-/// plus (`alive` faux : un PID réutilisé par un processus vivant garde son dossier), et s'il passe
+/// plus (`alive` faux : un PID réutilisé par un processus vivant garde son dossier), si sa date de
+/// modification a au moins [`STALE_LOCK_NEW`] (un PID vu mort à tort, depuis un autre espace de
+/// PID qui partage `/tmp`, peut avoir créé son dossier sans encore son verrou), et s'il passe
 /// les vérifications du dossier de repli (`check_private_dir` : pas un lien, à `uid`, 0700). Son
 /// contenu passe par le nettoyage du dossier de travail (seuls les fichiers d'instances mortes,
 /// verrou sondé, sont supprimés), puis le dossier est supprimé s'il est vide : un fichier
@@ -354,6 +356,16 @@ fn sweep_temporaries(tmp: &Path, own_pid: u32, uid: u32, alive: &dyn Fn(u32) -> 
         }
         let dir = e.path();
         if check_private_dir(&dir, uid).is_err() {
+            continue;
+        }
+        // Dossier récent : peut-être celui d'un processus vivant vu mort (autre espace de PID
+        // partageant `/tmp`), encore vide entre sa création et celle de son verrou.
+        let old = fs::symlink_metadata(&dir)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age >= STALE_LOCK_NEW);
+        if !old {
             continue;
         }
         let mut report = CleanupReport::default();
@@ -1349,6 +1361,31 @@ mod tests {
         fs::remove_dir(&d).unwrap();
     }
 
+    /// Recule la date de modification de `path` de deux minutes (au-delà de `STALE_LOCK_NEW`).
+    fn age(path: &Path) {
+        let old = SystemTime::now() - Duration::from_secs(120);
+        File::open(path).unwrap().set_modified(old).unwrap();
+    }
+
+    /// Un dossier orphelin récent est laissé : un processus vivant vu mort (autre espace de PID
+    /// partageant `/tmp`) peut être entre la création de son dossier et celle de son verrou. Un
+    /// dossier plus ancien que `STALE_LOCK_NEW` est balayé.
+    #[test]
+    fn recent_orphan_temporary_dirs_are_kept() {
+        let root = tempdir();
+        let uid = rustix::process::getuid().as_raw();
+        let recent = root.join("ma-store-1001-00000000000000aa");
+        let old = root.join("ma-store-1002-00000000000000bb");
+        for d in [&recent, &old] {
+            DirBuilder::new().mode(0o700).create(d).unwrap();
+        }
+        age(&old);
+        sweep_temporaries(&root, 3001, uid, &|_| false);
+        assert!(recent.exists(), "dossier récent laissé");
+        assert!(!old.exists(), "dossier ancien balayé");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Dossiers `ma-store-<pid>-<nonce>` laissés par des processus tués : supprimés seulement si
     /// le PID n'existe plus, que le dossier est à nous (0700, pas un lien) et qu'il ne reste rien
     /// d'autre que les fichiers d'instances mortes.
@@ -1389,6 +1426,10 @@ mod tests {
             mk("ma-store-ut-0000000000000033"),
         ];
 
+        // Tous anciens : seul l'âge ne les protège pas.
+        for e in fs::read_dir(&root).unwrap() {
+            age(&e.unwrap().path());
+        }
         let alive_pids = |pid: u32| pid == 2001;
         sweep_temporaries(&root, 3001, uid, &alive_pids);
 
@@ -1410,6 +1451,7 @@ mod tests {
         }
         // Autre propriétaire : laissé (vérifié avec un uid qui n'est pas le nôtre).
         let other = mk("ma-store-1008-0000000000000044");
+        age(&other);
         sweep_temporaries(&root, 3001, uid + 1, &alive_pids);
         assert!(other.exists());
 
