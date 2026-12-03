@@ -221,6 +221,8 @@ impl Lane {
 const PASS_RUNNING: u8 = 0;
 const PASS_DONE: u8 = 1;
 const PASS_FAILED: u8 = 2;
+/// Passe annulée (`abort(Cancelled)`) : les réanalyses qui l'attendent finissent `Cancelled`.
+const PASS_CANCELLED: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GateState {
@@ -328,7 +330,11 @@ impl PacketObserver for Gated {
     fn abort(&mut self, status: RunStatus) {
         if !self.isolated {
             // Passe interrompue (annulation, lecture, base) : l'index ne sera pas complet.
-            self.mark_pass(PASS_FAILED);
+            self.mark_pass(if status == RunStatus::Cancelled {
+                PASS_CANCELLED
+            } else {
+                PASS_FAILED
+            });
         }
         self.close(status);
     }
@@ -710,7 +716,8 @@ impl TransportAnalysis {
         }
     }
 
-    /// Série du graphe des débits courants pour `pids` (vide : tous), ramenée à `points` points.
+    /// Série du graphe des débits courants pour `pids` (vide : tous), ramenée à `points` points
+    /// (plafonné à `ma_store::MAX_SERIES_POINTS`, 4 096).
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -772,16 +779,20 @@ fn run_job(
 }
 
 /// Attend un index attaché et complet ; `Err` : annulation ou base supprimée (`Cancelled`),
-/// passe d'indexation terminée sans index complet (`Failed` : `TsIndex::pass_ended` sans
-/// `complete`, quelle qu'en soit la cause, avec ou sans greffon d'ouverture), ou observateurs
-/// d'ouverture jamais branchés ni finis (`Failed`, vu par leurs barrières).
+/// passe d'indexation annulée sans `discard` (`Cancelled` : vue par les barrières des
+/// observateurs d'ouverture, ou `TsIndex::pass_cancelled`), passe d'indexation terminée sans
+/// index complet pour une autre cause (`Failed` : `TsIndex::pass_ended` sans `complete`, avec ou
+/// sans greffon d'ouverture), ou observateurs d'ouverture jamais branchés ni finis (`Failed`, vu
+/// par leurs barrières).
 fn wait_index(shared: &Shared, job: &Job) -> Result<Attached, RunStatus> {
     loop {
         if job.cancel.load(Ordering::SeqCst) || shared.store.is_discarded() {
             return Err(RunStatus::Cancelled);
         }
-        if shared.pass.load(Ordering::SeqCst) == PASS_FAILED {
-            return Err(RunStatus::Failed);
+        match shared.pass.load(Ordering::SeqCst) {
+            PASS_FAILED => return Err(RunStatus::Failed),
+            PASS_CANCELLED => return Err(RunStatus::Cancelled),
+            _ => {}
         }
         if let Some((index, src)) = lock(&shared.attached).as_ref() {
             // `pass_ended` est posé après `complete` : lu d'abord, il rend `complete` définitif.
@@ -790,7 +801,18 @@ fn wait_index(shared: &Shared, job: &Job) -> Result<Attached, RunStatus> {
                 return Ok((Arc::clone(index), Arc::clone(src)));
             }
             if ended {
-                return Err(RunStatus::Failed);
+                // Annulation vue par l'index (avec ou sans greffon d'ouverture) ou par une
+                // barrière (qui marque la passe avant `pass_ended` : relue ici, une annulation lue
+                // trop tôt plus haut n'est pas prise pour un échec).
+                return Err(
+                    if index.pass_cancelled()
+                        || shared.pass.load(Ordering::SeqCst) == PASS_CANCELLED
+                    {
+                        RunStatus::Cancelled
+                    } else {
+                        RunStatus::Failed
+                    },
+                );
             }
         }
         std::thread::sleep(WAIT_POLL);

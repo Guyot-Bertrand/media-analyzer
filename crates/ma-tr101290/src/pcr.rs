@@ -56,8 +56,9 @@
 //!   voire 2.3b) ne l'interrompent donc pas. Au redémarrage, le débit moyen
 //!   de l'état 2.4 est effacé (pas de valeur périmée) jusqu'à ce que la nouvelle droite ait deux
 //!   PCR. La fenêtre est découpée en
-//!   [`MEAN_BUCKETS`] paniers de `mean_rate_window` / 60 (10 s au plus) ; elle couvre donc les
-//!   59 derniers paniers complets et le panier en cours.
+//!   [`MEAN_BUCKETS`] paniers de `mean_rate_window` / 60 (10 s au plus : une fenêtre de plus
+//!   de 10 min, [`crate::MAX_MEAN_RATE_WINDOW`], vaut 10 min) ; elle couvre donc les 59 derniers
+//!   paniers complets et le panier en cours.
 //!
 //! **Sans base de temps** : 2.3a et 2.4 sont « non évaluables » ; un PID de PCR sans aucun PCR
 //! l'est pour les trois indicateurs (avec une base de temps, 2.3a y donne `tr-pcr-absent`). Si aucun PID de PCR n'a été déclaré, une ligne sans PID
@@ -191,8 +192,9 @@ fn median_rate(rates: &VecDeque<(i64, u64)>) -> Option<(i64, u64)> {
 pub(crate) const MEAN_BUCKETS: usize = 60;
 #[allow(clippy::cast_possible_wrap, reason = "60")]
 const MEAN_BUCKETS_I64: i64 = MEAN_BUCKETS as i64;
-/// Largeur maximale d'un panier : 10 s (fenêtre de 10 min au plus). Borne le nombre de PCR
-/// retenus (6 000 par minute au plus) et donc les sommes, sans dépassement sur 128 bits.
+/// Largeur maximale d'un panier : 10 s (fenêtre de 10 min au plus,
+/// [`crate::MAX_MEAN_RATE_WINDOW`]). Borne le nombre de PCR retenus (6 000 par minute au plus)
+/// et donc les sommes, sans dépassement sur 128 bits.
 const MAX_BUCKET_TICKS: i64 = 270_000_000;
 /// Écart (octets ou ticks) d'un nouveau PCR à l'origine de la droite de la minute au-delà duquel
 /// l'origine est déplacée sur lui. Cela garde petites les coordonnées des PCR d'un flux régulier ;
@@ -1487,6 +1489,30 @@ pub(crate) mod tests {
         let m = SynthMux::new(4_000_000, seconds);
         let p = m.packets();
         (m, p)
+    }
+
+    /// `mean_rate_window` au-delà de `MAX_MEAN_RATE_WINDOW` (10 min) vaut 10 min : paniers de
+    /// 10 s au plus, comme le documente le réglage.
+    #[test]
+    fn mean_rate_window_is_capped_at_ten_minutes() {
+        use crate::config::MAX_MEAN_RATE_WINDOW;
+        use std::time::Duration;
+        assert_eq!(
+            ticks(MAX_MEAN_RATE_WINDOW) / MEAN_BUCKETS_I64,
+            MAX_BUCKET_TICKS
+        );
+        let width = |window: Duration| {
+            PcrChecks::new(&TrConfig {
+                mean_rate_window: window,
+                ..TrConfig::default()
+            })
+            .bucket_width
+        };
+        assert_eq!(width(Duration::from_secs(60)), 27_000_000);
+        assert_eq!(width(MAX_MEAN_RATE_WINDOW), MAX_BUCKET_TICKS);
+        assert_eq!(width(Duration::from_secs(3_600)), MAX_BUCKET_TICKS);
+        assert_eq!(width(Duration::MAX), MAX_BUCKET_TICKS);
+        assert_eq!(width(Duration::ZERO), 1);
     }
 
     #[ma_trace::covers("TS.TR2.PCRREP.01")]

@@ -70,6 +70,61 @@ pub fn nightly_version() -> Option<String> {
         .flatten()
 }
 
+/// Installation du fuzzing (message commun aux deux absences).
+const INSTALL: &str = "rustup toolchain install nightly --profile minimal ; cargo install cargo-fuzz --locked (BUILD.md)";
+
+/// Compilation des cibles sans fuzzing, sur la chaîne courante (stable) : une casse d'API des
+/// crates se voit en CI même sans nightly.
+const CHECK_ARGS: [&str; 5] = [
+    "check",
+    "--manifest-path",
+    "fuzz/Cargo.toml",
+    "--bins",
+    "--locked",
+];
+
+/// Version du nightly si le fuzzing est possible ; sinon la raison (`nightly absent`,
+/// `cargo-fuzz absent`). `cargo_fuzz` n'est sondé que si nightly est présent.
+fn fuzz_status(
+    nightly: Option<String>,
+    cargo_fuzz: impl FnOnce() -> bool,
+) -> Result<String, &'static str> {
+    let version = nightly.ok_or("nightly absent")?;
+    if cargo_fuzz() {
+        Ok(version)
+    } else {
+        Err("cargo-fuzz absent")
+    }
+}
+
+/// `cargo +nightly fuzz --version` réussit.
+fn cargo_fuzz_installed() -> bool {
+    Command::new("cargo")
+        .args(["+nightly", "fuzz", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Version du nightly si nightly et `cargo-fuzz` sont installés ; sinon la raison.
+fn fuzz_available() -> Result<String, &'static str> {
+    fuzz_status(nightly_version(), cargo_fuzz_installed)
+}
+
+/// `cargo check` des cibles (sans nightly) ; faux s'il échoue.
+fn check_targets(root: &Path) -> anyhow::Result<bool> {
+    println!("==> cibles de fuzzing : cargo {}", CHECK_ARGS.join(" "));
+    let status = Command::new("cargo")
+        .args(CHECK_ARGS)
+        .current_dir(root)
+        .status()?;
+    if !status.success() {
+        eprintln!("échec de l'étape : compilation des cibles de fuzzing ({status})");
+    }
+    Ok(status.success())
+}
+
 /// Chiffres d'une session libFuzzer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stats {
@@ -321,15 +376,34 @@ fn run_target(
     Ok(stats)
 }
 
-/// Étape « fuzzing court » de la CI : `SHORT_SECS` par cible si nightly est présent, sinon un
-/// avertissement (D5). Renvoie `false` si une cible plante.
+/// Étape « fuzzing court » de la CI : `SHORT_SECS` par cible si nightly et `cargo-fuzz` sont
+/// présents ; sinon un avertissement (D5) et la seule compilation des cibles ([`CHECK_ARGS`]).
+/// Renvoie `false` si une cible plante ou ne compile pas.
 pub fn short_run(root: &Path) -> anyhow::Result<bool> {
-    if nightly_version().is_none() {
-        eprintln!("avertissement : nightly absent : fuzzing court non exécuté");
-        return Ok(true);
-    }
-    println!("==> fuzzing court ({SHORT_SECS} s par cible, amorces seules)");
-    let ok = run_with(root, SHORT_SECS, None, true)?;
+    short_run_with(
+        fuzz_available(),
+        || check_targets(root),
+        || run_with(root, SHORT_SECS, None, true),
+    )
+}
+
+/// [`short_run`], disponibilité du fuzzing (`available`), compilation seule des cibles (`check`)
+/// et fuzzing court (`fuzz`) injectés : sans fuzzing, seul `check` est lancé, et son résultat est
+/// celui de l'étape.
+fn short_run_with(
+    available: Result<String, &'static str>,
+    check: impl FnOnce() -> anyhow::Result<bool>,
+    fuzz: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    let version = match available {
+        Ok(v) => v,
+        Err(why) => {
+            eprintln!("avertissement : {why} : fuzzing court non exécuté ({INSTALL})");
+            return check();
+        }
+    };
+    println!("==> fuzzing court ({SHORT_SECS} s par cible, amorces seules, cargo {version})");
+    let ok = fuzz()?;
     if !ok {
         eprintln!("échec de l'étape : fuzzing court");
     }
@@ -343,10 +417,9 @@ pub fn run(root: &Path, secs: u64, only: Option<&str>) -> anyhow::Result<bool> {
 
 /// [`run`] ; `fresh` : corpus temporaire réduit aux amorces (voir [`WorkCorpus`]).
 fn run_with(root: &Path, secs: u64, only: Option<&str>, fresh: bool) -> anyhow::Result<bool> {
-    let Some(version) = nightly_version() else {
-        anyhow::bail!(
-            "nightly absent : rustup toolchain install nightly --profile minimal ; cargo install cargo-fuzz --locked (BUILD.md)"
-        );
+    let version = match fuzz_available() {
+        Ok(v) => v,
+        Err(why) => anyhow::bail!("{why} : {INSTALL}"),
     };
     println!("==> fuzz : cargo {version}");
     let targets: Vec<&str> = match only {
@@ -446,6 +519,62 @@ mod tests {
             }
         );
         assert!((s.exec_per_sec() - 950.0).abs() < 1e-9);
+    }
+
+    /// Nightly sans `cargo-fuzz` : fuzzing indisponible (et non « no such command: fuzz »).
+    #[test]
+    fn fuzzing_needs_nightly_and_cargo_fuzz() {
+        let v = || Some("1.97.0-nightly".to_owned());
+        assert_eq!(fuzz_status(v(), || true), Ok("1.97.0-nightly".to_owned()));
+        assert_eq!(fuzz_status(v(), || false), Err("cargo-fuzz absent"));
+        assert_eq!(
+            fuzz_status(None, || panic!("cargo-fuzz non sondé sans nightly")),
+            Err("nightly absent")
+        );
+    }
+
+    /// Sans fuzzing, l'étape compile les cibles et rend le résultat de cette compilation ; le
+    /// fuzzing n'est jamais lancé. Avec le fuzzing, la compilation seule n'est pas lancée.
+    #[test]
+    fn short_run_checks_targets_when_fuzzing_is_unavailable() {
+        use std::cell::Cell;
+        for (check_ok, why) in [(true, "nightly absent"), (false, "cargo-fuzz absent")] {
+            let checked = Cell::new(false);
+            let ok = short_run_with(
+                Err(why),
+                || {
+                    checked.set(true);
+                    Ok(check_ok)
+                },
+                || panic!("fuzzing lancé sans fuzzing disponible"),
+            )
+            .unwrap();
+            assert!(checked.get(), "{why}");
+            assert_eq!(ok, check_ok, "{why}");
+        }
+        for fuzz_ok in [true, false] {
+            let ok = short_run_with(
+                Ok("1.97.0-nightly".to_owned()),
+                || panic!("compilation seule avec le fuzzing disponible"),
+                || Ok(fuzz_ok),
+            )
+            .unwrap();
+            assert_eq!(ok, fuzz_ok);
+        }
+    }
+
+    #[test]
+    fn targets_are_checked_without_fuzzing() {
+        assert_eq!(
+            CHECK_ARGS,
+            [
+                "check",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+                "--bins",
+                "--locked"
+            ]
+        );
     }
 
     #[test]

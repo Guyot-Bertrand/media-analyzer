@@ -15,6 +15,12 @@ pub enum TeiPolicy {
     Ignore,
 }
 
+/// Plus grande fenêtre effective de la mesure du débit moyen (`TrConfig::mean_rate_window`) :
+/// 60 paniers de 10 s. Le panier est borné pour borner le nombre de PCR retenus (un par 10 ms,
+/// 6 000 par minute au plus) et donc les sommes exactes de la droite, sans dépassement sur
+/// 128 bits.
+pub const MAX_MEAN_RATE_WINDOW: Duration = Duration::from_secs(600);
+
 /// Réglages d'une analyse. `enabled` suit l'ordre de [`Indicator::ALL`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrConfig {
@@ -34,7 +40,10 @@ pub struct TrConfig {
     /// 2.5 : intervalle maximal entre deux PTS.
     pub pts_interval: Duration,
     pub tei: TeiPolicy,
-    /// Fenêtre de la mesure informative du débit moyen (2.4).
+    /// Fenêtre de la mesure informative du débit moyen (2.4), découpée en 60 paniers. Plafonnée
+    /// à [`MAX_MEAN_RATE_WINDOW`] (10 min, paniers de 10 s) : une valeur plus grande vaut 10 min,
+    /// sans erreur ni message. Une fenêtre de moins de 60 ticks de 27 MHz vaut 60 ticks (paniers
+    /// d'un tick au moins).
     pub mean_rate_window: Duration,
 }
 

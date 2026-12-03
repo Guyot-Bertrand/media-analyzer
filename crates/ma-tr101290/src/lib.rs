@@ -40,7 +40,7 @@ pub mod testmux;
 
 pub use analyzer::{TrAnalyzer, TrOutput};
 pub use bitrate::{BitrateMeter, BitrateObserver};
-pub use config::{TeiPolicy, TrConfig};
+pub use config::{MAX_MEAN_RATE_WINDOW, TeiPolicy, TrConfig};
 pub use messages::MESSAGES;
 pub use observer::{MAX_PENDING_OCCURRENCES, TrObserver, TrObserverStats};
 pub use pcr::{

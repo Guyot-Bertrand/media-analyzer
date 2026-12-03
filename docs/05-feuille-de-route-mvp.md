@@ -48,7 +48,7 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
 - **M5** (API du Navigator) :
   - `FrameError::Io` typé (`Truncated`, `Modified`) au lieu d'un texte, pour que l'interface distingue un fichier tronqué d'un fichier remplacé ;
   - `TsAuSource` d'une autre vidéo du même fichier (`other_video`) qui partage le cache de blocs et l'identité du fichier contrôlée, au lieu de `for_video` avec un cache fourni par l'appelant.
-- **Outillage** : les cibles de fuzzing (`fuzz/`, hors workspace) ne sont compilées que si nightly est installé ; une casse d'API ne se voit pas en CI stable.
+- ~~**Outillage** : les cibles de fuzzing (`fuzz/`, hors workspace) ne sont compilées que si nightly est installé ; une casse d'API ne se voit pas en CI stable.~~ Traité (branche `fix/dette-mineure`) : sans nightly ou sans `cargo-fuzz`, l'étape de fuzzing de `cargo xtask ci` compile les cibles sur la stable (`cargo check --manifest-path fuzz/Cargo.toml --bins --locked`) et échoue si elles ne compilent pas (`BUILD.md`).
 
 ## Reports de M3
 
@@ -62,18 +62,26 @@ Décidés pendant l'exécution de M3 (`09-mesures-m3.md` §6 à §8) :
 - **M5** : `messages_at` sans filtre (OFFSET) à 65–86 ms pour la page du milieu à 5 M de messages (remesuré à 78–90 ms à la revue finale), sous 100 ms mais sans marge, contre 0,11 ms en M2b (09 §3.4). Piste : pagination par rang (`seq`) au lieu de l'OFFSET.
 - **M5/M6** (T2) : les groupes et compteurs du rapport sont sommés sur toutes les analyses présentes en base ; à restreindre aux analyses courantes.
 - **M5** (T6) : l'indexeur saute les créneaux à octet de synchro faux ; une image peut être perdue (une sur `tr_sync`).
-- **M5** (T9) : une même (PID, tranche) peut arriver deux fois ; `INSERT OR REPLACE` garde la seconde et perd une demi-tranche d'information PCR.
-- **M5** (T9) : `mean_rate_window` est plafonné à 10 min sans le dire ; à refuser ou signaler au réglage.
+- ~~**M5** (T9) : une même (PID, tranche) peut arriver deux fois ; `INSERT OR REPLACE` garde la seconde et perd une demi-tranche d'information PCR.~~ Traité (branche `fix/dette-mineure`) : la tranche reçue deux fois se fusionne (écarts extrêmes des deux, PCR additionnés, débit moyen le plus récent).
+- ~~**M5** (T9) : `mean_rate_window` est plafonné à 10 min sans le dire ; à refuser ou signaler au réglage.~~ Traité (branche `fix/dette-mineure`) : plafond documenté sur le réglage (`MAX_MEAN_RATE_WINDOW`, une valeur plus grande vaut 10 min) ; `TrConfig` n'a pas de validation où le refuser. L'interface (M6) pourra borner la saisie à cette valeur.
 - **M6** (T10, C25) : un PID hors programme est rangé sous le premier programme de la PAT ; à confirmer à l'interface.
-- **M5** (T10) : sur un MPTS, le sous-ensemble de messages gardé par la sourdine dépend de l'ordre d'un `HashMap` (non déterministe d'une exécution à l'autre ; totaux exacts).
+- **M5** (T10) : sur un MPTS, le sous-ensemble de messages gardé par la sourdine peut varier d'une exécution à l'autre (totaux exacts). Ce n'est plus l'ordre d'un `HashMap` : les occurrences résolues d'un lot sont écrites dans leur ordre d'arrivée (tri par `seq`), les programmes à revoir sont dans un `BTreeSet` et la file des échéances est triée. Reste une dépendance au minutage : pendant une analyse greffée sur l'indexation, une occurrence est résolue (et écrite) au lot où l'image de sa position est publiée, ce qui dépend de l'avancement de l'index. Une réanalyse, faite sur un index complet, n'est pas concernée.
 - **M5** (T12) : `run()` rend l'analyse précédente juste après `analyze` (la nouvelle n'est pas encore en base) ; à documenter dans l'API.
 - **M5** (T12, ordonnanceur) : sur E/S lente, des fils de réanalyse remplacés peuvent s'accumuler ; l'attente de l'index sonde toutes les 2 ms.
-- **M5** (T12) : une indexation annulée sans `discard` laisse la réanalyse en `Failed` et non en `Cancelled`.
+- ~~**M5** (T12) : une indexation annulée sans `discard` laisse la réanalyse en `Failed` et non en `Cancelled`.~~ Traité (branche `fix/dette-mineure`) : la réanalyse qui attend l'index finit `Cancelled` (barrières des greffons d'ouverture, ou `TsIndex::pass_cancelled` sans greffon).
 - **Après le MVP** (T13, Minor B) : un saut de PCR non signalé pendant une image I peut donner un faux 2.3a à côté du 2.3b vrai (09 §6, limites en débit variable).
 - **Après le MVP** (T13) : un trou de 41 à 140 ms sur un PID de PCR hors référence n'est confirmé qu'au PCR suivant (pas de confirmation anticipée) ; en fin de flux VBR avec PCR aberrants, 21 cas sur 495 donnent un faux 2.3a (règle de `finish`, 09 §8.2).
-- **M5** : la série `bitrate_series` (`points`) n'est pas bornée ; la plafonner.
+- ~~**M5** : la série `bitrate_series` (`points`) n'est pas bornée ; la plafonner.~~ Traité (branche `fix/dette-mineure`) : `points` plafonné à `MAX_SERIES_POINTS` (4 096, la largeur d'un écran 4K).
 - **M5** : API publiques sans appelant à revoir : `TsIndex::first_program`, `generations`, `RunReporter::is_detached`, `ArrivalClock::reference_pid` ; `TrConfig::to_text` rend un `Debug` non relisible ; `TrConfig::enabled` (`[bool; 13]`) est public et indexé par rang.
-- **Dette interne de M3** : les constats mineurs des revues de tâches non repris ici sont dans l'historique git des revues de la branche `mvp/m3-tr101290-debits` (commits `fix:` et leurs messages).
+
+## Dette restante (hors jalons)
+
+Points connus rattachés à aucun jalon, non traités par le lot de la branche `fix/dette-mineure` (2026-12-03) :
+
+- **PAT en plusieurs sections** : une PAT dont une section manque n'est jamais complète, et rien ne le signale (`ma-ts/src/structure.rs`, `PatParts::add` et son appel dans `apply`).
+- **`ma_ts::probe` et `NotFound`** : `HeadError::NotFound` ne porte pas l'`io::Error`, le message du système est perdu à la conversion (`ma-ts/src/scan.rs`, `From<HeadError> for OpenError`).
+- **Événements du `Navigator` non bornés** : `DecodeEvent::CorruptAu` est empilé sans limite si personne ne lit les événements (`ma-decode/src/navigator.rs`, champ `events` et `record_corrupt`).
+- **Constats mineurs des revues de M3** : ceux qui n'ont été repris ni dans les commits de la branche `mvp/m3-tr101290-debits` ni dans ces listes n'étaient consignés que dans le registre de suivi (*ledger*) de l'exécution de M3, non versionné, qui n'existe plus. Ils sont perdus ; une relecture de M3 pourrait en retrouver une partie.
 
 ## Reports de M2b vers M5
 

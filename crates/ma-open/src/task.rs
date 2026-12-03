@@ -23,7 +23,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ma_core::{Alignment, AuSource, Progress};
-use ma_store::{Store, StoreError, StoreOptions, Workspace};
+use ma_io::IoError;
+use ma_store::{Store, StoreOptions, Workspace};
 
 use crate::registry::{
     AlignError, FormatKind, Location, MediaFile, OpenError, Registry, Resolver, VideoTrack,
@@ -91,7 +92,7 @@ impl Opener {
             .name("ma-open".into())
             .spawn(move || job.run(loc));
         if let Err(e) = spawned {
-            shared.finish(Err(OpenError::Workspace(StoreError::Io(e))));
+            shared.finish(Err(OpenError::Io(IoError::Os(e))));
         }
         OpenTask {
             shared,
@@ -215,7 +216,7 @@ struct Job {
 
 impl Job {
     fn run(self, loc: Location) {
-        // Un lecteur qui panique ne laisse pas la tâche « en cours » : `Abandoned`, base supprimée.
+        // Un lecteur qui panique ne laisse pas la tâche « en cours » : `Failed`, base supprimée.
         let mut guard = Unwind(Some(Arc::clone(&self.shared)));
         let outcome = self.open(loc);
         guard.0 = None;
@@ -243,13 +244,18 @@ impl Job {
     }
 }
 
-/// Garde du fil `ma-open` : lâchée pendant une panique, termine la tâche en `Abandoned`.
+/// Erreur d'une ouverture interrompue par une panique (identifiant stable, comme
+/// `ma-index-panic` des indexeurs) : un échec, pas un abandon.
+const PANICKED: IoError = IoError::InvalidData("ma-open-panic");
+
+/// Garde du fil `ma-open` : lâchée pendant une panique, termine la tâche en `Failed`
+/// ([`PANICKED`]).
 struct Unwind(Option<Arc<Shared>>);
 
 impl Drop for Unwind {
     fn drop(&mut self) {
         if let Some(shared) = self.0.take() {
-            shared.finish(Err(OpenError::Abandoned));
+            shared.finish(Err(OpenError::Io(PANICKED)));
         }
     }
 }
