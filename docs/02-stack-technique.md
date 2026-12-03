@@ -54,7 +54,7 @@ Application desktop Linux, open source, pour un usage personnel et celui de quel
 │  ├─ données : ma-data (CC, DVB subs, Teletext, VPS/WSS, TTML, SCTE-35)        │
 │  ├─ analyses : ma-tr101290 · ma-ptsdts · ma-buffer · ma-pq                    │
 │  ├─ décodage : ma-decode (trait Decoder ; impl. FFmpeg ; V3 : instrumentés)   │
-│  ├─ socle : ma-core (types, rapport) · ma-bits · ma-io · ma-store · ma-open     │
+│  ├─ socle : ma-core (types, rapport) · ma-bits · ma-io · ma-store · ma-open   │
 └───────────────────────────────────────────────────────────────────────────────┘
        ▼ bibliothèques natives : FFmpeg (libavcodec, libavutil, libswscale), libvmaf, SQLite
 ```
@@ -105,7 +105,7 @@ Rust stable (édition 2024), Tauri 2.x, Node LTS, React 18+, TypeScript strict, 
 - Les jobs calculatoires tournent sur `rayon` ; le dialogue avec l'interface passe par des canaux. Aucune opération longue ne s'exécute dans le thread de l'interface.
 - Les événements vers l'interface sont **regroupés et limités en fréquence** (par exemple 10 Hz) pour ne pas saturer la WebView.
 
-### 3.6 Rapport et persistance
+### 3.6 Rapport et réglages
 - Les messages du rapport (type, famille, sous-famille, index, position, description, identifiant de règle) sont stockés en **SQLite** (base de travail du fichier courant, voir §3.1), car ils peuvent se compter en millions sur un gros TS. L'interface les interroge par pages, avec filtres et tri.
 - La mise en sourdine après N occurrences et l'export texte/CSV se font côté moteur.
 - Les réglages sont un fichier **TOML** dans `~/.config/media-analyzer/`.
@@ -201,7 +201,7 @@ Ordre des étapes : formatage → clippy → `cargo deny` → tests Rust et couv
   - **décodage matériel VA-API** (Intel Quick Sync via FFmpeg) utilisé quand il est disponible, avec **repli automatique en logiciel**. Il sert uniquement à l'affichage ; les analyses ne dépendent jamais du décodeur matériel ;
   - shaders WebGL2 simples. Le repli « rendu côté Rust » du §8 doit rester une option toujours disponible, activable dans les réglages ;
   - le spike est mesuré **sur le NUC**.
-- **Usage** : en local sur le poste. Les fichiers sont **locaux ou sur un serveur de fichiers** (NFS/SMB). Les lectures positionnelles (§3.1) utilisent une lecture anticipée plus large pour les fichiers distants, et l'index persistant évite de relire un gros fichier distant à chaque ouverture.
+- **Usage** : en local sur le poste. Les fichiers sont **locaux ou sur un serveur de fichiers** (NFS/SMB). Les lectures positionnelles (§3.1) utilisent une lecture anticipée plus large pour les fichiers distants. L'index n'est pas persistant (base de travail temporaire, §3.1) : un gros fichier distant est réindexé à chaque ouverture, sa navigation étant possible dès les premières images indexées.
 
 ### 6.2 Distribution et licences
 - Paquets **AppImage** (FFmpeg épinglé embarqué, utilisable aussi sur Fedora) et **.deb** via le bundler Tauri ; **.rpm** possible par le même bundler. Flatpak éventuellement plus tard.
