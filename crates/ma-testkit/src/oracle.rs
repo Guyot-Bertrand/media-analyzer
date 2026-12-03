@@ -736,12 +736,39 @@ fn private_corpus_in(dir: Option<&Path>) -> Vec<PathBuf> {
     files
 }
 
+/// Corpus privé du dossier `env` (`$MA_CORPUS_PRIVATE`, s'il est défini) ou du dossier par
+/// défaut. Un dossier donné explicitement doit être lisible et contenir au moins un `.ts` : sinon
+/// panique qui cite le chemin (une variable mal réglée ne passe jamais pour un corpus absent).
+fn private_corpus_from(env: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(dir) = env {
+        if let Err(e) = std::fs::read_dir(dir) {
+            panic!(
+                "MA_CORPUS_PRIVATE={} : dossier illisible ({e})",
+                dir.display()
+            );
+        }
+        let files = private_corpus_in(Some(dir));
+        assert!(
+            !files.is_empty(),
+            "MA_CORPUS_PRIVATE={} : aucun fichier .ts",
+            dir.display()
+        );
+        return files;
+    }
+    private_corpus_in(None)
+}
+
 /// Fichiers `*.ts` du corpus privé : `$MA_CORPUS_PRIVATE`, sinon `<dépôt>/corpus/private`.
-/// Liste vide ⇒ affiche `corpus privé absent : test non exécuté` (le test doit alors s'arrêter).
+/// Sans la variable, liste vide ⇒ affiche `corpus privé absent : test non exécuté` (le test doit
+/// alors s'arrêter).
+///
+/// # Panics
+/// `MA_CORPUS_PRIVATE` défini (non vide) mais illisible ou sans fichier `.ts` : le chemin est
+/// cité.
 #[must_use]
 pub fn private_corpus() -> Vec<PathBuf> {
     let env = std::env::var_os("MA_CORPUS_PRIVATE").filter(|d| !d.is_empty());
-    let files = private_corpus_in(env.as_deref().map(Path::new));
+    let files = private_corpus_from(env.as_deref().map(Path::new));
     if files.is_empty() {
         eprintln!("corpus privé absent : test non exécuté");
     }
@@ -1015,6 +1042,36 @@ mod tests {
             private_corpus_in(Some(Path::new("/nonexistent-private"))),
             Vec::<PathBuf>::new()
         );
+    }
+
+    /// `MA_CORPUS_PRIVATE` défini mais inutilisable : panique qui cite le chemin, jamais un
+    /// corpus « absent » silencieux.
+    #[test]
+    #[should_panic(expected = "/nonexistent-private")]
+    fn private_corpus_env_unreadable_dir_panics() {
+        let _ = private_corpus_from(Some(Path::new("/nonexistent-private")));
+    }
+
+    #[test]
+    fn private_corpus_env_dir_without_ts_panics() {
+        let dir = std::env::temp_dir().join(format!("ma-oracle-no-ts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        let r = std::panic::catch_unwind(|| private_corpus_from(Some(&dir)));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let msg = r.unwrap_err();
+        let msg = msg.downcast_ref::<String>().unwrap();
+        assert!(msg.contains(&*dir.to_string_lossy()), "{msg}");
+    }
+
+    #[test]
+    fn private_corpus_env_dir_with_ts_is_listed() {
+        let dir = std::env::temp_dir().join(format!("ma-oracle-ts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.ts"), b"x").unwrap();
+        let found = private_corpus_from(Some(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, vec![dir.join("a.ts")]);
     }
 
     #[test]
