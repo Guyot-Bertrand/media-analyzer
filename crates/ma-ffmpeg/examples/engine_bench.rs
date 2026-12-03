@@ -67,6 +67,8 @@ use ma_ts::TsAuSource;
 const SEED: u64 = 0x4D41_5F42_454E_4348;
 const JUMPS: usize = 100;
 const STEPS: u32 = 200;
+/// Attente maximale de la fin de l'indexation par le registre (`--analysis`).
+const INDEX_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy)]
 enum View {
@@ -422,9 +424,17 @@ fn open_registry(
         .get(0, Viewport::fit(full, Size { w: 320, h: 180 }))
         .map_err(|e| format!("image 0 : {e}"))?;
     let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    // `MediaFile` n'expose pas l'échec de l'indexation : attente bornée.
+    let deadline = Instant::now() + INDEX_TIMEOUT;
     while !media.progress().complete {
         if media.transport().is_none() {
             return Err("pas d'analyse de transport".into());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "indexation non terminée après {} s (échec de l'indexation ?)",
+                INDEX_TIMEOUT.as_secs()
+            ));
         }
         std::thread::sleep(Duration::from_millis(1));
     }

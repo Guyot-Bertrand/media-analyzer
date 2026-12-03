@@ -56,6 +56,7 @@ Décidés pendant l'exécution de M3 (`09-mesures-m3.md` §6 à §8) :
 
 - **M5/M6** : contrôles et débits lancés **à la demande** (règle des 10 % : +98 % et +43 % sur l'indexation de `uhd_big`, 09 §1). L'interface doit proposer ou lancer l'analyse après l'indexation. Revenir au lancement avec l'indexation demande de profiler et réduire le coût par paquet (09 §7).
 - **M5** : pendant une réanalyse, des requêtes d'index enchaînées sans pause ralentissent la réanalyse de `mpts_long` d'un facteur 6,6 (connexion « requêtes » partagée, hypothèse, 09 §3.2). Piste : une connexion propre aux analyses.
+- **M5/M6** : navigation dégradée en logiciel pendant une analyse (D8 non atteint, 09 §2), à reprendre : priorité ou nombre de fils de la réanalyse en décodage logiciel ; à remesurer en e2e (PERF.JOB.01, M6).
 - **M5/M6** : clés d'état périmées (PID passé dans un autre programme) gardées en base, à filtrer par l'interface ; 1.1 et 1.2 sans PID (09 §8.5).
 - **Après le MVP** : limites en débit variable acceptées. Un `discontinuity_indicator` pendant une rafale, ou une fin de flux dense, peut donner un faux 2.3a. Piste : prendre la preuve d'un autre PID de PCR (09 §6).
 - **Revue finale de M3** : `messages_at` sans filtre (OFFSET) à 65–86 ms pour la page du milieu à 5 M de messages, contre 0,11 ms en M2b (09 §3.4).
