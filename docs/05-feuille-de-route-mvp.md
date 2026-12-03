@@ -45,7 +45,7 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
 - ~~**M2b** : base de travail SQLite temporaire (spec M2b) pour borner la mémoire de l'index, qui croît avec la durée et le nombre de programmes (entrées d'images et PCR de tous les programmes, environ 320 Mo par 24 h pour un SPTS à 25 i/s ; 07 §6.5).~~ Traité : table d'images de 13 à 14 octets par image en mémoire, détail et PCR en base (`08-mesures-m2b.md` §4).
 - ~~**M2b** : ouvrir les fichiers hors du fil d'interface, avec un indicateur d'attente : un `open()` sur NFS peut bloquer environ 100 s (période de grâce d'un serveur qui redémarre) et ne s'interrompt pas (07 §6.5, §7).~~ Traité : ouverture asynchrone et abandonnable de `ma-open` (`OpenTask`), l'indicateur d'attente restant à l'interface (`08-mesures-m2b.md` §7).
 - **M3 et M6** : afficher le PTS du flux (`AuInfo::pts_raw`), jamais `FrameEntry::pts`, qui est le PTS de l'index, unique et décalé après une discontinuité (R20). M3 traité (2.5, `last_pts` brut) ; reste M6.
-- **M5** (API du Navigator) :
+- **M5** (API du Navigator et du `FrameService`) :
   - `FrameError::Io` typé (`Truncated`, `Modified`) au lieu d'un texte, pour que l'interface distingue un fichier tronqué d'un fichier remplacé ;
   - `TsAuSource` d'une autre vidéo du même fichier (`other_video`) qui partage le cache de blocs et l'identité du fichier contrôlée, au lieu de `for_video` avec un cache fourni par l'appelant ;
   - (M1 T4) taille d'image du `Navigator` figée à la 1re image décodée (`ma-decode/src/navigator.rs`, `self.size.get_or_insert` dans `run`) : après un changement de résolution en cours de flux, les viewports sont bornés contre l'ancienne taille. Piste : taille par séquence (index ou SPS, M4) ;
