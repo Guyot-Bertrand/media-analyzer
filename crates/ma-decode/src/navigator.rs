@@ -733,7 +733,8 @@ impl Navigator {
     }
 
     /// AU `decode_idx` corrompue : événement [`DecodeEvent::CorruptAu`] et erreur notée dans la
-    /// session (rendue si l'image de cette AU est demandée), puis le décodage continue.
+    /// session (rendue si l'image de cette AU est demandée et ne sort pas du décodeur ; si elle
+    /// sort, elle est rendue avec son drapeau `corrupt`, sans erreur), puis le décodage continue.
     fn record_corrupt(&mut self, s: &mut Session, decode_idx: u32, e: DecodeError) {
         self.events.push(DecodeEvent::CorruptAu {
             decode_idx,
