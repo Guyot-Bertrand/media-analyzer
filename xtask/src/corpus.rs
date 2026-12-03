@@ -31,7 +31,6 @@ struct Manifest {
 
 /// Description d'un fichier du corpus (voir `corpus/manifest.toml`).
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)] // champs de description : lus par les tests de ma-testkit, pas par le générateur
 pub struct Entry {
     pub name: String,
     pub file: String,
@@ -42,6 +41,9 @@ pub struct Entry {
     pub frames: u32,
     pub gop: u32,
     pub bframes: u32,
+    /// Largeur du code incrusté (16 bits, fixée par `code_filter`) : lue seulement par les
+    /// tests du générateur ; `ma-testkit` lit le manifeste avec sa propre structure.
+    #[allow(dead_code)]
     pub code_bits: u32,
     pub code_modulo: u32,
     pub features: Vec<String>,
@@ -116,7 +118,12 @@ pub fn corpus_dir(out: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(home).join("media-analyzer-corpus/generated"))
 }
 
-/// Filtre `ffmpeg` incrustant le numéro `n mod modulo` sur 16 bits dans la bande du haut.
+/// Filtre `ffmpeg` incrustant le numéro `n mod modulo` sur 16 bits dans la bande du haut
+/// (`h / 24` lignes de luma, 16 blocs de `w / 16` colonnes).
+///
+/// Les chromas sont neutralisées (128) sur `lt(Y,{bh})` : en 4:2:0, `Y` y compte des lignes de
+/// chroma, la bande neutre couvre donc `2 × bh` lignes de luma, le double de la bande codée. Sans
+/// effet sur la lecture du code (luma seule) ; laissé tel quel pour ne pas changer le corpus.
 fn code_filter(w: u32, h: u32, modulo: u32, pix_fmt: &str) -> String {
     let bw = w / 16;
     let bh = h / 24;
@@ -128,9 +135,20 @@ cb='if(lt(Y,{bh}),128,cb(X,Y))':cr='if(lt(Y,{bh}),128,cr(X,Y))',format={pix_fmt}
     )
 }
 
+/// Format de pixels d'une entrée : 10 bits pour les profils « … 10 », 8 bits sinon. Le même
+/// format sert au filtre d'incrustation (`encode`) et à l'encodeur (`encoder_args`).
+fn pix_fmt(entry: &Entry) -> &'static str {
+    if entry.profile.ends_with("10") {
+        "yuv420p10le"
+    } else {
+        "yuv420p"
+    }
+}
+
 /// Arguments d'encodage (codec, profil, structure de GOP) d'une entrée.
 fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
     let open = u8::from(entry.has("open_gop"));
+    let pix_fmt = pix_fmt(entry);
     let (gop, bframes) = (entry.gop, entry.bframes);
     let strs = |v: &[&str]| v.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
     let mut args = match (entry.codec.as_str(), entry.profile.as_str()) {
@@ -142,7 +160,7 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
             "-profile:v",
             "high",
             "-pix_fmt",
-            "yuv420p",
+            pix_fmt,
         ]),
         ("h264", "High 10") => strs(&[
             "-c:v",
@@ -152,7 +170,7 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
             "-profile:v",
             "high10",
             "-pix_fmt",
-            "yuv420p10le",
+            pix_fmt,
         ]),
         ("hevc", "Main 10") => strs(&[
             "-c:v",
@@ -160,7 +178,7 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
             "-preset",
             "ultrafast",
             "-pix_fmt",
-            "yuv420p10le",
+            pix_fmt,
         ]),
         ("mpeg2video", "Main") => {
             let mut args = strs(&[
@@ -171,7 +189,7 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
                 "-level:v",
                 "main",
                 "-pix_fmt",
-                "yuv420p",
+                pix_fmt,
             ]);
             args.extend(strs(&[
                 // GOP fermé : l'encodeur MPEG-2 produit des GOP de (bframes + 1) × k + 1 images
@@ -265,13 +283,8 @@ fn encode(e: &Entry, dest: &Path) -> anyhow::Result<()> {
     if crop_top {
         h += CROP_TOP_ROWS;
     }
-    let pix_fmt = if e.profile.ends_with("10") || e.profile == "High 10" {
-        "yuv420p10le"
-    } else {
-        "yuv420p"
-    };
     let src = format!("testsrc2=size={w}x{h}:rate={}", e.fps);
-    let filter = code_filter(w, h, e.code_modulo, pix_fmt);
+    let filter = code_filter(w, h, e.code_modulo, pix_fmt(e));
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-v",
@@ -311,7 +324,8 @@ fn encode(e: &Entry, dest: &Path) -> anyhow::Result<()> {
 /// Tampon VBV de `ts_cbr25` (une demi-seconde au débit de l'ES).
 const CBR_BUFSIZE: &str = "12M";
 
-/// Verbose mais explicite : lecture ffprobe d'une valeur de flux.
+/// Sortie brute de `ffprobe` (CSV sans nom de champ) : `entries` du 1er flux vidéo, options
+/// `extra` en plus ; erreur si `ffprobe` échoue.
 fn probe_raw(path: &Path, entries: &str, extra: &[&str]) -> anyhow::Result<String> {
     let out = Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", "v:0"])
