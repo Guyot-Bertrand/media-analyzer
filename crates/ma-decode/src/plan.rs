@@ -15,8 +15,9 @@ pub enum NotDecodable {
     OutOfRange,
 }
 
-/// Dernier RAP d'index de décodage au plus égal à `from` (recherche arrière linéaire, bornée par
-/// le GOP : elle s'arrête au premier RAP rencontré).
+/// Dernier RAP d'index de décodage au plus égal à `from` (recherche arrière linéaire : elle
+/// s'arrête au premier RAP rencontré, donc au plus un GOP en arrière ; sans RAP avant `from`,
+/// elle parcourt tout jusqu'à l'entrée 0).
 fn rap_at_or_before(src: &dyn AuSource, from: u32) -> Option<FrameEntry> {
     (0..=from)
         .rev()
@@ -31,6 +32,12 @@ fn rap_at_or_before(src: &dyn AuSource, from: u32) -> Option<FrameEntry> {
 /// d'un `Recovery { pres_span }`, on part du RAP précédent. Exception : une cible `Skippable` dont le
 /// RAP le plus proche est un `Bla` (lien rompu) n'est pas décodable : le RAP précédent a été
 /// remplacé par un raccordement.
+///
+/// # Errors
+/// `OutOfRange` si `decode_idx` n'est pas dans la source ; `BeforeFirstRap` si aucun RAP ne
+/// précède la cible ; `LeadingOfFirstRap` si la cible a besoin d'un RAP antérieur au premier
+/// (image `Skippable` ou en reprise du premier RAP) ; `BrokenLink` pour une image `Skippable`
+/// d'un `Bla`.
 pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodable> {
     let target = src.entry(decode_idx).ok_or(NotDecodable::OutOfRange)?;
     let mut from = decode_idx;

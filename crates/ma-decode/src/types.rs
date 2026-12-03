@@ -2,6 +2,8 @@
 
 use crate::blocks::BlockTree;
 
+/// Rectangle en pixels de l'image d'affichage : origine (`x`, `y`) en haut à gauche, largeur `w`
+/// et hauteur `h`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rect {
     pub x: u32,
@@ -10,6 +12,7 @@ pub struct Rect {
     pub h: u32,
 }
 
+/// Dimensions en pixels (largeur `w`, hauteur `h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Size {
     pub w: u32,
@@ -19,6 +22,7 @@ pub struct Size {
 /// Viewport invalide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ViewportError {
+    /// Région sans intersection avec l'image, ou sortie de largeur ou de hauteur nulle.
     #[error("viewport vide")]
     Empty,
 }
@@ -26,7 +30,9 @@ pub enum ViewportError {
 /// Région de l'image source et taille de sortie. Sert de clé de cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Viewport {
+    /// Partie de l'image source à rendre, en pixels de l'image d'affichage.
     pub region: Rect,
+    /// Taille de l'image rendue : la région est mise à cette échelle (réduite si plus petite).
     pub out: Size,
 }
 
@@ -65,7 +71,11 @@ impl Viewport {
         Viewport { region, out }
     }
 
-    /// Région affichée à l'échelle 1:1 (zoom ≥ 100 %).
+    /// Région affichée à l'échelle 1:1 (zoom ≥ 100 %) : la sortie a la taille de la région.
+    ///
+    /// `_frame` n'est pas lu : la région n'est pas bornée ici mais par [`Viewport::normalized`],
+    /// que le décodeur applique avec la taille réelle de l'image. Le paramètre garde la signature
+    /// du contrat de M1 (symétrique de [`Viewport::fit`]).
     #[must_use]
     pub fn region_1to1(_frame: Size, region: Rect) -> Viewport {
         Viewport {
@@ -273,6 +283,17 @@ mod tests {
         let v = Viewport::region_1to1(frame, region);
         assert_eq!(v.out, Size { w: 200, h: 100 });
         assert!(!v.is_reduced());
+        // Une réduction sur un seul axe suffit.
+        let narrower = Viewport {
+            region,
+            out: Size { w: 199, h: 100 },
+        };
+        let shorter = Viewport {
+            region,
+            out: Size { w: 200, h: 99 },
+        };
+        assert!(narrower.is_reduced());
+        assert!(shorter.is_reduced());
     }
 
     #[test]

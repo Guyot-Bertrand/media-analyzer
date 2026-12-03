@@ -732,13 +732,8 @@ impl Navigator {
             .saturating_add(self.decoder.latency())
     }
 
-    /// AU `decode_idx` corrompue : événement [`DecodeEvent::CorruptAu`], puis le décodage
-    /// continue.
-    ///
-    /// Une erreur rendue par `receive` est différée : elle porte sur une AU déjà envoyée, au plus
-    /// `latency` AU plus tôt avec les threads d'images, sans que le décodeur dise laquelle. On
-    /// l'impute à la dernière AU envoyée (la plus plausible : c'est celle dont l'envoi a déclenché
-    /// le décodage en échec quand la latence est nulle), ou au RAP de départ si rien n'a été envoyé.
+    /// AU `decode_idx` corrompue : événement [`DecodeEvent::CorruptAu`] et erreur notée dans la
+    /// session (rendue si l'image de cette AU est demandée), puis le décodage continue.
     fn record_corrupt(&mut self, s: &mut Session, decode_idx: u32, e: DecodeError) {
         self.events.push(DecodeEvent::CorruptAu {
             decode_idx,
@@ -812,7 +807,11 @@ impl Navigator {
                         receive_errors = 0;
                         r
                     }
-                    // Erreur différée (threads d'images) : tolérée comme celle de `send`.
+                    // Erreur différée (threads d'images) : tolérée comme celle de `send`. Elle porte
+                    // sur une AU déjà envoyée, au plus `latency` AU plus tôt, sans que le décodeur
+                    // dise laquelle. On l'impute à la dernière AU envoyée (la plus plausible : celle
+                    // dont l'envoi a déclenché le décodage en échec quand la latence est nulle), ou
+                    // au RAP de départ si rien n'a été envoyé.
                     Err(e)
                         if e.kind == DecodeErrorKind::InvalidData
                             && receive_errors < MAX_RECEIVE_ERRORS =>
