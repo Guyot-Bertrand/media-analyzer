@@ -14,7 +14,8 @@ pub struct TsUnwrapper {
 
 impl TsUnwrapper {
     /// `bits` vaut 33 pour PTS/DTS et pour la base PCR. Il est ramené dans `1..=62` : le module
-    /// `2^bits` et les écarts calculés (jusqu'à ±2^bits) tiennent alors dans un `i64`.
+    /// `2^bits` doit rester un `i64` positif (`1i64 << 63` est négatif), pour le masque
+    /// `modulus - 1` et la demi-période `modulus / 2`.
     #[must_use]
     pub fn new(bits: u32) -> Self {
         Self {
@@ -24,11 +25,11 @@ impl TsUnwrapper {
     }
 
     /// Renvoie `raw + k·2^bits`, avec `k` tel que l'écart au dernier résultat soit minimal. Le
-    /// premier appel renvoie `raw` tel quel.
+    /// premier appel renvoie `raw` réduit (voir ci-dessous), sans autre changement.
     ///
     /// `raw` est d'abord réduit modulo `2^bits` (bits de poids fort ignorés, comme ceux d'un
-    /// champ lu sur plus de bits que le compteur ; une valeur au-delà de `i64::MAX` est d'abord
-    /// ramenée à `i64::MAX`).
+    /// champ lu sur plus de bits que le compteur). Une valeur au-delà de `i64::MAX` est ramenée à
+    /// `i64::MAX` avant le masque : elle donne donc `2^bits − 1`.
     #[allow(
         clippy::should_implement_trait,
         reason = "interface du plan : méthode d'instance"
