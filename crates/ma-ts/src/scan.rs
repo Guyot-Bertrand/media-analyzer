@@ -237,11 +237,14 @@ impl<'s> PacketScanner<'s> {
         } else if follows && self.byte(self.pos + period as u64) != Some(SYNC_BYTE) {
             // Candidat suspect : le paquet suivant n'est pas à la période. Une vraie suite de
             // synchros qui commence avant lui prouve qu'il est faux (0x47 parasite) ; sinon
-            // c'est le dernier paquet avant une zone parasite.
+            // c'est le dernier paquet avant une zone parasite. Une reprise sans synchro réelle à
+            // la période (la fin des données tombe avant) ne prouve rien : un 0x47 dans la fin
+            // du dernier paquet ne le fait pas perdre.
             let lost = self.pos;
+            let limit = self.limit;
             resumed = self
                 .find_sync(lost + 1)?
-                .filter(|&q| q < lost + period as u64);
+                .filter(|&q| q < lost + period as u64 && q + (period as u64) < limit);
             self.ensure(lost, tail)?;
         }
         if let Some(resumed) = resumed {
@@ -571,6 +574,28 @@ mod tests {
         assert_eq!(got.len(), 3);
         assert_eq!(sink.messages.len(), 1);
         assert_eq!(sink.messages[0].params, vec![("skipped", Param::UInt(500))]);
+    }
+
+    /// Fragment final sans 0x47 après un dernier paquet qui porte un 0x47 dans sa charge : le
+    /// 0x47 n'a aucune synchro à la période après lui (fin des données), il ne prouve pas que
+    /// le paquet est faux.
+    #[test]
+    fn sync_byte_near_the_end_of_the_last_packet_is_not_a_resync() {
+        let mut data = stream(5);
+        data[4 * 188 + 180] = SYNC_BYTE;
+        data.extend([0x00u8; 50]);
+        let mut sink = VecSink::default();
+        let got = scan_all(
+            &MemSource::new(data),
+            PacketFormat::Ts188,
+            0,
+            None,
+            &mut sink,
+        );
+        assert_eq!(got.len(), 5, "dernier paquet perdu");
+        let msgs: Vec<_> = sink.messages.iter().map(|m| (m.id, m.offset)).collect();
+        assert_eq!(msgs, vec![(RESYNC.id, Some(5 * 188))]);
+        assert_eq!(sink.messages[0].params, vec![("skipped", Param::UInt(50))]);
     }
 
     #[test]
