@@ -2027,8 +2027,11 @@ mod tests {
         // et l'image 8 reste dans le décodeur. L'image 12 exige l'AU 9, jamais envoyée : la session
         // vidée n'est pas réutilisable, la demande repart de l'IDR 9.
         let src = hierarchical(3);
+        // Décodeur vidé qui réclame encore des données (`NeedInput` au lieu de `Drained`) : sans
+        // garde, le navigateur lui enverrait une AU après `send_eof`.
         let factory = FakeFactory {
             latency: 0,
+            need_input_after_eof: true,
             ..FakeFactory::new(&src)
         };
         let cfg = NavConfig {
@@ -2050,9 +2053,9 @@ mod tests {
             get(&mut nav, p);
         }
         // Une AU envoyée après `send_eof` ferait échouer le faux décodeur (erreur interne) : le
-        // navigateur changerait alors de décodeur en le signalant. Le faux décodeur vidé rendant
-        // `Drained` (comme FFmpeg), `run` ne l'atteint pas même si `attempt` reprenait la session
-        // vidée : ces assertions gardent le résultat, pas chacune des deux gardes.
+        // navigateur changerait alors de décodeur en le signalant. Deux gardes redondantes
+        // l'empêchent (session vidée non reprise par `attempt`, aucun envoi après `send_eof` dans
+        // `run`) : le test échoue si les deux sont retirées, pas forcément si une seule l'est.
         assert_eq!(nav.take_events(), []);
         assert_eq!(nav.mode(), mode);
     }

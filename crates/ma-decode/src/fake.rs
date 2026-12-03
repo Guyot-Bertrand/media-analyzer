@@ -312,6 +312,9 @@ pub struct FakeFactory {
     /// AU (`decode_idx`) acceptées sans erreur mais dont l'image ne sort jamais, comme une image
     /// qu'un vrai décodeur jette sans le signaler.
     pub silent_drop: HashSet<u32>,
+    /// Après `send_eof`, tampon vide : `receive` rend `NeedInput` au lieu de `Drained` (décodeur
+    /// qui réclame encore des données ; un envoi suivant échoue quand même, `Internal`).
+    pub need_input_after_eof: bool,
     /// Ordre de sortie imposé, comme le POC d'un vrai décodeur : clé de sortie de chaque
     /// `decode_idx` (croissante = sortie plus tôt). `None` : sortie par `pts` croissant.
     pub output_key: Option<Vec<i64>>,
@@ -334,6 +337,7 @@ impl FakeFactory {
             eio_on_next_rap: false,
             hw_fail_on_send: None,
             silent_drop: HashSet::new(),
+            need_input_after_eof: false,
             output_key: None,
         }
     }
@@ -465,6 +469,8 @@ pub struct FakeDecoder {
     fail_on_send: Option<u32>,
     /// Voir [`FakeFactory::silent_drop`].
     silent_drop: HashSet<u32>,
+    /// Voir [`FakeFactory::need_input_after_eof`].
+    need_input_after_eof: bool,
     /// Mode effectif : logiciel dès l'ouverture sans périphérique, sinon connu à la première
     /// image sortie.
     mode: DecodeMode,
@@ -500,6 +506,7 @@ impl FakeDecoder {
             send_dead: false,
             fail_on_send: f.hw_fail_on_send,
             silent_drop: f.silent_drop.clone(),
+            need_input_after_eof: f.need_input_after_eof,
             // Sans périphérique : logiciel dès l'ouverture ; avec : inconnu jusqu'à la 1re image.
             mode: if hw_attached {
                 DecodeMode::Unknown
@@ -668,14 +675,18 @@ impl Decoder for FakeDecoder {
         let delay = (self.reorder + self.latency) as usize;
         let ready = self.buffer.len() > delay || (self.eof && !self.buffer.is_empty());
         if !ready {
-            return Ok(if self.eof {
+            return Ok(if self.eof && !self.need_input_after_eof {
                 Received::Drained
             } else {
                 Received::NeedInput
             });
         }
         let Some((_, p)) = self.buffer.pop_first() else {
-            return Ok(Received::Drained);
+            return Ok(if self.need_input_after_eof {
+                Received::NeedInput
+            } else {
+                Received::Drained
+            });
         };
         let pts = p.pts;
         self.mode = if self.hw {
