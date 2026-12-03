@@ -301,6 +301,45 @@ fn files_without_video_are_no_video() {
     assert_eq!(bases(&ws), 0);
 }
 
+/// Début d'un ES brut jusqu'à sa première tranche (exclue) : jeux de paramètres, AUD, SEI.
+fn parameter_sets_only(es: &[u8], codec: Codec) -> Vec<u8> {
+    let is_slice = |header: u8| match codec {
+        Codec::H264 => matches!(header & 0x1F, 1..=5),
+        _ => (header >> 1) & 0x3F < 32,
+    };
+    let first_slice = (3..es.len())
+        .find(|&i| es[i - 3..i] == [0, 0, 1] && is_slice(es[i]))
+        .expect("tranche");
+    // Le code de début de la tranche (et son `zero_byte`) n'est pas gardé.
+    let mut end = first_slice - 3;
+    while end > 0 && es[end - 1] == 0 {
+        end -= 1;
+    }
+    es[..end].to_vec()
+}
+
+/// ES H.264 ou HEVC fait seulement de jeux de paramètres : détecté comme ES brut, mais sans
+/// aucune image, donc `NoVideo` (et non une entrée sans tranche).
+#[test]
+fn raw_es_with_parameter_sets_only_is_no_video() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let dir = tempfile::tempdir().unwrap();
+    for (name, codec) in [("es_h264", Codec::H264), ("es_hevc", Codec::Hevc)] {
+        let es = std::fs::read(corpus_file(name)).unwrap();
+        let params = parameter_sets_only(&es, codec);
+        assert!(!params.is_empty(), "{name}");
+        let path = dir.path().join(format!("{name}_params"));
+        std::fs::write(&path, &params).unwrap();
+        let f = open(&reg, &path, &ws).unwrap();
+        assert_eq!(f.format(), FormatKind::RawEs(codec), "{name}");
+        let e = f.wait_first_frame().unwrap_err();
+        assert!(matches!(e, OpenError::NoVideo), "{name} : {e:?}");
+        f.close();
+    }
+    assert_eq!(bases(&ws), 0);
+}
+
 #[test]
 fn closed_file_reports_abandoned() {
     let reg = Registry::mvp();

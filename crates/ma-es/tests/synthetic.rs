@@ -518,6 +518,32 @@ fn hevc_params() -> Vec<Vec<u8>> {
     ]
 }
 
+/// Une AU sans aucune tranche (jeux de paramètres, AUD, SEI seuls) n'est pas une image : `finish`
+/// ne la rend pas, ni seule ni après la dernière image.
+#[test]
+fn access_unit_without_slice_is_not_emitted() {
+    let h264_params = vec![aud(), h264_sps(MAIN), h264_pps(0, 0), h264_sei(None)];
+    let (data, _) = es(&h264_params);
+    assert_eq!(run(Codec::H264, &data), Vec::new());
+
+    let (data, _) = es(&hevc_params());
+    assert_eq!(run(Codec::Hevc, &data), Vec::new());
+
+    let (data, _) = mpeg2(&[SH.to_vec(), SEQ_EXT.to_vec(), gop(true, false)]);
+    assert_eq!(run(Codec::Mpeg2, &data), Vec::new());
+
+    // Après une image : les jeux de paramètres de la fin n'ouvrent pas une AU de plus.
+    let mut nals = h264_params.clone();
+    nals.push(h264_slice(IDR));
+    nals.extend([h264_sps(MAIN), h264_pps(0, 0)]);
+    let (data, at) = es(&nals);
+    let spans: Vec<(u64, u64)> = run(Codec::H264, &data)
+        .iter()
+        .map(|a| (a.start, a.end))
+        .collect();
+    assert_eq!(spans, [(0, at[5])]);
+}
+
 #[test]
 fn hevc_bla_is_rap() {
     for t in [16u8, 17, 18] {
@@ -793,7 +819,10 @@ fn mpeg2_broken_link_is_reported() {
     assert_eq!(one(&[picture(1), SLICE.to_vec()]).rap, RapClass::None);
     assert_eq!(one(&[picture(4), SLICE.to_vec()]).picture, PictureType::I);
     assert_eq!(one(&[picture(0), SLICE.to_vec()]).picture, PictureType::P);
-    assert_eq!(one(&[vec![0x00, 0x01]]).picture, PictureType::P);
+    assert_eq!(
+        one(&[vec![0x00, 0x01], SLICE.to_vec()]).picture,
+        PictureType::P
+    );
     // GOP tronqué, extensions tronquée ou inconnue : sans effet.
     let m = one(&[
         vec![0xB8, 0x00],
