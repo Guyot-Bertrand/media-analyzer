@@ -1,4 +1,4 @@
-//! Fuzzing des parseurs TS et ES (`cargo xtask fuzz`).
+//! Fuzzing des parseurs TS et ES et de l'analyseur TR 101 290 (`cargo xtask fuzz`).
 //!
 //! Les cibles `cargo-fuzz` vivent dans `fuzz/` (hors workspace, nightly). La commande prépare un
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 7] = [
+pub const TARGETS: [&str; 9] = [
     "ts_scan",
+    "ts_scan_events",
     "ts_index",
+    "tr_analyzer",
     "es_h264",
     "es_hevc",
     "es_mpeg2",

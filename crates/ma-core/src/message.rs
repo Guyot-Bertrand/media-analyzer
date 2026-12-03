@@ -1,5 +1,7 @@
 //! Messages du moteur : un identifiant Fluent et des paramètres typés, jamais de phrase.
 
+use crate::Cause;
+
 /// Gravité d'un message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Severity {
@@ -15,6 +17,8 @@ pub enum Family {
     Transport,
     Video,
     Decode,
+    /// Contrôles ETSI TR 101 290 (sous-famille : code de l'indicateur).
+    Tr101290,
 }
 
 /// Valeur de paramètre. `Text` ne porte que des noms normatifs ou des chemins, jamais de phrase.
@@ -43,6 +47,14 @@ pub struct Message {
     pub offset: Option<u64>,
     pub pid: Option<u16>,
     pub decode_idx: Option<u32>,
+    /// Numéro du paquet (rang dans le fichier, à partir de 0).
+    pub packet: Option<u64>,
+    /// Programme concerné.
+    pub program: Option<u16>,
+    /// Instant d'arrivée du paquet, en ticks de 27 MHz ([`crate::TICKS_PER_SECOND`]).
+    pub arrival: Option<i64>,
+    /// Occurrence qui a provoqué celle-ci.
+    pub cause: Option<Cause>,
     pub params: Vec<(&'static str, Param)>,
     declared: &'static [&'static str],
 }
@@ -63,6 +75,10 @@ impl Message {
             offset: None,
             pid: None,
             decode_idx: None,
+            packet: None,
+            program: None,
+            arrival: None,
+            cause: None,
             params: Vec::new(),
             declared: def.params,
         }
@@ -99,6 +115,34 @@ impl Message {
         self.decode_idx = Some(decode_idx);
         self
     }
+
+    /// Numéro du paquet (rang dans le fichier).
+    #[must_use]
+    pub fn packet(mut self, n: u64) -> Message {
+        self.packet = Some(n);
+        self
+    }
+
+    /// Programme concerné.
+    #[must_use]
+    pub fn program(mut self, p: u16) -> Message {
+        self.program = Some(p);
+        self
+    }
+
+    /// Instant d'arrivée, en ticks de 27 MHz.
+    #[must_use]
+    pub fn arrival(mut self, t: i64) -> Message {
+        self.arrival = Some(t);
+        self
+    }
+
+    /// Occurrence cause.
+    #[must_use]
+    pub fn cause(mut self, c: Cause) -> Message {
+        self.cause = Some(c);
+        self
+    }
 }
 
 /// Destinataire des messages.
@@ -121,6 +165,7 @@ impl MessageSink for VecSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Indicator;
 
     const DEF: MsgDef = MsgDef {
         id: "ts-cc-gap",
@@ -150,5 +195,28 @@ mod tests {
         let mut sink = VecSink::default();
         sink.push(m.clone());
         assert_eq!(sink.messages, vec![m]);
+    }
+
+    #[test]
+    fn message_builder_keeps_tr_positions() {
+        let plain = Message::new(&DEF, Severity::Error, Family::Tr101290, "1.4");
+        assert_eq!(
+            (plain.packet, plain.program, plain.arrival, plain.cause),
+            (None, None, None, None)
+        );
+        let cause = Cause {
+            indicator: Indicator::SyncLoss,
+            packet: 1_002,
+        };
+        let m = plain
+            .packet(1_010)
+            .program(3)
+            .arrival(-27_000_000)
+            .cause(cause);
+        assert_eq!(m.family, Family::Tr101290);
+        assert_eq!(
+            (m.packet, m.program, m.arrival, m.cause),
+            (Some(1_010), Some(3), Some(-27_000_000), Some(cause))
+        );
     }
 }

@@ -625,6 +625,7 @@ dependencies = [
  "ma-open",
  "ma-store",
  "ma-testkit",
+ "ma-tr101290",
  "ma-trace",
  "ma-ts",
  "rsmpeg",
@@ -650,6 +651,7 @@ dependencies = [
  "ma-io",
  "ma-store",
  "ma-testkit",
+ "ma-tr101290",
  "ma-trace",
  "ma-ts",
  "tempfile",
@@ -683,6 +685,19 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "ma-tr101290"
+version = "0.1.0"
+dependencies = [
+ "ma-core",
+ "ma-io",
+ "ma-store",
+ "ma-testkit",
+ "ma-trace",
+ "ma-ts",
+ "proptest",
 ]
 
 [[package]]

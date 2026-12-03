@@ -3,6 +3,7 @@
 mod ci;
 mod corpus;
 mod fuzz;
+mod inject;
 mod matrix;
 mod requirements;
 mod results;
@@ -54,6 +55,15 @@ enum CorpusCmd {
         #[arg(long)]
         big: bool,
         /// Dossier de sortie (défaut : `$MA_CORPUS_DIR` ou `~/media-analyzer-corpus/generated`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Rapport d'injection d'un fichier `tr_*` : paquets réels de chaque opération, PID des
+    /// paquets touchés et occurrences prévues (aide à l'écriture des attendus du manifeste).
+    InjectReport {
+        /// Nom du fichier dans le manifeste (`tr_cc`…).
+        name: String,
+        /// Dossier du corpus (défaut : `$MA_CORPUS_DIR` ou `~/media-analyzer-corpus/generated`).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -146,6 +156,12 @@ fn main() -> anyhow::Result<ExitCode> {
             cmd: CorpusCmd::Gen { big, out },
         } => {
             corpus::generate(&repo_root(), big, out)?;
+            true
+        }
+        Cmd::Corpus {
+            cmd: CorpusCmd::InjectReport { name, out },
+        } => {
+            print!("{}", corpus::inject_report(&repo_root(), &name, out)?);
             true
         }
         Cmd::Fuzz { time, target } => fuzz::run(&repo_root(), time, target.as_deref())?,

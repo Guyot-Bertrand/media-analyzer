@@ -6,7 +6,11 @@
 //! - le texte n'est pas relu depuis l'index : `snippet()`, `highlight()` et la colonne `text`
 //!   rendent `NULL` ; un surlignage des mots trouvés se fait côté appelant, sur le texte rendu ;
 //! - pas de `DELETE`/`UPDATE` d'une ligne (il faudrait redonner le texte d'origine) : l'index ne
-//!   se vide qu'en entier (`'delete-all'`, [`rebuild`]) ; aucun message n'est jamais supprimé.
+//!   se vide qu'en entier (`'delete-all'`, [`rebuild`]). Les messages d'une analyse remplacée
+//!   sont supprimés de `messages` (`runs.rs`) mais leurs lignes restent dans l'index : elles
+//!   disparaissent à la jointure avec `messages` (toute requête de recherche la fait) et au
+//!   prochain [`rebuild`]. Un `seq` n'est jamais réutilisé : une ligne restée ne désigne jamais
+//!   un autre message.
 //!
 //! Requête : découpée en mots aux espaces ; chaque mot qui porte au moins une lettre ou un chiffre
 //! devient `"mot"*` (préfixe d'un mot, guillemets doublés : les opérateurs FTS5 restent du texte),

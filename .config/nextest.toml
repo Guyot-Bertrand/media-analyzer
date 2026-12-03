@@ -1,3 +1,20 @@
+# Tests de minutage et de mémoire (VmHWM, délais) : exécutés un à un entre eux, pour qu'ils ne se
+# disputent pas la machine (revue finale de M3). Pas de nouvelle tentative : un échec reste un échec.
+[test-groups]
+serial-timing = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = """
+test(=five_million_messages_page_fast)
+| test(=message_flood_keeps_memory_bounded)
+| test(=abandon_during_first_frame_wait_closes_the_file)
+| test(=flood_keeps_exact_summary_under_default_mute)
+| test(=sparse_tracks_are_never_complete_too_early)
+| test(=index_queries_stay_under_100ms_during_reanalysis)
+| test(=reanalysis_cancel_under_500ms)
+"""
+test-group = "serial-timing"
+
 [profile.ci]
 fail-fast = false
 

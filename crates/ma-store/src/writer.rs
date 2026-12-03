@@ -4,7 +4,9 @@
 //! [`MAX_BATCHES_PER_COMMIT`]), les écrire dans une transaction, valider, appliquer
 //! `commit_delay` (tests ; attente interrompue par `discard`), puis publier ce qui est validé
 //! (`committed_frames`, `unit_horizon`) et répondre aux `flush`. Les messages passent par
-//! [`ReportWriter`] (sourdine, `seq`, compteurs, texte de la recherche).
+//! [`ReportWriter`] (sourdine, `seq`, compteurs, texte de la recherche). Les analyses courantes
+//! sont tenues ici ([`LiveRuns`]) : `BeginRun` remplace l'analyse précédente du genre, et tout lot
+//! d'une analyse qui n'est plus courante est jeté.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -15,8 +17,11 @@ use std::time::{Duration, Instant};
 use ma_core::{Message, Unit};
 use rusqlite::{Connection, Transaction, params};
 
+use crate::bitrate::{self, BrBatch};
 use crate::report::ReportWriter;
+use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
 use crate::store::TextRenderer;
+use crate::tr::{self, TrBatch};
 use crate::units::{PcrRow, TrackRow, insert_pcrs, insert_tracks, insert_units};
 
 /// Lots au plus dans la file d'écriture ; au-delà, l'envoi bloque.
@@ -31,7 +36,7 @@ pub const MAX_UNCOMMITTED_BATCHES: usize = WRITE_QUEUE + MAX_BATCHES_PER_COMMIT;
 /// Statistiques de l'écrivain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriterStats {
-    /// Lignes écrites (images, PCR, pistes, unités).
+    /// Lignes écrites (images, PCR, pistes, unités, messages, résultats TR et débits).
     pub rows: u64,
     /// Transactions validées.
     pub commits: u64,
@@ -55,8 +60,36 @@ pub(crate) enum Cmd {
         rows: Vec<Unit>,
         horizon: Option<(u16, i64)>,
     },
-    /// Messages du rapport (lot de `MESSAGE_BATCH` au plus).
-    Messages(Vec<Message>),
+    /// Messages du rapport de l'analyse `run` (lot de `MESSAGE_BATCH` au plus).
+    Messages {
+        run: RunId,
+        msgs: Vec<Message>,
+    },
+    /// Résultats TR 101 290 de l'analyse `run` ([`crate::TrBatch`], `MAX_BATCH_ROWS` lignes au plus).
+    Tr {
+        run: RunId,
+        batch: TrBatch,
+    },
+    /// Débits de l'analyse `run` ([`crate::BrBatch`], `MAX_BATCH_ROWS` lignes au plus).
+    Bitrate {
+        run: RunId,
+        batch: BrBatch,
+    },
+    /// Commencer l'analyse `run` et supprimer l'analyse remplacée du même genre.
+    BeginRun {
+        run: RunId,
+        kind: RunKind,
+        config: String,
+        bytes_total: u64,
+    },
+    RunProgress {
+        run: RunId,
+        bytes_done: u64,
+    },
+    EndRun {
+        run: RunId,
+        status: RunStatus,
+    },
     /// Changer de rendu et reconstruire l'index de la recherche ; répondre une fois validé.
     RebuildSearch(Arc<dyn TextRenderer>, Sender<()>),
     /// Répondre quand tout ce qui précède est validé.
@@ -204,6 +237,7 @@ pub(crate) fn run(
     delay: Duration,
     mut report: ReportWriter,
 ) {
+    let mut live = LiveRuns::default();
     while let Ok(first) = rx.recv() {
         let mut cmds = vec![first];
         while cmds.len() < MAX_BATCHES_PER_COMMIT {
@@ -216,7 +250,14 @@ pub(crate) fn run(
         let start = Instant::now();
         let mut cmds = cmds.into_iter();
         let mut pending = Pending::default();
-        match write(&mut conn, &mut cmds, &mut pending, shared, &mut report) {
+        match write(
+            &mut conn,
+            &mut cmds,
+            &mut pending,
+            shared,
+            &mut report,
+            &mut live,
+        ) {
             Ok(true) => {}
             Ok(false) => return,
             Err(e) => {
@@ -251,13 +292,14 @@ fn write(
     p: &mut Pending,
     shared: &Shared,
     report: &mut ReportWriter,
+    live: &mut LiveRuns,
 ) -> rusqlite::Result<bool> {
     let tx = conn.transaction()?;
     for cmd in cmds.by_ref() {
         if shared.stopped() {
             return Ok(false);
         }
-        apply(&tx, cmd, p, report)?;
+        apply(&tx, cmd, p, report, live)?;
     }
     report.finish(&tx)?;
     tx.commit()?;
@@ -269,6 +311,7 @@ fn apply(
     cmd: Cmd,
     p: &mut Pending,
     report: &mut ReportWriter,
+    live: &mut LiveRuns,
 ) -> rusqlite::Result<()> {
     match cmd {
         Cmd::Frames {
@@ -304,7 +347,46 @@ fn apply(
             p.rows += rows.len() as u64;
             p.horizons.extend(horizon);
         }
-        Cmd::Messages(msgs) => p.rows += report.insert(tx, &msgs)?,
+        Cmd::Messages { run, msgs } => {
+            // Lot d'une analyse remplacée (ou jamais commencée) : jeté.
+            if live.is_live(run) {
+                p.rows += report.insert(tx, run, &msgs)?;
+            }
+        }
+        // Lots TR et débits d'une analyse remplacée, jamais commencée, de l'indexation (0) ou
+        // de l'autre genre : jetés.
+        Cmd::Tr { run, batch } => {
+            if live.is_live_as(run, RunKind::Tr) {
+                p.rows += tr::insert(tx, run, &batch)?;
+            }
+        }
+        Cmd::Bitrate { run, batch } => {
+            if live.is_live_as(run, RunKind::Bitrate) {
+                p.rows += bitrate::insert(tx, run, &batch)?;
+            }
+        }
+        Cmd::BeginRun {
+            run,
+            kind,
+            config,
+            bytes_total,
+        } => {
+            // `None` : un commencement plus récent du même genre est déjà passé.
+            if let Some(prev) = live.begin(kind, run) {
+                runs::begin(tx, kind, run, prev, &config, bytes_total)?;
+                report.forget_run(prev);
+            }
+        }
+        Cmd::RunProgress { run, bytes_done } => {
+            if live.is_live(run) {
+                runs::set_progress(tx, run, bytes_done)?;
+            }
+        }
+        Cmd::EndRun { run, status } => {
+            if live.is_live(run) {
+                runs::end(tx, run, status)?;
+            }
+        }
         Cmd::RebuildSearch(renderer, reply) => {
             report.rebuild_search(tx, renderer)?;
             p.flushes.push(reply);

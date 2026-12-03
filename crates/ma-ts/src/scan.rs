@@ -8,7 +8,8 @@ use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, read_head};
 
 use crate::messages::{ADAPTATION_LENGTH, RESYNC, TRUNCATED_PACKET};
 use crate::packet::{
-    Packet, PacketFormat, SYNC_BYTE, SYNC_RUN, TS_PACKET_SIZE, detect_format, parse_packet,
+    Packet, PacketFormat, PacketHeader, SYNC_BYTE, SYNC_RUN, TS_PACKET_SIZE, detect_format,
+    parse_header, parse_packet,
 };
 
 /// Taille des blocs lus par le scanner.
@@ -24,10 +25,50 @@ const SUB_FAMILY: &str = "sync";
 pub struct ScannedPacket<'a> {
     /// Offset de l'octet 0x47 (pour `Tts192`, le préfixe horodaté le précède de 4 octets).
     pub offset: u64,
-    /// Numéro du paquet depuis le début de la plage (les octets parasites n'en consomment pas ;
-    /// un paquet ignoré pour champ d'adaptation invalide garde son numéro).
+    /// Numéro du paquet depuis le début de la plage : rang de son créneau sur la grille. Chaque
+    /// créneau consomme un numéro, y compris un créneau à octet de synchro faux
+    /// ([`ScanEvent::BadSync`]) et un paquet à champ d'adaptation invalide
+    /// ([`ScanEvent::BadAdaptation`]) ; les octets parasites hors grille
+    /// ([`ScanEvent::Resync`]) n'en consomment pas.
     pub index: u64,
     pub packet: Packet<'a>,
+}
+
+/// Événement du scanner : un créneau de la grille des paquets, ou une reprise hors grille.
+#[derive(Debug)]
+pub enum ScanEvent<'a> {
+    Packet(ScannedPacket<'a>),
+    /// Créneau de la grille sauté par la resynchronisation ; sauté par l'indexation. Son octet de
+    /// synchro (`raw[0]`) n'est pas 0x47 pour le premier créneau d'un saut ; les suivants du même
+    /// saut peuvent porter 0x47 sans suite de synchros à la période derrière eux.
+    BadSync {
+        offset: u64,
+        index: u64,
+        raw: &'a [u8; TS_PACKET_SIZE],
+    },
+    /// Champ d'adaptation invalide ; sauté par l'indexation, en-tête lisible.
+    BadAdaptation {
+        offset: u64,
+        index: u64,
+        header: PacketHeader,
+    },
+    /// Octets parasites hors grille : la nouvelle grille commence à `resumed` ; `index` = numéro
+    /// du créneau suivant.
+    Resync {
+        lost: u64,
+        resumed: u64,
+        index: u64,
+    },
+}
+
+/// Événement calculé par `advance`, sans emprunt du tampon.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// Paquet valide : (offset, index, position dans le tampon).
+    Packet(u64, u64, usize),
+    BadSync(u64, u64, usize),
+    BadAdaptation(u64, u64, PacketHeader),
+    Resync(u64, u64, u64),
 }
 
 /// Lecteur séquentiel de paquets. `next` emprunte `self` (itérateur « prêteur ») : le paquet
@@ -40,6 +81,9 @@ pub struct PacketScanner<'s> {
     /// Fin exclusive des données exploitables.
     limit: u64,
     index: u64,
+    /// Fin (exclusive) des créneaux sautés à rendre en `BadSync` : `pos` y avance d'une période
+    /// à la fois.
+    bad_until: u64,
     buf: Vec<u8>,
     buf_start: u64,
     /// La dernière lecture a rendu moins que demandé : rien de plus à attendre dans ce bloc.
@@ -60,6 +104,7 @@ impl<'s> PacketScanner<'s> {
             pos: start,
             limit,
             index: 0,
+            bad_until: 0,
             buf: Vec::new(),
             buf_start: 0,
             exhausted: false,
@@ -153,104 +198,189 @@ impl<'s> PacketScanner<'s> {
             .ok_or(INCONSISTENT)
     }
 
-    /// Avance jusqu'au prochain paquet valide et renvoie (offset, index, position dans le tampon).
-    fn advance(
-        &mut self,
-        sink: &mut dyn MessageSink,
-    ) -> Result<Option<(u64, u64, usize)>, IoError> {
+    /// Créneau sauté suivant (`pos < bad_until`) : ses octets sont relus, la recherche de
+    /// synchro a pu recharger le tampon au-delà.
+    fn bad_slot(&mut self) -> Result<Step, IoError> {
+        let offset = self.pos;
+        let index = self.index;
+        self.ensure(offset, TS_PACKET_SIZE)?;
+        let i = usize::try_from(offset.checked_sub(self.buf_start).ok_or(INCONSISTENT)?)
+            .map_err(|_| INCONSISTENT)?;
+        self.raw(i)?;
+        self.pos += self.format.size() as u64;
+        self.index += 1;
+        Ok(Step::BadSync(offset, index, i))
+    }
+
+    /// Prochain événement, sans emprunt du tampon.
+    fn advance(&mut self, sink: &mut dyn MessageSink) -> Result<Option<Step>, IoError> {
         let tail = self.format.tail();
-        loop {
-            if self.pos >= self.limit {
-                return Ok(None);
+        let period = self.format.size();
+        if self.pos < self.bad_until {
+            return self.bad_slot().map(Some);
+        }
+        if self.pos >= self.limit {
+            return Ok(None);
+        }
+        let follows = self.pos + (period as u64) < self.limit;
+        self.ensure(self.pos, if follows { period + 1 } else { tail })?;
+        let avail = self
+            .available(self.pos)
+            .min(usize::try_from(self.limit - self.pos).unwrap_or(usize::MAX));
+        if avail == 0 {
+            self.pos = self.limit;
+            return Ok(None);
+        }
+        let mut resumed = None;
+        if self.byte(self.pos) != Some(SYNC_BYTE) {
+            resumed = Some(self.find_sync(self.pos + 1)?.unwrap_or(self.limit));
+        } else if follows && self.byte(self.pos + period as u64) != Some(SYNC_BYTE) {
+            // Candidat suspect : le paquet suivant n'est pas à la période. Une vraie suite de
+            // synchros qui commence avant lui prouve qu'il est faux (0x47 parasite) ; sinon
+            // c'est le dernier paquet avant une zone parasite.
+            let lost = self.pos;
+            resumed = self
+                .find_sync(lost + 1)?
+                .filter(|&q| q < lost + period as u64);
+            self.ensure(lost, tail)?;
+        }
+        if let Some(resumed) = resumed {
+            let lost = self.pos;
+            sink.push(
+                Message::new(&RESYNC, Severity::Warning, Family::Transport, SUB_FAMILY)
+                    .param("skipped", Param::UInt(resumed - lost))
+                    .at(lost),
+            );
+            // Sans reprise, la fin des données tient lieu de créneau suivant.
+            let next_slot = if resumed == self.limit {
+                resumed + self.format.sync_offset() as u64
+            } else {
+                resumed
+            };
+            if (next_slot - lost).is_multiple_of(period as u64) {
+                // La grille continue : chaque créneau sauté est rendu et garde son numéro.
+                self.bad_until = next_slot;
+                return self.bad_slot().map(Some);
             }
-            let period = self.format.size();
-            let follows = self.pos + (period as u64) < self.limit;
-            self.ensure(self.pos, if follows { period + 1 } else { tail })?;
-            let avail = self
-                .available(self.pos)
-                .min(usize::try_from(self.limit - self.pos).unwrap_or(usize::MAX));
-            if avail == 0 {
-                self.pos = self.limit;
-                return Ok(None);
-            }
-            let mut resumed = None;
-            if self.byte(self.pos) != Some(SYNC_BYTE) {
-                resumed = Some(self.find_sync(self.pos + 1)?.unwrap_or(self.limit));
-            } else if follows && self.byte(self.pos + period as u64) != Some(SYNC_BYTE) {
-                // Candidat suspect : le paquet suivant n'est pas à la période. Une vraie suite de
-                // synchros qui commence avant lui prouve qu'il est faux (0x47 parasite) ; sinon
-                // c'est le dernier paquet avant une zone parasite.
-                let lost = self.pos;
-                resumed = self
-                    .find_sync(lost + 1)?
-                    .filter(|&q| q < lost + period as u64);
-                self.ensure(lost, tail)?;
-            }
-            if let Some(resumed) = resumed {
-                let lost = self.pos;
-                sink.push(
-                    Message::new(&RESYNC, Severity::Warning, Family::Transport, SUB_FAMILY)
-                        .param("skipped", Param::UInt(resumed - lost))
-                        .at(lost),
-                );
-                self.pos = resumed;
-                continue;
-            }
-            if avail < tail {
-                sink.push(
-                    Message::new(
-                        &TRUNCATED_PACKET,
-                        Severity::Warning,
-                        Family::Transport,
-                        SUB_FAMILY,
-                    )
-                    .param("bytes", Param::UInt(avail as u64))
-                    .at(self.pos),
-                );
-                self.pos = self.limit;
-                return Ok(None);
-            }
-            let offset = self.pos;
-            let index = self.index;
-            self.pos += self.format.size() as u64;
-            self.index += 1;
-            let i = usize::try_from(offset - self.buf_start).map_err(|_| INCONSISTENT)?;
-            let raw = self.raw(i)?;
-            if parse_packet(raw).is_ok() {
-                return Ok(Some((offset, index, i)));
-            }
+            self.pos = resumed;
+            return Ok(Some(Step::Resync(lost, resumed, self.index)));
+        }
+        if avail < tail {
             sink.push(
                 Message::new(
-                    &ADAPTATION_LENGTH,
+                    &TRUNCATED_PACKET,
                     Severity::Warning,
                     Family::Transport,
                     SUB_FAMILY,
                 )
-                .param("length", Param::UInt(u64::from(raw[4])))
-                .at(offset)
-                .pid(u16::from(raw[1] & 0x1F) << 8 | u16::from(raw[2])),
+                .param("bytes", Param::UInt(avail as u64))
+                .at(self.pos),
             );
+            self.pos = self.limit;
+            return Ok(None);
         }
+        let offset = self.pos;
+        let index = self.index;
+        self.pos += period as u64;
+        self.index += 1;
+        let i = usize::try_from(offset - self.buf_start).map_err(|_| INCONSISTENT)?;
+        let raw = self.raw(i)?;
+        if parse_packet(raw).is_ok() {
+            return Ok(Some(Step::Packet(offset, index, i)));
+        }
+        let header = parse_header(raw);
+        sink.push(
+            Message::new(
+                &ADAPTATION_LENGTH,
+                Severity::Warning,
+                Family::Transport,
+                SUB_FAMILY,
+            )
+            .param("length", Param::UInt(u64::from(raw[4])))
+            .at(offset)
+            .pid(header.pid),
+        );
+        Ok(Some(Step::BadAdaptation(offset, index, header)))
     }
 
-    /// Paquet suivant, `None` à la fin des données. Les octets parasites produisent `ts-resync`,
-    /// un dernier paquet incomplet `ts-truncated-packet`, un champ d'adaptation invalide
-    /// `ts-adaptation-length` (le paquet est alors ignoré). Une source tronquée ou modifiée
-    /// renvoie l'erreur d'E/S.
+    /// Événement suivant, `None` à la fin des données : chaque créneau de la grille (paquet,
+    /// créneau à octet de synchro faux, paquet à champ d'adaptation invalide) et chaque reprise
+    /// hors grille, dans l'ordre du fichier. Les octets sautés produisent `ts-resync` (un message
+    /// par saut, qu'il donne des `BadSync` ou un `Resync`), un dernier paquet incomplet
+    /// `ts-truncated-packet`, un champ d'adaptation invalide `ts-adaptation-length`.
+    ///
+    /// # Errors
+    /// Une source tronquée ou modifiée renvoie l'erreur d'E/S.
+    pub fn next_event(
+        &mut self,
+        sink: &mut dyn MessageSink,
+    ) -> Result<Option<ScanEvent<'_>>, IoError> {
+        let Some(step) = self.advance(sink)? else {
+            return Ok(None);
+        };
+        self.event(step).map(Some)
+    }
+
+    /// Événement emprunté au tampon pour `step`.
+    fn event(&self, step: Step) -> Result<ScanEvent<'_>, IoError> {
+        Ok(match step {
+            Step::Packet(offset, index, i) => {
+                // Déjà validé par `advance` : un échec ici serait un défaut interne, signalé et
+                // non masqué.
+                let packet = parse_packet(self.raw(i)?).map_err(|_| INCONSISTENT)?;
+                ScanEvent::Packet(ScannedPacket {
+                    offset,
+                    index,
+                    packet,
+                })
+            }
+            Step::BadSync(offset, index, i) => ScanEvent::BadSync {
+                offset,
+                index,
+                raw: self.raw(i)?,
+            },
+            Step::BadAdaptation(offset, index, header) => ScanEvent::BadAdaptation {
+                offset,
+                index,
+                header,
+            },
+            Step::Resync(lost, resumed, index) => ScanEvent::Resync {
+                lost,
+                resumed,
+                index,
+            },
+        })
+    }
+
+    /// Paquet suivant (`next_event` restreint aux paquets valides), `None` à la fin des données.
+    /// Les créneaux à octet de synchro faux et les paquets à champ d'adaptation invalide sont
+    /// sautés, avec leurs numéros. Messages : voir [`PacketScanner::next_event`].
+    ///
+    /// # Errors
+    /// Une source tronquée ou modifiée renvoie l'erreur d'E/S.
     pub fn next(
         &mut self,
         sink: &mut dyn MessageSink,
     ) -> Result<Option<ScannedPacket<'_>>, IoError> {
-        let Some((offset, index, i)) = self.advance(sink)? else {
-            return Ok(None);
-        };
-        // Déjà validé par `advance` : un échec ici serait un défaut interne, signalé et non masqué.
-        let packet = parse_packet(self.raw(i)?).map_err(|_| INCONSISTENT)?;
-        Ok(Some(ScannedPacket {
-            offset,
-            index,
-            packet,
-        }))
+        loop {
+            // Créneaux sautés restants : `next` ne les rend pas, inutile de les relire.
+            if self.pos < self.bad_until {
+                let period = self.format.size() as u64;
+                let slots = (self.bad_until - self.pos).div_ceil(period);
+                self.index += slots;
+                self.pos += slots * period;
+            }
+            match self.advance(sink)? {
+                None => return Ok(None),
+                Some(step @ Step::Packet(..)) => {
+                    let ScanEvent::Packet(p) = self.event(step)? else {
+                        return Err(INCONSISTENT);
+                    };
+                    return Ok(Some(p));
+                }
+                Some(_) => {}
+            }
+        }
     }
 }
 
@@ -590,6 +720,188 @@ mod tests {
         assert_eq!(m.pid, Some(0x100));
     }
 
+    #[test]
+    fn bad_sync_slots_keep_packet_numbers() {
+        let mut data = stream(2000);
+        data[500 * 188] = 0x46;
+        // Le créneau 500 garde ses octets bruts (relus après la recherche de synchro).
+        data[500 * 188 + 1] = 0x01;
+        data[500 * 188 + 2] = 0x23;
+        for k in 1000..=1002 {
+            data[k * 188] = 0x00;
+        }
+        let src = MemSource::new(data.clone());
+        let mut sink = VecSink::default();
+        let mut sc = PacketScanner::new(&src, PacketFormat::Ts188, 0, None);
+        let mut n = 0usize;
+        while let Some(ev) = sc.next_event(&mut sink).unwrap() {
+            let at = n as u64 * 188;
+            match ev {
+                ScanEvent::Packet(p) => {
+                    assert!(n != 500 && !(1000..=1002).contains(&n), "créneau {n}");
+                    assert_eq!((p.index, p.offset), (n as u64, at));
+                }
+                ScanEvent::BadSync { offset, index, raw } => {
+                    assert!(n == 500 || (1000..=1002).contains(&n), "créneau {n}");
+                    assert_eq!((index, offset), (n as u64, at));
+                    assert_eq!(&raw[..], &data[n * 188..(n + 1) * 188]);
+                }
+                other => panic!("créneau {n} : {other:?}"),
+            }
+            n += 1;
+        }
+        assert_eq!(n, 2000);
+        // `ts-resync` émis comme avant (un par saut).
+        assert_eq!(sink.messages.len(), 2);
+        assert!(sink.messages.iter().all(|m| m.id == RESYNC.id));
+        assert_eq!(
+            sink.messages[1].params,
+            vec![("skipped", Param::UInt(3 * 188))]
+        );
+        assert_eq!(sink.messages[1].offset, Some(1000 * 188));
+        // `next` rend tous les autres paquets, avec les mêmes numéros.
+        let mut sink2 = VecSink::default();
+        let got = scan_all(&src, PacketFormat::Ts188, 0, None, &mut sink2);
+        let want: Vec<u64> = (0..2000u64)
+            .filter(|i| *i != 500 && !(1000..=1002).contains(i))
+            .collect();
+        assert_eq!(got.iter().map(|g| g.1).collect::<Vec<_>>(), want);
+        assert!(got.iter().all(|g| g.0 == g.1 * 188));
+        assert_eq!(sink2.messages, sink.messages);
+    }
+
+    #[test]
+    fn garbage_off_grid_is_one_resync() {
+        let mut data = stream(11);
+        data.extend([0x5Au8; 37]);
+        data.extend(stream(20));
+        let mut sink = VecSink::default();
+        let src = MemSource::new(data);
+        let mut sc = PacketScanner::new(&src, PacketFormat::Ts188, 0, None);
+        for i in 0..11 {
+            match sc.next_event(&mut sink).unwrap() {
+                Some(ScanEvent::Packet(p)) => assert_eq!(p.index, i),
+                other => panic!("paquet {i} attendu : {other:?}"),
+            }
+        }
+        let lost = 11 * 188;
+        match sc.next_event(&mut sink).unwrap() {
+            Some(ScanEvent::Resync {
+                lost: l,
+                resumed,
+                index,
+            }) => assert_eq!((l, resumed, index), (lost, lost + 37, 11)),
+            other => panic!("resynchronisation attendue : {other:?}"),
+        }
+        match sc.next_event(&mut sink).unwrap() {
+            Some(ScanEvent::Packet(p)) => assert_eq!((p.index, p.offset), (11, lost + 37)),
+            other => panic!("paquet 11 attendu : {other:?}"),
+        }
+        assert_eq!(sink.messages.len(), 1);
+        assert_eq!(sink.messages[0].id, RESYNC.id);
+        assert_eq!(sink.messages[0].params, vec![("skipped", Param::UInt(37))]);
+    }
+
+    #[test]
+    fn bad_adaptation_is_reported_with_header() {
+        let mut data = stream(3);
+        data[188 + 3] = 0x35; // adaptation et charge utile, CC 5
+        data[188 + 4] = 190;
+        let mut sink = VecSink::default();
+        let src = MemSource::new(data);
+        let mut sc = PacketScanner::new(&src, PacketFormat::Ts188, 0, None);
+        let mut kinds = Vec::new();
+        while let Some(ev) = sc.next_event(&mut sink).unwrap() {
+            match ev {
+                ScanEvent::BadAdaptation {
+                    offset,
+                    index,
+                    header,
+                } => {
+                    assert_eq!((offset, index), (188, 1));
+                    assert_eq!((header.pid, header.cc, header.afc), (0x100, 5, 3));
+                    kinds.push('A');
+                }
+                ScanEvent::Packet(_) => kinds.push('P'),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(kinds, vec!['P', 'A', 'P']);
+        assert_eq!(sink.messages.len(), 1);
+        let m = &sink.messages[0];
+        assert_eq!(
+            (m.id, m.offset, m.pid),
+            (ADAPTATION_LENGTH.id, Some(188), Some(0x100))
+        );
+        assert_eq!(m.params, vec![("length", Param::UInt(190))]);
+    }
+
+    #[test]
+    fn bad_sync_slots_in_every_format_and_at_the_end() {
+        let ts = stream(30);
+        for f in [
+            PacketFormat::Ts188,
+            PacketFormat::Tts192,
+            PacketFormat::Rs204,
+            PacketFormat::Ts208,
+        ] {
+            let mut data = repacketize(&ts, f);
+            let at = |k: usize| f.sync_offset() + k * f.size();
+            data[at(7)] = 0;
+            data[at(29)] = 0; // dernier créneau
+            let src = MemSource::new(data.clone());
+            let mut sink = VecSink::default();
+            let mut sc = PacketScanner::new(&src, f, f.sync_offset() as u64, None);
+            let mut seen = Vec::new();
+            while let Some(ev) = sc.next_event(&mut sink).unwrap() {
+                match ev {
+                    ScanEvent::Packet(p) => seen.push(('P', p.index, p.offset)),
+                    ScanEvent::BadSync { offset, index, raw } => {
+                        let o = usize::try_from(offset).unwrap();
+                        assert_eq!(&raw[..], &data[o..o + TS_PACKET_SIZE]);
+                        seen.push(('S', index, offset));
+                    }
+                    other => panic!("{f:?} : {other:?}"),
+                }
+            }
+            assert_eq!(seen.len(), 30, "{f:?}");
+            for (k, s) in seen.iter().enumerate() {
+                let kind = if k == 7 || k == 29 { 'S' } else { 'P' };
+                assert_eq!(*s, (kind, k as u64, at(k) as u64), "{f:?} créneau {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn bad_sync_slots_across_block_boundary() {
+        // Les créneaux faux chevauchent la frontière d'un petit bloc : leurs octets sont relus.
+        let mut data = stream(400);
+        let first = MIN_BLOCK / 188 - 1;
+        for k in first..first + 3 {
+            data[k * 188] = 0x00;
+            data[k * 188 + 100] = k as u8;
+        }
+        let src = MemSource::new(data.clone());
+        let mut sink = VecSink::default();
+        let mut sc = PacketScanner::new(&src, PacketFormat::Ts188, 0, None).with_block(MIN_BLOCK);
+        let mut n = 0u64;
+        let mut bad = 0;
+        while let Some(ev) = sc.next_event(&mut sink).unwrap() {
+            match ev {
+                ScanEvent::Packet(p) => assert_eq!((p.offset, p.index), (n * 188, n)),
+                ScanEvent::BadSync { offset, index, raw } => {
+                    assert_eq!((offset, index), (n * 188, n));
+                    let o = usize::try_from(offset).unwrap();
+                    assert_eq!(&raw[..], &data[o..o + 188]);
+                    bad += 1;
+                }
+                other => panic!("{other:?}"),
+            }
+            n += 1;
+        }
+        assert_eq!((n, bad), (400, 3));
+    }
+
     fn temp(data: &[u8]) -> tempfile::NamedTempFile {
         use std::io::Write;
         let mut f = tempfile::NamedTempFile::new().unwrap();
@@ -667,10 +979,86 @@ mod tests {
             let mut sink = VecSink::default();
             let mut sc = PacketScanner::new(&src, f, start, end);
             let mut last = None;
-            while let Ok(Some(p)) = sc.next(&mut sink) {
+            loop {
+                // Une erreur (`ts-scanner-inconsistent` sur une source en mémoire) est un défaut.
+                let p = match sc.next(&mut sink) {
+                    Ok(Some(p)) => p,
+                    Ok(None) => break,
+                    Err(e) => {
+                        prop_assert!(false, "erreur du scanner : {:?}", e);
+                        break;
+                    }
+                };
                 // Les offsets progressent strictement.
                 if let Some(l) = last { prop_assert!(p.offset > l); }
                 last = Some(p.offset);
+            }
+        }
+
+        #[ma_trace::covers("SYN.ROBUST.01")]
+        #[test]
+        fn scan_events_never_panic(
+            random in prop::collection::vec(prop_oneof![Just(0x47u8), any::<u8>()], 0..4000),
+            altered in prop::collection::vec((0usize..6000, any::<u8>()), 0..40),
+            inserted in prop::collection::vec((0usize..6000, 1usize..400), 0..4),
+            use_ts in any::<bool>(),
+            fmt in 0usize..4,
+            small_blocks in any::<bool>(),
+        ) {
+            let f = [PacketFormat::Ts188, PacketFormat::Tts192, PacketFormat::Rs204, PacketFormat::Ts208][fmt];
+            let data = if use_ts {
+                // TS valide altéré : octets changés, octets parasites insérés.
+                let mut d = repacketize(&stream(60), f);
+                for (at, v) in altered {
+                    if let Some(b) = d.get_mut(at) { *b = v; }
+                }
+                for (at, n) in inserted {
+                    let at = at.min(d.len());
+                    let junk: Vec<u8> = std::iter::repeat_n(0x47u8, n % 3)
+                        .chain(std::iter::repeat_n(0x11, n))
+                        .collect();
+                    d.splice(at..at, junk);
+                }
+                d
+            } else {
+                random
+            };
+            let start = detect_format(&data).map_or(0, |(_, o)| o as u64);
+            let src = MemSource::new(data);
+            let mut sink = VecSink::default();
+            let mut sc = PacketScanner::new(&src, f, start, None);
+            if small_blocks { sc = sc.with_block(MIN_BLOCK); }
+            let mut next_index = 0u64;
+            let mut last_offset: Option<u64> = None;
+            loop {
+                // Une erreur (`ts-scanner-inconsistent` sur une source en mémoire) est un défaut.
+                let ev = match sc.next_event(&mut sink) {
+                    Ok(Some(ev)) => ev,
+                    Ok(None) => break,
+                    Err(e) => {
+                        prop_assert!(false, "erreur du scanner : {:?}", e);
+                        break;
+                    }
+                };
+                let (offset, index, slot) = match ev {
+                    ScanEvent::Packet(p) => (p.offset, p.index, true),
+                    ScanEvent::BadSync { offset, index, .. }
+                    | ScanEvent::BadAdaptation { offset, index, .. } => (offset, index, true),
+                    ScanEvent::Resync { lost, resumed, index } => {
+                        prop_assert!(resumed > lost);
+                        (lost, index, false)
+                    }
+                };
+                // Les créneaux sont numérotés sans trou ; une resynchronisation porte le numéro
+                // du créneau suivant.
+                prop_assert_eq!(index, next_index);
+                if slot { next_index += 1; }
+                // Les offsets progressent strictement (créneaux) ou ne reculent pas (reprise).
+                if let Some(l) = last_offset {
+                    let advances = if slot { offset > l } else { offset >= l };
+                    prop_assert!(advances, "offset {} après {}", offset, l);
+                }
+                last_offset = Some(offset);
             }
         }
     }

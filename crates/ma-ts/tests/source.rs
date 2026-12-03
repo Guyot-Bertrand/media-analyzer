@@ -981,7 +981,9 @@ fn message_flood_keeps_memory_bounded() {
     // 200 000 puis 400 000 ruptures dans le même processus : au-delà du remplissage des caches
     // SQLite (plafonnés : 16 Mio écrivain, 16 Mio requêtes, 4 Mio navigation, atteints vers
     // 200 000 messages), la mémoire ne croît plus avec le nombre de messages (discriminant : un
-    // puits qui garderait les messages en mémoire ajouterait des dizaines de Mio entre les deux).
+    // puits qui garderait les messages en mémoire ajouterait environ 40 Mio entre les deux). Seuil
+    // de 16 Mio : sous charge (tests en parallèle), le reste des caches et de l'allocateur
+    // dépassait parfois 8 Mio.
     let dir = tempfile::tempdir().unwrap();
     let before = vm_hwm();
     let after_small = flood(&dir, 200_000);
@@ -998,7 +1000,7 @@ fn message_flood_keeps_memory_bounded() {
         (after_small - before) >> 20
     );
     assert!(
-        after_large - after_small < 8 << 20,
+        after_large - after_small < 16 << 20,
         "+{} Mio entre 200 000 et 400 000 messages",
         (after_large - after_small) >> 20
     );

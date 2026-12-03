@@ -1,0 +1,27 @@
+[package]
+name = "ma-tr101290"
+description = "Contrôles ETSI TR 101 290 (priorités 1 et 2) d'un flux de transport : analyseur par paquet, réglages, états des indicateurs"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Multiplex synthétique (`SynthMux`) pour les tests de cette crate et des suivantes.
+testutil = ["ma-ts/testutil"]
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+ma-io = { path = "../ma-io" }
+ma-store = { path = "../ma-store" }
+ma-ts = { path = "../ma-ts" }
+
+[dev-dependencies]
+ma-io = { path = "../ma-io", features = ["testing"] }
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
+ma-ts = { path = "../ma-ts", features = ["testutil"] }
+proptest = "1"

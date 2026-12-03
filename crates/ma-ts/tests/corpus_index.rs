@@ -124,6 +124,9 @@ fn corpus_names() -> Vec<String> {
         .skip(1)
         // Les ES bruts (feature `raw_es`) ne sont pas des TS.
         .filter(|block| !block.contains("\"raw_es\""))
+        // Les fichiers à défauts injectés (`tr_injected`, M3) sont jugés par l'oracle TR 101 290
+        // (attendus du manifeste), pas par ces contrôles d'indexation sur un TS sain.
+        .filter(|block| !block.contains("\"tr_injected\""))
         .filter_map(|block| {
             let line = block
                 .lines()

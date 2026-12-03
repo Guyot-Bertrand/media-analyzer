@@ -75,10 +75,10 @@
 //! - **Messages** : jamais envoyés sous le verrou (l'envoi peut bloquer).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ma_core::{
     Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType, Progress,
@@ -90,9 +90,10 @@ use ma_store::{Detail, FrameIndex, PcrRow, Store, StoreError, StoreSink, TrackRo
 
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
+use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
 use crate::packet::PacketFormat;
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
-use crate::scan::{PacketScanner, ScannedPacket};
+use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::structure::{StructureBuilder, TsStructure};
 use crate::tables::StreamKind;
 use crate::tracks::{RefView, Units};
@@ -559,6 +560,30 @@ struct Shared {
     references: Vec<(u16, u16)>,
     /// Plus longue file d'unités en attente observée.
     unit_peak: usize,
+    /// Générations publiées : structure (et vidéos de référence), images.
+    generations: IndexGenerations,
+}
+
+/// Générations de l'index : chacune avance quand la partie qu'elle désigne est republiée.
+/// Deux relevés égaux garantissent que ni la structure, ni les vidéos de référence, ni le nombre
+/// d'images publiées d'aucune vidéo n'ont changé entre eux.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IndexGenerations {
+    /// Structure (PAT, PMT) et vidéos de référence des programmes.
+    pub structure: u64,
+    /// Images publiées, toutes vidéos confondues.
+    pub frames: u64,
+}
+
+/// Marques de l'index ([`TsIndex::marks_since`]), relevées sous un seul verrou.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexMarks {
+    pub generations: IndexGenerations,
+    /// Vidéo de référence de chaque programme (programme, PID), si la génération de structure a
+    /// changé depuis le relevé connu ; sinon `None`.
+    pub references: Option<Vec<(u16, u16)>>,
+    /// Images publiées de chaque vidéo indexée (PID, nombre).
+    pub published: Vec<(u16, u32)>,
 }
 
 /// Index d'un fichier, lisible pendant son indexation (verrou lecteurs/écrivain interne,
@@ -570,6 +595,24 @@ pub struct TsIndex {
     inner: RwLock<Shared>,
     /// Jeton de la base posé par `TsFile` (voir `crate::file`).
     guard: WeakGuard,
+    /// Dernier résultat de [`TsIndex::frame_at`] par vidéo (hors du verrou de l'index).
+    cursors: Mutex<Vec<FrameCursor>>,
+    /// Lectures en base faites par [`TsIndex::frame_at`] (diagnostic du coût).
+    frame_reads: AtomicU64,
+    /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`TsIndex::pass_ended`]).
+    ended: AtomicBool,
+}
+
+/// Curseur de [`TsIndex::frame_at`] : l'image `k` de la vidéo `pid` est l'image courante de
+/// toute position de `[start, next)` (C12 : aucune lecture pour une position qui y tombe). Une
+/// entrée publiée ne change plus : le curseur reste juste ; `next = None` : `k` est la dernière
+/// image d'un index tout publié.
+#[derive(Debug, Clone, Copy)]
+struct FrameCursor {
+    pid: u16,
+    k: u32,
+    start: u64,
+    next: Option<u64>,
 }
 
 /// Détail illisible relu de la base (ligne d'une autre taille ou code inconnu).
@@ -588,6 +631,9 @@ impl TsIndex {
             format,
             store,
             guard: Mutex::new(Weak::new()),
+            cursors: Mutex::new(Vec::new()),
+            frame_reads: AtomicU64::new(0),
+            ended: AtomicBool::new(false),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -604,6 +650,7 @@ impl TsIndex {
                 tracks: Vec::new(),
                 references: Vec::new(),
                 unit_peak: 0,
+                generations: IndexGenerations::default(),
             }),
         }
     }
@@ -713,6 +760,19 @@ impl TsIndex {
         self.read().progress
     }
 
+    /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue : allée au bout,
+    /// annulée, en échec (lecture, base, contrôle de fin), fil qui panique ou qui n'a pas pu
+    /// démarrer. Posé **après** `progress().complete` : lu vrai, `complete` est définitif, et
+    /// faux signifie que l'index ne sera jamais complet.
+    #[must_use]
+    pub fn pass_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    fn end_pass(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
     /// Pistes du fichier autres que les vidéos analysées (une par PID, 1er programme qui le
     /// déclare), par PID croissant ; lues en mémoire (C18), donc complètes dès que la PMT est
     /// vue, avant toute validation en base. L'unité d'une piste de données n'est connue qu'à son
@@ -733,6 +793,186 @@ impl TsIndex {
             .iter()
             .find(|r| r.0 == program)
             .map(|r| r.1)
+    }
+
+    /// Générations publiées (un verrou de lecture, O(1)).
+    #[must_use]
+    pub fn generations(&self) -> IndexGenerations {
+        self.read().generations
+    }
+
+    /// Marques de l'index sous un seul verrou de lecture, si elles ont changé depuis `known` :
+    /// `None` si les générations sont celles de `known` (O(1)) ; sinon les images publiées de
+    /// chaque vidéo, et les vidéos de référence si la structure a changé.
+    #[must_use]
+    pub fn marks_since(&self, known: Option<IndexGenerations>) -> Option<IndexMarks> {
+        let sh = self.read();
+        if known == Some(sh.generations) {
+            return None;
+        }
+        let structure_changed = known.is_none_or(|k| k.structure != sh.generations.structure);
+        Some(IndexMarks {
+            generations: sh.generations,
+            references: structure_changed.then(|| sh.references.clone()),
+            published: sh.videos.iter().map(|v| (v.pid, v.published())).collect(),
+        })
+    }
+
+    /// Lectures en base faites par [`TsIndex::frame_at`] depuis la création de l'index.
+    #[must_use]
+    pub fn frame_reads(&self) -> u64 {
+        self.frame_reads.load(Ordering::Relaxed)
+    }
+
+    /// 1er programme de la PAT (dernière structure vue) ; `None` avant la PAT.
+    #[must_use]
+    pub fn first_program(&self) -> Option<u16> {
+        self.read().structure.programs.first().map(|p| p.number)
+    }
+
+    /// Image courante de la position `offset` (octet 0x47 d'un paquet) dans le programme
+    /// `program` : la dernière image de sa vidéo de référence dont `start.packet_offset` ≤
+    /// `offset` (deux AU qui commencent dans le même paquet : la dernière des deux).
+    ///
+    /// - `Pending` tant que ce n'est pas décidable : aucune image publiée ne commence après
+    ///   `offset` et `all_published` est faux, ou vidéo du programme encore inconnue (C11 : PMT
+    ///   pas encore vue) et `all_published` faux.
+    /// - `NoVideo` : programme sans vidéo de référence alors que sa PMT est connue (ou
+    ///   `all_published`) ; `BeforeFirst` : `offset` précède la 1re image.
+    ///
+    /// Un curseur par vidéo (dernier résultat et début de l'image suivante) sert le cas croissant
+    /// sans lecture ; sinon, recherche dichotomique sur `start.packet_offset` (le début des images
+    /// croît avec `decode_idx`). Le détail validé est lu sur la connexion « requêtes » de la base,
+    /// jamais sur celle de la navigation (C12).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite` (lecture en base) ; `BadRowLength`, `MissingFrameRow` pour un détail
+    /// illisible ou absent.
+    pub fn frame_at(
+        &self,
+        program: u16,
+        offset: u64,
+        all_published: bool,
+    ) -> Result<FrameLookup, StoreError> {
+        let (pid, published) = {
+            let sh = self.read();
+            let Some(pid) = sh.references.iter().find(|r| r.0 == program).map(|r| r.1) else {
+                // PMT vue (flux déclarés ou PCR_PID : une PMT non vue n'a ni l'un ni l'autre) et
+                // sans flux vidéo analysé : définitif. Une vidéo déclarée mais pas (encore)
+                // référencée reste `Pending` (C11).
+                let no_video = sh.structure.programs.iter().any(|p| {
+                    p.number == program
+                        && (p.pcr_pid.is_some() || !p.streams.is_empty())
+                        && !p.streams.iter().any(|e| e.analysed)
+                });
+                return Ok(if all_published || no_video {
+                    FrameLookup::NoVideo
+                } else {
+                    FrameLookup::Pending
+                });
+            };
+            let published = sh
+                .videos
+                .iter()
+                .find(|v| v.pid == pid)
+                .map_or(0, VideoIndex::published);
+            (pid, published)
+        };
+        if published == 0 {
+            return Ok(if all_published {
+                FrameLookup::BeforeFirst
+            } else {
+                FrameLookup::Pending
+            });
+        }
+        let cursor = self
+            .cursors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|c| c.pid == pid)
+            .copied()
+            .filter(|c| c.k < published);
+        // Bornes connues : `lo` = (rang, début) d'une image qui commence à `offset` ou avant ;
+        // `[first, end)` = rangs à examiner ; `end_start` = début de l'image `end` (> `offset`).
+        let mut lo: Option<(u32, u64)> = None;
+        let mut end = published;
+        let mut end_start = None;
+        if let Some(c) = cursor {
+            if offset >= c.start {
+                match c.next {
+                    Some(next) if offset < next => return Ok(FrameLookup::Frame(c.k)),
+                    None if all_published && c.k + 1 == published => {
+                        return Ok(FrameLookup::Frame(c.k));
+                    }
+                    Some(next) => lo = Some((c.k + 1, next)),
+                    None => lo = Some((c.k, c.start)),
+                }
+            } else {
+                end = c.k;
+                end_start = Some(c.start);
+            }
+        }
+        let mut first = lo.map_or(0, |l| l.0 + 1);
+        // Cas croissant : l'image qui suit `lo` d'abord (une lecture), puis la dichotomie.
+        let mut next_first = lo.is_some();
+        while first < end {
+            let mid = if next_first {
+                first
+            } else {
+                first + (end - first) / 2
+            };
+            next_first = false;
+            let at = self.start_offset(pid, mid)?;
+            if at <= offset {
+                lo = Some((mid, at));
+                first = mid + 1;
+            } else {
+                end = mid;
+                end_start = Some(at);
+            }
+        }
+        let Some((frame, start)) = lo else {
+            return Ok(FrameLookup::BeforeFirst);
+        };
+        let next = if end < published { end_start } else { None };
+        if next.is_none() && !all_published {
+            return Ok(FrameLookup::Pending);
+        }
+        let mut cursors = self.cursors.lock().unwrap_or_else(PoisonError::into_inner);
+        let cursor = FrameCursor {
+            pid,
+            k: frame,
+            start,
+            next,
+        };
+        match cursors.iter_mut().find(|c| c.pid == pid) {
+            Some(slot) => *slot = cursor,
+            None => cursors.push(cursor),
+        }
+        Ok(FrameLookup::Frame(frame))
+    }
+
+    /// `start.packet_offset` de l'image publiée `decode_idx` de `pid` : de la traîne, sinon de la
+    /// base par la connexion « requêtes ».
+    fn start_offset(&self, pid: u16, decode_idx: u32) -> Result<u64, StoreError> {
+        let missing = StoreError::MissingFrameRow {
+            track: pid,
+            idx: decode_idx,
+        };
+        let row = match self.with_video(pid, |v| v.frames.detail(decode_idx)) {
+            None | Some(Detail::Absent) => return Err(missing),
+            Some(Detail::Tail(row)) => row,
+            Some(Detail::Stored) => {
+                self.frame_reads.fetch_add(1, Ordering::Relaxed);
+                self.store
+                    .frame_row_query(pid, decode_idx)?
+                    .ok_or(missing)?
+            }
+        };
+        Record::from_bytes(&row)
+            .map(|r| r.au().start.packet_offset)
+            .ok_or_else(|| bad_row(row.len()))
     }
 
     /// Programme dont `video` est la vidéo de référence (le 1er, si plusieurs la partagent).
@@ -1767,6 +2007,23 @@ struct Indexer<'o> {
     units: Units,
 }
 
+/// Vidéo de référence de chaque programme de `structure` : sa 1re vidéo analysée et indexée
+/// (`slot` non nul) dans l'ordre de la PMT.
+fn reference_videos(structure: &TsStructure, slot: &[u16]) -> Vec<(u16, Option<u16>)> {
+    structure
+        .programs
+        .iter()
+        .map(|prog| {
+            let video = prog
+                .streams
+                .iter()
+                .find(|e| e.analysed && slot[usize::from(e.pid)] != 0)
+                .map(|e| e.pid);
+            (prog.number, video)
+        })
+        .collect()
+}
+
 /// Segment courant (en ordre de décodage) de l'indexation de la vidéo `pid` ; 0 sans indexation.
 fn current_seg(slot: &[u16], tracks: &[Option<Track>], pid: u16) -> u32 {
     usize::from(slot.get(usize::from(pid)).copied().unwrap_or(0))
@@ -2005,6 +2262,7 @@ impl<'o> Indexer<'o> {
         }
         self.apply(frozen)?;
         let mut resumed = Vec::new();
+        let references;
         {
             let mut sh = self.out.write();
             for (pid, codec) in wanted {
@@ -2054,7 +2312,16 @@ impl<'o> Indexer<'o> {
                 t.videos
                     .extend(prog.streams.iter().filter(|e| e.analysed).map(|e| e.pid));
             }
+            // Vidéo de référence de chaque programme, publiée sous le **même** verrou que la
+            // structure : un lecteur ne voit jamais une PMT dont la vidéo n'est pas encore
+            // référencée (C11).
+            references = reference_videos(&structure, &self.slot);
+            sh.references = references
+                .iter()
+                .filter_map(|&(p, v)| Some((p, v?)))
+                .collect();
             sh.structure = structure.clone();
+            sh.generations.structure += 1;
         }
         for (pid, base) in resumed {
             sink.push(
@@ -2069,44 +2336,28 @@ impl<'o> Indexer<'o> {
                 .frame(base),
             );
         }
-        self.follow_tracks(&structure, &video_pids, sink)
+        self.follow_tracks(&structure, &references, &video_pids, sink)
     }
 
     /// Pistes de la nouvelle structure (hors du verrou : la fin d'une piste retirée émet des
-    /// messages) ; vidéo de référence de chaque programme : 1re vidéo analysée et indexée dans
-    /// l'ordre de la PMT.
+    /// messages), selon la vidéo de référence de chaque programme (`references`).
     fn follow_tracks(
         &mut self,
         structure: &TsStructure,
+        references: &[(u16, Option<u16>)],
         video_pids: &[u16],
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
-        let references: Vec<(u16, Option<u16>)> = structure
-            .programs
-            .iter()
-            .map(|prog| {
-                let video = prog
-                    .streams
-                    .iter()
-                    .find(|e| e.analysed && self.slot[usize::from(e.pid)] != 0)
-                    .map(|e| e.pid);
-                (prog.number, video)
-            })
-            .collect();
         let (slot, tracks) = (&self.slot, &self.tracks);
         let new_rows = self.units.follow(
             structure,
-            &references,
+            references,
             &|pid| video_pids.contains(&pid),
             &|v| current_seg(slot, tracks, v),
             sink,
         );
-        {
+        if !new_rows.is_empty() {
             let mut sh = self.out.write();
-            sh.references = references
-                .iter()
-                .filter_map(|&(p, v)| Some((p, v?)))
-                .collect();
             for r in &new_rows {
                 let at = sh.tracks.partition_point(|t| t.pid < r.pid);
                 sh.tracks.insert(at, r.clone());
@@ -2162,6 +2413,7 @@ impl<'o> Indexer<'o> {
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
             v.extend_segments(&b.segments);
             outgoing.push((v.pid, first, rows));
+            sh.generations.frames += 1;
         }
         also(&mut sh);
         Ok(outgoing)
@@ -2298,18 +2550,25 @@ impl IndexSink for OwnedSink {
 /// Source vue par l'indexeur : une lecture courte avant la taille d'ouverture est une
 /// troncature. Les octets lus avant sont rendus (le scanner les traite, puis s'arrête) et
 /// l'erreur est retenue : celle de la source à la relecture, sinon `Truncated`.
-struct Guarded<'s> {
+pub(crate) struct Guarded<'s> {
     inner: &'s dyn ReadAt,
     failure: Mutex<Option<IoError>>,
 }
 
-impl Guarded<'_> {
+impl<'s> Guarded<'s> {
+    pub(crate) fn new(inner: &'s dyn ReadAt) -> Self {
+        Guarded {
+            inner,
+            failure: Mutex::new(None),
+        }
+    }
+
     fn fail(&self, e: IoError) {
         let mut f = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
         f.get_or_insert(e);
     }
 
-    fn take_failure(&self) -> Option<IoError> {
+    pub(crate) fn take_failure(&self) -> Option<IoError> {
         self.failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2380,12 +2639,18 @@ pub fn index(
         &mut Plain(sink),
         cancel,
         Box::new(|| Ok(())),
+        &mut [],
     )
 }
 
 /// [`index`], puis `after` une fois tout lu et tout publié, mais **avant** de publier
 /// `progress().complete` : sur un échec de `after`, les entrées restent publiées et l'index
 /// n'est jamais vu complet.
+///
+/// Les observateurs (voir [`crate::PacketObserver`]) reçoivent chaque événement du scanner après son
+/// traitement par l'indexeur, `publish` après chaque publication de l'index, `finish` après la
+/// publication finale et avant `complete`, `abort` sur toute fin anticipée (C10).
+#[allow(clippy::too_many_arguments)]
 fn index_then(
     src: &dyn ReadAt,
     start: u64,
@@ -2394,60 +2659,117 @@ fn index_then(
     sink: &mut dyn IndexSink,
     cancel: &AtomicBool,
     after: AfterIndex,
+    observers: &mut [Box<dyn PacketObserver>],
 ) -> Result<(), IndexError> {
-    let guarded = Guarded {
-        inner: src,
-        failure: Mutex::new(None),
-    };
+    // Fin de passe signalée dans tous les cas, panique comprise (après `complete`).
+    struct Ended<'a>(&'a TsIndex);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.end_pass();
+        }
+    }
+    let _ended = Ended(out);
+    let mut obs = Observers::new(observers);
+    let r = index_pass(src, start, out, opts, sink, cancel, after, &mut obs);
+    if let Err(e) = &r {
+        obs.abort(status_of(e));
+    }
+    r
+}
+
+/// Arrêt anticipé sur annulation ou lecture : préfixe stable publié au mieux (la base peut être
+/// déjà supprimée : son erreur passe après celle de l'arrêt), aux observateurs aussi, puis
+/// l'erreur. Sur une erreur de lecture, les messages déjà émis sont aussi validés (le rapport
+/// d'un fichier tronqué reste complet) ; sur une annulation, ils partent au `Drop` du puits,
+/// sans attente de leur validation.
+fn halt(
+    ix: &mut Indexer<'_>,
+    obs: &mut Observers<'_>,
+    sink: &mut dyn IndexSink,
+    done: u64,
+    e: IndexError,
+) -> IndexError {
+    if ix.publish(false, done).is_ok() {
+        obs.publish(ix.out, done);
+    }
+    if !matches!(e, IndexError::Cancelled) {
+        let _ = sink.flush();
+    }
+    e
+}
+
+#[allow(clippy::too_many_arguments)]
+fn index_pass(
+    src: &dyn ReadAt,
+    start: u64,
+    out: &TsIndex,
+    opts: &IndexOptions,
+    sink: &mut dyn IndexSink,
+    cancel: &AtomicBool,
+    after: AfterIndex,
+    obs: &mut Observers<'_>,
+) -> Result<(), IndexError> {
+    let guarded = Guarded::new(src);
     let format = out.format();
     let mut scanner = PacketScanner::new(&guarded, format, start, None).with_block(opts.chunk_size);
     let mut ix = Indexer::new(out);
-    let step = opts.chunk_size.max(1) as u64;
-    let mut next_check = start;
-    let mut last_publish = Instant::now();
+    let mut checks = Checks::new(start, opts);
     let mut done = start;
-    // Arrêt anticipé : préfixe stable publié au mieux (la base peut être déjà supprimée : son
-    // erreur passe après celle de l'arrêt), puis l'erreur. Sur une erreur de lecture, les
-    // messages déjà émis sont aussi validés (le rapport d'un fichier tronqué reste complet) ;
-    // sur une annulation, ils partent au `Drop` du puits, sans attente de leur validation.
-    let halt = |ix: &mut Indexer<'_>, sink: &mut dyn IndexSink, done: u64, e: IndexError| {
-        let _ = ix.publish(false, done);
-        if !matches!(e, IndexError::Cancelled) {
-            let _ = sink.flush();
-        }
-        e
-    };
+    let observed = !obs.is_empty();
     loop {
-        if done >= next_check {
-            next_check = done + step;
+        // Tests à chaque bloc et tous les `PUBLISH_CHECK_PACKETS` créneaux (bloc long à lire).
+        if checks.due(done) {
             if out.store.is_discarded() {
                 return Err(IndexError::Store(StoreError::Discarded));
             }
             if cancel.load(Ordering::Relaxed) {
-                return Err(halt(&mut ix, sink, done, IndexError::Cancelled));
+                return Err(halt(&mut ix, obs, sink, done, IndexError::Cancelled));
             }
-            if last_publish.elapsed() >= opts.publish_every {
+            if checks.publish_due() {
                 ix.publish(false, done)?;
-                last_publish = Instant::now();
+                obs.publish(out, done);
             }
         }
-        match scanner.next(sink) {
-            Ok(Some(p)) => {
-                done = p.offset + format.tail() as u64;
-                ix.packet(&p, sink)?;
-            }
+        // Sans observateur, les paquets seuls (`next` saute les créneaux faux sans les relire) :
+        // l'indexation de M2a et M2b reste ce qu'elle était.
+        let step_result = if observed {
+            scanner.next_event(sink).map(|ev| {
+                ev.map(|ev| {
+                    checks.slot();
+                    if let ScanEvent::Packet(p) = &ev {
+                        done = p.offset + format.tail() as u64;
+                        ix.packet(p, sink)?;
+                    }
+                    obs.event(&ev);
+                    Ok::<(), StoreError>(())
+                })
+            })
+        } else {
+            scanner.next(sink).map(|p| {
+                p.map(|p| {
+                    checks.slot();
+                    done = p.offset + format.tail() as u64;
+                    ix.packet(&p, sink)
+                })
+            })
+        };
+        match step_result {
+            Ok(Some(r)) => r?,
             Ok(None) => break,
-            Err(e) => return Err(halt(&mut ix, sink, done, IndexError::Io(e))),
+            Err(e) => return Err(halt(&mut ix, obs, sink, done, IndexError::Io(e))),
         }
     }
     if let Some(e) = guarded.take_failure() {
-        return Err(halt(&mut ix, sink, done, IndexError::Io(e)));
+        return Err(halt(&mut ix, obs, sink, done, IndexError::Io(e)));
     }
     ix.finish(sink);
     let checked = after();
-    let stored = ix
-        .publish(true, src.len())
-        .and_then(|()| ix.complete(sink, checked.is_ok()));
+    let stored = ix.publish(true, src.len()).and_then(|()| {
+        if checked.is_ok() {
+            obs.finish(out, src.len());
+        }
+        ix.complete(sink, checked.is_ok())
+    });
     // Le contrôle de fin (`Io(Modified)`…) est l'erreur principale : une erreur de la base qui
     // le suit ne la masque pas (elle reste rendue par toute opération suivante sur la base).
     checked.map_err(IndexError::Io)?;
@@ -2473,6 +2795,21 @@ pub fn spawn_index(
     opts: IndexOptions,
     sink: Box<dyn MessageSink>,
 ) -> IndexHandle {
+    spawn_index_observed(src, start, out, opts, sink, Vec::new())
+}
+
+/// Comme [`spawn_index`], avec des observateurs branchés dans la passe (voir
+/// [`crate::PacketObserver`]) : sur une source quelconque (en mémoire, bridée…), ce que
+/// [`crate::TsFile::start_observed`] fait sur un fichier.
+#[must_use]
+pub fn spawn_index_observed(
+    src: Arc<dyn ReadAt>,
+    start: u64,
+    out: Arc<TsIndex>,
+    opts: IndexOptions,
+    sink: Box<dyn MessageSink>,
+    observers: Vec<Box<dyn PacketObserver>>,
+) -> IndexHandle {
     spawn_index_then(
         src,
         start,
@@ -2480,6 +2817,7 @@ pub fn spawn_index(
         opts,
         OwnedSink::Plain(sink),
         Box::new(|| Ok(())),
+        observers,
     )
 }
 
@@ -2496,15 +2834,34 @@ pub(crate) fn spawn_index_then(
     opts: IndexOptions,
     mut sink: OwnedSink,
     after: AfterIndex,
+    observers: Vec<Box<dyn PacketObserver>>,
 ) -> IndexHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = cancel.clone();
+    let index = Arc::clone(&out);
+    // Fil qui ne démarre pas : la fermeture est lâchée, le garde prévient les observateurs.
+    let mut pending = PendingObservers(observers);
     let spawned = std::thread::Builder::new()
         .name("ma-index".into())
-        .spawn(move || index_then(&*src, start, &out, &opts, &mut sink, &flag, after));
+        .spawn(move || {
+            let mut observers = pending.take();
+            index_then(
+                &*src,
+                start,
+                &out,
+                &opts,
+                &mut sink,
+                &flag,
+                after,
+                &mut observers,
+            )
+        });
     let (thread, spawn_error) = match spawned {
         Ok(t) => (Some(t), None),
-        Err(e) => (None, Some(IoError::Os(e))),
+        Err(e) => {
+            index.end_pass();
+            (None, Some(IoError::Os(e)))
+        }
     };
     IndexHandle {
         cancel,
@@ -3661,12 +4018,12 @@ mod tests {
             IndexError::Store(StoreError::BadRowLength { len: 1, row_len: 2 }),
             IndexError::Store(StoreError::SearchUnavailable),
             IndexError::Store(StoreError::MissingFrameRow { track: 1, idx: 2 }),
-            IndexError::Store(StoreError::UnsafeWorkDir(Message::new(
+            IndexError::Store(StoreError::UnsafeWorkDir(Box::new(Message::new(
                 &PTS_DISCONTINUITY,
                 Severity::Error,
                 Family::Video,
                 "x",
-            ))),
+            )))),
         ];
         for e in &cases {
             let copy = reissue(e);
@@ -3870,9 +4227,12 @@ mod tests {
                 IndexOptions::default(),
                 OwnedSink::Plain(Box::new(VecSink::default())),
                 after,
+                Vec::new(),
             );
             let r = h.join();
             let n = out.with_video(0x100, VideoIndex::published);
+            // Passe terminée dans les deux cas, réussie ou non.
+            assert!(out.pass_ended());
             (r, out.progress().complete, n)
         };
         let (r, complete, n) = spawn(Box::new(|| Err(IoError::Modified)));
@@ -3883,6 +4243,41 @@ mod tests {
         assert_eq!(n, Some(1));
         let (r, complete, n) = spawn(Box::new(|| Ok(())));
         assert!(r.is_ok() && complete && n == Some(1));
+    }
+
+    /// `pass_ended` : faux avant la passe, vrai après une passe annulée (index jamais complet) ou
+    /// une passe synchrone allée au bout.
+    #[test]
+    fn pass_ended_follows_every_outcome() {
+        let mut ts = Ts::default();
+        ts.tables(0, 0x100, 0x100);
+        ts.pes(0x100, 3600, &au(1, 3), 184);
+        let data = ts.bytes();
+        let len = data.len() as u64;
+        let out = TsIndex::for_test(PacketFormat::Ts188, len);
+        assert!(!out.pass_ended());
+        let cancelled = AtomicBool::new(true);
+        let r = index(
+            &MemSource::new(data.clone()),
+            0,
+            &out,
+            &IndexOptions::default(),
+            &mut VecSink::default(),
+            &cancelled,
+        );
+        assert!(matches!(r, Err(IndexError::Cancelled)), "{r:?}");
+        assert!(out.pass_ended() && !out.progress().complete);
+        let out = TsIndex::for_test(PacketFormat::Ts188, len);
+        index(
+            &MemSource::new(data),
+            0,
+            &out,
+            &IndexOptions::default(),
+            &mut VecSink::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(out.pass_ended() && out.progress().complete);
     }
 
     #[test]

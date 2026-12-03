@@ -52,9 +52,9 @@
   domain: F17
   lot: MVP
   acceptance:
-    - Double-cliquer l'erreur 1.4 à l'image 29 561 rend cette image courante dans toutes les vues.
+    - Double-cliquer la première erreur 1.4 du fichier tr_cc (paquet inscrit au manifeste) rend courante l'image de ce paquet dans toutes les vues.
   levels: [ui, e2e]
-  source: 03 §3 (synchronisation), §4.9
+  source: 03 §3 (synchronisation), §4.9 ; critère reformulé en M3 (spec M3 §7, §10)
   status: validated
 
 - id: RPT.SCALE.01

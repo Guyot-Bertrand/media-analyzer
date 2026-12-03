@@ -5,20 +5,23 @@
 use std::ops::{Range, RangeInclusive};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use ma_core::{Family, Message, Param, Severity, Unit};
+use ma_core::{Cause, Family, Indicator, Message, Param, Severity, Unit};
 use rusqlite::Connection;
 
+use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, PageFrom, ReportWriter, StoreSink,
 };
+use crate::runs::{self, RunId, RunInfo, RunKind, RunStatus};
 use crate::schema;
 use crate::search;
+use crate::tr::{self, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow};
 use crate::units::{self, PcrRow, TrackRow, Untimed};
 use crate::workspace::Workspace;
 use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats};
@@ -27,6 +30,8 @@ use crate::writer::{self, Cmd, MAX_BATCH_ROWS, Shared, WRITE_QUEUE, WriterStats}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
     pub seq: u64,
+    /// Analyse du message (0 : indexation).
+    pub run: RunId,
     pub id: String,
     pub severity: Severity,
     pub family: Family,
@@ -35,6 +40,12 @@ pub struct StoredMessage {
     pub pid: Option<u16>,
     pub decode_idx: Option<u32>,
     pub params: Vec<(String, Param)>,
+    /// Numéro du paquet (rang dans le fichier).
+    pub packet: Option<u64>,
+    pub program: Option<u16>,
+    /// Instant d'arrivée, en ticks de 27 MHz.
+    pub arrival: Option<i64>,
+    pub cause: Option<Cause>,
 }
 
 /// Rend un message en texte (Fluent, côté appelant) ; le moteur n'émet jamais de phrase.
@@ -42,15 +53,29 @@ pub trait TextRenderer: Send + Sync {
     fn render(&self, m: &StoredMessage) -> String;
 }
 
+/// Sourdine par défaut : messages enregistrés au plus par clé (analyse, identifiant, PID).
+pub const DEFAULT_MUTE_AFTER: u32 = 1_000;
+
 /// Options de création d'une base.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct StoreOptions {
-    /// Seuil de mise en sourdine des messages répétitifs (Tâche 5).
+    /// Seuil de mise en sourdine des messages répétitifs, par clé (analyse, identifiant, PID) ;
+    /// `None` : tout est enregistré. Par défaut [`DEFAULT_MUTE_AFTER`].
     pub mute_after: Option<u32>,
     /// Rendu texte pour la recherche plein texte (Tâche 5).
     pub renderer: Option<Arc<dyn TextRenderer>>,
     /// Tests : retard de chaque validation.
     pub commit_delay: Duration,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        StoreOptions {
+            mute_after: Some(DEFAULT_MUTE_AFTER),
+            renderer: None,
+            commit_delay: Duration::ZERO,
+        }
+    }
 }
 
 /// Cache de page de la connexion d'écriture et de la connexion « requêtes », en Mio.
@@ -73,6 +98,10 @@ pub struct Store {
     remove_failures: AtomicUsize,
     /// Un rendu existe : la recherche plein texte est possible.
     searchable: AtomicBool,
+    /// Prochain identifiant d'analyse (à partir de 1).
+    next_run: AtomicU32,
+    /// Analyse courante de chaque genre (0 : aucune), par `RunKind::slot`.
+    current_runs: [AtomicU32; 2],
 }
 
 impl std::fmt::Debug for Store {
@@ -96,6 +125,20 @@ fn remove_files(path: &Path) -> usize {
         }
     }
     failures
+}
+
+/// Détail validé d'une image, lu sur la connexion `conn` (navigation ou requêtes).
+fn frame_row_on(
+    conn: &Mutex<Option<Connection>>,
+    track: u16,
+    idx: u32,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    use rusqlite::OptionalExtension;
+    read(conn, |c| {
+        c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
+            .query_row(rusqlite::params![track, idx], |r| r.get(0))
+            .optional()
+    })
 }
 
 /// Connexions d'une base neuve : écrivain (schéma créé), navigation, requêtes.
@@ -126,6 +169,85 @@ fn split_batches<T>(mut v: Vec<T>, max: usize) -> Vec<Vec<T>> {
         out.push(v);
     }
     out.reverse();
+    out
+}
+
+/// Découpe un lot TR de plus de `max` lignes en lots de `max` lignes au plus (un champ par lot) ;
+/// chaque ligne s'écrit seule (remplacement ou ajout), le découpage ne change donc rien.
+fn split_tr(b: TrBatch, max: usize) -> Vec<TrBatch> {
+    if b.rows() <= max {
+        return vec![b];
+    }
+    let mut out = Vec::new();
+    out.extend(
+        split_batches(b.states, max)
+            .into_iter()
+            .map(|states| TrBatch {
+                states,
+                ..TrBatch::default()
+            }),
+    );
+    out.extend(
+        split_batches(b.summary, max)
+            .into_iter()
+            .map(|summary| TrBatch {
+                summary,
+                ..TrBatch::default()
+            }),
+    );
+    out.extend(split_batches(b.hist, max).into_iter().map(|hist| TrBatch {
+        hist,
+        ..TrBatch::default()
+    }));
+    out.extend(
+        split_batches(b.pcr_info, max)
+            .into_iter()
+            .map(|pcr_info| TrBatch {
+                pcr_info,
+                ..TrBatch::default()
+            }),
+    );
+    out
+}
+
+/// Découpe un lot de débits comme [`split_tr`] ; la base de temps part avec le dernier lot.
+fn split_br(b: BrBatch, max: usize) -> Vec<BrBatch> {
+    if b.rows() <= max {
+        return vec![b];
+    }
+    let mut out = Vec::new();
+    out.extend(
+        split_batches(b.slices, max)
+            .into_iter()
+            .map(|slices| BrBatch {
+                slices,
+                ..BrBatch::default()
+            }),
+    );
+    out.extend(
+        split_batches(b.positions, max)
+            .into_iter()
+            .map(|positions| BrBatch {
+                positions,
+                ..BrBatch::default()
+            }),
+    );
+    out.extend(
+        split_batches(b.totals, max)
+            .into_iter()
+            .map(|totals| BrBatch {
+                totals,
+                ..BrBatch::default()
+            }),
+    );
+    if let Some(last) = out.last_mut() {
+        last.timing = b.timing;
+    } else {
+        out.push(BrBatch {
+            timing: b.timing,
+            ..BrBatch::default()
+        });
+    }
     out
 }
 
@@ -196,6 +318,8 @@ impl Store {
             discarded: AtomicBool::new(false),
             remove_failures: AtomicUsize::new(0),
             searchable,
+            next_run: AtomicU32::new(1),
+            current_runs: [AtomicU32::new(0), AtomicU32::new(0)],
         })
     }
 
@@ -379,12 +503,16 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn frame_row(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
-        use rusqlite::OptionalExtension;
-        read(&self.nav, |c| {
-            c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
-                .query_row(rusqlite::params![track, idx], |r| r.get(0))
-                .optional()
-        })
+        frame_row_on(&self.nav, track, idx)
+    }
+
+    /// Comme [`Store::frame_row`], sur la connexion « requêtes » : lectures des analyses
+    /// (`TsIndex::frame_at`), qui ne prennent jamais le verrou de la navigation.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn frame_row_query(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
+        frame_row_on(&self.query, track, idx)
     }
 
     /// PCR du PID `pid` d'offset dans `[from_offset, to_offset]`, par offset croissant.
@@ -472,16 +600,195 @@ impl Store {
         read(&self.query, |c| units::unaligned_count(c, pid, &hints))
     }
 
-    /// Puits de messages du rapport (lots de [`report::MESSAGE_BATCH`] ; sourdine selon
-    /// `StoreOptions::mute_after`). À vider par [`StoreSink::flush`] avant de lire le rapport.
+    /// Puits de messages du rapport pour l'indexation (`message_sink_in(0)`).
     #[must_use]
     pub fn message_sink(self: &Arc<Self>) -> StoreSink {
-        StoreSink::new(Arc::clone(self))
+        self.message_sink_in(0)
     }
 
-    /// Envoie un lot de messages à l'écrivain.
-    pub(crate) fn put_messages(&self, msgs: Vec<Message>) -> Result<(), StoreError> {
-        self.send(Cmd::Messages(msgs))
+    /// Puits de messages du rapport pour l'analyse `run` (0 : indexation) : lots de
+    /// [`report::MESSAGE_BATCH`], sourdine selon `StoreOptions::mute_after` par (analyse,
+    /// identifiant, PID). Les lots d'une analyse qui n'est plus courante sont jetés par
+    /// l'écrivain. À vider par [`StoreSink::flush`] avant de lire le rapport.
+    #[must_use]
+    pub fn message_sink_in(self: &Arc<Self>, run: RunId) -> StoreSink {
+        StoreSink::new(Arc::clone(self), run)
+    }
+
+    /// Envoie un lot de messages de l'analyse `run` à l'écrivain.
+    pub(crate) fn put_messages(&self, run: RunId, msgs: Vec<Message>) -> Result<(), StoreError> {
+        self.send(Cmd::Messages { run, msgs })
+    }
+
+    /// Commence une analyse du genre `kind` (réglages `config`, sérialisés par l'appelant ;
+    /// `bytes_total` octets à parcourir) et rend son identifiant (croissant à partir de 1). Elle
+    /// devient tout de suite l'analyse courante du genre ([`Store::current_run`]). L'écrivain,
+    /// dans l'ordre des envois, l'enregistre et supprime l'analyse précédente du même genre
+    /// (messages, compteurs et résultats) ; les lots de l'analyse remplacée envoyés ensuite sont
+    /// jetés. Ne rend pas la main sur la validation : [`Store::flush`] l'attend.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn begin_run(
+        &self,
+        kind: RunKind,
+        config: String,
+        bytes_total: u64,
+    ) -> Result<RunId, StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        let run = self.next_run.fetch_add(1, Ordering::SeqCst);
+        self.current_runs[kind.slot()].fetch_max(run, Ordering::SeqCst);
+        self.send(Cmd::BeginRun {
+            run,
+            kind,
+            config,
+            bytes_total,
+        })?;
+        Ok(run)
+    }
+
+    /// Analyse courante du genre `kind` (la dernière commencée), avant même sa validation.
+    #[must_use]
+    pub fn current_run(&self, kind: RunKind) -> Option<RunId> {
+        match self.current_runs[kind.slot()].load(Ordering::SeqCst) {
+            0 => None,
+            run => Some(run),
+        }
+    }
+
+    /// Octets parcourus par l'analyse `run` (sans effet si elle a été remplacée).
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn set_run_progress(&self, run: RunId, bytes_done: u64) -> Result<(), StoreError> {
+        self.send(Cmd::RunProgress { run, bytes_done })
+    }
+
+    /// Fin de l'analyse `run` : `Complete`, ou `Cancelled`/`Failed` pour une passe interrompue
+    /// (résultats partiels gardés). Sans effet si elle a été remplacée.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn end_run(&self, run: RunId, status: RunStatus) -> Result<(), StoreError> {
+        self.send(Cmd::EndRun { run, status })
+    }
+
+    /// Dernière analyse validée du genre `kind` (connexion « requêtes »).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn run_info(&self, kind: RunKind) -> Result<Option<RunInfo>, StoreError> {
+        read(&self.query, |c| runs::info(c, kind))
+    }
+
+    /// Résultats TR 101 290 de l'analyse `run` (voir [`TrBatch`] : états et résumés remplacent,
+    /// histogramme cumulé, informations PCR remplacent la tranche), en lots de
+    /// [`MAX_BATCH_ROWS`] lignes au plus. Jetés par l'écrivain si `run` n'est plus l'analyse
+    /// courante de son genre.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn put_tr(&self, run: RunId, b: TrBatch) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        for batch in split_tr(b, MAX_BATCH_ROWS) {
+            self.send(Cmd::Tr { run, batch })?;
+        }
+        Ok(())
+    }
+
+    /// Débits de l'analyse `run` (voir [`BrBatch`] : tranches cumulées, totaux et base de temps
+    /// remplacés), en lots de [`MAX_BATCH_ROWS`] lignes au plus. Jetés par l'écrivain si `run`
+    /// n'est plus l'analyse courante de son genre.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    pub fn put_bitrate(&self, run: RunId, b: BrBatch) -> Result<(), StoreError> {
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        for batch in split_br(b, MAX_BATCH_ROWS) {
+            self.send(Cmd::Bitrate { run, batch })?;
+        }
+        Ok(())
+    }
+
+    /// États validés de l'analyse `run`, par (indicateur, PID, programme) croissants, « aucun »
+    /// en tête (connexion « requêtes »).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tr_states(&self, run: RunId) -> Result<Vec<TrStateRow>, StoreError> {
+        read(&self.query, |c| tr::states(c, run))
+    }
+
+    /// Résumés validés de l'analyse `run` pour les PID `pids` (vide : tous, « aucun PID »
+    /// compris), par (indicateur, PID) croissants.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tr_summary(&self, run: RunId, pids: &[u16]) -> Result<Vec<TrSummaryRow>, StoreError> {
+        read(&self.query, |c| tr::summary(c, run, pids))
+    }
+
+    /// Histogramme des occurrences de `ind` sur le PID `pid` (`None` : tous les PID), ramené à
+    /// `min(points, HIST_BUCKETS)` sommes de tranches contiguës (`points` nul : vide).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tr_histogram(
+        &self,
+        run: RunId,
+        ind: Indicator,
+        pid: Option<u16>,
+        points: u32,
+    ) -> Result<Vec<u64>, StoreError> {
+        read(&self.query, |c| tr::histogram(c, run, ind, pid, points))
+    }
+
+    /// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à `points`
+    /// groupes contigus au plus (un groupe sans tranche n'a pas de ligne).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn pcr_info(
+        &self,
+        run: RunId,
+        pid: u16,
+        points: u32,
+    ) -> Result<Vec<PcrInfoRow>, StoreError> {
+        read(&self.query, |c| tr::pcr_info(c, run, pid, points))
+    }
+
+    /// Débits de l'analyse `run` : parts en paquets, débit du multiplex et débit moyen de chaque
+    /// PID (`None` sans base de temps), extrêmes sur une fenêtre glissante de `window_slices`
+    /// tranches de 100 ms (au moins 1), calculés à la requête.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn bitrate_stats(
+        &self,
+        run: RunId,
+        window_slices: u32,
+    ) -> Result<BitrateStats, StoreError> {
+        read(&self.query, |c| bitrate::stats(c, run, window_slices))
+    }
+
+    /// Série du graphe de l'analyse `run` pour les PID `pids` (vide : tous), ramenée à `points`
+    /// groupes de tranches contiguës au plus (voir [`SeriesPoint`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn bitrate_series(
+        &self,
+        run: RunId,
+        pids: &[u16],
+        points: u32,
+    ) -> Result<Vec<SeriesPoint>, StoreError> {
+        read(&self.query, |c| bitrate::series(c, run, pids, points))
     }
 
     /// Expression FTS5 du filtre ; `SearchUnavailable` si un texte est cherché sans rendu.
@@ -673,12 +980,21 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "br_slice_pos",
+                "br_slices",
+                "br_timing",
+                "br_totals",
                 "frames",
                 "message_counts",
                 "messages",
                 "messages_fts",
                 "meta",
                 "pcrs",
+                "runs",
+                "tr_hist",
+                "tr_pcr_info",
+                "tr_states",
+                "tr_summary",
                 "tracks",
                 "units"
             ]

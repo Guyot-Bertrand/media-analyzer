@@ -49,6 +49,7 @@ fn five_million_messages_page_fast() {
     let s = w
         .create_store(StoreOptions {
             renderer: Some(Arc::new(Renderer)),
+            mute_after: None,
             ..StoreOptions::default()
         })
         .unwrap();

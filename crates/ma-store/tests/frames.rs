@@ -339,6 +339,9 @@ fn detail_comes_from_tail_until_committed() {
     );
     assert_eq!(s.frame_row(T, 100).unwrap(), None);
     assert_eq!(s.frame_row(T + 1, 5).unwrap(), None);
+    // Même détail sur la connexion « requêtes » (analyses, `TsIndex::frame_at`).
+    assert_eq!(s.frame_row_query(T, 5).unwrap(), s.frame_row(T, 5).unwrap());
+    assert_eq!(s.frame_row_query(T, 100).unwrap(), None);
     // C8 : après la dernière validation, la traîne est libérée.
     s.put_frames(T, 100, LEN, rows2).unwrap();
     s.flush().unwrap();
@@ -515,6 +518,10 @@ fn put_after_discard_is_an_error() {
     ));
     assert!(matches!(s.flush(), Err(StoreError::Discarded)));
     assert!(matches!(s.frame_row(1, 0), Err(StoreError::Discarded)));
+    assert!(matches!(
+        s.frame_row_query(1, 0),
+        Err(StoreError::Discarded)
+    ));
     assert!(matches!(s.pcrs(1, 0, u64::MAX), Err(StoreError::Discarded)));
     assert!(matches!(s.tracks(), Err(StoreError::Discarded)));
 }
