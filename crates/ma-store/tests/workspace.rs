@@ -152,9 +152,15 @@ fn spawn_child(dir: &Path) -> ChildGuard {
             }
         }
     });
-    let inst = rx
-        .recv_timeout(Duration::from_secs(30))
-        .expect("l'enfant n'a pas annoncé « READY » en 30 s");
+    let inst = match rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(inst) => inst,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("l'enfant n'a pas annoncé « READY » en 30 s")
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("l'enfant a fermé sa sortie sans annoncer « READY »")
+        }
+    };
     assert!(dir.join(format!("{inst}.lock")).exists());
     child
 }
