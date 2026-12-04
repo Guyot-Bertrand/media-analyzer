@@ -187,8 +187,9 @@ reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débi
 
 # Dérivé de hevc_720p_open_gop : commence au 2e point d'accès (1er CRA, après l'IDR initiale), tables
 # PAT/PMT conservées en tête, jusqu'à la fin. Les RASL de ce premier CRA dépendent d'images absentes :
-# elles sont non décodables (NAV.ORACLE.02). `frames` est le nombre maximal ; la vérification accepte
-# 1..=frames.
+# elles sont non décodables (NAV.ORACLE.02). `frames` est le nombre exact d'AU du fichier (paquets
+# vidéo comptés par ffprobe, entrées de l'index vérifiées par ma-ts) ; seule la vérification de la
+# génération, comme pour tout fichier dérivé (`derived_from`), accepte 1..=frames.
 [[file]]
 name = "hevc_720p_open_gop_from_cra"
 file = "hevc_720p_open_gop_from_cra.ts"
