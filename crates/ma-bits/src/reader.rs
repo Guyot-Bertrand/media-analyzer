@@ -137,6 +137,19 @@ impl<'a> BitReader<'a> {
         Ok(())
     }
 
+    /// Même lecteur, à la même position, borné à `end_bit` (arrondi à l'octet supérieur, et
+    /// aux données) : charge d'un message SEI. Les positions restent celles de l'unité ; la fin
+    /// de RBSP (`more_rbsp_data`) est recalculée sur la partie gardée.
+    #[must_use]
+    pub fn limited(&self, end_bit: u64) -> BitReader<'a> {
+        let end = usize::try_from(end_bit.div_ceil(8))
+            .unwrap_or(usize::MAX)
+            .min(self.data.len());
+        let mut r = BitReader::new(&self.data[..end]);
+        r.pos = self.pos.min(end as u64 * 8);
+        r
+    }
+
     /// Avance jusqu'à la prochaine frontière d'octet (sans dépasser la fin).
     pub fn byte_align(&mut self) {
         self.pos = self.pos.next_multiple_of(8).min(self.data.len() as u64 * 8);
@@ -158,6 +171,23 @@ impl<'a> BitReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limited_reader_keeps_positions_and_stops_at_its_end() {
+        let mut r = BitReader::new(&[0xAB, 0xCD, 0xEF, 0x80]);
+        r.skip(8).unwrap();
+        // Arrondi à l'octet supérieur.
+        assert_eq!(r.limited(20).bits_left(), 16);
+        let mut l = r.limited(16);
+        assert_eq!(l.bit_pos(), 8);
+        assert_eq!(l.bits_left(), 8);
+        assert_eq!(l.u(8), Ok(0xCD));
+        assert!(l.u(1).is_err());
+        assert!(!l.more_rbsp_data());
+        // Au-delà des données : borné aux données.
+        assert_eq!(r.limited(1000).bits_left(), 24);
+        assert_eq!(r.limited(0).bits_left(), 0);
+    }
 
     #[test]
     fn u_reads_across_bytes() {

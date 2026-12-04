@@ -14,3 +14,15 @@ pub enum Interp {
     Name(&'static str),
     Msg(Label),
 }
+
+/// Code temporel d'une image (horodatage d'horloge d'une SEI `pic_timing` H.264, ou
+/// `time_code` HEVC et MPEG-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Timecode {
+    pub hours: u8,
+    pub minutes: u8,
+    pub seconds: u8,
+    pub frames: u16,
+    /// Images sautées pour compenser une cadence NTSC (« drop frame »).
+    pub drop_frame: bool,
+}

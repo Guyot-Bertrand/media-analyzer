@@ -8,8 +8,10 @@
 mod rbsp;
 mod reader;
 pub mod rules;
+pub mod sei;
 mod syntax;
 mod tree;
+pub mod userdata;
 #[cfg(feature = "writer")]
 mod writer;
 
@@ -19,5 +21,6 @@ pub use syntax::{
     Fast, Fault, Faults, Idx, MAX_FAULTS, Recorder, Rule, Syntax, SyntaxNode, TreeRecorder, Value,
 };
 pub use tree::{End, UnitTree};
+pub use userdata::UserData;
 #[cfg(feature = "writer")]
 pub use writer::{BitWriter, escape};

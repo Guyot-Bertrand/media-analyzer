@@ -124,6 +124,51 @@ pub fn aspect_ratio(idc: u8) -> Interp {
     }
 }
 
+/// `slice_type` (table 7-6) ; 5 à 9 : même nom que `slice_type` − 5.
+#[must_use]
+pub fn slice_type(t: u32) -> Interp {
+    const NAMES: [&str; 5] = ["P", "B", "I", "SP", "SI"];
+    Interp::Name(NAMES[(t % 5) as usize])
+}
+
+/// Nom du message SEI de type `t` (annexe D, table D-1, et annexes F à J pour les types listés) ;
+/// `None` pour un type non nommé ici.
+#[must_use]
+pub fn sei_payload_type(t: u32) -> Option<&'static str> {
+    Some(match t {
+        0 => "buffering_period",
+        1 => "pic_timing",
+        2 => "pan_scan_rect",
+        3 => "filler_payload",
+        4 => "user_data_registered_itu_t_t35",
+        5 => "user_data_unregistered",
+        6 => "recovery_point",
+        7 => "dec_ref_pic_marking_repetition",
+        8 => "spare_pic",
+        9 => "scene_info",
+        10 => "sub_seq_info",
+        11 => "sub_seq_layer_characteristics",
+        12 => "sub_seq_characteristics",
+        13 => "full_frame_freeze",
+        14 => "full_frame_freeze_release",
+        15 => "full_frame_snapshot",
+        16 => "progressive_refinement_segment_start",
+        17 => "progressive_refinement_segment_end",
+        18 => "motion_constrained_slice_group_set",
+        19 => "film_grain_characteristics",
+        20 => "deblocking_filter_display_preference",
+        21 => "stereo_video_info",
+        22 => "post_filter_hint",
+        23 => "tone_mapping_info",
+        45 => "frame_packing_arrangement",
+        47 => "display_orientation",
+        137 => "mastering_display_colour_volume",
+        144 => "content_light_level_info",
+        147 => "alternative_transfer_characteristics",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +235,17 @@ mod tests {
         assert_eq!(aspect_ratio(255), Interp::Name("Extended_SAR"));
         assert_eq!(sar_of(0), None);
         assert_eq!(sar_of(17), None);
+    }
+
+    #[test]
+    fn slice_and_sei_names() {
+        assert_eq!(slice_type(0), Interp::Name("P"));
+        assert_eq!(slice_type(6), Interp::Name("B"));
+        assert_eq!(slice_type(9), Interp::Name("SI"));
+        assert_eq!(sei_payload_type(6), Some("recovery_point"));
+        assert_eq!(sei_payload_type(144), Some("content_light_level_info"));
+        assert_eq!(sei_payload_type(24), None);
+        let named = (0..=255).filter(|&t| sei_payload_type(t).is_some()).count();
+        assert_eq!(named, 29);
     }
 }

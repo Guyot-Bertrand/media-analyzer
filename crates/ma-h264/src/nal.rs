@@ -1,7 +1,8 @@
-//! En-tête de NAL (§7.3.1), aiguillage des charges, AUD (§7.3.2.4), fins (§7.3.2.5, §7.3.2.6)
-//! et bourrage (§7.3.2.7).
+//! En-tête de NAL (§7.3.1), aiguillage des charges (tranches NAL 1 et 5, SEI, jeux de
+//! paramètres), AUD (§7.3.2.4), fins (§7.3.2.5, §7.3.2.6) et bourrage (§7.3.2.7). Les partitions
+//! de tranche (NAL 2 à 4) et les extensions (NAL 20…) sont listées sans être lues.
 
-use crate::{Context, Parsed, Unit, labels, pps, rules, sat8, sps};
+use crate::{Context, Parsed, Unit, labels, pps, rules, sat8, sei, slice, sps};
 use ma_bits::{BitError, End, Recorder, Syntax};
 
 /// Lit l'unité `nal` (désemballée, en-tête compris).
@@ -26,7 +27,7 @@ pub(crate) fn parse<R: Recorder>(
         let ty = sat8(s.u("nal_unit_type", 5)?);
         s.interp(labels::nal_unit_type(ty));
         header = Some((ty, ref_idc));
-        payload(ctx, s, ty, &mut unit)
+        payload(ctx, s, ty, ref_idc, &mut unit)
     });
     let end = match r {
         Ok(()) => End::Complete,
@@ -49,9 +50,12 @@ fn payload<R: Recorder>(
     ctx: &mut Context,
     s: &mut Syntax<'_, '_, R>,
     ty: u8,
+    ref_idc: u8,
     unit: &mut Unit,
 ) -> Result<(), BitError> {
     match ty {
+        1 | 5 => slice::read(ctx, s, ty, ref_idc, unit),
+        6 => sei::read(ctx, s, unit),
         7 => sps::read(ctx, s, unit),
         8 => pps::read(ctx, s, unit),
         9 => {

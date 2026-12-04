@@ -24,6 +24,12 @@ impl BitWriter {
         self.nbits += 1;
     }
 
+    /// Nombre de bits écrits.
+    #[must_use]
+    pub fn bits(&self) -> u64 {
+        self.nbits
+    }
+
     /// Écrit les `n` bits de poids faible de `v` (`n` ≤ 64, sinon borné à 64).
     pub fn u(&mut self, n: u32, v: u64) {
         for i in (0..n.min(64)).rev() {
