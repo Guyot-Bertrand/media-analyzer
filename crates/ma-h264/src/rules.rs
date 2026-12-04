@@ -78,6 +78,49 @@ rule!(
     /// `second_chroma_qp_index_offset` hors plage.
     PPS_QP, "syn-h264-pps-qp", "H.264 §7.4.2.2", Error);
 
+rule!(
+    /// PPS cité par la tranche absent, ou SPS de ce PPS absent : `value` =
+    /// `pic_parameter_set_id`. La tranche est lue jusqu'à `pic_parameter_set_id`
+    /// (`Stage::Start`).
+    SLICE_PPS_MISSING, "syn-h264-slice-pps-missing", "H.264 §7.4.3", Error);
+rule!(
+    /// `slice_type` > 9 : arrêt.
+    SLICE_TYPE, "syn-h264-slice-type", "H.264 §7.4.3, table 7-6", Error);
+rule!(
+    /// Adresse du premier macrobloc (`first_mb_in_slice` × (1 + `MbaffFrameFlag`)) hors de
+    /// l'image : `value` = `first_mb_in_slice`.
+    SLICE_FIRST_MB, "syn-h264-slice-first-mb", "H.264 §7.4.3", Error);
+rule!(
+    /// `idr_pic_id` > 65 535.
+    SLICE_IDR_PIC_ID, "syn-h264-slice-idr-pic-id", "H.264 §7.4.3", Error);
+rule!(
+    /// `num_ref_idx_l0_active_minus1` ou `num_ref_idx_l1_active_minus1` > 31 : arrêt.
+    SLICE_REF_IDX, "syn-h264-slice-ref-idx", "H.264 §7.4.3", Error);
+rule!(
+    /// `cabac_init_idc` > 2.
+    SLICE_CABAC_INIT, "syn-h264-slice-cabac-init", "H.264 §7.4.3", Error);
+rule!(
+    /// `SliceQPY` = 26 + `pic_init_qp_minus26` + `slice_qp_delta` hors de −`QpBdOffsetY`..51 :
+    /// `value` = `SliceQPY`.
+    SLICE_QP, "syn-h264-slice-qp", "H.264 §7.4.3", Error);
+rule!(
+    /// `modification_of_pic_nums_idc` > 3 : arrêt.
+    SLICE_RPLM, "syn-h264-slice-rplm", "H.264 §7.4.3.1", Error);
+rule!(
+    /// `memory_management_control_operation` > 6 : arrêt.
+    SLICE_MMCO, "syn-h264-slice-mmco", "H.264 §7.4.3.3", Error);
+rule!(
+    /// `luma_log2_weight_denom` ou `chroma_log2_weight_denom` > 7.
+    SLICE_WEIGHT_DENOM, "syn-h264-slice-weight-denom", "H.264 §7.4.3.2", Error);
+rule!(
+    /// `disable_deblocking_filter_idc` > 2, ou `slice_alpha_c0_offset_div2` ou
+    /// `slice_beta_offset_div2` hors de −6..6.
+    SLICE_DEBLOCKING, "syn-h264-slice-deblocking", "H.264 §7.4.3", Error);
+rule!(
+    /// `payloadSize` dépasse la fin de l'unité : arrêt. Seulement sur l'unité entière (F12) ;
+    /// en lecture partielle, la lecture est coupée sans faute.
+    SEI_SIZE, "syn-h264-sei-size", "H.264 §7.4.2.3.1", Error);
+
 /// Toutes les règles de la crate.
 pub const ALL: &[&Rule] = &[
     &FORBIDDEN_ZERO_BIT,
@@ -99,4 +142,16 @@ pub const ALL: &[&Rule] = &[
     &PPS_SLICE_GROUPS,
     &PPS_REF_IDX,
     &PPS_QP,
+    &SLICE_PPS_MISSING,
+    &SLICE_TYPE,
+    &SLICE_FIRST_MB,
+    &SLICE_IDR_PIC_ID,
+    &SLICE_REF_IDX,
+    &SLICE_CABAC_INIT,
+    &SLICE_QP,
+    &SLICE_RPLM,
+    &SLICE_MMCO,
+    &SLICE_WEIGHT_DENOM,
+    &SLICE_DEBLOCKING,
+    &SEI_SIZE,
 ];

@@ -10,6 +10,9 @@ use ma_bits::{
 use ma_core::{Interp, Label};
 use proptest::prelude::*;
 
+mod sei;
+mod slice;
+
 // --- Fabrication des unités -------------------------------------------------------------
 
 /// Paramètres HRD écrits tels quels (valeurs « moins 1 » de la syntaxe).
@@ -848,12 +851,12 @@ fn aud_end_filler_and_other_units() {
     assert!(!p.faults.is_empty());
     // L'octet en trop n'est pas une feuille : il est signalé par la faute de fin.
     assert_eq!(nodes[0].bit_len, 24);
-    // Tranche (lue en Tâche 4) : en-tête et charge opaque.
-    let slice = [0x65, 0x88, 0x84, 0x00];
+    // Partition de tranche A (NAL 2) : en-tête et charge opaque.
+    let slice = [0x62, 0x88, 0x84, 0x00];
     let (p, nodes, _) = both(&ctx, &slice, true);
     assert_eq!(
         (p.unit, p.nal_unit_type, p.nal_ref_idc),
-        (Unit::Other, 5, 3)
+        (Unit::Other, 2, 3)
     );
     let data = leaf(&nodes, "rbsp_data");
     assert_eq!(
@@ -862,7 +865,7 @@ fn aud_end_filler_and_other_units() {
     );
     assert_eq!(
         leaf(&nodes, "nal_unit_type").interp,
-        Some(Interp::Name("IDR slice"))
+        Some(Interp::Name("slice data partition A"))
     );
     // Unité vide : en-tête illisible.
     let (p, _, _) = both(&ctx, &[], true);
@@ -1632,28 +1635,108 @@ fn mutate(units: &mut [Vec<u8>], flips: &[(usize, usize)], cut: Option<(usize, u
     }
 }
 
+/// Tranche valide pour le couple (SPS, PPS) donné : aucune faute attendue.
+fn slice_strategy() -> impl Strategy<Value = slice::SliceB> {
+    (
+        (
+            0u32..10,
+            any::<bool>(),
+            0u64..16,
+            proptest::option::of(any::<bool>()),
+        ),
+        (
+            proptest::option::of((0u32..4, 0u32..4)),
+            proptest::option::of(proptest::collection::vec((0u32..3, 0u32..8), 0..4)),
+            proptest::option::of(proptest::collection::vec(
+                prop_oneof![
+                    (0u32..8).prop_map(|a| (1u32, vec![a])),
+                    (0u32..8).prop_map(|a| (2, vec![a])),
+                    (0u32..8).prop_map(|a| (3, vec![a, a])),
+                    (0u32..8).prop_map(|a| (4, vec![a])),
+                    Just((5, vec![])),
+                    (0u32..8).prop_map(|a| (6, vec![a])),
+                ],
+                0..4,
+            )),
+            (
+                0u32..=7,
+                0u32..=7,
+                proptest::collection::vec(
+                    (
+                        proptest::option::of((-128i32..128, -128i32..128)),
+                        proptest::option::of(any::<[(i8, i8); 2]>()),
+                    ),
+                    0..4,
+                ),
+            ),
+            (0u32..3, -6i32..=6, -6i32..=6, 0u32..=2),
+        ),
+    )
+        .prop_map(|((st, idr, frame_num, field), (refs, rplm, mmco, w, d))| {
+            let mut weights = slice::WeightsB {
+                luma_denom: w.0,
+                chroma_denom: w.1,
+                ..slice::WeightsB::default()
+            };
+            let entries: Vec<_> =
+                w.2.iter()
+                    .map(|(l, c)| (*l, c.map(|c| c.map(|(a, b)| (i32::from(a), i32::from(b))))))
+                    .collect();
+            weights.lists = [entries.clone(), entries];
+            slice::SliceB {
+                nal_type: if idr { 5 } else { 1 },
+                frame_num,
+                field,
+                refs: refs.map(|(a, b)| [a, b]),
+                rplm: [rplm.clone(), rplm],
+                weights,
+                mmco: if idr { None } else { mmco },
+                deblock: (d.0, d.1, d.2),
+                cabac_init: d.3,
+                ..slice::slice(st)
+            }
+        })
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[ma_trace::covers("SYN.TREE.02")]
     #[test]
-    fn leaf_lengths_sum_to_the_unescaped_unit((s, p) in pair_strategy()) {
+    fn leaf_lengths_sum_to_the_unescaped_unit((s, p) in pair_strategy(), b in slice_strategy()) {
         let mut ctx = Context::new();
         check_whole_tree(&mut ctx, &sps_bytes(&s));
         check_whole_tree(&mut ctx, &pps_bytes(&p));
+        let b = slice::SliceB { pps_id: p.id, ..b };
+        check_whole_tree(&mut ctx, &slice::slice_bytes(&s, &p, &b));
     }
 
     #[test]
     fn fast_and_tree_agree(
         (s, p) in pair_strategy(),
-        flips in proptest::collection::vec((0usize..3, any::<usize>()), 0..=8),
-        cut in proptest::option::of((0usize..3, any::<usize>())),
+        b in slice_strategy(),
+        flips in proptest::collection::vec((0usize..5, any::<usize>()), 0..=8),
+        cut in proptest::option::of((0usize..5, any::<usize>())),
         whole in any::<bool>(),
     ) {
-        let mut units = vec![sps_bytes(&s), pps_bytes(&p), unit(0x09, &[1], 3)];
+        let sei = sei::sei_nal(&[
+            (6, sei::recovery(2)),
+            (4, sei::ga94()),
+            (5, (0..18).collect()),
+            (1, sei::pic_timing(true)),
+        ]);
+        let mut units = vec![
+            sps_bytes(&s),
+            pps_bytes(&p),
+            unit(0x09, &[1], 3),
+            slice::slice_bytes(&s, &p, &slice::SliceB { pps_id: p.id, ..b }),
+            sei,
+        ];
         mutate(&mut units, &flips, cut);
         let mut cf = Context::new();
         let mut ct = Context::new();
+        cf.set_sei_sps(u8::try_from(s.id).ok());
+        ct.set_sei_sps(u8::try_from(s.id).ok());
         for u in &units {
             let pf = cf.parse(u, whole, &mut Fast);
             let mut t = TreeRecorder::default();
@@ -1672,11 +1755,15 @@ proptest! {
     #[ma_trace::covers("SYN.ROBUST.01")]
     #[test]
     fn parse_never_panics(
-        head in prop_oneof![Just(0x67u8), Just(0x68), Just(0x09), Just(0x0C), any::<u8>()],
+        head in prop_oneof![
+            Just(0x67u8), Just(0x68), Just(0x09), Just(0x0C), Just(0x65), Just(0x41), Just(0x06),
+            any::<u8>()
+        ],
         rest in proptest::collection::vec(any::<u8>(), 0..96),
         whole in any::<bool>(),
     ) {
-        let mut ctx = with(&[sps_bytes(&high())]);
+        let mut ctx = with(&[sps_bytes(&sei::hinted_sps()), pps_bytes(&pps())]);
+        ctx.set_sei_sps(Some(0));
         let mut nal = vec![head];
         nal.extend(rest);
         let _ = ctx.parse(&nal, whole, &mut Fast);

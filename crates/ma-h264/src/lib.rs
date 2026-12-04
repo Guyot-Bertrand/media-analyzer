@@ -1,5 +1,6 @@
 //! Syntaxe H.264 (Rec. UIT-T H.264 | ISO/CEI 14496-10) : en-tête de NAL, SPS (VUI, HRD,
-//! listes de mise à l'échelle), PPS (groupes de tranches), AUD, fins de séquence et de flux.
+//! listes de mise à l'échelle), PPS (groupes de tranches), en-tête de tranche complet, SEI
+//! (point de reprise, données utilisateur, horodatage), AUD, fins de séquence et de flux.
 //!
 //! Un seul code de lecture par élément de syntaxe, générique sur l'enregistreur : `Fast` à
 //! l'indexation, `TreeRecorder` pour l'arbre. Les règles violées sont relevées par champ
@@ -19,6 +20,8 @@ mod labels;
 mod nal;
 mod pps;
 pub mod rules;
+mod sei;
+mod slice;
 mod sps;
 mod vui;
 
@@ -26,7 +29,7 @@ mod vui;
 mod tests;
 
 use ma_bits::{End, Faults, Recorder};
-use ma_core::MsgDef;
+use ma_core::{MsgDef, PictureType, Timecode};
 
 pub use labels::sar_of;
 
@@ -162,6 +165,8 @@ pub struct Pps {
     pub num_ref_idx_default: [u8; 2],
     pub weighted_pred: bool,
     pub weighted_bipred_idc: u8,
+    /// 26 + `pic_init_qp_minus26`.
+    pub pic_init_qp: i32,
     pub deblocking_filter_control_present: bool,
     pub redundant_pic_cnt_present: bool,
     /// Lu jusqu'à `bottom_field_pic_order_in_frame_present_flag` compris : de quoi lire une
@@ -172,6 +177,70 @@ pub struct Pps {
     pub core_ok: bool,
     /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris.
     pub complete: bool,
+}
+
+/// Étape atteinte par la lecture d'un en-tête de tranche (F3) : chacune exige plus des jeux
+/// de paramètres reçus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Stage {
+    /// `first_mb_in_slice`, `slice_type`, `pic_parameter_set_id` : n'exige rien.
+    #[default]
+    Start,
+    /// Jusqu'aux champs de POC compris : exige un SPS `core_ok` et un PPS `picture_ok`.
+    Picture,
+    /// En-tête entier : exige en plus un PPS `core_ok`.
+    Full,
+}
+
+/// En-tête de tranche (§7.3.3), pour ce qui sert ailleurs ; les champs non lus (étape non
+/// atteinte, élément absent de la syntaxe) valent 0.
+#[allow(clippy::struct_excessive_bools)] // drapeaux de la syntaxe, un par élément
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SliceHeader {
+    pub first_mb: u32,
+    pub slice_type: u8,
+    pub pps_id: u32,
+    pub colour_plane_id: u8,
+    pub frame_num: u32,
+    pub field_pic: bool,
+    pub bottom_field: bool,
+    /// Présent dans une tranche d'IDR (NAL 5).
+    pub idr_pic_id: Option<u32>,
+    pub poc_lsb: u32,
+    pub delta_poc_bottom: i32,
+    pub delta_poc: [i32; 2],
+    pub redundant_pic_cnt: u32,
+    /// `memory_management_control_operation` = 5 présent.
+    pub has_mmco5: bool,
+    pub slice_group_change_cycle: u32,
+    pub stage: Stage,
+}
+
+/// Type d'image d'après `slice_type` (table 7-6) : 0, 3, 5, 8 ⇒ P ; 1, 6 ⇒ B ; 2, 4, 7, 9 ⇒ I.
+#[must_use]
+pub fn picture_type(slice_type: u8) -> Option<PictureType> {
+    match slice_type {
+        0 | 3 | 5 | 8 => Some(PictureType::P),
+        1 | 6 => Some(PictureType::B),
+        2 | 4 | 7 | 9 => Some(PictureType::I),
+        _ => None,
+    }
+}
+
+/// Ce que l'indexation tire d'une unité SEI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SeiInfo {
+    /// Messages dont l'en-tête a été lu.
+    pub messages: u16,
+    /// 1er message de type 6 ; `None` s'il est absent ou illisible.
+    pub recovery_frame_cnt: Option<u32>,
+    /// `user_data_registered_itu_t_t35` « GA94 » avec `cc_data` utile.
+    pub captions: bool,
+    /// `active_format` du premier `afd_data` (« DTG1 ») qui en porte un.
+    pub afd: Option<u8>,
+    /// Premier horodatage d'horloge d'une `pic_timing` détaillée (D10 : avec le SPS désigné par
+    /// `Context::set_sei_sps`).
+    pub timecode: Option<Timecode>,
 }
 
 /// Contenu reconnu d'une unité.
@@ -190,7 +259,11 @@ pub enum Unit {
     EndOfSeq,
     EndOfStream,
     Filler,
-    /// Unité listée sans être lue (tranches et SEI jusqu'à la Tâche 4, extensions).
+    /// Tranche (NAL 1 et 5) : en-tête lu au moins jusqu'à `pic_parameter_set_id`.
+    Slice(SliceHeader),
+    /// SEI (NAL 6), même lue en partie.
+    Sei(SeiInfo),
+    /// Unité listée sans être lue (partitions de tranche, extensions SVC, MVC et 3D…).
     Other,
     /// En-tête illisible, ou jeu de paramètres sans identifiant lisible.
     Unreadable,
@@ -277,4 +350,16 @@ pub const MESSAGES: &[MsgDef] = &[
     rules::PPS_SLICE_GROUPS.def,
     rules::PPS_REF_IDX.def,
     rules::PPS_QP.def,
+    rules::SLICE_PPS_MISSING.def,
+    rules::SLICE_TYPE.def,
+    rules::SLICE_FIRST_MB.def,
+    rules::SLICE_IDR_PIC_ID.def,
+    rules::SLICE_REF_IDX.def,
+    rules::SLICE_CABAC_INIT.def,
+    rules::SLICE_QP.def,
+    rules::SLICE_RPLM.def,
+    rules::SLICE_MMCO.def,
+    rules::SLICE_WEIGHT_DENOM.def,
+    rules::SLICE_DEBLOCKING.def,
+    rules::SEI_SIZE.def,
 ];

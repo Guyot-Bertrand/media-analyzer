@@ -89,7 +89,7 @@ fn body<R: Recorder>(
     // Sans SPS, QpBdOffsetY est inconnu : pas de borne basse pour pic_init_qp_minus26. Celle de
     // pic_init_qs_minus26 (−26) ne dépend pas du SPS (§7.4.2.2).
     let qp_low = from_sps.map(|f| -(26 + f.qp_bd_offset));
-    qp(s, "pic_init_qp_minus26", qp_low, 25)?;
+    p.pic_init_qp = qp(s, "pic_init_qp_minus26", qp_low, 25)?.saturating_add(26);
     qp(s, "pic_init_qs_minus26", Some(-26), 25)?;
     qp(s, "chroma_qp_index_offset", Some(-12), 12)?;
     p.deblocking_filter_control_present = s.flag("deblocking_filter_control_present_flag")?;
@@ -122,12 +122,13 @@ fn qp<R: Recorder>(
     name: &'static str,
     lo: Option<i64>,
     hi: i64,
-) -> Result<(), BitError> {
-    let v = i64::from(s.se(name)?);
+) -> Result<i32, BitError> {
+    let raw = s.se(name)?;
+    let v = i64::from(raw);
     if lo.is_some_and(|lo| v < lo) || v > hi {
         s.fault(&rules::PPS_QP, v);
     }
-    Ok(())
+    Ok(raw)
 }
 
 fn slice_groups<R: Recorder>(s: &mut Syntax<'_, '_, R>, p: &mut Pps) -> Result<(), BitError> {

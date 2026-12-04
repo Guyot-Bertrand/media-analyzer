@@ -139,6 +139,12 @@ pub trait Recorder {
     fn fault(&mut self, rule: &'static Rule) {
         let _ = rule;
     }
+    /// Marque le dernier champ déjà lu qui commence au bit `bit` (contrôle qui attend la suite
+    /// de la syntaxe).
+    #[inline]
+    fn fault_at(&mut self, rule: &'static Rule, bit: u64) {
+        let _ = (rule, bit);
+    }
 }
 
 /// Mode « rapide » : ne mémorise rien.
@@ -245,6 +251,17 @@ impl Recorder for TreeRecorder {
             n.error = Some(rule);
         }
     }
+
+    fn fault_at(&mut self, rule: &'static Rule, bit: u64) {
+        if let Some(n) = self
+            .nodes
+            .iter_mut()
+            .rev()
+            .find(|n| n.value.is_some() && n.bit_offset == bit)
+        {
+            n.error = Some(rule);
+        }
+    }
 }
 
 /// Lecteur de syntaxe nommée : un `BitReader`, un observateur et les fautes relevées.
@@ -301,6 +318,20 @@ impl<R: Recorder> Syntax<'_, '_, R> {
         let at = self.bits.bit_pos();
         let v = self.bits.u(n).inspect_err(|_| self.rec.index(&[]))?;
         self.record(name, at, n, Value::U(v));
+        Ok(v)
+    }
+
+    /// Entier signé de `n` bits en complément à deux (`i(n)`, `time_offset`).
+    pub fn i(&mut self, name: &'static str, n: u32) -> Result<i64, BitError> {
+        let at = self.bits.bit_pos();
+        let raw = self.bits.u(n).inspect_err(|_| self.rec.index(&[]))?;
+        let v = if n == 0 || n >= 64 {
+            raw.cast_signed()
+        } else {
+            let shift = 64 - n;
+            (raw << shift).cast_signed() >> shift
+        };
+        self.record(name, at, n, Value::S(v));
         Ok(v)
     }
 
@@ -365,6 +396,25 @@ impl<R: Recorder> Syntax<'_, '_, R> {
             value,
         });
         self.rec.fault(rule);
+    }
+
+    /// Signale `rule` sur le champ déjà lu qui commence au bit `bit` et continue : contrôle qui
+    /// dépend de champs lus après lui (`first_mb_in_slice` et `field_pic_flag`).
+    pub fn fault_at(&mut self, rule: &'static Rule, value: i64, bit: u64) {
+        self.faults.push(Fault { rule, bit, value });
+        self.rec.fault_at(rule, bit);
+    }
+
+    /// Vrai si les données sont l'unité entière (`new`), faux pour un début d'unité
+    /// (`partial`).
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.whole
+    }
+
+    /// Fixe le mode de lecture (charge SEI bornée, entière dans les données) ; rend l'ancien.
+    pub fn set_whole(&mut self, whole: bool) -> bool {
+        std::mem::replace(&mut self.whole, whole)
     }
 
     /// Signale `rule` et rend `Unreadable` : la valeur fautive commande la suite de la syntaxe.
@@ -850,6 +900,71 @@ mod tests {
         }
         // Bit d'arrêt absent : erreur de lecture.
         assert!(Syntax::new(&[], &mut Fast).trailing_bits().is_err());
+    }
+
+    #[test]
+    fn fault_at_marks_an_earlier_field() {
+        fn read<R: Recorder>(rec: &mut R) -> Faults {
+            let mut s = Syntax::new(&[0x12, 0x34, 0x56], rec);
+            s.group("g", |s| {
+                s.u("a", 4)?;
+                s.u("b", 8)?;
+                s.u("c", 4)?;
+                s.fault_at(&R, 9, 4);
+                s.u("d", 8)
+            })
+            .unwrap();
+            s.faults
+        }
+        let mut t = TreeRecorder::default();
+        let faults = read(&mut t);
+        assert_eq!(faults, read(&mut Fast));
+        assert_eq!(
+            faults.as_slice(),
+            [Fault {
+                rule: &R,
+                bit: 4,
+                value: 9
+            }]
+        );
+        let marked: Vec<_> = t
+            .nodes
+            .iter()
+            .filter(|n| n.error.is_some())
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(marked, ["b"]);
+        // Aucune feuille à ce bit : rien n'est marqué, la faute est gardée.
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::new(&[0xFF], &mut t);
+        s.u("a", 8).unwrap();
+        s.fault_at(&R, 1, 3);
+        assert_eq!(s.faults.as_slice().len(), 1);
+        assert!(t.nodes.iter().all(|n| n.error.is_none()));
+    }
+
+    #[test]
+    fn signed_fixed_width_fields() {
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::new(&[0xFF, 0xFB, 0x40, 0xFF], &mut t);
+        assert_eq!(s.i("a", 16), Ok(-5));
+        assert_eq!(s.i("b", 3), Ok(2));
+        assert_eq!(s.i("z", 0), Ok(0));
+        assert!(s.at(&[1]).i("c", 64).is_err());
+        assert_eq!(t.nodes[0].value, Some(Value::S(-5)));
+        assert_eq!((t.nodes[1].bit_offset, t.nodes[1].bit_len), (16, 3));
+        let mut s = Syntax::new(&[0xFF; 8], &mut t);
+        assert_eq!(s.i("d", 64), Ok(-1));
+    }
+
+    #[test]
+    fn whole_flag_can_be_read_and_set() {
+        let mut f = Fast;
+        let mut s = Syntax::partial(&[0xFF], &mut f);
+        assert!(!s.is_whole());
+        assert!(!s.set_whole(true));
+        assert!(s.is_whole());
+        assert!(s.set_whole(false));
     }
 
     #[test]
