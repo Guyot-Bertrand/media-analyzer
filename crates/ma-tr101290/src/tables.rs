@@ -15,7 +15,8 @@
 //!   PMT) ; une section complète de `table_id` 0x02 du programme sur son PID de PMT le remet à
 //!   zéro ;
 //! - 1.6 : le compteur d'un PID part de la PMT qui le déclare ; tout paquet analysé du PID le remet
-//!   à zéro, embrouillé ou non. Un PID qui n'est plus déclaré n'est plus surveillé.
+//!   à zéro, embrouillé ou non. Un PID qui n'est plus déclaré n'est plus surveillé. Par défaut
+//!   seuls les ES vidéo et audio et les PID de PCR le sont (`pid_missing_all_streams`).
 //!
 //! Un paquet embrouillé n'est pas lu comme section (l'assembleur l'abandonne) : il ne remet aucun
 //! compteur de table à zéro.
@@ -607,7 +608,8 @@ impl Tables {
         }
     }
 
-    /// `pid` est (ou n'est plus) déclaré par une PMT gardée : surveillé par 1.6 à partir du
+    /// `pid` est (ou n'est plus) à surveiller (déclaré par une PMT gardée et retenu par le réglage
+    /// `pid_missing_all_streams`, sinon vidéo, audio ou PCR) : surveillé par 1.6 à partir du
     /// créneau de cette PMT, ou plus du tout.
     pub(crate) fn declared(&mut self, pid: u16, declared: bool, slot: Slot) {
         if !self.pid_on || pid == NULL_PID {
@@ -1233,11 +1235,156 @@ mod tests {
         let pmt_v1 = (0..p.len())
             .find(|&i| m.arrival(i as u64) >= 27_000_000 && pid(&p[i]) == 0x1000)
             .unwrap() as u64;
-        let (out, _) = run(&p, TrConfig::default());
+        let (out, _) = run(&p, all_streams());
         let missing = occ(&out, Indicator::PidMissing);
         assert_eq!(missing.len(), 1, "{missing:?}");
         assert_eq!(missing[0].pid, Some(0x103));
         assert_eq!(uint(missing[0], "since_packet"), pmt_v1);
+    }
+
+    const EXTRA: u16 = 0x102;
+
+    /// Programme 1 standard, plus un flux `kind` sur 0x102 (un paquet toutes les 20 ms au moins).
+    fn program_with(kind: SynthKind, pcr_pid: Option<u16>) -> SynthProgram {
+        let mut v = SynthProgram::standard(1, 0x1000, 0x100, AUDIO, 500_000);
+        v.streams.push(SynthStream { pid: EXTRA, kind });
+        if pcr_pid.is_some() {
+            v.pcr_pid = pcr_pid;
+        }
+        v
+    }
+
+    fn all_streams() -> TrConfig {
+        TrConfig {
+            pid_missing_all_streams: true,
+            ..TrConfig::default()
+        }
+    }
+
+    /// 15 s à 1 Mb/s, programme `v`, `pid` coupé de 7 à 13 s (6 s) ; ses 1.6.
+    fn missing_after_cut(v: SynthProgram, pid: u16, cfg: TrConfig) -> Vec<Option<u16>> {
+        let m = SynthMux::builder()
+            .muxrate(1_000_000)
+            .seconds(15.0)
+            .program(v)
+            .build();
+        let mut p = m.packets();
+        assert!(!of_pid(&p, pid).is_empty(), "0x{pid:X} émis");
+        cut(&m, &mut p, pid, 7.0, 13.0);
+        let (out, _) = run(&p, cfg);
+        occ(&out, Indicator::PidMissing)
+            .iter()
+            .map(|o| o.pid)
+            .collect()
+    }
+
+    #[ma_trace::covers("TS.TR1.PID.01")]
+    #[test]
+    fn silent_non_av_pids_are_not_watched_by_default() {
+        let period = Duration::from_millis(20);
+        let kinds = [SynthKind::Subtitles { period }, SynthKind::Data { period }];
+        for kind in kinds {
+            let v = program_with(kind, None);
+            assert_eq!(
+                missing_after_cut(v.clone(), EXTRA, TrConfig::default()),
+                [],
+                "{kind:?}"
+            );
+            assert_eq!(
+                missing_after_cut(v, EXTRA, all_streams()),
+                [Some(EXTRA)],
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[ma_trace::covers("TS.TR1.PID.01")]
+    #[test]
+    fn silent_pcr_pid_is_watched_even_if_not_av() {
+        // PID de PCR qui n'est pas un ES.
+        let v = program_with(
+            SynthKind::Data {
+                period: Duration::from_millis(20),
+            },
+            Some(0x200),
+        );
+        assert_eq!(
+            missing_after_cut(v, 0x200, TrConfig::default()),
+            [Some(0x200)]
+        );
+        // PID de PCR dont l'ES est de type données.
+        let v = program_with(
+            SynthKind::Data {
+                period: Duration::from_millis(20),
+            },
+            Some(EXTRA),
+        );
+        assert_eq!(
+            missing_after_cut(v, EXTRA, TrConfig::default()),
+            [Some(EXTRA)]
+        );
+    }
+
+    #[ma_trace::covers("TS.TR1.PID.01")]
+    #[test]
+    fn audio_to_data_pmt_change_stops_watching_the_pid() {
+        let mut v1 = SynthProgram::standard(1, 0x1000, 0x100, AUDIO, 500_000);
+        v1.pmt_version = 1;
+        v1.streams[1].kind = SynthKind::Data {
+            period: Duration::from_millis(20),
+        };
+        let build = || {
+            SynthMux::builder()
+                .muxrate(1_000_000)
+                .seconds(15.0)
+                .change_program_at(1.0, v1.clone())
+                .build()
+        };
+        for (cfg, want) in [
+            (TrConfig::default(), vec![]),
+            (all_streams(), vec![Some(AUDIO)]),
+        ] {
+            let m = build();
+            let mut p = m.packets();
+            cut(&m, &mut p, AUDIO, 7.0, 13.0);
+            let (out, _) = run(&p, cfg);
+            let got: Vec<_> = occ(&out, Indicator::PidMissing)
+                .iter()
+                .map(|o| o.pid)
+                .collect();
+            assert_eq!(got, want);
+        }
+    }
+
+    #[ma_trace::covers("TS.TR1.PID.01")]
+    #[test]
+    fn data_to_audio_pmt_change_starts_watching_the_pid() {
+        let v0 = program_with(
+            SynthKind::Data {
+                period: Duration::from_millis(20),
+            },
+            None,
+        );
+        let mut v1 = v0.clone();
+        v1.pmt_version = 1;
+        v1.streams[2].kind = SynthKind::Audio {
+            period: Duration::from_millis(24),
+            packets: 2,
+        };
+        let m = SynthMux::builder()
+            .muxrate(1_000_000)
+            .seconds(15.0)
+            .program(v0)
+            .change_program_at(1.0, v1)
+            .build();
+        let mut p = m.packets();
+        cut(&m, &mut p, EXTRA, 7.0, 13.0);
+        let (out, _) = run(&p, TrConfig::default());
+        let got: Vec<_> = occ(&out, Indicator::PidMissing)
+            .iter()
+            .map(|o| o.pid)
+            .collect();
+        assert_eq!(got, [Some(EXTRA)]);
     }
 
     // ---------------------------------------------------------------------------------------

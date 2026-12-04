@@ -538,14 +538,15 @@ impl TrAnalyzer {
             self.tables.program_changed(n, pmt_pid, slot);
         }
         for p in self.programs.take_declared_changes() {
-            let declared = self.programs.is_declared(p);
-            self.tables.declared(p, declared, slot);
             let pcr = self.programs.is_pcr_pid(p);
-            self.pcr.watch(p, pcr, slot, &self.programs, out);
             let av = matches!(
                 self.programs.kind_of(p),
                 Some(StreamKind::Video(_) | StreamKind::Audio(_))
             );
+            let declared =
+                self.programs.is_declared(p) && (self.cfg.pid_missing_all_streams || av || pcr);
+            self.tables.declared(p, declared, slot);
+            self.pcr.watch(p, pcr, slot, &self.programs, out);
             self.pts.watch(p, av, slot);
         }
     }

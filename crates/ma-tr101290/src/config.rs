@@ -31,6 +31,11 @@ pub struct TrConfig {
     pub pmt_interval: Duration,
     /// 1.6 : silence maximal d'un PID annoncé.
     pub pid_missing: Duration,
+    /// 1.6 : surveiller tous les PID d'ES déclarés par une PMT (sous-titres, Teletext, données,
+    /// SCTE-35 compris) en plus des PID de PCR. Faux par défaut : seuls les ES vidéo et audio et
+    /// les PID de PCR sont surveillés, les services de données étant exclus de la limite de 5 s
+    /// (TR 101 290 §5.2.1).
+    pub pid_missing_all_streams: bool,
     /// 2.3a : intervalle maximal entre deux PCR.
     pub pcr_interval: Duration,
     /// 2.3b : écart maximal entre deux PCR consécutifs.
@@ -57,6 +62,7 @@ impl Default for TrConfig {
             pat_interval: Duration::from_millis(500),
             pmt_interval: Duration::from_millis(500),
             pid_missing: Duration::from_secs(5),
+            pid_missing_all_streams: false,
             pcr_interval: Duration::from_millis(40),
             pcr_discontinuity: Duration::from_millis(100),
             pcr_accuracy_ns: 500,
