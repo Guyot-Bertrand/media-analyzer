@@ -666,6 +666,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-mpeg2v"
+version = "0.1.0"
+dependencies = [
+ "ma-bits",
+ "ma-core",
+ "ma-testkit",
+ "ma-trace",
+ "proptest",
+]
+
+[[package]]
 name = "ma-open"
 version = "0.1.0"
 dependencies = [
