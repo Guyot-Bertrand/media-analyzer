@@ -1,0 +1,436 @@
+//! SEI fabriquées : `time_code`, point de reprise, données utilisateur (AFD, sous-titres),
+//! messages listés, `buffering_period` et `pic_timing` avec le SPS désigné (D10), règle de
+//! taille.
+
+use super::*;
+use crate::SeiInfo;
+use ma_core::Timecode;
+
+fn info(p: &Parsed) -> SeiInfo {
+    match &p.unit {
+        Unit::Sei(i) => *i,
+        u => panic!("pas une SEI : {u:?}"),
+    }
+}
+
+/// SEI préfixe faite des messages (type, charge).
+fn prefix(msgs: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut m = Vec::new();
+    for (t, p) in msgs {
+        sei_message(&mut m, *t, p);
+    }
+    sei_unit(39, &m)
+}
+
+/// Lit `nal` dans les deux modes ; vérifie que les feuilles couvrent l'unité.
+fn read(ctx: &Context, nal: &[u8]) -> (Parsed, Vec<SyntaxNode>) {
+    let (p, nodes, _) = both(ctx, nal, true);
+    let bits: u64 = nodes
+        .iter()
+        .filter(|n| n.value.is_some())
+        .map(|n| n.bit_len)
+        .sum();
+    if p.end == End::Complete {
+        assert_eq!(bits, 8 * nal.len() as u64);
+    }
+    (p, nodes)
+}
+
+/// Une horloge de `time_code` (§D.2.27) ; `full` : `full_timestamp_flag`.
+fn clock(w: &mut ma_bits::BitWriter, full: bool, offset: Option<(u32, u64)>) {
+    w.u(1, 1); // clock_timestamp_flag
+    w.u(1, 0); // units_field_based_flag
+    w.u(5, 4); // counting_type
+    w.u(1, u64::from(full));
+    w.u(1, 0); // discontinuity_flag
+    w.u(1, 1); // cnt_dropped_flag
+    w.u(9, 4); // n_frames
+    if full {
+        w.u(6, 3);
+        w.u(6, 2);
+        w.u(5, 1);
+    } else {
+        w.u(1, 1);
+        w.u(6, 3);
+        w.u(1, 1);
+        w.u(6, 2);
+        w.u(1, 1);
+        w.u(5, 1);
+    }
+    let (len, v) = offset.unwrap_or((0, 0));
+    w.u(5, u64::from(len));
+    if len > 0 {
+        w.u(len, v);
+    }
+}
+
+/// `time_code` à une horloge 01:02:03:04, « drop frame » ; `finish` ajoute
+/// `payload_bit_equal_to_one` et les `payload_bit_equal_to_zero`.
+fn time_code(full: bool) -> Vec<u8> {
+    let mut w = ma_bits::BitWriter::new();
+    w.u(2, 1); // num_clock_ts
+    clock(&mut w, full, None);
+    w.finish()
+}
+
+fn recovery(cnt: i32) -> Vec<u8> {
+    let mut w = ma_bits::BitWriter::new();
+    w.se(cnt);
+    w.u(1, 1);
+    w.u(1, 0);
+    w.finish()
+}
+
+/// Charge T.35 « GA94 » des tests de `ma-es` (sous-titres CEA-708).
+fn ga94() -> Vec<u8> {
+    let mut v = vec![0xB5, 0x00, 0x31];
+    v.extend(b"GA94");
+    v.extend([0x03, 0x42, 0xFF, 0xFC, 0x00, 0x00, 0xFC, 0x80, 0x80]);
+    v
+}
+
+#[test]
+fn sei_time_code_136() {
+    for full in [true, false] {
+        let (p, nodes) = read(&Context::new(), &prefix(&[(136, time_code(full))]));
+        assert!(p.faults.is_empty(), "{:?}", p.faults);
+        assert_eq!(
+            p.unit,
+            Unit::Sei(SeiInfo {
+                messages: 1,
+                timecode: Some(Timecode {
+                    hours: 1,
+                    minutes: 2,
+                    seconds: 3,
+                    frames: 4,
+                    drop_frame: true,
+                }),
+                ..SeiInfo::default()
+            })
+        );
+        assert!(groups(&nodes).contains(&"time_code"));
+        assert_eq!(
+            leaf(&nodes, "last_payload_type_byte").interp,
+            Some(Interp::Name("time_code"))
+        );
+        let n = leaf(&nodes, "n_frames");
+        assert_eq!(
+            (n.idx.as_slice(), n.bit_len, n.value),
+            (&[0][..], 9, Some(Value::U(4)))
+        );
+        assert_eq!(names(&nodes, "payload_bit_equal_to_one"), 1);
+    }
+    // Deux horloges, la première absente ; décalage signé sur 8 bits.
+    let mut w = ma_bits::BitWriter::new();
+    w.u(2, 2);
+    w.u(1, 0);
+    clock(&mut w, true, Some((8, 0xFB)));
+    let (p, nodes) = read(&Context::new(), &prefix(&[(136, w.finish())]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(info(&p).timecode.map(|t| t.seconds), Some(3));
+    let off = leaf(&nodes, "time_offset_value");
+    assert_eq!(
+        (off.idx.as_slice(), off.value),
+        (&[1][..], Some(Value::S(-5)))
+    );
+    // Aucune horloge : pas d'horodatage.
+    let mut w = ma_bits::BitWriter::new();
+    w.u(2, 0);
+    let (p, _) = read(&Context::new(), &prefix(&[(136, w.finish())]));
+    assert_eq!(info(&p).timecode, None);
+}
+
+#[test]
+fn sei_recovery_point() {
+    let nal = prefix(&[(6, recovery(-3)), (6, recovery(5)), (4, ga94())]);
+    let (p, nodes) = read(&Context::new(), &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(
+        info(&p),
+        SeiInfo {
+            messages: 3,
+            recovery_poc_cnt: Some(-3),
+            captions: true,
+            ..SeiInfo::default()
+        }
+    );
+    assert_eq!(leaf(&nodes, "recovery_poc_cnt").value, Some(Value::S(-3)));
+    assert_eq!(names(&nodes, "sei_message"), 3);
+    assert_eq!(names(&nodes, "exact_match_flag"), 2);
+    // Premier point de reprise illisible : il décide quand même (aucune valeur).
+    let nal = prefix(&[(6, vec![0x00]), (6, recovery(5))]);
+    let (p, _) = read(&Context::new(), &nal);
+    assert_eq!(info(&p).recovery_poc_cnt, None);
+    assert_eq!(info(&p).messages, 2);
+    assert_eq!(p.faults.as_slice().len(), 1);
+    assert_eq!(p.faults.as_slice()[0].rule, &ma_bits::rules::TRUNCATED);
+}
+
+#[test]
+fn sei_afd_dtg1() {
+    let mut afd = vec![0xB5, 0x00, 0x31];
+    afd.extend(b"DTG1");
+    afd.extend([0x41, 0xF8]);
+    let (p, nodes) = read(&Context::new(), &prefix(&[(4, afd.clone())]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(info(&p).afd, Some(8));
+    assert!(!info(&p).captions);
+    assert_eq!(leaf(&nodes, "active_format").value, Some(Value::U(8)));
+    // Aussi en SEI suffixe.
+    let mut m = Vec::new();
+    sei_message(&mut m, 4, &afd);
+    let (p, _) = read(&Context::new(), &sei_unit(40, &m));
+    assert_eq!(info(&p).afd, Some(8));
+}
+
+#[test]
+fn sei_listed_without_detail() {
+    let payload: Vec<u8> = (1..=24).collect();
+    let (p, nodes) = read(&Context::new(), &prefix(&[(137, payload)]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(p.end, End::Complete);
+    assert_eq!(
+        info(&p),
+        SeiInfo {
+            messages: 1,
+            ..SeiInfo::default()
+        }
+    );
+    let ty = leaf(&nodes, "last_payload_type_byte");
+    assert_eq!(ty.value, Some(Value::U(137)));
+    assert_eq!(
+        ty.interp,
+        Some(Interp::Name("mastering_display_colour_volume"))
+    );
+    assert_eq!(
+        leaf(&nodes, "last_payload_size_byte").value,
+        Some(Value::U(24))
+    );
+    let body = leaf(&nodes, "sei_payload");
+    assert_eq!((body.bit_len, body.value), (24 * 8, Some(Value::Opaque)));
+    // Types 144 et 132 (préfixe, suffixe), type non nommé et charge de plus de 255 octets.
+    let mut m = Vec::new();
+    sei_message(&mut m, 132, &[0; 17]);
+    sei_message(&mut m, 300, &[7; 300]);
+    let (p, nodes) = read(&Context::new(), &sei_unit(40, &m));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(info(&p).messages, 2);
+    assert_eq!(names(&nodes, "ff_byte"), 2);
+    let (p, _) = read(&Context::new(), &prefix(&[(144, vec![0, 1, 0, 2])]));
+    assert_eq!(info(&p).messages, 1);
+    // Types propres aux SEI préfixe dans une suffixe : listés seulement.
+    let mut m = Vec::new();
+    sei_message(&mut m, 6, &recovery(2));
+    let (p, nodes) = read(&Context::new(), &sei_unit(40, &m));
+    assert_eq!(info(&p).recovery_poc_cnt, None);
+    assert_eq!(names(&nodes, "recovery_poc_cnt"), 0);
+}
+
+#[test]
+fn sei_unregistered_uuid() {
+    let mut udu: Vec<u8> = (0..16).collect();
+    udu.extend(b"x265");
+    let (p, nodes) = read(&Context::new(), &prefix(&[(5, udu)]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert!(groups(&nodes).contains(&"user_data_unregistered"));
+    assert_eq!(names(&nodes, "uuid_iso_iec_11578"), 16);
+    assert_eq!(leaf(&nodes, "user_data_payload_byte").bit_len, 32);
+}
+
+/// SPS avec VUI : `frame_field_info_present_flag`, HRD NAL et VCL (24, 16 et 10 bits), deux
+/// CPB ; `sub_pic` : paramètres de sous-image.
+fn hinted_sps(sub_pic: Option<(u8, u8, bool, u8)>) -> SpsB {
+    SpsB {
+        vui: Some(VuiB {
+            frame_field: true,
+            timing: Some(TimingB {
+                ticks: 1,
+                scale: 50,
+                poc: None,
+                hrd: Some(HrdB {
+                    nal: true,
+                    vcl: true,
+                    sub_pic,
+                    lengths_minus1: [23, 15, 9],
+                    layers: vec![LayerB {
+                        cpb_cnt_minus1: 1,
+                        ..LayerB::default()
+                    }],
+                    ..HrdB::default()
+                }),
+            }),
+            ..VuiB::default()
+        }),
+        ..hd()
+    }
+}
+
+fn hinted_ctx(sub_pic: Option<(u8, u8, bool, u8)>) -> Context {
+    let mut ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&hinted_sps(sub_pic))]);
+    ctx.set_sei_sps(Some(0));
+    ctx
+}
+
+fn buffering_period() -> Vec<u8> {
+    let mut w = ma_bits::BitWriter::new();
+    w.ue(0); // bp_seq_parameter_set_id
+    w.u(1, 1); // irap_cpb_params_present_flag
+    w.u(16, 3); // cpb_delay_offset
+    w.u(10, 4); // dpb_delay_offset
+    w.u(1, 0); // concatenation_flag
+    w.u(16, 5); // au_cpb_removal_delay_delta_minus1
+    for _ in 0..2 {
+        // NAL puis VCL : deux CPB, délais initiaux et alternatifs.
+        for k in 0..2 {
+            for v in [1000, 2000, 3000, 4000] {
+                w.u(24, v + k);
+            }
+        }
+    }
+    w.finish()
+}
+
+fn pic_timing() -> Vec<u8> {
+    let mut w = ma_bits::BitWriter::new();
+    w.u(4, 1); // pic_struct
+    w.u(2, 1); // source_scan_type
+    w.u(1, 0); // duplicate_flag
+    w.u(16, 7); // au_cpb_removal_delay_minus1
+    w.u(10, 8); // pic_dpb_output_delay
+    w.finish()
+}
+
+#[test]
+fn sei_buffering_period_and_pic_timing_need_the_sps_hint() {
+    let nal = prefix(&[(0, buffering_period()), (1, pic_timing())]);
+    // Sans SPS désigné (indexation, D10) : listées seulement.
+    let (p, nodes) = read(&with(&[sps_bytes(&hinted_sps(None))]), &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(info(&p).messages, 2);
+    assert_eq!(names(&nodes, "sei_payload"), 2);
+    assert!(!groups(&nodes).contains(&"buffering_period"));
+    // Avec le SPS de la tranche : détaillées.
+    let (p, nodes) = read(&hinted_ctx(None), &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(p.end, End::Complete);
+    assert!(groups(&nodes).contains(&"buffering_period"));
+    assert!(groups(&nodes).contains(&"pic_timing"));
+    assert_eq!(names(&nodes, "sei_payload"), 0);
+    let d = leaf(&nodes, "cpb_delay_offset");
+    assert_eq!((d.bit_len, d.value), (16, Some(Value::U(3))));
+    assert_eq!(names(&nodes, "nal_initial_alt_cpb_removal_offset"), 2);
+    let v = nodes
+        .iter()
+        .find(|n| n.name == "vcl_initial_cpb_removal_offset" && n.idx.as_slice() == [1])
+        .unwrap();
+    assert_eq!((v.bit_len, v.value), (24, Some(Value::U(2001))));
+    assert_eq!(leaf(&nodes, "pic_dpb_output_delay").bit_len, 10);
+    assert_eq!(leaf(&nodes, "source_scan_type").value, Some(Value::U(1)));
+    // SPS désigné absent, ou sans VUI : listées.
+    let mut ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&hd())]);
+    ctx.set_sei_sps(Some(0));
+    let (_, nodes) = read(&ctx, &nal);
+    assert_eq!(names(&nodes, "sei_payload"), 2);
+    ctx.set_sei_sps(Some(9));
+    let (_, nodes) = read(&ctx, &nal);
+    assert_eq!(names(&nodes, "sei_payload"), 2);
+}
+
+#[test]
+fn sei_pic_timing_with_decoding_units() {
+    // Sous-images : délai de sortie DU (5 bits), unités de décodage dans pic_timing,
+    // incréments de 4 bits.
+    let ctx = hinted_ctx(Some((10, 3, true, 4)));
+    let mut w = ma_bits::BitWriter::new();
+    w.u(4, 0);
+    w.u(2, 0);
+    w.u(1, 0);
+    w.u(16, 7);
+    w.u(10, 8);
+    w.u(5, 9); // pic_dpb_output_du_delay
+    w.ue(2); // num_decoding_units_minus1
+    w.u(1, 0); // du_common_cpb_removal_delay_flag
+    for i in 0..3 {
+        w.ue(i); // num_nalus_in_du_minus1
+        if i < 2 {
+            w.u(4, u64::from(i) + 1); // du_cpb_removal_delay_increment_minus1
+        }
+    }
+    let (p, nodes) = read(&ctx, &prefix(&[(1, w.finish())]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(leaf(&nodes, "pic_dpb_output_du_delay").bit_len, 5);
+    assert_eq!(names(&nodes, "num_nalus_in_du_minus1"), 3);
+    assert_eq!(names(&nodes, "du_cpb_removal_delay_increment_minus1"), 2);
+    // Délai commun ; buffering_period sans irap_cpb_params_present_flag (sous-images).
+    let mut w = ma_bits::BitWriter::new();
+    w.u(4, 0);
+    w.u(2, 0);
+    w.u(1, 0);
+    w.u(16, 7);
+    w.u(10, 8);
+    w.u(5, 9);
+    w.ue(1);
+    w.u(1, 1);
+    w.u(4, 3); // du_common_cpb_removal_delay_increment_minus1
+    w.ue(0);
+    w.ue(0);
+    let mut b = ma_bits::BitWriter::new();
+    b.ue(0);
+    b.u(1, 0);
+    b.u(16, 5);
+    for _ in 0..2 {
+        for k in 0..2 {
+            for v in [1, 2, 3, 4] {
+                b.u(24, v + k);
+            }
+        }
+    }
+    let nal = prefix(&[(0, b.finish()), (1, w.finish())]);
+    let (p, nodes) = read(&ctx, &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(names(&nodes, "irap_cpb_params_present_flag"), 0);
+    assert_eq!(names(&nodes, "nal_initial_alt_cpb_removal_delay"), 2);
+    assert_eq!(
+        leaf(&nodes, "du_common_cpb_removal_delay_increment_minus1").value,
+        Some(Value::U(3))
+    );
+}
+
+#[test]
+fn sei_truncated_payload_marks_its_group_and_reading_goes_on() {
+    // time_code coupé dans sa charge (2 octets) : faute de troncature, message suivant lu.
+    let tc = time_code(true);
+    let nal = prefix(&[(136, tc[..2].to_vec()), (6, recovery(1))]);
+    let (p, nodes) = read(&Context::new(), &nal);
+    assert_eq!(p.faults.as_slice().len(), 1);
+    assert_eq!(p.faults.as_slice()[0].rule, &ma_bits::rules::TRUNCATED);
+    assert_eq!(info(&p).timecode, None);
+    assert_eq!(info(&p).recovery_poc_cnt, Some(1));
+    let g = nodes.iter().find(|n| n.name == "time_code").unwrap();
+    assert_eq!(g.error, Some(&ma_bits::rules::TRUNCATED));
+    // Données d'extension de charge (au-delà d'un octet) : opaques.
+    let mut long = recovery(1);
+    long.extend([0x12, 0x80]);
+    let (p, nodes) = read(&Context::new(), &prefix(&[(6, long)]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(names(&nodes, "payload_bit_equal_to_one"), 0);
+    assert_eq!(leaf(&nodes, "sei_payload").bit_len, 3 + 16);
+}
+
+#[test]
+fn rule_sei_size() {
+    let nal = vec![0x4E, 0x01, 6, 9, 0x40];
+    let (p, ..) = check_rule(
+        &Context::new(),
+        &nal,
+        &rules::SEI_SIZE,
+        9,
+        "last_payload_size_byte",
+        false,
+    );
+    assert_eq!(info(&p).messages, 1);
+    // F12 : en lecture partielle, pas de faute, lecture coupée.
+    let (p, ..) = both(&Context::new(), &nal, false);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(p.end, End::Cut);
+}

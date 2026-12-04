@@ -1,0 +1,278 @@
+//! SEI préfixe et suffixe (§7.3.2.4, §7.3.5, annexe D) : chaque message est un groupe
+//! `sei_message` (cadre commun de `ma_bits::sei`), sa charge est lue bornée à `payloadSize`.
+//!
+//! Charges détaillées : `user_data_registered_itu_t_t35` (§D.2.6, `ma_bits::userdata`) et
+//! `user_data_unregistered` (§D.2.7) dans les deux sortes de SEI ; dans une SEI préfixe,
+//! `recovery_point` (§D.2.8), `time_code` (§D.2.27) et, si `Context::set_sei_sps` désigne un
+//! SPS avec VUI (D10), `buffering_period` (§D.2.2, HRD requis) et `pic_timing` (§D.2.3). Les
+//! autres charges sont un champ opaque `sei_payload`.
+//!
+//! Fin de charge (§7.3.5, `sei_payload`) : après une charge détaillée qui ne finit pas sur un
+//! octet, et s'il ne reste que de quoi s'aligner, `payload_bit_equal_to_one` et les
+//! `payload_bit_equal_to_zero` ; sinon (données d'extension, `reserved_payload_extension_data`)
+//! le reste de la charge est une feuille opaque `sei_payload`.
+//!
+//! Une charge plus courte que sa syntaxe est une unité tronquée marquée sur son groupe ; la
+//! lecture reprend au message suivant, que `payloadSize` situe.
+
+use crate::{Context, Hrd, SeiInfo, Unit, Vui, labels, nal, rules, sat8};
+use ma_bits::sei::{payload, sei_message_header, user_data_unregistered};
+use ma_bits::userdata::{UserData, t35};
+use ma_bits::{BitError, Recorder, Syntax};
+use ma_core::Timecode;
+
+/// Lit une unité SEI (type 39 préfixe, 40 suffixe) ; `Unit::Sei` même si la lecture échoue en
+/// route.
+pub(crate) fn read<R: Recorder>(
+    ctx: &Context,
+    s: &mut Syntax<'_, '_, R>,
+    ty: u8,
+    unit: &mut Unit,
+) -> Result<(), BitError> {
+    let vui = ctx
+        .sei_sps
+        .and_then(|id| ctx.sps(id))
+        .and_then(|sps| sps.vui.as_ref());
+    let mut st = State {
+        prefix: ty == 39,
+        vui,
+        info: SeiInfo::default(),
+        recovery_seen: false,
+    };
+    let r = s
+        .group("sei_rbsp", |s| {
+            loop {
+                message(s, &mut st)?;
+                if !s.bits.more_rbsp_data() {
+                    return Ok(());
+                }
+            }
+        })
+        .and_then(|()| nal::trailing(s));
+    *unit = Unit::Sei(st.info);
+    r
+}
+
+struct State<'v> {
+    prefix: bool,
+    /// VUI du SPS désigné par `Context::set_sei_sps` (D10).
+    vui: Option<&'v Vui>,
+    info: SeiInfo,
+    /// Un message `recovery_point` a déjà été vu (lisible ou non) : il décide de
+    /// `recovery_poc_cnt`.
+    recovery_seen: bool,
+}
+
+fn message<R: Recorder>(s: &mut Syntax<'_, '_, R>, st: &mut State<'_>) -> Result<(), BitError> {
+    s.group("sei_message", |s| {
+        let (ty, size) = sei_message_header(s, labels::sei_payload_type)?;
+        st.info.messages = st.info.messages.saturating_add(1);
+        payload(s, size, &rules::SEI_SIZE, |s| {
+            let r = body(s, ty, size, st);
+            let tail = s.bits.bits_left();
+            if r.is_ok() && !s.bits.is_byte_aligned() && tail < 8 {
+                s.flag("payload_bit_equal_to_one")?;
+                while !s.bits.is_byte_aligned() {
+                    s.flag("payload_bit_equal_to_zero")?;
+                }
+            }
+            let rest = s.bits.bits_left();
+            if rest > 0 {
+                s.opaque("sei_payload", rest)?;
+            }
+            Ok(())
+        })
+    })
+}
+
+/// Charge détaillée de type `ty` ; une erreur est déjà marquée sur le groupe de la charge.
+fn body<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    ty: u32,
+    size: u32,
+    st: &mut State<'_>,
+) -> Result<(), BitError> {
+    let info = &mut st.info;
+    match (ty, st.prefix) {
+        (4, _) => {
+            match s.group("user_data_registered_itu_t_t35", |s| t35(s, size))? {
+                UserData::Captions => info.captions = true,
+                UserData::Afd {
+                    active_format: Some(af),
+                } if info.afd.is_none() => info.afd = Some(af),
+                _ => {}
+            }
+            Ok(())
+        }
+        (5, _) => s
+            .group("user_data_unregistered", |s| {
+                user_data_unregistered(s, size)
+            })
+            .map(drop),
+        (0, true) => match st.vui.and_then(|v| v.hrd.as_ref()) {
+            Some(hrd) => s.group("buffering_period", |s| buffering_period(s, hrd)),
+            None => Ok(()),
+        },
+        (1, true) => match st.vui {
+            Some(vui) => s.group("pic_timing", |s| pic_timing(s, vui)),
+            None => Ok(()),
+        },
+        (6, true) => {
+            let first = !st.recovery_seen;
+            st.recovery_seen = true;
+            let cnt = s.group("recovery_point", recovery_point);
+            if first {
+                info.recovery_poc_cnt = cnt.ok();
+            }
+            cnt.map(drop)
+        }
+        (136, true) => {
+            let tc = s.group("time_code", time_code)?;
+            if info.timecode.is_none() {
+                info.timecode = tc;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn recovery_point<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<i32, BitError> {
+    let cnt = s.se("recovery_poc_cnt")?;
+    s.flag("exact_match_flag")?;
+    s.flag("broken_link_flag")?;
+    Ok(cnt)
+}
+
+/// `time_code` ; rend la première horloge présente. `drop_frame` = `cnt_dropped_flag`.
+fn time_code<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<Option<Timecode>, BitError> {
+    let n = s.u("num_clock_ts", 2)?;
+    let mut first = None;
+    for i in 0..u32::try_from(n).unwrap_or(0) {
+        if !s.at(&[i]).flag("clock_timestamp_flag")? {
+            continue;
+        }
+        s.at(&[i]).flag("units_field_based_flag")?;
+        s.at(&[i]).u("counting_type", 5)?;
+        let full = s.at(&[i]).flag("full_timestamp_flag")?;
+        s.at(&[i]).flag("discontinuity_flag")?;
+        let drop_frame = s.at(&[i]).flag("cnt_dropped_flag")?;
+        let frames = u16::try_from(s.at(&[i]).u("n_frames", 9)?).unwrap_or(0);
+        let mut tc = Timecode {
+            frames,
+            drop_frame,
+            ..Timecode::default()
+        };
+        if full {
+            tc.seconds = sat8(s.at(&[i]).u("seconds_value", 6)?);
+            tc.minutes = sat8(s.at(&[i]).u("minutes_value", 6)?);
+            tc.hours = sat8(s.at(&[i]).u("hours_value", 5)?);
+        } else if s.at(&[i]).flag("seconds_flag")? {
+            tc.seconds = sat8(s.at(&[i]).u("seconds_value", 6)?);
+            if s.at(&[i]).flag("minutes_flag")? {
+                tc.minutes = sat8(s.at(&[i]).u("minutes_value", 6)?);
+                if s.at(&[i]).flag("hours_flag")? {
+                    tc.hours = sat8(s.at(&[i]).u("hours_value", 5)?);
+                }
+            }
+        }
+        let len = u32::try_from(s.at(&[i]).u("time_offset_length", 5)?).unwrap_or(0);
+        if len > 0 {
+            s.at(&[i]).i("time_offset_value", len)?;
+        }
+        first = first.or(Some(tc));
+    }
+    Ok(first)
+}
+
+/// Lu avec le HRD du SPS désigné par `Context::set_sei_sps` (D10 : celui de la 1re tranche de
+/// l'image), et non avec le SPS de son propre `bp_seq_parameter_set_id`.
+fn buffering_period<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &Hrd) -> Result<(), BitError> {
+    s.ue("bp_seq_parameter_set_id")?;
+    // Inféré à 0 quand il est absent.
+    let irap = !h.sub_pic_params && s.flag("irap_cpb_params_present_flag")?;
+    if irap {
+        s.u("cpb_delay_offset", u32::from(h.au_cpb_removal_delay_length))?;
+        s.u("dpb_delay_offset", u32::from(h.dpb_output_delay_length))?;
+    }
+    s.flag("concatenation_flag")?;
+    s.u(
+        "au_cpb_removal_delay_delta_minus1",
+        u32::from(h.au_cpb_removal_delay_length),
+    )?;
+    let len = u32::from(h.initial_cpb_removal_delay_length);
+    let alt = h.sub_pic_params || irap;
+    for (present, names) in [
+        (
+            h.nal,
+            [
+                "nal_initial_cpb_removal_delay",
+                "nal_initial_cpb_removal_offset",
+                "nal_initial_alt_cpb_removal_delay",
+                "nal_initial_alt_cpb_removal_offset",
+            ],
+        ),
+        (
+            h.vcl,
+            [
+                "vcl_initial_cpb_removal_delay",
+                "vcl_initial_cpb_removal_offset",
+                "vcl_initial_alt_cpb_removal_delay",
+                "vcl_initial_alt_cpb_removal_offset",
+            ],
+        ),
+    ] {
+        if !present {
+            continue;
+        }
+        for i in 0..u32::from(h.cpb_cnt) {
+            let n = if alt { 4 } else { 2 };
+            for name in &names[..n] {
+                s.at(&[i]).u(name, len)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `pic_timing` ; `CpbDpbDelaysPresentFlag` : HRD NAL ou VCL présent.
+fn pic_timing<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result<(), BitError> {
+    if vui.frame_field_info_present {
+        s.u("pic_struct", 4)?;
+        s.u("source_scan_type", 2)?;
+        s.flag("duplicate_flag")?;
+    }
+    let Some(h) = vui.hrd.as_ref().filter(|h| h.nal || h.vcl) else {
+        return Ok(());
+    };
+    s.u(
+        "au_cpb_removal_delay_minus1",
+        u32::from(h.au_cpb_removal_delay_length),
+    )?;
+    s.u("pic_dpb_output_delay", u32::from(h.dpb_output_delay_length))?;
+    if !h.sub_pic_params {
+        return Ok(());
+    }
+    s.u(
+        "pic_dpb_output_du_delay",
+        u32::from(h.dpb_output_delay_du_length),
+    )?;
+    if !h.sub_pic_cpb_params_in_pic_timing_sei {
+        return Ok(());
+    }
+    let units = s.ue("num_decoding_units_minus1")?;
+    let incr = u32::from(h.du_cpb_removal_delay_increment_length);
+    let common = s.flag("du_common_cpb_removal_delay_flag")?;
+    if common {
+        s.u("du_common_cpb_removal_delay_increment_minus1", incr)?;
+    }
+    // Chaque tour lit au moins un bit : la boucle est bornée par la charge.
+    for i in 0..=units {
+        s.at(&[i]).ue("num_nalus_in_du_minus1")?;
+        if !common && i < units {
+            s.at(&[i])
+                .u("du_cpb_removal_delay_increment_minus1", incr)?;
+        }
+    }
+    Ok(())
+}

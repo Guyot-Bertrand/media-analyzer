@@ -15,6 +15,9 @@ use proptest::prelude::*;
 mod build;
 use build::*;
 
+mod sei;
+mod slice;
+
 // --- Lecture dans les deux modes ---------------------------------------------------------
 
 /// Lit `nal` en `Fast` et en `TreeRecorder` depuis le même contexte ; vérifie que résultats et
@@ -786,8 +789,8 @@ fn aud_end_filler_and_other_units() {
     assert_eq!(p.unit, Unit::Filler);
     assert!(p.faults.is_empty());
     assert_eq!(leaf(&nodes, "ff_byte").bit_len, 16);
-    // Tranche (Tâche 6), SEI, type réservé : listés.
-    for ty in [1, 19, 39, 45, 50] {
+    // Types réservés (dont VCL et IRAP réservées) et non spécifiés : listés.
+    for ty in [10, 22, 23, 45, 50] {
         let u = raw_unit(ty, 0, 1, &[(16, 0xABCD)]);
         let (p, nodes, _) = both(&Context::new(), &u, true);
         assert_eq!(p.unit, Unit::Other, "{ty}");
@@ -1971,21 +1974,34 @@ proptest! {
     #[test]
     fn fast_and_tree_agree(
         (v, s, p) in sets_strategy(),
-        flips in proptest::collection::vec((0usize..6, any::<usize>()), 0..=8),
-        cut in proptest::option::of((0usize..6, any::<usize>())),
+        flips in proptest::collection::vec((0usize..9, any::<usize>()), 0..=8),
+        cut in proptest::option::of((0usize..9, any::<usize>())),
         whole in any::<bool>(),
     ) {
+        let p_slice = SliceB {
+            rps: Some(RpsB::Explicit { neg: vec![(0, true)], pos: vec![] }),
+            ..SliceB::trail(1)
+        };
+        let mut sei = Vec::new();
+        sei_message(&mut sei, 6, &[0xA0]);
+        sei_message(&mut sei, 136, &[0x60, 0x40, 0x00, 0x4C, 0x20, 0x80]);
+        sei_message(&mut sei, 5, &[7; 18]);
         let mut units = vec![
             vps_bytes(&v),
             sps_bytes(&s),
             pps_bytes(&p),
             raw_unit(35, 0, 1, &[(3, 1)]),
+            slice_bytes(&s, &p, &SliceB { pps_id: p.id, ..SliceB::idr() }),
+            slice_bytes(&s, &p, &SliceB { pps_id: p.id, ..p_slice }),
+            sei_unit(39, &sei),
             raw_unit(38, 0, 1, &[(8, 0xFF)]),
             raw_unit(36, 0, 1, &[]),
         ];
         mutate(&mut units, &flips, cut);
         let mut cf = Context::new();
         let mut ct = Context::new();
+        cf.set_sei_sps(Some(0));
+        ct.set_sei_sps(Some(0));
         for u in &units {
             let pf = cf.parse(u, whole, &mut Fast);
             let mut t = TreeRecorder::default();
@@ -2005,17 +2021,51 @@ proptest! {
     fn parse_never_panics(
         head in prop_oneof![
             Just(0x40u8), Just(0x42), Just(0x44), Just(0x46), Just(0x48), Just(0x4C), Just(0x26),
-            any::<u8>()
+            Just(0x02), Just(0x2A), Just(0x4E), Just(0x50), any::<u8>()
         ],
         rest in proptest::collection::vec(any::<u8>(), 0..160),
         whole in any::<bool>(),
     ) {
-        let mut ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&SpsB::uhd()), pps_bytes(&PpsB::basic())]);
+        // SPS à VUI et HRD de sous-images (SEI de temps détaillées), PPS à tiles, WPP,
+        // segments dépendants, pondération et listes modifiées.
+        let mut sps = SpsB::uhd();
+        sps.lt = Some(vec![(1, true), (2, false), (3, true)]);
+        sps.vui = Some(VuiB {
+            frame_field: true,
+            timing: Some(TimingB {
+                ticks: 1,
+                scale: 50,
+                poc: None,
+                hrd: Some(HrdB {
+                    nal: true,
+                    vcl: true,
+                    sub_pic: Some((1, 2, true, 3)),
+                    layers: vec![LayerB { cpb_cnt_minus1: 2, ..LayerB::default() }],
+                    ..HrdB::default()
+                }),
+            }),
+            ..VuiB::default()
+        });
+        let pps = PpsB {
+            dep: true,
+            output: true,
+            extra_bits: 2,
+            wp: true,
+            wbp: true,
+            lists_mod: true,
+            sshe: true,
+            ecs: true,
+            deblock: Some((true, None)),
+            tiles: Some(TilesB { cols_minus1: 1, rows_minus1: 1, explicit: None, lf_across: true }),
+            ..PpsB::basic()
+        };
+        let mut ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&sps), pps_bytes(&pps)]);
+        ctx.set_sei_sps(Some(0));
         let mut nal = vec![head, 0x01];
         nal.extend(rest);
         let _ = ctx.parse(&nal, whole, &mut Fast);
         let _ = ctx.parse(&nal, whole, &mut TreeRecorder::default());
-        for ty in [0x40, 0x42, 0x44] {
+        for ty in [0x40, 0x42, 0x44, 0x02, 0x26, 0x4E, 0x50] {
             let mut u = nal.clone();
             u[0] = ty;
             let _ = ctx.parse(&u, whole, &mut TreeRecorder::default());
@@ -2029,7 +2079,7 @@ fn catalog_is_complete() {
     let issues = ma_testkit::check_catalog(crate::MESSAGES, &locales);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(rules::ALL.len(), crate::MESSAGES.len());
-    assert_eq!(rules::ALL.len(), 23);
+    assert_eq!(rules::ALL.len(), 34);
     for (r, d) in rules::ALL.iter().zip(crate::MESSAGES) {
         assert_eq!(&r.def, d);
         assert_eq!(d.params, ["clause", "value"]);

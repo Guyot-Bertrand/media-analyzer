@@ -1,8 +1,9 @@
-//! En-tête de NAL (§7.3.1.2), aiguillage des charges (VPS, SPS, PPS), AUD (§7.3.2.5), fins de
-//! séquence et de flux (§7.3.2.6, §7.3.2.7) et bourrage (§7.3.2.8). Les tranches, les SEI, les
-//! types réservés et les unités de `nuh_layer_id` > 0 sont listés sans être lus.
+//! En-tête de NAL (§7.3.1.2), aiguillage des charges (VPS, SPS, PPS, segments de tranche, SEI),
+//! AUD (§7.3.2.5), fins de séquence et de flux (§7.3.2.6, §7.3.2.7) et bourrage (§7.3.2.8). Les
+//! types réservés (dont les IRAP réservées 22 et 23) et les unités de `nuh_layer_id` > 0 sont
+//! listés sans être lus.
 
-use crate::{Context, Parsed, Unit, labels, pps, rules, sat8, sps, vps};
+use crate::{Context, Parsed, Unit, labels, pps, rules, sat8, sei, slice, sps, vps};
 use ma_bits::{BitError, End, Recorder, Syntax};
 
 /// En-tête lu : type, couche, identifiant temporel.
@@ -86,6 +87,8 @@ fn payload<R: Recorder>(
     unit: &mut Unit,
 ) -> Result<(), BitError> {
     match ty {
+        0..=9 | 16..=21 => slice::read(ctx, s, ty, unit),
+        39 | 40 => sei::read(ctx, s, ty, unit),
         32 => vps::read(ctx, s, unit),
         33 => sps::read(ctx, s, unit),
         34 => pps::read(ctx, s, unit),
@@ -122,7 +125,7 @@ fn payload<R: Recorder>(
 }
 
 /// Unité listée : le reste est un champ opaque `rbsp_data`.
-fn other<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), BitError> {
+pub(crate) fn other<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), BitError> {
     let rest = s.bits.bits_left();
     s.opaque("rbsp_data", rest)
 }

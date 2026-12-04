@@ -97,6 +97,48 @@ rule!(
     /// `log2_parallel_merge_level_minus2` > `CtbLog2SizeY` − 2. Avec le SPS cité seulement.
     PPS_PARALLEL_MERGE, "syn-hevc-pps-parallel-merge", "H.265 §7.4.3.3.1", Error);
 
+rule!(
+    /// PPS cité par le segment de tranche absent, ou SPS de ce PPS absent : `value` =
+    /// `slice_pic_parameter_set_id` (dans les deux cas : le réarmement de D4 c suit l'arrivée
+    /// de ce PPS, comme en H.264, F22). Un jeu présent mais lu en partie donne
+    /// `syn-not-interpretable`.
+    SLICE_PPS_MISSING, "syn-hevc-slice-pps-missing", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `slice_segment_address` ≥ `PicSizeInCtbsY`.
+    SLICE_ADDRESS, "syn-hevc-slice-address", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `slice_type` > 2 : arrêt.
+    SLICE_TYPE, "syn-hevc-slice-type", "H.265 §7.4.7.1", Error);
+rule!(
+    /// Image IRAP (types 16 à 23) dont `slice_type` ≠ 2 : `value` = `slice_type`.
+    SLICE_IRAP_TYPE, "syn-hevc-slice-irap-type", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `num_ref_idx_l0_active_minus1` ou `num_ref_idx_l1_active_minus1` > 14 : arrêt.
+    SLICE_REF_IDX, "syn-hevc-slice-ref-idx", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `num_long_term_sps` > `num_long_term_ref_pics_sps`, ou `num_long_term_pics` au-delà de
+    /// `sps_max_dec_pic_buffering_minus1` − `NumNegativePics` − `NumPositivePics` −
+    /// `num_long_term_sps` : arrêt.
+    SLICE_LT_COUNT, "syn-hevc-slice-lt-count", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `luma_log2_weight_denom` > 7, ou `ChromaLog2WeightDenom` hors de 0..7 : `value` = le
+    /// dénominateur fautif.
+    SLICE_WEIGHT_DENOM, "syn-hevc-slice-weight-denom", "H.265 §7.4.7.3", Error);
+rule!(
+    /// `five_minus_max_num_merge_cand` > 4.
+    SLICE_MERGE_CAND, "syn-hevc-slice-merge-cand", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `SliceQpY` = 26 + `init_qp_minus26` + `slice_qp_delta` hors de −`QpBdOffsetY`..51 :
+    /// `value` = `SliceQpY`.
+    SLICE_QP, "syn-hevc-slice-qp", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `num_entry_point_offsets` au-delà de la borne de §7.4.7.1 (lignes de CTB, tiles, ou
+    /// colonnes de tiles × lignes de CTB), ou `offset_len_minus1` > 31 : arrêt.
+    SLICE_ENTRY_POINTS, "syn-hevc-slice-entry-points", "H.265 §7.4.7.1", Error);
+rule!(
+    /// `payload_size` au-delà de la fin de l'unité, unité entière seulement (F12) : arrêt.
+    SEI_SIZE, "syn-hevc-sei-size", "H.265 §7.4.6", Error);
+
 /// Toutes les règles de la crate.
 pub const ALL: &[&Rule] = &[
     &FORBIDDEN_ZERO_BIT,
@@ -122,4 +164,15 @@ pub const ALL: &[&Rule] = &[
     &PPS_QP,
     &PPS_TILES,
     &PPS_PARALLEL_MERGE,
+    &SLICE_PPS_MISSING,
+    &SLICE_ADDRESS,
+    &SLICE_TYPE,
+    &SLICE_IRAP_TYPE,
+    &SLICE_REF_IDX,
+    &SLICE_LT_COUNT,
+    &SLICE_WEIGHT_DENOM,
+    &SLICE_MERGE_CAND,
+    &SLICE_QP,
+    &SLICE_ENTRY_POINTS,
+    &SEI_SIZE,
 ];

@@ -849,3 +849,403 @@ pub fn raw_unit(ty: u8, layer: u8, tid_plus1: u8, payload: &[(u32, u64)]) -> Vec
     }
     out
 }
+
+/// Image à long terme d'un en-tête de tranche : du SPS (`lt_idx_sps[ i ]`) ou explicite
+/// (`poc_lsb_lt[ i ]`, `used_by_curr_pic_lt_flag[ i ]`) ; `msb` : `delta_poc_msb_cycle_lt[ i ]`.
+#[derive(Debug, Clone)]
+pub enum LtB {
+    Sps {
+        idx: u64,
+        msb: Option<u32>,
+    },
+    Pic {
+        lsb: u64,
+        used: bool,
+        msb: Option<u32>,
+    },
+}
+
+/// Entrée d'une table de pondération : (`delta_luma_weight`, `luma_offset`), puis les deux
+/// paires (`delta_chroma_weight`, `delta_chroma_offset`).
+pub type WeightB = (Option<(i32, i32)>, Option<[(i32, i32); 2]>);
+
+/// `pred_weight_table` : `luma_log2_weight_denom`, `delta_chroma_log2_weight_denom`, une entrée
+/// par image de référence active de chaque liste.
+#[derive(Debug, Clone, Default)]
+pub struct WeightsB {
+    pub luma_denom: u32,
+    pub chroma_delta: i32,
+    pub lists: [Vec<WeightB>; 2],
+}
+
+/// Segment de tranche à écrire ; les champs absents de la syntaxe (d'après le SPS et le PPS)
+/// sont ignorés.
+#[derive(Debug, Clone)]
+pub struct SliceB {
+    pub nal_type: u8,
+    pub tid_plus1: u8,
+    pub first: bool,
+    pub no_output: bool,
+    pub pps_id: u32,
+    pub dependent: bool,
+    pub address: u64,
+    pub reserved: Vec<bool>,
+    pub slice_type: u32,
+    pub pic_output: bool,
+    pub colour_plane: u64,
+    pub poc_lsb: u64,
+    /// `None` : `short_term_ref_pic_set_sps_flag` = 1 et `short_term_ref_pic_set_idx`.
+    pub rps: Option<RpsB>,
+    pub rps_idx: u64,
+    /// `num_long_term_sps` et `num_long_term_pics` d'après `lt` (sauf `lt_counts`).
+    pub lt: Vec<LtB>,
+    pub lt_counts: Option<(u32, u32)>,
+    pub tmvp: bool,
+    pub sao: [bool; 2],
+    /// `num_ref_idx_l0/l1_active_minus1` écrits (`num_ref_idx_active_override_flag` = 1).
+    pub refs: Option<[u32; 2]>,
+    /// `list_entry_lX[ i ]` (`ref_pic_list_modification_flag_lX` = 1 si présent).
+    pub list_entries: [Option<Vec<u64>>; 2],
+    /// `NumPicTotalCurr`, calculé d'après les ensembles explicites et `lt` si absent.
+    pub pic_total: Option<u32>,
+    pub mvd_l1_zero: bool,
+    pub cabac_init: bool,
+    pub collocated_l0: bool,
+    pub collocated_ref_idx: u32,
+    pub weights: WeightsB,
+    pub merge: u32,
+    pub qp_delta: i32,
+    pub cb_cr: [i32; 2],
+    pub cu_chroma_qp_offset: bool,
+    /// `deblocking_filter_override_flag` = 1 : `None` désactive le filtre, sinon les décalages.
+    pub deblock: Option<Option<(i32, i32)>>,
+    pub lf_across: bool,
+    /// `offset_len_minus1` et `entry_point_offset_minus1[ i ]`.
+    pub entry_points: (u32, Vec<u64>),
+    /// `num_entry_point_offsets` écrit à la place de la longueur de la liste.
+    pub entry_count: Option<u32>,
+    pub ext: Vec<u8>,
+    pub data: Vec<u8>,
+}
+
+impl SliceB {
+    /// Premier segment d'une image `TRAIL_R` de type `slice_type`, ensemble de références 0 du
+    /// SPS, POC 4.
+    pub fn trail(slice_type: u32) -> Self {
+        Self {
+            nal_type: 1,
+            tid_plus1: 1,
+            first: true,
+            no_output: false,
+            pps_id: 0,
+            dependent: false,
+            address: 0,
+            reserved: Vec::new(),
+            slice_type,
+            pic_output: true,
+            colour_plane: 0,
+            poc_lsb: 4,
+            rps: None,
+            rps_idx: 0,
+            lt: Vec::new(),
+            lt_counts: None,
+            tmvp: true,
+            sao: [true, true],
+            refs: None,
+            list_entries: [None, None],
+            pic_total: None,
+            mvd_l1_zero: false,
+            cabac_init: false,
+            collocated_l0: true,
+            collocated_ref_idx: 0,
+            weights: WeightsB::default(),
+            merge: 3,
+            qp_delta: 2,
+            cb_cr: [0, 0],
+            cu_chroma_qp_offset: false,
+            deblock: None,
+            lf_across: true,
+            entry_points: (0, Vec::new()),
+            entry_count: None,
+            ext: Vec::new(),
+            data: vec![0xA5, 0x5A, 0xC3],
+        }
+    }
+
+    /// Premier segment d'une `IDR_W_RADL` (type I).
+    pub fn idr() -> Self {
+        Self {
+            nal_type: 19,
+            ..Self::trail(2)
+        }
+    }
+}
+
+fn ceil_log2(n: u64) -> u32 {
+    if n <= 1 {
+        0
+    } else {
+        64 - (n - 1).leading_zeros()
+    }
+}
+
+/// Images de l'ensemble explicite `r` utilisées par l'image courante.
+fn used_count(r: &RpsB) -> u32 {
+    match r {
+        RpsB::Explicit { neg, pos } => {
+            u32::try_from(neg.iter().chain(pos).filter(|(_, u)| *u).count()).unwrap()
+        }
+        RpsB::Predicted { .. } => panic!("NumPicTotalCurr d'un ensemble prédit : donner pic_total"),
+    }
+}
+
+/// Segment de tranche non échappé, en-tête de NAL compris, puis `slice_segment_data` (`data`)
+/// et le bit d'arrêt.
+#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+pub fn slice_bytes(sps: &SpsB, pps: &PpsB, b: &SliceB) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    header(&mut w, b.nal_type, 0, b.tid_plus1);
+    w.u(1, u64::from(b.first));
+    if (16..=23).contains(&b.nal_type) {
+        w.u(1, u64::from(b.no_output));
+    }
+    w.ue(b.pps_id);
+    let min_cb = 8u64 << sps.min_cb_minus3;
+    let ctb = min_cb << sps.diff_cb;
+    let (wc, hc) = (
+        u64::from(sps.width).div_ceil(ctb),
+        u64::from(sps.height).div_ceil(ctb),
+    );
+    if !b.first {
+        if pps.dep {
+            w.u(1, u64::from(b.dependent));
+        }
+        w.u(ceil_log2(wc * hc), b.address);
+    }
+    let chroma_array_type = if sps.separate { 0 } else { sps.chroma };
+    if !b.dependent {
+        for i in 0..usize::from(pps.extra_bits) {
+            w.u(1, u64::from(b.reserved.get(i).copied().unwrap_or(false)));
+        }
+        w.ue(b.slice_type);
+        if pps.output {
+            w.u(1, u64::from(b.pic_output));
+        }
+        if sps.separate {
+            w.u(2, b.colour_plane);
+        }
+        let mut total = 0;
+        let mut tmvp = false;
+        if !matches!(b.nal_type, 19 | 20) {
+            w.u(sps.lsb_minus4 + 4, b.poc_lsb);
+            w.u(1, u64::from(b.rps.is_none()));
+            let n = sps.st_rps.len();
+            if let Some(r) = &b.rps {
+                write_rps(&mut w, r, n, n);
+                if b.pic_total.is_none() {
+                    total += used_count(r);
+                }
+            } else {
+                if n > 1 {
+                    w.u(ceil_log2(n as u64), b.rps_idx);
+                }
+                if b.pic_total.is_none() {
+                    total += used_count(&sps.st_rps[usize::try_from(b.rps_idx).unwrap()]);
+                }
+            }
+            if let Some(lt_sps) = &sps.lt {
+                let n_sps = b.lt.iter().filter(|l| matches!(l, LtB::Sps { .. })).count();
+                let (cs, cp) = b.lt_counts.unwrap_or((
+                    u32::try_from(n_sps).unwrap(),
+                    u32::try_from(b.lt.len() - n_sps).unwrap(),
+                ));
+                if !lt_sps.is_empty() {
+                    w.ue(cs);
+                }
+                w.ue(cp);
+                for l in &b.lt {
+                    let msb = match *l {
+                        LtB::Sps { idx, msb } => {
+                            if lt_sps.len() > 1 {
+                                w.u(ceil_log2(lt_sps.len() as u64), idx);
+                            }
+                            total += u32::from(lt_sps[usize::try_from(idx).unwrap()].1);
+                            msb
+                        }
+                        LtB::Pic { lsb, used, msb } => {
+                            w.u(sps.lsb_minus4 + 4, lsb);
+                            w.u(1, u64::from(used));
+                            total += u32::from(used);
+                            msb
+                        }
+                    };
+                    w.u(1, u64::from(msb.is_some()));
+                    if let Some(m) = msb {
+                        w.ue(m);
+                    }
+                }
+            }
+            if sps.tmvp {
+                w.u(1, u64::from(b.tmvp));
+                tmvp = b.tmvp;
+            }
+        }
+        let total = b.pic_total.unwrap_or(total);
+        if sps.sao {
+            w.u(1, u64::from(b.sao[0]));
+            if chroma_array_type != 0 {
+                w.u(1, u64::from(b.sao[1]));
+            }
+        }
+        let sao = sps.sao && (b.sao[0] || (chroma_array_type != 0 && b.sao[1]));
+        if b.slice_type < 2 {
+            let lists = if b.slice_type == 0 { 2 } else { 1 };
+            w.u(1, u64::from(b.refs.is_some()));
+            let mut active = [pps.ref_idx[0] + 1, pps.ref_idx[1] + 1];
+            if let Some(r) = b.refs {
+                for l in 0..lists {
+                    w.ue(r[l]);
+                    active[l] = r[l] + 1;
+                }
+            }
+            if pps.lists_mod && total > 1 {
+                for l in 0..lists {
+                    w.u(1, u64::from(b.list_entries[l].is_some()));
+                    if let Some(e) = &b.list_entries[l] {
+                        for i in 0..active[l] as usize {
+                            w.u(ceil_log2(u64::from(total)), e.get(i).copied().unwrap_or(0));
+                        }
+                    }
+                }
+            }
+            if b.slice_type == 0 {
+                w.u(1, u64::from(b.mvd_l1_zero));
+            }
+            if pps.cabac_init {
+                w.u(1, u64::from(b.cabac_init));
+            }
+            if tmvp {
+                let mut l0 = true;
+                if b.slice_type == 0 {
+                    w.u(1, u64::from(b.collocated_l0));
+                    l0 = b.collocated_l0;
+                }
+                if (l0 && active[0] > 1) || (!l0 && active[1] > 1) {
+                    w.ue(b.collocated_ref_idx);
+                }
+            }
+            if (pps.wp && b.slice_type == 1) || (pps.wbp && b.slice_type == 0) {
+                let wt = &b.weights;
+                w.ue(wt.luma_denom);
+                if chroma_array_type != 0 {
+                    w.se(wt.chroma_delta);
+                }
+                for l in 0..lists {
+                    let entry = |i: usize| wt.lists[l].get(i).copied().unwrap_or((None, None));
+                    let n = active[l] as usize;
+                    for i in 0..n {
+                        w.u(1, u64::from(entry(i).0.is_some()));
+                    }
+                    if chroma_array_type != 0 {
+                        for i in 0..n {
+                            w.u(1, u64::from(entry(i).1.is_some()));
+                        }
+                    }
+                    for i in 0..n {
+                        let (luma, chroma) = entry(i);
+                        if let Some((d, o)) = luma {
+                            w.se(d);
+                            w.se(o);
+                        }
+                        for (d, o) in chroma.into_iter().flatten() {
+                            w.se(d);
+                            w.se(o);
+                        }
+                    }
+                }
+            }
+            w.ue(b.merge);
+        }
+        w.se(b.qp_delta);
+        if pps.slice_chroma {
+            w.se(b.cb_cr[0]);
+            w.se(b.cb_cr[1]);
+        }
+        if pps
+            .ext
+            .as_ref()
+            .is_some_and(|e| e.range.as_ref().is_some_and(|r| r.chroma_list.is_some()))
+        {
+            w.u(1, u64::from(b.cu_chroma_qp_offset));
+        }
+        let (over_enabled, pps_disabled) = match pps.deblock {
+            Some((over, offsets)) => (over, offsets.is_none()),
+            None => (false, false),
+        };
+        let mut disabled = pps_disabled;
+        if over_enabled {
+            w.u(1, u64::from(b.deblock.is_some()));
+            if let Some(d) = b.deblock {
+                w.u(1, u64::from(d.is_none()));
+                disabled = d.is_none();
+                if let Some((beta, tc)) = d {
+                    w.se(beta);
+                    w.se(tc);
+                }
+            }
+        }
+        if pps.lf_slices && (sao || !disabled) {
+            w.u(1, u64::from(b.lf_across));
+        }
+    }
+    if pps.tiles.is_some() || pps.ecs {
+        let (len, offsets) = &b.entry_points;
+        w.ue(b
+            .entry_count
+            .unwrap_or(u32::try_from(offsets.len()).unwrap()));
+        if !offsets.is_empty() || b.entry_count.is_some_and(|c| c > 0) {
+            w.ue(*len);
+            for &o in offsets {
+                w.u(len + 1, o);
+            }
+        }
+    }
+    if pps.sshe {
+        w.ue(u32::try_from(b.ext.len()).unwrap());
+        for &e in &b.ext {
+            w.u(8, u64::from(e));
+        }
+    }
+    // byte_alignment( )
+    w.u(1, 1);
+    while !w.bits().is_multiple_of(8) {
+        w.u(1, 0);
+    }
+    for &d in &b.data {
+        w.u(8, u64::from(d));
+    }
+    w.finish()
+}
+
+/// Message SEI : `payloadType`, `payloadSize` (octets 0xFF cumulés), charge.
+pub fn sei_message(out: &mut Vec<u8>, ty: u32, payload: &[u8]) {
+    for v in [ty, u32::try_from(payload.len()).unwrap()] {
+        let mut v = v;
+        while v >= 255 {
+            out.push(0xFF);
+            v -= 255;
+        }
+        out.push(u8::try_from(v).unwrap());
+    }
+    out.extend(payload);
+}
+
+/// Unité SEI (39 préfixe, 40 suffixe) faite de `messages` (déjà codés), puis les bits de fin.
+pub fn sei_unit(ty: u8, messages: &[u8]) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    header(&mut w, ty, 0, 1);
+    for &m in messages {
+        w.u(8, u64::from(m));
+    }
+    w.finish()
+}
