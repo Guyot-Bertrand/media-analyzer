@@ -1,0 +1,848 @@
+# Corpus de conformité public (D9) : flux des suites ITU-T JVT (H.264.1) et JCT-VC (H.265.1),
+# téléchargés par `cargo xtask corpus fetch` dans `$MA_CORPUS_PUBLIC` (défaut
+# `~/media-analyzer-corpus/public`), hors Git. Le cache ne garde que le flux extrait,
+# `<name>.264` ou `<name>.265`.
+#
+# Champs : name ; codec (« h264 » | « hevc ») ; url (archive zip officielle) ; sha256 (de
+# l'archive) ; member (chemin du flux dans l'archive) ; member_sha256 (du flux) ; bytes (taille de
+# l'archive téléchargée) ; member_bytes (taille du flux gardé) ; covers (catégories couvertes,
+# relevées dans le document de conformité de l'archive ou sur le flux) ; note (source,
+# remplacement, repli).
+# Empreintes et tailles relevées au premier téléchargement (`cargo xtask corpus fetch --record`),
+# puis figées : un téléchargement qui ne les retrouve pas échoue.
+# Repli D9 si une archive disparaît : le même flux sur https://fate-suite.ffmpeg.org/
+# (h264-conformance/, hevc-conformance/), consigné dans `note` (aucun repli à ce jour).
+#
+# Par flux, `[[stream.trace_gap]]` unit, name, reason : écart admis face à `trace_headers`
+# (mêmes règles que les `GAPS` des crates ; un écart qui ne sert à rien fait échouer le test) ;
+# `[[stream.expected_fault]]` id, reason : faute attendue, justifiée par la norme.
+
+[[stream]]
+name = "BA1_Sony_D"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/BA1_Sony_D.zip"
+sha256 = "399eae2eb03f82fc291bdc4fe9cedd110b40a96368ffe1e1bcf9ff6436fa9df7"
+member = "BA1_Sony_D.jsv"
+member_sha256 = "90c84dee7e57151b80918e4b81910d33885fba2ce131fa119e1753c1892086fc"
+bytes = 1766668
+member_bytes = 55537
+covers = ["baseline", "cavlc"]
+note = "Baseline, I seules, une tranche par image (readme)."
+
+[[stream]]
+name = "SVA_FM1_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/SVA_FM1_E.zip"
+sha256 = "9db49088a67d960d1363605c40a603d38c87361f3b83e730e6541c5a1db4c10f"
+member = "SVA_FM1_E.264"
+member_sha256 = "a997221bc0f056175ecc71d4d3e612ded7d460f8b5d8ff4f0b7648924f4e87f8"
+bytes = 599797
+member_bytes = 8350
+covers = ["baseline", "cavlc", "multi_slice"]
+note = "Baseline, trois tranches par image (readme). Remplace BA1_FT_C (27,6 Mo, YUV CIF) pour tenir le budget D9."
+
+[[stream]]
+name = "FM1_BT_B"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/FM1_BT_B.zip"
+sha256 = "9e8de6bc7e87eef28f603a089438eb50c7af542d3958253cbf2c1f1ef05e816f"
+member = "FM1_BT_B.h264"
+member_sha256 = "0d55226469e9515a4b80a086f3f419e9407ce452422b7afc3c04220f9cbe2568"
+bytes = 10828694
+member_bytes = 447469
+covers = ["baseline", "cavlc", "fmo", "aso", "multi_slice"]
+note = "FMO des sept types de carte (slice_group_map_type 0 à 6, slice_group_change_cycle), ordre arbitraire des tranches (1re image : first_mb_in_slice 0, 21, 45, 90, 77) ; archive sans readme, couverture relevée sur le flux par trace_headers."
+
+[[stream]]
+name = "FM1_FT_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/FM1_FT_E.zip"
+sha256 = "6474ac25708195b297d7f284a7531be5f181c5a6e0f1e65f79ee8e2fdae3a9cb"
+member = "FM1_FT_E.264"
+member_sha256 = "09c66ef606be137cb001fd6f806deabdc493ce5a06469ed8ce6ae8811ce8fade"
+bytes = 8308959
+member_bytes = 233023
+covers = ["baseline", "cavlc", "fmo", "sei"]
+note = "FMO de types 1, 2 et 3, 23 SPS et 12 PPS, SEI de point de reprise (readme, relevé sur le flux). FM1_FT_B et FM1_FT_D n'existent plus sur le serveur : remplacés par FM1_FT_E, leur révision."
+
+[[stream]]
+name = "BA3_SVA_C"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/BA3_SVA_C.zip"
+sha256 = "1c7003ff7b4507204f50e0b279149fd183c0890ee2a12c4c2d008db387299b82"
+member = "BA3_SVA_C.264"
+member_sha256 = "f21e84fb480d24d1d912cc61d6487afd4f05b9a4956536313715a5741e3b695b"
+bytes = 1003253
+member_bytes = 10611
+covers = ["cavlc", "b_slices", "multi_ref"]
+note = "CAVLC, images I, P et B, direct spatial, cinq références (readme). Remplace FM2_SVA_C : son seul PPS a trois groupes de tranches et FFmpeg 6.1 n'en tire aucun paquet (« FMO is not implemented », dimensions inconnues), trace_headers n'imprime donc rien ; la FMO reste couverte par FM1_BT_B et FM1_FT_E."
+
+[[stream]]
+name = "MPS_MW_A"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/MPS_MW_A.zip"
+sha256 = "dd96a4e890224097f4f7d8e4c3b47aba3bb986e86b6374d6a50af44453841575"
+member = "MPS_MW_A.264"
+member_sha256 = "f35413b51c427cc549779961209ca75c56e5e23614f88d27a10e7d66c3db6056"
+bytes = 6325085
+member_bytes = 157882
+covers = ["baseline", "multi_param_sets"]
+note = "Deux PPS (readme)."
+
+[[stream]]
+name = "MIDR_MW_D"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/MIDR_MW_D.zip"
+sha256 = "69e7d04bd4b782f93401b12b79d58a96b39319d932743af8bc7134c752d6b577"
+member = "MIDR_MW_D.264"
+member_sha256 = "b39ba07a9734328a61d23ebc798ce32a17d6a88290d92501e94e5da731ba2a49"
+bytes = 3174584
+member_bytes = 55954
+covers = ["baseline", "multi_idr"]
+note = "IDR toutes les deux images I (readme)."
+
+[[stream]]
+name = "NRF_MW_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/NRF_MW_E.zip"
+sha256 = "c48f067fe8ac1309b99292d024324a0a7561bf28312a133995a42d7a98ae9835"
+member = "NRF_MW_E.264"
+member_sha256 = "02e5b0f3e018a998adcd4cfbeed184298a1c8e0cf27ef4f16bcf780b23a03c00"
+bytes = 3103398
+member_bytes = 55149
+covers = ["baseline", "non_ref"]
+note = "Deux images non référence entre deux références (readme)."
+
+[[stream]]
+name = "MR1_BT_A"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/MR1_BT_A.zip"
+sha256 = "a76d4e199e6ffb27292d1a07c516e5adea251e63e3f756de490c153b23d4684d"
+member = "MR1_BT_A.h264"
+member_sha256 = "20dc67331c81adcf40048bb37357883a69b3ab002b0927e599f43d86be9c3d8b"
+bytes = 1714616
+member_bytes = 148228
+covers = ["baseline", "multi_ref"]
+note = "Sept images de référence (trace jointe)."
+
+[[stream]]
+name = "MR9_BT_B"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/MR9_BT_B.zip"
+sha256 = "fd10a0be32f6fbe5d35e4a4b73707af97b3d8c1999bc5680c53d7068c20bf72e"
+member = "MR9_BT_B.h264"
+member_sha256 = "dd2712e64c602bfd5b79b1eff6ac9ed5826bd3619b0d70653850768ab95c4817"
+bytes = 2509338
+member_bytes = 96006
+covers = ["cabac", "mbaff", "paff", "multi_ref", "rplm", "mmco", "long_term"]
+note = "MBAFF et PAFF, réordonnancement, MMCO, long terme (readme)."
+
+[[stream]]
+name = "CVWP5_TOSHIBA_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CVWP5_TOSHIBA_E.zip"
+sha256 = "498fd8557e2642927701a0e043e70baba4e25ab561214ef026064dade0645b2e"
+member = "CVWP5_TOSHIBA_E/CVWP5_TOSHIBA_E.264"
+member_sha256 = "3ed038ac27d66283049b15da0aa9c62e042eb39d057d65dc3e5ded2a18fecc22"
+bytes = 14999659
+member_bytes = 1557332
+covers = ["cavlc", "weighted_pred", "rplm", "aud"]
+note = "Pondération explicite CAVLC, AUD, fin de flux, réordonnancement (param.csv). Remplace CVWP1_TOSHIBA_E (même couverture, plus d'éléments)."
+
+[[stream]]
+name = "CAWP5_TOSHIBA_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CAWP5_TOSHIBA_E.zip"
+sha256 = "f569e578b8d63d4e0a9e973cb87fac00a1ab0a1c5895a2336489140e3f595552"
+member = "CAWP5_TOSHIBA_E/CAWP5_TOSHIBA_E.264"
+member_sha256 = "6989abb80de85749862c33f6db57417f780aeab5214dd5544ff7794a0da96f1f"
+bytes = 14889678
+member_bytes = 1374770
+covers = ["cabac", "weighted_pred", "rplm", "aud"]
+note = "Pondération explicite CABAC, AUD, fin de flux, réordonnancement (param.csv). Remplace CAWP1_TOSHIBA_E (25,9 Mo)."
+
+[[stream]]
+name = "CABA3_TOSHIBA_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CABA3_TOSHIBA_E.zip"
+sha256 = "7ed0d82ebd6fc96fe3b1b2daf0969360140833e180c8fb217e8c8ad817d40178"
+member = "CABA3_TOSHIBA_E.264"
+member_sha256 = "5051192d0fa49c938048791a31b8de7110b5f0d2b1ceb791b57bcc172572e813"
+bytes = 9429579
+member_bytes = 163989
+covers = ["cabac"]
+note = "CABAC, images I et P seulement (param.csv)."
+
+[[stream]]
+name = "CABA3_SVA_B"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CABA3_SVA_B.zip"
+sha256 = "375996d3de61bf6f7a58f48c46a477804636d118fe743501eef48c04fb3993cf"
+member = "CABA3_SVA_B.264"
+member_sha256 = "dd84719d9049ba58dd168c523d9636cc3334268c291a75978630b652b3a3bf30"
+bytes = 1031801
+member_bytes = 14075
+covers = ["cabac", "b_slices"]
+note = "CABAC, images I, P et B, direct temporel (readme). Remplace CABA2_Sony_E (15,1 Mo, sans B)."
+
+[[stream]]
+name = "CVPA1_TOSHIBA_B"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CVPA1_TOSHIBA_B.zip"
+sha256 = "6f349eb8fae64ed2c8e00ba8b8e194ef32b1ebc498f47c348687b6ac7da3c9b3"
+member = "CVPA1_TOSHIBA_B.264"
+member_sha256 = "23c2b3299efed3475956b0f7e6a098387ceba1cf3f0b17aff8906daadaf09dc3"
+bytes = 15371660
+member_bytes = 1120832
+covers = ["cavlc", "paff", "aud"]
+note = "PAFF CAVLC, direct temporel (param.csv)."
+
+[[stream]]
+name = "CVFI1_SVA_C"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CVFI1_SVA_C.zip"
+sha256 = "3f3da0c2ae0400e9549af1bea567ee0833db3141d39b2d10e7612f8c246029de"
+member = "CVFI1_SVA_C.264"
+member_sha256 = "ca8ce1ed0a82f3404b16811b1a482bfdbe03dcc246effe1ca83b2669a38fa8a6"
+bytes = 4113132
+member_bytes = 87225
+covers = ["cavlc", "field"]
+note = "Images de champ CAVLC (readme). Remplace CVFI1_Sony_D (18,2 Mo)."
+
+[[stream]]
+name = "CAFI1_SVA_C"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CAFI1_SVA_C.zip"
+sha256 = "71c13765c64e02d81ae72cc2873150d45eda8172fd4ef7066b7bff03a2e84231"
+member = "CAFI1_SVA_C.264"
+member_sha256 = "e29f14280edf5d10ad9857efc43114d829ed692dd156abf61bd68b2ab8f43d37"
+bytes = 14509113
+member_bytes = 257764
+covers = ["cabac", "field"]
+note = "Images de champ CABAC, I, P et B (readme)."
+
+[[stream]]
+name = "CVMA1_Sony_D"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CVMA1_Sony_D.zip"
+sha256 = "bf0090a609c27ca8938765cffd226910e4b31ddbe993e0c8c16b27b8130f5a6c"
+member = "CVMA1_Sony_D.jsv"
+member_sha256 = "f5268668039ae7bf115702643a0dabe11d94b752288afb245a0ab1caf34c73eb"
+bytes = 9249106
+member_bytes = 315283
+covers = ["cavlc", "mbaff"]
+note = "MBAFF CAVLC (readme)."
+
+[[stream]]
+name = "CAMACI3_Sony_C"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CAMACI3_Sony_C.zip"
+sha256 = "da020750950a89277ff10b53d5983ab525d61ba9b180562fc4fc1da9af721227"
+member = "CAMACI3_Sony_C.jsv"
+member_sha256 = "07baf951ecf6a9c8381311056dd1c4ccd152cea836c16ce1643f88e4848295cc"
+bytes = 3443263
+member_bytes = 71613
+covers = ["cabac", "mbaff"]
+note = "MBAFF CABAC, I, P et B (readme). Remplace CAMA1_Sony_C (14,5 Mo)."
+
+[[stream]]
+name = "CAPAMA3_Sand_F"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CAPAMA3_Sand_F.zip"
+sha256 = "964118db0951061cb766b3df0e5518ff95f7f027adc78a447c760cc5bc91085c"
+member = "CAPAMA3_Sand_F.264"
+member_sha256 = "a6490cfa63b5a3a8ce7e0a9d64af5dc2b32a1e66d2f0630bbcb182dceeef336c"
+bytes = 10058520
+member_bytes = 340855
+covers = ["cabac", "paff", "mbaff"]
+note = "PAFF et MBAFF mêlés (readme)."
+
+[[stream]]
+name = "CVSE2_Sony_B"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CVSE2_Sony_B.zip"
+sha256 = "0d19398d5a8bc02d5df0906bd3d7c52e6341e992037eb67c73fc782852fbe17d"
+member = "CVSE2_Sony_B.jsv"
+member_sha256 = "f10009500cef910947b3e9f0369f27c44a1de2f966a5c75d852a1c8d70e2cfa7"
+bytes = 18798970
+member_bytes = 205817
+covers = ["cavlc", "sei", "vui", "hrd"]
+note = "SEI buffering_period et pic_timing avec pic_struct (readme)."
+
+[[stream]]
+name = "CVSEFDFT3_Sony_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/CVSEFDFT3_Sony_E.zip"
+sha256 = "b98a88904113f1ed59271168fbcdd54fec7bde63eaf869bdcada9fe4752be4b5"
+member = "CVSEFDFT3_Sony_E.jsv"
+member_sha256 = "4ddecf869f616f49ef5a8cac725479082b834bf496357f47f6da7e214954a444"
+bytes = 18805508
+member_bytes = 144796
+covers = ["cavlc", "sei", "vui", "hrd", "b_slices"]
+note = "SEI de répétition d'image (pic_struct : doublement, triplement) (readme). CVSE3_Sony_H (18,6 Mo, même couverture) retiré pour le budget."
+
+[[stream]]
+name = "FRExt1_Panasonic_D"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/FRExt/FRExt1_Panasonic_D.zip"
+sha256 = "832ea7fae6fe6296c3f0377585a24cb3bf73fbfb51a3adbd852cf571a95ae16d"
+member = "FRExt1_Panasonic.avc"
+member_sha256 = "6232852ac82c164ce1f68cd15c0d51a91a2c538be3988d8dae64113e485d2223"
+bytes = 1324147
+member_bytes = 36708
+covers = ["high", "cavlc", "transform_8x8", "scaling_lists"]
+note = "High, transformée 8×8 seule, matrices de SPS et de PPS, règles de repli (readme)."
+
+[[stream]]
+name = "FRExt3_Panasonic_E"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/FRExt/FRExt3_Panasonic_E.zip"
+sha256 = "8449616e2244e7830e5256adb55ba9ac875b1c2c8f65b5b64e2ffa3f6326c68a"
+member = "FRExt3_Panasonic.avc"
+member_sha256 = "f77e00516891610a7c620bd44c5be3df2bd28be03ec65397d8fe791a4b0cfb44"
+bytes = 1833981
+member_bytes = 25012
+covers = ["high", "cabac", "transform_8x8", "scaling_lists"]
+note = "High CABAC, matrices de SPS et de PPS (readme). Remplace HPCAQ2LQ_BRCM_B (31,9 Mo)."
+
+[[stream]]
+name = "FRExt4_Panasonic_B"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/FRExt/FRExt4_Panasonic_B.zip"
+sha256 = "c406f93e4092d592c982bd30edec90f92debd4ececc1ecad12eb9437dacd7b9e"
+member = "FRExt4_Panasonic.avc"
+member_sha256 = "356eaeac8fb60de374c465429ae4e0bea88f941cdcef0dac9ba5d145793cb080"
+bytes = 2974461
+member_bytes = 41487
+covers = ["high", "cabac", "mbaff", "paff", "transform_8x8", "scaling_lists"]
+note = "High CABAC, MBAFF et champs, matrices (readme). Remplace HPCV_BRCM_A (49 Mo)."
+
+[[stream]]
+name = "HCAFR1_HHI_C"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/FRExt/HCAFR1_HHI_C.zip"
+sha256 = "d0d83d03aef6065715c0f91d1b31a6c445c1d4ae58aac2505f856a1a54962f94"
+member = "HCAFR1_HHI.264"
+member_sha256 = "bc6b6fe1d3860c88eb6564125c20c3cd272240bf6a22b4fb93876c64cb1b6e83"
+bytes = 837502
+member_bytes = 19672
+covers = ["high", "cabac", "transform_8x8", "scaling_lists"]
+note = "High CABAC, matrices par défaut signalées dans le SPS (readme)."
+
+[[stream]]
+name = "PPH10I1_Panasonic_A"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/Professional_profiles/PPH10I1_Panasonic_A.zip"
+sha256 = "5bc720fd8e152fa9c1e10645b3bfddb0e32c74dad68bb6145922353a60f1beb0"
+member = "PPH10I1_Panasonic_A.264"
+member_sha256 = "7c2f72b1091095840aed11dd659530531ad4d17ac59386145878fa51de6667f5"
+bytes = 2548849
+member_bytes = 2547816
+covers = ["high10", "cavlc", "multi_slice"]
+note = "High 10 Intra, quatre tranches par image (readme). Dans Professional_profiles/, pas FRExt/."
+
+[[stream]]
+name = "PPH422I1_Panasonic_A"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/Professional_profiles/PPH422I1_Panasonic_A.zip"
+sha256 = "ec62a70d172a7920ef67a61dde2a8b1234fca4b2e85391ad0ec01b7d97677e20"
+member = "PPH422I1_Panasonic_A.264"
+member_sha256 = "c6b53da3735d92a98bbf4f363e5af00e821bc8f8debe1ec9999910c7511b964c"
+bytes = 2901706
+member_bytes = 2900614
+covers = ["422", "high10", "cavlc", "multi_slice"]
+note = "High 4:2:2 Intra 10 bits (readme). Dans Professional_profiles/, pas FRExt/."
+
+[[stream]]
+name = "Hi422FREXT16_SONY_A"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/FRExt/Hi422FREXT16_SONY_A.zip"
+sha256 = "f736272b9e004aae95e55204979b1128959dd8e604d6d1817bff7950f942efcf"
+member = "Hi422FREXT16_SONY_A.264"
+member_sha256 = "dac74fe4298833ace84e644c3eaa79ca938b0562b0e8e8dc262c5c0979656219"
+bytes = 1845423
+member_bytes = 59169
+covers = ["422", "high10", "cabac", "field", "scaling_lists"]
+note = "High 4:2:2 10 bits, champs, CABAC, matrices de SPS et de PPS (readme)."
+
+[[stream]]
+name = "Hi422FR1_SONY_A"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/FRExt/Hi422FR1_SONY_A.zip"
+sha256 = "00160408cfcb21e3636d47d1f17833cf1ebe7a4b8dc2c8fadef897f509fc1d81"
+member = "Hi422FR1_SONY_A.jsv"
+member_sha256 = "d0fcd8a6699d85f78eb80d8c2b2113ce6eb03347a0dc8ed19aa51b308986a589"
+bytes = 4362608
+member_bytes = 174556
+covers = ["422", "cavlc"]
+note = "High 4:2:2 Intra 8 bits (readme)."
+
+[[stream]]
+name = "SLICES_A_Rovi_3"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/SLICES_A_Rovi_3.zip"
+sha256 = "d0141e111c1c854930eb16430cc5d3e5b82ccfa1458805fce20dd410b08c61ad"
+member = "SLICES_A_Rovi_3.bin"
+member_sha256 = "7440908beaa68768ee66b7af5823a28ce0716d90aa1b49de630d2c5aa555d955"
+bytes = 65113
+member_bytes = 65943
+covers = ["multi_slice"]
+note = "Tranches de types différents dans une image (txt)."
+
+[[stream]]
+name = "DSLICE_A_HHI_5"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/DSLICE_A_HHI_5.zip"
+sha256 = "c41c1a1e1e700af201eaf4cb0d11d4361b41ba0828e80c78d1835d1de187f80c"
+member = "DSLICE_A_HHI_5/DSLICE_A_HHI_5.bin"
+member_sha256 = "8398fb23c814a197bba497ad2c6103f81ca8003434fa40ec347d4d0a07c9468a"
+bytes = 371423
+member_bytes = 373328
+covers = ["multi_slice", "dependent_slices"]
+note = "Segments indépendants et dépendants (txt)."
+
+[[stream]]
+name = "ENTP_A_Qualcomm_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/ENTP_A_QUALCOMM_1.zip"
+sha256 = "66abdf60455ece468acf160274316c51dca3858d93a8ffce93646cbb5568fe43"
+member = "ENTP_A_Qualcomm_1.bit"
+member_sha256 = "1dc1dfb16f676f59cebde3a4732209ce5ce0d0f49ef697970987c0c3e0e087b1"
+bytes = 2624919
+member_bytes = 2623324
+covers = ["entry_points", "tiles_uniform"]
+note = "Quatre tiles uniformes, points d'entrée avec octets d'émulation (txt). Archive nommée ENTP_A_QUALCOMM_1.zip."
+
+[[stream]]
+name = "ENTP_B_Qualcomm_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/ENTP_B_Qualcomm_1.zip"
+sha256 = "6d5a455d70e245c463b66945ce34cbeff26dc826665334def407a29b2c0db722"
+member = "ENTP_B_Qualcomm_1.bit"
+member_sha256 = "8f7320cc17416a1a4b53d01b94b031edd01c804affad3474b58d910a23af3bd4"
+bytes = 312095
+member_bytes = 311296
+covers = ["entry_points", "tiles_uniform"]
+note = "Six tiles uniformes, points d'entrée avec octets d'émulation (txt)."
+
+[[stream]]
+name = "TILES_A_Cisco_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/TILES_A_Cisco_2.zip"
+sha256 = "bd63079966105a3bdac764979cb82b708f586cc7c34859a1d466e18cc6a5c345"
+member = "TILES_A_Cisco_2/TILES_A_Cisco_2.bin"
+member_sha256 = "eff78a401ecccc21d995345988f1be60ee76604cf10fa39d421c3e00668a94d6"
+bytes = 485979
+member_bytes = 484767
+covers = ["tiles_explicit"]
+note = "5×5 tiles d'espacement explicite aléatoire, une tranche par image (txt). Version _2 sur le serveur."
+
+[[stream]]
+name = "TILES_B_Cisco_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/TILES_B_Cisco_1.zip"
+sha256 = "75b3c9b2981cda59d497750322cde7ca23d6cef39fa9a8e11f36926758b7f83b"
+member = "TILES_B_Cisco_1/TILES_B_Cisco_1.bin"
+member_sha256 = "d2f65167917e42030db804c60ca7775452445a61930ccee3fa2ad2cd3830a57a"
+bytes = 529009
+member_bytes = 533127
+covers = ["tiles_explicit", "multi_slice"]
+note = "5×5 tiles d'espacement explicite, nombre aléatoire de tranches (txt). Aucun des deux TILES n'est uniforme : tiles_uniform vient d'ENTP_A et ENTP_B."
+
+[[stream]]
+name = "PPS_A_qualcomm_7"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/PPS_A_qualcomm_7.zip"
+sha256 = "39058b857df8d60c92135e1ae32a5e09b1ee76be6ed06e19014d2dc18c6df778"
+member = "PPS_A_qualcomm_7/PPS_A_qualcomm_7.bit"
+member_sha256 = "2382b56a09bc9bff001cc4b1e90826219c17324de944acce5dde490032322128"
+bytes = 407388
+member_bytes = 407074
+covers = ["multi_param_sets", "tiles_explicit", "weighted_pred"]
+note = "Plusieurs PPS aux paramètres aléatoires (tiles, pondération, filtre) (txt)."
+
+[[stream.trace_gap]]
+unit = "Slice Segment Header"
+name = "chroma_offset_l*"
+reason = "FFmpeg nomme chroma_offset_l0 et chroma_offset_l1 l'élément codé ; la norme (H.265 §7.3.6.3, pred_weight_table) dit delta_chroma_offset_l0 et delta_chroma_offset_l1, noms gardés chez nous"
+
+[[stream.trace_gap]]
+unit = "Slice Segment Header"
+name = "delta_chroma_offset_l*"
+reason = "Pendant de l'écart précédent (H.265 §7.3.6.3) : nom de la norme chez nous, de FFmpeg chez trace_headers"
+
+[[stream]]
+name = "PS_B_VIDYO_3"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/PS_B_VIDYO_3.zip"
+sha256 = "df6adc3d47b8c2b80404f5b892b2f24071731be97a1ea4604205f6a914cd9ba7"
+member = "PS_B_VIDYO_3/PS_B_VIDYO_3.bit"
+member_sha256 = "3f16134cdcaea5a2cc33a4b539693c3af1bf0e78b7c5ca051a7fb1d8ddc41ce3"
+bytes = 18766
+member_bytes = 17052
+covers = ["multi_param_sets", "extension_data"]
+note = "SPS avec extension bourrée de bits que le décodeur ignore (txt)."
+
+[[stream.trace_gap]]
+unit = "Sequence Parameter Set"
+name = "extension_data"
+reason = "FFmpeg imprime bit à bit sps_extension_data_flag sous le nom extension_data ; la norme (H.265 §7.3.2.2.1, §7.4.3.2.1) laisse ces bits sans syntaxe, que le décodeur ignore : une feuille opaque sps_extension_data_flag chez nous"
+
+[[stream]]
+name = "VPSID_A_VIDYO_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/VPSID_A_VIDYO_2.zip"
+sha256 = "c7fe4e7c81b22146930b3840cf11eef02d8da4328ea2428d9107d8dd53dd75aa"
+member = "VPSID_A_VIDYO_2/VPSID_A_VIDYO_2.bit"
+member_sha256 = "d86bb746dadb63bdf561615a1de7860b2336c7616462507453e0fcec3ddf27f3"
+bytes = 25106
+member_bytes = 22787
+covers = ["multi_param_sets", "sub_layers"]
+note = "Deux VPS, identifiant 4 (txt)."
+
+[[stream]]
+name = "SLPPLP_A_VIDYO_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/SLPPLP_A_VIDYO_2.zip"
+sha256 = "05e36c3313678556e498cfeb3c4f3f73786f9608b8cd3c8b79ddf65c1ee42b4f"
+member = "SLPPLP_A_VIDYO_2/SLPPLP_A_VIDYO_2.bit"
+member_sha256 = "48f9cecfe1f86654fca3eb327c0914eec475bcf0fb8f6f726632976e5b34e2a6"
+bytes = 23627
+member_bytes = 22822
+covers = ["sub_layers"]
+note = "sub_layer_profile_present_flag, sub_layer_level_present_flag (txt)."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "sub_layer_reserved_zero_*"
+reason = "FFmpeg lit sub_layer_reserved_zero_43bits en deux morceaux de 24 et 19 bits du même nom, sans indice ; la norme (H.265 §7.3.3) en fait un seul élément u(43) par sous-couche, indexé chez nous"
+
+[[stream]]
+name = "SLIST_D_Sony_9"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/SLIST_D_Sony_9.zip"
+sha256 = "81c28ef25fd48762dc92f510a216404bd2275971b66377f1f04b4e5b5cc007a4"
+member = "SLIST_D_Sony_9/str.bin"
+member_sha256 = "f3d8468f5cd0ca4e4a2e78c372500f4859f95395e9f1c9c85b357e3dddd135e8"
+bytes = 364708
+member_bytes = 354557
+covers = ["scaling_lists", "multi_param_sets", "multi_slice"]
+note = "Listes absentes, par défaut, dans le SPS ou le PPS ; deux SPS, deux PPS changés à chaque image, quatre tranches par image (Readme). Remplace VPSSPSPPS_A_MainConcept_1 : ses PPS précèdent leur SPS (ordre permis, §7.4.2.4.2) et la CBS de FFmpeg 6.1 refuse alors l'extradata (« SPS id 2 not available »), trace_headers n'imprime rien."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "scaling_list_delta_coe*"
+reason = "FFmpeg nomme le champ scaling_list_delta_coeff ; la norme (H.265 §7.3.4) dit scaling_list_delta_coef, nom gardé chez nous"
+
+[[stream]]
+name = "RPS_A_docomo_5"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/RPS_A_docomo_5.zip"
+sha256 = "45427f66400a033e7a47cc6ca9b21d456e9e06450db6ca8d8fa92c438125324b"
+member = "RPS_A_docomo_5.bit"
+member_sha256 = "e7a90335952dc5718d931adb461d90049eb558b4d08c90ff1706612f8bca4439"
+bytes = 66960
+member_bytes = 64948
+covers = ["rps_inter"]
+note = "Prédiction entre ensembles dans l'en-tête de tranche (txt)."
+
+[[stream]]
+name = "RPS_E_qualcomm_5"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/RPS_E_qualcomm_5.zip"
+sha256 = "74f59448bb458875bc8081bd724de999902e7422fd77b74a7ca1c48381d9e96a"
+member = "RPS_E_qualcomm_5/RPS_E_qualcomm_5.bit"
+member_sha256 = "b82c5c8c251943cc41b59e7f63f72890641fdcdbcec8e916223e4ee28a16c7ad"
+bytes = 436970
+member_bytes = 438168
+covers = ["long_term"]
+note = "Long terme dans l'en-tête de tranche (txt)."
+
+[[stream]]
+name = "LTRPSPS_A_Qualcomm_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/LTRPSPS_A_Qualcomm_1.zip"
+sha256 = "ddab4ef4b919ada1185a1abe0ac843077073bcdd7dc5b9380f8a8f50aebde2b0"
+member = "LTRPSPS_A_Qualcomm_1.bit"
+member_sha256 = "8f8e50fa408b7e96e76e6936b380fc34c208271efb8c283b15a42cb1f8c78ae7"
+bytes = 490893
+member_bytes = 490554
+covers = ["long_term"]
+note = "Candidats long terme dans le SPS (txt). LTRPSPS_A_FUJITSU n'existe pas : LTRPSPS_A_Qualcomm_1."
+
+[[stream]]
+name = "SLIST_A_Sony_5"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/SLIST_A_Sony_5.zip"
+sha256 = "c51997394e58293b6bedbc5493056fee1b0e7fd41e266468d6a4664b1699b568"
+member = "SLIST_A_Sony_5/SLIST_A_Sony_5.bin"
+member_sha256 = "be5532289143b068bfe451243b750b8162017c0569046c680931987469f47095"
+bytes = 338351
+member_bytes = 372917
+covers = ["scaling_lists"]
+note = "Listes de mise à l'échelle (Readme)."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "scaling_list_delta_coe*"
+reason = "FFmpeg nomme le champ scaling_list_delta_coeff ; la norme (H.265 §7.3.4) dit scaling_list_delta_coef, nom gardé chez nous"
+
+[[stream]]
+name = "SLIST_B_Sony_9"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/SLIST_B_Sony_9.zip"
+sha256 = "7d449a938659d1588662f8dfd88aa060ca34457209282b72a93d3f63719cc404"
+member = "SLIST_B_Sony_9/SLIST_B_Sony_9.bin"
+member_sha256 = "d37c0a144fc67a10195b2134a1eccc268d8b37add53e91ddb74f26b690c053ec"
+bytes = 342838
+member_bytes = 344203
+covers = ["scaling_lists", "multi_param_sets"]
+note = "Listes absentes, par défaut, dans le SPS ou le PPS ; deux SPS et deux PPS (Readme)."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "scaling_list_delta_coe*"
+reason = "FFmpeg nomme le champ scaling_list_delta_coeff ; la norme (H.265 §7.3.4) dit scaling_list_delta_coef, nom gardé chez nous"
+
+[[stream]]
+name = "WP_A_Toshiba_3"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/WP_A_Toshiba_3.zip"
+sha256 = "1eb0245131b15b10e671eff84e9c04e1f7413136908cf2120a8eac4ae2e2a1a2"
+member = "WP_A_Toshiba_3.bit"
+member_sha256 = "d052c54c39078ee6d546a431094b53df633e0c17777e2bed693e7999b0ba29c5"
+bytes = 739017
+member_bytes = 36389
+covers = ["weighted_pred"]
+note = "Pondération des tranches P à plusieurs indices (txt)."
+
+[[stream.trace_gap]]
+unit = "Slice Segment Header"
+name = "chroma_offset_l*"
+reason = "FFmpeg nomme chroma_offset_l0 et chroma_offset_l1 l'élément codé ; la norme (H.265 §7.3.6.3, pred_weight_table) dit delta_chroma_offset_l0 et delta_chroma_offset_l1, noms gardés chez nous"
+
+[[stream.trace_gap]]
+unit = "Slice Segment Header"
+name = "delta_chroma_offset_l*"
+reason = "Pendant de l'écart précédent (H.265 §7.3.6.3) : nom de la norme chez nous, de FFmpeg chez trace_headers"
+
+[[stream]]
+name = "WP_MAIN10_B_Toshiba_3"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/WP_MAIN10_B_Toshiba_3.zip"
+sha256 = "9e54d047e0e3ee79724d64d6fbc09c3ea25f01c45e34797d8640c64f31f97e01"
+member = "WP_MAIN10_B_Toshiba_3.bit"
+member_sha256 = "0b307c3ae71258ec5f322cb85cda15ca766b93ed9a01fd3d0411ac8d113165fd"
+bytes = 703530
+member_bytes = 36263
+covers = ["weighted_pred", "main10"]
+note = "Pondération P et B, Main 10 (txt)."
+
+[[stream.trace_gap]]
+unit = "Slice Segment Header"
+name = "chroma_offset_l*"
+reason = "FFmpeg nomme chroma_offset_l0 et chroma_offset_l1 l'élément codé ; la norme (H.265 §7.3.6.3, pred_weight_table) dit delta_chroma_offset_l0 et delta_chroma_offset_l1, noms gardés chez nous"
+
+[[stream.trace_gap]]
+unit = "Slice Segment Header"
+name = "delta_chroma_offset_l*"
+reason = "Pendant de l'écart précédent (H.265 §7.3.6.3) : nom de la norme chez nous, de FFmpeg chez trace_headers"
+
+[[stream]]
+name = "WPP_A_ericsson_MAIN10_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/WPP_A_ericsson_MAIN10_2.zip"
+sha256 = "1827b7111a9ce76f6c04332b61cd24d9daf818fd203aa1d0b7d1087b9b83a6aa"
+member = "WPP_A_ericsson_MAIN10_2.bit"
+member_sha256 = "3b0d7323bf81d64d3c1443c9cebb8df6a42e0719ed422e64125e03971999b956"
+bytes = 6838327
+member_bytes = 67071
+covers = ["main10", "wpp", "entry_points", "dependent_slices", "multi_slice"]
+note = "entropy_coding_sync, segments dépendants, extension d'en-tête de tranche (txt)."
+
+[[stream]]
+name = "RAP_A_docomo_6"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/RAP_A_docomo_6.zip"
+sha256 = "5031bac0b1520ed826bf3112d000e59c76677c01dee706738af0d206cde031be"
+member = "RAP_A_docomo_6.bit"
+member_sha256 = "931db64702a056cddf66dab87e80598f16031bd147ed56c25d98b3f555424029"
+bytes = 111169
+member_bytes = 110258
+covers = ["cra_bla"]
+note = "Commence par un CRA suivi de RASL non décodables (txt)."
+
+[[stream]]
+name = "RAP_B_Bossen_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/RAP_B_Bossen_2.zip"
+sha256 = "162e16fa34535085f58a3128782a820ae41430281508ab0a7ef036a0d7cf4707"
+member = "RAP_B_Bossen_2.bit"
+member_sha256 = "f8718a7b9a58a40845601879a167566fea4a842e4919be63569836974518224a"
+bytes = 120428
+member_bytes = 120616
+covers = ["cra_bla", "eos", "multi_param_sets"]
+note = "Jeux répétés et changés, CRA à images de tête après EOS, fenêtre (txt)."
+
+[[stream]]
+name = "NUT_A_ericsson_5"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/NUT_A_ericsson_5.zip"
+sha256 = "caabf3005c37b5ad7497b110f30f04ffb603fc154250058edc23da95b7c73d88"
+member = "NUT_A_ericsson_5.bit"
+member_sha256 = "d87dcae6353a680ff1c816395b578afae3ed9f1a88b56b07a24e62333e0621b7"
+bytes = 302365
+member_bytes = 302142
+covers = ["cra_bla", "nal_types"]
+note = "Types de NAL VCL : TSA, STSA, RADL, RASL, BLA, IDR, CRA (txt)."
+
+[[stream]]
+name = "POC_A_Bossen_3"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/POC_A_Bossen_3.zip"
+sha256 = "aec93a088b81d68d87eda99e4a0e64bed7012b571158c8a2242223d1f9db8ccd"
+member = "POC_A_Bossen_3/POC_A_Bossen_3.bin"
+member_sha256 = "0830773b2c3f6ef85ec973f09a08dfd0f1e7a36e05936d4b1fc0b6c014a3a639"
+bytes = 86243
+member_bytes = 85374
+covers = ["poc"]
+note = "Règles de dérivation du POC (txt)."
+
+[[stream]]
+name = "HRD_A_Fujitsu_3"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/HRD_A_Fujitsu_3.zip"
+sha256 = "7241c304d8326ae182ae245b83eb4f95e299d0f4fe254e0e8844c56ee5d37aee"
+member = "HRD_A_Fujitsu_3.bin"
+member_sha256 = "61af83565147e9dc23842847111e748d32d95830d88cd3855a66143ea08d6915"
+bytes = 147331
+member_bytes = 149080
+covers = ["vui", "hrd", "sei"]
+note = "HRD par unité de décodage (paramètres de DU portés par pic_timing), SEI buffering_period, pic_timing, recovery_point, active_parameter_sets et decoded_picture_hash (txt, types relevés sur le flux)."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "bit_equal_to_*"
+reason = "FFmpeg nomme bit_equal_to_one et bit_equal_to_zero les bits de fin de charge SEI ; la norme (H.265 §7.3.5, sei_payload) dit payload_bit_equal_to_one et payload_bit_equal_to_zero, noms gardés chez nous"
+
+[[stream.trace_gap]]
+unit = "*"
+name = "payload_bit_equal_to_*"
+reason = "Pendant de l'écart précédent (bits de fin de charge SEI, H.265 §7.3.5) : noms de la norme chez nous, de FFmpeg chez trace_headers"
+
+[[stream]]
+name = "FILLER_A_Sony_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/FILLER_A_Sony_1.zip"
+sha256 = "abf6cd7525378d2e1c8f32b67af01c594553c342c21dcd36ab677c3c77b528db"
+member = "FILLER_A_Sony_1/FILLER_A_Sony_1.bit"
+member_sha256 = "63669795a10c50c898ef19bd75568cd8a6ae0a16797898f629692d4c6315fa31"
+bytes = 284359
+member_bytes = 285041
+covers = ["filler"]
+note = "NAL de bourrage (38) à la fin de chaque AU (txt)."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "bit_equal_to_*"
+reason = "FFmpeg nomme bit_equal_to_one et bit_equal_to_zero les bits de fin de charge SEI ; la norme (H.265 §7.3.5, sei_payload) dit payload_bit_equal_to_one et payload_bit_equal_to_zero, noms gardés chez nous"
+
+[[stream.trace_gap]]
+unit = "*"
+name = "payload_bit_equal_to_*"
+reason = "Pendant de l'écart précédent (bits de fin de charge SEI, H.265 §7.3.5) : noms de la norme chez nous, de FFmpeg chez trace_headers"
+
+[[stream]]
+name = "OPFLAG_A_Qualcomm_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/OPFLAG_A_Qualcomm_1.zip"
+sha256 = "c48c1f9d0553a26d06d9c3090cc61e7e0f14c48c0d718d3b30eaab8872f6b8af"
+member = "OPFLAG_A_Qualcomm_1.bit"
+member_sha256 = "1fb75cf1426c0682f324fe0dcb029561cbc50aa813b9d91aa434d061610a123a"
+bytes = 501886
+member_bytes = 504908
+covers = ["output_flag"]
+note = "output_flag_present_flag et pic_output_flag (txt)."
+
+[[stream]]
+name = "EXT_A_ericsson_4"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/EXT_A_ericsson_4.zip"
+sha256 = "a70af63f710753f4157bc5de33e29c1a6622e823f50549c83a62a605fb2d7f66"
+member = "EXT_A_ericsson_4.bit"
+member_sha256 = "1322c36a7c283f258fed90fc15f6f8dfe40bd621b090716dde9cce5c06f71e05"
+bytes = 27780
+member_bytes = 27554
+covers = ["extension_data"]
+note = "Extensions de SPS, de PPS et d'en-tête de tranche ; flux non conforme que le décodeur doit savoir ignorer (txt)."
+
+[[stream]]
+name = "TSCL_A_VIDYO_5"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/TSCL_A_VIDYO_5.zip"
+sha256 = "987ff999aac9b3c9828763b9aeb67a393ef32dede683356f2702f2686c905313"
+member = "TSCL_A_VIDYO_5/TSCL_A_VIDYO_5.bit"
+member_sha256 = "cab7d7ea801a5ee7d1ff495c98cf5e4eafa2c4fb32cc1473443f69f2457cfd16"
+bytes = 48346
+member_bytes = 46546
+covers = ["sub_layers"]
+note = "Quatre sous-couches temporelles (txt)."
+
+[[stream]]
+name = "CONFWIN_A_Sony_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/CONFWIN_A_Sony_1.zip"
+sha256 = "c3c823ffb9e526f5d9506ba2f1239b1f0323572850789230d762f4e4678fc298"
+member = "CONFWIN_A_Sony_1/CONFWIN_A_Sony_1.bit"
+member_sha256 = "688c2684539ffdca60335e7da650da0236f76c20179c844a33395cceaebb1ca3"
+bytes = 284207
+member_bytes = 283483
+covers = ["conf_window"]
+note = "Fenêtre de conformité d'un pixel de chaque côté (txt)."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "bit_equal_to_*"
+reason = "FFmpeg nomme bit_equal_to_one et bit_equal_to_zero les bits de fin de charge SEI ; la norme (H.265 §7.3.5, sei_payload) dit payload_bit_equal_to_one et payload_bit_equal_to_zero, noms gardés chez nous"
+
+[[stream.trace_gap]]
+unit = "*"
+name = "payload_bit_equal_to_*"
+reason = "Pendant de l'écart précédent (bits de fin de charge SEI, H.265 §7.3.5) : noms de la norme chez nous, de FFmpeg chez trace_headers"
+
+[[stream]]
+name = "Main_422_10_A_RExt_Sony_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/RExt/Main_422_10_A_RExt_Sony_2.zip"
+sha256 = "7618ccc9c836eec9a981910f4e0e46dc36936d620755857005cf6f85bbd5cc84"
+member = "Main_422_10_A_RExt_Sony_2/Main_422_10_A_RExt_Sony_2.bin"
+member_sha256 = "4004fe9c86d10f36acc6e111b8e6a473351ceeceb6b0649f1d3efb442d27a231"
+bytes = 1944916
+member_bytes = 1943569
+covers = ["422", "main10", "range_ext"]
+note = "Main 4:2:2 10 (txt). Nom réel : Main_422_10_A_RExt_Sony_2."
+
+[[stream]]
+name = "Main_422_10_B_RExt_Sony_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/RExt/Main_422_10_B_RExt_Sony_2.zip"
+sha256 = "9a8cb40f0ac87635ada427efe80deaad7fe45c8abd2e72bef258d5ec0914c086"
+member = "Main_422_10_B_RExt_Sony_2/Main_422_10_B_RExt_Sony_2.bin"
+member_sha256 = "951acc9c846dcb9f8ccbdc0b6971a947144baed2d9021ae4be77bcce106bbe21"
+bytes = 1115028
+member_bytes = 1113811
+covers = ["422", "main10", "range_ext"]
+note = "Main 4:2:2 10, 2560×1600 (txt). Nom réel : Main_422_10_B_RExt_Sony_2."
+
+[[stream]]
+name = "GENERAL_8b_444_RExt_Sony_2"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/RExt/GENERAL_8b_444_RExt_Sony_2.zip"
+sha256 = "dd810f2b7e47e2dd4f516599b2a366084ad47f1af01fe2763caa9ab9ca1233c0"
+member = "GENERAL_8b_444_RExt_Sony_2/GENERAL_8b_444_RExt_Sony_2.bit"
+member_sha256 = "ef4e0d887ad0a02e1f8218e3fbf93258c1b1e3923d079296df8df69fac56e538"
+bytes = 260079
+member_bytes = 258456
+covers = ["range_ext", "444"]
+note = "Main 4:4:4 Intra : extensions de plage du SPS et du PPS (rotation et contexte du saut de transformée, RDPCM implicite, adaptation de Rice, listes de décalage de QP de chrominance, prédiction entre composantes) (txt). Remplace Bitdepth_A_RExt_Sony_1 : profondeurs de luminance et de chrominance différentes, que le décodeur de FFmpeg 6.1 refuse (« this is unsupported ») ; il n'en sort aucun paquet, trace_headers n'imprime rien."
+

@@ -2,6 +2,7 @@
 
 mod ci;
 mod corpus;
+mod fetch;
 mod fuzz;
 mod inject;
 mod matrix;
@@ -25,7 +26,7 @@ struct Cli {
 enum Cmd {
     /// Génère la matrice de traçabilité et applique la garde.
     Trace(TraceArgs),
-    /// Corpus de test généré (numéro d'image incrusté).
+    /// Corpus de test : généré (numéro d'image incrusté) ou de conformité public.
     Corpus {
         #[command(subcommand)]
         cmd: CorpusCmd,
@@ -66,6 +67,20 @@ enum CorpusCmd {
         /// Dossier du corpus (défaut : `$MA_CORPUS_DIR` ou `~/media-analyzer-corpus/generated`).
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Télécharge le corpus de conformité public (`corpus/public.toml`, archives ITU-T) :
+    /// flux absents du cache seulement, empreintes SHA-256 vérifiées.
+    Fetch {
+        /// Un seul flux (nom du manifeste).
+        #[arg(long)]
+        only: Option<String>,
+        /// Dossier du cache (défaut : `$MA_CORPUS_PUBLIC` ou `~/media-analyzer-corpus/public`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Relève les empreintes et les tailles dans le manifeste au lieu de les comparer
+        /// (premier téléchargement).
+        #[arg(long)]
+        record: bool,
     },
 }
 
@@ -164,6 +179,9 @@ fn main() -> anyhow::Result<ExitCode> {
             print!("{}", corpus::inject_report(&repo_root(), &name, out)?);
             true
         }
+        Cmd::Corpus {
+            cmd: CorpusCmd::Fetch { only, out, record },
+        } => fetch::run(&repo_root(), only.as_deref(), out, record)?,
         Cmd::Fuzz { time, target } => fuzz::run(&repo_root(), time, target.as_deref())?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };

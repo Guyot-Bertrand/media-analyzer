@@ -1,10 +1,12 @@
-//! Accès au corpus généré par `cargo xtask corpus gen` et à son manifeste.
+//! Accès au corpus généré par `cargo xtask corpus gen` et à son manifeste, et au corpus de
+//! conformité public téléchargé par `cargo xtask corpus fetch` (`corpus/public.toml`).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use ma_core::Codec;
 use ma_decode::Size;
 use serde::Deserialize;
 
@@ -14,6 +16,130 @@ const MANIFEST_TOML: &str = include_str!("../../../corpus/manifest.toml");
 #[derive(Debug, Deserialize)]
 struct Manifest {
     file: Vec<CorpusEntry>,
+}
+
+/// Manifeste du corpus de conformité public, embarqué à la compilation.
+const PUBLIC_TOML: &str = include_str!("../../../corpus/public.toml");
+
+#[derive(Debug, Deserialize)]
+struct PublicManifest {
+    stream: Vec<PublicEntry>,
+}
+
+/// Entrée de `corpus/public.toml` ; seuls les champs utiles aux tests sont lus (`xtask` vérifie
+/// la forme complète).
+#[derive(Debug, Deserialize)]
+struct PublicEntry {
+    name: String,
+    codec: String,
+    covers: Vec<String>,
+    #[serde(default)]
+    trace_gap: Vec<PublicGap>,
+    #[serde(default)]
+    expected_fault: Vec<PublicFault>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PublicGap {
+    unit: String,
+    name: String,
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PublicFault {
+    id: String,
+    reason: String,
+}
+
+/// Flux de conformité public (voir `corpus/public.toml`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicStream {
+    pub name: String,
+    pub codec: Codec,
+    pub covers: Vec<String>,
+    /// Écarts admis face à `trace_headers` : (unité, nom, raison), comme `TraceGap`.
+    pub trace_gaps: Vec<(String, String, String)>,
+    /// Fautes attendues : (identifiant de la règle, raison tirée de la norme).
+    pub expected_faults: Vec<(String, String)>,
+}
+
+fn parse_public(text: &str) -> Vec<PublicStream> {
+    let m: PublicManifest = toml::from_str(text).expect("corpus/public.toml invalide");
+    m.stream
+        .into_iter()
+        .map(|e| PublicStream {
+            codec: match e.codec.as_str() {
+                "h264" => Codec::H264,
+                "hevc" => Codec::Hevc,
+                other => panic!(
+                    "corpus/public.toml : codec « {other} » inconnu ({})",
+                    e.name
+                ),
+            },
+            name: e.name,
+            covers: e.covers,
+            trace_gaps: e
+                .trace_gap
+                .into_iter()
+                .map(|g| (g.unit, g.name, g.reason))
+                .collect(),
+            expected_faults: e
+                .expected_fault
+                .into_iter()
+                .map(|f| (f.id, f.reason))
+                .collect(),
+        })
+        .collect()
+}
+
+/// Flux de conformité publics du codec `codec`, dans l'ordre du manifeste.
+#[must_use]
+pub fn public_streams(codec: Codec) -> Vec<PublicStream> {
+    parse_public(PUBLIC_TOML)
+        .into_iter()
+        .filter(|s| s.codec == codec)
+        .collect()
+}
+
+fn public_dir_from(env: Option<OsString>, home: Option<OsString>) -> PathBuf {
+    if let Some(dir) = env.filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let home = home.expect("HOME non défini : fixer MA_CORPUS_PUBLIC");
+    PathBuf::from(home).join("media-analyzer-corpus/public")
+}
+
+fn public_file_in(dir: &Path, name: &str) -> PathBuf {
+    let s = parse_public(PUBLIC_TOML)
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("flux inconnu de corpus/public.toml : {name}"));
+    let ext = if s.codec == Codec::Hevc { "265" } else { "264" };
+    let path = dir.join(format!("{name}.{ext}"));
+    assert!(
+        path.is_file(),
+        "corpus public absent : lancer cargo xtask corpus fetch ({name} manquant dans {})",
+        dir.display()
+    );
+    path
+}
+
+/// Chemin du flux de conformité `name`, dans `$MA_CORPUS_PUBLIC` (défaut
+/// `~/media-analyzer-corpus/public`).
+///
+/// # Panics
+/// Si `name` est inconnu, ou si le flux est absent (« corpus public absent : lancer cargo xtask
+/// corpus fetch »).
+#[must_use]
+pub fn public_file(name: &str) -> PathBuf {
+    public_file_in(
+        &public_dir_from(
+            std::env::var_os("MA_CORPUS_PUBLIC"),
+            std::env::var_os("HOME"),
+        ),
+        name,
+    )
 }
 
 /// Description d'un fichier du corpus (voir `corpus/manifest.toml`).
@@ -455,6 +581,91 @@ mod tests {
     #[should_panic(expected = "réservé aux fichiers `big`")]
     fn if_present_rejects_regular_files() {
         let _ = if_present_in(Path::new("/nonexistent-corpus"), "h264_720p_closed");
+    }
+
+    #[test]
+    #[should_panic(expected = "corpus public absent : lancer cargo xtask corpus fetch")]
+    fn public_file_panics_with_the_fetch_hint() {
+        let _ = public_file_in(Path::new("/nonexistent-corpus"), "BA1_Sony_D");
+    }
+
+    #[test]
+    #[should_panic(expected = "flux inconnu de corpus/public.toml")]
+    fn public_file_rejects_an_unknown_name() {
+        let _ = public_file_in(Path::new("/nonexistent-corpus"), "nope");
+    }
+
+    #[test]
+    fn public_file_names_follow_the_codec() {
+        let dir = std::env::temp_dir().join(format!("ma-testkit-public-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("BA1_Sony_D.264"), b"x").unwrap();
+        std::fs::write(dir.join("CONFWIN_A_Sony_1.265"), b"x").unwrap();
+        let h264 = public_file_in(&dir, "BA1_Sony_D");
+        let hevc = public_file_in(&dir, "CONFWIN_A_Sony_1");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(h264, dir.join("BA1_Sony_D.264"));
+        assert_eq!(hevc, dir.join("CONFWIN_A_Sony_1.265"));
+    }
+
+    #[test]
+    fn public_dir_resolution() {
+        assert_eq!(
+            public_dir_from(Some("/x".into()), Some("/home/u".into())),
+            PathBuf::from("/x")
+        );
+        assert_eq!(
+            public_dir_from(Some(OsString::new()), Some("/home/u".into())),
+            PathBuf::from("/home/u/media-analyzer-corpus/public")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "HOME non défini : fixer MA_CORPUS_PUBLIC")]
+    fn public_dir_without_home_panics() {
+        let _ = public_dir_from(None, None);
+    }
+
+    #[test]
+    fn public_streams_are_split_by_codec() {
+        let h264 = public_streams(Codec::H264);
+        let hevc = public_streams(Codec::Hevc);
+        assert!(!h264.is_empty() && !hevc.is_empty());
+        assert!(
+            h264.iter()
+                .all(|s| s.codec == Codec::H264 && !s.covers.is_empty())
+        );
+        assert!(hevc.iter().all(|s| s.codec == Codec::Hevc));
+        assert_eq!(public_streams(Codec::Mpeg2), []);
+        let s = parse_public(
+            r#"
+            [[stream]]
+            name = "X"
+            codec = "hevc"
+            covers = ["tiles_uniform"]
+            [[stream.trace_gap]]
+            unit = "*"
+            name = "a*"
+            reason = "r1"
+            [[stream.expected_fault]]
+            id = "syn-x"
+            reason = "r2"
+            "#,
+        );
+        assert_eq!(
+            s[0].trace_gaps,
+            [("*".to_owned(), "a*".to_owned(), "r1".to_owned())]
+        );
+        assert_eq!(
+            s[0].expected_faults,
+            [("syn-x".to_owned(), "r2".to_owned())]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "codec « vp9 » inconnu")]
+    fn public_manifest_rejects_an_unknown_codec() {
+        let _ = parse_public("[[stream]]\nname = \"X\"\ncodec = \"vp9\"\ncovers = []\n");
     }
 
     #[test]
