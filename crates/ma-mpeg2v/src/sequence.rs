@@ -3,12 +3,15 @@
 //! dans `picture`), extensions listées sans détail, fin de séquence.
 
 use crate::{Baseline, Context, Place, Sequence, Unit, labels, picture, rules, sat8, sat16, tail};
-use ma_bits::{BitError, Recorder, Syntax};
+use ma_bits::{BitError, Recorder, Rule, Syntax};
 
-/// `marker_bit` : faute s'il vaut 0.
-pub(crate) fn marker<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), BitError> {
+/// `marker_bit` : faute `rule` (variante de clause de l'emplacement) s'il vaut 0.
+pub(crate) fn marker<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    rule: &'static Rule,
+) -> Result<(), BitError> {
     if !s.flag("marker_bit")? {
-        s.fault(&rules::MARKER_BIT, 0);
+        s.fault(rule, 0);
     }
     Ok(())
 }
@@ -49,7 +52,10 @@ pub(crate) fn sequence_header<R: Recorder>(
 ) -> Result<(), BitError> {
     *out = Unit::SequenceHeader;
     // MPEG-1 en vigueur : `aspect_ratio_information` est le `pel_aspect_ratio` de 11172-2.
+    // Les codes 5 à 14 ne sont jugés que si une séquence MPEG-2 est en vigueur : sans séquence,
+    // la norme du flux n'est pas encore connue (un flux MPEG-2 fautif l'est au 2e en-tête).
     let mpeg1 = ctx.seq.is_some_and(|q| q.mpeg1);
+    let mpeg2 = ctx.seq.is_some_and(|q| !q.mpeg1);
     let mut seq = Sequence {
         mpeg1: true,
         ..Sequence::default()
@@ -75,7 +81,7 @@ pub(crate) fn sequence_header<R: Recorder>(
         if !mpeg1 || ar == 1 {
             s.interp(labels::aspect_ratio_interp(ar));
         }
-        if ar == 0 || ar == 15 || (!mpeg1 && ar >= 5) {
+        if ar == 0 || ar == 15 || (mpeg2 && ar >= 5) {
             s.fault(&rules::ASPECT_RATIO, i64::from(ar));
         }
         let fr = sat8(kept(s, &mut base, 3, "frame_rate_code", 4)?);
@@ -85,7 +91,7 @@ pub(crate) fn sequence_header<R: Recorder>(
             s.fault(&rules::FRAME_RATE, i64::from(fr));
         }
         seq.bit_rate = kept(s, &mut base, 4, "bit_rate_value", 18)?;
-        marker(s)?;
+        marker(s, &rules::MARKER_BIT)?;
         kept(s, &mut base, 5, "vbv_buffer_size_value", 10)?;
         kept(s, &mut base, 6, "constrained_parameters_flag", 1)?;
         changed(ctx, s, base);
@@ -258,7 +264,7 @@ fn sequence_extension<R: Recorder>(
     });
     let br = u32::try_from(s.u("bit_rate_extension", 12)?).unwrap_or(0);
     update(ctx, |q| q.bit_rate = (br << 18) | (q.bit_rate & 0x3_FFFF));
-    marker(s)?;
+    marker(s, &rules::MARKER_BIT_SEQ_EXT)?;
     s.u("vbv_buffer_size_extension", 8)?;
     s.flag("low_delay")?;
     let rate_n = sat8(s.u("frame_rate_extension_n", 2)?);
@@ -280,7 +286,7 @@ fn display_extension<R: Recorder>(
         s.u("matrix_coefficients", 8)?;
     }
     let w = sat16(s.u("display_horizontal_size", 14)?);
-    marker(s)?;
+    marker(s, &rules::MARKER_BIT_DISPLAY)?;
     let h = sat16(s.u("display_vertical_size", 14)?);
     update(ctx, |q| q.display_size = Some((w, h)));
     tail(s)

@@ -31,7 +31,7 @@ pub(crate) fn gop<R: Recorder>(
             if timecode.minutes > 59 {
                 s.fault(&rules::TIME_CODE, i64::from(timecode.minutes));
             }
-            marker(s)?;
+            marker(s, &rules::MARKER_BIT_TIME_CODE)?;
             timecode.seconds = sat8(s.u("time_code_seconds", 6)?);
             if timecode.seconds > 59 {
                 s.fault(&rules::TIME_CODE, i64::from(timecode.seconds));

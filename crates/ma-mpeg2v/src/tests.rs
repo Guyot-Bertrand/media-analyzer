@@ -798,7 +798,11 @@ fn rule_marker_bit() {
         marker: false,
         ..SeqB::sd()
     });
-    check_rule(&Context::new(), &seq, &rules::MARKER_BIT, 0, "marker_bit");
+    let (p, ..) = check_rule(&Context::new(), &seq, &rules::MARKER_BIT, 0, "marker_bit");
+    assert_eq!(
+        p.faults.as_slice()[0].rule.clause,
+        "ISO/IEC 13818-2 §6.2.2.1"
+    );
     let ext = seq_ext_bytes(&SeqExtB {
         marker: false,
         ..SeqExtB::mp_ml()
@@ -806,7 +810,7 @@ fn rule_marker_bit() {
     check_rule(
         &with(&[seq_bytes(&SeqB::sd())]),
         &ext,
-        &rules::MARKER_BIT,
+        &rules::MARKER_BIT_SEQ_EXT,
         0,
         "marker_bit",
     );
@@ -817,12 +821,60 @@ fn rule_marker_bit() {
         h: 576,
         marker: false,
     });
-    check_rule(&sd_ctx(), &disp, &rules::MARKER_BIT, 0, "marker_bit");
+    check_rule(
+        &sd_ctx(),
+        &disp,
+        &rules::MARKER_BIT_DISPLAY,
+        0,
+        "marker_bit",
+    );
     let gop = gop_bytes(&GopB {
         marker: false,
         ..GopB::ten()
     });
-    check_rule(&sd_ctx(), &gop, &rules::MARKER_BIT, 0, "marker_bit");
+    check_rule(
+        &sd_ctx(),
+        &gop,
+        &rules::MARKER_BIT_TIME_CODE,
+        0,
+        "marker_bit",
+    );
+    // Un seul identifiant Fluent, une clause par emplacement de la syntaxe.
+    let sites = [
+        (&rules::MARKER_BIT, "§6.2.2.1"),
+        (&rules::MARKER_BIT_SEQ_EXT, "§6.2.2.3"),
+        (&rules::MARKER_BIT_DISPLAY, "§6.2.2.4"),
+        (&rules::MARKER_BIT_TIME_CODE, "§6.2.2.6"),
+    ];
+    for (r, clause) in sites {
+        assert_eq!(r.def, rules::MARKER_BIT.def);
+        assert_eq!(r.severity, rules::MARKER_BIT.severity);
+        assert_eq!(r.clause, format!("ISO/IEC 13818-2 {clause}"));
+    }
+}
+
+#[test]
+fn mpeg1_tall_picture_has_no_position_extension() {
+    // 11172-2 n'a pas slice_vertical_position_extension, même au-delà de 2 800 lignes.
+    let ctx = with(&[
+        seq_bytes(&SeqB {
+            v: 3000,
+            ..SeqB::sd()
+        }),
+        gop_bytes(&GopB::ten()),
+        pic_bytes(&PicB::of(0, 1)),
+    ]);
+    assert!(ctx.sequence().unwrap().mpeg1);
+    let (p, nodes, _) = clean(&ctx, &slice_bytes(&SliceB::row(72)));
+    assert!(!has(&nodes, "slice_vertical_position_extension"));
+    assert_eq!(
+        p.unit,
+        Unit::Slice {
+            vertical_position: 72,
+            quantiser_scale_code: 5
+        }
+    );
+    assert_eq!(leaf(&nodes, "quantiser_scale_code").bit_offset, 8);
 }
 
 #[test]
@@ -847,13 +899,17 @@ fn rule_seq_size() {
 
 #[test]
 fn rule_aspect_ratio() {
-    for code in [0, 5, 15] {
+    // Séquence MPEG-2 en vigueur (fin de séquence lue : pas de comparaison avec l'en-tête
+    // précédent) : 0 interdit, 5 à 15 réservés.
+    let mut ended = sd_ctx();
+    ended.parse(&[0xB7], true, &mut Fast);
+    for code in [0, 5, 8, 14, 15] {
         let seq = seq_bytes(&SeqB {
             aspect: code,
             ..SeqB::sd()
         });
         let (_, nodes, _) = check_rule(
-            &Context::new(),
+            &ended,
             &seq,
             &rules::ASPECT_RATIO,
             i64::from(code),
@@ -863,33 +919,32 @@ fn rule_aspect_ratio() {
             leaf(&nodes, "aspect_ratio_information").interp,
             ratio("syn-reserved", 0, 0)
         );
-        // Séquence MPEG-2 en vigueur (fin de séquence lue : pas de comparaison avec l'en-tête
-        // précédent) : réservé aussi.
-        let mut ended = sd_ctx();
-        ended.parse(&[0xB7], true, &mut Fast);
-        check_rule(
-            &ended,
-            &seq,
-            &rules::ASPECT_RATIO,
-            i64::from(code),
-            "aspect_ratio_information",
-        );
     }
-    // MPEG-1 en vigueur : 0 et 15 restent fautifs.
+    // Aucune séquence en vigueur (MPEG-1 ou MPEG-2 encore inconnu) et MPEG-1 en vigueur : seuls
+    // 0 et 15 sont jugés ; 5 à 14 sont des pel_aspect_ratio de MPEG-1 (VCD : 8, 12).
     let m1 = with(&[seq_bytes(&SeqB::sd()), vec![0xB7]]);
     assert!(m1.sequence().unwrap().mpeg1);
-    for code in [0, 15] {
-        let seq = seq_bytes(&SeqB {
-            aspect: code,
-            ..SeqB::sd()
-        });
-        check_rule(
-            &m1,
-            &seq,
-            &rules::ASPECT_RATIO,
-            i64::from(code),
-            "aspect_ratio_information",
-        );
+    for ctx in [Context::new(), m1] {
+        for code in [0, 15] {
+            let seq = seq_bytes(&SeqB {
+                aspect: code,
+                ..SeqB::sd()
+            });
+            check_rule(
+                &ctx,
+                &seq,
+                &rules::ASPECT_RATIO,
+                i64::from(code),
+                "aspect_ratio_information",
+            );
+        }
+        for code in 5..=14 {
+            let seq = seq_bytes(&SeqB {
+                aspect: code,
+                ..SeqB::sd()
+            });
+            no_rule(&ctx, &seq, &rules::ASPECT_RATIO);
+        }
     }
 }
 

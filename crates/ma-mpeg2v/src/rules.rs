@@ -19,8 +19,20 @@ macro_rules! rule {
 }
 
 rule!(
-    /// `marker_bit` = 0 (en-tête de séquence, extensions de séquence, `time_code`).
+    /// `marker_bit` = 0 dans `sequence_header`. Même message (`syn-mpeg2-marker-bit`) pour les
+    /// autres emplacements, qui n'ont que leur clause en propre : [`MARKER_BIT_SEQ_EXT`],
+    /// [`MARKER_BIT_DISPLAY`], [`MARKER_BIT_TIME_CODE`]. Seule celle-ci est dans [`ALL`] (une
+    /// entrée par message).
     MARKER_BIT, "syn-mpeg2-marker-bit", "ISO/IEC 13818-2 §6.2.2.1", Error);
+rule!(
+    /// `marker_bit` = 0 dans `sequence_extension`.
+    MARKER_BIT_SEQ_EXT, "syn-mpeg2-marker-bit", "ISO/IEC 13818-2 §6.2.2.3", Error);
+rule!(
+    /// `marker_bit` = 0 dans `sequence_display_extension`.
+    MARKER_BIT_DISPLAY, "syn-mpeg2-marker-bit", "ISO/IEC 13818-2 §6.2.2.4", Error);
+rule!(
+    /// `marker_bit` = 0 dans le `time_code` de `group_of_pictures_header`.
+    MARKER_BIT_TIME_CODE, "syn-mpeg2-marker-bit", "ISO/IEC 13818-2 §6.2.2.6", Error);
 rule!(
     /// `horizontal_size_value` ou `vertical_size_value` nul : `value` = 0.
     SEQ_SIZE, "syn-mpeg2-seq-size", "ISO/IEC 13818-2 §6.3.3", Error);
@@ -70,7 +82,8 @@ rule!(
     /// `value` = sa nouvelle valeur.
     SEQ_CHANGED, "syn-mpeg2-seq-changed", "ISO/IEC 13818-2 §6.1.1.6", Error);
 
-/// Toutes les règles de la crate, dans l'ordre de [`crate::MESSAGES`].
+/// Une règle par message de la crate, dans l'ordre de [`crate::MESSAGES`] (les variantes de
+/// clause de `marker_bit` partagent l'entrée de [`MARKER_BIT`]).
 pub const ALL: &[&Rule] = &[
     &MARKER_BIT,
     &SEQ_SIZE,

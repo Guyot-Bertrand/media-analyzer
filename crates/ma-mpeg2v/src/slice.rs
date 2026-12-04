@@ -49,7 +49,8 @@ pub(crate) fn read<R: Recorder>(
             return Ok(());
         };
         let mut pos = svp;
-        if q.vertical_size > 2800 {
+        // MPEG-2 seulement : 11172-2 n'a pas d'extension de position.
+        if !q.mpeg1 && q.vertical_size > 2800 {
             let e = u32::try_from(s.u("slice_vertical_position_extension", 3)?).unwrap_or(0);
             pos = (e << 7) + svp;
         }
