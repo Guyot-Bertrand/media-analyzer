@@ -74,3 +74,17 @@ tr-pcr-accuracy = PCR accuracy error (2.4): { $error_ns } ns away from the line 
 tr-pcr-accuracy-vbr = PCR accuracy (2.4) cannot be evaluated: fewer than 90% of this PID's PCRs could be judged (variable local bitrate, or PCRs more than 100 ms apart).
 tr-pts-repetition = PTS error (2.5): no PTS for more than { $limit_ms } ms (since packet { $since_packet }, last PTS { $last_pts }).
 tr-pts-absent = PTS error (2.5): no PTS for more than { $limit_ms } ms since the PMT that declares the stream (packet { $since_packet }).
+
+# Video syntax: common rules (ma-bits)
+syn-unit-truncated = Truncated unit: { $value } bits requested past the end of the data ({ $clause }).
+syn-exp-golomb-too-long = Exp-Golomb code with more than 31 leading zeros ({ $clause }): at least { $value } zeros.
+syn-unreadable-beyond = Cannot read past this field: its faulty value drives the rest of the syntax ({ $clause }; value { $value }).
+syn-trailing-bits = Incorrect RBSP trailing bits ({ $clause }): stop bit is zero, alignment bit is not zero, or extra bytes (value { $value }).
+syn-unit-too-long = Unit of { $value } bytes, longer than the read limit: read up to the limit ({ $clause }).
+syn-not-interpretable = Slice cannot be interpreted: parameter set { $value } missing or unreadable ({ $clause }).
+
+# Video syntax: common interpretations (ma-bits)
+syn-level = { $major }.{ $minor }
+syn-ratio = { $num }:{ $den }
+syn-reserved = reserved
+syn-unspecified = unspecified

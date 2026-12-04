@@ -14,8 +14,11 @@ workspace = true
 writer = []
 
 [dependencies]
+ma-core = { path = "../ma-core" }
 thiserror = "2"
 
 [dev-dependencies]
+# Cycle de développement seulement (ma-testkit → ma-es → ma-bits), comme ma-store ↔ ma-ts.
+ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
 proptest = "1"

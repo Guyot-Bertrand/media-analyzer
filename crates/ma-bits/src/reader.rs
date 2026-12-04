@@ -11,6 +11,9 @@ pub enum BitError {
     /// Code Exp-Golomb de plus de 31 zéros de tête.
     #[error("code Exp-Golomb trop long au bit {at_bit}")]
     ExpGolombTooLong { at_bit: u64 },
+    /// Lecture impossible au-delà : une valeur fautive commande la suite.
+    #[error("lecture impossible au-delà du bit {at_bit}")]
+    Unreadable { at_bit: u64 },
 }
 
 /// Lecteur de bits sur une tranche d'octets.
