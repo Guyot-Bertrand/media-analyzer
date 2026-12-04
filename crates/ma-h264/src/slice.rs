@@ -231,8 +231,8 @@ fn rest<R: Recorder>(
     let inter = !matches!(kind, 2 | 4);
     s.group("ref_pic_list_modification", |s| {
         if inter {
-            for names in LISTS.iter().take(lists) {
-                modification(s, names)?;
+            for (names, &count) in LISTS.iter().zip(&active).take(lists) {
+                modification(s, names, count)?;
             }
         }
         Ok(())
@@ -290,24 +290,34 @@ fn rest<R: Recorder>(
     Ok(())
 }
 
-/// Modifications d'une liste (§7.3.3.1).
-fn modification<R: Recorder>(s: &mut Syntax<'_, '_, R>, names: &ListNames) -> Result<(), BitError> {
+/// Modifications d'une liste (§7.3.3.1) : au plus `active` opérations
+/// (`num_ref_idx_lX_active_minus1` + 1) avant la fin (3) ; au-delà, arrêt.
+///
+/// Les feuilles répétées ne sont pas indicées, comme chez `trace_headers`.
+fn modification<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    names: &ListNames,
+    active: u32,
+) -> Result<(), BitError> {
     if !s.flag(names.modification_flag)? {
         return Ok(());
     }
-    loop {
+    for i in 0..=active {
         let idc = s.ue("modification_of_pic_nums_idc")?;
         match idc {
+            3 => return Ok(()),
+            _ if i == active || idc > 3 => {
+                return s.stop(&rules::SLICE_RPLM, i64::from(idc));
+            }
             0 | 1 => {
                 s.ue("abs_diff_pic_num_minus1")?;
             }
-            2 => {
+            _ => {
                 s.ue("long_term_pic_num")?;
             }
-            3 => return Ok(()),
-            _ => return s.stop(&rules::SLICE_RPLM, i64::from(idc)),
         }
     }
+    Ok(())
 }
 
 /// `pred_weight_table` (§7.3.3.2) ; `active` : nombre d'images de référence par liste lue.
@@ -344,7 +354,12 @@ fn weights<R: Recorder>(
     Ok(())
 }
 
-/// `dec_ref_pic_marking` (§7.3.3.3) ; rend vrai si une opération MMCO 5 est lue.
+/// Lectures de `memory_management_control_operation` au plus, fin (0) comprise, comme
+/// `H264_MAX_MMCO_COUNT` de `FFmpeg` : au-delà, arrêt.
+const MAX_MMCO: u32 = 66;
+
+/// `dec_ref_pic_marking` (§7.3.3.3) ; rend vrai si une opération MMCO 5 est lue. Les feuilles
+/// répétées ne sont pas indicées, comme chez `trace_headers`.
 fn marking<R: Recorder>(s: &mut Syntax<'_, '_, R>, idr: bool) -> Result<bool, BitError> {
     if idr {
         s.flag("no_output_of_prior_pics_flag")?;
@@ -355,8 +370,11 @@ fn marking<R: Recorder>(s: &mut Syntax<'_, '_, R>, idr: bool) -> Result<bool, Bi
     if !s.flag("adaptive_ref_pic_marking_mode_flag")? {
         return Ok(false);
     }
-    loop {
+    for i in 0..MAX_MMCO {
         let op = s.ue("memory_management_control_operation")?;
+        if i + 1 == MAX_MMCO && op != 0 {
+            return s.stop(&rules::SLICE_MMCO, i64::from(op));
+        }
         match op {
             0 => return Ok(mmco5),
             1 => {
@@ -379,4 +397,5 @@ fn marking<R: Recorder>(s: &mut Syntax<'_, '_, R>, idr: bool) -> Result<bool, Bi
             _ => return s.stop(&rules::SLICE_MMCO, i64::from(op)),
         }
     }
+    Ok(mmco5)
 }
