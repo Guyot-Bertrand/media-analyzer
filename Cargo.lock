@@ -646,6 +646,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ma-h265"
+version = "0.1.0"
+dependencies = [
+ "ma-bits",
+ "ma-core",
+ "ma-testkit",
+ "ma-trace",
+ "proptest",
+]
+
+[[package]]
 name = "ma-io"
 version = "0.1.0"
 dependencies = [
