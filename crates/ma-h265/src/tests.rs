@@ -885,6 +885,76 @@ fn partial_read_is_cut_without_fault() {
     assert_eq!(p.end, End::Complete);
 }
 
+#[test]
+fn scc_extension_leaves_the_sets_without_core() {
+    // SPS : l'en-tête de tranche dépend de motion_vector_resolution_control_idc, non lu.
+    let mut b = SpsB::uhd();
+    b.ext = Some(ExtB {
+        scc: true,
+        data: vec![true, false, true],
+        ..ExtB::default()
+    });
+    let (p, nodes, c) = both(&uhd_ctx(), &sps_bytes(&b), true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(p.end, End::Complete);
+    assert_eq!(leaf(&nodes, "sps_scc_extension").bit_len, 3);
+    let s = c.sps(0).unwrap();
+    assert!(!s.core_ok && s.complete);
+    // PPS : pps_slice_act_qp_offsets_present_flag, pps_curr_pic_ref_enabled_flag non lus.
+    let mut q = PpsB::basic();
+    q.ext = Some(PpsExtB {
+        range: Some(PpsRangeB::default()),
+        scc: true,
+        data: vec![true, true],
+        ..PpsExtB::default()
+    });
+    let (p, nodes, c) = both(&uhd_ctx(), &pps_bytes(&q), true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(leaf(&nodes, "pps_scc_extension").bit_len, 2);
+    let q = c.pps(0).unwrap();
+    assert!(q.start_ok && !q.core_ok && q.complete);
+}
+
+#[test]
+fn zero_dimension_gives_no_conformance_window_fault() {
+    let mut b = SpsB::uhd();
+    b.width = 0;
+    b.conf_win = Some([1, 1, 0, 0]);
+    let (p, _, _) = both(&uhd_ctx(), &sps_bytes(&b), true);
+    let ids: Vec<_> = p.faults.as_slice().iter().map(|f| f.rule.def.id).collect();
+    assert_eq!(ids, ["syn-hevc-sps-size"]);
+    let mut b = SpsB::uhd();
+    b.height = 0;
+    b.conf_win = Some([0, 0, 1, 1]);
+    let (p, _, _) = both(&uhd_ctx(), &sps_bytes(&b), true);
+    let ids: Vec<_> = p.faults.as_slice().iter().map(|f| f.rule.def.id).collect();
+    assert_eq!(ids, ["syn-hevc-sps-size"]);
+}
+
+#[test]
+fn partial_extension_data_runs_to_the_end_of_the_buffer() {
+    let mut b = SpsB::uhd();
+    b.ext = Some(ExtB {
+        four_bits: 1,
+        data: vec![true; 40],
+        ..ExtB::default()
+    });
+    let bytes = sps_bytes(&b);
+    // Coupe au milieu des données d'extension : le dernier bit à 1 du tampon n'est pas le bit
+    // d'arrêt.
+    let cut = &bytes[..bytes.len() - 2];
+    let (p, nodes, c) = both(&uhd_ctx(), cut, false);
+    assert_eq!(p.end, End::Cut);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    let ext = leaf(&nodes, "sps_extension_data_flag");
+    assert_eq!(ext.bit_offset + ext.bit_len, 8 * cut.len() as u64);
+    assert!(!c.sps(0).unwrap().complete);
+    // Unité entière : jusqu'au bit d'arrêt, complète.
+    let (p, nodes, _) = both(&uhd_ctx(), &bytes, true);
+    assert_eq!(p.end, End::Complete);
+    assert_eq!(leaf(&nodes, "sps_extension_data_flag").bit_len, 40);
+}
+
 // --- Une fonction par règle (F14 : les deux modes, comparés dans `both`) ------------------
 
 #[test]
@@ -1731,6 +1801,7 @@ prop_compose! {
             ext: ext.map(|(range, four_bits, data)| ExtB {
                 range,
                 multilayer: false,
+                scc: false,
                 four_bits,
                 data: if four_bits == 0 { Vec::new() } else { data },
             }),
@@ -1801,6 +1872,7 @@ prop_compose! {
                     sao,
                 }),
                 multilayer: false,
+                scc: false,
                 four_bits,
                 data: if four_bits == 0 { Vec::new() } else { data },
             }),

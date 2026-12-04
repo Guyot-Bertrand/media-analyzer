@@ -174,7 +174,8 @@ pub struct Sps {
     pub temporal_mvp: bool,
     pub vui: Option<Vui>,
     /// Tout ce qui précède `vui_parameters_present_flag` a été lu : tout ce dont dépend
-    /// l'en-tête de tranche (F3).
+    /// l'en-tête de tranche (F3). Faux avec `sps_scc_extension_flag` = 1 : l'en-tête de tranche
+    /// dépend alors de champs SCC non lus (`motion_vector_resolution_control_idc`).
     pub core_ok: bool,
     /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris.
     pub complete: bool,
@@ -264,7 +265,9 @@ pub struct Pps {
     /// tranche jusqu'à `slice_type` (F3).
     pub start_ok: bool,
     /// Lu jusqu'à `pps_extension_present_flag` et l'extension de plage compris : tout ce dont
-    /// dépend l'en-tête de tranche (F3).
+    /// dépend l'en-tête de tranche (F3). Faux avec `pps_scc_extension_flag` = 1 : l'en-tête de
+    /// tranche dépend alors de champs SCC non lus (`pps_slice_act_qp_offsets_present_flag`,
+    /// `pps_curr_pic_ref_enabled_flag`) ; `start_ok` n'en dépend pas.
     pub core_ok: bool,
     /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris.
     pub complete: bool,

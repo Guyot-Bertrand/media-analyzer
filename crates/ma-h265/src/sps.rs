@@ -87,7 +87,10 @@ fn body<R: Recorder>(
         {
             sps.conf_win[k] = s.ue(name)?;
         }
-        check_conf_win(s, sps);
+        // Dimension nulle : déjà signalée (syn-hevc-sps-size), pas de seconde faute.
+        if sps.width != 0 && sps.height != 0 {
+            check_conf_win(s, sps);
+        }
     }
     for (name, out) in [
         ("bit_depth_luma_minus8", &mut sps.bit_depth_luma),
@@ -148,7 +151,7 @@ fn body<R: Recorder>(
         vui::read(s, msl, &mut sps.vui)?;
     }
     if s.flag("sps_extension_present_flag")? {
-        extensions(s)?;
+        extensions(s, sps)?;
     }
     Ok(())
 }
@@ -218,12 +221,16 @@ fn check_conf_win<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &Sps) {
 
 /// Drapeaux d'extension, extension de plage, puis les extensions non lues : un champ opaque
 /// jusqu'aux bits de fin, au nom de la première (multicouche, 3D, SCC) ou
-/// `sps_extension_data_flag`.
-fn extensions<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), BitError> {
+/// `sps_extension_data_flag`. Avec l'extension SCC, l'en-tête de tranche dépend de champs non
+/// lus (`motion_vector_resolution_control_idc`) : `core_ok` repasse à faux.
+fn extensions<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &mut Sps) -> Result<(), BitError> {
     let range = s.flag("sps_range_extension_flag")?;
     let multilayer = s.flag("sps_multilayer_extension_flag")?;
     let three_d = s.flag("sps_3d_extension_flag")?;
     let scc = s.flag("sps_scc_extension_flag")?;
+    if scc {
+        sps.core_ok = false;
+    }
     let four = s.u("sps_extension_4bits", 4)?;
     if range {
         s.group("sps_range_extension", |s| {

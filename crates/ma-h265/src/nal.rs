@@ -133,11 +133,17 @@ pub(crate) fn trailing<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), Bit
 }
 
 /// Données d'extension non lues (`*_extension_data_flag`, extensions multicouche, 3D, SCC) :
-/// un champ opaque `name` jusqu'au bit d'arrêt de la RBSP.
+/// un champ opaque `name` jusqu'au bit d'arrêt de la RBSP. En lecture partielle, le dernier bit
+/// à 1 des données n'est pas forcément le bit d'arrêt : le champ va jusqu'à la fin des données,
+/// et la lecture des bits de fin qui suit finit coupée (`End::Cut`).
 pub(crate) fn extension_data<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     name: &'static str,
 ) -> Result<(), BitError> {
-    let n = s.bits.rbsp_data_left();
+    let n = if s.is_whole() {
+        s.bits.rbsp_data_left()
+    } else {
+        s.bits.bits_left()
+    };
     s.opaque(name, n)
 }
