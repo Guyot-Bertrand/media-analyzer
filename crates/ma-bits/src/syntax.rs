@@ -37,9 +37,9 @@ pub struct Fault {
 pub const MAX_FAULTS: usize = 16;
 
 /// Fautes d'une unité : tableau fixe, sans allocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct Faults {
-    /// Les cases au-delà de `len` gardent leur valeur initiale (égalité dérivée juste).
+    /// Seules les `len` premières cases comptent (voir `PartialEq`).
     items: [Fault; MAX_FAULTS],
     len: u8,
     dropped: u32,
@@ -56,6 +56,13 @@ impl Default for Faults {
             len: 0,
             dropped: 0,
         }
+    }
+}
+
+impl PartialEq for Faults {
+    /// Fautes gardées et nombre de fautes perdues ; les cases inutilisées sont ignorées.
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice() && self.dropped == other.dropped
     }
 }
 
@@ -241,6 +248,14 @@ impl Recorder for TreeRecorder {
 }
 
 /// Lecteur de syntaxe nommée : un `BitReader`, un observateur et les fautes relevées.
+///
+/// **Contrat** : une erreur de lecture (`Truncated`, `ExpGolombTooLong`) ne pousse sa faute
+/// que par [`Syntax::group`], le groupe le plus interne qu'elle traverse. Tout lecteur d'unité
+/// enveloppe donc sa syntaxe dans un `group`, faute de quoi l'erreur n'est pas relevée dans
+/// `faults`. `fault` et `stop` poussent la leur directement.
+///
+/// Une lecture qui échoue efface les indices posés par [`Syntax::at`] : ils ne passent pas au
+/// champ suivant quand l'appelant rattrape l'erreur.
 pub struct Syntax<'a, 'r, R: Recorder> {
     pub bits: BitReader<'a>,
     pub rec: &'r mut R,
@@ -284,7 +299,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
     #[inline]
     pub fn u(&mut self, name: &'static str, n: u32) -> Result<u64, BitError> {
         let at = self.bits.bit_pos();
-        let v = self.bits.u(n)?;
+        let v = self.bits.u(n).inspect_err(|_| self.rec.index(&[]))?;
         self.record(name, at, n, Value::U(v));
         Ok(v)
     }
@@ -292,7 +307,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
     #[inline]
     pub fn flag(&mut self, name: &'static str) -> Result<bool, BitError> {
         let at = self.bits.bit_pos();
-        let v = self.bits.flag()?;
+        let v = self.bits.flag().inspect_err(|_| self.rec.index(&[]))?;
         self.record(name, at, 1, Value::Flag(v));
         Ok(v)
     }
@@ -300,7 +315,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
     #[inline]
     pub fn ue(&mut self, name: &'static str) -> Result<u32, BitError> {
         let at = self.bits.bit_pos();
-        let v = self.bits.ue()?;
+        let v = self.bits.ue().inspect_err(|_| self.rec.index(&[]))?;
         let len = u32::try_from(self.bits.bit_pos() - at).unwrap_or(u32::MAX);
         self.record(name, at, len, Value::U(u64::from(v)));
         Ok(v)
@@ -309,7 +324,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
     #[inline]
     pub fn se(&mut self, name: &'static str) -> Result<i32, BitError> {
         let at = self.bits.bit_pos();
-        let v = self.bits.se()?;
+        let v = self.bits.se().inspect_err(|_| self.rec.index(&[]))?;
         let len = u32::try_from(self.bits.bit_pos() - at).unwrap_or(u32::MAX);
         self.record(name, at, len, Value::S(i64::from(v)));
         Ok(v)
@@ -318,7 +333,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
     /// Champ non détaillé de `bits` bits (`slice_data`, charge d'une SEI listée).
     pub fn opaque(&mut self, name: &'static str, bits: u64) -> Result<(), BitError> {
         let at = self.bits.bit_pos();
-        self.bits.skip(bits)?;
+        self.bits.skip(bits).inspect_err(|_| self.rec.index(&[]))?;
         self.record(
             name,
             at,
@@ -719,6 +734,37 @@ mod tests {
         let mut s = Syntax::partial(&[0, 0, 0, 0, 0], &mut f);
         assert!(s.group("g", |s| s.ue("x")).is_err());
         assert_eq!(s.faults.as_slice()[0].rule, &rules::EXP_GOLOMB);
+    }
+
+    #[test]
+    fn failed_indexed_read_does_not_leak_its_index() {
+        let mut t = TreeRecorder::default();
+        // se : 8 zéros de tête, 17 bits demandés sur 16 : tronqué.
+        let mut s = Syntax::new(&[0x00, 0xFF], &mut t);
+        assert!(s.at(&[3]).se("x").is_err());
+        assert_eq!(s.u("y", 8), Ok(0));
+        assert!(s.at(&[4]).u("z", 64).is_err());
+        s.group("g", |s| s.u("w", 8)).unwrap();
+        assert_eq!(t.nodes.len(), 3);
+        assert!(t.nodes.iter().all(|n| n.idx.as_slice().is_empty()));
+    }
+
+    #[test]
+    fn faults_equality_ignores_unused_slots() {
+        let mut a = Faults::default();
+        let mut b = Faults::default();
+        b.items[5].value = 42;
+        assert_eq!(a, b);
+        a.push(Fault {
+            rule: &R,
+            bit: 1,
+            value: 2,
+        });
+        assert_ne!(a, b);
+        b.push(a.as_slice()[0]);
+        assert_eq!(a, b);
+        b.dropped = 1;
+        assert_ne!(a, b);
     }
 
     #[test]

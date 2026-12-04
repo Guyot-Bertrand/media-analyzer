@@ -3,6 +3,10 @@
 //! Chaque règle a un message de paramètres `clause` (section de la norme) et `value` (valeur
 //! lue). Les clauses citent H.264 (édition 2021) et H.265 ; MPEG-2 n'a pas d'octets
 //! d'émulation ni d'Exp-Golomb, mais partage la troncature et l'arrêt de lecture.
+//!
+//! Interprétations : [`RATIO`] (« num:den ») pour un rapport d'aspect (SAR, DAR,
+//! `aspect_ratio_idc`, `aspect_ratio_information`) ; [`RATE`] (« num/den ») pour une fréquence
+//! d'images ou de champs (`frame_rate_code`, `time_scale`/`num_units_in_tick`).
 
 use crate::syntax::Rule;
 use ma_core::{MsgDef, Severity};
@@ -95,9 +99,17 @@ pub const LEVEL: MsgDef = MsgDef {
     params: &["major", "minor"],
 };
 
-/// Rapport « num:den » ou « num/den » (`Interp::Msg`).
+/// Rapport d'aspect « num:den » (`Interp::Msg`) : rapport d'échantillon (SAR), d'affichage
+/// (DAR). Pour une fréquence, voir [`RATE`].
 pub const RATIO: MsgDef = MsgDef {
     id: "syn-ratio",
+    params: &["num", "den"],
+};
+
+/// Fréquence « num/den » (`Interp::Msg`) : fréquence d'images ou de champs (24000/1001).
+/// Pour un rapport d'aspect, voir [`RATIO`].
+pub const RATE: MsgDef = MsgDef {
+    id: "syn-rate",
     params: &["num", "den"],
 };
 
@@ -114,7 +126,7 @@ pub const UNSPECIFIED: MsgDef = MsgDef {
 };
 
 /// Interprétations communes (vérifiées contre `locales/{fr,en}/engine.ftl`).
-pub const LABELS: &[MsgDef] = &[LEVEL, RATIO, RESERVED, UNSPECIFIED];
+pub const LABELS: &[MsgDef] = &[LEVEL, RATIO, RATE, RESERVED, UNSPECIFIED];
 
 #[cfg(test)]
 mod tests {
@@ -132,6 +144,7 @@ mod tests {
             assert_eq!(d.params, ["clause", "value"], "{}", d.id);
         }
         assert_eq!(MESSAGES.len(), 6);
-        assert_eq!(LABELS.len(), 4);
+        assert_eq!(LABELS.len(), 5);
+        assert!(LABELS.contains(&RATE));
     }
 }

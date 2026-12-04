@@ -86,5 +86,6 @@ syn-not-interpretable = Slice cannot be interpreted: parameter set { $value } mi
 # Video syntax: common interpretations (ma-bits)
 syn-level = { $major }.{ $minor }
 syn-ratio = { $num }:{ $den }
+syn-rate = { $num }/{ $den }
 syn-reserved = reserved
 syn-unspecified = unspecified
