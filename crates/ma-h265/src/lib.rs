@@ -1,6 +1,8 @@
 //! Syntaxe HEVC (Rec. UIT-T H.265 | ISO/CEI 23008-2) : en-tête de NAL, VPS, SPS (VUI, HRD,
 //! ensembles de références à court terme, listes de mise à l'échelle, extension de plage), PPS
-//! (tiles, extension de plage), AUD, fins de séquence et de flux, bourrage.
+//! (tiles, extension de plage), en-tête de segment de tranche complet (points d'entrée
+//! compris), SEI (point de reprise, données utilisateur, AFD, `time_code`), AUD, fins de
+//! séquence et de flux, bourrage.
 //!
 //! Un seul code de lecture par élément de syntaxe, générique sur l'enregistreur : `Fast` à
 //! l'indexation, `TreeRecorder` pour l'arbre. Les règles violées sont relevées par champ
@@ -9,7 +11,10 @@
 //! Arbre d'une unité : groupe racine `nal_unit`, groupe `nal_unit_header` (`forbidden_zero_bit`,
 //! `nal_unit_type`, `nuh_layer_id`, `nuh_temporal_id_plus1`), groupe de la charge au nom de la
 //! norme (`video_parameter_set_rbsp`, `seq_parameter_set_rbsp`, `pic_parameter_set_rbsp`…), puis
-//! `rbsp_trailing_bits`. Une unité non lue ([`Unit::Other`], dont toute unité de
+//! `rbsp_trailing_bits`. Un segment de tranche a le groupe `slice_segment_layer_rbsp`
+//! (`slice_segment_header`, `byte_alignment` compris, puis le champ opaque
+//! `slice_segment_data`) ; une SEI le groupe `sei_rbsp`, un groupe `sei_message` par message.
+//! Une unité non lue ([`Unit::Other`], dont toute unité de
 //! `nuh_layer_id` > 0) a son en-tête puis un champ opaque `rbsp_data`. Les offsets sont en bits
 //! depuis le début de l'unité désemballée, en-tête de 2 octets compris.
 //!
@@ -22,6 +27,8 @@ mod nal;
 mod pps;
 mod ptl;
 pub mod rules;
+mod sei;
+mod slice;
 mod sps;
 mod vps;
 mod vui;
@@ -30,7 +37,7 @@ mod vui;
 mod tests;
 
 use ma_bits::{End, Faults, Recorder};
-use ma_core::MsgDef;
+use ma_core::{MsgDef, PictureType, Timecode};
 
 /// Conversion bornée à `u8::MAX` (valeurs déjà contrôlées, ou fautives et signalées).
 fn sat8<T: TryInto<u8>>(v: T) -> u8 {
@@ -169,8 +176,12 @@ pub struct Sps {
     pub log2_ctb: u8,
     pub sao: bool,
     pub st_rps: Vec<StRps>,
+    /// `sps_max_dec_pic_buffering_minus1[ HighestTid ]` + 1 (dernière sous-couche).
+    pub max_dec_pic_buffering: u8,
     pub long_term_ref_pics_present: bool,
     pub num_long_term_ref_pics_sps: u8,
+    /// `used_by_curr_pic_lt_sps_flag[ i ]` au bit `i`.
+    pub used_by_curr_pic_lt_sps: u32,
     pub temporal_mvp: bool,
     pub vui: Option<Vui>,
     /// Tout ce qui précède `vui_parameters_present_flag` a été lu : tout ce dont dépend
@@ -200,8 +211,10 @@ impl Default for Sps {
             log2_ctb: 4,
             sao: false,
             st_rps: Vec::new(),
+            max_dec_pic_buffering: 1,
             long_term_ref_pics_present: false,
             num_long_term_ref_pics_sps: 0,
+            used_by_curr_pic_lt_sps: 0,
             temporal_mvp: false,
             vui: None,
             core_ok: false,
@@ -273,7 +286,93 @@ pub struct Pps {
     pub complete: bool,
 }
 
-/// Contenu reconnu d'une unité. Les tranches et les SEI (Tâche 6) sont encore `Other`.
+/// Étape atteinte par la lecture d'un en-tête de segment de tranche (F3) : chacune exige plus
+/// des jeux de paramètres reçus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Stage {
+    /// Jusqu'à `slice_pic_parameter_set_id` ; pour un segment indépendant dont le PPS est lu
+    /// jusqu'à `num_extra_slice_header_bits` (`start_ok`), jusqu'à `slice_type` compris. Le SPS
+    /// n'est pas nécessaire, sauf pour `slice_segment_address` (segment qui n'est pas le
+    /// premier de l'image).
+    #[default]
+    Start,
+    /// Jusqu'à `slice_pic_order_cnt_lsb` compris (là où il serait pour une IDR ou un segment
+    /// dépendant) : exige un SPS et un PPS `core_ok`.
+    Picture,
+    /// En-tête entier.
+    Full,
+}
+
+/// En-tête de segment de tranche (§7.3.6.1), pour ce qui sert ailleurs ; les champs non lus
+/// (étape non atteinte, élément absent de la syntaxe) gardent leur valeur par défaut.
+#[allow(clippy::struct_excessive_bools)] // drapeaux de la syntaxe, un par élément
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SliceHeader {
+    pub first_slice_segment_in_pic: bool,
+    pub pps_id: u32,
+    /// `dependent_slice_segment_flag`.
+    pub dependent: bool,
+    /// `slice_segment_address` (balayage raster des CTB) ; 0 pour le premier segment.
+    pub segment_address: u32,
+    /// 0 B, 1 P, 2 I ; `None` pour un segment dépendant (ou non lu).
+    pub slice_type: Option<u8>,
+    /// `pic_output_flag`, inféré à 1 quand il est absent.
+    pub pic_output: bool,
+    pub poc_lsb: u32,
+    pub num_entry_points: u32,
+    pub stage: Stage,
+}
+
+impl Default for SliceHeader {
+    fn default() -> Self {
+        Self {
+            first_slice_segment_in_pic: false,
+            pps_id: 0,
+            dependent: false,
+            segment_address: 0,
+            slice_type: None,
+            pic_output: true,
+            poc_lsb: 0,
+            num_entry_points: 0,
+            stage: Stage::Start,
+        }
+    }
+}
+
+/// Type d'image d'après `slice_type` (table 7-7) : 0 ⇒ B, 1 ⇒ P, 2 ⇒ I.
+#[must_use]
+pub fn picture_type(slice_type: u8) -> Option<PictureType> {
+    match slice_type {
+        0 => Some(PictureType::B),
+        1 => Some(PictureType::P),
+        2 => Some(PictureType::I),
+        _ => None,
+    }
+}
+
+/// Image IRAP : `nal_unit_type` de `BLA_W_LP` (16) à `RSV_IRAP_VCL23` (23) (§3.73, table 7-1).
+#[must_use]
+pub fn is_irap(nal_unit_type: u8) -> bool {
+    (16..=23).contains(&nal_unit_type)
+}
+
+/// Ce que l'indexation tire d'une unité SEI (NAL 39 ou 40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SeiInfo {
+    /// Messages dont l'en-tête a été lu.
+    pub messages: u16,
+    /// `recovery_poc_cnt` du 1er message `recovery_point` ; `None` s'il est absent ou
+    /// illisible.
+    pub recovery_poc_cnt: Option<i32>,
+    /// `user_data_registered_itu_t_t35` « GA94 » avec `cc_data` utile.
+    pub captions: bool,
+    /// `active_format` du premier `afd_data` (« DTG1 ») qui en porte un.
+    pub afd: Option<u8>,
+    /// Première horloge présente du premier `time_code` (type 136) qui en porte une.
+    pub timecode: Option<Timecode>,
+}
+
+/// Contenu reconnu d'une unité.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unit {
     Vps {
@@ -292,8 +391,12 @@ pub enum Unit {
     EndOfSeq,
     EndOfBitstream,
     Filler,
-    /// Unité listée sans être lue (tranches et SEI pour l'instant, types réservés, couches
-    /// `nuh_layer_id` > 0).
+    /// Segment de tranche (types 0 à 9, 16 à 21) : en-tête lu au moins jusqu'à
+    /// `slice_pic_parameter_set_id`.
+    Slice(SliceHeader),
+    /// SEI préfixe ou suffixe (types 39, 40), même lue en partie.
+    Sei(SeiInfo),
+    /// Unité listée sans être lue (types réservés, couches `nuh_layer_id` > 0).
     Other,
     /// En-tête illisible, ou jeu de paramètres sans identifiant lisible.
     Unreadable,
@@ -399,4 +502,15 @@ pub const MESSAGES: &[MsgDef] = &[
     rules::PPS_QP.def,
     rules::PPS_TILES.def,
     rules::PPS_PARALLEL_MERGE.def,
+    rules::SLICE_PPS_MISSING.def,
+    rules::SLICE_ADDRESS.def,
+    rules::SLICE_TYPE.def,
+    rules::SLICE_IRAP_TYPE.def,
+    rules::SLICE_REF_IDX.def,
+    rules::SLICE_LT_COUNT.def,
+    rules::SLICE_WEIGHT_DENOM.def,
+    rules::SLICE_MERGE_CAND.def,
+    rules::SLICE_QP.def,
+    rules::SLICE_ENTRY_POINTS.def,
+    rules::SEI_SIZE.def,
 ];

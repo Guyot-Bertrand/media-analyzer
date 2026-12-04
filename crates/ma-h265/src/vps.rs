@@ -89,20 +89,25 @@ const VPS_ORDERING: OrderingNames = [
 ];
 
 /// `*_sub_layer_ordering_info_present_flag`, puis le groupe `sub_layer_ordering_info` des
-/// sous-couches décrites (toutes, ou la dernière seule).
+/// sous-couches décrites (toutes, ou la dernière seule). Rend `*_max_dec_pic_buffering_minus1`
+/// de la dernière sous-couche (`HighestTid`), toujours lue.
 pub(crate) fn sub_layer_ordering<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     names: &OrderingNames,
     max_sub_minus1: u8,
-) -> Result<(), BitError> {
+) -> Result<u32, BitError> {
     let all = s.flag(names[0])?;
     s.group("sub_layer_ordering_info", |s| {
         let first = if all { 0 } else { max_sub_minus1 };
+        let mut last = 0;
         for i in first..=max_sub_minus1 {
-            for name in &names[1..] {
-                s.at(&[u32::from(i)]).ue(name)?;
+            for (k, name) in names[1..].iter().enumerate() {
+                let v = s.at(&[u32::from(i)]).ue(name)?;
+                if k == 0 {
+                    last = v;
+                }
             }
         }
-        Ok(())
+        Ok(last)
     })
 }

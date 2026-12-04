@@ -155,6 +155,61 @@ pub fn aspect_ratio(idc: u8) -> Interp {
     }
 }
 
+/// `slice_type` (table 7-7) : 0 B, 1 P, 2 I ; `None` au-delà.
+#[must_use]
+pub fn slice_type(t: u32) -> Option<Interp> {
+    const NAMES: [&str; 3] = ["B", "P", "I"];
+    NAMES.get(t as usize).map(|n| Interp::Name(n))
+}
+
+/// Nom du message SEI de type `t` (§7.3.5, annexe D et annexes F à I pour les types listés) ;
+/// `None` pour un type non nommé ici.
+#[must_use]
+pub fn sei_payload_type(t: u32) -> Option<&'static str> {
+    Some(match t {
+        0 => "buffering_period",
+        1 => "pic_timing",
+        2 => "pan_scan_rect",
+        3 => "filler_payload",
+        4 => "user_data_registered_itu_t_t35",
+        5 => "user_data_unregistered",
+        6 => "recovery_point",
+        9 => "scene_info",
+        15 => "picture_snapshot",
+        16 => "progressive_refinement_segment_start",
+        17 => "progressive_refinement_segment_end",
+        19 => "film_grain_characteristics",
+        22 => "post_filter_hint",
+        23 => "tone_mapping_info",
+        45 => "frame_packing_arrangement",
+        47 => "display_orientation",
+        56 => "green_metadata",
+        128 => "structure_of_pictures_info",
+        129 => "active_parameter_sets",
+        130 => "decoding_unit_info",
+        131 => "temporal_sub_layer_zero_idx",
+        132 => "decoded_picture_hash",
+        133 => "scalable_nesting",
+        134 => "region_refresh_info",
+        135 => "no_display",
+        136 => "time_code",
+        137 => "mastering_display_colour_volume",
+        138 => "segmented_rect_frame_packing_arrangement",
+        139 => "temporal_motion_constrained_tile_sets",
+        140 => "chroma_resampling_filter_hint",
+        141 => "knee_function_info",
+        142 => "colour_remapping_info",
+        143 => "deinterlaced_field_identification",
+        144 => "content_light_level_info",
+        145 => "dependent_rap_indication",
+        146 => "coded_region_completion",
+        147 => "alternative_transfer_characteristics",
+        148 => "ambient_viewing_environment",
+        149 => "content_colour_volume",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +291,22 @@ mod tests {
         assert_eq!(aspect_ratio(255), Interp::Name("EXTENDED_SAR"));
         assert_eq!(sar_of(16), Some((2, 1)));
         assert_eq!(sar_of(0), None);
+    }
+
+    #[test]
+    fn slice_types_and_sei_payload_types() {
+        assert_eq!(slice_type(0), Some(Interp::Name("B")));
+        assert_eq!(slice_type(1), Some(Interp::Name("P")));
+        assert_eq!(slice_type(2), Some(Interp::Name("I")));
+        assert_eq!(slice_type(3), None);
+        assert_eq!(sei_payload_type(136), Some("time_code"));
+        assert_eq!(
+            sei_payload_type(137),
+            Some("mastering_display_colour_volume")
+        );
+        assert_eq!(sei_payload_type(132), Some("decoded_picture_hash"));
+        assert_eq!(sei_payload_type(7), None);
+        let named = (0..=255).filter(|&t| sei_payload_type(t).is_some()).count();
+        assert_eq!(named, 39);
     }
 }

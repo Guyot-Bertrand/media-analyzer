@@ -107,7 +107,8 @@ fn body<R: Recorder>(
         return s.stop(&rules::SPS_POC_LSB_BITS, i64::from(lsb));
     }
     sps.log2_max_poc_lsb = sat8(lsb + 4);
-    sub_layer_ordering(s, &SPS_ORDERING, msl)?;
+    let dpb = sub_layer_ordering(s, &SPS_ORDERING, msl)?;
+    sps.max_dec_pic_buffering = sat8(dpb.saturating_add(1));
     coding_blocks(s, sps, [width_at, height_at])?;
     if s.flag("scaling_list_enabled_flag")? && s.flag("sps_scaling_list_data_present_flag")? {
         scaling_list_data(s)?;
@@ -141,7 +142,9 @@ fn body<R: Recorder>(
         for i in 0..lt {
             s.at(&[i])
                 .u("lt_ref_pic_poc_lsb_sps", u32::from(sps.log2_max_poc_lsb))?;
-            s.at(&[i]).flag("used_by_curr_pic_lt_sps_flag")?;
+            if s.at(&[i]).flag("used_by_curr_pic_lt_sps_flag")? {
+                sps.used_by_curr_pic_lt_sps |= 1 << i;
+            }
         }
     }
     sps.temporal_mvp = s.flag("sps_temporal_mvp_enabled_flag")?;
