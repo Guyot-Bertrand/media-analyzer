@@ -1,4 +1,9 @@
 //! VUI (§E.1.1) et HRD (§E.1.2).
+//!
+//! Interprétation de `time_scale` : fréquence d'images `time_scale / (2 × num_units_in_tick)`
+//! (`syn-rate`, fraction non réduite : « 50/2 » pour 25 images/s). C'est la convention usuelle
+//! de H.264 (§E.2.1 : un tic est la plus petite durée, celle d'un champ ; une image en dure
+//! deux) ; un flux qui compte un tic par image (rare) est affiché à la moitié de sa fréquence.
 
 use crate::{Hrd, Timing, Vui, labels, rules, sat8};
 use ma_bits::rules::RATE;
@@ -59,10 +64,10 @@ fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitEr
         if scale == 0 {
             s.fault(&rules::VUI_TIMING, 0);
         } else if ticks != 0 {
-            // Fréquence des tics (§E.2.1) : celle des champs quand une image dure deux tics.
+            // Fréquence d'images, convention usuelle : une image = deux tics.
             s.interp(Interp::Msg(Label {
                 id: RATE.id,
-                args: [i64::from(scale), i64::from(ticks)],
+                args: [i64::from(scale), 2 * i64::from(ticks)],
             }));
         }
         let fixed = s.flag("fixed_frame_rate_flag")?;

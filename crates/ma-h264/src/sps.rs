@@ -71,6 +71,9 @@ fn data<R: Recorder>(
     *id = Some(sat8(raw_id));
     if CHROMA_PROFILES.contains(&profile) {
         chroma_fields(s, sps)?;
+    } else {
+        // Implicites (§7.4.2.1.1) : 4:2:0, 8 bits.
+        sps.chroma_ok = true;
     }
     let fn_bits = s.ue("log2_max_frame_num_minus4")?;
     if fn_bits > 12 {
@@ -150,6 +153,7 @@ fn chroma_fields<R: Recorder>(s: &mut Syntax<'_, '_, R>, sps: &mut Sps) -> Resul
         }
         *out = sat8(d.saturating_add(8));
     }
+    sps.chroma_ok = true;
     s.flag("qpprime_y_zero_transform_bypass_flag")?;
     if s.flag("seq_scaling_matrix_present_flag")? {
         let count = if chroma == 3 { 12 } else { 8 };

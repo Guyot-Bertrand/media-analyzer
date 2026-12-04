@@ -56,6 +56,9 @@ fn body<R: Recorder>(
     let from_sps = u8::try_from(sps_id)
         .ok()
         .and_then(|i| ctx.sps(i))
+        // Un SPS rangé sans son format de chrominance ni ses profondeurs ne sert à rien ici :
+        // il compte comme absent (même conduite que F21).
+        .filter(|s| s.chroma_ok)
         .map(|s| FromSps {
             chroma_format_idc: s.chroma_format_idc,
             qp_bd_offset: 6 * (i64::from(s.bit_depth_luma) - 8),
@@ -83,10 +86,12 @@ fn body<R: Recorder>(
     }
     p.weighted_pred = s.flag("weighted_pred_flag")?;
     p.weighted_bipred_idc = sat8(s.u("weighted_bipred_idc", 2)?);
-    let qp_bd = from_sps.map_or(0, |f| f.qp_bd_offset);
-    qp(s, "pic_init_qp_minus26", -(26 + qp_bd), 25)?;
-    qp(s, "pic_init_qs_minus26", -26, 25)?;
-    qp(s, "chroma_qp_index_offset", -12, 12)?;
+    // Sans SPS, QpBdOffsetY est inconnu : pas de borne basse pour pic_init_qp_minus26. Celle de
+    // pic_init_qs_minus26 (−26) ne dépend pas du SPS (§7.4.2.2).
+    let qp_low = from_sps.map(|f| -(26 + f.qp_bd_offset));
+    qp(s, "pic_init_qp_minus26", qp_low, 25)?;
+    qp(s, "pic_init_qs_minus26", Some(-26), 25)?;
+    qp(s, "chroma_qp_index_offset", Some(-12), 12)?;
     p.deblocking_filter_control_present = s.flag("deblocking_filter_control_present_flag")?;
     s.flag("constrained_intra_pred_flag")?;
     p.redundant_pic_cnt_present = s.flag("redundant_pic_cnt_present_flag")?;
@@ -105,20 +110,21 @@ fn body<R: Recorder>(
             };
             sps::scaling_lists(s, "pic_scaling_list_present_flag", 6 + extra)?;
         }
-        qp(s, "second_chroma_qp_index_offset", -12, 12)?;
+        qp(s, "second_chroma_qp_index_offset", Some(-12), 12)?;
     }
     Ok(())
 }
 
-/// Champ `se(v)` de QP, faute `PPS_QP` hors de `[lo, hi]`.
+/// Champ `se(v)` de QP, faute `PPS_QP` hors de `[lo, hi]` ; `lo = None` : borne basse
+/// inconnue, non contrôlée.
 fn qp<R: Recorder>(
     s: &mut Syntax<'_, '_, R>,
     name: &'static str,
-    lo: i64,
+    lo: Option<i64>,
     hi: i64,
 ) -> Result<(), BitError> {
     let v = i64::from(s.se(name)?);
-    if v < lo || v > hi {
+    if lo.is_some_and(|lo| v < lo) || v > hi {
         s.fault(&rules::PPS_QP, v);
     }
     Ok(())

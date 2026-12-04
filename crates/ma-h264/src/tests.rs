@@ -608,7 +608,7 @@ fn sps_with_vui_hrd_and_scaling_lists_is_read_whole() {
         leaf(&nodes, "time_scale").interp,
         Some(Interp::Msg(Label {
             id: "syn-rate",
-            args: [50, 1]
+            args: [50, 2]
         }))
     );
     assert_eq!(nodes[0].bit_len, 8 * bytes.len() as u64);
@@ -1272,6 +1272,66 @@ fn rule_pps_sps_missing() {
     );
     let q = c.pps(0).unwrap();
     assert!(q.core_ok && !q.complete);
+}
+
+#[test]
+fn pps_treats_an_sps_without_chroma_fields_as_missing() {
+    // SPS 4:4:4 rangé sans chroma_format_idc (id 7, coupé dedans) ou sans profondeurs
+    // (id 0, coupé après chroma_format_idc) : le PPS ne peut pas compter ses listes.
+    let mut s = high();
+    s.profile_idc = 244;
+    s.chroma = 3;
+    for id in [7u32, 0] {
+        s.id = id;
+        let ctx = with(&[sps_bytes(&s)[..5].to_vec()]);
+        let stored = ctx.sps(u8::try_from(id).unwrap()).expect("SPS rangé");
+        assert!(!stored.chroma_ok, "{id}");
+        let mut b = pps();
+        b.sps_id = id;
+        b.ext = Some((true, Some(vec![None; 12]), 0));
+        let (p, nodes, _) = both(&ctx, &pps_bytes(&b), true);
+        assert_eq!(p.end, End::Unreadable, "{id}");
+        let f = p.faults.as_slice();
+        assert_eq!(f.len(), 2, "{id}: {f:?}");
+        assert!(
+            f.iter()
+                .all(|f| f.rule == &rules::PPS_SPS_MISSING && f.value == i64::from(id))
+        );
+        assert_eq!(names(&nodes, "pic_scaling_list_present_flag"), 0);
+        // Sans listes : une seule faute, la lecture continue.
+        b.ext = Some((true, None, 0));
+        let (p, ..) = both(&ctx, &pps_bytes(&b), true);
+        assert_eq!(p.end, End::Complete);
+        assert_eq!(p.faults.as_slice().len(), 1);
+    }
+    // SPS complet : chroma_ok, et hors profils à chroma aussi.
+    s.id = 0;
+    assert!(with(&[sps_bytes(&s)]).sps(0).unwrap().chroma_ok);
+    let mut b = high();
+    b.profile_idc = 77;
+    assert!(with(&[sps_bytes(&b)]).sps(0).unwrap().chroma_ok);
+}
+
+#[test]
+fn pps_qp_lower_bound_needs_the_sps() {
+    // Sans SPS, QpBdOffsetY est inconnu : pas de borne basse pour pic_init_qp_minus26.
+    let mut b = pps();
+    b.sps_id = 3;
+    b.qp = [-38, 0, 0];
+    let (p, ..) = both(&Context::new(), &pps_bytes(&b), true);
+    let ids: Vec<_> = p.faults.as_slice().iter().map(|f| f.rule.def.id).collect();
+    assert_eq!(ids, ["syn-h264-pps-sps-missing"]);
+    // La borne haute ne dépend pas du SPS ; celle de pic_init_qs_minus26 non plus (−26).
+    b.qp = [26, -27, 0];
+    let (p, ..) = both(&Context::new(), &pps_bytes(&b), true);
+    let qp: Vec<_> = p
+        .faults
+        .as_slice()
+        .iter()
+        .filter(|f| f.rule == &rules::PPS_QP)
+        .map(|f| f.value)
+        .collect();
+    assert_eq!(qp, [26, -27]);
 }
 
 #[test]
