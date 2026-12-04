@@ -1,6 +1,8 @@
-//! Enregistrement de la syntaxe lue : mode rapide (rien) ou arbre aplati.
+//! Enregistrement de la syntaxe lue : mode rapide (rien) ou arbre aplati ; fautes par champ.
 
 use crate::reader::{BitError, BitReader};
+use crate::rules;
+use ma_core::{Interp, MsgDef, Severity};
 use std::ops::Range;
 
 /// Valeur d'un champ.
@@ -9,14 +11,127 @@ pub enum Value {
     U(u64),
     S(i64),
     Flag(bool),
+    /// Champ non détaillé (`slice_data`, charge d'une SEI listée).
+    Opaque,
+}
+
+/// Règle de contrôle : son message a toujours les paramètres `["clause", "value"]`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rule {
+    pub def: MsgDef,
+    /// Section de la norme (« H.264 §7.4.2.1.1 »).
+    pub clause: &'static str,
+    pub severity: Severity,
+}
+
+/// Règle violée par un champ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    pub rule: &'static Rule,
+    /// Début du champ fautif, en bits depuis le début de l'unité.
+    pub bit: u64,
+    pub value: i64,
+}
+
+/// Nombre de fautes gardées par unité ; les suivantes sont seulement comptées.
+pub const MAX_FAULTS: usize = 16;
+
+/// Fautes d'une unité : tableau fixe, sans allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Faults {
+    /// Les cases au-delà de `len` gardent leur valeur initiale (égalité dérivée juste).
+    items: [Fault; MAX_FAULTS],
+    len: u8,
+    dropped: u32,
+}
+
+impl Default for Faults {
+    fn default() -> Self {
+        Self {
+            items: [Fault {
+                rule: &rules::TRUNCATED,
+                bit: 0,
+                value: 0,
+            }; MAX_FAULTS],
+            len: 0,
+            dropped: 0,
+        }
+    }
+}
+
+impl Faults {
+    #[must_use]
+    pub fn as_slice(&self) -> &[Fault] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Fautes non gardées, au-delà de [`MAX_FAULTS`].
+    #[must_use]
+    pub fn dropped(&self) -> u32 {
+        self.dropped
+    }
+
+    fn push(&mut self, f: Fault) {
+        if let Some(slot) = self.items.get_mut(usize::from(self.len)) {
+            *slot = f;
+            self.len += 1;
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+}
+
+/// Indices d'un champ ou d'un groupe (`offset_for_ref_frame[i]`) : au plus 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Idx {
+    v: [u32; 3],
+    len: u8,
+}
+
+impl Idx {
+    /// Garde les trois premiers indices.
+    #[must_use]
+    pub fn new(idx: &[u32]) -> Self {
+        let mut r = Self::default();
+        for (slot, &i) in r.v.iter_mut().zip(idx) {
+            *slot = i;
+            r.len += 1;
+        }
+        r
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[u32] {
+        &self.v[..usize::from(self.len)]
+    }
 }
 
 /// Observateur de la lecture. Générique (pas `dyn`) pour que `Fast` soit
 /// entièrement optimisé.
 pub trait Recorder {
     fn enter(&mut self, name: &'static str, bit: u64);
-    fn exit(&mut self, bit: u64, error: Option<&'static str>);
+    fn exit(&mut self, bit: u64, error: Option<&'static Rule>);
     fn field(&mut self, name: &'static str, bit: u64, len: u32, value: Value);
+    /// Indices du prochain champ ou groupe (`offset_for_ref_frame[i]`).
+    #[inline]
+    fn index(&mut self, idx: &[u32]) {
+        let _ = idx;
+    }
+    /// Interprétation du dernier champ.
+    #[inline]
+    fn interp(&mut self, i: Interp) {
+        let _ = i;
+    }
+    /// Marque le dernier champ, ou le groupe ouvert s'il n'a encore aucun champ.
+    #[inline]
+    fn fault(&mut self, rule: &'static Rule) {
+        let _ = rule;
+    }
 }
 
 /// Mode « rapide » : ne mémorise rien.
@@ -27,7 +142,7 @@ impl Recorder for Fast {
     #[inline(always)]
     fn enter(&mut self, _: &'static str, _: u64) {}
     #[inline(always)]
-    fn exit(&mut self, _: u64, _: Option<&'static str>) {}
+    fn exit(&mut self, _: u64, _: Option<&'static Rule>) {}
     #[inline(always)]
     fn field(&mut self, _: &'static str, _: u64, _: u32, _: Value) {}
 }
@@ -36,11 +151,14 @@ impl Recorder for Fast {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxNode {
     pub name: &'static str,
+    pub idx: Idx,
     pub bit_offset: u64,
     pub bit_len: u64,
     /// `None` pour un groupe.
     pub value: Option<Value>,
-    pub error: Option<&'static str>,
+    pub interp: Option<Interp>,
+    /// Règle violée par le champ, ou étiquette d'un groupe traversé par une erreur de lecture.
+    pub error: Option<&'static Rule>,
     /// Indices dans `TreeRecorder::nodes` de **tout le sous-arbre** (enfants
     /// directs et descendants) ; toujours contigu, vide pour une feuille.
     pub children: Range<u32>,
@@ -51,53 +169,88 @@ pub struct SyntaxNode {
 pub struct TreeRecorder {
     pub nodes: Vec<SyntaxNode>,
     open: Vec<usize>,
+    /// Indices du prochain nœud.
+    idx: Idx,
+    /// Dernier nœud créé (champ ou groupe), cible de `fault`.
+    last: Option<usize>,
+    /// Dernier champ, cible de `interp`.
+    last_field: Option<usize>,
 }
 
 fn idx32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-impl Recorder for TreeRecorder {
-    fn enter(&mut self, name: &'static str, bit: u64) {
+impl TreeRecorder {
+    fn push(&mut self, name: &'static str, bit: u64, bit_len: u64, value: Option<Value>) -> usize {
         let i = self.nodes.len();
         self.nodes.push(SyntaxNode {
             name,
+            idx: std::mem::take(&mut self.idx),
             bit_offset: bit,
-            bit_len: 0,
-            value: None,
+            bit_len,
+            value,
+            interp: None,
             error: None,
             children: idx32(i + 1)..idx32(i + 1),
         });
+        self.last = Some(i);
+        i
+    }
+}
+
+impl Recorder for TreeRecorder {
+    fn enter(&mut self, name: &'static str, bit: u64) {
+        let i = self.push(name, bit, 0, None);
         self.open.push(i);
     }
 
-    fn exit(&mut self, bit: u64, error: Option<&'static str>) {
+    fn exit(&mut self, bit: u64, error: Option<&'static Rule>) {
         if let Some(i) = self.open.pop() {
             let end = idx32(self.nodes.len());
             let n = &mut self.nodes[i];
             n.bit_len = bit.saturating_sub(n.bit_offset);
-            n.error = error;
+            // Une faute déjà marquée sur le groupe (sans champ) est gardée.
+            if error.is_some() {
+                n.error = error;
+            }
             n.children.end = end;
         }
     }
 
     fn field(&mut self, name: &'static str, bit: u64, len: u32, value: Value) {
-        let i = idx32(self.nodes.len());
-        self.nodes.push(SyntaxNode {
-            name,
-            bit_offset: bit,
-            bit_len: u64::from(len),
-            value: Some(value),
-            error: None,
-            children: i + 1..i + 1,
-        });
+        let i = self.push(name, bit, u64::from(len), Some(value));
+        self.last_field = Some(i);
+    }
+
+    fn index(&mut self, idx: &[u32]) {
+        self.idx = Idx::new(idx);
+    }
+
+    fn interp(&mut self, i: Interp) {
+        if let Some(n) = self.last_field.and_then(|k| self.nodes.get_mut(k)) {
+            n.interp = Some(i);
+        }
+    }
+
+    fn fault(&mut self, rule: &'static Rule) {
+        if let Some(n) = self.last.and_then(|k| self.nodes.get_mut(k)) {
+            n.error = Some(rule);
+        }
     }
 }
 
-/// Lecteur de syntaxe nommée : un `BitReader` et un observateur.
+/// Lecteur de syntaxe nommée : un `BitReader`, un observateur et les fautes relevées.
 pub struct Syntax<'a, 'r, R: Recorder> {
     pub bits: BitReader<'a>,
     pub rec: &'r mut R,
+    pub faults: Faults,
+    /// Faux si `data` n'est que le début de l'unité (`partial`).
+    whole: bool,
+    /// Début du dernier champ lu ou du dernier groupe ouvert : position d'une faute.
+    last_bit: u64,
+    /// Dernière erreur de lecture déjà poussée : les groupes englobants ne la repoussent pas.
+    reported: Option<BitError>,
 }
 
 impl<'a, 'r, R: Recorder> Syntax<'a, 'r, R> {
@@ -105,16 +258,34 @@ impl<'a, 'r, R: Recorder> Syntax<'a, 'r, R> {
         Self {
             bits: BitReader::new(data),
             rec,
+            faults: Faults::default(),
+            whole: true,
+            last_bit: 0,
+            reported: None,
+        }
+    }
+
+    /// `data` est le début d'une unité plus longue : la fin des données n'est pas une faute.
+    pub fn partial(data: &'a [u8], rec: &'r mut R) -> Self {
+        Self {
+            whole: false,
+            ..Self::new(data, rec)
         }
     }
 }
 
 impl<R: Recorder> Syntax<'_, '_, R> {
     #[inline]
+    fn record(&mut self, name: &'static str, at: u64, len: u32, value: Value) {
+        self.last_bit = at;
+        self.rec.field(name, at, len, value);
+    }
+
+    #[inline]
     pub fn u(&mut self, name: &'static str, n: u32) -> Result<u64, BitError> {
         let at = self.bits.bit_pos();
         let v = self.bits.u(n)?;
-        self.rec.field(name, at, n, Value::U(v));
+        self.record(name, at, n, Value::U(v));
         Ok(v)
     }
 
@@ -122,7 +293,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
     pub fn flag(&mut self, name: &'static str) -> Result<bool, BitError> {
         let at = self.bits.bit_pos();
         let v = self.bits.flag()?;
-        self.rec.field(name, at, 1, Value::Flag(v));
+        self.record(name, at, 1, Value::Flag(v));
         Ok(v)
     }
 
@@ -131,7 +302,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
         let at = self.bits.bit_pos();
         let v = self.bits.ue()?;
         let len = u32::try_from(self.bits.bit_pos() - at).unwrap_or(u32::MAX);
-        self.rec.field(name, at, len, Value::U(u64::from(v)));
+        self.record(name, at, len, Value::U(u64::from(v)));
         Ok(v)
     }
 
@@ -140,31 +311,131 @@ impl<R: Recorder> Syntax<'_, '_, R> {
         let at = self.bits.bit_pos();
         let v = self.bits.se()?;
         let len = u32::try_from(self.bits.bit_pos() - at).unwrap_or(u32::MAX);
-        self.rec.field(name, at, len, Value::S(i64::from(v)));
+        self.record(name, at, len, Value::S(i64::from(v)));
         Ok(v)
     }
 
-    /// Groupe nommé. En cas d'erreur, le nœud est fermé avec un code selon la
-    /// variante (`"truncated"` ou `"exp-golomb-too-long"`) et l'erreur est propagée.
+    /// Champ non détaillé de `bits` bits (`slice_data`, charge d'une SEI listée).
+    pub fn opaque(&mut self, name: &'static str, bits: u64) -> Result<(), BitError> {
+        let at = self.bits.bit_pos();
+        self.bits.skip(bits)?;
+        self.record(
+            name,
+            at,
+            u32::try_from(bits).unwrap_or(u32::MAX),
+            Value::Opaque,
+        );
+        Ok(())
+    }
+
+    /// Indices du prochain champ ou groupe : `s.at(&[i]).se("offset_for_ref_frame")`.
+    #[inline]
+    pub fn at(&mut self, idx: &[u32]) -> &mut Self {
+        self.rec.index(idx);
+        self
+    }
+
+    /// Interprétation du dernier champ lu.
+    #[inline]
+    pub fn interp(&mut self, i: Interp) {
+        self.rec.interp(i);
+    }
+
+    /// Signale `rule` sur le dernier champ lu (ou le groupe ouvert sans champ) et continue.
+    #[inline]
+    pub fn fault(&mut self, rule: &'static Rule, value: i64) {
+        self.faults.push(Fault {
+            rule,
+            bit: self.last_bit,
+            value,
+        });
+        self.rec.fault(rule);
+    }
+
+    /// Signale `rule` et rend `Unreadable` : la valeur fautive commande la suite de la syntaxe.
+    pub fn stop<T>(&mut self, rule: &'static Rule, value: i64) -> Result<T, BitError> {
+        self.fault(rule, value);
+        Err(BitError::Unreadable {
+            at_bit: self.bits.bit_pos(),
+        })
+    }
+
+    /// `rbsp_trailing_bits` : `rbsp_stop_one_bit`, `rbsp_alignment_zero_bit` ; faute `TRAILING`
+    /// si le bit d'arrêt manque, si l'alignement n'est pas nul ou s'il reste des octets après.
+    /// Une seule faute, sur le premier écart : `value` = bit lu, ou nombre d'octets restants.
+    pub fn trailing_bits(&mut self) -> Result<(), BitError> {
+        let mut bad = !self.flag("rbsp_stop_one_bit")?;
+        if bad {
+            self.fault(&rules::TRAILING, 0);
+        }
+        while !self.bits.is_byte_aligned() {
+            if self.flag("rbsp_alignment_zero_bit")? && !bad {
+                bad = true;
+                self.fault(&rules::TRAILING, 1);
+            }
+        }
+        let left = self.bits.bits_left() / 8;
+        if left > 0 && !bad {
+            self.fault(&rules::TRAILING, i64::try_from(left).unwrap_or(i64::MAX));
+        }
+        Ok(())
+    }
+
+    /// Groupe nommé. En cas d'erreur, le nœud est fermé avec l'étiquette de la variante
+    /// (`TRUNCATED`, `EXP_GOLOMB`, `UNREADABLE`) et l'erreur est propagée. Le groupe le plus
+    /// interne pousse la faute de lecture ; `stop` a déjà poussé la sienne. En lecture
+    /// `partial`, une troncature n'est ni poussée ni étiquetée.
     pub fn group<T>(
         &mut self,
         name: &'static str,
         f: impl FnOnce(&mut Self) -> Result<T, BitError>,
     ) -> Result<T, BitError> {
-        self.rec.enter(name, self.bits.bit_pos());
+        let start = self.bits.bit_pos();
+        self.rec.enter(name, start);
+        self.last_bit = start;
+        self.reported = None;
         let r = f(self);
-        let code = r.as_ref().err().map(|e| match e {
-            BitError::Truncated { .. } => "truncated",
-            BitError::ExpGolombTooLong { .. } => "exp-golomb-too-long",
-        });
-        self.rec.exit(self.bits.bit_pos(), code);
+        let label = match &r {
+            Ok(_) => None,
+            Err(e) => self.read_error(*e),
+        };
+        self.rec.exit(self.bits.bit_pos(), label);
         r
+    }
+
+    /// Étiquette d'une erreur de lecture ; pousse sa faute si ce n'est déjà fait.
+    fn read_error(&mut self, e: BitError) -> Option<&'static Rule> {
+        let (rule, bit, value) = match e {
+            BitError::Truncated { .. } if !self.whole => return None,
+            BitError::Truncated { at_bit, wanted } => {
+                (&rules::TRUNCATED, at_bit, i64::from(wanted))
+            }
+            BitError::ExpGolombTooLong { at_bit } => (&rules::EXP_GOLOMB, at_bit, 32),
+            BitError::Unreadable { .. } => return Some(&rules::UNREADABLE),
+        };
+        if self.reported != Some(e) {
+            self.reported = Some(e);
+            self.faults.push(Fault { rule, bit, value });
+        }
+        Some(rule)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules;
+    use ma_core::{Interp, MsgDef, Severity};
+
+    /// Règle de test.
+    static R: Rule = Rule {
+        def: MsgDef {
+            id: "syn-test",
+            params: &["clause", "value"],
+        },
+        clause: "§0",
+        severity: Severity::Error,
+    };
 
     fn sps<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(u64, u64), BitError> {
         s.group("seq_parameter_set", |s| {
@@ -178,8 +449,13 @@ mod tests {
     fn run<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Vec<i64> {
         let mut v = vec![i64::try_from(s.u("a", 8).unwrap()).unwrap()];
         v.extend((0..4).map(|_| i64::from(s.ue("b").unwrap())));
+        s.fault(&R, 5);
         v.push(i64::from(s.flag("c").unwrap()));
         v.push(i64::from(s.se("d").unwrap()));
+        s.fault(&R, -3);
+        // Un groupe qui échoue en cours de route : même faute dans les deux modes.
+        let e = s.group("g", |s| s.u("e", 64)).unwrap_err();
+        assert!(matches!(e, BitError::Truncated { .. }));
         v
     }
 
@@ -189,6 +465,7 @@ mod tests {
         let mut t = TreeRecorder::default();
         let mut s = Syntax::new(&[0x64, 0x00, 0x28], &mut t);
         assert_eq!(sps(&mut s), Ok((100, 40)));
+        assert!(s.faults.is_empty());
         let n = &t.nodes;
         assert_eq!(n.len(), 4);
         assert_eq!(
@@ -210,6 +487,10 @@ mod tests {
         );
         assert_eq!(n[3].value, Some(Value::U(40)));
         assert!(n[3].children.is_empty());
+        assert!(
+            n.iter()
+                .all(|n| n.idx.as_slice().is_empty() && n.interp.is_none())
+        );
     }
 
     #[test]
@@ -229,16 +510,44 @@ mod tests {
     }
 
     #[test]
-    fn fast_and_tree_give_same_values() {
+    fn fast_and_tree_give_same_values_and_faults() {
         let data = [0x64, 0xA6, 0x42, 0x4C, 0x80, 0x55];
         let mut f = Fast;
         let mut t = TreeRecorder::default();
-        let a = run(&mut Syntax::new(&data, &mut f));
-        let b = run(&mut Syntax::new(&data, &mut t));
+        let mut sf = Syntax::new(&data, &mut f);
+        let a = run(&mut sf);
+        let fast_faults = sf.faults.clone();
+        let mut st = Syntax::new(&data, &mut t);
+        let b = run(&mut st);
+        let tree_faults = st.faults.clone();
         assert_eq!(a, b);
-        assert_eq!(t.nodes.len(), 7);
-        let se = t.nodes.last().unwrap();
+        assert_eq!(fast_faults, tree_faults);
+        assert_eq!(
+            fast_faults.as_slice(),
+            [
+                Fault {
+                    rule: &R,
+                    bit: 15,
+                    value: 5
+                },
+                Fault {
+                    rule: &R,
+                    bit: 21,
+                    value: -3
+                },
+                Fault {
+                    rule: &rules::TRUNCATED,
+                    bit: 24,
+                    value: 64
+                },
+            ]
+        );
+        assert_eq!(t.nodes.len(), 8);
+        let se = &t.nodes[6];
         assert!(matches!(se.value, Some(Value::S(_))));
+        assert_eq!(se.error, Some(&R));
+        assert_eq!(t.nodes[4].error, Some(&R));
+        assert_eq!(t.nodes[7].error, Some(&rules::TRUNCATED));
     }
 
     #[test]
@@ -254,9 +563,44 @@ mod tests {
             })
         );
         assert_eq!(t.nodes.len(), 3);
-        assert_eq!(t.nodes[0].error, Some("truncated"));
+        assert_eq!(t.nodes[0].error, Some(&rules::TRUNCATED));
         assert_eq!(t.nodes[0].bit_len, 16);
         assert_eq!(t.nodes[0].children, 1..3);
+    }
+
+    #[test]
+    fn nested_group_error_labels_both_levels() {
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::new(&[0xFF], &mut t);
+        let r = s.group("a", |s| {
+            s.group("b", |s| {
+                s.u("x", 4)?;
+                s.u("y", 8)
+            })
+        });
+        assert_eq!(
+            r,
+            Err(BitError::Truncated {
+                at_bit: 4,
+                wanted: 8
+            })
+        );
+        assert_eq!(
+            s.faults.as_slice(),
+            [Fault {
+                rule: &rules::TRUNCATED,
+                bit: 4,
+                value: 8
+            }]
+        );
+        let names: Vec<_> = t.nodes.iter().map(|n| n.name).collect();
+        assert_eq!(names, ["a", "b", "x"]);
+        let (outer, inner) = (&t.nodes[0], &t.nodes[1]);
+        assert_eq!(outer.error, Some(&rules::TRUNCATED));
+        assert_eq!(inner.error, Some(&rules::TRUNCATED));
+        assert_eq!((outer.bit_len, inner.bit_len), (4, 4));
+        assert_eq!(outer.children, 1..3);
+        assert_eq!(t.nodes[2].error, None);
     }
 
     #[test]
@@ -265,13 +609,209 @@ mod tests {
         let mut s = Syntax::new(&[0, 0, 0, 0, 0], &mut t);
         let r = s.group("g", |s| s.ue("x"));
         assert_eq!(r, Err(BitError::ExpGolombTooLong { at_bit: 0 }));
-        assert_eq!(t.nodes[0].error, Some("exp-golomb-too-long"));
+        assert_eq!(
+            s.faults.as_slice(),
+            [Fault {
+                rule: &rules::EXP_GOLOMB,
+                bit: 0,
+                value: 32
+            }]
+        );
+        assert_eq!(t.nodes[0].error, Some(&rules::EXP_GOLOMB));
+    }
+
+    #[test]
+    fn caught_error_then_new_error_pushes_a_second_fault() {
+        let mut f = Fast;
+        let mut s = Syntax::new(&[0xFF], &mut f);
+        let r = s.group("a", |s| {
+            let _ = s.group("b", |s| s.u("x", 9));
+            s.u("y", 4)?;
+            s.u("z", 5)
+        });
+        assert!(r.is_err());
+        let bits: Vec<_> = s
+            .faults
+            .as_slice()
+            .iter()
+            .map(|f| (f.bit, f.value))
+            .collect();
+        assert_eq!(bits, [(0, 9), (4, 5)]);
+    }
+
+    #[test]
+    fn fault_marks_the_last_field_and_reading_continues() {
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::new(&[0x12, 0x34], &mut t);
+        s.u("a", 8).unwrap();
+        s.fault(&R, 7);
+        assert_eq!(s.u("b", 8), Ok(0x34));
+        assert_eq!(
+            s.faults.as_slice(),
+            [Fault {
+                rule: &R,
+                bit: 0,
+                value: 7
+            }]
+        );
+        assert_eq!(t.nodes[0].error, Some(&R));
+        assert_eq!(t.nodes[1].error, None);
+    }
+
+    #[test]
+    fn fault_in_a_group_without_field_marks_the_group() {
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::new(&[0x12, 0x34], &mut t);
+        s.u("a", 3).unwrap();
+        s.group("g", |s| {
+            s.fault(&R, 1);
+            s.u("b", 8)
+        })
+        .unwrap();
+        assert_eq!(s.faults.as_slice()[0].bit, 3);
+        assert_eq!(t.nodes[0].error, None);
+        // Le groupe garde sa faute à la sortie sans erreur.
+        assert_eq!(t.nodes[1].error, Some(&R));
+        assert_eq!(t.nodes[2].error, None);
+    }
+
+    #[test]
+    fn stop_labels_groups_unreadable_and_pushes_one_fault() {
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::new(&[0x20, 0xFF], &mut t);
+        let r: Result<(), BitError> = s.group("outer", |s| {
+            s.group("g", |s| {
+                let n = s.ue("n")?;
+                assert_eq!(n, 3);
+                s.stop(&R, 99)
+            })
+        });
+        assert_eq!(r, Err(BitError::Unreadable { at_bit: 5 }));
+        assert_eq!(
+            s.faults.as_slice(),
+            [Fault {
+                rule: &R,
+                bit: 0,
+                value: 99
+            }]
+        );
+        let names: Vec<_> = t.nodes.iter().map(|n| n.name).collect();
+        assert_eq!(names, ["outer", "g", "n"]);
+        assert_eq!(t.nodes[2].error, Some(&R));
+        assert_eq!(t.nodes[1].error, Some(&rules::UNREADABLE));
+        assert_eq!(t.nodes[0].error, Some(&rules::UNREADABLE));
+    }
+
+    #[test]
+    fn partial_input_does_not_fault_on_truncation() {
+        let mut t = TreeRecorder::default();
+        let mut s = Syntax::partial(&[0x64], &mut t);
+        let r = s.group("g", |s| {
+            s.u("a", 8)?;
+            s.u("b", 8)
+        });
+        assert!(matches!(r, Err(BitError::Truncated { .. })));
+        assert!(s.faults.is_empty());
+        assert_eq!(t.nodes[0].error, None);
+        assert_eq!(t.nodes[0].bit_len, 8);
+        // Les autres fautes restent signalées en lecture partielle.
+        let mut f = Fast;
+        let mut s = Syntax::partial(&[0, 0, 0, 0, 0], &mut f);
+        assert!(s.group("g", |s| s.ue("x")).is_err());
+        assert_eq!(s.faults.as_slice()[0].rule, &rules::EXP_GOLOMB);
+    }
+
+    #[test]
+    fn faults_overflow_is_counted() {
+        let mut f = Fast;
+        let mut s = Syntax::new(&[0xFF], &mut f);
+        s.u("a", 1).unwrap();
+        for v in 0..20 {
+            s.fault(&R, v);
+        }
+        assert_eq!(s.faults.as_slice().len(), MAX_FAULTS);
+        assert_eq!(s.faults.as_slice()[15].value, 15);
+        assert_eq!(s.faults.dropped(), 4);
+        assert!(!s.faults.is_empty());
+        assert_eq!(Faults::default().dropped(), 0);
+    }
+
+    #[test]
+    fn index_interp_and_opaque_are_recorded() {
+        let mut t = TreeRecorder::default();
+        let data = [0x4C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        let mut s = Syntax::new(&data, &mut t);
+        assert_eq!(s.at(&[2, 1]).se("d"), Ok(1));
+        s.interp(Interp::Name("High"));
+        s.u("e", 3).unwrap();
+        s.at(&[7])
+            .group("grp", |s| s.opaque("slice_data", 37))
+            .unwrap();
+        assert_eq!(s.bits.bit_pos(), 43);
+        let n = &t.nodes;
+        assert_eq!(n[0].idx.as_slice(), [2, 1]);
+        assert_eq!(n[0].interp, Some(Interp::Name("High")));
+        assert_eq!(n[1].idx.as_slice(), [] as [u32; 0]);
+        assert_eq!(n[1].interp, None);
+        assert_eq!(n[2].idx.as_slice(), [7]);
+        assert_eq!(n[3].idx.as_slice(), [] as [u32; 0]);
+        assert_eq!((n[3].name, n[3].value), ("slice_data", Some(Value::Opaque)));
+        assert_eq!((n[3].bit_offset, n[3].bit_len), (6, 37));
+        // Au plus trois indices.
+        assert_eq!(Idx::new(&[1, 2, 3, 4]).as_slice(), [1, 2, 3]);
+        // Trop long : erreur, rien n'est consommé.
+        let mut f = Fast;
+        let mut s = Syntax::new(&data, &mut f);
+        assert!(s.opaque("x", 49).is_err());
+        assert_eq!(s.bits.bit_pos(), 0);
+        // Mode rapide : mêmes valeurs, indices et interprétations ignorés.
+        assert_eq!(s.at(&[2, 1]).se("d"), Ok(1));
+        s.interp(Interp::Name("High"));
+        assert_eq!(s.bits.bit_pos(), 3);
+    }
+
+    fn trailing<R: Recorder>(data: &[u8], rec: &mut R) -> Vec<Fault> {
+        let mut s = Syntax::new(data, rec);
+        s.trailing_bits().unwrap();
+        s.faults.as_slice().to_vec()
+    }
+
+    #[test]
+    fn trailing_bits_rules() {
+        for (data, fault) in [
+            (&[0x80][..], None),
+            (&[0x40][..], Some((0, 0))),
+            (&[0x80, 0x00][..], Some((7, 1))),
+            (&[0x81][..], Some((7, 1))),
+        ] {
+            let mut t = TreeRecorder::default();
+            let fast = trailing(data, &mut Fast);
+            let tree = trailing(data, &mut t);
+            assert_eq!(fast, tree, "{data:?}");
+            let got = fast.first().map(|f| (f.bit, f.value));
+            assert_eq!(got, fault, "{data:?}");
+            assert!(fast.iter().all(|f| f.rule == &rules::TRAILING));
+            assert!(fast.len() <= 1);
+            assert_eq!(t.nodes[0].name, "rbsp_stop_one_bit");
+            assert!(
+                t.nodes[1..]
+                    .iter()
+                    .all(|n| n.name == "rbsp_alignment_zero_bit")
+            );
+            assert_eq!(t.nodes.len(), 8);
+            let marked = t.nodes.iter().filter(|n| n.error.is_some()).count();
+            assert_eq!(marked, usize::from(fault.is_some()));
+        }
+        // Bit d'arrêt absent : erreur de lecture.
+        assert!(Syntax::new(&[], &mut Fast).trailing_bits().is_err());
     }
 
     #[test]
     fn exit_without_enter_is_ignored() {
         let mut t = TreeRecorder::default();
         t.exit(3, None);
+        t.interp(Interp::Name("x"));
+        t.fault(&R);
         assert_eq!(t.nodes.len(), 0);
     }
 }

@@ -2,16 +2,22 @@
 //!
 //! Deux modes de lecture partagent le même code de syntaxe : `Fast` (aucune
 //! trace, coût quasi nul, utilisé par l'indexation) et `TreeRecorder` (arbre
-//! syntaxique aplati avec offsets et longueurs en bits).
+//! syntaxique aplati avec offsets et longueurs en bits). Les règles violées sont relevées par
+//! champ (`Faults`) dans les deux modes ; `UnitTree` relie l'arbre aux octets du flux.
 
 mod rbsp;
 mod reader;
+pub mod rules;
 mod syntax;
+mod tree;
 #[cfg(feature = "writer")]
 mod writer;
 
-pub use rbsp::{Rbsp, rbsp};
+pub use rbsp::{Rbsp, rbsp, rbsp_into};
 pub use reader::{BitError, BitReader};
-pub use syntax::{Fast, Recorder, Syntax, SyntaxNode, TreeRecorder, Value};
+pub use syntax::{
+    Fast, Fault, Faults, Idx, MAX_FAULTS, Recorder, Rule, Syntax, SyntaxNode, TreeRecorder, Value,
+};
+pub use tree::{End, UnitTree};
 #[cfg(feature = "writer")]
 pub use writer::{BitWriter, escape};

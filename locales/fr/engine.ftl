@@ -74,3 +74,17 @@ tr-pcr-accuracy = Erreur de précision du PCR (2.4) : écart de { $error_ns } ns
 tr-pcr-accuracy-vbr = Précision du PCR (2.4) non évaluable : moins de 90 % des PCR de ce PID ont pu être jugés (débit local variable, ou PCR espacés de plus de 100 ms).
 tr-pts-repetition = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }, dernier PTS { $last_pts }).
 tr-pts-absent = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms depuis la PMT qui déclare le flux (paquet { $since_packet }).
+
+# Syntaxe vidéo : règles communes (ma-bits)
+syn-unit-truncated = Unité tronquée : { $value } bits demandés au-delà de la fin des données ({ $clause }).
+syn-exp-golomb-too-long = Code Exp-Golomb de plus de 31 zéros de tête ({ $clause }) : { $value } zéros au moins.
+syn-unreadable-beyond = Lecture impossible au-delà de ce champ : sa valeur fautive commande la suite de la syntaxe ({ $clause } ; valeur { $value }).
+syn-trailing-bits = Bits de fin de RBSP incorrects ({ $clause }) : bit d'arrêt nul, bit d'alignement non nul ou octets en trop (valeur { $value }).
+syn-unit-too-long = Unité de { $value } octets, plus longue que la borne de lecture : lue jusqu'à la borne ({ $clause }).
+syn-not-interpretable = Tranche non interprétable : jeu de paramètres { $value } absent ou illisible ({ $clause }).
+
+# Syntaxe vidéo : interprétations communes (ma-bits)
+syn-level = { $major }.{ $minor }
+syn-ratio = { $num }:{ $den }
+syn-reserved = réservé
+syn-unspecified = non spécifié
