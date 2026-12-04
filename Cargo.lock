@@ -680,6 +680,7 @@ name = "ma-testkit"
 version = "0.1.0"
 dependencies = [
  "fluent-syntax",
+ "ma-bits",
  "ma-core",
  "ma-decode",
  "ma-es",
