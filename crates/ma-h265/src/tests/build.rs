@@ -386,16 +386,18 @@ pub struct ExtB {
     /// Les 9 drapeaux de `sps_range_extension`.
     pub range: Option<[bool; 9]>,
     pub multilayer: bool,
+    /// Extension SCC (non lue) : drapeau seulement, ses données sont dans `data`.
+    pub scc: bool,
     pub four_bits: u8,
     /// Bits écrits après les extensions lues.
     pub data: Vec<bool>,
 }
 
-fn write_ext_flags(w: &mut BitWriter, range: bool, multilayer: bool, four_bits: u8) {
+fn write_ext_flags(w: &mut BitWriter, range: bool, multilayer: bool, scc: bool, four_bits: u8) {
     w.u(1, b(range));
     w.u(1, b(multilayer));
     w.u(1, 0);
-    w.u(1, 0);
+    w.u(1, b(scc));
     w.u(4, u64::from(four_bits));
 }
 
@@ -543,7 +545,7 @@ pub fn sps_bytes(s: &SpsB) -> Vec<u8> {
     }
     w.u(1, b(s.ext.is_some()));
     if let Some(e) = &s.ext {
-        write_ext_flags(&mut w, e.range.is_some(), e.multilayer, e.four_bits);
+        write_ext_flags(&mut w, e.range.is_some(), e.multilayer, e.scc, e.four_bits);
         for f in e
             .range
             .unwrap_or_default()
@@ -585,6 +587,8 @@ pub struct PpsRangeB {
 pub struct PpsExtB {
     pub range: Option<PpsRangeB>,
     pub multilayer: bool,
+    /// Extension SCC (non lue) : drapeau seulement, ses données sont dans `data`.
+    pub scc: bool,
     pub four_bits: u8,
     pub data: Vec<bool>,
 }
@@ -715,7 +719,7 @@ pub fn pps_bytes(p: &PpsB) -> Vec<u8> {
     w.u(1, b(p.sshe));
     w.u(1, b(p.ext.is_some()));
     if let Some(e) = &p.ext {
-        write_ext_flags(&mut w, e.range.is_some(), e.multilayer, e.four_bits);
+        write_ext_flags(&mut w, e.range.is_some(), e.multilayer, e.scc, e.four_bits);
         if let Some(r) = &e.range {
             if p.transform_skip {
                 w.ue(r.log2_ts_minus2);

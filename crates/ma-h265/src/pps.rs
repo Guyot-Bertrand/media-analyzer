@@ -145,7 +145,9 @@ fn body<R: Recorder>(
             range_extension(s, transform_skip, p)
         })?;
     }
-    p.core_ok = true;
+    // Extension SCC non lue : l'en-tête de tranche dépend de
+    // pps_slice_act_qp_offsets_present_flag et de pps_curr_pic_ref_enabled_flag, inconnus.
+    p.core_ok = !scc;
     let unread = [
         (multilayer, "pps_multilayer_extension"),
         (three_d, "pps_3d_extension"),
