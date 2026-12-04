@@ -3,9 +3,12 @@
 //!
 //! Charges détaillées : `user_data_registered_itu_t_t35` (§D.2.6, `ma_bits::userdata`) et
 //! `user_data_unregistered` (§D.2.7) dans les deux sortes de SEI ; dans une SEI préfixe,
-//! `recovery_point` (§D.2.8), `time_code` (§D.2.27) et, si `Context::set_sei_sps` désigne un
-//! SPS avec VUI (D10), `buffering_period` (§D.2.2, HRD requis) et `pic_timing` (§D.2.3). Les
-//! autres charges sont un champ opaque `sei_payload`.
+//! `recovery_point` (§D.2.8), `active_parameter_sets` (§D.2.21 ; `layer_sps_idx` avec le VPS
+//! désigné, la suite de la charge opaque s'il est inconnu), `time_code` (§D.2.27) et, si
+//! `Context::set_sei_sps` désigne un SPS avec VUI (D10), `buffering_period` (§D.2.2, HRD requis)
+//! et `pic_timing` (§D.2.3) ; dans une SEI suffixe, `decoded_picture_hash` (§D.2.20) si
+//! `Context::set_sei_sps` désigne un SPS (le nombre de composantes suit `chroma_format_idc`,
+//! D10). Les autres charges sont un champ opaque `sei_payload`.
 //!
 //! Fin de charge (§7.3.5, `sei_payload`) : après une charge détaillée qui ne finit pas sur un
 //! octet, et s'il ne reste que de quoi s'aligner, `payload_bit_equal_to_one` et les
@@ -29,13 +32,12 @@ pub(crate) fn read<R: Recorder>(
     ty: u8,
     unit: &mut Unit,
 ) -> Result<(), BitError> {
-    let vui = ctx
-        .sei_sps
-        .and_then(|id| ctx.sps(id))
-        .and_then(|sps| sps.vui.as_ref());
+    let sps = ctx.sei_sps.and_then(|id| ctx.sps(id));
     let mut st = State {
+        ctx,
         prefix: ty == 39,
-        vui,
+        vui: sps.and_then(|sps| sps.vui.as_ref()),
+        chroma_format_idc: sps.map(|sps| sps.chroma_format_idc),
         info: SeiInfo::default(),
         recovery_seen: false,
     };
@@ -54,9 +56,12 @@ pub(crate) fn read<R: Recorder>(
 }
 
 struct State<'v> {
+    ctx: &'v Context,
     prefix: bool,
     /// VUI du SPS désigné par `Context::set_sei_sps` (D10).
     vui: Option<&'v Vui>,
+    /// `chroma_format_idc` du SPS désigné par `Context::set_sei_sps` (D10).
+    chroma_format_idc: Option<u8>,
     info: SeiInfo,
     /// Un message `recovery_point` a déjà été vu (lisible ou non) : il décide de
     /// `recovery_poc_cnt`.
@@ -130,6 +135,13 @@ fn body<R: Recorder>(
             }
             cnt.map(drop)
         }
+        (129, true) => s.group("active_parameter_sets", |s| {
+            active_parameter_sets(s, st.ctx)
+        }),
+        (132, false) => match st.chroma_format_idc {
+            Some(chroma) => s.group("decoded_picture_hash", |s| decoded_picture_hash(s, chroma)),
+            None => Ok(()),
+        },
         (136, true) => {
             let tc = s.group("time_code", time_code)?;
             if info.timecode.is_none() {
@@ -139,6 +151,60 @@ fn body<R: Recorder>(
         }
         _ => Ok(()),
     }
+}
+
+/// `active_parameter_sets` (§D.2.21). `layer_sps_idx` court de `vps_base_layer_internal_flag`
+/// à `MaxLayersMinus1` = Min(62, `vps_max_layers_minus1`) du VPS désigné ; s'il est inconnu, la
+/// suite de la charge est opaque.
+fn active_parameter_sets<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    ctx: &Context,
+) -> Result<(), BitError> {
+    let vps_id = sat8(s.u("active_video_parameter_set_id", 4)?);
+    s.flag("self_contained_cvs_flag")?;
+    s.flag("no_parameter_set_update_flag")?;
+    let n = s.ue("num_sps_ids_minus1")?;
+    for i in 0..=n {
+        s.at(&[i]).ue("active_seq_parameter_set_id")?;
+    }
+    if let Some(v) = ctx.vps(vps_id) {
+        for i in u32::from(v.base_layer_internal)..=u32::from(v.max_layers_minus1.min(62)) {
+            s.at(&[i]).ue("layer_sps_idx")?;
+        }
+    } else {
+        let rest = s.bits.bits_left();
+        if rest > 0 {
+            s.opaque("sei_payload", rest)?;
+        }
+    }
+    Ok(())
+}
+
+/// `decoded_picture_hash` (§D.2.20) : une empreinte par composante (une seule en monochrome) ;
+/// `hash_type` réservé (> 2) : rien de plus n'est lu.
+fn decoded_picture_hash<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    chroma_format_idc: u8,
+) -> Result<(), BitError> {
+    let hash_type = s.u("hash_type", 8)?;
+    let comps = if chroma_format_idc == 0 { 1 } else { 3 };
+    for c in 0..comps {
+        match hash_type {
+            0 => {
+                for i in 0..16 {
+                    s.at(&[c, i]).u("picture_md5", 8)?;
+                }
+            }
+            1 => {
+                s.at(&[c]).u("picture_crc", 16)?;
+            }
+            2 => {
+                s.at(&[c]).u("picture_checksum", 32)?;
+            }
+            _ => break,
+        }
+    }
+    Ok(())
 }
 
 fn recovery_point<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<i32, BitError> {

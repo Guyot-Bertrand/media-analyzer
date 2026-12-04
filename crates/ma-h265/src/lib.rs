@@ -91,6 +91,10 @@ pub struct Timing {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Vps {
     pub id: u8,
+    /// `vps_base_layer_internal_flag`.
+    pub base_layer_internal: bool,
+    /// `vps_max_layers_minus1`.
+    pub max_layers_minus1: u8,
     /// `vps_max_sub_layers_minus1` + 1.
     pub max_sub_layers: u8,
     pub timing: Option<Timing>,

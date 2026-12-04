@@ -29,9 +29,9 @@ fn body<R: Recorder>(
     id: &mut Option<u8>,
 ) -> Result<(), BitError> {
     *id = Some(sat8(s.u("vps_video_parameter_set_id", 4)?));
-    s.flag("vps_base_layer_internal_flag")?;
+    v.base_layer_internal = s.flag("vps_base_layer_internal_flag")?;
     s.flag("vps_base_layer_available_flag")?;
-    s.u("vps_max_layers_minus1", 6)?;
+    v.max_layers_minus1 = sat8(s.u("vps_max_layers_minus1", 6)?);
     let msl = s.u("vps_max_sub_layers_minus1", 3)?;
     if msl > 6 {
         return s.stop(&rules::MAX_SUB_LAYERS, i64::try_from(msl).unwrap_or(0));

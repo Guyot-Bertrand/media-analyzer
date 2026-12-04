@@ -434,3 +434,139 @@ fn rule_sei_size() {
     assert!(p.faults.is_empty(), "{:?}", p.faults);
     assert_eq!(p.end, End::Cut);
 }
+
+/// `decoded_picture_hash` (§D.2.20) : `hash_type` puis, par composante, 16 octets MD5, un CRC
+/// de 16 bits ou une somme de 32 bits.
+fn picture_hash(hash_type: u8, comps: usize) -> Vec<u8> {
+    let mut w = ma_bits::BitWriter::new();
+    w.u(8, u64::from(hash_type));
+    for c in 0..comps {
+        match hash_type {
+            0 => (0..16).for_each(|i| w.u(8, (16 * c + i) as u64)),
+            1 => w.u(16, 0xA000 + c as u64),
+            _ => w.u(32, 0xB000_0000 + c as u64),
+        }
+    }
+    // Charge alignée : pas de bits de fin de charge (l'octet 0x80 de `finish`).
+    let mut v = w.finish();
+    v.pop();
+    v
+}
+
+#[test]
+fn sei_decoded_picture_hash_needs_the_sps_hint() {
+    let mut m = Vec::new();
+    sei_message(&mut m, 132, &picture_hash(0, 3));
+    let nal = sei_unit(40, &m);
+    // Sans SPS désigné (D10) : listée seulement.
+    let (p, nodes) = read(&Context::new(), &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(names(&nodes, "sei_payload"), 1);
+    assert!(!groups(&nodes).contains(&"decoded_picture_hash"));
+    // Avec le SPS (4:2:0) : trois composantes de 16 octets, puis les bits de fin de l'unité.
+    let mut ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&hd())]);
+    ctx.set_sei_sps(Some(0));
+    let (p, nodes) = read(&ctx, &nal);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(p.end, End::Complete);
+    assert!(groups(&nodes).contains(&"decoded_picture_hash"));
+    assert_eq!(names(&nodes, "sei_payload"), 0);
+    assert_eq!(leaf(&nodes, "hash_type").value, Some(Value::U(0)));
+    assert_eq!(names(&nodes, "picture_md5"), 48);
+    let md5 = nodes
+        .iter()
+        .find(|n| n.name == "picture_md5" && n.idx.as_slice() == [2, 15])
+        .unwrap();
+    assert_eq!((md5.bit_len, md5.value), (8, Some(Value::U(47))));
+    // CRC et somme de contrôle ; monochrome : une seule composante.
+    for (ty, name, bits) in [(1, "picture_crc", 16), (2, "picture_checksum", 32)] {
+        let mut m = Vec::new();
+        sei_message(&mut m, 132, &picture_hash(ty, 3));
+        let (p, nodes) = read(&ctx, &sei_unit(40, &m));
+        assert!(p.faults.is_empty(), "{:?}", p.faults);
+        assert_eq!(names(&nodes, name), 3);
+        let last = nodes
+            .iter()
+            .find(|n| n.name == name && n.idx.as_slice() == [2])
+            .unwrap();
+        assert_eq!(last.bit_len, bits);
+    }
+    let mut mono = with(&[
+        vps_bytes(&VpsB::basic()),
+        sps_bytes(&SpsB { chroma: 0, ..hd() }),
+    ]);
+    mono.set_sei_sps(Some(0));
+    let mut m = Vec::new();
+    sei_message(&mut m, 132, &picture_hash(1, 1));
+    let (p, nodes) = read(&mono, &sei_unit(40, &m));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(names(&nodes, "picture_crc"), 1);
+    // Type de hachage réservé : rien n'est lu après `hash_type`, le reste est opaque.
+    let mut m = Vec::new();
+    sei_message(&mut m, 132, &[3, 1, 2]);
+    let (p, nodes) = read(&ctx, &sei_unit(40, &m));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(leaf(&nodes, "sei_payload").bit_len, 16);
+    // Dans une SEI préfixe : listée seulement (§D.1, charge de suffixe).
+    let (p, nodes) = read(&ctx, &prefix(&[(132, picture_hash(0, 3))]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(names(&nodes, "picture_md5"), 0);
+}
+
+/// `active_parameter_sets` (§D.2.21) à deux SPS et `layer_sps_idx` pour `layers` couches.
+fn active_parameter_sets(layers: u32) -> Vec<u8> {
+    let mut w = ma_bits::BitWriter::new();
+    w.u(4, 0); // active_video_parameter_set_id
+    w.u(1, 1); // self_contained_cvs_flag
+    w.u(1, 0); // no_parameter_set_update_flag
+    w.ue(1); // num_sps_ids_minus1
+    w.ue(0);
+    w.ue(3);
+    for i in 0..layers {
+        w.ue(i);
+    }
+    w.finish()
+}
+
+#[test]
+fn sei_active_parameter_sets() {
+    let ctx = with(&[vps_bytes(&VpsB::basic())]);
+    let (p, nodes) = read(&ctx, &prefix(&[(129, active_parameter_sets(0))]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(p.end, End::Complete);
+    assert!(groups(&nodes).contains(&"active_parameter_sets"));
+    assert_eq!(
+        leaf(&nodes, "self_contained_cvs_flag").value,
+        Some(Value::Flag(true))
+    );
+    let ids: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.name == "active_seq_parameter_set_id")
+        .map(|n| (n.idx.as_slice().to_vec(), n.value))
+        .collect();
+    assert_eq!(
+        ids,
+        [(vec![0], Some(Value::U(0))), (vec![1], Some(Value::U(3)))]
+    );
+    assert_eq!(names(&nodes, "payload_bit_equal_to_one"), 1);
+    assert_eq!(names(&nodes, "sei_payload"), 0);
+    // VPS à trois couches, couche de base interne : `layer_sps_idx[1]` et `[2]`.
+    let three = with(&[vps_bytes(&VpsB {
+        max_layers_minus1: 2,
+        ..VpsB::basic()
+    })]);
+    let (p, nodes) = read(&three, &prefix(&[(129, active_parameter_sets(2))]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    let idx: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.name == "layer_sps_idx")
+        .map(|n| n.idx.as_slice().to_vec())
+        .collect();
+    assert_eq!(idx, [vec![1], vec![2]]);
+    // VPS inconnu : la suite de la charge est opaque.
+    let (p, nodes) = read(&Context::new(), &prefix(&[(129, active_parameter_sets(0))]));
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(names(&nodes, "active_seq_parameter_set_id"), 2);
+    assert_eq!(names(&nodes, "payload_bit_equal_to_one"), 0);
+    assert!(leaf(&nodes, "sei_payload").bit_len > 0);
+}
