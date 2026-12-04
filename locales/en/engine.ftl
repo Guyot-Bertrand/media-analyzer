@@ -89,3 +89,24 @@ syn-ratio = { $num }:{ $den }
 syn-rate = { $num }/{ $den }
 syn-reserved = reserved
 syn-unspecified = unspecified
+
+# Video syntax: H.264 rules (ma-h264)
+syn-h264-forbidden-zero-bit = forbidden_zero_bit is { $value } instead of 0 ({ $clause }).
+syn-h264-sps-reserved-zero = SPS: reserved_zero_2bits is { $value } instead of 0 ({ $clause }).
+syn-h264-sps-id = SPS: seq_parameter_set_id { $value } outside the range 0 to 31 ({ $clause }).
+syn-h264-sps-chroma-format = SPS: chroma_format_idc { $value } outside the range 0 to 3 ({ $clause }).
+syn-h264-sps-bit-depth = SPS: bit depth (minus 8) { $value } above 6 ({ $clause }).
+syn-h264-sps-frame-num-bits = SPS: log2_max_frame_num_minus4 { $value } above 12 ({ $clause }).
+syn-h264-sps-poc-type = SPS: pic_order_cnt_type { $value } outside the range 0 to 2 ({ $clause }).
+syn-h264-sps-poc-lsb-bits = SPS: log2_max_pic_order_cnt_lsb_minus4 { $value } above 12 ({ $clause }).
+syn-h264-sps-poc-cycle = SPS: num_ref_frames_in_pic_order_cnt_cycle { $value } above 255 ({ $clause }).
+syn-h264-sps-ref-frames = SPS: max_num_ref_frames { $value } above 16 ({ $clause }).
+syn-h264-sps-crop = SPS: cropping larger than the picture ({ $clause }; combined offsets { $value }).
+syn-h264-vui-aspect-ratio = VUI: aspect_ratio_idc { $value } is reserved ({ $clause }).
+syn-h264-vui-timing = VUI: num_units_in_tick or time_scale is zero ({ $clause }; value { $value }).
+syn-h264-hrd-cpb-cnt = HRD: cpb_cnt_minus1 { $value } above 31 ({ $clause }).
+syn-h264-pps-id = PPS: pic_parameter_set_id { $value } outside the range 0 to 255 ({ $clause }).
+syn-h264-pps-sps-missing = PPS: the SPS { $value } it refers to is missing or out of range ({ $clause }).
+syn-h264-pps-slice-groups = PPS: slice group count or type out of range (value { $value }, { $clause }).
+syn-h264-pps-ref-idx = PPS: default number of reference pictures (minus 1) { $value } above 31 ({ $clause }).
+syn-h264-pps-qp = PPS: initial QP or chroma QP offset { $value } out of range ({ $clause }).

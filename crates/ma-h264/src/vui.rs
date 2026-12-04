@@ -1,0 +1,124 @@
+//! VUI (§E.1.1) et HRD (§E.1.2).
+
+use crate::{Hrd, Timing, Vui, labels, rules, sat8};
+use ma_bits::rules::RATE;
+use ma_bits::{BitError, Recorder, Syntax};
+use ma_core::{Interp, Label};
+
+/// Lit `vui_parameters` dans `out`, gardé même si la lecture échoue en route.
+pub(crate) fn read<R: Recorder>(
+    s: &mut Syntax<'_, '_, R>,
+    out: &mut Option<Vui>,
+) -> Result<(), BitError> {
+    let v = out.insert(Vui::default());
+    s.group("vui_parameters", |s| body(s, v))
+}
+
+/// Champ de 32 bits au plus.
+fn sat32(v: u64) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitError> {
+    if s.flag("aspect_ratio_info_present_flag")? {
+        let idc = sat8(s.u("aspect_ratio_idc", 8)?);
+        s.interp(labels::aspect_ratio(idc));
+        if (17..=254).contains(&idc) {
+            s.fault(&rules::VUI_ASPECT_RATIO, i64::from(idc));
+        }
+        v.sar = if idc == 255 {
+            let width = sat32(s.u("sar_width", 16)?);
+            let height = sat32(s.u("sar_height", 16)?);
+            Some((width, height))
+        } else {
+            labels::sar_of(idc)
+        };
+    }
+    if s.flag("overscan_info_present_flag")? {
+        s.flag("overscan_appropriate_flag")?;
+    }
+    if s.flag("video_signal_type_present_flag")? {
+        s.u("video_format", 3)?;
+        s.flag("video_full_range_flag")?;
+        if s.flag("colour_description_present_flag")? {
+            s.u("colour_primaries", 8)?;
+            s.u("transfer_characteristics", 8)?;
+            s.u("matrix_coefficients", 8)?;
+        }
+    }
+    if s.flag("chroma_loc_info_present_flag")? {
+        s.ue("chroma_sample_loc_type_top_field")?;
+        s.ue("chroma_sample_loc_type_bottom_field")?;
+    }
+    if s.flag("timing_info_present_flag")? {
+        let ticks = sat32(s.u("num_units_in_tick", 32)?);
+        if ticks == 0 {
+            s.fault(&rules::VUI_TIMING, 0);
+        }
+        let scale = sat32(s.u("time_scale", 32)?);
+        if scale == 0 {
+            s.fault(&rules::VUI_TIMING, 0);
+        } else if ticks != 0 {
+            // Fréquence des tics (§E.2.1) : celle des champs quand une image dure deux tics.
+            s.interp(Interp::Msg(Label {
+                id: RATE.id,
+                args: [i64::from(scale), i64::from(ticks)],
+            }));
+        }
+        let fixed = s.flag("fixed_frame_rate_flag")?;
+        v.timing = Some(Timing {
+            num_units_in_tick: ticks,
+            time_scale: scale,
+            fixed_frame_rate: fixed,
+        });
+    }
+    let nal = s.flag("nal_hrd_parameters_present_flag")?;
+    if nal {
+        hrd(s, v.nal_hrd.insert(Hrd::default()))?;
+    }
+    let vcl = s.flag("vcl_hrd_parameters_present_flag")?;
+    if vcl {
+        hrd(s, v.vcl_hrd.insert(Hrd::default()))?;
+    }
+    if nal || vcl {
+        s.flag("low_delay_hrd_flag")?;
+    }
+    v.pic_struct_present = s.flag("pic_struct_present_flag")?;
+    if s.flag("bitstream_restriction_flag")? {
+        s.flag("motion_vectors_over_pic_boundaries_flag")?;
+        for name in [
+            "max_bytes_per_pic_denom",
+            "max_bits_per_mb_denom",
+            "log2_max_mv_length_horizontal",
+            "log2_max_mv_length_vertical",
+            "max_num_reorder_frames",
+            "max_dec_frame_buffering",
+        ] {
+            s.ue(name)?;
+        }
+    }
+    Ok(())
+}
+
+fn hrd<R: Recorder>(s: &mut Syntax<'_, '_, R>, h: &mut Hrd) -> Result<(), BitError> {
+    s.group("hrd_parameters", |s| {
+        let cpb = s.ue("cpb_cnt_minus1")?;
+        if cpb > 31 {
+            return s.stop(&rules::HRD_CPB_CNT, i64::from(cpb));
+        }
+        h.cpb_cnt = sat8(cpb + 1);
+        s.u("bit_rate_scale", 4)?;
+        s.u("cpb_size_scale", 4)?;
+        for i in 0..=cpb {
+            s.at(&[i]).ue("bit_rate_value_minus1")?;
+            s.at(&[i]).ue("cpb_size_value_minus1")?;
+            s.at(&[i]).flag("cbr_flag")?;
+        }
+        h.initial_cpb_removal_delay_length =
+            sat8(s.u("initial_cpb_removal_delay_length_minus1", 5)? + 1);
+        h.cpb_removal_delay_length = sat8(s.u("cpb_removal_delay_length_minus1", 5)? + 1);
+        h.dpb_output_delay_length = sat8(s.u("dpb_output_delay_length_minus1", 5)? + 1);
+        h.time_offset_length = sat8(s.u("time_offset_length", 5)?);
+        Ok(())
+    })
+}

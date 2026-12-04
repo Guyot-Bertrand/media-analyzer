@@ -1,0 +1,276 @@
+//! Syntaxe H.264 (Rec. UIT-T H.264 | ISO/CEI 14496-10) : en-tête de NAL, SPS (VUI, HRD,
+//! listes de mise à l'échelle), PPS (groupes de tranches), AUD, fins de séquence et de flux.
+//!
+//! Un seul code de lecture par élément de syntaxe, générique sur l'enregistreur : `Fast` à
+//! l'indexation, `TreeRecorder` pour l'arbre. Les règles violées sont relevées par champ
+//! ([`rules`]) ; les noms d'éléments sont ceux de la norme.
+//!
+//! Arbre d'une unité : groupe racine `nal_unit`, champs de l'en-tête (`forbidden_zero_bit`,
+//! `nal_ref_idc`, `nal_unit_type`), groupe de la charge au nom de la norme
+//! (`seq_parameter_set_data`, `pic_parameter_set_rbsp`, `access_unit_delimiter_rbsp`…), puis
+//! `rbsp_trailing_bits`. Une unité non lue ([`Unit::Other`]) a son en-tête puis un champ
+//! opaque `rbsp_data`. Les offsets sont en bits depuis le début de l'unité désemballée, en-tête
+//! compris.
+//!
+//! Un jeu de paramètres lu remplace toujours le précédent de même identifiant, même en erreur
+//! (spec §3.1) ; un identifiant hors plage n'est pas rangé.
+
+mod labels;
+mod nal;
+mod pps;
+pub mod rules;
+mod sps;
+mod vui;
+
+#[cfg(test)]
+mod tests;
+
+use ma_bits::{End, Faults, Recorder};
+use ma_core::MsgDef;
+
+pub use labels::sar_of;
+
+/// Conversion bornée à `u8::MAX` (valeurs déjà contrôlées, ou fautives et signalées).
+fn sat8<T: TryInto<u8>>(v: T) -> u8 {
+    v.try_into().unwrap_or(u8::MAX)
+}
+
+/// Sous-famille des messages de syntaxe H.264 (D5).
+pub const SUB_FAMILY: &str = "h264";
+
+/// Nombre d'identifiants de SPS (§7.4.2.1.1).
+pub const MAX_SPS: usize = 32;
+/// Nombre d'identifiants de PPS (§7.4.2.2).
+pub const MAX_PPS: usize = 256;
+
+/// Paramètres du compteur d'ordre des images (`pic_order_cnt_type`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PocParams {
+    Type0 {
+        log2_max_lsb: u8,
+    },
+    Type1 {
+        delta_always_zero: bool,
+        offset_for_non_ref_pic: i32,
+        offset_for_top_to_bottom_field: i32,
+        offset_for_ref_frame: Vec<i32>,
+    },
+    Type2,
+}
+
+/// Informations de temps du VUI (§E.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    pub num_units_in_tick: u32,
+    pub time_scale: u32,
+    pub fixed_frame_rate: bool,
+}
+
+/// Paramètres HRD utiles aux SEI (§E.2.2) ; longueurs en bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hrd {
+    pub cpb_cnt: u8,
+    pub initial_cpb_removal_delay_length: u8,
+    pub cpb_removal_delay_length: u8,
+    pub dpb_output_delay_length: u8,
+    pub time_offset_length: u8,
+}
+
+/// VUI (§E.1.1), pour ce qui sert ailleurs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Vui {
+    /// Rapport d'aspect d'échantillon (table E-1, ou `sar_width:sar_height`).
+    pub sar: Option<(u32, u32)>,
+    pub timing: Option<Timing>,
+    pub nal_hrd: Option<Hrd>,
+    pub vcl_hrd: Option<Hrd>,
+    pub pic_struct_present: bool,
+}
+
+/// SPS (§7.3.2.1.1). Les valeurs « moins N » de la syntaxe sont rendues sans le décalage.
+#[allow(clippy::struct_excessive_bools)] // drapeaux de la syntaxe, un par élément
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sps {
+    pub id: u8,
+    pub profile_idc: u8,
+    /// `constraint_set0_flag` en bit de poids fort, puis `reserved_zero_2bits`.
+    pub constraint_flags: u8,
+    pub level_idc: u8,
+    pub chroma_format_idc: u8,
+    pub separate_colour_plane: bool,
+    pub bit_depth_luma: u8,
+    pub bit_depth_chroma: u8,
+    pub log2_max_frame_num: u8,
+    pub poc: PocParams,
+    pub max_num_ref_frames: u8,
+    pub width_mbs: u32,
+    pub height_map_units: u32,
+    pub frame_mbs_only: bool,
+    pub mbaff: bool,
+    /// Gauche, droite, haut, bas, en unités de rognage.
+    pub crop: [u32; 4],
+    pub vui: Option<Vui>,
+    /// Tout ce qui précède le VUI (`vui_parameters_present_flag`) a été lu.
+    pub core_ok: bool,
+    /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris.
+    pub complete: bool,
+}
+
+impl Default for Sps {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            profile_idc: 0,
+            constraint_flags: 0,
+            level_idc: 0,
+            chroma_format_idc: 1,
+            separate_colour_plane: false,
+            bit_depth_luma: 8,
+            bit_depth_chroma: 8,
+            log2_max_frame_num: 4,
+            poc: PocParams::Type2,
+            max_num_ref_frames: 0,
+            width_mbs: 0,
+            height_map_units: 0,
+            frame_mbs_only: true,
+            mbaff: false,
+            crop: [0; 4],
+            vui: None,
+            core_ok: false,
+            complete: false,
+        }
+    }
+}
+
+/// PPS (§7.3.2.2). Les valeurs « moins 1 » de la syntaxe sont rendues sans le décalage.
+#[allow(clippy::struct_excessive_bools)] // drapeaux de la syntaxe, un par élément
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Pps {
+    pub id: u8,
+    /// Identifiant cité, borné à 255 (au-delà de 31, il ne désigne aucun SPS).
+    pub sps_id: u8,
+    pub cabac: bool,
+    pub bottom_field_pic_order_in_frame_present: bool,
+    pub slice_groups: u8,
+    pub slice_group_map_type: u8,
+    pub slice_group_change_rate: u32,
+    pub pic_size_in_map_units: u32,
+    pub num_ref_idx_default: [u8; 2],
+    pub weighted_pred: bool,
+    pub weighted_bipred_idc: u8,
+    pub deblocking_filter_control_present: bool,
+    pub redundant_pic_cnt_present: bool,
+    /// Lu jusqu'à `bottom_field_pic_order_in_frame_present_flag` compris : de quoi lire une
+    /// tranche jusqu'à l'étape `Picture` (F3).
+    pub picture_ok: bool,
+    /// Lu jusqu'à `redundant_pic_cnt_present_flag` compris : tout ce dont dépend l'en-tête de
+    /// tranche (F3).
+    pub core_ok: bool,
+    /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris.
+    pub complete: bool,
+}
+
+/// Contenu reconnu d'une unité.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unit {
+    Sps {
+        id: u8,
+    },
+    Pps {
+        id: u8,
+        sps_id: u8,
+    },
+    Aud {
+        primary_pic_type: u8,
+    },
+    EndOfSeq,
+    EndOfStream,
+    Filler,
+    /// Unité listée sans être lue (tranches et SEI jusqu'à la Tâche 4, extensions).
+    Other,
+    /// En-tête illisible, ou jeu de paramètres sans identifiant lisible.
+    Unreadable,
+}
+
+/// Résultat de la lecture d'une unité.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parsed {
+    pub nal_unit_type: u8,
+    pub nal_ref_idc: u8,
+    pub unit: Unit,
+    pub faults: Faults,
+    pub end: End,
+}
+
+/// Jeux de paramètres reçus, à tableaux fixes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Context {
+    sps: [Option<Box<Sps>>; MAX_SPS],
+    pps: Box<[Option<Box<Pps>>; MAX_PPS]>,
+    /// SPS avec lequel lire les SEI qui en dépendent (D10).
+    sei_sps: Option<u8>,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Self {
+            sps: std::array::from_fn(|_| None),
+            pps: Box::new(std::array::from_fn(|_| None)),
+            sei_sps: None,
+        }
+    }
+}
+
+impl Context {
+    #[must_use]
+    pub fn new() -> Context {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn sps(&self, id: u8) -> Option<&Sps> {
+        self.sps.get(usize::from(id))?.as_deref()
+    }
+
+    #[must_use]
+    pub fn pps(&self, id: u8) -> Option<&Pps> {
+        self.pps.get(usize::from(id))?.as_deref()
+    }
+
+    /// SPS avec lequel lire les SEI qui en dépendent (D10) ; `None` : elles sont listées sans
+    /// détail.
+    pub fn set_sei_sps(&mut self, id: Option<u8>) {
+        self.sei_sps = id;
+    }
+
+    /// Lit une unité **désemballée**, en-tête de NAL compris ; range le SPS ou le PPS lu dans
+    /// le contexte. `whole = false` : `nal` n'est que le début de l'unité (la fin des données
+    /// n'est pas une faute, `End::Cut`).
+    pub fn parse<R: Recorder>(&mut self, nal: &[u8], whole: bool, rec: &mut R) -> Parsed {
+        nal::parse(self, nal, whole, rec)
+    }
+}
+
+/// Messages de la crate : règles (vérifiées contre `locales/{fr,en}/engine.ftl`). Les
+/// interprétations sont des noms normatifs ou les messages communs de `ma-bits`.
+pub const MESSAGES: &[MsgDef] = &[
+    rules::FORBIDDEN_ZERO_BIT.def,
+    rules::SPS_RESERVED_ZERO.def,
+    rules::SPS_ID.def,
+    rules::SPS_CHROMA_FORMAT.def,
+    rules::SPS_BIT_DEPTH.def,
+    rules::SPS_FRAME_NUM_BITS.def,
+    rules::SPS_POC_TYPE.def,
+    rules::SPS_POC_LSB_BITS.def,
+    rules::SPS_POC_CYCLE.def,
+    rules::SPS_REF_FRAMES.def,
+    rules::SPS_CROP.def,
+    rules::VUI_ASPECT_RATIO.def,
+    rules::VUI_TIMING.def,
+    rules::HRD_CPB_CNT.def,
+    rules::PPS_ID.def,
+    rules::PPS_SPS_MISSING.def,
+    rules::PPS_SLICE_GROUPS.def,
+    rules::PPS_REF_IDX.def,
+    rules::PPS_QP.def,
+];

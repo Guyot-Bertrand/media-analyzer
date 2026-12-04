@@ -89,3 +89,24 @@ syn-ratio = { $num }:{ $den }
 syn-rate = { $num }/{ $den }
 syn-reserved = réservé
 syn-unspecified = non spécifié
+
+# Syntaxe vidéo : règles H.264 (ma-h264)
+syn-h264-forbidden-zero-bit = forbidden_zero_bit vaut { $value } au lieu de 0 ({ $clause }).
+syn-h264-sps-reserved-zero = SPS : reserved_zero_2bits vaut { $value } au lieu de 0 ({ $clause }).
+syn-h264-sps-id = SPS : seq_parameter_set_id { $value } hors de la plage 0 à 31 ({ $clause }).
+syn-h264-sps-chroma-format = SPS : chroma_format_idc { $value } hors de la plage 0 à 3 ({ $clause }).
+syn-h264-sps-bit-depth = SPS : profondeur de bits (moins 8) { $value } au-delà de 6 ({ $clause }).
+syn-h264-sps-frame-num-bits = SPS : log2_max_frame_num_minus4 { $value } au-delà de 12 ({ $clause }).
+syn-h264-sps-poc-type = SPS : pic_order_cnt_type { $value } hors de la plage 0 à 2 ({ $clause }).
+syn-h264-sps-poc-lsb-bits = SPS : log2_max_pic_order_cnt_lsb_minus4 { $value } au-delà de 12 ({ $clause }).
+syn-h264-sps-poc-cycle = SPS : num_ref_frames_in_pic_order_cnt_cycle { $value } au-delà de 255 ({ $clause }).
+syn-h264-sps-ref-frames = SPS : max_num_ref_frames { $value } au-delà de 16 ({ $clause }).
+syn-h264-sps-crop = SPS : rognage plus grand que l'image ({ $clause } ; décalages cumulés { $value }).
+syn-h264-vui-aspect-ratio = VUI : aspect_ratio_idc { $value } réservé ({ $clause }).
+syn-h264-vui-timing = VUI : num_units_in_tick ou time_scale nul ({ $clause } ; valeur { $value }).
+syn-h264-hrd-cpb-cnt = HRD : cpb_cnt_minus1 { $value } au-delà de 31 ({ $clause }).
+syn-h264-pps-id = PPS : pic_parameter_set_id { $value } hors de la plage 0 à 255 ({ $clause }).
+syn-h264-pps-sps-missing = PPS : le SPS { $value } qu'il cite est absent ou hors plage ({ $clause }).
+syn-h264-pps-slice-groups = PPS : nombre ou type de groupes de tranches hors plage (valeur { $value }, { $clause }).
+syn-h264-pps-ref-idx = PPS : nombre d'images de référence par défaut (moins 1) { $value } au-delà de 31 ({ $clause }).
+syn-h264-pps-qp = PPS : QP initial ou décalage de QP de chrominance { $value } hors plage ({ $clause }).
