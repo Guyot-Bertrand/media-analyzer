@@ -1,0 +1,20 @@
+[package]
+name = "ma-h265"
+description = "Syntaxe HEVC (Rec. UIT-T H.265 | ISO/CEI 23008-2) : en-tête de NAL, VPS, SPS, PPS, contrôles par champ et arbre syntaxique"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-bits = { path = "../ma-bits" }
+ma-core = { path = "../ma-core" }
+
+[dev-dependencies]
+ma-bits = { path = "../ma-bits", features = ["writer"] }
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
+proptest = "1"

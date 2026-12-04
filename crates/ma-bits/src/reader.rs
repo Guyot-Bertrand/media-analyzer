@@ -166,6 +166,14 @@ impl<'a> BitReader<'a> {
     pub fn more_rbsp_data(&self) -> bool {
         self.stop_bit.is_some_and(|stop| self.pos < stop)
     }
+
+    /// Nombre de bits de données restant avant le dernier bit à 1 (`rbsp_stop_one_bit`) : la
+    /// longueur d'un `while( more_rbsp_data( ) )` (`sps_extension_data_flag`…).
+    #[must_use]
+    pub fn rbsp_data_left(&self) -> u64 {
+        self.stop_bit
+            .map_or(0, |stop| stop.saturating_sub(self.pos))
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +305,19 @@ mod tests {
         assert!(r.more_rbsp_data());
         r.u(1).unwrap();
         assert!(!r.more_rbsp_data());
+    }
+
+    #[test]
+    fn rbsp_data_left_counts_bits_before_the_stop_bit() {
+        // 1010 0000 0000 0000 : bit d'arrêt au bit 2.
+        let mut r = BitReader::new(&[0xA0, 0]);
+        assert_eq!(r.rbsp_data_left(), 2);
+        r.u(1).unwrap();
+        assert_eq!(r.rbsp_data_left(), 1);
+        r.u(2).unwrap();
+        assert_eq!(r.rbsp_data_left(), 0);
+        assert_eq!(BitReader::new(&[0, 0]).rbsp_data_left(), 0);
+        assert_eq!(BitReader::new(&[0x01]).rbsp_data_left(), 7);
     }
 
     #[test]
