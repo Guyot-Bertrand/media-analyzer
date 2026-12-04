@@ -1,0 +1,20 @@
+[package]
+name = "ma-h264"
+description = "Syntaxe H.264 (ISO/CEI 14496-10) : en-tête de NAL, SPS, PPS, AUD, contrôles par champ et arbre syntaxique"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-bits = { path = "../ma-bits" }
+ma-core = { path = "../ma-core" }
+
+[dev-dependencies]
+ma-bits = { path = "../ma-bits", features = ["writer"] }
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
+proptest = "1"

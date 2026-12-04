@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 31f0190018dd6f6a4e1778b1b4c42566af8667db8d3198ee4cd4d6071a84b363 # shrinks to (s, p) = (SpsB { ref_idc: 3, profile_idc: 66, flags: 0, level_idc: 10, id: 0, chroma: 0, separate: false, depth_minus8: (0, 0), scaling: None, log2_fn_minus4: 0, poc_type: 0, lsb_minus4: 0, t1: (false, 0, 0), cycle: [], cycle_count: None, ref_frames: 0, w_minus1: 0, h_minus1: 0, frame_mbs_only: false, mbaff: false, crop: None, vui: None }, PpsB { id: 0, sps_id: 0, cabac: false, bottom: false, groups_minus1: 0, map_type: 0, pic_size_minus1: 0, ref_idx: [0, 0], wp: false, wbi: 0, qp: [0, 0, 0], deblock: false, redundant: false, ext: None })
