@@ -4,69 +4,20 @@
 //! références prédits, images à long terme, tiles, extensions de plage, sous-couches, tranches
 //! P et B (listes modifiées, pondération, segments dépendants), SEI détaillées.
 //!
-//! `trace_headers` ouvre une unité par message SEI, titrée d'après sa charge (« User Data
-//! Unregistered », « Time Code »…) ; l'unité NAL porte l'en-tête de NAL et celui du 1er message,
-//! chaque sous-unité sa charge puis l'en-tête du message suivant (ou les bits de fin). Nos
-//! arbres SEI sont découpés de même aux groupes de charge avant la comparaison.
+//! Machinerie commune (titres, écarts admis, découpe des SEI) : `oracle/mod.rs`.
+
+mod oracle;
 
 use std::io::Read;
-use std::path::Path;
 
-use ma_bits::{BitWriter, TreeRecorder, UnitTree, escape, rbsp};
-use ma_h265::{Context, Unit};
-use ma_testkit::{
-    TraceGap, annexb_units, compare_trace, corpus_file, corpus_file_if_present, ffmpeg_es,
-    trace_headers,
-};
+use ma_bits::{BitWriter, escape};
+use ma_testkit::{TraceGap, corpus_file, corpus_file_if_present, ffmpeg_es};
+use oracle::{GAPS, check_stream};
 
 #[allow(clippy::wildcard_imports)]
 #[path = "../src/tests/build.rs"]
 mod build;
 use build::*;
-
-/// Titres `trace_headers` des unités comparées → groupe racine de nos arbres (ou de nos
-/// morceaux d'arbre SEI).
-const TITLES: &[(&str, &str)] = &[
-    ("Video Parameter Set", "nal_unit"),
-    ("Sequence Parameter Set", "nal_unit"),
-    ("Picture Parameter Set", "nal_unit"),
-    ("Access Unit Delimiter", "nal_unit"),
-    ("Slice Segment Header", "nal_unit"),
-    ("Prefix Supplemental Enhancement Information", "nal_unit"),
-    ("Suffix Supplemental Enhancement Information", "nal_unit"),
-    ("Buffering Period", "buffering_period"),
-    ("Picture Timing", "pic_timing"),
-    ("Registered User Data", "user_data_registered_itu_t_t35"),
-    ("User Data Unregistered", "user_data_unregistered"),
-    ("Recovery Point", "recovery_point"),
-    ("Time Code", "time_code"),
-];
-
-/// Groupes de charge SEI où commence une sous-unité de `trace_headers`.
-const PAYLOADS: [&str; 6] = [
-    "buffering_period",
-    "pic_timing",
-    "user_data_registered_itu_t_t35",
-    "user_data_unregistered",
-    "recovery_point",
-    "time_code",
-];
-
-/// Écarts admis sur le corpus, chacun avec sa raison.
-const GAPS: &[TraceGap<'static>] = &[
-    TraceGap {
-        unit: "*",
-        name: "general_reserved_zero_35bits",
-        reason: "FFmpeg lit le champ en deux morceaux de 24 et 11 bits du même nom ; la norme \
-                 (§7.3.3) en fait un seul élément u(35), gardé tel quel chez nous",
-    },
-    TraceGap {
-        unit: "User Data Unregistered",
-        name: "user_data_payload_byte*",
-        reason: "FFmpeg détaille chaque octet de user_data_payload_byte ; chez nous, une feuille \
-                 opaque (charge libre de l'encodeur)",
-    },
-];
 
 /// Écarts admis sur le flux synthétique (en plus de `GAPS`).
 const SYNTHETIC_GAPS: &[TraceGap<'static>] = &[
@@ -88,81 +39,6 @@ const SYNTHETIC_GAPS: &[TraceGap<'static>] = &[
                  matrix_coeffs, nom gardé chez nous",
     },
 ];
-
-/// Découpe l'arbre d'une SEI aux groupes de charge (voir l'en-tête du fichier).
-fn split_sei(tree: &UnitTree) -> Vec<UnitTree> {
-    let cuts: Vec<usize> = tree
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.value.is_none() && PAYLOADS.contains(&n.name))
-        .map(|(i, _)| i)
-        .collect();
-    let mut bounds = vec![0];
-    bounds.extend(&cuts);
-    bounds.push(tree.nodes.len());
-    bounds
-        .windows(2)
-        .map(|w| {
-            let mut part = tree.clone();
-            part.nodes = tree.nodes[w[0]..w[1]].to_vec();
-            part
-        })
-        .collect()
-}
-
-/// Compare toutes les unités lues de `es` (flux Annex B de `path`) à `trace_headers` : jeux de
-/// paramètres, AUD, segments de tranche, SEI ; rend les indices des écarts admis inutilisés.
-fn check_stream(name: &str, path: &Path, es: &[u8], gaps: &[TraceGap<'_>]) -> Vec<usize> {
-    let mut ctx = Context::new();
-    let mut ours = Vec::new();
-    let (mut sets, mut slices, mut sei_units) = (0, 0, 0);
-    for (_, unit) in annexb_units(es, true) {
-        let ty = unit.first().map_or(0, |b| (b >> 1) & 0x3F);
-        if !matches!(ty, 0..=9 | 16..=21 | 32..=35 | 39 | 40) {
-            continue;
-        }
-        let r = rbsp(unit);
-        let mut t = TreeRecorder::default();
-        let p = ctx.parse(&r.data, true, &mut t);
-        assert!(p.faults.is_empty(), "{name} : {:?}", p.faults);
-        let tree = UnitTree::from_parts(t, &p.faults, p.end, Some(&r), unit.len());
-        assert_eq!(tree.leaf_bits(), 8 * r.data.len() as u64, "{name}");
-        match p.unit {
-            // D10 : les SEI qui dépendent du SPS sont lues avec celui des tranches.
-            Unit::Sps { id } => {
-                ctx.set_sei_sps(Some(id));
-                sets += 1;
-            }
-            Unit::Slice(h) => {
-                assert_eq!(h.stage, ma_h265::Stage::Full, "{name}");
-                slices += 1;
-            }
-            Unit::Sei(_) => sei_units += 1,
-            Unit::Other | Unit::Unreadable => panic!("{name} : {:?}", p.unit),
-            _ => {}
-        }
-        if matches!(ty, 39 | 40) {
-            ours.extend(split_sei(&tree));
-        } else {
-            ours.push(tree);
-        }
-    }
-    assert!(sets > 0, "{name} : aucun SPS lu");
-    assert!(slices > 0, "{name} : aucune tranche lue");
-    let theirs: Vec<_> = trace_headers(path)
-        .into_iter()
-        .filter(|u| !u.extradata && TITLES.iter().any(|(t, _)| *t == u.title))
-        .collect();
-    let report = compare_trace(&ours, &theirs, TITLES, gaps);
-    assert!(
-        report.mismatches.is_empty(),
-        "{name} ({slices} tranches, {sei_units} SEI) : {} écarts, dont {:#?}",
-        report.mismatches.len(),
-        &report.mismatches[..report.mismatches.len().min(20)]
-    );
-    report.unused_gaps
-}
 
 /// Fichier temporaire propre au test, effacé à la fin.
 struct Temp(std::path::PathBuf);

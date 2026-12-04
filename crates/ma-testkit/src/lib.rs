@@ -3,6 +3,8 @@
 //! - [`read_frame_code`] : lecture du numéro d'image incrusté dans le corpus.
 //! - [`corpus_file`], [`manifest`], [`all`], [`require_vaapi`] : accès au corpus (attendus TR 101 290
 //!   des fichiers injectés : [`Expected`], écarts consignés : [`Gap`]) et garde des tests GPU.
+//! - [`public_streams`], [`public_file`] : corpus de conformité public ([`PublicStream`],
+//!   `corpus/public.toml`, téléchargé par `cargo xtask corpus fetch`).
 //! - [`check_catalog`] : cohérence des catalogues Fluent avec les messages déclarés.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
@@ -23,8 +25,8 @@ mod trace;
 
 pub use catalog::check_catalog;
 pub use corpus::{
-    CorpusEntry, Expected, Gap, all, corpus_dir, corpus_file, corpus_file_if_present, manifest,
-    require_vaapi,
+    CorpusEntry, Expected, Gap, PublicStream, all, corpus_dir, corpus_file, corpus_file_if_present,
+    manifest, public_file, public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};
