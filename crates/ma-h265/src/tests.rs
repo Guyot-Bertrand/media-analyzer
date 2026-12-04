@@ -2065,6 +2065,18 @@ proptest! {
         nal.extend(rest);
         let _ = ctx.parse(&nal, whole, &mut Fast);
         let _ = ctx.parse(&nal, whole, &mut TreeRecorder::default());
+        // PPS fautif gardé `core_ok` (41 et 33 images actives par défaut), pondéré : une
+        // tranche P ou B ne doit pas paniquer (décalages de masque).
+        let mut hostile = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&sps)]);
+        hostile.parse(&pps_bytes(&PpsB { ref_idx: [40, 32], ..pps.clone() }), true, &mut Fast);
+        for ty in [0x02, 0x00] {
+            let mut u = nal.clone();
+            u[0] = ty;
+            let _ = hostile.parse(&u, whole, &mut Fast);
+            let _ = hostile.parse(&u, whole, &mut TreeRecorder::default());
+        }
+        let slice = slice_bytes(&sps, &pps, &SliceB { rps_idx: 0, ..SliceB::trail(1) });
+        let _ = hostile.parse(&slice, true, &mut Fast);
         for ty in [0x40, 0x42, 0x44, 0x02, 0x26, 0x4E, 0x50] {
             let mut u = nal.clone();
             u[0] = ty;

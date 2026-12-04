@@ -64,6 +64,9 @@ fn message<R: Recorder>(
         st.recovery_seen |= ty == 6;
         payload(s, size, &rules::SEI_SIZE, |s| {
             let r = body(s, ty, size, vui, &mut st.info, first_recovery);
+            // H.264 n'a pas de données d'extension de charge (§D.1.1) : les bits d'alignement
+            // suivent toujours la charge détaillée. ma-h265 diffère à dessein
+            // (`reserved_payload_extension_data`, H.265 §7.3.5).
             if r.is_ok() && !s.bits.is_byte_aligned() {
                 s.flag("bit_equal_to_one")?;
                 while !s.bits.is_byte_aligned() {

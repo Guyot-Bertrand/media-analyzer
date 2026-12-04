@@ -108,7 +108,10 @@ fn body<R: Recorder>(
     }
     sps.log2_max_poc_lsb = sat8(lsb + 4);
     let dpb = sub_layer_ordering(s, &SPS_ORDERING, msl)?;
-    sps.max_dec_pic_buffering = sat8(dpb.saturating_add(1));
+    // sps_max_dec_pic_buffering_minus1 ≤ MaxDpbSize − 1 ≤ 15 (§7.4.3.2.1, §A.4.2) : aucune
+    // règle ne le contrôle (il ne commande pas la syntaxe du SPS) ; la valeur gardée est
+    // ramenée à 16 pour la borne de num_long_term_pics.
+    sps.max_dec_pic_buffering = sat8(dpb.min(15) + 1);
     coding_blocks(s, sps, [width_at, height_at])?;
     if s.flag("scaling_list_enabled_flag")? && s.flag("sps_scaling_list_data_present_flag")? {
         scaling_list_data(s)?;

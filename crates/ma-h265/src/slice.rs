@@ -196,7 +196,9 @@ fn header<R: Recorder>(
     }
     entry_points(s, sps, pps, h)?;
     if pps.slice_segment_header_extension_present {
-        // Chaque tour lit 8 bits : la boucle est bornée par les données.
+        // La norme borne la longueur à 256 (§7.4.7.1) ; aucune règle ne la contrôle (pas de
+        // conséquence sur la suite de la lecture) : chaque tour lit 8 bits, la boucle est
+        // bornée par les données.
         let n = s.ue("slice_segment_header_extension_length")?;
         for i in 0..n {
             s.at(&[i])
@@ -305,6 +307,11 @@ fn rest<R: Recorder>(
                 }
                 *count = n + 1;
             }
+        }
+        // Valeurs par défaut d'un PPS fautif (syn-hevc-pps-ref-idx, signalé sans arrêt : le PPS
+        // reste `core_ok`) : au-delà de 15 images actives, arrêt ici, comme pour une surcharge.
+        if let Some(&n) = active[..lists].iter().find(|&&n| n > 15) {
+            return s.stop(&rules::SLICE_REF_IDX, i64::from(n) - 1);
         }
         if pps.lists_modification_present && total > 1 {
             let bits = ceil_log2(u64::from(total));
@@ -444,27 +451,30 @@ fn weights<R: Recorder>(
         }
     }
     for (names, &count) in LISTS.iter().zip(active) {
-        // Au plus 15 images actives (num_ref_idx_lX_active_minus1 ≤ 14, contrôlé).
-        let mut luma_on = 0u16;
-        let mut chroma_on = 0u16;
+        // `rest` borne `count` à 15 (num_ref_idx_lX_active_minus1 ≤ 14) ; les tableaux de 16
+        // drapeaux, lus par `get`, ne débordent pas même au-delà.
+        let mut luma_on = [false; 16];
+        let mut chroma_on = [false; 16];
         for i in 0..count {
-            if s.at(&[i]).flag(names.luma_flag)? {
-                luma_on |= 1 << i;
+            let on = s.at(&[i]).flag(names.luma_flag)?;
+            if let Some(f) = luma_on.get_mut(i as usize) {
+                *f = on;
             }
         }
         if chroma_array_type != 0 {
             for i in 0..count {
-                if s.at(&[i]).flag(names.chroma_flag)? {
-                    chroma_on |= 1 << i;
+                let on = s.at(&[i]).flag(names.chroma_flag)?;
+                if let Some(f) = chroma_on.get_mut(i as usize) {
+                    *f = on;
                 }
             }
         }
         for i in 0..count {
-            if luma_on >> i & 1 == 1 {
+            if luma_on.get(i as usize) == Some(&true) {
                 s.at(&[i]).se(names.luma_weight)?;
                 s.at(&[i]).se(names.luma_offset)?;
             }
-            if chroma_on >> i & 1 == 1 {
+            if chroma_on.get(i as usize) == Some(&true) {
                 for j in 0..2 {
                     s.at(&[i, j]).se(names.chroma_weight)?;
                     s.at(&[i, j]).se(names.chroma_offset)?;
