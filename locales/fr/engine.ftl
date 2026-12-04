@@ -86,5 +86,6 @@ syn-not-interpretable = Tranche non interprétable : jeu de paramètres { $value
 # Syntaxe vidéo : interprétations communes (ma-bits)
 syn-level = { $major }.{ $minor }
 syn-ratio = { $num }:{ $den }
+syn-rate = { $num }/{ $den }
 syn-reserved = réservé
 syn-unspecified = non spécifié
