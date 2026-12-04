@@ -66,13 +66,10 @@ impl<'a> BitReader<'a> {
             // Les octets existent : bits_left a été vérifié.
             let byte = self.data[(self.pos / 8) as usize];
             let used = (self.pos % 8) as u32;
+            // Au plus 8 bits par tour (un octet) : le décalage de `value` ne déborde jamais.
             let take = (8 - used).min(left);
             let bits = (u64::from(byte) >> (8 - used - take)) & ((1u64 << take) - 1);
-            value = if take == 64 {
-                bits
-            } else {
-                (value << take) | bits
-            };
+            value = (value << take) | bits;
             self.pos += u64::from(take);
             left -= take;
         }

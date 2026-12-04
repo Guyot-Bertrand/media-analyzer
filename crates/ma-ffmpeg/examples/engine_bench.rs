@@ -279,7 +279,7 @@ fn path_name(p: ConvertPath) -> &'static str {
         ConvertPath::Unknown => "inconnu",
         ConvertPath::Software => "logiciel",
         ConvertPath::VaapiVpp => "VPP",
-        ConvertPath::VaapiVppRefused => "VPP refusée (projection)",
+        ConvertPath::VaapiVppRefused => "VPP refusée (projection ou transfert, puis CPU)",
         ConvertPath::VaapiMapped => "projection (sans VPP)",
         ConvertPath::VaapiTransfer => "transfert",
     }

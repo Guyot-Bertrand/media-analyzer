@@ -83,14 +83,16 @@ pub fn vainfo_has_vpp(vainfo: &str) -> bool {
     vainfo.contains("VAEntrypointVideoProc")
 }
 
-/// Sépare les crates sous le seuil en échecs et en avertissements : sans GPU complet (VA-API et
-/// VPP), la couverture de `ma-ffmpeg` n'est pas bloquante.
+/// Sépare les crates sous le seuil en échecs et en avertissements : sans GPU complet
+/// (`vaapi_vpp` faux : pas de VA-API avec VPP), la couverture de `ma-ffmpeg` n'est pas
+/// bloquante. Rend les crates en échec, et vrai si `ma-ffmpeg` n'a donné qu'un avertissement.
 pub fn split_gpu_exempt(
     below: Vec<(String, Option<f64>)>,
-    gpu: bool,
+    vaapi_vpp: bool,
 ) -> (Vec<(String, Option<f64>)>, bool) {
-    let (warned, failing): (Vec<_>, Vec<_>) =
-        below.into_iter().partition(|(n, _)| !gpu && n == GPU_CRATE);
+    let (warned, failing): (Vec<_>, Vec<_>) = below
+        .into_iter()
+        .partition(|(n, _)| !vaapi_vpp && n == GPU_CRATE);
     (failing, !warned.is_empty())
 }
 

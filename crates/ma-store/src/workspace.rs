@@ -98,7 +98,9 @@ fn fallback_dir() -> PathBuf {
 pub struct CleanupReport {
     /// Fichiers supprimés (bases et verrous d'instances mortes, bases orphelines).
     pub removed: Vec<PathBuf>,
-    /// Instances vivantes rencontrées (leurs fichiers sont conservés).
+    /// Verrous d'autres instances (`.lock` du dossier lu) trouvés tenus, une fois par instance :
+    /// leurs fichiers sont conservés. Une base dont le verrou n'apparaît qu'après la lecture du
+    /// dossier est conservée aussi si ce verrou est tenu, sans être comptée ici.
     pub kept_live: usize,
     /// Suppressions ou verrous en échec (jamais avalés) : ces fichiers seront retentés au
     /// prochain démarrage.
@@ -118,7 +120,11 @@ pub struct Workspace {
     dir: PathBuf,
     instance: String,
     lock_path: PathBuf,
-    /// Tient le verrou ; fermé avec le processus.
+    /// Tient le verrou (`flock`) tant que l'espace existe : jamais lu, seulement gardé ouvert.
+    #[allow(
+        dead_code,
+        reason = "le descripteur ouvert est le verrou : le garder suffit, il n'est jamais lu"
+    )]
     lock: File,
     next_db: AtomicU32,
     /// Messages produits à l'ouverture (ex. `store-workdir-remote`).
@@ -853,7 +859,6 @@ impl Workspace {
     /// Supprime le fichier de verrou (le verrou reste tenu jusqu'à la fermeture du processus).
     /// Idempotent.
     fn remove_lock_file(&self) {
-        let _ = &self.lock;
         let _ = ignore_not_found(fs::remove_file(&self.lock_path));
     }
 }

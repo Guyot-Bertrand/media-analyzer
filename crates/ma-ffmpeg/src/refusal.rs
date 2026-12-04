@@ -3,6 +3,10 @@
 //! Un viewport n'est refusé qu'après [`FAILURES_TO_REFUSE`] échecs consécutifs de la VPP ; il est
 //! réessayé après [`RETRY_AFTER`] conversions. Un succès efface ses échecs. Le mémo garde au plus
 //! [`MAX_ENTRIES`] viewports.
+//!
+//! Un viewport réessayé garde ses échecs : un seul nouvel échec (le 3e consécutif) le refuse de
+//! nouveau aussitôt, pour [`RETRY_AFTER`] conversions ; il faut un succès, ou son éviction du
+//! mémo, pour qu'il faille de nouveau deux échecs.
 
 use ma_decode::Viewport;
 

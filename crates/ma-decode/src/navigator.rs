@@ -732,13 +732,9 @@ impl Navigator {
             .saturating_add(self.decoder.latency())
     }
 
-    /// AU `decode_idx` corrompue : événement [`DecodeEvent::CorruptAu`], puis le décodage
-    /// continue.
-    ///
-    /// Une erreur rendue par `receive` est différée : elle porte sur une AU déjà envoyée, au plus
-    /// `latency` AU plus tôt avec les threads d'images, sans que le décodeur dise laquelle. On
-    /// l'impute à la dernière AU envoyée (la plus plausible : c'est celle dont l'envoi a déclenché
-    /// le décodage en échec quand la latence est nulle), ou au RAP de départ si rien n'a été envoyé.
+    /// AU `decode_idx` corrompue : événement [`DecodeEvent::CorruptAu`] et erreur notée dans la
+    /// session (rendue si l'image de cette AU est demandée et ne sort pas du décodeur ; si elle
+    /// sort, elle est rendue avec son drapeau `corrupt`, sans erreur), puis le décodage continue.
     fn record_corrupt(&mut self, s: &mut Session, decode_idx: u32, e: DecodeError) {
         self.events.push(DecodeEvent::CorruptAu {
             decode_idx,
@@ -812,7 +808,11 @@ impl Navigator {
                         receive_errors = 0;
                         r
                     }
-                    // Erreur différée (threads d'images) : tolérée comme celle de `send`.
+                    // Erreur différée (threads d'images) : tolérée comme celle de `send`. Elle porte
+                    // sur une AU déjà envoyée, au plus `latency` AU plus tôt, sans que le décodeur
+                    // dise laquelle. On l'impute à la dernière AU envoyée (la plus plausible : celle
+                    // dont l'envoi a déclenché le décodage en échec quand la latence est nulle), ou
+                    // au RAP de départ si rien n'a été envoyé.
                     Err(e)
                         if e.kind == DecodeErrorKind::InvalidData
                             && receive_errors < MAX_RECEIVE_ERRORS =>
@@ -2027,8 +2027,11 @@ mod tests {
         // et l'image 8 reste dans le décodeur. L'image 12 exige l'AU 9, jamais envoyée : la session
         // vidée n'est pas réutilisable, la demande repart de l'IDR 9.
         let src = hierarchical(3);
+        // Décodeur vidé qui réclame encore des données (`NeedInput` au lieu de `Drained`) : sans
+        // garde, le navigateur lui enverrait une AU après `send_eof`.
         let factory = FakeFactory {
             latency: 0,
+            need_input_after_eof: true,
             ..FakeFactory::new(&src)
         };
         let cfg = NavConfig {
@@ -2043,10 +2046,44 @@ mod tests {
         )
         .unwrap();
         get(&mut nav, 7);
+        let mode = nav.mode();
+        assert_eq!(nav.take_events(), []);
         get(&mut nav, 12);
         for p in 13..src.len() {
             get(&mut nav, p);
         }
+        // Une AU envoyée après `send_eof` ferait échouer le faux décodeur (erreur interne) : le
+        // navigateur changerait alors de décodeur en le signalant. Deux gardes redondantes
+        // l'empêchent (session vidée non reprise par `attempt`, aucun envoi après `send_eof` dans
+        // `run`) : le test échoue si les deux sont retirées, pas forcément si une seule l'est.
+        assert_eq!(nav.take_events(), []);
+        assert_eq!(nav.mode(), mode);
+    }
+
+    /// Image jetée sans erreur par le décodeur pendant un décodage poursuivi : un seul nouvel
+    /// essai, depuis le RAP (branche « poursuivi, absente »), puis `InvalidData` ; la suite reste
+    /// lisible.
+    #[test]
+    fn frame_silently_dropped_is_retried_once_from_the_rap() {
+        let src = FakeSource::closed_gops(1, 24, 0);
+        let mut nav = nav_with(FakeFactory {
+            silent_drop: HashSet::from([10]),
+            ..FakeFactory::new(&src)
+        });
+        for p in 5..10 {
+            get(&mut nav, p);
+        }
+        let sent = nav.stats().aus_sent;
+        let err = nav.frame(10, small(), &never).unwrap_err();
+        assert!(
+            matches!(&err, FrameError::Decoder(e)
+                if e.kind == DecodeErrorKind::InvalidData && e.detail.contains("absente")),
+            "{err:?}"
+        );
+        // Décodage poursuivi (AU 10 et suivantes), puis nouvel essai depuis l'IDR 0.
+        assert!(nav.stats().aus_sent - sent > 11, "{:?}", nav.stats());
+        assert_eq!(nav.take_events(), []);
+        get(&mut nav, 11);
     }
 
     #[test]

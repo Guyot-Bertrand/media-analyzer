@@ -483,11 +483,17 @@ fn read_au_returns_start_coded_units() {
         for (d, a) in (0..src.len()).zip(&aus) {
             let e = src.entry(d).unwrap();
             assert_eq!(a.meta.picture, e.picture, "{name} AU {d}");
-            assert_eq!(
-                a.meta.rap != RapClass::None,
-                e.rap != RapKind::None,
-                "{name} AU {d}"
-            );
+            // Même nature de RAP (ces fichiers n'ont pas de point de reprise H.264, dont la
+            // portée est calculée par l'index).
+            let want = match a.meta.rap {
+                RapClass::None => RapKind::None,
+                RapClass::Idr => RapKind::Idr,
+                RapClass::Cra => RapKind::Cra,
+                RapClass::Bla => RapKind::Bla,
+                RapClass::Intra { closed_gop, .. } => RapKind::Intra { closed_gop },
+                RapClass::Recovery { .. } => panic!("{name} AU {d} : point de reprise inattendu"),
+            };
+            assert_eq!(e.rap, want, "{name} AU {d}");
         }
     }
 }

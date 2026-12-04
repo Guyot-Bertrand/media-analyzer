@@ -1927,9 +1927,10 @@ impl Track {
         // Trou après le 1er octet et au plus à la fin : la fin de l'AU (dernier paquet d'un
         // PES perdu, PES sauté) compte ; un trou juste avant son début, non.
         let damaged = self.gaps.iter().any(|&g| g > b.start && g <= b.end);
-        // Le PES de l'AU est celui de la fin de son code de début (`b.start + 2`) : l'octet nul
-        // qui précède `00 00 01` (`zero_byte`, ou zéro de fin de l'image précédente en MPEG-2)
-        // peut être le dernier octet du PES précédent.
+        // Le PES de l'AU est celui qui porte l'octet `b.start + 2` (le `01` d'un code de début de
+        // 3 octets, le dernier `00` avant le `01` d'un code de 4 octets) : le `zero_byte` d'un
+        // code de 4 octets (H.264, HEVC) peut être le dernier octet du PES précédent. En MPEG-2, l'AU commence à
+        // `00 00 01` (ma-es laisse les zéros qui précèdent à l'image précédente).
         let mark = (b.start + 2).min(b.end - 1);
         let owner = self.chunk_at(mark).map_or(first.pes, |c| c.pes);
         let front = self.pes.front().map_or(0, |p| p.id);
@@ -4690,5 +4691,57 @@ mod tests {
         let src = crate::TsAuSource::open(&path).unwrap();
         assert_eq!(src.pid(), 0x100);
         assert!(src.index().progress().complete);
+    }
+
+    /// Un programme dont la PMT déclare deux vidéos MPEG-2, 0x200 puis 0x100 ; `with_200` : 0x200
+    /// a des images (après celles de 0x100 dans le fichier), sinon elle n'en a aucune.
+    fn two_videos_200_first(with_200: bool) -> Vec<u8> {
+        let mut ts = Ts::default();
+        ts.psi(0, &pat(1, 0, &[(1, PMT_PID)]));
+        ts.psi(
+            PMT_PID,
+            &pmt(1, 0, 0x100, &[], &[(0x02, 0x200, &[]), (0x02, 0x100, &[])]),
+        );
+        let pids: &[u16] = if with_200 { &[0x100, 0x200] } else { &[0x100] };
+        for &pid in pids {
+            for i in 0..24u64 {
+                ts.pes(
+                    pid,
+                    3600 * (i + 1),
+                    &au(if i % 12 == 0 { 1 } else { 2 }, 3),
+                    184,
+                );
+            }
+        }
+        ts.bytes()
+    }
+
+    /// STRUCT.TREE.06 : la 1re vidéo dans l'ordre de la PMT, pas le plus petit PID ni la 1re
+    /// publiée (les images de 0x100 précèdent celles de 0x200 dans le fichier).
+    #[test]
+    fn open_follows_the_pmt_order_not_the_pid_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pmt_200_first.ts");
+        std::fs::write(&path, two_videos_200_first(true)).unwrap();
+        let src = crate::TsAuSource::open(&path).unwrap();
+        assert_eq!(src.pid(), 0x200);
+        let (src, handle) = crate::TsAuSource::open_progressive(&path).unwrap();
+        assert_eq!(src.pid(), 0x200);
+        drop(handle);
+    }
+
+    /// `open_progressive` (`TsFile::wait_first_frame`) : la 1re vidéo de la PMT n'a aucune image ;
+    /// à la fin de l'indexation, la 1re qui en a est choisie.
+    #[test]
+    fn progressive_open_skips_a_first_video_without_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pmt_200_empty.ts");
+        std::fs::write(&path, two_videos_200_first(false)).unwrap();
+        let (src, handle) = crate::TsAuSource::open_progressive(&path).unwrap();
+        assert_eq!(src.pid(), 0x100);
+        assert!(src.index().progress().complete);
+        assert_eq!(src.index().videos().first().map(|v| v.0), Some(0x200));
+        drop(handle);
+        assert_eq!(crate::TsAuSource::open(&path).unwrap().pid(), 0x100);
     }
 }
