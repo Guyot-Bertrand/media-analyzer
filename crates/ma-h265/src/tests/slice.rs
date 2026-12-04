@@ -782,6 +782,47 @@ fn rule_slice_ref_idx() {
 }
 
 #[test]
+fn rule_slice_ref_idx_from_hostile_pps_defaults() {
+    // PPS fautif (syn-hevc-pps-ref-idx) gardé `core_ok` : 41 images actives par défaut. Une
+    // tranche P pondérée sans surcharge s'arrête avant pred_weight_table, sans panique.
+    let sps = hd();
+    let pps = PpsB {
+        ref_idx: [40, 0],
+        wp: true,
+        ..PpsB::basic()
+    };
+    let ctx = ctx_of(&sps, &pps);
+    assert!(ctx.pps(0).unwrap().core_ok);
+    let nal = slice_bytes(&sps, &pps, &SliceB::trail(1));
+    let (_, nodes, _) = check_rule(
+        &ctx,
+        &nal,
+        &rules::SLICE_REF_IDX,
+        40,
+        "num_ref_idx_active_override_flag",
+        false,
+    );
+    assert!(!groups(&nodes).contains(&"pred_weight_table"));
+    // B : la liste L1 par défaut fautive compte aussi ; une tranche P ne regarde que L0.
+    let pps = PpsB {
+        ref_idx: [0, 20],
+        wbp: true,
+        ..PpsB::basic()
+    };
+    let ctx = ctx_of(&sps, &pps);
+    let nal = slice_bytes(&sps, &pps, &SliceB::trail(0));
+    check_rule(
+        &ctx,
+        &nal,
+        &rules::SLICE_REF_IDX,
+        20,
+        "num_ref_idx_active_override_flag",
+        false,
+    );
+    read_clean(&sps, &pps, &SliceB::trail(1));
+}
+
+#[test]
 fn rule_slice_lt_count() {
     let mut sps = hd();
     sps.lt = Some(vec![(3, true), (7, false)]);
@@ -790,6 +831,12 @@ fn rule_slice_lt_count() {
     let pps = PpsB::basic();
     let ctx = ctx_of(&sps, &pps);
     assert_eq!(ctx.sps(0).unwrap().max_dec_pic_buffering, 7);
+    // Au-delà de MaxDpbSize − 1 = 15 : ramené à 16.
+    let big = SpsB {
+        ordering: vec![[40, 2, 5]],
+        ..hd()
+    };
+    assert_eq!(ctx_of(&big, &pps).sps(0).unwrap().max_dec_pic_buffering, 16);
     // num_long_term_sps = 3 > num_long_term_ref_pics_sps = 2.
     let b = SliceB {
         lt_counts: Some((3, 0)),

@@ -69,6 +69,10 @@ fn message<R: Recorder>(s: &mut Syntax<'_, '_, R>, st: &mut State<'_>) -> Result
         st.info.messages = st.info.messages.saturating_add(1);
         payload(s, size, &rules::SEI_SIZE, |s| {
             let r = body(s, ty, size, st);
+            // Différent de ma-h264 à dessein : en HEVC, une charge peut porter des données
+            // d'extension (`reserved_payload_extension_data`) avant les bits d'alignement ;
+            // s'il reste plus qu'un alignement, tout le reste est opaque. H.264 n'a pas
+            // d'extension de charge (§D.1.1) : les bits d'alignement suivent toujours la charge.
             let tail = s.bits.bits_left();
             if r.is_ok() && !s.bits.is_byte_aligned() && tail < 8 {
                 s.flag("payload_bit_equal_to_one")?;
