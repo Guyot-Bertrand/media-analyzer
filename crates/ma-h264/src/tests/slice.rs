@@ -86,6 +86,18 @@ pub(super) fn slice(slice_type: u32) -> SliceB {
     }
 }
 
+/// Tranche qui cite `pps`, listes modifiées bornées au nombre d'images actives.
+pub(super) fn fit(mut b: SliceB, pps: &PpsB) -> SliceB {
+    b.pps_id = pps.id;
+    for (l, ops) in b.rplm.iter_mut().enumerate() {
+        let active = b.refs.map_or(pps.ref_idx[l], |r| r[l]) + 1;
+        if let Some(ops) = ops {
+            ops.truncate(active as usize);
+        }
+    }
+    b
+}
+
 fn idr() -> SliceB {
     SliceB {
         nal_type: 5,
@@ -990,6 +1002,63 @@ fn rule_slice_rplm() {
         "modification_of_pic_nums_idc",
         false,
     );
+}
+
+#[test]
+fn rplm_is_capped_at_the_active_reference_count() {
+    // Une image de référence active : au plus une opération, puis 3.
+    let ctx = ctx_of(&high(), &cavlc());
+    let ok = slice_bytes(
+        &high(),
+        &cavlc(),
+        &SliceB {
+            rplm: [Some(vec![(0, 1)]), None],
+            ..slice(0)
+        },
+    );
+    assert!(both(&ctx, &ok, true).0.faults.is_empty());
+    let bad = slice_bytes(
+        &high(),
+        &cavlc(),
+        &SliceB {
+            rplm: [Some(vec![(0, 1), (1, 2)]), None],
+            ..slice(0)
+        },
+    );
+    let (_, nodes, _) = check_rule(
+        &ctx,
+        &bad,
+        &rules::SLICE_RPLM,
+        1,
+        "modification_of_pic_nums_idc",
+        false,
+    );
+    assert_eq!(names(&nodes, "modification_of_pic_nums_idc"), 2);
+}
+
+#[test]
+fn mmco_is_capped_at_66_operations() {
+    let ctx = ctx_of(&high(), &cavlc());
+    let ops = |n| {
+        slice_bytes(
+            &high(),
+            &cavlc(),
+            &SliceB {
+                mmco: Some(vec![(1, vec![0]); n]),
+                ..slice(0)
+            },
+        )
+    };
+    assert!(both(&ctx, &ops(65), true).0.faults.is_empty());
+    let (_, nodes, _) = check_rule(
+        &ctx,
+        &ops(66),
+        &rules::SLICE_MMCO,
+        1,
+        "memory_management_control_operation",
+        false,
+    );
+    assert_eq!(names(&nodes, "memory_management_control_operation"), 66);
 }
 
 #[test]

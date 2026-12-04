@@ -284,8 +284,8 @@ fn sei_pic_timing_timecode_needs_the_sps_hint() {
 
 #[test]
 fn sei_pic_timing_without_hrd_and_with_several_clocks() {
-    // VUI sans HRD : pas de délais ; pic_struct 5 (haut, bas, haut) : trois horodatages, seul
-    // le 2e présent ; drapeau « images sautées ».
+    // VUI sans HRD : pas de délais, time_offset_length déduit à 24 (§E.2.2) ; pic_struct 5
+    // (haut, bas, haut) : trois horodatages, le 2e (« images sautées ») et le 3e présents.
     let sps = SpsB {
         vui: Some(VuiB {
             pic_struct: true,
@@ -307,7 +307,19 @@ fn sei_pic_timing_without_hrd_and_with_several_clocks() {
     w.u(1, 1);
     w.u(6, 59);
     w.u(1, 0);
+    w.u(24, 0x12_3456);
+    w.u(1, 1);
+    w.u(2, 0);
     w.u(1, 0);
+    w.u(5, 0);
+    w.u(1, 1);
+    w.u(1, 0);
+    w.u(1, 0);
+    w.u(8, 1);
+    w.u(6, 2);
+    w.u(6, 3);
+    w.u(5, 4);
+    w.u(24, 0xFF_FFFF);
     let mut ctx = with(&[sps_bytes(&sps)]);
     ctx.set_sei_sps(Some(0));
     let (p, nodes) = read(&ctx, &sei_nal(&[(1, w.finish())]));
@@ -324,7 +336,15 @@ fn sei_pic_timing_without_hrd_and_with_several_clocks() {
     );
     assert_eq!(names(&nodes, "cpb_removal_delay"), 0);
     assert_eq!(names(&nodes, "clock_timestamp_flag"), 3);
-    assert_eq!(names(&nodes, "time_offset"), 0);
+    let offsets: Vec<_> = nodes
+        .iter()
+        .filter(|n| n.name == "time_offset")
+        .map(|n| (n.bit_len, n.value))
+        .collect();
+    assert_eq!(
+        offsets,
+        [(24, Some(Value::S(0x12_3456))), (24, Some(Value::S(-1)))]
+    );
 }
 
 #[test]

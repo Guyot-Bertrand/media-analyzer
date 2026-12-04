@@ -136,6 +136,8 @@ fn hrd(vui: &Vui) -> Option<&Hrd> {
     vui.nal_hrd.as_ref().or(vui.vcl_hrd.as_ref())
 }
 
+/// Lu avec le VUI du SPS désigné par `Context::set_sei_sps` (D10 : celui de la 1re tranche de
+/// l'image), et non avec le SPS de son propre `seq_parameter_set_id`.
 fn buffering_period<R: Recorder>(s: &mut Syntax<'_, '_, R>, vui: &Vui) -> Result<(), BitError> {
     s.ue("seq_parameter_set_id")?;
     for h in [&vui.nal_hrd, &vui.vcl_hrd].into_iter().flatten() {
@@ -171,7 +173,8 @@ fn pic_timing<R: Recorder>(
     let mut first = None;
     if vui.pic_struct_present {
         let ps = s.u("pic_struct", 4)?;
-        let offset_len = hrd.map_or(0, |h| u32::from(h.time_offset_length));
+        // Sans HRD, time_offset_length est déduit égal à 24 (§E.2.2, comme FFmpeg).
+        let offset_len = hrd.map_or(24, |h| u32::from(h.time_offset_length));
         for i in 0..clock_count(ps) {
             if s.at(&[i]).flag("clock_timestamp_flag")? {
                 let tc = clock_timestamp(s, offset_len)?;

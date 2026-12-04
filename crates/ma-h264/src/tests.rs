@@ -1707,7 +1707,7 @@ proptest! {
         let mut ctx = Context::new();
         check_whole_tree(&mut ctx, &sps_bytes(&s));
         check_whole_tree(&mut ctx, &pps_bytes(&p));
-        let b = slice::SliceB { pps_id: p.id, ..b };
+        let b = slice::fit(b, &p);
         check_whole_tree(&mut ctx, &slice::slice_bytes(&s, &p, &b));
     }
 
@@ -1729,7 +1729,7 @@ proptest! {
             sps_bytes(&s),
             pps_bytes(&p),
             unit(0x09, &[1], 3),
-            slice::slice_bytes(&s, &p, &slice::SliceB { pps_id: p.id, ..b }),
+            slice::slice_bytes(&s, &p, &slice::fit(b, &p)),
             sei,
         ];
         mutate(&mut units, &flips, cut);
