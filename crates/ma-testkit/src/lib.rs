@@ -8,6 +8,9 @@
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
 //!   [`tsduck_pcrverify`], [`tsduck_pcrextract`], [`tsduck_pid_stats`]…).
 //!
+//! - [`trace_headers`], [`parse_trace`], [`annexb_units`], [`compare_trace`] : oracle `trace_headers`
+//!   de `FFmpeg` et comparaison avec les arbres de `ma-bits`.
+//!
 //! La source d'AU sur TS est celle du moteur, dans `ma-ts` ; la source de test « 1 PES = 1 AU »
 //! de M1 est retirée.
 
@@ -16,6 +19,7 @@ mod corpus;
 mod corrupt;
 mod frame_code;
 mod oracle;
+mod trace;
 
 pub use catalog::check_catalog;
 pub use corpus::{
@@ -29,4 +33,8 @@ pub use oracle::{
     ffprobe_frames, ffprobe_packets, ffprobe_stream_packets, private_corpus, tsduck_analyze,
     tsduck_continuity, tsduck_pcrextract, tsduck_pcrverify, tsduck_pid_mean_rates,
     tsduck_pid_stats,
+};
+pub use trace::{
+    TraceField, TraceGap, TraceReport, TraceUnit, annexb_units, compare_trace, parse_trace,
+    trace_headers,
 };

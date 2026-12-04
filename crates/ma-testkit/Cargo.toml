@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ma-bits = { path = "../ma-bits" }
 ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
 ma-es = { path = "../ma-es" }
