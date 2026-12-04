@@ -1,0 +1,20 @@
+[package]
+name = "ma-mpeg2v"
+description = "Syntaxe vidéo MPEG-2 (ISO/CEI 13818-2 | Rec. UIT-T H.262) et MPEG-1 : séquence, extensions, GOP, image, tranche, données utilisateur, contrôles par champ et arbre syntaxique"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-bits = { path = "../ma-bits" }
+ma-core = { path = "../ma-core" }
+
+[dev-dependencies]
+ma-bits = { path = "../ma-bits", features = ["writer"] }
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
+proptest = "1"

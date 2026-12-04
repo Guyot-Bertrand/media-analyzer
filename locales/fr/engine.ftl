@@ -158,3 +158,25 @@ syn-hevc-slice-merge-cand = Segment de tranche : five_minus_max_num_merge_cand {
 syn-hevc-slice-qp = Segment de tranche : QP de tranche { $value } hors plage ({ $clause }).
 syn-hevc-slice-entry-points = Segment de tranche : nombre ou taille des points d'entrée { $value } hors plage ({ $clause }).
 syn-hevc-sei-size = SEI : taille de charge { $value } au-delà de la fin de l'unité ({ $clause }).
+
+# Syntaxe vidéo : règles MPEG-2 (ma-mpeg2v)
+syn-mpeg2-marker-bit = marker_bit vaut { $value } au lieu de 1 ({ $clause }).
+syn-mpeg2-seq-size = En-tête de séquence : dimension d'image { $value } nulle ({ $clause }).
+syn-mpeg2-aspect-ratio = En-tête de séquence : aspect_ratio_information { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-frame-rate = En-tête de séquence : frame_rate_code { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-profile-level = Extension de séquence : profil ou niveau réservé dans profile_and_level_indication { $value } ({ $clause }).
+syn-mpeg2-chroma-format = Extension de séquence : chroma_format { $value } réservé ({ $clause }).
+syn-mpeg2-extension-id = Extension : extension_start_code_identifier { $value } réservé ({ $clause }).
+syn-mpeg2-extension-place = Extension { $value } reçue à une place où la norme ne l'admet pas ({ $clause }).
+syn-mpeg2-picture-type = En-tête d'image : picture_coding_type { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-f-code = Extension de codage d'image : f_code { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-picture-structure = Extension de codage d'image : picture_structure { $value } réservé ({ $clause }).
+syn-mpeg2-quantiser-scale = Tranche : quantiser_scale_code { $value } interdit ({ $clause }).
+syn-mpeg2-slice-position = Tranche : position verticale { $value } au-delà de la hauteur de l'image en macroblocs ({ $clause }).
+syn-mpeg2-time-code = GOP : time_code hors plage (valeur { $value }, { $clause }).
+syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans sequence_end_code entre les deux (nouvelle valeur { $value }, { $clause }).
+
+# Syntaxe vidéo : interprétations MPEG-2 (ma-mpeg2v)
+syn-mpeg2-top-field = champ du haut
+syn-mpeg2-bottom-field = champ du bas
+syn-mpeg2-frame-picture = image entière

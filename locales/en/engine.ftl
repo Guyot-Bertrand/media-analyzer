@@ -158,3 +158,25 @@ syn-hevc-slice-merge-cand = Slice segment: five_minus_max_num_merge_cand { $valu
 syn-hevc-slice-qp = Slice segment: slice QP { $value } out of range ({ $clause }).
 syn-hevc-slice-entry-points = Slice segment: entry point count or size { $value } out of range ({ $clause }).
 syn-hevc-sei-size = SEI: payload size { $value } beyond the end of the unit ({ $clause }).
+
+# Video syntax: MPEG-2 rules (ma-mpeg2v)
+syn-mpeg2-marker-bit = marker_bit is { $value } instead of 1 ({ $clause }).
+syn-mpeg2-seq-size = Sequence header: picture dimension { $value } is zero ({ $clause }).
+syn-mpeg2-aspect-ratio = Sequence header: aspect_ratio_information { $value } is forbidden or reserved ({ $clause }).
+syn-mpeg2-frame-rate = Sequence header: frame_rate_code { $value } is forbidden or reserved ({ $clause }).
+syn-mpeg2-profile-level = Sequence extension: reserved profile or level in profile_and_level_indication { $value } ({ $clause }).
+syn-mpeg2-chroma-format = Sequence extension: chroma_format { $value } is reserved ({ $clause }).
+syn-mpeg2-extension-id = Extension: extension_start_code_identifier { $value } is reserved ({ $clause }).
+syn-mpeg2-extension-place = Extension { $value } received where the standard does not allow it ({ $clause }).
+syn-mpeg2-picture-type = Picture header: picture_coding_type { $value } is forbidden or reserved ({ $clause }).
+syn-mpeg2-f-code = Picture coding extension: f_code { $value } is forbidden or reserved ({ $clause }).
+syn-mpeg2-picture-structure = Picture coding extension: picture_structure { $value } is reserved ({ $clause }).
+syn-mpeg2-quantiser-scale = Slice: quantiser_scale_code { $value } is forbidden ({ $clause }).
+syn-mpeg2-slice-position = Slice: vertical position { $value } beyond the picture height in macroblocks ({ $clause }).
+syn-mpeg2-time-code = GOP: time_code out of range (value { $value }, { $clause }).
+syn-mpeg2-seq-changed = Sequence header differs from the previous one without a sequence_end_code in between (new value { $value }, { $clause }).
+
+# Video syntax: MPEG-2 interpretations (ma-mpeg2v)
+syn-mpeg2-top-field = top field
+syn-mpeg2-bottom-field = bottom field
+syn-mpeg2-frame-picture = frame picture
