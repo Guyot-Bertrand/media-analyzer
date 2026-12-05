@@ -14,26 +14,6 @@ pub fn nal_unit_name(nal_unit_type: u8) -> Option<&'static str> {
     }
 }
 
-/// Format de chrominance de `chroma_format_idc` (table 6-1) ; 4:2:0 au-delà de 3 (valeur
-/// fautive, signalée à la lecture du SPS).
-pub(crate) fn chroma(idc: u8) -> Chroma {
-    match idc {
-        0 => Chroma::Monochrome,
-        2 => Chroma::C422,
-        3 => Chroma::C444,
-        _ => Chroma::C420,
-    }
-}
-
-/// Rapport d'affichage : SAR × largeur / hauteur, réduit.
-pub(crate) fn dar(sar: Option<Ratio>, width: u32, height: u32) -> Option<Ratio> {
-    let sar = sar?;
-    Ratio::reduced(
-        u64::from(sar.num) * u64::from(width),
-        u64::from(sar.den) * u64::from(height),
-    )
-}
-
 /// Données de séquence du SPS (§7.4.2.1.1, §E.2.1) : taille rognée (équations 7-19 à 7-22 pour
 /// les unités de rognage), fréquence d'images `time_scale / (2 × num_units_in_tick)`, SAR du
 /// VUI, DAR déduit.
@@ -93,8 +73,8 @@ pub fn seq_info(sps: &Sps) -> SeqInfo {
             Scan::Interlaced
         },
         sar,
-        dar: dar(sar, width, height),
-        chroma: chroma(sps.chroma_format_idc),
+        dar: sar.and_then(|s| Ratio::display(s, width, height)),
+        chroma: Chroma::from_format_idc(sps.chroma_format_idc),
         bit_depth_luma: sps.bit_depth_luma,
         bit_depth_chroma: sps.bit_depth_chroma,
         ctb_size: None,

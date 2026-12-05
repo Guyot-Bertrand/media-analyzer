@@ -93,6 +93,18 @@ impl Ratio {
     }
 }
 
+impl Ratio {
+    /// Rapport d'affichage d'une image `width` × `height` d'échantillons de rapport `sar` :
+    /// SAR × largeur / hauteur, réduit.
+    #[must_use]
+    pub fn display(sar: Ratio, width: u32, height: u32) -> Option<Ratio> {
+        Ratio::reduced(
+            u64::from(sar.num) * u64::from(width),
+            u64::from(sar.den) * u64::from(height),
+        )
+    }
+}
+
 /// Balayage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scan {
@@ -108,6 +120,20 @@ pub enum Chroma {
     C420,
     C422,
     C444,
+}
+
+impl Chroma {
+    /// `chroma_format_idc` de H.264 et HEVC (table 6-1) ; 4:2:0 au-delà de 3 (valeur fautive,
+    /// signalée à la lecture du SPS).
+    #[must_use]
+    pub fn from_format_idc(idc: u8) -> Chroma {
+        match idc {
+            0 => Chroma::Monochrome,
+            2 => Chroma::C422,
+            3 => Chroma::C444,
+            _ => Chroma::C420,
+        }
+    }
 }
 
 /// Données de séquence (DATA.SEQ.01), tirées des jeux de paramètres actifs.
@@ -201,5 +227,26 @@ mod tests {
         assert_eq!(Ratio::reduced(0, 1), None);
         assert_eq!(Ratio::reduced(1, 0), None);
         assert_eq!(Ratio::reduced(u64::MAX, 1), None);
+        let square = Ratio { num: 1, den: 1 };
+        assert_eq!(
+            Ratio::display(square, 720, 576),
+            Some(Ratio { num: 5, den: 4 })
+        );
+        assert_eq!(Ratio::display(square, 0, 576), None);
+    }
+
+    #[test]
+    fn chroma_of_format_idc() {
+        let all = [0, 1, 2, 3, 7].map(Chroma::from_format_idc);
+        assert_eq!(
+            all,
+            [
+                Chroma::Monochrome,
+                Chroma::C420,
+                Chroma::C422,
+                Chroma::C444,
+                Chroma::C420
+            ]
+        );
     }
 }

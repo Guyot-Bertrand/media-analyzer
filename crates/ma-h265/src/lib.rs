@@ -41,7 +41,7 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::{MsgDef, PictureType, Timecode};
 
-pub use info::{nal_unit_name, seq_info};
+pub use info::{nal_unit_name, scan, seq_info};
 pub use poc::PocState;
 
 /// Conversion bornée à `u8::MAX` (valeurs déjà contrôlées, ou fautives et signalées).

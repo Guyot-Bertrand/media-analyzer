@@ -14,6 +14,17 @@ pub fn nal_unit_name(nal_unit_type: u8) -> Option<&'static str> {
     }
 }
 
+/// Balayage d'après `general_progressive_source_flag` et `general_interlaced_source_flag`
+/// (§7.4.4) : `Unknown` si les deux ou aucun.
+#[must_use]
+pub fn scan(sps: &Sps) -> Scan {
+    match (sps.ptl.progressive_source, sps.ptl.interlaced_source) {
+        (true, false) => Scan::Progressive,
+        (false, true) => Scan::Interlaced,
+        _ => Scan::Unknown,
+    }
+}
+
 /// Données de séquence du SPS (§7.4.3.2.1, §E.3.1) : taille rognée par la fenêtre de
 /// conformité, fréquence d'images `time_scale / num_units_in_tick` du VUI, sinon du VPS ;
 /// balayage d'après `general_progressive_source_flag` et `general_interlaced_source_flag`
@@ -56,11 +67,6 @@ pub fn seq_info(sps: &Sps, vps: Option<&Vps>) -> SeqInfo {
         id: RESERVED.id,
         args: [0, 0],
     }));
-    let scan = match (ptl.progressive_source, ptl.interlaced_source) {
-        (true, false) => Scan::Progressive,
-        (false, true) => Scan::Interlaced,
-        _ => Scan::Unknown,
-    };
     let ctb = (4..=6)
         .contains(&sps.log2_ctb)
         .then(|| sat16(1u32 << sps.log2_ctb));
@@ -74,20 +80,10 @@ pub fn seq_info(sps: &Sps, vps: Option<&Vps>) -> SeqInfo {
         coded_width: sps.width,
         coded_height: sps.height,
         frame_rate,
-        scan,
+        scan: scan(sps),
         sar,
-        dar: sar.and_then(|s| {
-            Ratio::reduced(
-                u64::from(s.num) * u64::from(width),
-                u64::from(s.den) * u64::from(height),
-            )
-        }),
-        chroma: match sps.chroma_format_idc {
-            0 => Chroma::Monochrome,
-            2 => Chroma::C422,
-            3 => Chroma::C444,
-            _ => Chroma::C420,
-        },
+        dar: sar.and_then(|s| Ratio::display(s, width, height)),
+        chroma: Chroma::from_format_idc(sps.chroma_format_idc),
         bit_depth_luma: sps.bit_depth_luma,
         bit_depth_chroma: sps.bit_depth_chroma,
         ctb_size: ctb,

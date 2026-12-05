@@ -21,7 +21,7 @@ use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_store::{ParamSetRow, Store, StoreError};
 use ma_ts::TsAuSource;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use crate::es_file::EsAuSource;
 
@@ -181,7 +181,9 @@ impl SyntaxAccess {
         })
     }
 
-    /// AU lues par cet accès depuis sa création (arbres, données, parcours de POC, débit).
+    /// AU lues par cet accès depuis sa création (arbres, données, parcours de POC, débit) ;
+    /// sert aux tests (réutilisation du parcours de POC).
+    #[doc(hidden)]
     #[must_use]
     pub fn au_reads(&self) -> u64 {
         self.reads.load(Ordering::Relaxed)
@@ -224,16 +226,32 @@ impl SyntaxAccess {
             return Ok(None);
         }
         let src = self.source.au();
-        let lowest = decode_idx.saturating_sub(MAX_POC_WALK - 1);
-        let rap = (lowest..=decode_idx)
-            .rev()
-            .find(|&i| src.entry(i).is_some_and(|e| e.rap != RapKind::None));
-        let start = match rap {
-            Some(r) => r,
-            None if lowest == 0 => 0,
-            None => return Ok(None),
+        let is_rap = |i: u32| src.entry(i).is_some_and(|e| e.rap != RapKind::None);
+        let mut walk = match self.walk.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                // Un parcours interrompu par une panique n'est pas fiable : il est oublié.
+                let mut g = poisoned.into_inner();
+                *g = None;
+                g
+            }
         };
-        let mut walk = self.walk.lock().unwrap_or_else(PoisonError::into_inner);
+        // Point de reprise du parcours gardé, s'il couvre encore l'image : seules les entrées
+        // qui le suivent sont à examiner (un point de reprise plus récent l'emporte).
+        let kept = walk
+            .as_ref()
+            .map(|w| w.start)
+            .filter(|&s| s <= decode_idx && decode_idx - s < MAX_POC_WALK);
+        let start = if let Some(s) = kept {
+            (s + 1..=decode_idx).rev().find(|&i| is_rap(i)).unwrap_or(s)
+        } else {
+            let lowest = decode_idx.saturating_sub(MAX_POC_WALK - 1);
+            match (lowest..=decode_idx).rev().find(|&i| is_rap(i)) {
+                Some(r) => r,
+                None if lowest == 0 => 0,
+                None => return Ok(None),
+            }
+        };
         let resume = walk
             .as_ref()
             .is_some_and(|w| w.start == start && w.pos.is_none_or(|p| p <= decode_idx));
