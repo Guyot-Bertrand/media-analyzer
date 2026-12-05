@@ -12,7 +12,7 @@ use std::path::Path;
 
 use ma_bits::{TreeRecorder, UnitTree, rbsp};
 use ma_h265::{Context, Unit};
-use ma_testkit::{TraceGap, TraceReport, annexb_units, compare_trace, trace_headers};
+use ma_testkit::{TraceGap, UnitFault, annexb_units, compare_trace_file};
 
 /// Titres `trace_headers` des unités comparées → groupe racine de nos arbres (ou de nos
 /// morceaux d'arbre SEI).
@@ -85,15 +85,6 @@ pub fn split_sei(tree: &UnitTree) -> Vec<UnitTree> {
         .collect()
 }
 
-/// Faute d'une unité : rang de l'unité dans le flux, type de NAL, règle, bit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnitFault {
-    pub unit: usize,
-    pub nal_unit_type: u8,
-    pub id: &'static str,
-    pub bit: u64,
-}
-
 /// Lecture d'un flux : arbres (SEI découpées), fautes, comptes.
 pub struct Read {
     pub trees: Vec<UnitTree>,
@@ -156,15 +147,6 @@ pub fn read_stream(name: &str, es: &[u8]) -> Read {
     out
 }
 
-/// Compare `trees` aux unités de `trace_headers` sur `path`.
-pub fn compare(path: &Path, trees: &[UnitTree], gaps: &[TraceGap<'_>]) -> TraceReport {
-    let theirs: Vec<_> = trace_headers(path)
-        .into_iter()
-        .filter(|u| !u.extradata && TITLES.iter().any(|(t, _)| *t == u.title))
-        .collect();
-    compare_trace(trees, &theirs, TITLES, gaps)
-}
-
 /// Compare toutes les unités lues de `es` (flux Annex B de `path`) à `trace_headers`, sans
 /// faute admise ; rend les indices des écarts admis inutilisés.
 pub fn check_stream(name: &str, path: &Path, es: &[u8], gaps: &[TraceGap<'_>]) -> Vec<usize> {
@@ -176,7 +158,7 @@ pub fn check_stream(name: &str, path: &Path, es: &[u8], gaps: &[TraceGap<'_>]) -
         ..
     } = read_stream(name, es);
     assert!(faults.is_empty(), "{name} : {faults:?}");
-    let report = compare(path, &trees, gaps);
+    let report = compare_trace_file(path, &trees, TITLES, gaps);
     assert!(
         report.mismatches.is_empty(),
         "{name} ({slices} tranches, {sei_units} SEI) : {} écarts, dont {:#?}",

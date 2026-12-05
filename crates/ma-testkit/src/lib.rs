@@ -4,7 +4,8 @@
 //! - [`corpus_file`], [`manifest`], [`all`], [`require_vaapi`] : accès au corpus (attendus TR 101 290
 //!   des fichiers injectés : [`Expected`], écarts consignés : [`Gap`]) et garde des tests GPU.
 //! - [`public_streams`], [`public_file`] : corpus de conformité public ([`PublicStream`],
-//!   `corpus/public.toml`, téléchargé par `cargo xtask corpus fetch`).
+//!   `corpus/public.toml`, téléchargé par `cargo xtask corpus fetch`) ; tests de conformité
+//!   communs ([`for_each_public_stream`], [`stream_gaps`], [`judge`], [`compare_trace_file`]).
 //! - [`check_catalog`] : cohérence des catalogues Fluent avec les messages déclarés.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
@@ -17,6 +18,7 @@
 //! de M1 est retirée.
 
 mod catalog;
+mod conformance;
 mod corpus;
 mod corrupt;
 mod frame_code;
@@ -24,6 +26,9 @@ mod oracle;
 mod trace;
 
 pub use catalog::check_catalog;
+pub use conformance::{
+    UnitFault, Verdict, compare_trace_file, for_each_public_stream, judge, stream_gaps,
+};
 pub use corpus::{
     CorpusEntry, Expected, Gap, PublicStream, all, corpus_dir, corpus_file, corpus_file_if_present,
     manifest, public_file, public_streams, require_vaapi,
