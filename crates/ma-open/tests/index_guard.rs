@@ -1,0 +1,349 @@
+//! Garde « index identique à c988648 » (M4, Tâche 9) : l'index de chaque piste vidéo de chaque
+//! fichier du corpus (entrées `FrameEntry` et détail `AuInfo` ou `EsAuInfo`) doit rester celui
+//! que produisait le code de `main` à c988648, avant que le découpeur ne passe sur `ma-h264`,
+//! `ma-h265` et `ma-mpeg2v`.
+//!
+//! `fixtures/index_c988648.tsv` donne, par fichier et par piste vidéo, le nombre d'entrées et
+//! une empreinte FNV-1a 64 bits par tranche de 64 entrées (champs encodés un à un). Il est
+//! produit par `regen_index_fixture` (ignoré), lancé sur le code de c988648 dans un worktree
+//! (`git worktree add target/guard c988648`, ce fichier copié dedans). Toute différence est
+//! soit corrigée, soit inscrite dans [`EXCEPTIONS`] avec sa raison ; une exception qui ne sert
+//! plus fait échouer le test.
+
+// Tailles et compteurs de tests : bornés par construction.
+#![allow(clippy::cast_possible_truncation)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use ma_core::{Codec, FrameEntry, VecSink};
+use ma_io::FileSource;
+use ma_open::{ES_TRACK, EsAuInfo, EsFile};
+use ma_store::{Store, StoreOptions, Workspace};
+use ma_testkit::CorpusEntry;
+use ma_ts::{AuInfo, IndexOptions, TsIndex};
+
+/// Entrées par empreinte.
+const CHUNK: u32 = 64;
+
+/// Fixture, relative à la crate.
+const FIXTURE: &str = "tests/fixtures/index_c988648.tsv";
+
+/// Différences admises : (fichier, 1re entrée de la tranche, raison et clause de la norme).
+const EXCEPTIONS: &[(&str, u32, &str)] = &[];
+
+/// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Track {
+    entries: u32,
+    hashes: Vec<u64>,
+}
+
+/// Index d'un fichier, par piste (PID, ou `ES_TRACK`).
+type FileIndex = BTreeMap<u32, Track>;
+
+/// FNV-1a 64 bits, en flux.
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn bytes(&mut self, b: &[u8]) {
+        for &x in b {
+            self.0 ^= u64::from(x);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    fn i64(&mut self, v: i64) {
+        self.bytes(&v.to_le_bytes());
+    }
+
+    /// Valeur énumérée : son nom (et ses champs) tel que `Debug` l'écrit.
+    fn debug(&mut self, v: &impl std::fmt::Debug) {
+        let s = format!("{v:?}");
+        self.u64(s.len() as u64);
+        self.bytes(s.as_bytes());
+    }
+}
+
+fn frame(h: &mut Fnv, e: &FrameEntry) {
+    h.u64(u64::from(e.decode_idx));
+    h.u64(u64::from(e.pres_idx));
+    h.i64(e.pts);
+    h.debug(&e.picture);
+    h.debug(&e.rap);
+    h.debug(&e.leading);
+}
+
+fn ts_au(h: &mut Fnv, a: &AuInfo) {
+    h.u64(a.start.packet_offset);
+    h.u64(u64::from(a.start.skip));
+    h.u64(a.end.packet_offset);
+    h.u64(u64::from(a.end.skip));
+    h.u64(u64::from(a.size));
+    h.i64(a.pts);
+    h.i64(a.pts_raw);
+    h.debug(&a.dts);
+    h.bytes(&[u8::from(a.pts_estimated), u8::from(a.damaged)]);
+    h.debug(&a.params);
+    h.u64(a.pes_packet);
+    h.u64(a.packet_index);
+    h.bytes(&[a.nal_type, a.fields, u8::from(a.captions)]);
+}
+
+fn es_au(h: &mut Fnv, a: &EsAuInfo) {
+    h.u64(a.start);
+    h.u64(a.end);
+    h.u64(u64::from(a.size));
+    h.debug(&a.params);
+    h.bytes(&[a.nal_type, a.fields, u8::from(a.captions)]);
+}
+
+/// Empreintes par tranche : `row(i, h)` verse l'entrée `i` dans `h`.
+fn track(entries: u32, mut row: impl FnMut(u32, &mut Fnv)) -> Track {
+    let mut hashes = Vec::new();
+    let mut first = 0;
+    while first < entries {
+        let mut h = Fnv::new();
+        for i in first..entries.min(first + CHUNK) {
+            row(i, &mut h);
+        }
+        hashes.push(h.0);
+        first += CHUNK;
+    }
+    Track { entries, hashes }
+}
+
+fn store() -> Arc<Store> {
+    Arc::new(Workspace::temporary().unwrap())
+        .create_store(StoreOptions::default())
+        .unwrap()
+}
+
+fn es_codec(e: &CorpusEntry) -> Codec {
+    match e.codec.as_str() {
+        "h264" => Codec::H264,
+        "hevc" => Codec::Hevc,
+        "mpeg2video" => Codec::Mpeg2,
+        other => panic!("{} : codec {other} inattendu pour un ES brut", e.name),
+    }
+}
+
+fn index_es(e: &CorpusEntry, path: &Path) -> FileIndex {
+    let mut f = EsFile::start(FileSource::open(path).unwrap(), es_codec(e), store());
+    f.join().unwrap();
+    let idx = f.index();
+    let t = track(idx.published(), |i, h| {
+        frame(h, &idx.entry(i).unwrap());
+        es_au(h, &idx.au(i).unwrap().unwrap());
+    });
+    BTreeMap::from([(u32::from(ES_TRACK), t)])
+}
+
+fn index_ts(path: &Path) -> FileIndex {
+    let (src, format, start) = ma_ts::probe(path).unwrap();
+    let idx = TsIndex::new(format, ma_io::ReadAt::len(&src), store());
+    let mut sink = VecSink::default();
+    let cancel = AtomicBool::new(false);
+    // Publication à chaque bloc lu : le PTS de l'index (R20) d'un segment ouvert par une
+    // discontinuité suit la durée d'image médiane de ce qui est déjà publié ; publiée au fil de
+    // l'horloge (défaut : 100 ms), elle dépend du minutage (constaté sur `tr_pcr`).
+    let opts = IndexOptions {
+        publish_every: Duration::ZERO,
+        ..IndexOptions::default()
+    };
+    ma_ts::index(&src, start, &idx, &opts, &mut sink, &cancel).unwrap();
+    let mut out = BTreeMap::new();
+    for (pid, _) in idx.videos() {
+        let n = idx.with_video(pid, ma_ts::VideoIndex::published).unwrap();
+        let t = track(n, |i, h| {
+            frame(h, &idx.with_video(pid, |v| v.entry(i)).flatten().unwrap());
+            ts_au(h, &idx.au(pid, i).unwrap().unwrap());
+        });
+        out.insert(u32::from(pid), t);
+    }
+    out
+}
+
+fn index_file(e: &CorpusEntry, path: &Path) -> FileIndex {
+    if e.has("raw_es") {
+        index_es(e, path)
+    } else {
+        index_ts(path)
+    }
+}
+
+/// Chemin du fichier `e`, ou `None` pour un fichier `big` non généré (message explicite).
+fn path_of(e: &CorpusEntry) -> Option<PathBuf> {
+    if e.big {
+        let p = ma_testkit::corpus_file_if_present(&e.name);
+        if p.is_none() {
+            eprintln!(
+                "{} absent : garde non exécutée sur ce fichier (cargo xtask corpus gen --big)",
+                e.name
+            );
+        }
+        p
+    } else {
+        Some(ma_testkit::corpus_file(&e.name))
+    }
+}
+
+/// Index de tous les fichiers présents, en parallèle (un fil par fichier, au plus le nombre de
+/// cœurs à la fois).
+fn index_corpus(entries: &[&CorpusEntry]) -> BTreeMap<String, FileIndex> {
+    let jobs: Vec<(&CorpusEntry, PathBuf)> = entries
+        .iter()
+        .filter_map(|e| path_of(e).map(|p| (*e, p)))
+        .collect();
+    let width = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let mut out = BTreeMap::new();
+    for batch in jobs.chunks(width) {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|(e, p)| (e.name.clone(), s.spawn(|| index_file(e, p))))
+                .collect();
+            for (name, h) in handles {
+                out.insert(name, h.join().unwrap());
+            }
+        });
+    }
+    out
+}
+
+fn fixture_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE)
+}
+
+/// Une ligne par piste : `fichier`, `piste`, `entrées`, empreintes en hexadécimal séparées par
+/// des espaces.
+fn render(all: &BTreeMap<String, FileIndex>) -> String {
+    let mut s = String::from("# fichier\tpiste\tentrées\tempreintes par tranche de 64 entrées\n");
+    for (name, tracks) in all {
+        for (id, t) in tracks {
+            let hashes: Vec<String> = t.hashes.iter().map(|h| format!("{h:016x}")).collect();
+            writeln!(s, "{name}\t{id}\t{}\t{}", t.entries, hashes.join(" ")).unwrap();
+        }
+    }
+    s
+}
+
+fn parse(text: &str) -> BTreeMap<String, FileIndex> {
+    let mut out: BTreeMap<String, FileIndex> = BTreeMap::new();
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 4, "ligne de fixture invalide : {line}");
+        let hashes = cols[3]
+            .split_whitespace()
+            .map(|h| u64::from_str_radix(h, 16).unwrap())
+            .collect();
+        out.entry(cols[0].to_owned()).or_default().insert(
+            cols[1].parse().unwrap(),
+            Track {
+                entries: cols[2].parse().unwrap(),
+                hashes,
+            },
+        );
+    }
+    out
+}
+
+/// Différences d'un fichier : (1re entrée de la tranche, description).
+fn diff(old: &FileIndex, new: &FileIndex) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    for (id, o) in old {
+        let Some(n) = new.get(id) else {
+            out.push((0, format!("piste {id} disparue")));
+            continue;
+        };
+        if o.entries != n.entries {
+            out.push((
+                0,
+                format!(
+                    "piste {id} : {} entrées au lieu de {}",
+                    n.entries, o.entries
+                ),
+            ));
+        }
+        let first = o.hashes.iter().zip(&n.hashes).position(|(a, b)| a != b);
+        if let Some(k) = first {
+            let at = k as u32 * CHUNK;
+            out.push((
+                at,
+                format!(
+                    "piste {id} : tranche d'entrées [{at}, {}) différente",
+                    at + CHUNK
+                ),
+            ));
+        }
+    }
+    for id in new.keys().filter(|id| !old.contains_key(id)) {
+        out.push((0, format!("piste {id} nouvelle")));
+    }
+    out
+}
+
+/// Régénère la fixture, à lancer **sur le code de c988648** (voir le module).
+#[test]
+#[ignore = "produit la fixture : à lancer sur le code de c988648"]
+fn regen_index_fixture() {
+    let entries: Vec<&CorpusEntry> = ma_testkit::all().iter().collect();
+    let all = index_corpus(&entries);
+    std::fs::create_dir_all(fixture_path().parent().unwrap()).unwrap();
+    std::fs::write(fixture_path(), render(&all)).unwrap();
+}
+
+#[test]
+fn index_is_identical_to_c988648() {
+    let text = std::fs::read_to_string(fixture_path()).expect("fixture de la garde absente");
+    let old = parse(&text);
+    // Un fichier du manifeste absent de la fixture n'est admis que s'il est fautif par
+    // construction (`syntax_error`, ajoutés après c988648) ou `big` non généré à l'époque.
+    for e in ma_testkit::all() {
+        assert!(
+            old.contains_key(&e.name) || e.has("syntax_error") || e.big,
+            "{} absent de la fixture : la régénérer sur c988648",
+            e.name
+        );
+    }
+    let entries: Vec<&CorpusEntry> = ma_testkit::all()
+        .iter()
+        .filter(|e| old.contains_key(&e.name))
+        .collect();
+    let new = index_corpus(&entries);
+    let mut used = vec![false; EXCEPTIONS.len()];
+    let mut failures = Vec::new();
+    for (name, n) in &new {
+        for (at, what) in diff(&old[name], n) {
+            match EXCEPTIONS
+                .iter()
+                .position(|(f, first, _)| f == name && *first == at)
+            {
+                Some(k) => used[k] = true,
+                None => failures.push(format!("{name} : {what}")),
+            }
+        }
+    }
+    for ((f, at, why), used) in EXCEPTIONS.iter().zip(&used) {
+        // Une exception sur un fichier `big` absent n'a pas pu servir : elle n'est pas jugée.
+        if !used && new.contains_key(*f) {
+            failures.push(format!("exception inutile : {f} @{at} ({why})"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
