@@ -30,8 +30,8 @@ pub use conformance::{
     UnitFault, Verdict, compare_trace_file, for_each_public_stream, judge, stream_gaps,
 };
 pub use corpus::{
-    CorpusEntry, Expected, Gap, PublicStream, all, corpus_dir, corpus_file, corpus_file_if_present,
-    manifest, public_file, public_streams, require_vaapi,
+    CorpusEntry, Expected, Gap, PublicStream, SyntaxExpected, all, corpus_dir, corpus_file,
+    corpus_file_if_present, manifest, public_file, public_streams, require_vaapi,
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};

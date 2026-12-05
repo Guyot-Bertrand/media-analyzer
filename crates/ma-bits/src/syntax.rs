@@ -428,6 +428,7 @@ impl<R: Recorder> Syntax<'_, '_, R> {
     /// `rbsp_trailing_bits` : `rbsp_stop_one_bit`, `rbsp_alignment_zero_bit` ; faute `TRAILING`
     /// si le bit d'arrêt manque, si l'alignement n'est pas nul ou s'il reste des octets après.
     /// Une seule faute, sur le premier écart : `value` = bit lu, ou nombre d'octets restants.
+    /// Les octets restants forment ensuite un champ opaque `rbsp_data`.
     pub fn trailing_bits(&mut self) -> Result<(), BitError> {
         let mut bad = !self.flag("rbsp_stop_one_bit")?;
         if bad {
@@ -440,8 +441,12 @@ impl<R: Recorder> Syntax<'_, '_, R> {
             }
         }
         let left = self.bits.bits_left() / 8;
-        if left > 0 && !bad {
-            self.fault(&rules::TRAILING, i64::try_from(left).unwrap_or(i64::MAX));
+        if left > 0 {
+            if !bad {
+                self.fault(&rules::TRAILING, i64::try_from(left).unwrap_or(i64::MAX));
+            }
+            // Octets restants : un champ opaque, pour que les feuilles couvrent l'unité.
+            self.opaque("rbsp_data", left * 8)?;
         }
         Ok(())
     }
@@ -879,6 +884,7 @@ mod tests {
             (&[0x40][..], Some((0, 0))),
             (&[0x80, 0x00][..], Some((7, 1))),
             (&[0x81][..], Some((7, 1))),
+            (&[0x40, 0x12, 0x00][..], Some((0, 0))),
         ] {
             let mut t = TreeRecorder::default();
             let fast = trailing(data, &mut Fast);
@@ -890,11 +896,20 @@ mod tests {
             assert!(fast.len() <= 1);
             assert_eq!(t.nodes[0].name, "rbsp_stop_one_bit");
             assert!(
-                t.nodes[1..]
+                t.nodes[1..8]
                     .iter()
                     .all(|n| n.name == "rbsp_alignment_zero_bit")
             );
-            assert_eq!(t.nodes.len(), 8);
+            // Octets restants : un champ opaque, les feuilles couvrent toute l'unité.
+            assert_eq!(t.nodes.len(), 8 + usize::from(data.len() > 1));
+            if data.len() > 1 {
+                assert_eq!(
+                    (t.nodes[8].name, t.nodes[8].bit_offset, t.nodes[8].bit_len),
+                    ("rbsp_data", 8, 8 * (data.len() as u64 - 1))
+                );
+            }
+            let leaves: u64 = t.nodes.iter().map(|n| n.bit_len).sum();
+            assert_eq!(leaves, 8 * data.len() as u64, "{data:?}");
             let marked = t.nodes.iter().filter(|n| n.error.is_some()).count();
             assert_eq!(marked, usize::from(fault.is_some()));
         }

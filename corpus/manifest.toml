@@ -25,6 +25,13 @@
 #   packet facultatifs, reason). `ind = "*"` vaut tout indicateur ; sans pid ni packet, un tsduck_gap « * » vaut le
 #   fichier entier (TSDuck ne le lit pas jusqu'au bout : aucune contre-vérification). Pour les débits, ind = "débit"
 #   et packet = débit de l'écart en kb/s.
+#
+# Syntaxe vidéo (M4) :
+# - feature `syntax_error` : fichier dérivé octet à octet de `derived_from` (aucun réencodage, `xtask/src/corpus.rs`,
+#   recette choisie par le nom) ; absent de la fixture de la garde d'index.
+# - [[file.syntax]] : liste EXHAUSTIVE des messages de famille `Syntax` attendus (id, value = paramètre `value`,
+#   frame = image en ordre de décodage, offset = octet du champ fautif en ES brut, octet 0x47 du paquet qui le porte
+#   en TS).
 
 [[file]]
 name = "h264_720p_closed"
@@ -1489,3 +1496,87 @@ ind = "2.5"
 pid = 0x201
 packet = 13275
 reason = "PES de 0x201 embrouillés au niveau du paquet de 5 s à 7 s : l'en-tête PES et son PTS sont illisibles (ISO/IEC 13818-1 §2.4.3.3, la charge utile d'un paquet embrouillé l'est entièrement) ; pcrextract n'en lit aucun et voit 2 s sans PTS après le dernier PES en clair (13 275). Un PTS illisible ne peut être jugé : l'analyseur compte un début de PES embrouillé comme une présence (interprétation de T6, manifeste de tr_scrambled) et ne donne pas de 2.5"
+
+# Syntaxe corrompue (SYN.ERR.01) : dans chacun des 10 SPS de es_h264 (tous identiques), les 2 bits de poids faible du
+# 3e octet de l'unité (`reserved_zero_2bits`) mis à 11. SPS identiques : un seul message (D4 a), au 1er SPS (octet 12).
+[[file]]
+name = "syn_sps_reserved"
+file = "syn_sps_reserved.h264"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["syntax_error"]
+big = false
+derived_from = "es_h264"
+
+[[file.syntax]]
+id = "syn-h264-sps-reserved-zero"
+value = 3
+frame = 0
+offset = 12
+
+# NAL tronquée (SYN.ROBUST.01) : le PPS de la 1re image de es_hevc (octet 85) réduit à ses 3 premiers octets ; les
+# 24 bits lus vont jusqu'à `sign_data_hiding_enabled_flag`, la lecture de `cabac_init_present_flag` (1 bit, octet 88)
+# échoue. Rangé sans `core_ok` (F3) : les images qui le citent ne sont pas interprétables, un seul message (valeur =
+# identifiant du PPS) jusqu'au PPS suivant (D4 c), à l'octet de `slice_pic_parameter_set_id` de la 1re tranche (2 392).
+[[file]]
+name = "syn_nal_truncated"
+file = "syn_nal_truncated.hevc"
+codec = "hevc"
+profile = "Main 10"
+size = "1280x720"
+fps = 50
+frames = 250
+gop = 50
+bframes = 3
+code_bits = 16
+code_modulo = 65536
+features = ["syntax_error"]
+big = false
+derived_from = "es_hevc"
+
+[[file.syntax]]
+id = "syn-unit-truncated"
+value = 1
+frame = 0
+offset = 88
+
+[[file.syntax]]
+id = "syn-not-interpretable"
+value = 0
+frame = 0
+offset = 2392
+
+# Même modification que syn_sps_reserved dans les paquets TS de h264_720p_closed (nombre de paquets inchangé). Le 3e
+# octet du 1er SPS (octet 607) est dans le paquet 3 : offset 564.
+[[file]]
+name = "syn_ts_sps_reserved"
+file = "syn_ts_sps_reserved.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["syntax_error"]
+big = false
+derived_from = "h264_720p_closed"
+
+[[file.syntax]]
+id = "syn-h264-sps-reserved-zero"
+value = 3
+frame = 0
+offset = 564
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"

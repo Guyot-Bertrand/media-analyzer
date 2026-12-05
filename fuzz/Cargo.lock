@@ -142,6 +142,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 name = "ma-bits"
 version = "0.1.0"
 dependencies = [
+ "ma-core",
  "thiserror",
 ]
 
@@ -155,6 +156,9 @@ version = "0.1.0"
 dependencies = [
  "ma-bits",
  "ma-core",
+ "ma-h264",
+ "ma-h265",
+ "ma-mpeg2v",
 ]
 
 [[package]]
@@ -162,12 +166,32 @@ name = "ma-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "ma-bits",
  "ma-core",
  "ma-es",
+ "ma-h264",
+ "ma-h265",
  "ma-io",
+ "ma-mpeg2v",
  "ma-store",
  "ma-tr101290",
  "ma-ts",
+]
+
+[[package]]
+name = "ma-h264"
+version = "0.1.0"
+dependencies = [
+ "ma-bits",
+ "ma-core",
+]
+
+[[package]]
+name = "ma-h265"
+version = "0.1.0"
+dependencies = [
+ "ma-bits",
+ "ma-core",
 ]
 
 [[package]]
@@ -175,6 +199,14 @@ name = "ma-io"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "ma-mpeg2v"
+version = "0.1.0"
+dependencies = [
+ "ma-bits",
+ "ma-core",
 ]
 
 [[package]]

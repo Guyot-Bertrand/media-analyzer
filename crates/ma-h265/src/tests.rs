@@ -783,6 +783,13 @@ fn aud_end_filler_and_other_units() {
         assert_eq!(p.end, End::Complete);
         assert!(p.faults.is_empty());
         assert_eq!(nodes[0].bit_len, 16);
+        // Octets après un RBSP vide : un champ opaque, sans faute (les feuilles couvrent l'unité).
+        let (p, nodes, _) = both(&Context::new(), &raw_unit(ty, 0, 1, &[(16, 0x0100)]), true);
+        assert_eq!((p.unit, p.end), (unit, End::Complete));
+        assert!(p.faults.is_empty());
+        // `raw_unit` ajoute l'octet des bits de fin : 3 octets après l'en-tête.
+        assert_eq!(nodes[0].bit_len, 40);
+        assert_eq!(leaf(&nodes, "rbsp_data").bit_len, 24);
     }
     let fd = raw_unit(38, 0, 1, &[(8, 0xFF), (8, 0xFF)]);
     let (p, nodes, _) = both(&Context::new(), &fd, true);

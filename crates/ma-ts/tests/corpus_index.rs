@@ -127,6 +127,9 @@ fn corpus_names() -> Vec<String> {
         // Les fichiers à défauts injectés (`tr_injected`, M3) sont jugés par l'oracle TR 101 290
         // (attendus du manifeste), pas par ces contrôles d'indexation sur un TS sain.
         .filter(|block| !block.contains("\"tr_injected\""))
+        // Les fichiers fautifs par construction (`syntax_error`, M4) ont leurs messages attendus
+        // au manifeste (`ma-open`, `corrupted_corpus_messages_equal_the_manifest`).
+        .filter(|block| !block.contains("\"syntax_error\""))
         .filter_map(|block| {
             let line = block
                 .lines()

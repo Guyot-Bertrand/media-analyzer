@@ -32,7 +32,13 @@ const BATCH: usize = 256;
 /// enregistrement de 8 octets.
 fn synth(data: &[u8]) -> Vec<u8> {
     let pat_s = pat(1, 0, &[(1, 0x1000), (2, 0x1001)]);
-    let pmt1 = pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[][..]), (0x03, 0x101, &[][..])]);
+    let pmt1 = pmt(
+        1,
+        0,
+        0x100,
+        &[],
+        &[(0x1B, 0x100, &[][..]), (0x03, 0x101, &[][..])],
+    );
     let pmt2 = pmt(2, 0, 0x201, &[], &[(0x03, 0x201, &[][..])]);
     let mut out: Vec<[u8; 188]> = Vec::new();
     let mut cc = [0u8; 8];
@@ -63,7 +69,9 @@ fn synth(data: &[u8]) -> Vec<u8> {
                 pcr[k] = if flags & 0x10 != 0 {
                     (v >> 16) % PCR_WRAP
                 } else {
-                    (pcr[k] as i64).wrapping_add(step).rem_euclid(PCR_WRAP as i64) as u64
+                    (pcr[k] as i64)
+                        .wrapping_add(step)
+                        .rem_euclid(PCR_WRAP as i64) as u64
                 };
                 let af = AfSpec {
                     discontinuity: flags & 0x20 != 0,
@@ -149,9 +157,7 @@ fuzz_target!(|data: &[u8]| {
                 }
                 p.offset
             }
-            ScanEvent::BadSync { offset, .. } | ScanEvent::BadAdaptation { offset, .. } => {
-                *offset
-            }
+            ScanEvent::BadSync { offset, .. } | ScanEvent::BadAdaptation { offset, .. } => *offset,
             ScanEvent::Resync { lost, .. } => *lost,
         };
         let arrival = clock.arrival(offset);
