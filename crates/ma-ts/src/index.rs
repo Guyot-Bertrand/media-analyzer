@@ -39,11 +39,14 @@
 //!   revient repart dans un nouveau segment.
 //! - **PTS de l'index** (R20) : [`FrameEntry::pts`] est unique dans l'index d'un PID et
 //!   strictement croissant avec `pres_idx`. À la publication, chaque segment est décalé pour que
-//!   sa 1re image (en présentation) suive d'une durée d'image (médiane des écarts, 3600 par
-//!   défaut) le dernier PTS publié ; un PTS qui ne dépasserait pas le précédent (PTS réel répété,
-//!   PTS estimé retombé sur un PTS sorti des 256 récents, images de part et d'autre d'une coupe
-//!   forcée) devient ce précédent + 1. Le PTS du flux, déroulé dans son segment, reste dans
-//!   [`AuInfo::pts_raw`] (le DTS est dans le même repère) : c'est lui qu'on affiche.
+//!   sa 1re image (en présentation) suive d'une durée d'image le dernier PTS publié. Cette durée
+//!   est lue avant le segment, jamais à la publication (l'index ne dépend pas de la cadence de
+//!   publication) : médiane des écarts positifs entre les 16 derniers PTS réels du segment
+//!   précédent triés, ou du PID avant son départ s'il revient (3600 à défaut). Un PTS qui ne
+//!   dépasserait pas le précédent (PTS réel répété, PTS estimé retombé sur un PTS sorti des 256
+//!   récents, images de part et d'autre d'une coupe forcée) devient ce précédent + 1. Le PTS du
+//!   flux, déroulé dans son segment, reste dans [`AuInfo::pts_raw`] (le DTS est dans le même
+//!   repère) : c'est lui qu'on affiche.
 //! - **Préfixe publié** : L est le plus grand index de décodage d'un RAP r tel qu'un RAP
 //!   postérieur à r soit vu (ou que r ouvre un segment), que `max(PTS de [début du segment de
 //!   r, r)) < min(PTS de [r, fin du segment de r))` et que les `Recovery` de [0, r) soient
@@ -1214,6 +1217,10 @@ struct EntryBuilder {
     /// PTS de l'AU précédente et s'il était réel.
     prev_pts: Option<(i64, bool)>,
     diffs: VecDeque<i64>,
+    /// Derniers PTS réels du segment courant (au plus `PTS_DIFFS`) : durée d'image.
+    seg_pts: VecDeque<i64>,
+    /// Durée d'image lue avant chaque segment pas encore ancré (R20) : (segment, durée).
+    seg_steps: VecDeque<(u32, i64)>,
     recent: RecentPts,
     /// PTS du dernier RAP et images de tête décodables.
     last_rap: Option<(i64, bool)>,
@@ -1256,6 +1263,8 @@ impl EntryBuilder {
             pts_unwrap: TsUnwrapper::new(33),
             prev_pts: None,
             diffs: VecDeque::with_capacity(PTS_DIFFS),
+            seg_pts: VecDeque::with_capacity(PTS_DIFFS),
+            seg_steps: VecDeque::new(),
             recent: RecentPts::default(),
             last_rap: None,
             pending: Vec::new(),
@@ -1325,6 +1334,43 @@ impl EntryBuilder {
         }
     }
 
+    /// Durée d'image du segment courant : médiane des écarts positifs entre ses derniers PTS
+    /// réels triés (ordre de présentation : 3600 à 25 images/s, images B comprises), 3600 à
+    /// défaut. Ne dépend que des AU lues.
+    fn frame_step(&self) -> i64 {
+        let mut p: Vec<i64> = self.seg_pts.iter().copied().collect();
+        p.sort_unstable();
+        let mut d: Vec<i64> = p
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|&x| x > 0)
+            .collect();
+        d.sort_unstable();
+        d.get(d.len() / 2).copied().unwrap_or(DEFAULT_PTS_STEP)
+    }
+
+    /// Reprise d'un PID revenu dans le segment `seg`, une durée d'image `step` (lue avant son
+    /// départ) après son dernier PTS publié.
+    fn resume(&mut self, seg: u32, step: i64) {
+        self.seg = seg;
+        self.published_seg = seg;
+        self.seg_steps.push_back((seg, step));
+    }
+
+    /// Durée d'image lue avant le segment `seg` (oubliée pour les segments antérieurs).
+    fn step_before(&mut self, seg: u32) -> i64 {
+        while let Some(&(s, step)) = self.seg_steps.front() {
+            if s > seg {
+                break;
+            }
+            self.seg_steps.pop_front();
+            if s == seg {
+                return step;
+            }
+        }
+        DEFAULT_PTS_STEP
+    }
+
     fn estimate_pts(&self) -> i64 {
         let step = self.step();
         let mut pts = self.prev_pts.map_or(0, |(p, _)| p.saturating_add(step));
@@ -1359,10 +1405,12 @@ impl EntryBuilder {
                 rc.closed = true;
             }
         }
+        self.seg_steps.push_back((self.seg + 1, self.frame_step()));
         self.seg += 1;
         self.opened.push((self.seg, offset));
         self.seg_max = None;
         self.diffs.clear();
+        self.seg_pts.clear();
         self.pts_unwrap = TsUnwrapper::new(33);
     }
 
@@ -1412,6 +1460,12 @@ impl EntryBuilder {
                 self.diffs.pop_front();
             }
             self.diffs.push_back(pts - prev);
+        }
+        if real {
+            if self.seg_pts.len() == PTS_DIFFS {
+                self.seg_pts.pop_front();
+            }
+            self.seg_pts.push_back(pts);
         }
         self.prev_pts = Some((pts, real));
         self.seg_max = self.seg_max.max(Some(pts));
@@ -1642,13 +1696,14 @@ impl EntryBuilder {
     /// PTS de l'index (R20) des entrées d'un lot, parcourues dans l'ordre de présentation
     /// `order` : décalage du segment, puis au moins le PTS précédent + 1.
     fn index_pts(&mut self, batch: &mut [PendingEntry], order: &[usize]) {
-        let step = self.step();
         for &i in order {
             let e = &mut batch[i];
             let offset = match self.offset {
                 Some((seg, off)) if seg == e.seg => off,
                 _ => {
-                    // 1re image d'un segment : une durée d'image après le dernier PTS publié.
+                    // 1re image d'un segment : une durée d'image (lue avant le segment, jamais
+                    // à la publication) après le dernier PTS publié.
+                    let step = self.step_before(e.seg);
                     let off = self
                         .last_pts
                         .map_or(0, |m| m.saturating_add(step).saturating_sub(e.rec.pts_raw));
@@ -2127,6 +2182,8 @@ struct Indexer<'o> {
     /// Par piste (ordre de `tracks`) : 1er numéro d'ordre de jeu libre, gardé quand la piste
     /// est figée (un PID qui revient continue la numérotation).
     serials: Vec<u32>,
+    /// Par piste : durée d'image lue avant que la piste soit figée (reprise d'un PID revenu).
+    frame_steps: Vec<i64>,
     /// Messages de syntaxe prêts, à verser dans le puits de l'analyse `Syntax`.
     syntax_msgs: Vec<Message>,
     /// Lignes `param_sets` prêtes, envoyées avant toute image (D3 : avant les lots qui les
@@ -2173,6 +2230,7 @@ impl<'o> Indexer<'o> {
             units: Units::new(),
             syntax,
             serials: Vec::new(),
+            frame_steps: Vec::new(),
             syntax_msgs: Vec::new(),
             rows: Vec::new(),
         }
@@ -2414,8 +2472,7 @@ impl<'o> Indexer<'o> {
                         let mut t = Track::new(pid, codec, base, v.last_pts(), self.syntax);
                         t.builder.events.set_serial_base(self.serials[i]);
                         let seg = v.segments.last().map_or(0, |s| s.seg + 1);
-                        t.builder.seg = seg;
-                        t.builder.published_seg = seg;
+                        t.builder.resume(seg, self.frame_steps[i]);
                         resumed.push((pid, base));
                         self.tracks[i] = Some(t);
                         self.slot[p] = u16::try_from(i + 1).unwrap_or(0);
@@ -2427,6 +2484,7 @@ impl<'o> Indexer<'o> {
                         self.tracks
                             .push(Some(Track::new(pid, codec, 0, None, self.syntax)));
                         self.serials.push(0);
+                        self.frame_steps.push(DEFAULT_PTS_STEP);
                         self.slot[p] = u16::try_from(self.tracks.len()).unwrap_or(0);
                     }
                 }
@@ -2497,6 +2555,7 @@ impl<'o> Indexer<'o> {
                 t.finish(sink);
                 t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
                 self.serials[i] = t.builder.events.next_serial();
+                self.frame_steps[i] = t.builder.frame_step();
                 if let Some(b) = t.builder.publish(true) {
                     frozen.push((i, b));
                 }
@@ -4439,6 +4498,157 @@ mod tests {
             pts.windows(2).all(|w| w[0] < w[1]),
             "PTS non strictement croissants en présentation"
         );
+    }
+
+    /// Ordre de décodage d'un GOP I P B B P B B… de `n` images (I P P… sans `b_frames`) :
+    /// (type, rang de présentation).
+    fn ibb(n: u64, b_frames: bool) -> Vec<(PictureType, u64)> {
+        if !b_frames {
+            let mut out = vec![(PictureType::I, 0)];
+            out.extend((1..n).map(|r| (PictureType::P, r)));
+            return out;
+        }
+        let mut out = vec![(PictureType::I, 0)];
+        let mut p = 0;
+        while p + 3 < n {
+            out.push((PictureType::P, p + 3));
+            out.extend([(PictureType::B, p + 1), (PictureType::B, p + 2)]);
+            p += 3;
+        }
+        out
+    }
+
+    /// Deux segments I P B B (durée d'image 3600, 6 GOP de 10 images chacun), le 2e ouvert par
+    /// une discontinuité du PCR et commencé par deux GOP sans B (les écarts de PTS en décodage y
+    /// changent au fil du segment) ; `each` : publication après chaque AU, sinon à la fin seule.
+    /// Rend (rang de présentation, PTS de l'index, PTS du flux) en ordre de décodage.
+    fn two_segments(each: bool) -> Vec<(u32, i64, i64)> {
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        let mut records = Vec::new();
+        let mut i = 0;
+        for start in [1_000_000, 500_000] {
+            b.discontinuity = start == 500_000;
+            for gop in 0..6 {
+                for (pic, rank) in ibb(10, start == 1_000_000 || gop > 1) {
+                    let rap = if pic == PictureType::I {
+                        RapClass::Idr
+                    } else {
+                        RapClass::None
+                    };
+                    let pts = start + 3600 * (10 * gop + rank);
+                    b.push(
+                        rau(i, Some(pts), meta(rap, pic != PictureType::B, pic)),
+                        &mut sink,
+                    );
+                    i += 1;
+                    if each && let Some(batch) = b.publish(false) {
+                        records.extend(batch.records);
+                    }
+                }
+            }
+        }
+        b.flush(&mut sink);
+        records.extend(b.publish(true).map(|x| x.records).unwrap_or_default());
+        records
+            .iter()
+            .map(|r| (r.pres_idx, r.pts, r.pts_raw))
+            .collect()
+    }
+
+    #[test]
+    fn segment_pts_do_not_depend_on_publication_cadence() {
+        // R20 : le décalage d'un segment ouvert par une discontinuité ne dépend que du flux, pas
+        // de l'instant où ses images sont publiées.
+        let each = two_segments(true);
+        let at_end = two_segments(false);
+        assert_eq!(each.len(), 120);
+        assert_eq!(each, at_end);
+    }
+
+    #[test]
+    fn segment_starts_one_frame_duration_after_the_previous() {
+        // Durée d'image : écart des PTS en présentation (3600), pas en décodage (3600 et 14400
+        // en alternance avec des images B).
+        let e = two_segments(false);
+        let first = e.iter().find(|r| r.2 == 500_000).unwrap();
+        assert_eq!(first.1, 1_000_000 + 3600 * 60);
+    }
+
+    /// `gops` GOP de 10 images I P B B (durée d'image 3600) sur `pid` à partir de `start`, les
+    /// `plain` premiers sans B.
+    fn push_gops(ts: &mut Ts, pid: u16, start: u64, gops: u64, plain: u64) {
+        for gop in 0..gops {
+            for (pic, rank) in ibb(10, gop >= plain) {
+                let pct = match pic {
+                    PictureType::I => 1,
+                    PictureType::P => 2,
+                    PictureType::B => 3,
+                };
+                ts.pes(pid, start + 3600 * (10 * gop + rank), &au(pct, 3), 184);
+            }
+        }
+    }
+
+    /// Index de `pid` (rang de présentation, PTS de l'index, PTS du flux), publié à chaque bloc
+    /// de 16 Kio (`Duration::ZERO`) ou à la fin seule (`Duration::MAX`).
+    fn pts_with(data: &[u8], pid: u16, publish_every: Duration) -> Vec<(u32, i64, i64)> {
+        let src = MemSource::new(data.to_vec());
+        let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+        let opts = IndexOptions {
+            chunk_size: 16 << 10,
+            publish_every,
+            ..IndexOptions::default()
+        };
+        let mut sink = VecSink::default();
+        index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).unwrap();
+        all(&out, pid)
+            .iter()
+            .map(|(f, a)| (f.pres_idx, f.pts, a.pts_raw))
+            .collect()
+    }
+
+    #[test]
+    fn segment_pts_through_the_indexer_do_not_depend_on_publication_cadence() {
+        // Même fichier (2e segment commencé par six GOP sans B), publication à chaque bloc de
+        // 16 Kio ou à la fin seule.
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        push_gops(&mut ts, PID, 1_000_000, 12, 0);
+        let af = AfSpec {
+            discontinuity: true,
+            random_access: false,
+            pcr: Some(Pcr { base: 50, ext: 0 }),
+        };
+        let cc = ts.next_cc(PID, 0);
+        ts.packets.push(packet(PID, false, cc, Some(af), &[]));
+        push_gops(&mut ts, PID, 500_000, 12, 6);
+        let data = ts.bytes();
+        let each_block = pts_with(&data, PID, Duration::ZERO);
+        assert_eq!(each_block.len(), 240);
+        assert_eq!(each_block, pts_with(&data, PID, Duration::MAX));
+        let first = each_block.iter().find(|r| r.2 == 500_000).unwrap();
+        assert_eq!(first.1, 1_000_000 + 3600 * 120);
+    }
+
+    #[test]
+    fn returning_pid_pts_do_not_depend_on_publication_cadence() {
+        // Un PID qui revient reprend une durée d'image après son dernier PTS, durée lue avant
+        // son départ.
+        let mut ts = Ts::default();
+        ts.tables(0, 0x100, 0x100);
+        push_gops(&mut ts, 0x100, 1_000_000, 12, 0);
+        ts.tables(1, 0x101, 0x101);
+        push_gops(&mut ts, 0x101, 90_000, 1, 0);
+        ts.tables(2, 0x100, 0x100);
+        push_gops(&mut ts, 0x100, 500_000, 12, 6);
+        let data = ts.bytes();
+        let each_block = pts_with(&data, 0x100, Duration::ZERO);
+        assert_eq!(each_block.len(), 240);
+        assert_eq!(each_block, pts_with(&data, 0x100, Duration::MAX));
+        let first = each_block.iter().find(|r| r.2 == 500_000).unwrap();
+        assert_eq!(first.1, 1_000_000 + 3600 * 120);
     }
 
     #[test]
