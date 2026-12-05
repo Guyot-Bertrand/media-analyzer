@@ -1534,12 +1534,15 @@ impl EntryBuilder {
     }
 
     /// Recale la tête estimée du segment (entrées `h..`, sans instant réel) sur le 1er DTS réel
-    /// `dts` : décalage uniforme qui met la dernière entrée de la tête une durée d'image avant
-    /// lui en ordre de décodage (son PTS garde l'écart PTS − DTS de son genre). Les entrées de
-    /// la tête sont encore en attente et non décidées, sauf si une coupe a été décidée dans la
-    /// tête (au moins trois RAP sans PTS, ou coupe forcée) : la tête garde alors ses PTS estimés
-    /// depuis 0, et R20 (PTS d'index au moins le précédent + 1) garde l'index unique et
-    /// croissant, avec un écart de repère dans le segment.
+    /// `dts` (celui de l'entrée réelle) : décalage uniforme qui met la dernière entrée de la tête
+    /// une durée d'image avant lui en ordre de décodage (son PTS garde l'écart PTS − DTS de son
+    /// genre) ; `last_dts` devient `dts` lui-même. Le dernier RAP vu (`last_rap`), s'il est dans
+    /// la tête, suit le même décalage : le genre de tête des images suivantes (H.264) se juge
+    /// dans le repère réel. Les entrées de la tête sont encore en attente et non décidées, sauf
+    /// si une coupe a été décidée dans la tête (au moins trois RAP sans PTS, ou coupe forcée) :
+    /// la tête (et `last_rap`) garde alors ses PTS estimés depuis 0, et R20 (PTS d'index au
+    /// moins le précédent + 1) garde l'index unique et croissant, avec un écart de repère dans
+    /// le segment.
     fn reanchor(&mut self, h: u32, dts: i64) {
         let expected = self
             .last_dts
@@ -1557,7 +1560,15 @@ impl EntryBuilder {
             max = max.max(Some(e.rec.pts));
         }
         self.seg_max = max;
+        // `last_dts` : le DTS de l'entrée réelle qui déclenche le recalage.
         self.last_dts = Some(expected.saturating_add(shift));
+        if let Some((pts, _)) = &mut self.last_rap
+            && self.pending[(h - self.base) as usize..]
+                .iter()
+                .any(PendingEntry::is_rap)
+        {
+            *pts = pts.saturating_add(shift);
+        }
         // L'examen de la règle du préfixe a lu la tête avant le recalage : même décalage.
         if self.scan.seg == Some(self.seg) {
             if self.scan.prefix_max != i64::MIN {
@@ -5222,6 +5233,61 @@ mod tests {
             .filter(|m| m.id == "ts-pts-discontinuity")
             .count();
         assert_eq!(segments, 1);
+    }
+
+    /// Deux segments I B B P B B (durée 3600, I et P à 3 images d'avance sur leur DTS : B de tête
+    /// après l'I), le 2e ouvert par une discontinuité ; `head_pts` : l'I du 2e a son PTS.
+    /// Rend le genre de tête des entrées du 2e segment, et son PTS du flux.
+    fn leading_after_discontinuity(head_pts: bool) -> (Vec<Leading>, Vec<i64>) {
+        const D: u64 = 3600;
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        // (rang de présentation, rang de décodage, type) : I3 B1 B2 P6 B4 B5.
+        let gop = [
+            (3, 0, PictureType::I),
+            (1, 1, PictureType::B),
+            (2, 2, PictureType::B),
+            (6, 3, PictureType::P),
+            (4, 4, PictureType::B),
+            (5, 5, PictureType::B),
+        ];
+        let mut n = 0;
+        for start in [1_000_000, 500_000] {
+            b.discontinuity = start == 500_000;
+            for (pres, dec, t) in gop {
+                let (pts, dts) = (start + D * pres, start + D * dec);
+                let rap = if t == PictureType::I {
+                    RapClass::Idr
+                } else {
+                    RapClass::None
+                };
+                let known = head_pts || start == 1_000_000 || t != PictureType::I;
+                let ts = if known {
+                    (Some(pts), Some(dts))
+                } else {
+                    (None, None)
+                };
+                let m = meta(rap, t != PictureType::B, t);
+                b.push(rau_dts(n, ts.0, ts.1, m), &mut sink);
+                n += 1;
+            }
+        }
+        let all = b.publish(true).unwrap();
+        let r = &all.records[6..];
+        (
+            r.iter().map(|r| r.leading).collect(),
+            r.iter().map(|r| r.pts_raw).collect(),
+        )
+    }
+
+    #[test]
+    fn reanchored_head_rap_classifies_leading_pictures_like_a_real_one() {
+        // Le RAP de tête sans PTS, recalé, classe ses B de tête comme s'il avait son PTS.
+        let (real, real_pts) = leading_after_discontinuity(true);
+        let (estimated, estimated_pts) = leading_after_discontinuity(false);
+        assert_eq!(real[1..3], [Leading::Decodable, Leading::Decodable]);
+        assert_eq!(estimated_pts, real_pts);
+        assert_eq!(estimated, real);
     }
 
     #[test]
