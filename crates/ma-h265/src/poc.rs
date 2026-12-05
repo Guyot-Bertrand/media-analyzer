@@ -14,6 +14,11 @@ pub struct PocState {
     prev_tid0: Option<i32>,
 }
 
+/// Borne à `i32` une valeur calculée en `i64` (flux hostile seulement), comme en H.264.
+fn clamp32(v: i64) -> i32 {
+    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+}
+
 impl PocState {
     /// `PicOrderCntVal` de l'image dont `sh` est le 1er segment de tranche ; exige
     /// `sh.stage ≥ Stage::Picture`.
@@ -41,7 +46,7 @@ impl PocState {
             }
             _ => 0,
         };
-        let poc = i32::try_from(msb + lsb).unwrap_or(0);
+        let poc = clamp32(msb + lsb);
         // prevTid0Pic : TemporalId 0, ni RASL, ni RADL, ni sous-couche non référence.
         let sub_layer_non_ref = nal_unit_type <= 14 && nal_unit_type.is_multiple_of(2);
         if temporal_id == 0 && !sub_layer_non_ref && !(6..=9).contains(&nal_unit_type) {

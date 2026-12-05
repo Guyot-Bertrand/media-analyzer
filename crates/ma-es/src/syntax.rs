@@ -200,6 +200,15 @@ impl SyntaxContext {
         a
     }
 
+    /// Règle d'interprétabilité d'une image ([`AuSyntax::interpretable`]) : H.264 et HEVC, jeux
+    /// qu'active sa 1re tranche reçus et `core_ok` ; MPEG-2, séquence reçue.
+    fn interpretable(&self, activated: &Activated) -> bool {
+        match &self.ctx {
+            Ctx::Mpeg2(c) => c.sequence().is_some(),
+            _ => activated.usable,
+        }
+    }
+
     /// SPS avec lequel lire les SEI qui en dépendent (D10) ; sans effet en MPEG-2.
     fn set_sei_sps(&mut self, id: Option<u8>) {
         match &mut self.ctx {
@@ -402,10 +411,7 @@ fn prepare(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> Prepared {
         });
     let activated = first.map(|pps| cx.activated(pps)).unwrap_or_default();
     cx.set_sei_sps(activated.sps.filter(|_| activated.found));
-    let interpretable = match &cx.ctx {
-        Ctx::Mpeg2(c) => c.sequence().is_some(),
-        _ => activated.usable,
-    };
+    let interpretable = cx.interpretable(&activated);
     Prepared {
         cx,
         activated,
@@ -607,7 +613,10 @@ fn h264_data(
     sps.filter(|_| interpretable).map(ma_h264::seq_info)
 }
 
-/// Données HEVC de l'image ([`au_data`]) ; rend la séquence.
+/// Données HEVC de l'image ([`au_data`]) ; rend la séquence. Structure : `Frame`, ou
+/// `FieldPair` pour une entrée de deux images ; un champ HEVC (`field_seq_flag`) n'est dit que
+/// par le `pic_struct` d'une SEI `pic_timing`, que l'index ne lit pas (D10) : il n'est pas
+/// distingué d'une image.
 fn hevc_data(
     ctx: &ma_h265::Context,
     activated: &Activated,
@@ -658,6 +667,7 @@ fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Opt
     {
         pic.temporal_reference = Some(*temporal_reference);
         pic.picture = match picture_coding_type {
+            // D (4, MPEG-1, intra seulement en DC) : comptée I, comme au découpeur.
             1 | 4 => PictureType::I,
             3 => PictureType::B,
             _ => PictureType::P,
@@ -700,9 +710,22 @@ enum PocKind {
 /// POC des images lues dans l'ordre de décodage depuis un point de reprise (D8) : un contexte
 /// de lecture (jeux reçus) et l'état du calcul. Une image n'est lue que pour ses jeux de
 /// paramètres et la 1re tranche de chacun de ses champs, en mode rapide.
+///
+/// Une image dont le POC ne peut être calculé, une fois le calcul commencé, rend l'état
+/// douteux : elle aurait dû le faire avancer (H.264 : `prevFrameNum`, `prevPicOrderCntMsb` ;
+/// HEVC : `prevTid0Pic`). En H.264, une image de référence dont la 1re tranche n'est pas lue
+/// en entier (`Stage::Full`) peut cacher un MMCO 5 (`dec_ref_pic_marking` suit les champs de
+/// POC) : son POC n'est pas rendu, et l'état est douteux de même. Le parcours est alors
+/// **perdu** : plus aucun POC jusqu'à une image qui remet l'état à zéro (H.264 IDR ; HEVC IDR
+/// ou BLA), ou jusqu'au parcours suivant (point de reprise suivant). Les images avant la 1re
+/// calculée ne comptent pas : l'état n'a pas encore commencé (D8).
 pub struct PocWalker {
     cx: SyntaxContext,
     state: PocKind,
+    /// Une image a été calculée.
+    started: bool,
+    /// État douteux (voir le type).
+    lost: bool,
 }
 
 impl PocWalker {
@@ -719,13 +742,18 @@ impl PocWalker {
         } else {
             context(codec, params)
         };
-        PocWalker { cx, state }
+        PocWalker {
+            cx,
+            state,
+            started: false,
+            lost: false,
+        }
     }
 
     /// POC de l'entrée suivante `au` (le plus petit des deux champs d'une paire) ; `None` si
-    /// une de ses images n'est pas interprétable (même règle que [`AuSyntax::interpretable`])
-    /// ou n'est pas lue jusqu'au POC, et toujours en MPEG-2. L'état avance quand même avec les
-    /// images interprétables de l'entrée.
+    /// une de ses images n'est pas interprétable (même règle que [`AuSyntax::interpretable`]),
+    /// n'est pas lue jusqu'au POC (H.264, image de référence : jusqu'au bout de l'en-tête), si
+    /// le parcours est perdu (voir le type), et toujours en MPEG-2.
     pub fn next(&mut self, au: &[u8]) -> Option<i32> {
         if matches!(self.state, PocKind::None) {
             return None;
@@ -742,36 +770,71 @@ impl PocWalker {
                 continue;
             }
             pictures += 1;
-            let usable = p.slice_pps().is_some_and(|id| self.cx.activated(id).usable);
-            let v = match (&self.cx.ctx, &mut self.state, &p) {
-                (Ctx::H264(ctx), PocKind::H264(st), Parsed::H264(p)) => match &p.unit {
-                    ma_h264::Unit::Slice(h) if usable && h.stage >= ma_h264::Stage::Picture => {
-                        let sps = ctx.pps(sat_id(h.pps_id)).and_then(|q| ctx.sps(q.sps_id));
-                        sps.map(|s| st.next(s, p.nal_unit_type, p.nal_ref_idc, h).value())
-                    }
-                    _ => None,
-                },
-                (Ctx::Hevc(ctx), PocKind::Hevc(st), Parsed::Hevc(p)) => match &p.unit {
-                    ma_h265::Unit::Slice(h) if usable && h.stage >= ma_h265::Stage::Picture => {
-                        let sps = ctx.pps(sat_id(h.pps_id)).and_then(|q| ctx.sps(q.sps_id));
-                        sps.map(|s| st.next(s, p.nal_unit_type, p.temporal_id, h))
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            match v {
+            match self.picture(&p) {
                 Some(v) => poc = Some(poc.map_or(v, |m| m.min(v))),
                 None => ok = false,
             }
         }
         poc.filter(|_| ok && pictures > 0)
     }
-}
 
-/// Identifiant de jeu cité, borné à `u8` (au-delà, il ne désigne aucun jeu).
-fn sat_id(id: u32) -> u8 {
-    u8::try_from(id).unwrap_or(u8::MAX)
+    /// POC d'une image dont `p` est la 1re tranche ; tient `started` et `lost` à jour.
+    fn picture(&mut self, p: &Parsed) -> Option<i32> {
+        let activated = p
+            .slice_pps()
+            .map(|id| self.cx.activated(id))
+            .unwrap_or_default();
+        let usable = self.cx.interpretable(&activated);
+        let (v, resets, counts) = match (&self.cx.ctx, &mut self.state, p) {
+            (Ctx::H264(ctx), PocKind::H264(st), Parsed::H264(p)) => {
+                let ma_h264::Unit::Slice(h) = &p.unit else {
+                    return None;
+                };
+                let resets = p.nal_unit_type == 5;
+                // Image de référence : MMCO 5 possible, lu seulement à l'étape Full.
+                let stage = if p.nal_ref_idc != 0 && !resets {
+                    ma_h264::Stage::Full
+                } else {
+                    ma_h264::Stage::Picture
+                };
+                let read = usable && h.stage >= stage && (!self.lost || resets);
+                let v = activated
+                    .sps
+                    .and_then(|id| ctx.sps(id))
+                    .filter(|_| read)
+                    .map(|s| st.next(s, p.nal_unit_type, p.nal_ref_idc, h).value());
+                (v, resets, true)
+            }
+            (Ctx::Hevc(ctx), PocKind::Hevc(st), Parsed::Hevc(p)) => {
+                let ma_h265::Unit::Slice(h) = &p.unit else {
+                    return None;
+                };
+                let t = p.nal_unit_type;
+                let resets = (16..=20).contains(&t);
+                // Images qui ne peuvent être prevTid0Pic : sans effet sur l'état.
+                let counts =
+                    p.temporal_id == 0 && !(6..=9).contains(&t) && !(t <= 14 && t % 2 == 0);
+                let read = usable && h.stage >= ma_h265::Stage::Picture && (!self.lost || resets);
+                let v = activated
+                    .sps
+                    .and_then(|id| ctx.sps(id))
+                    .filter(|_| read)
+                    .map(|s| st.next(s, t, p.temporal_id, h));
+                (v, resets, counts)
+            }
+            _ => return None,
+        };
+        match v {
+            Some(_) => {
+                self.started = true;
+                if resets {
+                    self.lost = false;
+                }
+            }
+            None => self.lost |= self.started && counts,
+        }
+        v
+    }
 }
 
 /// Arbres du jeu `p`, lu dans un contexte qui ne contient que le jeu dont il dépend.

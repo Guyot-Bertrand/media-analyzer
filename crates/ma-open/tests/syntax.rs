@@ -1226,3 +1226,49 @@ fn poc_walk_is_reused_forward() {
     assert_eq!(data(&syn, 10).poc, Some(20));
     assert_eq!(syn.au_reads() - before, 11);
 }
+
+#[test]
+fn poc_walk_is_lost_after_a_reference_picture_read_short() {
+    // Champ de référence P coupé après `dec_ref_pic_marking` (dans `slice_qp_delta`… :
+    // `disable_deblocking_filter_idc`) : étape `Picture`, pas `Full`. Un MMCO 5 pourrait s'y
+    // cacher : ni son POC ni les suivants, jusqu'à l'IDR suivante.
+    let sps = avc::sps_paff();
+    let pps = avc::pps(None);
+    let mut cut = avc::field_slice(false, 0, 1, false, 6);
+    cut.truncate(4);
+    let stored = |kind, bytes: &'static [u8], serial| ma_es::StoredParam {
+        kind,
+        id: 0,
+        serial,
+        dep: None,
+        decode_idx: 0,
+        offset: 0,
+        bytes,
+    };
+    let (sps, pps): (&'static [u8], &'static [u8]) =
+        (Vec::leak(sps.clone()), Vec::leak(pps.clone()));
+    let params = [
+        stored(ParamKind::Sps, sps, 0),
+        stored(ParamKind::Pps, pps, 1),
+    ];
+    let mut w = ma_es::PocWalker::new(Codec::H264, &params);
+    let pair = |idr: bool, frame, lsb: [u64; 2]| {
+        avc::es(&[
+            avc::field_slice(idr, 0, frame, false, lsb[0]),
+            avc::field_slice(false, 0, frame, true, lsb[1]),
+        ])
+    };
+    assert_eq!(w.next(&pair(true, 0, [0, 1])), Some(0));
+    assert_eq!(w.next(&pair(false, 1, [2, 3])), Some(2));
+    let short = avc::es(&[cut, avc::field_slice(false, 0, 1, true, 7)]);
+    assert_eq!(w.next(&short), None);
+    assert_eq!(w.next(&pair(false, 2, [8, 9])), None);
+    // IDR : l'état est remis à zéro, le parcours reprend.
+    assert_eq!(w.next(&pair(true, 0, [4, 5])), Some(4));
+    assert_eq!(w.next(&pair(false, 1, [10, 8])), Some(8));
+    // Le même champ lu en entier : POC rendu.
+    let mut w = ma_es::PocWalker::new(Codec::H264, &params);
+    assert_eq!(w.next(&pair(true, 0, [0, 1])), Some(0));
+    assert_eq!(w.next(&pair(false, 1, [6, 7])), Some(6));
+    assert_eq!(w.next(&pair(false, 2, [8, 9])), Some(8));
+}

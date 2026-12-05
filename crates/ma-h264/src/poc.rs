@@ -158,7 +158,9 @@ impl PocState {
         self.prev_frame_num_offset = frame_num_offset;
         if sh.has_mmco5 {
             // §8.2.1 : l'image est ramenée à tempPicOrderCnt = 0 ; elle compte ensuite comme
-            // une image de frame_num 0 et de FrameNumOffset 0. Le POC rendu est celui d'avant.
+            // une image de frame_num 0 et de FrameNumOffset 0. Le POC rendu est celui d'avant
+            // la remise à zéro (valeur codée) : c'est lui qui range l'image parmi celles qui la
+            // précèdent en présentation ; la valeur remise à zéro ne sert qu'aux suivantes.
             let temp = poc.value();
             self.prev_msb = 0;
             self.prev_lsb = poc.top.map_or(0, |t| t.wrapping_sub(temp));
