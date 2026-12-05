@@ -64,16 +64,31 @@ fn nal_starts(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+/// Type d'une unité d'après son 1er octet : type de NAL (H.264, HEVC), octet de code de début
+/// (MPEG-2).
+pub(crate) fn unit_type(codec: Codec, first: u8) -> u8 {
+    match codec {
+        Codec::H264 => first & 0x1F,
+        Codec::Hevc => (first >> 1) & 0x3F,
+        Codec::Mpeg2 => first,
+    }
+}
+
+/// Voir [`crate::is_slice`].
+pub(crate) fn is_slice(codec: Codec, unit_type: u8) -> bool {
+    match codec {
+        Codec::H264 => matches!(unit_type, 1 | 5),
+        Codec::Hevc => unit_type < 32,
+        Codec::Mpeg2 => (0x01..=0xAF).contains(&unit_type),
+    }
+}
+
 /// Voir [`crate::first_slice_payload_offset`].
 pub(crate) fn first_slice_payload_offset(codec: Codec, au: &[u8]) -> Option<usize> {
-    nal_starts(au).find_map(|s| {
-        let b = au[s];
-        match codec {
-            Codec::H264 => matches!(b & 0x1F, 1 | 5).then_some(s + 1),
-            Codec::Hevc => (((b >> 1) & 0x3F) < 32).then_some(s + 2),
-            Codec::Mpeg2 => (0x01..=0xAF).contains(&b).then_some(s + 1),
-        }
-    })
+    let header = if codec == Codec::Hevc { 2 } else { 1 };
+    nal_starts(au)
+        .find(|&s| is_slice(codec, unit_type(codec, au[s])))
+        .map(|s| s + header)
 }
 
 #[cfg(test)]

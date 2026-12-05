@@ -13,13 +13,14 @@
 //!   du PPS du 1er segment, le VPS de ce SPS) : changer un jeu inactif est permis (§7.4.2.4.2).
 
 use ma_bits::{Fast, Fault, Rbsp, rbsp_into};
-use ma_core::{ParamKind, PictureType};
+use ma_core::{Codec, ParamKind, PictureType};
 use ma_h265::{Context, Parsed, Unit, is_irap, rules};
 
 use crate::events::{
     EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Redefinitions, Sets, fnv1a,
 };
 use crate::framer::{NalKind, NalParser};
+use crate::startcode::is_slice;
 use crate::{
     AuMeta, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, MAX_SLICE_HEADER_BYTES,
     NalLeading, ParamSet, RapClass, SyntaxLevel,
@@ -266,7 +267,11 @@ impl Hevc {
             self.ev.fault(f, t);
         }
         if let Some(p) = &self.last.parsed {
-            let subject = if t < 32 { self.subject() } else { None };
+            let subject = if is_slice(Codec::Hevc, t) {
+                self.subject()
+            } else {
+                None
+            };
             self.ev
                 .unit_faults(&p.faults, Some(&self.rbsp), at, t, t, subject);
         }

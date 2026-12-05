@@ -45,7 +45,8 @@ pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
 pub use syntax::{
-    ActiveParam, AuSyntax, AuUnit, StoredParam, SyntaxContext, UnitRead, au_syntax, units,
+    ActiveParam, AuSyntax, AuUnit, MAX_DETAILED_UNITS, StoredParam, SyntaxContext, UnitRead,
+    au_syntax, units,
 };
 
 /// Octets gardés au plus pour une SEI, un AUD, une unité MPEG-2 hors tranche et toute unité
@@ -266,6 +267,14 @@ pub fn framer_with(codec: Codec, opts: FramerOptions) -> Box<dyn AuFramer> {
         Codec::Hevc => Box::new(framer::Framer::new(hevc::Hevc::new(level))),
         Codec::Mpeg2 => Box::new(framer::Framer::new(mpeg2::Mpeg2::new(level))),
     }
+}
+
+/// Vrai si `unit_type` (type de NAL, octet de code de début MPEG-2) est une tranche : H.264
+/// NAL 1 et 5 (les partitions 2 à 4 sont listées sans être lues), HEVC NAL < 32 (VCL), MPEG-2
+/// codes `01` à `AF`. Classification du découpeur et des arbres à la demande.
+#[must_use]
+pub fn is_slice(codec: Codec, unit_type: u8) -> bool {
+    startcode::is_slice(codec, unit_type)
 }
 
 /// Position du premier octet après l'en-tête de NAL de la première tranche de l'AU (NAL H.264
