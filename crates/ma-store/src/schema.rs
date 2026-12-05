@@ -18,12 +18,14 @@
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
 //! - `runs` : analyse courante de chaque genre (voir `runs.rs`) ;
 //! - `tr_states`, `tr_summary`, `tr_hist`, `tr_pcr_info` : résultats TR 101 290 (voir `tr.rs`) ;
+//! - `param_sets` : jeux de paramètres vidéo, une ligne par changement de contenu, clé
+//!   `(track, serial)`, index `(track, kind, id, decode_idx)` (voir `params.rs`) ;
 //! - `br_slices`, `br_slice_pos`, `br_totals`, `br_timing` : débits (voir `bitrate.rs`).
 
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "7";
+pub(crate) const SCHEMA_VERSION: &str = "8";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -123,7 +125,13 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY(run, pid)) WITHOUT ROWID;
          CREATE TABLE br_timing(
              run INTEGER PRIMARY KEY, first_offset INTEGER NOT NULL, last_offset INTEGER NOT NULL,
-             ticks INTEGER NOT NULL, packet_size INTEGER NOT NULL) WITHOUT ROWID;",
+             ticks INTEGER NOT NULL, packet_size INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TABLE param_sets(
+             track INTEGER NOT NULL, serial INTEGER NOT NULL, kind INTEGER NOT NULL,
+             id INTEGER NOT NULL, dep INTEGER, decode_idx INTEGER NOT NULL,
+             offset INTEGER NOT NULL, bytes BLOB NOT NULL,
+             PRIMARY KEY(track, serial)) WITHOUT ROWID;
+         CREATE INDEX param_sets_in_force ON param_sets(track, kind, id, decode_idx);",
     )?;
     conn.execute(
         "INSERT INTO meta(key, value) VALUES ('schema_version', ?1)",

@@ -204,7 +204,8 @@ pub struct Expected {
 }
 
 impl Expected {
-    /// Cause découpée : (code, paquet).
+    /// Cause découpée : (code, paquet) ; le code est celui d'un indicateur (« 1.1 ») ou « loss »
+    /// (perte de transport).
     #[must_use]
     pub fn cause_parts(&self) -> Option<(&str, u64)> {
         let (ind, at) = self.cause.as_deref()?.split_once('@')?;
@@ -512,6 +513,11 @@ mod tests {
         assert_eq!(x[1].cause_parts(), Some(("1.1", 1002)));
         assert_eq!(x[2].since, Some(6400));
         assert_eq!(x[2].cause_parts(), None);
+        let loss = Expected {
+            cause: Some("loss@77".into()),
+            ..x[1].clone()
+        };
+        assert_eq!(loss.cause_parts(), Some(("loss", 77)));
         assert_eq!(e.tsduck_gaps()[0].packet, None);
         assert_eq!(e.tsduck_gaps()[0].ind, "2.4");
         assert_eq!(e.tr_gaps()[0].pid, Some(0x103));

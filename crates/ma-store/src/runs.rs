@@ -1,5 +1,5 @@
 //! Analyses successives (spec M3 §3.3, D4) : une analyse est une passe de contrôles (`Tr`) ou de
-//! débits (`Bitrate`) dont les résultats portent son identifiant (`run`). L'identifiant 0 désigne
+//! débits (`Bitrate`) ou de syntaxe vidéo (`Syntax`) dont les résultats portent son identifiant (`run`). L'identifiant 0 désigne
 //! les messages de l'indexation, qui ne sont jamais remplacés.
 //!
 //! - identifiants croissants à partir de 1, uniques tous genres confondus, attribués par
@@ -29,6 +29,9 @@ pub enum RunKind {
     Tr,
     /// Débits par PID.
     Bitrate,
+    /// Syntaxe vidéo (H.264, HEVC, MPEG-2) : contrôles de l'indexation en niveau complet ou
+    /// contrôle à la demande ; une nouvelle analyse remplace la précédente.
+    Syntax,
 }
 
 /// État d'une analyse.
@@ -75,6 +78,7 @@ impl RunKind {
         match self {
             RunKind::Tr => 0,
             RunKind::Bitrate => 1,
+            RunKind::Syntax => 2,
         }
     }
 
@@ -82,6 +86,7 @@ impl RunKind {
         match self {
             RunKind::Tr => 0,
             RunKind::Bitrate => 1,
+            RunKind::Syntax => 2,
         }
     }
 }
@@ -110,7 +115,7 @@ impl RunStatus {
 /// Analyses courantes, tenues par l'écrivain (0 : aucune pour ce genre).
 #[derive(Debug, Default)]
 pub(crate) struct LiveRuns {
-    current: [RunId; 2],
+    current: [RunId; 3],
 }
 
 impl LiveRuns {

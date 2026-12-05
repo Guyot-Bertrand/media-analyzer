@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ma_core::{Family, Indicator, IndicatorState, Param, Severity};
+use ma_core::{Cause, CauseKind, Family, Indicator, IndicatorState, Param, Severity};
 use ma_store::{
     BitrateStats, MessageFilter, PageFrom, RunKind, RunStatus, Store, StoreOptions, StoredMessage,
     TrStateRow, Workspace,
@@ -62,6 +62,14 @@ struct Analysis {
     ta: Arc<TransportAnalysis>,
     file: TsFile,
     format: PacketFormat,
+}
+
+/// Code de la cause : indicateur ou « loss ».
+fn cause_code(c: Cause) -> &'static str {
+    match c.kind {
+        CauseKind::Indicator(i) => i.code(),
+        CauseKind::TransportLoss => "loss",
+    }
 }
 
 fn temp_store() -> Arc<Store> {
@@ -194,7 +202,7 @@ fn occ(m: &StoredMessage) -> Occ {
         pid: m.pid,
         packet: m.packet.expect("occurrence sans numéro de paquet"),
         since: uint(m, "since_packet"),
-        cause: m.cause.map(|c| (c.indicator.code().to_owned(), c.packet)),
+        cause: m.cause.map(|c| (cause_code(c).to_owned(), c.packet)),
     }
 }
 

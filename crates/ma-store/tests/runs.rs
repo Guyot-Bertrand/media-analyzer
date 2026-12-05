@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use ma_core::{Cause, Family, Indicator, Message, MessageSink, MsgDef, Param, Severity};
+use ma_core::{Cause, CauseKind, Family, Indicator, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
     DEFAULT_MUTE_AFTER, MessageFilter, PageFrom, RunInfo, RunKind, RunReporter, RunStatus, Store,
     StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
@@ -157,10 +157,7 @@ fn mute_counts_per_run() {
 fn stored_message_keeps_positions_and_cause() {
     let (_w, s) = store_with(None);
     let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
-    let cause = Cause {
-        indicator: Indicator::PcrDiscontinuity,
-        packet: u64::from(u32::MAX) + 7,
-    };
+    let cause = Cause::indicator(Indicator::PcrDiscontinuity, u64::from(u32::MAX) + 7);
     let full = Message::new(&OCC, Severity::Warning, Family::Tr101290, "2.3a")
         .param("n", Param::UInt(1))
         .at(188 * 1_234)
@@ -201,18 +198,16 @@ fn stored_message_keeps_positions_and_cause() {
     let (_w2, s2) = store_with(None);
     let mut sink = s2.message_sink();
     for (k, &ind) in Indicator::ALL.iter().enumerate() {
-        let cause = Cause {
-            indicator: ind,
-            packet: k as u64,
-        };
+        let cause = Cause::indicator(ind, k as u64);
         push(&mut sink, [msg("tr-cause", k as u64).cause(cause)]);
     }
     sink.flush().unwrap();
-    let causes: Vec<_> = all(&s2)
-        .iter()
-        .map(|m| m.cause.unwrap().indicator)
+    let causes: Vec<_> = all(&s2).iter().map(|m| m.cause.unwrap().kind).collect();
+    let want: Vec<_> = Indicator::ALL
+        .into_iter()
+        .map(CauseKind::Indicator)
         .collect();
-    assert_eq!(causes, Indicator::ALL);
+    assert_eq!(causes, want);
 }
 
 #[test]
@@ -427,4 +422,86 @@ fn discarded_sink_sends_nothing() {
     sink.discard();
     s.flush().unwrap();
     assert!(all(&s).is_empty());
+}
+
+#[test]
+fn syntax_family_roundtrip() {
+    let (_w, s) = store_with(None);
+    let def = MsgDef {
+        id: "syn-h264-sps-poc-type",
+        params: &["n"],
+    };
+    let mut sink = s.message_sink();
+    push(
+        &mut sink,
+        [
+            Message::new(&def, Severity::Error, Family::Syntax, "h264")
+                .param("n", Param::UInt(3))
+                .frame(12),
+            msg("tr-other", 1),
+        ],
+    );
+    sink.flush().unwrap();
+    let f = MessageFilter {
+        families: vec![Family::Syntax],
+        ..MessageFilter::default()
+    };
+    let got = s.messages(&f, PageFrom::Start, 10).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].family, got[0].sub_family.as_str(), got[0].decode_idx),
+        (Family::Syntax, "h264", Some(12))
+    );
+    assert_eq!(all(&s).len(), 2);
+}
+
+#[test]
+fn stored_message_keeps_a_loss_cause() {
+    let (_w, s) = store_with(None);
+    let mut sink = s.message_sink();
+    push(&mut sink, [msg("syn-loss", 1).cause(Cause::loss(1_234))]);
+    sink.flush().unwrap();
+    let got = all(&s);
+    assert_eq!(got[0].cause, Some(Cause::loss(1_234)));
+    assert_eq!(got[0].cause.map(|c| c.kind), Some(CauseKind::TransportLoss));
+}
+
+#[test]
+fn syntax_run_replaces_the_previous_one() {
+    let (_w, s) = store_with(None);
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let syn1 = s.begin_run(RunKind::Syntax, "a".into(), 0).unwrap();
+    let mut tr_sink = s.message_sink_in(tr);
+    let mut syn_sink = s.message_sink_in(syn1);
+    let mut ix_sink = s.message_sink();
+    push(&mut tr_sink, (0..4).map(|n| msg("tr-kept", n)));
+    push(&mut syn_sink, (0..6).map(|n| msg("syn-first", n)));
+    push(&mut ix_sink, (0..3).map(|n| msg("index-msg", n)));
+    tr_sink.flush().unwrap();
+    syn_sink.flush().unwrap();
+    ix_sink.flush().unwrap();
+    assert_eq!(all(&s).len(), 13);
+    assert_eq!(s.current_run(RunKind::Syntax), Some(syn1));
+    assert_eq!(s.current_run(RunKind::Tr), Some(tr));
+
+    let syn2 = s.begin_run(RunKind::Syntax, "b".into(), 0).unwrap();
+    assert!(syn2 > syn1);
+    let mut syn_sink = s.message_sink_in(syn2);
+    push(&mut syn_sink, (0..2).map(|n| msg("syn-second", n)));
+    syn_sink.flush().unwrap();
+    s.flush().unwrap();
+    let left = all(&s);
+    let per_run = |r| left.iter().filter(|m| m.run == r).count();
+    assert_eq!(
+        (per_run(syn1), per_run(syn2), per_run(tr), per_run(0)),
+        (0, 2, 4, 3)
+    );
+    assert!(left.iter().all(|m| m.id != "syn-first"));
+    let info = s.run_info(RunKind::Syntax).unwrap().unwrap();
+    assert_eq!(
+        (info.run, info.kind, info.config.as_str()),
+        (syn2, RunKind::Syntax, "b")
+    );
+    // Une analyse TR n'est pas touchée par une analyse Syntax.
+    assert_eq!(s.run_info(RunKind::Tr).unwrap().unwrap().run, tr);
 }

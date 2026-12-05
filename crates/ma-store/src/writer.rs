@@ -18,6 +18,7 @@ use ma_core::{Message, Unit};
 use rusqlite::{Connection, Transaction, params};
 
 use crate::bitrate::{self, BrBatch};
+use crate::params::{self, ParamSetRow};
 use crate::report::ReportWriter;
 use crate::runs::{self, LiveRuns, RunId, RunKind, RunStatus};
 use crate::store::TextRenderer;
@@ -55,6 +56,9 @@ pub(crate) enum Cmd {
         rows: Vec<u8>,
     },
     Pcrs(Vec<PcrRow>),
+    /// Jeux de paramètres vidéo, écrits dans le lot qui précède ou accompagne les images qui en
+    /// dépendent.
+    ParamSets(Vec<ParamSetRow>),
     Tracks(Vec<TrackRow>),
     Units {
         rows: Vec<Unit>,
@@ -336,6 +340,10 @@ fn apply(
         }
         Cmd::Pcrs(rows) => {
             insert_pcrs(tx, &rows)?;
+            p.rows += rows.len() as u64;
+        }
+        Cmd::ParamSets(rows) => {
+            params::insert(tx, &rows)?;
             p.rows += rows.len() as u64;
         }
         Cmd::Tracks(rows) => {

@@ -386,7 +386,7 @@ impl Current {
 
 struct Control {
     config: TrConfig,
-    current: [Option<Current>; 2],
+    current: [Option<Current>; 3],
 }
 
 /// Couloirs et observateurs enveloppés d'un lancement.
@@ -426,6 +426,7 @@ fn slot(kind: RunKind) -> usize {
     match kind {
         RunKind::Tr => 0,
         RunKind::Bitrate => 1,
+        RunKind::Syntax => 2,
     }
 }
 
@@ -463,7 +464,7 @@ impl TransportAnalysis {
             bytes_total,
             ctl: Mutex::new(Control {
                 config: TrConfig::default(),
-                current: [None, None],
+                current: [None, None, None],
             }),
         };
         let kinds: Vec<RunKind> = [(RunKind::Tr, tr), (RunKind::Bitrate, bitrate)]
@@ -507,6 +508,8 @@ impl TransportAnalysis {
                     );
                     (run, Box::new(obs))
                 }
+                // La syntaxe vidéo n'est pas un greffon de transport (lancée par l'indexeur).
+                RunKind::Syntax => continue,
                 RunKind::Bitrate => {
                     let run = store.begin_run(kind, String::new(), self.bytes_total)?;
                     (
@@ -544,7 +547,8 @@ impl TransportAnalysis {
     /// l'index complet, puis `observe`.
     ///
     /// Seuls les genres de `kinds` sont arrêtés et relancés ; `cfg` devient la configuration
-    /// courante si `kinds` contient [`RunKind::Tr`]. `kinds` vide : rien.
+    /// courante si `kinds` contient [`RunKind::Tr`]. `kinds` vide, ou réduit à [`RunKind::Syntax`] (qui n'est pas une analyse de transport) :
+    /// rien.
     ///
     /// # Errors
     /// Celles de `begin_run` (`Discarded` après `close` du média…) ; `Io` si le fil ne peut pas
@@ -552,7 +556,7 @@ impl TransportAnalysis {
     pub fn analyze(&self, kinds: &[RunKind], cfg: TrConfig) -> Result<(), StoreError> {
         let mut wanted: Vec<RunKind> = Vec::with_capacity(2);
         for &k in kinds {
-            if !wanted.contains(&k) {
+            if k != RunKind::Syntax && !wanted.contains(&k) {
                 wanted.push(k);
             }
         }

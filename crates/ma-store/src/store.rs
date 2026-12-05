@@ -15,6 +15,7 @@ use rusqlite::Connection;
 
 use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
+use crate::params::{self, ParamSetRow};
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, PageFrom, ReportWriter, StoreSink,
 };
@@ -101,7 +102,7 @@ pub struct Store {
     /// Prochain identifiant d'analyse (à partir de 1).
     next_run: AtomicU32,
     /// Analyse courante de chaque genre (0 : aucune), par `RunKind::slot`.
-    current_runs: [AtomicU32; 2],
+    current_runs: [AtomicU32; 3],
 }
 
 impl std::fmt::Debug for Store {
@@ -319,7 +320,7 @@ impl Store {
             remove_failures: AtomicUsize::new(0),
             searchable,
             next_run: AtomicU32::new(1),
-            current_runs: [AtomicU32::new(0), AtomicU32::new(0)],
+            current_runs: [const { AtomicU32::new(0) }; 3],
         })
     }
 
@@ -430,6 +431,30 @@ impl Store {
     /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
     pub fn put_pcrs(&self, rows: Vec<PcrRow>) -> Result<(), StoreError> {
         self.send_split(rows, Cmd::Pcrs, Cmd::Pcrs)
+    }
+
+    /// Jeux de paramètres vidéo, ajoutés à la table `param_sets` et mis en file comme
+    /// [`Store::put_pcrs`]. Ils s'envoient dans un lot qui précède ou accompagne les lignes
+    /// d'image qui en dépendent (l'écrivain applique les lots dans l'ordre d'envoi).
+    ///
+    /// # Errors
+    /// `Discarded` ; `WriterStopped`, ou `WriterFailed` si l'écrivain s'est arrêté sur une erreur.
+    pub fn put_param_sets(&self, rows: Vec<ParamSetRow>) -> Result<(), StoreError> {
+        self.send_split(rows, Cmd::ParamSets, Cmd::ParamSets)
+    }
+
+    /// Jeux en vigueur à l'image `decode_idx` de la piste `track` : pour chaque (genre,
+    /// identifiant), la ligne de plus grand `serial` dont `decode_idx` ≤ celui demandé, plus les
+    /// lignes citées par leur `dep` (sans effet quand `dep` est absent) ; triées par `serial`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn param_sets_at(
+        &self,
+        track: u16,
+        decode_idx: u32,
+    ) -> Result<Vec<ParamSetRow>, StoreError> {
+        read(&self.query, |c| params::at(c, track, decode_idx))
     }
 
     /// Pistes (une ligne existante du même PID est remplacée), mises en file comme
@@ -995,6 +1020,7 @@ mod tests {
                 "messages",
                 "messages_fts",
                 "meta",
+                "param_sets",
                 "pcrs",
                 "runs",
                 "tr_hist",

@@ -142,13 +142,44 @@ impl IndicatorState {
     }
 }
 
+/// Nature d'une cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CauseKind {
+    /// L'occurrence d'un indicateur TR 101 290.
+    Indicator(Indicator),
+    /// Octets perdus dans le transport (trou de continuité, PES sauté).
+    TransportLoss,
+}
+
 /// Cause d'une occurrence : l'occurrence d'un autre indicateur, au paquet `packet`, qui l'a
-/// provoquée (par exemple un 1.4 après une perte de synchronisation 1.1).
+/// provoquée (par exemple un 1.4 après une perte de synchronisation 1.1), ou une perte de
+/// transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cause {
-    pub indicator: Indicator,
+    pub kind: CauseKind,
     /// Numéro du paquet de l'occurrence cause (rang dans le fichier, à partir de 0).
     pub packet: u64,
+}
+
+impl Cause {
+    /// Cause : l'occurrence de l'indicateur `i` au paquet `packet`.
+    #[must_use]
+    pub fn indicator(i: Indicator, packet: u64) -> Cause {
+        Cause {
+            kind: CauseKind::Indicator(i),
+            packet,
+        }
+    }
+
+    /// Cause : une perte de transport ; `packet` est le premier paquet reçu sur le PID après le
+    /// trou.
+    #[must_use]
+    pub fn loss(packet: u64) -> Cause {
+        Cause {
+            kind: CauseKind::TransportLoss,
+            packet,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +223,16 @@ mod tests {
                 assert_eq!(a.worst(b), want, "{a:?} ∨ {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn cause_constructors() {
+        let c = Cause::indicator(Indicator::Continuity, 7);
+        assert_eq!(c.kind, CauseKind::Indicator(Indicator::Continuity));
+        assert_eq!(c.packet, 7);
+        let l = Cause::loss(1_234);
+        assert_eq!((l.kind, l.packet), (CauseKind::TransportLoss, 1_234));
+        assert_ne!(c, l);
     }
 
     #[test]
