@@ -22,6 +22,7 @@
 //! (spec §3.1) ; un identifiant hors plage n'est pas rangé. Les drapeaux `start_ok`, `core_ok`
 //! et `complete` disent jusqu'où il a été lu (F3).
 
+mod grid;
 mod info;
 mod labels;
 mod nal;
@@ -41,6 +42,7 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::{MsgDef, PictureType, Timecode};
 
+pub use grid::{slice_grid, tile_grid};
 pub use info::{nal_unit_name, scan, seq_info};
 pub use poc::PocState;
 

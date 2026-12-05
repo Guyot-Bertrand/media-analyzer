@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use ma_bits::{End, UnitTree, Value, rbsp};
 use ma_core::{
-    AuSource, Chroma, Codec, Family, Interp, Label, ParamKind, PicStructure, PictureType, PtsOrder,
-    RapKind, Ratio, Scan, SeqInfo,
+    AuSource, BlockRun, Chroma, Codec, Family, Interp, Label, ParamKind, PicStructure, PictureType,
+    PixelRect, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceShape,
 };
 use ma_es::{AuUnit, ParamSet};
 use ma_io::FileSource;
@@ -424,6 +424,11 @@ mod avc {
     /// SPS 0 entrelacé (PAFF : `frame_mbs_only_flag` = 0, sans MBAFF), Main, 20 × 8 unités
     /// de carte, POC de type 0 sur 6 bits.
     pub fn sps_paff() -> Vec<u8> {
+        sps_paff_sized(20, 8)
+    }
+
+    /// [`sps_paff`] de `width_mbs` × `height_map_units`.
+    pub fn sps_paff_sized(width_mbs: u32, height_map_units: u32) -> Vec<u8> {
         let mut w = BitWriter::new();
         w.u(8, 77);
         w.u(8, 0);
@@ -434,8 +439,8 @@ mod avc {
         w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
         w.ue(1);
         w.u(1, 0);
-        w.ue(19);
-        w.ue(7);
+        w.ue(width_mbs - 1);
+        w.ue(height_map_units - 1);
         w.u(1, 0); // frame_mbs_only_flag
         w.u(1, 0); // mb_adaptive_frame_field_flag
         w.u(1, 1);
@@ -1123,6 +1128,113 @@ fn field_pair_entry_has_both_fields() {
     assert_eq!(d.pic.slices as usize, slices);
     assert_eq!(d.pic.scan, Scan::Interlaced);
     assert_eq!(d.poc, None);
+}
+
+#[test]
+fn field_pair_gives_two_grids() {
+    // Review Focus 5 : chaque champ d'une paire a sa grille. H.264 PAFF 720×576 : champs de
+    // 45 × 18 macroblocs ; le champ haut a deux tranches (lignes 0 à 8, puis 9 à 17).
+    let units = vec![
+        avc::sps_paff_sized(45, 18),
+        avc::pps(None),
+        avc::field_slice(true, 0, 0, false, 0),
+        avc::field_slice(true, 405, 0, false, 0),
+        avc::field_slice(false, 0, 0, true, 1),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = es_file(
+        &write_temp(&dir, "paff576.h264", &avc::es(&units)),
+        Codec::H264,
+    );
+    let d = data(&syn, 0);
+    assert_eq!(d.pic.structure, PicStructure::FieldPair);
+    assert_eq!(d.grids.len(), 2);
+    let structures: Vec<_> = d.grids.iter().map(|g| g.structure).collect();
+    assert_eq!(
+        structures,
+        [PicStructure::TopField, PicStructure::BottomField]
+    );
+    for g in &d.grids {
+        assert_eq!((g.block, g.width_blocks, g.height_blocks), (16, 45, 18));
+        assert_eq!(g.shape, SliceShape::Runs);
+        let blocks: u64 = g.slices.iter().map(SliceArea::blocks).sum();
+        assert_eq!(blocks, 45 * 18);
+    }
+    let top = &d.grids[0];
+    assert_eq!(top.slices.len(), 2);
+    assert_eq!(top.slices[1].first_block, 405);
+    assert_eq!(
+        top.slices[1].runs[0],
+        BlockRun {
+            y: 9,
+            x0: 0,
+            x1: 45
+        }
+    );
+    let px = top.pixels(top.slices[1].runs[0], 720, 576);
+    assert_eq!(
+        px,
+        PixelRect {
+            x: 0,
+            y: 288,
+            w: 720,
+            h: 32
+        }
+    );
+    assert_eq!(d.grids[1].slices[0].picture, PictureType::P);
+    assert_eq!(d.tiles, None);
+
+    // MPEG-2 : images de champ 720×576, une tranche par ligne de macroblocs du champ.
+    let slice = |row: u8| {
+        let mut s = m2v::SLICE.to_vec();
+        s[0] = row;
+        s
+    };
+    let mut units = vec![m2v::SH.to_vec(), m2v::SEQ_EXT.to_vec(), m2v::gop()];
+    for (pct, structure) in [(1, 1), (2, 2)] {
+        units.push(m2v::picture(5, pct));
+        units.push(m2v::pce(structure));
+        units.extend((1..=18).map(slice));
+    }
+    let (f, syn) = es_file(
+        &write_temp(&dir, "fields576.m2v", &m2v::es(&units)),
+        Codec::Mpeg2,
+    );
+    assert_eq!(f.source().len(), 1);
+    let d = data(&syn, 0);
+    assert_eq!(d.pic.structure, PicStructure::FieldPair);
+    let shapes: Vec<_> = d
+        .grids
+        .iter()
+        .map(|g| {
+            (
+                g.structure,
+                g.shape,
+                g.width_blocks,
+                g.height_blocks,
+                g.slices.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (PicStructure::TopField, SliceShape::Rows, 45, 18, 18),
+            (PicStructure::BottomField, SliceShape::Rows, 45, 18, 18)
+        ]
+    );
+    assert_eq!(d.grids[0].slices[0].picture, PictureType::I);
+    assert_eq!(d.grids[1].slices[17].picture, PictureType::P);
+    assert_eq!(
+        d.grids[1].slices[17].runs,
+        [BlockRun {
+            y: 17,
+            x0: 0,
+            x1: 45
+        }]
+    );
+    let last = d.grids[1].pixels(d.grids[1].slices[17].runs[0], 720, 576);
+    assert_eq!((last.y, last.h), (544, 32));
 }
 
 #[test]

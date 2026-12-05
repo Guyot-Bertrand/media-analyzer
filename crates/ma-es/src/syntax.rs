@@ -20,10 +20,15 @@
 //! l'AU : en ES brut, octet du fichier = début de l'entrée + `offset` + octet dans l'unité.
 
 use ma_bits::{End, Fast, Faults, Rbsp, Recorder, TreeRecorder, UnitTree, rbsp_into};
-use ma_core::{Codec, ParamKind, PicInfo, PicStructure, PictureType, Scan, SeqInfo, Timecode};
+use ma_core::{
+    Codec, ParamKind, PicInfo, PicStructure, PictureType, Scan, SeqInfo, SliceGrid, TileGrid,
+    Timecode,
+};
 
 use crate::startcode::unit_type;
 use crate::{MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, startcode};
+
+mod grid;
 
 /// Contexte de lecture d'une norme.
 enum Ctx {
@@ -426,6 +431,12 @@ pub struct AuData {
     /// `None` si l'image n'est pas interprétable ([`AuSyntax::interpretable`]).
     pub seq: Option<SeqInfo>,
     pub pic: PicInfo,
+    /// Grilles des tranches, une par image codée de l'entrée (1, ou 2 pour une paire de
+    /// champs), dans l'ordre du flux ; une image non interprétable n'en a pas.
+    pub grids: Vec<SliceGrid>,
+    /// HEVC : tiles de la 1re image (une seule sans tiles) ; `None` ailleurs, ou si l'image
+    /// n'est pas interprétable.
+    pub tiles: Option<TileGrid>,
 }
 
 /// Genre de jeu d'une unité de paramètres.
@@ -543,10 +554,13 @@ pub fn au_data(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuData {
         first: None,
         coding_ext: None,
     };
+    let mut grids = grid::Grids::default();
     for (_, u) in units(codec, au) {
         let p = cx.parse(u, true, &mut Fast);
+        grids.unit(&p);
         c.unit(codec, p);
     }
+    let (grids, tiles) = grids.finish(&cx);
     c.params.sort_by_key(|k| k.code());
     let pair = c.pictures >= 2;
     let mut pic = PicInfo {
@@ -571,7 +585,12 @@ pub fn au_data(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuData {
         Ctx::Hevc(ctx) => hevc_data(ctx, &activated, interpretable, &c, &mut pic),
         Ctx::Mpeg2(ctx) => mpeg2_data(ctx, &c, &mut pic),
     };
-    AuData { seq, pic }
+    AuData {
+        seq,
+        pic,
+        grids,
+        tiles,
+    }
 }
 
 /// Données H.264 de l'image ([`au_data`]) ; rend la séquence.
@@ -653,6 +672,16 @@ fn hevc_data(
         .map(|s| ma_h265::seq_info(s, ctx.vps(s.vps_id)))
 }
 
+/// Type d'une image MPEG-2 d'après `picture_coding_type` ; D (4, MPEG-1, intra seulement en
+/// DC) comptée I, comme au découpeur.
+fn mpeg2_picture_type(picture_coding_type: u8) -> PictureType {
+    match picture_coding_type {
+        1 | 4 => PictureType::I,
+        3 => PictureType::B,
+        _ => PictureType::P,
+    }
+}
+
 /// Données MPEG-2 de l'image ([`au_data`]) ; rend la séquence.
 fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Option<SeqInfo> {
     let pair = c.pictures >= 2;
@@ -666,12 +695,7 @@ fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Opt
     })) = &c.first
     {
         pic.temporal_reference = Some(*temporal_reference);
-        pic.picture = match picture_coding_type {
-            // D (4, MPEG-1, intra seulement en DC) : comptée I, comme au découpeur.
-            1 | 4 => PictureType::I,
-            3 => PictureType::B,
-            _ => PictureType::P,
-        };
+        pic.picture = mpeg2_picture_type(*picture_coding_type);
     }
     let sequence = ctx.sequence();
     match c.coding_ext {

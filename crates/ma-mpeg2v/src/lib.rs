@@ -29,6 +29,7 @@
 //! admise (§6.2.2.2). Sans `sequence_extension` après l'en-tête de séquence, le flux est du
 //! MPEG-1 ([`Sequence::mpeg1`]) : les en-têtes communs sont lus de même.
 
+mod grid;
 mod info;
 mod labels;
 mod picture;
@@ -42,6 +43,7 @@ mod tests;
 use ma_bits::{BitError, End, Faults, Recorder, Syntax};
 use ma_core::{MsgDef, Timecode};
 
+pub use grid::slice_grid;
 pub use info::seq_info;
 
 /// Conversion bornée à `u8::MAX` (valeurs lues sur au plus 8 bits).
