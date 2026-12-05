@@ -17,9 +17,11 @@
 
 use std::collections::VecDeque;
 
-use ma_core::{Cause, Codec, Message};
-use ma_es::{FaultEvent, ParamSetEvent, fault_message};
+use ma_core::{Cause, Codec, Family, Message, Param, Severity};
+use ma_es::{FaultEvent, ParamSetEvent, fault_message, sub_family};
 use ma_store::ParamSetRow;
+
+use crate::messages::SYNTAX_EVENTS_LOST;
 
 /// Événements en attente au plus, par piste vidéo.
 pub const MAX_PENDING_EVENTS: usize = 4_096;
@@ -202,6 +204,25 @@ impl SyntaxEvents {
                 });
             }
         }
+    }
+
+    /// Fin de la piste : `count` événements perdus par le découpeur (`dropped_events`) ; s'il est
+    /// non nul, un message `syn-events-lost` le dit (rapport de syntaxe incomplet).
+    pub fn report_lost(&mut self, count: u64) {
+        if count == 0 {
+            return;
+        }
+        let mut m = Message::new(
+            &SYNTAX_EVENTS_LOST,
+            Severity::Warning,
+            Family::Syntax,
+            sub_family(self.codec),
+        )
+        .param("count", Param::UInt(count));
+        if let Some(pid) = self.pid {
+            m = m.pid(pid);
+        }
+        self.messages.push(m);
     }
 
     /// Messages prêts (rendus une fois).

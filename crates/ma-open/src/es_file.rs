@@ -76,10 +76,11 @@ pub const ES_RECORD_BYTES: usize = 24;
 
 /// Lectures de l'indexeur : blocs de 1 Mio ; publication à chaque bloc.
 const READ_BLOCK: usize = 1 << 20;
-/// Octets poussés au plus par appel au découpeur : sa file d'événements (4 096), vidée après
-/// chaque `push`, ne peut pas déborder (128 unités au plus, d'au moins 4 octets, de 16 fautes
-/// au plus chacune ; les événements d'une AU retenus jusqu'à sa 1re tranche sont bornés par
-/// D4 b).
+/// Octets poussés au plus par appel au découpeur, dont la file d'événements (4 096) est vidée
+/// après chaque `push` : 128 unités au plus, d'au moins 4 octets, de 16 fautes au plus chacune.
+/// Cela ne borne pas les événements qu'une AU H.264 ou HEVC retient jusqu'à sa 1re tranche
+/// (jeux distincts avant la 1re image, en nombre quelconque) : la file peut alors déborder,
+/// et le nombre d'événements perdus est signalé en fin de flux (`syn-events-lost`).
 const PUSH_BLOCK: usize = 512;
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 const MAX_PENDING: usize = 4096;
@@ -631,6 +632,14 @@ impl Sinks {
         }
     }
 
+    /// Avancement de l'analyse `Syntax` (comme `syntax_progress` de l'index TS) ; une erreur de
+    /// la base revient au prochain envoi de l'indexation.
+    fn progress(&mut self, done: u64) {
+        if let Some((_, run)) = &self.syntax {
+            let _ = run.progress(done);
+        }
+    }
+
     fn flush(&mut self) -> Result<(), StoreError> {
         self.main.flush()?;
         match &mut self.syntax {
@@ -708,8 +717,6 @@ fn step(
 /// `finish`) ; en ES brut, la position d'un octet est son offset d'ES.
 fn take_events(framer: &mut dyn AuFramer, builder: &mut EsBuilder, events: &mut Vec<EsEvent>) {
     framer.events(events);
-    // `PUSH_BLOCK` octets au plus par `push` : un débordement serait une rupture de ce contrat.
-    debug_assert_eq!(framer.dropped_events(), 0, "événements de syntaxe perdus");
     let added = builder.added();
     for ev in events.drain(..) {
         match ev {
@@ -755,9 +762,9 @@ fn run(
     index: &EsIndex,
     cancel: &AtomicBool,
     syntax: SyntaxLevel,
-    syntax_run: Option<RunId>,
+    syntax_run: Result<Option<RunId>, StoreError>,
 ) -> Result<(), IndexError> {
-    let mut sinks = Sinks::new(&index.store, syntax_run);
+    let mut sinks = Sinks::new(&index.store, syntax_run?);
     let r = pass(io, index, cancel, syntax, &mut sinks);
     if let Err(e) = &r {
         let status = if matches!(e, IndexError::Cancelled) {
@@ -811,6 +818,7 @@ fn pass(
         }
         offset += want as u64;
         step(index, &mut builder, sinks, false, offset)?;
+        sinks.progress(offset);
     }
     framer.finish(&mut aus);
     take_events(framer.as_mut(), &mut builder, &mut events);
@@ -818,6 +826,8 @@ fn pass(
     builder.flush();
     let added = builder.added();
     builder.events.finish(added);
+    // File du découpeur débordée (événements retenus avant une 1re tranche) : signalé.
+    builder.events.report_lost(framer.dropped_events());
     step(index, &mut builder, sinks, true, len)?;
     src.check_unchanged()?;
     sinks.flush()?;
@@ -905,10 +915,14 @@ impl EsFile {
     ) -> EsFile {
         let cfg = CacheConfig::for_locality(file.locality());
         let len = file.len();
-        // Base refusée : messages de syntaxe avec les autres (l'indexation échouera sur elle).
-        let syntax_run = (syntax == SyntaxLevel::Full)
-            .then(|| store.begin_run(RunKind::Syntax, String::new(), len).ok())
-            .flatten();
+        // Analyse `Syntax` refusée par la base : pas de repli sur l'analyse 0 (F8) ;
+        // l'indexation échoue d'emblée sur cette erreur (rendue par `join`).
+        let syntax_run = match syntax {
+            SyntaxLevel::Full => store
+                .begin_run(RunKind::Syntax, String::new(), len)
+                .map(Some),
+            SyntaxLevel::IndexOnly => Ok(None),
+        };
         let io = Arc::new(BlockCache::new(file, cfg));
         let index = Arc::new(EsIndex::new(codec, len, store));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1153,6 +1167,24 @@ mod tests {
     use ma_es::AuMeta;
 
     use super::*;
+
+    /// L'analyse `Syntax` d'un ES brut avance pendant l'indexation (comme en TS).
+    #[test]
+    fn syntax_run_progress_is_published() {
+        let store = Arc::new(ma_store::Workspace::temporary().unwrap())
+            .create_store(ma_store::StoreOptions::default())
+            .unwrap();
+        let run = store
+            .begin_run(RunKind::Syntax, String::new(), 1000)
+            .unwrap();
+        let mut sinks = Sinks::new(&store, Some(run));
+        sinks.progress(123);
+        store.flush().unwrap();
+        let info = store.run_info(RunKind::Syntax).unwrap().unwrap();
+        assert_eq!((info.run, info.bytes_done), (run, 123));
+        // Sans analyse : sans effet.
+        Sinks::new(&store, None).progress(456);
+    }
 
     fn au(start: u64, end: u64, picture: PictureType, rap: RapClass) -> AuBoundary {
         AuBoundary {

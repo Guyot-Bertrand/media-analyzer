@@ -146,6 +146,8 @@ pub struct EsChunk<'a> {
     pub pes_start: Option<PesStart>,
     /// Des octets ont été perdus (compteur, TEI, brouillage) entre le chunk précédent et celui-ci.
     pub gap_before: bool,
+    /// Avec `gap_before` : numéro du 1er paquet reçu sur le PID après la perte.
+    pub loss_packet: Option<u64>,
 }
 
 /// Phase d'un PES.
@@ -175,6 +177,9 @@ pub struct PesAssembler {
     duplicate_seen: bool,
     /// Des octets ont été perdus depuis le dernier chunk renvoyé.
     gap: bool,
+    /// Avec `gap` : 1er paquet reçu après la perte (charge lisible : ni TEI ni brouillage),
+    /// même s'il ne porte pas d'octet d'ES (en-tête PES réparti, PES abandonné).
+    loss_packet: Option<u64>,
     scrambled_reported: bool,
     header: Vec<u8>,
     /// Paquet qui porte le début du PES en cours d'en-tête : (offset, index).
@@ -190,6 +195,7 @@ impl PesAssembler {
             last_cc: None,
             duplicate_seen: false,
             gap: false,
+            loss_packet: None,
             scrambled_reported: false,
             header: Vec::with_capacity(MAX_PES_HEADER + 184),
             header_packet: (0, 0),
@@ -276,12 +282,17 @@ impl PesAssembler {
             self.lose();
             return None;
         }
+        // 1er paquet reçu après une perte (celui qui révèle une rupture de compteur compris).
+        if self.gap {
+            self.loss_packet.get_or_insert(pkt.index);
+        }
         let payload = pkt.packet.payload;
         if h.pusi {
             if self.phase == Phase::Header {
                 // En-tête jamais terminé : le PES précédent est perdu.
                 sink.push(self.message(pkt, &PES_INVALID));
                 self.gap = true;
+                self.loss_packet.get_or_insert(pkt.index);
             }
             self.header.clear();
             self.header.extend_from_slice(payload);
@@ -304,6 +315,7 @@ impl PesAssembler {
                 },
                 pes_start: None,
                 gap_before: std::mem::take(&mut self.gap),
+                loss_packet: self.loss_packet.take(),
             }),
         }
     }
@@ -349,6 +361,7 @@ impl PesAssembler {
                 packet_index: index,
             }),
             gap_before: std::mem::take(&mut self.gap),
+            loss_packet: self.loss_packet.take(),
         })
     }
 }
@@ -770,6 +783,61 @@ mod tests {
         assert!(sink.messages.is_empty(), "{:?}", sink.messages);
         assert!(got.iter().all(|c| !c.gap));
         assert_eq!(concat(&got).len(), full.len() - 184 - 2);
+    }
+
+    /// (numéro du paquet du chunk, `loss_packet`) de chaque chunk qui suit un trou.
+    fn losses(packets: &[[u8; 188]]) -> Vec<(u64, Option<u64>)> {
+        let mut asm = PesAssembler::new(PID);
+        let mut out = Vec::new();
+        for (i, raw) in (0u64..).zip(packets) {
+            let sp = ScannedPacket {
+                offset: i * 188,
+                index: i,
+                packet: parse_packet(raw).unwrap(),
+            };
+            if let Some(c) = asm.push(&sp, &mut VecSink::default()) {
+                assert_eq!(c.gap_before, c.loss_packet.is_some());
+                if c.gap_before {
+                    out.push((i, c.loss_packet));
+                }
+            }
+        }
+        out
+    }
+
+    /// `loss_packet` : 1er paquet reçu sur le PID après le trou (charge lisible), même quand
+    /// il ne porte pas d'octet d'ES.
+    #[test]
+    fn loss_packet_is_the_first_packet_received_after_the_gap() {
+        // Rupture de compteur : le paquet qui la révèle.
+        let mut cut = three_pes();
+        cut.remove(8);
+        assert_eq!(losses(&cut), [(8, Some(8))]);
+        // TEI : le paquet suivant.
+        let mut tei = three_pes();
+        tei[8][1] |= 0x80;
+        assert_eq!(losses(&tei), [(9, Some(9))]);
+        // Deux paquets brouillés : le 1er lisible après eux.
+        let mut scrambled = three_pes();
+        for i in [8, 9] {
+            scrambled[i][3] |= 0x80;
+        }
+        assert_eq!(losses(&scrambled), [(10, Some(10))]);
+        // Dernier paquet d'un PES perdu ; le PES suivant a un en-tête sur deux paquets : le
+        // paquet du PUSI est le 1er reçu, le chunk vient au suivant.
+        let mut packets = pes_packets(PID, 0, &pes_bytes(Some(0), None, &es(400, 1)), 184);
+        let cc = packets.len() as u8;
+        packets.extend(pes_packets(
+            PID,
+            cc,
+            &pes_bytes(Some(3600), None, &es(400, 2)),
+            10,
+        ));
+        let pusi = packets.len() - 4;
+        assert_eq!(packets[pusi][1] & 0x40, 0x40);
+        packets.remove(pusi - 1);
+        let pusi = (pusi - 1) as u64;
+        assert_eq!(losses(&packets), [(pusi + 1, Some(pusi))]);
     }
 
     #[test]
