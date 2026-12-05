@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use ma_core::{Codec, PictureType};
-use ma_es::{AuBoundary, Field, NalLeading, ParamSet, RapClass, framer};
+use ma_core::{Codec, ParamKind, PictureType};
+use ma_es::{AuBoundary, EsEvent, Field, NalLeading, ParamSet, ParamSetEvent, RapClass, framer};
 use ma_testkit::{corpus_file, ffmpeg_es, ffprobe_packets, manifest};
 use proptest::prelude::*;
 
@@ -319,4 +319,71 @@ fn closed_gop_file_has_no_captions() {
     let aus = frame_file("h264_720p_closed");
     assert!(aus.len() > 100);
     assert!(aus.iter().all(|a| !a.meta.captions));
+}
+
+/// Découpage et événements d'un fichier d'ES brut du corpus, poussé par blocs de 64 Kio.
+fn raw_events(name: &str) -> (Vec<u8>, Vec<AuBoundary>, Vec<EsEvent>) {
+    let es = std::fs::read(corpus_file(name)).unwrap();
+    let mut f = framer(codec_of(name));
+    let mut out = Vec::new();
+    let mut ev = Vec::new();
+    for c in es.chunks(1 << 16) {
+        f.push(c, &mut out);
+        f.events(&mut ev);
+    }
+    f.finish(&mut out);
+    f.events(&mut ev);
+    (es, out, ev)
+}
+
+#[test]
+fn param_set_event_only_on_content_change() {
+    // SPS et PPS répétés, identiques, à chaque IDR : un événement par contenu.
+    let (es, aus, ev) = raw_events("es_h264");
+    assert!(
+        aus.iter()
+            .filter(|a| a.meta.params.contains(ParamSet::SPS))
+            .count()
+            > 2
+    );
+    let sets: Vec<&ParamSetEvent> = ev
+        .iter()
+        .filter_map(|e| match e {
+            EsEvent::ParamSet(p) => Some(p),
+            EsEvent::Fault(_) => None,
+        })
+        .collect();
+    assert_eq!(sets.len(), 2, "{sets:?}");
+    assert_eq!(
+        (sets[0].kind, sets[0].serial, sets[0].dep),
+        (ParamKind::Sps, 0, None)
+    );
+    assert_eq!(
+        (sets[1].kind, sets[1].serial, sets[1].dep),
+        (ParamKind::Pps, 1, Some(0))
+    );
+    for s in sets {
+        let at = s.es_offset as usize;
+        assert_eq!(&es[at - 3..at], [0, 0, 1]);
+        assert_eq!(&s.bytes[..], &es[at..at + s.bytes.len()]);
+        // L'unité s'arrête au code de début suivant.
+        assert_eq!(&es[at + s.bytes.len()..at + s.bytes.len() + 2], [0, 0]);
+    }
+}
+
+#[test]
+fn clean_raw_es_files_give_no_fault_event() {
+    for name in ["es_h264", "es_hevc", "es_mpeg2"] {
+        let (_, aus, ev) = raw_events(name);
+        assert!(aus.len() > 100, "{name}");
+        let faults: Vec<&EsEvent> = ev
+            .iter()
+            .filter(|e| matches!(e, EsEvent::Fault(_)))
+            .collect();
+        assert!(faults.is_empty(), "{name} : {faults:?}");
+        assert!(
+            ev.iter().any(|e| matches!(e, EsEvent::ParamSet(_))),
+            "{name}"
+        );
+    }
 }

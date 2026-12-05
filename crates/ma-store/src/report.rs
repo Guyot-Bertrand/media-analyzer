@@ -189,6 +189,7 @@ fn family_code(f: Family) -> i64 {
         Family::Video => 2,
         Family::Decode => 3,
         Family::Tr101290 => 4,
+        Family::Syntax => 5,
     }
 }
 
@@ -199,6 +200,7 @@ fn family_of(code: i64) -> Option<Family> {
         2 => Family::Video,
         3 => Family::Decode,
         4 => Family::Tr101290,
+        5 => Family::Syntax,
         _ => return None,
     })
 }
@@ -850,6 +852,7 @@ mod tests {
             Family::Video,
             Family::Decode,
             Family::Tr101290,
+            Family::Syntax,
         ] {
             assert_eq!(family_of(family_code(f)), Some(f));
         }

@@ -657,6 +657,9 @@ version = "0.1.0"
 dependencies = [
  "ma-bits",
  "ma-core",
+ "ma-h264",
+ "ma-h265",
+ "ma-mpeg2v",
  "ma-testkit",
  "ma-trace",
  "proptest",

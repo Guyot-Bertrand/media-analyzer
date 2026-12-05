@@ -2080,7 +2080,7 @@ fn catalog_is_complete() {
     let issues = ma_testkit::check_catalog(crate::MESSAGES, &locales);
     assert!(issues.is_empty(), "{issues:?}");
     assert_eq!(rules::ALL.len(), crate::MESSAGES.len());
-    assert_eq!(rules::ALL.len(), 34);
+    assert_eq!(rules::ALL.len(), 36);
     for (r, d) in rules::ALL.iter().zip(crate::MESSAGES) {
         assert_eq!(&r.def, d);
         assert_eq!(d.params, ["clause", "value"]);

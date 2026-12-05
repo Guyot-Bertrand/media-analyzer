@@ -19,6 +19,8 @@ pub enum Family {
     Decode,
     /// Contrôles ETSI TR 101 290 (sous-famille : code de l'indicateur).
     Tr101290,
+    /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
+    Syntax,
 }
 
 /// Valeur de paramètre. `Text` ne porte que des noms normatifs ou des chemins, jamais de phrase.

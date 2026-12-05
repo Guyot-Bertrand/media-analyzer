@@ -364,4 +364,5 @@ pub const MESSAGES: &[MsgDef] = &[
     rules::SLICE_WEIGHT_DENOM.def,
     rules::SLICE_DEBLOCKING.def,
     rules::SEI_SIZE.def,
+    rules::SPS_REDEFINED.def,
 ];

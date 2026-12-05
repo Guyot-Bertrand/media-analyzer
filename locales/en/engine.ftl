@@ -122,6 +122,7 @@ syn-h264-slice-mmco = Slice: memory_management_control_operation { $value } abov
 syn-h264-slice-weight-denom = Slice: weighting denominator (log2) { $value } above 7 ({ $clause }).
 syn-h264-slice-deblocking = Slice: deblocking filter parameter { $value } out of range ({ $clause }).
 syn-h264-sei-size = SEI: payload size { $value } beyond the end of the unit ({ $clause }).
+syn-h264-sps-redefined = SPS { $value } redefined (different content) in a picture that is not IDR ({ $clause }).
 
 # Video syntax: HEVC rules (ma-h265)
 syn-hevc-forbidden-zero-bit = forbidden_zero_bit is { $value } instead of 0 ({ $clause }).
@@ -158,6 +159,8 @@ syn-hevc-slice-merge-cand = Slice segment: five_minus_max_num_merge_cand { $valu
 syn-hevc-slice-qp = Slice segment: slice QP { $value } out of range ({ $clause }).
 syn-hevc-slice-entry-points = Slice segment: entry point count or size { $value } out of range ({ $clause }).
 syn-hevc-sei-size = SEI: payload size { $value } beyond the end of the unit ({ $clause }).
+syn-hevc-vps-redefined = VPS { $value } redefined (different content) in a picture that is not IRAP ({ $clause }).
+syn-hevc-sps-redefined = SPS { $value } redefined (different content) in a picture that is not IRAP ({ $clause }).
 
 # Video syntax: MPEG-2 rules (ma-mpeg2v)
 syn-mpeg2-marker-bit = marker_bit is { $value } instead of 1 ({ $clause }).

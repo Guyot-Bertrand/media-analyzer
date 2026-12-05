@@ -12,6 +12,9 @@ workspace = true
 [dependencies]
 ma-bits = { path = "../ma-bits" }
 ma-core = { path = "../ma-core" }
+ma-h264 = { path = "../ma-h264" }
+ma-h265 = { path = "../ma-h265" }
+ma-mpeg2v = { path = "../ma-mpeg2v" }
 
 [dev-dependencies]
 ma-bits = { path = "../ma-bits", features = ["writer"] }

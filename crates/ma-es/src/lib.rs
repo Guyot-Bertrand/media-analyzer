@@ -1,14 +1,23 @@
 //! Découpage d'un flux élémentaire vidéo en unités d'accès (AU) et classification ; découpage
 //! d'un flux élémentaire audio en trames ([`audio_framer`]).
 //!
-//! Le découpeur ([`framer`]) reçoit les octets d'un flux élémentaire (Annex B pour H.264 et
-//! HEVC, codes de début MPEG-2) par morceaux de taille quelconque et rend les frontières des AU,
-//! en offsets dans le flux poussé, avec leurs métadonnées : type d'image, point d'accès aléatoire,
-//! image de tête, champ, paramètres présents. Il ne connaît pas le conteneur.
+//! Le découpeur ([`framer`], [`framer_with`]) reçoit les octets d'un flux élémentaire (Annex B
+//! pour H.264 et HEVC, codes de début MPEG-2) par morceaux de taille quelconque et rend les
+//! frontières des AU, en offsets dans le flux poussé, avec leurs métadonnées : type d'image,
+//! point d'accès aléatoire, image de tête, champ, paramètres présents. Il ne connaît pas le
+//! conteneur.
+//!
+//! Chaque unité est lue **une fois**, en mode rapide, par la crate de sa norme (`ma-h264`,
+//! `ma-h265`, `ma-mpeg2v`) : jeux de paramètres entiers, en-tête de chaque tranche (niveau
+//! [`SyntaxLevel::Full`]). Le découpeur rend aussi des événements ([`AuFramer::events`]) : les
+//! jeux de paramètres dont le contenu change et les fautes de syntaxe, sous la règle
+//! anti-noyade D4 (voir [`EsEvent`]).
 //!
 //! La mémoire est bornée : le découpeur ne garde jamais l'AU entière, seulement l'état des codes
-//! de début, les premiers octets de chaque NAL ([`MAX_HEADER_BYTES`] au plus, 64 pour une
-//! tranche) et les jeux de paramètres déjà vus, rangés par identifiant.
+//! de début, les premiers octets de l'unité en cours ([`MAX_PARAM_SET_BYTES`] au plus pour un
+//! jeu de paramètres, 1 024 pour une tranche, [`MAX_HEADER_BYTES`] pour le reste), les jeux de
+//! paramètres en vigueur (tableaux fixes) et leurs empreintes, et les événements en attente
+//! (4 096 au plus).
 //!
 //! [`detect_es`] reconnaît un flux élémentaire vidéo brut par son contenu (STRUCT.OPEN.03) ;
 //! [`rap_kind`] est la correspondance, partagée par les index TS et ES brut, entre la classe de
@@ -19,22 +28,52 @@
 
 mod audio;
 mod detect;
+mod events;
 mod framer;
 mod h264;
 mod hevc;
 mod mpeg2;
-mod sei;
 mod startcode;
 
 pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
 pub use detect::{detect_es, rap_kind};
-pub use ma_core::{AudioCodec, Codec, PictureType};
+pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
+pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
 
-/// Octets gardés au plus pour un NAL non VCL (ou un code de début MPEG-2 hors tranche).
+/// Octets gardés au plus pour une SEI, un AUD, une unité MPEG-2 hors tranche et toute unité
+/// qui n'est ni un jeu de paramètres ni une tranche.
 pub const MAX_HEADER_BYTES: usize = 4096;
 
-/// Octets gardés au plus pour une tranche : l'en-tête utile tient largement dedans.
-pub(crate) const MAX_SLICE_HEADER_BYTES: usize = 64;
+/// Octets gardés au plus pour un VPS, un SPS ou un PPS (D2) ; au-delà, le jeu est lu jusqu'à
+/// la borne et signalé (`syn-unit-too-long`).
+pub const MAX_PARAM_SET_BYTES: usize = 65_536;
+
+/// Octets gardés au plus pour une tranche H.264 ou HEVC en niveau [`SyntaxLevel::Full`] (D2) :
+/// tables de pondération et environ 250 points d'entrée HEVC ; au-delà, l'en-tête est lu
+/// jusqu'à la borne, sans faute.
+pub(crate) const MAX_SLICE_HEADER_BYTES: usize = 1_024;
+
+/// Octets gardés au plus pour une tranche H.264 ou HEVC en niveau [`SyntaxLevel::IndexOnly`].
+pub(crate) const INDEX_ONLY_SLICE_BYTES: usize = 64;
+
+/// Octets gardés au plus pour une tranche MPEG-2 (jusqu'à `quantiser_scale_code`).
+pub(crate) const MAX_MPEG2_SLICE_BYTES: usize = 16;
+
+/// Ce que le découpeur lit et signale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyntaxLevel {
+    /// Jeux de paramètres et 1re tranche de chaque AU (sur 64 octets) ; aucune faute rendue.
+    IndexOnly,
+    /// Jeux de paramètres et en-tête de chaque tranche ; fautes rendues (D4).
+    #[default]
+    Full,
+}
+
+/// Réglages du découpeur.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FramerOptions {
+    pub syntax: SyntaxLevel,
+}
 
 /// Unités de paramètres présentes dans une AU (ensemble de bits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -189,15 +228,27 @@ pub trait AuFramer: Send {
     fn push(&mut self, data: &[u8], out: &mut Vec<AuBoundary>);
     /// Fin du flux : émet la dernière AU.
     fn finish(&mut self, out: &mut Vec<AuBoundary>);
+    /// Événements produits depuis le dernier appel, dans l'ordre du flux. Ceux d'une AU H.264
+    /// ou HEVC sont retenus jusqu'à la lecture de sa 1re tranche (ou à la fin de l'AU) : la
+    /// redéfinition d'un SPS ou d'un VPS ne se juge qu'à ce moment, et sa faute prend la place
+    /// du jeu. Le résultat ne dépend pas du découpage des `push`.
+    fn events(&mut self, out: &mut Vec<EsEvent>);
 }
 
-/// Découpeur pour `codec`.
+/// Découpeur pour `codec`, niveau [`SyntaxLevel::Full`].
 #[must_use]
 pub fn framer(codec: Codec) -> Box<dyn AuFramer> {
+    framer_with(codec, FramerOptions::default())
+}
+
+/// Découpeur pour `codec`, avec ses réglages.
+#[must_use]
+pub fn framer_with(codec: Codec, opts: FramerOptions) -> Box<dyn AuFramer> {
+    let level = opts.syntax;
     match codec {
-        Codec::H264 => Box::new(framer::Framer::new(h264::H264::default())),
-        Codec::Hevc => Box::new(framer::Framer::new(hevc::Hevc::default())),
-        Codec::Mpeg2 => Box::new(framer::Framer::new(mpeg2::Mpeg2::default())),
+        Codec::H264 => Box::new(framer::Framer::new(h264::H264::new(level))),
+        Codec::Hevc => Box::new(framer::Framer::new(hevc::Hevc::new(level))),
+        Codec::Mpeg2 => Box::new(framer::Framer::new(mpeg2::Mpeg2::new(level))),
     }
 }
 

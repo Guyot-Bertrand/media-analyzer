@@ -141,6 +141,16 @@ rule!(
 rule!(
     /// `payload_size` au-delà de la fin de l'unité, unité entière seulement (F12) : arrêt.
     SEI_SIZE, "syn-hevc-sei-size", "H.265 §7.4.6", Error);
+rule!(
+    /// VPS de contenu différent du précédent de même identifiant, dans une image qui n'est pas
+    /// IRAP : `value` = `vps_video_parameter_set_id`. Posée par le découpeur (`ma-es`) au 1er
+    /// segment de l'image.
+    VPS_REDEFINED, "syn-hevc-vps-redefined", "H.265 §7.4.2.4.2", Error);
+rule!(
+    /// SPS de contenu différent du précédent de même identifiant, dans une image qui n'est pas
+    /// IRAP : `value` = `sps_seq_parameter_set_id`. Posée par le découpeur (`ma-es`) au 1er
+    /// segment de l'image.
+    SPS_REDEFINED, "syn-hevc-sps-redefined", "H.265 §7.4.2.4.2", Error);
 
 /// Toutes les règles de la crate.
 pub const ALL: &[&Rule] = &[
@@ -178,4 +188,6 @@ pub const ALL: &[&Rule] = &[
     &SLICE_QP,
     &SLICE_ENTRY_POINTS,
     &SEI_SIZE,
+    &VPS_REDEFINED,
+    &SPS_REDEFINED,
 ];
