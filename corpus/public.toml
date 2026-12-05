@@ -52,7 +52,7 @@ member_sha256 = "0d55226469e9515a4b80a086f3f419e9407ce452422b7afc3c04220f9cbe256
 bytes = 10828694
 member_bytes = 447469
 covers = ["baseline", "cavlc", "fmo", "aso", "multi_slice"]
-note = "FMO des sept types de carte (slice_group_map_type 0 à 6, slice_group_change_cycle), ordre arbitraire des tranches (1re image : first_mb_in_slice 0, 21, 45, 90, 77) ; archive sans readme, couverture relevée sur le flux par trace_headers."
+note = "FMO des sept types de carte (slice_group_map_type 0 à 6, slice_group_change_cycle), ordre des tranches non croissant dans l'image (227 images sur 400 ; 1re image : first_mb_in_slice 0, 21, 45, 90, 77, groupes 1, 1, 1, 0, 1 d'après la carte de type 4), mais croissant dans chaque groupe de tranches (carte §8.2.2 recalculée pour les 400 images) : l'« aso » tient si l'ASO s'entend à l'échelle de l'image (contrainte de first_mb_in_slice, §7.4.3), pas à celle du groupe. Aucun flux de la suite AVCv1 examiné n'a d'ordre décroissant sans FMO (readme « Arbitrary Slice Order: No » pour 31 flux ; BA1_FT_C, CI1_FT_B, SP1_BT_A, sp2_bt_b vérifiés sur le flux). Archive sans readme, couverture relevée sur le flux par trace_headers."
 
 [[stream]]
 name = "FM1_FT_E"
