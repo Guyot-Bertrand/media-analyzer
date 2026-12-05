@@ -9,13 +9,16 @@
 //!   étape `Start`) ; PPS inconnu ou illisible ⇒ I pour une IRAP, sinon P.
 //! - Un SPS ou un VPS de contenu différent du précédent de même identifiant, dans une image qui
 //!   n'est pas IRAP, donne `syn-hevc-sps-redefined` ou `syn-hevc-vps-redefined` à la position du
-//!   jeu, quand le 1er segment est lu.
+//!   jeu, quand le 1er segment est lu, et seulement si ce jeu est celui qu'active l'image (le SPS
+//!   du PPS du 1er segment, le VPS de ce SPS) : changer un jeu inactif est permis (§7.4.2.4.2).
 
 use ma_bits::{Fast, Fault, Rbsp, rbsp_into};
 use ma_core::{ParamKind, PictureType};
 use ma_h265::{Context, Parsed, Unit, is_irap, rules};
 
-use crate::events::{EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Sets, fnv1a};
+use crate::events::{
+    EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Redefinitions, Sets, fnv1a,
+};
 use crate::framer::{NalKind, NalParser};
 use crate::{
     AuMeta, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, MAX_SLICE_HEADER_BYTES,
@@ -67,8 +70,8 @@ struct Last {
 struct Au {
     meta: AuMeta,
     has_slice: bool,
-    /// Jeux redéfinis dans l'AU : position parmi les événements retenus, faute.
-    redefined: Vec<(usize, FaultEvent)>,
+    /// VPS et SPS redéfinis dans l'AU, jugés au 1er segment.
+    redefined: Redefinitions,
 }
 
 pub(crate) struct Hevc {
@@ -136,7 +139,7 @@ impl Hevc {
             dep_on,
         });
         self.ev.rearm(kind, id);
-        self.ev.param_set(ParamSetEvent {
+        let queued = self.ev.param_set(ParamSetEvent {
             es_offset: self.last.es_offset,
             serial: r.serial,
             kind,
@@ -144,6 +147,9 @@ impl Hevc {
             dep: r.dep,
             bytes: std::mem::take(&mut self.last.bytes).into_boxed_slice(),
         });
+        if !queued {
+            self.sets.forget(kind, id);
+        }
         let rule = match kind {
             ParamKind::Vps => &rules::VPS_REDEFINED,
             ParamKind::Sps => &rules::SPS_REDEFINED,
@@ -160,8 +166,39 @@ impl Hevc {
                     value: i64::from(id),
                 },
             };
-            self.au.redefined.push((self.ev.held_len(), f));
+            let at = self.ev.held_len();
+            self.au.redefined.note(self.level, kind, id, at, f);
         }
+    }
+
+    /// En-tête de la tranche du dernier `read`, s'il a été lu.
+    fn header(&self) -> Option<&ma_h265::SliceHeader> {
+        match self.last.parsed.as_ref().map(|p| &p.unit) {
+            Some(Unit::Slice(h)) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// PPS, SPS et VPS qu'active la tranche du dernier `read` (ceux qui sont connus).
+    fn active(&self) -> (Option<&ma_h265::Pps>, Option<&ma_h265::Sps>, Option<u8>) {
+        let pps = self
+            .header()
+            .and_then(|h| u8::try_from(h.pps_id).ok())
+            .and_then(|id| self.ctx.pps(id));
+        let sps = pps.and_then(|p| self.ctx.sps(p.sps_id));
+        (pps, sps, sps.map(|s| s.vps_id))
+    }
+
+    /// Genre du jeu que cite `syn-not-interpretable` dans une tranche, dans l'ordre des
+    /// vérifications de `ma-h265` : PPS (`start_ok`), SPS (`core_ok`, taille en CTB), PPS.
+    fn subject(&self) -> Option<ParamKind> {
+        let (pps, sps, _) = self.active();
+        let pps = pps?;
+        let sized = |s: &ma_h265::Sps| s.pic_size_in_ctbs().is_some_and(|(w, h)| w > 0 && h > 0);
+        Some(match sps {
+            Some(s) if pps.start_ok && !(s.core_ok && sized(s)) => ParamKind::Sps,
+            _ => ParamKind::Pps,
+        })
     }
 
     /// 1re tranche de l'AU : métadonnées, puis redéfinitions jugées.
@@ -194,12 +231,16 @@ impl Hevc {
             _ => None,
         };
         meta.picture = read.unwrap_or(default);
-        // Le VPS et le SPS en vigueur ne changent qu'à une IRAP (§7.4.2.4.2).
-        for (at, f) in std::mem::take(&mut self.au.redefined).into_iter().rev() {
-            if !is_irap(t) {
-                self.ev.insert_held(at, f, f.unit_type);
-            }
-        }
+        // Le VPS et le SPS actifs ne changent qu'à une IRAP (§7.4.2.4.2) ; les autres peuvent
+        // changer.
+        let (_, sps, vps) = self.active();
+        let sps = sps.map(|s| s.id).filter(|_| !is_irap(t));
+        let vps = vps.filter(|_| !is_irap(t));
+        let mut redefined = std::mem::take(&mut self.au.redefined);
+        redefined.resolve(&mut self.ev, |kind, id| match kind {
+            ParamKind::Vps => Some(id) == vps,
+            _ => Some(id) == sps,
+        });
     }
 
     fn faults(&mut self) {
@@ -207,7 +248,11 @@ impl Hevc {
             return;
         }
         let (t, at) = (self.last.ty, self.last.es_offset);
-        if set_kind(t).is_some() && self.last.len > MAX_PARAM_SET_BYTES as u64 {
+        // Un jeu identique au précédent (non relu, D4 a) n'est pas signalé de nouveau.
+        if set_kind(t).is_some()
+            && self.last.parsed.is_some()
+            && self.last.len > MAX_PARAM_SET_BYTES as u64
+        {
             let f = FaultEvent {
                 es_offset: at,
                 stream_byte: 0,
@@ -221,7 +266,9 @@ impl Hevc {
             self.ev.fault(f, t);
         }
         if let Some(p) = &self.last.parsed {
-            self.ev.unit_faults(&p.faults, Some(&self.rbsp), at, t, t);
+            let subject = if t < 32 { self.subject() } else { None };
+            self.ev
+                .unit_faults(&p.faults, Some(&self.rbsp), at, t, t, subject);
         }
     }
 }
@@ -324,6 +371,10 @@ impl NalParser for Hevc {
 
     fn events(&mut self, out: &mut Vec<EsEvent>) {
         self.ev.drain(out);
+    }
+
+    fn dropped(&self) -> u64 {
+        self.ev.dropped()
     }
 }
 
