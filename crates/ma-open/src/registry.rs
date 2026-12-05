@@ -24,6 +24,7 @@ use crate::messages::{
     OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
 use crate::readers::{EsReader, TsReader};
+use crate::syntax::SyntaxAccess;
 
 /// Désignation d'une ressource à ouvrir. M8 : URL, segments de playlist.
 #[non_exhaustive]
@@ -268,6 +269,12 @@ pub trait MediaFile: Send + Sync {
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour
     /// un autre format.
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {
+        None
+    }
+    /// Arbres syntaxiques des images de la piste `video` ; `None` si ce n'est pas (encore) une
+    /// piste vidéo, ou pour un format qui ne les donne pas.
+    fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        let _ = video;
         None
     }
 }

@@ -63,6 +63,7 @@ use ma_store::{
 use ma_ts::{BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents};
 
 use crate::messages::RECOVERY_UNRESOLVED;
+use crate::syntax::SyntaxAccess;
 
 /// Identifiant de la piste vidéo d'un ES brut (piste unique ; dans la base, `frames.track`).
 pub const ES_TRACK: u16 = 0;
@@ -980,6 +981,13 @@ impl EsFile {
             modified: AtomicBool::new(false),
             limit: AtomicU64::new(NO_LIMIT),
         }
+    }
+
+    /// Arbres syntaxiques des images de la piste [`ES_TRACK`] (octet du fichier = début de
+    /// l'entrée + `AuUnit::offset` + octet dans l'unité).
+    #[must_use]
+    pub fn syntax(&self) -> SyntaxAccess {
+        SyntaxAccess::es(self.source(), ES_TRACK, Arc::clone(&self.index.store))
     }
 
     #[must_use]

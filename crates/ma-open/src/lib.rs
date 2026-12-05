@@ -13,6 +13,8 @@
 //!   STRUCT.OPEN.03, détecté par `ma_es::detect_es`) indexé sur sa base de travail ; sa source
 //!   ([`EsAuSource`]) est en **ordre de décodage, sans horodatage** (`PtsOrder::Decode`,
 //!   spec M2b §10.2).
+//! - Arbres syntaxiques d'une image à la demande ([`SyntaxAccess`], [`MediaFile::syntax`]) :
+//!   jeux de paramètres en vigueur et unités de l'image, pour un TS et pour un ES brut.
 //! - Ouverture hors du fil appelant ([`Opener`], [`OpenTask`], spec M2b §3.4, PERF.JOB.01) :
 //!   état observable, abandon qui n'attend jamais un `open(2)` bloqué ; fichier courant
 //!   ([`Current`]) dont le changement supprime la base précédente (SET.WORK.01).
@@ -22,6 +24,7 @@ mod es_file;
 mod messages;
 mod readers;
 mod registry;
+mod syntax;
 mod task;
 
 pub use es_file::{ES_PTS_STEP, ES_RECORD_BYTES, ES_TRACK, EsAuInfo, EsAuSource, EsFile, EsIndex};
@@ -33,4 +36,5 @@ pub use registry::{
     AlignError, FormatKind, FormatReader, FsResolver, Input, Location, MediaFile, OpenError,
     Registry, Resolver, RootKind, VideoTrack,
 };
+pub use syntax::{FrameSyntax, SyntaxAccess, SyntaxError};
 pub use task::{Current, OpenStatus, OpenTask, Opener};

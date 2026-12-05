@@ -13,7 +13,7 @@
 //! les garde tous. Une unité faite seulement de zéros reste ignorée, comme avant.
 
 use crate::events::EsEvent;
-use crate::startcode::zeros_after;
+use crate::startcode::{trailing_dropped, zeros_after};
 use crate::{AuBoundary, AuFramer, AuMeta, MAX_PARAM_SET_BYTES};
 
 /// Rôle d'un NAL (ou d'un code de début MPEG-2) dans le découpage en AU.
@@ -131,13 +131,7 @@ impl<P: NalParser> Framer<P> {
         if p.len <= self.zeros {
             return;
         }
-        let trailing = if self.parser.four_byte_codes() {
-            self.zeros
-        } else if at_code {
-            self.zeros.min(2)
-        } else {
-            0
-        };
+        let trailing = trailing_dropped(self.parser.four_byte_codes(), self.zeros, at_code);
         let real = p.len - trailing;
         self.buf
             .truncate(usize::try_from(real).unwrap_or(usize::MAX));

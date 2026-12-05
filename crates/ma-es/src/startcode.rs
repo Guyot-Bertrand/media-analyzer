@@ -11,6 +11,44 @@ pub(crate) fn zeros_after(zeros: u64, bytes: &[u8]) -> u64 {
     }
 }
 
+/// Zéros de fin retirés d'une unité suivie de `zeros` octets nuls (ceux du code de début suivant
+/// compris) : en H.264 et HEVC (`four_byte_codes`), tous ; en MPEG-2, les deux du `00 00 01`
+/// suivant (`at_code`), aucun en fin de flux (F1, comme `cbs_mpeg2` de `FFmpeg`).
+pub(crate) fn trailing_dropped(four_byte_codes: bool, zeros: u64, at_code: bool) -> u64 {
+    if four_byte_codes {
+        zeros
+    } else if at_code {
+        zeros.min(2)
+    } else {
+        0
+    }
+}
+
+/// Unités d'un bloc complet : (offset du 1er octet après `00 00 01`, octets de l'unité), avec la
+/// règle des zéros de fin du découpeur ([`trailing_dropped`]) ; une unité faite seulement de
+/// zéros est ignorée, comme dans le découpeur.
+pub(crate) fn units(codec: Codec, data: &[u8]) -> impl Iterator<Item = (usize, &[u8])> + '_ {
+    let four = codec != Codec::Mpeg2;
+    let mut starts = nal_starts(data).peekable();
+    std::iter::from_fn(move || {
+        loop {
+            let s = starts.next()?;
+            // Jusqu'au `01` du code suivant : ses deux zéros comptent dans la fin de l'unité.
+            let (raw, at_code) = match starts.peek() {
+                Some(&next) => (&data[s..next - 1], true),
+                None => (&data[s..], false),
+            };
+            let zeros = zeros_after(0, raw);
+            if raw.len() as u64 <= zeros {
+                continue;
+            }
+            let drop = trailing_dropped(four, zeros, at_code);
+            let len = raw.len() - usize::try_from(drop).unwrap_or(raw.len());
+            return Some((s, &raw[..len]));
+        }
+    })
+}
+
 /// Position du début de chaque NAL d'une AU complète (premier octet après `00 00 01`).
 fn nal_starts(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let mut i = 0;

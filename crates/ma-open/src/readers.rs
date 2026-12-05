@@ -23,6 +23,7 @@ use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
 use crate::registry::{
     AlignError, FormatKind, FormatReader, Input, MediaFile, OpenError, VideoTrack,
 };
+use crate::syntax::SyntaxAccess;
 
 /// Fichier local d'une entrée ; une autre variante de [`Source`] n'est pas lisible par les
 /// lecteurs du MVP.
@@ -186,6 +187,11 @@ impl MediaFile for TsMedia {
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {
         Some(Arc::clone(&self.transport))
     }
+
+    fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        let source = self.file.source(u16::try_from(video).ok()?)?;
+        Some(Arc::new(SyntaxAccess::ts(source, Arc::clone(self.store()))))
+    }
 }
 
 // ------------------------------------------------------------------ ES bruts
@@ -296,6 +302,10 @@ impl MediaFile for EsMedia {
         self.closed.store(true, Ordering::SeqCst);
         self.file.cancel();
         self.file.store().discard();
+    }
+
+    fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.syntax()))
     }
 }
 
