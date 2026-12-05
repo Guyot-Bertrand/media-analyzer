@@ -22,8 +22,10 @@
 //! (spec §3.1) ; un identifiant hors plage n'est pas rangé. Les drapeaux `start_ok`, `core_ok`
 //! et `complete` disent jusqu'où il a été lu (F3).
 
+mod info;
 mod labels;
 mod nal;
+mod poc;
 mod pps;
 mod ptl;
 pub mod rules;
@@ -38,6 +40,9 @@ mod tests;
 
 use ma_bits::{End, Faults, Recorder};
 use ma_core::{MsgDef, PictureType, Timecode};
+
+pub use info::{nal_unit_name, seq_info};
+pub use poc::PocState;
 
 /// Conversion bornée à `u8::MAX` (valeurs déjà contrôlées, ou fautives et signalées).
 fn sat8<T: TryInto<u8>>(v: T) -> u8 {
@@ -77,6 +82,10 @@ pub struct Ptl {
     pub progressive_source: bool,
     pub interlaced_source: bool,
     pub frame_only: bool,
+    /// Les 9 bits qui suivent `general_frame_only_constraint_flag` : drapeaux de contrainte
+    /// des profils d'extension de plage (`max_12bit` … `one_picture_only`) en bits 8 à 1, puis
+    /// `lower_bit_rate` en bit 0 ; lus quel que soit le profil (nom du profil seulement).
+    pub constraint_flags: u16,
     pub level_idc: u8,
 }
 

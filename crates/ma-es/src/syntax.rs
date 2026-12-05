@@ -10,13 +10,17 @@
 //!   puis l'image unité par unité en mode détaillé. Chaque jeu actif est relu seul, dans un
 //!   contexte qui ne contient que le jeu dont il dépend (`dep` : SPS d'un PPS) : son arbre est
 //!   celui de sa lecture à l'indexation, même si ce jeu a été redéfini depuis.
+//! - [`au_data`] : mêmes jeux, image lue en mode rapide ; données de l'image ([`PicInfo`]) et
+//!   de sa séquence ([`SeqInfo`]).
+//! - [`PocWalker`] : POC des images lues dans l'ordre de décodage depuis un point de reprise ;
+//!   même règle d'interprétabilité que [`au_syntax`].
 //!
 //! Offsets : un arbre compte en bits depuis le début de l'unité désemballée ; `UnitTree`
 //! convertit vers les bits de l'unité dans le flux. [`AuUnit::offset`] situe l'unité dans
 //! l'AU : en ES brut, octet du fichier = début de l'entrée + `offset` + octet dans l'unité.
 
 use ma_bits::{End, Fast, Faults, Rbsp, Recorder, TreeRecorder, UnitTree, rbsp_into};
-use ma_core::{Codec, ParamKind};
+use ma_core::{Codec, ParamKind, PicInfo, PicStructure, PictureType, Scan, SeqInfo, Timecode};
 
 use crate::startcode::unit_type;
 use crate::{MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, startcode};
@@ -311,28 +315,11 @@ fn for_each_set_unit(codec: Codec, p: &StoredParam<'_>, mut f: impl FnMut(&[u8],
 /// vigueur à cette image, avec les jeux qu'elles citent par `dep`).
 #[must_use]
 pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSyntax {
-    // 1. Jeux dans l'ordre de leur réception.
-    let mut sorted: Vec<&StoredParam<'_>> = params.iter().collect();
-    sorted.sort_by_key(|p| p.serial);
-    let mut cx = SyntaxContext::new(codec);
-    for p in &sorted {
-        cx.read_set(p);
-    }
-    // 2. Jeux qu'active la 1re tranche (H.264, HEVC). Une tranche MPEG-2 n'est pas lue ici :
-    // elle changerait la place des extensions que suit le contexte.
-    let first = units(codec, au)
-        .filter(|_| codec != Codec::Mpeg2)
-        .find(|(_, u)| startcode::is_slice(codec, unit_type(codec, u[0])))
-        .and_then(|(_, u)| {
-            let p = cx.parse(u, true, &mut Fast);
-            p.slice_pps()
-        });
-    let activated = first.map(|pps| cx.activated(pps)).unwrap_or_default();
-    cx.set_sei_sps(activated.sps.filter(|_| activated.found));
-    let interpretable = match &cx.ctx {
-        Ctx::Mpeg2(c) => c.sequence().is_some(),
-        _ => activated.usable,
-    };
+    let Prepared {
+        mut cx,
+        activated,
+        interpretable,
+    } = prepare(codec, au, params);
     // 3. Unités de l'image, en détail (bornées).
     let all = units(codec, au).count();
     let omitted = u32::try_from(all.saturating_sub(MAX_DETAILED_UNITS)).unwrap_or(u32::MAX);
@@ -380,6 +367,411 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
         omitted,
         interpretable,
     }
+}
+
+/// Contexte qui a lu les jeux `params` dans l'ordre de leur réception (`serial`).
+fn context(codec: Codec, params: &[StoredParam<'_>]) -> SyntaxContext {
+    let mut sorted: Vec<&StoredParam<'_>> = params.iter().collect();
+    sorted.sort_by_key(|p| p.serial);
+    let mut cx = SyntaxContext::new(codec);
+    for p in &sorted {
+        cx.read_set(p);
+    }
+    cx
+}
+
+/// Contexte prêt à lire l'image : jeux lus, jeux qu'active sa 1re tranche, SPS des SEI.
+struct Prepared {
+    cx: SyntaxContext,
+    activated: Activated,
+    interpretable: bool,
+}
+
+/// Étapes communes à [`au_syntax`] et [`au_data`].
+fn prepare(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> Prepared {
+    // 1. Jeux dans l'ordre de leur réception.
+    let mut cx = context(codec, params);
+    // 2. Jeux qu'active la 1re tranche (H.264, HEVC). Une tranche MPEG-2 n'est pas lue ici :
+    // elle changerait la place des extensions que suit le contexte.
+    let first = units(codec, au)
+        .filter(|_| codec != Codec::Mpeg2)
+        .find(|(_, u)| startcode::is_slice(codec, unit_type(codec, u[0])))
+        .and_then(|(_, u)| {
+            let p = cx.parse(u, true, &mut Fast);
+            p.slice_pps()
+        });
+    let activated = first.map(|pps| cx.activated(pps)).unwrap_or_default();
+    cx.set_sei_sps(activated.sps.filter(|_| activated.found));
+    let interpretable = match &cx.ctx {
+        Ctx::Mpeg2(c) => c.sequence().is_some(),
+        _ => activated.usable,
+    };
+    Prepared {
+        cx,
+        activated,
+        interpretable,
+    }
+}
+
+/// Données d'une image (DATA.PIC.01) et de sa séquence (DATA.SEQ.01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuData {
+    /// Jeux actifs de l'image (H.264 : SPS ; HEVC : SPS et son VPS ; MPEG-2 : bloc de séquence) ;
+    /// `None` si l'image n'est pas interprétable ([`AuSyntax::interpretable`]).
+    pub seq: Option<SeqInfo>,
+    pub pic: PicInfo,
+}
+
+/// Genre de jeu d'une unité de paramètres.
+fn param_kind(codec: Codec, unit_type: u8) -> Option<ParamKind> {
+    Some(match (codec, unit_type) {
+        (Codec::Hevc, 32) => ParamKind::Vps,
+        (Codec::H264, 7) | (Codec::Hevc, 33) => ParamKind::Sps,
+        (Codec::H264, 8) | (Codec::Hevc, 34) => ParamKind::Pps,
+        (Codec::Mpeg2, 0xB3) => ParamKind::Mpeg2Sequence,
+        (Codec::Mpeg2, 0xB8) => ParamKind::Mpeg2Gop,
+        _ => return None,
+    })
+}
+
+/// 1re tranche d'une image (une AU de l'entrée), règle du découpeur : H.264
+/// `first_mb_in_slice` = 0 du plan de couleur 0 ; HEVC `first_slice_segment_in_pic_flag`.
+fn picture_start(p: &Parsed) -> bool {
+    match p {
+        Parsed::H264(ma_h264::Parsed {
+            unit: ma_h264::Unit::Slice(h),
+            ..
+        }) => h.first_mb == 0 && h.colour_plane_id == 0,
+        Parsed::Hevc(ma_h265::Parsed {
+            unit: ma_h265::Unit::Slice(h),
+            ..
+        }) => h.first_slice_segment_in_pic,
+        Parsed::Mpeg2(p) => matches!(p.unit, ma_mpeg2v::Unit::Picture { .. }),
+        _ => false,
+    }
+}
+
+/// Ce que [`au_data`] relève en lisant les unités de l'entrée.
+struct Collected {
+    /// Images (AU) de l'entrée.
+    pictures: u32,
+    slices: u32,
+    params: Vec<ParamKind>,
+    timecode: Option<Timecode>,
+    afd: Option<u8>,
+    /// 1re tranche (H.264, HEVC) ou en-tête d'image (MPEG-2) de la 1re image.
+    first: Option<Parsed>,
+    /// MPEG-2 : extension de codage de la 1re image.
+    coding_ext: Option<ma_mpeg2v::Unit>,
+}
+
+impl Collected {
+    fn unit(&mut self, codec: Codec, p: Parsed) {
+        let t = p.unit_type();
+        if let Some(k) = param_kind(codec, t)
+            && !self.params.contains(&k)
+        {
+            self.params.push(k);
+        }
+        if startcode::is_slice(codec, t) {
+            self.slices += 1;
+        }
+        match &p {
+            Parsed::H264(ma_h264::Parsed {
+                unit: ma_h264::Unit::Sei(i),
+                ..
+            }) => self.extras(i.timecode, i.afd),
+            Parsed::Hevc(ma_h265::Parsed {
+                unit: ma_h265::Unit::Sei(i),
+                ..
+            }) => self.extras(i.timecode, i.afd),
+            Parsed::Mpeg2(m) => match m.unit {
+                ma_mpeg2v::Unit::Gop { timecode, .. } => self.extras(Some(timecode), None),
+                ma_mpeg2v::Unit::UserData { afd, .. } => self.extras(None, afd),
+                u @ ma_mpeg2v::Unit::PictureCodingExtension { .. }
+                    if self.pictures == 1 && self.coding_ext.is_none() =>
+                {
+                    self.coding_ext = Some(u);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        if picture_start(&p) {
+            self.pictures += 1;
+            if self.first.is_none() {
+                self.first = Some(p);
+            }
+        } else if self.first.is_none() && startcode::is_slice(codec, t) && codec != Codec::Mpeg2 {
+            // Tranche qui n'ouvre pas d'image (en-tête illisible, ou entrée commencée en cours
+            // d'image) : elle donne le type d'image, comme au découpeur.
+            self.first = Some(p);
+        }
+    }
+
+    fn extras(&mut self, timecode: Option<Timecode>, afd: Option<u8>) {
+        self.timecode = self.timecode.or(timecode);
+        self.afd = self.afd.or(afd);
+    }
+}
+
+/// Données de l'image `au` (octets de l'entrée d'index) sous les jeux `params`, lue en mode
+/// rapide. Type d'image et type de NAL : ceux de la 1re tranche, comme l'index. Structure :
+/// paire de champs pour une entrée de deux images (deux AU), sinon d'après la 1re tranche
+/// (H.264 : MBAFF si le SPS l'autorise dans une image entière) ou `picture_structure`.
+/// Timecode et AFD : premiers rencontrés dans l'entrée (SEI ; MPEG-2 : GOP et données
+/// utilisateur).
+#[must_use]
+pub fn au_data(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuData {
+    let Prepared {
+        mut cx,
+        activated,
+        interpretable,
+    } = prepare(codec, au, params);
+    let mut c = Collected {
+        pictures: 0,
+        slices: 0,
+        params: Vec::new(),
+        timecode: None,
+        afd: None,
+        first: None,
+        coding_ext: None,
+    };
+    for (_, u) in units(codec, au) {
+        let p = cx.parse(u, true, &mut Fast);
+        c.unit(codec, p);
+    }
+    c.params.sort_by_key(|k| k.code());
+    let pair = c.pictures >= 2;
+    let mut pic = PicInfo {
+        picture: PictureType::P,
+        nal_unit_type: None,
+        nal_unit_name: None,
+        temporal_reference: None,
+        structure: if pair {
+            PicStructure::FieldPair
+        } else {
+            PicStructure::Frame
+        },
+        scan: Scan::Unknown,
+        slices: c.slices,
+        tiles: None,
+        params: std::mem::take(&mut c.params),
+        timecode: c.timecode,
+        afd: c.afd,
+    };
+    let seq = match &cx.ctx {
+        Ctx::H264(ctx) => h264_data(ctx, &activated, interpretable, &c, &mut pic),
+        Ctx::Hevc(ctx) => hevc_data(ctx, &activated, interpretable, &c, &mut pic),
+        Ctx::Mpeg2(ctx) => mpeg2_data(ctx, &c, &mut pic),
+    };
+    AuData { seq, pic }
+}
+
+/// Données H.264 de l'image ([`au_data`]) ; rend la séquence.
+fn h264_data(
+    ctx: &ma_h264::Context,
+    activated: &Activated,
+    interpretable: bool,
+    c: &Collected,
+    pic: &mut PicInfo,
+) -> Option<SeqInfo> {
+    let pair = c.pictures >= 2;
+    let sps = activated.sps.and_then(|id| ctx.sps(id));
+    if let Some(Parsed::H264(p)) = &c.first {
+        pic.nal_unit_type = Some(p.nal_unit_type);
+        pic.nal_unit_name = ma_h264::nal_unit_name(p.nal_unit_type);
+        if let ma_h264::Unit::Slice(h) = &p.unit {
+            if let Some(t) = ma_h264::picture_type(h.slice_type) {
+                pic.picture = t;
+            }
+            if let Some(sps) = sps.filter(|_| interpretable && !pair)
+                && h.stage >= ma_h264::Stage::Picture
+            {
+                pic.structure = match (h.field_pic, h.bottom_field) {
+                    (false, _) if sps.mbaff => PicStructure::Mbaff,
+                    (false, _) => PicStructure::Frame,
+                    (true, false) => PicStructure::TopField,
+                    (true, true) => PicStructure::BottomField,
+                };
+            }
+        }
+    }
+    if let Some(sps) = sps {
+        pic.scan = if sps.frame_mbs_only {
+            Scan::Progressive
+        } else {
+            Scan::Interlaced
+        };
+    }
+    sps.filter(|_| interpretable).map(ma_h264::seq_info)
+}
+
+/// Données HEVC de l'image ([`au_data`]) ; rend la séquence.
+fn hevc_data(
+    ctx: &ma_h265::Context,
+    activated: &Activated,
+    interpretable: bool,
+    c: &Collected,
+    pic: &mut PicInfo,
+) -> Option<SeqInfo> {
+    let sps = activated.sps.and_then(|id| ctx.sps(id));
+    if let Some(Parsed::Hevc(p)) = &c.first {
+        let t = p.nal_unit_type;
+        pic.nal_unit_type = Some(t);
+        pic.nal_unit_name = ma_h265::nal_unit_name(t);
+        let read = match &p.unit {
+            ma_h265::Unit::Slice(h) if h.first_slice_segment_in_pic => {
+                h.slice_type.and_then(ma_h265::picture_type)
+            }
+            _ => None,
+        };
+        pic.picture = read.unwrap_or(if ma_h265::is_irap(t) {
+            PictureType::I
+        } else {
+            PictureType::P
+        });
+    }
+    if let Some(sps) = sps {
+        pic.scan = ma_h265::seq_info(sps, None).scan;
+    }
+    pic.tiles = activated.pps.and_then(|id| ctx.pps(id)).map(|pps| {
+        pps.tiles.as_ref().map_or(1, |t| {
+            u32::from(t.columns).saturating_mul(u32::from(t.rows))
+        })
+    });
+    sps.filter(|_| interpretable)
+        .map(|s| ma_h265::seq_info(s, ctx.vps(s.vps_id)))
+}
+
+/// Données MPEG-2 de l'image ([`au_data`]) ; rend la séquence.
+fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Option<SeqInfo> {
+    let pair = c.pictures >= 2;
+    if let Some(Parsed::Mpeg2(ma_mpeg2v::Parsed {
+        unit:
+            ma_mpeg2v::Unit::Picture {
+                temporal_reference,
+                picture_coding_type,
+            },
+        ..
+    })) = &c.first
+    {
+        pic.temporal_reference = Some(*temporal_reference);
+        pic.picture = match picture_coding_type {
+            1 | 4 => PictureType::I,
+            3 => PictureType::B,
+            _ => PictureType::P,
+        };
+    }
+    let sequence = ctx.sequence();
+    match c.coding_ext {
+        Some(ma_mpeg2v::Unit::PictureCodingExtension {
+            picture_structure,
+            progressive_frame,
+            ..
+        }) => {
+            if !pair {
+                pic.structure = match picture_structure {
+                    1 => PicStructure::TopField,
+                    2 => PicStructure::BottomField,
+                    _ => PicStructure::Frame,
+                };
+            }
+            pic.scan = if progressive_frame {
+                Scan::Progressive
+            } else {
+                Scan::Interlaced
+            };
+        }
+        // MPEG-1 : images progressives.
+        _ if sequence.is_some_and(|s| s.mpeg1) => pic.scan = Scan::Progressive,
+        _ => {}
+    }
+    sequence.map(ma_mpeg2v::seq_info)
+}
+
+/// État du calcul de POC d'une norme.
+enum PocKind {
+    H264(ma_h264::PocState),
+    Hevc(ma_h265::PocState),
+    None,
+}
+
+/// POC des images lues dans l'ordre de décodage depuis un point de reprise (D8) : un contexte
+/// de lecture (jeux reçus) et l'état du calcul. Une image n'est lue que pour ses jeux de
+/// paramètres et la 1re tranche de chacun de ses champs, en mode rapide.
+pub struct PocWalker {
+    cx: SyntaxContext,
+    state: PocKind,
+}
+
+impl PocWalker {
+    /// Parcours qui part des jeux `params` (lignes en vigueur au point de reprise).
+    #[must_use]
+    pub fn new(codec: Codec, params: &[StoredParam<'_>]) -> PocWalker {
+        let state = match codec {
+            Codec::H264 => PocKind::H264(ma_h264::PocState::default()),
+            Codec::Hevc => PocKind::Hevc(ma_h265::PocState::default()),
+            Codec::Mpeg2 => PocKind::None,
+        };
+        let cx = if codec == Codec::Mpeg2 {
+            SyntaxContext::new(codec)
+        } else {
+            context(codec, params)
+        };
+        PocWalker { cx, state }
+    }
+
+    /// POC de l'entrée suivante `au` (le plus petit des deux champs d'une paire) ; `None` si
+    /// une de ses images n'est pas interprétable (même règle que [`AuSyntax::interpretable`])
+    /// ou n'est pas lue jusqu'au POC, et toujours en MPEG-2. L'état avance quand même avec les
+    /// images interprétables de l'entrée.
+    pub fn next(&mut self, au: &[u8]) -> Option<i32> {
+        if matches!(self.state, PocKind::None) {
+            return None;
+        }
+        let codec = self.cx.codec();
+        let (mut pictures, mut ok, mut poc) = (0u32, true, None::<i32>);
+        for (_, u) in units(codec, au) {
+            let t = unit_type(codec, u[0]);
+            if !(startcode::is_slice(codec, t) || param_kind(codec, t).is_some()) {
+                continue;
+            }
+            let p = self.cx.parse(u, true, &mut Fast);
+            if !picture_start(&p) {
+                continue;
+            }
+            pictures += 1;
+            let usable = p.slice_pps().is_some_and(|id| self.cx.activated(id).usable);
+            let v = match (&self.cx.ctx, &mut self.state, &p) {
+                (Ctx::H264(ctx), PocKind::H264(st), Parsed::H264(p)) => match &p.unit {
+                    ma_h264::Unit::Slice(h) if usable && h.stage >= ma_h264::Stage::Picture => {
+                        let sps = ctx.pps(sat_id(h.pps_id)).and_then(|q| ctx.sps(q.sps_id));
+                        sps.map(|s| st.next(s, p.nal_unit_type, p.nal_ref_idc, h).value())
+                    }
+                    _ => None,
+                },
+                (Ctx::Hevc(ctx), PocKind::Hevc(st), Parsed::Hevc(p)) => match &p.unit {
+                    ma_h265::Unit::Slice(h) if usable && h.stage >= ma_h265::Stage::Picture => {
+                        let sps = ctx.pps(sat_id(h.pps_id)).and_then(|q| ctx.sps(q.sps_id));
+                        sps.map(|s| st.next(s, p.nal_unit_type, p.temporal_id, h))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            match v {
+                Some(v) => poc = Some(poc.map_or(v, |m| m.min(v))),
+                None => ok = false,
+            }
+        }
+        poc.filter(|_| ok && pictures > 0)
+    }
+}
+
+/// Identifiant de jeu cité, borné à `u8` (au-delà, il ne désigne aucun jeu).
+fn sat_id(id: u32) -> u8 {
+    u8::try_from(id).unwrap_or(u8::MAX)
 }
 
 /// Arbres du jeu `p`, lu dans un contexte qui ne contient que le jeu dont il dépend.

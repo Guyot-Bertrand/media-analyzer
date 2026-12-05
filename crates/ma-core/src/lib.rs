@@ -13,7 +13,9 @@ mod track;
 
 pub use media::{AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind};
 pub use message::{Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
-pub use syntax::{Interp, Label, ParamKind, Timecode};
+pub use syntax::{
+    Chroma, Interp, Label, ParamKind, PicInfo, PicStructure, Ratio, Scan, SeqInfo, Timecode,
+};
 pub use time::{PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
 pub use tr::{Cause, CauseKind, Indicator, IndicatorState, TICKS_PER_SECOND};
 pub use track::{
