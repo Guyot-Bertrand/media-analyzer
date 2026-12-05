@@ -13,6 +13,7 @@ test(=five_million_messages_page_fast)
 | test(=index_queries_stay_under_100ms_during_reanalysis)
 | test(=reanalysis_cancel_under_500ms)
 | test(=syntax_flood_stays_bounded)
+| test(=syntax_check_cancel_under_500ms)
 """
 test-group = "serial-timing"
 

@@ -15,10 +15,10 @@ use ma_core::{
 use ma_es::{AuUnit, ParamSet};
 use ma_io::FileSource;
 use ma_open::{
-    ES_TRACK, EsFile, FrameData, FrameSyntax, FsResolver, Location, MAX_POC_WALK, MediaFile,
-    Registry, SyntaxAccess, SyntaxError,
+    DEFAULT_SYNTAX_LAUNCH, ES_TRACK, EsFile, EsReader, FrameData, FrameSyntax, FsResolver, Launch,
+    Location, MAX_POC_WALK, MediaFile, OpenOptions, Registry, SyntaxAccess, SyntaxError, TsReader,
 };
-use ma_store::{MessageFilter, PageFrom, Store, StoreOptions, Workspace};
+use ma_store::{MessageFilter, PageFrom, RunKind, RunStatus, Store, StoreOptions, Workspace};
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
 };
@@ -398,10 +398,15 @@ mod avc {
 
     /// Tranche : IDR de type I (`frame` 0), sinon P de référence.
     pub fn slice(idr: bool, frame: u64, first_mb: u32) -> Vec<u8> {
+        slice_pps(idr, frame, first_mb, 0)
+    }
+
+    /// [`slice`] qui cite le PPS `pps`.
+    pub fn slice_pps(idr: bool, frame: u64, first_mb: u32, pps: u32) -> Vec<u8> {
         let mut w = BitWriter::new();
         w.ue(first_mb);
         w.ue(if idr { 7 } else { 5 });
-        w.ue(0);
+        w.ue(pps);
         w.u(4, frame % 16);
         if idr {
             w.ue(0);
@@ -1383,4 +1388,416 @@ fn poc_walk_is_lost_after_a_reference_picture_read_short() {
     assert_eq!(w.next(&pair(true, 0, [0, 1])), Some(0));
     assert_eq!(w.next(&pair(false, 1, [6, 7])), Some(6));
     assert_eq!(w.next(&pair(false, 2, [8, 9])), Some(8));
+}
+
+// ------------------------------------------------------------ contrôle à la demande (T15)
+
+/// Flux de transport H.264 fabriqué : PAT, PMT (vidéo [`TS_PID`]), un PES par image.
+#[derive(Default)]
+struct TsBuild {
+    packets: Vec<[u8; 188]>,
+    cc: std::collections::HashMap<u16, u8>,
+}
+
+const TS_PID: u16 = 0x100;
+const PMT_PID: u16 = 0x1000;
+
+impl TsBuild {
+    fn new() -> TsBuild {
+        let mut ts = TsBuild::default();
+        ts.psi(0, &ma_ts::testutil::pat(1, 0, &[(1, PMT_PID)]));
+        ts.psi(
+            PMT_PID,
+            &ma_ts::testutil::pmt(1, 0, TS_PID, &[], &[(0x1B, TS_PID, &[])]),
+        );
+        ts
+    }
+
+    fn next_cc(&mut self, pid: u16, n: usize) -> u8 {
+        let cc = self.cc.entry(pid).or_insert(0);
+        let first = *cc;
+        *cc = cc.wrapping_add(u8::try_from(n % 16).unwrap()) & 0x0F;
+        first
+    }
+
+    fn psi(&mut self, pid: u16, section: &[u8]) {
+        let cc = self.next_cc(pid, 0);
+        let p = ma_ts::testutil::psi_packets(pid, section, cc);
+        self.next_cc(pid, p.len());
+        self.packets.extend(p);
+    }
+
+    /// PES de l'image `i` ; rend le rang de son 1er paquet.
+    fn image(&mut self, i: u64, es: &[u8]) -> usize {
+        let at = self.packets.len();
+        let cc = self.next_cc(TS_PID, 0);
+        let pes = ma_ts::testutil::pes_bytes(Some(3600 * (i + 1)), None, es);
+        let p = ma_ts::testutil::pes_packets(TS_PID, cc, &pes, 184);
+        self.next_cc(TS_PID, p.len());
+        self.packets.extend(p);
+        at
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        self.packets.iter().flatten().copied().collect()
+    }
+}
+
+/// SPS 0 Main 20 × 8 macroblocs dont `reserved_zero_2bits` vaut 1 (valeur réservée).
+fn sps_reserved() -> Vec<u8> {
+    let mut v = avc::sps(77, 0, 20, 8, 0);
+    v[2] |= 1;
+    v
+}
+
+/// Images du flux fautif : 0 (SPS à valeur réservée, PPS, IDR), 2 (tranche qui cite le PPS 3,
+/// absent), 3 (tranche tronquée), 4 (2e tranche fautive, `first_mb_in_slice` = 5000, à l'octet
+/// d'ES 400 : dans le 3e paquet de son PES) ; les autres conformes.
+fn faulty_images() -> Vec<Vec<u8>> {
+    (0..7u64)
+        .map(|i| match i {
+            0 => avc::es(&[sps_reserved(), avc::pps(None), avc::slice(true, 0, 0)]),
+            2 => avc::es(&[avc::slice_pps(false, 2, 0, 3)]),
+            3 => {
+                let mut cut = avc::slice(false, 3, 0);
+                cut.truncate(3);
+                avc::es(&[cut])
+            }
+            4 => {
+                let mut first = avc::slice(false, 4, 0);
+                first.resize(400 - 4 - 4, 0xA5);
+                let es = avc::es(&[first, avc::slice(false, 4, 5000)]);
+                assert_eq!(&es[396..401], &[0, 0, 0, 1, 0x41]);
+                es
+            }
+            _ => avc::es(&[avc::slice(false, i, 0)]),
+        })
+        .collect()
+}
+
+/// Flux fautif en ES brut.
+fn faulty_es() -> Vec<u8> {
+    faulty_images().concat()
+}
+
+/// Flux fautif en TS, le 2e paquet du PES de l'image 4 retiré (image endommagée).
+fn faulty_ts() -> Vec<u8> {
+    let mut ts = TsBuild::new();
+    let mut lost = 0;
+    for (i, es) in (0u64..).zip(faulty_images()) {
+        let at = ts.image(i, &es);
+        if i == 4 {
+            lost = at + 1;
+        }
+    }
+    ts.packets.remove(lost);
+    ts.bytes()
+}
+
+/// `n` images : IDR puis P ; une image sur 100 (rang 50 modulo 100) a une 2e tranche fautive.
+fn long_ts(n: u64) -> Vec<u8> {
+    let mut ts = TsBuild::new();
+    for i in 0..n {
+        let es = match i {
+            0 => avc::es(&[
+                avc::sps(77, 0, 20, 8, 0),
+                avc::pps(None),
+                avc::slice(true, 0, 0),
+            ]),
+            _ if i % 100 == 50 => avc::es(&[avc::slice(false, i, 0), avc::slice(false, i, 5000)]),
+            _ => avc::es(&[avc::slice(false, i, 0)]),
+        };
+        ts.image(i, &es);
+    }
+    ts.bytes()
+}
+
+/// Média `path` ouvert par le registre avec le lancement `syntax` (sans attendre l'index).
+fn open_launch(path: &Path, syntax: Launch) -> Box<dyn MediaFile> {
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    Registry::mvp_opts(OpenOptions {
+        syntax,
+        ..OpenOptions::default()
+    })
+    .open(
+        Location::File(path.to_path_buf()),
+        Arc::new(FsResolver),
+        &ws,
+        StoreOptions::default(),
+    )
+    .unwrap()
+}
+
+/// Attend l'index complet (au plus `limit`).
+fn indexed(media: &dyn MediaFile, limit: Duration) {
+    let t0 = Instant::now();
+    while !media.progress().complete {
+        assert!(t0.elapsed() < limit, "indexation trop longue");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Messages de syntaxe enregistrés (toutes analyses).
+fn syntax_messages(store: &Store) -> Vec<ma_store::StoredMessage> {
+    let f = MessageFilter {
+        families: vec![Family::Syntax],
+        ..MessageFilter::default()
+    };
+    store.messages(&f, PageFrom::Start, 100_000).unwrap()
+}
+
+/// Champs comparés d'un message : tout sauf l'analyse et le rang.
+type MsgKey = (
+    String,
+    ma_core::Severity,
+    String,
+    Option<u64>,
+    Option<u16>,
+    Option<u32>,
+    Option<u64>,
+    Option<ma_core::Cause>,
+    Vec<(String, ma_core::Param)>,
+);
+
+fn key(m: &ma_store::StoredMessage) -> MsgKey {
+    (
+        m.id.clone(),
+        m.severity,
+        m.sub_family.clone(),
+        m.offset,
+        m.pid,
+        m.decode_idx,
+        m.packet,
+        m.cause,
+        m.params.clone(),
+    )
+}
+
+const WAIT: Duration = Duration::from_secs(60);
+
+#[test]
+fn default_options_follow_the_default_launch() {
+    let o = OpenOptions::default();
+    assert_eq!(o.syntax, DEFAULT_SYNTAX_LAUNCH);
+    let a = ma_tr101290::AnalysisOptions::default();
+    assert_eq!((o.analysis.tr, o.analysis.bitrate), (a.tr, a.bitrate));
+    assert_eq!(TsReader::default().syntax, DEFAULT_SYNTAX_LAUNCH);
+    assert_eq!(EsReader::default().syntax, DEFAULT_SYNTAX_LAUNCH);
+    // Le registre du MVP ouvre avec le lancement par défaut.
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "f.h264", &faulty_es());
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let media = Registry::mvp()
+        .open(
+            Location::File(path),
+            Arc::new(FsResolver),
+            &ws,
+            StoreOptions::default(),
+        )
+        .unwrap();
+    let sa = media.syntax_analysis().expect("analyse de syntaxe");
+    assert_eq!(sa.launch(), DEFAULT_SYNTAX_LAUNCH);
+}
+
+#[test]
+fn on_demand_open_has_no_syntax_message_until_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "f.ts", &faulty_ts());
+    let media = open_launch(&path, Launch::OnDemand);
+    indexed(media.as_ref(), WAIT);
+    let store = media.store();
+    assert_eq!(media.source(u32::from(TS_PID)).unwrap().len(), 7);
+    assert_eq!(syntax_messages(store).len(), 0);
+    assert_ne!(store.param_sets_at(TS_PID, 0).unwrap().len(), 0);
+    let sa = media.syntax_analysis().unwrap();
+    assert_eq!(sa.launch(), Launch::OnDemand);
+    assert_eq!(sa.info().unwrap(), None);
+    let run = sa.check().unwrap();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    let info = sa.info().unwrap().unwrap();
+    assert_eq!((info.run, info.status), (run, RunStatus::Complete));
+    let msgs = syntax_messages(store);
+    assert_ne!(msgs.len(), 0);
+    assert!(msgs.iter().all(|m| m.run == run));
+    assert!(
+        msgs.iter()
+            .any(|m| m.id == "syn-h264-sps-reserved-zero" && m.decode_idx == Some(0)),
+        "{msgs:?}"
+    );
+}
+
+/// Messages de syntaxe de `path` : (indexation en `WithIndex`, contrôle d'une ouverture en
+/// `OnDemand`).
+fn index_and_check_messages(path: &Path) -> (Vec<MsgKey>, Vec<MsgKey>) {
+    let with = open_launch(path, Launch::WithIndex);
+    indexed(with.as_ref(), WAIT);
+    let sa = with.syntax_analysis().unwrap();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    let at_index: Vec<MsgKey> = syntax_messages(with.store()).iter().map(key).collect();
+    let on_demand = open_launch(path, Launch::OnDemand);
+    let sa = on_demand.syntax_analysis().unwrap();
+    sa.check().unwrap();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    let checked: Vec<MsgKey> = syntax_messages(on_demand.store()).iter().map(key).collect();
+    (at_index, checked)
+}
+
+#[test]
+fn on_demand_messages_equal_index_time_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, data) in [("f.ts", faulty_ts()), ("f.h264", faulty_es())] {
+        let path = write_temp(&dir, name, &data);
+        let (at_index, checked) = index_and_check_messages(&path);
+        assert_eq!(at_index, checked, "{name}");
+        let ids: Vec<&str> = at_index.iter().map(|k| k.0.as_str()).collect();
+        for id in [
+            "syn-h264-sps-reserved-zero",
+            "syn-h264-slice-pps-missing",
+            "syn-h264-slice-first-mb",
+        ] {
+            assert!(ids.contains(&id), "{name} : {id} absent de {ids:?}");
+        }
+        // Tranche tronquée (image 3) : au moins un message.
+        assert!(at_index.iter().any(|k| k.5 == Some(3)), "{name} : {ids:?}");
+        if name == "f.ts" {
+            // Image endommagée : la faute cite la perte, avec paquet et PID.
+            let first_mb = at_index
+                .iter()
+                .find(|k| k.0 == "syn-h264-slice-first-mb")
+                .unwrap();
+            assert_eq!(first_mb.5, Some(4));
+            assert!(first_mb.7.is_some(), "{first_mb:?}");
+            assert!(first_mb.6.is_some() && first_mb.4 == Some(TS_PID));
+        }
+    }
+}
+
+#[test]
+fn check_twice_replaces_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "f.ts", &faulty_ts());
+    // Indexation en `WithIndex` : le contrôle remplace l'analyse de l'indexation (F8).
+    let media = open_launch(&path, Launch::WithIndex);
+    indexed(media.as_ref(), WAIT);
+    let sa = media.syntax_analysis().unwrap();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    let at_index: Vec<MsgKey> = syntax_messages(media.store()).iter().map(key).collect();
+    assert_ne!(at_index.len(), 0);
+    let first = sa.check().unwrap();
+    let second = sa.check().unwrap();
+    assert!(second > first);
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    assert_eq!(sa.info().unwrap().unwrap().run, second);
+    let msgs = syntax_messages(media.store());
+    assert!(msgs.iter().all(|m| m.run == second), "{msgs:?}");
+    assert_eq!(msgs.iter().map(key).collect::<Vec<_>>(), at_index);
+}
+
+#[test]
+fn check_reports_progress_to_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, data) in [("f.ts", faulty_ts()), ("f.h264", faulty_es())] {
+        let path = write_temp(&dir, name, &data);
+        let media = open_launch(&path, Launch::OnDemand);
+        let sa = media.syntax_analysis().unwrap();
+        sa.check().unwrap();
+        assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+        let info = sa.info().unwrap().unwrap();
+        assert_eq!(info.kind, RunKind::Syntax);
+        assert!(info.bytes_total > 0);
+        assert_eq!(info.bytes_done, info.bytes_total, "{name}");
+    }
+}
+
+#[test]
+fn syntax_check_cancel_under_500ms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = corpus_file_if_present("mpts_long").unwrap_or_else(|| {
+        eprintln!(
+            "mpts_long absent : flux fabriqué de 50 000 images (cargo xtask corpus gen --big)"
+        );
+        write_temp(&dir, "long.ts", &long_ts(50_000))
+    });
+    let media = open_launch(&path, Launch::OnDemand);
+    indexed(media.as_ref(), Duration::from_secs(600));
+    let sa = media.syntax_analysis().unwrap();
+    let run = sa.check().unwrap();
+    // Contrôle en cours : avancement publié.
+    let t0 = Instant::now();
+    loop {
+        let info = sa.info().unwrap();
+        if info.is_some_and(|i| i.run == run && i.bytes_done > 0) {
+            break;
+        }
+        assert!(t0.elapsed() < WAIT, "le contrôle n'avance pas");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let t0 = Instant::now();
+    sa.cancel();
+    loop {
+        let info = sa.info().unwrap().unwrap();
+        if info.status == RunStatus::Cancelled {
+            break;
+        }
+        assert_eq!(
+            info.status,
+            RunStatus::Running,
+            "contrôle fini avant l'annulation"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "annulation trop lente"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Cancelled));
+    let info = sa.info().unwrap().unwrap();
+    assert_eq!((info.run, info.status), (run, RunStatus::Cancelled));
+    assert!(info.bytes_done < info.bytes_total, "{info:?}");
+    // Messages partiels gardés.
+    let msgs = syntax_messages(media.store());
+    assert!(msgs.iter().all(|m| m.run == run));
+    if path.starts_with(dir.path()) {
+        assert_ne!(msgs.len(), 0);
+        assert!(msgs.len() < 500, "{}", msgs.len());
+    }
+}
+
+#[test]
+fn close_cancels_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "long.ts", &long_ts(20_000));
+    let media = open_launch(&path, Launch::OnDemand);
+    indexed(media.as_ref(), WAIT);
+    let sa = media.syntax_analysis().unwrap();
+    sa.check().unwrap();
+    media.close();
+    assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Cancelled));
+    assert!(media.store().is_discarded());
+    // Plus rien à contrôler : la base est supprimée.
+    assert!(sa.check().is_err());
+}
+
+#[test]
+fn check_waits_for_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = 50_000u32;
+    let path = write_temp(&dir, "long.ts", &long_ts(u64::from(n)));
+    let media = open_launch(&path, Launch::OnDemand);
+    let sa = media.syntax_analysis().unwrap();
+    let run = sa.check().unwrap();
+    assert!(
+        !media.progress().complete,
+        "index complet avant le contrôle"
+    );
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    assert!(media.progress().complete);
+    let info = sa.info().unwrap().unwrap();
+    assert_eq!((info.run, info.bytes_done), (run, info.bytes_total));
+    // Les fautes de tout le fichier : une image sur 100.
+    let msgs = syntax_messages(media.store());
+    assert_eq!(msgs.len(), usize::try_from(n / 100).unwrap());
+    assert_eq!(msgs.last().unwrap().decode_idx, Some(n - 50));
 }

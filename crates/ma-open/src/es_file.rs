@@ -452,6 +452,8 @@ pub struct EsIndex {
     codec: Codec,
     store: Arc<Store>,
     inner: RwLock<Shared>,
+    /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`EsIndex::pass_ended`]).
+    ended: AtomicBool,
 }
 
 impl EsIndex {
@@ -467,7 +469,16 @@ impl EsIndex {
                     complete: false,
                 },
             }),
+            ended: AtomicBool::new(false),
         }
+    }
+
+    /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue (allée au bout,
+    /// annulée, en échec, fil qui n'a pas pu démarrer). Posé **après** `progress().complete` :
+    /// lu vrai, `complete` est définitif, et faux signifie que l'index ne sera jamais complet.
+    #[must_use]
+    pub fn pass_ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Shared> {
@@ -596,7 +607,7 @@ impl Batch {
 }
 
 /// Lit `buf.len()` octets à `offset` ; une lecture courte avant la fin est une troncature.
-fn read_full(src: &FileSource, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+pub(crate) fn read_full(src: &FileSource, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
     let mut done = 0;
     while done < buf.len() {
         let at = offset + done as u64;
@@ -837,6 +848,15 @@ fn pass(
     Ok(())
 }
 
+/// Marque la passe d'indexation terminée à sa sortie ([`EsIndex::pass_ended`]).
+struct PassEnd<'a>(&'a EsIndex);
+
+impl Drop for PassEnd<'_> {
+    fn drop(&mut self) {
+        self.0.ended.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Fil d'indexation et son issue.
 struct Worker {
     thread: Option<JoinHandle<Result<(), IndexError>>>,
@@ -930,16 +950,23 @@ impl EsFile {
         let (i, c, flag) = (Arc::clone(&io), Arc::clone(&index), Arc::clone(&cancel));
         let spawned = std::thread::Builder::new()
             .name("ma-index".into())
-            .spawn(move || run(&i, &c, &flag, syntax, syntax_run));
+            .spawn(move || {
+                // Posé même si le fil panique.
+                let _ended = PassEnd(&c);
+                run(&i, &c, &flag, syntax, syntax_run)
+            });
         let worker = match spawned {
             Ok(t) => Worker {
                 thread: Some(t),
                 outcome: None,
             },
-            Err(e) => Worker {
-                thread: None,
-                outcome: Some(Err(IndexError::Io(IoError::Os(e)))),
-            },
+            Err(e) => {
+                index.ended.store(true, Ordering::SeqCst);
+                Worker {
+                    thread: None,
+                    outcome: Some(Err(IndexError::Io(IoError::Os(e)))),
+                }
+            }
         };
         EsFile {
             index,
