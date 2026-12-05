@@ -87,8 +87,11 @@ pub struct Stream {
     pub bytes: u64,
     pub member_bytes: u64,
     pub covers: Vec<String>,
-    /// Lue par les relecteurs du manifeste (source, remplacement, repli), pas par le code.
-    #[allow(dead_code)]
+    /// `false` : flux que `trace_headers` ne sait pas lire (raison dans `note`), lu par le test
+    /// des fautes seulement.
+    #[serde(default = "traced")]
+    pub trace: bool,
+    /// Source, remplacement, repli ; raison d'un `trace = false`.
     pub note: String,
     #[serde(default)]
     pub trace_gap: Vec<TraceGapEntry>,
@@ -113,6 +116,10 @@ pub struct TraceGapEntry {
 pub struct FaultEntry {
     pub id: String,
     pub reason: String,
+}
+
+fn traced() -> bool {
+    true
 }
 
 impl Stream {
@@ -184,6 +191,9 @@ pub fn check_manifest(streams: &[Stream], digests: bool) -> Vec<String> {
         }
         if s.covers.is_empty() {
             errors.push(format!("{n} : covers vide"));
+        }
+        if !s.trace && s.note.trim().is_empty() {
+            errors.push(format!("{n} : trace = false sans raison dans note"));
         }
         for g in &s.trace_gap {
             if g.reason.trim().is_empty() {
@@ -510,6 +520,8 @@ mod tests {
             reason: String::new(),
         });
         s.bytes = 0;
+        s.trace = false;
+        s.note = String::new();
         let errors = check_manifest(&[s.clone(), s], true);
         let all = errors.join("\n");
         for want in [
@@ -522,6 +534,7 @@ mod tests {
             "trace_gap x sans raison",
             "expected_fault x sans raison",
             "tailles non relevées",
+            "trace = false sans raison",
         ] {
             assert!(all.contains(want), "{want} absent de {all}");
         }
