@@ -26,6 +26,7 @@ ts-au-too-large = Picture ignored on PID { $pid }: { $size } bytes, more than th
 ts-au-unresolved = Picture ignored on PID { $pid }: position or PES not found in the stream.
 ts-pts-discontinuity = PTS discontinuity on PID { $pid }: new presentation segment.
 ts-index-forced-publish = Too many pictures pending on PID { $pid }: { $count } pictures published without waiting for an access point.
+syn-events-lost = Incomplete syntax report: { $count } events (faults or parameter sets) lost, framer queue full.
 
 # Tracks other than video (ma-ts)
 ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any frame skipped (resynchronisation).

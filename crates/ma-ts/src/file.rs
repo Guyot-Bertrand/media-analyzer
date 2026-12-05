@@ -220,7 +220,9 @@ impl TsFile {
             syscalls: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
         });
-        let sink = OwnedSink::for_store(&store, syntax, len);
+        // Analyse `Syntax` refusée : l'indexation échoue sur cette erreur (rendue par `join`).
+        let sink = OwnedSink::for_store(&store, syntax, len)
+            .unwrap_or_else(|e| OwnedSink::Refused(Some(e)));
         let guard = Arc::new(BaseGuard {
             store: Arc::clone(&store),
             owned,

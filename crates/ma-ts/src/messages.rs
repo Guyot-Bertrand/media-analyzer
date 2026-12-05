@@ -102,6 +102,14 @@ pub(crate) const AUDIO_RESYNC: MsgDef = MsgDef {
     params: &["pid", "skipped"],
 };
 
+/// Événements de syntaxe perdus par le découpeur (`AuFramer::dropped_events` : sa file pleine,
+/// par exemple plus de 4 096 jeux distincts avant la 1re tranche) : le rapport de syntaxe de la
+/// piste est incomplet. Règle : un message par piste vidéo, à sa fin, si le compte est non nul.
+pub(crate) const SYNTAX_EVENTS_LOST: MsgDef = MsgDef {
+    id: "syn-events-lost",
+    params: &["count"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     RESYNC,
@@ -122,6 +130,7 @@ pub const MESSAGES: &[MsgDef] = &[
     PTS_DISCONTINUITY,
     FORCED_PUBLISH,
     AUDIO_RESYNC,
+    SYNTAX_EVENTS_LOST,
 ];
 
 #[cfg(test)]

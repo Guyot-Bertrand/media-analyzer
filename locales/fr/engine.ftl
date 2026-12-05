@@ -26,6 +26,7 @@ ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus qu
 ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
 ts-pts-discontinuity = Discontinuité de PTS sur le PID { $pid } : nouveau segment de présentation.
 ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $count } images publiées sans attendre de point d'accès.
+syn-events-lost = Rapport de syntaxe incomplet : { $count } événements (fautes ou jeux de paramètres) perdus, file du découpeur pleine.
 
 # Pistes autres que la vidéo (ma-ts)
 ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame ignorés (resynchronisation).

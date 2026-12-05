@@ -1083,7 +1083,8 @@ struct ResolvedAu {
     pes_packet: u64,
     pts: Option<u64>,
     dts: Option<u64>,
-    /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu après le 1er trou.
+    /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu sur le PID après son
+    /// 1er trou.
     loss: Option<u64>,
     meta: AuMeta,
 }
@@ -1802,12 +1803,14 @@ struct Track {
     pes_seq: u64,
     chunks: VecDeque<ChunkRec>,
     pes: VecDeque<PesRec>,
-    /// Trous : offset d'ES où des octets ont été perdus, numéro du 1er paquet dont les octets
-    /// d'ES suivent le trou.
+    /// Trous : offset d'ES où des octets ont été perdus, numéro du 1er paquet reçu sur le PID
+    /// après le trou (`Cause::loss`).
     gaps: VecDeque<(u64, u64)>,
     out: Vec<AuBoundary>,
     /// Événements du découpeur, vidés après chaque `push` (tampon réutilisé).
     events: Vec<EsEvent>,
+    /// Offset du paquet du dernier chunk poussé au découpeur (repli de `set_offset`).
+    last_carrier: u64,
     /// Fin de la dernière AU émise.
     last_end: u64,
     builder: EntryBuilder,
@@ -1827,6 +1830,7 @@ impl Track {
             gaps: VecDeque::new(),
             out: Vec::new(),
             events: Vec::new(),
+            last_carrier: 0,
             last_end: 0,
             builder: EntryBuilder::new(pid, codec, base, last_pts),
         }
@@ -1838,9 +1842,11 @@ impl Track {
         };
         // R12 : pas de `framer.gap()` ; les octets continuent, l'AU qui chevauche le trou est
         // marquée `damaged`. Des trous successifs sans octet entre eux n'en font qu'un.
-        // Le 1er paquet après le trou est celui dont les octets d'ES suivent la perte.
+        // Paquet de la cause : le 1er reçu sur le PID après la perte (`EsChunk::loss_packet`),
+        // qui peut ne porter aucun octet d'ES.
         if c.gap_before && self.gaps.back().map(|g| g.0) != Some(self.es_total) {
-            self.gaps.push_back((self.es_total, pkt.index));
+            self.gaps
+                .push_back((self.es_total, c.loss_packet.unwrap_or(pkt.index)));
         }
         if let Some(s) = c.pes_start {
             let rec = PesRec {
@@ -1883,6 +1889,7 @@ impl Track {
                     packet: Some(pkt.index),
                 },
             });
+            self.last_carrier = pkt.offset;
             self.framer.push(c.data, &mut self.out);
             self.es_total += len;
             // Événements avant les frontières : ceux d'une AU rendue par ce `push` lui sont
@@ -1912,6 +1919,9 @@ impl Track {
         self.builder.flush(sink);
         let added = self.builder.added();
         self.builder.events.finish(added);
+        self.builder
+            .events
+            .report_lost(self.framer.dropped_events());
     }
 
     /// Vide la file d'événements du découpeur (contrat de `AuFramer::events` : après chaque
@@ -1920,13 +1930,9 @@ impl Track {
     fn take_events(&mut self) {
         let mut events = std::mem::take(&mut self.events);
         self.framer.events(&mut events);
-        // Vidée après chaque paquet (au plus 184 octets d'ES) : la file du découpeur ne déborde
-        // jamais ; un débordement serait une rupture de ce contrat.
-        debug_assert_eq!(
-            self.framer.dropped_events(),
-            0,
-            "événements de syntaxe perdus"
-        );
+        // Des événements retenus avant la 1re tranche d'une AU peuvent déborder la file du
+        // découpeur quel que soit le découpage des `push` : leur nombre est rendu en fin de
+        // piste (`syn-events-lost`).
         let added = self.builder.added();
         for ev in events.drain(..) {
             match ev {
@@ -1935,7 +1941,7 @@ impl Track {
                     self.builder.events.push_fault(f, at, added);
                 }
                 EsEvent::ParamSet(e) => {
-                    let offset = self.byte_pos(e.es_offset).map_or(0, |p| p.offset);
+                    let offset = self.set_offset(e.es_offset);
                     self.builder.events.push_set(e, offset, added);
                 }
             }
@@ -1946,6 +1952,16 @@ impl Track {
     /// Paquet qui porte l'octet d'ES `off`.
     fn byte_pos(&self, off: u64) -> Option<BytePos> {
         self.chunk_at(off).map(|c| c.carrier)
+    }
+
+    /// Offset (octet 0x47) du paquet d'un jeu de paramètres, toujours renseigné en base. Le jeu
+    /// vient d'être lu : ses octets sont dans des chunks encore gardés (purgés seulement une fois
+    /// leur AU émise). À défaut, le plus ancien paquet encore connu, la position connue la plus
+    /// proche (au plus tard que le jeu) ; jamais une valeur inventée.
+    fn set_offset(&self, off: u64) -> u64 {
+        self.byte_pos(off)
+            .or_else(|| self.chunks.front().map(|c| c.carrier))
+            .map_or(self.last_carrier, |p| p.offset)
     }
 
     /// Messages de syntaxe et lignes `param_sets` prêts.
@@ -2682,6 +2698,11 @@ pub(crate) trait IndexSink: MessageSink {
     fn end_syntax(&mut self, _status: RunStatus, _end: u64) -> Result<(), StoreError> {
         Ok(())
     }
+
+    /// Erreur à rendre avant toute lecture (analyse `Syntax` refusée au lancement).
+    fn take_failure(&mut self) -> Option<StoreError> {
+        None
+    }
 }
 
 impl IndexSink for StoreSink {
@@ -2716,25 +2737,33 @@ pub(crate) enum OwnedSink {
         syntax: StoreSink,
         run: RunReporter,
     },
+    /// Analyse `Syntax` refusée par la base au lancement : l'indexation échoue d'emblée sur
+    /// cette erreur (`IndexSink::take_failure`).
+    Refused(Option<StoreError>),
 }
 
 impl OwnedSink {
     /// Puits de la base `store` : en niveau `Full`, une analyse `Syntax` est ouverte ici (sur
-    /// `bytes_total` octets) ; si la base la refuse, les messages de syntaxe vont avec les
-    /// autres (la base en échec arrêtera l'indexation).
-    pub(crate) fn for_store(store: &Arc<Store>, syntax: SyntaxLevel, bytes_total: u64) -> Self {
+    /// `bytes_total` octets).
+    ///
+    /// # Errors
+    /// Celle de `Store::begin_run` : pas de repli sur l'analyse 0 (F8 : un contrôle ultérieur
+    /// doublerait les messages) ; l'indexation doit échouer sur elle ([`OwnedSink::Refused`]).
+    pub(crate) fn for_store(
+        store: &Arc<Store>,
+        syntax: SyntaxLevel,
+        bytes_total: u64,
+    ) -> Result<Self, StoreError> {
         let main = store.message_sink();
         if syntax == SyntaxLevel::IndexOnly {
-            return OwnedSink::Store(main);
+            return Ok(OwnedSink::Store(main));
         }
-        match store.begin_run(ma_store::RunKind::Syntax, String::new(), bytes_total) {
-            Ok(run) => OwnedSink::WithSyntax {
-                main,
-                syntax: store.message_sink_in(run),
-                run: RunReporter::new(Arc::clone(store), ma_store::RunKind::Syntax, run),
-            },
-            Err(_) => OwnedSink::Store(main),
-        }
+        let run = store.begin_run(ma_store::RunKind::Syntax, String::new(), bytes_total)?;
+        Ok(OwnedSink::WithSyntax {
+            main,
+            syntax: store.message_sink_in(run),
+            run: RunReporter::new(Arc::clone(store), ma_store::RunKind::Syntax, run),
+        })
     }
 }
 
@@ -2743,6 +2772,7 @@ impl MessageSink for OwnedSink {
         match self {
             OwnedSink::Plain(s) => s.push(m),
             OwnedSink::Store(s) | OwnedSink::WithSyntax { main: s, .. } => s.push(m),
+            OwnedSink::Refused(_) => {}
         }
     }
 }
@@ -2750,7 +2780,7 @@ impl MessageSink for OwnedSink {
 impl IndexSink for OwnedSink {
     fn flush(&mut self) -> Result<(), StoreError> {
         match self {
-            OwnedSink::Plain(_) => Ok(()),
+            OwnedSink::Plain(_) | OwnedSink::Refused(_) => Ok(()),
             OwnedSink::Store(s) => s.flush(),
             OwnedSink::WithSyntax { main, syntax, .. } => {
                 main.flush()?;
@@ -2763,6 +2793,13 @@ impl IndexSink for OwnedSink {
         match self {
             OwnedSink::WithSyntax { syntax, .. } => syntax.push(m),
             _ => self.push(m),
+        }
+    }
+
+    fn take_failure(&mut self) -> Option<StoreError> {
+        match self {
+            OwnedSink::Refused(e) => e.take(),
+            _ => None,
         }
     }
 
@@ -2960,6 +2997,9 @@ fn index_pass(
     after: AfterIndex,
     obs: &mut Observers<'_>,
 ) -> Result<(), IndexError> {
+    if let Some(e) = sink.take_failure() {
+        return Err(IndexError::Store(e));
+    }
     let guarded = Guarded::new(src);
     let format = out.format();
     let mut scanner = PacketScanner::new(&guarded, format, start, None).with_block(opts.chunk_size);
@@ -5044,6 +5084,27 @@ mod tests {
             nal(0x68, w)
         }
 
+        /// PPS 0 de `pic_init_qp_minus26` = `qp` (deux contenus distincts du même jeu).
+        pub fn pps_qp(id: u32, qp: u32) -> Vec<u8> {
+            let mut w = BitWriter::new();
+            w.ue(id);
+            w.ue(0);
+            w.u(1, 0);
+            w.u(1, 0);
+            w.ue(0);
+            w.ue(0);
+            w.ue(0);
+            w.u(1, 0);
+            w.u(2, 0);
+            w.se(i32::try_from(qp).unwrap());
+            w.se(0);
+            w.se(0);
+            w.u(1, 1);
+            w.u(1, 0);
+            w.u(1, 0);
+            nal(0x68, w)
+        }
+
         /// En-tête de tranche conforme (sans données), image `frame` : IDR de type I, sinon P
         /// de référence ; `first_mb`, `pps` : champs écrits tels quels.
         pub fn slice_bits(idr: bool, first_mb: u32, pps: u32, frame: u64) -> Vec<u8> {
@@ -5469,5 +5530,104 @@ mod tests {
             grown >> 10
         );
         assert!(grown < 8 << 20, "VmHWM +{} Kio", grown >> 10);
+    }
+
+    /// `Cause::loss` cite le 1er paquet reçu sur le PID après le trou, même sans octet d'ES :
+    /// ici le paquet du PUSI de l'image 4, dont l'en-tête PES déborde sur le paquet suivant.
+    #[test]
+    fn loss_cause_is_the_first_packet_received_after_the_gap() {
+        let mut ts = Ts::default();
+        ts.avc_tables();
+        let es0 = avc::es(&[avc::aud(), avc::sps(0), avc::pps(0), avc::slice(true, 0, 0)]);
+        ts.pes(avc::PID, 3600, &es0, 184);
+        ts.pes(avc::PID, 7200, &avc::p(1), 184);
+        // Image 2 : 2e tranche fautive, sur deux paquets ; son dernier paquet sera perdu.
+        let mut es2 = avc::es(&[
+            avc::aud(),
+            avc::slice(false, 0, 2),
+            avc::slice(false, 5000, 2),
+        ]);
+        es2.resize(300, 0xA5);
+        ts.pes(avc::PID, 10800, &es2, 184);
+        let lost = ts.packets.len() - 1;
+        // Image 3 : le 1er paquet ne porte que 10 octets d'en-tête PES.
+        ts.pes(avc::PID, 14400, &avc::p(3), 10);
+        ts.packets.remove(lost);
+        let (idx, sink, r, _) = run(ts.bytes());
+        r.unwrap();
+        let entries = all(&idx, avc::PID);
+        assert_eq!(entries.len(), 4);
+        assert!(entries[2].1.damaged);
+        let syn = syntax_of(&sink);
+        let m: Vec<_> = syn.iter().filter(|m| m.decode_idx == Some(2)).collect();
+        assert_eq!(m.len(), 1, "{syn:?}");
+        // Le paquet du PUSI prend le rang du paquet retiré.
+        assert_eq!(m[0].cause, Some(Cause::loss(lost as u64)));
+    }
+
+    /// Plus de 4 096 jeux distincts avant la 1re tranche (PPS 0 de deux contenus en
+    /// alternance, D4 a ne compare qu'au précédent) : la file du découpeur déborde. Pas de
+    /// panique ; un message `syn-events-lost` porte le nombre d'événements perdus.
+    #[test]
+    fn lost_framer_events_are_reported() {
+        let mut ts = Ts::default();
+        ts.avc_tables();
+        let mut units = vec![avc::sps(0)];
+        for i in 0..5000u32 {
+            units.push(avc::pps_qp(0, i % 2));
+        }
+        units.push(avc::slice(true, 0, 0));
+        ts.pes(avc::PID, 3600, &avc::es(&units), 184);
+        ts.pes(avc::PID, 7200, &avc::p(1), 184);
+        let (idx, sink, r, _) = run(ts.bytes());
+        r.unwrap();
+        assert_eq!(all(&idx, avc::PID).len(), 2);
+        let lost: Vec<_> = sink
+            .messages
+            .iter()
+            .filter(|m| m.id == "syn-events-lost")
+            .collect();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(
+            (lost[0].family, lost[0].pid),
+            (Family::Syntax, Some(avc::PID))
+        );
+        let count = lost[0].params.iter().find_map(|(k, v)| match (*k, v) {
+            ("count", Param::UInt(n)) => Some(*n),
+            _ => None,
+        });
+        assert!(count.is_some_and(|n| n > 0), "{lost:?}");
+        // Sans débordement, aucun message.
+        let (_, sink, r, _) = run(sps_in_third_packet(0).bytes());
+        r.unwrap();
+        assert!(sink.messages.iter().all(|m| m.id != "syn-events-lost"));
+    }
+
+    /// F8 : une analyse `Syntax` refusée par la base n'est pas remplacée en silence par
+    /// l'analyse 0 : l'indexation échoue sur cette erreur.
+    #[test]
+    fn refused_syntax_run_fails_the_indexing() {
+        let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+        store.discard();
+        assert!(matches!(
+            OwnedSink::for_store(&store, SyntaxLevel::Full, 0),
+            Err(StoreError::Discarded)
+        ));
+        assert!(OwnedSink::for_store(&store, SyntaxLevel::IndexOnly, 0).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sps.ts");
+        std::fs::write(&path, sps_in_third_packet(0).bytes()).unwrap();
+        let mut f = crate::TsFile::start(
+            ma_io::FileSource::open(&path).unwrap(),
+            PacketFormat::Ts188,
+            0,
+            Arc::clone(&store),
+        );
+        assert!(matches!(
+            f.join(),
+            Err(IndexError::Store(StoreError::Discarded))
+        ));
+        assert_eq!(f.index().with_video(avc::PID, VideoIndex::published), None);
     }
 }

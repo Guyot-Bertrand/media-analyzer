@@ -559,6 +559,27 @@ mod avc {
         nal(0x68, w)
     }
 
+    /// PPS 0 de `pic_init_qp_minus26` = `qp` (deux contenus distincts du même jeu).
+    pub fn pps_qp(qp: i32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(2, 0);
+        w.se(qp);
+        w.se(0);
+        w.se(0);
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x68, w)
+    }
+
     /// Tranche conforme : IDR de type I (`frame` 0), sinon P de référence.
     pub fn slice(idr: bool, frame: u64) -> Vec<u8> {
         let mut w = BitWriter::new();
@@ -705,4 +726,37 @@ fn clean_es_corpus_has_no_syntax_message() {
         assert!(!rows.is_empty(), "{name}");
         assert!(rows.iter().all(|r| r.decode_idx == 0), "{name}");
     }
+}
+
+/// Plus de 4 096 jeux distincts avant la 1re tranche : la file du découpeur déborde. Pas de
+/// panique ; un message `syn-events-lost` (analyse `Syntax`) porte le nombre d'événements perdus.
+#[test]
+fn es_lost_framer_events_are_reported() {
+    let mut units = vec![avc::sps(0)];
+    units.extend((0..5000).map(|i| avc::pps_qp(i % 2)));
+    units.extend([avc::slice(true, 0), avc::slice(false, 1)]);
+    let (data, _) = avc::es(&units);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "lost.h264", &data);
+    let s = store();
+    let mut f = start(&path, Codec::H264, Arc::clone(&s));
+    f.join().unwrap();
+    assert_eq!(f.source().len(), 2);
+    let lost: Vec<_> = syntax_messages(&s)
+        .into_iter()
+        .filter(|m| m.id == "syn-events-lost")
+        .collect();
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(
+        lost[0].run,
+        s.current_run(ma_store::RunKind::Syntax).unwrap()
+    );
+    let count = lost[0]
+        .params
+        .iter()
+        .find_map(|(k, v)| match (k.as_str(), v) {
+            ("count", Param::UInt(n)) => Some(*n),
+            _ => None,
+        });
+    assert!(count.is_some_and(|n| n > 0), "{lost:?}");
 }
