@@ -6,8 +6,9 @@
 # Champs : name ; codec (« h264 » | « hevc ») ; url (archive zip officielle) ; sha256 (de
 # l'archive) ; member (chemin du flux dans l'archive) ; member_sha256 (du flux) ; bytes (taille de
 # l'archive téléchargée) ; member_bytes (taille du flux gardé) ; covers (catégories couvertes,
-# relevées dans le document de conformité de l'archive ou sur le flux) ; note (source,
-# remplacement, repli).
+# relevées dans le document de conformité de l'archive ou sur le flux) ; trace (défaut true ;
+# false : FFmpeg ne sait pas lire le flux, le test d'égalité avec trace_headers le saute, le test des
+# fautes le lit ; raison dans la note) ; note (source, remplacement, repli).
 # Empreintes et tailles relevées au premier téléchargement (`cargo xtask corpus fetch --record`),
 # puis figées : un téléchargement qui ne les retrouve pas échoue.
 # Repli D9 si une archive disparaît : le même flux sur https://fate-suite.ffmpeg.org/
@@ -66,6 +67,19 @@ covers = ["baseline", "cavlc", "fmo", "sei"]
 note = "FMO de types 1, 2 et 3, 23 SPS et 12 PPS, SEI de point de reprise (readme, relevé sur le flux). FM1_FT_B et FM1_FT_D n'existent plus sur le serveur : remplacés par FM1_FT_E, leur révision."
 
 [[stream]]
+name = "FM2_SVA_C"
+codec = "h264"
+url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/FM2_SVA_C.zip"
+sha256 = "7e27a8776c70e47e4b4441809a6ec23c8a62e1a06eea364a6407839fc8650d4f"
+member = "FM2_SVA_C.264"
+member_sha256 = "f36f1435af82ac64cb5ba27f48da05b9878ca1d2aac4725712216255ae824220"
+bytes = 649199
+member_bytes = 10145
+covers = ["baseline", "cavlc", "fmo", "multi_slice"]
+trace = false
+note = "Baseline, I et P, trois groupes de tranches, trois tranches par image, POC de type 1 (readme). Non tracé (trace = false) : son seul PPS a trois groupes de tranches et FFmpeg 6.1 n'en tire aucun paquet (« FMO is not implemented », dimensions inconnues), trace_headers n'imprime rien ; lu par le test des fautes seulement. BA3_SVA_C le remplace pour l'égalité avec trace_headers."
+
+[[stream]]
 name = "BA3_SVA_C"
 codec = "h264"
 url = "https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance/AVCv1/BA3_SVA_C.zip"
@@ -75,7 +89,7 @@ member_sha256 = "f21e84fb480d24d1d912cc61d6487afd4f05b9a4956536313715a5741e3b695
 bytes = 1003253
 member_bytes = 10611
 covers = ["cavlc", "b_slices", "multi_ref"]
-note = "CAVLC, images I, P et B, direct spatial, cinq références (readme). Remplace FM2_SVA_C : son seul PPS a trois groupes de tranches et FFmpeg 6.1 n'en tire aucun paquet (« FMO is not implemented », dimensions inconnues), trace_headers n'imprime donc rien ; la FMO reste couverte par FM1_BT_B et FM1_FT_E."
+note = "CAVLC, images I, P et B, direct spatial, cinq références (readme). Remplace FM2_SVA_C pour l'égalité avec trace_headers (FM2_SVA_C est gardé, non tracé : voir sa note)."
 
 [[stream]]
 name = "MPS_MW_A"
@@ -528,6 +542,19 @@ name = "sub_layer_reserved_zero_*"
 reason = "FFmpeg lit sub_layer_reserved_zero_43bits en deux morceaux de 24 et 19 bits du même nom, sans indice ; la norme (H.265 §7.3.3) en fait un seul élément u(43) par sous-couche, indexé chez nous"
 
 [[stream]]
+name = "VPSSPSPPS_A_MainConcept_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/VPSSPSPPS_A_MainConcept_1.zip"
+sha256 = "fcbe56da7f4fcf1d870736ddf4ce0a3d572f53f78d418e49b5adc376e1cb04df"
+member = "VPSSPSPPS_A_MainConcept_1.bin"
+member_sha256 = "8501a5e5f0f191d3810a7aecab43aacac1fcc28f08cb3731158cc48a89501a27"
+bytes = 99927
+member_bytes = 106928
+covers = ["multi_param_sets"]
+trace = false
+note = "Six images I de tailles différentes, chacune avec ses VPS, SPS et PPS d'identifiants propres, tous en tête de flux dans un ordre arbitraire : des PPS précèdent leur SPS, un SPS son VPS (txt), ordre permis par H.265 §7.4.2.4.2 (présence exigée à l'activation). Non tracé (trace = false) : la CBS de FFmpeg 6.1 refuse alors l'extradata (« SPS id 2 not available »), trace_headers n'imprime rien ; lu par le test des fautes seulement. SLIST_D_Sony_9 le remplace pour l'égalité avec trace_headers."
+
+[[stream]]
 name = "SLIST_D_Sony_9"
 codec = "hevc"
 url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/HEVC_v1/SLIST_D_Sony_9.zip"
@@ -537,7 +564,7 @@ member_sha256 = "f3d8468f5cd0ca4e4a2e78c372500f4859f95395e9f1c9c85b357e3dddd135e
 bytes = 364708
 member_bytes = 354557
 covers = ["scaling_lists", "multi_param_sets", "multi_slice"]
-note = "Listes absentes, par défaut, dans le SPS ou le PPS ; deux SPS, deux PPS changés à chaque image, quatre tranches par image (Readme). Remplace VPSSPSPPS_A_MainConcept_1 : ses PPS précèdent leur SPS (ordre permis, §7.4.2.4.2) et la CBS de FFmpeg 6.1 refuse alors l'extradata (« SPS id 2 not available »), trace_headers n'imprime rien."
+note = "Listes absentes, par défaut, dans le SPS ou le PPS ; deux SPS, deux PPS changés à chaque image, quatre tranches par image (Readme). Remplace VPSSPSPPS_A_MainConcept_1 pour l'égalité avec trace_headers (VPSSPSPPS_A est gardé, non tracé : voir sa note). Sur VPSSPSPPS_A, nos lecteurs signalaient à tort syn-hevc-pps-sps-missing (4 fois) et syn-hevc-sps-vps-missing (1 fois) à la réception des jeux : faux positif corrigé en ronde de correctifs 1 de la Tâche 8 (contrôle à l'activation), le flux passe désormais le test des fautes sans expected_fault."
 
 [[stream.trace_gap]]
 unit = "*"
@@ -874,9 +901,22 @@ member_sha256 = "ef4e0d887ad0a02e1f8218e3fbf93258c1b1e3923d079296df8df69fac56e53
 bytes = 260079
 member_bytes = 258456
 covers = ["range_ext", "444"]
-note = "Main 4:4:4 Intra : extensions de plage du SPS et du PPS (rotation et contexte du saut de transformée, RDPCM implicite, adaptation de Rice, listes de décalage de QP de chrominance, prédiction entre composantes) (txt). Remplace Bitdepth_A_RExt_Sony_1 : profondeurs de luminance et de chrominance différentes, que le décodeur de FFmpeg 6.1 refuse (« this is unsupported ») ; il n'en sort aucun paquet, trace_headers n'imprime rien."
+note = "Main 4:4:4 Intra : extensions de plage du SPS et du PPS (rotation et contexte du saut de transformée, RDPCM implicite, adaptation de Rice, listes de décalage de QP de chrominance, prédiction entre composantes) (txt). Remplace Bitdepth_A_RExt_Sony_1 pour l'égalité avec trace_headers (Bitdepth_A est gardé, non tracé : voir sa note)."
 
 [[stream.trace_gap]]
 unit = "*"
 name = "general_reserved_zero_34bits"
 reason = "FFmpeg lit ce champ réservé de 34 bits (profils des extensions de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(34), gardé tel quel chez nous"
+
+[[stream]]
+name = "Bitdepth_A_RExt_Sony_1"
+codec = "hevc"
+url = "https://www.itu.int/wftp3/av-arch/jctvc-site/bitstream_exchange/draft_conformance/RExt/Bitdepth_A_RExt_Sony_1.zip"
+sha256 = "34967e2047d59b0f3e96e7501712a056c01f369501d812b170c717ce1d417368"
+member = "Bitdepth_A_RExt_Sony_1/Bitdepth_A_RExt_Sony_1.bin"
+member_sha256 = "0519f266d11fad0a25878f29d5dac153ba00629aacef34ecd78f5f5ad0fb2174"
+bytes = 35522
+member_bytes = 34577
+covers = ["range_ext", "444"]
+trace = false
+note = "4:4:4, profondeur de luminance supérieure à celle de chrominance (txt). Non tracé (trace = false) : le décodeur de FFmpeg 6.1 refuse ces profondeurs différentes (« this is unsupported »), il n'en sort aucun paquet et trace_headers n'imprime rien ; lu par le test des fautes seulement. GENERAL_8b_444_RExt_Sony_2 le remplace pour l'égalité avec trace_headers."
