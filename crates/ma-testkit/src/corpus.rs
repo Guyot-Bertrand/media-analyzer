@@ -185,6 +185,23 @@ pub struct CorpusEntry {
     tsduck_gap: Vec<Gap>,
     #[serde(default)]
     tr_gap: Vec<Gap>,
+    #[serde(default)]
+    syntax: Vec<SyntaxExpected>,
+}
+
+/// Message de syntaxe attendu d'un fichier `syntax_error` (`[[file.syntax]]`) : la liste du
+/// fichier est exhaustive (famille `Syntax`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SyntaxExpected {
+    /// Identifiant du message (« syn-h264-sps-reserved-zero »).
+    pub id: String,
+    /// Paramètre `value` du message.
+    pub value: i64,
+    /// Image du message (`decode_idx`).
+    pub frame: u32,
+    /// Octet du fichier : celui du champ fautif (ES brut) ou du paquet qui le porte (TS).
+    pub offset: u64,
 }
 
 /// Occurrence TR 101 290 attendue d'un fichier à défauts injectés (`[[file.expect]]`).
@@ -256,6 +273,12 @@ impl CorpusEntry {
     #[must_use]
     pub fn tr_gaps(&self) -> &[Gap] {
         &self.tr_gap
+    }
+
+    /// Messages de syntaxe attendus (liste exhaustive ; vide hors `syntax_error`).
+    #[must_use]
+    pub fn syntax_expect(&self) -> &[SyntaxExpected] {
+        &self.syntax
     }
 
     /// Débit du multiplex CBR, en bit/s.
@@ -427,9 +450,10 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 41);
-        assert_eq!(all().len(), 41);
+        assert_eq!(entries().len(), 44);
+        assert_eq!(all().len(), 44);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
+        assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 3);
         let e = manifest("hevc_720p_main10");
         assert_eq!(e.codec, "hevc");
         assert_eq!(e.dims(), Size { w: 1280, h: 720 });
@@ -537,6 +561,75 @@ mod tests {
         assert_eq!(manifest("ts_tr").expect(), &[] as &[Expected]);
         assert_eq!(manifest("ts_cbr25").muxrate(), Some(27_000_000));
         assert!(manifest("ts_cbr25").expected_bps(0x100).is_some());
+    }
+
+    #[test]
+    fn syntax_expectations_parse() {
+        let m: Manifest = toml::from_str(
+            r#"
+            [[file]]
+            name = "x"
+            file = "x.h264"
+            codec = "h264"
+            profile = "High"
+            size = "640x360"
+            fps = 25
+            frames = 1
+            gop = 1
+            bframes = 0
+            code_bits = 16
+            code_modulo = 65536
+            features = ["syntax_error"]
+            big = false
+            [[file.syntax]]
+            id = "syn-h264-sps-reserved-zero"
+            value = 3
+            frame = 0
+            offset = 12
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            m.file[0].syntax_expect(),
+            [SyntaxExpected {
+                id: "syn-h264-sps-reserved-zero".into(),
+                value: 3,
+                frame: 0,
+                offset: 12
+            }]
+        );
+        assert_eq!(
+            manifest("es_h264").syntax_expect(),
+            &[] as &[SyntaxExpected]
+        );
+        // Chaque fichier fautif par construction a ses messages attendus.
+        for e in all().iter().filter(|e| e.has("syntax_error")) {
+            assert!(!e.syntax_expect().is_empty(), "{}", e.name);
+            assert!(e.derived_from.is_some(), "{}", e.name);
+        }
+        let bad = r#"
+            [[file]]
+            name = "x"
+            file = "x.h264"
+            codec = "h264"
+            profile = "High"
+            size = "640x360"
+            fps = 25
+            frames = 1
+            gop = 1
+            bframes = 0
+            code_bits = 16
+            code_modulo = 65536
+            features = []
+            big = false
+            [[file.syntax]]
+            id = "a"
+            value = 3
+            frame = 0
+            offset = 12
+            pid = 1
+            "#;
+        assert!(toml::from_str::<Manifest>(bad).is_err());
     }
 
     #[test]

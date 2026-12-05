@@ -5,9 +5,9 @@ use std::collections::HashMap;
 
 use libfuzzer_sys::fuzz_target;
 use ma_core::VecSink;
-use ma_io::testing::MemSource;
 use ma_io::ReadAt;
-use ma_ts::{detect_format, PacketFormat, PacketScanner, PesAssembler, StructureBuilder};
+use ma_io::testing::MemSource;
+use ma_ts::{PacketFormat, PacketScanner, PesAssembler, StructureBuilder, detect_format};
 
 /// PID suivis au plus : borne la mémoire quel que soit le flux.
 const MAX_PIDS: usize = 8;
@@ -23,7 +23,9 @@ fuzz_target!(|data: &[u8]| {
         structure.push(&pkt, &mut sink);
         let pid = pkt.packet.header.pid;
         if assemblers.len() < MAX_PIDS || assemblers.contains_key(&pid) {
-            let asm = assemblers.entry(pid).or_insert_with(|| PesAssembler::new(pid));
+            let asm = assemblers
+                .entry(pid)
+                .or_insert_with(|| PesAssembler::new(pid));
             let _ = asm.push(&pkt, &mut sink);
         }
         // Les messages sont jetés régulièrement : la mémoire ne dépend pas du nombre de paquets.

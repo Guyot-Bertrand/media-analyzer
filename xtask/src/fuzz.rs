@@ -3,16 +3,18 @@
 //! Les cibles `cargo-fuzz` vivent dans `fuzz/` (hors workspace, nightly). La commande prépare un
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
 //! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
-//! des ES bruts du corpus pour `es_detect`), lance
+//! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
+//! pour les cibles différentielles `syn_*`), lance
 //! `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
 //! plantage apparaît.
 
+use anyhow::Context;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 9] = [
+pub const TARGETS: [&str; 12] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -22,6 +24,9 @@ pub const TARGETS: [&str; 9] = [
     "es_mpeg2",
     "es_audio",
     "es_detect",
+    "syn_h264",
+    "syn_hevc",
+    "syn_mpeg2",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -175,6 +180,84 @@ fn es_source(target: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Sources des amorces d'une cible `syn_*` : ES brut du corpus généré, extension des flux de
+/// conformité publics (`None` : pas de flux de conformité pour la norme).
+fn syn_source(target: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match target {
+        "syn_h264" => Some(("es_h264.h264", Some("264"))),
+        "syn_hevc" => Some(("es_hevc.hevc", Some("265"))),
+        "syn_mpeg2" => Some(("es_mpeg2.m2v", None)),
+        _ => None,
+    }
+}
+
+/// 1er octet d'une amorce `syn_*` : bit 0, unité entière (`whole`) ; bit 1, contexte amorcé.
+const SYN_SELECTOR: u8 = 0b11;
+/// Unités gardées en amorces : d'un ES du corpus, d'un flux de conformité.
+const SYN_CORPUS_UNITS: usize = 64;
+const SYN_PUBLIC_UNITS: usize = 16;
+
+/// Amorces `syn_*` tirées des `max` premières unités de `es` : le sélecteur, puis l'unité avec
+/// son code de début `00 00 01` et ses zéros de fin (la cible les découpe avec la règle du
+/// découpeur), bornée à `SEED_BYTES` octets.
+fn syn_seeds(es: &[u8], max: usize) -> Vec<Vec<u8>> {
+    let units = crate::corpus::annexb_units(es);
+    let starts: Vec<usize> = units.iter().map(|(p, _)| *p).collect();
+    units
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, u))| !u.is_empty())
+        .take(max)
+        .map(|(k, (p, _))| {
+            let end = starts.get(k + 1).map_or(es.len(), |n| n - 3);
+            let region = &es[p - 3..end];
+            let mut v = vec![SYN_SELECTOR];
+            v.extend_from_slice(&region[..region.len().min(SEED_BYTES - 1)]);
+            v
+        })
+        .collect()
+}
+
+/// Amorces d'une cible `syn_*` : unités de l'ES du corpus, puis de chaque flux de conformité de
+/// `public` (s'il existe). Renvoie le nombre de fichiers écrits.
+fn seed_syn(
+    target: &str,
+    corpus: &Path,
+    public: Option<&Path>,
+    dest: &Path,
+) -> anyhow::Result<usize> {
+    let (es_file, public_ext) = syn_source(target).context("cible syn_* inconnue")?;
+    std::fs::create_dir_all(dest)?;
+    let mut sources: Vec<(PathBuf, usize)> = vec![(corpus.join(es_file), SYN_CORPUS_UNITS)];
+    if let (Some(dir), Some(ext)) = (public, public_ext) {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == ext))
+            .collect();
+        files.sort();
+        sources.extend(files.into_iter().map(|f| (f, SYN_PUBLIC_UNITS)));
+    }
+    let mut n = 0;
+    for (path, max) in sources {
+        let Ok(es) = std::fs::read(&path) else {
+            continue;
+        };
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        for (k, s) in syn_seeds(&es, max).iter().enumerate() {
+            write_seed(dest, &format!("{stem}_{k:03}"), s)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// Amorces de `es_audio` : (fichier du corpus, flux audio, format `ffmpeg`).
 const AUDIO_SEEDS: [(&str, &str, &str); 5] = [
     ("ts_tracks", "0:a:0", "mp2"),
@@ -228,6 +311,10 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     std::fs::create_dir_all(dest)?;
     if target == "es_audio" {
         return seed_audio(corpus, dest);
+    }
+    if syn_source(target).is_some() {
+        let public = crate::fetch::public_dir(None).ok();
+        return seed_syn(target, corpus, public.as_deref(), dest);
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus)
         .into_iter()
@@ -471,6 +558,54 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
+        assert_eq!(TARGETS.len(), 12);
+    }
+
+    #[test]
+    fn syn_targets_are_seeded_from_units() {
+        assert_eq!(syn_source("syn_h264"), Some(("es_h264.h264", Some("264"))));
+        assert_eq!(syn_source("syn_hevc"), Some(("es_hevc.hevc", Some("265"))));
+        assert_eq!(syn_source("syn_mpeg2"), Some(("es_mpeg2.m2v", None)));
+        assert_eq!(syn_source("es_h264"), None);
+        // Une amorce par unité : sélecteur (unité entière, contexte amorcé), puis l'unité avec
+        // son code de début et ses zéros de fin.
+        let es = [
+            &[0, 0, 0, 1, 0x67, 0x64, 0, 0][..],
+            &[0, 0, 1, 0x68, 0xEE],
+            &[0, 0, 1, 0x65, 0x88, 0x84],
+        ]
+        .concat();
+        assert_eq!(
+            syn_seeds(&es, 8),
+            [
+                vec![SYN_SELECTOR, 0, 0, 1, 0x67, 0x64, 0, 0],
+                vec![SYN_SELECTOR, 0, 0, 1, 0x68, 0xEE],
+                vec![SYN_SELECTOR, 0, 0, 1, 0x65, 0x88, 0x84],
+            ]
+        );
+        assert_eq!(syn_seeds(&es, 2).len(), 2);
+        assert_eq!(SYN_SELECTOR & 3, 3);
+        let big = [&[0, 0, 1][..], &vec![0x41; 2 * SEED_BYTES]].concat();
+        assert_eq!(syn_seeds(&big, 8)[0].len(), SEED_BYTES);
+        // Les cibles syn_* ont des amorces tirées des ES du corpus et des flux de conformité.
+        let dir = std::env::temp_dir().join(format!("ma-xtask-syn-{}", std::process::id()));
+        let (corpus, public, dest) = (dir.join("c"), dir.join("p"), dir.join("d"));
+        for d in [&corpus, &public] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(corpus.join("es_h264.h264"), &es).unwrap();
+        std::fs::write(public.join("BA1.264"), &es[..9]).unwrap();
+        std::fs::write(public.join("X.265"), &es).unwrap();
+        let n = seed_syn("syn_h264", &corpus, Some(&public), &dest).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+            .collect();
+        files.sort();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(n, 4);
+        assert_eq!(files.len(), 4);
+        assert!(files.contains(&vec![SYN_SELECTOR, 0, 0, 1, 0x68, 0xEE]));
     }
 
     #[test]

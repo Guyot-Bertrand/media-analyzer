@@ -10,7 +10,7 @@ use libfuzzer_sys::fuzz_target;
 use ma_core::VecSink;
 use ma_io::testing::MemSource;
 use ma_store::{StoreOptions, Workspace};
-use ma_ts::{detect_format, index, IndexOptions, PacketFormat, TsIndex};
+use ma_ts::{IndexOptions, PacketFormat, TsIndex, detect_format, index};
 
 fn workspace() -> &'static Arc<Workspace> {
     static W: OnceLock<Arc<Workspace>> = OnceLock::new();
@@ -27,9 +27,17 @@ fuzz_target!(|data: &[u8]| {
     let opts = IndexOptions {
         chunk_size: 16 << 10,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let mut sink = VecSink::default();
-    let _ = index(&src, start as u64, &out, &opts, &mut sink, &AtomicBool::new(false));
+    let _ = index(
+        &src,
+        start as u64,
+        &out,
+        &opts,
+        &mut sink,
+        &AtomicBool::new(false),
+    );
     // Lecture de tout ce qui a été publié (table compacte, détail en base, PCR, segments).
     let _ = out.structure();
     let _ = out.progress();

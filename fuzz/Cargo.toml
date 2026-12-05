@@ -1,6 +1,6 @@
 [package]
 name = "ma-fuzz"
-description = "Cibles cargo-fuzz des parseurs TS et ES et de l'analyseur TR 101 290 (hors workspace, nightly)"
+description = "Cibles cargo-fuzz des parseurs TS et ES, de l'analyseur TR 101 290 et des lecteurs de syntaxe vidéo (hors workspace, nightly)"
 edition = "2024"
 license = "GPL-3.0-or-later"
 version = "0.0.0"
@@ -11,8 +11,12 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+ma-bits = { path = "../crates/ma-bits" }
 ma-core = { path = "../crates/ma-core" }
 ma-es = { path = "../crates/ma-es" }
+ma-h264 = { path = "../crates/ma-h264" }
+ma-h265 = { path = "../crates/ma-h265" }
+ma-mpeg2v = { path = "../crates/ma-mpeg2v" }
 ma-io = { path = "../crates/ma-io", features = ["testing"] }
 ma-store = { path = "../crates/ma-store" }
 ma-tr101290 = { path = "../crates/ma-tr101290" }
@@ -21,6 +25,13 @@ ma-ts = { path = "../crates/ma-ts", features = ["testutil"] }
 
 # Hors du workspace racine (D5) : nightly et sanitizers.
 [workspace]
+
+# Lecture différentielle commune aux cibles `syn_*`.
+[lib]
+name = "ma_fuzz"
+path = "src/lib.rs"
+test = false
+doc = false
 
 [[bin]]
 name = "ts_scan"
@@ -81,6 +92,27 @@ bench = false
 [[bin]]
 name = "es_detect"
 path = "fuzz_targets/es_detect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "syn_h264"
+path = "fuzz_targets/syn_h264.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "syn_hevc"
+path = "fuzz_targets/syn_hevc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "syn_mpeg2"
+path = "fuzz_targets/syn_mpeg2.rs"
 test = false
 doc = false
 bench = false

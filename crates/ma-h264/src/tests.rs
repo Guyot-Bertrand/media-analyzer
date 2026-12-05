@@ -836,9 +836,13 @@ fn aud_end_filler_and_other_units() {
         leaf(&nodes, "nal_unit_type").interp,
         Some(Interp::Name("AUD"))
     );
+    // Octets après le RBSP vide d'une fin de séquence ou de flux : un champ opaque, sans faute
+    // (les feuilles couvrent l'unité).
     for (bytes, want) in [
         (vec![0x0A], Unit::EndOfSeq),
         (vec![0x0B], Unit::EndOfStream),
+        (vec![0x0A, 0x00], Unit::EndOfSeq),
+        (vec![0x0B, 0x12, 0x34], Unit::EndOfStream),
         (vec![0x0C, 0xFF, 0xFF, 0x80], Unit::Filler),
     ] {
         let (p, nodes, _) = both(&ctx, &bytes, true);
@@ -849,8 +853,11 @@ fn aud_end_filler_and_other_units() {
     let (p, nodes, _) = both(&ctx, &[0x0C, 0xFF, 0xFE, 0x80], true);
     assert_eq!(p.unit, Unit::Filler);
     assert!(!p.faults.is_empty());
-    // L'octet en trop n'est pas une feuille : il est signalé par la faute de fin.
-    assert_eq!(nodes[0].bit_len, 24);
+    // L'octet en trop est signalé par la faute de fin et forme un champ opaque : les feuilles
+    // couvrent toute l'unité.
+    assert_eq!(nodes[0].bit_len, 32);
+    let rest = leaf(&nodes, "rbsp_data");
+    assert_eq!((rest.bit_offset, rest.bit_len), (24, 8));
     // Partition de tranche A (NAL 2) : en-tête et charge opaque.
     let slice = [0x62, 0x88, 0x84, 0x00];
     let (p, nodes, _) = both(&ctx, &slice, true);

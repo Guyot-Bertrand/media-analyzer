@@ -99,11 +99,11 @@ fn payload<R: Recorder>(
         }
         36 => {
             *unit = Unit::EndOfSeq;
-            Ok(())
+            rest_after_empty_rbsp(s)
         }
         37 => {
             *unit = Unit::EndOfBitstream;
-            Ok(())
+            rest_after_empty_rbsp(s)
         }
         38 => {
             *unit = Unit::Filler;
@@ -128,6 +128,16 @@ fn payload<R: Recorder>(
 pub(crate) fn other<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), BitError> {
     let rest = s.bits.bits_left();
     s.opaque("rbsp_data", rest)
+}
+
+/// Octets après un RBSP vide (fin de séquence, de flux) : un champ opaque, sans faute, pour que
+/// les feuilles couvrent l'unité.
+fn rest_after_empty_rbsp<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), BitError> {
+    let rest = s.bits.bits_left();
+    if rest > 0 {
+        s.opaque("rbsp_data", rest)?;
+    }
+    Ok(())
 }
 
 /// `rbsp_trailing_bits` dans son groupe.

@@ -1865,3 +1865,161 @@ fn check_waits_for_the_index() {
     assert_eq!(msgs.len(), usize::try_from(n / 100).unwrap());
     assert_eq!(msgs.last().unwrap().decode_idx, Some(n - 50));
 }
+
+// ------------------------------------------------------------ flux corrompus du corpus
+
+/// Fichier `syntax_error` du corpus ouvert en `WithIndex`, indexé, son analyse de syntaxe
+/// terminée ; accès à la syntaxe de sa vidéo et messages de famille `Syntax`.
+fn corrupted(
+    name: &str,
+) -> (
+    Box<dyn MediaFile>,
+    Arc<SyntaxAccess>,
+    Vec<ma_store::StoredMessage>,
+) {
+    let media = open_launch(&corpus_file(name), Launch::WithIndex);
+    indexed(media.as_ref(), WAIT);
+    let sa = media.syntax_analysis().expect("analyse de syntaxe");
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete), "{name}");
+    let syn = media
+        .syntax(media.videos()[0].id)
+        .expect("accès à la syntaxe");
+    let msgs = syntax_messages(media.store());
+    (media, syn, msgs)
+}
+
+/// Paramètre `value` d'un message de syntaxe.
+fn msg_value(m: &ma_store::StoredMessage) -> i64 {
+    m.params
+        .iter()
+        .find_map(|(k, v)| match (k.as_str(), v) {
+            ("value", ma_core::Param::Int(v)) => Some(*v),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{} sans value", m.id))
+}
+
+/// Entrées d'index de la vidéo d'un média.
+fn entries_of(media: &dyn MediaFile) -> Vec<ma_core::FrameEntry> {
+    let src = media.source(media.videos()[0].id).unwrap();
+    (0..src.len()).map(|i| src.entry(i).unwrap()).collect()
+}
+
+/// Message de réservé du SPS : seul message de syntaxe, image 0, valeur 3, à l'offset du
+/// manifeste.
+fn check_reserved_message(name: &str, msgs: &[ma_store::StoredMessage]) -> ma_store::StoredMessage {
+    let want = ma_testkit::manifest(name).syntax_expect().to_vec();
+    assert_eq!(want.len(), 1, "{name}");
+    assert_eq!(msgs.len(), 1, "{name} : {msgs:?}");
+    let m = msgs[0].clone();
+    assert_eq!(m.id, "syn-h264-sps-reserved-zero");
+    assert_eq!(msg_value(&m), 3);
+    assert_eq!(m.decode_idx, Some(0));
+    assert_eq!(m.offset, Some(want[0].offset));
+    m
+}
+
+/// Feuille `reserved_zero_2bits` du SPS en vigueur à l'image 0 : valeur 3, règle marquée.
+fn check_reserved_leaf(syn: &SyntaxAccess) {
+    let f = frame(syn, 0);
+    let sps = active(&f, ParamKind::Sps);
+    let leaf = sps.trees[0]
+        .nodes
+        .iter()
+        .find(|n| n.name == "reserved_zero_2bits" && n.value.is_some())
+        .expect("reserved_zero_2bits");
+    assert_eq!(leaf.value, Some(Value::U(3)));
+    let rule = leaf.error.expect("faute marquée sur la feuille");
+    assert_eq!(rule.def.id, "syn-h264-sps-reserved-zero");
+    assert_eq!(rule.clause, "H.264 §7.4.2.1.1");
+}
+
+#[ma_trace::covers("SYN.ERR.01")]
+#[test]
+fn reserved_sps_value_is_marked_and_reported() {
+    let (media, syn, msgs) = corrupted("syn_sps_reserved");
+    check_reserved_leaf(&syn);
+    // 10 SPS identiques dans le fichier : un seul message (D4 a), au 3e octet du 1er SPS.
+    let m = check_reserved_message("syn_sps_reserved", &msgs);
+    let data = std::fs::read(corpus_file("syn_sps_reserved")).unwrap();
+    let at = usize::try_from(m.offset.unwrap()).unwrap();
+    assert_eq!(&data[at - 3..=at], &[1, 0x67, 0x64, 0x03]);
+    assert_eq!((m.pid, m.packet), (None, None));
+    let (clean, _) = opened("es_h264");
+    let entries = entries_of(media.as_ref());
+    assert_eq!(entries.len(), 250);
+    assert_eq!(entries, entries_of(clean.as_ref()));
+}
+
+#[ma_trace::covers("SYN.ERR.01")]
+#[test]
+fn reserved_sps_value_in_a_ts() {
+    let (media, syn, msgs) = corrupted("syn_ts_sps_reserved");
+    check_reserved_leaf(&syn);
+    let m = check_reserved_message("syn_ts_sps_reserved", &msgs);
+    let offset = m.offset.unwrap();
+    assert_eq!(offset % 188, 0, "offset du paquet");
+    assert_eq!(m.pid, Some(0x100));
+    assert_eq!(m.packet, Some(offset / 188));
+    let data = std::fs::read(corpus_file("syn_ts_sps_reserved")).unwrap();
+    let at = usize::try_from(offset).unwrap();
+    assert_eq!(data[at], 0x47);
+    let (clean, _) = opened("h264_720p_closed");
+    assert_eq!(entries_of(media.as_ref()), entries_of(clean.as_ref()));
+}
+
+#[ma_trace::covers("SYN.ROBUST.01")]
+#[test]
+fn truncated_nal_gives_partial_tree_and_message() {
+    let (media, syn, msgs) = corrupted("syn_nal_truncated");
+    let f = frame(&syn, 0);
+    assert!(!f.syntax.interpretable);
+    let pps = f
+        .syntax
+        .units
+        .iter()
+        .find(|u| u.unit_type == 34)
+        .expect("PPS de l'image 0");
+    assert_eq!(pps.tree.end, End::Truncated);
+    assert_eq!(pps.tree.stream_len, 3);
+    assert_eq!(value(&pps.tree, "pps_pic_parameter_set_id"), Some(0));
+    assert_eq!(value(&pps.tree, "pps_seq_parameter_set_id"), Some(0));
+    assert_eq!(pps.tree.leaf_bits(), 24);
+    let ids: Vec<_> = pps.tree.faults.iter().map(|f| f.rule.def.id).collect();
+    assert_eq!(ids, ["syn-unit-truncated"]);
+    // Un message de troncature à l'image 0 ; les images qui citent le PPS tronqué (rangé sans
+    // `core_ok`) : un seul `syn-not-interpretable`, de valeur l'identifiant du PPS (D4 c, F3).
+    let of = |id: &str| msgs.iter().filter(|m| m.id == id).collect::<Vec<_>>();
+    let truncated = of("syn-unit-truncated");
+    assert_eq!(truncated.len(), 1, "{msgs:?}");
+    assert_eq!(truncated[0].decode_idx, Some(0));
+    let ni = of("syn-not-interpretable");
+    assert_eq!(ni.len(), 1, "{msgs:?}");
+    assert_eq!(msg_value(ni[0]), 0);
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert_eq!(entries_of(media.as_ref()).len(), 250);
+}
+
+#[test]
+fn corrupted_corpus_messages_equal_the_manifest() {
+    let files: Vec<_> = ma_testkit::all()
+        .iter()
+        .filter(|e| e.has("syntax_error"))
+        .collect();
+    assert_eq!(files.len(), 3);
+    for e in files {
+        let (_media, _syn, msgs) = corrupted(&e.name);
+        let mut got: Vec<_> = msgs
+            .iter()
+            .map(|m| (m.id.clone(), msg_value(m), m.decode_idx, m.offset))
+            .collect();
+        got.sort();
+        let mut want: Vec<_> = e
+            .syntax_expect()
+            .iter()
+            .map(|x| (x.id.clone(), x.value, Some(x.frame), Some(x.offset)))
+            .collect();
+        want.sort();
+        assert_eq!(got, want, "{}", e.name);
+    }
+}

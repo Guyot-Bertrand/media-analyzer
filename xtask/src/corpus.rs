@@ -6,6 +6,9 @@
 //!
 //! Corpus TR 101 290 (M3) : `ts_tr` (multiplex de base à deux programmes et tables SI), `ts_cbr25`
 //! (CBR à 25 Mb/s) et les fichiers `tr_*` dérivés de `ts_tr` par l'injecteur ([`crate::inject`]).
+//!
+//! Syntaxe vidéo (M4) : les fichiers `syntax_error` sont dérivés octet à octet de leur source
+//! ([`derive_syntax_error`]), sans réencodage.
 
 use anyhow::{Context, bail};
 use ma_ts::PacketFormat;
@@ -1370,6 +1373,136 @@ fn verify_raw_es(e: &Entry, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Unités d'un ES Annex B : (offset du 1er octet après `00 00 01`, octets sans les zéros de
+/// fin, qui appartiennent au code de début suivant ou au bourrage).
+pub(crate) fn annexb_units(es: &[u8]) -> Vec<(usize, &[u8])> {
+    let starts: Vec<usize> = es
+        .windows(3)
+        .enumerate()
+        .filter(|(_, w)| *w == [0, 0, 1])
+        .map(|(i, _)| i + 3)
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &p)| {
+            let end = starts.get(k + 1).map_or(es.len(), |&n| n - 3).max(p);
+            let unit = &es[p..end];
+            let len = unit.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+            (p, &unit[..len])
+        })
+        .collect()
+}
+
+/// Type d'une NAL H.264 (`nal_unit_type`).
+fn h264_type(unit: &[u8]) -> Option<u8> {
+    unit.first().map(|b| b & 0x1F)
+}
+
+/// Type d'une NAL HEVC (`nal_unit_type`).
+fn hevc_type(unit: &[u8]) -> Option<u8> {
+    unit.first().map(|b| (b >> 1) & 0x3F)
+}
+
+/// `reserved_zero_2bits` (2 bits de poids faible du 3e octet de l'unité) mis à `11` dans chaque
+/// SPS H.264 de l'ES `es` ; renvoie les octets modifiés.
+fn sps_reserved_es(es: &mut [u8]) -> Vec<usize> {
+    let at: Vec<usize> = annexb_units(es)
+        .into_iter()
+        .filter(|(_, u)| h264_type(u) == Some(7) && u.len() >= 3)
+        .map(|(p, _)| p + 2)
+        .collect();
+    for &i in &at {
+        es[i] |= 0b11;
+    }
+    at
+}
+
+/// ES HEVC dont le 1er PPS est réduit à ses 3 premiers octets.
+fn truncate_first_pps(es: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let (p, unit) = annexb_units(es)
+        .into_iter()
+        .find(|(_, u)| hevc_type(u) == Some(34))
+        .context("aucun PPS")?;
+    anyhow::ensure!(unit.len() > 3, "PPS de {} octets", unit.len());
+    Ok([&es[..p + 3], &es[p + unit.len()..]].concat())
+}
+
+/// Même modification que [`sps_reserved_es`] dans les paquets TS de la vidéo (`VIDEO_PID`) :
+/// l'ES est reconstitué des charges utiles (en-têtes PES retirés) avec, pour chaque octet, sa
+/// position dans le fichier. Renvoie les octets du fichier modifiés ; erreur sans SPS.
+fn sps_reserved_ts(ts: &mut [u8]) -> anyhow::Result<Vec<usize>> {
+    let mut es = Vec::new();
+    let mut pos = Vec::new();
+    for (k, raw) in ts.as_chunks::<TS_PACKET>().0.iter().enumerate() {
+        let Ok(p) = ma_ts::parse_packet(raw) else {
+            continue;
+        };
+        if p.header.pid != VIDEO_PID || p.payload.is_empty() {
+            continue;
+        }
+        let mut start = TS_PACKET - p.payload.len();
+        if p.header.pusi {
+            let pl = p.payload;
+            anyhow::ensure!(
+                pl.len() >= 9 && pl[..3] == [0, 0, 1],
+                "paquet {k} : en-tête PES illisible"
+            );
+            start += 9 + usize::from(pl[8]);
+        }
+        let start = start.min(TS_PACKET);
+        es.extend_from_slice(&raw[start..]);
+        pos.extend((start..TS_PACKET).map(|i| k * TS_PACKET + i));
+    }
+    let at: Vec<usize> = sps_reserved_es(&mut es)
+        .into_iter()
+        .map(|i| pos[i])
+        .collect();
+    anyhow::ensure!(!at.is_empty(), "aucun SPS sur le PID {VIDEO_PID:#x}");
+    for &i in &at {
+        ts[i] |= 0b11;
+    }
+    Ok(at)
+}
+
+/// Fichier `syntax_error` dérivé octet à octet de `source` (recette choisie par le nom).
+fn derive_syntax_error(e: &Entry, source: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut out = source.to_vec();
+    match e.name.as_str() {
+        "syn_sps_reserved" => {
+            anyhow::ensure!(
+                !sps_reserved_es(&mut out).is_empty(),
+                "{} : aucun SPS",
+                e.name
+            );
+        }
+        "syn_ts_sps_reserved" => {
+            sps_reserved_ts(&mut out)?;
+        }
+        "syn_nal_truncated" => out = truncate_first_pps(source)?,
+        other => bail!("{other} : fichier syntax_error sans recette"),
+    }
+    Ok(out)
+}
+
+fn make_syntax_error(e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
+    let out = derive_syntax_error(e, &std::fs::read(source)?)?;
+    std::fs::write(tmp_path(dest), out)?;
+    Ok(())
+}
+
+/// Le fichier égale la dérivation de sa source.
+fn verify_syntax_error(e: &Entry, path: &Path, source: &Path) -> anyhow::Result<()> {
+    let want = derive_syntax_error(e, &std::fs::read(source)?)?;
+    if std::fs::read(path)? != want {
+        bail!(
+            "{} : contenu différent de la dérivation de sa source",
+            e.name
+        );
+    }
+    Ok(())
+}
+
 /// `ts_unsupported` : PMT de `ts_ref` avec un flux VC-1 (0xEA) et un flux AC-4 (0x06 + descripteur
 /// d'extension 0x15), sans PID de données associé (la PMT les déclare seulement).
 fn make_unsupported(source: &Path, dest: &Path) -> anyhow::Result<()> {
@@ -1594,6 +1727,11 @@ fn verify_extra_streams(e: &Entry, path: &Path) -> anyhow::Result<()> {
 
 /// Vérifie codec, profil et nombre d'images (ou taille pour `big`) d'un fichier généré.
 fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    if e.has("syntax_error") {
+        // Fautif par construction : `ffprobe` n'est pas l'oracle ; le contenu est comparé à la
+        // dérivation de la source ([`verify_syntax_error`]).
+        return Ok(());
+    }
     if e.has("extra_streams") {
         return verify_extra_streams(e, path);
     }
@@ -1792,6 +1930,7 @@ fn check_tools() -> anyhow::Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recipe {
     Inject,
+    SyntaxError,
     TrBase,
     Cbr,
     RawEs,
@@ -1814,6 +1953,8 @@ fn recipe(e: &Entry) -> Recipe {
     if e.derived_from.is_some() {
         return if e.has("tr_injected") {
             Recipe::Inject
+        } else if e.has("syntax_error") {
+            Recipe::SyntaxError
         } else if e.has("raw_es") {
             Recipe::RawEs
         } else if let Some(f) = packet_format(e) {
@@ -1860,14 +2001,19 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
         (Recipe::Cbr, ..) => verify_cbr(e, path),
         (Recipe::Inject, Some(src_e), Some(src)) => verify_injected(e, src_e, path, src),
         (Recipe::Pes, _, Some(src)) => verify_pes(e, path, src),
+        (Recipe::SyntaxError, _, Some(src)) => verify_syntax_error(e, path, src),
         _ => Ok(()),
     }
 }
 
-/// Fichiers revérifiés même déjà présents : `big` (génération longue, parfois interrompue) et le
-/// corpus TR 101 290, dont les attendus dépendent du contenu exact.
+/// Fichiers revérifiés même déjà présents : `big` (génération longue, parfois interrompue), le
+/// corpus TR 101 290 et les fichiers `syntax_error`, dont les attendus dépendent du contenu exact.
 fn recheck_present(e: &Entry) -> bool {
-    e.big || matches!(recipe(e), Recipe::TrBase | Recipe::Cbr | Recipe::Inject)
+    e.big
+        || matches!(
+            recipe(e),
+            Recipe::TrBase | Recipe::Cbr | Recipe::Inject | Recipe::SyntaxError
+        )
 }
 
 /// Génère les fichiers manquants du corpus ; renvoie les noms créés.
@@ -1896,6 +2042,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::Inject => {
                 make_injected(e, src_e.context("injection sans source")?, &source, &dest)?;
             }
+            Recipe::SyntaxError => make_syntax_error(e, &source, &dest)?,
             Recipe::TrBase => make_tr_base(e, &dest)?,
             Recipe::Cbr | Recipe::Encode => encode(e, &dest)?,
             Recipe::RawEs => make_raw_es(e, &source, &dest)?,
@@ -1954,7 +2101,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 41);
+        assert_eq!(entries.len(), 44);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
         for e in &entries {
             let kinds = [
@@ -2187,6 +2334,98 @@ mod tests {
         for n in TR_INJECTED {
             assert_eq!(of(n), Recipe::Inject, "{n}");
         }
+        for n in [
+            "syn_sps_reserved",
+            "syn_nal_truncated",
+            "syn_ts_sps_reserved",
+        ] {
+            assert_eq!(of(n), Recipe::SyntaxError, "{n}");
+        }
+    }
+
+    /// ES Annex B fait des unités données, codes de début de 4 octets.
+    fn annexb(units: &[&[u8]]) -> Vec<u8> {
+        units
+            .iter()
+            .flat_map(|u| [&[0u8, 0, 0, 1][..], u].concat())
+            .collect()
+    }
+
+    #[test]
+    fn annexb_units_drop_trailing_zeros() {
+        let es = [
+            annexb(&[&[0x67, 1, 2], &[0x68, 0xEE]]),
+            vec![0, 0, 1, 0x65, 0],
+        ]
+        .concat();
+        let units: Vec<(usize, &[u8])> = annexb_units(&es);
+        assert_eq!(
+            units,
+            [
+                (4, &[0x67, 1, 2][..]),
+                (11, &[0x68, 0xEE][..]),
+                (16, &[0x65][..])
+            ]
+        );
+        assert_eq!(annexb_units(&[1, 2, 3]), []);
+    }
+
+    #[test]
+    fn sps_reserved_bits_are_set_in_every_sps() {
+        let mut es = annexb(&[
+            &[0x09, 0xF0],
+            &[0x67, 0x64, 0x00, 0x1F],
+            &[0x68, 0xEE],
+            &[0x67, 0x64, 0x40, 0x1F],
+        ]);
+        let before = es.clone();
+        let at = sps_reserved_es(&mut es);
+        assert_eq!(at, [12, 26]);
+        assert_eq!((es[12], es[26]), (0x03, 0x43));
+        assert_eq!(es.len(), before.len());
+        let changed = es.iter().zip(&before).filter(|(a, b)| a != b).count();
+        assert_eq!(changed, 2);
+    }
+
+    #[test]
+    fn first_pps_is_cut_to_three_bytes() {
+        let pps: &[u8] = &[0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89];
+        let es = annexb(&[&[0x40, 0x01, 0x0C], pps, &[0x26, 0x01, 0xAF], pps]);
+        let cut = truncate_first_pps(&es).unwrap();
+        assert_eq!(
+            cut,
+            annexb(&[&[0x40, 0x01, 0x0C], &pps[..3], &[0x26, 0x01, 0xAF], pps])
+        );
+        assert!(truncate_first_pps(&annexb(&[&[0x40, 0x01]])).is_err());
+    }
+
+    #[test]
+    fn sps_reserved_bits_are_set_inside_ts_packets() {
+        use ma_ts::testutil::{packet, pes_bytes, pes_packets};
+        // SPS coupé entre deux paquets juste avant son 3e octet ; PES de 2 images.
+        let es = annexb(&[
+            &[0x09, 0xF0],
+            &[0x67, 0x64, 0x00, 0x1F, 0xAC],
+            &[0x65, 0x88],
+        ]);
+        let pes = pes_bytes(Some(0), None, &es);
+        let first = 14 + 4 + 2 + 4 + 2;
+        let mut ts: Vec<u8> = pes_packets(VIDEO_PID, 0, &pes, first)
+            .into_iter()
+            .flatten()
+            .collect();
+        ts.extend(packet(0x101, false, 0, None, &[0x67; 184]));
+        let before = ts.clone();
+        let at = sps_reserved_ts(&mut ts).unwrap();
+        assert_eq!(ts.len(), before.len());
+        assert_eq!(at.len(), 1);
+        // 3e octet du SPS : 1er octet utile du 2e paquet.
+        assert_eq!(at[0] / TS_PACKET, 1);
+        assert_eq!(ts[at[0]], 0x03);
+        let changed = ts.iter().zip(&before).filter(|(a, b)| a != b).count();
+        assert_eq!(changed, 1);
+        let mut other = before[TS_PACKET * 2..].to_vec();
+        assert!(sps_reserved_ts(&mut other).is_err());
     }
 
     /// Fichiers dérivés de `ts_tr` par l'injecteur.
