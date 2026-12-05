@@ -78,9 +78,12 @@ enum CorpusCmd {
         #[arg(long)]
         out: Option<PathBuf>,
         /// Relève les empreintes et les tailles dans le manifeste au lieu de les comparer
-        /// (premier téléchargement).
+        /// (premier téléchargement ; refusé pour un flux dont les empreintes sont figées).
         #[arg(long)]
         record: bool,
+        /// Comme `--record`, en remplaçant des empreintes déjà figées.
+        #[arg(long)]
+        force_record: bool,
     },
 }
 
@@ -180,8 +183,21 @@ fn main() -> anyhow::Result<ExitCode> {
             true
         }
         Cmd::Corpus {
-            cmd: CorpusCmd::Fetch { only, out, record },
-        } => fetch::run(&repo_root(), only.as_deref(), out, record)?,
+            cmd:
+                CorpusCmd::Fetch {
+                    only,
+                    out,
+                    record,
+                    force_record,
+                },
+        } => {
+            let mode = match (force_record, record) {
+                (true, _) => fetch::Mode::ForceRecord,
+                (false, true) => fetch::Mode::Record,
+                (false, false) => fetch::Mode::Verify,
+            };
+            fetch::run(&repo_root(), only.as_deref(), out, mode)?
+        }
         Cmd::Fuzz { time, target } => fuzz::run(&repo_root(), time, target.as_deref())?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
