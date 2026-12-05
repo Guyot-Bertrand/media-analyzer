@@ -13,13 +13,17 @@
 //! - SEI « recovery point » (type 6) ⇒ `Recovery` sur une image I non IDR.
 //! - SEI `user_data_registered_itu_t_t35` (type 4) « GA94 » de type 3 ⇒ `captions`.
 //! - Un SPS de contenu différent du précédent de même identifiant, dans une image qui n'est pas
-//!   IDR, donne `syn-h264-sps-redefined` à la position du SPS, quand la 1re tranche est lue.
+//!   IDR, donne `syn-h264-sps-redefined` à la position du SPS, quand la 1re tranche est lue, et
+//!   seulement si ce SPS est celui qu'active l'image (celui du PPS de sa 1re tranche) : changer
+//!   un SPS inactif est permis (§7.4.1.2.1).
 
 use ma_bits::{BitReader, Fast, Fault, Rbsp, rbsp_into};
 use ma_core::{ParamKind, PictureType};
 use ma_h264::{Context, Parsed, Stage, Unit, rules};
 
-use crate::events::{EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Sets, fnv1a};
+use crate::events::{
+    EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Redefinitions, Sets, fnv1a,
+};
 use crate::framer::{NalKind, NalParser};
 use crate::{
     AuMeta, Field, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES,
@@ -60,8 +64,8 @@ struct Au {
     meta: AuMeta,
     has_slice: bool,
     recovery: Option<u32>,
-    /// SPS redéfinis dans l'AU : position parmi les événements retenus, faute.
-    redefined: Vec<(usize, FaultEvent)>,
+    /// SPS redéfinis dans l'AU, jugés à la 1re tranche.
+    redefined: Redefinitions,
 }
 
 pub(crate) struct H264 {
@@ -140,7 +144,7 @@ impl H264 {
             dep_on,
         });
         self.ev.rearm(kind, id);
-        self.ev.param_set(ParamSetEvent {
+        let queued = self.ev.param_set(ParamSetEvent {
             es_offset: self.last.es_offset,
             serial: r.serial,
             kind,
@@ -148,6 +152,9 @@ impl H264 {
             dep: r.dep,
             bytes: std::mem::take(&mut self.last.bytes).into_boxed_slice(),
         });
+        if !queued {
+            self.sets.forget(kind, id);
+        }
         if r.redefined && kind == ParamKind::Sps {
             let f = FaultEvent {
                 es_offset: self.last.es_offset,
@@ -159,8 +166,31 @@ impl H264 {
                     value: i64::from(id),
                 },
             };
-            self.au.redefined.push((self.ev.held_len(), f));
+            let at = self.ev.held_len();
+            self.au.redefined.note(self.level, kind, id, at, f);
         }
+    }
+
+    /// SPS qu'active une tranche : celui de son PPS.
+    fn active_sps(&self, h: Option<&ma_h264::SliceHeader>) -> Option<u8> {
+        let pps = u8::try_from(h?.pps_id).ok()?;
+        Some(self.ctx.pps(pps)?.sps_id)
+    }
+
+    /// Genre du jeu que cite `syn-not-interpretable` dans une tranche : le SPS du PPS, vérifié
+    /// le premier par `ma-h264`, puis le PPS.
+    fn subject(&self) -> Option<ParamKind> {
+        let sps = self
+            .active_sps(match self.last.parsed.as_ref().map(|p| &p.unit) {
+                Some(Unit::Slice(h)) => Some(h),
+                _ => None,
+            })
+            .and_then(|id| self.ctx.sps(id))?;
+        Some(if sps.core_ok {
+            ParamKind::Pps
+        } else {
+            ParamKind::Sps
+        })
     }
 
     /// 1re tranche de l'AU : métadonnées, puis redéfinitions jugées et événements rendus.
@@ -196,12 +226,10 @@ impl H264 {
                 (true, true) => Field::Bottom,
             };
         }
-        // Le SPS en vigueur ne change qu'à un IDR (§7.4.1.2.1).
-        for (at, f) in std::mem::take(&mut self.au.redefined).into_iter().rev() {
-            if t != 5 {
-                self.ev.insert_held(at, f, f.unit_type);
-            }
-        }
+        // Le SPS actif ne change qu'à un IDR (§7.4.1.2.1) ; un autre SPS peut changer.
+        let active = self.active_sps(header.as_ref()).filter(|_| t != 5);
+        let mut redefined = std::mem::take(&mut self.au.redefined);
+        redefined.resolve(&mut self.ev, |_, id| Some(id) == active);
     }
 
     fn faults(&mut self) {
@@ -209,7 +237,11 @@ impl H264 {
             return;
         }
         let (t, at) = (self.last.ty, self.last.es_offset);
-        if matches!(t, 7 | 8) && self.last.len > MAX_PARAM_SET_BYTES as u64 {
+        // Un jeu identique au précédent (non relu, D4 a) n'est pas signalé de nouveau.
+        if matches!(t, 7 | 8)
+            && self.last.parsed.is_some()
+            && self.last.len > MAX_PARAM_SET_BYTES as u64
+        {
             let f = FaultEvent {
                 es_offset: at,
                 stream_byte: 0,
@@ -223,7 +255,13 @@ impl H264 {
             self.ev.fault(f, t);
         }
         if let Some(p) = &self.last.parsed {
-            self.ev.unit_faults(&p.faults, Some(&self.rbsp), at, t, t);
+            let subject = if matches!(t, 1 | 5) {
+                self.subject()
+            } else {
+                None
+            };
+            self.ev
+                .unit_faults(&p.faults, Some(&self.rbsp), at, t, t, subject);
         }
     }
 }
@@ -354,11 +392,33 @@ impl NalParser for H264 {
     fn events(&mut self, out: &mut Vec<EsEvent>) {
         self.ev.drain(out);
     }
+
+    fn dropped(&self) -> u64 {
+        self.ev.dropped()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_redefinitions_are_bounded() {
+        // SPS 0 en profil Main puis Baseline, en alternance, sans tranche.
+        let main = [0x67, 77, 0, 40, 0xED, 0x00, 0xA0, 0x0B, 0x72];
+        let mut base = main;
+        base[1] = 66;
+        for level in [SyntaxLevel::Full, SyntaxLevel::IndexOnly] {
+            let mut p = H264::new(level);
+            for i in 0..200 {
+                let sps = if i % 2 == 0 { &main } else { &base };
+                p.read(sps, 9, 4 + 13 * i);
+                p.add();
+            }
+            let pending = usize::from(level == SyntaxLevel::Full);
+            assert_eq!(p.au.redefined.len(), pending);
+        }
+    }
 
     #[test]
     fn unit_kinds() {

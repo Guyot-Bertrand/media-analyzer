@@ -6,9 +6,10 @@
 //! `fixtures/index_c988648.tsv` donne, par fichier et par piste vidéo, le nombre d'entrées et
 //! une empreinte FNV-1a 64 bits par tranche de 64 entrées (champs encodés un à un). Il est
 //! produit par `regen_index_fixture` (ignoré), lancé sur le code de c988648 dans un worktree
-//! (`git worktree add target/guard c988648`, ce fichier copié dedans). Toute différence est
-//! soit corrigée, soit inscrite dans [`EXCEPTIONS`] avec sa raison ; une exception qui ne sert
-//! plus fait échouer le test.
+//! (`git worktree add target/guard c988648`, ce fichier copié dedans). Toute différence (chaque
+//! tranche de 64 entrées différente, pas seulement la 1re d'une piste) est soit corrigée, soit
+//! inscrite dans [`EXCEPTIONS`] avec sa raison ; une exception qui ne sert plus fait échouer le
+//! test.
 
 // Tailles et compteurs de tests : bornés par construction.
 #![allow(clippy::cast_possible_truncation)]
@@ -263,7 +264,7 @@ fn parse(text: &str) -> BTreeMap<String, FileIndex> {
     out
 }
 
-/// Différences d'un fichier : (1re entrée de la tranche, description).
+/// Différences d'un fichier : (1re entrée de la tranche, description), une par tranche.
 fn diff(old: &FileIndex, new: &FileIndex) -> Vec<(u32, String)> {
     let mut out = Vec::new();
     for (id, o) in old {
@@ -280,8 +281,9 @@ fn diff(old: &FileIndex, new: &FileIndex) -> Vec<(u32, String)> {
                 ),
             ));
         }
-        let first = o.hashes.iter().zip(&n.hashes).position(|(a, b)| a != b);
-        if let Some(k) = first {
+        // Chaque tranche différente est signalée, et doit avoir son exception.
+        let differing = o.hashes.iter().zip(&n.hashes).enumerate();
+        for (k, _) in differing.filter(|(_, (a, b))| a != b) {
             let at = k as u32 * CHUNK;
             out.push((
                 at,
@@ -296,6 +298,18 @@ fn diff(old: &FileIndex, new: &FileIndex) -> Vec<(u32, String)> {
         out.push((0, format!("piste {id} nouvelle")));
     }
     out
+}
+
+#[test]
+fn diff_reports_every_differing_slice() {
+    let track = |hashes: &[u64]| Track {
+        entries: 64 * hashes.len() as u32,
+        hashes: hashes.to_vec(),
+    };
+    let old = FileIndex::from([(7, track(&[1, 2, 3, 4]))]);
+    let new = FileIndex::from([(7, track(&[1, 9, 3, 9]))]);
+    let at: Vec<u32> = diff(&old, &new).into_iter().map(|(at, _)| at).collect();
+    assert_eq!(at, [CHUNK, 3 * CHUNK]);
 }
 
 /// Régénère la fixture, à lancer **sur le code de c988648** (voir le module).

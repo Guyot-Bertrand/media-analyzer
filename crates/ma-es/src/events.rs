@@ -212,6 +212,17 @@ impl Sets {
         }
     }
 
+    /// Oublie l'empreinte de `(kind, id)` : son événement a été perdu (file pleine), le jeu
+    /// sera rendu à sa prochaine réception.
+    pub(crate) fn forget(&mut self, kind: ParamKind, id: u8) {
+        if let Some(slot) = self
+            .table_mut(kind)
+            .and_then(|t| t.get_mut(usize::from(id)))
+        {
+            *slot = None;
+        }
+    }
+
     /// Oublie les empreintes du genre `kind` dont le jeu n'est plus en vigueur (`present`
     /// faux) : jeu retiré par une unité illisible de même identifiant.
     pub(crate) fn purge(&mut self, kind: ParamKind, present: impl Fn(u8) -> bool) {
@@ -240,8 +251,10 @@ pub(crate) struct Events {
     holding: bool,
     /// (règle, classe d'unité) déjà rendues dans l'AU courante (D4 b).
     seen: Vec<(&'static str, u8)>,
-    /// (règle, valeur) déjà rendues (D4 c).
-    once: VecDeque<(&'static str, i64)>,
+    /// (règle, genre du jeu cité, valeur) déjà rendues (D4 c).
+    once: VecDeque<(&'static str, Option<ParamKind>, i64)>,
+    /// Événements perdus, file pleine.
+    dropped: u64,
 }
 
 impl Events {
@@ -255,6 +268,7 @@ impl Events {
             holding: false,
             seen: Vec::new(),
             once: VecDeque::new(),
+            dropped: 0,
         }
     }
 
@@ -262,17 +276,26 @@ impl Events {
         self.level
     }
 
-    fn push(&mut self, e: EsEvent) {
-        let size = match &e {
-            EsEvent::ParamSet(p) => p.bytes.len(),
-            EsEvent::Fault(_) => 0,
-        };
-        if self.out.len() + self.held.len() >= MAX_PENDING_EVENTS
-            || self.bytes + size > MAX_PENDING_EVENT_BYTES
-        {
-            return;
+    /// Événements perdus depuis le début, faute de place.
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Vrai s'il reste place pour un événement de `size` octets ; sinon, il est compté perdu.
+    fn room(&mut self, size: usize) -> bool {
+        let room = self.out.len() + self.held.len() < MAX_PENDING_EVENTS
+            && self.bytes + size <= MAX_PENDING_EVENT_BYTES;
+        if !room {
+            self.dropped += 1;
         }
-        self.bytes += size;
+        room
+    }
+
+    /// Range un événement (place déjà vérifiée).
+    fn push(&mut self, e: EsEvent) {
+        if let EsEvent::ParamSet(p) = &e {
+            self.bytes += p.bytes.len();
+        }
         if self.holding {
             self.held.push(e);
         } else {
@@ -280,12 +303,21 @@ impl Events {
         }
     }
 
-    pub(crate) fn param_set(&mut self, p: ParamSetEvent) {
+    /// Jeu reçu ; faux s'il est perdu (file pleine) : l'appelant oublie alors son empreinte
+    /// ([`Sets::forget`]) pour qu'il soit rendu à sa prochaine réception.
+    pub(crate) fn param_set(&mut self, p: ParamSetEvent) -> bool {
+        if !self.room(p.bytes.len()) {
+            return false;
+        }
         self.push(EsEvent::ParamSet(p));
+        true
     }
 
-    /// Vrai si la faute passe les règles (b) et (c) ; la marque alors comme rendue.
-    fn admit(&mut self, f: &FaultEvent, class: u8) -> bool {
+    /// Vrai si la faute passe les règles (b) et (c) et trouve place dans la file ; la marque
+    /// alors comme rendue (une faute perdue ne l'est pas). `subject` : genre du jeu que cite une
+    /// faute de dépendance (par défaut, le 1er genre qui la réarme) ; la clé (règle, genre,
+    /// valeur) empêche l'absence du SPS n de masquer celle du PPS n.
+    fn admit(&mut self, f: &FaultEvent, class: u8, subject: Option<ParamKind>) -> bool {
         if self.level == SyntaxLevel::IndexOnly {
             return false;
         }
@@ -293,11 +325,15 @@ impl Events {
         if self.seen.contains(&(id, class)) {
             return false;
         }
-        if self.rearm.iter().any(|(r, _)| *r == id) {
-            let key = (id, f.fault.value);
-            if self.once.contains(&key) {
-                return false;
-            }
+        let key = self
+            .rearm
+            .iter()
+            .find(|(r, _)| *r == id)
+            .map(|(_, kinds)| (id, subject.or(kinds.first().copied()), f.fault.value));
+        if key.is_some_and(|k| self.once.contains(&k)) || !self.room(0) {
+            return false;
+        }
+        if let Some(key) = key {
             if self.once.len() >= MAX_ONCE {
                 self.once.pop_front();
             }
@@ -309,7 +345,13 @@ impl Events {
 
     /// Faute d'une unité de classe `class` (type d'unité pour la règle b).
     pub(crate) fn fault(&mut self, f: FaultEvent, class: u8) {
-        if self.admit(&f, class) {
+        self.fault_on(f, class, None);
+    }
+
+    /// Faute de dépendance qui cite un jeu de genre `subject` (voir [`Events::admit`]). Une
+    /// faute perdue (file pleine) n'est pas tenue pour rendue.
+    pub(crate) fn fault_on(&mut self, f: FaultEvent, class: u8, subject: Option<ParamKind>) {
+        if self.admit(&f, class, subject) {
             self.push(EsEvent::Fault(f));
         }
     }
@@ -323,10 +365,11 @@ impl Events {
         es_offset: u64,
         unit_type: u8,
         class: u8,
+        subject: Option<ParamKind>,
     ) {
         for &fault in faults.as_slice() {
             let bit = map.map_or(fault.bit, |m| m.nal_bit(fault.bit));
-            self.fault(
+            self.fault_on(
                 FaultEvent {
                     es_offset,
                     stream_byte: sat32(bit / 8),
@@ -334,6 +377,7 @@ impl Events {
                     fault,
                 },
                 class,
+                subject,
             );
         }
     }
@@ -341,7 +385,7 @@ impl Events {
     /// Réception d'un jeu `(kind, id)` : réarme les fautes de dépendance qui le citent (D4 c).
     pub(crate) fn rearm(&mut self, kind: ParamKind, id: u8) {
         let rules = self.rearm;
-        self.once.retain(|&(r, v)| {
+        self.once.retain(|&(r, _, v)| {
             !(v == i64::from(id)
                 && rules
                     .iter()
@@ -365,7 +409,7 @@ impl Events {
     /// Insère une faute parmi les événements retenus, à la position `at` (rendue par
     /// [`Events::held_len`] quand l'unité fautive a été lue).
     pub(crate) fn insert_held(&mut self, at: usize, f: FaultEvent, class: u8) {
-        if self.admit(&f, class) && self.out.len() + self.held.len() < MAX_PENDING_EVENTS {
+        if self.admit(&f, class, None) {
             self.held.insert(at.min(self.held.len()), EsEvent::Fault(f));
         }
     }
@@ -388,6 +432,46 @@ impl Events {
             .sum();
         self.bytes = held;
         out.append(&mut self.out);
+    }
+}
+
+/// Redéfinitions de jeux lues dans l'AU, jugées à sa 1re tranche : au plus une par (genre,
+/// identifiant), aucune en `IndexOnly`.
+#[derive(Default)]
+pub(crate) struct Redefinitions(Vec<(ParamKind, u8, usize, FaultEvent)>);
+
+impl Redefinitions {
+    /// Redéfinition de `(kind, id)` ; `at` : sa position parmi les événements retenus.
+    pub(crate) fn note(
+        &mut self,
+        level: SyntaxLevel,
+        kind: ParamKind,
+        id: u8,
+        at: usize,
+        f: FaultEvent,
+    ) {
+        if level != SyntaxLevel::IndexOnly && !self.0.iter().any(|e| (e.0, e.1) == (kind, id)) {
+            self.0.push((kind, id, at, f));
+        }
+    }
+
+    /// Insère, à leur place, les redéfinitions des jeux que `active` dit activés par l'image ;
+    /// oublie les autres.
+    pub(crate) fn resolve(&mut self, ev: &mut Events, active: impl Fn(ParamKind, u8) -> bool) {
+        for (kind, id, at, f) in std::mem::take(&mut self.0).into_iter().rev() {
+            if active(kind, id) {
+                ev.insert_held(at, f, f.unit_type);
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -509,6 +593,86 @@ mod tests {
             .redefined
         );
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+    }
+
+    #[test]
+    fn dropped_events_are_counted_and_not_marked() {
+        let mut e = Events::new(SyntaxLevel::Full, REARM);
+        for _ in 0..MAX_PENDING_EVENTS {
+            e.new_au(false);
+            e.fault(fault(&TRUNCATED, 0), 1);
+        }
+        assert_eq!(e.dropped(), 0);
+        // File pleine : la faute de dépendance est perdue, comptée, et non tenue pour rendue.
+        e.fault(fault(&NOT_INTERPRETABLE, 4), 1);
+        e.new_au(true);
+        e.insert_held(0, fault(&TRUNCATED, 2), 2);
+        let set = ParamSetEvent {
+            es_offset: 0,
+            serial: 0,
+            kind: ParamKind::Sps,
+            id: 0,
+            dep: None,
+            bytes: Box::new([0x67]),
+        };
+        assert!(!e.param_set(set.clone()));
+        assert_eq!(e.dropped(), 3);
+        e.release();
+        let mut out = Vec::new();
+        e.drain(&mut out);
+        assert_eq!(out.len(), MAX_PENDING_EVENTS);
+        e.fault(fault(&NOT_INTERPRETABLE, 4), 1);
+        e.insert_held(0, fault(&TRUNCATED, 2), 2);
+        assert!(e.param_set(set));
+        e.release();
+        e.drain(&mut out);
+        assert_eq!(out.len(), MAX_PENDING_EVENTS + 3);
+        assert_eq!(e.dropped(), 3);
+    }
+
+    #[test]
+    fn dependency_key_includes_the_kind() {
+        let mut e = Events::new(SyntaxLevel::Full, REARM);
+        e.fault_on(fault(&NOT_INTERPRETABLE, 4), 1, Some(ParamKind::Sps));
+        e.new_au(false);
+        // PPS 4 non interprétable : distinct du SPS 4 déjà signalé.
+        e.fault_on(fault(&NOT_INTERPRETABLE, 4), 1, Some(ParamKind::Pps));
+        e.new_au(false);
+        e.fault_on(fault(&NOT_INTERPRETABLE, 4), 1, Some(ParamKind::Pps));
+        e.fault(fault(&NOT_INTERPRETABLE, 4), 1);
+        let mut out = Vec::new();
+        e.drain(&mut out);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn pending_redefinitions_are_bounded() {
+        let mut r = Redefinitions::default();
+        let mut e = Events::new(SyntaxLevel::Full, &[]);
+        e.new_au(true);
+        for i in 0..100 {
+            r.note(
+                SyntaxLevel::Full,
+                ParamKind::Sps,
+                i % 2,
+                i as usize,
+                fault(&TRUNCATED, 0),
+            );
+            r.note(
+                SyntaxLevel::IndexOnly,
+                ParamKind::Vps,
+                0,
+                0,
+                fault(&TRUNCATED, 0),
+            );
+        }
+        assert_eq!(r.len(), 2);
+        r.resolve(&mut e, |k, id| k == ParamKind::Sps && id == 1);
+        assert_eq!(r.len(), 0);
+        e.release();
+        let mut out = Vec::new();
+        e.drain(&mut out);
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

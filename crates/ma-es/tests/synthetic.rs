@@ -1253,6 +1253,32 @@ fn one_fault_per_rule_and_unit_type_per_au() {
 }
 
 /// 5 AU sans jeux de paramètres, puis SPS, PPS et 5 AU (types I, P, B en alternance).
+/// Tranche non IDR complète et conforme pour `MAIN` et `h264_pps_full` (CAVLC, `poc_type` 0).
+fn h264_slice_clean(kind: u32, frame_num: u64) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.ue(0); // first_mb_in_slice
+    w.ue(kind);
+    w.ue(0); // pic_parameter_set_id
+    w.u(4, frame_num % 16);
+    w.u(6, (2 * frame_num) % 64); // pic_order_cnt_lsb
+    let (p, b) = (kind.is_multiple_of(5), kind % 5 == 1);
+    if b {
+        w.u(1, 1); // direct_spatial_mv_pred_flag
+    }
+    if p || b {
+        w.u(1, 0); // num_ref_idx_active_override_flag
+        w.u(1, 0); // ref_pic_list_modification_flag_l0
+    }
+    if b {
+        w.u(1, 0); // ref_pic_list_modification_flag_l1
+    }
+    w.u(1, 0); // adaptive_ref_pic_marking_mode_flag (nal_ref_idc 2)
+    w.se(0); // slice_qp_delta
+    w.ue(1); // disable_deblocking_filter_idc
+    w.u(16, 0xA5A5);
+    nal(&[0x41], w)
+}
+
 fn late_parameter_sets() -> (Vec<u8>, Vec<PictureType>) {
     let kinds = [
         (7, PictureType::I),
@@ -1266,14 +1292,7 @@ fn late_parameter_sets() -> (Vec<u8>, Vec<PictureType>) {
             nals.extend([h264_sps(MAIN), h264_pps_full(0, 0)]);
         }
         let (kind, pic) = kinds[i % 3];
-        nals.extend([
-            aud(),
-            h264_slice(Slice {
-                kind,
-                frame_num: i as u64,
-                ..P
-            }),
-        ]);
+        nals.extend([aud(), h264_slice_clean(kind, i as u64)]);
         expected.push(pic);
     }
     (es(&nals).0, expected)
@@ -1287,6 +1306,7 @@ fn stream_without_parameter_sets_reports_once_then_recovers() {
     let f = faults_with(&ev, "syn-h264-slice-pps-missing");
     assert_eq!(f.len(), 1, "{ev:?}");
     assert_eq!(f[0].fault.value, 0);
+    assert_eq!(faults_of(&ev).len(), 1, "{ev:?}");
     for (i, (a, pic)) in aus.iter().zip(&expected).enumerate() {
         assert_eq!(a.meta.picture, *pic, "AU {i}");
         if i < 5 {
@@ -1454,6 +1474,143 @@ fn oversized_param_set_is_reported() {
     assert_eq!(pps.bytes.len(), MAX_PARAM_SET_BYTES);
     let start = pps.es_offset as usize;
     assert_eq!(&pps.bytes[..], &data[start..start + MAX_PARAM_SET_BYTES]);
+    // Le même PPS répété à chaque IDR n'est ni relu ni signalé (D4 a).
+    let mut big = h264_pps_full(0, 0);
+    big.resize(70_000, 0x55);
+    let mut nals = vec![h264_sps(MAIN)];
+    for _ in 0..4 {
+        nals.extend([big.clone(), h264_slice(IDR)]);
+    }
+    let (aus, ev) = run_full(Codec::H264, &es(&nals).0);
+    assert_eq!(aus.len(), 4);
+    assert_eq!(
+        faults_with(&ev, "syn-unit-too-long").len(),
+        1,
+        "{:?}",
+        faults_of(&ev)
+    );
+    assert_eq!(sets_of(&ev).len(), 2);
+    // De même en HEVC.
+    let (sps, pps) = (SpsB::uhd(), PpsB::basic());
+    let mut big = escape(&pps_bytes(&pps));
+    big.resize(70_000, 0x55);
+    let mut nals = vec![escape(&vps_bytes(&VpsB::basic())), escape(&sps_bytes(&sps))];
+    for _ in 0..4 {
+        nals.extend([
+            big.clone(),
+            escape(&slice_bytes(&sps, &pps, &SliceB::idr())),
+        ]);
+    }
+    let (aus, ev) = run_full(Codec::Hevc, &es(&nals).0);
+    assert_eq!(aus.len(), 4);
+    let f = faults_with(&ev, "syn-unit-too-long");
+    assert_eq!(f.len(), 1, "{:?}", faults_of(&ev));
+    assert_eq!((f[0].unit_type, f[0].fault.value), (34, 70_000));
+    assert_eq!(sets_of(&ev).len(), 3);
+}
+
+#[test]
+fn redefinition_of_a_set_that_is_not_active_is_allowed() {
+    // H.264 : le SPS 1 change devant une image P qui active le SPS 0 (PPS 0) : conforme.
+    let sps1 = |profile| {
+        h264_sps(Sps {
+            id: 1,
+            profile,
+            ..MAIN
+        })
+    };
+    let (data, _) = es(&[
+        h264_sps(MAIN),
+        sps1(77),
+        h264_pps_full(0, 0),
+        h264_slice(IDR),
+        sps1(66),
+        h264_slice(P),
+    ]);
+    let (aus, ev) = run_full(Codec::H264, &data);
+    assert_eq!(aus.len(), 2);
+    assert!(
+        faults_with(&ev, "syn-h264-sps-redefined").is_empty(),
+        "{ev:?}"
+    );
+    assert_eq!(sets_of(&ev).len(), 4);
+    // HEVC : SPS 1 et VPS 1 changent devant une image TRAIL qui active le SPS 0 et le VPS 0.
+    let pps = PpsB::basic();
+    let sps0 = SpsB::uhd();
+    let sps1 = |width| SpsB {
+        id: 1,
+        vps_id: 1,
+        width,
+        ..SpsB::uhd()
+    };
+    let vps1 = |order| VpsB {
+        id: 1,
+        ordering: vec![[order, 2, 5]],
+        ..VpsB::basic()
+    };
+    let (data, _) = es(&[
+        escape(&vps_bytes(&VpsB::basic())),
+        escape(&vps_bytes(&vps1(4))),
+        escape(&sps_bytes(&sps0)),
+        escape(&sps_bytes(&sps1(3840))),
+        escape(&pps_bytes(&pps)),
+        escape(&slice_bytes(&sps0, &pps, &SliceB::idr())),
+        escape(&vps_bytes(&vps1(5))),
+        escape(&sps_bytes(&sps1(1920))),
+        escape(&slice_bytes(&sps0, &pps, &SliceB::trail(1))),
+    ]);
+    let (aus, ev) = run_full(Codec::Hevc, &data);
+    assert_eq!(aus.len(), 2);
+    assert!(
+        faults_with(&ev, "syn-hevc-sps-redefined").is_empty(),
+        "{ev:?}"
+    );
+    assert!(
+        faults_with(&ev, "syn-hevc-vps-redefined").is_empty(),
+        "{ev:?}"
+    );
+    assert_eq!(sets_of(&ev).len(), 7);
+}
+
+/// GOP MPEG-2 dont le `time_code` encode `i` (valeurs admises).
+fn gop_numbered(i: u64) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.u(1, 0); // drop_frame_flag
+    w.u(5, 0); // time_code_hours
+    w.u(6, (i / 3840) % 60);
+    w.u(1, 1); // marker_bit
+    w.u(6, (i / 64) % 60);
+    w.u(6, i % 64);
+    w.u(2, 0b10); // closed_gop, broken_link
+    w.u(5, 0);
+    let mut v = vec![0xB8];
+    v.extend(w.finish());
+    v
+}
+
+#[test]
+fn dropped_param_set_is_counted_and_sent_again() {
+    // 4 097 GOP différents sans relève (le dernier répété, encore en attente) : la file garde
+    // les 4 096 premiers.
+    let mut gops: Vec<Vec<u8>> = (0..4097).map(gop_numbered).collect();
+    gops.push(gops[4096].clone());
+    let mut f = framer(Codec::Mpeg2);
+    let mut out = Vec::new();
+    f.push(&mpeg2(&gops).0, &mut out);
+    let mut ev = Vec::new();
+    f.events(&mut ev);
+    assert_eq!(ev.len(), 4096);
+    assert!(faults_of(&ev).is_empty(), "{:?}", faults_of(&ev));
+    assert_eq!(f.dropped_events(), 1);
+    // Le jeu perdu n'est pas tenu pour reçu : sa répétition est rendue.
+    f.push(&mpeg2(&[gops[4096].clone()]).0, &mut out);
+    f.finish(&mut out);
+    let mut ev = Vec::new();
+    f.events(&mut ev);
+    let sets = sets_of(&ev);
+    assert_eq!(sets.len(), 1, "{ev:?}");
+    assert_eq!(&sets[0].bytes[..], &gops[4096][..]);
+    assert_eq!(f.dropped_events(), 1);
 }
 
 /// Flux fautifs des tests précédents, puis le flux à tranche longue (conforme).

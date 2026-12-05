@@ -48,6 +48,8 @@ pub(crate) trait NalParser: Send {
     fn end(&mut self);
     /// Événements prêts (voir [`AuFramer::events`]).
     fn events(&mut self, out: &mut Vec<EsEvent>);
+    /// Événements perdus, file pleine.
+    fn dropped(&self) -> u64;
     /// Vrai si un zéro qui précède `00 00 01` est le `zero_byte` d'un code de 4 octets
     /// (H.264, HEVC : il appartient au NAL qui suit). Faux en MPEG-2, où le code fait toujours
     /// 3 octets : les zéros d'avant finissent l'unité précédente.
@@ -217,6 +219,10 @@ impl<P: NalParser> AuFramer for Framer<P> {
 
     fn events(&mut self, out: &mut Vec<EsEvent>) {
         self.parser.events(out);
+    }
+
+    fn dropped_events(&self) -> u64 {
+        self.parser.dropped()
     }
 }
 

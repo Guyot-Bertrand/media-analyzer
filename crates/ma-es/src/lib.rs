@@ -232,7 +232,15 @@ pub trait AuFramer: Send {
     /// ou HEVC sont retenus jusqu'à la lecture de sa 1re tranche (ou à la fin de l'AU) : la
     /// redéfinition d'un SPS ou d'un VPS ne se juge qu'à ce moment, et sa faute prend la place
     /// du jeu. Le résultat ne dépend pas du découpage des `push`.
+    ///
+    /// Contrat : l'appelant vide la file après chaque `push` et après `finish`. Elle garde au
+    /// plus 4 096 événements et 4 Mio d'octets de jeux ; au-delà, les événements sont perdus et
+    /// comptés ([`AuFramer::dropped_events`]). Une faute perdue n'est pas tenue pour rendue
+    /// (D4 b et c) ; un jeu perdu n'est pas tenu pour reçu : il sera rendu à sa prochaine
+    /// réception, même identique.
     fn events(&mut self, out: &mut Vec<EsEvent>);
+    /// Événements perdus depuis le début, file pleine (voir [`AuFramer::events`]).
+    fn dropped_events(&self) -> u64;
 }
 
 /// Découpeur pour `codec`, niveau [`SyntaxLevel::Full`].

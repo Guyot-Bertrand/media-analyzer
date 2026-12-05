@@ -11,7 +11,12 @@
 //!   données utilisateur qui le suivent, jusqu'à l'unité suivante d'un autre genre) et l'en-tête
 //!   de GOP. Chaque unité est lue, même dans un bloc identique au précédent : la place des
 //!   extensions (§6.2.2.2) se suit d'unité en unité. Les fautes d'un bloc sont retenues jusqu'à
-//!   sa fin, et oubliées s'il est identique au précédent (D4 a).
+//!   sa fin (la 1re de chaque règle et classe d'unité), et oubliées s'il est identique au
+//!   précédent (D4 a).
+//! - Les octets d'un bloc sont un préfixe contigu du flux : ils s'arrêtent à la 1re unité
+//!   tronquée (`user_data` de plus de `MAX_HEADER_BYTES` octets) ou à `MAX_PARAM_SET_BYTES` ;
+//!   les unités suivantes ne comptent plus que dans sa taille réelle (et dans son empreinte par
+//!   elle seule).
 
 use ma_bits::Fast;
 use ma_core::{ParamKind, PictureType};
@@ -56,7 +61,23 @@ struct Block {
     bytes: Vec<u8>,
     /// Taille réelle.
     len: u64,
+    /// Octets arrêtés : une unité a été tronquée.
+    cut: bool,
+    /// 1re faute de chaque (règle, classe d'unité).
     faults: Vec<FaultEvent>,
+}
+
+impl Block {
+    fn add_fault(&mut self, f: FaultEvent) {
+        let key = (f.fault.rule.def.id, class(f.unit_type));
+        if !self
+            .faults
+            .iter()
+            .any(|g| (g.fault.rule.def.id, class(g.unit_type)) == key)
+        {
+            self.faults.push(f);
+        }
+    }
 }
 
 /// État de l'AU courante.
@@ -107,23 +128,6 @@ impl Mpeg2 {
         }
     }
 
-    /// Fautes de l'unité du dernier `read`.
-    fn unit_faults(&self) -> Vec<FaultEvent> {
-        let Some(p) = &self.parsed else {
-            return Vec::new();
-        };
-        p.faults
-            .as_slice()
-            .iter()
-            .map(|&fault| FaultEvent {
-                es_offset: self.es_offset,
-                stream_byte: u32::try_from(fault.bit / 8).unwrap_or(u32::MAX),
-                unit_type: self.code,
-                fault,
-            })
-            .collect()
-    }
-
     /// Jeu reçu (bloc ou GOP) : événement et fautes s'il a changé, rien sinon.
     fn set(
         &mut self,
@@ -131,7 +135,7 @@ impl Mpeg2 {
         es_offset: u64,
         bytes: Vec<u8>,
         len: u64,
-        faults: &[FaultEvent],
+        faults: impl IntoIterator<Item = FaultEvent>,
     ) {
         let hash = fnv1a(&bytes);
         if self.sets.identical(kind, hash, len, kind) {
@@ -144,7 +148,7 @@ impl Mpeg2 {
             len,
             dep_on: None,
         });
-        self.ev.param_set(ParamSetEvent {
+        let queued = self.ev.param_set(ParamSetEvent {
             es_offset,
             serial: r.serial,
             kind,
@@ -152,7 +156,10 @@ impl Mpeg2 {
             dep: None,
             bytes: bytes.into_boxed_slice(),
         });
-        for &f in faults {
+        if !queued {
+            self.sets.forget(kind, 0);
+        }
+        for f in faults {
             self.ev.fault(f, class(f.unit_type));
         }
     }
@@ -164,7 +171,7 @@ impl Mpeg2 {
                 b.es_offset,
                 b.bytes,
                 b.len,
-                &b.faults,
+                b.faults,
             );
         }
     }
@@ -175,43 +182,51 @@ impl Mpeg2 {
         if self.block.is_some() && !matches!(code, EXTENSION | USER_DATA) {
             self.close_block();
         }
-        let faults = self.unit_faults();
+        // Lecture mise de côté le temps de verser ses fautes, sans copie.
+        let parsed = self.parsed.take();
+        let es_offset = self.es_offset;
+        let faults = parsed
+            .iter()
+            .flat_map(|p| p.faults.as_slice())
+            .map(|&fault| FaultEvent {
+                es_offset,
+                stream_byte: u32::try_from(fault.bit / 8).unwrap_or(u32::MAX),
+                unit_type: code,
+                fault,
+            });
+        let whole = self.bytes.len() as u64 == self.len;
         match code {
             SEQUENCE_HEADER => {
-                self.block = Some(Block {
-                    es_offset: self.es_offset,
+                let mut b = Block {
+                    es_offset,
                     bytes: self.bytes.clone(),
                     len: self.len,
-                    faults,
-                });
+                    cut: !whole,
+                    faults: Vec::new(),
+                };
+                faults.for_each(|f| b.add_fault(f));
+                self.block = Some(b);
             }
             EXTENSION | USER_DATA if self.block.is_some() => {
                 if let Some(b) = &mut self.block {
-                    let room = MAX_PARAM_SET_BYTES.saturating_sub(b.bytes.len());
-                    let mut more = vec![0, 0, 1];
-                    more.extend_from_slice(&self.bytes);
-                    more.truncate(room);
-                    b.bytes.extend_from_slice(&more);
+                    if !b.cut {
+                        let room = MAX_PARAM_SET_BYTES.saturating_sub(b.bytes.len());
+                        let unit = [&[0, 0, 1][..], &self.bytes].concat();
+                        b.bytes.extend_from_slice(&unit[..unit.len().min(room)]);
+                        b.cut = !whole || unit.len() > room;
+                    }
                     b.len += 3 + self.len;
-                    b.faults.extend(faults);
+                    faults.for_each(|f| b.add_fault(f));
                 }
             }
             GROUP => {
                 let bytes = self.bytes.clone();
-                self.set(
-                    ParamKind::Mpeg2Gop,
-                    self.es_offset,
-                    bytes,
-                    self.len,
-                    &faults,
-                );
+                let len = self.len;
+                self.set(ParamKind::Mpeg2Gop, es_offset, bytes, len, faults);
             }
-            _ => {
-                for f in faults {
-                    self.ev.fault(f, class(code));
-                }
-            }
+            _ => faults.for_each(|f| self.ev.fault(f, class(code))),
         }
+        self.parsed = parsed;
     }
 }
 
@@ -332,11 +347,46 @@ impl NalParser for Mpeg2 {
     fn events(&mut self, out: &mut Vec<EsEvent>) {
         self.ev.drain(out);
     }
+
+    fn dropped(&self) -> u64 {
+        self.ev.dropped()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequence_block_is_bounded_and_contiguous() {
+        let mut p = Mpeg2::default();
+        let sh = [0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+        p.read(&sh, 9, 0);
+        p.add();
+        // Extensions fautives répétées : une faute par (règle, classe) gardée.
+        for i in 0..1000 {
+            p.read(&[EXTENSION, 0x00], 2, 12 + 5 * i);
+            p.add();
+        }
+        let b = p.block.as_ref().expect("bloc");
+        assert!(
+            !b.faults.is_empty() && b.faults.len() <= 2,
+            "{:?}",
+            b.faults
+        );
+        assert_eq!(b.bytes.len(), 9 + 5 * 1000);
+        // `user_data` de 5 000 octets, tronqué à la lecture : les octets s'arrêtent là.
+        let mut ud = vec![0x11; MAX_HEADER_BYTES];
+        ud[0] = USER_DATA;
+        p.read(&ud, 5000, 6000);
+        p.add();
+        p.read(&[USER_DATA, 0x22], 2, 11_003);
+        p.add();
+        let b = p.block.as_ref().expect("bloc");
+        assert_eq!(b.bytes.len(), 9 + 5 * 1000 + 3 + MAX_HEADER_BYTES);
+        assert_eq!(b.bytes.last(), Some(&0x11));
+        assert_eq!(b.len, 9 + 5 * 1000 + 5003 + 5);
+    }
 
     #[test]
     fn unit_kinds_and_truncated_units() {
