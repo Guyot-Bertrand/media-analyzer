@@ -15,7 +15,7 @@ pub use media::{AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, Rap
 pub use message::{Family, Message, MessageSink, MsgDef, Param, Severity, VecSink};
 pub use syntax::{Interp, Label, ParamKind, Timecode};
 pub use time::{PCR_HZ, PTS_HZ, Pcr, TsUnwrapper};
-pub use tr::{Cause, Indicator, IndicatorState, TICKS_PER_SECOND};
+pub use tr::{Cause, CauseKind, Indicator, IndicatorState, TICKS_PER_SECOND};
 pub use track::{
     AlignRule, AlignStatus, Alignment, AudioCodec, TimeKind, TrackKind, TrackUnits, Unit, UnitKind,
 };

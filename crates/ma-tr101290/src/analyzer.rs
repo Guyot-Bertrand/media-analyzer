@@ -787,13 +787,7 @@ mod tests {
         let cc = occ(&out, Indicator::Continuity);
         assert!(!cc.is_empty(), "aucun 1.4 après la reprise");
         for m in cc {
-            assert_eq!(
-                m.cause,
-                Some(Cause {
-                    indicator: Indicator::SyncLoss,
-                    packet: 1001
-                })
-            );
+            assert_eq!(m.cause, Some(Cause::indicator(Indicator::SyncLoss, 1001)));
         }
     }
 
@@ -1014,13 +1008,7 @@ mod tests {
             .collect();
         assert_eq!(got, want);
         for m in cc_err {
-            assert_eq!(
-                m.cause,
-                Some(Cause {
-                    indicator: Indicator::SyncLoss,
-                    packet: 1002
-                })
-            );
+            assert_eq!(m.cause, Some(Cause::indicator(Indicator::SyncLoss, 1002)));
         }
     }
 
@@ -1072,10 +1060,7 @@ mod tests {
         p[k][1] |= 0x80;
         let v = (cc(&p[k]) + 5) & 0x0F;
         set_cc(&mut p[k], v);
-        let tei_cause = Cause {
-            indicator: Indicator::TransportError,
-            packet: k as u64,
-        };
+        let tei_cause = Cause::indicator(Indicator::TransportError, k as u64);
         // Analyser : 1.4 sur le paquet TEI et sur le suivant, chacun lié au 2.1.
         let (out, _) = run(&p, TrConfig::default());
         let cc_err = occ(&out, Indicator::Continuity);

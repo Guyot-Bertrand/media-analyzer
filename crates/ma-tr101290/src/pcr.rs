@@ -706,10 +706,7 @@ impl PcrChecks {
                 .param("since_packet", Param::UInt(since));
             let mut m = place(programs, m, slot, Some(pid));
             if let Some(c) = st.cc_pending {
-                m = m.cause(Cause {
-                    indicator: Indicator::Continuity,
-                    packet: c,
-                });
+                m = m.cause(Cause::indicator(Indicator::Continuity, c));
             }
             // Après un PCR, candidate jusqu'au PCR suivant ; sans PCR encore (compteur parti de
             // la PMT), rien à mesurer : l'occurrence sort.
@@ -919,12 +916,8 @@ impl PcrChecks {
         let cause = st.cc_pending.take().filter(|_| track.last.is_some());
         st.cc_pending = (st.cc_last == Some(slot.index)).then_some(slot.index);
         let disc = disc || std::mem::take(&mut track.flagged);
-        let cause_of = |c: Option<u64>| {
-            c.map(|packet| Cause {
-                indicator: Indicator::Continuity,
-                packet,
-            })
-        };
+        let cause_of =
+            |c: Option<u64>| c.map(|packet| Cause::indicator(Indicator::Continuity, packet));
         // `valid` : intervalle valide pour 2.4 ; `continuous` : la droite de la minute continue
         // (ni indicateur, ni recul, ni saut, octets croissants).
         let mut rep_check: Option<(u64, Option<i64>)> = None;
@@ -1077,10 +1070,7 @@ impl PcrChecks {
             .param("error_ns", Param::Int(ticks_to_ns(err)));
         let mut m = place(programs, m, e.slot, Some(pid));
         if let Some(packet) = e.cause {
-            m = m.cause(Cause {
-                indicator: Indicator::Continuity,
-                packet,
-            });
+            m = m.cause(Cause::indicator(Indicator::Continuity, packet));
         }
         out.push(TrOutput::Occurrence {
             indicator: Indicator::PcrAccuracy,
@@ -1905,10 +1895,7 @@ pub(crate) mod tests {
         assert_eq!(rep[0].packet, Some(first_after(&m, since, 40 * MS)));
         assert_eq!(
             rep[0].cause,
-            Some(Cause {
-                indicator: Indicator::Continuity,
-                packet: q
-            })
+            Some(Cause::indicator(Indicator::Continuity, q))
         );
         assert_none(&out, Indicator::PcrDiscontinuity);
         assert_none(&out, Indicator::PcrAccuracy);
@@ -1925,10 +1912,7 @@ pub(crate) mod tests {
         p[before] = ma_ts::testutil::packet(NULL, false, 0, None, &[]);
         shift_pcr(&mut p[k], 16);
         let (out, _) = run(&p, TrConfig::default());
-        let cause = Some(Cause {
-            indicator: Indicator::Continuity,
-            packet: k as u64,
-        });
+        let cause = Some(Cause::indicator(Indicator::Continuity, k as u64));
         let acc = occ(&out, Indicator::PcrAccuracy);
         assert_eq!(acc.len(), 1, "{acc:?}");
         assert_eq!(acc[0].cause, cause);

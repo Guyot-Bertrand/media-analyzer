@@ -18,6 +18,8 @@
 //! - résultats TR 101 290 ([`Store::put_tr`], [`Store::tr_states`], [`Store::tr_summary`],
 //!   [`Store::tr_histogram`], [`Store::pcr_info`]) et débits ([`Store::put_bitrate`],
 //!   [`Store::bitrate_stats`], [`Store::bitrate_series`]) d'une analyse, ramenés à N points ;
+//! - jeux de paramètres vidéo ([`Store::put_param_sets`], [`Store::param_sets_at`],
+//!   [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à une image ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
@@ -27,6 +29,7 @@ mod bitrate;
 mod error;
 mod frames;
 mod messages;
+mod params;
 mod report;
 mod reporter;
 mod runs;
@@ -45,6 +48,7 @@ pub use bitrate::{
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
+pub use params::ParamSetRow;
 pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};

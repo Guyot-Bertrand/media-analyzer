@@ -115,16 +115,10 @@ impl Continuity {
         let mut cause = None;
         if st.loss_seen != epoch {
             st.loss_seen = epoch;
-            cause = Some(Cause {
-                indicator: Indicator::SyncLoss,
-                packet: loss_packet,
-            });
+            cause = Some(Cause::indicator(Indicator::SyncLoss, loss_packet));
         }
         if let Some((p, n)) = st.tei {
-            cause = cause.or(Some(Cause {
-                indicator: Indicator::TransportError,
-                packet: p,
-            }));
+            cause = cause.or(Some(Cause::indicator(Indicator::TransportError, p)));
             st.tei = (n > 1).then_some((p, n - 1));
         }
         let verdict = match st.last {
@@ -263,10 +257,7 @@ mod tests {
         let mut c = Continuity::new();
         assert_eq!(c.check(0x100, 0, true, false).1, None);
         c.sync_lost(50);
-        let loss = Some(Cause {
-            indicator: Indicator::SyncLoss,
-            packet: 50,
-        });
+        let loss = Some(Cause::indicator(Indicator::SyncLoss, 50));
         // Sans charge utile : le drapeau reste.
         assert_eq!(c.check(0x100, 5, false, false).1, None);
         assert_eq!(
@@ -282,18 +273,12 @@ mod tests {
         assert_eq!(c.check(0x100, 6, true, false).1, None);
         // TEI : le paquet et le suivant ; la perte de synchro passe avant.
         c.tei(0x100, 70);
-        let tei = Some(Cause {
-            indicator: Indicator::TransportError,
-            packet: 70,
-        });
+        let tei = Some(Cause::indicator(Indicator::TransportError, 70));
         assert_eq!(c.check(0x100, 7, true, false).1, tei);
         c.sync_lost(80);
         assert_eq!(
             c.check(0x100, 8, true, false).1,
-            Some(Cause {
-                indicator: Indicator::SyncLoss,
-                packet: 80
-            })
+            Some(Cause::indicator(Indicator::SyncLoss, 80))
         );
         assert_eq!(c.check(0x100, 9, true, false).1, None);
         // Ré-ancrage : le paquet suivant n'est pas contrôlé.

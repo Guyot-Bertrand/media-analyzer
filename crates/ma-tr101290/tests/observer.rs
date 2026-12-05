@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Cause, Family, Indicator, IndicatorState};
+use ma_core::{Cause, CauseKind, Family, Indicator, IndicatorState};
 use ma_io::testing::MemSource;
 use ma_io::{IoError, ReadAt};
 use ma_store::{
@@ -26,6 +26,14 @@ use ma_ts::{
 };
 
 // ------------------------------------------------------------------ outils
+
+/// Code de la cause : indicateur ou « loss ».
+fn cause_code(c: Cause) -> &'static str {
+    match c.kind {
+        CauseKind::Indicator(i) => i.code(),
+        CauseKind::TransportLoss => "loss",
+    }
+}
 
 fn temp_store(opts: StoreOptions) -> Arc<Store> {
     Arc::new(Workspace::temporary().unwrap())
@@ -335,7 +343,7 @@ fn every_occurrence_has_the_frame_of_its_position() {
 fn frames_match_between_passes() {
     let (store, run, f) = index_corpus("tr_cc");
     let key = |m: &StoredMessage| {
-        let cause = m.cause.map(|c| (c.indicator.code(), c.packet));
+        let cause = m.cause.map(|c| (cause_code(c), c.packet));
         (m.id.clone(), m.pid, m.packet, m.decode_idx, cause)
     };
     // C32 : relevé avant le lancement de la seconde analyse, qui supprime la première.
@@ -386,10 +394,7 @@ fn causes_are_recorded() {
             let m = find(&msgs, &x.ind, x.pid, x.packet);
             assert_eq!(
                 m.cause,
-                Some(Cause {
-                    indicator: Indicator::from_code(ind).unwrap(),
-                    packet: at,
-                }),
+                Some(Cause::indicator(Indicator::from_code(ind).unwrap(), at)),
                 "{name} : {m:?}"
             );
         }

@@ -283,6 +283,18 @@ fn keys(msgs: &[StoredMessage]) -> BTreeSet<(String, Option<u16>, Option<u64>)> 
 
 /// `tr_cc` : la réanalyse sans 1.4 n'a plus aucun message 1.4, l'état de 1.4 est « désactivé »,
 /// et toutes les autres occurrences sont celles de l'analyse d'ouverture.
+/// Une analyse `Syntax` n'est pas une analyse de transport : demandée ici, elle est ignorée.
+#[test]
+fn syntax_kind_is_not_a_transport_analysis() {
+    let o = open("tr_cc", with_index());
+    let before = run_of(&o.ta, RunKind::Tr).run;
+    o.ta.analyze(&[RunKind::Syntax], TrConfig::default())
+        .unwrap();
+    assert!(o.ta.wait_idle(IDLE));
+    assert_eq!(run_of(&o.ta, RunKind::Tr).run, before);
+    assert_eq!(o.store.current_run(RunKind::Syntax), None);
+}
+
 #[ma_trace::covers("TS.TR.CFG.01")]
 #[test]
 fn disabling_cc_removes_only_cc_errors_on_reanalysis() {

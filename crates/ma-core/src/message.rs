@@ -206,10 +206,7 @@ mod tests {
             (plain.packet, plain.program, plain.arrival, plain.cause),
             (None, None, None, None)
         );
-        let cause = Cause {
-            indicator: Indicator::SyncLoss,
-            packet: 1_002,
-        };
+        let cause = Cause::indicator(Indicator::SyncLoss, 1_002);
         let m = plain
             .packet(1_010)
             .program(3)

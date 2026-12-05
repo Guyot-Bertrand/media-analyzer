@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ma_core::{Cause, Family, Indicator, Message, MessageSink, Param, Severity};
+use ma_core::{Cause, CauseKind, Family, Indicator, Message, MessageSink, Param, Severity};
 use rusqlite::types::Value;
 use rusqlite::{Connection, Row, Transaction, params, params_from_iter};
 
@@ -265,15 +265,21 @@ fn bad_column(col: usize, what: &str) -> rusqlite::Error {
     )
 }
 
-/// Cause relue : code de l'indicateur et paquet, tous deux présents ou absents.
+/// Valeur de `cause_ind` pour une perte de transport.
+const LOSS_CODE: &str = "loss";
+
+/// Cause relue : code de l'indicateur (ou « loss ») et paquet, tous deux présents ou absents.
 fn read_cause(r: &Row<'_>) -> rusqlite::Result<Option<Cause>> {
     let ind: Option<String> = r.get(13)?;
     let packet: Option<u64> = r.get(14)?;
     match (ind, packet) {
         (None, None) => Ok(None),
         (Some(code), Some(packet)) => {
+            if code == LOSS_CODE {
+                return Ok(Some(Cause::loss(packet)));
+            }
             let indicator = Indicator::from_code(&code).ok_or_else(|| bad_column(13, "cause"))?;
-            Ok(Some(Cause { indicator, packet }))
+            Ok(Some(Cause::indicator(indicator, packet)))
         }
         _ => Err(bad_column(13, "cause")),
     }
@@ -424,7 +430,10 @@ impl ReportWriter {
                 m.packet,
                 m.program,
                 m.arrival,
-                m.cause.map(|c| c.indicator.code()),
+                m.cause.map(|c| match c.kind {
+                    CauseKind::Indicator(i) => i.code(),
+                    CauseKind::TransportLoss => LOSS_CODE,
+                }),
                 m.cause.map(|c| c.packet),
             ])?;
             if let Some(r) = &self.renderer {
@@ -780,6 +789,9 @@ mod tests {
             (1, Some("1.4"), None),
             (2, None, Some(1)),
             (3, Some("2.3b"), Some(9)),
+            (4, Some("loss"), Some(5)),
+            (5, Some("Loss"), Some(5)),
+            (6, Some("loss"), None),
         ] {
             c.execute(
                 "INSERT INTO messages(seq, run, id, severity, family, sub_family, params,
@@ -795,18 +807,16 @@ mod tests {
                 read_message,
             )
         };
-        for seq in 0..3 {
+        for seq in [0, 1, 2, 5, 6] {
             assert!(read(seq).is_err(), "{seq}");
         }
+        assert_eq!(read(4).unwrap().cause, Some(Cause::loss(5)));
         let ok = read(3).unwrap();
         assert_eq!(
             (ok.family, ok.cause),
             (
                 Family::Tr101290,
-                Some(Cause {
-                    indicator: Indicator::PcrDiscontinuity,
-                    packet: 9
-                })
+                Some(Cause::indicator(Indicator::PcrDiscontinuity, 9))
             )
         );
     }
