@@ -14,6 +14,7 @@ test(=five_million_messages_page_fast)
 | test(=reanalysis_cancel_under_500ms)
 | test(=syntax_flood_stays_bounded)
 | test(=syntax_check_cancel_under_500ms)
+| test(=check_waits_for_the_index)
 """
 test-group = "serial-timing"
 
