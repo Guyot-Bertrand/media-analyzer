@@ -36,5 +36,5 @@ pub use registry::{
     AlignError, FormatKind, FormatReader, FsResolver, Input, Location, MediaFile, OpenError,
     Registry, Resolver, RootKind, VideoTrack,
 };
-pub use syntax::{FrameSyntax, SyntaxAccess, SyntaxError};
+pub use syntax::{FrameData, FrameSyntax, MAX_POC_WALK, SeqStats, SyntaxAccess, SyntaxError};
 pub use task::{Current, OpenStatus, OpenTask, Opener};

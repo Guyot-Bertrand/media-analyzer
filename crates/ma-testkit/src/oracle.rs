@@ -36,6 +36,79 @@ pub struct ProbeFrame {
     pub key: bool,
 }
 
+/// 1er flux vidéo vu par `ffprobe` (`-show_streams -count_packets`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeVideoStream {
+    pub codec_name: String,
+    pub profile: Option<String>,
+    /// `level` : H.264 `level_idc`, HEVC `general_level_idc`, MPEG-2 code du niveau (4 High,
+    /// 6 High 1440, 8 Main, 10 Low) ; `None` si inconnu (−99).
+    pub level: Option<i64>,
+    pub width: u32,
+    pub height: u32,
+    /// `sample_aspect_ratio` ; `None` pour « 0:1 » ou absent.
+    pub sar: Option<(u32, u32)>,
+    pub dar: Option<(u32, u32)>,
+    /// `r_frame_rate`.
+    pub frame_rate: Option<(u32, u32)>,
+    pub pix_fmt: String,
+    /// `progressive`, `tt`, `bb`, `tb`, `bt` ou `unknown`.
+    pub field_order: String,
+    /// `nb_read_packets` : images en TS (un paquet par image).
+    pub packets: u64,
+    /// `duration`, en secondes.
+    pub duration: Option<f64>,
+}
+
+/// Rapport « a:b » ou « a/b » ; `None` si un terme est nul ou illisible.
+fn ratio(v: &Value) -> Option<(u32, u32)> {
+    let s = v.as_str()?;
+    let (a, b) = s.split_once([':', '/'])?;
+    let (a, b): (u32, u32) = (a.parse().ok()?, b.parse().ok()?);
+    (a != 0 && b != 0).then_some((a, b))
+}
+
+/// 1er flux vidéo : profil, niveau, taille, rapports, fréquence, format de pixel, ordre des
+/// champs, nombre de paquets (le fichier est lu en entier) et durée.
+///
+/// # Panics
+/// Si `ffprobe` est absent, échoue ou produit une sortie inattendue.
+#[must_use]
+pub fn ffprobe_video_stream(path: &Path) -> ProbeVideoStream {
+    let json = ffprobe_json(
+        path,
+        &[
+            "-count_packets",
+            "-show_entries",
+            "stream=codec_name,profile,level,width,height,sample_aspect_ratio,\
+             display_aspect_ratio,r_frame_rate,pix_fmt,field_order,nb_read_packets,duration",
+        ],
+    );
+    let st = &json["streams"][0];
+    let text = |k: &str| st[k].as_str().map(str::to_owned);
+    let dim = |k: &str| {
+        int(&st[k])
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_else(|| panic!("ffprobe : {k} absent"))
+    };
+    ProbeVideoStream {
+        codec_name: text("codec_name").expect("ffprobe : codec absent"),
+        profile: text("profile"),
+        level: int(&st["level"]).filter(|&l| l >= 0),
+        width: dim("width"),
+        height: dim("height"),
+        sar: ratio(&st["sample_aspect_ratio"]),
+        dar: ratio(&st["display_aspect_ratio"]),
+        frame_rate: ratio(&st["r_frame_rate"]),
+        pix_fmt: text("pix_fmt").unwrap_or_default(),
+        field_order: text("field_order").unwrap_or_else(|| "unknown".to_owned()),
+        packets: int(&st["nb_read_packets"])
+            .and_then(|v| u64::try_from(v).ok())
+            .expect("ffprobe : nb_read_packets absent"),
+        duration: text("duration").and_then(|d| d.parse().ok()),
+    }
+}
+
 /// Lance `cmd` et renvoie sa sortie ; panique si l'outil est absent (`absent_msg`) ou échoue
 /// (stderr repris dans le message).
 fn run_checked(cmd: &mut Command, absent_msg: &str, path: &Path) -> Output {

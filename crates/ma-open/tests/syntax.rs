@@ -8,15 +8,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ma_bits::{End, UnitTree, Value, rbsp};
-use ma_core::{AuSource, Codec, Family, ParamKind};
-use ma_es::AuUnit;
+use ma_core::{
+    AuSource, Chroma, Codec, Family, Interp, Label, ParamKind, PicStructure, PictureType, PtsOrder,
+    RapKind, Ratio, Scan, SeqInfo,
+};
+use ma_es::{AuUnit, ParamSet};
 use ma_io::FileSource;
 use ma_open::{
-    ES_TRACK, EsFile, FrameSyntax, FsResolver, Location, MediaFile, Registry, SyntaxAccess,
-    SyntaxError,
+    ES_TRACK, EsFile, FrameData, FrameSyntax, FsResolver, Location, MAX_POC_WALK, MediaFile,
+    Registry, SyntaxAccess, SyntaxError,
 };
 use ma_store::{MessageFilter, PageFrom, Store, StoreOptions, Workspace};
-use ma_testkit::{annexb_units, corpus_file, parse_trace};
+use ma_testkit::{
+    annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
+};
+use ma_ts::TsAuSource;
 
 const ES: [(&str, Codec); 4] = [
     ("es_h264", Codec::H264),
@@ -43,10 +49,16 @@ fn es_file(path: &Path, codec: Codec) -> (EsFile, SyntaxAccess) {
 /// Média du corpus ouvert par le registre, indexé entièrement, et l'accès à la syntaxe de sa
 /// 1re vidéo.
 fn opened(name: &str) -> (Box<dyn MediaFile>, Arc<SyntaxAccess>) {
+    opened_path(&corpus_file(name), Duration::from_secs(60))
+}
+
+/// Média `path` ouvert par le registre, indexé en moins de `limit`.
+fn opened_path(path: &Path, limit: Duration) -> (Box<dyn MediaFile>, Arc<SyntaxAccess>) {
+    let name = path.display();
     let ws = Arc::new(Workspace::temporary().unwrap());
     let media = Registry::mvp()
         .open(
-            Location::File(corpus_file(name)),
+            Location::File(path.to_path_buf()),
             Arc::new(FsResolver),
             &ws,
             StoreOptions::default(),
@@ -54,14 +66,12 @@ fn opened(name: &str) -> (Box<dyn MediaFile>, Arc<SyntaxAccess>) {
         .unwrap();
     let t0 = Instant::now();
     while !media.progress().complete {
-        assert!(
-            t0.elapsed() < Duration::from_secs(60),
-            "{name} : indexation trop longue"
-        );
+        assert!(t0.elapsed() < limit, "{name} : indexation trop longue");
         std::thread::sleep(Duration::from_millis(5));
     }
     let video = media.videos()[0].id;
-    assert!(media.syntax(video + 1).is_none());
+    let last = media.videos().iter().map(|v| v.id).max().unwrap();
+    assert!(media.syntax(last + 1).is_none());
     let syn = media.syntax(video).expect("accès à la syntaxe");
     (media, syn)
 }
@@ -411,6 +421,56 @@ mod avc {
         nal(if idr { 0x65 } else { 0x41 }, w)
     }
 
+    /// SPS 0 entrelacé (PAFF : `frame_mbs_only_flag` = 0, sans MBAFF), Main, 20 × 8 unités
+    /// de carte, POC de type 0 sur 6 bits.
+    pub fn sps_paff() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(8, 77);
+        w.u(8, 0);
+        w.u(8, 40);
+        w.ue(0);
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(19);
+        w.ue(7);
+        w.u(1, 0); // frame_mbs_only_flag
+        w.u(1, 0); // mb_adaptive_frame_field_flag
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x67, w)
+    }
+
+    /// Tranche d'un champ : IDR de type I, sinon P de référence ; `frame_num`, parité, lsb.
+    pub fn field_slice(idr: bool, first_mb: u32, frame: u64, bottom: bool, lsb: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(first_mb);
+        w.ue(if idr { 7 } else { 5 });
+        w.ue(0);
+        w.u(4, frame % 16);
+        w.u(1, 1); // field_pic_flag
+        w.u(1, u64::from(bottom));
+        if idr {
+            w.ue(0);
+        }
+        w.u(6, lsb % 64);
+        if !idr {
+            w.u(1, 0);
+            w.u(1, 0);
+        }
+        w.u(1, 0);
+        if idr {
+            w.u(1, 0);
+        }
+        w.se(0);
+        w.ue(1);
+        w.u(16, 0xA5A5);
+        nal(if idr { 0x65 } else { 0x41 }, w)
+    }
+
     /// Unités précédées d'un code de début de 4 octets.
     pub fn es(units: &[Vec<u8>]) -> Vec<u8> {
         let mut v = Vec::new();
@@ -669,4 +729,500 @@ fn unknown_frame_is_an_error() {
         Err(SyntaxError::UnknownFrame)
     ));
     assert_eq!(u32::from(ES_TRACK), 0);
+}
+
+// ------------------------------------------------------------ Données de séquence et d'image
+
+fn data(syn: &SyntaxAccess, n: u32) -> FrameData {
+    syn.data(n).unwrap_or_else(|e| panic!("image {n} : {e:?}"))
+}
+
+fn level(major: i64, minor: i64) -> Interp {
+    Interp::Msg(Label {
+        id: "syn-level",
+        args: [major, minor],
+    })
+}
+
+fn ratio(r: Option<Ratio>) -> Option<(u32, u32)> {
+    r.map(|r| (r.num, r.den))
+}
+
+#[test]
+fn poc_order_equals_presentation_order_on_corpus() {
+    // F13 : sources horodatées (TS) seulement ; un ES brut a `pres_idx = decode_idx`.
+    let names: Vec<String> = ma_testkit::all()
+        .iter()
+        .filter(|e| !e.big && Path::new(&e.file).extension().is_some_and(|x| x == "ts"))
+        .filter(|e| matches!(e.codec.as_str(), "h264" | "hevc"))
+        .map(|e| e.name.clone())
+        .collect();
+    assert!(names.contains(&"hevc_720p_open_gop".to_owned()));
+    let mut checked = 0;
+    for name in &names {
+        let (media, syn) = opened(name);
+        let src = media.source(media.videos()[0].id).unwrap();
+        assert_eq!(src.pts_order(), PtsOrder::Presentation, "{name}");
+        let n = src.len();
+        let entries: Vec<_> = (0..n).map(|i| src.entry(i).unwrap()).collect();
+        let mut starts: Vec<u32> = (0..n)
+            .filter(|&i| entries[i as usize].rap != RapKind::None)
+            .collect();
+        if starts.first() != Some(&0) {
+            starts.insert(0, 0);
+        }
+        starts.push(n);
+        for w in starts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let pocs: Vec<Option<i32>> = (a..b).map(|i| data(&syn, i).poc).collect();
+            if pocs.iter().any(Option::is_none) {
+                // Seul un début de flux pris en cours de route (avant le 1er point de reprise)
+                // peut être non interprétable.
+                assert!(
+                    a == 0 && entries[0].rap == RapKind::None,
+                    "{name} : POC absent dans [{a}, {b})"
+                );
+                continue;
+            }
+            let mut by_poc: Vec<u32> = (a..b).collect();
+            by_poc.sort_by_key(|&i| (pocs[(i - a) as usize], i));
+            let mut by_pres: Vec<u32> = (a..b).collect();
+            by_pres.sort_by_key(|&i| entries[i as usize].pres_idx);
+            assert_eq!(by_poc, by_pres, "{name}, séquence [{a}, {b})");
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "{checked} séquences");
+}
+
+/// Niveau au sens de `ffprobe`.
+fn ffprobe_level(seq: &SeqInfo) -> Option<i64> {
+    match (seq.codec, seq.level?) {
+        (Codec::H264, Interp::Msg(l)) => Some(l.args[0] * 10 + l.args[1]),
+        (Codec::H264, Interp::Name("1b")) => Some(9),
+        (Codec::Hevc, Interp::Msg(l)) => Some(l.args[0] * 30 + l.args[1] * 3),
+        (Codec::Mpeg2, Interp::Name(n)) => Some(match n {
+            "High" => 4,
+            "High 1440" => 6,
+            "Main" => 8,
+            "Low" => 10,
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// Format de pixel au sens de `ffprobe`.
+fn pix_fmt(seq: &SeqInfo) -> String {
+    let base = match seq.chroma {
+        Chroma::Monochrome => "gray",
+        Chroma::C420 => "yuv420p",
+        Chroma::C422 => "yuv422p",
+        Chroma::C444 => "yuv444p",
+    };
+    match seq.bit_depth_luma {
+        8 => base.to_owned(),
+        d => format!("{base}{d}le"),
+    }
+}
+
+/// `seq` égale `ffprobe` sur `path` ; nombre d'images et durée de `stats` aussi.
+fn check_against_ffprobe(path: &Path, syn: &SyntaxAccess, seq: &SeqInfo) {
+    let name = path.display();
+    let p = ffprobe_video_stream(path);
+    assert_eq!((seq.width, seq.height), (p.width, p.height), "{name}");
+    assert_eq!(ratio(seq.sar), p.sar, "{name}");
+    assert_eq!(ratio(seq.dar), p.dar, "{name}");
+    assert_eq!(ratio(seq.frame_rate), p.frame_rate, "{name}");
+    let Interp::Name(profile) = seq.profile else {
+        panic!("{name} : profil {:?}", seq.profile)
+    };
+    assert_eq!(Some(profile.to_owned()), p.profile, "{name}");
+    assert_eq!(ffprobe_level(seq), p.level, "{name}");
+    assert_eq!(pix_fmt(seq), p.pix_fmt, "{name}");
+    // F26 : l'ordre des champs n'est pas dans SeqInfo ; seul le balayage est comparé (FFmpeg
+    // ne tire pas l'ordre des champs du profil HEVC : « unknown » n'est pas comparé).
+    match p.field_order.as_str() {
+        "progressive" => assert_eq!(seq.scan, Scan::Progressive, "{name}"),
+        "tt" | "bb" | "tb" | "bt" => assert_eq!(seq.scan, Scan::Interlaced, "{name}"),
+        _ => {}
+    }
+    let stats = syn.stats().unwrap();
+    assert_eq!(u64::from(stats.frames), p.packets, "{name}");
+    let seconds = p.duration.expect("durée ffprobe");
+    #[allow(clippy::cast_possible_truncation)]
+    let ticks = (seconds * 90_000.0).round() as i64;
+    assert_eq!(stats.duration, Some(ticks), "{name}");
+    assert!(stats.mean_bps.is_some_and(|b| b > 0), "{name}");
+}
+
+#[ma_trace::covers("DATA.SEQ.01")]
+#[test]
+fn sequence_data_of_the_reference_ts() {
+    let Some(path) = corpus_file_if_present("uhd_big") else {
+        eprintln!("uhd_big absent : test non exécuté (cargo xtask corpus gen --big)");
+        return;
+    };
+    let (_media, syn) = opened_path(&path, Duration::from_mins(15));
+    let seq = data(&syn, 0).seq.expect("séquence");
+    assert_eq!(seq.codec, Codec::Hevc);
+    assert_eq!(seq.profile, Interp::Name("Main 10"));
+    assert_eq!(seq.level, Some(level(5, 1)));
+    assert_eq!(seq.tier, Some(Interp::Name("Main")));
+    assert_eq!((seq.width, seq.height), (3840, 2160));
+    assert_eq!(seq.frame_rate, Some(Ratio { num: 50, den: 1 }));
+    assert_eq!(seq.scan, Scan::Progressive);
+    assert_eq!(seq.sar, Some(Ratio { num: 1, den: 1 }));
+    assert_eq!(seq.dar, Some(Ratio { num: 16, den: 9 }));
+    assert_eq!(seq.chroma, Chroma::C420);
+    assert_eq!((seq.bit_depth_luma, seq.bit_depth_chroma), (10, 10));
+    // Le critère d'acceptation cite des CTB de 64 × 64 ; le `uhd_big` du corpus est codé en
+    // CTB de 32 × 32 (`log2_min_luma_coding_block_size_minus3` = 1,
+    // `log2_diff_max_min_luma_coding_block_size` = 1 chez `trace_headers`).
+    assert_eq!(seq.ctb_size, Some(32));
+    check_against_ffprobe(&path, &syn, &seq);
+}
+
+#[ma_trace::covers("DATA.SEQ.01")]
+#[test]
+fn sequence_data_match_ffprobe() {
+    for name in [
+        "h264_720p_closed",
+        "h264_1080p_crop_top",
+        "h264_1080i_mbaff",
+        "hevc_720p_main10",
+        "mpeg2_576i_closed",
+    ] {
+        let (_media, syn) = opened(name);
+        let seq = data(&syn, 0)
+            .seq
+            .unwrap_or_else(|| panic!("{name} : séquence"));
+        check_against_ffprobe(&corpus_file(name), &syn, &seq);
+        if seq.codec == Codec::Hevc {
+            assert!(seq.tier.is_some() && seq.ctb_size.is_some(), "{name}");
+        } else {
+            assert_eq!((seq.tier, seq.ctb_size), (None, None), "{name}");
+        }
+    }
+    let (_media, syn) = opened("h264_1080p_crop_top");
+    let seq = data(&syn, 0).seq.unwrap();
+    assert_eq!((seq.coded_height, seq.height), (1088, 1080));
+}
+
+#[ma_trace::covers("DATA.PIC.01")]
+#[test]
+fn picture_data_of_a_frame() {
+    for (name, codec) in [
+        ("h264_720p_closed", Codec::H264),
+        ("hevc_720p_open_gop", Codec::Hevc),
+    ] {
+        let (_media, syn) = opened(name);
+        let ts = TsAuSource::open(&corpus_file(name)).unwrap();
+        for n in 0..10 {
+            let d = data(&syn, n);
+            let info = ts.au_info(n).unwrap().unwrap();
+            let entry = ts.entry(n).unwrap();
+            assert_eq!(d.entry, entry, "{name}, image {n}");
+            assert_eq!(d.size, info.size, "{name}, image {n}");
+            assert_eq!(d.pic.picture, entry.picture, "{name}, image {n}");
+            assert_eq!(
+                d.pic.nal_unit_type,
+                Some(info.nal_type),
+                "{name}, image {n}"
+            );
+            assert!(d.pic.nal_unit_name.is_some(), "{name}, image {n}");
+            let f = frame(&syn, n);
+            let slices = f
+                .syntax
+                .units
+                .iter()
+                .filter(|u| ma_es::is_slice(codec, u.unit_type))
+                .count();
+            assert_eq!(d.pic.slices as usize, slices, "{name}, image {n}");
+            let params: Vec<ParamKind> = [
+                (ParamSet::VPS, ParamKind::Vps),
+                (ParamSet::SPS, ParamKind::Sps),
+                (ParamSet::PPS, ParamKind::Pps),
+            ]
+            .into_iter()
+            .filter(|(p, _)| info.params.contains(*p))
+            .map(|(_, k)| k)
+            .collect();
+            assert_eq!(d.pic.params, params, "{name}, image {n}");
+            assert!(d.poc.is_some(), "{name}, image {n}");
+            assert!(d.seq.is_some(), "{name}, image {n}");
+            assert_eq!(d.pic.structure, PicStructure::Frame);
+            assert_eq!(d.pic.tiles, (codec == Codec::Hevc).then_some(1));
+            assert_eq!(d.pic.temporal_reference, None);
+        }
+    }
+}
+
+#[ma_trace::covers("DATA.PIC.01")]
+#[test]
+fn picture_data_change_with_the_frame() {
+    let (media, syn) = opened("h264_720p_closed");
+    let src = media.source(media.videos()[0].id).unwrap();
+    let n = (0..src.len() - 1)
+        .find(|&i| src.entry(i).unwrap().picture != src.entry(i + 1).unwrap().picture)
+        .expect("deux images voisines de types différents");
+    let (a, b) = (data(&syn, n), data(&syn, n + 1));
+    assert_ne!(a.pic.picture, b.pic.picture);
+    assert_eq!(a.pic.picture, src.entry(n).unwrap().picture);
+    assert_eq!(b.pic.picture, src.entry(n + 1).unwrap().picture);
+    assert_eq!((a.entry.decode_idx, b.entry.decode_idx), (n, n + 1));
+    assert_ne!(a.poc, b.poc);
+    assert_ne!(a.size, b.size);
+    // Retour en arrière : les données de l'image demandée, pas celles de la dernière lue.
+    assert_eq!(data(&syn, n), a);
+}
+
+/// MPEG-2 fabriqué : unités après un code de début de 3 octets.
+mod m2v {
+    use ma_bits::BitWriter;
+
+    pub const SH: [u8; 9] = [0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+    pub const SEQ_EXT: [u8; 7] = [0xB5, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00];
+    pub const SLICE: [u8; 4] = [0x01, 0x2B, 0x7E, 0x7F];
+
+    fn unit(code: u8, w: BitWriter) -> Vec<u8> {
+        let mut v = vec![code];
+        v.extend(w.finish());
+        v
+    }
+
+    /// GOP fermé, code temporel 01:02:03:04.
+    pub fn gop() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(1, 0);
+        w.u(5, 1);
+        w.u(6, 2);
+        w.u(1, 1);
+        w.u(6, 3);
+        w.u(6, 4);
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(5, 0);
+        unit(0xB8, w)
+    }
+
+    /// En-tête d'image : `temporal_reference`, `picture_coding_type`.
+    pub fn picture(tr: u64, pct: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(10, tr);
+        w.u(3, pct);
+        w.u(16, 0xFFFF);
+        if pct >= 2 {
+            w.u(4, 7);
+        }
+        if pct == 3 {
+            w.u(4, 7);
+        }
+        w.u(1, 0);
+        unit(0x00, w)
+    }
+
+    /// Extension de codage d'image : `picture_structure`, entrelacée.
+    pub fn pce(structure: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(4, 8);
+        w.u(16, 0xFFFF);
+        w.u(2, 0);
+        w.u(2, structure);
+        w.u(8, 0x80);
+        w.u(1, 0); // progressive_frame
+        w.u(1, 0);
+        unit(0xB5, w)
+    }
+
+    pub fn es(units: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for u in units {
+            v.extend_from_slice(&[0, 0, 1]);
+            v.extend_from_slice(u);
+        }
+        v
+    }
+}
+
+#[test]
+fn field_pair_entry_has_both_fields() {
+    // H.264 PAFF : IDR (champ haut, 2 tranches, lsb 0 ; champ bas, lsb 1), puis une paire P
+    // dont le 2d champ (bas, lsb 4) précède le 1er (haut, lsb 6) en présentation.
+    let units = vec![
+        avc::sps_paff(),
+        avc::pps(None),
+        avc::field_slice(true, 0, 0, false, 0),
+        avc::field_slice(true, 10, 0, false, 0),
+        avc::field_slice(false, 0, 0, true, 1),
+        avc::field_slice(false, 0, 1, false, 6),
+        avc::field_slice(false, 0, 1, true, 4),
+        avc::field_slice(false, 0, 2, false, 8),
+        avc::field_slice(false, 0, 2, true, 9),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (f, syn) = es_file(
+        &write_temp(&dir, "paff.h264", &avc::es(&units)),
+        Codec::H264,
+    );
+    let src = f.source();
+    assert_eq!(src.len(), 3);
+    for (n, slices, poc) in [(0, 3, 0), (1, 2, 4), (2, 2, 8)] {
+        assert_eq!(src.au_info(n).unwrap().unwrap().fields, 2, "entrée {n}");
+        let d = data(&syn, n);
+        assert_eq!(d.pic.structure, PicStructure::FieldPair, "entrée {n}");
+        assert_eq!(d.pic.slices, slices, "entrée {n}");
+        assert_eq!(d.poc, Some(poc), "entrée {n}");
+        assert_eq!(d.pic.scan, Scan::Interlaced, "entrée {n}");
+        assert_eq!(d.seq.as_ref().map(|s| s.scan), Some(Scan::Interlaced));
+    }
+    assert_eq!(data(&syn, 0).pic.picture, PictureType::I);
+    assert_eq!(data(&syn, 0).pic.nal_unit_type, Some(5));
+    // MPEG-2 : `mpeg2_576i_closed` s'il a des images de champ, sinon un ES fabriqué.
+    let ts = TsAuSource::open(&corpus_file("mpeg2_576i_closed")).unwrap();
+    let pair = (0..ts.len()).find(|&n| ts.au_info(n).unwrap().unwrap().fields == 2);
+    let (d, slices) = if let Some(n) = pair {
+        let (_media, syn) = opened("mpeg2_576i_closed");
+        let f = frame(&syn, n);
+        let slices = f
+            .syntax
+            .units
+            .iter()
+            .filter(|u| ma_es::is_slice(Codec::Mpeg2, u.unit_type))
+            .count();
+        (data(&syn, n), slices)
+    } else {
+        let units = vec![
+            m2v::SH.to_vec(),
+            m2v::SEQ_EXT.to_vec(),
+            m2v::gop(),
+            m2v::picture(5, 1),
+            m2v::pce(1),
+            m2v::SLICE.to_vec(),
+            m2v::SLICE.to_vec(),
+            m2v::picture(5, 2),
+            m2v::pce(2),
+            m2v::SLICE.to_vec(),
+            m2v::picture(6, 2),
+            m2v::pce(3),
+            m2v::SLICE.to_vec(),
+        ];
+        let (f, syn) = es_file(
+            &write_temp(&dir, "fields.m2v", &m2v::es(&units)),
+            Codec::Mpeg2,
+        );
+        assert_eq!(f.source().len(), 2);
+        assert_eq!(f.source().au_info(0).unwrap().unwrap().fields, 2);
+        let d = data(&syn, 0);
+        assert_eq!(d.pic.temporal_reference, Some(5));
+        assert_eq!(d.pic.picture, PictureType::I);
+        assert_eq!(data(&syn, 1).pic.structure, PicStructure::Frame);
+        (d, 3)
+    };
+    assert_eq!(d.pic.structure, PicStructure::FieldPair);
+    assert_eq!(d.pic.slices as usize, slices);
+    assert_eq!(d.pic.scan, Scan::Interlaced);
+    assert_eq!(d.poc, None);
+}
+
+#[test]
+fn mbaff_structure() {
+    let (_media, syn) = opened("h264_1080i_mbaff");
+    for n in 0..10 {
+        let d = data(&syn, n);
+        assert_eq!(d.pic.structure, PicStructure::Mbaff, "image {n}");
+        assert_eq!(d.pic.scan, Scan::Interlaced, "image {n}");
+    }
+}
+
+#[test]
+fn mpeg2_picture_has_temporal_reference_and_gop_timecode() {
+    let (_media, syn) = opened("mpeg2_576i_closed");
+    let mut gops = 0;
+    for n in 0..40 {
+        let d = data(&syn, n);
+        let f = frame(&syn, n);
+        let header = f
+            .syntax
+            .units
+            .iter()
+            .find(|u| u.unit_type == 0)
+            .expect("picture_header");
+        let tr = value(&header.tree, "temporal_reference").and_then(|v| u16::try_from(v).ok());
+        assert_eq!(d.pic.temporal_reference, tr, "image {n}");
+        assert_eq!(
+            (d.pic.nal_unit_type, d.poc, d.pic.tiles),
+            (None, None, None)
+        );
+        let gop = f.syntax.units.iter().find(|u| u.unit_type == 0xB8);
+        match gop {
+            Some(g) => {
+                gops += 1;
+                assert!(d.pic.params.contains(&ParamKind::Mpeg2Gop), "image {n}");
+                let tc = d.pic.timecode.expect("code temporel du GOP");
+                let field = |k| value(&g.tree, k).unwrap();
+                assert_eq!(
+                    (
+                        i64::from(tc.hours),
+                        i64::from(tc.minutes),
+                        i64::from(tc.seconds),
+                        i64::from(tc.frames),
+                        i64::from(tc.drop_frame)
+                    ),
+                    (
+                        field("time_code_hours"),
+                        field("time_code_minutes"),
+                        field("time_code_seconds"),
+                        field("time_code_pictures"),
+                        field("drop_frame_flag")
+                    ),
+                    "image {n}"
+                );
+            }
+            None => assert_eq!(d.pic.timecode, None, "image {n}"),
+        }
+    }
+    assert!(gops >= 2, "{gops} GOP");
+}
+
+/// `n` images H.264, une seule IDR (la 1re) : aucun autre point de reprise.
+fn long_gop(dir: &tempfile::TempDir, n: u64) -> (EsFile, SyntaxAccess) {
+    let data = avc::stream(n, |i| {
+        if i == 0 {
+            vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    es_file(&write_temp(dir, "long.h264", &data), Codec::H264)
+}
+
+#[test]
+fn poc_walk_is_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (f, syn) = long_gop(&dir, 5_000);
+    assert_eq!(f.source().len(), 5_000);
+    assert_eq!(data(&syn, 4_500).poc, None);
+    assert!(data(&syn, 4_500).seq.is_some());
+    // Lsb 2 × i sur 6 bits, suivi par le msb : 200.
+    assert_eq!(data(&syn, 100).poc, Some(200));
+    assert_eq!(data(&syn, MAX_POC_WALK - 1).poc, Some(2 * 4_095));
+}
+
+#[test]
+fn poc_walk_is_reused_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = long_gop(&dir, 60);
+    assert_eq!(data(&syn, 40).poc, Some(80));
+    let before = syn.au_reads();
+    assert_eq!(data(&syn, 41).poc, Some(82));
+    assert_eq!(syn.au_reads() - before, 1);
+    // La même image : rien de plus à lire que son entrée.
+    let before = syn.au_reads();
+    assert_eq!(data(&syn, 41).poc, Some(82));
+    assert_eq!(syn.au_reads() - before, 1);
+    // En arrière : le parcours repart du point de reprise (entrées 0 à 9, puis la 10).
+    let before = syn.au_reads();
+    assert_eq!(data(&syn, 10).poc, Some(20));
+    assert_eq!(syn.au_reads() - before, 11);
 }

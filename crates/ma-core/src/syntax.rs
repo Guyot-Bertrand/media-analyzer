@@ -1,4 +1,7 @@
-//! Interprétation d'un champ de syntaxe : nom normatif ou message traduisible.
+//! Interprétation d'un champ de syntaxe : nom normatif ou message traduisible ; données de
+//! séquence et d'image tirées de la syntaxe.
+
+use crate::{Codec, PictureType};
 
 /// Identifiant Fluent et au plus deux paramètres entiers, dans l'ordre de `MsgDef::params`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +68,112 @@ impl ParamKind {
     }
 }
 
+/// Rapport `num:den` (rapport d'aspect, fréquence d'images).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ratio {
+    pub num: u32,
+    pub den: u32,
+}
+
+impl Ratio {
+    /// `num:den` réduit ; `None` si un terme est nul ou si le résultat dépasse `u32`.
+    #[must_use]
+    pub fn reduced(num: u64, den: u64) -> Option<Ratio> {
+        if num == 0 || den == 0 {
+            return None;
+        }
+        let (mut a, mut b) = (num, den);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Some(Ratio {
+            num: u32::try_from(num / a).ok()?,
+            den: u32::try_from(den / a).ok()?,
+        })
+    }
+}
+
+/// Balayage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scan {
+    Progressive,
+    Interlaced,
+    Unknown,
+}
+
+/// Format de chrominance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chroma {
+    Monochrome,
+    C420,
+    C422,
+    C444,
+}
+
+/// Données de séquence (DATA.SEQ.01), tirées des jeux de paramètres actifs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeqInfo {
+    pub codec: Codec,
+    pub profile: Interp,
+    /// `None` en MPEG-1.
+    pub level: Option<Interp>,
+    /// HEVC.
+    pub tier: Option<Interp>,
+    /// Rognage appliqué.
+    pub width: u32,
+    pub height: u32,
+    /// Taille codée (macroblocs ou échantillons de luminance), avant rognage.
+    pub coded_width: u32,
+    pub coded_height: u32,
+    /// Images par seconde.
+    pub frame_rate: Option<Ratio>,
+    pub scan: Scan,
+    pub sar: Option<Ratio>,
+    pub dar: Option<Ratio>,
+    pub chroma: Chroma,
+    pub bit_depth_luma: u8,
+    pub bit_depth_chroma: u8,
+    /// HEVC : taille d'un CTB en échantillons de luminance.
+    pub ctb_size: Option<u16>,
+}
+
+/// Structure d'une entrée d'index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PicStructure {
+    Frame,
+    TopField,
+    BottomField,
+    /// Entrée faite de deux champs (deux AU).
+    FieldPair,
+    /// Image H.264 à trames et champs adaptatifs par macrobloc.
+    Mbaff,
+}
+
+/// Données de l'image (DATA.PIC.01), tirées de la syntaxe de l'entrée d'index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PicInfo {
+    /// Type de la 1re tranche (P si inconnu ; HEVC : I pour une IRAP dont la tranche n'est pas
+    /// lue), comme l'index.
+    pub picture: PictureType,
+    /// H.264 et HEVC : type de NAL de la 1re tranche.
+    pub nal_unit_type: Option<u8>,
+    pub nal_unit_name: Option<&'static str>,
+    /// MPEG-2.
+    pub temporal_reference: Option<u16>,
+    pub structure: PicStructure,
+    pub scan: Scan,
+    /// Unités de tranche (H.264 : NAL 1 et 5 ; HEVC : segments de tranche ; MPEG-2 : tranches),
+    /// des deux champs d'une paire.
+    pub slices: u32,
+    /// HEVC ; 1 sans tiles.
+    pub tiles: Option<u32>,
+    /// Jeux de paramètres présents dans l'entrée, dans l'ordre de [`ParamKind::code`].
+    pub params: Vec<ParamKind>,
+    pub timecode: Option<Timecode>,
+    /// `active_format` (AFD) de la 1re donnée utilisateur « DTG1 » qui en porte un.
+    pub afd: Option<u8>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +192,14 @@ mod tests {
             assert_eq!(ParamKind::from_code(k.code()), Some(k));
         }
         assert_eq!(ParamKind::from_code(5), None);
+    }
+
+    #[test]
+    fn ratio_is_reduced() {
+        assert_eq!(Ratio::reduced(1920, 1080), Some(Ratio { num: 16, den: 9 }));
+        assert_eq!(Ratio::reduced(50, 1), Some(Ratio { num: 50, den: 1 }));
+        assert_eq!(Ratio::reduced(0, 1), None);
+        assert_eq!(Ratio::reduced(1, 0), None);
+        assert_eq!(Ratio::reduced(u64::MAX, 1), None);
     }
 }

@@ -21,7 +21,8 @@
 //!
 //! [`au_syntax`] reconstruit à la demande les arbres syntaxiques d'une image : jeux de
 //! paramètres en vigueur, relus comme à leur réception, et unités de l'image ([`SyntaxContext`],
-//! [`units`]).
+//! [`units`]) ; [`au_data`] en tire les données de l'image et de sa séquence, [`PocWalker`] le
+//! POC.
 //!
 //! [`detect_es`] reconnaît un flux élémentaire vidéo brut par son contenu (STRUCT.OPEN.03) ;
 //! [`rap_kind`] est la correspondance, partagée par les index TS et ES brut, entre la classe de
@@ -45,8 +46,8 @@ pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
 pub use syntax::{
-    ActiveParam, AuSyntax, AuUnit, MAX_DETAILED_UNITS, StoredParam, SyntaxContext, UnitRead,
-    au_syntax, units,
+    ActiveParam, AuData, AuSyntax, AuUnit, MAX_DETAILED_UNITS, PocWalker, StoredParam,
+    SyntaxContext, UnitRead, au_data, au_syntax, units,
 };
 
 /// Octets gardés au plus pour une SEI, un AUD, une unité MPEG-2 hors tranche et toute unité

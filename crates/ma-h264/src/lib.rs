@@ -16,8 +16,10 @@
 //! Un jeu de paramètres lu remplace toujours le précédent de même identifiant, même en erreur
 //! (spec §3.1) ; un identifiant hors plage n'est pas rangé.
 
+mod info;
 mod labels;
 mod nal;
+mod poc;
 mod pps;
 pub mod rules;
 mod sei;
@@ -31,7 +33,9 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::{MsgDef, PictureType, Timecode};
 
+pub use info::{nal_unit_name, seq_info};
 pub use labels::sar_of;
+pub use poc::{Poc, PocState};
 
 /// Conversion bornée à `u8::MAX` (valeurs déjà contrôlées, ou fautives et signalées).
 fn sat8<T: TryInto<u8>>(v: T) -> u8 {

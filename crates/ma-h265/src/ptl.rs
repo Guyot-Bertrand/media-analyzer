@@ -1,6 +1,6 @@
 //! `profile_tier_level` (§7.3.3) : profil général et profils et niveaux des sous-couches.
 
-use crate::{Ptl, labels, sat8};
+use crate::{Ptl, labels, sat8, sat16};
 use ma_bits::{BitError, Recorder, Syntax};
 
 /// Noms des éléments d'un profil : général (`general_*`) ou de sous-couche (`sub_layer_*`).
@@ -149,6 +149,7 @@ fn profile<R: Recorder>(
         s.interp(i);
     }
     out.profile_idc = idc;
+    out.constraint_flags = sat16(flags);
     let mut compat = 0u32;
     // Indices [ i ][ j ] sans allocation (idx : 0 ou 1 indice).
     let mut k = [0u32; 2];
