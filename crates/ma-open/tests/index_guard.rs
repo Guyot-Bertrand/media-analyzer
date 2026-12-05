@@ -19,7 +19,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 use ma_core::{Codec, FrameEntry, VecSink};
 use ma_io::FileSource;
@@ -35,7 +34,21 @@ const CHUNK: u32 = 64;
 const FIXTURE: &str = "tests/fixtures/index_c988648.tsv";
 
 /// Différences admises : (fichier, 1re entrée de la tranche, raison et clause de la norme).
-const EXCEPTIONS: &[(&str, u32, &str)] = &[];
+const EXCEPTIONS: &[(&str, u32, &str)] = &[
+    ("tr_pcr", 256, TR_PCR_SEGMENT),
+    ("tr_pcr", 320, TR_PCR_SEGMENT),
+    ("tr_pcr", 384, TR_PCR_SEGMENT),
+    ("tr_pcr", 448, TR_PCR_SEGMENT),
+];
+
+/// `tr_pcr` : le segment de PTS ouvert à l'entrée 300 par le `discontinuity_indicator` du PCR
+/// (ISO/IEC 13818-1 §2.4.3.5) est décalé (R20) d'une durée d'image après le dernier PTS publié.
+/// À c988648, cette durée était la médiane des écarts en ordre de décodage des AU lues à
+/// l'instant de la publication (7 200 avec une publication par bloc de 4 Mio, 10 800 publiée à
+/// la fin) ; elle est désormais celle des PTS du segment précédent triés, lus avant la
+/// discontinuité (3 600 à 25 images/s, quelle que soit la cadence) : `pts` des entrées 300 à 499
+/// baisse de 3 600 et égale le PTS du flux, comme ffprobe.
+const TR_PCR_SEGMENT: &str = "durée d'image d'un segment ouvert par discontinuité (R20)";
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,13 +170,8 @@ fn index_ts(path: &Path) -> FileIndex {
     let idx = TsIndex::new(format, ma_io::ReadAt::len(&src), store());
     let mut sink = VecSink::default();
     let cancel = AtomicBool::new(false);
-    // Publication à chaque bloc lu : le PTS de l'index (R20) d'un segment ouvert par une
-    // discontinuité suit la durée d'image médiane de ce qui est déjà publié ; publiée au fil de
-    // l'horloge (défaut : 100 ms), elle dépend du minutage (constaté sur `tr_pcr`).
-    let opts = IndexOptions {
-        publish_every: Duration::ZERO,
-        ..IndexOptions::default()
-    };
+    // Réglages par défaut (publication toutes les 100 ms) : l'index ne dépend pas du minutage.
+    let opts = IndexOptions::default();
     ma_ts::index(&src, start, &idx, &opts, &mut sink, &cancel).unwrap();
     let mut out = BTreeMap::new();
     for (pid, _) in idx.videos() {
