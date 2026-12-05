@@ -13,12 +13,16 @@
 //!
 //! Écarts admis avec l'indexation (F7) : les octets hors de toute entrée (AU écartées, unités
 //! après la dernière image) ne sont pas relus ; un PID qui revient garde ici un seul découpeur.
+//! Les jeux de paramètres rendus occupent la file d'attente comme à l'indexation (même borne de
+//! 4 096 événements et 4 Mio, donc mêmes fautes libérées d'avance), puis sont jetés.
 //!
 //! Avancement : l'analyse compte les octets du fichier (comme celle de l'indexation) ; avec `n`
 //! pistes, la piste `k` couvre `[k × len / n, (k + 1) × len / n)`, parcourue selon la position
 //! dans le fichier de la fin de chaque entrée. Fin : `Complete` (avancement = taille),
 //! `Cancelled` ([`SyntaxAnalysis::cancel`], `MediaFile::close`) ou `Failed` (lecture, base,
-//! indexation en échec).
+//! indexation en échec), dont la cause est gardée ([`SyntaxAnalysis::failure`]). Une annulation
+//! qui arrive quand le fil a déjà commencé à clore l'analyse `Complete` est sans effet : la base
+//! et [`SyntaxAnalysis::wait`] disent alors tous deux `Complete`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,9 +34,9 @@ use ma_es::{AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{BlockCache, FileSource, IoError, ReadAt};
 use ma_store::{RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink};
 use ma_tr101290::Launch;
-use ma_ts::{BytePos, EsMap, PacketFormat, SyntaxEvents, TsIndex, VideoIndex};
+use ma_ts::{BytePos, EsMap, MAX_AU_BYTES, PacketFormat, SyntaxEvents, TsIndex, VideoIndex};
 
-use crate::es_file::{ES_TRACK, EsIndex, read_full};
+use crate::es_file::{AU_TOO_LARGE, ES_TRACK, EsIndex, read_full};
 
 /// Octets poussés au plus par appel au découpeur (comme l'indexation d'un ES brut) : sa file
 /// d'événements est vidée après chaque `push`.
@@ -83,21 +87,90 @@ struct Entry {
     file_end: u64,
 }
 
+/// Cause de l'échec d'un contrôle (`RunStatus::Failed`, [`SyntaxAnalysis::failure`]).
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum CheckError {
+    /// L'indexation s'est terminée sans index complet (annulée, en échec).
+    #[error("indexation inachevée")]
+    Unindexed,
+    /// Entrée publiée introuvable dans l'index (invariant rompu).
+    #[error("entrée {decode_idx} de la piste {track} absente")]
+    MissingEntry { track: u16, decode_idx: u32 },
+    /// Lecture d'une entrée (fichier modifié, tronqué, entrée de plus de `MAX_AU_BYTES`…).
+    #[error(transparent)]
+    Io(IoError),
+    /// Base de travail (supprimée, écrivain arrêté…).
+    #[error(transparent)]
+    Store(StoreError),
+}
+
+impl CheckError {
+    /// Copie (les erreurs d'E/S et de base ne sont pas `Clone`), règle de
+    /// `IndexError::reissue` : genre et texte d'une erreur du système gardés, erreur SQLite
+    /// rendue en E/S.
+    #[must_use]
+    pub fn reissue(&self) -> CheckError {
+        match self {
+            CheckError::Unindexed => CheckError::Unindexed,
+            CheckError::MissingEntry { track, decode_idx } => CheckError::MissingEntry {
+                track: *track,
+                decode_idx: *decode_idx,
+            },
+            CheckError::Io(e) => CheckError::Io(match e {
+                IoError::Truncated {
+                    expected_len,
+                    actual_len,
+                } => IoError::Truncated {
+                    expected_len: *expected_len,
+                    actual_len: *actual_len,
+                },
+                IoError::Modified => IoError::Modified,
+                IoError::InvalidData(s) => IoError::InvalidData(s),
+                IoError::Os(e) => IoError::Os(std::io::Error::new(e.kind(), e.to_string())),
+            }),
+            CheckError::Store(e) => CheckError::Store(copy_store(e)),
+        }
+    }
+}
+
+/// Copie d'une erreur de base (voir `IndexError::reissue`, dont c'est la règle).
+fn copy_store(e: &StoreError) -> StoreError {
+    match e {
+        StoreError::Sqlite(e) => StoreError::Io(std::io::Error::other(e.to_string())),
+        StoreError::Io(e) => StoreError::Io(std::io::Error::new(e.kind(), e.to_string())),
+        StoreError::WriterStopped => StoreError::WriterStopped,
+        StoreError::WriterFailed(e) => StoreError::WriterFailed(Arc::clone(e)),
+        StoreError::FrameIndexOverflow => StoreError::FrameIndexOverflow,
+        StoreError::Discarded => StoreError::Discarded,
+        StoreError::UnsafeWorkDir(m) => StoreError::UnsafeWorkDir(m.clone()),
+        StoreError::BadRowLength { len, row_len } => StoreError::BadRowLength {
+            len: *len,
+            row_len: *row_len,
+        },
+        StoreError::SearchUnavailable => StoreError::SearchUnavailable,
+        StoreError::MissingFrameRow { track, idx } => StoreError::MissingFrameRow {
+            track: *track,
+            idx: *idx,
+        },
+    }
+}
+
 /// Arrêt du contrôle avant la fin.
 enum Stop {
     Cancelled,
-    Failed,
+    Failed(CheckError),
 }
 
 impl From<StoreError> for Stop {
-    fn from(_: StoreError) -> Stop {
-        Stop::Failed
+    fn from(e: StoreError) -> Stop {
+        Stop::Failed(CheckError::Store(e))
     }
 }
 
 impl From<IoError> for Stop {
-    fn from(_: IoError) -> Stop {
-        Stop::Failed
+    fn from(e: IoError) -> Stop {
+        Stop::Failed(CheckError::Io(e))
     }
 }
 
@@ -152,7 +225,7 @@ impl Target {
                 reader,
                 format,
             } => {
-                let au = index.au(track, i)?.ok_or(Stop::Failed)?;
+                let au = index.au(track, i)?.ok_or(missing(track, i))?;
                 let mut map = EsMap::default();
                 ma_ts::read_entry(&**reader, *format, track, &au, buf, &mut map)?;
                 let cause = au
@@ -167,9 +240,14 @@ impl Target {
                 })
             }
             Target::Es { index, io } => {
-                let au = index.au(i)?.ok_or(Stop::Failed)?;
+                let au = index.au(i)?.ok_or(missing(track, i))?;
+                // Même garde que `EsAuSource::read` : jamais plus de `MAX_AU_BYTES` en mémoire.
+                let size = usize::try_from(au.end.saturating_sub(au.start)).unwrap_or(usize::MAX);
+                if size > MAX_AU_BYTES {
+                    return Err(IoError::InvalidData(AU_TOO_LARGE).into());
+                }
                 buf.clear();
-                buf.resize(au.size as usize, 0);
+                buf.resize(size, 0);
                 read_full(io.source(), au.start, buf)?;
                 Ok(Entry {
                     located: Located::Es { start: au.start },
@@ -179,6 +257,10 @@ impl Target {
             }
         }
     }
+}
+
+fn missing(track: u16, decode_idx: u32) -> Stop {
+    Stop::Failed(CheckError::MissingEntry { track, decode_idx })
 }
 
 /// Entrée poussée au découpeur : ses octets `[start, end)` dans le flux poussé.
@@ -254,15 +336,22 @@ impl TrackCheck {
         }
     }
 
-    /// Événements du découpeur (fautes situées, jeux ignorés), puis rattachement des entrées
-    /// dont la dernière AU est rendue (comme l'ajout d'une entrée à l'indexation).
+    /// Événements du découpeur dans la file de l'indexation (fautes situées ; jeux mis en
+    /// attente comme à l'indexation, puis jetés), puis rattachement des entrées dont la
+    /// dernière AU est rendue (comme l'ajout d'une entrée à l'indexation).
     fn step(&mut self) {
         let mut ev = std::mem::take(&mut self.ev);
         self.framer.events(&mut ev);
         for e in ev.drain(..) {
-            if let EsEvent::Fault(f) = e {
-                let at = self.locate(f.es_offset + u64::from(f.stream_byte));
-                self.events.push_fault(f, at, self.attached);
+            match e {
+                EsEvent::Fault(f) => {
+                    let at = self.locate(f.es_offset + u64::from(f.stream_byte));
+                    self.events.push_fault(f, at, self.attached);
+                }
+                EsEvent::ParamSet(e) => {
+                    let offset = self.locate(e.es_offset).map_or(0, |p| p.offset);
+                    self.events.push_set(e, offset, self.attached);
+                }
             }
         }
         self.ev = ev;
@@ -302,27 +391,61 @@ impl TrackCheck {
     }
 }
 
-/// Contrôle lancé : son analyse, sa demande d'arrêt, son issue.
+/// Phase d'un contrôle lancé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    /// Le fil clôt l'analyse `Complete` : une annulation n'a plus d'effet.
+    Finishing,
+    Done(RunStatus),
+}
+
+/// Contrôle lancé : son analyse, sa demande d'arrêt, sa phase, la cause d'un échec.
 struct Job {
     run: RunId,
     cancel: AtomicBool,
-    status: Mutex<Option<RunStatus>>,
+    phase: Mutex<Phase>,
     done: Condvar,
+    failure: Mutex<Option<CheckError>>,
 }
 
 impl Job {
+    fn new(run: RunId) -> Job {
+        Job {
+            run,
+            cancel: AtomicBool::new(false),
+            phase: Mutex::new(Phase::Running),
+            done: Condvar::new(),
+            failure: Mutex::new(None),
+        }
+    }
+
+    /// Passe en `Finishing` si aucune annulation n'est demandée (décidé sous le verrou que
+    /// `SyntaxAnalysis::cancel` prend aussi) ; faux sinon.
+    fn begin_finishing(&self) -> bool {
+        let mut phase = lock(&self.phase);
+        if self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        *phase = Phase::Finishing;
+        true
+    }
+
     fn finish(&self, status: RunStatus) {
-        *lock(&self.status) = Some(status);
+        *lock(&self.phase) = Phase::Done(status);
         self.done.notify_all();
     }
 
     fn wait(&self, timeout: Duration) -> Option<RunStatus> {
-        let guard = lock(&self.status);
+        let guard = lock(&self.phase);
         let (guard, _) = self
             .done
-            .wait_timeout_while(guard, timeout, |s| s.is_none())
+            .wait_timeout_while(guard, timeout, |p| !matches!(p, Phase::Done(_)))
             .unwrap_or_else(PoisonError::into_inner);
-        *guard
+        match *guard {
+            Phase::Done(s) => Some(s),
+            _ => None,
+        }
     }
 }
 
@@ -402,12 +525,7 @@ impl SyntaxAnalysis {
         if let Some(old) = slot.take() {
             old.cancel.store(true, Ordering::SeqCst);
         }
-        let job = Arc::new(Job {
-            run,
-            cancel: AtomicBool::new(false),
-            status: Mutex::new(None),
-            done: Condvar::new(),
-        });
+        let job = Arc::new(Job::new(run));
         let (target, store, thread_job) = (
             self.target.clone(),
             Arc::clone(&self.store),
@@ -438,12 +556,22 @@ impl SyntaxAnalysis {
             return;
         };
         job.cancel.store(true, Ordering::SeqCst);
-        if lock(&job.status).is_none()
+        // Sous le verrou de phase : le fil ne peut pas commencer à clore `Complete` entre le
+        // constat et l'écriture (sinon la base dirait `Cancelled` et `wait` `Complete`).
+        let phase = lock(&job.phase);
+        if *phase == Phase::Running
             && self.store.current_run(RunKind::Syntax) == Some(job.run)
             && self.store.end_run(job.run, RunStatus::Cancelled).is_ok()
         {
             let _ = self.store.flush();
         }
+    }
+
+    /// Cause de l'échec du dernier contrôle lancé (`RunStatus::Failed`) ; `None` sinon.
+    #[must_use]
+    pub fn failure(&self) -> Option<CheckError> {
+        let job = lock(&self.job).clone()?;
+        lock(&job.failure).as_ref().map(CheckError::reissue)
     }
 
     /// Analyse de syntaxe courante validée (`None` : aucune, lancement `OnDemand` sans
@@ -482,6 +610,10 @@ impl SyntaxAnalysis {
 }
 
 impl Drop for SyntaxAnalysis {
+    /// Demande l'arrêt du contrôle en cours sans attendre son fil : il s'arrête à l'entrée
+    /// suivante (ou à la prochaine consultation de l'index) et clôt son analyse `Cancelled`. Il
+    /// garde jusque-là ses propres `Arc` (index, lecteur, base) : la base vit donc au plus
+    /// jusqu'à cet arrêt.
     fn drop(&mut self) {
         if let Some(job) = lock(&self.job).as_ref() {
             job.cancel.store(true, Ordering::SeqCst);
@@ -497,25 +629,24 @@ fn run_check(target: &Target, store: &Arc<Store>, job: &Job) -> RunStatus {
     let r = pass(target, store, job, &reporter, &mut sink);
     // Messages partiels gardés, quelle que soit l'issue.
     let flushed = sink.flush();
-    match r {
-        Ok(()) => {
-            if flushed
-                .and_then(|()| reporter.complete(target.len()))
-                .is_ok()
-            {
-                RunStatus::Complete
-            } else {
-                reporter.abort(RunStatus::Failed);
-                RunStatus::Failed
-            }
+    let r = r.and_then(|()| {
+        flushed?;
+        if !job.begin_finishing() {
+            return Err(Stop::Cancelled);
         }
-        Err(stop) => {
-            let status = match stop {
-                Stop::Cancelled => RunStatus::Cancelled,
-                Stop::Failed => RunStatus::Failed,
-            };
-            reporter.abort(status);
-            status
+        reporter.complete(target.len())?;
+        Ok(())
+    });
+    match r {
+        Ok(()) => RunStatus::Complete,
+        Err(Stop::Cancelled) => {
+            reporter.abort(RunStatus::Cancelled);
+            RunStatus::Cancelled
+        }
+        Err(Stop::Failed(e)) => {
+            *lock(&job.failure) = Some(e);
+            reporter.abort(RunStatus::Failed);
+            RunStatus::Failed
         }
     }
 }
@@ -532,7 +663,7 @@ fn pass(
         if job.cancel.load(Ordering::SeqCst) {
             Err(Stop::Cancelled)
         } else if store.is_discarded() {
-            Err(Stop::Failed)
+            Err(StoreError::Discarded.into())
         } else {
             Ok(())
         }
@@ -542,7 +673,7 @@ fn pass(
         match target.indexed() {
             Some(true) => break,
             Some(false) => std::thread::sleep(POLL),
-            None => return Err(Stop::Failed),
+            None => return Err(Stop::Failed(CheckError::Unindexed)),
         }
     }
     let len = target.len();
@@ -571,4 +702,118 @@ fn pass(
         check.drain(sink);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::es_file::EsFile;
+    use ma_ts::IndexError;
+
+    fn store() -> Arc<Store> {
+        Arc::new(ma_store::Workspace::temporary().unwrap())
+            .create_store(ma_store::StoreOptions::default())
+            .unwrap()
+    }
+
+    /// ES brut du corpus (plus d'un bloc de lecture de l'indexeur) en `IndexOnly`, et son
+    /// contrôle.
+    fn es_check() -> (EsFile, SyntaxAnalysis) {
+        let path = ma_testkit::corpus_file("es_h264");
+        let file = EsFile::start_with_syntax(
+            FileSource::open(&path).unwrap(),
+            Codec::H264,
+            store(),
+            SyntaxLevel::IndexOnly,
+        );
+        let sa = SyntaxAnalysis::es(
+            Launch::OnDemand,
+            Arc::clone(file.index()),
+            Arc::clone(file.io()),
+            Arc::clone(file.store()),
+        );
+        (file, sa)
+    }
+
+    #[test]
+    fn index_ended_without_complete_fails_the_check() {
+        let (mut file, sa) = es_check();
+        sa.check().unwrap();
+        // Annulée au 1er bloc : l'index ne sera jamais complet.
+        file.cancel();
+        assert!(matches!(file.join(), Err(IndexError::Cancelled)));
+        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Failed));
+        assert!(matches!(sa.failure(), Some(CheckError::Unindexed)));
+        let info = sa.info().unwrap().unwrap();
+        assert_eq!(info.status, RunStatus::Failed);
+    }
+
+    #[test]
+    fn discarded_store_fails_the_check() {
+        let (file, sa) = es_check();
+        sa.check().unwrap();
+        file.store().discard();
+        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Failed));
+        assert!(sa.failure().is_some());
+        // Plus de nouveau contrôle.
+        assert!(matches!(sa.check(), Err(StoreError::Discarded)));
+    }
+
+    #[test]
+    fn cancel_does_not_override_a_finishing_check() {
+        let (mut file, sa) = es_check();
+        file.join().unwrap();
+        let store = Arc::clone(file.store());
+        for (phase, expected) in [
+            (Phase::Finishing, RunStatus::Running),
+            (Phase::Running, RunStatus::Cancelled),
+        ] {
+            let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
+            let job = Arc::new(Job::new(run));
+            *lock(&job.phase) = phase;
+            *lock(&sa.job) = Some(Arc::clone(&job));
+            sa.cancel();
+            store.flush().unwrap();
+            let info = sa.info().unwrap().unwrap();
+            assert_eq!((info.run, info.status), (run, expected), "{phase:?}");
+            // Annulation demandée : le fil ne commence plus à clore `Complete`.
+            assert!(!job.begin_finishing());
+        }
+        *lock(&sa.job) = None;
+    }
+
+    #[test]
+    fn check_errors_are_reissued() {
+        let all = [
+            CheckError::Unindexed,
+            CheckError::MissingEntry {
+                track: 1,
+                decode_idx: 2,
+            },
+            CheckError::Io(IoError::Modified),
+            CheckError::Io(IoError::InvalidData("x")),
+            CheckError::Io(IoError::Truncated {
+                expected_len: 3,
+                actual_len: 2,
+            }),
+            CheckError::Io(IoError::Os(std::io::Error::other("os"))),
+            CheckError::Store(StoreError::Discarded),
+            CheckError::Store(StoreError::WriterStopped),
+            CheckError::Store(StoreError::FrameIndexOverflow),
+            CheckError::Store(StoreError::SearchUnavailable),
+            CheckError::Store(StoreError::Io(std::io::Error::other("io"))),
+            CheckError::Store(StoreError::BadRowLength { len: 1, row_len: 2 }),
+            CheckError::Store(StoreError::MissingFrameRow { track: 1, idx: 2 }),
+        ];
+        for e in &all {
+            assert_eq!(e.reissue().to_string(), e.to_string());
+        }
+        assert!(matches!(
+            missing(3, 4),
+            Stop::Failed(CheckError::MissingEntry {
+                track: 3,
+                decode_idx: 4
+            })
+        ));
+    }
 }

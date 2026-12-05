@@ -91,7 +91,7 @@ const MAX_RECOVERY_FRAMES: u32 = 256;
 const POLL: Duration = Duration::from_millis(1);
 const PANICKED: IoError = IoError::InvalidData("ma-index-panic");
 const OUT_OF_INDEX: &str = "au-out-of-index";
-const AU_TOO_LARGE: &str = "es-au-too-large";
+pub(crate) const AU_TOO_LARGE: &str = "es-au-too-large";
 /// Sous-famille des messages de l'index d'un ES brut.
 const SUB_FAMILY: &str = "index";
 /// Aucune troncature constatée.

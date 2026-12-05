@@ -1707,6 +1707,37 @@ fn check_reports_progress_to_the_end() {
         assert!(info.bytes_total > 0);
         assert_eq!(info.bytes_done, info.bytes_total, "{name}");
     }
+    // Avancement intermédiaire publié, jamais en recul.
+    let path = write_temp(&dir, "long.ts", &long_ts(20_000));
+    let media = open_launch(&path, Launch::OnDemand);
+    indexed(media.as_ref(), WAIT);
+    let sa = media.syntax_analysis().unwrap();
+    let run = sa.check().unwrap();
+    let mut seen = Vec::new();
+    let t0 = Instant::now();
+    loop {
+        // Analyse pas encore validée juste après `check` : `None`.
+        let info = sa.info().unwrap();
+        if let Some(info) = info.filter(|i| i.run == run) {
+            seen.push((info.bytes_done, info.bytes_total));
+            if info.status != RunStatus::Running {
+                assert_eq!(info.status, RunStatus::Complete);
+                break;
+            }
+        }
+        assert!(t0.elapsed() < WAIT, "contrôle trop long");
+    }
+    assert!(
+        seen.windows(2).all(|w| w[0].0 <= w[1].0),
+        "avancement en recul"
+    );
+    assert!(
+        seen.iter().any(|&(d, t)| d > 0 && d < t),
+        "aucun avancement intermédiaire : {:?}",
+        seen.iter()
+            .map(|s| s.0)
+            .collect::<std::collections::BTreeSet<_>>()
+    );
 }
 
 #[test]
@@ -1770,7 +1801,8 @@ fn close_cancels_the_check() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_temp(&dir, "long.ts", &long_ts(20_000));
     let media = open_launch(&path, Launch::OnDemand);
-    indexed(media.as_ref(), WAIT);
+    // Fermé aussitôt après le lancement, pendant l'indexation : le contrôle ne peut pas être
+    // allé au bout (il attend l'index de 20 000 images, puis les relit).
     let sa = media.syntax_analysis().unwrap();
     sa.check().unwrap();
     media.close();
@@ -1780,6 +1812,38 @@ fn close_cancels_the_check() {
     assert!(sa.check().is_err());
 }
 
+#[test]
+fn oversized_es_entry_fails_the_check_without_reading_it() {
+    // Tranche H.264 de 33 Mio (au-delà de `MAX_AU_BYTES`) entre deux autres : indexée, jamais
+    // lue en mémoire (même garde que `EsAuSource::read`).
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = avc::es(&[
+        avc::sps(77, 0, 20, 8, 0),
+        avc::pps(None),
+        avc::slice(true, 0, 0),
+    ]);
+    let mut big = avc::slice(false, 1, 0);
+    big.extend(std::iter::repeat_n(0xFF_u8, 33 << 20));
+    data.extend(avc::es(&[big, avc::slice(false, 2, 0)]));
+    let path = write_temp(&dir, "big.h264", &data);
+    let media = open_launch(&path, Launch::OnDemand);
+    let sa = media.syntax_analysis().unwrap();
+    sa.check().unwrap();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Failed));
+    assert!(
+        matches!(
+            sa.failure(),
+            Some(ma_open::CheckError::Io(ma_io::IoError::InvalidData(
+                "es-au-too-large"
+            )))
+        ),
+        "{:?}",
+        sa.failure()
+    );
+    assert_eq!(sa.info().unwrap().unwrap().status, RunStatus::Failed);
+}
+
+/// En `serial-timing` : l'index de 50 000 images doit être en cours au lancement du contrôle.
 #[test]
 fn check_waits_for_the_index() {
     let dir = tempfile::tempdir().unwrap();
