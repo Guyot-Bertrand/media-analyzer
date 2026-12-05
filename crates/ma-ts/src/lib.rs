@@ -29,7 +29,7 @@ mod tracks;
 
 pub use align::AlignError;
 pub use clock::ArrivalClock;
-pub use es_read::read_es;
+pub use es_read::{EsMap, read_entry, read_es};
 pub use file::TsFile;
 pub use index::{
     AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, PcrSample,

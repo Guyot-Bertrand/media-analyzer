@@ -13,15 +13,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ma_core::{Alignment, AuSource, Progress, PtsOrder};
+use ma_es::SyntaxLevel;
 use ma_es::detect_es;
 use ma_io::{FileSource, ReadAt, Source};
 use ma_store::Store;
-use ma_tr101290::{AnalysisOptions, TransportAnalysis};
+use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
 use ma_ts::{IndexError, TsFile, detect_format};
+
+use crate::check::SyntaxAnalysis;
 
 use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
 use crate::registry::{
-    AlignError, FormatKind, FormatReader, Input, MediaFile, OpenError, VideoTrack,
+    AlignError, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, Input, MediaFile, OpenError,
+    VideoTrack,
 };
 use crate::syntax::SyntaxAccess;
 
@@ -45,6 +49,14 @@ fn after_wait<T>(closed: &AtomicBool, r: Result<T, OpenError>) -> Result<T, Open
     }
 }
 
+/// Niveau de syntaxe de l'indexation pour le lancement `launch` du contrôle.
+fn syntax_level(launch: Launch) -> SyntaxLevel {
+    match launch {
+        Launch::WithIndex => SyntaxLevel::Full,
+        Launch::OnDemand => SyntaxLevel::IndexOnly,
+    }
+}
+
 /// Erreur d'indexation vue par l'ouverture (`Cancelled` : seule `close` annule).
 fn index_error(e: IndexError) -> OpenError {
     match e {
@@ -58,10 +70,21 @@ fn index_error(e: IndexError) -> OpenError {
 
 /// Lecteur des flux de transport MPEG-2 (paquets de 188, 192, 204 et 208 octets). L'ouverture
 /// prépare l'analyse de transport selon `analysis` (greffons lancés avec l'indexation ou à la
-/// demande) ; `Default` : `AnalysisOptions::default()`.
-#[derive(Debug, Clone, Default)]
+/// demande) et le contrôle de syntaxe vidéo selon `syntax` ; `Default` :
+/// `AnalysisOptions::default()`, [`DEFAULT_SYNTAX_LAUNCH`].
+#[derive(Debug, Clone)]
 pub struct TsReader {
     pub analysis: AnalysisOptions,
+    pub syntax: Launch,
+}
+
+impl Default for TsReader {
+    fn default() -> TsReader {
+        TsReader {
+            analysis: AnalysisOptions::default(),
+            syntax: DEFAULT_SYNTAX_LAUNCH,
+        }
+    }
 }
 
 impl FormatReader for TsReader {
@@ -95,12 +118,26 @@ impl FormatReader for TsReader {
             file.len(),
             self.analysis.clone(),
         )?;
-        let file = TsFile::start_observed(file, format, start, store, observers);
+        let file = TsFile::start_with_syntax(
+            file,
+            format,
+            start,
+            store,
+            observers,
+            syntax_level(self.syntax),
+        );
         transport.attach(Arc::clone(file.index()), file.reader());
+        let syntax = Arc::new(SyntaxAnalysis::ts(
+            self.syntax,
+            Arc::clone(file.index()),
+            file.reader(),
+            Arc::clone(file.index().store()),
+        ));
         Ok(Box::new(TsMedia {
             file,
             kind,
             transport,
+            syntax,
             closed: AtomicBool::new(false),
         }))
     }
@@ -111,6 +148,7 @@ struct TsMedia {
     file: TsFile,
     kind: FormatKind,
     transport: Arc<TransportAnalysis>,
+    syntax: Arc<SyntaxAnalysis>,
     closed: AtomicBool,
 }
 
@@ -175,11 +213,13 @@ impl MediaFile for TsMedia {
         self.file.index().store()
     }
 
-    /// Annule l'indexation et supprime la base, puis arrête l'analyse de transport (ses fils
-    /// s'arrêtent au bloc suivant ; base supprimée, rien n'est plus écrit).
+    /// Annule l'indexation et le contrôle de syntaxe, supprime la base, puis arrête l'analyse
+    /// de transport (ses fils s'arrêtent au bloc suivant ; base supprimée, rien n'est plus
+    /// écrit).
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.file.cancel();
+        self.syntax.cancel();
         self.store().discard();
         self.transport.cancel();
     }
@@ -192,6 +232,10 @@ impl MediaFile for TsMedia {
         let source = self.file.source(u16::try_from(video).ok()?)?;
         Some(Arc::new(SyntaxAccess::ts(source, Arc::clone(self.store()))))
     }
+
+    fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
+        Some(Arc::clone(&self.syntax))
+    }
 }
 
 // ------------------------------------------------------------------ ES bruts
@@ -199,9 +243,20 @@ impl MediaFile for TsMedia {
 /// Lecteur des flux élémentaires vidéo bruts (H.264, HEVC, MPEG-2, STRUCT.OPEN.03). Une tête
 /// qui est celle d'un TS n'en est jamais un, même si ce lecteur est essayé avant [`TsReader`] :
 /// la règle de synchronisation TS (`ma_ts::detect_format`, seule du moteur, sur toute la tête)
-/// est appliquée avant `ma_es::detect_es`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct EsReader;
+/// est appliquée avant `ma_es::detect_es`. Le contrôle de syntaxe vidéo est lancé selon
+/// `syntax` ; `Default` : [`DEFAULT_SYNTAX_LAUNCH`].
+#[derive(Debug, Clone, Copy)]
+pub struct EsReader {
+    pub syntax: Launch,
+}
+
+impl Default for EsReader {
+    fn default() -> EsReader {
+        EsReader {
+            syntax: DEFAULT_SYNTAX_LAUNCH,
+        }
+    }
+}
 
 impl FormatReader for EsReader {
     fn name(&self) -> &'static str {
@@ -225,17 +280,32 @@ impl FormatReader for EsReader {
             return Err(OpenError::Unrecognized);
         };
         let file = local_file(input.source)?;
-        Ok(Box::new(EsMedia {
-            file: EsFile::start(file, codec, store),
-            closed: AtomicBool::new(false),
-        }))
+        let file = EsFile::start_with_syntax(file, codec, store, syntax_level(self.syntax));
+        Ok(Box::new(EsMedia::new(file, self.syntax)))
     }
 }
 
 /// ES brut ouvert : une piste vidéo, [`ES_TRACK`], sans programme ni autre piste.
 struct EsMedia {
     file: EsFile,
+    syntax: Arc<SyntaxAnalysis>,
     closed: AtomicBool,
+}
+
+impl EsMedia {
+    fn new(file: EsFile, launch: Launch) -> EsMedia {
+        let syntax = Arc::new(SyntaxAnalysis::es(
+            launch,
+            Arc::clone(file.index()),
+            Arc::clone(file.io()),
+            Arc::clone(file.store()),
+        ));
+        EsMedia {
+            file,
+            syntax,
+            closed: AtomicBool::new(false),
+        }
+    }
 }
 
 impl MediaFile for EsMedia {
@@ -301,11 +371,16 @@ impl MediaFile for EsMedia {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.file.cancel();
+        self.syntax.cancel();
         self.file.store().discard();
     }
 
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
         (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.syntax()))
+    }
+
+    fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
+        Some(Arc::clone(&self.syntax))
     }
 }
 
@@ -386,14 +461,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vide.h264");
         std::fs::write(&path, [0xFFu8; 4096]).unwrap();
-        let media = EsMedia {
-            file: EsFile::start(
+        let media = EsMedia::new(
+            EsFile::start(
                 ma_io::FileSource::open(&path).unwrap(),
                 Codec::H264,
                 ws.create_store(ma_store::StoreOptions::default()).unwrap(),
             ),
-            closed: AtomicBool::new(false),
-        };
+            Launch::WithIndex,
+        );
         assert!(matches!(media.wait_first_frame(), Err(OpenError::NoVideo)));
         assert!(matches!(
             media.alignment(u32::from(ES_TRACK), 0),
@@ -432,7 +507,7 @@ mod tests {
     #[test]
     fn close_stops_a_running_reanalysis() {
         use ma_store::RunKind;
-        use ma_tr101290::{Launch, TrConfig};
+        use ma_tr101290::TrConfig;
         use std::time::{Duration, Instant};
 
         let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
@@ -455,10 +530,17 @@ mod tests {
             reads: std::sync::atomic::AtomicU64::new(0),
         });
         transport.attach(Arc::clone(ts.index()), Arc::clone(&slow) as Arc<dyn ReadAt>);
+        let syntax = Arc::new(SyntaxAnalysis::ts(
+            Launch::OnDemand,
+            Arc::clone(ts.index()),
+            ts.reader(),
+            Arc::clone(ts.index().store()),
+        ));
         let media = TsMedia {
             file: ts,
             kind: FormatKind::Ts { format, start },
             transport: Arc::clone(&transport),
+            syntax,
             closed: AtomicBool::new(false),
         };
         transport
@@ -502,7 +584,7 @@ mod tests {
             Err(OpenError::Unrecognized)
         ));
         assert!(matches!(
-            EsReader.open(input(), FormatKind::Other("x"), store()),
+            EsReader::default().open(input(), FormatKind::Other("x"), store()),
             Err(OpenError::Unrecognized)
         ));
     }

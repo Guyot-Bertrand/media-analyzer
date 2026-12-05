@@ -1,14 +1,20 @@
-//! Relecture d'une plage d'ES par rejeu des paquets.
+//! Relecture d'une plage d'ES par rejeu des paquets ([`read_es`]) ; relecture d'une entrée de
+//! l'index avec sa carte ([`read_entry`], [`EsMap`] : paquet de chaque octet, perte qui
+//! l'endommage), pour que le contrôle de syntaxe à la demande situe ses messages comme
+//! l'indexation.
 
 use ma_core::{Message, MessageSink};
 use ma_io::{IoError, ReadAt};
 
+use crate::index::AuInfo;
 use crate::packet::PacketFormat;
 use crate::pes::{EsChunk, EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::PacketScanner;
+use crate::syntax::BytePos;
 
 /// Paquets **du PID** examinés au plus après le paquet de fin pour terminer un en-tête PES en
-/// cours (un en-tête compte 3 paquets au plus).
+/// cours (un en-tête compte 3 paquets au plus), ou pour trouver la perte qui suit la fin d'une
+/// entrée ([`read_entry`]).
 const HEADER_TAIL_PACKETS: usize = 8;
 /// Octets lus au plus pour cette recherche, tous PID confondus.
 const HEADER_TAIL_BYTES: u64 = 4 << 20;
@@ -22,6 +28,42 @@ impl MessageSink for Discard {
     fn push(&mut self, _: Message) {}
 }
 
+/// Carte d'une entrée relue par [`read_entry`] : paquet qui porte chaque octet de l'entrée (offset
+/// de son octet 0x47 et numéro dans le fichier, comme `ChunkRec::carrier` de l'indexation), et
+/// paquet de la perte qui l'endommage (cause `Cause::loss` de l'indexation).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EsMap {
+    /// (octet de l'entrée, paquet qui le porte et porte les suivants jusqu'au prochain).
+    carriers: Vec<(u64, BytePos)>,
+    len: u64,
+    loss: Option<u64>,
+}
+
+impl EsMap {
+    /// Paquet qui porte l'octet `rel` de l'entrée ; `None` hors de l'entrée.
+    #[must_use]
+    pub fn pos(&self, rel: u64) -> Option<BytePos> {
+        if rel >= self.len {
+            return None;
+        }
+        let i = self.carriers.partition_point(|c| c.0 <= rel);
+        i.checked_sub(1).map(|i| self.carriers[i].1)
+    }
+
+    /// Numéro du 1er paquet reçu sur le PID après la 1re perte située après le 1er octet de
+    /// l'entrée et au plus à sa fin (règle de l'indexation) ; `None` sans perte.
+    #[must_use]
+    pub fn loss_packet(&self) -> Option<u64> {
+        self.loss
+    }
+
+    fn clear(&mut self) {
+        self.carriers.clear();
+        self.len = 0;
+        self.loss = None;
+    }
+}
+
 /// État d'une relecture : octets collectés et bornes.
 struct Replay<'b> {
     start: EsPos,
@@ -29,24 +71,77 @@ struct Replay<'b> {
     buf: &'b mut Vec<u8>,
     asm: Option<PesAssembler>,
     done: bool,
+    /// Carte à remplir ([`read_entry`]).
+    map: Option<&'b mut EsMap>,
+    /// Numéro dans le fichier du 1er créneau du balayage en cours.
+    base: u64,
+    /// Numéro (dans le balayage en cours) du dernier paquet lu.
+    last: Option<u64>,
+    /// La fin de l'entrée a été atteinte au dernier octet d'un chunk : la perte qui précède le
+    /// chunk suivant la touche encore (`g <= fin`), à chercher au-delà.
+    look_past_end: bool,
+    /// Recherche de cette perte en cours.
+    tail: bool,
 }
 
-impl Replay<'_> {
-    /// Retient la part de `chunk` comprise dans `[start, end)`.
-    fn take(&mut self, chunk: &EsChunk<'_>) -> Result<(), IoError> {
+impl<'b> Replay<'b> {
+    fn new(start: EsPos, end: EsPos, buf: &'b mut Vec<u8>, map: Option<&'b mut EsMap>) -> Self {
+        Replay {
+            start,
+            end,
+            buf,
+            asm: None,
+            done: false,
+            map,
+            base: 0,
+            last: None,
+            look_past_end: false,
+            tail: false,
+        }
+    }
+
+    /// Perte devant `chunk` (paquet `index` du balayage) : la 1re retenue dans la carte.
+    fn note_loss(&mut self, chunk: &EsChunk<'_>, index: u64) {
+        let base = self.base;
+        if let Some(m) = self.map.as_deref_mut()
+            && chunk.gap_before
+            && m.loss.is_none()
+        {
+            m.loss = Some(base + chunk.loss_packet.unwrap_or(index));
+        }
+    }
+
+    /// Retient la part de `chunk` comprise dans `[start, end)` ; `carrier` : offset et numéro
+    /// (dans le balayage) du paquet qui l'a rendu.
+    fn take(&mut self, chunk: &EsChunk<'_>, carrier: (u64, u64)) -> Result<(), IoError> {
+        if self.tail {
+            // Au-delà de la fin : seule une perte qui précède le 1er octet suivant compte.
+            self.note_loss(chunk, carrier.1);
+            if chunk.gap_before || !chunk.data.is_empty() {
+                self.tail = false;
+                self.done = true;
+            }
+            return Ok(());
+        }
         let (anchor, from) = (chunk.pos.packet_offset, usize::from(chunk.pos.skip));
         if anchor > self.end.packet_offset {
             self.done = true;
             return Ok(());
+        }
+        if !self.buf.is_empty() {
+            self.note_loss(chunk, carrier.1);
         }
         let lo = if anchor == self.start.packet_offset {
             usize::from(self.start.skip).saturating_sub(from)
         } else {
             0
         };
+        let mut whole = false;
         let hi = if anchor == self.end.packet_offset {
             self.done = true;
-            usize::from(self.end.skip).saturating_sub(from)
+            let hi = usize::from(self.end.skip).saturating_sub(from);
+            whole = hi >= chunk.data.len();
+            hi
         } else {
             usize::MAX
         };
@@ -55,12 +150,33 @@ impl Replay<'_> {
             if self.buf.len() + (hi - lo) > MAX_AU_BYTES {
                 return Err(TOO_LARGE);
             }
+            let base = self.base;
+            if let Some(m) = self.map.as_deref_mut() {
+                m.carriers.push((
+                    self.buf.len() as u64,
+                    BytePos {
+                        offset: carrier.0,
+                        packet: Some(base + carrier.1),
+                    },
+                ));
+                m.len = (self.buf.len() + hi - lo) as u64;
+            }
             self.buf.extend_from_slice(&chunk.data[lo..hi]);
+        }
+        if self.done
+            && whole
+            && self.look_past_end
+            && self.map.as_ref().is_some_and(|m| m.loss.is_none())
+        {
+            self.done = false;
+            self.tail = true;
         }
         Ok(())
     }
 
     /// Rejoue les paquets de `[from, limit)` ; s'arrête dès que la fin de la plage est atteinte.
+    /// Au-delà de `pid_budget` paquets du PID : fin de la recherche d'une perte, sinon en-tête
+    /// non terminé (erreur).
     fn run(
         &mut self,
         src: &dyn ReadAt,
@@ -76,11 +192,17 @@ impl Replay<'_> {
             let Some(p) = scanner.next(&mut sink)? else {
                 break;
             };
+            self.last = Some(p.index);
             if p.packet.header.pid != pid {
                 continue;
             }
             seen += 1;
             if pid_budget.is_some_and(|b| seen > b) {
+                if self.tail {
+                    self.tail = false;
+                    self.done = true;
+                    return Ok(());
+                }
                 return Err(HEADER_UNFINISHED);
             }
             // Le premier paquet du PID décide de l'état initial : début de PES, ou ES en cours
@@ -93,7 +215,38 @@ impl Replay<'_> {
                 }
             });
             if let Some(chunk) = asm.push(&p, &mut sink) {
-                self.take(&chunk)?;
+                self.take(&chunk, (p.offset, p.index))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Rejoue `[start, end)` : paquets jusqu'à celui de fin (exclu à `skip == 0`, lu en entier
+    /// sinon), puis, s'il le faut, les paquets du PID qui suivent (en-tête PES de la borne
+    /// `end` en cours, ou perte qui suit la fin d'une entrée).
+    fn replay(&mut self, src: &dyn ReadAt, format: PacketFormat, pid: u16) -> Result<(), IoError> {
+        let (start, end) = (self.start, self.end);
+        let packet_end = end.packet_offset
+            + if end.skip == 0 {
+                0
+            } else {
+                format.tail() as u64
+            };
+        self.run(src, format, pid, (start.packet_offset, packet_end), None)?;
+        let pending = self.asm.as_ref().is_some_and(PesAssembler::in_header);
+        if !self.done && (self.tail || (end.skip > 0 && pending)) {
+            let next = end.packet_offset + format.size() as u64;
+            // Numérotation continue : le 1er créneau suivant suit le dernier paquet lu.
+            self.base += self.last.map_or_else(
+                || (next - start.packet_offset) / format.size() as u64,
+                |l| l + 1,
+            );
+            let limit = next + HEADER_TAIL_BYTES;
+            self.run(src, format, pid, (next, limit), Some(HEADER_TAIL_PACKETS))?;
+            if !self.done && !self.tail {
+                // Jamais une plage silencieusement courte : l'assemblage en direct aurait des
+                // octets.
+                return Err(HEADER_UNFINISHED);
             }
         }
         Ok(())
@@ -124,32 +277,34 @@ pub fn read_es(
     if start >= end {
         return Ok(());
     }
-    let mut replay = Replay {
-        start,
-        end,
-        buf,
-        asm: None,
-        done: false,
-    };
-    // Le paquet de fin est exclu à `skip == 0`, lu en entier sinon.
-    let packet_end = end.packet_offset
-        + if end.skip == 0 {
-            0
-        } else {
-            format.tail() as u64
-        };
-    replay.run(src, format, pid, (start.packet_offset, packet_end), None)?;
-    let pending = replay.asm.as_ref().is_some_and(PesAssembler::in_header);
-    if !replay.done && end.skip > 0 && pending {
-        let next = end.packet_offset + format.size() as u64;
-        let limit = next + HEADER_TAIL_BYTES;
-        replay.run(src, format, pid, (next, limit), Some(HEADER_TAIL_PACKETS))?;
-        if !replay.done {
-            // Jamais une plage silencieusement courte : l'assemblage en direct aurait des octets.
-            return Err(HEADER_UNFINISHED);
-        }
+    Replay::new(start, end, buf, None).replay(src, format, pid)
+}
+
+/// Relit l'entrée `au` du PID `pid` dans `buf` (comme [`read_es`]) et remplit sa carte `map` :
+/// paquet de chaque octet (numéros comptés depuis `au.packet_index`) et, pour une entrée
+/// endommagée, 1er paquet reçu après la perte. Une perte qui suit le dernier octet de l'entrée
+/// la touche aussi (règle de l'indexation) : elle est cherchée dans les paquets du PID qui
+/// suivent (8 au plus).
+///
+/// # Errors
+/// Celles de [`read_es`].
+pub fn read_entry(
+    src: &dyn ReadAt,
+    format: PacketFormat,
+    pid: u16,
+    au: &AuInfo,
+    buf: &mut Vec<u8>,
+    map: &mut EsMap,
+) -> Result<(), IoError> {
+    buf.clear();
+    map.clear();
+    if au.start >= au.end {
+        return Ok(());
     }
-    Ok(())
+    let mut r = Replay::new(au.start, au.end, buf, Some(map));
+    r.base = au.packet_index;
+    r.look_past_end = au.damaged;
+    r.replay(src, format, pid)
 }
 
 #[cfg(test)]
@@ -266,6 +421,123 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Octets d'ES de l'assemblage en direct : paquet qui porte chacun (offset, numéro), et
+    /// trous (rang dans l'ES, 1er paquet reçu après).
+    #[allow(clippy::type_complexity)]
+    fn live_carriers(data: &[u8]) -> (Vec<(EsPos, (u64, u64))>, Vec<(usize, u64)>) {
+        let src = MemSource::new(data.to_vec());
+        let mut sc = PacketScanner::new(&src, PacketFormat::Ts188, 0, None);
+        let mut asm = PesAssembler::new(PID);
+        let mut sink = VecSink::default();
+        let (mut bytes, mut gaps) = (Vec::new(), Vec::new());
+        while let Some(p) = sc.next(&mut sink).unwrap() {
+            if let Some(c) = asm.push(&p, &mut sink) {
+                if c.gap_before && gaps.last().map(|g: &(usize, u64)| g.0) != Some(bytes.len()) {
+                    gaps.push((bytes.len(), c.loss_packet.unwrap()));
+                }
+                for n in 0..c.data.len() {
+                    let pos = EsPos {
+                        packet_offset: c.pos.packet_offset,
+                        skip: c.pos.skip + n as u16,
+                    };
+                    bytes.push((pos, (p.offset, p.index)));
+                }
+            }
+        }
+        (bytes, gaps)
+    }
+
+    #[test]
+    fn read_entry_maps_every_byte_and_the_loss() {
+        let ts = stream();
+        let (bytes, gaps) = live_carriers(&ts);
+        assert!(!gaps.is_empty());
+        let index_of = |offset: u64| {
+            bytes
+                .iter()
+                .find(|b| b.1.0 == offset)
+                .map_or(offset / 188, |b| b.1.1)
+        };
+        let src = MemSource::new(ts);
+        let (mut buf, mut map) = (Vec::new(), EsMap::default());
+        let n = bytes.len();
+        // Plages [s, e) : fin sur le dernier octet d'un paquet (une perte qui suit la touche).
+        let ends: Vec<usize> = (1..n)
+            .filter(|&e| bytes[e].1 != bytes[e - 1].1)
+            .chain([n])
+            .collect();
+        let (mut inside, mut at_end) = (0, 0);
+        for s in (0..n).step_by(97) {
+            for &e in ends.iter().filter(|&&e| e > s).step_by(3) {
+                let last = bytes[e - 1].0;
+                let gap = gaps.iter().find(|g| g.0 > s && g.0 <= e);
+                match gap {
+                    Some(g) if g.0 == e => at_end += 1,
+                    Some(_) => inside += 1,
+                    None => {}
+                }
+                let loss = gap.map(|g| g.1);
+                let au = AuInfo {
+                    start: bytes[s].0,
+                    end: EsPos {
+                        packet_offset: last.packet_offset,
+                        skip: last.skip + 1,
+                    },
+                    size: 0,
+                    pts: 0,
+                    pts_raw: 0,
+                    dts: None,
+                    pts_estimated: false,
+                    damaged: loss.is_some(),
+                    params: ma_es::ParamSet::default(),
+                    pes_packet: 0,
+                    packet_index: index_of(bytes[s].0.packet_offset),
+                    nal_type: 0,
+                    fields: 1,
+                    captions: false,
+                };
+                read_entry(&src, PacketFormat::Ts188, PID, &au, &mut buf, &mut map).unwrap();
+                assert_eq!(buf.len(), e - s, "{s}..{e}");
+                for (rel, b) in bytes[s..e].iter().enumerate() {
+                    let at = map.pos(rel as u64).unwrap();
+                    assert_eq!(
+                        (at.offset, at.packet),
+                        (b.1.0, Some(b.1.1)),
+                        "{s}..{e} {rel}"
+                    );
+                }
+                assert_eq!(map.pos((e - s) as u64), None);
+                assert_eq!(map.loss_packet(), loss, "{s}..{e}");
+            }
+        }
+        assert!(inside > 0 && at_end > 0, "{inside} {at_end}");
+        // Entrée vide : carte vide.
+        let au = AuInfo {
+            end: EsPos {
+                packet_offset: 0,
+                skip: 0,
+            },
+            ..AuInfo {
+                start: bytes[0].0,
+                end: bytes[0].0,
+                size: 0,
+                pts: 0,
+                pts_raw: 0,
+                dts: None,
+                pts_estimated: false,
+                damaged: true,
+                params: ma_es::ParamSet::default(),
+                pes_packet: 0,
+                packet_index: 0,
+                nal_type: 0,
+                fields: 1,
+                captions: false,
+            }
+        };
+        read_entry(&src, PacketFormat::Ts188, PID, &au, &mut buf, &mut map).unwrap();
+        assert!(buf.is_empty() && map.pos(0).is_none() && map.loss_packet().is_none());
     }
 
     #[test]

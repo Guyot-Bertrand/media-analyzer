@@ -289,6 +289,7 @@ fn late_reader() -> TsReader {
             bitrate: Launch::OnDemand,
             ..AnalysisOptions::default()
         },
+        ..TsReader::default()
     }
 }
 
@@ -408,6 +409,7 @@ fn abandoned_open_with_index_analyses_returns_no_media() {
             bitrate: Launch::WithIndex,
             ..AnalysisOptions::default()
         },
+        ..TsReader::default()
     };
     let (reg, h) = stalling_with(Stall::Open, with_index);
     let op = Opener::new(

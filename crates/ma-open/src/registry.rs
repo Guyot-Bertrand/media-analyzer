@@ -16,15 +16,40 @@ use std::sync::Arc;
 use ma_core::{Alignment, AuSource, Codec, Progress};
 use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, Source, read_head};
 use ma_store::{Store, StoreError, StoreOptions, Workspace};
-use ma_tr101290::{AnalysisOptions, TransportAnalysis};
+use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
 use ma_ts::PacketFormat;
 
+use crate::check::SyntaxAnalysis;
 use crate::messages::{
     OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND,
     OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
 use crate::readers::{EsReader, TsReader};
 use crate::syntax::SyntaxAccess;
+
+/// Lancement par défaut du contrôle de syntaxe vidéo : avec l'indexation. Fixé par la mesure de
+/// la Tâche 17 (règle des 10 %).
+pub const DEFAULT_SYNTAX_LAUNCH: Launch = Launch::WithIndex;
+
+/// Réglages d'ouverture des lecteurs du MVP : analyse de transport (TS) et lancement du contrôle
+/// de syntaxe vidéo (`WithIndex` : indexation en `SyntaxLevel::Full`, messages dans l'analyse
+/// `Syntax` ouverte au lancement ; `OnDemand` : indexation en `IndexOnly`, aucun message de
+/// syntaxe avant [`SyntaxAnalysis::check`]).
+#[derive(Debug, Clone)]
+pub struct OpenOptions {
+    pub analysis: AnalysisOptions,
+    pub syntax: Launch,
+}
+
+impl Default for OpenOptions {
+    /// `AnalysisOptions::default()`, [`DEFAULT_SYNTAX_LAUNCH`].
+    fn default() -> OpenOptions {
+        OpenOptions {
+            analysis: AnalysisOptions::default(),
+            syntax: DEFAULT_SYNTAX_LAUNCH,
+        }
+    }
+}
 
 /// Désignation d'une ressource à ouvrir. M8 : URL, segments de playlist.
 #[non_exhaustive]
@@ -277,6 +302,11 @@ pub trait MediaFile: Send + Sync {
         let _ = video;
         None
     }
+    /// Contrôle de syntaxe vidéo du média (toutes ses pistes vidéo) ; `None` pour un format qui
+    /// ne le fait pas.
+    fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
+        None
+    }
 }
 
 /// Lecteur d'un format.
@@ -316,11 +346,17 @@ impl Registry {
     /// [`Registry::with`]).
     #[must_use]
     pub fn mvp_readers() -> Vec<Box<dyn FormatReader>> {
-        Self::mvp_readers_with(AnalysisOptions::default())
+        Self::mvp_readers_with(OpenOptions::default())
     }
 
-    fn mvp_readers_with(analysis: AnalysisOptions) -> Vec<Box<dyn FormatReader>> {
-        vec![Box::new(TsReader { analysis }), Box::new(EsReader)]
+    fn mvp_readers_with(o: OpenOptions) -> Vec<Box<dyn FormatReader>> {
+        vec![
+            Box::new(TsReader {
+                analysis: o.analysis,
+                syntax: o.syntax,
+            }),
+            Box::new(EsReader { syntax: o.syntax }),
+        ]
     }
 
     /// Registre du MVP : TS, puis ES bruts ; `mvp_with(AnalysisOptions::default())`.
@@ -329,10 +365,20 @@ impl Registry {
         Registry::mvp_with(AnalysisOptions::default())
     }
 
-    /// Registre du MVP dont le lecteur TS lance l'analyse de transport selon `analysis`.
+    /// Registre du MVP dont le lecteur TS lance l'analyse de transport selon `analysis` ;
+    /// `mvp_opts(OpenOptions { analysis, ..OpenOptions::default() })`.
     #[must_use]
     pub fn mvp_with(analysis: AnalysisOptions) -> Registry {
-        Registry::with(Self::mvp_readers_with(analysis))
+        Registry::mvp_opts(OpenOptions {
+            analysis,
+            ..OpenOptions::default()
+        })
+    }
+
+    /// Registre du MVP ouvert selon `o` (analyse de transport, lancement de la syntaxe).
+    #[must_use]
+    pub fn mvp_opts(o: OpenOptions) -> Registry {
+        Registry::with(Self::mvp_readers_with(o))
     }
 
     #[must_use]
