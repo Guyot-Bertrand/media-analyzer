@@ -18,7 +18,8 @@
 use ma_bits::{End, Fast, Faults, Rbsp, Recorder, TreeRecorder, UnitTree, rbsp_into};
 use ma_core::{Codec, ParamKind};
 
-use crate::{MAX_PARAM_SET_BYTES, startcode};
+use crate::startcode::unit_type;
+use crate::{MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, startcode};
 
 /// Contexte de lecture d'une norme.
 enum Ctx {
@@ -173,7 +174,10 @@ impl SyntaxContext {
             Ctx::H264(c) => {
                 if let Some(pps) = a.pps.and_then(|id| c.pps(id)) {
                     a.sps = Some(pps.sps_id);
-                    a.found = c.sps(pps.sps_id).is_some();
+                    if let Some(sps) = c.sps(pps.sps_id) {
+                        a.found = true;
+                        a.usable = sps.core_ok && pps.core_ok;
+                    }
                 }
             }
             Ctx::Hevc(c) => {
@@ -182,6 +186,8 @@ impl SyntaxContext {
                     if let Some(sps) = c.sps(pps.sps_id) {
                         a.vps = Some(sps.vps_id);
                         a.found = true;
+                        let sized = sps.pic_size_in_ctbs().is_some_and(|(w, h)| w > 0 && h > 0);
+                        a.usable = sps.core_ok && sized && pps.core_ok;
                     }
                 }
             }
@@ -208,6 +214,9 @@ struct Activated {
     pps: Option<u8>,
     /// Le PPS et son SPS sont reçus.
     found: bool,
+    /// Reçus et `core_ok` (HEVC : taille d'image en CTB connue) : l'en-tête de tranche se lit
+    /// en entier.
+    usable: bool,
 }
 
 /// Unités de `data` : (offset du 1er octet après le code de début, octets sans les zéros de fin).
@@ -254,21 +263,31 @@ pub struct AuUnit {
     pub tree: UnitTree,
 }
 
+/// Unités d'une image détaillées au plus ([`au_syntax`]) : la mémoire d'un appel reste bornée
+/// quelle que soit l'AU (une AU de 32 Mio faite d'unités de 4 octets en compte 8 millions).
+/// Bien au-delà des cas réels : une tranche par macrobloc d'une image 1080 en compte 8 160.
+pub const MAX_DETAILED_UNITS: usize = 8192;
+
 /// Syntaxe d'une image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuSyntax {
     /// HEVC : VPS, SPS, PPS ; H.264 : SPS, PPS ; MPEG-2 : séquence, GOP. Dans cet ordre ; un
     /// jeu sans ligne est absent.
     pub active: Vec<ActiveParam>,
-    /// Unités de l'image, dans l'ordre du flux.
+    /// Unités de l'image, dans l'ordre du flux ; les [`MAX_DETAILED_UNITS`] premières.
     pub units: Vec<AuUnit>,
-    /// Faux si le PPS ou le SPS de la 1re tranche manque (MPEG-2 : la séquence).
+    /// Unités qui suivent, ni lues ni listées.
+    pub omitted: u32,
+    /// Faux si le PPS ou le SPS de la 1re tranche manque, ou n'a pas été lu jusqu'à ce dont
+    /// dépend l'en-tête de tranche (`core_ok`) ; MPEG-2 : faux sans séquence.
     pub interpretable: bool,
 }
 
-/// Appelle `f` sur chaque unité d'un jeu stocké, avec `whole`. Un jeu de
-/// [`MAX_PARAM_SET_BYTES`] octets a pu être coupé à l'indexation : sa dernière unité est lue
-/// comme un début d'unité.
+/// Appelle `f` sur chaque unité d'un jeu stocké, avec `whole`. Le découpeur garde au plus
+/// [`MAX_PARAM_SET_BYTES`] octets d'un jeu, et un bloc de séquence MPEG-2 s'arrête à sa 1re
+/// unité tronquée (au plus [`MAX_HEADER_BYTES`] octets gardés) : un jeu qui atteint la 1re
+/// borne, ou un bloc dont la dernière unité atteint la 2de, a pu être coupé ; sa dernière
+/// unité est lue comme un début d'unité (`End::Cut`, sans faute « tronquée »).
 fn for_each_set_unit(codec: Codec, p: &StoredParam<'_>, mut f: impl FnMut(&[u8], bool)) {
     let cut = p.bytes.len() >= MAX_PARAM_SET_BYTES;
     if p.kind != ParamKind::Mpeg2Sequence {
@@ -283,17 +302,8 @@ fn for_each_set_unit(codec: Codec, p: &StoredParam<'_>, mut f: impl FnMut(&[u8],
     block.extend_from_slice(p.bytes);
     let mut it = units(codec, &block).peekable();
     while let Some((_, u)) = it.next() {
-        f(u, !(cut && it.peek().is_none()));
-    }
-}
-
-/// Type d'unité de tranche (H.264 : NAL 1, 5 ; HEVC : NAL 0 à 9, 16 à 21), d'après son 1er
-/// octet.
-fn is_slice(codec: Codec, first: u8) -> bool {
-    match codec {
-        Codec::H264 => matches!(first & 0x1F, 1 | 5),
-        Codec::Hevc => matches!((first >> 1) & 0x3F, 0..=9 | 16..=21),
-        Codec::Mpeg2 => false,
+        let last = it.peek().is_none();
+        f(u, !(last && (cut || u.len() >= MAX_HEADER_BYTES)));
     }
 }
 
@@ -308,9 +318,11 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
     for p in &sorted {
         cx.read_set(p);
     }
-    // 2. Jeux qu'active la 1re tranche.
+    // 2. Jeux qu'active la 1re tranche (H.264, HEVC). Une tranche MPEG-2 n'est pas lue ici :
+    // elle changerait la place des extensions que suit le contexte.
     let first = units(codec, au)
-        .find(|(_, u)| is_slice(codec, u[0]))
+        .filter(|_| codec != Codec::Mpeg2)
+        .find(|(_, u)| startcode::is_slice(codec, unit_type(codec, u[0])))
         .and_then(|(_, u)| {
             let p = cx.parse(u, true, &mut Fast);
             p.slice_pps()
@@ -319,10 +331,13 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
     cx.set_sei_sps(activated.sps.filter(|_| activated.found));
     let interpretable = match &cx.ctx {
         Ctx::Mpeg2(c) => c.sequence().is_some(),
-        _ => activated.found,
+        _ => activated.usable,
     };
-    // 3. Unités de l'image, en détail.
+    // 3. Unités de l'image, en détail (bornées).
+    let all = units(codec, au).count();
+    let omitted = u32::try_from(all.saturating_sub(MAX_DETAILED_UNITS)).unwrap_or(u32::MAX);
     let au_units: Vec<AuUnit> = units(codec, au)
+        .take(MAX_DETAILED_UNITS)
         .map(|(at, u)| {
             let (p, tree) = cx.tree_of(u, true);
             AuUnit {
@@ -362,6 +377,7 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
     AuSyntax {
         active,
         units: au_units,
+        omitted,
         interpretable,
     }
 }
@@ -423,6 +439,53 @@ mod tests {
         for codec in [Codec::Hevc, Codec::Mpeg2] {
             assert_eq!(SyntaxContext::new(codec).codec(), codec);
         }
+    }
+
+    /// `whole` de chaque unité d'un bloc de séquence dont la dernière unité a `last` octets.
+    fn wholes(last: usize) -> Vec<(usize, bool)> {
+        let mut block = vec![0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+        block.extend_from_slice(&[0, 0, 1, 0xB2]);
+        block.extend(std::iter::repeat_n(0x11, last - 1));
+        let p = StoredParam {
+            kind: ParamKind::Mpeg2Sequence,
+            id: 0,
+            serial: 0,
+            dep: None,
+            decode_idx: 0,
+            offset: 0,
+            bytes: &block,
+        };
+        let mut out = Vec::new();
+        for_each_set_unit(Codec::Mpeg2, &p, |u, whole| out.push((u.len(), whole)));
+        out
+    }
+
+    #[test]
+    fn sequence_block_cut_at_a_truncated_unit_ends_with_a_cut_unit() {
+        // `user_data` gardé sur `MAX_HEADER_BYTES` octets : le découpeur l'a peut-être coupé.
+        assert_eq!(
+            wholes(MAX_HEADER_BYTES),
+            [(9, true), (MAX_HEADER_BYTES, false)]
+        );
+        assert_eq!(
+            wholes(MAX_HEADER_BYTES - 1),
+            [(9, true), (MAX_HEADER_BYTES - 1, true)]
+        );
+    }
+
+    #[test]
+    fn detailed_units_are_bounded() {
+        // AU faite de remplissage H.264 (NAL 12) : au-delà de la borne, comptée seulement.
+        let mut au = Vec::new();
+        for _ in 0..MAX_DETAILED_UNITS + 10 {
+            au.extend_from_slice(&[0, 0, 0, 1, 0x0C, 0xFF, 0x80]);
+        }
+        let s = au_syntax(Codec::H264, &au, &[]);
+        assert_eq!((s.units.len(), s.omitted), (MAX_DETAILED_UNITS, 10));
+        assert!(!s.interpretable);
+        let small = au_syntax(Codec::H264, &au[..7], &[]);
+        assert_eq!((small.units.len(), small.omitted), (1, 0));
+        assert_eq!(small.units[0].unit_type, 12);
     }
 
     #[test]

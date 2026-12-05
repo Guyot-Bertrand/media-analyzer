@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ma_bits::{End, UnitTree, Value, rbsp};
-use ma_core::{AuSource, Codec, ParamKind};
+use ma_core::{AuSource, Codec, Family, ParamKind};
 use ma_es::AuUnit;
 use ma_io::FileSource;
 use ma_open::{
     ES_TRACK, EsFile, FrameSyntax, FsResolver, Location, MediaFile, Registry, SyntaxAccess,
     SyntaxError,
 };
-use ma_store::{Store, StoreOptions, Workspace};
+use ma_store::{MessageFilter, PageFrom, Store, StoreOptions, Workspace};
 use ma_testkit::{annexb_units, corpus_file, parse_trace};
 
 const ES: [(&str, Codec); 4] = [
@@ -91,11 +91,7 @@ fn frame(syn: &SyntaxAccess, n: u32) -> FrameSyntax {
 fn first_slice(codec: Codec, units: &[AuUnit]) -> &AuUnit {
     units
         .iter()
-        .find(|u| match codec {
-            Codec::H264 => matches!(u.unit_type, 1 | 5),
-            Codec::Hevc => u.unit_type < 32,
-            Codec::Mpeg2 => (0x01..=0xAF).contains(&u.unit_type),
-        })
+        .find(|u| ma_es::is_slice(codec, u.unit_type))
         .expect("tranche")
 }
 
@@ -265,10 +261,28 @@ fn right_tree_lists_every_nal_in_stream_order() {
 #[test]
 fn every_unit_sums_to_its_size() {
     for (name, codec) in ES {
-        let (_f, syn) = es_file(&corpus_file(name), codec);
+        let (file, syn) = es_file(&corpus_file(name), codec);
+        // Images signalées à l'indexation : leurs fautes sont attendues dans l'arbre.
+        let reported: Vec<_> = file
+            .store()
+            .messages(&MessageFilter::default(), PageFrom::Start, 10_000)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.family == Family::Syntax)
+            .filter_map(|m| m.decode_idx)
+            .collect();
         let mut units = 0;
+        let mut checked = 0;
         for n in 0..50 {
             let f = frame(&syn, n);
+            let clean = !reported.contains(&n);
+            checked += usize::from(clean);
+            for a in f.syntax.active.iter().filter(|_| clean) {
+                for t in &a.trees {
+                    assert_eq!(t.faults, [], "{name}, image {n}, {:?}", a.kind);
+                    assert_eq!(t.end, End::Complete, "{name}, image {n}, {:?}", a.kind);
+                }
+            }
             for u in &f.syntax.units {
                 let at = u.offset as usize;
                 let bytes = &f.au[at..at + u.tree.stream_len as usize];
@@ -283,10 +297,14 @@ fn every_unit_sums_to_its_size() {
                     "{name}, image {n}, unité à {at}"
                 );
                 assert_eq!(u.tree.end, End::Complete, "{name}, image {n}, unité à {at}");
+                if clean {
+                    assert_eq!(u.tree.faults, [], "{name}, image {n}, unité à {at}");
+                }
                 units += 1;
             }
         }
         assert!(units > 50, "{name} : {units} unités");
+        assert_eq!(checked, 50, "{name} : images signalées {reported:?}");
     }
 }
 
@@ -488,6 +506,30 @@ fn pps_tree_is_read_under_the_sps_of_its_reception() {
         let chroma = value(&active(&f, ParamKind::Sps).trees[0], "chroma_format_idc");
         assert_eq!(chroma, Some(if n < 5 { 1 } else { 3 }));
     }
+}
+
+#[test]
+fn sets_without_core_are_not_interpretable() {
+    // SPS coupé avant `log2_max_frame_num_minus4` (pas `core_ok`) : présent, mais la 1re tranche
+    // s'arrête à `pic_parameter_set_id` (étape `Start`).
+    let mut sps = avc::sps(77, 1, 20, 15, 0);
+    sps.truncate(5);
+    let mut units = vec![sps, avc::pps(None), avc::slice(true, 0, 0)];
+    units.extend((1..4).map(|i| avc::slice(false, i, 0)));
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = es_file(
+        &write_temp(&dir, "core.h264", &avc::es(&units)),
+        Codec::H264,
+    );
+    let f = frame(&syn, 0);
+    assert!(!f.syntax.interpretable);
+    let kinds: Vec<_> = f.syntax.active.iter().map(|a| a.kind).collect();
+    assert_eq!(kinds, [ParamKind::Sps, ParamKind::Pps]);
+    let t = &first_slice(Codec::H264, &f.syntax.units).tree;
+    assert_eq!(value(t, "pic_parameter_set_id"), Some(0));
+    assert_eq!(count(t, "frame_num"), 0);
+    let ids: Vec<_> = t.faults.iter().map(|f| f.rule.def.id).collect();
+    assert_eq!(ids, ["syn-not-interpretable"]);
 }
 
 #[test]

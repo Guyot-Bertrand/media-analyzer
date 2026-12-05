@@ -18,13 +18,14 @@
 //!   un SPS inactif est permis (§7.4.1.2.1).
 
 use ma_bits::{BitReader, Fast, Fault, Rbsp, rbsp_into};
-use ma_core::{ParamKind, PictureType};
+use ma_core::{Codec, ParamKind, PictureType};
 use ma_h264::{Context, Parsed, Stage, Unit, rules};
 
 use crate::events::{
     EsEvent, Events, FaultEvent, ParamSetEvent, Rearm, Received, Redefinitions, Sets, fnv1a,
 };
 use crate::framer::{NalKind, NalParser};
+use crate::startcode::is_slice;
 use crate::{
     AuMeta, Field, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES,
     MAX_SLICE_HEADER_BYTES, ParamSet, RapClass, SyntaxLevel,
@@ -208,7 +209,7 @@ impl H264 {
         };
         let slice_type = match header {
             Some(h) => Some(h.slice_type),
-            None if matches!(t, 1 | 5) && self.last.parsed.is_some() => {
+            None if is_slice(Codec::H264, t) && self.last.parsed.is_some() => {
                 slice_type_of_cut(&self.rbsp.data)
             }
             None => None,
@@ -255,7 +256,7 @@ impl H264 {
             self.ev.fault(f, t);
         }
         if let Some(p) = &self.last.parsed {
-            let subject = if matches!(t, 1 | 5) {
+            let subject = if is_slice(Codec::H264, t) {
                 self.subject()
             } else {
                 None
