@@ -12,6 +12,7 @@ test(=five_million_messages_page_fast)
 | test(=sparse_tracks_are_never_complete_too_early)
 | test(=index_queries_stay_under_100ms_during_reanalysis)
 | test(=reanalysis_cancel_under_500ms)
+| test(=syntax_flood_stays_bounded)
 """
 test-group = "serial-timing"
 

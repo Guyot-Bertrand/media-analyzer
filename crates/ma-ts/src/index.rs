@@ -81,12 +81,18 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ma_core::{
-    Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType, Progress,
+    Cause, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType, Progress,
     RapKind, Severity, TsUnwrapper,
 };
-use ma_es::{AuBoundary, AuFramer, AuMeta, Field, NalLeading, ParamSet, RapClass};
+use ma_es::{
+    AuBoundary, AuFramer, AuMeta, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
+    SyntaxLevel,
+};
 use ma_io::{IoError, ReadAt};
-use ma_store::{Detail, FrameIndex, PcrRow, Store, StoreError, StoreSink, TrackRow};
+use ma_store::{
+    Detail, FrameIndex, ParamSetRow, PcrRow, RunReporter, RunStatus, Store, StoreError, StoreSink,
+    TrackRow,
+};
 
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
@@ -95,6 +101,7 @@ use crate::packet::PacketFormat;
 use crate::pes::{EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::structure::{StructureBuilder, TsStructure};
+use crate::syntax::{BytePos, SyntaxEvents};
 use crate::tables::StreamKind;
 use crate::tracks::{RefView, Units};
 
@@ -1034,6 +1041,10 @@ pub struct IndexOptions {
     pub chunk_size: usize,
     /// Intervalle entre deux publications (zéro : à chaque bloc).
     pub publish_every: Duration,
+    /// Lecture de la syntaxe vidéo. Défaut : `SyntaxLevel::Full` (fautes rendues en messages
+    /// de famille `Syntax`) ; `IndexOnly` n'en rend aucune. Les jeux de paramètres sont écrits
+    /// en base dans les deux cas.
+    pub syntax: SyntaxLevel,
 }
 
 impl Default for IndexOptions {
@@ -1041,6 +1052,7 @@ impl Default for IndexOptions {
         IndexOptions {
             chunk_size: 4 << 20,
             publish_every: Duration::from_millis(100),
+            syntax: SyntaxLevel::Full,
         }
     }
 }
@@ -1071,7 +1083,8 @@ struct ResolvedAu {
     pes_packet: u64,
     pts: Option<u64>,
     dts: Option<u64>,
-    damaged: bool,
+    /// Octets perdus dans l'AU (`damaged`) : numéro du 1er paquet reçu après le 1er trou.
+    loss: Option<u64>,
     meta: AuMeta,
 }
 
@@ -1228,6 +1241,8 @@ struct EntryBuilder {
     /// Offset du paquet de la dernière entrée ajoutée : jusque-là, les changements de segment
     /// sont connus (C15).
     added_at: u64,
+    /// Événements de syntaxe en attente de leur entrée (voir [`SyntaxEvents`]).
+    events: SyntaxEvents,
 }
 
 impl EntryBuilder {
@@ -1255,7 +1270,14 @@ impl EntryBuilder {
             offset: None,
             opened: Vec::new(),
             added_at: 0,
+            events: SyntaxEvents::new(codec, pid, Some(pid)),
         }
+    }
+
+    /// Entrées ajoutées jusqu'ici (rang de la prochaine).
+    fn added(&self) -> u32 {
+        self.base
+            .saturating_add(u32::try_from(self.pending.len()).unwrap_or(u32::MAX))
     }
 
     fn push(&mut self, au: ResolvedAu, sink: &mut dyn MessageSink) {
@@ -1463,14 +1485,18 @@ impl EntryBuilder {
         let reference = meta.reference || second.is_some_and(|s| s.meta.reference);
         let recovery = self.recoveries(&meta, decode_idx, reference);
         let mut params = meta.params;
-        // Un trou entre les deux champs est à la fin du 1er : `first.damaged` le compte.
-        let mut damaged = first.damaged;
+        // Un trou entre les deux champs est à la fin du 1er : `first.loss` le compte.
+        let loss = first.loss.or(second.and_then(|s| s.loss));
+        let damaged = loss.is_some();
         let mut captions = meta.captions;
         if let Some(s) = second {
             params.insert(s.meta.params);
-            damaged |= s.damaged;
             captions |= s.meta.captions;
         }
+        // Les événements de syntaxe situés avant la fin de l'entrée en prennent l'image ; une
+        // entrée endommagée leur donne la perte pour cause.
+        self.events
+            .attach(last.es_end, decode_idx, loss.map(Cause::loss));
         let flags = if dts.is_none() {
             FLAG_ESTIMATED
         } else {
@@ -1738,6 +1764,9 @@ struct ChunkRec {
     packet_index: u64,
     /// Numéro du PES qui porte le chunk.
     pes: u64,
+    /// Paquet qui porte les octets du chunk (offset de l'octet 0x47, numéro) : celui de `pos`,
+    /// sauf quand l'en-tête PES couvrait plusieurs paquets (voir [`crate::pes`]).
+    carrier: BytePos,
 }
 
 impl ChunkRec {
@@ -1773,27 +1802,31 @@ struct Track {
     pes_seq: u64,
     chunks: VecDeque<ChunkRec>,
     pes: VecDeque<PesRec>,
-    /// Offsets d'ES où des octets ont été perdus.
-    gaps: VecDeque<u64>,
+    /// Trous : offset d'ES où des octets ont été perdus, numéro du 1er paquet dont les octets
+    /// d'ES suivent le trou.
+    gaps: VecDeque<(u64, u64)>,
     out: Vec<AuBoundary>,
+    /// Événements du découpeur, vidés après chaque `push` (tampon réutilisé).
+    events: Vec<EsEvent>,
     /// Fin de la dernière AU émise.
     last_end: u64,
     builder: EntryBuilder,
 }
 
 impl Track {
-    fn new(pid: u16, codec: Codec, base: u32, last_pts: Option<i64>) -> Self {
+    fn new(pid: u16, codec: Codec, base: u32, last_pts: Option<i64>, syntax: SyntaxLevel) -> Self {
         Track {
             pid,
             codec,
             asm: PesAssembler::new(pid),
-            framer: ma_es::framer(codec),
+            framer: ma_es::framer_with(codec, FramerOptions { syntax }),
             es_total: 0,
             pes_seq: 0,
             chunks: VecDeque::new(),
             pes: VecDeque::new(),
             gaps: VecDeque::new(),
             out: Vec::new(),
+            events: Vec::new(),
             last_end: 0,
             builder: EntryBuilder::new(pid, codec, base, last_pts),
         }
@@ -1805,8 +1838,9 @@ impl Track {
         };
         // R12 : pas de `framer.gap()` ; les octets continuent, l'AU qui chevauche le trou est
         // marquée `damaged`. Des trous successifs sans octet entre eux n'en font qu'un.
-        if c.gap_before && self.gaps.back() != Some(&self.es_total) {
-            self.gaps.push_back(self.es_total);
+        // Le 1er paquet après le trou est celui dont les octets d'ES suivent la perte.
+        if c.gap_before && self.gaps.back().map(|g| g.0) != Some(self.es_total) {
+            self.gaps.push_back((self.es_total, pkt.index));
         }
         if let Some(s) = c.pes_start {
             let rec = PesRec {
@@ -1844,9 +1878,16 @@ impl Track {
                 pos: c.pos,
                 packet_index,
                 pes: self.pes_seq,
+                carrier: BytePos {
+                    offset: pkt.offset,
+                    packet: Some(pkt.index),
+                },
             });
             self.framer.push(c.data, &mut self.out);
             self.es_total += len;
+            // Événements avant les frontières : ceux d'une AU rendue par ce `push` lui sont
+            // rattachés à son ajout.
+            self.take_events();
             self.drain(sink);
         }
         self.prune();
@@ -1866,8 +1907,53 @@ impl Track {
 
     fn finish(&mut self, sink: &mut dyn MessageSink) {
         self.framer.finish(&mut self.out);
+        self.take_events();
         self.drain(sink);
         self.builder.flush(sink);
+        let added = self.builder.added();
+        self.builder.events.finish(added);
+    }
+
+    /// Vide la file d'événements du découpeur (contrat de `AuFramer::events` : après chaque
+    /// `push` et après `finish`) dans celle de la piste, positions résolues tant que les chunks
+    /// qui les portent sont connus.
+    fn take_events(&mut self) {
+        let mut events = std::mem::take(&mut self.events);
+        self.framer.events(&mut events);
+        // Vidée après chaque paquet (au plus 184 octets d'ES) : la file du découpeur ne déborde
+        // jamais ; un débordement serait une rupture de ce contrat.
+        debug_assert_eq!(
+            self.framer.dropped_events(),
+            0,
+            "événements de syntaxe perdus"
+        );
+        let added = self.builder.added();
+        for ev in events.drain(..) {
+            match ev {
+                EsEvent::Fault(f) => {
+                    let at = self.byte_pos(f.es_offset + u64::from(f.stream_byte));
+                    self.builder.events.push_fault(f, at, added);
+                }
+                EsEvent::ParamSet(e) => {
+                    let offset = self.byte_pos(e.es_offset).map_or(0, |p| p.offset);
+                    self.builder.events.push_set(e, offset, added);
+                }
+            }
+        }
+        self.events = events;
+    }
+
+    /// Paquet qui porte l'octet d'ES `off`.
+    fn byte_pos(&self, off: u64) -> Option<BytePos> {
+        self.chunk_at(off).map(|c| c.carrier)
+    }
+
+    /// Messages de syntaxe et lignes `param_sets` prêts.
+    fn take_syntax(&mut self, msgs: &mut Vec<Message>, rows: &mut Vec<ParamSetRow>) {
+        if self.builder.events.has_output() {
+            msgs.extend(self.builder.events.take_messages());
+            rows.extend(self.builder.events.take_rows());
+        }
     }
 
     fn drain(&mut self, sink: &mut dyn MessageSink) {
@@ -1926,7 +2012,11 @@ impl Track {
         let end = last.at(b.end)?;
         // Trou après le 1er octet et au plus à la fin : la fin de l'AU (dernier paquet d'un
         // PES perdu, PES sauté) compte ; un trou juste avant son début, non.
-        let damaged = self.gaps.iter().any(|&g| g > b.start && g <= b.end);
+        let loss = self
+            .gaps
+            .iter()
+            .find(|&&(g, _)| g > b.start && g <= b.end)
+            .map(|&(_, p)| p);
         // Le PES de l'AU est celui qui porte l'octet `b.start + 2` (le `01` d'un code de début de
         // 3 octets, le dernier `00` avant le `01` d'un code de 4 octets) : le `zero_byte` d'un
         // code de 4 octets (H.264, HEVC) peut être le dernier octet du PES précédent. En MPEG-2, l'AU commence à
@@ -1940,7 +2030,7 @@ impl Track {
         if !pes.taken {
             pes.taken = true;
             let (from, to) = (pes.es_start, mark);
-            if !self.gaps.iter().any(|&g| g > from && g <= to) {
+            if !self.gaps.iter().any(|&(g, _)| g > from && g <= to) {
                 timing = (pes.pts, pes.dts);
             }
         }
@@ -1953,7 +2043,7 @@ impl Track {
             pes_packet: pes.packet_offset,
             pts: timing.0,
             dts: timing.1,
-            damaged,
+            loss,
             meta: b.meta,
         })
     }
@@ -1985,7 +2075,7 @@ impl Track {
         while self
             .gaps
             .front()
-            .is_some_and(|&g| g < floor || self.gaps.len() > MAX_GAPS)
+            .is_some_and(|&(g, _)| g < floor || self.gaps.len() > MAX_GAPS)
         {
             self.gaps.pop_front();
         }
@@ -2017,6 +2107,15 @@ struct Indexer<'o> {
     pcr: BTreeMap<u16, PcrTrack>,
     /// Unités des autres pistes.
     units: Units,
+    syntax: SyntaxLevel,
+    /// Par piste (ordre de `tracks`) : 1er numéro d'ordre de jeu libre, gardé quand la piste
+    /// est figée (un PID qui revient continue la numérotation).
+    serials: Vec<u32>,
+    /// Messages de syntaxe prêts, à verser dans le puits de l'analyse `Syntax`.
+    syntax_msgs: Vec<Message>,
+    /// Lignes `param_sets` prêtes, envoyées avant toute image (D3 : avant les lots qui les
+    /// citent).
+    rows: Vec<ParamSetRow>,
 }
 
 /// Vidéo de référence de chaque programme de `structure` : sa 1re vidéo analysée et indexée
@@ -2046,7 +2145,7 @@ fn current_seg(slot: &[u16], tracks: &[Option<Track>], pid: u16) -> u32 {
 }
 
 impl<'o> Indexer<'o> {
-    fn new(out: &'o TsIndex) -> Self {
+    fn new(out: &'o TsIndex, syntax: SyntaxLevel) -> Self {
         Indexer {
             out,
             structure: StructureBuilder::new(out.format()),
@@ -2056,6 +2155,27 @@ impl<'o> Indexer<'o> {
             pcr_slot: vec![false; PID_COUNT],
             pcr: BTreeMap::new(),
             units: Units::new(),
+            syntax,
+            serials: Vec::new(),
+            syntax_msgs: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    /// Envoie les lignes `param_sets` prêtes (avant tout lot d'images).
+    fn send_rows(&mut self) -> Result<(), StoreError> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        self.out
+            .store
+            .put_param_sets(std::mem::take(&mut self.rows))
+    }
+
+    /// Verse les messages de syntaxe prêts dans le puits de l'analyse `Syntax`.
+    fn flush_syntax(&mut self, sink: &mut dyn IndexSink) {
+        for m in self.syntax_msgs.drain(..) {
+            sink.push_syntax(m);
         }
     }
 
@@ -2216,14 +2336,17 @@ impl<'o> Indexer<'o> {
         }
         let slot = usize::from(self.slot.get(pid).copied().unwrap_or(0));
         if let Some(i) = slot.checked_sub(1) {
+            let (msgs, rows) = (&mut self.syntax_msgs, &mut self.rows);
             let forced = self
                 .tracks
                 .get_mut(i)
                 .and_then(Option::as_mut)
                 .and_then(|t| {
                     t.push(p, sink);
+                    t.take_syntax(msgs, rows);
                     t.builder.forced(sink)
                 });
+            self.send_rows()?;
             if let Some(b) = forced {
                 self.apply(vec![(i, b)])?;
             }
@@ -2256,23 +2379,7 @@ impl<'o> Indexer<'o> {
             }
         }
         let video_pids: Vec<u16> = wanted.iter().map(|w| w.0).collect();
-        let mut frozen = Vec::new();
-        for i in 0..self.tracks.len() {
-            let keep = self.tracks[i]
-                .as_ref()
-                .is_none_or(|t| wanted.contains(&(t.pid, t.codec)));
-            if keep {
-                continue;
-            }
-            if let Some(mut t) = self.tracks[i].take() {
-                self.slot[usize::from(t.pid)] = 0;
-                t.finish(sink);
-                if let Some(b) = t.builder.publish(true) {
-                    frozen.push((i, b));
-                }
-            }
-        }
-        self.apply(frozen)?;
+        self.freeze_removed(&wanted, sink)?;
         let mut resumed = Vec::new();
         let references;
         {
@@ -2288,7 +2395,8 @@ impl<'o> Indexer<'o> {
                     Some(i) if sh.videos[i].codec == codec && self.tracks[i].is_none() => {
                         let v = &sh.videos[i];
                         let base = v.published();
-                        let mut t = Track::new(pid, codec, base, v.last_pts());
+                        let mut t = Track::new(pid, codec, base, v.last_pts(), self.syntax);
+                        t.builder.events.set_serial_base(self.serials[i]);
                         let seg = v.segments.last().map_or(0, |s| s.seg + 1);
                         t.builder.seg = seg;
                         t.builder.published_seg = seg;
@@ -2300,7 +2408,9 @@ impl<'o> Indexer<'o> {
                     Some(_) => {}
                     None => {
                         sh.videos.push(VideoIndex::new(pid, codec));
-                        self.tracks.push(Some(Track::new(pid, codec, 0, None)));
+                        self.tracks
+                            .push(Some(Track::new(pid, codec, 0, None, self.syntax)));
+                        self.serials.push(0);
                         self.slot[p] = u16::try_from(self.tracks.len()).unwrap_or(0);
                     }
                 }
@@ -2349,6 +2459,35 @@ impl<'o> Indexer<'o> {
             );
         }
         self.follow_tracks(&structure, &references, &video_pids, sink)
+    }
+
+    /// Fige les pistes vidéo absentes de `wanted` (fin de flux) : tout est publié, jeux de
+    /// paramètres d'abord ; leur numérotation des jeux est gardée pour un retour du PID.
+    fn freeze_removed(
+        &mut self,
+        wanted: &[(u16, Codec)],
+        sink: &mut dyn MessageSink,
+    ) -> Result<(), StoreError> {
+        let mut frozen = Vec::new();
+        for i in 0..self.tracks.len() {
+            let keep = self.tracks[i]
+                .as_ref()
+                .is_none_or(|t| wanted.contains(&(t.pid, t.codec)));
+            if keep {
+                continue;
+            }
+            if let Some(mut t) = self.tracks[i].take() {
+                self.slot[usize::from(t.pid)] = 0;
+                t.finish(sink);
+                t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
+                self.serials[i] = t.builder.events.next_serial();
+                if let Some(b) = t.builder.publish(true) {
+                    frozen.push((i, b));
+                }
+            }
+        }
+        self.send_rows()?;
+        self.apply(frozen)
     }
 
     /// Pistes de la nouvelle structure (hors du verrou : la fin d'une piste retirée émet des
@@ -2442,6 +2581,7 @@ impl<'o> Indexer<'o> {
     /// Publie le préfixe stable (ou tout, `all`) et l'avancement ; `complete` n'est jamais
     /// publié ici (voir [`Indexer::complete`]).
     fn publish(&mut self, all: bool, done: u64) -> Result<(), StoreError> {
+        self.send_rows()?;
         let batches: Vec<(usize, Batch)> = self
             .tracks
             .iter_mut()
@@ -2471,8 +2611,19 @@ impl<'o> Indexer<'o> {
 
     /// Fin d'une indexation allée au bout : tout est validé en base (messages compris, C9),
     /// la traîne libérée, puis `complete` publié (faux si le contrôle de fin `checked` a échoué).
-    fn complete(&self, sink: &mut dyn IndexSink, checked: bool) -> Result<(), StoreError> {
+    fn complete(
+        &self,
+        sink: &mut dyn IndexSink,
+        checked: bool,
+        end: u64,
+    ) -> Result<(), StoreError> {
         sink.flush()?;
+        let status = if checked {
+            RunStatus::Complete
+        } else {
+            RunStatus::Failed
+        };
+        sink.end_syntax(status, end)?;
         self.store().flush()?;
         let committed: Vec<(u16, u32)> = self
             .out
@@ -2490,6 +2641,7 @@ impl<'o> Indexer<'o> {
     fn finish(&mut self, sink: &mut dyn MessageSink) {
         for t in self.tracks.iter_mut().flatten() {
             t.finish(sink);
+            t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
         }
         let (slot, tracks) = (&self.slot, &self.tracks);
         self.units.finish(&|v| current_seg(slot, tracks, v), sink);
@@ -2512,6 +2664,24 @@ pub(crate) trait IndexSink: MessageSink {
     /// # Errors
     /// Celles de la base (`Discarded`, `WriterStopped`, `WriterFailed`).
     fn flush(&mut self) -> Result<(), StoreError>;
+
+    /// Message de syntaxe vidéo : dans l'analyse `Syntax` s'il y en a une (F8), sinon avec les
+    /// autres.
+    fn push_syntax(&mut self, m: Message) {
+        self.push(m);
+    }
+
+    /// Avancement de l'analyse `Syntax` (sans effet sans elle).
+    fn syntax_progress(&mut self, _done: u64) {}
+
+    /// Fin de l'analyse `Syntax` : `Complete` (messages validés, avancement `end`) ou passe
+    /// interrompue (sans effet sans elle, ou si une autre l'a remplacée).
+    ///
+    /// # Errors
+    /// Celles de la base, pour `Complete` seulement.
+    fn end_syntax(&mut self, _status: RunStatus, _end: u64) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 impl IndexSink for StoreSink {
@@ -2539,13 +2709,40 @@ impl IndexSink for Plain<'_> {
 pub(crate) enum OwnedSink {
     Plain(Box<dyn MessageSink>),
     Store(StoreSink),
+    /// Messages de l'indexation dans l'analyse 0, ceux de la syntaxe vidéo dans l'analyse
+    /// `Syntax` ouverte au lancement (F8 : un contrôle à la demande la remplace).
+    WithSyntax {
+        main: StoreSink,
+        syntax: StoreSink,
+        run: RunReporter,
+    },
+}
+
+impl OwnedSink {
+    /// Puits de la base `store` : en niveau `Full`, une analyse `Syntax` est ouverte ici (sur
+    /// `bytes_total` octets) ; si la base la refuse, les messages de syntaxe vont avec les
+    /// autres (la base en échec arrêtera l'indexation).
+    pub(crate) fn for_store(store: &Arc<Store>, syntax: SyntaxLevel, bytes_total: u64) -> Self {
+        let main = store.message_sink();
+        if syntax == SyntaxLevel::IndexOnly {
+            return OwnedSink::Store(main);
+        }
+        match store.begin_run(ma_store::RunKind::Syntax, String::new(), bytes_total) {
+            Ok(run) => OwnedSink::WithSyntax {
+                main,
+                syntax: store.message_sink_in(run),
+                run: RunReporter::new(Arc::clone(store), ma_store::RunKind::Syntax, run),
+            },
+            Err(_) => OwnedSink::Store(main),
+        }
+    }
 }
 
 impl MessageSink for OwnedSink {
     fn push(&mut self, m: Message) {
         match self {
             OwnedSink::Plain(s) => s.push(m),
-            OwnedSink::Store(s) => s.push(m),
+            OwnedSink::Store(s) | OwnedSink::WithSyntax { main: s, .. } => s.push(m),
         }
     }
 }
@@ -2555,6 +2752,37 @@ impl IndexSink for OwnedSink {
         match self {
             OwnedSink::Plain(_) => Ok(()),
             OwnedSink::Store(s) => s.flush(),
+            OwnedSink::WithSyntax { main, syntax, .. } => {
+                main.flush()?;
+                syntax.flush()
+            }
+        }
+    }
+
+    fn push_syntax(&mut self, m: Message) {
+        match self {
+            OwnedSink::WithSyntax { syntax, .. } => syntax.push(m),
+            _ => self.push(m),
+        }
+    }
+
+    fn syntax_progress(&mut self, done: u64) {
+        if let OwnedSink::WithSyntax { run, .. } = self {
+            // Erreur de la base : rendue par l'envoi suivant de l'indexation.
+            let _ = run.progress(done);
+        }
+    }
+
+    fn end_syntax(&mut self, status: RunStatus, end: u64) -> Result<(), StoreError> {
+        let OwnedSink::WithSyntax { syntax, run, .. } = self else {
+            return Ok(());
+        };
+        if status == RunStatus::Complete {
+            syntax.flush()?;
+            run.complete(end)
+        } else {
+            run.abort(status);
+            Ok(())
         }
     }
 }
@@ -2684,6 +2912,13 @@ fn index_then(
     let mut obs = Observers::new(observers);
     let r = index_pass(src, start, out, opts, sink, cancel, after, &mut obs);
     if let Err(e) = &r {
+        let status = if matches!(e, IndexError::Cancelled) {
+            RunStatus::Cancelled
+        } else {
+            RunStatus::Failed
+        };
+        // Sans effet si l'analyse est déjà close (contrôle de fin en échec).
+        let _ = sink.end_syntax(status, 0);
         obs.abort(status_of(e));
         if matches!(e, IndexError::Cancelled) {
             out.cancelled.store(true, Ordering::SeqCst);
@@ -2707,6 +2942,7 @@ fn halt(
     if ix.publish(false, done).is_ok() {
         obs.publish(ix.out, done);
     }
+    ix.flush_syntax(sink);
     if !matches!(e, IndexError::Cancelled) {
         let _ = sink.flush();
     }
@@ -2727,7 +2963,7 @@ fn index_pass(
     let guarded = Guarded::new(src);
     let format = out.format();
     let mut scanner = PacketScanner::new(&guarded, format, start, None).with_block(opts.chunk_size);
-    let mut ix = Indexer::new(out);
+    let mut ix = Indexer::new(out, opts.syntax);
     let mut checks = Checks::new(start, opts);
     let mut done = start;
     let observed = !obs.is_empty();
@@ -2743,6 +2979,7 @@ fn index_pass(
             if checks.publish_due() {
                 ix.publish(false, done)?;
                 obs.publish(out, done);
+                sink.syntax_progress(done);
             }
         }
         // Sans observateur, les paquets seuls (`next` saute les créneaux faux sans les relire) :
@@ -2769,7 +3006,10 @@ fn index_pass(
             })
         };
         match step_result {
-            Ok(Some(r)) => r?,
+            Ok(Some(r)) => {
+                r?;
+                ix.flush_syntax(sink);
+            }
             Ok(None) => break,
             Err(e) => return Err(halt(&mut ix, obs, sink, done, IndexError::Io(e))),
         }
@@ -2778,12 +3018,13 @@ fn index_pass(
         return Err(halt(&mut ix, obs, sink, done, IndexError::Io(e)));
     }
     ix.finish(sink);
+    ix.flush_syntax(sink);
     let checked = after();
     let stored = ix.publish(true, src.len()).and_then(|()| {
         if checked.is_ok() {
             obs.finish(out, src.len());
         }
-        ix.complete(sink, checked.is_ok())
+        ix.complete(sink, checked.is_ok(), src.len())
     });
     // Le contrôle de fin (`Io(Modified)`…) est l'erreur principale : une erreur de la base qui
     // le suit ne la masque pas (elle reste rendue par toute opération suivante sur la base).
@@ -3021,7 +3262,7 @@ mod tests {
     use crate::read_es;
     use crate::testutil::{AfSpec, packet, pat, pes_bytes, pes_packets, pmt, psi_packets};
     use ma_bits::BitWriter;
-    use ma_core::{Pcr, PictureType, RapKind, VecSink};
+    use ma_core::{ParamKind, Pcr, PictureType, RapKind, VecSink};
     use ma_io::testing::MemSource;
     use std::collections::BTreeMap;
 
@@ -3351,7 +3592,7 @@ mod tests {
             pes_packet: i * 188,
             pts,
             dts: None,
-            damaged: false,
+            loss: None,
             meta,
         }
     }
@@ -3608,7 +3849,7 @@ mod tests {
         let mut pair = rau(4, Some(7200), field(Field::Bottom, 4, RapClass::None));
         pair.meta.params = ParamSet::SPS;
         // Trou entre les deux champs : compté à la fin du 1er (`start < trou <= end`).
-        pair.damaged = true;
+        pair.loss = Some(0);
         b.push(pair, &mut sink);
         let mut second = rau(5, None, field(Field::Top, 4, RapClass::None));
         second.meta.params = ParamSet::SEI;
@@ -4319,7 +4560,7 @@ mod tests {
 
     #[test]
     fn unresolved_au_is_reported() {
-        let mut t = Track::new(0x100, Codec::Mpeg2, 0, None);
+        let mut t = Track::new(0x100, Codec::Mpeg2, 0, None, SyntaxLevel::Full);
         let mut sink = VecSink::default();
         let meta = AuMeta::default();
         // Frontière vide, puis octets jamais vus (aucun chunk).
@@ -4356,7 +4597,7 @@ mod tests {
 
     #[test]
     fn empty_pes_and_gaps_are_bounded() {
-        let mut t = Track::new(0x100, Codec::Mpeg2, 0, None);
+        let mut t = Track::new(0x100, Codec::Mpeg2, 0, None, SyntaxLevel::Full);
         let mut sink = VecSink::default();
         // 10 000 PES sans octet d'ES, compteur qui saute de 2 à chaque paquet (un trou chacun).
         let packets: Vec<[u8; 188]> = (0..10_000u64)
@@ -4380,7 +4621,7 @@ mod tests {
             ts.pes(PID, 3600 * (i + 1), &frame, 184);
         }
         // Piste seule : attente bornée ; lots forcés triés par PTS (ici l'ordre de décodage).
-        let mut track = Track::new(PID, Codec::Mpeg2, 0, None);
+        let mut track = Track::new(PID, Codec::Mpeg2, 0, None, SyntaxLevel::Full);
         let mut sink = VecSink::default();
         let forced = feed_track(&mut track, &ts.packets, &mut sink);
         assert!(!forced.is_empty());
@@ -4552,7 +4793,7 @@ mod tests {
             ts.packets.push(packet(PCR_PID, false, 0, Some(af), &[]));
         }
         let out = TsIndex::for_test(PacketFormat::Ts188, 0);
-        let mut ix = Indexer::new(&out);
+        let mut ix = Indexer::new(&out, SyntaxLevel::Full);
         let mut sink = VecSink::default();
         for (i, raw) in ts.packets.iter().enumerate() {
             let sp = ScannedPacket {
@@ -4743,5 +4984,490 @@ mod tests {
         assert_eq!(src.index().videos().first().map(|v| v.0), Some(0x200));
         drop(handle);
         assert_eq!(crate::TsAuSource::open(&path).unwrap().pid(), 0x100);
+    }
+
+    // ------------------------------------------------------------ syntaxe vidéo (M4)
+
+    /// Flux H.264 synthétiques (Main, 80 × 45 macroblocs, POC de type 0, CAVLC).
+    mod avc {
+        use ma_bits::{BitWriter, escape};
+
+        pub const PID: u16 = 0x100;
+
+        fn nal(header: u8, w: BitWriter) -> Vec<u8> {
+            let mut v = vec![header];
+            v.extend(escape(&w.finish()));
+            v
+        }
+
+        /// SPS 0 ; `reserved` : valeur de `reserved_zero_2bits` (octet 2 de l'unité).
+        pub fn sps(reserved: u8) -> Vec<u8> {
+            let mut w = BitWriter::new();
+            w.u(8, 77);
+            w.u(8, 0);
+            w.u(8, 40);
+            w.ue(0); // seq_parameter_set_id
+            w.ue(0); // log2_max_frame_num_minus4
+            w.ue(0); // pic_order_cnt_type
+            w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+            w.ue(1); // max_num_ref_frames
+            w.u(1, 0);
+            w.ue(79);
+            w.ue(44);
+            w.u(1, 1); // frame_mbs_only_flag
+            w.u(1, 1);
+            w.u(1, 0);
+            w.u(1, 0);
+            let mut v = nal(0x67, w);
+            v[2] |= reserved & 3;
+            v
+        }
+
+        /// PPS `id` (SPS 0), lu jusqu'à `rbsp_trailing_bits`.
+        pub fn pps(id: u32) -> Vec<u8> {
+            let mut w = BitWriter::new();
+            w.ue(id);
+            w.ue(0);
+            w.u(1, 0);
+            w.u(1, 0);
+            w.ue(0);
+            w.ue(0);
+            w.ue(0);
+            w.u(1, 0);
+            w.u(2, 0);
+            w.se(0);
+            w.se(0);
+            w.se(0);
+            w.u(1, 1); // deblocking_filter_control_present_flag
+            w.u(1, 0);
+            w.u(1, 0);
+            nal(0x68, w)
+        }
+
+        /// En-tête de tranche conforme (sans données), image `frame` : IDR de type I, sinon P
+        /// de référence ; `first_mb`, `pps` : champs écrits tels quels.
+        pub fn slice_bits(idr: bool, first_mb: u32, pps: u32, frame: u64) -> Vec<u8> {
+            let mut w = BitWriter::new();
+            w.ue(first_mb);
+            w.ue(if idr { 7 } else { 5 });
+            w.ue(pps);
+            w.u(4, if idr { 0 } else { frame % 16 });
+            if idr {
+                w.ue(0); // idr_pic_id
+            }
+            w.u(6, (2 * frame) % 64); // pic_order_cnt_lsb
+            if !idr {
+                w.u(1, 0); // num_ref_idx_active_override_flag
+                w.u(1, 0); // ref_pic_list_modification_flag_l0
+            }
+            if idr {
+                w.u(1, 0); // no_output_of_prior_pics_flag
+                w.u(1, 0); // long_term_reference_flag
+            } else {
+                w.u(1, 0); // adaptive_ref_pic_marking_mode_flag
+            }
+            w.se(0); // slice_qp_delta
+            w.ue(1); // disable_deblocking_filter_idc
+            w.u(16, 0xA5A5);
+            let mut v = vec![if idr { 0x65 } else { 0x41 }];
+            v.extend(escape(&w.finish()));
+            v
+        }
+
+        pub fn slice(idr: bool, first_mb: u32, frame: u64) -> Vec<u8> {
+            slice_bits(idr, first_mb, 0, frame)
+        }
+
+        /// Unités précédées d'un code de début de 4 octets.
+        pub fn es(units: &[Vec<u8>]) -> Vec<u8> {
+            let mut v = Vec::new();
+            for u in units {
+                v.extend_from_slice(&[0, 0, 0, 1]);
+                v.extend_from_slice(u);
+            }
+            v
+        }
+
+        pub fn aud() -> Vec<u8> {
+            vec![0x09, 0xF0]
+        }
+
+        /// NAL de bourrage (type 12) de `n` octets 0xFF.
+        pub fn filler(n: usize) -> Vec<u8> {
+            let mut v = vec![0x0C];
+            v.resize(1 + n, 0xFF);
+            v.push(0x80);
+            v
+        }
+
+        /// Image P (AUD et une tranche conforme).
+        pub fn p(frame: u64) -> Vec<u8> {
+            es(&[aud(), slice(false, 0, frame)])
+        }
+    }
+
+    impl Ts {
+        /// PAT et PMT : une vidéo H.264 `avc::PID`, PID de PCR.
+        fn avc_tables(&mut self) {
+            self.psi(0, &pat(1, 0, &[(1, PMT_PID)]));
+            self.psi(PMT_PID, &pmt(1, 0, avc::PID, &[], &[(0x1B, avc::PID, &[])]));
+        }
+    }
+
+    fn syntax_of(sink: &VecSink) -> Vec<&Message> {
+        sink.messages
+            .iter()
+            .filter(|m| m.family == Family::Syntax)
+            .collect()
+    }
+
+    fn value_of(m: &Message) -> Option<i64> {
+        m.params.iter().find_map(|(k, v)| match (*k, v) {
+            ("value", Param::Int(v)) => Some(*v),
+            _ => None,
+        })
+    }
+
+    /// Image 0 : AUD, bourrage, SPS (`reserved_zero_2bits` = `reserved`), PPS, IDR ; puis 5
+    /// images P. Le SPS commence au 3e paquet vidéo (offset d'ES 360 de son en-tête).
+    fn sps_in_third_packet(reserved: u8) -> Ts {
+        let mut ts = Ts::default();
+        ts.avc_tables();
+        let es0 = avc::es(&[
+            avc::aud(),
+            avc::filler(344),
+            avc::sps(reserved),
+            avc::pps(0),
+            avc::slice(true, 0, 0),
+        ]);
+        assert_eq!(es0[360], 0x67);
+        ts.pes(avc::PID, 3600, &es0, 184);
+        for i in 1..6 {
+            ts.pes(avc::PID, 3600 * (i + 1), &avc::p(i), 184);
+        }
+        ts
+    }
+
+    #[test]
+    fn syntax_fault_is_positioned_in_a_ts() {
+        let (idx, sink, r, _) = run(sps_in_third_packet(3).bytes());
+        r.unwrap();
+        assert_eq!(all(&idx, avc::PID).len(), 6);
+        let syn = syntax_of(&sink);
+        assert_eq!(syn.len(), 1, "{syn:?}");
+        let m = syn[0];
+        assert_eq!(m.id, "syn-h264-sps-reserved-zero");
+        assert_eq!((m.family, m.sub_family), (Family::Syntax, "h264"));
+        assert_eq!((m.pid, m.decode_idx), (Some(avc::PID), Some(0)));
+        // PAT, PMT, puis les paquets vidéo : le 3e est le 5e du fichier.
+        assert_eq!((m.offset, m.packet), (Some(4 * 188), Some(4)));
+        assert_eq!((value_of(m), m.cause), (Some(3), None));
+        // Le flux conforme ne donne aucun message de syntaxe.
+        let (_, sink, r, _) = run(sps_in_third_packet(0).bytes());
+        r.unwrap();
+        assert!(syntax_of(&sink).is_empty(), "{:?}", syntax_of(&sink));
+    }
+
+    /// Images 0 à 6 ; l'image 2 (intacte) a une 2e tranche fautive (`first_mb_in_slice` =
+    /// 5000) ; l'image 4 a deux tranches conformes, la 2e commence au 3e paquet de son PES
+    /// (`00 00 00 01 41` finit le 2e) et le 4e paquet commence par des octets qui, lus comme
+    /// un en-tête, donnent `first_mb_in_slice` = 5000. Rend le flux et le rang du 3e paquet
+    /// de l'image 4 dans le fichier.
+    fn two_slices_image_4() -> (Ts, usize) {
+        let mut ts = Ts::default();
+        ts.avc_tables();
+        let es0 = avc::es(&[avc::aud(), avc::sps(0), avc::pps(0), avc::slice(true, 0, 0)]);
+        ts.pes(avc::PID, 3600, &es0, 184);
+        let mut at = 0;
+        for i in 1..7u64 {
+            let es = match i {
+                2 => avc::es(&[
+                    avc::aud(),
+                    avc::slice(false, 0, i),
+                    avc::slice(false, 5000, i),
+                ]),
+                4 => {
+                    // PES : 14 octets d'en-tête ; l'octet `41` de la 2e tranche est le dernier
+                    // du 2e paquet (octet de PES 367, d'ES 353).
+                    let mut es = avc::es(&[avc::aud(), avc::slice(false, 0, i)]);
+                    es.resize(349, 0xA5);
+                    es.extend([0, 0, 0, 1]);
+                    es.extend(avc::slice_bits(false, 1800, 0, i));
+                    assert_eq!(es[353], 0x41);
+                    // Fin du 3e paquet (octet de PES 551, d'ES 537).
+                    es.resize(538, 0xA5);
+                    es.extend([0x00, 0x09, 0xC4, 0xFF]);
+                    es.resize(700, 0xA5);
+                    at = ts.packets.len() + 2;
+                    es
+                }
+                _ => avc::p(i),
+            };
+            ts.pes(avc::PID, 3600 * (i + 1), &es, 184);
+        }
+        (ts, at)
+    }
+
+    #[test]
+    fn syntax_fault_in_a_damaged_image_cites_the_loss() {
+        let (mut ts, lost) = two_slices_image_4();
+        // Intact : une seule faute (image 2), sans cause.
+        let (_, sink, r, _) = run(ts.bytes());
+        r.unwrap();
+        let syn = syntax_of(&sink);
+        assert_eq!(syn.len(), 1, "{syn:?}");
+        assert_eq!((syn[0].decode_idx, syn[0].cause), (Some(2), None));
+        // Paquet retiré : celui qui le suit prend son rang.
+        ts.packets.remove(lost);
+        let (idx, sink, r, _) = run(ts.bytes());
+        r.unwrap();
+        let entries = all(&idx, avc::PID);
+        assert_eq!(entries.len(), 7);
+        assert!(entries[4].1.damaged);
+        assert_eq!(entries.iter().filter(|(_, a)| a.damaged).count(), 1);
+        assert!(sink.messages.iter().any(|m| m.id == "ts-cc-gap"));
+        let syn = syntax_of(&sink);
+        let first_mb: Vec<&&Message> = syn
+            .iter()
+            .filter(|m| m.id == "syn-h264-slice-first-mb")
+            .collect();
+        assert_eq!(first_mb.len(), 2, "{syn:?}");
+        assert_eq!((first_mb[0].decode_idx, first_mb[0].cause), (Some(2), None));
+        assert_eq!(first_mb[1].decode_idx, Some(4));
+        assert_eq!(first_mb[1].cause, Some(Cause::loss(lost as u64)));
+        assert_eq!(value_of(first_mb[1]), Some(5000));
+        // Toutes les fautes de l'image 4 citent la perte.
+        for m in syn.iter().filter(|m| m.decode_idx == Some(4)) {
+            assert_eq!(m.cause, Some(Cause::loss(lost as u64)), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn events_of_a_skipped_au_go_to_the_next_entry() {
+        let mut ts = Ts::default();
+        ts.avc_tables();
+        let es0 = avc::es(&[avc::aud(), avc::sps(0), avc::pps(0), avc::slice(true, 0, 0)]);
+        ts.pes(avc::PID, 3600, &es0, 184);
+        // Image 1 : faute dans sa 2e tranche, puis plus de `MAX_AU_BYTES` : ignorée.
+        let mut big = avc::es(&[
+            avc::aud(),
+            avc::slice(false, 0, 1),
+            avc::slice(false, 5000, 1),
+        ]);
+        big.resize(MAX_AU_BYTES + 1000, 0xA5);
+        ts.pes(avc::PID, 7200, &big, 184);
+        ts.pes(avc::PID, 10800, &avc::p(2), 184);
+        let (idx, sink, r, _) = run(ts.bytes());
+        r.unwrap();
+        assert_eq!(all(&idx, avc::PID).len(), 2);
+        assert!(sink.messages.iter().any(|m| m.id == "ts-au-too-large"));
+        let syn = syntax_of(&sink);
+        assert_eq!(syn.len(), 1, "{syn:?}");
+        assert_eq!(syn[0].id, "syn-h264-slice-first-mb");
+        // Rattachée à l'entrée suivante (l'image 2, rang 1).
+        assert_eq!(syn[0].decode_idx, Some(1));
+    }
+
+    #[test]
+    fn index_only_level_writes_param_sets_and_no_syntax_message() {
+        let data = sps_in_third_packet(3).bytes();
+        let sps = avc::sps(3);
+        for level in [SyntaxLevel::IndexOnly, SyntaxLevel::Full] {
+            let src = MemSource::new(data.clone());
+            let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+            let mut sink = VecSink::default();
+            let opts = IndexOptions {
+                syntax: level,
+                ..IndexOptions::default()
+            };
+            index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).unwrap();
+            assert_eq!(
+                syntax_of(&sink).is_empty(),
+                level == SyntaxLevel::IndexOnly,
+                "{level:?}"
+            );
+            let rows = out.store().param_sets_at(avc::PID, 5).unwrap();
+            assert_eq!(rows.len(), 2, "{level:?} {rows:?}");
+            assert_eq!((rows[0].kind, rows[0].decode_idx), (ParamKind::Sps, 0));
+            assert_eq!(
+                (rows[1].kind, rows[1].dep),
+                (ParamKind::Pps, Some(rows[0].serial))
+            );
+            assert_eq!(rows[0].bytes, sps);
+            // TS : octet 0x47 du paquet qui porte le 1er octet du jeu (le 3e paquet vidéo).
+            assert_eq!(rows[0].offset, 4 * 188);
+        }
+    }
+
+    #[test]
+    fn trailing_parameter_set_takes_the_entry_count() {
+        let mut ts = Ts::default();
+        ts.avc_tables();
+        let es0 = avc::es(&[avc::aud(), avc::sps(0), avc::pps(0), avc::slice(true, 0, 0)]);
+        ts.pes(avc::PID, 3600, &es0, 184);
+        ts.pes(avc::PID, 7200, &avc::p(1), 184);
+        // PPS 1 après la dernière image : aucune entrée ne le porte.
+        ts.pes(avc::PID, 10800, &avc::es(&[avc::pps(1)]), 184);
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        assert_eq!(all(&idx, avc::PID).len(), 2);
+        let rows = idx.store().param_sets_at(avc::PID, 2).unwrap();
+        let ids: Vec<(ParamKind, u8, u32)> =
+            rows.iter().map(|r| (r.kind, r.id, r.decode_idx)).collect();
+        assert_eq!(
+            ids,
+            [
+                (ParamKind::Sps, 0, 0),
+                (ParamKind::Pps, 0, 0),
+                (ParamKind::Pps, 1, 2)
+            ]
+        );
+    }
+
+    /// F8 : en niveau complet, les messages de syntaxe vont dans une analyse `Syntax` ouverte au
+    /// lancement et close à la fin ; en lecture d'index seule, aucune analyse n'est ouverte.
+    #[test]
+    fn ts_file_writes_syntax_messages_in_a_syntax_run() {
+        use ma_store::{MessageFilter, PageFrom, RunKind, RunStatus};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sps.ts");
+        std::fs::write(&path, sps_in_third_packet(3).bytes()).unwrap();
+        for level in [SyntaxLevel::Full, SyntaxLevel::IndexOnly] {
+            let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+            let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+            let file = ma_io::FileSource::open(&path).unwrap();
+            let mut f = crate::TsFile::start_with_syntax(
+                file,
+                PacketFormat::Ts188,
+                0,
+                Arc::clone(&store),
+                Vec::new(),
+                level,
+            );
+            f.join().unwrap();
+            let msgs = store
+                .messages(&MessageFilter::default(), PageFrom::Start, 100)
+                .unwrap();
+            let syn: Vec<_> = msgs.iter().filter(|m| m.family == Family::Syntax).collect();
+            let rows = store.param_sets_at(avc::PID, 0).unwrap();
+            assert_eq!(rows.len(), 2);
+            if level == SyntaxLevel::Full {
+                let run = store.current_run(RunKind::Syntax).unwrap();
+                assert_eq!(syn.len(), 1, "{msgs:?}");
+                assert_eq!(syn[0].run, run);
+                let info = store.run_info(RunKind::Syntax).unwrap().unwrap();
+                assert_eq!((info.run, info.status), (run, RunStatus::Complete));
+            } else {
+                assert!(syn.is_empty(), "{msgs:?}");
+                assert_eq!(store.current_run(RunKind::Syntax), None);
+            }
+        }
+    }
+
+    /// `VmHWM` du processus, en octets.
+    fn vm_hwm() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+        let kib: u64 = line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse().ok())
+            .unwrap();
+        kib * 1024
+    }
+
+    /// Relève `VmHWM` quand l'indexeur a lu `at` débuts de PES vidéo, puis à la fin.
+    struct HwmProbe {
+        seen: u32,
+        at: u32,
+        marks: Arc<Mutex<Vec<u64>>>,
+    }
+
+    impl PacketObserver for HwmProbe {
+        fn event(&mut self, ev: &ScanEvent<'_>, _arrival: Option<i64>) {
+            if let ScanEvent::Packet(p) = ev
+                && p.packet.header.pid == avc::PID
+                && p.packet.header.pusi
+            {
+                self.seen += 1;
+                if self.seen == self.at {
+                    self.marks.lock().unwrap().push(vm_hwm());
+                }
+            }
+        }
+
+        fn publish(&mut self, _: &TsIndex, _: u64) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn finish(&mut self, _: &TsIndex, _: u64) -> Result<(), StoreError> {
+            self.marks.lock().unwrap().push(vm_hwm());
+            Ok(())
+        }
+
+        fn abort(&mut self, _: RunStatus) {}
+    }
+
+    /// Review Focus 3 : chaque tranche d'un long flux cite un PPS absent, différent de celui de
+    /// la tranche précédente (identifiants 1 à 255 en boucle : plus que la table de D4 c). Le
+    /// rapport reste borné par la sourdine, le total est exact, la mémoire ne croît pas.
+    #[test]
+    fn syntax_flood_stays_bounded() {
+        use ma_store::{MessageFilter, RunKind};
+        const IMAGES: u32 = 20_000;
+        let mut ts = Ts::default();
+        ts.avc_tables();
+        for i in 0..IMAGES {
+            let pps = 1 + i % 255;
+            let es = avc::es(&[avc::aud(), avc::slice_bits(false, 0, pps, u64::from(i))]);
+            ts.pes(avc::PID, 3600 * u64::from(i + 1), &es, 184);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flood.ts");
+        std::fs::write(&path, ts.bytes()).unwrap();
+        drop(ts);
+        let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let probe = HwmProbe {
+            seen: 0,
+            at: IMAGES / 2,
+            marks: Arc::clone(&marks),
+        };
+        let mut f = crate::TsFile::start_observed(
+            ma_io::FileSource::open(&path).unwrap(),
+            PacketFormat::Ts188,
+            0,
+            Arc::clone(&store),
+            vec![Box::new(probe)],
+        );
+        f.join().unwrap();
+        assert_eq!(
+            f.index().with_video(avc::PID, VideoIndex::published),
+            Some(IMAGES)
+        );
+        let filter = MessageFilter {
+            ids: vec!["syn-h264-slice-pps-missing".into()],
+            ..MessageFilter::default()
+        };
+        let groups = store.message_groups(&filter).unwrap();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].stored, u64::from(ma_store::DEFAULT_MUTE_AFTER));
+        assert_eq!(groups[0].total, u64::from(IMAGES));
+        assert_eq!(groups[0].pid, Some(avc::PID));
+        // Dans l'analyse `Syntax`, close.
+        let info = store.run_info(RunKind::Syntax).unwrap().unwrap();
+        assert_eq!(info.status, RunStatus::Complete);
+        let marks = marks.lock().unwrap().clone();
+        assert_eq!(marks.len(), 2, "{marks:?}");
+        let grown = marks[1].saturating_sub(marks[0]);
+        eprintln!(
+            "VmHWM : {} Kio à {} images, {} Kio à {IMAGES} (+{} Kio)",
+            marks[0] >> 10,
+            IMAGES / 2,
+            marks[1] >> 10,
+            grown >> 10
+        );
+        assert!(grown < 8 << 20, "VmHWM +{} Kio", grown >> 10);
     }
 }

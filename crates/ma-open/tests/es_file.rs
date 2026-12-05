@@ -503,3 +503,206 @@ fn stream_starting_mid_access_unit_is_indexed() {
         full[(cut + b.au_info(0).unwrap().unwrap().start) as usize..][..buf.len()]
     );
 }
+
+// ------------------------------------------------------------ syntaxe vidéo (M4)
+
+/// H.264 conforme (Main, 80 × 45 macroblocs, POC de type 0, CAVLC).
+mod avc {
+    use ma_bits::{BitWriter, escape};
+
+    fn nal(header: u8, w: BitWriter) -> Vec<u8> {
+        let mut v = vec![header];
+        v.extend(escape(&w.finish()));
+        v
+    }
+
+    /// SPS 0 ; `reserved` : valeur de `reserved_zero_2bits` (octet 2 de l'unité).
+    pub fn sps(reserved: u8) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(8, 77);
+        w.u(8, 0);
+        w.u(8, 40);
+        w.ue(0);
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(79);
+        w.ue(44);
+        w.u(1, 1);
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        let mut v = nal(0x67, w);
+        v[2] |= reserved & 3;
+        v
+    }
+
+    pub fn pps() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(2, 0);
+        w.se(0);
+        w.se(0);
+        w.se(0);
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x68, w)
+    }
+
+    /// Tranche conforme : IDR de type I (`frame` 0), sinon P de référence.
+    pub fn slice(idr: bool, frame: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(if idr { 7 } else { 5 });
+        w.ue(0);
+        w.u(4, frame % 16);
+        if idr {
+            w.ue(0);
+        }
+        w.u(6, (2 * frame) % 64);
+        if !idr {
+            w.u(1, 0);
+            w.u(1, 0);
+        }
+        w.u(1, 0);
+        if idr {
+            w.u(1, 0);
+        }
+        w.se(0);
+        w.ue(1);
+        w.u(16, 0xA5A5);
+        nal(if idr { 0x65 } else { 0x41 }, w)
+    }
+
+    /// Unités précédées d'un code de début de 4 octets ; rend aussi l'offset de chaque unité
+    /// (son en-tête, après le code de début).
+    pub fn es(units: &[Vec<u8>]) -> (Vec<u8>, Vec<u64>) {
+        let mut v = Vec::new();
+        let mut at = Vec::new();
+        for u in units {
+            v.extend_from_slice(&[0, 0, 0, 1]);
+            at.push(v.len() as u64);
+            v.extend_from_slice(u);
+        }
+        (v, at)
+    }
+
+    /// IDR avec SPS (`reserved`) et PPS, puis `n` images P.
+    pub fn stream(reserved: u8, n: u64) -> (Vec<u8>, Vec<u64>) {
+        let mut units = vec![sps(reserved), pps(), slice(true, 0)];
+        units.extend((1..=n).map(|i| slice(false, i)));
+        es(&units)
+    }
+}
+
+fn syntax_messages(store: &Store) -> Vec<ma_store::StoredMessage> {
+    store
+        .messages(&MessageFilter::default(), PageFrom::Start, 10_000)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.family == ma_core::Family::Syntax)
+        .collect()
+}
+
+fn write_temp(dir: &tempfile::TempDir, name: &str, data: &[u8]) -> std::path::PathBuf {
+    let path = dir.path().join(name);
+    std::fs::write(&path, data).unwrap();
+    path
+}
+
+#[test]
+fn es_syntax_fault_is_positioned_at_the_exact_byte() {
+    let (data, at) = avc::stream(3, 4);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "sps.h264", &data);
+    let s = store();
+    let mut f = start(&path, Codec::H264, Arc::clone(&s));
+    f.join().unwrap();
+    assert_eq!(f.source().len(), 5);
+    let syn = syntax_messages(&s);
+    assert_eq!(syn.len(), 1, "{syn:?}");
+    let m = &syn[0];
+    assert_eq!(m.id, "syn-h264-sps-reserved-zero");
+    assert_eq!((m.sub_family.as_str(), m.offset), ("h264", Some(at[0] + 2)));
+    assert_eq!(
+        (m.decode_idx, m.packet, m.pid, m.cause),
+        (Some(0), None, None, None)
+    );
+    assert!(m.params.contains(&("value".to_owned(), Param::Int(3))));
+    // F8 : dans l'analyse `Syntax` ouverte au lancement, close à la fin.
+    let run = s.current_run(ma_store::RunKind::Syntax).unwrap();
+    assert_eq!(m.run, run);
+    let info = s.run_info(ma_store::RunKind::Syntax).unwrap().unwrap();
+    assert_eq!(
+        (info.run, info.status),
+        (run, ma_store::RunStatus::Complete)
+    );
+}
+
+#[test]
+fn es_param_sets_are_stored() {
+    let (data, at) = avc::stream(0, 4);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "clean.h264", &data);
+    for level in [ma_es::SyntaxLevel::Full, ma_es::SyntaxLevel::IndexOnly] {
+        let s = store();
+        let file = FileSource::open(&path).unwrap();
+        let mut f = EsFile::start_with_syntax(file, Codec::H264, Arc::clone(&s), level);
+        f.join().unwrap();
+        assert_eq!(syntax_messages(&s), []);
+        let rows = s.param_sets_at(ES_TRACK, 4).unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows, s.param_sets_at(ES_TRACK, 0).unwrap());
+        let sets = [avc::sps(0), avc::pps()];
+        for (i, r) in rows.iter().enumerate() {
+            assert_eq!((r.track, r.decode_idx, r.offset), (ES_TRACK, 0, at[i]));
+            assert_eq!(r.bytes, sets[i]);
+        }
+        assert_eq!(rows[1].dep, Some(rows[0].serial));
+        let syntax_run = s.current_run(ma_store::RunKind::Syntax);
+        assert_eq!(syntax_run.is_some(), level == ma_es::SyntaxLevel::Full);
+    }
+}
+
+#[test]
+fn es_parameter_set_after_the_last_image_takes_the_entry_count() {
+    let (mut data, _) = avc::stream(0, 2);
+    let (tail, _) = avc::es(&[avc::sps(0), avc::sps(3)]);
+    data.extend(tail);
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "tail.h264", &data);
+    let s = store();
+    let mut f = start(&path, Codec::H264, Arc::clone(&s));
+    f.join().unwrap();
+    assert_eq!(f.source().len(), 3);
+    let rows = s.param_sets_at(ES_TRACK, 3).unwrap();
+    let last = rows.iter().max_by_key(|r| r.serial).unwrap();
+    assert_eq!((last.decode_idx, last.bytes.clone()), (3, avc::sps(3)));
+    // Faute d'une unité qui suit la dernière image : sans image.
+    let syn = syntax_messages(&s);
+    assert_eq!(syn.len(), 1, "{syn:?}");
+    assert_eq!(syn[0].decode_idx, None);
+}
+
+#[test]
+fn clean_es_corpus_has_no_syntax_message() {
+    for (name, codec) in ES {
+        let f = indexed(name, codec);
+        let syn = syntax_messages(f.store());
+        assert!(syn.is_empty(), "{name} : {syn:?}");
+        // Les jeux de la 1re image sont en base.
+        let rows = f.store().param_sets_at(ES_TRACK, 0).unwrap();
+        assert!(!rows.is_empty(), "{name}");
+        assert!(rows.iter().all(|r| r.decode_idx == 0), "{name}");
+    }
+}

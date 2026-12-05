@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use ma_es::SyntaxLevel;
 use ma_io::{BlockCache, CacheConfig, FileSource, IoError, IoStats, ReadAt};
 use ma_store::Store;
 
@@ -155,6 +156,7 @@ impl TsFile {
 
     /// Comme [`TsFile::start`], avec des observateurs branchés dans la passe d'indexation (voir
     /// [`crate::PacketObserver`]) : une seule lecture du fichier pour l'index et les analyses.
+    /// Syntaxe vidéo en niveau `SyntaxLevel::Full`.
     #[must_use]
     pub fn start_observed(
         file: FileSource,
@@ -163,7 +165,23 @@ impl TsFile {
         store: Arc<Store>,
         observers: Vec<Box<dyn PacketObserver>>,
     ) -> TsFile {
-        Self::start_with(file, format, start, store, false, observers)
+        Self::start_with_syntax(file, format, start, store, observers, SyntaxLevel::Full)
+    }
+
+    /// Comme [`TsFile::start_observed`], au niveau de syntaxe `syntax`. En `SyntaxLevel::Full`,
+    /// une analyse `RunKind::Syntax` est ouverte ici et reçoit les messages de syntaxe (F8),
+    /// close à la fin de l'indexation ; en `IndexOnly`, aucune. Les jeux de paramètres vont dans
+    /// la table `param_sets` dans les deux cas.
+    #[must_use]
+    pub fn start_with_syntax(
+        file: FileSource,
+        format: PacketFormat,
+        start: u64,
+        store: Arc<Store>,
+        observers: Vec<Box<dyn PacketObserver>>,
+        syntax: SyntaxLevel,
+    ) -> TsFile {
+        Self::start_with(file, format, start, store, false, observers, syntax)
     }
 
     /// Comme [`TsFile::start`] sur une base créée en interne : supprimée avec le fichier et sa
@@ -174,7 +192,15 @@ impl TsFile {
         start: u64,
         store: Arc<Store>,
     ) -> TsFile {
-        Self::start_with(file, format, start, store, true, Vec::new())
+        Self::start_with(
+            file,
+            format,
+            start,
+            store,
+            true,
+            Vec::new(),
+            SyntaxLevel::Full,
+        )
     }
 
     fn start_with(
@@ -184,6 +210,7 @@ impl TsFile {
         store: Arc<Store>,
         owned: bool,
         observers: Vec<Box<dyn PacketObserver>>,
+        syntax: SyntaxLevel,
     ) -> TsFile {
         let cfg = CacheConfig::for_locality(file.locality());
         let len = file.len();
@@ -193,7 +220,7 @@ impl TsFile {
             syscalls: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
         });
-        let sink = OwnedSink::Store(store.message_sink());
+        let sink = OwnedSink::for_store(&store, syntax, len);
         let guard = Arc::new(BaseGuard {
             store: Arc::clone(&store),
             owned,
@@ -205,7 +232,10 @@ impl TsFile {
             Arc::clone(&direct) as Arc<dyn ReadAt>,
             start,
             Arc::clone(&index),
-            IndexOptions::default(),
+            IndexOptions {
+                syntax,
+                ..IndexOptions::default()
+            },
             sink,
             Box::new(move || check.source().check_unchanged()),
             observers,

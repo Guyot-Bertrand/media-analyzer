@@ -21,6 +21,7 @@ mod psi;
 mod scan;
 mod source;
 mod structure;
+mod syntax;
 mod tables;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
@@ -36,6 +37,8 @@ pub use index::{
 };
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;
+/// Niveau de lecture de la syntaxe vidéo ([`IndexOptions::syntax`]).
+pub use ma_es::SyntaxLevel;
 pub use messages::MESSAGES;
 pub use observe::{FrameLookup, PUBLISH_CHECK_PACKETS, PacketObserver, observe};
 pub use packet::{
@@ -49,6 +52,7 @@ pub use psi::{Section, SectionAssembler, crc32_mpeg2};
 pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe};
 pub use source::{REVALIDATE_EVERY, TsAuSource};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
+pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{
     AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, parse_pat,
     parse_pmt, parse_sdt, stream_kind,

@@ -247,6 +247,7 @@ fn snapshots(l: &Loaded, chunk_size: usize) -> (Vec<Entries>, Run) {
     let opts = IndexOptions {
         chunk_size,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let mut sink = VecSink::default();
     let result = index_into(&src, l.start, &index, &opts, &mut sink);
@@ -906,4 +907,95 @@ fn mpts_long_memory_is_bounded() {
         (after - before) >> 20
     );
     assert!(after - before < 64 << 20, "+{} Mio", (after - before) >> 20);
+}
+
+// ------------------------------------------------------------ syntaxe vidéo (M4)
+
+/// Unités Annex B de `es` (octets après chaque code de début, zéros de fin ôtés).
+fn annex_b_units(es: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= es.len() {
+        if es[i..i + 3] == [0, 0, 1] {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &s)| {
+            let end = starts.get(k + 1).map_or(es.len(), |&n| n - 3);
+            let u = &es[s..end];
+            let last = u.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1);
+            &u[..last]
+        })
+        .collect()
+}
+
+#[test]
+fn param_sets_are_stored_with_their_frame() {
+    let l = load("h264_720p_closed");
+    let r = run_full(&l);
+    let pid = main_video(&r.index);
+    assert_eq!(entries(&r.index, pid).len(), 250);
+    let store = r.index.store();
+    let first = store.param_sets_at(pid, 0).unwrap();
+    assert_eq!(first, store.param_sets_at(pid, 249).unwrap());
+    let kinds: Vec<_> = first.iter().map(|p| (p.kind, p.id, p.decode_idx)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (ma_core::ParamKind::Sps, 0, 0),
+            (ma_core::ParamKind::Pps, 0, 0)
+        ]
+    );
+    assert_eq!(first[1].dep, Some(first[0].serial));
+    // Octets du flux : ceux de la 1re unité de ce type dans l'ES extrait par `ffmpeg`.
+    let es = ffmpeg_es(&corpus_file("h264_720p_closed"));
+    let units = annex_b_units(&es);
+    for (row, ty) in first.iter().zip([7u8, 8]) {
+        let unit = units.iter().find(|u| u[0] & 0x1F == ty).unwrap();
+        assert_eq!(row.bytes.as_slice(), *unit, "type {ty}");
+    }
+    // Le 1er paquet vidéo porte le SPS : la ligne en donne l'offset.
+    let first_video = packets_of(&l, pid)[0];
+    assert_eq!(first[0].offset, first_video);
+}
+
+/// Aucun message de famille `Syntax` sur un TS sain du corpus (hors fichiers à défauts
+/// injectés). Un flux pris en cours de GOP (`starts_mid_gop`) n'est pas sain : ses premières
+/// tranches citent un PPS pas encore reçu, signalé une fois (D4 c), puis rien.
+#[test]
+fn clean_corpus_has_no_syntax_message() {
+    let names: Vec<String> = corpus_names()
+        .into_iter()
+        .filter(|n| !manifest(n).big)
+        .collect();
+    assert!(names.len() >= 20, "{names:?}");
+    for name in names {
+        let r = run_full(&load(&name));
+        let syn: Vec<_> = r
+            .sink
+            .messages
+            .iter()
+            .filter(|m| m.family == ma_core::Family::Syntax)
+            .collect();
+        if manifest(&name).has("starts_mid_gop") {
+            let ids: Vec<_> = syn.iter().map(|m| (m.id, m.decode_idx)).collect();
+            assert!(
+                ids.len() == 1 && ids[0].0.ends_with("-pps-missing") && ids[0].1 == Some(0),
+                "{name} : {ids:?}"
+            );
+            continue;
+        }
+        assert!(
+            syn.is_empty(),
+            "{name} : {} messages, {:?}",
+            syn.len(),
+            &syn[..syn.len().min(5)]
+        );
+    }
 }

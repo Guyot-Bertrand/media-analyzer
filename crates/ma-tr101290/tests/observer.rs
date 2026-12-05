@@ -646,6 +646,7 @@ fn pending_indicators_are_pending_early() {
         IndexOptions {
             chunk_size: 16 << 10,
             publish_every: Duration::ZERO,
+            ..IndexOptions::default()
         },
         vec![Box::new(probe)],
     );
@@ -716,6 +717,7 @@ fn audio_only_program_is_resolved_during_the_pass() {
         IndexOptions {
             chunk_size: 16 << 10,
             publish_every: Duration::ZERO,
+            ..IndexOptions::default()
         },
         vec![Box::new(probe)],
     );
@@ -764,6 +766,7 @@ fn detached_observer_stops_writing() {
         IndexOptions {
             chunk_size: 64 << 10,
             publish_every: Duration::ZERO,
+            ..IndexOptions::default()
         },
         vec![Box::new(probe)],
     );

@@ -288,11 +288,15 @@ fn keys(msgs: &[StoredMessage]) -> BTreeSet<(String, Option<u16>, Option<u64>)> 
 fn syntax_kind_is_not_a_transport_analysis() {
     let o = open("tr_cc", with_index());
     let before = run_of(&o.ta, RunKind::Tr).run;
+    // M4 (F8) : l'analyse `Syntax` est celle que l'indexeur ouvre à son lancement ; la
+    // demander ici n'en ouvre pas d'autre.
+    let syntax = o.store.current_run(RunKind::Syntax);
+    assert!(syntax.is_some());
     o.ta.analyze(&[RunKind::Syntax], TrConfig::default())
         .unwrap();
     assert!(o.ta.wait_idle(IDLE));
     assert_eq!(run_of(&o.ta, RunKind::Tr).run, before);
-    assert_eq!(o.store.current_run(RunKind::Syntax), None);
+    assert_eq!(o.store.current_run(RunKind::Syntax), syntax);
 }
 
 #[ma_trace::covers("TS.TR.CFG.01")]
