@@ -18,10 +18,12 @@
 //!
 //! - **PTS** : celui d'un PES s'applique à la 1re AU qui commence dans ce PES, sauf si un trou
 //!   sépare le début du PES de celui de l'AU (le PTS peut alors être celui d'une AU perdue).
-//!   Une AU sans PTS reçoit celui de l'AU précédente (ordre de décodage) plus la médiane des 16
-//!   derniers écarts positifs entre AU consécutives à PTS réels (3600 par défaut), augmenté de 1
-//!   tant qu'il existe parmi les PTS récents (`ts-au-no-pts`). Le DTS est déroulé avec le PTS
-//!   (`DTS = PTS` quand le PES n'en porte pas).
+//!   Le DTS est déroulé avec le PTS (`DTS = PTS` quand le PES n'en porte pas). Une AU sans PTS
+//!   (`ts-au-no-pts`) reçoit un DTS estimé, DTS de l'entrée précédente + une durée d'image (voir
+//!   R20), et un PTS = ce DTS + l'écart PTS − DTS de la dernière entrée réelle du même genre
+//!   (point d'accès, image de référence, image non de référence) : dans un GOP I P B B, une B
+//!   sans PTS prend la place qui suit la B précédente, une P celle qui suit la P précédente
+//!   d'autant d'images. Le PTS est augmenté de 1 tant qu'il existe parmi les PTS récents.
 //! - **Champs** : deux AU consécutives et contiguës `Top`/`Bottom` complémentaires (H.264 :
 //!   même `frame_num`) forment une entrée (`fields = 2`).
 //! - **RAP** et **images de tête** : voir `EntryBuilder` (même module).
@@ -41,8 +43,11 @@
 //!   strictement croissant avec `pres_idx`. À la publication, chaque segment est décalé pour que
 //!   sa 1re image (en présentation) suive d'une durée d'image le dernier PTS publié. Cette durée
 //!   est lue avant le segment, jamais à la publication (l'index ne dépend pas de la cadence de
-//!   publication) : médiane des écarts positifs entre les 16 derniers PTS réels du segment
-//!   précédent triés, ou du PID avant son départ s'il revient (3600 à défaut). Un PTS qui ne
+//!   publication) : la plus petite de deux médianes sur le segment précédent, celle des écarts
+//!   positifs entre ses 16 derniers PTS réels lus, triés, et celle des écarts de DTS par image
+//!   entre ses 16 dernières entrées réelles ; à défaut (moins de deux instants réels), la
+//!   dernière durée connue de la piste (ou du PID avant son départ s'il revient), 3600 s'il n'y
+//!   en a jamais eu. Un PTS qui ne
 //!   dépasserait pas le précédent (PTS réel répété, PTS estimé retombé sur un PTS sorti des 256
 //!   récents, images de part et d'autre d'une coupe forcée) devient ce précédent + 1. Le PTS du
 //!   flux, déroulé dans son segment, reste dans [`AuInfo::pts_raw`] (le DTS est dans le même
@@ -52,14 +57,19 @@
 //!   r, r)) < min(PTS de [r, fin du segment de r))` et que les `Recovery` de [0, r) soient
 //!   résolus **dans [0, r)** (leur R aussi : `pres(R)` est alors définitif ; un `Recovery` non
 //!   résolu à la fin de son segment l'est jusqu'à cette fin). En fin de fichier, L couvre tout.
-//!   Une entrée publiée ne change plus.
+//!   L est décidé à l'ajout d'un RAP ou à la résolution d'un point de reprise, jamais à la
+//!   publication : une publication envoie les coupes décidées, chacune triée à part, et l'index
+//!   ne dépend pas de la cadence. Une entrée publiée ne change plus.
 //! - **Mémoire bornée sur entrée hostile** (R15) : au-delà de 4096 entrées ou 64 Mio d'ES en
-//!   attente, coupe forcée au dernier RAP vu, ou à défaut tout le lot (`ts-index-forced-publish`).
+//!   attente **après la dernière coupe décidée**, coupe forcée au dernier RAP vu, ou à défaut
+//!   tout le lot (`ts-index-forced-publish`) ; au-delà de 4096 entrées ou 64 Mio en attente en
+//!   tout, les coupes décidées sont publiées sans message.
 //!   Un lot forcé est trié comme les autres, par (segment, PTS du flux) (R23) : un vrai décodeur
 //!   sort ses images dans cet ordre, et un ordre de décodage donnerait aux P suivies de B un PTS
 //!   d'index que le Navigator refuserait. Seules les images autour de la coupe, sur la
-//!   profondeur de réordonnancement, gardent un ordre approximatif ; `recovery_frame_cnt` est borné à 256 ; chunks, PES et trous
-//!   sont bornés en nombre (PES sans octet remplacés, trous consécutifs fusionnés).
+//!   profondeur de réordonnancement, gardent un ordre approximatif ; `recovery_frame_cnt` est
+//!   borné à 256 ; chunks, PES et trous sont bornés en nombre (PES sans octet remplacés, trous
+//!   consécutifs fusionnés).
 //!
 //! # Base de travail (M2b)
 //!
@@ -111,7 +121,7 @@ use crate::tracks::{RefView, Units};
 const SUB_FAMILY: &str = "index";
 /// Écart de PTS par défaut entre deux AU (25 images/s).
 const DEFAULT_PTS_STEP: i64 = 3600;
-/// Écarts de PTS retenus pour l'estimation.
+/// PTS et écarts de DTS retenus pour la durée d'image.
 const PTS_DIFFS: usize = 16;
 /// PTS récents gardés pour rendre un PTS estimé unique.
 const RECENT_PTS: usize = 256;
@@ -1196,6 +1206,14 @@ fn wrap_diff(a: u64, b: u64) -> i64 {
     if d >= 1 << 32 { d - (1 << 33) } else { d }
 }
 
+/// Genre d'une entrée pour l'écart PTS − DTS (place en présentation d'une image sans PTS).
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Rap = 0,
+    Reference = 1,
+    NonReference = 2,
+}
+
 /// Construit les entrées d'un PID à partir des AU résolues, en ordre de décodage, et décide du
 /// préfixe publiable.
 ///
@@ -1214,11 +1232,18 @@ struct EntryBuilder {
     codec: Codec,
     held: Option<ResolvedAu>,
     pts_unwrap: TsUnwrapper,
-    /// PTS de l'AU précédente et s'il était réel.
-    prev_pts: Option<(i64, bool)>,
-    diffs: VecDeque<i64>,
-    /// Derniers PTS réels du segment courant (au plus `PTS_DIFFS`) : durée d'image.
+    /// DTS de l'entrée précédente (réel, ou estimé sur la grille des durées d'image).
+    last_dts: Option<i64>,
+    /// Dernier DTS réel du segment courant et son index de décodage.
+    dts_prev: Option<(i64, u32)>,
+    /// Derniers écarts de DTS réels du segment, par image (au plus `PTS_DIFFS`).
+    dts_steps: VecDeque<i64>,
+    /// Derniers PTS réels lus du segment courant (au plus `PTS_DIFFS`).
     seg_pts: VecDeque<i64>,
+    /// Durée d'image connue d'un segment antérieur (ou du PID avant son départ).
+    known_step: Option<i64>,
+    /// PTS − DTS de la dernière entrée réelle de chaque genre ([`Kind`]).
+    delays: [Option<i64>; 3],
     /// Durée d'image lue avant chaque segment pas encore ancré (R20) : (segment, durée).
     seg_steps: VecDeque<(u32, i64)>,
     recent: RecentPts,
@@ -1236,9 +1261,14 @@ struct EntryBuilder {
     seg_max: Option<i64>,
     /// Un `discontinuity_indicator` du PCR attend le prochain RAP.
     discontinuity: bool,
-    /// Segment de la dernière entrée publiée et PTS (du flux) maximal publié dans ce segment.
-    published_seg: u32,
-    published_max: Option<i64>,
+    /// Segment de la dernière entrée décidée (avant la dernière coupe de `cuts`, ou publiée) et
+    /// PTS (du flux) maximal décidé dans ce segment.
+    decided_seg: u32,
+    decided_max: Option<i64>,
+    /// Coupes décidées et pas encore publiées (index de décodage de fin de lot, croissants).
+    cuts: VecDeque<u32>,
+    /// Octets d'ES des entrées en attente avant la dernière coupe décidée.
+    decided_bytes: u64,
     /// Dernier PTS de l'index publié (R20 : les suivants le dépassent).
     last_pts: Option<i64>,
     /// Segment en cours de publication et son décalage (PTS de l'index − PTS du flux).
@@ -1261,9 +1291,12 @@ impl EntryBuilder {
             codec,
             held: None,
             pts_unwrap: TsUnwrapper::new(33),
-            prev_pts: None,
-            diffs: VecDeque::with_capacity(PTS_DIFFS),
+            last_dts: None,
+            dts_prev: None,
+            dts_steps: VecDeque::with_capacity(PTS_DIFFS),
             seg_pts: VecDeque::with_capacity(PTS_DIFFS),
+            known_step: None,
+            delays: [None; 3],
             seg_steps: VecDeque::new(),
             recent: RecentPts::default(),
             last_rap: None,
@@ -1274,8 +1307,10 @@ impl EntryBuilder {
             seg: 0,
             seg_max: None,
             discontinuity: false,
-            published_seg: 0,
-            published_max: None,
+            decided_seg: 0,
+            decided_max: None,
+            cuts: VecDeque::new(),
+            decided_bytes: 0,
             last_pts,
             offset: None,
             opened: Vec::new(),
@@ -1323,38 +1358,52 @@ impl EntryBuilder {
         opposite && same_frame && a.es_end == b.es_start
     }
 
-    /// Durée d'image : médiane des derniers écarts positifs de PTS, 3600 à défaut.
-    fn step(&self) -> i64 {
-        if self.diffs.is_empty() {
-            DEFAULT_PTS_STEP
-        } else {
-            let mut d: Vec<i64> = self.diffs.iter().copied().collect();
-            d.sort_unstable();
-            d[d.len() / 2]
+    /// Durée d'image lue dans le segment courant, `None` sans au moins deux PTS ou DTS réels : la
+    /// plus petite de deux médianes, celle des écarts positifs entre ses derniers PTS lus triés
+    /// (ordre de présentation, images B comprises) et celle des écarts de DTS par image entre
+    /// entrées réelles (justes quand des AU n'ont pas de PTS). Chacune vaut au moins une durée
+    /// d'image : la plus petite est la bonne (DTS absents d'un flux réordonné, PTS manquants).
+    fn segment_step(&self) -> Option<i64> {
+        fn median(mut v: Vec<i64>) -> Option<i64> {
+            v.sort_unstable();
+            v.get(v.len() / 2).copied()
+        }
+        let mut p: Vec<i64> = self.seg_pts.iter().copied().collect();
+        p.sort_unstable();
+        let gaps = median(
+            p.windows(2)
+                .map(|w| w[1] - w[0])
+                .filter(|&x| x > 0)
+                .collect(),
+        );
+        let dts = median(self.dts_steps.iter().copied().collect());
+        match (gaps, dts) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
-    /// Durée d'image du segment courant : médiane des écarts positifs entre ses derniers PTS
-    /// réels triés (ordre de présentation : 3600 à 25 images/s, images B comprises), 3600 à
-    /// défaut. Ne dépend que des AU lues.
+    /// Durée d'image : celle du segment courant, à défaut la dernière connue de la piste, 3600
+    /// s'il n'y en a jamais eu. Ne dépend que des AU lues.
     fn frame_step(&self) -> i64 {
-        let mut p: Vec<i64> = self.seg_pts.iter().copied().collect();
-        p.sort_unstable();
-        let mut d: Vec<i64> = p
-            .windows(2)
-            .map(|w| w[1] - w[0])
-            .filter(|&x| x > 0)
-            .collect();
-        d.sort_unstable();
-        d.get(d.len() / 2).copied().unwrap_or(DEFAULT_PTS_STEP)
+        self.segment_step()
+            .or(self.known_step)
+            .unwrap_or(DEFAULT_PTS_STEP)
+    }
+
+    /// Durée d'image connue (`None` : jamais lue), gardée quand la piste est figée.
+    fn known(&self) -> Option<i64> {
+        self.segment_step().or(self.known_step)
     }
 
     /// Reprise d'un PID revenu dans le segment `seg`, une durée d'image `step` (lue avant son
     /// départ) après son dernier PTS publié.
-    fn resume(&mut self, seg: u32, step: i64) {
+    fn resume(&mut self, seg: u32, step: Option<i64>) {
         self.seg = seg;
-        self.published_seg = seg;
-        self.seg_steps.push_back((seg, step));
+        self.decided_seg = seg;
+        self.known_step = step;
+        self.seg_steps
+            .push_back((seg, step.unwrap_or(DEFAULT_PTS_STEP)));
     }
 
     /// Durée d'image lue avant le segment `seg` (oubliée pour les segments antérieurs).
@@ -1371,13 +1420,45 @@ impl EntryBuilder {
         DEFAULT_PTS_STEP
     }
 
-    fn estimate_pts(&self) -> i64 {
-        let step = self.step();
-        let mut pts = self.prev_pts.map_or(0, |(p, _)| p.saturating_add(step));
+    /// PTS et DTS estimés d'une entrée sans PTS (`ts-au-no-pts`) : DTS = DTS précédent + durée
+    /// d'image (grille de décodage), PTS = DTS + écart PTS − DTS de la dernière entrée réelle
+    /// du même genre (point d'accès, référence, non-référence : place de l'image en
+    /// présentation), augmenté de 1 tant qu'il existe parmi les PTS récents.
+    fn estimate(&self, kind: Kind) -> (i64, i64) {
+        let dts = self
+            .last_dts
+            .map_or(0, |d| d.saturating_add(self.frame_step()));
+        let delay = self.delays[kind as usize]
+            .or_else(|| self.delays.iter().flatten().next().copied())
+            .unwrap_or(0);
+        let mut pts = dts.saturating_add(delay);
         while self.recent.contains(pts) {
             pts += 1;
         }
-        pts
+        (pts, dts)
+    }
+
+    /// Lit les instants d'une entrée réelle : écart de DTS par image, PTS du segment, écart
+    /// PTS − DTS de son genre.
+    fn learn(&mut self, pts: i64, dts: i64, decode_idx: u32, kind: Kind) {
+        if let Some((d0, i0)) = self.dts_prev
+            && decode_idx > i0
+        {
+            let step = (dts - d0) / i64::from(decode_idx - i0);
+            if step > 0 {
+                if self.dts_steps.len() == PTS_DIFFS {
+                    self.dts_steps.pop_front();
+                }
+                self.dts_steps.push_back(step);
+            }
+        }
+        self.dts_prev = Some((dts, decode_idx));
+        if self.seg_pts.len() == PTS_DIFFS {
+            self.seg_pts.pop_front();
+        }
+        self.seg_pts.push_back(pts);
+        self.delays[kind as usize] = Some(pts - dts);
+        self.last_dts = Some(dts);
     }
 
     /// Ouvre un segment de PTS à l'entrée `decode_idx` (`ts-pts-discontinuity`) : les points de
@@ -1405,11 +1486,15 @@ impl EntryBuilder {
                 rc.closed = true;
             }
         }
+        if let Some(step) = self.segment_step() {
+            self.known_step = Some(step);
+        }
         self.seg_steps.push_back((self.seg + 1, self.frame_step()));
         self.seg += 1;
         self.opened.push((self.seg, offset));
         self.seg_max = None;
-        self.diffs.clear();
+        self.dts_prev = None;
+        self.dts_steps.clear();
         self.seg_pts.clear();
         self.pts_unwrap = TsUnwrapper::new(33);
     }
@@ -1439,8 +1524,17 @@ impl EntryBuilder {
             }
             self.discontinuity = false;
         }
+        let kind = if first.meta.rap != RapClass::None {
+            Kind::Rap
+        } else if first.meta.reference || second.is_some_and(|s| s.meta.reference) {
+            Kind::Reference
+        } else {
+            Kind::NonReference
+        };
         let (pts, dts) = if let (Some((p, d)), Some(pts)) = (raw, unwrapped) {
-            (pts, Some(pts - d.map_or(0, |d| wrap_diff(p, d))))
+            let dts = pts - d.map_or(0, |d| wrap_diff(p, d));
+            self.learn(pts, dts, decode_idx, kind);
+            (pts, Some(dts))
         } else {
             sink.push(
                 Message::new(&AU_NO_PTS, Severity::Warning, Family::Video, SUB_FAMILY)
@@ -1449,25 +1543,10 @@ impl EntryBuilder {
                     .pid(self.pid)
                     .frame(decode_idx),
             );
-            (self.estimate_pts(), None)
+            let (pts, dts) = self.estimate(kind);
+            self.last_dts = Some(dts);
+            (pts, None)
         };
-        let real = raw.is_some();
-        if let Some((prev, true)) = self.prev_pts
-            && real
-            && pts > prev
-        {
-            if self.diffs.len() == PTS_DIFFS {
-                self.diffs.pop_front();
-            }
-            self.diffs.push_back(pts - prev);
-        }
-        if real {
-            if self.seg_pts.len() == PTS_DIFFS {
-                self.seg_pts.pop_front();
-            }
-            self.seg_pts.push_back(pts);
-        }
-        self.prev_pts = Some((pts, real));
         self.seg_max = self.seg_max.max(Some(pts));
         self.recent.insert(pts);
         (pts, dts)
@@ -1585,44 +1664,59 @@ impl EntryBuilder {
             recovery,
             seg: self.seg,
         });
+        let unresolved = self.unresolved.len();
         self.unresolved.retain(|&d| {
             self.pending
                 .get((d - self.base) as usize)
                 .and_then(|e| e.recovery)
                 .is_some_and(|rc| rc.r.is_none())
         });
+        if rap != RapTag::None || self.unresolved.len() < unresolved {
+            self.decide();
+        }
     }
 
-    /// Nombre d'entrées en attente publiables (règle du préfixe L, par segment ; voir le
-    /// module).
-    fn cut(&self) -> Option<usize> {
+    /// Index (dans `pending`) de fin de la dernière coupe décidée.
+    fn decided(&self) -> usize {
+        self.cuts
+            .back()
+            .map_or(0, |&end| (end - self.base) as usize)
+    }
+
+    /// Plus grande coupe de `pending` après `from` qui passe la règle du préfixe L (par
+    /// segment ; voir le module).
+    fn cut_from(&self, from: usize) -> Option<usize> {
         let p = &self.pending;
         let last_rap = p.iter().rposition(PendingEntry::is_rap)?;
+        if last_rap <= from {
+            return None;
+        }
         // Minimum des PTS de [k, fin du segment de k).
-        let mut suffix_min = vec![i64::MAX; p.len()];
+        let mut suffix_min = vec![i64::MAX; p.len() - from];
         let mut cur = i64::MAX;
-        for i in (0..p.len()).rev() {
+        for i in (from..p.len()).rev() {
             if p.get(i + 1).is_some_and(|n| n.seg != p[i].seg) {
                 cur = i64::MAX;
             }
             cur = cur.min(p[i].rec.pts_raw);
-            suffix_min[i] = cur;
+            suffix_min[i - from] = cur;
         }
-        let mut prefix_max = match p.first() {
-            Some(e) if e.seg == self.published_seg => self.published_max.unwrap_or(i64::MIN),
+        let mut prefix_max = match p.get(from) {
+            Some(e) if e.seg == self.decided_seg => self.decided_max.unwrap_or(i64::MIN),
             _ => i64::MIN,
         };
         // [0, k) doit contenir R de chaque point de reprise de [0, k).
-        let mut need = 0;
+        let mut need = from;
         let mut best = None;
-        for k in 0..=last_rap {
-            let seg_start = k > 0 && p[k].seg != p[k - 1].seg;
+        for k in from..=last_rap {
+            let seg_start = k > from && p[k].seg != p[k - 1].seg;
             if seg_start {
                 prefix_max = i64::MIN;
             }
             // Un RAP qui ouvre un segment rend le segment précédent entièrement publiable.
             let later_rap = k < last_rap || seg_start;
-            if k > 0 && need <= k && p[k].is_rap() && later_rap && prefix_max < suffix_min[k] {
+            let below = prefix_max < suffix_min[k - from];
+            if k > from && need <= k && p[k].is_rap() && later_rap && below {
                 best = Some(k);
             }
             prefix_max = prefix_max.max(p[k].rec.pts_raw);
@@ -1639,58 +1733,115 @@ impl EntryBuilder {
         best
     }
 
-    /// Entrées à publier : le préfixe L, ou tout (`all`, fin du flux).
-    fn publish(&mut self, all: bool) -> Option<Batch> {
-        let k = if all { self.pending.len() } else { self.cut()? };
-        self.take(k)
+    /// Coupe de la règle du préfixe, décidée à l'ajout d'un RAP ou à la résolution d'un point
+    /// de reprise, jamais à la publication : les lots ne dépendent pas de la cadence.
+    fn decide(&mut self) {
+        if let Some(k) = self.cut_from(self.decided()) {
+            self.mark(k);
+        }
     }
 
-    /// Attente au plafond (`MAX_PENDING` entrées ou `MAX_PENDING_BYTES`) : publie d'abord le
-    /// préfixe normal (`cut`, sans message) s'il ramène l'attente sous le seuil bas, ce qui
-    /// suffit sur un flux sain quand la publication périodique tarde. Sinon (flux sans RAP,
-    /// point de reprise jamais résolu, entrée hostile) : coupe forcée au dernier RAP vu s'il
-    /// ramène l'attente sous le seuil bas, à défaut tout le lot (`ts-index-forced-publish`),
-    /// trié par (segment, PTS du flux) comme tout lot (R23).
-    fn forced(&mut self, sink: &mut dyn MessageSink) -> Option<Batch> {
-        if self.pending.len() < MAX_PENDING && self.pending_bytes < MAX_PENDING_BYTES {
-            return None;
-        }
-        // R16 : une coupe qui laisse l'attente au plafond serait relancée à chaque AU (coût
-        // O(MAX_PENDING) par AU) ; elle n'est acceptée que si elle ramène l'attente sous le
-        // seuil bas.
-        if let Some(k) = self.cut().filter(|&k| self.drains(k)) {
-            return self.take(k);
-        }
-        let at_rap = self
-            .pending
+    /// Décide la coupe `k` (au-delà de `decided()`) de `pending`.
+    fn mark(&mut self, k: usize) {
+        let range = &self.pending[self.decided()..k];
+        let Some(seg) = range.last().map(|e| e.seg) else {
+            return;
+        };
+        let max = range
             .iter()
-            .rposition(PendingEntry::is_rap)
-            .filter(|&k| k > 0 && self.drains(k));
-        let k = at_rap.unwrap_or(self.pending.len());
-        sink.push(
-            Message::new(
-                &FORCED_PUBLISH,
-                Severity::Warning,
-                Family::Video,
-                SUB_FAMILY,
-            )
-            .param("pid", Param::Pid(self.pid))
-            .param("count", Param::UInt(k as u64))
-            .pid(self.pid)
-            .frame(self.base),
-        );
-        self.take(k)
+            .filter(|e| e.seg == seg)
+            .map(|e| e.rec.pts_raw)
+            .max();
+        self.decided_max = if seg == self.decided_seg {
+            self.decided_max.max(max)
+        } else {
+            max
+        };
+        self.decided_seg = seg;
+        self.decided_bytes += range.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
+        self.cuts
+            .push_back(self.base + u32::try_from(k).unwrap_or(u32::MAX));
     }
 
-    /// Publier les `k` premières entrées ramène l'attente sous le seuil bas (moitié des
-    /// plafonds, en entrées et en octets).
-    fn drains(&self, k: usize) -> bool {
-        let taken: u64 = self.pending[..k]
+    /// Publie les coupes décidées, chacune triée à part (un lot par coupe, mis bout à bout).
+    fn ship(&mut self) -> Option<Batch> {
+        let mut out: Option<Batch> = None;
+        while let Some(end) = self.cuts.pop_front() {
+            let Some(b) = self.take((end - self.base) as usize) else {
+                continue;
+            };
+            out = Some(match out {
+                None => b,
+                Some(mut a) => {
+                    a.records.extend(b.records);
+                    a.by_pres.extend(b.by_pres);
+                    a.segments.extend(b.segments);
+                    a
+                }
+            });
+        }
+        out
+    }
+
+    /// Entrées à publier : les coupes décidées, ou tout (`all`, fin du flux).
+    fn publish(&mut self, all: bool) -> Option<Batch> {
+        if all && self.pending.len() > self.decided() {
+            self.mark(self.pending.len());
+        }
+        self.ship()
+    }
+
+    /// Plafonds de l'attente (`MAX_PENDING` entrées ou `MAX_PENDING_BYTES`), comptés sur les
+    /// entrées **non décidées** (après la dernière coupe décidée) : ce compte ne dépend que du
+    /// flux, pas de ce que la publication périodique a déjà vidé.
+    ///
+    /// - Non décidées au plafond (flux sans RAP, point de reprise jamais résolu, entrée
+    ///   hostile) : coupe forcée au dernier RAP non décidé s'il ramène l'attente non décidée
+    ///   sous le seuil bas, à défaut toutes (`ts-index-forced-publish`), triée par (segment,
+    ///   PTS du flux) comme tout lot (R23) ; publiée avec les coupes décidées qui la précèdent.
+    /// - Sinon, attente totale au plafond (publication périodique en retard) : les coupes
+    ///   décidées sont publiées, sans message.
+    fn forced(&mut self, sink: &mut dyn MessageSink) -> Option<Batch> {
+        let from = self.decided();
+        let undecided = self.pending.len() - from;
+        let undecided_bytes = self.pending_bytes - self.decided_bytes;
+        if undecided >= MAX_PENDING || undecided_bytes >= MAX_PENDING_BYTES {
+            // R16 : la coupe ramène l'attente non décidée sous le seuil bas (une coupe par
+            // remplissage du plafond, pas une par AU).
+            let at_rap = self.pending[from..]
+                .iter()
+                .rposition(PendingEntry::is_rap)
+                .map(|k| from + k)
+                .filter(|&k| k > from && self.drains(from, k));
+            let k = at_rap.unwrap_or(self.pending.len());
+            sink.push(
+                Message::new(
+                    &FORCED_PUBLISH,
+                    Severity::Warning,
+                    Family::Video,
+                    SUB_FAMILY,
+                )
+                .param("pid", Param::Pid(self.pid))
+                .param("count", Param::UInt((k - from) as u64))
+                .pid(self.pid)
+                .frame(self.base + u32::try_from(from).unwrap_or(u32::MAX)),
+            );
+            self.mark(k);
+            return self.ship();
+        }
+        let full = self.pending.len() >= MAX_PENDING || self.pending_bytes >= MAX_PENDING_BYTES;
+        if full { self.ship() } else { None }
+    }
+
+    /// Décider la coupe `k` ramène l'attente non décidée (après `from`) sous le seuil bas
+    /// (moitié des plafonds, en entrées et en octets).
+    fn drains(&self, from: usize, k: usize) -> bool {
+        let taken: u64 = self.pending[from..k]
             .iter()
             .map(|e| u64::from(e.rec.size))
             .sum();
         self.pending.len() - k < MAX_PENDING / 2
-            && self.pending_bytes - taken < MAX_PENDING_BYTES / 2
+            && self.pending_bytes - self.decided_bytes - taken < MAX_PENDING_BYTES / 2
     }
 
     /// PTS de l'index (R20) des entrées d'un lot, parcourues dans l'ordre de présentation
@@ -1783,21 +1934,9 @@ impl EntryBuilder {
                 batch[i].rec.pres_span = until.saturating_sub(pres);
             }
         }
-        if let Some(last) = batch.last() {
-            let seg = last.seg;
-            let max = batch
-                .iter()
-                .filter(|e| e.seg == seg)
-                .map(|e| e.rec.pts_raw)
-                .max();
-            self.published_max = if seg == self.published_seg {
-                self.published_max.max(max)
-            } else {
-                max
-            };
-            self.published_seg = seg;
-        }
-        self.pending_bytes -= batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
+        let bytes = batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
+        self.pending_bytes -= bytes;
+        self.decided_bytes = self.decided_bytes.saturating_sub(bytes);
         let segments = Self::segments_of(&batch, &order, base);
         self.base = end;
         self.unresolved.retain(|&d| d >= end);
@@ -2183,7 +2322,7 @@ struct Indexer<'o> {
     /// est figée (un PID qui revient continue la numérotation).
     serials: Vec<u32>,
     /// Par piste : durée d'image lue avant que la piste soit figée (reprise d'un PID revenu).
-    frame_steps: Vec<i64>,
+    frame_steps: Vec<Option<i64>>,
     /// Messages de syntaxe prêts, à verser dans le puits de l'analyse `Syntax`.
     syntax_msgs: Vec<Message>,
     /// Lignes `param_sets` prêtes, envoyées avant toute image (D3 : avant les lots qui les
@@ -2484,7 +2623,7 @@ impl<'o> Indexer<'o> {
                         self.tracks
                             .push(Some(Track::new(pid, codec, 0, None, self.syntax)));
                         self.serials.push(0);
-                        self.frame_steps.push(DEFAULT_PTS_STEP);
+                        self.frame_steps.push(None);
                         self.slot[p] = u16::try_from(self.tracks.len()).unwrap_or(0);
                     }
                 }
@@ -2555,7 +2694,7 @@ impl<'o> Indexer<'o> {
                 t.finish(sink);
                 t.take_syntax(&mut self.syntax_msgs, &mut self.rows);
                 self.serials[i] = t.builder.events.next_serial();
-                self.frame_steps[i] = t.builder.frame_step();
+                self.frame_steps[i] = t.builder.known();
                 if let Some(b) = t.builder.publish(true) {
                     frozen.push((i, b));
                 }
@@ -3872,7 +4011,8 @@ mod tests {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         let p = |rap| meta(rap, true, PictureType::P);
-        // Écarts positifs entre PTS réels consécutifs : 3000, 3000, 6000 ⇒ médiane 3000.
+        // Durée d'image : écarts des PTS triés (3000) et des DTS (= PTS) par image (3000, 3000,
+        // 6000 : médiane 3000) ⇒ 3000.
         for (i, pts) in [0, 3000, 6000, 12000, 9000].into_iter().enumerate() {
             let rap = if i == 0 {
                 RapClass::Idr
@@ -3881,13 +4021,13 @@ mod tests {
             };
             b.push(rau(i as u64, Some(pts), p(rap)), &mut sink);
         }
-        // 9000 + 3000 = 12000 existe déjà ⇒ 12001, puis 15001.
+        // DTS estimés sur la grille : 9000 + 3000 = 12000 (PTS déjà vu ⇒ 12001), puis 15000.
         b.push(rau(5, None, p(RapClass::None)), &mut sink);
         b.push(rau(6, None, p(RapClass::None)), &mut sink);
         let all = b.publish(true).unwrap();
         let pts: Vec<(i64, Option<i64>)> =
             all.records.iter().map(|r| (r.pts, r.au().dts)).collect();
-        assert_eq!(&pts[5..], [(12001, None), (15001, None)]);
+        assert_eq!(&pts[5..], [(12001, None), (15000, None)]);
         assert!(all.records[5].au().pts_estimated && !all.records[4].au().pts_estimated);
         assert_eq!(all.records[4].au().dts, Some(9000));
         assert_eq!(sink.messages.len(), 2);
@@ -4651,6 +4791,150 @@ mod tests {
         assert_eq!(first.1, 1_000_000 + 3600 * 120);
     }
 
+    // ------------------------------------------------------------ PTS d'index, correctif 2
+
+    /// AU résolue n° `i` avec son DTS.
+    fn rau_dts(i: u64, pts: Option<u64>, dts: Option<u64>, meta: AuMeta) -> ResolvedAu {
+        ResolvedAu {
+            dts,
+            ..rau(i, pts, meta)
+        }
+    }
+
+    #[test]
+    fn estimated_pts_follow_presentation_order_with_b_frames() {
+        // GOP fermés I P B B… (durée d'image 3600) aux DTS conformes (une image d'avance sur le
+        // 1er PTS) ; une I, une P et une B sans PTS (GOP 2), puis une P et une B (GOP 3).
+        const D: u64 = 3600;
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        let mut truth = Vec::new();
+        let mut idx = 0u64;
+        for gop in 0..4u64 {
+            for (pic, rank) in ibb(10, true) {
+                let pts = 1_000_000 + D * (10 * gop + rank);
+                let dts = 1_000_000 + D * idx - D;
+                let missing = matches!(idx, 20..=22 | 34 | 35);
+                let rap = if pic == PictureType::I {
+                    RapClass::Idr
+                } else {
+                    RapClass::None
+                };
+                let m = meta(rap, pic != PictureType::B, pic);
+                let ts = if missing {
+                    (None, None)
+                } else {
+                    (Some(pts), Some(dts))
+                };
+                b.push(rau_dts(idx, ts.0, ts.1, m), &mut sink);
+                truth.push(pts as i64);
+                idx += 1;
+            }
+        }
+        let all = b.publish(true).unwrap();
+        let got: Vec<i64> = all.records.iter().map(|r| r.pts_raw).collect();
+        assert_eq!(got, truth);
+        assert_eq!(
+            sink.messages
+                .iter()
+                .filter(|m| m.id == "ts-au-no-pts")
+                .count(),
+            5
+        );
+    }
+
+    #[test]
+    fn short_segment_keeps_the_known_frame_duration() {
+        // 50 images/s (1800) : un segment d'une seule image entre deux discontinuités ne fait
+        // pas retomber la durée d'image à 3600.
+        const D: u64 = 1800;
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        let mut i = 0;
+        for (start, n) in [(1_000_000, 10), (5_000_000, 1), (9_000_000, 10)] {
+            b.discontinuity = start != 1_000_000;
+            for k in 0..n {
+                let (rap, t) = if k == 0 {
+                    (RapClass::Idr, PictureType::I)
+                } else {
+                    (RapClass::None, PictureType::P)
+                };
+                b.push(rau(i, Some(start + D * k), meta(rap, true, t)), &mut sink);
+                i += 1;
+            }
+        }
+        let all = b.publish(true).unwrap();
+        let pts: Vec<i64> = all.records.iter().map(|r| r.pts).collect();
+        let d = D as i64;
+        assert_eq!(pts[10], pts[9] + d, "segment d'une image");
+        assert_eq!(pts[11], pts[10] + d, "segment suivant");
+    }
+
+    /// MPEG-2 sans bourrage (un paquet par AU) : I (1) précédée des en-têtes, ou P (2).
+    fn small_au(pct: u64) -> Vec<u8> {
+        let mut v = Vec::new();
+        if pct == 1 {
+            v.extend(unit(&SH));
+            v.extend(unit(&SEQ_EXT));
+            v.extend(unit(&gop()));
+        }
+        v.extend(unit(&picture(pct)));
+        v.extend(unit(&pce(3)));
+        v.extend(unit(&SLICE));
+        v
+    }
+
+    #[test]
+    fn forced_publication_does_not_depend_on_publication_cadence() {
+        // Entrée hostile : seule la coupe [0, 2) passe la règle du préfixe (l'AU 3, PTS
+        // 100 000, dépasse toutes les suivantes) ; l'attente atteint le plafond. Publication à
+        // chaque bloc ou à la fin seule : mêmes entrées, mêmes messages.
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        for (pts, pct) in [(0, 1), (10, 2), (20, 1), (100_000, 2)] {
+            ts.pes(PID, pts, &small_au(pct), 184);
+        }
+        for n in 4..3 * MAX_PENDING as u64 {
+            let pct = if n % 5 == 0 { 1 } else { 2 };
+            ts.pes(PID, 20_000 + n, &small_au(pct), 184);
+        }
+        let data = ts.bytes();
+        let run_with = |publish_every: Duration| {
+            let src = MemSource::new(data.clone());
+            let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
+            let opts = IndexOptions {
+                chunk_size: 16 << 10,
+                publish_every,
+                ..IndexOptions::default()
+            };
+            let mut sink = VecSink::default();
+            index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).unwrap();
+            let entries: Vec<(u32, i64, i64)> = all(&out, PID)
+                .iter()
+                .map(|(f, a)| (f.pres_idx, f.pts, a.pts_raw))
+                .collect();
+            let msgs: Vec<String> = sink
+                .messages
+                .iter()
+                .filter(|m| m.sub_family == SUB_FAMILY)
+                .map(|m| format!("{} {:?} {:?}", m.id, m.decode_idx, m.params))
+                .collect();
+            (entries, msgs)
+        };
+        let (each_entries, each_msgs) = run_with(Duration::ZERO);
+        let (end_entries, end_msgs) = run_with(Duration::MAX);
+        assert_eq!(each_entries.len(), 3 * MAX_PENDING);
+        assert!(
+            each_msgs
+                .iter()
+                .any(|m| m.starts_with("ts-index-forced-publish")),
+            "{each_msgs:?}"
+        );
+        assert_eq!(each_msgs, end_msgs);
+        assert!(each_entries == end_entries, "entrées différentes");
+    }
+
     #[test]
     fn segments_get_unique_pts() {
         // R20 : après une discontinuité (PCR), le flux reprend les mêmes PTS ; l'index les
@@ -5067,7 +5351,7 @@ mod tests {
     // ------------------------------------------------------------ correction 3
 
     #[test]
-    fn tiny_normal_cut_at_the_ceiling_is_refused() {
+    fn tiny_decided_cut_does_not_hide_the_ceiling() {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         let (i, p) = (PictureType::I, PictureType::P);
@@ -5083,8 +5367,7 @@ mod tests {
             b.push(rau(n as u64, Some(pts), meta(rap, true, t)), &mut sink);
         }
         let total = 3 * MAX_PENDING as u64;
-        let mut batches = 0;
-        let mut first = true;
+        let (mut silent, mut forced) = (0, 0);
         for n in 4..total {
             let rap = if n % 5 == 0 {
                 RapClass::Idr
@@ -5092,29 +5375,35 @@ mod tests {
                 RapClass::None
             };
             b.push(rau(n, Some(20_000 + n), meta(rap, true, p)), &mut sink);
-            if first && b.pending.len() == MAX_PENDING {
-                // Au plafond, `cut()` ne rend que le petit préfixe [0, 2).
-                assert_eq!(b.cut(), Some(2));
+            if n == 5 {
+                // La coupe [0, 2) est décidée à l'ajout du RAP suivant, puis plus aucune.
+                assert_eq!(b.decided(), 2);
             }
-            if b.forced(&mut sink).is_some() {
-                batches += 1;
-                if first {
-                    // Un seul appel ramène l'attente sous le seuil bas.
-                    assert!(b.pending.len() < MAX_PENDING / 2, "{}", b.pending.len());
-                    first = false;
+            let before = sink.messages.len();
+            if let Some(batch) = b.forced(&mut sink) {
+                if sink.messages.len() > before {
+                    if forced == 0 {
+                        // Un seul appel ramène l'attente sous le seuil bas.
+                        assert!(b.pending.len() < MAX_PENDING / 2, "{}", b.pending.len());
+                    }
+                    forced += 1;
+                } else {
+                    // Attente totale au plafond : la petite coupe décidée part sans message.
+                    assert_eq!(batch.records.len(), 2);
+                    silent += 1;
                 }
             }
             assert!(b.pending.len() <= MAX_PENDING);
         }
-        // Une coupe par remplissage du plafond, pas une par AU.
-        assert!(!first);
-        assert!(batches <= 3, "{batches}");
-        let forced = sink
+        // Une coupe forcée par remplissage du plafond (non décidé), pas une par AU.
+        assert_eq!(silent, 1);
+        assert!((1..=3).contains(&forced), "{forced}");
+        let messages = sink
             .messages
             .iter()
             .filter(|m| m.id == "ts-index-forced-publish")
             .count();
-        assert_eq!(forced, batches);
+        assert_eq!(messages, forced);
     }
 
     #[test]
