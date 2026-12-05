@@ -5,9 +5,11 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use ma_bits::{BitWriter, escape};
-use ma_core::{Codec, PictureType};
+use ma_core::{Codec, Family, Param, ParamKind, PictureType, Severity};
 use ma_es::{
-    AuBoundary, AuMeta, Field, NalLeading, ParamSet, RapClass, first_slice_payload_offset, framer,
+    AuBoundary, AuMeta, EsEvent, FaultEvent, Field, FramerOptions, MAX_PARAM_SET_BYTES, NalLeading,
+    ParamSet, ParamSetEvent, RapClass, SyntaxLevel, fault_message, first_slice_payload_offset,
+    framer, framer_with, sub_family,
 };
 use proptest::prelude::*;
 
@@ -1127,5 +1129,445 @@ proptest! {
         }
         f.finish(&mut out);
         prop_assert_eq!(out, whole);
+    }
+}
+
+// ---------------------------------------------------------------- événements (M4, Tâche 9)
+
+#[allow(clippy::pedantic)]
+#[path = "../../ma-h265/src/tests/build.rs"]
+mod hevc_build;
+use hevc_build::{PpsB, PtlB, SliceB, SpsB, VpsB, pps_bytes, slice_bytes, sps_bytes, vps_bytes};
+
+/// Découpage et événements, flux poussé d'un bloc.
+fn run_level(codec: Codec, data: &[u8], level: SyntaxLevel) -> (Vec<AuBoundary>, Vec<EsEvent>) {
+    let mut f = framer_with(codec, FramerOptions { syntax: level });
+    let mut out = Vec::new();
+    let mut ev = Vec::new();
+    f.push(data, &mut out);
+    f.finish(&mut out);
+    f.events(&mut ev);
+    (out, ev)
+}
+
+fn run_full(codec: Codec, data: &[u8]) -> (Vec<AuBoundary>, Vec<EsEvent>) {
+    run_level(codec, data, SyntaxLevel::Full)
+}
+
+fn faults_of(ev: &[EsEvent]) -> Vec<&FaultEvent> {
+    ev.iter()
+        .filter_map(|e| match e {
+            EsEvent::Fault(f) => Some(f),
+            EsEvent::ParamSet(_) => None,
+        })
+        .collect()
+}
+
+fn faults_with<'a>(ev: &'a [EsEvent], id: &str) -> Vec<&'a FaultEvent> {
+    faults_of(ev)
+        .into_iter()
+        .filter(|f| f.fault.rule.def.id == id)
+        .collect()
+}
+
+fn sets_of(ev: &[EsEvent]) -> Vec<&ParamSetEvent> {
+    ev.iter()
+        .filter_map(|e| match e {
+            EsEvent::ParamSet(p) => Some(p),
+            EsEvent::Fault(_) => None,
+        })
+        .collect()
+}
+
+/// PPS H.264 entier (lu jusqu'à `rbsp_trailing_bits`, `core_ok`).
+fn h264_pps_full(pps_id: u32, sps_id: u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.ue(pps_id);
+    w.ue(sps_id);
+    w.u(1, 0); // entropy_coding_mode_flag
+    w.u(1, 0); // bottom_field_pic_order_in_frame_present_flag
+    w.ue(0); // num_slice_groups_minus1
+    w.ue(0); // num_ref_idx_l0_default_active_minus1
+    w.ue(0); // num_ref_idx_l1_default_active_minus1
+    w.u(1, 0); // weighted_pred_flag
+    w.u(2, 0); // weighted_bipred_idc
+    w.se(0); // pic_init_qp_minus26
+    w.se(0); // pic_init_qs_minus26
+    w.se(0); // chroma_qp_index_offset
+    w.u(1, 1); // deblocking_filter_control_present_flag
+    w.u(1, 0); // constrained_intra_pred_flag
+    w.u(1, 0); // redundant_pic_cnt_present_flag
+    nal(&[0x68], w)
+}
+
+/// SPS H.264 dont `reserved_zero_2bits` vaut 3 (avertissement, octet 2 de l'unité).
+fn h264_sps_reserved() -> Vec<u8> {
+    let mut v = h264_sps(MAIN);
+    v[2] |= 0x03;
+    v
+}
+
+const P: Slice = Slice {
+    nal_type: 1,
+    ref_idc: 2,
+    kind: 5,
+    ..IDR
+};
+
+#[test]
+fn faulty_sps_repeated_at_every_idr_is_reported_once() {
+    let mut nals = Vec::new();
+    for _ in 0..10 {
+        nals.extend([h264_sps_reserved(), h264_pps_full(0, 0), h264_slice(IDR)]);
+    }
+    let (data, at) = es(&nals);
+    let (aus, ev) = run_full(Codec::H264, &data);
+    assert_eq!(aus.len(), 10);
+    let f = faults_with(&ev, "syn-h264-sps-reserved-zero");
+    assert_eq!(f.len(), 1, "{ev:?}");
+    assert_eq!((f[0].es_offset, f[0].stream_byte), (at[0] + 4, 2));
+    assert_eq!((f[0].unit_type, f[0].fault.value), (7, 3));
+    assert_eq!(sets_of(&ev).len(), 2);
+}
+
+#[test]
+fn one_fault_per_rule_and_unit_type_per_au() {
+    // 80 × 45 macroblocs : `first_mb_in_slice` = 5000 est hors de l'image, sur chaque tranche.
+    let out = |first_mb| h264_slice(Slice { first_mb, ..P });
+    let au: Vec<Vec<u8>> = std::iter::once(aud())
+        .chain((0..8).map(|i| out(5000 + i)))
+        .collect();
+    let mut nals = vec![h264_sps(MAIN), h264_pps_full(0, 0), h264_slice(IDR)];
+    nals.extend(au.clone());
+    let (data, _) = es(&nals);
+    let (aus, ev) = run_full(Codec::H264, &data);
+    assert_eq!(aus.len(), 2);
+    let f = faults_with(&ev, "syn-h264-slice-first-mb");
+    assert_eq!(f.len(), 1, "{ev:?}");
+    assert_eq!(f[0].fault.value, 5000);
+    nals.extend(au);
+    let (data, _) = es(&nals);
+    let (aus, ev) = run_full(Codec::H264, &data);
+    assert_eq!(aus.len(), 3);
+    assert_eq!(faults_with(&ev, "syn-h264-slice-first-mb").len(), 2);
+}
+
+/// 5 AU sans jeux de paramètres, puis SPS, PPS et 5 AU (types I, P, B en alternance).
+fn late_parameter_sets() -> (Vec<u8>, Vec<PictureType>) {
+    let kinds = [
+        (7, PictureType::I),
+        (5, PictureType::P),
+        (6, PictureType::B),
+    ];
+    let mut nals = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..10 {
+        if i == 5 {
+            nals.extend([h264_sps(MAIN), h264_pps_full(0, 0)]);
+        }
+        let (kind, pic) = kinds[i % 3];
+        nals.extend([
+            aud(),
+            h264_slice(Slice {
+                kind,
+                frame_num: i as u64,
+                ..P
+            }),
+        ]);
+        expected.push(pic);
+    }
+    (es(&nals).0, expected)
+}
+
+#[test]
+fn stream_without_parameter_sets_reports_once_then_recovers() {
+    let (data, expected) = late_parameter_sets();
+    let (aus, ev) = run_full(Codec::H264, &data);
+    assert_eq!(aus.len(), 10);
+    let f = faults_with(&ev, "syn-h264-slice-pps-missing");
+    assert_eq!(f.len(), 1, "{ev:?}");
+    assert_eq!(f[0].fault.value, 0);
+    for (i, (a, pic)) in aus.iter().zip(&expected).enumerate() {
+        assert_eq!(a.meta.picture, *pic, "AU {i}");
+        if i < 5 {
+            assert_eq!(a.meta.frame_num, None, "AU {i}");
+        } else {
+            assert_eq!(a.meta.frame_num, Some(i as u32), "AU {i}");
+        }
+    }
+}
+
+/// SPS de même identifiant que `MAIN`, de contenu différent (profil Baseline).
+fn h264_sps_other() -> Vec<u8> {
+    h264_sps(Sps {
+        profile: 66,
+        ..MAIN
+    })
+}
+
+#[test]
+fn sps_redefined_outside_idr_is_reported_once() {
+    // H.264 : devant une image P.
+    let (data, at) = es(&[
+        h264_sps(MAIN),
+        h264_pps_full(0, 0),
+        h264_slice(IDR),
+        h264_sps_other(),
+        h264_slice(P),
+        h264_sps_other(),
+        h264_slice(P),
+    ]);
+    let (aus, ev) = run_full(Codec::H264, &data);
+    assert_eq!(aus.len(), 3);
+    let f = faults_with(&ev, "syn-h264-sps-redefined");
+    assert_eq!(f.len(), 1, "{ev:?}");
+    assert_eq!(
+        (f[0].es_offset, f[0].unit_type, f[0].fault.value),
+        (at[3] + 4, 7, 0)
+    );
+    // Devant un IDR : permis.
+    let (data, _) = es(&[
+        h264_sps(MAIN),
+        h264_pps_full(0, 0),
+        h264_slice(IDR),
+        h264_sps_other(),
+        h264_slice(IDR),
+    ]);
+    let (_, ev) = run_full(Codec::H264, &data);
+    assert!(
+        faults_with(&ev, "syn-h264-sps-redefined").is_empty(),
+        "{ev:?}"
+    );
+    assert_eq!(sets_of(&ev).len(), 3);
+
+    // HEVC : SPS et VPS, devant une image TRAIL puis devant une IRAP.
+    let sps_a = SpsB::uhd();
+    let sps_b = SpsB {
+        width: 1920,
+        height: 1088,
+        ..SpsB::uhd()
+    };
+    let vps_b = VpsB {
+        ordering: vec![[5, 2, 5]],
+        ..VpsB::basic()
+    };
+    let pps = PpsB::basic();
+    let units = |second: &SliceB| {
+        es(&[
+            escape(&vps_bytes(&VpsB::basic())),
+            escape(&sps_bytes(&sps_a)),
+            escape(&pps_bytes(&pps)),
+            escape(&slice_bytes(&sps_a, &pps, &SliceB::idr())),
+            escape(&vps_bytes(&vps_b)),
+            escape(&sps_bytes(&sps_b)),
+            escape(&slice_bytes(&sps_b, &pps, second)),
+        ])
+    };
+    let (data, at) = units(&SliceB::trail(1));
+    let (aus, ev) = run_full(Codec::Hevc, &data);
+    assert_eq!(aus.len(), 2);
+    let vps = faults_with(&ev, "syn-hevc-vps-redefined");
+    let sps = faults_with(&ev, "syn-hevc-sps-redefined");
+    assert_eq!((vps.len(), sps.len()), (1, 1), "{ev:?}");
+    assert_eq!((vps[0].es_offset, vps[0].unit_type), (at[4] + 4, 32));
+    assert_eq!((sps[0].es_offset, sps[0].unit_type), (at[5] + 4, 33));
+    let (data, _) = units(&SliceB::idr());
+    let (_, ev) = run_full(Codec::Hevc, &data);
+    assert!(
+        faults_with(&ev, "syn-hevc-vps-redefined").is_empty(),
+        "{ev:?}"
+    );
+    assert!(
+        faults_with(&ev, "syn-hevc-sps-redefined").is_empty(),
+        "{ev:?}"
+    );
+}
+
+/// VPS, SPS (64 × 6416, CTB 16) et PPS à synchronisation d'entropie, puis une tranche à
+/// 400 points d'entrée : en-tête de plus de 1 600 octets.
+fn hevc_wpp_stream() -> (Vec<u8>, usize) {
+    let sps = SpsB {
+        width: 64,
+        height: 6416,
+        depth_minus8: [0, 0],
+        ptl: PtlB {
+            idc: 1,
+            compat: 1 << 30,
+            ..PtlB::main10(120)
+        },
+        diff_cb: 1,
+        tb: [0, 2, 1, 1],
+        ..SpsB::uhd()
+    };
+    let pps = PpsB {
+        ecs: true,
+        ..PpsB::basic()
+    };
+    let slice = SliceB {
+        entry_points: (31, (0..400).map(|i| 0x0100_0000 + i * 7).collect()),
+        ..SliceB::trail(1)
+    };
+    let slice = escape(&slice_bytes(&sps, &pps, &slice));
+    let len = slice.len();
+    let (data, _) = es(&[
+        escape(&vps_bytes(&VpsB::basic())),
+        escape(&sps_bytes(&sps)),
+        escape(&pps_bytes(&pps)),
+        slice,
+    ]);
+    (data, len)
+}
+
+#[test]
+fn slice_longer_than_cap_gives_no_fault() {
+    let (data, len) = hevc_wpp_stream();
+    assert!(len > 1600, "{len}");
+    let (aus, ev) = run_full(Codec::Hevc, &data);
+    assert_eq!(aus.len(), 1);
+    assert_eq!(aus[0].meta.picture, PictureType::P);
+    assert!(faults_of(&ev).is_empty(), "{ev:?}");
+    assert_eq!(sets_of(&ev).len(), 3);
+}
+
+/// SPS, PPS de 70 000 octets (après le code de début), IDR.
+fn oversized_pps_stream() -> (Vec<u8>, Vec<u64>) {
+    let mut pps = h264_pps_full(0, 0);
+    pps.resize(70_000, 0x55);
+    es(&[h264_sps(MAIN), pps, h264_slice(IDR)])
+}
+
+#[test]
+fn oversized_param_set_is_reported() {
+    let (data, at) = oversized_pps_stream();
+    let (aus, ev) = run_full(Codec::H264, &data);
+    assert_eq!(aus.len(), 1);
+    let f = faults_with(&ev, "syn-unit-too-long");
+    assert_eq!(f.len(), 1, "{:?}", faults_of(&ev));
+    assert_eq!(
+        (f[0].es_offset, f[0].unit_type, f[0].fault.value),
+        (at[1] + 4, 8, 70_000)
+    );
+    let sets = sets_of(&ev);
+    assert_eq!(sets.len(), 2);
+    let pps = sets[1];
+    assert_eq!((pps.kind, pps.id, pps.dep), (ParamKind::Pps, 0, Some(0)));
+    assert_eq!(pps.bytes.len(), MAX_PARAM_SET_BYTES);
+    let start = pps.es_offset as usize;
+    assert_eq!(&pps.bytes[..], &data[start..start + MAX_PARAM_SET_BYTES]);
+}
+
+/// Flux fautifs des tests précédents, puis le flux à tranche longue (conforme).
+fn faulty_streams() -> Vec<(Codec, Vec<u8>)> {
+    let repeated: Vec<Vec<u8>> = (0..3)
+        .flat_map(|_| [h264_sps_reserved(), h264_pps_full(0, 0), h264_slice(IDR)])
+        .collect();
+    vec![
+        (Codec::H264, es(&repeated).0),
+        (Codec::H264, late_parameter_sets().0),
+        (Codec::H264, oversized_pps_stream().0),
+        (
+            Codec::H264,
+            es(&[
+                h264_sps(MAIN),
+                h264_pps(0, 0),
+                h264_slice(IDR),
+                h264_sps_other(),
+                h264_slice(P),
+            ])
+            .0,
+        ),
+        (Codec::Hevc, hevc_wpp_stream().0),
+    ]
+}
+
+#[test]
+fn index_only_level_gives_param_sets_and_no_fault() {
+    for (k, (codec, data)) in faulty_streams().into_iter().enumerate() {
+        let (aus_full, ev_full) = run_full(codec, &data);
+        let (aus, ev) = run_level(codec, &data, SyntaxLevel::IndexOnly);
+        assert_eq!(aus, aus_full, "flux {k}");
+        // Le dernier flux (tranche longue) est conforme.
+        assert_eq!(faults_of(&ev_full).is_empty(), k == 4, "flux {k}");
+        assert!(faults_of(&ev).is_empty(), "flux {k} : {ev:?}");
+        assert_eq!(sets_of(&ev), sets_of(&ev_full), "flux {k}");
+    }
+}
+
+#[test]
+fn fault_message_has_family_and_params() {
+    let (data, _) = es(&[h264_sps_reserved(), h264_pps_full(0, 0), h264_slice(IDR)]);
+    let (_, ev) = run_full(Codec::H264, &data);
+    let f = faults_with(&ev, "syn-h264-sps-reserved-zero")[0];
+    let m = fault_message(Codec::H264, f);
+    assert_eq!(m.id, "syn-h264-sps-reserved-zero");
+    assert_eq!((m.family, m.sub_family), (Family::Syntax, "h264"));
+    assert_eq!(m.severity, Severity::Warning);
+    assert_eq!(
+        m.params,
+        vec![
+            ("clause", Param::Text("H.264 §7.4.2.1.1".into())),
+            ("value", Param::Int(3)),
+        ]
+    );
+    assert_eq!(m.offset, None);
+    assert_eq!(
+        [Codec::H264, Codec::Hevc, Codec::Mpeg2].map(sub_family),
+        ["h264", "hevc", "mpeg2"]
+    );
+}
+
+/// Découpe `data` en morceaux de tailles `sizes` (en boucle) ; événements relevés après chaque
+/// `push`.
+fn chunked_events(
+    codec: Codec,
+    data: &[u8],
+    sizes: &[usize],
+    level: SyntaxLevel,
+) -> (Vec<AuBoundary>, Vec<EsEvent>) {
+    let mut f = framer_with(codec, FramerOptions { syntax: level });
+    let mut out = Vec::new();
+    let mut ev = Vec::new();
+    let mut pos = 0;
+    for &n in sizes.iter().cycle() {
+        if pos >= data.len() {
+            break;
+        }
+        let end = (pos + n).min(data.len());
+        f.push(&data[pos..end], &mut out);
+        f.events(&mut ev);
+        pos = end;
+    }
+    f.finish(&mut out);
+    f.events(&mut ev);
+    (out, ev)
+}
+
+fn level() -> impl Strategy<Value = SyntaxLevel> {
+    prop_oneof![Just(SyntaxLevel::Full), Just(SyntaxLevel::IndexOnly)]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn events_do_not_depend_on_chunking(
+        codec in codec(),
+        level in level(),
+        data in proptest::collection::vec(byte(), 0..2000),
+        sizes in proptest::collection::vec(1usize..64, 1..20),
+    ) {
+        let whole = run_level(codec, &data, level);
+        prop_assert_eq!(chunked_events(codec, &data, &sizes, level), whole);
+    }
+
+    #[test]
+    fn events_of_faulty_streams_do_not_depend_on_chunking(
+        k in 0usize..5,
+        level in level(),
+        sizes in proptest::collection::vec(1usize..4096, 1..20),
+    ) {
+        let (codec, data) = faulty_streams().swap_remove(k);
+        let whole = run_level(codec, &data, level);
+        prop_assert_eq!(chunked_events(codec, &data, &sizes, level), whole);
     }
 }

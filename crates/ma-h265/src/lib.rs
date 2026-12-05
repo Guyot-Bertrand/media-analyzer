@@ -517,4 +517,6 @@ pub const MESSAGES: &[MsgDef] = &[
     rules::SLICE_QP.def,
     rules::SLICE_ENTRY_POINTS.def,
     rules::SEI_SIZE.def,
+    rules::VPS_REDEFINED.def,
+    rules::SPS_REDEFINED.def,
 ];

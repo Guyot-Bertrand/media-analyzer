@@ -1,4 +1,4 @@
-//! MPEG-2 vidéo (ISO/CEI 13818-2).
+//! MPEG-2 vidéo (ISO/CEI 13818-2), lu par `ma-mpeg2v`.
 //!
 //! - Nouvelle AU sur `B3` (en-tête de séquence), `B8` (en-tête de GOP) ou `00` (en-tête
 //!   d'image) qui suit les tranches (`01` à `AF`) de l'image courante. Chaque image de champ
@@ -7,13 +7,22 @@
 //!   séquence ou de GOP ⇒ `Intra { closed_gop, broken_link }`.
 //! - `user_data` (`B2`) qui commence par « GA94 » 0x03 ⇒ `captions` (ATSC A/53).
 //! - `picture_coding_extension` : `picture_structure` 1 ⇒ `Top`, 2 ⇒ `Bottom`, 3 ⇒ `Frame`.
+//! - Jeux de paramètres : le bloc de séquence (`sequence_header` et les unités d'extension et de
+//!   données utilisateur qui le suivent, jusqu'à l'unité suivante d'un autre genre) et l'en-tête
+//!   de GOP. Chaque unité est lue, même dans un bloc identique au précédent : la place des
+//!   extensions (§6.2.2.2) se suit d'unité en unité. Les fautes d'un bloc sont retenues jusqu'à
+//!   sa fin, et oubliées s'il est identique au précédent (D4 a).
 
-use ma_bits::{BitError, BitReader};
-use ma_core::PictureType;
+use ma_bits::Fast;
+use ma_core::{ParamKind, PictureType};
+use ma_mpeg2v::{Context, Parsed, Unit};
 
+use crate::events::{EsEvent, Events, FaultEvent, ParamSetEvent, Received, Sets, fnv1a};
 use crate::framer::{NalKind, NalParser};
-use crate::sei;
-use crate::{AuMeta, Field, MAX_HEADER_BYTES, MAX_SLICE_HEADER_BYTES, ParamSet, RapClass};
+use crate::{
+    AuMeta, Field, MAX_HEADER_BYTES, MAX_MPEG2_SLICE_BYTES, MAX_PARAM_SET_BYTES, ParamSet,
+    RapClass, SyntaxLevel,
+};
 
 const PICTURE: u8 = 0x00;
 const USER_DATA: u8 = 0xB2;
@@ -25,39 +34,29 @@ fn is_slice(code: u8) -> bool {
     (0x01..=0xAF).contains(&code)
 }
 
-/// `(closed_gop, broken_link)` d'un en-tête de GOP.
-fn parse_gop(unit: &[u8]) -> Result<(bool, bool), BitError> {
-    let mut r = BitReader::new(&unit[1..]);
-    r.skip(25)?; // time_code
-    Ok((r.flag()?, r.flag()?))
+/// Classe d'unité de la règle D4 b : toutes les tranches comptent pour une.
+fn class(code: u8) -> u8 {
+    if is_slice(code) { 0x01 } else { code }
 }
 
-fn parse_picture(unit: &[u8]) -> Result<Option<PictureType>, BitError> {
-    let mut r = BitReader::new(&unit[1..]);
-    r.skip(10)?; // temporal_reference
-    Ok(match r.u(3)? {
+/// Type d'image (table 6-12) ; D (4, MPEG-1) compte comme I.
+fn picture_of(picture_coding_type: u8) -> Option<PictureType> {
+    match picture_coding_type {
         1 | 4 => Some(PictureType::I),
         2 => Some(PictureType::P),
         3 => Some(PictureType::B),
         _ => None,
-    })
+    }
 }
 
-/// Identifiant d'extension et, pour `picture_coding_extension` (8), la structure d'image.
-fn parse_extension(unit: &[u8]) -> Result<(u64, Option<Field>), BitError> {
-    let mut r = BitReader::new(&unit[1..]);
-    let id = r.u(4)?;
-    if id != 8 {
-        return Ok((id, None));
-    }
-    r.skip(16 + 2)?; // f_code[2][2], intra_dc_precision
-    let field = match r.u(2)? {
-        1 => Some(Field::Top),
-        2 => Some(Field::Bottom),
-        3 => Some(Field::Frame),
-        _ => None,
-    };
-    Ok((id, field))
+/// Bloc de séquence en cours.
+struct Block {
+    es_offset: u64,
+    /// Octets du flux, codes de début internes compris (au plus `MAX_PARAM_SET_BYTES`).
+    bytes: Vec<u8>,
+    /// Taille réelle.
+    len: u64,
+    faults: Vec<FaultEvent>,
 }
 
 /// État de l'AU courante.
@@ -70,9 +69,150 @@ struct Au {
     gop: Option<(bool, bool)>,
 }
 
-#[derive(Default)]
 pub(crate) struct Mpeg2 {
+    ctx: Context,
+    level: SyntaxLevel,
+    /// Unité du dernier `read` : code, offset, taille réelle, octets gardés, lecture.
+    code: u8,
+    es_offset: u64,
+    len: u64,
+    bytes: Vec<u8>,
+    parsed: Option<Parsed>,
+    block: Option<Block>,
+    sets: Sets,
+    ev: Events,
     au: Au,
+}
+
+impl Default for Mpeg2 {
+    fn default() -> Self {
+        Self::new(SyntaxLevel::Full)
+    }
+}
+
+impl Mpeg2 {
+    pub(crate) fn new(level: SyntaxLevel) -> Self {
+        Self {
+            ctx: Context::new(),
+            level,
+            code: 0,
+            es_offset: 0,
+            len: 0,
+            bytes: Vec::new(),
+            parsed: None,
+            block: None,
+            sets: Sets::new(&[(ParamKind::Mpeg2Sequence, 1), (ParamKind::Mpeg2Gop, 1)]),
+            ev: Events::new(level, &[]),
+            au: Au::default(),
+        }
+    }
+
+    /// Fautes de l'unité du dernier `read`.
+    fn unit_faults(&self) -> Vec<FaultEvent> {
+        let Some(p) = &self.parsed else {
+            return Vec::new();
+        };
+        p.faults
+            .as_slice()
+            .iter()
+            .map(|&fault| FaultEvent {
+                es_offset: self.es_offset,
+                stream_byte: u32::try_from(fault.bit / 8).unwrap_or(u32::MAX),
+                unit_type: self.code,
+                fault,
+            })
+            .collect()
+    }
+
+    /// Jeu reçu (bloc ou GOP) : événement et fautes s'il a changé, rien sinon.
+    fn set(
+        &mut self,
+        kind: ParamKind,
+        es_offset: u64,
+        bytes: Vec<u8>,
+        len: u64,
+        faults: &[FaultEvent],
+    ) {
+        let hash = fnv1a(&bytes);
+        if self.sets.identical(kind, hash, len, kind) {
+            return;
+        }
+        let r = self.sets.record(Received {
+            kind,
+            id: 0,
+            hash,
+            len,
+            dep_on: None,
+        });
+        self.ev.param_set(ParamSetEvent {
+            es_offset,
+            serial: r.serial,
+            kind,
+            id: 0,
+            dep: None,
+            bytes: bytes.into_boxed_slice(),
+        });
+        for &f in faults {
+            self.ev.fault(f, class(f.unit_type));
+        }
+    }
+
+    fn close_block(&mut self) {
+        if let Some(b) = self.block.take() {
+            self.set(
+                ParamKind::Mpeg2Sequence,
+                b.es_offset,
+                b.bytes,
+                b.len,
+                &b.faults,
+            );
+        }
+    }
+
+    /// Unité versée dans les événements : bloc de séquence, GOP, ou fautes seules.
+    fn unit_events(&mut self) {
+        let code = self.code;
+        if self.block.is_some() && !matches!(code, EXTENSION | USER_DATA) {
+            self.close_block();
+        }
+        let faults = self.unit_faults();
+        match code {
+            SEQUENCE_HEADER => {
+                self.block = Some(Block {
+                    es_offset: self.es_offset,
+                    bytes: self.bytes.clone(),
+                    len: self.len,
+                    faults,
+                });
+            }
+            EXTENSION | USER_DATA if self.block.is_some() => {
+                if let Some(b) = &mut self.block {
+                    let room = MAX_PARAM_SET_BYTES.saturating_sub(b.bytes.len());
+                    let mut more = vec![0, 0, 1];
+                    more.extend_from_slice(&self.bytes);
+                    more.truncate(room);
+                    b.bytes.extend_from_slice(&more);
+                    b.len += 3 + self.len;
+                    b.faults.extend(faults);
+                }
+            }
+            GROUP => {
+                let bytes = self.bytes.clone();
+                self.set(
+                    ParamKind::Mpeg2Gop,
+                    self.es_offset,
+                    bytes,
+                    self.len,
+                    &faults,
+                );
+            }
+            _ => {
+                for f in faults {
+                    self.ev.fault(f, class(code));
+                }
+            }
+        }
+    }
 }
 
 impl NalParser for Mpeg2 {
@@ -82,23 +222,39 @@ impl NalParser for Mpeg2 {
 
     fn header_cap(&self, first: u8) -> usize {
         if is_slice(first) {
-            MAX_SLICE_HEADER_BYTES
+            MAX_MPEG2_SLICE_BYTES
         } else {
             MAX_HEADER_BYTES
         }
     }
 
-    fn kind(&self, unit: &[u8]) -> NalKind {
-        match unit[0] {
+    fn read(&mut self, unit: &[u8], len: u64, es_offset: u64) -> NalKind {
+        let code = unit[0];
+        self.code = code;
+        self.es_offset = es_offset;
+        self.len = len;
+        self.parsed = None;
+        // Les tranches ne servent qu'aux fautes : non lues en `IndexOnly`.
+        if !(is_slice(code) && self.level == SyntaxLevel::IndexOnly) {
+            let whole = unit.len() as u64 == len;
+            self.parsed = Some(self.ctx.parse(unit, whole, &mut Fast));
+        }
+        if matches!(code, SEQUENCE_HEADER | EXTENSION | USER_DATA | GROUP) {
+            self.bytes.clear();
+            self.bytes.extend_from_slice(unit);
+        }
+        match code {
             PICTURE | SEQUENCE_HEADER | GROUP => NalKind::Opener,
             c if is_slice(c) => NalKind::Slice,
             _ => NalKind::Other,
         }
     }
 
-    fn add(&mut self, unit: &[u8]) {
+    fn add(&mut self) {
+        self.unit_events();
+        let unit = self.parsed.as_ref().map(|p| p.unit);
         let au = &mut self.au;
-        match unit[0] {
+        match self.code {
             SEQUENCE_HEADER => {
                 au.meta.params.insert(ParamSet::SEQ_HEADER);
                 au.entry |= !au.picture_seen;
@@ -107,18 +263,46 @@ impl NalParser for Mpeg2 {
                 au.meta.params.insert(ParamSet::GOP_HEADER);
                 if !au.picture_seen {
                     au.entry = true;
-                    au.gop = parse_gop(unit).ok();
+                    au.gop = match unit {
+                        Some(Unit::Gop {
+                            closed_gop,
+                            broken_link,
+                            ..
+                        }) => Some((closed_gop, broken_link)),
+                        _ => None,
+                    };
                 }
             }
-            EXTENSION => match parse_extension(unit) {
-                Ok((1, _)) => au.meta.params.insert(ParamSet::SEQ_EXT),
-                Ok((8, Some(field))) if au.picture_seen => au.meta.field = field,
+            EXTENSION => match unit {
+                Some(Unit::SequenceExtension) => au.meta.params.insert(ParamSet::SEQ_EXT),
+                Some(Unit::PictureCodingExtension {
+                    picture_structure, ..
+                }) if au.picture_seen => {
+                    let field = match picture_structure {
+                        1 => Some(Field::Top),
+                        2 => Some(Field::Bottom),
+                        3 => Some(Field::Frame),
+                        _ => None,
+                    };
+                    if let Some(f) = field {
+                        au.meta.field = f;
+                    }
+                }
                 _ => {}
             },
-            USER_DATA => au.meta.captions |= sei::is_ga94_user_data(&unit[1..]),
+            USER_DATA => {
+                if let Some(Unit::UserData { captions, .. }) = unit {
+                    au.meta.captions |= captions;
+                }
+            }
             PICTURE if !au.picture_seen => {
                 au.picture_seen = true;
-                if let Ok(Some(p)) = parse_picture(unit) {
+                if let Some(Unit::Picture {
+                    picture_coding_type,
+                    ..
+                }) = unit
+                    && let Some(p) = picture_of(picture_coding_type)
+                {
                     au.meta.picture = p;
                 }
                 au.meta.reference = au.meta.picture != PictureType::B;
@@ -129,6 +313,7 @@ impl NalParser for Mpeg2 {
 
     fn take(&mut self) -> AuMeta {
         let au = std::mem::take(&mut self.au);
+        self.ev.new_au(false);
         let mut meta = au.meta;
         if au.picture_seen && au.entry && meta.picture == PictureType::I {
             let (closed_gop, broken_link) = au.gop.unwrap_or((false, false));
@@ -139,6 +324,14 @@ impl NalParser for Mpeg2 {
         }
         meta
     }
+
+    fn end(&mut self) {
+        self.close_block();
+    }
+
+    fn events(&mut self, out: &mut Vec<EsEvent>) {
+        self.ev.drain(out);
+    }
 }
 
 #[cfg(test)]
@@ -146,16 +339,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncated_units_are_errors() {
-        assert!(parse_gop(&[GROUP, 0, 0]).is_err());
-        assert!(parse_picture(&[PICTURE]).is_err());
-        assert!(parse_extension(&[EXTENSION]).is_err());
-        assert_eq!(parse_extension(&[EXTENSION, 0x80, 0, 0, 0]), Ok((8, None)));
+    fn unit_kinds_and_truncated_units() {
         let mut p = Mpeg2::default();
-        assert_eq!(p.kind(&[0xB2]), NalKind::Other);
-        assert_eq!(p.kind(&[0x2A]), NalKind::Slice);
+        assert_eq!(p.read(&[USER_DATA], 1, 3), NalKind::Other);
+        assert_eq!(p.read(&[0x2A], 1, 3), NalKind::Slice);
+        assert_eq!(p.read(&[GROUP, 0, 0], 3, 3), NalKind::Opener);
         // Extension d'image avant tout en-tête d'image : ignorée.
-        p.add(&[EXTENSION, 0x8F, 0xFF, 0xF2]);
+        p.read(&[EXTENSION, 0x8F, 0xFF, 0xF2], 4, 3);
+        p.add();
         assert_eq!(p.take().field, Field::Frame);
+        assert_eq!(picture_of(0), None);
+        assert_eq!(picture_of(4), Some(PictureType::I));
+        assert_eq!(p.header_cap(0x01), MAX_MPEG2_SLICE_BYTES);
+        assert_eq!(p.header_cap(SEQUENCE_HEADER), MAX_HEADER_BYTES);
     }
 }

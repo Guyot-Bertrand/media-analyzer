@@ -122,6 +122,11 @@ rule!(
     /// `payloadSize` dépasse la fin de l'unité : arrêt. Seulement sur l'unité entière (F12) ;
     /// en lecture partielle, la lecture est coupée sans faute.
     SEI_SIZE, "syn-h264-sei-size", "H.264 §7.4.2.3.1", Error);
+rule!(
+    /// SPS de contenu différent du précédent de même identifiant, dans une image qui n'est pas
+    /// IDR (le SPS en vigueur ne change qu'au début d'une séquence codée) : `value` =
+    /// `seq_parameter_set_id`. Posée par le découpeur (`ma-es`) à la 1re tranche de l'image.
+    SPS_REDEFINED, "syn-h264-sps-redefined", "H.264 §7.4.1.2.1", Error);
 
 /// Toutes les règles de la crate.
 pub const ALL: &[&Rule] = &[
@@ -156,4 +161,5 @@ pub const ALL: &[&Rule] = &[
     &SLICE_WEIGHT_DENOM,
     &SLICE_DEBLOCKING,
     &SEI_SIZE,
+    &SPS_REDEFINED,
 ];

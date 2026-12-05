@@ -122,6 +122,7 @@ syn-h264-slice-mmco = Tranche : memory_management_control_operation { $value } a
 syn-h264-slice-weight-denom = Tranche : dénominateur de pondération (log2) { $value } au-delà de 7 ({ $clause }).
 syn-h264-slice-deblocking = Tranche : paramètre de filtre de déblocage { $value } hors plage ({ $clause }).
 syn-h264-sei-size = SEI : taille de charge { $value } au-delà de la fin de l'unité ({ $clause }).
+syn-h264-sps-redefined = SPS { $value } redéfini (contenu différent) dans une image qui n'est pas IDR ({ $clause }).
 
 # Syntaxe vidéo : règles HEVC (ma-h265)
 syn-hevc-forbidden-zero-bit = forbidden_zero_bit vaut { $value } au lieu de 0 ({ $clause }).
@@ -158,6 +159,8 @@ syn-hevc-slice-merge-cand = Segment de tranche : five_minus_max_num_merge_cand {
 syn-hevc-slice-qp = Segment de tranche : QP de tranche { $value } hors plage ({ $clause }).
 syn-hevc-slice-entry-points = Segment de tranche : nombre ou taille des points d'entrée { $value } hors plage ({ $clause }).
 syn-hevc-sei-size = SEI : taille de charge { $value } au-delà de la fin de l'unité ({ $clause }).
+syn-hevc-vps-redefined = VPS { $value } redéfini (contenu différent) dans une image qui n'est pas IRAP ({ $clause }).
+syn-hevc-sps-redefined = SPS { $value } redéfini (contenu différent) dans une image qui n'est pas IRAP ({ $clause }).
 
 # Syntaxe vidéo : règles MPEG-2 (ma-mpeg2v)
 syn-mpeg2-marker-bit = marker_bit vaut { $value } au lieu de 1 ({ $clause }).
