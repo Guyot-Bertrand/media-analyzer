@@ -5,13 +5,14 @@ use ma_core::{
 };
 
 use crate::Sequence;
+use crate::slice::mb_rows;
 
 /// Grille des tranches d'une image codée (image ou champ, `picture_structure` : 1 haut, 2 bas,
 /// 3 image ; MPEG-1 : 3) dont les tranches sont aux lignes `rows` (`slice_vertical_position`,
 /// extension comprise, à partir de 1), en macroblocs.
 ///
-/// Hauteur (§6.3.3) : `ceil(vertical_size / 16)` pour une séquence progressive ou MPEG-1,
-/// sinon `2 × ceil(vertical_size / 32)` ; un champ en a la moitié. Une tranche MPEG-2 commence
+/// Hauteur : `mb_height` (§6.3.3), comme le contrôle de `slice_vertical_position` ; un champ
+/// en a la moitié. Une tranche MPEG-2 commence
 /// sur sa ligne à une abscisse lue dans les données de macroblocs (D11) : forme `Rows`, chaque
 /// tranche couvre sa ligne entière, et plusieurs tranches d'une même ligne ont la même suite.
 /// Les tranches sont triées par ligne ; une ligne hors de l'image (0, ou au-delà de la
@@ -20,21 +21,16 @@ use crate::Sequence;
 #[must_use]
 pub fn slice_grid(seq: &Sequence, picture_structure: u8, rows: &[u16]) -> SliceGrid {
     let width = seq.horizontal_size.div_ceil(16);
-    let frame_height = if seq.mpeg1 || seq.progressive_sequence == Some(true) {
-        seq.vertical_size.div_ceil(16)
-    } else {
-        2 * seq.vertical_size.div_ceil(32)
-    };
     let structure = match picture_structure {
         1 => PicStructure::TopField,
         2 => PicStructure::BottomField,
         _ => PicStructure::Frame,
     };
-    let height = if structure == PicStructure::Frame {
-        frame_height
-    } else {
-        frame_height / 2
-    };
+    let height = mb_rows(
+        seq.vertical_size,
+        seq.progressive_sequence,
+        structure != PicStructure::Frame,
+    );
     let detailed = u64::from(width) * u64::from(height) <= MAX_GRID_BLOCKS;
     let mut sorted = rows.to_vec();
     sorted.sort_unstable();

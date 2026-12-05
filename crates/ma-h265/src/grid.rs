@@ -29,19 +29,24 @@ fn bounds(size: u32, n: u16, uniform: bool, minus1: &[u16]) -> Vec<u32> {
 }
 
 /// Découpage en tiles de l'image sous `sps` et `pps` (§6.5.1) : sans tiles, une seule. Taille
-/// de CTB hors plage : aucune tile (`col_bd` et `row_bd` vides).
+/// de CTB hors plage, ou plus de colonnes (lignes) de tiles que de colonnes (lignes) de CTB
+/// (§7.4.3.3 : `num_tile_columns_minus1` < `PicWidthInCtbsY`, `num_tile_rows_minus1` <
+/// `PicHeightInCtbsY` ; non vérifié à la lecture d'un PPS reçu avant son SPS, ou dont le SPS a
+/// été redéfini plus petit) : aucune tile (`col_bd` et `row_bd` vides).
 #[must_use]
 pub fn tile_grid(sps: &Sps, pps: &Pps) -> TileGrid {
+    let none = || TileGrid {
+        ctb: 0,
+        col_bd: Vec::new(),
+        row_bd: Vec::new(),
+        width: sps.width,
+        height: sps.height,
+    };
     let Some((w, h)) = sps.pic_size_in_ctbs() else {
-        return TileGrid {
-            ctb: 0,
-            col_bd: Vec::new(),
-            row_bd: Vec::new(),
-            width: sps.width,
-            height: sps.height,
-        };
+        return none();
     };
     let (col_bd, row_bd) = match &pps.tiles {
+        Some(t) if u32::from(t.columns) > w || u32::from(t.rows) > h => return none(),
         Some(t) => (
             bounds(w, t.columns, t.uniform, &t.column_width_minus1),
             bounds(h, t.rows, t.uniform, &t.row_height_minus1),
@@ -62,8 +67,10 @@ pub fn tile_grid(sps: &Sps, pps: &Pps) -> TileGrid {
 fn ts_to_rs(tiles: &TileGrid) -> Vec<u32> {
     let width = tiles.col_bd.last().copied().unwrap_or(0);
     let mut out = Vec::new();
-    for r in tiles.row_bd.windows(2) {
-        for c in tiles.col_bd.windows(2) {
+    // Les fenêtres vides (tiles de largeur ou de hauteur nulle, tailles explicites fautives)
+    // sont sautées.
+    for r in tiles.row_bd.windows(2).filter(|r| r[0] < r[1]) {
+        for c in tiles.col_bd.windows(2).filter(|c| c[0] < c[1]) {
             for y in r[0]..r[1] {
                 out.extend((c[0]..c[1]).map(|x| y * width + x));
             }
@@ -79,17 +86,19 @@ fn ts_to_rs(tiles: &TileGrid) -> Vec<u32> {
 /// de la tranche suivante (la dernière jusqu'à la fin de l'image) ; ses suites viennent de
 /// `CtbAddrTsToRs`. Un segment dépendant s'ajoute à la tranche qui le précède (un segment
 /// dépendant sans tranche avant lui, flux fautif, en ouvre une). Taille de CTB hors plage ou
-/// image de plus de [`MAX_GRID_BLOCKS`] CTB : tranches sans suites.
+/// image de plus de [`MAX_GRID_BLOCKS`] CTB, ou tiles invalides ([`tile_grid`] vide) :
+/// tranches sans suites.
 #[must_use]
 pub fn slice_grid(sps: &Sps, pps: &Pps, slices: &[SliceHeader]) -> SliceGrid {
     let (w, h) = sps.pic_size_in_ctbs().unwrap_or((0, 0));
     let size = u64::from(w) * u64::from(h);
-    let detailed = size > 0 && size <= MAX_GRID_BLOCKS;
-    let ts_rs = if detailed {
+    // Sans tiles valides (`tile_grid` vide), aucune suite.
+    let ts_rs = if size > 0 && size <= MAX_GRID_BLOCKS {
         ts_to_rs(&tile_grid(sps, pps))
     } else {
         Vec::new()
     };
+    let detailed = !ts_rs.is_empty();
     let mut rs_ts = vec![0u32; ts_rs.len()];
     for (ts, &rs) in ts_rs.iter().enumerate() {
         // Bornés par `size` ≤ `MAX_GRID_BLOCKS`.
@@ -337,6 +346,41 @@ mod tests {
             ]
         );
         assert_eq!(g.slices[1].blocks(), 510 - 45);
+    }
+
+    #[test]
+    fn more_tiles_than_ctbs_gives_no_tile_detail() {
+        // §7.4.3.3 violé (PPS lu avant son SPS, ou SPS redéfini plus petit) : ni bornes ni
+        // suites, et le calcul reste immédiat.
+        let sps = Sps {
+            width: 128,
+            height: 64,
+            ..sps_1080()
+        };
+        let start = std::time::Instant::now();
+        let t = tile_grid(&sps, &uniform(u16::MAX, u16::MAX));
+        assert_eq!((t.count(), t.col_bd.len(), t.row_bd.len()), (0, 0, 0));
+        assert_eq!(t.tile(0), None);
+        let g = slice_grid(&sps, &uniform(u16::MAX, u16::MAX), &[segment(0, Some(2))]);
+        assert_eq!(g.slices.len(), 1);
+        assert_eq!(g.slices[0].runs, [] as [BlockRun; 0]);
+        // Colonnes en trop seulement : de même.
+        assert_eq!(tile_grid(&sps, &uniform(3, 1)).count(), 0);
+        assert_eq!(tile_grid(&sps, &uniform(2, 1)).count(), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        // Tiles explicites de largeur nulle (bornes fautives) : fenêtres vides sautées.
+        let pps = Pps {
+            tiles: Some(Tiles {
+                uniform: false,
+                columns: 3,
+                rows: 1,
+                column_width_minus1: vec![40, 4],
+                row_height_minus1: vec![],
+            }),
+            ..uniform(1, 1)
+        };
+        let g = slice_grid(&sps_1080(), &pps, &[segment(0, Some(2))]);
+        assert_eq!(g.slices[0].blocks(), 510);
     }
 
     #[test]

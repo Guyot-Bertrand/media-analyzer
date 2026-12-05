@@ -4,10 +4,22 @@
 //! tient après la lecture de l'entrée (même règle que l'interprétabilité de l'image : jeux
 //! reçus et `core_ok`). Images d'une entrée H.264 : séparées par la règle de §7.4.1.2.4 ;
 //! HEVC : `first_slice_segment_in_pic_flag` ; MPEG-2 : `picture_header`.
+//!
+//! Seules les tranches dont l'en-tête est lu jusqu'aux champs d'image (`Stage::Picture` :
+//! H.264 `field_pic_flag` et `bottom_field_flag`, HEVC `slice_segment_address`) sont placées ;
+//! une tranche lue moins loin (données coupées) aurait une adresse ou une parité par défaut et
+//! serait placée à tort : elle est absente de la grille.
+//!
+//! Mémoire et calcul d'un appel bornés : au plus [`MAX_GRIDS`] images par entrée ont une grille
+//! (une image, ou une paire de champs) ; les tranches des images suivantes, flux fautif, sont
+//! ignorées. Chaque grille est elle-même bornée par `MAX_GRID_BLOCKS`.
 
 use ma_core::{PictureType, SliceGrid, TileGrid};
 
 use super::{Activated, MAX_DETAILED_UNITS, Parsed, SyntaxContext, mpeg2_picture_type};
+
+/// Images d'une entrée qui reçoivent une grille : une image, ou les deux champs d'une paire.
+pub(super) const MAX_GRIDS: usize = 2;
 
 /// Tranches d'une image codée (image ou champ).
 enum Pic {
@@ -17,7 +29,11 @@ enum Pic {
         nal_ref_idc: u8,
         slices: Vec<ma_h264::SliceHeader>,
     },
-    Hevc(Vec<ma_h265::SliceHeader>),
+    /// PPS de la 1re tranche, puis les segments placés.
+    Hevc {
+        pps_id: u32,
+        slices: Vec<ma_h265::SliceHeader>,
+    },
     /// `picture_structure` (3 sans extension de codage : MPEG-1), type d'image, lignes.
     Mpeg2 {
         structure: u8,
@@ -33,6 +49,8 @@ pub(super) struct Grids {
     /// Tranches relevées, bornées à [`MAX_DETAILED_UNITS`] : la mémoire d'un appel reste
     /// bornée quelle que soit l'entrée ; au-delà, les tranches sont ignorées.
     slices: usize,
+    /// Une image de plus que [`MAX_GRIDS`] a commencé : la suite de l'entrée est ignorée.
+    full: bool,
 }
 
 /// La tranche H.264 `h` (de type de NAL `t`, `nal_ref_idc` `r`) ouvre-t-elle une autre image
@@ -73,6 +91,9 @@ impl Grids {
                 ..
             })
         );
+        if self.full {
+            return;
+        }
         if is_slice {
             if self.slices >= MAX_DETAILED_UNITS {
                 return;
@@ -90,11 +111,18 @@ impl Grids {
                 unit: ma_h265::Unit::Slice(h),
                 ..
             }) => {
-                if h.first_slice_segment_in_pic || self.pics.is_empty() {
-                    self.pics.push(Pic::Hevc(Vec::new()));
+                if (h.first_slice_segment_in_pic || self.pics.is_empty())
+                    && !self.open(Pic::Hevc {
+                        pps_id: h.pps_id,
+                        slices: Vec::new(),
+                    })
+                {
+                    return;
                 }
-                if let Some(Pic::Hevc(v)) = self.pics.last_mut() {
-                    v.push(*h);
+                if h.stage >= ma_h265::Stage::Picture
+                    && let Some(Pic::Hevc { slices, .. }) = self.pics.last_mut()
+                {
+                    slices.push(*h);
                 }
             }
             Parsed::Mpeg2(m) => self.mpeg2(m.unit),
@@ -102,9 +130,19 @@ impl Grids {
         }
     }
 
+    /// Ouvre l'image `pic` ; faux (et la suite de l'entrée ignorée) au-delà de [`MAX_GRIDS`].
+    fn open(&mut self, pic: Pic) -> bool {
+        if self.pics.len() >= MAX_GRIDS {
+            self.full = true;
+            return false;
+        }
+        self.pics.push(pic);
+        true
+    }
+
     fn h264(&mut self, t: u8, r: u8, h: &ma_h264::SliceHeader) {
         // Les tranches redondantes appartiennent à l'image primaire sans la redessiner.
-        if h.redundant_pic_cnt > 0 {
+        if h.redundant_pic_cnt > 0 || h.stage < ma_h264::Stage::Picture {
             return;
         }
         let same = match self.pics.last() {
@@ -122,7 +160,7 @@ impl Grids {
                 slices.push(*h);
             }
         } else {
-            self.pics.push(Pic::H264 {
+            self.open(Pic::H264 {
                 nal_unit_type: t,
                 nal_ref_idc: r,
                 slices: vec![*h],
@@ -135,11 +173,13 @@ impl Grids {
             ma_mpeg2v::Unit::Picture {
                 picture_coding_type,
                 ..
-            } => self.pics.push(Pic::Mpeg2 {
-                structure: 3,
-                picture: mpeg2_picture_type(picture_coding_type),
-                rows: Vec::new(),
-            }),
+            } => {
+                self.open(Pic::Mpeg2 {
+                    structure: 3,
+                    picture: mpeg2_picture_type(picture_coding_type),
+                    rows: Vec::new(),
+                });
+            }
             ma_mpeg2v::Unit::PictureCodingExtension {
                 picture_structure, ..
             } => {
@@ -158,7 +198,8 @@ impl Grids {
         }
     }
 
-    /// Grilles des images relevées sous les jeux de `cx`, et tiles de la 1re image (HEVC).
+    /// Grilles des images relevées sous les jeux de `cx` (au plus [`MAX_GRIDS`]), et tiles de
+    /// la 1re image (HEVC).
     pub(super) fn finish(self, cx: &SyntaxContext) -> (Vec<SliceGrid>, Option<TileGrid>) {
         let mut grids = Vec::with_capacity(self.pics.len());
         let mut tiles = None;
@@ -170,12 +211,13 @@ impl Grids {
                         grids.push(ma_h264::slice_grid(sps, pps, slices));
                     }
                 }
-                (Pic::Hevc(slices), super::Ctx::Hevc(c)) => {
-                    let a = cx.activated(slices[0].pps_id);
+                (Pic::Hevc { pps_id, slices }, super::Ctx::Hevc(c)) => {
+                    let a = cx.activated(*pps_id);
                     if let Some((sps, pps)) = usable(&a, |s| c.sps(s), |p| c.pps(p)) {
                         grids.push(ma_h265::slice_grid(sps, pps, slices));
                         if grids.len() == 1 {
-                            tiles = Some(ma_h265::tile_grid(sps, pps));
+                            // Tiles invalides (`tile_grid` vide) : pas de tiles.
+                            tiles = Some(ma_h265::tile_grid(sps, pps)).filter(|t| t.count() > 0);
                         }
                     }
                 }
