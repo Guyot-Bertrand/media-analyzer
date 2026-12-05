@@ -27,8 +27,12 @@
 //!   Limite : avec une pyramide de B ou des GOP ouverts, les images de référence n'ont pas
 //!   toutes le même écart PTS − DTS ; un PTS estimé peut alors s'écarter du vrai de moins de M
 //!   images (M : distance entre deux images d'ancrage), sans perdre l'unicité ni l'ordre R20.
-//!   En tête d'un segment, avant son 1er instant réel, l'estimation part de 0 dans le repère du
-//!   nouveau segment (elle passe avant ses images réelles), jamais de l'ancien repère.
+//!   En tête d'un segment (ou du flux), avant son 1er instant réel, l'estimation part de 0, jamais
+//!   de l'ancien repère ; au 1er instant réel, la tête est recalée dessus d'un même décalage
+//!   (sa dernière entrée une durée d'image avant lui en décodage) : le PTS d'index du segment
+//!   suit alors le précédent sans trou. Exception : une coupe décidée dans la tête (au moins
+//!   trois RAP sans PTS, ou coupe forcée) la fige ; elle garde ses PTS depuis 0, et R20 garde
+//!   l'index unique et croissant.
 //! - **Champs** : deux AU consécutives et contiguës `Top`/`Bottom` complémentaires (H.264 :
 //!   même `frame_num`) forment une entrée (`fields = 2`).
 //! - **RAP** et **images de tête** : voir `EntryBuilder` (même module).
@@ -1303,6 +1307,9 @@ struct EntryBuilder {
     dts_prev: Option<(i64, u32)>,
     /// Derniers écarts de DTS réels du segment, par image (au plus `PTS_DIFFS`).
     dts_steps: VecDeque<i64>,
+    /// 1re entrée de la tête du segment estimée faute de PTS, tant qu'aucun instant réel n'est
+    /// lu dans le segment : recalée sur le 1er (`reanchor`).
+    head: Option<u32>,
     /// Ce que le segment a montré de ses DTS (écarts de DTS dignes de foi ou non).
     seg_dts: DtsTrust,
     /// Derniers PTS réels lus du segment courant (au plus `PTS_DIFFS`).
@@ -1336,7 +1343,9 @@ struct EntryBuilder {
     cuts: VecDeque<u32>,
     /// Octets d'ES des entrées en attente avant la dernière coupe décidée.
     decided_bytes: u64,
-    /// Entrées examinées par la règle du préfixe depuis la création (borne de coût, R16).
+    /// Tests : entrées examinées par la règle du préfixe depuis la création (borne de coût,
+    /// R16).
+    #[cfg(test)]
     scan_work: u64,
     /// Examen incrémental de la règle du préfixe.
     scan: PrefixScan,
@@ -1370,6 +1379,7 @@ impl EntryBuilder {
             last_dts: None,
             dts_prev: None,
             dts_steps: VecDeque::with_capacity(PTS_DIFFS),
+            head: None,
             seg_dts: DtsTrust::default(),
             seg_pts: VecDeque::with_capacity(PTS_DIFFS),
             known_step: None,
@@ -1388,6 +1398,7 @@ impl EntryBuilder {
             decided_max: None,
             cuts: VecDeque::new(),
             decided_bytes: 0,
+            #[cfg(test)]
             scan_work: 0,
             scan: PrefixScan::at(base, 0, None),
             last_rap_at: None,
@@ -1522,6 +1533,44 @@ impl EntryBuilder {
         (pts, dts)
     }
 
+    /// Recale la tête estimée du segment (entrées `h..`, sans instant réel) sur le 1er DTS réel
+    /// `dts` : décalage uniforme qui met la dernière entrée de la tête une durée d'image avant
+    /// lui en ordre de décodage (son PTS garde l'écart PTS − DTS de son genre). Les entrées de
+    /// la tête sont encore en attente et non décidées, sauf si une coupe a été décidée dans la
+    /// tête (au moins trois RAP sans PTS, ou coupe forcée) : la tête garde alors ses PTS estimés
+    /// depuis 0, et R20 (PTS d'index au moins le précédent + 1) garde l'index unique et
+    /// croissant, avec un écart de repère dans le segment.
+    fn reanchor(&mut self, h: u32, dts: i64) {
+        let expected = self
+            .last_dts
+            .map_or(0, |d| d.saturating_add(self.frame_step()));
+        let shift = dts.saturating_sub(expected);
+        let from = self.base + u32::try_from(self.decided()).unwrap_or(u32::MAX);
+        if shift == 0 || h < from {
+            return;
+        }
+        let mut max = None;
+        for e in &mut self.pending[(h - self.base) as usize..] {
+            e.rec.pts = e.rec.pts.saturating_add(shift);
+            e.rec.pts_raw = e.rec.pts;
+            self.recent.insert(e.rec.pts);
+            max = max.max(Some(e.rec.pts));
+        }
+        self.seg_max = max;
+        self.last_dts = Some(expected.saturating_add(shift));
+        // L'examen de la règle du préfixe a lu la tête avant le recalage : même décalage.
+        if self.scan.seg == Some(self.seg) {
+            if self.scan.prefix_max != i64::MIN {
+                self.scan.prefix_max = self.scan.prefix_max.saturating_add(shift);
+            }
+            for c in &mut self.scan.cands {
+                if c.seg == self.seg && c.pm != i64::MIN {
+                    c.pm = c.pm.saturating_add(shift);
+                }
+            }
+        }
+    }
+
     /// Lit les instants d'une entrée réelle : écart de DTS par image, PTS du segment, écart
     /// PTS − DTS de son genre.
     fn learn(&mut self, pts: i64, dts: i64, decode_idx: u32, kind: Kind) {
@@ -1586,6 +1635,7 @@ impl EntryBuilder {
         // partir de 0 (elle passe avant ses images réelles), jamais dans l'ancien repère. Les
         // écarts PTS − DTS (structure des GOP) et la durée d'image restent.
         self.last_dts = None;
+        self.head = None;
         self.dts_prev = None;
         self.dts_steps.clear();
         self.seg_dts = DtsTrust::default();
@@ -1610,13 +1660,20 @@ impl EntryBuilder {
         let raw = timed.and_then(|t| t.pts.map(|p| (p, t.dts)));
         let mut unwrapped = raw.map(|(p, _)| self.pts_unwrap.unwrap(p));
         if first.meta.rap != RapClass::None {
-            let backwards = matches!((unwrapped, self.seg_max),
+            // Une tête estimée (sans instant réel) ne donne pas de repère où reculer.
+            let backwards = self.head.is_none()
+                && matches!((unwrapped, self.seg_max),
                 (Some(p), Some(m)) if p < m.saturating_sub(SEGMENT_BACKSTEP));
             if self.seg_max.is_some() && (self.discontinuity || backwards) {
                 self.new_segment(decode_idx, first.start.packet_offset, sink);
                 unwrapped = raw.map(|(p, _)| self.pts_unwrap.unwrap(p));
             }
             self.discontinuity = false;
+        }
+        if let (Some((p, d)), Some(pts)) = (raw, unwrapped)
+            && let Some(h) = self.head.take()
+        {
+            self.reanchor(h, pts - d.map_or(0, |d| wrap_diff(p, d)));
         }
         let kind = if first.meta.rap != RapClass::None {
             Kind::Rap
@@ -1642,6 +1699,9 @@ impl EntryBuilder {
             );
             let (pts, dts) = self.estimate(kind);
             self.last_dts = Some(dts);
+            if self.dts_prev.is_none() && self.head.is_none() {
+                self.head = Some(decode_idx);
+            }
             (pts, None)
         };
         self.seg_max = self.seg_max.max(Some(pts));
@@ -1870,7 +1930,10 @@ impl EntryBuilder {
             .is_some_and(|c| c.seg == seg && c.pm >= pts)
         {
             self.scan.cands.pop_back();
-            self.scan_work += 1;
+            #[cfg(test)]
+            {
+                self.scan_work += 1;
+            }
         }
     }
 
@@ -1885,7 +1948,10 @@ impl EntryBuilder {
             let Some(need) = rc.and_then(|rc| rc.r.map(|r| if rc.closed { r } else { r + 1 }))
             else {
                 if let Some((seg, pts)) = self.pending.last().map(|e| (e.seg, e.rec.pts_raw)) {
-                    self.scan_work += 1;
+                    #[cfg(test)]
+                    {
+                        self.scan_work += 1;
+                    }
                     self.kill(seg, pts);
                 }
                 return;
@@ -1897,7 +1963,10 @@ impl EntryBuilder {
             let i = self.scan.pos;
             let e = &self.pending[(i - self.base) as usize];
             let (seg, pts, rap, recovery) = (e.seg, e.rec.pts_raw, e.is_rap(), e.recovery);
-            self.scan_work += 1;
+            #[cfg(test)]
+            {
+                self.scan_work += 1;
+            }
             let seg_start = self.scan.seg.is_some_and(|s| s != seg);
             if self.scan.seg != Some(seg) {
                 self.scan.prefix_max = i64::MIN;
@@ -5115,10 +5184,11 @@ mod tests {
     }
 
     #[test]
-    fn au_without_pts_at_a_segment_head_is_estimated_in_the_new_segment() {
-        // Discontinuité, puis un RAP sans PTS en tête du nouveau segment, dont le repère recule
-        // de 5 s : le RAP est estimé dans ce repère (il passe 1er en présentation), sans PTS de
-        // l'ancien repère qui ferait prendre le RAP réel suivant pour un recul (2e segment).
+    fn au_without_pts_at_a_segment_head_is_anchored_on_its_first_real_pts() {
+        // Discontinuité, puis un RAP et une P sans PTS en tête du nouveau segment, dont le
+        // repère recule de 5 s. Au 1er PTS réel du segment, la tête y est recalée : une image
+        // avant lui en ordre de décodage (flux sans B : PTS = DTS), 1re en présentation, et le
+        // PTS d'index du segment suit le segment précédent sans trou.
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         ipppp(&mut b, 0, 1_000_000, &mut sink);
@@ -5128,20 +5198,101 @@ mod tests {
             &mut sink,
         );
         b.push(
-            rau(6, Some(503_600), meta(RapClass::None, true, PictureType::P)),
+            rau(6, None, meta(RapClass::None, true, PictureType::P)),
             &mut sink,
         );
-        ipppp(&mut b, 7, 507_200, &mut sink);
+        b.push(
+            rau(7, Some(507_200), meta(RapClass::None, true, PictureType::P)),
+            &mut sink,
+        );
+        ipppp(&mut b, 8, 510_800, &mut sink);
         let all = b.publish(true).unwrap();
         let r = &all.records;
+        let raw: Vec<i64> = r[5..8].iter().map(|r| r.pts_raw).collect();
+        assert_eq!(raw, [500_000, 503_600, 507_200]);
         assert_eq!(r[5].pres_idx, 5, "1re image du segment en présentation");
-        assert!(r[5].pts < r[6].pts && r[6].pts < r[7].pts);
+        let pts: Vec<i64> = r.iter().map(|r| r.pts).collect();
+        assert!(
+            pts.windows(2).all(|w| w[1] - w[0] == 3600),
+            "PTS d'index sans trou : {pts:?}"
+        );
         let segments = sink
             .messages
             .iter()
             .filter(|m| m.id == "ts-pts-discontinuity")
             .count();
         assert_eq!(segments, 1);
+    }
+
+    #[test]
+    fn segment_head_with_a_decided_cut_keeps_its_estimates() {
+        // Tête sans PTS de trois RAP : une coupe est décidée dans la tête avant le 1er PTS
+        // réel. La tête garde ses PTS estimés depuis 0 (pas de recalage d'entrées décidées) ;
+        // l'index reste unique et croissant (R20).
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        ipppp(&mut b, 0, 1_000_000, &mut sink);
+        b.discontinuity = true;
+        let (i, p) = (PictureType::I, PictureType::P);
+        for (n, rap) in [(5, true), (6, false), (7, true), (8, false), (9, true)] {
+            let (class, t) = if rap {
+                (RapClass::Idr, i)
+            } else {
+                (RapClass::None, p)
+            };
+            b.push(rau(n, None, meta(class, true, t)), &mut sink);
+        }
+        assert_eq!(b.decided(), 7, "coupe décidée dans la tête");
+        b.push(
+            rau(10, Some(520_000), meta(RapClass::None, true, p)),
+            &mut sink,
+        );
+        let all = b.publish(true).unwrap();
+        let raw: Vec<i64> = all.records[5..10].iter().map(|r| r.pts_raw).collect();
+        assert_eq!(raw, [0, 3600, 7200, 10_800, 14_400]);
+        let mut by_pres: Vec<(u32, i64)> =
+            all.records.iter().map(|r| (r.pres_idx, r.pts)).collect();
+        by_pres.sort_unstable();
+        assert!(by_pres.windows(2).all(|w| w[0].1 < w[1].1), "{by_pres:?}");
+    }
+
+    #[test]
+    fn segment_head_without_pts_does_not_depend_on_publication_cadence() {
+        // Même cas dans un TS (discontinuité du PCR, I et P sans PTS en tête) : index identique
+        // à toutes les cadences, sans trou entre les segments.
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        push_gops(&mut ts, PID, 1_000_000, 3, 3);
+        let af = AfSpec {
+            discontinuity: true,
+            random_access: false,
+            pcr: Some(Pcr { base: 50, ext: 0 }),
+        };
+        let cc = ts.next_cc(PID, 0);
+        ts.packets.push(packet(PID, false, cc, Some(af), &[]));
+        for pct in [1, 2] {
+            let cc = ts.next_cc(PID, 0);
+            let p = pes_packets(PID, cc, &pes_bytes(None, None, &au(pct, 3)), 184);
+            ts.next_cc(PID, p.len());
+            ts.packets.extend(p);
+        }
+        for k in 2..30u64 {
+            ts.pes(PID, 500_000 + 3600 * k, &au(2, 3), 184);
+        }
+        ts.pes(PID, 500_000 + 3600 * 30, &au(1, 3), 184);
+        let data = ts.bytes();
+        let first = pts_with(&data, PID, CADENCES[0]);
+        assert_eq!(first.len(), 61);
+        let index: Vec<i64> = first.iter().map(|r| r.1).collect();
+        assert!(
+            index.windows(2).all(|w| w[1] - w[0] == 3600),
+            "PTS d'index sans trou : {index:?}"
+        );
+        assert_eq!(first[30].2, 500_000);
+        for c in &CADENCES[1..] {
+            assert_eq!(first, pts_with(&data, PID, *c), "{c:?}");
+        }
     }
 
     #[test]
