@@ -64,9 +64,11 @@ rule!(
     /// `pic_parameter_set_id` > 255 : arrêt.
     PPS_ID, "syn-h264-pps-id", "H.264 §7.4.2.2", Error);
 rule!(
-    /// SPS cité par le PPS absent, ou d'identifiant > 31 : `value` = identifiant. La lecture
-    /// s'arrête à `pic_scaling_matrix_present_flag` = 1 (nombre de listes inconnu).
-    PPS_SPS_MISSING, "syn-h264-pps-sps-missing", "H.264 §7.4.2.2", Error);
+    /// SPS cité par le PPS absent (ou d'identifiant > 31) quand une tranche active ce PPS :
+    /// `value` = identifiant du SPS (borné à 255). Posée par la tranche, qui est lue jusqu'à
+    /// `pic_parameter_set_id` (`Stage::Start`) ; un PPS reçu avant son SPS est conforme
+    /// (§7.4.1.2.1 : la présence n'est exigée qu'à l'activation).
+    PPS_SPS_MISSING, "syn-h264-pps-sps-missing", "H.264 §7.4.1.2.1", Error);
 rule!(
     /// `num_slice_groups_minus1` > 7 ou `slice_group_map_type` > 6 : arrêt.
     PPS_SLICE_GROUPS, "syn-h264-pps-slice-groups", "H.264 §7.4.2.2", Error);
@@ -79,9 +81,9 @@ rule!(
     PPS_QP, "syn-h264-pps-qp", "H.264 §7.4.2.2", Error);
 
 rule!(
-    /// PPS cité par la tranche absent, ou SPS de ce PPS absent : `value` =
-    /// `pic_parameter_set_id`. La tranche est lue jusqu'à `pic_parameter_set_id`
-    /// (`Stage::Start`).
+    /// PPS cité par la tranche absent : `value` = `pic_parameter_set_id`. La tranche est lue
+    /// jusqu'à `pic_parameter_set_id` (`Stage::Start`). Le SPS de ce PPS absent :
+    /// `PPS_SPS_MISSING`.
     SLICE_PPS_MISSING, "syn-h264-slice-pps-missing", "H.264 §7.4.3", Error);
 rule!(
     /// `slice_type` > 9 : arrêt.

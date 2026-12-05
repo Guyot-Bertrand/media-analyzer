@@ -20,11 +20,8 @@ pub(crate) fn read<R: Recorder>(
 ) -> Result<(), BitError> {
     let mut sps = Sps::default();
     let mut id = None;
-    let known = &*ctx;
     let r = s
-        .group("seq_parameter_set_rbsp", |s| {
-            body(known, s, &mut sps, &mut id)
-        })
+        .group("seq_parameter_set_rbsp", |s| body(s, &mut sps, &mut id))
         .and_then(|()| nal::trailing(s));
     sps.complete = r.is_ok();
     if let Some(id) = id {
@@ -37,16 +34,13 @@ pub(crate) fn read<R: Recorder>(
 
 #[allow(clippy::too_many_lines)] // une fonction par structure de syntaxe, comme la norme
 fn body<R: Recorder>(
-    ctx: &Context,
     s: &mut Syntax<'_, '_, R>,
     sps: &mut Sps,
     id: &mut Option<u8>,
 ) -> Result<(), BitError> {
-    let vps_id = sat8(s.u("sps_video_parameter_set_id", 4)?);
-    if ctx.vps(vps_id).is_none() {
-        s.fault(&rules::SPS_VPS_MISSING, i64::from(vps_id));
-    }
-    sps.vps_id = vps_id;
+    // Le VPS cité n'est exigé qu'à l'activation du SPS (§7.4.2.4.2) : contrôlé par le segment
+    // de tranche (`SPS_VPS_MISSING`).
+    sps.vps_id = sat8(s.u("sps_video_parameter_set_id", 4)?);
     let msl = s.u("sps_max_sub_layers_minus1", 3)?;
     if msl > 6 {
         return s.stop(&rules::MAX_SUB_LAYERS, i64::try_from(msl).unwrap_or(0));

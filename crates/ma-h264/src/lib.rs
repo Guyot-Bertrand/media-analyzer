@@ -175,7 +175,9 @@ pub struct Pps {
     /// Lu jusqu'à `redundant_pic_cnt_present_flag` compris : tout ce dont dépend l'en-tête de
     /// tranche (F3).
     pub core_ok: bool,
-    /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris.
+    /// L'unité a été lue jusqu'au bout, `rbsp_trailing_bits` compris ; faux aussi quand ses
+    /// listes de mise à l'échelle n'ont pas pu être comptées faute de SPS (fin opaque, sans
+    /// faute : voir `pps.rs`).
     pub complete: bool,
 }
 

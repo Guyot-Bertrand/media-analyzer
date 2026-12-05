@@ -1,4 +1,13 @@
 //! PPS (§7.3.2.2), groupes de tranches compris.
+//!
+//! Un PPS peut précéder le SPS qu'il cite (§7.4.1.2.1 : ce SPS n'est exigé qu'à l'activation du
+//! PPS par une tranche, qui pose alors `syn-h264-pps-sps-missing`). Sans ce SPS, le PPS est lu
+//! sans les contrôles qui en dépendent (borne basse de `pic_init_qp_minus26`) ; si ses listes de
+//! mise à l'échelle dépendent du SPS (`transform_8x8_mode_flag` = 1 : leur nombre suit
+//! `chroma_format_idc`), la fin de l'unité reste une feuille opaque `rbsp_data`, sans faute, et
+//! le PPS est rangé sans `complete`. Tout ce dont dépend l'en-tête de tranche est lu avant
+//! (`core_ok`) : le PPS n'a pas à être relu à l'activation, et le contexte n'en garde pas les
+//! octets (mémoire bornée).
 
 use crate::{Context, Pps, Unit, nal, rules, sat8, sps};
 use ma_bits::{BitError, Recorder, Syntax};
@@ -21,16 +30,18 @@ pub(crate) fn read<R: Recorder>(
     let mut p = Pps::default();
     let mut ids = (None, None);
     let known = &*ctx;
+    let mut opaque_end = false;
     let r = s
         .group("pic_parameter_set_rbsp", |s| {
-            body(known, s, &mut p, &mut ids)
+            opaque_end = body(known, s, &mut p, &mut ids)?;
+            Ok(())
         })
-        .and_then(|()| nal::trailing(s));
+        .and_then(|()| if opaque_end { Ok(()) } else { nal::trailing(s) });
     match ids {
         (Some(id), Some(sps_id)) => {
             p.id = id;
             p.sps_id = sps_id;
-            p.complete = r.is_ok();
+            p.complete = r.is_ok() && !opaque_end;
             ctx.pps[usize::from(id)] = Some(Box::new(p));
             *unit = Unit::Pps { id, sps_id };
         }
@@ -40,12 +51,13 @@ pub(crate) fn read<R: Recorder>(
     r
 }
 
+/// Corps du PPS ; rend `true` si sa fin est restée opaque (listes à compter sans le SPS).
 fn body<R: Recorder>(
     ctx: &Context,
     s: &mut Syntax<'_, '_, R>,
     p: &mut Pps,
     ids: &mut (Option<u8>, Option<u8>),
-) -> Result<(), BitError> {
+) -> Result<bool, BitError> {
     let id = s.ue("pic_parameter_set_id")?;
     if id > 255 {
         return s.stop(&rules::PPS_ID, i64::from(id));
@@ -63,9 +75,6 @@ fn body<R: Recorder>(
             chroma_format_idc: s.chroma_format_idc,
             qp_bd_offset: 6 * (i64::from(s.bit_depth_luma) - 8),
         });
-    if from_sps.is_none() {
-        s.fault(&rules::PPS_SPS_MISSING, i64::from(sps_id));
-    }
     p.cabac = s.flag("entropy_coding_mode_flag")?;
     p.bottom_field_pic_order_in_frame_present =
         s.flag("bottom_field_pic_order_in_frame_present_flag")?;
@@ -99,20 +108,23 @@ fn body<R: Recorder>(
     if s.bits.more_rbsp_data() {
         let t8 = s.flag("transform_8x8_mode_flag")?;
         if s.flag("pic_scaling_matrix_present_flag")? {
-            // F21 : sans SPS, le nombre de listes est inconnu.
-            let Some(f) = from_sps else {
-                return s.stop(&rules::PPS_SPS_MISSING, i64::from(sps_id));
-            };
-            let extra = match (t8, f.chroma_format_idc) {
+            // F21 : avec transform_8x8_mode_flag, le nombre de listes suit chroma_format_idc ;
+            // sans SPS, il est inconnu : la fin de l'unité reste opaque (voir l'en-tête).
+            let extra = match (t8, from_sps.map(|f| f.chroma_format_idc)) {
                 (false, _) => 0,
-                (true, 3) => 6,
-                (true, _) => 2,
+                (true, None) => {
+                    let rest = s.bits.bits_left();
+                    s.opaque("rbsp_data", rest)?;
+                    return Ok(true);
+                }
+                (true, Some(3)) => 6,
+                (true, Some(_)) => 2,
             };
             sps::scaling_lists(s, "pic_scaling_list_present_flag", 6 + extra)?;
         }
         qp(s, "second_chroma_qp_index_offset", Some(-12), 12)?;
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Champ `se(v)` de QP, faute `PPS_QP` hors de `[lo, hi]` ; `lo = None` : borne basse

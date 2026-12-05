@@ -608,9 +608,13 @@ fn slice_without_pps_stops_at_start() {
         sps_id: 3,
         ..pps()
     };
-    for ctx in [
-        Context::new(),
-        with(&[sps_bytes(&high()), pps_bytes(&pps5)]),
+    for (ctx, rule, value) in [
+        (Context::new(), &rules::SLICE_PPS_MISSING, 5),
+        (
+            with(&[sps_bytes(&high()), pps_bytes(&pps5)]),
+            &rules::PPS_SPS_MISSING,
+            3,
+        ),
     ] {
         let (p, nodes, _) = both(&ctx, &bytes, true);
         let h = header(&p);
@@ -619,12 +623,12 @@ fn slice_without_pps_stops_at_start() {
         assert_eq!(picture_type(h.slice_type), Some(PictureType::P));
         let f = p.faults.as_slice();
         assert_eq!(f.len(), 1, "{f:?}");
-        assert_eq!((f[0].rule, f[0].value), (&rules::SLICE_PPS_MISSING, 5));
+        assert_eq!((f[0].rule, f[0].value), (rule, value));
         assert_eq!(p.end, End::Unreadable);
         // Le reste de l'unité est une feuille opaque, marquée.
         let last = nodes.last().unwrap();
         assert_eq!((last.name, last.value), ("rbsp_data", Some(Value::Opaque)));
-        assert_eq!(last.error, Some(&rules::SLICE_PPS_MISSING));
+        assert_eq!(last.error, Some(rule));
         let bits: u64 = nodes
             .iter()
             .filter(|n| n.value.is_some())
@@ -758,6 +762,49 @@ fn rule_slice_pps_missing() {
         "rbsp_data",
         false,
     );
+}
+
+/// B (ruling) : PPS reçu avant son SPS, puis le SPS, puis la tranche : aucune faute, en-tête
+/// entier ; y compris un PPS dont les listes (avec `transform_8x8_mode_flag`) n'ont pas pu être
+/// comptées à la réception (H.264 §7.4.1.2.1).
+#[test]
+fn pps_before_its_sps_is_conformant() {
+    let mut lists = pps();
+    lists.ext = Some((true, Some(vec![None; 8]), 0));
+    for p in [pps(), lists] {
+        let ctx = with(&[pps_bytes(&p)]);
+        let (r, ..) = both(&Context::new(), &pps_bytes(&p), true);
+        assert!(r.faults.is_empty(), "{:?}", r.faults);
+        let mut ctx = ctx;
+        ctx.parse(&sps_bytes(&high()), true, &mut Fast);
+        let bytes = slice_bytes(&high(), &p, &slice(5));
+        let (s, ..) = both(&ctx, &bytes, true);
+        assert!(s.faults.is_empty(), "{:?}", s.faults);
+        assert_eq!(header(&s).stage, Stage::Full);
+        assert_eq!(s.end, End::Complete);
+    }
+}
+
+/// B (ruling) : la tranche qui active un PPS dont le SPS est absent (ou d'identifiant hors
+/// plage) porte une faute `PPS_SPS_MISSING`, de valeur l'identifiant du SPS ; le PPS n'en a eu
+/// aucune.
+#[test]
+fn slice_activating_a_pps_without_its_sps_faults_once() {
+    for sps_id in [3u32, 40] {
+        let p = PpsB { sps_id, ..pps() };
+        let ctx = with(&[pps_bytes(&p)]);
+        let bytes = slice_bytes(&high(), &pps(), &slice(5));
+        let (s, ..) = check_rule(
+            &ctx,
+            &bytes,
+            &rules::PPS_SPS_MISSING,
+            i64::from(sps_id),
+            "rbsp_data",
+            false,
+        );
+        assert_eq!(s.faults.as_slice().len(), 1, "{:?}", s.faults);
+        assert_eq!(header(&s).stage, Stage::Start);
+    }
 }
 
 #[test]

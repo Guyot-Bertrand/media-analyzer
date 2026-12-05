@@ -2,6 +2,10 @@
 //!
 //! La syntaxe du PPS ne dépend pas du SPS : sans lui, le PPS est lu en entier, sans les
 //! contrôles qui en ont besoin (borne basse de `init_qp_minus26`, tiles, niveau de fusion).
+//! Un PPS peut précéder le SPS qu'il cite (§7.4.2.4.2 : ce SPS n'est exigé qu'à l'activation
+//! du PPS, par le segment de tranche qui pose alors `syn-hevc-pps-sps-missing`). Le PPS n'est
+//! pas relu à l'activation : tout ce qu'en tire l'en-tête de tranche est déjà rangé, seuls ces
+//! contrôles manquent.
 
 use crate::{Context, MAX_PPS, Pps, Tiles, Unit, nal, rules, sat8, sat16, sps};
 use ma_bits::{BitError, Recorder, Syntax};
@@ -60,9 +64,6 @@ fn body<R: Recorder>(
     let sps_id = s.ue("pps_seq_parameter_set_id")?;
     ids.1 = Some(sat8(sps_id));
     let sps = u8::try_from(sps_id).ok().and_then(|i| ctx.sps(i));
-    if sps.is_none() {
-        s.fault(&rules::PPS_SPS_MISSING, i64::from(sps_id));
-    }
     // Un SPS rangé sans son cœur est présent, mais ne sert pas aux contrôles.
     let from = sps.filter(|s| s.core_ok).map(|s| FromSps {
         qp_bd_offset: 6 * (i64::from(s.bit_depth_luma) - 8),

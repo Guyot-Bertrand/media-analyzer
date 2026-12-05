@@ -1229,52 +1229,53 @@ fn rule_pps_id() {
     assert_eq!(c, ctx);
 }
 
+/// B (ruling) : un PPS peut précéder son SPS (H.264 §7.4.1.2.1 : la présence n'est exigée qu'à
+/// l'activation). À la réception, aucune faute ; la faute `PPS_SPS_MISSING` est posée par la
+/// tranche qui active le PPS (`tests/slice.rs`).
 #[test]
 fn rule_pps_sps_missing() {
-    // Sans listes : la lecture continue.
+    assert_eq!(rules::PPS_SPS_MISSING.clause, "H.264 §7.4.1.2.1");
+    // Sans listes, SPS absent ou d'identifiant hors plage : lu en entier, sans faute.
     let mut b = pps();
+    for sps_id in [4, 40] {
+        b.sps_id = sps_id;
+        let (p, _, c) = both(&Context::new(), &pps_bytes(&b), true);
+        assert!(p.faults.is_empty(), "{sps_id} : {:?}", p.faults);
+        assert_eq!(p.end, End::Complete);
+        assert_eq!(
+            p.unit,
+            Unit::Pps {
+                id: 0,
+                sps_id: u8::try_from(sps_id).unwrap()
+            }
+        );
+        assert!(c.pps(0).unwrap().complete);
+    }
+    // Listes sans transform_8x8_mode_flag : six listes quel que soit le SPS, lues.
     b.sps_id = 4;
-    let (p, _, c) = check_rule(
-        &Context::new(),
-        &pps_bytes(&b),
-        &rules::PPS_SPS_MISSING,
-        4,
-        "seq_parameter_set_id",
-        true,
-    );
-    assert_eq!(p.unit, Unit::Pps { id: 0, sps_id: 4 });
-    assert!(c.pps(0).unwrap().complete);
-    // Identifiant hors plage.
-    b.sps_id = 40;
-    check_rule(
-        &Context::new(),
-        &pps_bytes(&b),
-        &rules::PPS_SPS_MISSING,
-        40,
-        "seq_parameter_set_id",
-        true,
-    );
-    // Avec listes (F21) : arrêt à pic_scaling_matrix_present_flag = 1.
-    b.sps_id = 4;
-    b.ext = Some((true, Some(vec![None; 8]), 0));
+    b.ext = Some((false, Some(vec![None; 6]), 0));
     let (p, nodes, c) = both(&Context::new(), &pps_bytes(&b), true);
-    assert_eq!(p.end, End::Unreadable);
-    let f = p.faults.as_slice();
-    assert_eq!(f.len(), 2);
-    assert!(
-        f.iter()
-            .all(|f| (f.rule == &rules::PPS_SPS_MISSING) && f.value == 4)
-    );
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(names(&nodes, "pic_scaling_list_present_flag"), 6);
+    assert!(c.pps(0).unwrap().complete);
+    // Listes avec transform_8x8_mode_flag : leur nombre dépend de chroma_format_idc (F21). La
+    // fin du PPS reste une feuille opaque `rbsp_data`, sans faute ; le PPS garde son cœur.
+    b.ext = Some((true, Some(vec![None; 8]), 0));
+    let bytes = pps_bytes(&b);
+    let (p, nodes, c) = both(&Context::new(), &bytes, true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(p.end, End::Complete);
+    assert_eq!(names(&nodes, "pic_scaling_list_present_flag"), 0);
+    let last = nodes.iter().rev().find(|n| n.value.is_some()).unwrap();
     assert_eq!(
-        f[1].bit,
-        leaf(&nodes, "pic_scaling_matrix_present_flag").bit_offset
+        (last.name, last.value, last.error),
+        ("rbsp_data", Some(Value::Opaque), None)
     );
-    assert_eq!(
-        leaf(&nodes, "pic_scaling_matrix_present_flag").error,
-        Some(&rules::PPS_SPS_MISSING)
-    );
+    let flag = leaf(&nodes, "pic_scaling_matrix_present_flag");
+    assert_eq!(last.bit_offset, flag.bit_offset + 1);
+    assert_eq!(last.bit_offset + last.bit_len, 8 * bytes.len() as u64);
     let q = c.pps(0).unwrap();
-    assert!(q.core_ok && !q.complete);
+    assert!(q.picture_ok && q.core_ok && !q.complete);
 }
 
 #[test]
@@ -1292,20 +1293,20 @@ fn pps_treats_an_sps_without_chroma_fields_as_missing() {
         let mut b = pps();
         b.sps_id = id;
         b.ext = Some((true, Some(vec![None; 12]), 0));
-        let (p, nodes, _) = both(&ctx, &pps_bytes(&b), true);
-        assert_eq!(p.end, End::Unreadable, "{id}");
-        let f = p.faults.as_slice();
-        assert_eq!(f.len(), 2, "{id}: {f:?}");
-        assert!(
-            f.iter()
-                .all(|f| f.rule == &rules::PPS_SPS_MISSING && f.value == i64::from(id))
-        );
+        let (p, nodes, c) = both(&ctx, &pps_bytes(&b), true);
+        assert_eq!(p.end, End::Complete, "{id}");
+        assert!(p.faults.is_empty(), "{id}: {:?}", p.faults);
         assert_eq!(names(&nodes, "pic_scaling_list_present_flag"), 0);
-        // Sans listes : une seule faute, la lecture continue.
+        assert_eq!(
+            nodes.iter().rev().find(|n| n.value.is_some()).unwrap().name,
+            "rbsp_data"
+        );
+        assert!(!c.pps(0).unwrap().complete);
+        // Sans listes : lu en entier.
         b.ext = Some((true, None, 0));
         let (p, ..) = both(&ctx, &pps_bytes(&b), true);
         assert_eq!(p.end, End::Complete);
-        assert_eq!(p.faults.as_slice().len(), 1);
+        assert!(p.faults.is_empty());
     }
     // SPS complet : chroma_ok, et hors profils à chroma aussi.
     s.id = 0;
@@ -1322,8 +1323,7 @@ fn pps_qp_lower_bound_needs_the_sps() {
     b.sps_id = 3;
     b.qp = [-38, 0, 0];
     let (p, ..) = both(&Context::new(), &pps_bytes(&b), true);
-    let ids: Vec<_> = p.faults.as_slice().iter().map(|f| f.rule.def.id).collect();
-    assert_eq!(ids, ["syn-h264-pps-sps-missing"]);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
     // La borne haute ne dépend pas du SPS ; celle de pic_init_qs_minus26 non plus (−26).
     b.qp = [26, -27, 0];
     let (p, ..) = both(&Context::new(), &pps_bytes(&b), true);

@@ -1078,20 +1078,17 @@ fn rule_sps_id() {
     assert_eq!(c, uhd_ctx());
 }
 
+/// B (ruling) : un SPS peut précéder le VPS qu'il cite (H.265 §7.4.2.4.2 : la présence n'est
+/// exigée qu'à l'activation). À la réception, aucune faute ; l'avertissement est posé par le
+/// premier segment de l'image qui active le SPS (`tests/slice.rs`).
 #[test]
 fn rule_sps_vps_missing() {
+    assert_eq!(rules::SPS_VPS_MISSING.clause, "H.265 §7.4.2.4.2");
+    assert_eq!(rules::SPS_VPS_MISSING.severity, ma_core::Severity::Warning);
     let mut b = SpsB::uhd();
     b.vps_id = 3;
-    let (p, _, c) = check_rule(
-        &uhd_ctx(),
-        &sps_bytes(&b),
-        &rules::SPS_VPS_MISSING,
-        3,
-        "sps_video_parameter_set_id",
-        true,
-    );
-    assert_eq!(p.faults.as_slice().len(), 1);
-    assert_eq!(rules::SPS_VPS_MISSING.severity, ma_core::Severity::Warning);
+    let (p, _, c) = both(&uhd_ctx(), &sps_bytes(&b), true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
     let s = c.sps(0).unwrap();
     assert_eq!(s.vps_id, 3);
     assert!(s.complete && s.core_ok);
@@ -1423,10 +1420,13 @@ fn rule_pps_id() {
     assert_eq!(c, uhd_ctx());
 }
 
+/// B (ruling) : un PPS peut précéder le SPS qu'il cite (H.265 §7.4.2.4.2). À la réception,
+/// aucune faute : la syntaxe du PPS n'en dépend pas, il est lu en entier, sans les contrôles qui
+/// ont besoin du SPS ; la faute est posée par le segment qui active le PPS (`tests/slice.rs`).
 #[test]
 fn rule_pps_sps_missing() {
+    assert_eq!(rules::PPS_SPS_MISSING.clause, "H.265 §7.4.2.4.2");
     let mut b = PpsB::basic();
-    b.sps_id = 5;
     // Sans SPS : pas de borne basse de QP, pas de contrôle des tiles ni du niveau de fusion.
     b.init_qp = -60;
     b.pml = 9;
@@ -1436,26 +1436,15 @@ fn rule_pps_sps_missing() {
         explicit: None,
         lf_across: false,
     });
-    let (p, _, c) = check_rule(
-        &uhd_ctx(),
-        &pps_bytes(&b),
-        &rules::PPS_SPS_MISSING,
-        5,
-        "pps_seq_parameter_set_id",
-        true,
-    );
-    assert_eq!(p.faults.as_slice().len(), 1);
-    assert_eq!(p.unit, Unit::Pps { id: 0, sps_id: 5 });
-    assert!(c.pps(0).unwrap().core_ok);
-    b.sps_id = 16;
-    check_rule(
-        &uhd_ctx(),
-        &pps_bytes(&b),
-        &rules::PPS_SPS_MISSING,
-        16,
-        "pps_seq_parameter_set_id",
-        true,
-    );
+    for sps_id in [5u8, 16] {
+        b.sps_id = u32::from(sps_id);
+        let (p, _, c) = both(&uhd_ctx(), &pps_bytes(&b), true);
+        assert!(p.faults.is_empty(), "{sps_id} : {:?}", p.faults);
+        assert_eq!(p.end, End::Complete);
+        assert_eq!(p.unit, Unit::Pps { id: 0, sps_id });
+        let q = c.pps(0).unwrap();
+        assert!(q.core_ok && q.complete);
+    }
     // Un SPS rangé sans son cœur compte comme présent, sans contrôles qui en dépendent.
     let mut s = SpsB::uhd();
     s.lsb_minus4 = 13;
