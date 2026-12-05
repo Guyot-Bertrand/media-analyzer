@@ -16,6 +16,7 @@
 //! Un jeu de paramètres lu remplace toujours le précédent de même identifiant, même en erreur
 //! (spec §3.1) ; un identifiant hors plage n'est pas rangé.
 
+mod grid;
 mod info;
 mod labels;
 mod nal;
@@ -33,6 +34,7 @@ mod tests;
 use ma_bits::{End, Faults, Recorder};
 use ma_core::{MsgDef, PictureType, Timecode};
 
+pub use grid::slice_grid;
 pub use info::{nal_unit_name, seq_info};
 pub use labels::sar_of;
 pub use poc::{Poc, PocState};

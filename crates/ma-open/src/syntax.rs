@@ -16,7 +16,10 @@
 //! [`MAX_POC_WALK`] images. Le dernier parcours est gardé (un seul, sous verrou) : une demande
 //! plus loin dans la même séquence le prolonge.
 
-use ma_core::{AuSource, Codec, FrameEntry, PTS_HZ, PicInfo, PtsOrder, RapKind, Ratio, SeqInfo};
+use ma_core::{
+    AuSource, Codec, FrameEntry, PTS_HZ, PicInfo, PtsOrder, RapKind, Ratio, SeqInfo, SliceGrid,
+    TileGrid,
+};
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_store::{ParamSetRow, Store, StoreError};
 use ma_ts::TsAuSource;
@@ -72,6 +75,10 @@ pub struct FrameData {
     pub poc: Option<i32>,
     pub pic: PicInfo,
     pub seq: Option<SeqInfo>,
+    /// Grilles des tranches : une par image codée de l'entrée (2 pour une paire de champs).
+    pub grids: Vec<SliceGrid>,
+    /// HEVC : tiles de l'image.
+    pub tiles: Option<TileGrid>,
 }
 
 /// Entrées lues au plus par [`SyntaxAccess::stats`] pour trouver la fréquence d'images.
@@ -209,7 +216,12 @@ impl SyntaxAccess {
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
         let rows = self.store.param_sets_at(self.track, decode_idx)?;
-        let AuData { seq, pic } = au_data(self.codec, &au, &stored(&rows));
+        let AuData {
+            seq,
+            pic,
+            grids,
+            tiles,
+        } = au_data(self.codec, &au, &stored(&rows));
         let poc = self.poc(decode_idx, &au)?;
         Ok(FrameData {
             entry,
@@ -217,6 +229,8 @@ impl SyntaxAccess {
             poc,
             pic,
             seq,
+            grids,
+            tiles,
         })
     }
 

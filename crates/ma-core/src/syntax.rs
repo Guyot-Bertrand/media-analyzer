@@ -200,6 +200,194 @@ pub struct PicInfo {
     pub afd: Option<u8>,
 }
 
+/// Blocs (macroblocs ou CTB) au plus dans une grille dont les tranches sont détaillées en
+/// suites de blocs : au-delà (taille d'image fautive), les tranches n'ont que leur adresse, et la
+/// mémoire d'une grille reste bornée. Une image 8K en CTB de 16 en compte 130 560.
+pub const MAX_GRID_BLOCKS: u64 = 1 << 21;
+
+/// Suite de blocs d'une même ligne : colonnes `x0..x1` de la ligne `y`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockRun {
+    pub y: u32,
+    pub x0: u32,
+    pub x1: u32,
+}
+
+impl BlockRun {
+    /// Blocs de la suite.
+    #[must_use]
+    pub fn len(self) -> u32 {
+        self.x1.saturating_sub(self.x0)
+    }
+
+    /// Suite vide.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// Suites du balayage ligne par ligne des adresses `start..end` d'une grille large de
+    /// `width` blocs.
+    #[must_use]
+    pub fn raster(start: u32, end: u32, width: u32) -> Vec<BlockRun> {
+        let mut runs = Vec::new();
+        if width == 0 {
+            return runs;
+        }
+        let mut a = start;
+        while a < end {
+            let (y, x0) = (a / width, a % width);
+            let x1 = width.min(x0.saturating_add(end - a));
+            runs.push(BlockRun { y, x0, x1 });
+            a += x1 - x0;
+        }
+        runs
+    }
+}
+
+/// Forme des tranches d'une grille.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceShape {
+    /// `runs` couvre la tranche.
+    Runs,
+    /// H.264 FMO : forme non calculée (D11).
+    Fmo,
+    /// MPEG-2 : lignes connues, abscisse de début inconnue.
+    Rows,
+}
+
+/// Tranche d'une image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SliceArea {
+    /// Rang dans l'ordre des adresses : S0, S1…
+    pub index: u32,
+    /// Adresse du 1er bloc, telle que lue (H.264 : `first_mb_in_slice` × (1 + MBAFF) ; HEVC :
+    /// `slice_segment_address`, en balayage raster ; MPEG-2 : 1er bloc de la ligne).
+    pub first_block: u32,
+    pub picture: PictureType,
+    /// HEVC : nombre de segments dépendants rattachés.
+    pub dependent_segments: u32,
+    /// H.264 FMO : groupe de la tranche ; `None`, il n'est pas calculé sans la carte des groupes
+    /// (§8.2.2, F11).
+    pub slice_group: Option<u8>,
+    pub runs: Vec<BlockRun>,
+}
+
+impl SliceArea {
+    /// Blocs couverts par `runs`.
+    #[must_use]
+    pub fn blocks(&self) -> u64 {
+        self.runs.iter().map(|r| u64::from(r.len())).sum()
+    }
+}
+
+/// Grille des tranches d'une image codée (image ou champ).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SliceGrid {
+    /// 16, ou la taille du CTB.
+    pub block: u16,
+    pub width_blocks: u32,
+    pub height_blocks: u32,
+    /// Champ : les lignes de blocs sont celles de ce champ (hauteur en pixels × 2, lignes d'une
+    /// parité).
+    pub structure: PicStructure,
+    pub shape: SliceShape,
+    pub slices: Vec<SliceArea>,
+}
+
+/// Rectangle `w` × `h` en `(x, y)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Intervalle `[a, a + n)` borné à `[0, limit)` : (début, longueur).
+fn clip(a: u64, n: u64, limit: u32) -> (u32, u32) {
+    let limit = u64::from(limit);
+    let start = a.min(limit);
+    let end = a.saturating_add(n).min(limit);
+    // Bornés par `limit`, qui tient sur 32 bits.
+    (
+        u32::try_from(start).unwrap_or(u32::MAX),
+        u32::try_from(end - start).unwrap_or(u32::MAX),
+    )
+}
+
+impl PixelRect {
+    /// Rectangle des intervalles `(x, w)` et `(y, h)`.
+    fn spans((x, w): (u32, u32), (y, h): (u32, u32)) -> PixelRect {
+        PixelRect { x, y, w, h }
+    }
+}
+
+impl SliceGrid {
+    /// Rectangle en pixels de l'image décodée d'une suite de blocs, borné à `(width, height)`.
+    /// Champ : une ligne de blocs couvre `2 × block` lignes de l'image (celles de sa parité).
+    #[must_use]
+    pub fn pixels(&self, run: BlockRun, width: u32, height: u32) -> PixelRect {
+        let block = u64::from(self.block);
+        let lines = match self.structure {
+            PicStructure::TopField | PicStructure::BottomField => 2 * block,
+            _ => block,
+        };
+        PixelRect::spans(
+            clip(
+                u64::from(run.x0) * block,
+                u64::from(run.len()) * block,
+                width,
+            ),
+            clip(u64::from(run.y) * lines, lines, height),
+        )
+    }
+}
+
+/// Découpage d'une image HEVC en tiles (H.265 §6.5.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileGrid {
+    pub ctb: u16,
+    /// Bornes en CTB, de 0 à la largeur : `columns + 1` valeurs.
+    pub col_bd: Vec<u32>,
+    pub row_bd: Vec<u32>,
+    /// Taille de l'image décodée, avant rognage.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl TileGrid {
+    /// Tiles de l'image.
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        let cols = u32::try_from(self.col_bd.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        let rows = u32::try_from(self.row_bd.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        cols.saturating_mul(rows)
+    }
+
+    /// Tile `i` (T0, T1… en ordre de balayage) : rectangle en CTB (x, y, w, h) et en pixels,
+    /// borné à l'image.
+    #[must_use]
+    pub fn tile(&self, index: u32) -> Option<(PixelRect, PixelRect)> {
+        if index >= self.count() {
+            return None;
+        }
+        let columns = self.col_bd.len() - 1;
+        let index = usize::try_from(index).ok()?;
+        let span = |bd: &[u32], k: usize| (bd[k], bd[k + 1].saturating_sub(bd[k]));
+        let ctb_cols = span(&self.col_bd, index % columns);
+        let ctb_rows = span(&self.row_bd, index / columns);
+        let size = u64::from(self.ctb);
+        let pixels = |(start, len): (u32, u32), limit| {
+            clip(u64::from(start) * size, u64::from(len) * size, limit)
+        };
+        Some((
+            PixelRect::spans(ctb_cols, ctb_rows),
+            PixelRect::spans(pixels(ctb_cols, self.width), pixels(ctb_rows, self.height)),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +421,93 @@ mod tests {
             Some(Ratio { num: 5, den: 4 })
         );
         assert_eq!(Ratio::display(square, 0, 576), None);
+    }
+
+    #[test]
+    fn raster_runs_cut_at_line_ends() {
+        let r = |y, x0, x1| BlockRun { y, x0, x1 };
+        assert_eq!(
+            BlockRun::raster(78, 243, 80),
+            [r(0, 78, 80), r(1, 0, 80), r(2, 0, 80), r(3, 0, 3)]
+        );
+        assert_eq!(BlockRun::raster(5, 5, 80), []);
+        assert_eq!(BlockRun::raster(0, 9, 0), []);
+        assert!(r(0, 4, 4).is_empty());
+        assert_eq!(r(2, 3, 7).len(), 4);
+    }
+
+    #[test]
+    fn pixels_of_runs_and_tiles_are_clipped() {
+        let mut g = SliceGrid {
+            block: 16,
+            width_blocks: 45,
+            height_blocks: 36,
+            structure: PicStructure::Frame,
+            shape: SliceShape::Runs,
+            slices: Vec::new(),
+        };
+        let run = BlockRun {
+            y: 35,
+            x0: 40,
+            x1: 45,
+        };
+        assert_eq!(
+            g.pixels(run, 710, 570),
+            PixelRect {
+                x: 640,
+                y: 560,
+                w: 70,
+                h: 10
+            }
+        );
+        g.structure = PicStructure::BottomField;
+        let run = BlockRun {
+            y: 1,
+            x0: 0,
+            x1: 45,
+        };
+        assert_eq!(
+            g.pixels(run, 720, 576),
+            PixelRect {
+                x: 0,
+                y: 32,
+                w: 720,
+                h: 32
+            }
+        );
+        let t = TileGrid {
+            ctb: 64,
+            col_bd: vec![0, 10, 15, 30],
+            row_bd: vec![0, 6, 17],
+            width: 1920,
+            height: 1080,
+        };
+        assert_eq!(t.count(), 6);
+        let (c, p) = t.tile(5).unwrap();
+        assert_eq!(
+            c,
+            PixelRect {
+                x: 15,
+                y: 6,
+                w: 15,
+                h: 11
+            }
+        );
+        assert_eq!(
+            p,
+            PixelRect {
+                x: 960,
+                y: 384,
+                w: 960,
+                h: 696
+            }
+        );
+        assert_eq!(t.tile(6), None);
+        let none = TileGrid {
+            col_bd: vec![],
+            ..t
+        };
+        assert_eq!((none.count(), none.tile(0)), (0, None));
     }
 
     #[test]
