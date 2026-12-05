@@ -437,6 +437,11 @@ member_bytes = 484767
 covers = ["tiles_explicit"]
 note = "5×5 tiles d'espacement explicite aléatoire, une tranche par image (txt). Version _2 sur le serveur."
 
+[[stream.trace_gap]]
+unit = "*"
+name = "general_reserved_zero_43bits"
+reason = "FFmpeg lit ce champ réservé de 43 bits (profil sans drapeau de compatibilité Main 10 ni extension de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(43), gardé tel quel chez nous"
+
 [[stream]]
 name = "TILES_B_Cisco_1"
 codec = "hevc"
@@ -448,6 +453,11 @@ bytes = 529009
 member_bytes = 533127
 covers = ["tiles_explicit", "multi_slice"]
 note = "5×5 tiles d'espacement explicite, nombre aléatoire de tranches (txt). Aucun des deux TILES n'est uniforme : tiles_uniform vient d'ENTP_A et ENTP_B."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "general_reserved_zero_43bits"
+reason = "FFmpeg lit ce champ réservé de 43 bits (profil sans drapeau de compatibilité Main 10 ni extension de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(43), gardé tel quel chez nous"
 
 [[stream]]
 name = "PPS_A_qualcomm_7"
@@ -752,6 +762,11 @@ unit = "*"
 name = "payload_bit_equal_to_*"
 reason = "Pendant de l'écart précédent (bits de fin de charge SEI, H.265 §7.3.5) : noms de la norme chez nous, de FFmpeg chez trace_headers"
 
+[[stream.trace_gap]]
+unit = "*"
+name = "general_reserved_zero_43bits"
+reason = "FFmpeg lit ce champ réservé de 43 bits (profil sans drapeau de compatibilité Main 10 ni extension de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(43), gardé tel quel chez nous"
+
 [[stream]]
 name = "OPFLAG_A_Qualcomm_1"
 codec = "hevc"
@@ -810,6 +825,11 @@ unit = "*"
 name = "payload_bit_equal_to_*"
 reason = "Pendant de l'écart précédent (bits de fin de charge SEI, H.265 §7.3.5) : noms de la norme chez nous, de FFmpeg chez trace_headers"
 
+[[stream.trace_gap]]
+unit = "*"
+name = "general_reserved_zero_43bits"
+reason = "FFmpeg lit ce champ réservé de 43 bits (profil sans drapeau de compatibilité Main 10 ni extension de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(43), gardé tel quel chez nous"
+
 [[stream]]
 name = "Main_422_10_A_RExt_Sony_2"
 codec = "hevc"
@@ -821,6 +841,11 @@ bytes = 1944916
 member_bytes = 1943569
 covers = ["422", "main10", "range_ext"]
 note = "Main 4:2:2 10 (txt). Nom réel : Main_422_10_A_RExt_Sony_2."
+
+[[stream.trace_gap]]
+unit = "*"
+name = "general_reserved_zero_34bits"
+reason = "FFmpeg lit ce champ réservé de 34 bits (profils des extensions de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(34), gardé tel quel chez nous"
 
 [[stream]]
 name = "Main_422_10_B_RExt_Sony_2"
@@ -834,6 +859,11 @@ member_bytes = 1113811
 covers = ["422", "main10", "range_ext"]
 note = "Main 4:2:2 10, 2560×1600 (txt). Nom réel : Main_422_10_B_RExt_Sony_2."
 
+[[stream.trace_gap]]
+unit = "*"
+name = "general_reserved_zero_34bits"
+reason = "FFmpeg lit ce champ réservé de 34 bits (profils des extensions de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(34), gardé tel quel chez nous"
+
 [[stream]]
 name = "GENERAL_8b_444_RExt_Sony_2"
 codec = "hevc"
@@ -846,3 +876,7 @@ member_bytes = 258456
 covers = ["range_ext", "444"]
 note = "Main 4:4:4 Intra : extensions de plage du SPS et du PPS (rotation et contexte du saut de transformée, RDPCM implicite, adaptation de Rice, listes de décalage de QP de chrominance, prédiction entre composantes) (txt). Remplace Bitdepth_A_RExt_Sony_1 : profondeurs de luminance et de chrominance différentes, que le décodeur de FFmpeg 6.1 refuse (« this is unsupported ») ; il n'en sort aucun paquet, trace_headers n'imprime rien."
 
+[[stream.trace_gap]]
+unit = "*"
+name = "general_reserved_zero_34bits"
+reason = "FFmpeg lit ce champ réservé de 34 bits (profils des extensions de plage) en deux morceaux du même nom ; la norme (H.265 §7.3.3) en fait un seul élément u(34), gardé tel quel chez nous"

@@ -50,10 +50,12 @@ pub const PAYLOADS: [&str; 8] = [
 pub const GAPS: &[TraceGap<'static>] = &[
     TraceGap {
         unit: "*",
-        name: "general_reserved_zero_*",
-        reason: "FFmpeg lit les champs réservés de plus de 32 bits (general_reserved_zero_35bits, \
-                 _34bits ou _43bits selon le profil) en deux morceaux du même nom ; la norme \
-                 (§7.3.3) en fait un seul élément u(35), u(34) ou u(43), gardé tel quel chez nous",
+        name: "general_reserved_zero_35bits",
+        reason: "FFmpeg lit les champs réservés de plus de 32 bits en deux morceaux du même nom ; \
+                 la norme (§7.3.3) fait de general_reserved_zero_35bits (profils Main et Main 10) \
+                 un seul élément u(35), gardé tel quel chez nous. Les variantes _34bits \
+                 (extensions de plage) et _43bits (autres profils) sont des trace_gap des flux \
+                 qui les portent",
     },
     TraceGap {
         unit: "User Data Unregistered",

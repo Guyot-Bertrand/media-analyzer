@@ -80,16 +80,19 @@ pub fn split_sei(tree: &UnitTree) -> Vec<UnitTree> {
 pub struct Read {
     pub trees: Vec<UnitTree>,
     pub faults: Vec<UnitFault>,
+    pub sets: usize,
     pub slices: usize,
     pub seis: usize,
 }
 
-/// Lit toutes les unités 1, 5 à 9 de `es` (flux Annex B) avec un même contexte.
+/// Lit toutes les unités 1, 5 à 9 de `es` (flux Annex B) avec un même contexte ; chacune doit
+/// être reconnue, et chaque tranche lue jusqu'au bout de son en-tête (`Stage::Full`).
 pub fn read_stream(name: &str, es: &[u8]) -> Read {
     let mut ctx = Context::new();
     let mut out = Read {
         trees: Vec::new(),
         faults: Vec::new(),
+        sets: 0,
         slices: 0,
         seis: 0,
     };
@@ -112,9 +115,16 @@ pub fn read_stream(name: &str, es: &[u8]) -> Read {
         assert_eq!(tree.leaf_bits(), 8 * r.data.len() as u64, "{name}");
         match p.unit {
             // D10 : les SEI qui dépendent du SPS sont lues avec celui de la tranche.
-            Unit::Sps { id } => ctx.set_sei_sps(Some(id)),
-            Unit::Slice(_) => out.slices += 1,
+            Unit::Sps { id } => {
+                ctx.set_sei_sps(Some(id));
+                out.sets += 1;
+            }
+            Unit::Slice(h) => {
+                assert_eq!(h.stage, ma_h264::Stage::Full, "{name}");
+                out.slices += 1;
+            }
             Unit::Sei(_) => out.seis += 1,
+            Unit::Other | Unit::Unreadable => panic!("{name} : {:?}", p.unit),
             _ => {}
         }
         if ty == 6 {
@@ -123,6 +133,7 @@ pub fn read_stream(name: &str, es: &[u8]) -> Read {
             out.trees.push(tree);
         }
     }
+    assert!(out.sets > 0, "{name} : aucun SPS lu");
     assert!(out.slices > 0, "{name} : aucune tranche lue");
     out
 }
@@ -135,6 +146,7 @@ pub fn check_stream(name: &str, path: &Path, es: &[u8]) -> Vec<usize> {
         faults,
         slices,
         seis,
+        ..
     } = read_stream(name, es);
     assert!(faults.is_empty(), "{name} : {faults:?}");
     let report = compare_trace_file(path, &trees, TITLES, GAPS);
