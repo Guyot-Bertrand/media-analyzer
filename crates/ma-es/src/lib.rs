@@ -19,6 +19,10 @@
 //! paramètres en vigueur (tableaux fixes) et leurs empreintes, et les événements en attente
 //! (4 096 au plus).
 //!
+//! [`au_syntax`] reconstruit à la demande les arbres syntaxiques d'une image : jeux de
+//! paramètres en vigueur, relus comme à leur réception, et unités de l'image ([`SyntaxContext`],
+//! [`units`]).
+//!
 //! [`detect_es`] reconnaît un flux élémentaire vidéo brut par son contenu (STRUCT.OPEN.03) ;
 //! [`rap_kind`] est la correspondance, partagée par les index TS et ES brut, entre la classe de
 //! point d'accès lue dans l'AU et le [`ma_core::RapKind`] de l'index.
@@ -34,11 +38,15 @@ mod h264;
 mod hevc;
 mod mpeg2;
 mod startcode;
+mod syntax;
 
 pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ticks_for_samples};
 pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
+pub use syntax::{
+    ActiveParam, AuSyntax, AuUnit, StoredParam, SyntaxContext, UnitRead, au_syntax, units,
+};
 
 /// Octets gardés au plus pour une SEI, un AUD, une unité MPEG-2 hors tranche et toute unité
 /// qui n'est ni un jeu de paramètres ni une tranche.
