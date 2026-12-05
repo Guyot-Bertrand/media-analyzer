@@ -4,8 +4,12 @@
 //! SHA-256 comparé à `sha256`, extraction du seul membre `member` (`unzip -p`, sur la sortie
 //! standard : rien d'autre de l'archive n'est écrit), SHA-256 comparé à `member_sha256`, écriture
 //! de `<cache>/<name>.264` (ou `.265`) ; l'archive est supprimée. `--record` relève les empreintes
-//! et les tailles au lieu de les comparer et les écrit dans le manifeste (premier téléchargement
-//! seulement ; elles sont ensuite versionnées).
+//! et les tailles au lieu de les comparer et les écrit dans le manifeste, flux après flux (premier
+//! téléchargement seulement : des empreintes déjà figées ne sont remplacées qu'avec
+//! `--force-record`).
+//!
+//! Le flux extrait est plafonné à [`MAX_MEMBER_BYTES`] dans tous les modes (en `--record`,
+//! aucune empreinte ne protège d'une bombe zip).
 //!
 //! Les archives sont des données non sûres : elles ne sont qu'empreintées puis lues par `unzip
 //! -p`, dans un dossier de travail propre au flux (`<cache>/.part-<name>/`), effacé ensuite.
@@ -45,6 +49,24 @@ pub const CATEGORIES: [&str; 22] = [
 
 /// Taille maximale d'une archive acceptée par `curl`.
 const MAX_ARCHIVE_BYTES: u64 = 100 << 20;
+
+/// Taille maximale du flux extrait (le plus gros du manifeste fait 3 Mo).
+pub const MAX_MEMBER_BYTES: u64 = 64 << 20;
+
+/// Empreintes : comparées (`Verify`), relevées pour un flux nouveau (`Record`), ou relevées en
+/// remplaçant des empreintes déjà figées (`ForceRecord`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Verify,
+    Record,
+    ForceRecord,
+}
+
+impl Mode {
+    fn records(self) -> bool {
+        self != Mode::Verify
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,19 +252,51 @@ impl Drop for Part {
     }
 }
 
-/// Télécharge et extrait `s` dans `cache` s'il n'y est pas déjà ; `record` relève les empreintes
-/// au lieu de les comparer.
-pub fn fetch_one(s: &Stream, cache: &Path, record: bool) -> anyhow::Result<Fetched> {
+/// Extrait `member` de `archive` vers `dest` par `unzip -p`, au plus `cap` octets.
+pub fn extract(archive: &Path, member: &str, dest: &Path, cap: u64) -> anyhow::Result<()> {
+    let mut child = Command::new("unzip")
+        .arg("-p")
+        .arg(archive)
+        .arg(member)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .context("unzip introuvable (voir BUILD.md §4)")?;
+    let mut out = std::fs::File::create(dest)?;
+    let stdout = child.stdout.take().context("sortie de unzip")?;
+    let copied = std::io::copy(&mut stdout.take(cap + 1), &mut out);
+    if copied.as_ref().is_ok_and(|&n| n > cap) {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("membre « {member} » de plus de {cap} octets : extraction arrêtée");
+    }
+    let status = child.wait()?;
+    copied?;
+    if !status.success() {
+        bail!("membre « {member} » absent de l'archive ({status})");
+    }
+    Ok(())
+}
+
+/// Télécharge et extrait `s` dans `cache` s'il n'y est pas déjà ; voir [`Mode`].
+pub fn fetch_one(s: &Stream, cache: &Path, mode: Mode) -> anyhow::Result<Fetched> {
     let dest = cache.join(s.file_name());
     if dest.is_file() {
         return Ok(Fetched::Cached);
     }
-    if !record && (!is_digest(&s.sha256) || !is_digest(&s.member_sha256)) {
-        bail!(
+    let frozen = is_digest(&s.sha256) && is_digest(&s.member_sha256);
+    match mode {
+        Mode::Verify if !frozen => bail!(
             "{} : empreintes absentes du manifeste (premier téléchargement : --record)",
             s.name
-        );
+        ),
+        Mode::Record if frozen => bail!(
+            "{} : empreintes déjà figées dans le manifeste ; --force-record pour les remplacer",
+            s.name
+        ),
+        _ => {}
     }
+    let record = mode.records();
     std::fs::create_dir_all(cache).with_context(|| format!("création de {}", cache.display()))?;
     let part = Part(cache.join(format!(".part-{}", s.name)));
     let _ = std::fs::remove_dir_all(&part.0);
@@ -271,22 +325,8 @@ pub fn fetch_one(s: &Stream, cache: &Path, record: bool) -> anyhow::Result<Fetch
         );
     }
     let member = part.0.join("member");
-    let out = std::fs::File::create(&member)?;
-    let status = Command::new("unzip")
-        .arg("-p")
-        .arg(&archive)
-        .arg(&s.member)
-        .stdout(out)
-        .stderr(Stdio::inherit())
-        .status()
-        .context("unzip introuvable (voir BUILD.md §4)")?;
-    if !status.success() {
-        bail!(
-            "{} : membre « {} » absent de l'archive ({status})",
-            s.name,
-            s.member
-        );
-    }
+    extract(&archive, &s.member, &member, MAX_MEMBER_BYTES)
+        .map_err(|e| anyhow::anyhow!("{} : {e:#}", s.name))?;
     let (member_sha256, member_bytes) = sha256_file(&member)?;
     if member_bytes == 0 {
         bail!("{} : membre « {} » vide", s.name, s.member);
@@ -343,6 +383,14 @@ pub fn record(text: &str, name: &str, d: &Digests) -> anyhow::Result<String> {
     Ok(out)
 }
 
+/// Réécrit dans le manifeste `path` les empreintes et tailles du flux `name`.
+pub fn record_into(path: &Path, name: &str, d: &Digests) -> anyhow::Result<()> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("lecture de {}", path.display()))?;
+    std::fs::write(path, record(&text, name, d)?)
+        .with_context(|| format!("écriture de {}", path.display()))
+}
+
 /// Mégaoctets, une décimale.
 #[allow(clippy::cast_precision_loss)]
 fn mb(bytes: u64) -> String {
@@ -354,10 +402,10 @@ pub fn run(
     root: &Path,
     only: Option<&str>,
     out: Option<PathBuf>,
-    record_digests: bool,
+    mode: Mode,
 ) -> anyhow::Result<bool> {
     let path = root.join("corpus/public.toml");
-    let mut text =
+    let text =
         std::fs::read_to_string(&path).with_context(|| format!("lecture de {}", path.display()))?;
     let streams = parse_manifest(&text)?;
     let errors = check_manifest(&streams, false);
@@ -377,9 +425,19 @@ pub fn run(
         bail!("flux « {o} » inconnu de corpus/public.toml");
     }
     let cache = public_dir(out)?;
+    let chosen: Vec<&Stream> = streams
+        .iter()
+        .filter(|s| only.is_none_or(|o| s.name == o))
+        .collect();
+    fetch_all(&path, &chosen, &cache, mode)
+}
+
+/// Télécharge `streams` dans `cache` ; en relevé, écrit les empreintes de chaque flux dans le
+/// manifeste `path` dès qu'il est téléchargé. Rend `false` si un flux a échoué.
+fn fetch_all(path: &Path, streams: &[&Stream], cache: &Path, mode: Mode) -> anyhow::Result<bool> {
     let (mut ok, mut downloaded, mut kept) = (true, 0u64, 0u64);
-    for s in streams.iter().filter(|s| only.is_none_or(|o| s.name == o)) {
-        match fetch_one(s, &cache, record_digests) {
+    for s in streams {
+        match fetch_one(s, cache, mode) {
             Ok(Fetched::Cached) => println!("{} : présent", s.name),
             Ok(Fetched::Downloaded(d)) => {
                 println!(
@@ -389,8 +447,9 @@ pub fn run(
                     mb(d.member_bytes)
                 );
                 downloaded += d.bytes;
-                if record_digests {
-                    text = record(&text, &s.name, &d)?;
+                // Écrit tout de suite : un arrêt en route garde les relevés déjà faits.
+                if mode.records() {
+                    record_into(path, &s.name, &d)?;
                 }
             }
             Err(e) => {
@@ -401,9 +460,6 @@ pub fn run(
         if let Ok(m) = std::fs::metadata(cache.join(s.file_name())) {
             kept += m.len();
         }
-    }
-    if record_digests {
-        std::fs::write(&path, &text).with_context(|| format!("écriture de {}", path.display()))?;
     }
     println!(
         "téléchargé : {} ; gardé : {} dans {}",
@@ -613,7 +669,7 @@ mod tests {
         let cache = tmp.0.join("cache");
         let mut s = served(&tmp.0);
         s.sha256 = "0".repeat(64);
-        let e = fetch_one(&s, &cache, false).unwrap_err().to_string();
+        let e = fetch_one(&s, &cache, Mode::Verify).unwrap_err().to_string();
         assert!(e.contains("empreinte de l'archive"), "{e}");
         assert_eq!(
             std::fs::read_dir(&cache).unwrap().count(),
@@ -623,7 +679,7 @@ mod tests {
         // Empreinte du membre fausse : même refus, cache vide.
         let mut s = served(&tmp.0);
         s.member_sha256 = "f".repeat(64);
-        let e = fetch_one(&s, &cache, false).unwrap_err().to_string();
+        let e = fetch_one(&s, &cache, Mode::Verify).unwrap_err().to_string();
         assert!(e.contains("empreinte du flux"), "{e}");
         assert_eq!(
             std::fs::read_dir(&cache).unwrap().count(),
@@ -633,7 +689,7 @@ mod tests {
         // Empreintes vides sans --record : refus avant tout téléchargement.
         let mut s = served(&tmp.0);
         s.sha256 = String::new();
-        let e = fetch_one(&s, &cache, false).unwrap_err().to_string();
+        let e = fetch_one(&s, &cache, Mode::Verify).unwrap_err().to_string();
         assert!(e.contains("--record"), "{e}");
     }
 
@@ -642,7 +698,7 @@ mod tests {
         let tmp = Tmp::new("once");
         let cache = tmp.0.join("cache");
         let s = served(&tmp.0);
-        let got = fetch_one(&s, &cache, false).unwrap();
+        let got = fetch_one(&s, &cache, Mode::Verify).unwrap();
         let Fetched::Downloaded(d) = got else {
             panic!("{got:?}")
         };
@@ -657,7 +713,10 @@ mod tests {
         assert_eq!(names, ["X.264"]);
         // Second appel : rien n'est téléchargé (l'archive servie a disparu).
         std::fs::remove_file(tmp.0.join("served.zip")).unwrap();
-        assert_eq!(fetch_one(&s, &cache, false).unwrap(), Fetched::Cached);
+        assert_eq!(
+            fetch_one(&s, &cache, Mode::Verify).unwrap(),
+            Fetched::Cached
+        );
     }
 
     #[test]
@@ -666,11 +725,11 @@ mod tests {
         let cache = tmp.0.join("cache");
         let mut s = served(&tmp.0);
         s.member = "absent.264".into();
-        let e = fetch_one(&s, &cache, false).unwrap_err().to_string();
+        let e = fetch_one(&s, &cache, Mode::Verify).unwrap_err().to_string();
         assert!(e.contains("absent de l'archive"), "{e}");
         let mut s = served(&tmp.0);
         s.url = format!("file://{}/nope.zip", tmp.0.display());
-        let e = fetch_one(&s, &cache, false).unwrap_err().to_string();
+        let e = fetch_one(&s, &cache, Mode::Verify).unwrap_err().to_string();
         assert!(e.contains("échec du téléchargement"), "{e}");
         assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
     }
@@ -683,7 +742,7 @@ mod tests {
         let want = (s.sha256.clone(), s.member_sha256.clone());
         s.sha256 = String::new();
         s.member_sha256 = String::new();
-        let Fetched::Downloaded(d) = fetch_one(&s, &cache, true).unwrap() else {
+        let Fetched::Downloaded(d) = fetch_one(&s, &cache, Mode::Record).unwrap() else {
             panic!("téléchargement attendu")
         };
         assert_eq!((d.sha256.clone(), d.member_sha256.clone()), want);
@@ -693,8 +752,8 @@ mod tests {
     #[test]
     fn record_rewrites_only_the_named_stream() {
         let text = "[[stream]]\nname = \"A\"\nsha256 = \"\"\nmember_sha256 = \"\"\nbytes = 0\n\
-                    member_bytes = 0\n\n[[stream]]\nname = \"B\"\nsha256 = \"\"\nmember_sha256 = \"\"\n\
-                    bytes = 0\nmember_bytes = 0\n";
+                    member_bytes = 0\n\n[[stream]]\nname = \"B\"\nsha256 = \"\"\n\
+                    member_sha256 = \"\"\nbytes = 0\nmember_bytes = 0\n";
         let d = Digests {
             sha256: "a".repeat(64),
             member_sha256: "b".repeat(64),
@@ -708,5 +767,96 @@ mod tests {
         assert!(b.contains(&format!("\nmember_sha256 = \"{}\"\n", "b".repeat(64))));
         assert!(b.contains("\nbytes = 12\nmember_bytes = 3\n"));
         assert!(record(text, "C", &d).is_err());
+    }
+
+    #[test]
+    fn record_refuses_frozen_digests_without_force() {
+        let tmp = Tmp::new("frozen");
+        let cache = tmp.0.join("cache");
+        let s = served(&tmp.0);
+        // Empreintes déjà figées et flux absent du cache : --record ne les remplace pas.
+        let e = fetch_one(&s, &cache, Mode::Record).unwrap_err().to_string();
+        assert!(e.contains("--force-record"), "{e}");
+        assert!(!cache.exists() || std::fs::read_dir(&cache).unwrap().count() == 0);
+        // --force-record : relevé, comme un premier téléchargement.
+        let Fetched::Downloaded(d) = fetch_one(&s, &cache, Mode::ForceRecord).unwrap() else {
+            panic!("téléchargement attendu")
+        };
+        assert_eq!(d.sha256, s.sha256);
+    }
+
+    #[test]
+    fn extraction_is_capped() {
+        let tmp = Tmp::new("cap");
+        let archive = tmp.0.join("a.zip");
+        std::fs::write(&archive, zip(&[("m", &[7u8; 1000])])).unwrap();
+        let dest = tmp.0.join("out");
+        let e = extract(&archive, "m", &dest, 999).unwrap_err().to_string();
+        assert!(e.contains("plus de 999 octets"), "{e}");
+        extract(&archive, "m", &dest, 1000).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), [7u8; 1000]);
+    }
+
+    /// Racine de dépôt temporaire : `corpus/public.toml` avec les flux donnés.
+    fn root_with(tmp: &Path, streams: &[Stream]) -> PathBuf {
+        let root = tmp.join("root");
+        std::fs::create_dir_all(root.join("corpus")).unwrap();
+        let mut text = String::new();
+        for s in streams {
+            use std::fmt::Write;
+            let _ = write!(
+                text,
+                "[[stream]]\nname = \"{}\"\ncodec = \"{}\"\nurl = \"{}\"\nsha256 = \"{}\"\n\
+                 member = \"{}\"\nmember_sha256 = \"{}\"\nbytes = {}\nmember_bytes = {}\n\
+                 covers = [\"fmo\"]\nnote = \"\"\n\n",
+                s.name,
+                s.codec,
+                s.url,
+                s.sha256,
+                s.member,
+                s.member_sha256,
+                s.bytes,
+                s.member_bytes
+            );
+        }
+        std::fs::write(root.join("corpus/public.toml"), text).unwrap();
+        root
+    }
+
+    #[test]
+    fn record_writes_the_manifest_after_each_stream() {
+        let tmp = Tmp::new("each");
+        let mut a = served(&tmp.0);
+        let want = (a.sha256.clone(), a.member_sha256.clone());
+        a.sha256 = String::new();
+        a.member_sha256 = String::new();
+        let mut b = a.clone();
+        b.name = "Y".into();
+        b.url = format!("file://{}/nope.zip", tmp.0.display());
+        let root = root_with(&tmp.0, &[a, b]);
+        let manifest = root.join("corpus/public.toml");
+        let path = record_into(
+            &manifest,
+            "X",
+            &Digests {
+                sha256: want.0.clone(),
+                member_sha256: want.1.clone(),
+                bytes: 1,
+                member_bytes: 2,
+            },
+        );
+        path.unwrap();
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        assert!(text.contains(&want.0) && text.contains("member_bytes = 2"));
+        // Parcours : X relevé et écrit, Y en échec ; le relevé de X est gardé.
+        std::fs::write(&manifest, text.replace(&want.0, "").replace(&want.1, "")).unwrap();
+        let streams = parse_manifest(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+        let chosen: Vec<&Stream> = streams.iter().collect();
+        let ok = fetch_all(&manifest, &chosen, &tmp.0.join("cache"), Mode::Record).unwrap();
+        assert!(!ok);
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let (x, y) = text.split_once("name = \"Y\"").unwrap();
+        assert!(x.contains(&want.0) && x.contains(&want.1), "{x}");
+        assert!(y.contains("sha256 = \"\""), "{y}");
     }
 }
