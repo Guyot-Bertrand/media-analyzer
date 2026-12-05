@@ -33,10 +33,16 @@ struct PublicEntry {
     name: String,
     codec: String,
     covers: Vec<String>,
+    #[serde(default = "traced")]
+    trace: bool,
     #[serde(default)]
     trace_gap: Vec<PublicGap>,
     #[serde(default)]
     expected_fault: Vec<PublicFault>,
+}
+
+fn traced() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +64,9 @@ pub struct PublicStream {
     pub name: String,
     pub codec: Codec,
     pub covers: Vec<String>,
+    /// `trace_headers` sait lire le flux (défaut) ; `false` : il est seulement lu par nos
+    /// crates (test des fautes), la raison est dans la `note` du manifeste.
+    pub trace: bool,
     /// Écarts admis face à `trace_headers` : (unité, nom, raison), comme `TraceGap`.
     pub trace_gaps: Vec<(String, String, String)>,
     /// Fautes attendues : (identifiant de la règle, raison tirée de la norme).
@@ -79,6 +88,7 @@ fn parse_public(text: &str) -> Vec<PublicStream> {
             },
             name: e.name,
             covers: e.covers,
+            trace: e.trace,
             trace_gaps: e
                 .trace_gap
                 .into_iter()
@@ -637,12 +647,14 @@ mod tests {
         );
         assert!(hevc.iter().all(|s| s.codec == Codec::Hevc));
         assert_eq!(public_streams(Codec::Mpeg2), []);
+        assert!(h264.iter().chain(&hevc).any(|s| s.trace));
         let s = parse_public(
             r#"
             [[stream]]
             name = "X"
             codec = "hevc"
             covers = ["tiles_uniform"]
+            trace = false
             [[stream.trace_gap]]
             unit = "*"
             name = "a*"
@@ -656,6 +668,7 @@ mod tests {
             s[0].trace_gaps,
             [("*".to_owned(), "a*".to_owned(), "r1".to_owned())]
         );
+        assert!(!s[0].trace);
         assert_eq!(
             s[0].expected_faults,
             [("syn-x".to_owned(), "r2".to_owned())]
