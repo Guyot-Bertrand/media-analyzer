@@ -24,6 +24,11 @@
 //!   (point d'accès, image de référence, image non de référence) : dans un GOP I P B B, une B
 //!   sans PTS prend la place qui suit la B précédente, une P celle qui suit la P précédente
 //!   d'autant d'images. Le PTS est augmenté de 1 tant qu'il existe parmi les PTS récents.
+//!   Limite : avec une pyramide de B ou des GOP ouverts, les images de référence n'ont pas
+//!   toutes le même écart PTS − DTS ; un PTS estimé peut alors s'écarter du vrai de moins de M
+//!   images (M : distance entre deux images d'ancrage), sans perdre l'unicité ni l'ordre R20.
+//!   En tête d'un segment, avant son 1er instant réel, l'estimation part de 0 dans le repère du
+//!   nouveau segment (elle passe avant ses images réelles), jamais de l'ancien repère.
 //! - **Champs** : deux AU consécutives et contiguës `Top`/`Bottom` complémentaires (H.264 :
 //!   même `frame_num`) forment une entrée (`fields = 2`).
 //! - **RAP** et **images de tête** : voir `EntryBuilder` (même module).
@@ -45,11 +50,12 @@
 //!   est lue avant le segment, jamais à la publication (l'index ne dépend pas de la cadence de
 //!   publication) : la plus petite de deux médianes sur le segment précédent, celle des écarts
 //!   positifs entre ses 16 derniers PTS réels lus, triés, et celle des écarts de DTS par image
-//!   entre ses 16 dernières entrées réelles ; à défaut (moins de deux instants réels), la
-//!   dernière durée connue de la piste (ou du PID avant son départ s'il revient), 3600 s'il n'y
-//!   en a jamais eu. Un PTS qui ne
-//!   dépasserait pas le précédent (PTS réel répété, PTS estimé retombé sur un PTS sorti des 256
-//!   récents, images de part et d'autre d'une coupe forcée) devient ce précédent + 1. Le PTS du
+//!   entre ses 16 dernières entrées réelles (seulement si le segment a porté un DTS explicite ou
+//!   n'a pas d'image B : sans DTS, des B disent un flux réordonné où `DTS = PTS` est faux) ; à
+//!   défaut (moins de deux instants réels), la dernière durée connue de la piste (ou du PID
+//!   avant son départ s'il revient), 3600 s'il n'y en a jamais eu. Un PTS qui ne dépasserait
+//!   pas le précédent (PTS réel répété, PTS estimé retombé sur un PTS sorti des 256 récents,
+//!   images de part et d'autre d'une coupe forcée) devient ce précédent + 1. Le PTS du
 //!   flux, déroulé dans son segment, reste dans [`AuInfo::pts_raw`] (le DTS est dans le même
 //!   repère) : c'est lui qu'on affiche.
 //! - **Préfixe publié** : L est le plus grand index de décodage d'un RAP r tel qu'un RAP
@@ -59,7 +65,9 @@
 //!   résolu à la fin de son segment l'est jusqu'à cette fin). En fin de fichier, L couvre tout.
 //!   L est décidé à l'ajout d'un RAP ou à la résolution d'un point de reprise, jamais à la
 //!   publication : une publication envoie les coupes décidées, chacune triée à part, et l'index
-//!   ne dépend pas de la cadence. Une entrée publiée ne change plus.
+//!   ne dépend pas de la cadence. Une entrée publiée ne change plus. L'examen est incrémental
+//!   (`PrefixScan`, R16) : chaque entrée est examinée une fois à son ajout, les RAP candidats
+//!   sont retirés dès qu'un PTS les invalide ; une coupe forcée le reprend à zéro.
 //! - **Mémoire bornée sur entrée hostile** (R15) : au-delà de 4096 entrées ou 64 Mio d'ES en
 //!   attente **après la dernière coupe décidée**, coupe forcée au dernier RAP vu, ou à défaut
 //!   tout le lot (`ts-index-forced-publish`) ; au-delà de 4096 entrées ou 64 Mio en attente en
@@ -1206,6 +1214,63 @@ fn wrap_diff(a: u64, b: u64) -> i64 {
     if d >= 1 << 32 { d - (1 << 33) } else { d }
 }
 
+/// Candidat de la règle du préfixe : RAP `k` dont le maximum `pm` des PTS du flux de [début du
+/// segment, k) reste sous tous les PTS de [k, …) du même segment examinés depuis.
+#[derive(Debug, Clone, Copy)]
+struct Cand {
+    k: u32,
+    pm: i64,
+    seg: u32,
+    /// `k` ouvre un segment (le segment précédent est alors entièrement publiable).
+    seg_start: bool,
+}
+
+/// État incrémental de la règle du préfixe L (R16) : chaque entrée en attente est examinée une
+/// fois à son ajout (deux s'il attend un point de reprise), chaque candidat retiré une fois ;
+/// une coupe forcée reprend l'examen à zéro, au plus une fois par moitié de plafond.
+#[derive(Debug)]
+struct PrefixScan {
+    /// Prochaine entrée à examiner (index de décodage).
+    pos: u32,
+    /// Les points de reprise examinés ont leur R avant `need`.
+    need: u32,
+    /// Maximum des PTS du flux examinés dans le segment `seg`.
+    prefix_max: i64,
+    seg: Option<u32>,
+    /// Examen arrêté après ce point de reprise non résolu : aucune coupe au-delà.
+    stalled: Option<u32>,
+    /// Candidats vivants, `k` et `pm` croissants dans un segment.
+    cands: VecDeque<Cand>,
+}
+
+impl PrefixScan {
+    fn at(pos: u32, seg: u32, prefix_max: Option<i64>) -> Self {
+        PrefixScan {
+            pos,
+            need: pos,
+            prefix_max: prefix_max.unwrap_or(i64::MIN),
+            seg: Some(seg),
+            stalled: None,
+            cands: VecDeque::new(),
+        }
+    }
+}
+
+/// DTS d'un segment : un DTS explicite (champ du PES) ou l'absence d'image B rendent `DTS = PTS`
+/// digne de foi quand le PES n'en porte pas ; des B sans aucun DTS disent un flux réordonné sans
+/// DTS (non conforme).
+#[derive(Debug, Clone, Copy, Default)]
+struct DtsTrust {
+    explicit: bool,
+    b_frames: bool,
+}
+
+impl DtsTrust {
+    fn trusted(self) -> bool {
+        self.explicit || !self.b_frames
+    }
+}
+
 /// Genre d'une entrée pour l'écart PTS − DTS (place en présentation d'une image sans PTS).
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -1238,6 +1303,8 @@ struct EntryBuilder {
     dts_prev: Option<(i64, u32)>,
     /// Derniers écarts de DTS réels du segment, par image (au plus `PTS_DIFFS`).
     dts_steps: VecDeque<i64>,
+    /// Ce que le segment a montré de ses DTS (écarts de DTS dignes de foi ou non).
+    seg_dts: DtsTrust,
     /// Derniers PTS réels lus du segment courant (au plus `PTS_DIFFS`).
     seg_pts: VecDeque<i64>,
     /// Durée d'image connue d'un segment antérieur (ou du PID avant son départ).
@@ -1269,6 +1336,15 @@ struct EntryBuilder {
     cuts: VecDeque<u32>,
     /// Octets d'ES des entrées en attente avant la dernière coupe décidée.
     decided_bytes: u64,
+    /// Entrées examinées par la règle du préfixe depuis la création (borne de coût, R16).
+    scan_work: u64,
+    /// Examen incrémental de la règle du préfixe.
+    scan: PrefixScan,
+    /// Index de décodage du dernier RAP ajouté.
+    last_rap_at: Option<u32>,
+    /// Tests : chaque coupe décidée est comparée au calcul complet (`cut_from`).
+    #[cfg(test)]
+    check_cuts: bool,
     /// Dernier PTS de l'index publié (R20 : les suivants le dépassent).
     last_pts: Option<i64>,
     /// Segment en cours de publication et son décalage (PTS de l'index − PTS du flux).
@@ -1294,6 +1370,7 @@ impl EntryBuilder {
             last_dts: None,
             dts_prev: None,
             dts_steps: VecDeque::with_capacity(PTS_DIFFS),
+            seg_dts: DtsTrust::default(),
             seg_pts: VecDeque::with_capacity(PTS_DIFFS),
             known_step: None,
             delays: [None; 3],
@@ -1311,6 +1388,11 @@ impl EntryBuilder {
             decided_max: None,
             cuts: VecDeque::new(),
             decided_bytes: 0,
+            scan_work: 0,
+            scan: PrefixScan::at(base, 0, None),
+            last_rap_at: None,
+            #[cfg(test)]
+            check_cuts: false,
             last_pts,
             offset: None,
             opened: Vec::new(),
@@ -1361,8 +1443,10 @@ impl EntryBuilder {
     /// Durée d'image lue dans le segment courant, `None` sans au moins deux PTS ou DTS réels : la
     /// plus petite de deux médianes, celle des écarts positifs entre ses derniers PTS lus triés
     /// (ordre de présentation, images B comprises) et celle des écarts de DTS par image entre
-    /// entrées réelles (justes quand des AU n'ont pas de PTS). Chacune vaut au moins une durée
-    /// d'image : la plus petite est la bonne (DTS absents d'un flux réordonné, PTS manquants).
+    /// entrées réelles (justes quand des AU n'ont pas de PTS), comptée seulement si le segment a
+    /// porté un DTS explicite ou n'a pas d'image B. Sur un flux conforme, chacune vaut au moins
+    /// une durée d'image et l'une des deux la vaut : la plus petite est la bonne. Un flux
+    /// réordonné sans DTS (non conforme) n'a que la 1re, jamais sous une durée d'image.
     fn segment_step(&self) -> Option<i64> {
         fn median(mut v: Vec<i64>) -> Option<i64> {
             v.sort_unstable();
@@ -1441,8 +1525,13 @@ impl EntryBuilder {
     /// Lit les instants d'une entrée réelle : écart de DTS par image, PTS du segment, écart
     /// PTS − DTS de son genre.
     fn learn(&mut self, pts: i64, dts: i64, decode_idx: u32, kind: Kind) {
+        // Sans aucun DTS explicite, des images B disent un flux réordonné sans DTS (non
+        // conforme) : `DTS = PTS` n'y est pas un instant de décodage, et l'écart par image
+        // pourrait passer sous une durée d'image.
+        let trusted = self.seg_dts.trusted();
         if let Some((d0, i0)) = self.dts_prev
             && decode_idx > i0
+            && trusted
         {
             let step = (dts - d0) / i64::from(decode_idx - i0);
             if step > 0 {
@@ -1493,8 +1582,13 @@ impl EntryBuilder {
         self.seg += 1;
         self.opened.push((self.seg, offset));
         self.seg_max = None;
+        // Repère du nouveau segment : une AU sans PTS avant son 1er instant réel est estimée à
+        // partir de 0 (elle passe avant ses images réelles), jamais dans l'ancien repère. Les
+        // écarts PTS − DTS (structure des GOP) et la durée d'image restent.
+        self.last_dts = None;
         self.dts_prev = None;
         self.dts_steps.clear();
+        self.seg_dts = DtsTrust::default();
         self.seg_pts.clear();
         self.pts_unwrap = TsUnwrapper::new(33);
     }
@@ -1531,7 +1625,10 @@ impl EntryBuilder {
         } else {
             Kind::NonReference
         };
+        self.seg_dts.b_frames |= first.meta.picture == PictureType::B
+            || second.is_some_and(|s| s.meta.picture == PictureType::B);
         let (pts, dts) = if let (Some((p, d)), Some(pts)) = (raw, unwrapped) {
+            self.seg_dts.explicit |= d.is_some();
             let dts = pts - d.map_or(0, |d| wrap_diff(p, d));
             self.learn(pts, dts, decode_idx, kind);
             (pts, Some(dts))
@@ -1671,6 +1768,10 @@ impl EntryBuilder {
                 .and_then(|e| e.recovery)
                 .is_some_and(|rc| rc.r.is_none())
         });
+        if rap != RapTag::None {
+            self.last_rap_at = Some(decode_idx);
+        }
+        self.examine();
         if rap != RapTag::None || self.unresolved.len() < unresolved {
             self.decide();
         }
@@ -1684,7 +1785,8 @@ impl EntryBuilder {
     }
 
     /// Plus grande coupe de `pending` après `from` qui passe la règle du préfixe L (par
-    /// segment ; voir le module).
+    /// segment ; voir le module), calculée en entier : référence de l'examen incrémental.
+    #[cfg(test)]
     fn cut_from(&self, from: usize) -> Option<usize> {
         let p = &self.pending;
         let last_rap = p.iter().rposition(PendingEntry::is_rap)?;
@@ -1736,8 +1838,90 @@ impl EntryBuilder {
     /// Coupe de la règle du préfixe, décidée à l'ajout d'un RAP ou à la résolution d'un point
     /// de reprise, jamais à la publication : les lots ne dépendent pas de la cadence.
     fn decide(&mut self) {
-        if let Some(k) = self.cut_from(self.decided()) {
+        let from = self.base + u32::try_from(self.decided()).unwrap_or(u32::MAX);
+        while self.scan.cands.front().is_some_and(|c| c.k <= from) {
+            self.scan.cands.pop_front();
+        }
+        // Seul le dernier candidat peut être le dernier RAP (sans RAP après lui).
+        let last_rap = self.last_rap_at.unwrap_or(0);
+        let best = self
+            .scan
+            .cands
+            .iter()
+            .rev()
+            .take(2)
+            .find(|c| c.k < last_rap || c.seg_start)
+            .map(|c| (c.k - self.base) as usize);
+        #[cfg(test)]
+        if self.check_cuts {
+            assert_eq!(best, self.cut_from(self.decided()), "coupe incrémentale");
+        }
+        if let Some(k) = best {
             self.mark(k);
+        }
+    }
+
+    /// Retire les candidats que le PTS `pts` (segment `seg`) invalide.
+    fn kill(&mut self, seg: u32, pts: i64) {
+        while self
+            .scan
+            .cands
+            .back()
+            .is_some_and(|c| c.seg == seg && c.pm >= pts)
+        {
+            self.scan.cands.pop_back();
+            self.scan_work += 1;
+        }
+    }
+
+    /// Examine les entrées ajoutées depuis le dernier examen, jusqu'à un point de reprise non
+    /// résolu ; tant qu'il l'est, chaque nouvelle entrée ne fait que retirer des candidats.
+    fn examine(&mut self) {
+        if let Some(j) = self.scan.stalled {
+            let rc = self
+                .pending
+                .get((j - self.base) as usize)
+                .and_then(|e| e.recovery);
+            let Some(need) = rc.and_then(|rc| rc.r.map(|r| if rc.closed { r } else { r + 1 }))
+            else {
+                if let Some((seg, pts)) = self.pending.last().map(|e| (e.seg, e.rec.pts_raw)) {
+                    self.scan_work += 1;
+                    self.kill(seg, pts);
+                }
+                return;
+            };
+            self.scan.need = self.scan.need.max(need);
+            self.scan.stalled = None;
+        }
+        while self.scan.stalled.is_none() && self.scan.pos < self.added() {
+            let i = self.scan.pos;
+            let e = &self.pending[(i - self.base) as usize];
+            let (seg, pts, rap, recovery) = (e.seg, e.rec.pts_raw, e.is_rap(), e.recovery);
+            self.scan_work += 1;
+            let seg_start = self.scan.seg.is_some_and(|s| s != seg);
+            if self.scan.seg != Some(seg) {
+                self.scan.prefix_max = i64::MIN;
+                self.scan.seg = Some(seg);
+            }
+            self.kill(seg, pts);
+            if rap && self.scan.need <= i && self.scan.prefix_max < pts {
+                self.scan.cands.push_back(Cand {
+                    k: i,
+                    pm: self.scan.prefix_max,
+                    seg,
+                    seg_start,
+                });
+            }
+            self.scan.prefix_max = self.scan.prefix_max.max(pts);
+            self.scan.pos = i + 1;
+            if let Some(rc) = recovery {
+                match rc.r {
+                    Some(r) => {
+                        self.scan.need = self.scan.need.max(if rc.closed { r } else { r + 1 });
+                    }
+                    None => self.scan.stalled = Some(i),
+                }
+            }
         }
     }
 
@@ -1761,6 +1945,14 @@ impl EntryBuilder {
         self.decided_bytes += range.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
         self.cuts
             .push_back(self.base + u32::try_from(k).unwrap_or(u32::MAX));
+    }
+
+    /// Reprend l'examen à zéro après une coupe qui n'est pas celle de la règle du préfixe
+    /// (forcée, ou fin du flux) : les points de reprise d'avant la coupe ne comptent plus.
+    fn rescan(&mut self) {
+        let from = self.base + u32::try_from(self.decided()).unwrap_or(u32::MAX);
+        self.scan = PrefixScan::at(from, self.decided_seg, self.decided_max);
+        self.examine();
     }
 
     /// Publie les coupes décidées, chacune triée à part (un lot par coupe, mis bout à bout).
@@ -1787,6 +1979,7 @@ impl EntryBuilder {
     fn publish(&mut self, all: bool) -> Option<Batch> {
         if all && self.pending.len() > self.decided() {
             self.mark(self.pending.len());
+            self.rescan();
         }
         self.ship()
     }
@@ -1827,6 +2020,7 @@ impl EntryBuilder {
                 .frame(self.base + u32::try_from(from).unwrap_or(u32::MAX)),
             );
             self.mark(k);
+            self.rescan();
             return self.ship();
         }
         let full = self.pending.len() >= MAX_PENDING || self.pending_bytes >= MAX_PENDING_BYTES;
@@ -1935,6 +2129,12 @@ impl EntryBuilder {
             }
         }
         let bytes = batch.iter().map(|e| u64::from(e.rec.size)).sum::<u64>();
+        // Toute entrée publiée a été décidée (coupe de `cuts`) : ses octets y sont comptés.
+        debug_assert!(
+            bytes <= self.decided_bytes,
+            "{bytes} > {}",
+            self.decided_bytes
+        );
         self.pending_bytes -= bytes;
         self.decided_bytes = self.decided_bytes.saturating_sub(bytes);
         let segments = Self::segments_of(&batch, &order, base);
@@ -3502,6 +3702,7 @@ mod tests {
     use ma_bits::BitWriter;
     use ma_core::{ParamKind, Pcr, PictureType, RapKind, VecSink};
     use ma_io::testing::MemSource;
+    use proptest::prelude::*;
     use std::collections::BTreeMap;
 
     const SH: [u8; 9] = [0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
@@ -4730,14 +4931,22 @@ mod tests {
         }
     }
 
-    /// Index de `pid` (rang de présentation, PTS de l'index, PTS du flux), publié à chaque bloc
-    /// de 16 Kio (`Duration::ZERO`) ou à la fin seule (`Duration::MAX`).
-    fn pts_with(data: &[u8], pid: u16, publish_every: Duration) -> Vec<(u32, i64, i64)> {
+    /// Cadences d'indexation comparées : (publication, taille des lectures). `ZERO` publie à
+    /// chaque bloc, `MAX` à la fin seule.
+    const CADENCES: [(Duration, usize); 4] = [
+        (Duration::ZERO, 16 << 10),
+        (Duration::MAX, 16 << 10),
+        (Duration::ZERO, 64 << 10),
+        (Duration::MAX, 4 << 20),
+    ];
+
+    /// Index de `pid` (rang de présentation, PTS de l'index, PTS du flux) à la cadence `cadence`.
+    fn pts_with(data: &[u8], pid: u16, cadence: (Duration, usize)) -> Vec<(u32, i64, i64)> {
         let src = MemSource::new(data.to_vec());
         let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
         let opts = IndexOptions {
-            chunk_size: 16 << 10,
-            publish_every,
+            chunk_size: cadence.1,
+            publish_every: cadence.0,
             ..IndexOptions::default()
         };
         let mut sink = VecSink::default();
@@ -4750,8 +4959,8 @@ mod tests {
 
     #[test]
     fn segment_pts_through_the_indexer_do_not_depend_on_publication_cadence() {
-        // Même fichier (2e segment commencé par six GOP sans B), publication à chaque bloc de
-        // 16 Kio ou à la fin seule.
+        // Même fichier (2e segment commencé par six GOP sans B), à chaque cadence de `CADENCES`
+        // (publication à chaque bloc ou à la fin seule, blocs de 16 Kio à 4 Mio).
         const PID: u16 = 0x100;
         let mut ts = Ts::default();
         ts.tables(0, PID, PID);
@@ -4765,9 +4974,11 @@ mod tests {
         ts.packets.push(packet(PID, false, cc, Some(af), &[]));
         push_gops(&mut ts, PID, 500_000, 12, 6);
         let data = ts.bytes();
-        let each_block = pts_with(&data, PID, Duration::ZERO);
+        let each_block = pts_with(&data, PID, CADENCES[0]);
         assert_eq!(each_block.len(), 240);
-        assert_eq!(each_block, pts_with(&data, PID, Duration::MAX));
+        for c in &CADENCES[1..] {
+            assert_eq!(each_block, pts_with(&data, PID, *c), "{c:?}");
+        }
         let first = each_block.iter().find(|r| r.2 == 500_000).unwrap();
         assert_eq!(first.1, 1_000_000 + 3600 * 120);
     }
@@ -4784,9 +4995,11 @@ mod tests {
         ts.tables(2, 0x100, 0x100);
         push_gops(&mut ts, 0x100, 500_000, 12, 6);
         let data = ts.bytes();
-        let each_block = pts_with(&data, 0x100, Duration::ZERO);
+        let each_block = pts_with(&data, 0x100, CADENCES[0]);
         assert_eq!(each_block.len(), 240);
-        assert_eq!(each_block, pts_with(&data, 0x100, Duration::MAX));
+        for c in &CADENCES[1..] {
+            assert_eq!(each_block, pts_with(&data, 0x100, *c), "{c:?}");
+        }
         let first = each_block.iter().find(|r| r.2 == 500_000).unwrap();
         assert_eq!(first.1, 1_000_000 + 3600 * 120);
     }
@@ -4870,6 +5083,134 @@ mod tests {
         assert_eq!(pts[11], pts[10] + d, "segment suivant");
     }
 
+    #[test]
+    fn frame_duration_never_falls_below_a_frame_without_dts() {
+        // Flux réordonné sans DTS (non conforme) et P sans PTS : I (0), P (3, sans PTS), B (1).
+        // L'écart I → B en décodage (une image sur deux AU) n'est pas une durée d'image : le
+        // segment suivant commence une durée d'image (3600) après, pas une demi.
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        let (i, p, bp) = (PictureType::I, PictureType::P, PictureType::B);
+        b.push(
+            rau(0, Some(1_000_000), meta(RapClass::Idr, true, i)),
+            &mut sink,
+        );
+        b.push(rau(1, None, meta(RapClass::None, true, p)), &mut sink);
+        b.push(
+            rau(2, Some(1_003_600), meta(RapClass::None, false, bp)),
+            &mut sink,
+        );
+        b.discontinuity = true;
+        b.push(
+            rau(3, Some(5_000_000), meta(RapClass::Idr, true, i)),
+            &mut sink,
+        );
+        b.push(
+            rau(4, Some(5_003_600), meta(RapClass::None, true, p)),
+            &mut sink,
+        );
+        let all = b.publish(true).unwrap();
+        let last_a = all.records[..3].iter().map(|r| r.pts).max().unwrap();
+        assert_eq!(all.records[3].pts - last_a, 3600);
+    }
+
+    #[test]
+    fn au_without_pts_at_a_segment_head_is_estimated_in_the_new_segment() {
+        // Discontinuité, puis un RAP sans PTS en tête du nouveau segment, dont le repère recule
+        // de 5 s : le RAP est estimé dans ce repère (il passe 1er en présentation), sans PTS de
+        // l'ancien repère qui ferait prendre le RAP réel suivant pour un recul (2e segment).
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        ipppp(&mut b, 0, 1_000_000, &mut sink);
+        b.discontinuity = true;
+        b.push(
+            rau(5, None, meta(RapClass::Idr, true, PictureType::I)),
+            &mut sink,
+        );
+        b.push(
+            rau(6, Some(503_600), meta(RapClass::None, true, PictureType::P)),
+            &mut sink,
+        );
+        ipppp(&mut b, 7, 507_200, &mut sink);
+        let all = b.publish(true).unwrap();
+        let r = &all.records;
+        assert_eq!(r[5].pres_idx, 5, "1re image du segment en présentation");
+        assert!(r[5].pts < r[6].pts && r[6].pts < r[7].pts);
+        let segments = sink
+            .messages
+            .iter()
+            .filter(|m| m.id == "ts-pts-discontinuity")
+            .count();
+        assert_eq!(segments, 1);
+    }
+
+    #[test]
+    fn estimated_pts_in_a_b_pyramid_with_open_gops_stay_close() {
+        // Pyramide de B (P, B de référence, b, b : M = 4) et GOP ouverts (I suivie de B de tête),
+        // DTS conformes : une AU sur trois sans PTS. Les PTS d'index restent uniques et
+        // croissants avec le rang de présentation ; un PTS estimé reste à moins de M images du
+        // vrai (limite écrite dans la doc du module).
+        const D: i64 = 3600;
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        // (rang de présentation, RAP, référence, type) d'une mini-GOP après son ancre.
+        let mini = [(4, true, PictureType::P), (2, true, PictureType::B)];
+        let leaves = [(1, PictureType::B), (3, PictureType::B)];
+        let mut truth = Vec::new();
+        let mut idx = 0u64;
+        let mut push = |b: &mut EntryBuilder, rank: i64, rap: RapClass, r: bool, t: PictureType| {
+            let pts = 1_000_000 + D * rank;
+            let dts = 1_000_000 + D * (idx as i64 - 2);
+            let ts = if idx % 3 == 2 {
+                (None, None)
+            } else {
+                (Some(pts.cast_unsigned()), Some(dts.cast_unsigned()))
+            };
+            b.push(rau_dts(idx, ts.0, ts.1, meta(rap, r, t)), &mut sink);
+            truth.push(pts);
+            idx += 1;
+        };
+        push(&mut b, 0, RapClass::Idr, true, PictureType::I);
+        for gop in 0..6i64 {
+            let open = RapClass::Intra {
+                closed_gop: false,
+                broken_link: false,
+            };
+            for m in 0..3i64 {
+                let anchor = 12 * gop + 4 * m;
+                if m == 2 && gop < 5 {
+                    // I de GOP ouvert : présentée après ses B de tête.
+                    push(&mut b, anchor + 4, open, true, PictureType::I);
+                } else {
+                    let (r, _, t) = mini[0];
+                    push(&mut b, anchor + r, RapClass::None, true, t);
+                }
+                let (r, _, t) = mini[1];
+                push(&mut b, anchor + r, RapClass::None, true, t);
+                for (r, t) in leaves {
+                    push(&mut b, anchor + r, RapClass::None, false, t);
+                }
+            }
+        }
+        let all = b.publish(true).unwrap();
+        let mut by_pres: Vec<(u32, i64)> =
+            all.records.iter().map(|r| (r.pres_idx, r.pts)).collect();
+        by_pres.sort_unstable();
+        assert!(
+            by_pres.windows(2).all(|w| w[0].1 < w[1].1),
+            "PTS d'index non croissants"
+        );
+        for (r, t) in all.records.iter().zip(&truth) {
+            let err = (r.pts_raw - t).abs();
+            assert!(
+                err < 4 * D,
+                "AU {} : {} au lieu de {t}",
+                r.packet_index,
+                r.pts_raw
+            );
+        }
+    }
+
     /// MPEG-2 sans bourrage (un paquet par AU) : I (1) précédée des en-têtes, ou P (2).
     fn small_au(pct: u64) -> Vec<u8> {
         let mut v = Vec::new();
@@ -4888,7 +5229,7 @@ mod tests {
     fn forced_publication_does_not_depend_on_publication_cadence() {
         // Entrée hostile : seule la coupe [0, 2) passe la règle du préfixe (l'AU 3, PTS
         // 100 000, dépasse toutes les suivantes) ; l'attente atteint le plafond. Publication à
-        // chaque bloc ou à la fin seule : mêmes entrées, mêmes messages.
+        // chaque bloc ou à la fin seule, blocs de 16 Kio à 4 Mio : mêmes entrées, mêmes messages.
         const PID: u16 = 0x100;
         let mut ts = Ts::default();
         ts.tables(0, PID, PID);
@@ -4900,11 +5241,11 @@ mod tests {
             ts.pes(PID, 20_000 + n, &small_au(pct), 184);
         }
         let data = ts.bytes();
-        let run_with = |publish_every: Duration| {
+        let run_with = |(publish_every, chunk_size): (Duration, usize)| {
             let src = MemSource::new(data.clone());
             let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
             let opts = IndexOptions {
-                chunk_size: 16 << 10,
+                chunk_size,
                 publish_every,
                 ..IndexOptions::default()
             };
@@ -4922,8 +5263,7 @@ mod tests {
                 .collect();
             (entries, msgs)
         };
-        let (each_entries, each_msgs) = run_with(Duration::ZERO);
-        let (end_entries, end_msgs) = run_with(Duration::MAX);
+        let (each_entries, each_msgs) = run_with(CADENCES[0]);
         assert_eq!(each_entries.len(), 3 * MAX_PENDING);
         assert!(
             each_msgs
@@ -4931,8 +5271,11 @@ mod tests {
                 .any(|m| m.starts_with("ts-index-forced-publish")),
             "{each_msgs:?}"
         );
-        assert_eq!(each_msgs, end_msgs);
-        assert!(each_entries == end_entries, "entrées différentes");
+        for c in &CADENCES[1..] {
+            let (entries, msgs) = run_with(*c);
+            assert_eq!(each_msgs, msgs, "{c:?}");
+            assert!(each_entries == entries, "entrées différentes : {c:?}");
+        }
     }
 
     #[test]
@@ -5349,6 +5692,120 @@ mod tests {
     }
 
     // ------------------------------------------------------------ correction 3
+
+    /// Flux tout intra (chaque AU est un RAP) dont la tête (AU 1, PTS 100 000) dépasse toutes
+    /// les suivantes : la règle du préfixe n'est jamais satisfaite.
+    fn hostile_intra(b: &mut EntryBuilder, n: u64, sink: &mut VecSink) -> Vec<Batch> {
+        let i = PictureType::I;
+        b.push(rau(0, Some(0), meta(RapClass::Idr, true, i)), sink);
+        b.push(rau(1, Some(100_000), meta(RapClass::Idr, true, i)), sink);
+        let mut out = Vec::new();
+        for k in 2..n {
+            b.push(rau(k, Some(20_000 + k), meta(RapClass::Idr, true, i)), sink);
+            out.extend(b.forced(sink));
+        }
+        out
+    }
+
+    #[test]
+    fn prefix_rule_work_is_linear_on_a_hostile_intra_stream() {
+        // R16 : chaque entrée en attente n'est examinée qu'un nombre borné de fois, même quand
+        // chaque AU est un RAP et qu'aucune coupe ne passe (sinon O(MAX_PENDING) par AU).
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        let n = 3 * MAX_PENDING as u64;
+        let batches = hostile_intra(&mut b, n, &mut sink);
+        assert!(!batches.is_empty());
+        assert!(
+            b.scan_work <= 8 * n,
+            "{} entrées examinées pour {n} AU",
+            b.scan_work
+        );
+    }
+
+    #[test]
+    fn incremental_cut_matches_the_full_scan_around_forced_cuts() {
+        // Chaque coupe décidée égale celle du calcul complet, y compris après les coupes forcées
+        // (examen repris à zéro).
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        b.check_cuts = true;
+        let mut sink = VecSink::default();
+        let (i, p) = (PictureType::I, PictureType::P);
+        for (n, &(pts, rap)) in [(0, true), (10, false), (20, true), (100_000, false)]
+            .iter()
+            .enumerate()
+        {
+            let r = if rap { RapClass::Idr } else { RapClass::None };
+            b.push(
+                rau(n as u64, Some(pts), meta(r, true, if rap { i } else { p })),
+                &mut sink,
+            );
+        }
+        for n in 4..3 * MAX_PENDING as u64 {
+            let rap = if n % 5 == 0 {
+                RapClass::Idr
+            } else {
+                RapClass::None
+            };
+            // Hostile jusqu'à la 1re coupe forcée, puis sain (PTS au-delà de tout).
+            let pts = if n < 6000 {
+                20_000 + n
+            } else {
+                200_000 + 10 * n
+            };
+            b.push(rau(n, Some(pts), meta(rap, true, p)), &mut sink);
+            b.forced(&mut sink);
+        }
+        assert!(b.publish(true).is_some());
+        assert!(
+            sink.messages
+                .iter()
+                .any(|m| m.id == "ts-index-forced-publish")
+        );
+    }
+
+    /// Une AU d'un flux tiré au hasard : (genre de RAP, référence, saut de PTS, discontinuité).
+    fn arb_au() -> impl Strategy<Value = (u8, bool, i64, bool)> {
+        (
+            0u8..10,
+            any::<bool>(),
+            -5i64..20,
+            proptest::bool::weighted(0.03),
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn incremental_cut_matches_the_full_scan(
+            aus in proptest::collection::vec(arb_au(), 1..400)
+        ) {
+            // RAP, points de reprise (résolus ou non), PTS qui reculent, discontinuités et
+            // publications au fil de l'eau : chaque coupe décidée égale le calcul complet.
+            let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+            b.check_cuts = true;
+            let mut sink = VecSink::default();
+            let mut pts = 1_000_000i64;
+            let mut out = 0;
+            for (n, &(rap, reference, jump, disc)) in aus.iter().enumerate() {
+                let class = match rap {
+                    0 | 1 => RapClass::Idr,
+                    2 => RapClass::Recovery { frame_cnt: u32::from(rap) + n as u32 % 4 },
+                    _ => RapClass::None,
+                };
+                b.discontinuity |= disc;
+                pts += 3600 * jump;
+                let t = if reference { PictureType::P } else { PictureType::B };
+                let raw = pts.rem_euclid(1 << 33) as u64;
+                b.push(rau(n as u64, Some(raw), meta(class, reference, t)), &mut sink);
+                if n % 7 == 0 {
+                    out += b.publish(false).map_or(0, |x| x.records.len());
+                }
+            }
+            b.flush(&mut sink);
+            out += b.publish(true).map_or(0, |x| x.records.len());
+            prop_assert_eq!(out, aus.len());
+        }
+    }
 
     #[test]
     fn tiny_decided_cut_does_not_hide_the_ceiling() {
