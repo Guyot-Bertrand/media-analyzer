@@ -609,6 +609,7 @@ fn pending_units_are_bounded() {
     let opts = IndexOptions {
         chunk_size: 1 << 20,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let (idx, _) = index_bytes(ts.bytes(), &opts);
     assert!(
@@ -641,6 +642,7 @@ fn units_are_resolved_while_indexing() {
     let opts = IndexOptions {
         chunk_size: 16 << 10,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let (idx, _) = index_bytes(ts.bytes(), &opts);
     // 2 000 images (80 s) : la file reste sous quelques secondes d'unités.
@@ -750,7 +752,11 @@ proptest! {
         data.truncate(cut % (data.len() + 1));
         let src = MemSource::new(data);
         let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
-        let opts = IndexOptions { chunk_size: 16 << 10, publish_every: Duration::ZERO };
+        let opts = IndexOptions {
+            chunk_size: 16 << 10,
+            publish_every: Duration::ZERO,
+            ..IndexOptions::default()
+        };
         let mut sink = VecSink::default();
         let _ = index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false));
         let _ = out.store().flush();

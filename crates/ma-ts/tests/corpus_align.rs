@@ -628,6 +628,7 @@ fn stopped_indexing_stays_partial() {
     let opts = IndexOptions {
         chunk_size: 16 << 10,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let mut sink = VecSink::default();
     let r = index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false));
@@ -741,6 +742,7 @@ fn sparse_tracks_are_never_complete_too_early() {
     let opts = IndexOptions {
         chunk_size: 16 << 10,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let mut seen: Vec<(u32, TrackUnits)> = Vec::new();
     let mut passes = 0;
@@ -982,6 +984,7 @@ fn observe(data: Vec<u8>, pid: u16, window: u32) -> (TsIndex, Vec<(u32, TrackUni
     let opts = IndexOptions {
         chunk_size: 16 << 10,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let mut seen: Vec<(u32, TrackUnits)> = Vec::new();
     let mut partial = 0;
@@ -1122,6 +1125,7 @@ fn broken_section_never_freezes_the_horizon() {
     let opts = IndexOptions {
         chunk_size: 16 << 10,
         publish_every: Duration::ZERO,
+        ..IndexOptions::default()
     };
     let mut sink = VecSink::default();
     assert!(index(&src, 0, &out, &opts, &mut sink, &AtomicBool::new(false)).is_err());

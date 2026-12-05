@@ -52,10 +52,15 @@ use ma_core::{
     AuSource, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType,
     Progress, PtsOrder, Severity,
 };
-use ma_es::{AuBoundary, Field, NalLeading, ParamSet, RapClass, rap_kind};
+use ma_es::{
+    AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
+    SyntaxLevel, rap_kind,
+};
 use ma_io::{BlockCache, CacheConfig, FileSource, IoError, ReadAt};
-use ma_store::{Detail, FrameIndex, Store, StoreError, StoreSink};
-use ma_ts::{IndexError, MAX_AU_BYTES, REVALIDATE_EVERY};
+use ma_store::{
+    Detail, FrameIndex, RunId, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink,
+};
+use ma_ts::{BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents};
 
 use crate::messages::RECOVERY_UNRESOLVED;
 
@@ -71,6 +76,11 @@ pub const ES_RECORD_BYTES: usize = 24;
 
 /// Lectures de l'indexeur : blocs de 1 Mio ; publication à chaque bloc.
 const READ_BLOCK: usize = 1 << 20;
+/// Octets poussés au plus par appel au découpeur : sa file d'événements (4 096), vidée après
+/// chaque `push`, ne peut pas déborder (128 unités au plus, d'au moins 4 octets, de 16 fautes
+/// au plus chacune ; les événements d'une AU retenus jusqu'à sa 1re tranche sont bornés par
+/// D4 b).
+const PUSH_BLOCK: usize = 512;
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 const MAX_PENDING: usize = 4096;
 /// `recovery_frame_cnt` pris en compte au plus.
@@ -217,6 +227,9 @@ struct EsBuilder {
     /// Points de reprise non résolus coupés par le plafond de l'attente, à signaler
     /// (`es-recovery-unresolved`) : `(decode_idx, pres_span retenu)`.
     cut: Vec<(u32, u32)>,
+    /// Événements de syntaxe en attente de leur entrée (`ma_ts::SyntaxEvents` : rattachement
+    /// à la 1re entrée dont la fin dépasse leur offset, même règle que l'index TS).
+    events: SyntaxEvents,
 }
 
 /// `b` est le champ complémentaire de `a`, qu'il suit immédiatement.
@@ -240,7 +253,14 @@ impl EsBuilder {
             unresolved: Vec::new(),
             leading_run: None,
             cut: Vec::new(),
+            events: SyntaxEvents::new(codec, ES_TRACK, None),
         }
+    }
+
+    /// Entrées ajoutées jusqu'ici (rang de la prochaine).
+    fn added(&self) -> u32 {
+        self.base
+            .saturating_add(u32::try_from(self.pending.len()).unwrap_or(u32::MAX))
     }
 
     fn push(&mut self, au: AuBoundary) {
@@ -337,6 +357,9 @@ impl EsBuilder {
         if recovery.is_some_and(|rc| rc.span.is_none()) {
             self.unresolved.push(index);
         }
+        // Un ES brut ne perd pas d'octets : aucune cause.
+        let decode_idx = self.added();
+        self.events.attach(last.end, decode_idx, None);
         self.pending.push(Pending {
             info: EsAuInfo {
                 start: first.start,
@@ -588,19 +611,85 @@ fn read_full(src: &FileSource, offset: u64, buf: &mut [u8]) -> Result<(), IoErro
     Ok(())
 }
 
+/// Puits de l'indexation : messages de l'index dans l'analyse 0 ; ceux de la syntaxe dans
+/// l'analyse `Syntax` ouverte au lancement (F8), sinon avec les autres.
+struct Sinks {
+    main: StoreSink,
+    syntax: Option<(StoreSink, RunReporter)>,
+}
+
+impl Sinks {
+    fn new(store: &Arc<Store>, run: Option<RunId>) -> Sinks {
+        Sinks {
+            main: store.message_sink(),
+            syntax: run.map(|r| {
+                (
+                    store.message_sink_in(r),
+                    RunReporter::new(Arc::clone(store), RunKind::Syntax, r),
+                )
+            }),
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), StoreError> {
+        self.main.flush()?;
+        match &mut self.syntax {
+            Some((s, _)) => s.flush(),
+            None => Ok(()),
+        }
+    }
+
+    /// Fin de l'analyse `Syntax` : `Complete` (avancement `end`, validation attendue) ou
+    /// interruption (erreurs ignorées).
+    fn end(&mut self, status: RunStatus, end: u64) -> Result<(), StoreError> {
+        match &mut self.syntax {
+            Some((_, run)) if status == RunStatus::Complete => run.complete(end),
+            Some((_, run)) => {
+                run.abort(status);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+/// Verse les messages de syntaxe prêts et envoie les lignes `param_sets` prêtes (avant tout lot
+/// d'images qui les cite).
+fn drain_syntax(
+    store: &Store,
+    builder: &mut EsBuilder,
+    sinks: &mut Sinks,
+) -> Result<(), StoreError> {
+    if !builder.events.has_output() {
+        return Ok(());
+    }
+    for m in builder.events.take_messages() {
+        match &mut sinks.syntax {
+            Some((s, _)) => s.push(m),
+            None => sinks.main.push(m),
+        }
+    }
+    let rows = builder.events.take_rows();
+    if rows.is_empty() {
+        Ok(())
+    } else {
+        store.put_param_sets(rows)
+    }
+}
+
 /// Publie ce que le constructeur rend (`all` : fin du flux), après avoir signalé les points de
 /// reprise que le plafond de l'attente vient de couper (`es-recovery-unresolved`, m2 de la
-/// Tâche 10).
+/// Tâche 10) et envoyé les jeux de paramètres prêts.
 fn step(
     index: &EsIndex,
     builder: &mut EsBuilder,
-    sink: &mut StoreSink,
+    sinks: &mut Sinks,
     all: bool,
     done: u64,
 ) -> Result<(), StoreError> {
     let batch = builder.publish(all);
     for (decode_idx, span) in builder.cut.drain(..) {
-        sink.push(
+        sinks.main.push(
             Message::new(
                 &RECOVERY_UNRESOLVED,
                 Severity::Warning,
@@ -611,63 +700,128 @@ fn step(
             .frame(decode_idx),
         );
     }
+    drain_syntax(&index.store, builder, sinks)?;
     index.publish(batch, done)
+}
+
+/// Vide la file d'événements du découpeur dans celle de l'index (après chaque `push` et après
+/// `finish`) ; en ES brut, la position d'un octet est son offset d'ES.
+fn take_events(framer: &mut dyn AuFramer, builder: &mut EsBuilder, events: &mut Vec<EsEvent>) {
+    framer.events(events);
+    // `PUSH_BLOCK` octets au plus par `push` : un débordement serait une rupture de ce contrat.
+    debug_assert_eq!(framer.dropped_events(), 0, "événements de syntaxe perdus");
+    let added = builder.added();
+    for ev in events.drain(..) {
+        match ev {
+            EsEvent::Fault(f) => {
+                let at = BytePos {
+                    offset: f.es_offset + u64::from(f.stream_byte),
+                    packet: None,
+                };
+                builder.events.push_fault(f, Some(at), added);
+            }
+            EsEvent::ParamSet(e) => {
+                let offset = e.es_offset;
+                builder.events.push_set(e, offset, added);
+            }
+        }
+    }
+}
+
+/// Ajoute les AU rendues, en publiant d'abord au plafond de l'attente (vérifié à chaque AU :
+/// un bloc peut en porter des dizaines de milliers).
+fn add_aus(
+    index: &EsIndex,
+    builder: &mut EsBuilder,
+    sinks: &mut Sinks,
+    aus: &mut Vec<AuBoundary>,
+    done: u64,
+) -> Result<(), StoreError> {
+    for au in aus.drain(..) {
+        if builder.is_full() {
+            step(index, builder, sinks, false, done)?;
+        }
+        builder.push(au);
+    }
+    Ok(())
 }
 
 /// Indexation (fil `ma-index`) : un passage du découpeur, publication à chaque bloc ; contrôle
 /// de l'identité du fichier à la fin, avant de publier l'index complet. Les messages vont dans
-/// `Store::message_sink()`, validés avant que l'index soit publié complet (C9).
+/// `Store::message_sink()` (ceux de la syntaxe dans l'analyse `syntax_run`, close ici), validés
+/// avant que l'index soit publié complet (C9).
 fn run(
     io: &BlockCache<FileSource>,
     index: &EsIndex,
     cancel: &AtomicBool,
+    syntax: SyntaxLevel,
+    syntax_run: Option<RunId>,
+) -> Result<(), IndexError> {
+    let mut sinks = Sinks::new(&index.store, syntax_run);
+    let r = pass(io, index, cancel, syntax, &mut sinks);
+    if let Err(e) = &r {
+        let status = if matches!(e, IndexError::Cancelled) {
+            RunStatus::Cancelled
+        } else {
+            RunStatus::Failed
+        };
+        // Sans effet si l'analyse est déjà close.
+        let _ = sinks.end(status, 0);
+    }
+    r
+}
+
+fn pass(
+    io: &BlockCache<FileSource>,
+    index: &EsIndex,
+    cancel: &AtomicBool,
+    syntax: SyntaxLevel,
+    sinks: &mut Sinks,
 ) -> Result<(), IndexError> {
     let src = io.source();
     let len = src.len();
-    let mut framer = ma_es::framer(index.codec);
+    let mut framer = ma_es::framer_with(index.codec, FramerOptions { syntax });
     let mut builder = EsBuilder::new(index.codec);
-    let mut sink = index.store.message_sink();
     let mut buf = vec![0u8; READ_BLOCK];
     let mut aus = Vec::new();
+    let mut events = Vec::new();
     let mut offset = 0u64;
     while offset < len {
         if index.store.is_discarded() {
             return Err(IndexError::Store(StoreError::Discarded));
         }
         if cancel.load(Ordering::Relaxed) {
-            let _ = step(index, &mut builder, &mut sink, false, offset);
-            let _ = sink.flush();
+            let _ = step(index, &mut builder, sinks, false, offset);
+            let _ = sinks.flush();
             return Err(IndexError::Cancelled);
         }
         let want = usize::try_from(len - offset).map_or(READ_BLOCK, |r| r.min(READ_BLOCK));
         if let Err(e) = read_full(src, offset, &mut buf[..want]) {
-            let _ = step(index, &mut builder, &mut sink, false, offset);
-            let _ = sink.flush();
+            let _ = step(index, &mut builder, sinks, false, offset);
+            let _ = sinks.flush();
             return Err(IndexError::Io(e));
         }
-        framer.push(&buf[..want], &mut aus);
-        for au in aus.drain(..) {
-            // Plafond de l'attente vérifié à chaque AU (un bloc de 1 Mio peut en porter des
-            // dizaines de milliers), pas seulement à la fin du bloc.
-            if builder.is_full() {
-                step(index, &mut builder, &mut sink, false, offset)?;
-            }
-            builder.push(au);
+        for part in buf[..want].chunks(PUSH_BLOCK) {
+            framer.push(part, &mut aus);
+            // Événements avant les frontières : ceux d'une AU rendue par ce `push` lui sont
+            // rattachés à son ajout.
+            take_events(framer.as_mut(), &mut builder, &mut events);
+            add_aus(index, &mut builder, sinks, &mut aus, offset)?;
+            drain_syntax(&index.store, &mut builder, sinks)?;
         }
         offset += want as u64;
-        step(index, &mut builder, &mut sink, false, offset)?;
+        step(index, &mut builder, sinks, false, offset)?;
     }
     framer.finish(&mut aus);
-    for au in aus.drain(..) {
-        if builder.is_full() {
-            step(index, &mut builder, &mut sink, false, len)?;
-        }
-        builder.push(au);
-    }
+    take_events(framer.as_mut(), &mut builder, &mut events);
+    add_aus(index, &mut builder, sinks, &mut aus, len)?;
     builder.flush();
-    step(index, &mut builder, &mut sink, true, len)?;
+    let added = builder.added();
+    builder.events.finish(added);
+    step(index, &mut builder, sinks, true, len)?;
     src.check_unchanged()?;
-    sink.flush()?;
+    sinks.flush()?;
+    sinks.end(RunStatus::Complete, len)?;
     index.complete()?;
     Ok(())
 }
@@ -731,17 +885,37 @@ impl EsFile {
     ///
     /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
     /// [`EsFile::abandon`].
+    ///
+    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` (voir [`EsFile::start_with_syntax`]).
     #[must_use]
     pub fn start(file: FileSource, codec: Codec, store: Arc<Store>) -> EsFile {
+        Self::start_with_syntax(file, codec, store, SyntaxLevel::Full)
+    }
+
+    /// Comme [`EsFile::start`], au niveau de syntaxe `syntax`. En `SyntaxLevel::Full`, une
+    /// analyse `RunKind::Syntax` est ouverte ici et reçoit les messages de syntaxe (F8), close à
+    /// la fin de l'indexation ; en `IndexOnly`, aucune. Les jeux de paramètres vont dans la
+    /// table `param_sets` (piste [`ES_TRACK`]) dans les deux cas.
+    #[must_use]
+    pub fn start_with_syntax(
+        file: FileSource,
+        codec: Codec,
+        store: Arc<Store>,
+        syntax: SyntaxLevel,
+    ) -> EsFile {
         let cfg = CacheConfig::for_locality(file.locality());
         let len = file.len();
+        // Base refusée : messages de syntaxe avec les autres (l'indexation échouera sur elle).
+        let syntax_run = (syntax == SyntaxLevel::Full)
+            .then(|| store.begin_run(RunKind::Syntax, String::new(), len).ok())
+            .flatten();
         let io = Arc::new(BlockCache::new(file, cfg));
         let index = Arc::new(EsIndex::new(codec, len, store));
         let cancel = Arc::new(AtomicBool::new(false));
         let (i, c, flag) = (Arc::clone(&io), Arc::clone(&index), Arc::clone(&cancel));
         let spawned = std::thread::Builder::new()
             .name("ma-index".into())
-            .spawn(move || run(&i, &c, &flag));
+            .spawn(move || run(&i, &c, &flag, syntax, syntax_run));
         let worker = match spawned {
             Ok(t) => Worker {
                 thread: Some(t),
