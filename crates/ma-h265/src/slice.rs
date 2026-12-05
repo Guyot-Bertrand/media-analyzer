@@ -8,8 +8,14 @@
 //! premier segment n'exige qu'un PPS `start_ok` (seul `num_extra_slice_header_bits` sert) ; la
 //! suite, et `slice_segment_address` d'un segment qui n'est pas le premier, exigent un SPS et un
 //! PPS `core_ok`. Au premier champ qu'on ne peut pas lire, le reste de l'unité devient une
-//! feuille opaque `rbsp_data` qui porte une faute unique (`syn-hevc-slice-pps-missing` ou
-//! `syn-not-interpretable`), et la lecture s'arrête.
+//! feuille opaque `rbsp_data` qui porte une faute unique (`syn-hevc-slice-pps-missing`,
+//! `syn-hevc-pps-sps-missing` ou `syn-not-interpretable`), et la lecture s'arrête. Chaque
+//! segment qui ne peut pas être lu porte sa faute ; un seul message par image et par règle est
+//! l'affaire de l'indexeur (D4 b).
+//!
+//! Le segment active le PPS, le SPS et le VPS (§7.4.2.4.2) : un jeu absent n'est une faute
+//! qu'ici, jamais à la réception du jeu qui le cite. Un VPS absent n'empêche pas la lecture :
+//! avertissement `syn-hevc-sps-vps-missing` sur le premier segment de l'image seulement.
 
 use crate::{
     Context, Pps, SliceHeader, Sps, StRps, Stage, Unit, is_irap, labels, rules, sat8, sat32, sps,
@@ -95,7 +101,7 @@ fn give_up<R: Recorder, T>(
 /// nulle) n'est pas interprétable.
 fn full_sets<'c>(ctx: &'c Context, pps: &Pps) -> Result<&'c Sps, (&'static Rule, u32)> {
     let Some(sps) = ctx.sps(pps.sps_id) else {
-        return Err((&rules::SLICE_PPS_MISSING, u32::from(pps.id)));
+        return Err((&rules::PPS_SPS_MISSING, u32::from(pps.sps_id)));
     };
     let sized = sps.pic_size_in_ctbs().is_some_and(|(w, h)| w > 0 && h > 0);
     if !sps.core_ok || !sized {
@@ -145,10 +151,12 @@ fn header<R: Recorder>(
     if is_irap(ty) {
         s.flag("no_output_of_prior_pics_flag")?;
     }
+    let pps_id_bit = s.bits.bit_pos();
     h.pps_id = s.ue("slice_pic_parameter_set_id")?;
     *started = true;
-    // Comme en H.264 (F22) : la faute SLICE_PPS_MISSING a pour valeur l'identifiant du PPS,
-    // même quand c'est son SPS qui manque ; son réarmement (D4 c) suit l'arrivée de ce PPS.
+    // Comme en H.264 : SLICE_PPS_MISSING pour le PPS (valeur : son identifiant), PPS_SPS_MISSING
+    // pour son SPS (valeur : identifiant du SPS) ; chaque réarmement (D4 c) suit l'arrivée du
+    // jeu absent.
     let Some(pps) = u8::try_from(h.pps_id).ok().and_then(|id| ctx.pps(id)) else {
         return give_up(s, &rules::SLICE_PPS_MISSING, h.pps_id);
     };
@@ -187,6 +195,9 @@ fn header<R: Recorder>(
         h.slice_type = Some(sat8(st));
     }
     let sps = need(s, sets)?;
+    if h.first_slice_segment_in_pic && ctx.vps(sps.vps_id).is_none() {
+        s.fault_at(&rules::SPS_VPS_MISSING, i64::from(sps.vps_id), pps_id_bit);
+    }
     if !h.dependent {
         picture(s, sps, pps, ty, h)?;
     }

@@ -7,8 +7,9 @@
 //! `Stage::Picture` exige un SPS `core_ok` et un PPS `picture_ok` ; `Stage::Full` exige en plus
 //! un PPS `core_ok`. La lecture va jusqu'à l'étape que permettent les jeux reçus ; au premier
 //! champ qu'on ne peut pas lire, le reste de l'unité devient une feuille opaque `rbsp_data`
-//! qui porte une faute unique (`syn-h264-slice-pps-missing` ou `syn-not-interpretable`), et la
-//! lecture s'arrête.
+//! qui porte une faute unique (`syn-h264-slice-pps-missing`, `syn-h264-pps-sps-missing` ou
+//! `syn-not-interpretable`), et la lecture s'arrête. Chaque tranche qui ne peut pas être lue
+//! porte sa faute ; un seul message par image et par règle est l'affaire de l'indexeur (D4 b).
 
 use crate::{Context, PocParams, Pps, SliceHeader, Sps, Stage, Unit, labels, rules, sat8};
 use ma_bits::rules::NOT_INTERPRETABLE;
@@ -108,12 +109,14 @@ fn header<R: Recorder>(
     h.slice_type = sat8(slice_type);
     h.pps_id = s.ue("pic_parameter_set_id")?;
     *started = true;
-    // F22 : la faute SLICE_PPS_MISSING a pour valeur l'identifiant du PPS, y compris quand
-    // c'est le SPS de ce PPS qui manque ; son réarmement (D4 c) suit donc l'arrivée de ce PPS
-    // seulement, pas celle du SPS qu'il cite.
-    let pps = u8::try_from(h.pps_id).ok().and_then(|id| ctx.pps(id));
-    let (Some(pps), Some(sps)) = (pps, pps.and_then(|p| ctx.sps(p.sps_id))) else {
+    // La tranche active le PPS, et avec lui le SPS qu'il cite (§7.4.1.2.1) : c'est ici, et non
+    // à la réception du PPS, qu'un SPS absent est une faute (PPS_SPS_MISSING, de valeur
+    // l'identifiant du SPS : son réarmement, D4 c, suit l'arrivée de ce SPS).
+    let Some(pps) = u8::try_from(h.pps_id).ok().and_then(|id| ctx.pps(id)) else {
         return give_up(s, &rules::SLICE_PPS_MISSING, h.pps_id);
+    };
+    let Some(sps) = ctx.sps(pps.sps_id) else {
+        return give_up(s, &rules::PPS_SPS_MISSING, u32::from(pps.sps_id));
     };
     if !sps.core_ok {
         return give_up(s, &NOT_INTERPRETABLE, u32::from(sps.id));

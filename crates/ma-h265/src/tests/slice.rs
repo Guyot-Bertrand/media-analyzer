@@ -337,9 +337,9 @@ fn slice_stages_follow_the_sets_read_so_far() {
         ..PpsB::basic()
     };
     let nal = slice_bytes(&sps, &pps, &SliceB::trail(0));
-    // PPS sans SPS : premier segment lu jusqu'à slice_type, puis le SPS manque (value = PPS).
+    // PPS sans SPS : premier segment lu jusqu'à slice_type, puis le SPS manque (value = SPS).
     let ctx = with(&[pps_bytes(&pps)]);
-    let (p, nodes, _) = check_rule(&ctx, &nal, &rules::SLICE_PPS_MISSING, 0, "rbsp_data", false);
+    let (p, nodes, _) = check_rule(&ctx, &nal, &rules::PPS_SPS_MISSING, 0, "rbsp_data", false);
     assert_eq!(p.faults.as_slice().len(), 1);
     let h = header_of(&p);
     assert_eq!((h.stage, h.slice_type), (Stage::Start, Some(0)));
@@ -353,7 +353,7 @@ fn slice_stages_follow_the_sets_read_so_far() {
     };
     let (p, nodes, _) = both(&ctx, &slice_bytes(&sps, &pps, &b), true);
     assert_eq!(p.faults.as_slice().len(), 1);
-    assert_eq!(p.faults.as_slice()[0].rule, &rules::SLICE_PPS_MISSING);
+    assert_eq!(p.faults.as_slice()[0].rule, &rules::PPS_SPS_MISSING);
     assert_eq!(header_of(&p).slice_type, None);
     assert_eq!(names(&nodes, "slice_segment_address"), 0);
     // PPS coupé après num_extra_slice_header_bits : `start_ok` seul.
@@ -675,6 +675,75 @@ fn rule_slice_pps_missing() {
         "rbsp_data",
         false,
     );
+}
+
+/// B (ruling) : jeux reçus avant ceux qu'ils citent (PPS, puis SPS, puis VPS), puis un segment :
+/// aucune faute, en-tête entier (H.265 §7.4.2.4.2 : la présence n'est exigée qu'à
+/// l'activation).
+#[test]
+fn sets_received_before_their_dependencies_are_conformant() {
+    let (sps, pps) = (hd(), PpsB::basic());
+    let mut ctx = Context::new();
+    for unit in [pps_bytes(&pps), sps_bytes(&sps), vps_bytes(&VpsB::basic())] {
+        let (p, _, c) = both(&ctx, &unit, true);
+        assert!(p.faults.is_empty(), "{:?}", p.faults);
+        ctx = c;
+    }
+    let (p, ..) = both(&ctx, &slice_bytes(&sps, &pps, &SliceB::idr()), true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(header_of(&p).stage, Stage::Full);
+}
+
+/// B (ruling) : le segment qui active un PPS dont le SPS est absent (ou d'identifiant hors
+/// plage) porte `PPS_SPS_MISSING`, de valeur l'identifiant du SPS, et s'arrête.
+#[test]
+fn rule_pps_sps_missing_at_activation() {
+    for sps_id in [5u32, 16] {
+        let pps = PpsB {
+            sps_id,
+            ..PpsB::basic()
+        };
+        let ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&hd()), pps_bytes(&pps)]);
+        let nal = slice_bytes(&hd(), &PpsB::basic(), &SliceB::idr());
+        let (p, ..) = check_rule(
+            &ctx,
+            &nal,
+            &rules::PPS_SPS_MISSING,
+            i64::from(sps_id),
+            "rbsp_data",
+            false,
+        );
+        assert_eq!(p.faults.as_slice().len(), 1, "{:?}", p.faults);
+    }
+}
+
+/// B (ruling) : le premier segment d'une image qui active un SPS dont le VPS est absent porte
+/// l'avertissement `SPS_VPS_MISSING` (valeur : identifiant du VPS), sur
+/// `slice_pic_parameter_set_id` ; la lecture continue. Les autres segments de l'image n'en
+/// portent pas (une faute par activation).
+#[test]
+fn rule_sps_vps_missing_at_activation() {
+    let sps = SpsB { vps_id: 3, ..hd() };
+    let pps = PpsB::basic();
+    let ctx = with(&[vps_bytes(&VpsB::basic()), sps_bytes(&sps), pps_bytes(&pps)]);
+    let (p, ..) = check_rule(
+        &ctx,
+        &slice_bytes(&sps, &pps, &SliceB::idr()),
+        &rules::SPS_VPS_MISSING,
+        3,
+        "slice_pic_parameter_set_id",
+        true,
+    );
+    assert_eq!(p.faults.as_slice().len(), 1, "{:?}", p.faults);
+    assert_eq!(header_of(&p).stage, Stage::Full);
+    let b = SliceB {
+        first: false,
+        address: 3,
+        ..SliceB::idr()
+    };
+    let (p, ..) = both(&ctx, &slice_bytes(&sps, &pps, &b), true);
+    assert!(p.faults.is_empty(), "{:?}", p.faults);
+    assert_eq!(header_of(&p).stage, Stage::Full);
 }
 
 #[test]

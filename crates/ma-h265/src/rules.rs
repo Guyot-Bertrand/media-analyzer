@@ -35,8 +35,10 @@ rule!(
     /// `sps_seq_parameter_set_id` > 15 : arrêt.
     SPS_ID, "syn-hevc-sps-id", "H.265 §7.4.3.2.1", Error);
 rule!(
-    /// VPS cité par le SPS absent : `value` = `sps_video_parameter_set_id`.
-    SPS_VPS_MISSING, "syn-hevc-sps-vps-missing", "H.265 §7.4.3.2.1", Warning);
+    /// VPS cité par le SPS absent quand le premier segment d'une image active ce SPS : `value` =
+    /// `sps_video_parameter_set_id`, sur `slice_pic_parameter_set_id` ; la lecture continue.
+    /// Un SPS reçu avant son VPS est conforme (§7.4.2.4.2 : présence exigée à l'activation).
+    SPS_VPS_MISSING, "syn-hevc-sps-vps-missing", "H.265 §7.4.2.4.2", Warning);
 rule!(
     /// `chroma_format_idc` > 3 : arrêt.
     SPS_CHROMA_FORMAT, "syn-hevc-sps-chroma-format", "H.265 §7.4.3.2.1", Error);
@@ -78,9 +80,11 @@ rule!(
     /// `pps_pic_parameter_set_id` > 63 : arrêt.
     PPS_ID, "syn-hevc-pps-id", "H.265 §7.4.3.3.1", Error);
 rule!(
-    /// SPS cité par le PPS absent, ou d'identifiant > 15 : `value` = identifiant. La syntaxe du
-    /// PPS n'en dépend pas : la lecture continue, sans les contrôles qui ont besoin du SPS.
-    PPS_SPS_MISSING, "syn-hevc-pps-sps-missing", "H.265 §7.4.3.3.1", Error);
+    /// SPS cité par le PPS absent (ou d'identifiant > 15) quand un segment de tranche active ce
+    /// PPS : `value` = identifiant du SPS (borné à 255). Posée par le segment, lu jusqu'où le
+    /// permet le PPS seul. Un PPS reçu avant son SPS est conforme (§7.4.2.4.2 : présence
+    /// exigée à l'activation) ; il est lu en entier, sans les contrôles qui ont besoin du SPS.
+    PPS_SPS_MISSING, "syn-hevc-pps-sps-missing", "H.265 §7.4.2.4.2", Error);
 rule!(
     /// `num_ref_idx_l0_default_active_minus1` ou `num_ref_idx_l1_default_active_minus1` > 14.
     PPS_REF_IDX, "syn-hevc-pps-ref-idx", "H.265 §7.4.3.3.1", Error);
@@ -98,9 +102,8 @@ rule!(
     PPS_PARALLEL_MERGE, "syn-hevc-pps-parallel-merge", "H.265 §7.4.3.3.1", Error);
 
 rule!(
-    /// PPS cité par le segment de tranche absent, ou SPS de ce PPS absent : `value` =
-    /// `slice_pic_parameter_set_id` (dans les deux cas : le réarmement de D4 c suit l'arrivée
-    /// de ce PPS, comme en H.264, F22). Un jeu présent mais lu en partie donne
+    /// PPS cité par le segment de tranche absent : `value` = `slice_pic_parameter_set_id`. Le
+    /// SPS de ce PPS absent : `PPS_SPS_MISSING`. Un jeu présent mais lu en partie donne
     /// `syn-not-interpretable`.
     SLICE_PPS_MISSING, "syn-hevc-slice-pps-missing", "H.265 §7.4.7.1", Error);
 rule!(
