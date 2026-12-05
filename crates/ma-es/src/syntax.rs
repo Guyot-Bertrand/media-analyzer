@@ -432,7 +432,8 @@ pub struct AuData {
     pub seq: Option<SeqInfo>,
     pub pic: PicInfo,
     /// Grilles des tranches, une par image codée de l'entrée (1, ou 2 pour une paire de
-    /// champs), dans l'ordre du flux ; une image non interprétable n'en a pas.
+    /// champs ; au plus `MAX_GRIDS`), dans l'ordre du flux ; une image non interprétable n'en a
+    /// pas. Seules les tranches lues jusqu'aux champs d'image y sont placées.
     pub grids: Vec<SliceGrid>,
     /// HEVC : tiles de la 1re image (une seule sans tiles) ; `None` ailleurs, ou si l'image
     /// n'est pas interprétable.
@@ -663,11 +664,14 @@ fn hevc_data(
     if let Some(sps) = sps {
         pic.scan = ma_h265::seq_info(sps, None).scan;
     }
-    pic.tiles = activated.pps.and_then(|id| ctx.pps(id)).map(|pps| {
-        pps.tiles.as_ref().map_or(1, |t| {
-            u32::from(t.columns).saturating_mul(u32::from(t.rows))
-        })
-    });
+    // Compte des tiles validé contre la taille de l'image (`tile_grid` : aucune si le PPS en
+    // annonce plus que de CTB, §7.4.3.3) ; inconnu sans SPS.
+    pic.tiles = activated
+        .pps
+        .and_then(|id| ctx.pps(id))
+        .zip(sps)
+        .map(|(pps, sps)| ma_h265::tile_grid(sps, pps).count())
+        .filter(|&n| n > 0);
     sps.filter(|_| interpretable)
         .map(|s| ma_h265::seq_info(s, ctx.vps(s.vps_id)))
 }

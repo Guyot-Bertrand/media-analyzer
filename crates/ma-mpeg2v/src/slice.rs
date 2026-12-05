@@ -16,7 +16,7 @@ fn macroblocks<R: Recorder>(s: &mut Syntax<'_, '_, R>) -> Result<(), BitError> {
 
 /// Lignes de macroblocs de l'image (§6.3.3) : `mb_height` d'une image entière (le double de
 /// ⌈hauteur / 32⌉ pour une séquence entrelacée, ⌈hauteur / 16⌉ sinon), moitié pour un champ.
-fn mb_rows(vertical_size: u32, progressive: Option<bool>, field: bool) -> u32 {
+pub(crate) fn mb_rows(vertical_size: u32, progressive: Option<bool>, field: bool) -> u32 {
     let frame = if progressive == Some(false) {
         2 * vertical_size.div_ceil(32)
     } else {
