@@ -38,6 +38,7 @@ pub use grid::slice_grid;
 pub use info::{nal_unit_name, seq_info};
 pub use labels::sar_of;
 pub use poc::{Poc, PocState};
+pub use slice::{SliceStart, slice_start};
 
 use ma_bits::sat8;
 

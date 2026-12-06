@@ -16,13 +16,11 @@
 //!   IDR, donne `syn-h264-sps-redefined` à la position du SPS, quand la 1re tranche est lue, et
 //!   seulement si ce SPS est celui qu'active l'image (celui du PPS de sa 1re tranche) : changer
 //!   un SPS inactif est permis (§7.4.1.2.1).
-//! - **Exception à « un seul code de lecture par élément »** : `first_mb_is_zero` et
-//!   `slice_type_of_cut` relisent `first_mb_in_slice` et `slice_type` avec un `BitReader` nu,
-//!   hors de `ma-h264` (règle du découpeur et tranche coupée avant `pic_parameter_set_id`,
-//!   que `ma-h264` ne range pas en `Unit::Slice`). Reprise inscrite dans
-//!   `docs/05-feuille-de-route-mvp.md`.
+//! - Règle du découpeur (`first_mb_in_slice` = 0) et `slice_type` d'une tranche coupée avant
+//!   `pic_parameter_set_id` (que `ma-h264` ne range pas en `Unit::Slice`) : lus par
+//!   `ma_h264::slice_start`, le code de lecture de l'en-tête.
 
-use ma_bits::{BitReader, Fast, Fault, Rbsp, rbsp_into};
+use ma_bits::{Fast, Fault, Rbsp, rbsp_into};
 use ma_core::{Codec, ParamKind, PictureType};
 use ma_h264::{Context, Parsed, Stage, Unit, rules};
 
@@ -88,19 +86,6 @@ impl Default for H264 {
     fn default() -> Self {
         Self::new(SyntaxLevel::Full)
     }
-}
-
-/// `first_mb_in_slice` vaut 0 (RBSP de la tranche, en-tête de NAL compris).
-fn first_mb_is_zero(rbsp: &[u8]) -> bool {
-    BitReader::new(rbsp.get(1..).unwrap_or_default()).ue() == Ok(0)
-}
-
-/// `slice_type` d'une tranche dont l'en-tête s'arrête avant `pic_parameter_set_id` (unité
-/// tronquée : `ma-h264` ne la range pas en `Unit::Slice`) ; l'index le lisait déjà.
-fn slice_type_of_cut(rbsp: &[u8]) -> Option<u8> {
-    let mut r = BitReader::new(rbsp.get(1..).unwrap_or_default());
-    r.ue().ok()?;
-    u8::try_from(r.ue().ok()?).ok()
 }
 
 impl H264 {
@@ -215,7 +200,10 @@ impl H264 {
         let slice_type = match header {
             Some(h) => Some(h.slice_type),
             None if is_slice(Codec::H264, t) && self.last.parsed.is_some() => {
-                slice_type_of_cut(&self.rbsp.data)
+                // Tranche coupée avant `pic_parameter_set_id` ; l'index le lisait déjà.
+                ma_h264::slice_start(&self.rbsp.data)
+                    .slice_type
+                    .and_then(|t| u8::try_from(t).ok())
             }
             None => None,
         };
@@ -315,7 +303,7 @@ impl NalParser for H264 {
             14..=18 => NalKind::Opener,
             1 | 5 => {
                 rbsp_into(unit, &mut self.rbsp);
-                let first = first_mb_is_zero(&self.rbsp.data);
+                let first = ma_h264::slice_start(&self.rbsp.data).first_mb == Some(0);
                 if self.level == SyntaxLevel::Full || first || !self.au.has_slice {
                     self.last.parsed = Some(self.ctx.parse(&self.rbsp.data, whole, &mut Fast));
                 }
