@@ -15,6 +15,15 @@
 //! l'entrée 0 à défaut), avec l'état d'un décodeur qui démarre là, sur au plus
 //! [`MAX_POC_WALK`] images. Le dernier parcours est gardé (un seul, sous verrou) : une demande
 //! plus loin dans la même séquence le prolonge.
+//!
+//! **Pendant l'indexation** : une entrée est lisible dès sa publication (en mémoire), une ligne
+//! `param_sets` seulement quand l'écrivain a validé son lot. [`SyntaxAccess::frame`],
+//! [`SyntaxAccess::data`] et le parcours de POC lisent les jeux par la base : sur l'entrée la plus
+//! récente, à un point de redéfinition, l'arbre de gauche peut montrer le jeu précédent, ou un
+//! parcours de POC être construit sans ses jeux (et gardé) tant que l'écrivain est en retard.
+//! Jamais observé (revue finale de M4 : environ 4 400 lectures de l'entrée la plus récente
+//! pendant l'indexation de `mpts_long` et `uhd_big`, aucune différence après) ; une fois
+//! l'indexation finie, chaque réponse est exacte. Contrat à reprendre avec l'API de requêtes (M5).
 
 use ma_core::{
     AuSource, Codec, FrameEntry, PTS_HZ, PicInfo, PtsOrder, RapKind, Ratio, SeqInfo, SliceGrid,
@@ -130,7 +139,22 @@ pub struct SyntaxAccess {
     store: Arc<Store>,
     /// AU lues par cet accès.
     reads: AtomicU64,
+    /// Entrées dont [`SyntaxAccess::stats`] a lu la taille.
+    sized: AtomicU64,
     walk: Mutex<Option<Walk>>,
+    stats: Mutex<StatsCache>,
+}
+
+/// Ce que [`SyntaxAccess::stats`] garde d'un appel à l'autre : une entrée publiée ne change
+/// plus, seules les suivantes sont lues.
+#[derive(Default)]
+struct StatsCache {
+    /// Entrées `[0, counted)` sommées dans `bytes`.
+    counted: u32,
+    bytes: u64,
+    /// Fréquence d'images, gardée une fois trouvée ; absente, elle est recherchée à chaque appel
+    /// (les jeux de paramètres d'une indexation en cours peuvent manquer encore).
+    rate: Option<Ratio>,
 }
 
 impl SyntaxAccess {
@@ -142,7 +166,9 @@ impl SyntaxAccess {
             source: Source::Ts(source),
             store,
             reads: AtomicU64::new(0),
+            sized: AtomicU64::new(0),
             walk: Mutex::new(None),
+            stats: Mutex::new(StatsCache::default()),
         }
     }
 
@@ -154,7 +180,9 @@ impl SyntaxAccess {
             source: Source::Es(source),
             store,
             reads: AtomicU64::new(0),
+            sized: AtomicU64::new(0),
             walk: Mutex::new(None),
+            stats: Mutex::new(StatsCache::default()),
         }
     }
 
@@ -194,6 +222,14 @@ impl SyntaxAccess {
     #[must_use]
     pub fn au_reads(&self) -> u64 {
         self.reads.load(Ordering::Relaxed)
+    }
+
+    /// Entrées dont [`Self::stats`] a lu la taille depuis la création de cet accès ; sert aux
+    /// tests (cache des statistiques).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn sized_entries(&self) -> u64 {
+        self.sized.load(Ordering::Relaxed)
     }
 
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> std::io::Result<()> {
@@ -317,7 +353,9 @@ impl SyntaxAccess {
         Ok(None)
     }
 
-    /// Nombre d'images, durée et débit moyen de la piste (entrées publiées). Durée : TS,
+    /// Nombre d'images, durée et débit moyen de la piste (entrées publiées). Le premier appel lit
+    /// la taille de chaque entrée (linéaire : 390 à 460 ms sur les 90 000 images de `mpts_long`) ;
+    /// les suivants ne lisent que les entrées publiées depuis. Durée : TS,
     /// dernier PTS de l'index − premier + une durée d'image (de la fréquence d'images, sinon
     /// l'écart moyen) ; ES brut, `frames / frame_rate`.
     ///
@@ -326,11 +364,22 @@ impl SyntaxAccess {
     pub fn stats(&self) -> Result<SeqStats, SyntaxError> {
         let src = self.source.au();
         let frames = src.len();
-        let mut bytes = 0u64;
-        for i in 0..frames {
-            bytes += self.entry_size(i)?;
-        }
-        let rate = self.frame_rate(frames)?;
+        let (bytes, rate) = {
+            let mut c = self
+                .stats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Seules les entrées publiées depuis l'appel précédent sont lues.
+            for i in c.counted..frames {
+                c.bytes += self.entry_size(i)?;
+                c.counted = i + 1;
+                self.sized.fetch_add(1, Ordering::Relaxed);
+            }
+            if c.rate.is_none() {
+                c.rate = self.frame_rate(frames)?;
+            }
+            (c.bytes, c.rate)
+        };
         let hz = u128::from(PTS_HZ);
         let tick = |n: u32| {
             rate.and_then(|r| {
