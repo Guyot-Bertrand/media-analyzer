@@ -60,14 +60,16 @@ Tests : aucun test ne supposait `WithIndex` par défaut sans le demander. Ceux q
 
 Le ledger de la Tâche 11 demandait le coût du découpage d'un ES brut en morceaux de 512 octets (`PUSH_BLOCK`). `index_bench` ne lit que des TS : la mesure passe par `syntax_bench --mode es-index --syntax index|full` (nouvel exemple de `ma-open`, `EsFile::start_with_syntax`) et, pour la référence, par un exemple jumeau compilé dans le worktree de c988648 (`EsFile::start` ; source gardée dans `target/bench/m4/es_index_base.rs`, non versionnée). Même protocole qu'au §1.1. ES extraits par `ffmpeg -c copy` : `uhd_big.hevc` (3 957 942 298 octets, 62 000 images) et `mpts_long_p1.h264` (vidéo du programme 1 de `mpts_long`, 90 672 562 octets, 90 000 images).
 
+Durées en ms ; médiane en gras. L'ES H.264 est donné au dixième : ses surcoûts sont calculés sur ces médianes.
+
 | ES | Config. | `index_ms` (exécutions 1 à 5) | Médiane | max/min | Surcoût |
 |---|---|---|---|---|---|
 | `uhd_big.hevc` | base | 2 476 ; 2 216 ; 2 385 ; 2 350 ; 2 398 | **2 385** | 1,117 | — |
 | `uhd_big.hevc` | index | 2 517 ; 2 554 ; 2 538 ; 2 579 ; 2 435 | **2 538** | 1,059 | +6,4 % |
 | `uhd_big.hevc` | full | 2 735 ; 2 648 ; 2 677 ; 2 680 ; 2 535 | **2 677** | 1,079 | +12,2 % |
-| `mpts_long_p1.h264` | base | 103 ; 102 ; 107 ; 101 ; 107 | **103** | 1,065 | — |
-| `mpts_long_p1.h264` | index | 119 ; 115 ; 118 ; 115 ; 126 | **118** | 1,094 | +15,0 % |
-| `mpts_long_p1.h264` | full | 196 ; 219 ; 220 ; 211 ; 196 | **211** | 1,123 | +105,0 % |
+| `mpts_long_p1.h264` | base | 102,7 ; 101,6 ; 106,9 ; 100,5 ; 107,0 | **102,7** | 1,065 | — |
+| `mpts_long_p1.h264` | index | 118,7 ; 115,3 ; 118,1 ; 114,8 ; 125,6 | **118,1** | 1,094 | +15,0 % |
+| `mpts_long_p1.h264` | full | 196,0 ; 218,9 ; 220,1 ; 210,5 ; 196,4 | **210,5** | 1,123 | +105,0 % |
 
 - L'ES HEVC suit le TS (+6,4 % et +12,2 %, contre +7,8 % et +12,0 %) : les `push` de 512 octets ne coûtent pas plus que les 184 octets d'un paquet TS.
 - L'ES H.264 est court (100 ms) : 15 ms et 108 ms de plus pour 90 000 images, soit 0,17 et 1,2 µs par image. En relatif, le contrôle complet double l'indexation, car l'indexation de référence d'un ES H.264 à faible débit (2,5 Mo/s) ne fait presque rien d'autre que chercher les codes de début. C'est le même coût par image que celui que le TS `mpts_long` masque derrière l'écrivain (§1.2). La décision du §1.3 vaut aussi pour les ES bruts (`EsReader::default()`).
@@ -90,7 +92,7 @@ MA_WORK_DIR=target/work target/release/examples/syntax_bench --mode check --file
 | `uhd_big` | 4 293 ; 4 319 ; 4 100 | **4 141 ; 4 045 ; 4 112** | 0 | 0,13 ; 0,07 ; 0,11 | 0,35 ; 0,12 ; 0,22 | 24 à 26 % |
 | `mpts_long` | 4 795 ; 4 486 ; 4 480 | **3 372 ; 3 233 ; 3 104** | 0 | 0,09 ; 0,13 ; 0,11 | 0,14 ; 0,19 ; 0,22 | 30 à 33 % |
 
-- **Durée** : le contrôle relit les entrées de l'index et les repasse dans un découpeur en `Full`. Sur `uhd_big`, il dure autant qu'une indexation complète en `Full` (3,9 s, §1.2) ; sur `mpts_long`, moins (3,1 à 3,4 s contre 4,3 s), car il n'écrit que ses messages et n'attend pas l'écrivain. L'indexation passe par le registre, qui attend la fin par sondage (`progress`) ; elle n'est pas comparable à la milliseconde près avec le §1.
+- **Durée** : le contrôle relit les entrées de l'index et les repasse dans un découpeur en `Full`. Sur `uhd_big`, il dure à peu près autant qu'une indexation complète en `Full` (3,9 s, §1.2) ; sur `mpts_long`, moins (3,1 à 3,4 s contre 4,3 s), car il n'écrit que ses messages et n'attend pas l'écrivain. L'indexation passe par le registre, qui attend la fin par sondage (`progress`) ; elle n'est pas comparable à la milliseconde près avec le §1.
 - **Annulation < 500 ms** : vérifié avec une marge de plus de 1 000 fois (0,13 ms au plus pour l'état lisible, 0,35 ms pour l'arrêt du fil). Le fil consulte l'annulation à chaque entrée.
 - **Mémoire** : 19,1 à 19,5 Mio (`uhd_big`), 65,6 à 67,6 Mio (`mpts_long`) de VmHWM sur toute l'exécution (indexation et deux contrôles).
 
@@ -200,7 +202,7 @@ Mesures de `index_bench` (§1), 5 exécutions par configuration.
 cargo xtask fuzz --target <cible> --time 600        # une commande par cible (F17)
 ```
 
-Les six commandes ont tourné en parallèle (une cible par fil ; libFuzzer n'en prend qu'un), après les séries mesurées, corpus de travail persistant (`fuzz/corpus/<cible>`, amorces tirées du corpus, Tâche 16). Les cibles `syn_*` comparent les modes rapide et détaillé (mêmes valeurs, mêmes fautes, invariants de l'arbre) ; les cibles `es_*` poussent l'entrée dans le découpeur d'AU en blocs dont la taille (1 à 251 octets) est choisie par le 1er octet, pour que les frontières de bloc tombent partout.
+Le critère de SYN.ROBUST.01 cite aussi le TS : la campagne de 10 min des parseurs TS (`ts_scan`, `ts_index`, 601 s chacune, sans panique) est consignée en M2a (`07-mesures-m2a.md` §5) ; M4 n'a pas touché ces parseurs, dont le fuzzing court (20 s) passe à chaque `cargo xtask ci` (§9). Les six commandes ont tourné en parallèle (une cible par fil ; libFuzzer n'en prend qu'un), après les séries mesurées, corpus de travail persistant (`fuzz/corpus/<cible>`, amorces tirées du corpus, Tâche 16). Les cibles `syn_*` comparent les modes rapide et détaillé (mêmes valeurs, mêmes fautes, invariants de l'arbre) ; les cibles `es_*` poussent l'entrée dans le découpeur d'AU en blocs dont la taille (1 à 251 octets) est choisie par le 1er octet, pour que les frontières de bloc tombent partout.
 
 | Cible | Durée | Amorces | Exécutions | exec/s | `cov` | Résultat |
 |---|---|---|---|---|---|---|
@@ -237,7 +239,7 @@ Arbitrages du contrôleur pendant l'exécution du plan (ledger `.superpowers/sdd
 
 - **Dépendances des jeux vérifiées à l'activation**, pas à la réception (H.264 §7.4.1.2.1, H.265 §7.4.2.4.2) : un PPS avant son SPS est conforme. `VPSSPSPPS_A_MainConcept_1` a été réintégré au corpus (test des fautes). Les clauses des règles `*-missing` sont ces deux paragraphes ; les tables de règles du plan sont périmées sur ce point, la documentation suit le code.
 - **Redéfinition** (`*-sps-redefined`, `*-vps-redefined`) jugée pour le jeu **activé** seulement.
-- **ASO** : la catégorie est gardée sur `FM1_BT_B` (ordre décroissant de `first_mb_in_slice` dans l'image, croissant dans chaque groupe de tranches). La définition d'ASO (H.264 §3) porte sur l'adresse du 1er macrobloc d'une tranche inférieure à celle d'une tranche précédente de la même image : ce flux en relève. Aucun flux de la suite n'a d'ASO sans FMO.
+- **ASO** : la catégorie est gardée sur `FM1_BT_B` (ordre décroissant de `first_mb_in_slice` dans l'image, croissant dans chaque groupe de tranches). Raisonnement : l'ASO s'entend d'un ordre de décodage où le 1er macrobloc d'une tranche a une adresse inférieure à celui d'une tranche précédente de la même image, ce que fait ce flux. **Clause non vérifiée** sur le texte de la norme (définition en H.264 §3, ou contrainte sur `first_mb_in_slice` en §7.4.3 et en annexe A pour les profils sans ASO) : à vérifier, et la catégorie à requalifier si le texte dit autrement. Aucun flux de la suite n'a d'ASO sans FMO.
 - **`uhd_big` en CTB de 32** (§4.5) : DATA.SEQ.01 est testé sur la valeur réelle ; 62 000 images, comparé à `ffprobe`.
 - **Correctif du PTS d'index** (hors plan, demandé par le porteur) et ses 4 exceptions de garde sur `tr_pcr` (§4.2).
 - **Écarts du contrôle à la demande** face à l'indexation (F7, §2.3).
