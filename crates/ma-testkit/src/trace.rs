@@ -111,26 +111,43 @@ fn parse_field(text: &str) -> Option<TraceField> {
 /// analysée.
 ///
 /// # Panics
-/// Si `ffmpeg` est absent ou ne peut pas être lancé.
+/// Si `ffmpeg` est absent, ne peut pas être lancé ou se termine en échec (code de sortie non
+/// nul, signal) : le message cite la fin de sa sortie d'erreur.
 #[must_use]
 pub fn trace_headers(path: &Path) -> Vec<TraceUnit> {
-    let out = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "debug", "-i"])
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-c",
-            "copy",
-            "-bsf:v",
-            "trace_headers",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()
-        .expect("ffmpeg introuvable");
-    parse_trace(&String::from_utf8_lossy(&out.stderr))
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-v", "debug", "-i"]).arg(path).args([
+        "-map",
+        "0:v:0",
+        "-c",
+        "copy",
+        "-bsf:v",
+        "trace_headers",
+        "-f",
+        "null",
+        "-",
+    ]);
+    run_trace(cmd)
+}
+
+/// Lignes de la sortie d'erreur citées quand `ffmpeg` échoue.
+const STDERR_TAIL: usize = 20;
+
+/// Lance `cmd` et analyse sa sortie d'erreur. Un `ffmpeg` en échec (tué, flux refusé) donnerait
+/// une trace tronquée, lue ensuite comme un écart de champ : il fait échouer le test, avec la fin
+/// de sa sortie d'erreur.
+fn run_trace(mut cmd: Command) -> Vec<TraceUnit> {
+    let out = cmd.output().expect("ffmpeg introuvable");
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        let lines: Vec<&str> = err.lines().collect();
+        let tail = lines[lines.len().saturating_sub(STDERR_TAIL)..].join("\n");
+        panic!(
+            "{cmd:?} en échec ({}) : trace inutilisable ; fin de la sortie d'erreur :\n{tail}",
+            out.status
+        );
+    }
+    parse_trace(&err)
 }
 
 /// Unités d'un flux Annex B (`true`) ou MPEG-2 (`false`) : (offset du 1er octet après
@@ -359,6 +376,34 @@ size=       0kB time=-00:00:00.08 bitrate=  -0.0kbits/s speed=N/A    [trace_head
 [trace_headers @ 0x55efc07d2fc0] 8           primary_pic_type                                          111 = 7
 [trace_headers @ 0x55efc07d2fc0] 5           delta                                                 0010 = -3
 ";
+
+    /// Commande qui écrit une trace sur la sortie d'erreur puis échoue (code 3).
+    fn failing() -> Command {
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            "echo '[trace_headers @ 0x1] Sequence Parameter Set' >&2; echo 'Conversion failed!' >&2; exit 3",
+        ]);
+        c
+    }
+
+    #[test]
+    #[should_panic(expected = "Conversion failed!")]
+    fn failed_ffmpeg_is_reported_with_its_stderr_tail() {
+        // Revue finale de M4, mineur 2 : une trace tronquée par un `ffmpeg` en échec ne doit
+        // pas se lire comme un écart de champ.
+        let _ = run_trace(failing());
+    }
+
+    #[test]
+    fn successful_command_is_parsed() {
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            "echo '[trace_headers @ 0x1] Sequence Parameter Set' >&2",
+        ]);
+        assert_eq!(run_trace(c).len(), 1);
+    }
 
     #[test]
     fn parse_trace_reads_units_and_fields() {
