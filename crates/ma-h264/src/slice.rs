@@ -13,7 +13,36 @@
 
 use crate::{Context, PocParams, Pps, SliceHeader, Sps, Stage, Unit, labels, rules, sat8};
 use ma_bits::rules::NOT_INTERPRETABLE;
-use ma_bits::{BitError, Recorder, Syntax, sat32};
+use ma_bits::{BitError, Fast, Recorder, Syntax, sat32};
+
+/// Début d'une tranche lu sans jeu de paramètres ([`slice_start`]) ; un élément illisible
+/// (unité coupée, Exp-Golomb trop long) vaut `None`, et ceux qui le suivent aussi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SliceStart {
+    pub first_mb: Option<u32>,
+    pub slice_type: Option<u32>,
+}
+
+/// `first_mb_in_slice` et `slice_type` d'une tranche (RBSP, en-tête de NAL compris), sans
+/// contexte : règle du découpeur (1re tranche d'une image, §7.4.1.2.4) et type d'image d'une
+/// tranche coupée avant `pic_parameter_set_id`, que [`Context::parse`] ne range pas en
+/// `Unit::Slice`. Même code de lecture que l'en-tête ([`start`]).
+#[must_use]
+pub fn slice_start(rbsp: &[u8]) -> SliceStart {
+    let mut out = SliceStart::default();
+    let mut fast = Fast;
+    let mut s = Syntax::partial(rbsp.get(1..).unwrap_or_default(), &mut fast);
+    let _ = start(&mut s, &mut out);
+    out
+}
+
+/// `first_mb_in_slice` puis `slice_type` (§7.3.3), rangés dans `out` à mesure qu'ils sont lus :
+/// seul code de lecture de ces deux éléments.
+fn start<R: Recorder>(s: &mut Syntax<'_, '_, R>, out: &mut SliceStart) -> Result<(), BitError> {
+    out.first_mb = Some(s.ue("first_mb_in_slice")?);
+    out.slice_type = Some(s.ue("slice_type")?);
+    Ok(())
+}
 
 /// Noms des éléments par liste de référence (L0, L1).
 struct ListNames {
@@ -100,8 +129,11 @@ fn header<R: Recorder>(
     started: &mut bool,
 ) -> Result<bool, BitError> {
     let first_mb_bit = s.bits.bit_pos();
-    h.first_mb = s.ue("first_mb_in_slice")?;
-    let slice_type = s.ue("slice_type")?;
+    let mut st = SliceStart::default();
+    start(s, &mut st)?;
+    // Lus tous deux quand `start` réussit.
+    h.first_mb = st.first_mb.unwrap_or_default();
+    let slice_type = st.slice_type.unwrap_or_default();
     if slice_type > 9 {
         return s.stop(&rules::SLICE_TYPE, i64::from(slice_type));
     }

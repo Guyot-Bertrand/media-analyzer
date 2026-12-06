@@ -1,7 +1,7 @@
 //! En-têtes de tranche fabriqués : champs, étapes de lecture (F3), règles, lecture bornée.
 
 use super::*;
-use crate::{SliceHeader, Stage, picture_type};
+use crate::{SliceHeader, SliceStart, Stage, picture_type, slice_start};
 use ma_bits::rules::NOT_INTERPRETABLE;
 use ma_core::PictureType;
 
@@ -342,6 +342,44 @@ fn picture_types_follow_table_7_6() {
     }
     assert_eq!(picture_type(10), None);
     assert_eq!(picture_type(255), None);
+}
+
+#[test]
+fn slice_start_reads_without_parameter_sets() {
+    // Règle du découpeur et tranche coupée avant `pic_parameter_set_id` (revue finale de M4 :
+    // lus auparavant dans `ma-es` avec un `BitReader` nu).
+    let start = |first_mb: Option<u32>, slice_type: Option<u32>| SliceStart {
+        first_mb,
+        slice_type,
+    };
+    // ue(0) ue(7) : « 1 », « 0001000 ».
+    assert_eq!(slice_start(&[0x65, 0x88]), start(Some(0), Some(7)));
+    // ue(3) = « 00100 », puis ue(1) = « 010 ».
+    assert_eq!(slice_start(&[0x41, 0x22]), start(Some(3), Some(1)));
+    // `slice_type` coupé : `first_mb_in_slice` seul.
+    assert_eq!(slice_start(&[0x41, 0x80]), start(Some(0), None));
+    assert_eq!(slice_start(&[0x41, 0x00]), start(None, None));
+    assert_eq!(slice_start(&[0x41]), start(None, None));
+    assert_eq!(slice_start(&[]), start(None, None));
+    // Les mêmes valeurs que l'en-tête lu en entier.
+    let b = SliceB {
+        first_mb: 5,
+        ..slice(1)
+    };
+    let nal = slice_bytes(&high(), &cavlc(), &fit(b, &cavlc()));
+    let (h, _) = read_clean(
+        &high(),
+        &cavlc(),
+        &SliceB {
+            first_mb: 5,
+            ..slice(1)
+        },
+    );
+    let r = rbsp(&nal);
+    assert_eq!(
+        slice_start(&r.data),
+        start(Some(h.first_mb), Some(u32::from(h.slice_type)))
+    );
 }
 
 #[ma_trace::covers("SYN.TREE.02")]
