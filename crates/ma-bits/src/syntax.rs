@@ -231,7 +231,9 @@ impl Default for TreeRecorder {
 }
 
 impl TreeRecorder {
-    /// Arbre d'au plus `limit` nœuds, plus la feuille opaque de la borne.
+    /// Arbre d'au plus `limit` nœuds, plus les feuilles opaques de la borne : une, et une de
+    /// plus par groupe noté encore ouvert quand la borne est atteinte (au plus `limit` + 1 +
+    /// cette profondeur ; avec `limit` nul, aucun groupe n'est noté : une seule feuille).
     #[must_use]
     pub fn with_limit(limit: usize) -> Self {
         Self {
