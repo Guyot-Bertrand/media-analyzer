@@ -1068,7 +1068,8 @@ pub struct IndexOptions {
     pub publish_every: Duration,
     /// Lecture de la syntaxe vidéo. Défaut : `SyntaxLevel::Full` (fautes rendues en messages
     /// de famille `Syntax`) ; `IndexOnly` n'en rend aucune. Les jeux de paramètres sont écrits
-    /// en base dans les deux cas.
+    /// en base dans les deux cas. Ce défaut de bas niveau n'est pas celui du registre de
+    /// `ma-open`, qui indexe en `IndexOnly` (voir `SyntaxLevel`).
     pub syntax: SyntaxLevel,
 }
 

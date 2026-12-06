@@ -917,7 +917,9 @@ impl EsFile {
     /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
     /// [`EsFile::abandon`].
     ///
-    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` (voir [`EsFile::start_with_syntax`]).
+    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` : défaut de bas niveau, distinct de celui du
+    /// registre ([`crate::DEFAULT_SYNTAX_LAUNCH`] : `IndexOnly`, contrôle à la demande ; voir
+    /// `SyntaxLevel`). Le niveau se choisit par [`EsFile::start_with_syntax`].
     #[must_use]
     pub fn start(file: FileSource, codec: Codec, store: Arc<Store>) -> EsFile {
         Self::start_with_syntax(file, codec, store, SyntaxLevel::Full)

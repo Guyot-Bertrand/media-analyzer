@@ -149,6 +149,10 @@ impl TsFile {
     ///
     /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
     /// [`TsFile::abandon`].
+    ///
+    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` : défaut de bas niveau, distinct de celui du
+    /// registre de `ma-open` (`IndexOnly`, contrôle à la demande ; voir `SyntaxLevel`). Le niveau
+    /// se choisit par [`TsFile::start_with_syntax`].
     #[must_use]
     pub fn start(file: FileSource, format: PacketFormat, start: u64, store: Arc<Store>) -> TsFile {
         Self::start_observed(file, format, start, store, Vec::new())
