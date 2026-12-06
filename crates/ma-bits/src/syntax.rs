@@ -195,12 +195,21 @@ pub const CAPPED_LEAF: &str = "not_detailed_data";
 /// couvrent toujours les bits lus, et la lecture (valeurs, fautes, fin) est inchangée. Les
 /// groupes ouverts après la borne ne sont pas notés ; une faute posée ensuite marque la
 /// feuille opaque (la première garde sa règle).
+///
+/// La feuille appartient au groupe noté le plus intérieur ouvert quand elle est créée. Quand
+/// ce groupe se ferme, elle se ferme avec lui, et le champ lu ensuite ouvre une nouvelle
+/// feuille opaque dans le groupe englobant (ou hors de tout groupe) : tout nœud reste contenu
+/// dans son parent. L'arbre compte donc au plus `limit` nœuds plus une feuille, plus une par
+/// groupe noté ouvert à la borne (sa profondeur, au plus `limit`).
 #[derive(Debug)]
 pub struct TreeRecorder {
     pub nodes: Vec<SyntaxNode>,
     limit: usize,
-    /// Indice de la feuille opaque, une fois la borne atteinte.
+    /// Indice de la dernière feuille opaque, une fois la borne atteinte.
     capped: Option<usize>,
+    /// La dernière feuille opaque est fermée (son groupe s'est fermé) : le prochain nœud en
+    /// ouvre une nouvelle.
+    leaf_closed: bool,
     /// Groupes ouverts ; `None` pour un groupe ouvert au-delà de la borne.
     open: Vec<Option<usize>>,
     /// Indices du prochain nœud.
@@ -229,6 +238,7 @@ impl TreeRecorder {
             nodes: Vec::new(),
             limit,
             capped: None,
+            leaf_closed: false,
             open: Vec::new(),
             idx: Idx::default(),
             last: None,
@@ -252,7 +262,9 @@ impl TreeRecorder {
     ) -> Option<usize> {
         let i = self.nodes.len();
         let idx = std::mem::take(&mut self.idx);
-        if let Some(c) = self.capped {
+        if let Some(c) = self.capped
+            && !self.leaf_closed
+        {
             self.cover(c, bit, bit_len, value.is_some());
             return None;
         }
@@ -269,6 +281,7 @@ impl TreeRecorder {
                 children: idx32(i + 1)..idx32(i + 1),
             });
             self.capped = Some(i);
+            self.leaf_closed = false;
             self.last = Some(i);
             self.cover(i, bit, bit_len, value.is_some());
             return None;
@@ -315,6 +328,9 @@ impl Recorder for TreeRecorder {
                 n.error = error;
             }
             n.children.end = end;
+            // Groupe noté : ouvert avant la borne, il porte la feuille opaque, qui se ferme
+            // avec lui.
+            self.leaf_closed = self.capped.is_some();
         }
     }
 
@@ -1154,6 +1170,99 @@ mod tests {
         let _ = read(&mut full);
         assert!(!full.is_capped());
         assert_eq!(full.nodes.len(), 6);
+    }
+
+    /// Chaque nœud est contenu dans chaque nœud dont le sous-arbre (`children`) le contient.
+    fn assert_contained(t: &TreeRecorder) {
+        for (i, p) in t.nodes.iter().enumerate() {
+            let r = p.children.start as usize..p.children.end as usize;
+            assert!(
+                r.start == i + 1 && r.end <= t.nodes.len(),
+                "{} : {r:?}",
+                p.name
+            );
+            for c in &t.nodes[r] {
+                assert!(
+                    c.bit_offset >= p.bit_offset
+                        && c.bit_offset + c.bit_len <= p.bit_offset + p.bit_len,
+                    "{} [{}, +{}] hors de {} [{}, +{}]",
+                    c.name,
+                    c.bit_offset,
+                    c.bit_len,
+                    p.name,
+                    p.bit_offset,
+                    p.bit_len
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn capped_leaf_stays_inside_the_group_that_holds_it() {
+        // Revue finale de M4 : la borne atteinte dans un groupe intérieur, la feuille opaque
+        // s'étendait aux champs lus ensuite dans le groupe extérieur, au-delà de la fin du
+        // groupe intérieur.
+        fn read<R: Recorder>(rec: &mut R) -> (Faults, Result<(), BitError>) {
+            let mut s = Syntax::new(&[0xA5, 0x0F, 0xF0, 0x3C], rec);
+            let r = s.group("u", |s| {
+                s.u("a", 4)?;
+                s.group("g", |s| {
+                    s.u("b", 4)?;
+                    s.u("c", 4)?;
+                    s.fault(&R, 1);
+                    s.group("h", |s| s.u("d", 4))?;
+                    Ok(())
+                })?;
+                s.u("e", 8)?;
+                s.fault(&R, 2);
+                s.group("k", |s| s.u("f", 4))?;
+                Ok(())
+            });
+            // Hors de tout groupe, après le groupe qui portait la borne.
+            let r = r.and_then(|()| s.u("z", 4).map(drop));
+            (s.faults, r)
+        }
+        // Borne de 4 nœuds : `u`, `a`, `g`, `b` ; `c` ouvre la feuille dans `g`.
+        let mut t = TreeRecorder::with_limit(4);
+        let (faults, r) = read(&mut t);
+        assert_eq!((faults.clone(), r), read(&mut Fast), "lecture inchangée");
+        assert!(t.is_capped());
+        assert_contained(&t);
+        let spans: Vec<_> = t
+            .nodes
+            .iter()
+            .map(|n| (n.name, n.bit_offset, n.bit_len))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("u", 0, 28),
+                ("a", 0, 4),
+                ("g", 4, 12),
+                ("b", 4, 4),
+                (CAPPED_LEAF, 8, 8),
+                (CAPPED_LEAF, 16, 12),
+                (CAPPED_LEAF, 28, 4),
+            ],
+            "une feuille par groupe noté qui se ferme : c et d ; e et f ; z"
+        );
+        assert_eq!(t.nodes[0].children, 1..6);
+        assert_eq!(t.nodes[2].children, 3..5);
+        // Chaque feuille garde la 1re faute qui y tombe.
+        assert_eq!(t.nodes[4].error, Some(&R));
+        assert_eq!(t.nodes[5].error, Some(&R));
+        assert_eq!(
+            faults.as_slice().iter().map(|f| f.bit).collect::<Vec<_>>(),
+            [8, 16]
+        );
+        // Les feuilles couvrent toujours les bits lus.
+        let leaves: u64 = t
+            .nodes
+            .iter()
+            .filter(|n| n.value.is_some())
+            .map(|n| n.bit_len)
+            .sum();
+        assert_eq!(leaves, 32);
     }
 
     #[test]

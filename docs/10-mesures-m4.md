@@ -232,7 +232,7 @@ Celles qui touchent l'utilisateur :
 - **MPEG-1** : sans `sequence_extension`, les en-têtes communs sont lus et le profil vaut « MPEG-1 » ; rien de plus.
 - **Vue hexadécimale d'un TS** : `FrameSyntax::au` donne les octets d'ES de l'entrée (désencapsulés des paquets et des PES), pas les paquets TS ; la position de chaque octet dans les paquets est reportée en M10.
 - **Unités non détaillées** : au-delà de 8 192 unités dans une entrée (`MAX_DETAILED_UNITS`), les suivantes ne sont pas détaillées (`AuSyntax::omitted`) ; l'interface devra le montrer.
-- **Arbres bornés** : au plus 65 536 nœuds par unité (`MAX_UNIT_NODES`) et 524 288 pour les unités d'une image (`MAX_DETAILED_NODES`) ; au-delà, la suite de l'unité est une feuille opaque `not_detailed_data` (`UnitTree::capped`), la lecture (valeurs, fautes, fin) étant inchangée. Un VPS hostile de 1 Mio donnait 8,4 millions de nœuds (environ 1 Go) avant cette borne (revue finale).
+- **Arbres bornés** : au plus 65 536 nœuds par unité (`MAX_UNIT_NODES`) et 524 288 pour les unités d'une image (`MAX_DETAILED_NODES`) ; au-delà, la suite de l'unité est faite de feuilles opaques `not_detailed_data` (`UnitTree::capped`), une par groupe noté qu'elle traverse et contenue dans ce groupe (branche `fix/m4-mineurs` : une feuille unique pouvait déborder de son groupe), la lecture (valeurs, fautes, fin) étant inchangée. Un VPS hostile de 1 Mio donnait 8,4 millions de nœuds (environ 1 Go) avant cette borne (revue finale).
 - **Un nœud ne porte qu'une règle** : deux fautes au même bit (MPEG-2 `aspect_ratio_information`) n'en montrent qu'une dans l'arbre ; le rapport a les deux.
 
 ## 8. Décisions prises pendant l'exécution
