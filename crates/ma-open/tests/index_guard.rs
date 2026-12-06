@@ -1,7 +1,8 @@
 //! Garde « index identique à c988648 » (M4, Tâche 9) : l'index de chaque piste vidéo de chaque
 //! fichier du corpus (entrées `FrameEntry` et détail `AuInfo` ou `EsAuInfo`) doit rester celui
 //! que produisait le code de `main` à c988648, avant que le découpeur ne passe sur `ma-h264`,
-//! `ma-h265` et `ma-mpeg2v`.
+//! `ma-h265` et `ma-mpeg2v`, aux deux niveaux de syntaxe de l'indexation (`IndexOnly`, le défaut
+//! livré avec le lancement à la demande, et `Full`).
 //!
 //! `fixtures/index_c988648.tsv` donne, par fichier et par piste vidéo, le nombre d'entrées et
 //! une empreinte FNV-1a 64 bits par tranche de 64 entrées (champs encodés un à un). Il est
@@ -21,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use ma_core::{Codec, FrameEntry, VecSink};
+use ma_es::SyntaxLevel;
 use ma_io::FileSource;
 use ma_open::{ES_TRACK, EsAuInfo, EsFile};
 use ma_store::{Store, StoreOptions, Workspace};
@@ -154,8 +156,9 @@ fn es_codec(e: &CorpusEntry) -> Codec {
     }
 }
 
-fn index_es(e: &CorpusEntry, path: &Path) -> FileIndex {
-    let mut f = EsFile::start(FileSource::open(path).unwrap(), es_codec(e), store());
+fn index_es(e: &CorpusEntry, path: &Path, level: SyntaxLevel) -> FileIndex {
+    let mut f =
+        EsFile::start_with_syntax(FileSource::open(path).unwrap(), es_codec(e), store(), level);
     f.join().unwrap();
     let idx = f.index();
     let t = track(idx.published(), |i, h| {
@@ -165,13 +168,16 @@ fn index_es(e: &CorpusEntry, path: &Path) -> FileIndex {
     BTreeMap::from([(u32::from(ES_TRACK), t)])
 }
 
-fn index_ts(path: &Path) -> FileIndex {
+fn index_ts(path: &Path, level: SyntaxLevel) -> FileIndex {
     let (src, format, start) = ma_ts::probe(path).unwrap();
     let idx = TsIndex::new(format, ma_io::ReadAt::len(&src), store());
     let mut sink = VecSink::default();
     let cancel = AtomicBool::new(false);
     // Réglages par défaut (publication toutes les 100 ms) : l'index ne dépend pas du minutage.
-    let opts = IndexOptions::default();
+    let opts = IndexOptions {
+        syntax: level,
+        ..IndexOptions::default()
+    };
     ma_ts::index(&src, start, &idx, &opts, &mut sink, &cancel).unwrap();
     let mut out = BTreeMap::new();
     for (pid, _) in idx.videos() {
@@ -185,11 +191,11 @@ fn index_ts(path: &Path) -> FileIndex {
     out
 }
 
-fn index_file(e: &CorpusEntry, path: &Path) -> FileIndex {
+fn index_file(e: &CorpusEntry, path: &Path, level: SyntaxLevel) -> FileIndex {
     if e.has("raw_es") {
-        index_es(e, path)
+        index_es(e, path, level)
     } else {
-        index_ts(path)
+        index_ts(path, level)
     }
 }
 
@@ -211,7 +217,7 @@ fn path_of(e: &CorpusEntry) -> Option<PathBuf> {
 
 /// Index de tous les fichiers présents, en parallèle (un fil par fichier, au plus le nombre de
 /// cœurs à la fois).
-fn index_corpus(entries: &[&CorpusEntry]) -> BTreeMap<String, FileIndex> {
+fn index_corpus(entries: &[&CorpusEntry], level: SyntaxLevel) -> BTreeMap<String, FileIndex> {
     let jobs: Vec<(&CorpusEntry, PathBuf)> = entries
         .iter()
         .filter_map(|e| path_of(e).map(|p| (*e, p)))
@@ -222,7 +228,7 @@ fn index_corpus(entries: &[&CorpusEntry]) -> BTreeMap<String, FileIndex> {
         std::thread::scope(|s| {
             let handles: Vec<_> = batch
                 .iter()
-                .map(|(e, p)| (e.name.clone(), s.spawn(|| index_file(e, p))))
+                .map(|(e, p)| (e.name.clone(), s.spawn(move || index_file(e, p, level))))
                 .collect();
             for (name, h) in handles {
                 out.insert(name, h.join().unwrap());
@@ -325,7 +331,7 @@ fn diff_reports_every_differing_slice() {
 #[ignore = "produit la fixture : à lancer sur le code de c988648"]
 fn regen_index_fixture() {
     let entries: Vec<&CorpusEntry> = ma_testkit::all().iter().collect();
-    let all = index_corpus(&entries);
+    let all = index_corpus(&entries, SyntaxLevel::Full);
     std::fs::create_dir_all(fixture_path().parent().unwrap()).unwrap();
     std::fs::write(fixture_path(), render(&all)).unwrap();
 }
@@ -347,24 +353,28 @@ fn index_is_identical_to_c988648() {
         .iter()
         .filter(|e| old.contains_key(&e.name))
         .collect();
-    let new = index_corpus(&entries);
-    let mut used = vec![false; EXCEPTIONS.len()];
     let mut failures = Vec::new();
-    for (name, n) in &new {
-        for (at, what) in diff(&old[name], n) {
-            match EXCEPTIONS
-                .iter()
-                .position(|(f, first, _)| f == name && *first == at)
-            {
-                Some(k) => used[k] = true,
-                None => failures.push(format!("{name} : {what}")),
+    // Les deux niveaux de syntaxe de l'indexation : `IndexOnly` (lancement à la demande, le
+    // défaut livré) et `Full` (contrôle avec l'indexation) donnent le même index.
+    for level in [SyntaxLevel::IndexOnly, SyntaxLevel::Full] {
+        let new = index_corpus(&entries, level);
+        let mut used = vec![false; EXCEPTIONS.len()];
+        for (name, n) in &new {
+            for (at, what) in diff(&old[name], n) {
+                match EXCEPTIONS
+                    .iter()
+                    .position(|(f, first, _)| f == name && *first == at)
+                {
+                    Some(k) => used[k] = true,
+                    None => failures.push(format!("{level:?} {name} : {what}")),
+                }
             }
         }
-    }
-    for ((f, at, why), used) in EXCEPTIONS.iter().zip(&used) {
-        // Une exception sur un fichier `big` absent n'a pas pu servir : elle n'est pas jugée.
-        if !used && new.contains_key(*f) {
-            failures.push(format!("exception inutile : {f} @{at} ({why})"));
+        for ((f, at, why), used) in EXCEPTIONS.iter().zip(&used) {
+            // Une exception sur un fichier `big` absent n'a pas pu servir : elle n'est pas jugée.
+            if !used && new.contains_key(*f) {
+                failures.push(format!("{level:?} exception inutile : {f} @{at} ({why})"));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
