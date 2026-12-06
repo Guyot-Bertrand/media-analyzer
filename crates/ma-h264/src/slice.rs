@@ -13,7 +13,7 @@
 
 use crate::{Context, PocParams, Pps, SliceHeader, Sps, Stage, Unit, labels, rules, sat8};
 use ma_bits::rules::NOT_INTERPRETABLE;
-use ma_bits::{BitError, Recorder, Syntax};
+use ma_bits::{BitError, Recorder, Syntax, sat32};
 
 /// Noms des éléments par liste de référence (L0, L1).
 struct ListNames {
@@ -132,10 +132,6 @@ fn header<R: Recorder>(
     rest(s, sps, pps, nal_type, ref_idc, h)?;
     h.stage = Stage::Full;
     Ok(pps.cabac)
-}
-
-fn sat32(v: u64) -> u32 {
-    u32::try_from(v).unwrap_or(u32::MAX)
 }
 
 /// Étape `Picture` : de `colour_plane_id` aux champs de POC compris.

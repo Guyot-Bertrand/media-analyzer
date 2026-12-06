@@ -46,20 +46,7 @@ use ma_core::{MsgDef, Timecode};
 pub use grid::slice_grid;
 pub use info::seq_info;
 
-/// Conversion bornée à `u8::MAX` (valeurs lues sur au plus 8 bits).
-fn sat8<T: TryInto<u8>>(v: T) -> u8 {
-    v.try_into().unwrap_or(u8::MAX)
-}
-
-/// Conversion bornée à `u16::MAX`.
-fn sat16<T: TryInto<u16>>(v: T) -> u16 {
-    v.try_into().unwrap_or(u16::MAX)
-}
-
-/// Conversion bornée à `u32::MAX`.
-fn sat32<T: TryInto<u32>>(v: T) -> u32 {
-    v.try_into().unwrap_or(u32::MAX)
-}
+use ma_bits::{sat8, sat16, sat32};
 
 /// Sous-famille des messages de syntaxe MPEG-2 (D5).
 pub const SUB_FAMILY: &str = "mpeg2";

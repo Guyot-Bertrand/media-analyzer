@@ -1,11 +1,9 @@
 //! Interprétations des valeurs lues : noms normatifs (`Interp::Name`) et messages communs.
 
-use ma_bits::rules::{LEVEL, RATIO, RESERVED, UNSPECIFIED};
-use ma_core::{Interp, Label, MsgDef};
-
-fn msg(def: MsgDef, args: [i64; 2]) -> Interp {
-    Interp::Msg(Label { id: def.id, args })
-}
+use ma_bits::labels::msg;
+pub use ma_bits::labels::{chroma_format, sar_of};
+use ma_bits::rules::{LEVEL, RESERVED, UNSPECIFIED};
+use ma_core::Interp;
 
 /// `nal_unit_type` (table 7-1) : nom de la table, `syn-reserved` pour les types réservés,
 /// `syn-unspecified` pour 48 à 63.
@@ -107,52 +105,10 @@ pub fn level(level_idc: u8) -> Interp {
     )
 }
 
-/// `chroma_format_idc` (table 6-1) ; `None` au-delà de 3.
-#[must_use]
-pub fn chroma_format(idc: u32) -> Option<Interp> {
-    let name = match idc {
-        0 => "4:0:0",
-        1 => "4:2:0",
-        2 => "4:2:2",
-        3 => "4:4:4",
-        _ => return None,
-    };
-    Some(Interp::Name(name))
-}
-
-/// Rapport d'aspect d'échantillon de la table E-1 (1 à 16).
-#[must_use]
-pub fn sar_of(idc: u8) -> Option<(u32, u32)> {
-    const TABLE: [(u32, u32); 16] = [
-        (1, 1),
-        (12, 11),
-        (10, 11),
-        (16, 11),
-        (40, 33),
-        (24, 11),
-        (20, 11),
-        (32, 11),
-        (80, 33),
-        (18, 11),
-        (15, 11),
-        (64, 33),
-        (160, 99),
-        (4, 3),
-        (3, 2),
-        (2, 1),
-    ];
-    TABLE.get(usize::from(idc).checked_sub(1)?).copied()
-}
-
-/// `aspect_ratio_idc` (table E-1).
+/// `aspect_ratio_idc` (table E-1, commune à H.264 et HEVC : `ma_bits::labels`).
 #[must_use]
 pub fn aspect_ratio(idc: u8) -> Interp {
-    match (idc, sar_of(idc)) {
-        (0, _) => msg(UNSPECIFIED, [0, 0]),
-        (_, Some((n, d))) => msg(RATIO, [i64::from(n), i64::from(d)]),
-        (255, None) => Interp::Name("EXTENDED_SAR"),
-        _ => msg(RESERVED, [0, 0]),
-    }
+    ma_bits::labels::aspect_ratio(idc, "EXTENDED_SAR")
 }
 
 /// `slice_type` (table 7-7) : 0 B, 1 P, 2 I ; `None` au-delà.

@@ -7,7 +7,7 @@
 
 use crate::{Hrd, Timing, Vui, labels, rules, sat8};
 use ma_bits::rules::RATE;
-use ma_bits::{BitError, Recorder, Syntax};
+use ma_bits::{BitError, Recorder, Syntax, sat32};
 use ma_core::{Interp, Label};
 
 /// Lit `vui_parameters` dans `out`, gardé même si la lecture échoue en route.
@@ -17,11 +17,6 @@ pub(crate) fn read<R: Recorder>(
 ) -> Result<(), BitError> {
     let v = out.insert(Vui::default());
     s.group("vui_parameters", |s| body(s, v))
-}
-
-/// Champ de 32 bits au plus.
-fn sat32(v: u64) -> u32 {
-    u32::try_from(v).unwrap_or(u32::MAX)
 }
 
 fn body<R: Recorder>(s: &mut Syntax<'_, '_, R>, v: &mut Vui) -> Result<(), BitError> {
