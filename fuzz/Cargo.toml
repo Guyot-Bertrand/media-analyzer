@@ -116,3 +116,10 @@ path = "fuzz_targets/syn_mpeg2.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "es_syntax"
+path = "fuzz_targets/es_syntax.rs"
+test = false
+doc = false
+bench = false

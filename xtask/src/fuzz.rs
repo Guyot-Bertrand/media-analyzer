@@ -4,8 +4,8 @@
 //! corpus d'amorce (les 64 premiers Kio des fichiers du corpus généré, l'ES vidéo pour les cibles
 //! `es_*` vidéo, les ES audio de `ts_tracks` et `ts_ref` pour `es_audio`, les têtes des TS et
 //! des ES bruts du corpus pour `es_detect`, les unités des ES du corpus et des flux de conformité
-//! pour les cibles différentielles `syn_*`), lance
-//! `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
+//! pour les cibles différentielles `syn_*`, le début des ES vidéo du corpus pour `es_syntax`),
+//! lance `cargo +nightly fuzz run` cible par cible, résume l'exécution et échoue si un artefact de
 //! plantage apparaît.
 
 use anyhow::Context;
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Cibles du dossier `fuzz/fuzz_targets/` (un test vérifie la correspondance).
-pub const TARGETS: [&str; 12] = [
+pub const TARGETS: [&str; 13] = [
     "ts_scan",
     "ts_scan_events",
     "ts_index",
@@ -27,6 +27,7 @@ pub const TARGETS: [&str; 12] = [
     "syn_h264",
     "syn_hevc",
     "syn_mpeg2",
+    "es_syntax",
 ];
 /// Durée par défaut d'une session (secondes).
 pub const DEFAULT_SECS: u64 = 600;
@@ -278,6 +279,30 @@ fn seed_syn(
     Ok(n)
 }
 
+/// 1er octet d'une amorce `es_syntax` (`ma_fuzz::run_syntax`) : bits 0–1, la norme ; bits 2
+/// et 3, jeux d'amorce et jeux tirés de l'entrée.
+const ES_SYNTAX_SELECTOR: u8 = 0b1100;
+
+/// Amorces de `es_syntax` : le début de chaque ES vidéo du corpus (jeux, premières AU), après le
+/// sélecteur de sa norme. Renvoie le nombre de fichiers écrits.
+fn seed_es_syntax(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
+    let mut n = 0;
+    for (codec, name, file) in [
+        (0u8, "es_h264", "es_h264.h264"),
+        (1, "es_hevc", "es_hevc.hevc"),
+        (2, "es_mpeg2", "es_mpeg2.m2v"),
+    ] {
+        let Ok(es) = std::fs::read(corpus.join(file)) else {
+            continue;
+        };
+        let mut v = vec![ES_SYNTAX_SELECTOR | codec];
+        v.extend_from_slice(&es[..es.len().min(SEED_BYTES - 1)]);
+        write_seed(dest, name, &v)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// Amorces de `es_audio` : (fichier du corpus, flux audio, format `ffmpeg`).
 const AUDIO_SEEDS: [(&str, &str, &str); 5] = [
     ("ts_tracks", "0:a:0", "mp2"),
@@ -331,6 +356,9 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     std::fs::create_dir_all(dest)?;
     if target == "es_audio" {
         return seed_audio(corpus, dest);
+    }
+    if target == "es_syntax" {
+        return seed_es_syntax(corpus, dest);
     }
     if syn_source(target).is_some() {
         let public = crate::fetch::public_dir(None).ok();
@@ -578,7 +606,7 @@ mod tests {
         let mut listed: Vec<String> = TARGETS.iter().map(|t| (*t).to_owned()).collect();
         listed.sort();
         assert_eq!(listed, on_disk);
-        assert_eq!(TARGETS.len(), 12);
+        assert_eq!(TARGETS.len(), 13);
     }
 
     /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des
@@ -661,6 +689,28 @@ mod tests {
         assert_eq!(n, 4);
         assert_eq!(files.len(), 4);
         assert!(files.contains(&vec![SYN_SELECTOR, 0, 0, 1, 0x68, 0xEE]));
+    }
+
+    #[test]
+    fn es_syntax_is_seeded_from_the_corpus_es() {
+        // Une amorce par ES du corpus : sélecteur (norme, jeux d'amorce et jeux de l'entrée),
+        // puis le début de l'ES (jeux et premières AU).
+        let dir = std::env::temp_dir().join(format!("ma-xtask-ess-{}", std::process::id()));
+        let (corpus, dest) = (dir.join("c"), dir.join("d"));
+        std::fs::create_dir_all(&corpus).unwrap();
+        std::fs::write(corpus.join("es_h264.h264"), [0, 0, 1, 0x67]).unwrap();
+        std::fs::write(corpus.join("es_mpeg2.m2v"), vec![0xB3; 2 * SEED_BYTES]).unwrap();
+        let n = seed("es_syntax", &corpus, &dest).unwrap();
+        let read = |name: &str| std::fs::read(dest.join(name)).unwrap();
+        let (h264, mpeg2) = (read("es_h264"), read("es_mpeg2"));
+        let hevc_absent = !dest.join("es_hevc").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(n, 2);
+        assert!(hevc_absent);
+        assert_eq!(h264, [ES_SYNTAX_SELECTOR, 0, 0, 1, 0x67]);
+        assert_eq!(mpeg2.len(), SEED_BYTES);
+        assert_eq!(mpeg2[0], ES_SYNTAX_SELECTOR | 2);
+        assert_eq!(ES_SYNTAX_SELECTOR, 0b1100);
     }
 
     #[test]
