@@ -16,7 +16,8 @@
 use std::fmt::Debug;
 
 use ma_bits::{End, Fast, Fault, Faults, Rbsp, Rule, TreeRecorder, UnitTree, rbsp, rules};
-use ma_core::Codec;
+use ma_core::{Codec, ParamKind};
+use ma_es::{PocWalker, StoredParam};
 
 /// Lecteur d'une norme : contexte et lecture d'une unité dans les deux modes.
 pub trait Reader: PartialEq + Debug + Sized {
@@ -271,6 +272,149 @@ impl Reader for ma_mpeg2v::Context {
     }
 }
 
+// --- Chemins à la demande (cible `es_syntax`) -----------------------------------------------
+
+/// Sélecteur de la cible `es_syntax` (1er octet) : bits 0–1, la norme (0 H.264, 1 HEVC,
+/// 2 MPEG-2, 3 H.264) ; bit 2, jeux d'amorce du corpus ; bit 3, jeux tirés de l'entrée elle-même
+/// (unités de paramètres, hostiles).
+pub const ES_SYNTAX_PRIMED: u8 = 0b0100;
+pub const ES_SYNTAX_OWN_SETS: u8 = 0b1000;
+
+/// AU lues au plus par entrée de `es_syntax`.
+const ES_SYNTAX_AUS: usize = 8;
+
+fn codec_of(sel: u8) -> Codec {
+    match sel & 3 {
+        1 => Codec::Hevc,
+        2 => Codec::Mpeg2,
+        _ => Codec::H264,
+    }
+}
+
+/// Genre de jeu d'une unité (même table que `ma-es`), `None` pour une autre unité.
+fn set_kind(codec: Codec, unit: &[u8]) -> Option<ParamKind> {
+    let first = *unit.first()?;
+    Some(match (codec, first) {
+        (Codec::H264, b) if b & 0x1F == 7 => ParamKind::Sps,
+        (Codec::H264, b) if b & 0x1F == 8 => ParamKind::Pps,
+        (Codec::Hevc, b) if (b >> 1) & 0x3F == 32 => ParamKind::Vps,
+        (Codec::Hevc, b) if (b >> 1) & 0x3F == 33 => ParamKind::Sps,
+        (Codec::Hevc, b) if (b >> 1) & 0x3F == 34 => ParamKind::Pps,
+        (Codec::Mpeg2, 0xB3) => ParamKind::Mpeg2Sequence,
+        (Codec::Mpeg2, 0xB8) => ParamKind::Mpeg2Gop,
+        _ => return None,
+    })
+}
+
+/// Jeux stockés comme les range l'indexation : une unité par jeu (octets d'émulation compris),
+/// sauf le bloc de séquence MPEG-2 (`sequence_header`, puis chaque extension ou `user_data` qui
+/// le suit avec son code de début). Numéros d'ordre croissants ; `dep`, le dernier jeu du genre
+/// dont il dépend (H.264 PPS → SPS ; HEVC SPS → VPS, PPS → SPS).
+fn stored_sets(codec: Codec, es: &[u8]) -> Vec<(ParamKind, Vec<u8>)> {
+    let mut out: Vec<(ParamKind, Vec<u8>)> = Vec::new();
+    let mut in_block = false;
+    for (_, u) in ma_es::units(codec, es) {
+        let kind = set_kind(codec, u);
+        if codec == Codec::Mpeg2 && in_block && matches!(u.first(), Some(0xB5 | 0xB2)) {
+            if let Some((_, b)) = out.last_mut() {
+                b.extend_from_slice(&[0, 0, 1]);
+                b.extend_from_slice(u);
+            }
+            continue;
+        }
+        in_block = kind == Some(ParamKind::Mpeg2Sequence);
+        if let Some(k) = kind {
+            out.push((k, u.to_vec()));
+        }
+    }
+    out
+}
+
+/// `StoredParam` de `sets`, numérotés dans l'ordre.
+fn as_stored(sets: &[(ParamKind, Vec<u8>)]) -> Vec<StoredParam<'_>> {
+    let mut last: Vec<(ParamKind, u32)> = Vec::new();
+    let mut out = Vec::with_capacity(sets.len());
+    for (serial, (kind, bytes)) in sets.iter().enumerate() {
+        let serial = u32::try_from(serial).unwrap_or(u32::MAX);
+        let on = match kind {
+            ParamKind::Pps => Some(ParamKind::Sps),
+            ParamKind::Sps => Some(ParamKind::Vps),
+            _ => None,
+        };
+        let dep = on.and_then(|k| last.iter().rev().find(|(l, _)| *l == k).map(|(_, s)| *s));
+        out.push(StoredParam {
+            kind: *kind,
+            id: 0,
+            serial,
+            dep,
+            decode_idx: 0,
+            offset: 0,
+            bytes,
+        });
+        last.push((*kind, serial));
+    }
+    out
+}
+
+/// Jeux d'amorce de `codec` (ES du corpus).
+fn priming_es(codec: Codec) -> &'static [u8] {
+    match codec {
+        Codec::H264 => H264_SETS,
+        Codec::Hevc => HEVC_SETS,
+        Codec::Mpeg2 => MPEG2_SETS,
+    }
+}
+
+/// Point d'entrée de la cible `es_syntax` : arbres (`au_syntax`), données et grilles
+/// (`au_data`, `SeqInfo`) et parcours de POC (`PocWalker`) des AU de l'entrée, sous des jeux
+/// amorcés ou tirés de l'entrée. Invariant : aucune panique ; arbres et unités bornés.
+pub fn run_syntax(data: &[u8]) {
+    let Some((&sel, rest)) = data.split_first() else {
+        return;
+    };
+    let codec = codec_of(sel);
+    let mut sets = Vec::new();
+    if sel & ES_SYNTAX_PRIMED != 0 {
+        sets.extend(stored_sets(codec, priming_es(codec)));
+    }
+    if sel & ES_SYNTAX_OWN_SETS != 0 {
+        sets.extend(stored_sets(codec, rest));
+    }
+    let params = as_stored(&sets);
+    // Découpage seul (le découpeur a ses cibles `es_*`) : le niveau de syntaxe de l'indexation.
+    let mut framer = ma_es::framer_with(
+        codec,
+        ma_es::FramerOptions {
+            syntax: ma_es::SyntaxLevel::IndexOnly,
+        },
+    );
+    let mut aus = Vec::new();
+    framer.push(rest, &mut aus);
+    framer.finish(&mut aus);
+    let mut walker = PocWalker::new(codec, &params);
+    let mut entries: Vec<&[u8]> = aus
+        .iter()
+        .take(ES_SYNTAX_AUS)
+        .filter_map(|a| {
+            let (s, e) = (usize::try_from(a.start).ok()?, usize::try_from(a.end).ok()?);
+            rest.get(s..e)
+        })
+        .collect();
+    // Sans AU découpée (pas de tranche), l'entrée entière tient lieu d'AU : ses unités sont lues.
+    if entries.is_empty() {
+        entries.push(rest);
+    }
+    for au in entries {
+        let syn = ma_es::au_syntax(codec, au, &params);
+        assert!(syn.units.len() <= ma_es::MAX_DETAILED_UNITS);
+        let nodes: usize = syn.units.iter().map(|u| u.tree.nodes.len()).sum();
+        // Borne par appel, plus une feuille par groupe ouvert à la borne de chaque unité.
+        assert!(nodes <= ma_es::MAX_DETAILED_NODES + 64 * syn.units.len());
+        let _ = ma_es::au_data(codec, au, &params);
+        let _ = walker.next(au);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +557,45 @@ mod tests {
             assert!(t.capped);
             assert_eq!(check_tree(&t, &faults, size), Ok(()), "borne {limit}");
         }
+    }
+
+    #[test]
+    fn stored_sets_are_those_of_the_indexer() {
+        let kinds = |codec, es| -> Vec<ParamKind> {
+            stored_sets(codec, es).iter().map(|(k, _)| *k).collect()
+        };
+        assert_eq!(
+            kinds(Codec::H264, H264_SETS),
+            [ParamKind::Sps, ParamKind::Pps]
+        );
+        assert_eq!(
+            kinds(Codec::Hevc, HEVC_SETS),
+            [ParamKind::Vps, ParamKind::Sps, ParamKind::Pps]
+        );
+        // Bloc de séquence : l'extension suit le `sequence_header` avec son code de début.
+        let m = stored_sets(Codec::Mpeg2, MPEG2_SETS);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].0, ParamKind::Mpeg2Sequence);
+        assert_eq!(m[0].1, MPEG2_SETS[3..]);
+        let hevc = stored_sets(Codec::Hevc, HEVC_SETS);
+        let deps: Vec<Option<u32>> = as_stored(&hevc).iter().map(|p| p.dep).collect();
+        assert_eq!(deps, [None, Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn on_demand_paths_read_primed_and_hostile_inputs() {
+        // Jeux d'amorce suivis d'une tranche : arbres, données, POC ; puis l'entrée seule, des
+        // octets quelconques, et les jeux tirés de l'entrée.
+        let slice = [0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33, 0xFF];
+        for sel in 0..16u8 {
+            let mut data = vec![sel];
+            data.extend_from_slice(priming_es(codec_of(sel)));
+            data.extend_from_slice(&slice);
+            run_syntax(&data);
+            run_syntax(&[sel, 0, 0, 1, 0xFF, 0x00, 0x00, 0x01]);
+            run_syntax(&[sel]);
+        }
+        run_syntax(&[]);
     }
 
     #[test]
