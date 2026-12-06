@@ -451,6 +451,21 @@ impl<R: Recorder> Syntax<'_, '_, R> {
         Ok(())
     }
 
+    /// Fin d'un RBSP vide (`end_of_seq_rbsp`, `end_of_stream_rbsp`, `end_of_bitstream_rbsp`) :
+    /// tout octet restant est en trop. Il forme un champ opaque `rbsp_data`, marqué `TRAILING`
+    /// (`value` = nombre d'octets en trop), comme les octets après `rbsp_trailing_bits`.
+    pub fn empty_rbsp(&mut self) -> Result<(), BitError> {
+        let rest = self.bits.bits_left();
+        if rest > 0 {
+            self.opaque("rbsp_data", rest)?;
+            self.fault(
+                &rules::TRAILING,
+                i64::try_from(rest.div_ceil(8)).unwrap_or(i64::MAX),
+            );
+        }
+        Ok(())
+    }
+
     /// Groupe nommé. En cas d'erreur, le nœud est fermé avec l'étiquette de la variante
     /// (`TRUNCATED`, `EXP_GOLOMB`, `UNREADABLE`) et l'erreur est propagée. Le groupe le plus
     /// interne pousse la faute de lecture ; `stop` a déjà poussé la sienne. En lecture
@@ -915,6 +930,41 @@ mod tests {
         }
         // Bit d'arrêt absent : erreur de lecture.
         assert!(Syntax::new(&[], &mut Fast).trailing_bits().is_err());
+    }
+
+    /// RBSP vide (fin de séquence, de flux) : rien après, aucun nœud ni faute ; des octets en
+    /// trop, un champ opaque `rbsp_data` marqué `TRAILING` (`value` = octets en trop).
+    #[test]
+    fn empty_rbsp_with_bytes_is_a_trailing_fault_on_an_opaque_leaf() {
+        fn read<R: Recorder>(data: &[u8], rec: &mut R) -> Faults {
+            let mut s = Syntax::new(data, rec);
+            s.u("nal_unit_type", 8).unwrap();
+            s.empty_rbsp().unwrap();
+            s.faults
+        }
+        let mut t = TreeRecorder::default();
+        let faults = read(&[0x0A], &mut t);
+        assert_eq!(faults, read(&[0x0A], &mut Fast));
+        assert!(faults.is_empty());
+        assert_eq!(t.nodes.len(), 1);
+        let mut t = TreeRecorder::default();
+        let faults = read(&[0x0A, 0x12, 0x34], &mut t);
+        assert_eq!(faults, read(&[0x0A, 0x12, 0x34], &mut Fast));
+        assert_eq!(
+            faults.as_slice(),
+            [Fault {
+                rule: &rules::TRAILING,
+                bit: 8,
+                value: 2
+            }]
+        );
+        let rest = &t.nodes[1];
+        assert_eq!(
+            (rest.name, rest.bit_offset, rest.bit_len, rest.value),
+            ("rbsp_data", 8, 16, Some(Value::Opaque))
+        );
+        assert_eq!(rest.error, Some(&rules::TRAILING));
+        assert_eq!(t.nodes[0].error, None);
     }
 
     #[test]

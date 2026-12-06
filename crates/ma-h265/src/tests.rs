@@ -783,13 +783,22 @@ fn aud_end_filler_and_other_units() {
         assert_eq!(p.end, End::Complete);
         assert!(p.faults.is_empty());
         assert_eq!(nodes[0].bit_len, 16);
-        // Octets après un RBSP vide : un champ opaque, sans faute (les feuilles couvrent l'unité).
+        // RBSP vide (§7.3.2.6, §7.3.2.7) : des octets en trop sont une faute de fin (`value` =
+        // octets en trop), sur un champ opaque qui couvre le reste. `raw_unit` ajoute l'octet
+        // des bits de fin : 3 octets après l'en-tête.
         let (p, nodes, _) = both(&Context::new(), &raw_unit(ty, 0, 1, &[(16, 0x0100)]), true);
         assert_eq!((p.unit, p.end), (unit, End::Complete));
-        assert!(p.faults.is_empty());
-        // `raw_unit` ajoute l'octet des bits de fin : 3 octets après l'en-tête.
+        let faults: Vec<_> = p
+            .faults
+            .as_slice()
+            .iter()
+            .map(|f| (f.rule.def.id, f.bit, f.value))
+            .collect();
+        assert_eq!(faults, [("syn-trailing-bits", 16, 3)], "{ty}");
         assert_eq!(nodes[0].bit_len, 40);
-        assert_eq!(leaf(&nodes, "rbsp_data").bit_len, 24);
+        let rest = leaf(&nodes, "rbsp_data");
+        assert_eq!((rest.bit_offset, rest.bit_len), (16, 24));
+        assert_eq!(rest.error, Some(&ma_bits::rules::TRAILING));
     }
     let fd = raw_unit(38, 0, 1, &[(8, 0xFF), (8, 0xFF)]);
     let (p, nodes, _) = both(&Context::new(), &fd, true);

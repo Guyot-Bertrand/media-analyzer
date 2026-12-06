@@ -836,19 +836,40 @@ fn aud_end_filler_and_other_units() {
         leaf(&nodes, "nal_unit_type").interp,
         Some(Interp::Name("AUD"))
     );
-    // Octets après le RBSP vide d'une fin de séquence ou de flux : un champ opaque, sans faute
-    // (les feuilles couvrent l'unité).
     for (bytes, want) in [
         (vec![0x0A], Unit::EndOfSeq),
         (vec![0x0B], Unit::EndOfStream),
-        (vec![0x0A, 0x00], Unit::EndOfSeq),
-        (vec![0x0B, 0x12, 0x34], Unit::EndOfStream),
         (vec![0x0C, 0xFF, 0xFF, 0x80], Unit::Filler),
     ] {
         let (p, nodes, _) = both(&ctx, &bytes, true);
         assert_eq!(p.unit, want);
         assert!(p.faults.is_empty(), "{want:?}: {:?}", p.faults);
         assert_eq!(nodes[0].bit_len, 8 * bytes.len() as u64);
+    }
+    // RBSP vide d'une fin de séquence ou de flux (§7.3.2.5, §7.3.2.6) : un octet en trop est
+    // une faute de fin (`value` = octets en trop), sur un champ opaque qui couvre le reste.
+    for (bytes, want) in [
+        (vec![0x0A, 0x00], Unit::EndOfSeq),
+        (vec![0x0B, 0x12, 0x34], Unit::EndOfStream),
+    ] {
+        let (p, nodes, _) = both(&ctx, &bytes, true);
+        assert_eq!((&p.unit, p.end), (&want, End::Complete));
+        let n = bytes.len() as u64 - 1;
+        let faults: Vec<_> = p
+            .faults
+            .as_slice()
+            .iter()
+            .map(|f| (f.rule.def.id, f.bit, f.value))
+            .collect();
+        assert_eq!(
+            faults,
+            [("syn-trailing-bits", 8, n.cast_signed())],
+            "{want:?}"
+        );
+        assert_eq!(nodes[0].bit_len, 8 * bytes.len() as u64);
+        let rest = leaf(&nodes, "rbsp_data");
+        assert_eq!((rest.bit_offset, rest.bit_len), (8, 8 * n));
+        assert_eq!(rest.error, Some(&ma_bits::rules::TRAILING));
     }
     let (p, nodes, _) = both(&ctx, &[0x0C, 0xFF, 0xFE, 0x80], true);
     assert_eq!(p.unit, Unit::Filler);
