@@ -481,6 +481,17 @@ mod tests {
     use super::*;
     use ma_bits::rules::{NOT_INTERPRETABLE, TRUNCATED};
 
+    #[test]
+    fn fnv1a_continues_over_concatenation() {
+        let (a, b) = (&b"sequence_header"[..], &b"\0\0\x01extension"[..]);
+        assert_eq!(fnv1a_more(fnv1a(a), b), fnv1a(&[a, b].concat()));
+        assert_eq!(fnv1a_more(fnv1a(a), &[]), fnv1a(a));
+        assert_eq!(fnv1a_more(fnv1a(&[]), b), fnv1a(b));
+        // Valeur de référence de FNV-1a 64 bits (chaîne vide, puis « a »).
+        assert_eq!(fnv1a(&[]), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+    }
+
     fn fault(rule: &'static ma_bits::Rule, value: i64) -> FaultEvent {
         FaultEvent {
             es_offset: 0,

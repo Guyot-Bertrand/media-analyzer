@@ -10,15 +10,17 @@
 //! - Jeux de paramètres : le bloc de séquence (`sequence_header` et les unités d'extension et de
 //!   données utilisateur qui le suivent, jusqu'à l'unité suivante d'un autre genre) et l'en-tête
 //!   de GOP. Chaque unité est lue, même dans un bloc identique au précédent : la place des
-//!   extensions (§6.2.2.2) se suit d'unité en unité. Les fautes d'un bloc sont retenues jusqu'à
+//!   extensions (§6.2.2.2) se suit d'unité en unité. Les fautes d'un bloc (hors `user_data`, voir
+//!   ci-dessous) sont retenues jusqu'à
 //!   sa fin (la 1re de chaque règle et classe d'unité), et oubliées s'il est identique au
 //!   précédent (D4 a).
 //! - **Empreinte du bloc** (« identique au précédent ») : `sequence_header` et extensions, sans
 //!   les `user_data`. Des données utilisateur qui changent à chaque séquence (horodatage, compteur
 //!   d'encodeur) ne font pas un nouveau bloc : ni fautes ré-émises, ni ligne `param_sets` par
-//!   séquence. En contrepartie, le bloc stocké garde les `user_data` de sa 1re réception (l'arbre
-//!   de l'image montre ceux de son AU), et la faute d'un `user_data` d'un bloc tenu pour identique
-//!   est oubliée avec les siennes.
+//!   séquence. Les fautes d'un `user_data` du bloc ne sont pas retenues avec celles du bloc : elles
+//!   sont émises à sa lecture, comme celles d'un `user_data` d'image (règle D4 b), même dans un
+//!   bloc identique au précédent. En contrepartie, le bloc stocké garde les `user_data` de sa 1re
+//!   réception (l'arbre de l'image montre ceux de son AU).
 //! - Les octets d'un bloc sont un préfixe contigu du flux : ils s'arrêtent à la 1re unité
 //!   tronquée (`user_data` de plus de `MAX_HEADER_BYTES` octets) ou à `MAX_PARAM_SET_BYTES` ;
 //!   les unités suivantes ne comptent plus que dans sa taille réelle. L'empreinte, elle, porte
@@ -229,11 +231,17 @@ impl Mpeg2 {
                         b.cut = !whole || unit.len() > room;
                     }
                     b.len += 3 + self.len;
-                    if code == EXTENSION {
+                }
+                if code == EXTENSION {
+                    if let Some(b) = &mut self.block {
                         b.print = fnv1a_more(fnv1a_more(b.print, &[0, 0, 1]), &self.bytes);
                         b.print_len += 3 + self.len;
+                        faults.for_each(|f| b.add_fault(f));
                     }
-                    faults.for_each(|f| b.add_fault(f));
+                } else {
+                    // Hors de l'empreinte du bloc : ses fautes sont émises comme celles d'un
+                    // `user_data` d'image, et non oubliées avec un bloc tenu pour identique.
+                    faults.for_each(|f| self.ev.fault(f, class(code)));
                 }
             }
             GROUP => {
@@ -403,6 +411,62 @@ mod tests {
         assert_eq!(b.bytes.len(), 9 + 5 * 1000 + 3 + MAX_HEADER_BYTES);
         assert_eq!(b.bytes.last(), Some(&0x11));
         assert_eq!(b.len, 9 + 5 * 1000 + 5003 + 5);
+    }
+
+    /// Règle de test, posée sur un `user_data` (aucune règle de `ma-mpeg2v` n'en fait une
+    /// aujourd'hui : la charge est opaque).
+    static UD_RULE: ma_bits::Rule = ma_bits::Rule {
+        def: ma_core::MsgDef {
+            id: "syn-test-user-data",
+            params: &["clause", "value"],
+        },
+        clause: "§0",
+        severity: ma_core::Severity::Warning,
+    };
+
+    /// Lit un bloc de séquence (`sequence_header`, extension, `user_data` de charge `n`) puis
+    /// un en-tête de GOP qui le ferme ; `fault` : une faute est posée sur le `user_data`.
+    fn block(p: &mut Mpeg2, at: u64, n: u8, fault: bool) {
+        let sh = [0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+        p.read(&sh, 9, at);
+        p.add();
+        p.read(&[EXTENSION, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00], 7, at + 12);
+        p.add();
+        p.read(&[USER_DATA, b'T', n], 3, at + 22);
+        if fault {
+            let mut fast = Fast;
+            let mut s = ma_bits::Syntax::new(&[], &mut fast);
+            s.fault(&UD_RULE, i64::from(n));
+            p.parsed.as_mut().expect("lu").faults = s.faults;
+        }
+        p.add();
+        p.read(&[GROUP, 0x00, 0x08, 0x00], 4, at + 28);
+        p.add();
+    }
+
+    #[test]
+    fn user_data_fault_of_an_unchanged_block_is_reported() {
+        // Revue de la branche fix/m4-mineurs : les `user_data` sont hors de l'empreinte du bloc ;
+        // leurs fautes, gardées avec celles du bloc, disparaissaient quand le bloc était tenu
+        // pour identique au précédent.
+        let mut p = Mpeg2::default();
+        block(&mut p, 0, 1, false);
+        block(&mut p, 100, 2, true);
+        let mut ev = Vec::new();
+        p.events(&mut ev);
+        let blocks = ev
+            .iter()
+            .filter(|e| matches!(e, EsEvent::ParamSet(s) if s.kind == ParamKind::Mpeg2Sequence))
+            .count();
+        assert_eq!(blocks, 1, "bloc inchangé");
+        let ud: Vec<_> = ev
+            .iter()
+            .filter_map(|e| match e {
+                EsEvent::Fault(f) if f.fault.rule == &UD_RULE => Some((f.es_offset, f.unit_type)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ud, [(122, USER_DATA)]);
     }
 
     #[test]
