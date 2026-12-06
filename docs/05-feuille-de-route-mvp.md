@@ -36,7 +36,8 @@
 | **M2a** | Implémenté (branche `mvp/m2-socle-ts`) ; mesures dans `07-mesures-m2a.md`. Mesures locales et NFS faites (07 §2) ; corpus privé restant à faire (07 §7). |
 | **M2b** | Implémenté (branche `mvp/m2b-espace-de-travail`) ; mesures dans `08-mesures-m2b.md`. **D4 levée** : remesure du 2026-11-12, pas de régression en VA-API (le 1,25 du pas arrière p95 était un artefact du p95) ; logiciel non concluant, Tâche 13 maintenue (`08` §2.6). |
 | **M3** | Implémenté (branche mvp/m3-tr101290-debits) ; mesures dans 09-mesures-m3.md ; lancement des contrôles et des débits : à la demande (09 §1). |
-| M4 à M7 | À faire. M4 ne dépend que de M2a. |
+| **M4** | Implémenté (branche mvp/m4-syntaxe-video) ; mesures dans 10-mesures-m4.md ; contrôle de syntaxe : à la demande (10 §1). |
+| M5 à M7 | À faire. |
 
 ## Reports de M2a vers les sous-plans suivants
 
@@ -57,10 +58,23 @@ Décidés à la revue finale de M2a (détail dans `07-mesures-m2a.md` §5, §6.5
 
 Relevés à la passe sur les journaux de M1, M2a et M2b (2026-12-03) :
 
-- **M4** : `Rbsp::nal_bit` parcourt la liste des octets d'échappement retirés à chaque appel (`ma-bits/src/rbsp.rs`) ; l'arbre syntaxique détaillé l'appellera pour chaque champ. Piste : recherche dichotomique.
-- **M4** : une erreur de lecture dans un `group` imbriqué de `Syntax` n'est pas testée (arbre partiel, étiquette de l'erreur sur deux niveaux, `ma-bits/src/syntax.rs`) ; à couvrir avec les premiers arbres de M4.
-- **M4** : un SPS H.264 dont `pic_order_cnt_type` vaut plus de 2 (interdit) est lu comme le type 2, sans champ propre, et la suite du SPS est lue comme si de rien n'était (`ma-es/src/h264.rs`, `parse_sps`, branche `_ => {}`) ; le rejeter ou le signaler dans l'arbre.
-- **M4** : la 1re tranche H.264 est désemballée (`rbsp`, sur les 64 premiers octets gardés du NAL) deux fois, pour le classement (`kind`) puis pour l'en-tête (`first_slice`) (`ma-es/src/h264.rs`) ; à fusionner quand M4 reprendra la lecture des en-têtes de tranche. HEVC n'est pas concerné (`kind` lit l'octet sans désemballer).
+- ~~**M4** : `Rbsp::nal_bit` parcourt la liste des octets d'échappement retirés à chaque appel (`ma-bits/src/rbsp.rs`) ; l'arbre syntaxique détaillé l'appellera pour chaque champ. Piste : recherche dichotomique.~~ Traité (M4, Tâche 1) : recherche dichotomique, comparée à la version linéaire par un proptest (`nal_bit_matches_linear_scan`).
+- ~~**M4** : une erreur de lecture dans un `group` imbriqué de `Syntax` n'est pas testée (arbre partiel, étiquette de l'erreur sur deux niveaux, `ma-bits/src/syntax.rs`) ; à couvrir avec les premiers arbres de M4.~~ Traité (M4, Tâche 1) : `nested_group_error_labels_both_levels`, `stop_labels_groups_unreadable_and_pushes_one_fault`.
+- ~~**M4** : un SPS H.264 dont `pic_order_cnt_type` vaut plus de 2 (interdit) est lu comme le type 2, sans champ propre, et la suite du SPS est lue comme si de rien n'était (`ma-es/src/h264.rs`, `parse_sps`, branche `_ => {}`) ; le rejeter ou le signaler dans l'arbre.~~ Traité (M4, Tâche 3) : faute `syn-h264-sps-poc-type` (H.264 §7.4.2.1.1), lecture du SPS arrêtée là (`ma-h264/src/sps.rs`).
+- ~~**M4** : la 1re tranche H.264 est désemballée (`rbsp`, sur les 64 premiers octets gardés du NAL) deux fois, pour le classement (`kind`) puis pour l'en-tête (`first_slice`) (`ma-es/src/h264.rs`) ; à fusionner quand M4 reprendra la lecture des en-têtes de tranche. HEVC n'est pas concerné (`kind` lit l'octet sans désemballer).~~ Traité (M4, Tâche 9) : une seule lecture par unité, sur `ma-h264`, `ma-h265` et `ma-mpeg2v` ; les mini-lecteurs de `ma-es` sont supprimés.
+
+## Reports de M4
+
+Décidés pendant l'exécution de M4 (`10-mesures-m4.md` §1, §3, §7 et §8) :
+
+- **M5/M6** : contrôle de syntaxe lancé **à la demande** (règle des 10 % : +12,0 % sur l'indexation de `uhd_big`, 10 §1). L'interface doit proposer ou lancer `SyntaxAnalysis::check` après l'indexation (une seconde lecture des entrées, environ la durée de l'indexation). Les arbres, les données d'image et le POC n'en dépendent pas.
+- **M6** (D12) : fichier décodable « 4 slices, 8 tiles » pour le niveau `ui` d'IMG.GRID.01 (x265 ne fait pas de tiles) ; le niveau `unit` est couvert par des en-têtes synthétiques et les flux de conformité `TILES_A` et `TILES_B`.
+- **M11** (D11) : carte des groupes de tranches H.264 avec FMO (§8.2.2) et abscisse de début des tranches MPEG-2 (dans les données de macroblocs).
+- **M10** : position des octets d'une unité dans les paquets TS (vue hexadécimale d'un TS) ; `FrameSyntax::au` donne les octets d'ES.
+- **M5** (report de M1 T4) : la taille d'image du `Navigator` par séquence est désormais possible avec `SeqInfo` (`SyntaxAccess::data`).
+- **M6** : afficher `AuSyntax::omitted` (unités au-delà de `MAX_DETAILED_UNITS`, non détaillées) ; un nœud de l'arbre ne porte qu'une règle (deux fautes au même bit, MPEG-2 `aspect_ratio_information`) : lire les fautes par bit, ou plusieurs règles par nœud.
+- **Outillage** : tests sensibles à la charge, à surveiller : `ma-store` `report_scale` (`five_million_messages_page_fast`), `ma-h264` conformance (`FM1_FT_E`, « slice_type en trop » vu une fois sous charge), `ma-open` `check_reports_progress_to_the_end` (valeur intermédiaire d'avancement).
+- Accès à la demande (10 §3) : aucun p95 au-delà de 100 ms (le plus haut : 8,8 ms pour `data` au hasard sur `uhd_big`) ; rien à reporter.
 
 ## Reports de M3
 
