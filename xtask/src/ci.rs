@@ -161,6 +161,52 @@ fn step(
     Ok(status.success())
 }
 
+/// Étapes `cargo` de la CI avant le seuil de couverture, dans l'ordre.
+fn steps<'a>(features: &'a str, lcov_arg: &'a str) -> Vec<(&'static str, Vec<&'a str>)> {
+    let mut steps: Vec<(&'static str, Vec<&'a str>)> = vec![
+        ("formatage", vec!["fmt", "--check"]),
+        (
+            "clippy",
+            vec![
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--features",
+                features,
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
+    ];
+    // Crate `fuzz/` hors workspace : sans ces étapes, une casse d'API n'y serait pas vue.
+    steps.extend(
+        crate::fuzz::GATE
+            .iter()
+            .map(|(name, args)| (*name, args.to_vec())),
+    );
+    steps.extend([
+        ("licences et avis (cargo deny)", vec!["deny", "check"]),
+        ("corpus gen", vec!["xtask", "corpus", "gen"]),
+        (
+            "tests + couverture",
+            vec![
+                "llvm-cov",
+                "nextest",
+                "--workspace",
+                "--features",
+                features,
+                "--profile",
+                "ci",
+                "--lcov",
+                "--output-path",
+                lcov_arg,
+            ],
+        ),
+    ]);
+    steps
+}
+
 /// Enchaîne les étapes ; s'arrête au premier échec. Renvoie `false` en cas d'échec.
 #[allow(clippy::too_many_lines)]
 pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
@@ -213,39 +259,7 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         .copied()
         .chain([("MA_WORK_DIR", work_dir.as_str())])
         .collect();
-    let steps: Vec<(&str, Vec<&str>)> = vec![
-        ("formatage", vec!["fmt", "--check"]),
-        (
-            "clippy",
-            vec![
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--features",
-                &features,
-                "--",
-                "-D",
-                "warnings",
-            ],
-        ),
-        ("licences et avis (cargo deny)", vec!["deny", "check"]),
-        ("corpus gen", vec!["xtask", "corpus", "gen"]),
-        (
-            "tests + couverture",
-            vec![
-                "llvm-cov",
-                "nextest",
-                "--workspace",
-                "--features",
-                &features,
-                "--profile",
-                "ci",
-                "--lcov",
-                "--output-path",
-                &lcov_arg,
-            ],
-        ),
-    ];
+    let steps = steps(&features, &lcov_arg);
     for (name, args) in &steps {
         let step_env = if *name == "tests + couverture" {
             &test_env[..]
@@ -304,6 +318,53 @@ SF:/repo/crates/ma-bad/src/lib.rs\nLF:50\nLH:40\nend_of_record\n\
 SF:/repo/crates/ma-bad/src/x.rs\nLF:50\nLH:40\nend_of_record\n\
 SF:/repo/crates/ma-trace/src/lib.rs\nLF:10\nLH:0\nend_of_record\n\
 SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
+
+    #[test]
+    fn fuzz_crate_is_formatted_checked_and_tested() {
+        let names: Vec<&str> = steps("ma-ffmpeg/ffmpeg6", "lcov")
+            .iter()
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "formatage",
+                "clippy",
+                "formatage des cibles de fuzzing",
+                "compilation des cibles de fuzzing",
+                "tests de la bibliothèque de fuzzing",
+                "licences et avis (cargo deny)",
+                "corpus gen",
+                "tests + couverture",
+            ]
+        );
+        let all = steps("f", "l");
+        let args = |n: &str| all.iter().find(|s| s.0 == n).unwrap().1.clone();
+        assert_eq!(
+            args("formatage des cibles de fuzzing"),
+            ["fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"]
+        );
+        assert_eq!(
+            args("compilation des cibles de fuzzing"),
+            [
+                "check",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+                "--bins",
+                "--locked"
+            ]
+        );
+        assert_eq!(
+            args("tests de la bibliothèque de fuzzing"),
+            [
+                "test",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+                "--lib",
+                "--locked"
+            ]
+        );
+    }
 
     #[test]
     fn coverage_is_aggregated_per_crate() {

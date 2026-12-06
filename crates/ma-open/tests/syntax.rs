@@ -1990,12 +1990,25 @@ fn truncated_nal_gives_partial_tree_and_message() {
     // Un message de troncature à l'image 0 ; les images qui citent le PPS tronqué (rangé sans
     // `core_ok`) : un seul `syn-not-interpretable`, de valeur l'identifiant du PPS (D4 c, F3).
     let of = |id: &str| msgs.iter().filter(|m| m.id == id).collect::<Vec<_>>();
+    // Troncature : 1 bit voulu (`cabac_init_present_flag`) à l'octet 88, juste après les 3
+    // octets gardés du PPS (octet 85) ; non interprétable : valeur = identifiant du PPS, à
+    // l'octet de `slice_pic_parameter_set_id` de la 1re tranche.
     let truncated = of("syn-unit-truncated");
     assert_eq!(truncated.len(), 1, "{msgs:?}");
-    assert_eq!(truncated[0].decode_idx, Some(0));
+    assert_eq!(
+        (
+            truncated[0].decode_idx,
+            truncated[0].offset,
+            msg_value(truncated[0])
+        ),
+        (Some(0), Some(88), 1)
+    );
     let ni = of("syn-not-interpretable");
     assert_eq!(ni.len(), 1, "{msgs:?}");
-    assert_eq!(msg_value(ni[0]), 0);
+    assert_eq!(
+        (ni[0].decode_idx, ni[0].offset, msg_value(ni[0])),
+        (Some(0), Some(2392), 0)
+    );
     assert_eq!(msgs.len(), 2, "{msgs:?}");
     assert_eq!(entries_of(media.as_ref()).len(), 250);
 }

@@ -88,6 +88,26 @@ const CHECK_ARGS: [&str; 5] = [
     "--locked",
 ];
 
+/// Étapes de `cargo xtask ci` sur la crate `fuzz/` (hors workspace, chaîne courante, sans
+/// nightly) : formatage, compilation des cibles, tests de la lecture différentielle commune.
+pub const GATE: [(&str, &[&str]); 3] = [
+    (
+        "formatage des cibles de fuzzing",
+        &["fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"],
+    ),
+    ("compilation des cibles de fuzzing", &CHECK_ARGS),
+    (
+        "tests de la bibliothèque de fuzzing",
+        &[
+            "test",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+            "--lib",
+            "--locked",
+        ],
+    ),
+];
+
 /// Version du nightly si le fuzzing est possible ; sinon la raison (`nightly absent`,
 /// `cargo-fuzz absent`). `cargo_fuzz` n'est sondé que si nightly est présent.
 fn fuzz_status(
@@ -559,6 +579,41 @@ mod tests {
         listed.sort();
         assert_eq!(listed, on_disk);
         assert_eq!(TARGETS.len(), 12);
+    }
+
+    /// Jeux d'amorce des cibles `syn_*` (`fuzz/priming/`, inclus par `fuzz/src/lib.rs`) : des
+    /// octets des ES du corpus, unités du type attendu.
+    #[test]
+    fn priming_sets_are_those_of_the_corpus() {
+        let corpus = crate::corpus::corpus_dir(None).unwrap();
+        let priming = crate::repo_root().join("fuzz/priming");
+        for (file, es_file, types) in [
+            ("h264.es", "es_h264.h264", &[7u8, 8][..]),
+            ("hevc.es", "es_hevc.hevc", &[32, 33, 34]),
+            ("mpeg2.es", "es_mpeg2.m2v", &[0xB3, 0xB5]),
+        ] {
+            let sets = std::fs::read(priming.join(file)).unwrap();
+            let got: Vec<u8> = crate::corpus::annexb_units(&sets)
+                .iter()
+                .map(|(_, u)| match file {
+                    "h264.es" => u[0] & 0x1F,
+                    "hevc.es" => (u[0] >> 1) & 0x3F,
+                    _ => u[0],
+                })
+                .collect();
+            assert_eq!(got, types, "{file}");
+            let Ok(es) = std::fs::read(corpus.join(es_file)) else {
+                eprintln!(
+                    "corpus absent : lancer cargo xtask corpus gen ({es_file} manquant, \
+                     {file} non vérifié)"
+                );
+                continue;
+            };
+            assert!(
+                es.windows(sets.len()).any(|w| w == sets),
+                "fuzz/priming/{file} n'est pas un extrait de {es_file}"
+            );
+        }
     }
 
     #[test]

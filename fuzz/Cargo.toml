@@ -30,7 +30,7 @@ ma-ts = { path = "../crates/ma-ts", features = ["testutil"] }
 [lib]
 name = "ma_fuzz"
 path = "src/lib.rs"
-test = false
+test = true
 doc = false
 
 [[bin]]

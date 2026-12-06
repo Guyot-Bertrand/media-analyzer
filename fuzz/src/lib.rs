@@ -14,7 +14,7 @@
 
 use std::fmt::Debug;
 
-use ma_bits::{End, Fast, Faults, Rbsp, TreeRecorder, UnitTree, rbsp};
+use ma_bits::{End, Fast, Fault, Faults, Rbsp, Rule, TreeRecorder, UnitTree, rbsp, rules};
 use ma_core::Codec;
 
 /// Lecteur d'une norme : contexte et lecture d'une unité dans les deux modes.
@@ -22,8 +22,9 @@ pub trait Reader: PartialEq + Debug + Sized {
     type Parsed: PartialEq + Debug;
     const CODEC: Codec;
     fn new_context() -> Self;
-    /// Jeux de paramètres d'un flux du corpus (unités du flux, octets d'émulation compris).
-    fn primed_sets() -> &'static [&'static [u8]];
+    /// Jeux de paramètres d'un flux du corpus : ES Annex B (codes de début, octets d'émulation
+    /// compris), découpé avec la règle du découpeur.
+    fn primed_sets() -> &'static [u8];
     /// Après l'amorce : SPS des SEI qui en dépendent (D10).
     fn after_priming(&mut self) {}
     fn parse_fast(&mut self, unit: &[u8], whole: bool) -> Self::Parsed;
@@ -46,7 +47,7 @@ fn unescaped(codec: Codec, unit: &[u8]) -> (Vec<u8>, Option<Rbsp>) {
 /// Contexte amorcé : chaque jeu est lu en mode rapide et doit l'être sans faute.
 fn primed<R: Reader>() -> R {
     let mut c = R::new_context();
-    for set in R::primed_sets() {
+    for (_, set) in ma_es::units(R::CODEC, R::primed_sets()) {
         let (data, _) = unescaped(R::CODEC, set);
         let p = c.parse_fast(&data, true);
         assert!(
@@ -81,71 +82,86 @@ pub fn run<R: Reader>(data: &[u8]) {
         assert_eq!(pf, pt, "Parsed différents");
         assert_eq!(fast, tree, "contextes différents");
         let t = UnitTree::from_parts(rec, R::faults(&pt), R::end(&pt), map.as_ref(), unit.len());
-        check_tree(&t, R::faults(&pt), 8 * data.len() as u64);
+        if let Err(e) = check_tree(&t, R::faults(&pt).as_slice(), 8 * data.len() as u64) {
+            panic!("{e}");
+        }
     }
 }
 
-/// Invariants de l'arbre d'une unité de `size_bits` bits (désemballée).
-fn check_tree(t: &UnitTree, faults: &Faults, size_bits: u64) {
+/// Invariants de l'arbre d'une unité de `size_bits` bits (désemballée) ; `Err` décrit l'écart.
+fn check_tree(t: &UnitTree, faults: &[Fault], size_bits: u64) -> Result<(), String> {
     let mut next = 0;
     let mut last_stream = 0;
     for n in t.nodes.iter().filter(|n| n.value.is_some()) {
-        assert_eq!(n.bit_offset, next, "feuille {} non contiguë", n.name);
+        if n.bit_offset != next {
+            return Err(format!(
+                "feuille {} non contiguë ({} ≠ {next})",
+                n.name, n.bit_offset
+            ));
+        }
         next = n.bit_offset + n.bit_len;
         let s = t.stream_bit(n.bit_offset);
-        assert!(s >= last_stream, "stream_bit décroissant à {}", n.name);
+        if s < last_stream {
+            return Err(format!("stream_bit décroissant à {}", n.name));
+        }
         last_stream = s;
     }
-    assert_eq!(next, t.leaf_bits());
-    assert!(
-        t.leaf_bits() <= size_bits,
-        "{} > {size_bits}",
-        t.leaf_bits()
-    );
-    if t.end == End::Complete {
-        assert_eq!(t.leaf_bits(), size_bits, "unité complète non couverte");
+    if next > size_bits {
+        return Err(format!("feuilles : {next} bits > {size_bits}"));
     }
-    assert!(t.stream_bit(next) <= 8 * u64::from(t.stream_len));
-    for f in faults.as_slice() {
-        assert!(
-            t.nodes
-                .iter()
-                .any(|n| n.error.is_some_and(|e| e == f.rule) || n.bit_offset == f.bit),
-            "faute {} au bit {} sans nœud",
-            f.rule.def.id,
-            f.bit
-        );
+    if t.end == End::Complete && next != size_bits {
+        return Err(format!(
+            "unité complète non couverte : {next} bits sur {size_bits}"
+        ));
+    }
+    if t.stream_bit(next) > 8 * u64::from(t.stream_len) {
+        return Err("feuilles au-delà de l'unité du flux".into());
+    }
+    for f in faults {
+        if !designates(t, f, faults) {
+            return Err(format!(
+                "faute {} au bit {} : aucun nœud ne la porte",
+                f.rule.def.id, f.bit
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// La faute est portée par le nœud qu'elle désigne : erreur de lecture (`TRUNCATED`,
+/// `EXP_GOLOMB`), un groupe étiqueté de cette règle qui contient le bit de l'erreur ; toute
+/// autre faute (`fault`, `fault_at`, `stop`), un nœud qui commence au bit de la faute (le champ
+/// fautif, ou le groupe ouvert sans champ) et porte sa règle, ou celle d'une autre faute au même
+/// bit : un nœud ne garde qu'une règle, la dernière posée (deux règles sur un même champ).
+fn designates(t: &UnitTree, f: &Fault, faults: &[Fault]) -> bool {
+    let read_error = |r: &Rule| r == &rules::TRUNCATED || r == &rules::EXP_GOLOMB;
+    if read_error(f.rule) {
+        t.nodes.iter().any(|n| {
+            n.value.is_none()
+                && n.error.is_some_and(|e| e == f.rule)
+                && n.bit_offset <= f.bit
+                && f.bit <= n.bit_offset + n.bit_len
+        })
+    } else {
+        t.nodes.iter().any(|n| {
+            n.bit_offset == f.bit
+                && n.error.is_some_and(|e| {
+                    faults
+                        .iter()
+                        .any(|g| g.bit == f.bit && !read_error(g.rule) && g.rule == e)
+                })
+        })
     }
 }
 
+/// Jeux d'amorce : extraits octet pour octet des ES du corpus (codes de début compris),
+/// vérifiés par `xtask` (`fuzz::tests::priming_sets_are_those_of_the_corpus`).
 /// SPS et PPS de `es_h264` (1280 × 720 High).
-const H264_SETS: &[&[u8]] = &[
-    &[
-        0x67, 0x64, 0x00, 0x1F, 0xAC, 0xD9, 0x40, 0x50, 0x05, 0xBB, 0x01, 0x10, 0x00, 0x00, 0x03,
-        0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xF1, 0x83, 0x19, 0x60,
-    ],
-    &[0x68, 0xEF, 0xBC, 0xB0],
-];
-
+const H264_SETS: &[u8] = include_bytes!("../priming/h264.es");
 /// VPS, SPS et PPS de `es_hevc` (1280 × 720 Main 10).
-const HEVC_SETS: &[&[u8]] = &[
-    &[
-        0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00,
-        0x03, 0x00, 0x00, 0x03, 0x00, 0x78, 0x95, 0x94, 0x09,
-    ],
-    &[
-        0x42, 0x01, 0x01, 0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00,
-        0x03, 0x00, 0x78, 0xA0, 0x02, 0x80, 0x80, 0x2D, 0x13, 0x65, 0x95, 0x95, 0x29, 0x30, 0xBC,
-        0x05, 0xA0, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x06, 0x41,
-    ],
-    &[0x44, 0x01, 0xC0, 0x73, 0xC1, 0x89],
-];
-
+const HEVC_SETS: &[u8] = include_bytes!("../priming/hevc.es");
 /// `sequence_header` et `sequence_extension` de `es_mpeg2` (720 × 576 Main).
-const MPEG2_SETS: &[&[u8]] = &[
-    &[0xB3, 0x2D, 0x02, 0x40, 0x13, 0x15, 0xF9, 0x23, 0x80],
-    &[0xB5, 0x14, 0x82, 0x00, 0x01, 0x00, 0x00],
-];
+const MPEG2_SETS: &[u8] = include_bytes!("../priming/mpeg2.es");
 
 impl Reader for ma_h264::Context {
     type Parsed = ma_h264::Parsed;
@@ -153,7 +169,7 @@ impl Reader for ma_h264::Context {
     fn new_context() -> Self {
         Self::new()
     }
-    fn primed_sets() -> &'static [&'static [u8]] {
+    fn primed_sets() -> &'static [u8] {
         H264_SETS
     }
     fn after_priming(&mut self) {
@@ -179,7 +195,7 @@ impl Reader for ma_h265::Context {
     fn new_context() -> Self {
         Self::new()
     }
-    fn primed_sets() -> &'static [&'static [u8]] {
+    fn primed_sets() -> &'static [u8] {
         HEVC_SETS
     }
     fn after_priming(&mut self) {
@@ -205,7 +221,7 @@ impl Reader for ma_mpeg2v::Context {
     fn new_context() -> Self {
         Self::new()
     }
-    fn primed_sets() -> &'static [&'static [u8]] {
+    fn primed_sets() -> &'static [u8] {
         MPEG2_SETS
     }
     fn parse_fast(&mut self, unit: &[u8], whole: bool) -> Self::Parsed {
@@ -219,5 +235,109 @@ impl Reader for ma_mpeg2v::Context {
     }
     fn end(p: &Self::Parsed) -> End {
         p.end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Arbre et fautes de `unit` (H.264, contexte amorcé si `primed`).
+    fn read(unit: &[u8], whole: bool, primed: bool) -> (UnitTree, Vec<Fault>, u64) {
+        let mut c = if primed {
+            super::primed::<ma_h264::Context>()
+        } else {
+            ma_h264::Context::new()
+        };
+        let r = rbsp(unit);
+        let mut rec = TreeRecorder::default();
+        let p = c.parse_tree(&r.data, whole, &mut rec);
+        let t = UnitTree::from_parts(rec, &p.faults, p.end, Some(&r), unit.len());
+        (t, p.faults.as_slice().to_vec(), 8 * r.data.len() as u64)
+    }
+
+    /// Unités d'amorce H.264 : SPS, PPS.
+    fn h264_sets() -> Vec<&'static [u8]> {
+        ma_es::units(Codec::H264, H264_SETS)
+            .map(|(_, u)| u)
+            .collect()
+    }
+
+    /// SPS de `es_h264` dont `reserved_zero_2bits` vaut 3 (faute au bit 22).
+    fn reserved_sps() -> Vec<u8> {
+        let mut sps = h264_sets()[0].to_vec();
+        sps[2] |= 3;
+        sps
+    }
+
+    #[test]
+    fn primed_sets_read_without_fault() {
+        let lens =
+            |codec, es| -> Vec<usize> { ma_es::units(codec, es).map(|(_, u)| u.len()).collect() };
+        assert_eq!(lens(Codec::H264, H264_SETS), [26, 4]);
+        assert_eq!(lens(Codec::Hevc, HEVC_SETS).len(), 3);
+        assert_eq!(lens(Codec::Mpeg2, MPEG2_SETS), [9, 7]);
+        let _ = super::primed::<ma_h264::Context>();
+        let _ = super::primed::<ma_h265::Context>();
+        let _ = super::primed::<ma_mpeg2v::Context>();
+    }
+
+    #[test]
+    fn a_fault_on_its_field_passes() {
+        let (t, faults, size) = read(&reserved_sps(), true, false);
+        assert_eq!(faults.len(), 1);
+        assert_eq!(
+            (faults[0].rule.def.id, faults[0].bit),
+            ("syn-h264-sps-reserved-zero", 22)
+        );
+        assert_eq!(check_tree(&t, &faults, size), Ok(()));
+        // Deux règles sur le même champ : le nœud garde la dernière, les deux fautes passent.
+        let two = [
+            Fault {
+                rule: &ma_h264::rules::SPS_ID,
+                ..faults[0]
+            },
+            faults[0],
+        ];
+        assert_eq!(check_tree(&t, &two, size), Ok(()));
+    }
+
+    #[test]
+    fn a_fault_on_another_field_is_caught() {
+        let (t, faults, size) = read(&reserved_sps(), true, false);
+        // Même règle, rattachée au champ voisin (`level_idc`, bit 24) ou au début de l'unité.
+        for bit in [24, 16, 0] {
+            let moved = [Fault { bit, ..faults[0] }];
+            assert!(check_tree(&t, &moved, size).is_err(), "bit {bit}");
+        }
+        // Même bit, autre règle.
+        let other = [Fault {
+            rule: &ma_h264::rules::SPS_BIT_DEPTH,
+            ..faults[0]
+        }];
+        assert!(check_tree(&t, &other, size).is_err());
+    }
+
+    #[test]
+    fn a_read_error_lies_in_its_labelled_group() {
+        // SPS coupé dans `level_idc` : troncature au bit 24, groupes étiquetés.
+        let (t, faults, size) = read(&h264_sets()[0][..4], true, false);
+        assert_eq!(faults.len(), 1);
+        assert_eq!(faults[0].rule, &rules::TRUNCATED);
+        assert_eq!(check_tree(&t, &faults, size), Ok(()));
+        let outside = [Fault {
+            bit: size + 64,
+            ..faults[0]
+        }];
+        assert!(check_tree(&t, &outside, size).is_err());
+    }
+
+    #[test]
+    fn uncovered_complete_unit_is_caught() {
+        let (mut t, faults, size) = read(h264_sets()[1], true, true);
+        assert_eq!(t.end, End::Complete);
+        assert_eq!(check_tree(&t, &faults, size), Ok(()));
+        t.nodes.retain(|n| n.name != "rbsp_stop_one_bit");
+        assert!(check_tree(&t, &faults, size).is_err());
     }
 }

@@ -60,7 +60,8 @@ pub static UNREADABLE: Rule = Rule {
     severity: Severity::Error,
 };
 
-/// `rbsp_trailing_bits` faux : bit d'arrêt nul, bit d'alignement non nul, ou octets après.
+/// `rbsp_trailing_bits` faux : bit d'arrêt nul, bit d'alignement non nul, ou octets après ;
+/// octets dans un RBSP vide (fin de séquence, de flux : `Syntax::empty_rbsp`).
 pub static TRAILING: Rule = Rule {
     def: TRAILING_DEF,
     clause: "H.264 §7.3.2.11, H.265 §7.3.2.11",
