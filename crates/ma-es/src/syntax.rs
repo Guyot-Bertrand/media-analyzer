@@ -155,7 +155,12 @@ impl SyntaxContext {
     }
 
     fn tree_of(&mut self, unit: &[u8], whole: bool) -> (Parsed, UnitTree) {
-        let mut rec = TreeRecorder::default();
+        self.tree_within(unit, whole, ma_bits::MAX_UNIT_NODES)
+    }
+
+    /// [`Self::tree_of`] d'au plus `limit` nœuds (et la feuille opaque de la borne).
+    fn tree_within(&mut self, unit: &[u8], whole: bool, limit: usize) -> (Parsed, UnitTree) {
+        let mut rec = TreeRecorder::with_limit(limit);
         let p = self.parse(unit, whole, &mut rec);
         let map = match self.ctx {
             Ctx::Mpeg2(_) => None,
@@ -281,10 +286,17 @@ pub struct AuUnit {
     pub tree: UnitTree,
 }
 
-/// Unités d'une image détaillées au plus ([`au_syntax`]) : la mémoire d'un appel reste bornée
-/// quelle que soit l'AU (une AU de 32 Mio faite d'unités de 4 octets en compte 8 millions).
-/// Bien au-delà des cas réels : une tranche par macrobloc d'une image 1080 en compte 8 160.
+/// Unités d'une image détaillées au plus ([`au_syntax`]) : une AU de 32 Mio faite d'unités de
+/// 4 octets en compte 8 millions. Bien au-delà des cas réels : une tranche par macrobloc d'une
+/// image 1080 en compte 8 160. Ne borne que le nombre d'arbres : leurs nœuds sont bornés par
+/// unité ([`ma_bits::MAX_UNIT_NODES`]) et par appel ([`MAX_DETAILED_NODES`]) ; c'est
+/// l'ensemble qui garde la mémoire d'un appel bornée quelle que soit l'AU.
 pub const MAX_DETAILED_UNITS: usize = 8192;
+
+/// Nœuds des arbres des unités d'une image au plus ([`au_syntax`]), en plus de la borne par
+/// unité ([`ma_bits::MAX_UNIT_NODES`]) : environ 63 Mo. Une fois épuisée, chaque unité restante
+/// n'a que la feuille opaque [`ma_bits::CAPPED_LEAF`].
+pub const MAX_DETAILED_NODES: usize = 1 << 19;
 
 /// Syntaxe d'une image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,10 +349,12 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
     // 3. Unités de l'image, en détail (bornées).
     let all = units(codec, au).count();
     let omitted = u32::try_from(all.saturating_sub(MAX_DETAILED_UNITS)).unwrap_or(u32::MAX);
+    let mut budget = MAX_DETAILED_NODES;
     let au_units: Vec<AuUnit> = units(codec, au)
         .take(MAX_DETAILED_UNITS)
         .map(|(at, u)| {
-            let (p, tree) = cx.tree_of(u, true);
+            let (p, tree) = cx.tree_within(u, true, ma_bits::MAX_UNIT_NODES.min(budget));
+            budget = budget.saturating_sub(tree.nodes.len());
             AuUnit {
                 offset: u32::try_from(at).unwrap_or(u32::MAX),
                 unit_type: p.unit_type(),
@@ -969,6 +983,93 @@ mod tests {
         let small = au_syntax(Codec::H264, &au[..7], &[]);
         assert_eq!((small.units.len(), small.omitted), (1, 0));
         assert_eq!(small.units[0].unit_type, 12);
+    }
+
+    /// VPS HEVC hostile de `len` octets environ : `vps_max_layer_id` = 63 et
+    /// `vps_num_layer_sets_minus1` = 10⁶ (non borné par la norme lue) donnent un
+    /// `layer_id_included_flag` par bit jusqu'à la fin des données (revue finale de M4).
+    fn hostile_vps(len: usize) -> Vec<u8> {
+        let mut w = ma_bits::BitWriter::new();
+        w.u(4, 0); // vps_video_parameter_set_id
+        w.u(2, 3); // base_layer_internal, available
+        w.u(6, 0); // vps_max_layers_minus1
+        w.u(3, 0); // vps_max_sub_layers_minus1
+        w.u(1, 1); // temporal_id_nesting
+        w.u(16, 0xFFFF);
+        w.u(8, 0x01); // profile_space, tier, profile_idc = 1
+        w.u(32, 0x6000_0000);
+        w.u(48, 0);
+        w.u(8, 93); // general_level_idc
+        w.u(1, 1); // sub_layer_ordering_info_present_flag
+        w.ue(4);
+        w.ue(2);
+        w.ue(0);
+        w.u(6, 63); // vps_max_layer_id
+        w.ue(1_000_000); // vps_num_layer_sets_minus1
+        let mut bits = w.finish();
+        bits.resize(len, 0xFF);
+        let mut nal = vec![0x40, 0x01];
+        nal.extend(ma_bits::escape(&bits));
+        nal
+    }
+
+    fn annexb(units: &[Vec<u8>]) -> Vec<u8> {
+        let mut au = Vec::new();
+        for u in units {
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(u);
+        }
+        au
+    }
+
+    #[test]
+    fn hostile_unit_tree_is_bounded_and_covers_the_unit() {
+        // Revue finale de M4, Important 1 : 1 Mio donnait 8,4 millions de nœuds (~1 Go).
+        let vps = hostile_vps(1 << 20);
+        let s = au_syntax(Codec::Hevc, &annexb(std::slice::from_ref(&vps)), &[]);
+        let t = &s.units[0].tree;
+        assert!(
+            t.nodes.len() <= ma_bits::MAX_UNIT_NODES + 1,
+            "{} nœuds",
+            t.nodes.len()
+        );
+        assert!(t.capped);
+        let leaf = t.nodes.last().unwrap();
+        assert_eq!(
+            (leaf.name, leaf.value),
+            (ma_bits::CAPPED_LEAF, Some(ma_bits::Value::Opaque))
+        );
+        // Les feuilles couvrent toute l'unité (ni octet d'émulation, ni bit de fin lu).
+        assert_eq!(t.leaf_bits(), 8 * ma_bits::rbsp(&vps).data.len() as u64);
+        // Mêmes fautes et même fin qu'en lecture rapide : la borne n'en invente pas.
+        let mut cx = SyntaxContext::new(Codec::Hevc);
+        let fast = cx.read(&vps, true, &mut Fast);
+        assert_eq!(t.faults, fast.faults.as_slice());
+        assert_eq!(t.end, fast.end);
+        // Unité ordinaire : arbre entier, non borné.
+        let small = au_syntax(Codec::Hevc, &annexb(&[hostile_vps(64)]), &[]);
+        assert!(!small.units[0].tree.capped);
+    }
+
+    #[test]
+    fn detailed_nodes_of_one_call_are_bounded() {
+        // Seize unités hostiles de 256 Kio : la borne par appel coupe les dernières.
+        let units: Vec<Vec<u8>> = (0..16).map(|_| hostile_vps(1 << 18)).collect();
+        let s = au_syntax(Codec::Hevc, &annexb(&units), &[]);
+        let total: usize = s.units.iter().map(|u| u.tree.nodes.len()).sum();
+        assert!(total <= MAX_DETAILED_NODES + s.units.len(), "{total} nœuds");
+        assert_eq!(s.units.len(), 16);
+        assert!(s.units.iter().all(|u| u.tree.capped));
+        let last = &s.units[15].tree;
+        assert_eq!(
+            last.nodes.len(),
+            1,
+            "budget épuisé : la feuille opaque seule"
+        );
+        assert_eq!(
+            last.leaf_bits(),
+            8 * ma_bits::rbsp(&units[15]).data.len() as u64
+        );
     }
 
     #[test]

@@ -22,6 +22,9 @@ pub struct UnitTree {
     pub end: End,
     /// Octets de l'unité dans le flux, octets d'émulation compris.
     pub stream_len: u32,
+    /// Arbre borné ([`crate::MAX_UNIT_NODES`]) : sa dernière feuille, [`crate::CAPPED_LEAF`],
+    /// couvre la suite de l'unité sans la détailler.
+    pub capped: bool,
     /// Positions des octets d'émulation dans le flux ; vide pour MPEG-2.
     removed: Vec<u32>,
 }
@@ -37,6 +40,7 @@ impl UnitTree {
         stream_len: usize,
     ) -> UnitTree {
         UnitTree {
+            capped: rec.is_capped(),
             nodes: rec.nodes,
             faults: faults.as_slice().to_vec(),
             end,
