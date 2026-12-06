@@ -365,9 +365,40 @@ fn priming_es(codec: Codec) -> &'static [u8] {
     }
 }
 
+/// Bornes des arbres d'une image (`au_syntax`) : chaque unité reçoit comme borne le reste du
+/// budget `MAX_DETAILED_NODES` (au plus `MAX_UNIT_NODES`) ; un arbre qui l'atteint compte en plus
+/// une feuille opaque, et une par groupe noté encore ouvert à la borne, c'est-à-dire par groupe
+/// dont le sous-arbre contient la 1re feuille opaque (`TreeRecorder::with_limit`). Bornes
+/// exactes, recalculées sur l'arbre : pas de profondeur supposée.
+fn check_node_budget(units: &[ma_es::AuUnit]) {
+    let mut budget = ma_es::MAX_DETAILED_NODES;
+    for u in units {
+        let nodes = &u.tree.nodes;
+        let limit = ma_bits::MAX_UNIT_NODES.min(budget);
+        let extra = match nodes.iter().position(|n| n.name == ma_bits::CAPPED_LEAF) {
+            Some(c) => {
+                let c = u32::try_from(c).unwrap_or(u32::MAX);
+                let open = nodes
+                    .iter()
+                    .filter(|n| n.value.is_none() && n.children.contains(&c))
+                    .count();
+                1 + open
+            }
+            None => 0,
+        };
+        assert!(
+            nodes.len() <= limit + extra,
+            "{} nœuds pour une borne de {limit} (+{extra})",
+            nodes.len()
+        );
+        budget = budget.saturating_sub(nodes.len());
+    }
+}
+
 /// Point d'entrée de la cible `es_syntax` : arbres (`au_syntax`), données et grilles
 /// (`au_data`, `SeqInfo`) et parcours de POC (`PocWalker`) des AU de l'entrée, sous des jeux
-/// amorcés ou tirés de l'entrée. Invariant : aucune panique ; arbres et unités bornés.
+/// amorcés ou tirés de l'entrée. Invariant : aucune panique ; unités et nœuds bornés
+/// ([`check_node_budget`]).
 pub fn run_syntax(data: &[u8]) {
     let Some((&sel, rest)) = data.split_first() else {
         return;
@@ -407,9 +438,7 @@ pub fn run_syntax(data: &[u8]) {
     for au in entries {
         let syn = ma_es::au_syntax(codec, au, &params);
         assert!(syn.units.len() <= ma_es::MAX_DETAILED_UNITS);
-        let nodes: usize = syn.units.iter().map(|u| u.tree.nodes.len()).sum();
-        // Borne par appel, plus une feuille par groupe ouvert à la borne de chaque unité.
-        assert!(nodes <= ma_es::MAX_DETAILED_NODES + 64 * syn.units.len());
+        check_node_budget(&syn.units);
         let _ = ma_es::au_data(codec, au, &params);
         let _ = walker.next(au);
     }
@@ -418,6 +447,7 @@ pub fn run_syntax(data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ma_bits::SyntaxNode;
 
     /// Arbre et fautes de `unit` (H.264, contexte amorcé si `primed`).
     fn read(unit: &[u8], whole: bool, primed: bool) -> (UnitTree, Vec<Fault>, u64) {
@@ -580,6 +610,43 @@ mod tests {
         let hevc = stored_sets(Codec::Hevc, HEVC_SETS);
         let deps: Vec<Option<u32>> = as_stored(&hevc).iter().map(|p| p.dep).collect();
         assert_eq!(deps, [None, Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn node_budget_counts_one_leaf_per_open_group() {
+        // SPS borné à 3 nœuds : la 1re feuille opaque tombe dans des groupes notés ; l'arbre
+        // passe sa borne d'une feuille par groupe ouvert, plus une.
+        let (t, ..) = read_within(h264_sets()[0], true, false, 3);
+        let unit = |tree: UnitTree| ma_es::AuUnit {
+            offset: 0,
+            unit_type: 7,
+            tree,
+        };
+        assert!(t.capped && t.nodes.len() > 3);
+        // Arbre de taille ordinaire : sous la borne de l'unité.
+        check_node_budget(&[unit(t.clone())]);
+        // Budget épuisé par huit unités pleines : la suivante, bornée à 0, n'a droit qu'à sa
+        // feuille opaque (aucun groupe noté).
+        let mut full = t.clone();
+        full.nodes = vec![t.nodes[1].clone(); ma_bits::MAX_UNIT_NODES];
+        assert_ne!(t.nodes[1].name, ma_bits::CAPPED_LEAF);
+        let leaf = t
+            .nodes
+            .iter()
+            .find(|n| n.name == ma_bits::CAPPED_LEAF)
+            .unwrap();
+        let mut lone = t.clone();
+        lone.nodes = vec![SyntaxNode {
+            children: 1..1,
+            ..leaf.clone()
+        }];
+        let mut units = vec![unit(full); 8];
+        units.push(unit(lone));
+        check_node_budget(&units);
+        units.pop();
+        units.push(unit(t));
+        let r = std::panic::catch_unwind(|| check_node_budget(&units));
+        assert!(r.is_err(), "borne nulle dépassée");
     }
 
     #[test]

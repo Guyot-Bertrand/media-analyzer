@@ -218,7 +218,7 @@ Le critère de SYN.ROBUST.01 cite aussi le TS : la campagne de 10 min des parseu
 
 Le fuzzing de la Tâche 16 avait trouvé deux écarts rapide/détaillé, corrigés : octets restants après `rbsp_trailing_bits` (feuille opaque `rbsp_data`) et NAL de fin de séquence ou de flux non vides (H.264 §7.3.2.5/6, H.265 §7.3.2.6/7 : faute `TRAILING`).
 
-Branche `fix/m4-mineurs` (2026-12-06) : `check_tree` vérifie aussi que chaque nœud tient dans les bits des groupes qui le contiennent (`syn_h264`, `syn_hevc`, `syn_mpeg2`, 61 s chacune, sans plantage) ; 13e cible `es_syntax` (`au_syntax`, `au_data` et ses grilles, `SeqInfo`, `PocWalker` sur les 8 premières AU d'une entrée, sous les jeux d'amorce et ceux de l'entrée), amorcée par le début des trois ES vidéo du corpus : 121 s puis 61 s sans plantage, environ 90 exécutions par seconde (des arbres détaillés de toutes les unités de chaque AU).
+Branche `fix/m4-mineurs` (2026-12-06) : `check_tree` vérifie aussi que chaque nœud tient dans les bits des groupes qui le contiennent (`syn_h264`, `syn_hevc`, `syn_mpeg2`, 61 s chacune, sans plantage) ; 13e cible `es_syntax` (`au_syntax`, `au_data` et ses grilles, `SeqInfo`, `PocWalker` sur les 8 premières AU d'une entrée, sous les jeux d'amorce et ceux de l'entrée), amorcée par le début des trois ES vidéo du corpus : 121 s puis 61 s sans plantage, de 40 à 90 exécutions par seconde selon la session (des arbres détaillés de toutes les unités de chaque AU).
 
 ## 7. Limites
 

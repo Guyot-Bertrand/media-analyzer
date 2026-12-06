@@ -158,7 +158,8 @@ impl SyntaxContext {
         self.tree_within(unit, whole, ma_bits::MAX_UNIT_NODES)
     }
 
-    /// [`Self::tree_of`] d'au plus `limit` nœuds (et la feuille opaque de la borne).
+    /// [`Self::tree_of`] d'au plus `limit` nœuds, plus les feuilles opaques de la borne (une, et
+    /// une par groupe noté ouvert à la borne : [`TreeRecorder::with_limit`]).
     fn tree_within(&mut self, unit: &[u8], whole: bool, limit: usize) -> (Parsed, UnitTree) {
         let mut rec = TreeRecorder::with_limit(limit);
         let p = self.parse(unit, whole, &mut rec);
@@ -294,8 +295,11 @@ pub struct AuUnit {
 pub const MAX_DETAILED_UNITS: usize = 8192;
 
 /// Nœuds des arbres des unités d'une image au plus ([`au_syntax`]), en plus de la borne par
-/// unité ([`ma_bits::MAX_UNIT_NODES`]) : environ 63 Mo. Une fois épuisée, chaque unité restante
-/// n'a que la feuille opaque [`ma_bits::CAPPED_LEAF`].
+/// unité ([`ma_bits::MAX_UNIT_NODES`]) : environ 63 Mo. Chaque unité reçoit le reste du budget
+/// comme borne ; une unité bornée compte en plus ses feuilles opaques [`ma_bits::CAPPED_LEAF`]
+/// (une, et une par groupe noté ouvert à la borne : [`ma_bits::TreeRecorder::with_limit`]). Une
+/// fois le budget épuisé (borne nulle, aucun groupe noté), chaque unité restante n'a qu'une
+/// feuille opaque.
 pub const MAX_DETAILED_NODES: usize = 1 << 19;
 
 /// Syntaxe d'une image.
