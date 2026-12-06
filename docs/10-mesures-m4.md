@@ -12,7 +12,7 @@
 
 - **Règle des 10 %** (D14, spec §2.2 et §3.1), face à `main` à c988648 : lecture d'index seule (`IndexOnly`, toujours faite) **+7,8 %** sur `uhd_big` et **+1,2 %** sur `mpts_long` ; contrôle complet (`Full`) **+12,0 %** et **+4,7 %**. La lecture d'index seule reste sous 10 % : la bascule suffit, sans arrêt pour consulter le porteur. Sur un ES brut (pour information) : +6,4 % et +12,2 % sur l'ES HEVC de `uhd_big`, +15,0 % et +105 % sur un ES H.264 court (§1.4).
 - **Contrôle à la demande** (§2) : `uhd_big` en **4,0 à 4,1 s**, `mpts_long` en **3,1 à 3,4 s**, soit à peu près la durée d'une indexation (3,9 et 4,3 s en `Full`). Annulation en **0,07 à 0,13 ms** (état `Cancelled` lisible au retour), fil arrêté en 0,35 ms au plus.
-- **Accès à la demande** (§3, `uhd_big`) : arbre d'une image (`frame`) p95 **0,7 à 1,5 ms** ; données avec POC (`data`) p95 **7,7 à 8,8 ms** en accès au hasard (parcours depuis le point de reprise, 25 AU lues en plus par image en moyenne), **0,75 à 0,79 ms** en pas consécutifs ; max 10,2 ms. Aucun p95 au-delà de 100 ms.
+- **Accès à la demande** (§3, `uhd_big`) : arbre d'une image (`frame`) p95 **0,7 à 1,5 ms** ; données avec POC (`data`) p95 **7,7 à 8,8 ms** en accès au hasard (parcours depuis le point de reprise, 25 AU lues en plus par image en moyenne), **0,75 à 0,79 ms** en pas consécutifs ; max 10,2 ms. Aucun p95 au-delà de 100 ms pour ces deux accès ; `stats` (hors protocole) prend 390 à 460 ms au premier appel sur `mpts_long` (§3.2).
 - **Mémoire** (PERF.INDEX.02) : `uhd_big` en contrôle complet, **18,3 à 18,8 Mio** de VmHWM pour une limite de 200 Mo, comme sans syntaxe ; 19,1 à 19,5 Mio avec un contrôle à la demande. La table `param_sets` a 3 lignes sur `uhd_big` et 12 sur `mpts_long` ; la base ne grossit pas (§5).
 - **Exactitude** (§4) : 65 flux de conformité ITU-T (31 H.264, 34 HEVC) lus sans faute ; 62 égaux à `trace_headers` aux écarts consignés près, chacun justifié par la norme ; index identique à celui de c988648 sur tout le corpus, sauf 4 tranches de `tr_pcr` (PTS d'index corrigé, égal au PTS du flux) ; les 3 flux corrompus du corpus donnent exactement les messages attendus.
 - **Fuzzing long** (§6, SYN.ROBUST.01) : 6 cibles × 600 s, sans plantage ni écart rapide/détaillé.
@@ -124,7 +124,8 @@ Durées en ms : p50 / p95 / max des 3 exécutions.
 | Pas consécutifs (parcours prolongé) | 0,36–0,37 / **0,67–0,83** / 1,27–1,28 | 0,43–0,44 / **0,75–0,79** / 1,24–1,40 | 400 |
 
 - Un POC est rendu pour toutes les images (`no_poc` = 0). Au hasard, `data` lit en moyenne 25 AU de plus que l'image (5 449 lectures pour 200 arbres et 200 données) (le GOP de `uhd_big` fait 50 images) ; c'est l'essentiel de son coût. En pas consécutifs, elle n'en lit aucune de plus.
-- **Aucun p95 au-delà de 100 ms** (le plus haut : 8,8 ms) : rien à inscrire dans les reports de 05. Ces valeurs sont données pour M5 ; aucune exigence ne les borne.
+- **Aucun p95 au-delà de 100 ms pour `frame` et `data`** (le plus haut : 8,8 ms). Ces valeurs sont données pour M5 ; aucune exigence ne les borne.
+- **`SyntaxAccess::stats` n'est pas dans ce protocole** et dépasse 100 ms : linéaire en nombre d'images, 390 à 460 ms sur les 90 000 images du programme 1 de `mpts_long`, 155 à 160 ms sur `uhd_big` (revue finale). Depuis la revue finale, seul le premier appel lit toutes les entrées ; les suivants ne lisent que celles publiées depuis. Inscrit dans les reports de 05 (M5).
 - VmHWM : 86,8 Mio, dont, pour l'essentiel, le cache de blocs de la source de navigation (64 blocs de 1 Mio), sous la limite de PERF.INDEX.02, qui vise l'indexation.
 
 ## 4. Exactitude
@@ -159,7 +160,7 @@ Corpus `corpus/public.toml` : archives officielles ITU-T (JVT pour H.264, JCT-VC
 
 ### 4.2 Garde d'index (Tâche 9)
 
-`index_is_identical_to_c988648` (`crates/ma-open/tests/index_guard.rs`) : l'index de chaque piste vidéo de chaque fichier du corpus (entrées et détail) est celui de c988648, par empreinte de chaque tranche de 64 entrées. **Exceptions : 4**, toutes sur `tr_pcr`, tranches d'entrées 256, 320, 384 et 448 : le PTS d'index des entrées 300 à 499 baisse de 3 600 et égale désormais le PTS du flux (comme `ffprobe`). C'est l'effet du correctif du PTS d'index, hors plan, demandé par le porteur (2026-12-05) : durée d'image figée à l'ouverture d'un segment ouvert par discontinuité (R20), PTS d'une AU sans PTS estimé à sa place de présentation, voie forcée indépendante de la cadence de publication, tête de segment sans PTS recalée sur le 1er PTS réel. **Ces défauts de PTS d'index sont corrigés** ; ils ne sont pas de la dette. Changement de comportement à connaître : une tête sans PTS au début du flux est recalée elle aussi.
+`index_is_identical_to_c988648` (`crates/ma-open/tests/index_guard.rs`) : l'index de chaque piste vidéo de chaque fichier du corpus (entrées et détail), aux deux niveaux de syntaxe (`IndexOnly`, défaut livré, et `Full`), est celui de c988648, par empreinte de chaque tranche de 64 entrées. **Exceptions : 4**, toutes sur `tr_pcr`, tranches d'entrées 256, 320, 384 et 448 : le PTS d'index des entrées 300 à 499 baisse de 3 600 et égale désormais le PTS du flux (comme `ffprobe`). C'est l'effet du correctif du PTS d'index, hors plan, demandé par le porteur (2026-12-05) : durée d'image figée à l'ouverture d'un segment ouvert par discontinuité (R20), PTS d'une AU sans PTS estimé à sa place de présentation, voie forcée indépendante de la cadence de publication, tête de segment sans PTS recalée sur le 1er PTS réel. **Ces défauts de PTS d'index sont corrigés** ; ils ne sont pas de la dette. Changement de comportement à connaître : une tête sans PTS au début du flux est recalée elle aussi.
 
 ### 4.3 Flux corrompus (SYN.ERR.01, SYN.ROBUST.01)
 
@@ -231,6 +232,7 @@ Celles qui touchent l'utilisateur :
 - **MPEG-1** : sans `sequence_extension`, les en-têtes communs sont lus et le profil vaut « MPEG-1 » ; rien de plus.
 - **Vue hexadécimale d'un TS** : `FrameSyntax::au` donne les octets d'ES de l'entrée (désencapsulés des paquets et des PES), pas les paquets TS ; la position de chaque octet dans les paquets est reportée en M10.
 - **Unités non détaillées** : au-delà de 8 192 unités dans une entrée (`MAX_DETAILED_UNITS`), les suivantes ne sont pas détaillées (`AuSyntax::omitted`) ; l'interface devra le montrer.
+- **Arbres bornés** : au plus 65 536 nœuds par unité (`MAX_UNIT_NODES`) et 524 288 pour les unités d'une image (`MAX_DETAILED_NODES`) ; au-delà, la suite de l'unité est une feuille opaque `not_detailed_data` (`UnitTree::capped`), la lecture (valeurs, fautes, fin) étant inchangée. Un VPS hostile de 1 Mio donnait 8,4 millions de nœuds (environ 1 Go) avant cette borne (revue finale).
 - **Un nœud ne porte qu'une règle** : deux fautes au même bit (MPEG-2 `aspect_ratio_information`) n'en montrent qu'une dans l'arbre ; le rapport a les deux.
 
 ## 8. Décisions prises pendant l'exécution
@@ -244,7 +246,7 @@ Arbitrages du contrôleur pendant l'exécution du plan (ledger `.superpowers/sdd
 - **Correctif du PTS d'index** (hors plan, demandé par le porteur) et ses 4 exceptions de garde sur `tr_pcr` (§4.2).
 - **Écarts du contrôle à la demande** face à l'indexation (F7, §2.3).
 - **Deux écarts rapide/détaillé trouvés par le fuzzing**, corrigés (§6).
-- **Bornes sur entrée hostile** : `MAX_DETAILED_UNITS` = 8 192 unités détaillées par entrée (`AuSyntax::omitted`) ; `MAX_GRIDS` = 2 grilles par entrée ; `MAX_GRID_BLOCKS` = 2^21 blocs par grille ; tiles en surnombre (plus de colonnes ou de lignes que de CTB) ⇒ pas de grille détaillée ; entrée ES relue par le contrôle bornée à `MAX_AU_BYTES`.
+- **Bornes sur entrée hostile** : `MAX_DETAILED_UNITS` = 8 192 unités détaillées par entrée (`AuSyntax::omitted`) ; `MAX_GRIDS` = 2 grilles par entrée ; `MAX_GRID_BLOCKS` = 2^21 blocs par grille ; tiles en surnombre (plus de colonnes ou de lignes que de CTB) ⇒ pas de grille détaillée ; nœuds d'un arbre bornés (§7, revue finale). Une entrée d'ES brut est relue par le contrôle par blocs de 1 Mio, sans borne de taille comme à l'indexation (revue finale : la borne `MAX_AU_BYTES` d'abord posée faisait échouer tout le contrôle sur un ES suivi de zéros).
 - **POC** : « inconnu » après une image de référence lue sans son marquage, jusqu'à la remise à zéro suivante ; POC de l'image MMCO 5 = valeur codée (§7).
 - **Fuzzing** : `cargo xtask fuzz` prend `--time` (et non `--secs` comme l'écrivait le plan), une cible par commande (F17).
 - **Mesure** (Tâche 17) : le binaire de référence (c988648) se lance sans `--syntax` (F28) ; la règle des 10 % est aussi mesurée sur deux ES bruts, par un exemple jumeau compilé dans le worktree de référence (§1.4) ; `DEFAULT_SYNTAX_LAUNCH` est dans `registry.rs` et non `syntax.rs`. D1 n'appelle de changement de statut que dans `requirements/mvp/syntaxe.yaml` (SYN.TREE.03, SYN.TREE.04, SYN.ROBUST.01 `implemented`) : les exigences de `donnees.yaml` et `image.yaml` restent `validated`, couvertes au niveau `unit`.
