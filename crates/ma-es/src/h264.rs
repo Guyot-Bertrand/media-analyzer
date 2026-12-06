@@ -16,6 +16,11 @@
 //!   IDR, donne `syn-h264-sps-redefined` à la position du SPS, quand la 1re tranche est lue, et
 //!   seulement si ce SPS est celui qu'active l'image (celui du PPS de sa 1re tranche) : changer
 //!   un SPS inactif est permis (§7.4.1.2.1).
+//! - **Exception à « un seul code de lecture par élément »** : `first_mb_is_zero` et
+//!   `slice_type_of_cut` relisent `first_mb_in_slice` et `slice_type` avec un `BitReader` nu,
+//!   hors de `ma-h264` (règle du découpeur et tranche coupée avant `pic_parameter_set_id`,
+//!   que `ma-h264` ne range pas en `Unit::Slice`). Reprise inscrite dans
+//!   `docs/05-feuille-de-route-mvp.md`.
 
 use ma_bits::{BitReader, Fast, Fault, Rbsp, rbsp_into};
 use ma_core::{Codec, ParamKind, PictureType};
