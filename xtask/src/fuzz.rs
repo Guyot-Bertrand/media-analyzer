@@ -90,13 +90,29 @@ const CHECK_ARGS: [&str; 5] = [
 ];
 
 /// Étapes de `cargo xtask ci` sur la crate `fuzz/` (hors workspace, chaîne courante, sans
-/// nightly) : formatage, compilation des cibles, tests de la lecture différentielle commune.
-pub const GATE: [(&str, &[&str]); 3] = [
+/// nightly) : formatage, compilation et clippy des cibles et de la bibliothèque, tests de la
+/// lecture différentielle commune.
+pub const GATE: [(&str, &[&str]); 4] = [
     (
         "formatage des cibles de fuzzing",
         &["fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"],
     ),
     ("compilation des cibles de fuzzing", &CHECK_ARGS),
+    (
+        "clippy des cibles de fuzzing",
+        &[
+            "clippy",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+            "--bins",
+            "--lib",
+            "--tests",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    ),
     (
         "tests de la bibliothèque de fuzzing",
         &[
