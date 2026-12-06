@@ -33,7 +33,7 @@
     - Sur les flux de conformité ITU-T H.264 et HEVC du corpus public, les champs des SPS/PPS/VPS et des en-têtes de slice égalent ceux de la sortie « trace_headers » de ffmpeg.
   levels: [unit]
   source: 02 §5.3 (tests différentiels), §5.5 (corpus public)
-  status: validated
+  status: implemented
 
 - id: SYN.TREE.04
   title: Syntaxe MPEG-2 Video
@@ -44,7 +44,7 @@
     - Sur un MPEG-2 du corpus, sequence_header, sequence_extension, group_of_pictures_header et picture_header sont présents avec des valeurs égales à « trace_headers ».
   levels: [unit]
   source: 01 §F5
-  status: validated
+  status: implemented
 
 - id: SYN.VIEW.01
   title: Affichage décimal ou hexadécimal
@@ -101,4 +101,4 @@
     - Une NAL tronquée produit un arbre partiel et un message « unité tronquée ».
   levels: [unit]
   source: 02 §1 (anti-objectif 4), §5.3 (fuzzing)
-  status: validated
+  status: implemented

@@ -1597,6 +1597,16 @@ fn default_options_follow_the_default_launch() {
         .unwrap();
     let sa = media.syntax_analysis().expect("analyse de syntaxe");
     assert_eq!(sa.launch(), DEFAULT_SYNTAX_LAUNCH);
+    // Règle des 10 % (docs/10-mesures-m4.md §1.3) : à la demande. Après l'indexation, aucune
+    // analyse de syntaxe ni aucun message, mais les jeux de paramètres sont en base.
+    assert_eq!(DEFAULT_SYNTAX_LAUNCH, Launch::OnDemand);
+    indexed(media.as_ref(), WAIT);
+    assert_eq!(sa.info().unwrap(), None);
+    assert_eq!(syntax_messages(media.store()).len(), 0);
+    assert_ne!(media.store().param_sets_at(ES_TRACK, 0).unwrap().len(), 0);
+    sa.check().unwrap();
+    assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete));
+    assert_ne!(syntax_messages(media.store()).len(), 0);
 }
 
 #[test]

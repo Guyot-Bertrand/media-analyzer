@@ -27,9 +27,13 @@ use crate::messages::{
 use crate::readers::{EsReader, TsReader};
 use crate::syntax::SyntaxAccess;
 
-/// Lancement par défaut du contrôle de syntaxe vidéo : avec l'indexation. Fixé par la mesure de
-/// la Tâche 17 (règle des 10 %).
-pub const DEFAULT_SYNTAX_LAUNCH: Launch = Launch::WithIndex;
+/// Lancement par défaut du contrôle de syntaxe vidéo : à la demande ([`SyntaxAnalysis::check`]).
+/// Fixé par la mesure de la Tâche 17 de M4 (règle des 10 %, `docs/10-mesures-m4.md` §1) : le
+/// contrôle complet greffé sur l'indexation la ralentit de 12,0 % sur `uhd_big` (4,7 % sur
+/// `mpts_long`). L'indexation lit alors la syntaxe en `SyntaxLevel::IndexOnly` (jeux de
+/// paramètres en base, aucun message) ; `Launch::WithIndex` reste disponible par
+/// `Registry::mvp_opts`.
+pub const DEFAULT_SYNTAX_LAUNCH: Launch = Launch::OnDemand;
 
 /// Réglages d'ouverture des lecteurs du MVP : analyse de transport (TS) et lancement du contrôle
 /// de syntaxe vidéo (`WithIndex` : indexation en `SyntaxLevel::Full`, messages dans l'analyse

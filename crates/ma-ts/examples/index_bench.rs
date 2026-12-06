@@ -3,17 +3,21 @@
 //!
 //! ```text
 //! cargo run --release -p ma-ts --example index_bench -- --file <ts> [--work-dir <d>]
-//!     [--align-steps <n>] --json <out>
+//!     [--align-steps <n>] [--syntax full|index] --json <out>
 //! ```
 //!
-//! écrit `{bytes, open_ms, first_publish_ms, index_ms, frames, units, pcrs, messages,
-//! writer: {rows, commits, max_queue, busy_ms, rows_per_s}, vm_hwm_kb, frame_index_heap_bytes,
-//! db_bytes}` :
+//! écrit `{bytes, syntax, open_ms, first_publish_ms, index_ms, frames, units, pcrs, messages,
+//! syntax_messages, param_sets, writer: {rows, commits, max_queue, busy_ms, rows_per_s},
+//! vm_hwm_kb, frame_index_heap_bytes, db_bytes}` :
+//! - `syntax` : niveau de lecture de la syntaxe vidéo (M4, Tâche 17) : `full` (défaut, contrôle
+//!   complet, comme `TsFile::start`) ou `index` (`SyntaxLevel::IndexOnly`, aucune faute rendue) ;
 //! - `open_ms` : `probe`, espace de travail, base et lancement de l'indexation ;
 //! - `first_publish_ms` : retour de `TsFile::wait_first_frame` ;
 //! - `index_ms` : fin de `join` (tout est validé en base) ;
 //! - `units` : unités des autres pistes (trames audio, PES, sections), validées en base ;
 //! - `rows_per_s` : lignes écrites par seconde de travail de l'écrivain (`busy_ms`) ;
+//! - `syntax_messages` : messages de famille `Syntax` en base (sourdine comprise) ;
+//! - `param_sets` : lignes de la table `param_sets` (une par changement de contenu d'un jeu) ;
 //! - `db_bytes` : `.sqlite` et `-wal` à la fin.
 //!
 //! Avec `--align-steps <n>` (Tâche 13), le banc mesure aussi le coût de `TsIndex::aligned` sur la
@@ -31,22 +35,25 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ma_core::Family;
 use ma_io::ReadAt;
 use ma_store::{
     MessageFilter, StoreOptions, Workspace, release_shared_workspace, shared_workspace,
 };
-use ma_ts::{TsFile, TsIndex, VideoIndex, probe};
+use ma_ts::{SyntaxLevel, TsFile, TsIndex, VideoIndex, probe};
 
 struct Args {
     file: PathBuf,
     work_dir: Option<PathBuf>,
     align_steps: u32,
+    syntax: SyntaxLevel,
     json: String,
 }
 
 fn parse_args() -> Result<Args, String> {
     let (mut file, mut work_dir, mut json) = (None, None, None);
     let mut align_steps = 0;
+    let mut syntax = SyntaxLevel::Full;
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
@@ -59,6 +66,13 @@ fn parse_args() -> Result<Args, String> {
                     .and_then(|v| v.to_str().and_then(|v| v.parse().ok()))
                     .ok_or("--align-steps <n> attendu")?;
             }
+            Some("--syntax") => {
+                syntax = match it.next().as_ref().and_then(|v| v.to_str()) {
+                    Some("full") => SyntaxLevel::Full,
+                    Some("index") => SyntaxLevel::IndexOnly,
+                    _ => return Err("--syntax full|index attendu".into()),
+                };
+            }
             _ => return Err(format!("argument inconnu : {}", a.to_string_lossy())),
         }
     }
@@ -66,6 +80,7 @@ fn parse_args() -> Result<Args, String> {
         file: file.ok_or("--file <ts> attendu")?,
         work_dir,
         align_steps,
+        syntax,
         json: json.ok_or("--json <sortie> attendu")?,
     })
 }
@@ -175,6 +190,14 @@ fn align_report(index: &TsIndex, n: u32, during: Option<&str>) -> Result<String,
     ))
 }
 
+/// Lignes de la table `param_sets` de la base `path` (lue après la fin de l'indexation).
+fn param_set_rows(path: &Path) -> Result<i64, String> {
+    let c = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("base : {e}"))?;
+    c.query_row("SELECT COUNT(*) FROM param_sets", [], |r| r.get(0))
+        .map_err(|e| format!("param_sets : {e}"))
+}
+
 fn file_len(path: &Path, suffix: &str) -> u64 {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
@@ -194,7 +217,14 @@ fn run(args: &Args) -> Result<String, String> {
     let store = workspace
         .create_store(StoreOptions::default())
         .map_err(|e| format!("base : {e}"))?;
-    let mut ts = TsFile::start(file, format, start, Arc::clone(&store));
+    let mut ts = TsFile::start_with_syntax(
+        file,
+        format,
+        start,
+        Arc::clone(&store),
+        Vec::new(),
+        args.syntax,
+    );
     let open_ms = ms(t0);
     ts.wait_first_frame()
         .map_err(|e| format!("1re image : {e}"))?;
@@ -228,6 +258,13 @@ fn run(args: &Args) -> Result<String, String> {
         .message_counts(&MessageFilter::default())
         .map_err(|e| format!("messages : {e}"))?;
     let messages = c.errors + c.warnings + c.infos + c.muted;
+    let s = store
+        .message_counts(&MessageFilter {
+            families: vec![Family::Syntax],
+            ..MessageFilter::default()
+        })
+        .map_err(|e| format!("messages de syntaxe : {e}"))?;
+    let syntax_messages = s.errors + s.warnings + s.infos + s.muted;
     let w = store.writer_stats();
     let busy_ms = w.busy.as_secs_f64() * 1e3;
     let rows_per_s = if busy_ms > 0.0 {
@@ -246,11 +283,17 @@ fn run(args: &Args) -> Result<String, String> {
             .len();
     }
     drop(ts);
+    let param_sets = param_set_rows(store.path())?;
     drop(store);
+    let level = match args.syntax {
+        SyntaxLevel::Full => "full",
+        SyntaxLevel::IndexOnly => "index",
+    };
     Ok(format!(
-        "{{\"bytes\": {bytes}, \"open_ms\": {open_ms:.1}, \"first_publish_ms\": {first_publish_ms:.1}, \
+        "{{\"bytes\": {bytes}, \"syntax\": \"{level}\", \"open_ms\": {open_ms:.1}, \"first_publish_ms\": {first_publish_ms:.1}, \
          \"index_ms\": {index_ms:.1}, \"frames\": {frames}, \"units\": {units}, \"pcrs\": {pcrs}, \
-         \"messages\": {messages}, \"writer\": {{\"rows\": {}, \"commits\": {}, \"max_queue\": {}, \
+         \"messages\": {messages}, \"syntax_messages\": {syntax_messages}, \
+         \"param_sets\": {param_sets}, \"writer\": {{\"rows\": {}, \"commits\": {}, \"max_queue\": {}, \
          \"busy_ms\": {busy_ms:.1}, \"rows_per_s\": {rows_per_s:.0}}}, \"vm_hwm_kb\": {vm_hwm_kb}, \
          \"frame_index_heap_bytes\": {heap}, \"db_bytes\": {db_bytes}{align}}}\n",
         w.rows, w.commits, w.max_queue
