@@ -331,6 +331,22 @@ mod avc {
     /// SPS 0 : profil (`100` High, `244` High 4:4:4 ; autre : sans format de chrominance),
     /// `chroma_format_idc`, taille en macroblocs, lignes rognées en bas (en unités de 2).
     pub fn sps(profile: u8, chroma: u32, width_mbs: u32, height_mbs: u32, crop: u32) -> Vec<u8> {
+        sps_vui(profile, chroma, width_mbs, height_mbs, crop, false)
+    }
+
+    /// [`sps`] Main 20 × 15 macroblocs avec une VUI qui donne 25 images par seconde.
+    pub fn sps_25hz() -> Vec<u8> {
+        sps_vui(77, 1, 20, 15, 0, true)
+    }
+
+    fn sps_vui(
+        profile: u8,
+        chroma: u32,
+        width_mbs: u32,
+        height_mbs: u32,
+        crop: u32,
+        timing: bool,
+    ) -> Vec<u8> {
         let mut w = BitWriter::new();
         w.u(8, u64::from(profile));
         w.u(8, 0);
@@ -364,7 +380,15 @@ mod avc {
         } else {
             w.u(1, 0);
         }
-        w.u(1, 0);
+        w.u(1, u64::from(timing)); // vui_parameters_present_flag
+        if timing {
+            w.u(4, 0); // aspect_ratio, overscan, video_signal_type, chroma_loc
+            w.u(1, 1); // timing_info_present_flag
+            w.u(32, 1); // num_units_in_tick
+            w.u(32, 50); // time_scale
+            w.u(1, 1); // fixed_frame_rate_flag
+            w.u(5, 0); // HRD NAL et VCL, pic_struct, bitstream_restriction
+        }
         nal(0x67, w)
     }
 
@@ -878,6 +902,72 @@ fn stats_are_cached_between_calls() {
     assert_eq!(syn.stats().unwrap(), first);
     assert_eq!(syn.au_reads(), reads, "fréquence d'images gardée");
     assert_eq!(syn.sized_entries(), sized, "octets des entrées gardés");
+}
+
+#[test]
+fn concurrent_stats_during_indexing_stay_consistent() {
+    // Revue finale de M4 (mineur) : `frames` était lu hors du verrou du cache. Deux appels
+    // pendant l'indexation : celui qui avait lu le nombre d'entrées avant une publication, servi
+    // après un appel qui avait sommé les entrées publiées, rendait leurs octets avec l'ancien
+    // `frames` (débit moyen trop haut ; vu à chaque exécution avant le correctif, 53
+    // publications de 4 096 entrées et 8 fils).
+    const N: u32 = 200_000;
+    let dir = tempfile::tempdir().unwrap();
+    let data = avc::stream(u64::from(N), |i| {
+        if i % 50 == 0 {
+            vec![avc::sps_25hz(), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let path = write_temp(&dir, "stats.h264", &data);
+    let mut f = EsFile::start(FileSource::open(&path).unwrap(), Codec::H264, store());
+    let syn = Arc::new(f.syntax());
+    let seen: Vec<ma_open::SeqStats> = std::thread::scope(|s| {
+        let calls: Vec<_> = (0..8)
+            .map(|_| {
+                let syn = Arc::clone(&syn);
+                s.spawn(move || {
+                    // Jusqu'à la dernière image publiée ; un résultat gardé quand il change.
+                    let mut v: Vec<ma_open::SeqStats> = Vec::new();
+                    let t0 = Instant::now();
+                    while v.last().is_none_or(|st| st.frames < N) {
+                        assert!(t0.elapsed() < Duration::from_secs(120));
+                        let st = syn.stats().unwrap();
+                        if v.last() != Some(&st) {
+                            v.push(st);
+                        }
+                    }
+                    v
+                })
+            })
+            .collect();
+        calls.into_iter().flat_map(|c| c.join().unwrap()).collect()
+    });
+    f.join().unwrap();
+    // Octets des `n` premières entrées.
+    let src = f.source();
+    let mut prefix = vec![0u64];
+    for i in 0..src.len() {
+        let size = src.au_info(i).unwrap().unwrap().size;
+        prefix.push(prefix.last().unwrap() + u64::from(size));
+    }
+    let mut checked = 0;
+    for st in seen.iter().filter(|st| st.frames > 0) {
+        // ES brut : durée de `frames` images à 25 Hz.
+        let d = st.duration.expect("durée");
+        assert_eq!(d, i64::from(st.frames) * 3_600);
+        let want =
+            u128::from(prefix[st.frames as usize]) * 8 * 90_000 / u128::from(d.unsigned_abs());
+        assert_eq!(
+            st.mean_bps.map(u128::from),
+            Some(want),
+            "{} images : octets d'autres entrées",
+            st.frames
+        );
+        checked += 1;
+    }
+    assert!(checked > 1, "{checked} résultats");
 }
 
 #[ma_trace::covers("DATA.SEQ.01")]
