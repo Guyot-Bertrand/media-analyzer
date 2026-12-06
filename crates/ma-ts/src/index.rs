@@ -5236,6 +5236,87 @@ mod tests {
         assert_eq!(segments, 1);
     }
 
+    /// Discontinuité après un segment I P P P P (entrées 0 à 4, depuis 1 000 000), puis la tête
+    /// `head` du nouveau segment, sans PTS (entrées 5…), dont le repère recule à 500 000 ; puis
+    /// une P au 1er PTS réel du segment (une image après la tête) et un segment I P P P P. Rend
+    /// les entrées publiées et le nombre de `ts-pts-discontinuity`.
+    fn head_then_real(head: &[(RapClass, PictureType)]) -> (Vec<Record>, usize) {
+        let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
+        let mut sink = VecSink::default();
+        ipppp(&mut b, 0, 1_000_000, &mut sink);
+        b.discontinuity = true;
+        let mut n = 5;
+        for &(rap, t) in head {
+            b.push(rau(n, None, meta(rap, true, t)), &mut sink);
+            n += 1;
+        }
+        let real = 500_000 + 3600 * (n - 5);
+        b.push(
+            rau(n, Some(real), meta(RapClass::None, true, PictureType::P)),
+            &mut sink,
+        );
+        ipppp(&mut b, n + 1, real + 3600, &mut sink);
+        let all = b.publish(true).unwrap();
+        let segments = sink
+            .messages
+            .iter()
+            .filter(|m| m.id == "ts-pts-discontinuity")
+            .count();
+        (all.records, segments)
+    }
+
+    /// La tête du 2e segment de [`head_then_real`] (`len` entrées) est recalée sur le 1er PTS
+    /// réel : PTS du flux depuis 500 000 de 3600 en 3600, rangs de présentation et PTS d'index
+    /// sans trou.
+    fn assert_reanchored(r: &[Record], len: usize) {
+        let raw: Vec<i64> = r[5..=5 + len].iter().map(|r| r.pts_raw).collect();
+        let want: Vec<i64> = (0..=len as i64).map(|k| 500_000 + 3600 * k).collect();
+        assert_eq!(raw, want, "tête recalée sur le 1er PTS réel");
+        let pres: Vec<u32> = r.iter().map(|r| r.pres_idx).collect();
+        let decode: Vec<u32> = (0..r.len() as u32).collect();
+        assert_eq!(pres, decode, "flux sans B : présentation = décodage");
+        let pts: Vec<i64> = r.iter().map(|r| r.pts).collect();
+        assert!(
+            pts.windows(2).all(|w| w[1] - w[0] == 3600),
+            "PTS d'index sans trou : {pts:?}"
+        );
+    }
+
+    #[test]
+    fn segment_head_with_two_raps_is_reanchored_as_a_whole() {
+        // Revue finale de M4 (tests manquants) : deux points de reprise sans PTS dans la tête,
+        // sous le seuil de trois qui décide une coupe : toute la tête est recalée d'un même
+        // décalage, le 2d RAP compris.
+        let (i, p) = (PictureType::I, PictureType::P);
+        let head = [
+            (RapClass::Idr, i),
+            (RapClass::None, p),
+            (RapClass::Idr, i),
+            (RapClass::None, p),
+        ];
+        let (r, segments) = head_then_real(&head);
+        assert_eq!(segments, 1);
+        assert_eq!(r.len(), 15);
+        assert_reanchored(&r, head.len());
+        let raps: Vec<usize> = (0..r.len()).filter(|&k| r[k].rap == RapTag::Idr).collect();
+        assert_eq!(raps, [0, 5, 7, 10]);
+    }
+
+    #[test]
+    fn segment_head_with_a_non_idr_rap_is_reanchored() {
+        // Revue finale de M4 (tests manquants) : tête ouverte par un point de reprise non IDR
+        // (H.264, image I précédée d'un SEI « recovery point »), sans PTS.
+        let head = [
+            (RapClass::Recovery { frame_cnt: 0 }, PictureType::I),
+            (RapClass::None, PictureType::P),
+        ];
+        let (r, segments) = head_then_real(&head);
+        assert_eq!(segments, 1);
+        assert_eq!(r.len(), 13);
+        assert_reanchored(&r, head.len());
+        assert_eq!(r[5].rap, RapTag::Recovery, "point de reprise non IDR gardé");
+    }
+
     /// Deux segments I B B P B B (durée 3600, I et P à 3 images d'avance sur leur DTS : B de tête
     /// après l'I), le 2e ouvert par une discontinuité ; `head_pts` : l'I du 2e a son PTS.
     /// Rend le genre de tête des entrées du 2e segment, et son PTS du flux.
