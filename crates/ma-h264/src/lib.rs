@@ -39,10 +39,7 @@ pub use info::{nal_unit_name, seq_info};
 pub use labels::sar_of;
 pub use poc::{Poc, PocState};
 
-/// Conversion bornée à `u8::MAX` (valeurs déjà contrôlées, ou fautives et signalées).
-fn sat8<T: TryInto<u8>>(v: T) -> u8 {
-    v.try_into().unwrap_or(u8::MAX)
-}
+use ma_bits::sat8;
 
 /// Sous-famille des messages de syntaxe H.264 (D5).
 pub const SUB_FAMILY: &str = "h264";

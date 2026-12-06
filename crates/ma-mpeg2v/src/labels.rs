@@ -1,12 +1,9 @@
 //! Interprétations des valeurs lues : noms normatifs (`Interp::Name`), messages communs de
 //! `ma-bits` (rapport, fréquence, réservé) et messages propres (`picture_structure`).
 
+use ma_bits::labels::msg;
 use ma_bits::rules::{RATE, RATIO, RESERVED, UNSPECIFIED};
-use ma_core::{Interp, Label, MsgDef};
-
-fn msg(def: MsgDef, args: [i64; 2]) -> Interp {
-    Interp::Msg(Label { id: def.id, args })
-}
+use ma_core::{Interp, MsgDef};
 
 fn reserved() -> Interp {
     msg(RESERVED, [0, 0])

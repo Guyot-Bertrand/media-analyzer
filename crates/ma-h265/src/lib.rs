@@ -46,20 +46,7 @@ pub use grid::{slice_grid, tile_grid};
 pub use info::{nal_unit_name, scan, seq_info};
 pub use poc::PocState;
 
-/// Conversion bornée à `u8::MAX` (valeurs déjà contrôlées, ou fautives et signalées).
-fn sat8<T: TryInto<u8>>(v: T) -> u8 {
-    v.try_into().unwrap_or(u8::MAX)
-}
-
-/// Conversion bornée à `u16::MAX`.
-fn sat16<T: TryInto<u16>>(v: T) -> u16 {
-    v.try_into().unwrap_or(u16::MAX)
-}
-
-/// Conversion bornée à `u32::MAX`.
-fn sat32<T: TryInto<u32>>(v: T) -> u32 {
-    v.try_into().unwrap_or(u32::MAX)
-}
+use ma_bits::{sat8, sat16, sat32};
 
 /// Sous-famille des messages de syntaxe HEVC (D5).
 pub const SUB_FAMILY: &str = "hevc";

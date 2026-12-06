@@ -21,7 +21,7 @@
 
 use std::collections::VecDeque;
 
-use ma_bits::{Fault, Faults, Rbsp};
+use ma_bits::{Fault, Faults, Rbsp, sat32};
 use ma_core::{Codec, Family, Message, Param, ParamKind};
 
 use crate::SyntaxLevel;
@@ -94,10 +94,6 @@ pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
-}
-
-fn sat32(v: u64) -> u32 {
-    u32::try_from(v).unwrap_or(u32::MAX)
 }
 
 /// Empreinte du dernier jeu d'un (genre, identifiant).
