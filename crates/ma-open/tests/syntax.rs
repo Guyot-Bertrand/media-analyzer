@@ -1683,6 +1683,28 @@ fn on_demand_messages_equal_index_time_messages() {
 }
 
 #[test]
+fn on_demand_check_reads_an_entry_larger_than_max_au_bytes() {
+    // Revue finale de M4, Important 2 : la dernière entrée de `es_h264` suivi de 33 Mio de
+    // zéros dépasse `MAX_AU_BYTES` ; le contrôle à la demande échouait (`es-au-too-large`).
+    // Même cas sur un ES fautif : les messages des deux voies restent égaux, non vides.
+    let dir = tempfile::tempdir().unwrap();
+    for (name, mut data) in [
+        ("es_h264", std::fs::read(corpus_file("es_h264")).unwrap()),
+        ("faulty", faulty_es()),
+    ] {
+        data.resize(data.len() + 33 * (1 << 20), 0);
+        let path = write_temp(&dir, &format!("{name}.h264"), &data);
+        let (at_index, checked) = index_and_check_messages(&path);
+        assert_eq!(at_index, checked, "{name}");
+        assert_eq!(
+            at_index.is_empty(),
+            name == "es_h264",
+            "{name} : {at_index:?}"
+        );
+    }
+}
+
+#[test]
 fn check_twice_replaces_the_first_run() {
     let dir = tempfile::tempdir().unwrap();
     let path = write_temp(&dir, "f.ts", &faulty_ts());
