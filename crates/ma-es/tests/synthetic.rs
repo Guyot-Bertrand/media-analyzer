@@ -1018,6 +1018,45 @@ fn mpeg2_captions(user_data: &[u8]) -> bool {
 }
 
 #[test]
+fn mpeg2_user_data_changing_after_each_sequence_header_is_not_a_new_block() {
+    // Revue finale de M4 : des `user_data` (horodatage d'encodeur, compteur) qui changent après
+    // chaque `sequence_header` rendaient le bloc de séquence « changé » à chaque séquence :
+    // fautes ré-émises, une ligne `param_sets` par séquence. `aspect_ratio_information` = 0
+    // (interdit, table 6-3) : une faute dans le bloc.
+    let mut sh = SH.to_vec();
+    sh[4] = 0x03;
+    let sequence = |sh: &[u8], n: u8| {
+        vec![
+            sh.to_vec(),
+            SEQ_EXT.to_vec(),
+            vec![0xB2, b'T', b'C', n],
+            gop(true, false),
+            picture(1),
+            SLICE.to_vec(),
+        ]
+    };
+    let mut nals: Vec<Vec<u8>> = (0..10).flat_map(|n| sequence(&sh, n)).collect();
+    let (data, _) = mpeg2(&nals);
+    let (aus, ev) = run_full(Codec::Mpeg2, &data);
+    assert_eq!(aus.len(), 10);
+    let blocks = |ev: &[EsEvent]| {
+        sets_of(ev)
+            .iter()
+            .filter(|p| p.kind == ParamKind::Mpeg2Sequence)
+            .count()
+    };
+    assert_eq!(blocks(&ev), 1, "un seul bloc");
+    assert_eq!(faults_with(&ev, "syn-mpeg2-aspect-ratio").len(), 1);
+    // Le bloc lui-même change (`frame_rate_code` 4) : un 2d bloc, sa faute est émise.
+    let mut other = sh.clone();
+    other[4] = 0x04;
+    nals.extend(sequence(&other, 10));
+    let (_, ev) = run_full(Codec::Mpeg2, &mpeg2(&nals).0);
+    assert_eq!(blocks(&ev), 2);
+    assert_eq!(faults_with(&ev, "syn-mpeg2-aspect-ratio").len(), 2);
+}
+
+#[test]
 fn h264_cea708_sei_sets_captions() {
     assert!(h264_captions(&ga94()));
     assert!(!AuMeta::default().captions);
