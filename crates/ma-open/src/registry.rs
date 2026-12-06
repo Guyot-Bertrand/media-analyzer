@@ -32,7 +32,9 @@ use crate::syntax::SyntaxAccess;
 /// contrôle complet greffé sur l'indexation la ralentit de 12,0 % sur `uhd_big` (4,7 % sur
 /// `mpts_long`). L'indexation lit alors la syntaxe en `SyntaxLevel::IndexOnly` (jeux de
 /// paramètres en base, aucun message) ; `Launch::WithIndex` reste disponible par
-/// `Registry::mvp_opts`.
+/// `Registry::mvp_opts`. Les constructeurs de bas niveau (`SyntaxLevel::default`,
+/// `IndexOptions::default`, `TsFile::start`, `EsFile::start`) restent en `SyntaxLevel::Full` : un
+/// appelant qui contourne le registre choisit son niveau explicitement.
 pub const DEFAULT_SYNTAX_LAUNCH: Launch = Launch::OnDemand;
 
 /// Réglages d'ouverture des lecteurs du MVP : analyse de transport (TS) et lancement du contrôle

@@ -70,6 +70,13 @@ pub(crate) const INDEX_ONLY_SLICE_BYTES: usize = 64;
 pub(crate) const MAX_MPEG2_SLICE_BYTES: usize = 16;
 
 /// Ce que le découpeur lit et signale.
+///
+/// **Deux défauts** : `SyntaxLevel::default()` est `Full`, comme `IndexOptions::default()`,
+/// `TsFile::start` et `EsFile::start` ; c'est le défaut de bas niveau, qui coûte 12 %
+/// d'indexation sur `uhd_big` (`docs/10-mesures-m4.md` §1.3). Le registre de `ma-open`
+/// (`Registry::mvp`, `OpenOptions::default`) lance le contrôle à la demande
+/// (`DEFAULT_SYNTAX_LAUNCH`) et indexe en `IndexOnly`. Un appelant qui contourne le registre
+/// choisit son niveau explicitement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SyntaxLevel {
     /// Jeux de paramètres et 1re tranche de chaque AU (sur 64 octets) ; aucune faute rendue.
