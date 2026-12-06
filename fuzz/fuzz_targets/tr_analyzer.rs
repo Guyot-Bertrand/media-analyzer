@@ -54,11 +54,11 @@ fn synth(data: &[u8]) -> Vec<u8> {
     tables(&mut out, &mut cc);
     let mut pcr = [0u64; 2];
     let mut pts = 0u64;
-    for r in data.chunks_exact(8) {
+    for r in data.as_chunks::<8>().0 {
         if out.len() >= MAX_PACKETS {
             break;
         }
-        let v = u64::from_le_bytes(r.try_into().unwrap_or([0; 8]));
+        let v = u64::from_le_bytes(*r);
         let flags = r[0];
         match flags & 0x07 {
             // PCR sur 0x100 ou 0x201 : pas signé de 32 bits, ou valeur absolue sur 42 bits.
@@ -166,7 +166,7 @@ fuzz_target!(|data: &[u8]| {
         meter.event(&ev, arrival);
         last_arrival = arrival.or(last_arrival);
         events += 1;
-        if events % BATCH == 0 {
+        if events.is_multiple_of(BATCH) {
             // Relevés de l'observateur à chaque lot.
             out.clear();
             let _ = analyzer.take_pcr_info();
