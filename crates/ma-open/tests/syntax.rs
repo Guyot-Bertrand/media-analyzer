@@ -932,7 +932,10 @@ fn concurrent_stats_during_indexing_stay_consistent() {
                     let mut v: Vec<ma_open::SeqStats> = Vec::new();
                     let t0 = Instant::now();
                     while v.last().is_none_or(|st| st.frames < N) {
-                        assert!(t0.elapsed() < Duration::from_secs(120));
+                        // Garde contre un blocage (indexation qui n'aboutit pas), pas une
+                        // mesure : environ 2,5 s en debug, 10 min laissent toute la marge sous
+                        // charge.
+                        assert!(t0.elapsed() < Duration::from_mins(10), "indexation bloquée");
                         let st = syn.stats().unwrap();
                         if v.last() != Some(&st) {
                             v.push(st);
