@@ -10,7 +10,8 @@
 //! (unité, fautes, `end`) et mêmes contextes après chaque unité ; feuilles de l'arbre contiguës
 //! depuis le bit 0, croissantes et sans recouvrement ; `leaf_bits() ≤ 8 × taille` (unité
 //! désemballée), avec égalité si `End::Complete` ; chaque faute désigne une feuille ou un groupe
-//! existant ; `stream_bit` des feuilles croissant et borné par l'unité du flux.
+//! existant ; `stream_bit` des feuilles croissant et borné par l'unité du flux ; chaque nœud
+//! contenu (bits) dans les groupes dont le sous-arbre le contient.
 
 use std::fmt::Debug;
 
@@ -117,6 +118,7 @@ fn check_tree(t: &UnitTree, faults: &[Fault], size_bits: u64) -> Result<(), Stri
     if t.stream_bit(next) > 8 * u64::from(t.stream_len) {
         return Err("feuilles au-delà de l'unité du flux".into());
     }
+    contained(t)?;
     for f in faults {
         if !designates(t, f, faults) {
             return Err(format!(
@@ -128,19 +130,42 @@ fn check_tree(t: &UnitTree, faults: &[Fault], size_bits: u64) -> Result<(), Stri
     Ok(())
 }
 
+/// Sous-arbres : `children` commence après son nœud et reste dans l'arbre ; chaque nœud du
+/// sous-arbre d'un groupe tient dans les bits du groupe.
+fn contained(t: &UnitTree) -> Result<(), String> {
+    for (i, p) in t.nodes.iter().enumerate() {
+        let (start, end) = (p.children.start as usize, p.children.end as usize);
+        if start != i + 1 || end < start || end > t.nodes.len() {
+            return Err(format!("{} : sous-arbre {start}..{end} invalide", p.name));
+        }
+        let p_end = p.bit_offset + p.bit_len;
+        if let Some(c) = t.nodes[start..end]
+            .iter()
+            .find(|c| c.bit_offset < p.bit_offset || c.bit_offset + c.bit_len > p_end)
+        {
+            return Err(format!(
+                "{} [{}, +{}] hors de {} [{}, +{}]",
+                c.name, c.bit_offset, c.bit_len, p.name, p.bit_offset, p.bit_len
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// La faute est portée par le nœud qu'elle désigne : erreur de lecture (`TRUNCATED`,
 /// `EXP_GOLOMB`), un groupe étiqueté de cette règle qui contient le bit de l'erreur ; toute
 /// autre faute (`fault`, `fault_at`, `stop`), un nœud qui commence au bit de la faute (le champ
 /// fautif, ou le groupe ouvert sans champ) et porte sa règle, ou celle d'une autre faute au même
 /// bit : un nœud ne garde qu'une règle, la dernière posée (deux règles sur un même champ).
-/// Un arbre borné ([`UnitTree::capped`]) ne détaille pas la suite : sa feuille opaque porte
-/// toute faute qui y tombe.
+/// Un arbre borné ([`UnitTree::capped`]) ne détaille pas la suite : ses feuilles opaques (la
+/// 1re commence à la borne) portent toute faute qui y tombe.
 fn designates(t: &UnitTree, f: &Fault, faults: &[Fault]) -> bool {
     let read_error = |r: &Rule| r == &rules::TRUNCATED || r == &rules::EXP_GOLOMB;
     let in_capped_leaf = t.capped
         && t.nodes
-            .last()
-            .is_some_and(|n| n.name == ma_bits::CAPPED_LEAF && n.bit_offset <= f.bit);
+            .iter()
+            .find(|n| n.name == ma_bits::CAPPED_LEAF && n.value == Some(ma_bits::Value::Opaque))
+            .is_some_and(|n| n.bit_offset <= f.bit);
     if in_capped_leaf {
         true
     } else if read_error(f.rule) {
@@ -362,6 +387,32 @@ mod tests {
             ..faults[0]
         }];
         assert!(check_tree(&t, &before, size).is_err(), "avant la borne");
+    }
+
+    #[test]
+    fn a_node_outside_its_group_is_caught() {
+        let (mut t, faults, size) = read(h264_sets()[1], true, true);
+        assert_eq!(check_tree(&t, &faults, size), Ok(()));
+        // Le groupe de l'unité raccourci d'un bit : sa dernière feuille en déborde.
+        assert!(t.nodes[0].value.is_none() && !t.nodes[0].children.is_empty());
+        t.nodes[0].bit_len -= 1;
+        let e = check_tree(&t, &faults, size).unwrap_err();
+        assert!(e.contains("hors de"), "{e}");
+        // Sous-arbre au-delà de l'arbre.
+        let (mut t, ..) = read(h264_sets()[1], true, true);
+        t.nodes[0].children.end += 1;
+        assert!(check_tree(&t, &faults, size).is_err());
+    }
+
+    #[test]
+    fn capped_leaves_stay_in_their_groups() {
+        // Borne atteinte dans un groupe intérieur du SPS, lu ensuite dans les groupes
+        // extérieurs : chaque feuille opaque reste dans son groupe.
+        for limit in 1..40 {
+            let (t, faults, size) = read_within(h264_sets()[0], true, false, limit);
+            assert!(t.capped);
+            assert_eq!(check_tree(&t, &faults, size), Ok(()), "borne {limit}");
+        }
     }
 
     #[test]
