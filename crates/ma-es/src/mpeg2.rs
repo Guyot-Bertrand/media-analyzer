@@ -13,16 +13,24 @@
 //!   extensions (§6.2.2.2) se suit d'unité en unité. Les fautes d'un bloc sont retenues jusqu'à
 //!   sa fin (la 1re de chaque règle et classe d'unité), et oubliées s'il est identique au
 //!   précédent (D4 a).
+//! - **Empreinte du bloc** (« identique au précédent ») : `sequence_header` et extensions, sans
+//!   les `user_data`. Des données utilisateur qui changent à chaque séquence (horodatage, compteur
+//!   d'encodeur) ne font pas un nouveau bloc : ni fautes ré-émises, ni ligne `param_sets` par
+//!   séquence. En contrepartie, le bloc stocké garde les `user_data` de sa 1re réception (l'arbre
+//!   de l'image montre ceux de son AU), et la faute d'un `user_data` d'un bloc tenu pour identique
+//!   est oubliée avec les siennes.
 //! - Les octets d'un bloc sont un préfixe contigu du flux : ils s'arrêtent à la 1re unité
 //!   tronquée (`user_data` de plus de `MAX_HEADER_BYTES` octets) ou à `MAX_PARAM_SET_BYTES` ;
-//!   les unités suivantes ne comptent plus que dans sa taille réelle (et dans son empreinte par
-//!   elle seule).
+//!   les unités suivantes ne comptent plus que dans sa taille réelle. L'empreinte, elle, porte
+//!   sur chaque extension lue (au plus `MAX_HEADER_BYTES` octets) et sur sa taille réelle.
 
 use ma_bits::Fast;
 use ma_core::{ParamKind, PictureType};
 use ma_mpeg2v::{Context, Parsed, Unit};
 
-use crate::events::{EsEvent, Events, FaultEvent, ParamSetEvent, Received, Sets, fnv1a};
+use crate::events::{
+    EsEvent, Events, FaultEvent, ParamSetEvent, Received, Sets, fnv1a, fnv1a_more,
+};
 use crate::framer::{NalKind, NalParser};
 use crate::{
     AuMeta, Field, MAX_HEADER_BYTES, MAX_MPEG2_SLICE_BYTES, MAX_PARAM_SET_BYTES, ParamSet,
@@ -63,6 +71,9 @@ struct Block {
     len: u64,
     /// Octets arrêtés : une unité a été tronquée.
     cut: bool,
+    /// Empreinte (FNV-1a) et taille réelle du bloc sans ses `user_data`.
+    print: u64,
+    print_len: u64,
     /// 1re faute de chaque (règle, classe d'unité).
     faults: Vec<FaultEvent>,
 }
@@ -128,16 +139,16 @@ impl Mpeg2 {
         }
     }
 
-    /// Jeu reçu (bloc ou GOP) : événement et fautes s'il a changé, rien sinon.
+    /// Jeu reçu (bloc ou GOP) d'empreinte `(hash, len)` : événement et fautes s'il a changé,
+    /// rien sinon.
     fn set(
         &mut self,
         kind: ParamKind,
         es_offset: u64,
         bytes: Vec<u8>,
-        len: u64,
+        (hash, len): (u64, u64),
         faults: impl IntoIterator<Item = FaultEvent>,
     ) {
-        let hash = fnv1a(&bytes);
         if self.sets.identical(kind, hash, len, kind) {
             return;
         }
@@ -170,7 +181,7 @@ impl Mpeg2 {
                 ParamKind::Mpeg2Sequence,
                 b.es_offset,
                 b.bytes,
-                b.len,
+                (b.print, b.print_len),
                 b.faults,
             );
         }
@@ -203,6 +214,8 @@ impl Mpeg2 {
                     len: self.len,
                     cut: !whole,
                     faults: Vec::new(),
+                    print: fnv1a(&self.bytes),
+                    print_len: self.len,
                 };
                 faults.for_each(|f| b.add_fault(f));
                 self.block = Some(b);
@@ -216,13 +229,17 @@ impl Mpeg2 {
                         b.cut = !whole || unit.len() > room;
                     }
                     b.len += 3 + self.len;
+                    if code == EXTENSION {
+                        b.print = fnv1a_more(fnv1a_more(b.print, &[0, 0, 1]), &self.bytes);
+                        b.print_len += 3 + self.len;
+                    }
                     faults.for_each(|f| b.add_fault(f));
                 }
             }
             GROUP => {
                 let bytes = self.bytes.clone();
-                let len = self.len;
-                self.set(ParamKind::Mpeg2Gop, es_offset, bytes, len, faults);
+                let print = (fnv1a(&bytes), self.len);
+                self.set(ParamKind::Mpeg2Gop, es_offset, bytes, print, faults);
             }
             _ => faults.for_each(|f| self.ev.fault(f, class(code))),
         }
