@@ -1859,9 +1859,10 @@ fn close_cancels_the_check() {
 }
 
 #[test]
-fn oversized_es_entry_fails_the_check_without_reading_it() {
-    // Tranche H.264 de 33 Mio (au-delà de `MAX_AU_BYTES`) entre deux autres : indexée, jamais
-    // lue en mémoire (même garde que `EsAuSource::read`).
+fn oversized_es_entry_is_checked_like_the_index() {
+    // Tranche H.264 de 33 Mio (au-delà de `MAX_AU_BYTES`) entre deux autres : indexée, et relue
+    // par le contrôle par blocs, sans jamais l'avoir entière en mémoire (revue finale de M4,
+    // Important 2 : le contrôle échouait d'abord en `es-au-too-large`).
     let dir = tempfile::tempdir().unwrap();
     let mut data = avc::es(&[
         avc::sps(77, 0, 20, 8, 0),
@@ -1872,21 +1873,8 @@ fn oversized_es_entry_fails_the_check_without_reading_it() {
     big.extend(std::iter::repeat_n(0xFF_u8, 33 << 20));
     data.extend(avc::es(&[big, avc::slice(false, 2, 0)]));
     let path = write_temp(&dir, "big.h264", &data);
-    let media = open_launch(&path, Launch::OnDemand);
-    let sa = media.syntax_analysis().unwrap();
-    sa.check().unwrap();
-    assert_eq!(sa.wait(WAIT), Some(RunStatus::Failed));
-    assert!(
-        matches!(
-            sa.failure(),
-            Some(ma_open::CheckError::Io(ma_io::IoError::InvalidData(
-                "es-au-too-large"
-            )))
-        ),
-        "{:?}",
-        sa.failure()
-    );
-    assert_eq!(sa.info().unwrap().unwrap().status, RunStatus::Failed);
+    let (at_index, checked) = index_and_check_messages(&path);
+    assert_eq!(at_index, checked);
 }
 
 /// En `serial-timing` : l'index de 50 000 images doit être en cours au lancement du contrôle.
