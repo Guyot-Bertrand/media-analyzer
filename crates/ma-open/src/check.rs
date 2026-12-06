@@ -5,7 +5,8 @@
 //! Le contrôle (fil `ma-syntax`) attend la fin de l'indexation (attente annulable), puis, pour
 //! chaque piste vidéo, relit les entrées de l'index dans l'ordre de décodage et pousse leurs
 //! octets dans un découpeur neuf `framer_with(codec, Full)`, par morceaux de 512 octets comme
-//! l'indexation d'un ES brut. Les fautes rendues passent par la même file que l'indexation
+//! l'indexation d'un ES brut. Une entrée d'ES brut est relue par blocs de 1 Mio : sa taille
+//! n'est pas bornée (zéros de fin d'un ES compris), pas plus qu'à l'indexation. Les fautes rendues passent par la même file que l'indexation
 //! (`ma_ts::SyntaxEvents` : rattachement à l'entrée, message de `ma_es::fault_message`, cause,
 //! événements perdus) ; leur position vient de la carte de l'entrée (TS : `ma_ts::read_entry`,
 //! paquet de chaque octet et perte qui endommage l'entrée ; ES brut : octet du fichier). Les jeux
@@ -34,13 +35,16 @@ use ma_es::{AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{BlockCache, FileSource, IoError, ReadAt};
 use ma_store::{RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink};
 use ma_tr101290::Launch;
-use ma_ts::{BytePos, EsMap, MAX_AU_BYTES, PacketFormat, SyntaxEvents, TsIndex, VideoIndex};
+use ma_ts::{BytePos, EsMap, PacketFormat, SyntaxEvents, TsIndex, VideoIndex};
 
-use crate::es_file::{AU_TOO_LARGE, ES_TRACK, EsIndex, read_full};
+use crate::es_file::{ES_TRACK, EsIndex, read_full};
 
 /// Octets poussés au plus par appel au découpeur (comme l'indexation d'un ES brut) : sa file
 /// d'événements est vidée après chaque `push`.
 const PUSH_BLOCK: usize = 512;
+/// Octets d'une entrée d'ES brut lus au plus d'un coup : une entrée de plus de
+/// `MAX_AU_BYTES` (zéros de fin d'un ES) est relue par blocs, comme à l'indexation.
+const READ_BLOCK: usize = 1 << 20;
 /// Attente entre deux consultations de l'index (fin de l'indexation) ou de la base.
 const POLL: Duration = Duration::from_millis(2);
 /// Entrées déjà rattachées gardées pour situer un événement tardif.
@@ -84,7 +88,6 @@ enum Located {
 struct Entry {
     located: Located,
     cause: Option<Cause>,
-    file_end: u64,
 }
 
 /// Cause de l'échec d'un contrôle (`RunStatus::Failed`, [`SyntaxAnalysis::failure`]).
@@ -97,7 +100,7 @@ pub enum CheckError {
     /// Entrée publiée introuvable dans l'index (invariant rompu).
     #[error("entrée {decode_idx} de la piste {track} absente")]
     MissingEntry { track: u16, decode_idx: u32 },
-    /// Lecture d'une entrée (fichier modifié, tronqué, entrée de plus de `MAX_AU_BYTES`…).
+    /// Lecture d'une entrée (fichier modifié, tronqué…).
     #[error(transparent)]
     Io(IoError),
     /// Base de travail (supprimée, écrivain arrêté…).
@@ -217,8 +220,18 @@ impl Target {
         }
     }
 
-    /// Relit l'entrée `i` de la piste `track` dans `buf`.
-    fn read(&self, track: u16, i: u32, buf: &mut Vec<u8>) -> Result<Entry, Stop> {
+    /// Relit l'entrée `i` de la piste `track` et pousse ses octets dans `check`. TS : entrée
+    /// entière dans `buf` (bornée par `read_entry`) ; ES brut : par blocs de [`READ_BLOCK`]
+    /// octets, quelle que soit sa taille, comme l'indexation qui n'a jamais l'AU entière.
+    /// Rend la fin de l'entrée dans le fichier.
+    fn feed(
+        &self,
+        track: u16,
+        i: u32,
+        buf: &mut Vec<u8>,
+        check: &mut TrackCheck,
+        stopped: &dyn Fn() -> Result<(), Stop>,
+    ) -> Result<u64, Stop> {
         match self {
             Target::Ts {
                 index,
@@ -233,27 +246,37 @@ impl Target {
                     .then(|| map.loss_packet())
                     .flatten()
                     .map(Cause::loss);
-                Ok(Entry {
+                let entry = Entry {
                     located: Located::Ts(map),
                     cause,
-                    file_end: au.end.packet_offset,
-                })
+                };
+                check.begin(i, entry, buf.len() as u64);
+                check.feed(buf);
+                Ok(au.end.packet_offset)
             }
             Target::Es { index, io } => {
                 let au = index.au(i)?.ok_or(missing(track, i))?;
-                // Même garde que `EsAuSource::read` : jamais plus de `MAX_AU_BYTES` en mémoire.
-                let size = usize::try_from(au.end.saturating_sub(au.start)).unwrap_or(usize::MAX);
-                if size > MAX_AU_BYTES {
-                    return Err(IoError::InvalidData(AU_TOO_LARGE).into());
-                }
-                buf.clear();
-                buf.resize(size, 0);
-                read_full(io.source(), au.start, buf)?;
-                Ok(Entry {
+                let size = au.end.saturating_sub(au.start);
+                let entry = Entry {
                     located: Located::Es { start: au.start },
                     cause: None,
-                    file_end: au.end,
-                })
+                };
+                check.begin(i, entry, size);
+                let mut at = au.start;
+                while at < au.end {
+                    if at > au.start {
+                        stopped()?;
+                    }
+                    let n = usize::try_from(au.end - at)
+                        .unwrap_or(usize::MAX)
+                        .min(READ_BLOCK);
+                    buf.clear();
+                    buf.resize(n, 0);
+                    read_full(io.source(), at, buf)?;
+                    check.feed(buf);
+                    at += n as u64;
+                }
+                Ok(au.end)
             }
         }
     }
@@ -321,15 +344,20 @@ impl TrackCheck {
         }
     }
 
-    fn push(&mut self, decode_idx: u32, entry: Entry, bytes: &[u8]) {
+    /// Ouvre l'entrée `decode_idx` de `len` octets, poussés ensuite par [`Self::feed`].
+    fn begin(&mut self, decode_idx: u32, entry: Entry, len: u64) {
         let start = self.total;
-        self.total += bytes.len() as u64;
+        self.total += len;
         self.pushed.push_back(Pushed {
             start,
             end: self.total,
             decode_idx,
             entry,
         });
+    }
+
+    /// Octets suivants de l'entrée ouverte.
+    fn feed(&mut self, bytes: &[u8]) {
         for part in bytes.chunks(PUSH_BLOCK) {
             self.framer.push(part, &mut self.out);
             self.step();
@@ -686,9 +714,9 @@ fn pass(
         let mut check = TrackCheck::new(t);
         for i in 0..t.entries {
             stopped()?;
-            let entry = target.read(t.id, i, &mut buf)?;
-            let end = entry.file_end.min(len);
-            check.push(i, entry, &buf);
+            let end = target
+                .feed(t.id, i, &mut buf, &mut check, &stopped)?
+                .min(len);
             check.drain(sink);
             let done =
                 u64::try_from((u128::from(k) * u128::from(len) + u128::from(end)) / u128::from(n))
