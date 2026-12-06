@@ -363,12 +363,15 @@ impl SyntaxAccess {
     /// `Io` (lecture d'une AU), `Store`.
     pub fn stats(&self) -> Result<SeqStats, SyntaxError> {
         let src = self.source.au();
-        let frames = src.len();
-        let (bytes, rate) = {
+        let (frames, bytes, rate) = {
             let mut c = self
                 .stats
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Nombre d'entrées lu sous le verrou : un appel concurrent servi avant celui-ci a pu
+            // sommer des entrées publiées depuis (`counted` au-delà d'une longueur lue avant le
+            // verrou) ; `len` ne décroît pas, donc `counted ≤ frames`.
+            let frames = src.len();
             // Seules les entrées publiées depuis l'appel précédent sont lues.
             for i in c.counted..frames {
                 c.bytes += self.entry_size(i)?;
@@ -378,7 +381,7 @@ impl SyntaxAccess {
             if c.rate.is_none() {
                 c.rate = self.frame_rate(frames)?;
             }
-            (c.bytes, c.rate)
+            (c.counted, c.bytes, c.rate)
         };
         let hz = u128::from(PTS_HZ);
         let tick = |n: u32| {
