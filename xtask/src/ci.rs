@@ -332,6 +332,7 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
                 "clippy",
                 "formatage des cibles de fuzzing",
                 "compilation des cibles de fuzzing",
+                "clippy des cibles de fuzzing",
                 "tests de la bibliothèque de fuzzing",
                 "licences et avis (cargo deny)",
                 "corpus gen",
@@ -352,6 +353,21 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
                 "fuzz/Cargo.toml",
                 "--bins",
                 "--locked"
+            ]
+        );
+        assert_eq!(
+            args("clippy des cibles de fuzzing"),
+            [
+                "clippy",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+                "--bins",
+                "--lib",
+                "--tests",
+                "--locked",
+                "--",
+                "-D",
+                "warnings"
             ]
         );
         assert_eq!(
