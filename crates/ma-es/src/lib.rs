@@ -46,8 +46,8 @@ pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
 pub use syntax::{
-    ActiveParam, AuData, AuSyntax, AuUnit, MAX_DETAILED_UNITS, PocWalker, StoredParam,
-    SyntaxContext, UnitRead, au_data, au_syntax, units,
+    ActiveParam, AuData, AuSyntax, AuUnit, MAX_DETAILED_NODES, MAX_DETAILED_UNITS, PocWalker,
+    StoredParam, SyntaxContext, UnitRead, au_data, au_syntax, units,
 };
 
 /// Octets gardés au plus pour une SEI, un AUD, une unité MPEG-2 hors tranche et toute unité

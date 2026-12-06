@@ -133,9 +133,17 @@ fn check_tree(t: &UnitTree, faults: &[Fault], size_bits: u64) -> Result<(), Stri
 /// autre faute (`fault`, `fault_at`, `stop`), un nœud qui commence au bit de la faute (le champ
 /// fautif, ou le groupe ouvert sans champ) et porte sa règle, ou celle d'une autre faute au même
 /// bit : un nœud ne garde qu'une règle, la dernière posée (deux règles sur un même champ).
+/// Un arbre borné ([`UnitTree::capped`]) ne détaille pas la suite : sa feuille opaque porte
+/// toute faute qui y tombe.
 fn designates(t: &UnitTree, f: &Fault, faults: &[Fault]) -> bool {
     let read_error = |r: &Rule| r == &rules::TRUNCATED || r == &rules::EXP_GOLOMB;
-    if read_error(f.rule) {
+    let in_capped_leaf = t.capped
+        && t.nodes
+            .last()
+            .is_some_and(|n| n.name == ma_bits::CAPPED_LEAF && n.bit_offset <= f.bit);
+    if in_capped_leaf {
+        true
+    } else if read_error(f.rule) {
         t.nodes.iter().any(|n| {
             n.value.is_none()
                 && n.error.is_some_and(|e| e == f.rule)
@@ -244,13 +252,23 @@ mod tests {
 
     /// Arbre et fautes de `unit` (H.264, contexte amorcé si `primed`).
     fn read(unit: &[u8], whole: bool, primed: bool) -> (UnitTree, Vec<Fault>, u64) {
+        read_within(unit, whole, primed, ma_bits::MAX_UNIT_NODES)
+    }
+
+    /// [`read`] dans un arbre d'au plus `limit` nœuds.
+    fn read_within(
+        unit: &[u8],
+        whole: bool,
+        primed: bool,
+        limit: usize,
+    ) -> (UnitTree, Vec<Fault>, u64) {
         let mut c = if primed {
             super::primed::<ma_h264::Context>()
         } else {
             ma_h264::Context::new()
         };
         let r = rbsp(unit);
-        let mut rec = TreeRecorder::default();
+        let mut rec = TreeRecorder::with_limit(limit);
         let p = c.parse_tree(&r.data, whole, &mut rec);
         let t = UnitTree::from_parts(rec, &p.faults, p.end, Some(&r), unit.len());
         (t, p.faults.as_slice().to_vec(), 8 * r.data.len() as u64)
@@ -330,6 +348,20 @@ mod tests {
             ..faults[0]
         }];
         assert!(check_tree(&t, &outside, size).is_err());
+    }
+
+    #[test]
+    fn a_fault_in_the_capped_leaf_passes() {
+        // Arbre borné à 3 nœuds : la faute du bit 22 tombe dans la feuille opaque.
+        let (t, faults, size) = read_within(&reserved_sps(), true, false, 3);
+        assert!(t.capped);
+        assert_eq!(faults.len(), 1);
+        assert_eq!(check_tree(&t, &faults, size), Ok(()));
+        let before = [Fault {
+            bit: 0,
+            ..faults[0]
+        }];
+        assert!(check_tree(&t, &before, size).is_err(), "avant la borne");
     }
 
     #[test]

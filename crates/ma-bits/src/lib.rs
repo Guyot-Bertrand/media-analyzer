@@ -18,7 +18,8 @@ mod writer;
 pub use rbsp::{Rbsp, rbsp, rbsp_into};
 pub use reader::{BitError, BitReader};
 pub use syntax::{
-    Fast, Fault, Faults, Idx, MAX_FAULTS, Recorder, Rule, Syntax, SyntaxNode, TreeRecorder, Value,
+    CAPPED_LEAF, Fast, Fault, Faults, Idx, MAX_FAULTS, MAX_UNIT_NODES, Recorder, Rule, Syntax,
+    SyntaxNode, TreeRecorder, Value,
 };
 pub use tree::{End, UnitTree};
 pub use userdata::UserData;

@@ -177,11 +177,32 @@ pub struct SyntaxNode {
     pub children: Range<u32>,
 }
 
+/// Nœuds d'un arbre d'unité au plus ([`TreeRecorder::default`]) : environ 8 Mo. Certains
+/// lecteurs donnent un nœud par bit tant qu'il reste des données (compteur hors plage non
+/// borné par la norme lue, `layer_id_included_flag` d'un VPS) ; sans borne, une unité hostile
+/// de 1 Mio donnait 8 millions de nœuds. Un SPS ou une tranche réels en comptent quelques
+/// centaines.
+pub const MAX_UNIT_NODES: usize = 65_536;
+
+/// Nom de la feuille opaque qui couvre la suite d'une unité dont l'arbre atteint sa borne
+/// ([`TreeRecorder::with_limit`]).
+pub const CAPPED_LEAF: &str = "not_detailed_data";
+
 /// Mode « détaillé » : arbre aplati.
-#[derive(Debug, Default)]
+///
+/// **Borne** : au plus `limit` nœuds. Le nœud qui la dépasserait est remplacé par une
+/// feuille opaque [`CAPPED_LEAF`], qui s'étend à chaque champ lu ensuite : les feuilles
+/// couvrent toujours les bits lus, et la lecture (valeurs, fautes, fin) est inchangée. Les
+/// groupes ouverts après la borne ne sont pas notés ; une faute posée ensuite marque la
+/// feuille opaque (la première garde sa règle).
+#[derive(Debug)]
 pub struct TreeRecorder {
     pub nodes: Vec<SyntaxNode>,
-    open: Vec<usize>,
+    limit: usize,
+    /// Indice de la feuille opaque, une fois la borne atteinte.
+    capped: Option<usize>,
+    /// Groupes ouverts ; `None` pour un groupe ouvert au-delà de la borne.
+    open: Vec<Option<usize>>,
     /// Indices du prochain nœud.
     idx: Idx,
     /// Dernier nœud créé (champ ou groupe), cible de `fault`.
@@ -194,12 +215,67 @@ fn idx32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+impl Default for TreeRecorder {
+    fn default() -> Self {
+        Self::with_limit(MAX_UNIT_NODES)
+    }
+}
+
 impl TreeRecorder {
-    fn push(&mut self, name: &'static str, bit: u64, bit_len: u64, value: Option<Value>) -> usize {
+    /// Arbre d'au plus `limit` nœuds, plus la feuille opaque de la borne.
+    #[must_use]
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            nodes: Vec::new(),
+            limit,
+            capped: None,
+            open: Vec::new(),
+            idx: Idx::default(),
+            last: None,
+            last_field: None,
+        }
+    }
+
+    /// Vrai si la borne a été atteinte : la fin de l'unité est une feuille [`CAPPED_LEAF`].
+    #[must_use]
+    pub fn is_capped(&self) -> bool {
+        self.capped.is_some()
+    }
+
+    /// Ajoute un nœud ; `None` au-delà de la borne (le nœud est compté dans la feuille opaque).
+    fn push(
+        &mut self,
+        name: &'static str,
+        bit: u64,
+        bit_len: u64,
+        value: Option<Value>,
+    ) -> Option<usize> {
         let i = self.nodes.len();
+        let idx = std::mem::take(&mut self.idx);
+        if let Some(c) = self.capped {
+            self.cover(c, bit, bit_len, value.is_some());
+            return None;
+        }
+        if i >= self.limit {
+            // Feuille opaque : la suite de l'unité, à partir de ce nœud.
+            self.nodes.push(SyntaxNode {
+                name: CAPPED_LEAF,
+                idx: Idx::default(),
+                bit_offset: bit,
+                bit_len: 0,
+                value: Some(Value::Opaque),
+                interp: None,
+                error: None,
+                children: idx32(i + 1)..idx32(i + 1),
+            });
+            self.capped = Some(i);
+            self.last = Some(i);
+            self.cover(i, bit, bit_len, value.is_some());
+            return None;
+        }
         self.nodes.push(SyntaxNode {
             name,
-            idx: std::mem::take(&mut self.idx),
+            idx,
             bit_offset: bit,
             bit_len,
             value,
@@ -208,18 +284,29 @@ impl TreeRecorder {
             children: idx32(i + 1)..idx32(i + 1),
         });
         self.last = Some(i);
-        i
+        Some(i)
+    }
+
+    /// Étend la feuille opaque `c` jusqu'à la fin d'un champ non noté ; plus de cible pour
+    /// `interp`.
+    fn cover(&mut self, c: usize, bit: u64, bit_len: u64, field: bool) {
+        self.last_field = None;
+        if field {
+            let n = &mut self.nodes[c];
+            n.bit_len = n.bit_len.max((bit + bit_len).saturating_sub(n.bit_offset));
+        }
     }
 }
 
 impl Recorder for TreeRecorder {
     fn enter(&mut self, name: &'static str, bit: u64) {
+        // Un groupe au-delà de la borne n'est pas noté : `None` sur la pile.
         let i = self.push(name, bit, 0, None);
         self.open.push(i);
     }
 
     fn exit(&mut self, bit: u64, error: Option<&'static Rule>) {
-        if let Some(i) = self.open.pop() {
+        if let Some(Some(i)) = self.open.pop() {
             let end = idx32(self.nodes.len());
             let n = &mut self.nodes[i];
             n.bit_len = bit.saturating_sub(n.bit_offset);
@@ -232,8 +319,9 @@ impl Recorder for TreeRecorder {
     }
 
     fn field(&mut self, name: &'static str, bit: u64, len: u32, value: Value) {
-        let i = self.push(name, bit, u64::from(len), Some(value));
-        self.last_field = Some(i);
+        if let Some(i) = self.push(name, bit, u64::from(len), Some(value)) {
+            self.last_field = Some(i);
+        }
     }
 
     fn index(&mut self, idx: &[u32]) {
@@ -248,7 +336,10 @@ impl Recorder for TreeRecorder {
 
     fn fault(&mut self, rule: &'static Rule) {
         if let Some(n) = self.last.and_then(|k| self.nodes.get_mut(k)) {
-            n.error = Some(rule);
+            // La feuille opaque de la borne garde la première règle posée sur la suite.
+            if self.capped != self.last || n.error.is_none() {
+                n.error = Some(rule);
+            }
         }
     }
 
@@ -1006,6 +1097,63 @@ mod tests {
         s.fault_at(&R, 1, 3);
         assert_eq!(s.faults.as_slice().len(), 1);
         assert!(t.nodes.iter().all(|n| n.error.is_none()));
+    }
+
+    #[test]
+    fn capped_tree_ends_with_one_opaque_leaf_over_the_rest() {
+        fn read<R: Recorder>(rec: &mut R) -> (Faults, Result<(), BitError>) {
+            let mut s = Syntax::new(&[0xA5, 0x0F, 0xF0], rec);
+            let r = s.group("u", |s| {
+                s.u("a", 4)?;
+                s.u("b", 4)?;
+                s.interp(Interp::Name("x"));
+                s.group("g", |s| {
+                    s.u("c", 4)?;
+                    s.fault(&R, 1);
+                    s.u("d", 4)?;
+                    s.interp(Interp::Name("y"));
+                    s.fault(&R, 2);
+                    Ok(())
+                })?;
+                s.u("e", 12)?;
+                s.u("f", 8)?;
+                Ok(())
+            });
+            (s.faults, r)
+        }
+        // Borne de 3 nœuds : `u`, `a`, `b` ; `g` ouvre la feuille opaque.
+        let mut t = TreeRecorder::with_limit(3);
+        let (faults, r) = read(&mut t);
+        assert_eq!((faults.clone(), r), read(&mut Fast), "lecture inchangée");
+        assert!(t.is_capped());
+        let names: Vec<_> = t.nodes.iter().map(|n| n.name).collect();
+        assert_eq!(names, ["u", "a", "b", CAPPED_LEAF]);
+        let leaf = &t.nodes[3];
+        assert_eq!(
+            (leaf.bit_offset, leaf.bit_len),
+            (8, 8),
+            "c et d ; e est tronqué"
+        );
+        assert_eq!(leaf.value, Some(Value::Opaque));
+        assert_eq!(
+            leaf.interp, None,
+            "l'interprétation de d ne va pas ailleurs"
+        );
+        assert_eq!(t.nodes[2].interp, Some(Interp::Name("x")));
+        assert_eq!(leaf.error, Some(&R), "1re faute de la suite");
+        // Le groupe ouvert avant la borne contient la feuille et porte l'erreur de lecture.
+        assert_eq!(t.nodes[0].children, 1..4);
+        assert_eq!(t.nodes[0].error, Some(&rules::TRUNCATED));
+        assert_eq!(faults.as_slice().len(), 3);
+        // Borne nulle : la feuille seule ; sans borne atteinte, l'arbre entier.
+        let mut z = TreeRecorder::with_limit(0);
+        let _ = read(&mut z);
+        assert_eq!(z.nodes.len(), 1);
+        assert_eq!((z.nodes[0].bit_offset, z.nodes[0].bit_len), (0, 16));
+        let mut full = TreeRecorder::default();
+        let _ = read(&mut full);
+        assert!(!full.is_capped());
+        assert_eq!(full.nodes.len(), 6);
     }
 
     #[test]
