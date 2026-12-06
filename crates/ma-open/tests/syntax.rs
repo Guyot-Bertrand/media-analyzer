@@ -866,6 +866,20 @@ fn check_against_ffprobe(path: &Path, syn: &SyntaxAccess, seq: &SeqInfo) {
     assert!(stats.mean_bps.is_some_and(|b| b > 0), "{name}");
 }
 
+#[test]
+fn stats_are_cached_between_calls() {
+    // Revue finale de M4, mineur 3 : `stats` relisait la taille de chaque entrée et sondait la
+    // fréquence d'images à chaque appel (390–460 ms sur `mpts_long`).
+    let (_f, syn) = es_file(&corpus_file("es_h264"), Codec::H264);
+    let first = syn.stats().unwrap();
+    assert!(first.duration.is_some() && first.frames > 0);
+    let (reads, sized) = (syn.au_reads(), syn.sized_entries());
+    assert_eq!(sized, u64::from(first.frames));
+    assert_eq!(syn.stats().unwrap(), first);
+    assert_eq!(syn.au_reads(), reads, "fréquence d'images gardée");
+    assert_eq!(syn.sized_entries(), sized, "octets des entrées gardés");
+}
+
 #[ma_trace::covers("DATA.SEQ.01")]
 #[test]
 fn sequence_data_of_the_reference_ts() {
