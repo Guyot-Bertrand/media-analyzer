@@ -838,15 +838,22 @@ fn poc_walk_is_cancellable() {
     assert_eq!(syn.data(5_000, &|| false).unwrap().poc, None);
     // Annulé en cours de parcours : le parcours gardé reste celui d'avant l'appel.
     assert_eq!(data(&syn, 100).poc, Some(200));
+    // Balayage des points de reprise de 4 000 entrées (4 000 appels), puis annulation dans la
+    // lecture des entrées, une cinquantaine plus loin.
     let calls = std::cell::Cell::new(0u32);
     let late = || {
         calls.set(calls.get() + 1);
-        calls.get() > 50
+        calls.get() > 4_050
     };
     assert!(matches!(
         syn.data(4_000, &late),
         Err(SyntaxError::Cancelled)
     ));
+    assert!(
+        calls.get() > 4_000,
+        "annulé dans la lecture : {}",
+        calls.get()
+    );
     let before = syn.au_reads();
     assert_eq!(data(&syn, 101).poc, Some(202));
     assert_eq!(
@@ -1044,6 +1051,29 @@ fn stats_is_constant_time() {
 }
 
 #[test]
+fn stats_without_frame_rate_stop_probing() {
+    // Revue de la Tâche 5 : une séquence sans fréquence d'images (SPS sans VUI) fixe « pas de
+    // fréquence » ; les appels suivants ne lisent plus rien.
+    let data = avc::stream(40, |i| {
+        if i % 10 == 0 {
+            vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = es_file(&write_temp(&dir, "norate.h264", &data), Codec::H264);
+    let first = syn.stats().unwrap();
+    assert_eq!(
+        (first.frames, first.duration, first.mean_bps),
+        (40, None, None)
+    );
+    let reads = syn.au_reads();
+    assert_eq!(syn.stats().unwrap(), first);
+    assert_eq!(syn.au_reads(), reads, "« pas de fréquence » gardé");
+}
+
+#[test]
 fn concurrent_stats_during_indexing_stay_consistent() {
     // Revue finale de M4 (mineur) : `frames` était lu hors du verrou du cache. Deux appels
     // pendant l'indexation : celui qui avait lu le nombre d'entrées avant une publication, servi
@@ -1096,8 +1126,12 @@ fn concurrent_stats_during_indexing_stay_consistent() {
     }
     let mut checked = 0;
     for st in seen.iter().filter(|st| st.frames > 0) {
-        // ES brut : durée de `frames` images à 25 Hz.
-        let d = st.duration.expect("durée");
+        // ES brut : durée de `frames` images à 25 Hz, une fois la fréquence lue sur une entrée
+        // validée (D10) ; avant, ni durée ni débit.
+        let Some(d) = st.duration else {
+            assert_eq!(st.mean_bps, None);
+            continue;
+        };
         assert_eq!(d, i64::from(st.frames) * 3_600);
         let want =
             u128::from(prefix[st.frames as usize]) * 8 * 90_000 / u128::from(d.unsigned_abs());

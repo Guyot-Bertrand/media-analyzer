@@ -50,7 +50,7 @@ pub use bitrate::{
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
-pub use params::{ParamSetRow, ParamSetsFor};
+pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};
 pub use report::{
     MARK_STEP, MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageFrom,
     PidSel, RunScope, StoreSink,

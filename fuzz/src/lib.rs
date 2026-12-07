@@ -277,7 +277,7 @@ impl Reader for ma_mpeg2v::Context {
 /// Sélecteur de la cible `es_syntax` (1er octet) : bits 0–1, la norme (0 H.264, 1 HEVC,
 /// 2 MPEG-2, 3 H.264) ; bit 2, jeux d'amorce du corpus ; bit 3, jeux tirés de l'entrée elle-même
 /// (unités de paramètres, hostiles) ; bits 4–7, nombre de jeux donnés comme `before` (en
-/// vigueur à l'entrée précédente), les suivants étant `own` (portés par l'entrée, D10 de M5).
+/// vigueur avant l'entrée), les suivants étant `own` (portés par ses octets, D10 de M5).
 pub const ES_SYNTAX_PRIMED: u8 = 0b0100;
 pub const ES_SYNTAX_OWN_SETS: u8 = 0b1000;
 
@@ -444,9 +444,7 @@ pub fn run_syntax(data: &[u8]) {
         check_node_budget(&syn.units);
         let _ = ma_es::au_data(codec, au, before, own);
         // Parcours qui part de la 1re entrée, sous les jeux en vigueur avant sa 1re unité.
-        let w = walker.get_or_insert_with(|| {
-            PocWalker::new(codec, &ma_es::sets_before_au(codec, au, before, own))
-        });
+        let w = walker.get_or_insert_with(|| PocWalker::new(codec, before));
         let _ = w.next(au);
     }
 }
