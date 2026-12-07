@@ -49,7 +49,10 @@ pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
 pub use params::ParamSetRow;
-pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
+pub use report::{
+    MARK_STEP, MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageFrom,
+    PidSel, RunScope, StoreSink,
+};
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
 pub use store::{DEFAULT_MUTE_AFTER, Store, StoreOptions, StoredMessage, TextRenderer};

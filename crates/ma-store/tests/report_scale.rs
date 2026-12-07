@@ -1,4 +1,5 @@
-//! RPT.SCALE.01 : 5 millions de messages, pages en moins de 1 s, moins de 200 Mio de plus (D6).
+//! RPT.SCALE.01 : 5 millions de messages, pages en moins de 1 s (la page du milieu, par les marques
+//! de rang : médiane de 5 appels sous 20 ms), moins de 200 Mio de plus (D6).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,6 +10,9 @@ use ma_store::{MessageFilter, PageFrom, StoreOptions, StoredMessage, TextRendere
 const MESSAGES: u64 = 5_000_000;
 const IDS: usize = 50;
 const PIDS: u64 = 20;
+/// Budget de la page du milieu (profil dev), médiane de [`MIDDLE_CALLS`] appels.
+const MIDDLE_BUDGET: Duration = Duration::from_millis(20);
+const MIDDLE_CALLS: usize = 5;
 
 /// Rendu minimal : la recherche est remplie comme en production, sans coût de mise en forme.
 struct Renderer;
@@ -72,7 +76,18 @@ fn five_million_messages_page_fast() {
     let f = MessageFilter::default();
     let (first, first_t) = timed(|| s.messages(&f, PageFrom::Start, 100).unwrap());
     let (last, last_t) = timed(|| s.messages(&f, PageFrom::End, 100).unwrap());
-    let (middle, middle_t) = timed(|| s.messages_at(&f, 2_500_000, 100).unwrap());
+    let (middle, mut middle_ts) = {
+        let mut ts = Vec::new();
+        let mut page = Vec::new();
+        for _ in 0..MIDDLE_CALLS {
+            let (got, took) = timed(|| s.messages_at(&f, 2_500_000, 100).unwrap());
+            page = got;
+            ts.push(took);
+        }
+        (page, ts)
+    };
+    middle_ts.sort();
+    let middle_t = middle_ts[MIDDLE_CALLS / 2];
     let (counts, counts_t) = timed(|| s.message_counts(&f).unwrap());
     let (groups, groups_t) = timed(|| s.message_groups(&f).unwrap());
     let after = vm_hwm_kb();
@@ -100,10 +115,13 @@ fn five_million_messages_page_fast() {
     // i % 50 et i % 20 : 100 couples (identifiant, PID).
     assert_eq!(groups.len(), 100);
     assert_eq!(groups.iter().map(|g| g.total).sum::<u64>(), MESSAGES);
+    assert!(
+        middle_t < MIDDLE_BUDGET,
+        "page du milieu : médiane {middle_t:?} sur {middle_ts:?}"
+    );
     for (name, t) in [
         ("début", first_t),
         ("fin", last_t),
-        ("milieu", middle_t),
         ("compteurs", counts_t),
         ("groupes", groups_t),
     ] {
