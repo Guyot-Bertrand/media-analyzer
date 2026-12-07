@@ -16,7 +16,9 @@
 //! - `access` : indexation complète, puis sur la 1re piste vidéo, `--steps` images (200 par
 //!   défaut) tirées au hasard (graine `--seed`, 17 par défaut), puis `--steps` pas consécutifs
 //!   depuis le milieu de la piste : durées de `SyntaxAccess::frame` et de `SyntaxAccess::data`
-//!   (POC compris) de chaque image, `{n, p50_ms, p95_ms, max_ms}`, et AU lues par l'accès.
+//!   (POC compris, jamais annulé) de chaque image, `{n, p50_ms, p95_ms, max_ms}`, et AU lues par
+//!   l'accès. Avant, le 1er appel de `SyntaxAccess::stats` (`stats_ms`, en temps constant depuis
+//!   M5 : total d'octets tenu par l'index).
 //! - `es-index` (ES brut) : indexation seule par `EsFile::start_with_syntax`, au niveau
 //!   `--syntax full|index` (`full` par défaut) : `index_ms` de l'ouverture au retour de `join`,
 //!   `frames`, `syntax_messages`, `vm_hwm_kb`, `db_bytes`.
@@ -260,10 +262,13 @@ fn walk(
     let mut no_poc = 0;
     for i in images {
         let t = Instant::now();
-        syn.frame(i).map_err(|e| format!("arbre {i} : {e}"))?;
+        syn.frame(i, &|| false)
+            .map_err(|e| format!("arbre {i} : {e}"))?;
         frame.push(ms(t));
         let t = Instant::now();
-        let d = syn.data(i).map_err(|e| format!("données {i} : {e}"))?;
+        let d = syn
+            .data(i, &|| false)
+            .map_err(|e| format!("données {i} : {e}"))?;
         data.push(ms(t));
         no_poc += u32::from(d.poc.is_none());
     }
@@ -278,6 +283,9 @@ fn access(args: &Args) -> Result<String, String> {
     if frames == 0 {
         return Err("piste vide".into());
     }
+    let t = Instant::now();
+    syn.stats().map_err(|e| format!("statistiques : {e}"))?;
+    let stats_ms = ms(t);
     let mut rng = Lcg(args.seed);
     let random: Vec<u32> = (0..args.steps).map(|_| rng.below(frames)).collect();
     let (mut rf, mut rd, r_reads, r_nopoc) = walk(&syn, random.into_iter())?;
@@ -288,6 +296,7 @@ fn access(args: &Args) -> Result<String, String> {
     media.close();
     Ok(format!(
         "{{\"mode\": \"access\", \"index_ms\": {index_ms:.1}, \"frames\": {frames}, \
+         \"stats_ms\": {stats_ms:.3}, \
          \"seed\": {}, \"random\": {{\"frame\": {}, \"data\": {}, \"au_reads\": {r_reads}, \
          \"no_poc\": {r_nopoc}}}, \"steps\": {{\"from\": {from}, \"frame\": {}, \"data\": {}, \
          \"au_reads\": {s_reads}, \"no_poc\": {s_nopoc}}}, \"vm_hwm_kb\": {vm}}}\n",

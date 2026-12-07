@@ -83,3 +83,32 @@ pub(crate) fn at(
     st.query_map(params![track, decode_idx], read_row)?
         .collect()
 }
+
+/// Jeux d'une entrée, séparés (D10 de M5) : [`ParamSetsFor::before`], en vigueur à l'entrée
+/// précédente, et [`ParamSetsFor::own`], portés par l'entrée elle-même.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParamSetsFor {
+    /// En vigueur à l'entrée N − 1 (vide pour N = 0), avec leurs dépendances.
+    pub before: Vec<ParamSetRow>,
+    /// Portées par l'entrée N, par `serial`.
+    pub own: Vec<ParamSetRow>,
+}
+
+/// Jeux de l'entrée `decode_idx` de la piste `track` ([`ParamSetsFor`]).
+pub(crate) fn split_at(
+    c: &Connection,
+    track: u16,
+    decode_idx: u32,
+) -> rusqlite::Result<ParamSetsFor> {
+    let before = match decode_idx.checked_sub(1) {
+        Some(prev) => at(c, track, prev)?,
+        None => Vec::new(),
+    };
+    let mut st = c.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM param_sets WHERE track = ?1 AND decode_idx = ?2 ORDER BY serial"
+    ))?;
+    let own = st
+        .query_map(params![track, decode_idx], read_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ParamSetsFor { before, own })
+}

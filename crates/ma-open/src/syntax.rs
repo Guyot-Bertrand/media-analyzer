@@ -1,54 +1,62 @@
 //! Arbres syntaxiques d'une image à la demande ([`SyntaxAccess`]), pour un TS et pour un ES brut ;
-//! données de séquence et d'image ([`SyntaxAccess::data`], [`SyntaxAccess::stats`]).
+//! données de séquence et d'image ([`SyntaxAccess::data`], [`SyntaxAccess::stats`],
+//! [`SyntaxAccess::seq_size`]).
 //!
 //! [`SyntaxAccess::frame`] relit l'entrée d'index (`AuSource::read_au`), les jeux de paramètres
-//! en vigueur à cette image (`Store::param_sets_at`, D3) et rend [`ma_es::au_syntax`]. Rien
-//! n'est gardé entre deux appels : un saut avant ou arrière donne les jeux de l'image demandée,
-//! jamais « le dernier lu ».
+//! de l'entrée (`Store::param_sets_for`, voie des requêtes : ceux en vigueur à l'entrée
+//! précédente et ceux qu'elle porte, D10 de M5) et rend [`ma_es::au_syntax`]. Rien n'est gardé
+//! entre deux appels : un saut avant ou arrière donne les jeux de l'image demandée, jamais « le
+//! dernier lu ».
 //!
 //! Correspondance avec le fichier : en ES brut, octet du fichier = début de l'entrée +
 //! `AuUnit::offset` + octet dans l'unité. En TS, la vue hexadécimale montre les octets de l'ES
 //! ([`FrameSyntax::au`]) ; la position de chaque octet dans les paquets relève de la fenêtre de
 //! paquets (M10).
 //!
-//! POC (D8) : calculé depuis le dernier point de reprise de l'index (`rap != RapKind::None`,
-//! l'entrée 0 à défaut), avec l'état d'un décodeur qui démarre là, sur au plus
-//! [`MAX_POC_WALK`] images. Le dernier parcours est gardé (un seul, sous verrou) : une demande
-//! plus loin dans la même séquence le prolonge.
+//! POC (D8 de M4) : calculé depuis le dernier point de reprise de l'index
+//! (`rap != RapKind::None`, l'entrée 0 à défaut), avec l'état d'un décodeur qui démarre là, sur
+//! au plus [`MAX_POC_WALK`] images. Le dernier parcours est gardé (un seul, sous verrou) : une
+//! demande plus loin dans la même séquence le prolonge. Le parcours est **annulable** : le jeton
+//! est consulté entre deux entrées lues et entre deux entrées examinées à la recherche du point
+//! de reprise ; une demande annulée rend [`SyntaxError::Cancelled`] et laisse le parcours gardé
+//! tel qu'il était avant elle.
 //!
 //! **Pendant l'indexation** : une entrée est lisible dès sa publication (en mémoire), une ligne
-//! `param_sets` seulement quand l'écrivain a validé son lot. [`SyntaxAccess::frame`],
-//! [`SyntaxAccess::data`] et le parcours de POC lisent les jeux par la base : sur l'entrée la plus
-//! récente, à un point de redéfinition, l'arbre de gauche peut montrer le jeu précédent, ou un
-//! parcours de POC être construit sans ses jeux (et gardé) tant que l'écrivain est en retard.
-//! Jamais observé (revue finale de M4 : environ 4 400 lectures de l'entrée la plus récente
-//! pendant l'indexation de `mpts_long` et `uhd_big`, aucune différence après) ; une fois
-//! l'indexation finie, chaque réponse est exacte. Contrat à reprendre avec l'API de requêtes (M5).
+//! `param_sets` seulement quand l'écrivain a validé son lot. Une entrée dont les lignes ne sont
+//! pas encore validées (`decode_idx ≥ Store::committed_frames`) n'a pas de réponse :
+//! [`SyntaxAccess::frame`], [`SyntaxAccess::data`] et [`SyntaxAccess::seq_size`] rendent
+//! [`SyntaxError::NotCommitted`] (jamais un arbre fait de jeux incomplets), et aucun parcours de
+//! POC n'est construit ni gardé sur elle.
 
 use ma_core::{
-    AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, PicInfo, PtsOrder, RapKind, Ratio, SeqInfo,
-    SliceGrid, TileGrid,
+    AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
+    SeqInfo, SliceGrid, TileGrid,
 };
-use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
-use ma_store::{ParamSetRow, Store, StoreError};
+use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax, sets_before_au};
+use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
 use ma_ts::TsAuSource;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::es_file::EsAuSource;
 
-/// Échec de [`SyntaxAccess::frame`].
+/// Échec d'une requête de [`SyntaxAccess`].
 #[derive(Debug, thiserror::Error)]
 pub enum SyntaxError {
     #[error("image hors de l'index")]
     UnknownFrame,
+    /// Lignes de l'entrée pas encore validées par l'écrivain.
+    #[error("jeux de paramètres de l'image pas encore validés")]
+    NotCommitted,
+    /// Jeton d'annulation levé.
+    #[error("requête annulée")]
+    Cancelled,
     /// Lecture de l'AU en échec (fichier tronqué ou modifié, base supprimée, autre).
     #[error(transparent)]
-    Io(#[from] AuReadError),
+    Read(#[from] AuReadError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
-
 /// Syntaxe d'une image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameSyntax {
@@ -95,6 +103,7 @@ pub struct FrameData {
 const STATS_PROBE: u32 = 16;
 
 /// Parcours de POC gardé : point de reprise, dernière entrée lue et son POC.
+#[derive(Clone)]
 struct Walk {
     start: u32,
     pos: Option<u32>,
@@ -117,6 +126,29 @@ fn stored(rows: &[ParamSetRow]) -> Vec<StoredParam<'_>> {
         .collect()
 }
 
+/// `serial` du seul jeu de séquence (SPS ; MPEG-2 : bloc de séquence) en vigueur à la fin de
+/// l'entrée dont `sets` sont les jeux ; `None` s'il n'y en a aucun, ou plusieurs identifiants
+/// (le jeu actif dépend alors de la tranche).
+fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
+    let kind = match codec {
+        Codec::Mpeg2 => ParamKind::Mpeg2Sequence,
+        Codec::H264 | Codec::Hevc => ParamKind::Sps,
+    };
+    let mut rows = sets
+        .before
+        .iter()
+        .chain(&sets.own)
+        .filter(|r| r.kind == kind);
+    let first = rows.next()?;
+    rows.try_fold(first.serial, |max, r| {
+        (r.id == first.id).then_some(max.max(r.serial))
+    })
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Source d'AU de la piste.
 enum Source {
     Ts(TsAuSource),
@@ -130,6 +162,17 @@ impl Source {
             Source::Es(s) => s,
         }
     }
+
+    /// Entrées publiées et leurs octets d'ES, lus sous le même verrou de l'index.
+    fn published_bytes(&self) -> (u32, u64) {
+        match self {
+            Source::Ts(s) => s
+                .index()
+                .with_video(s.pid(), |v| (v.published(), v.es_bytes()))
+                .unwrap_or((0, 0)),
+            Source::Es(s) => s.index().published_bytes(),
+        }
+    }
 }
 
 /// Accès à la syntaxe d'une piste vidéo : codec, piste de la base, source d'AU, base.
@@ -140,51 +183,38 @@ pub struct SyntaxAccess {
     store: Arc<Store>,
     /// AU lues par cet accès.
     reads: AtomicU64,
-    /// Entrées dont [`SyntaxAccess::stats`] a lu la taille.
-    sized: AtomicU64,
     walk: Mutex<Option<Walk>>,
-    stats: Mutex<StatsCache>,
-}
-
-/// Ce que [`SyntaxAccess::stats`] garde d'un appel à l'autre : une entrée publiée ne change
-/// plus, seules les suivantes sont lues.
-#[derive(Default)]
-struct StatsCache {
-    /// Entrées `[0, counted)` sommées dans `bytes`.
-    counted: u32,
-    bytes: u64,
     /// Fréquence d'images, gardée une fois trouvée ; absente, elle est recherchée à chaque appel
-    /// (les jeux de paramètres d'une indexation en cours peuvent manquer encore).
-    rate: Option<Ratio>,
+    /// de [`SyntaxAccess::stats`] (les jeux d'une indexation en cours peuvent manquer encore).
+    rate: Mutex<Option<Ratio>>,
+    /// Dernière taille rendue par [`SyntaxAccess::seq_size`] et le `serial` de son jeu.
+    size: Mutex<Option<(u32, (u32, u32))>>,
 }
 
 impl SyntaxAccess {
-    /// Piste vidéo `source` d'un TS (piste de la base : son PID).
-    pub(crate) fn ts(source: TsAuSource, store: Arc<Store>) -> SyntaxAccess {
+    fn new(codec: Codec, track: u16, source: Source, store: Arc<Store>) -> SyntaxAccess {
         SyntaxAccess {
-            codec: source.codec(),
-            track: source.pid(),
-            source: Source::Ts(source),
+            codec,
+            track,
+            source,
             store,
             reads: AtomicU64::new(0),
-            sized: AtomicU64::new(0),
             walk: Mutex::new(None),
-            stats: Mutex::new(StatsCache::default()),
+            rate: Mutex::new(None),
+            size: Mutex::new(None),
         }
+    }
+
+    /// Piste vidéo `source` d'un TS (piste de la base : son PID).
+    pub(crate) fn ts(source: TsAuSource, store: Arc<Store>) -> SyntaxAccess {
+        let (codec, track) = (source.codec(), source.pid());
+        SyntaxAccess::new(codec, track, Source::Ts(source), store)
     }
 
     /// Piste `track` d'un ES brut.
     pub(crate) fn es(source: EsAuSource, track: u16, store: Arc<Store>) -> SyntaxAccess {
-        SyntaxAccess {
-            codec: source.codec(),
-            track,
-            source: Source::Es(source),
-            store,
-            reads: AtomicU64::new(0),
-            sized: AtomicU64::new(0),
-            walk: Mutex::new(None),
-            stats: Mutex::new(StatsCache::default()),
-        }
+        let codec = source.codec();
+        SyntaxAccess::new(codec, track, Source::Es(source), store)
     }
 
     #[must_use]
@@ -192,23 +222,48 @@ impl SyntaxAccess {
         self.codec
     }
 
-    /// Syntaxe de l'image `decode_idx` : octets de l'entrée, jeux en vigueur, unités.
-    ///
-    /// # Errors
-    /// `UnknownFrame` (image non publiée), `Io` (lecture de l'AU), `Store`.
-    pub fn frame(&self, decode_idx: u32) -> Result<FrameSyntax, SyntaxError> {
-        let au_source = self.source.au();
-        let entry = au_source
+    /// Entrée `decode_idx`, publiée et dont les lignes sont validées.
+    fn committed_entry(&self, decode_idx: u32) -> Result<FrameEntry, SyntaxError> {
+        let entry = self
+            .source
+            .au()
             .entry(decode_idx)
             .ok_or(SyntaxError::UnknownFrame)?;
+        if decode_idx >= self.store.committed_frames(self.track) {
+            return Err(SyntaxError::NotCommitted);
+        }
+        Ok(entry)
+    }
+
+    /// Jeux de l'entrée `decode_idx` (voie des requêtes).
+    fn sets(&self, decode_idx: u32) -> Result<ParamSetsFor, StoreError> {
+        self.store
+            .param_sets_for(ReadLane::Query, self.track, decode_idx)
+    }
+
+    /// Syntaxe de l'image `decode_idx` : octets de l'entrée, jeux en vigueur, unités. `cancel`
+    /// est consulté avant la lecture.
+    ///
+    /// # Errors
+    /// `UnknownFrame` (image non publiée), `NotCommitted` (lignes pas encore validées),
+    /// `Cancelled`, `Read` (lecture de l'AU), `Store`.
+    pub fn frame(
+        &self,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<FrameSyntax, SyntaxError> {
+        let entry = self.committed_entry(decode_idx)?;
+        if cancel() {
+            return Err(SyntaxError::Cancelled);
+        }
         let damaged = match &self.source {
             Source::Ts(s) => s.au_info(decode_idx)?.is_some_and(|a| a.damaged),
             Source::Es(_) => false,
         };
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let rows = self.store.param_sets_at(self.track, decode_idx)?;
-        let syntax = au_syntax(self.codec, &au, &stored(&rows));
+        let sets = self.sets(decode_idx)?;
+        let syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
         Ok(FrameSyntax {
             entry,
             damaged,
@@ -217,20 +272,12 @@ impl SyntaxAccess {
         })
     }
 
-    /// AU lues par cet accès depuis sa création (arbres, données, parcours de POC, débit) ;
-    /// sert aux tests (réutilisation du parcours de POC).
+    /// AU lues par cet accès depuis sa création (arbres, données, parcours de POC, sonde de la
+    /// fréquence d'images) ; sert aux tests.
     #[doc(hidden)]
     #[must_use]
     pub fn au_reads(&self) -> u64 {
         self.reads.load(Ordering::Relaxed)
-    }
-
-    /// Entrées dont [`Self::stats`] a lu la taille depuis la création de cet accès ; sert aux
-    /// tests (cache des statistiques).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn sized_entries(&self) -> u64 {
-        self.sized.load(Ordering::Relaxed)
     }
 
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
@@ -238,28 +285,30 @@ impl SyntaxAccess {
         self.source.au().read_au(decode_idx, buf)
     }
 
-    /// Données de l'image `decode_idx` : [`ma_es::au_data`] sous les jeux en vigueur, POC
-    /// calculé depuis le point de reprise (voir le module). Les octets de l'entrée sont lus une
-    /// fois, pour les données et pour le POC.
+    /// Données de l'image `decode_idx` : [`ma_es::au_data`] sous les jeux de l'entrée, POC
+    /// calculé depuis le point de reprise (voir le module ; `cancel` y est consulté). Les octets
+    /// de l'entrée sont lus une fois, pour les données et pour le POC.
     ///
     /// # Errors
-    /// `UnknownFrame` (image non publiée), `Io` (lecture d'une AU), `Store`.
-    pub fn data(&self, decode_idx: u32) -> Result<FrameData, SyntaxError> {
-        let entry = self
-            .source
-            .au()
-            .entry(decode_idx)
-            .ok_or(SyntaxError::UnknownFrame)?;
+    /// `UnknownFrame` (image non publiée), `NotCommitted` (lignes pas encore validées),
+    /// `Cancelled` (le parcours gardé reste celui d'avant l'appel), `Read` (lecture d'une AU),
+    /// `Store`.
+    pub fn data(
+        &self,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<FrameData, SyntaxError> {
+        let entry = self.committed_entry(decode_idx)?;
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let rows = self.store.param_sets_at(self.track, decode_idx)?;
+        let sets = self.sets(decode_idx)?;
         let AuData {
             seq,
             pic,
             grids,
             tiles,
-        } = au_data(self.codec, &au, &stored(&rows));
-        let poc = self.poc(decode_idx, &au)?;
+        } = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
+        let poc = self.poc(decode_idx, &au, cancel)?;
         Ok(FrameData {
             entry,
             size: u32::try_from(au.len()).unwrap_or(u32::MAX),
@@ -271,13 +320,29 @@ impl SyntaxAccess {
         })
     }
 
-    /// POC de l'entrée `decode_idx`, dont `au` sont les octets.
-    fn poc(&self, decode_idx: u32, au: &[u8]) -> Result<Option<i32>, SyntaxError> {
+    /// POC de l'entrée `decode_idx` (validée), dont `au` sont les octets.
+    fn poc(
+        &self,
+        decode_idx: u32,
+        au: &[u8],
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<i32>, SyntaxError> {
         if self.codec == Codec::Mpeg2 {
             return Ok(None);
         }
         let src = self.source.au();
-        let is_rap = |i: u32| src.entry(i).is_some_and(|e| e.rap != RapKind::None);
+        // Dernier point de reprise de `range`, parcouru à rebours ; `cancel` avant chaque entrée.
+        let last_rap = |range: std::ops::RangeInclusive<u32>| -> Result<Option<u32>, SyntaxError> {
+            for i in range.rev() {
+                if cancel() {
+                    return Err(SyntaxError::Cancelled);
+                }
+                if src.entry(i).is_some_and(|e| e.rap != RapKind::None) {
+                    return Ok(Some(i));
+                }
+            }
+            Ok(None)
+        };
         let mut walk = match self.walk.lock() {
             Ok(g) => g,
             Err(poisoned) => {
@@ -294,95 +359,93 @@ impl SyntaxAccess {
             .map(|w| w.start)
             .filter(|&s| s <= decode_idx && decode_idx - s < MAX_POC_WALK);
         let start = if let Some(s) = kept {
-            (s + 1..=decode_idx).rev().find(|&i| is_rap(i)).unwrap_or(s)
+            last_rap(s + 1..=decode_idx)?.unwrap_or(s)
         } else {
             let lowest = decode_idx.saturating_sub(MAX_POC_WALK - 1);
-            match (lowest..=decode_idx).rev().find(|&i| is_rap(i)) {
+            match last_rap(lowest..=decode_idx)? {
                 Some(r) => r,
                 None if lowest == 0 => 0,
                 None => return Ok(None),
             }
         };
-        let resume = walk
+        // Parcours gardé repris sur une copie : une annulation le laisse tel quel.
+        let mut cur = walk
             .as_ref()
-            .is_some_and(|w| w.start == start && w.pos.is_none_or(|p| p <= decode_idx));
-        if !resume {
-            let rows = self.store.param_sets_at(self.track, start)?;
-            *walk = Some(Walk {
-                start,
-                pos: None,
-                poc: None,
-                walker: PocWalker::new(self.codec, &stored(&rows)),
-            });
-        }
-        let Some(w) = walk.as_mut() else {
-            unreachable!("parcours créé ci-dessus")
-        };
-        if w.pos == Some(decode_idx) {
+            .filter(|w| w.start == start && w.pos.is_none_or(|p| p <= decode_idx))
+            .cloned();
+        if let Some(w) = &cur
+            && w.pos == Some(decode_idx)
+        {
             return Ok(w.poc);
         }
+        let from = cur.as_ref().and_then(|w| w.pos).map_or(start, |p| p + 1);
         let mut buf = Vec::new();
-        for i in w.pos.map_or(start, |p| p + 1)..decode_idx {
-            self.read_au(i, &mut buf)?;
-            w.poc = w.walker.next(&buf);
+        for i in from..=decode_idx {
+            let bytes: &[u8] = if i == decode_idx {
+                au
+            } else {
+                if cancel() {
+                    return Err(SyntaxError::Cancelled);
+                }
+                self.read_au(i, &mut buf)?;
+                &buf
+            };
+            if cur.is_none() {
+                // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5).
+                let sets = self.sets(i)?;
+                let (before, own) = (stored(&sets.before), stored(&sets.own));
+                let params = sets_before_au(self.codec, bytes, &before, &own);
+                cur = Some(Walk {
+                    start,
+                    pos: None,
+                    poc: None,
+                    walker: PocWalker::new(self.codec, &params),
+                });
+            }
+            let Some(w) = cur.as_mut() else {
+                unreachable!("parcours créé ci-dessus")
+            };
+            w.poc = w.walker.next(bytes);
             w.pos = Some(i);
         }
-        w.poc = w.walker.next(au);
-        w.pos = Some(decode_idx);
-        Ok(w.poc)
+        let poc = cur.as_ref().and_then(|w| w.poc);
+        *walk = cur;
+        Ok(poc)
     }
 
-    /// Octets de l'entrée `decode_idx`, d'après l'index.
-    fn entry_size(&self, decode_idx: u32) -> Result<u64, SyntaxError> {
-        let size = match &self.source {
-            Source::Ts(s) => s.au_info(decode_idx)?.map(|a| a.size),
-            Source::Es(s) => s.au_info(decode_idx)?.map(|a| a.size),
-        };
-        size.map(u64::from).ok_or(SyntaxError::UnknownFrame)
-    }
-
-    /// Fréquence d'images de la 1re séquence lisible parmi les premières entrées.
+    /// Fréquence d'images de la 1re séquence lisible parmi les premières entrées (comme en M4 :
+    /// une ligne pas encore validée la fait manquer, jamais fausser, et elle est recherchée de
+    /// nouveau à l'appel suivant).
     fn frame_rate(&self, frames: u32) -> Result<Option<Ratio>, SyntaxError> {
         let mut au = Vec::new();
         for i in 0..frames.min(STATS_PROBE) {
             self.read_au(i, &mut au)?;
-            let rows = self.store.param_sets_at(self.track, i)?;
-            if let Some(seq) = au_data(self.codec, &au, &stored(&rows)).seq {
+            let sets = self.sets(i)?;
+            let data = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
+            if let Some(seq) = data.seq {
                 return Ok(seq.frame_rate);
             }
         }
         Ok(None)
     }
 
-    /// Nombre d'images, durée et débit moyen de la piste (entrées publiées). Le premier appel lit
-    /// la taille de chaque entrée (linéaire : 390 à 460 ms sur les 90 000 images de `mpts_long`) ;
-    /// les suivants ne lisent que les entrées publiées depuis. Durée : TS,
-    /// dernier PTS de l'index − premier + une durée d'image (de la fréquence d'images, sinon
-    /// l'écart moyen) ; ES brut, `frames / frame_rate`.
+    /// Nombre d'images, durée et débit moyen de la piste (entrées publiées), en temps constant :
+    /// nombre d'entrées et octets d'ES lus sous le même verrou de l'index, qui tient leur total.
+    /// Seule la fréquence d'images est cherchée, dans au plus 16 entrées, jusqu'à ce qu'elle
+    /// soit trouvée. Durée : TS, dernier PTS de l'index − premier + une durée d'image
+    /// (de la fréquence d'images, sinon l'écart moyen) ; ES brut, `frames / frame_rate`.
     ///
     /// # Errors
-    /// `Io` (lecture d'une AU), `Store`.
+    /// `Read` (lecture d'une AU), `Store`.
     pub fn stats(&self) -> Result<SeqStats, SyntaxError> {
         let src = self.source.au();
-        let (frames, bytes, rate) = {
-            let mut c = self
-                .stats
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Nombre d'entrées lu sous le verrou : un appel concurrent servi avant celui-ci a pu
-            // sommer des entrées publiées depuis (`counted` au-delà d'une longueur lue avant le
-            // verrou) ; `len` ne décroît pas, donc `counted ≤ frames`.
-            let frames = src.len();
-            // Seules les entrées publiées depuis l'appel précédent sont lues.
-            for i in c.counted..frames {
-                c.bytes += self.entry_size(i)?;
-                c.counted = i + 1;
-                self.sized.fetch_add(1, Ordering::Relaxed);
+        let (frames, bytes) = self.source.published_bytes();
+        let rate = {
+            let mut rate = lock(&self.rate);
+            if rate.is_none() {
+                *rate = self.frame_rate(frames)?;
             }
-            if c.rate.is_none() {
-                c.rate = self.frame_rate(frames)?;
-            }
-            (c.counted, c.bytes, c.rate)
+            *rate
         };
         let hz = u128::from(PTS_HZ);
         let tick = |n: u32| {
@@ -420,5 +483,34 @@ impl SyntaxAccess {
             duration,
             mean_bps,
         })
+    }
+
+    /// Taille d'affichage (largeur, hauteur) de la séquence de l'entrée `decode_idx`, d'après les
+    /// jeux en vigueur à la fin de l'entrée ; `None` si l'image n'est pas interprétable. Gardée
+    /// par `serial` du SPS (MPEG-2 : du bloc de séquence) quand un seul identifiant est en
+    /// vigueur : une entrée de la même séquence est rendue sans lire son AU.
+    ///
+    /// # Errors
+    /// `UnknownFrame` (image non publiée), `NotCommitted` (lignes pas encore validées), `Read`
+    /// (lecture de l'AU), `Store`.
+    pub fn seq_size(&self, decode_idx: u32) -> Result<Option<(u32, u32)>, SyntaxError> {
+        self.committed_entry(decode_idx)?;
+        let sets = self.sets(decode_idx)?;
+        let key = seq_key(self.codec, &sets);
+        if let Some(k) = key
+            && let Some((kept, size)) = *lock(&self.size)
+            && kept == k
+        {
+            return Ok(Some(size));
+        }
+        let mut au = Vec::new();
+        self.read_au(decode_idx, &mut au)?;
+        let size = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own))
+            .seq
+            .map(|s| (s.width, s.height));
+        if let (Some(k), Some(size)) = (key, size) {
+            *lock(&self.size) = Some((k, size));
+        }
+        Ok(size)
     }
 }

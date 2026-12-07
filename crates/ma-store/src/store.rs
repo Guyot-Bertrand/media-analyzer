@@ -22,7 +22,7 @@ use rusqlite::{Connection, InterruptHandle};
 
 use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
-use crate::params::{self, ParamSetRow};
+use crate::params::{self, ParamSetRow, ParamSetsFor};
 use crate::report::{
     self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageFrom, ReportWriter, StoreSink,
 };
@@ -602,6 +602,23 @@ impl Store {
         decode_idx: u32,
     ) -> Result<Vec<ParamSetRow>, StoreError> {
         self.read(lane, |c| params::at(c, track, decode_idx))
+    }
+
+    /// Jeux de l'entrée `decode_idx` de la piste `track`, sur la voie `lane` (une lecture) :
+    /// ceux en vigueur à l'entrée précédente ([`ParamSetsFor::before`], comme
+    /// [`Store::param_sets_at`] pour `decode_idx − 1`) et ceux que porte l'entrée
+    /// ([`ParamSetsFor::own`]). La syntaxe d'une image part des premiers et lit les seconds dans
+    /// l'ordre du flux (D10 de M5).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn param_sets_for(
+        &self,
+        lane: ReadLane,
+        track: u16,
+        decode_idx: u32,
+    ) -> Result<ParamSetsFor, StoreError> {
+        self.read(lane, |c| params::split_at(c, track, decode_idx))
     }
 
     /// Pistes (une ligne existante du même PID est remplacée), mises en file comme

@@ -20,7 +20,8 @@
 //!   [`Store::tr_histogram`], [`Store::pcr_info`]) et débits ([`Store::put_bitrate`],
 //!   [`Store::bitrate_stats`], [`Store::bitrate_series`]) d'une analyse, ramenés à N points ;
 //! - jeux de paramètres vidéo ([`Store::put_param_sets`], [`Store::param_sets_at`],
-//!   [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à une image ;
+//!   [`Store::param_sets_for`], [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à
+//!   une image ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
@@ -49,7 +50,7 @@ pub use bitrate::{
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
-pub use params::ParamSetRow;
+pub use params::{ParamSetRow, ParamSetsFor};
 pub use report::{
     MARK_STEP, MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageFrom,
     PidSel, RunScope, StoreSink,

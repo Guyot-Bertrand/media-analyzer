@@ -5,11 +5,15 @@
 //!   et le tampon de désemballage, réutilisé d'une unité à l'autre.
 //! - [`units`] : unités d'une AU, avec la règle des zéros de fin du découpeur (en MPEG-2, une
 //!   unité garde ses zéros de fin sauf les deux du `00 00 01` suivant, F1).
-//! - [`au_syntax`] : à partir des octets de l'image et des jeux en vigueur (lignes `param_sets`
-//!   de la base, D3), un contexte neuf lit les jeux dans l'ordre de leur réception (`serial`),
-//!   puis l'image unité par unité en mode détaillé. Chaque jeu actif est relu seul, dans un
-//!   contexte qui ne contient que le jeu dont il dépend (`dep` : SPS d'un PPS) : son arbre est
-//!   celui de sa lecture à l'indexation, même si ce jeu a été redéfini depuis.
+//! - [`au_syntax`] : à partir des octets de l'image et de deux jeux de lignes `param_sets` de la
+//!   base (D3 de M4, D10 de M5) : `before`, en vigueur à l'entrée précédente, et `own`, portées
+//!   par l'entrée. Un contexte neuf lit `before` dans l'ordre de réception (`serial`), puis les
+//!   lignes de `own` absentes des octets de l'entrée ([`sets_before_au`]) ; l'image est ensuite
+//!   lue unité par unité en mode détaillé, dans l'ordre du flux, une unité de paramètres
+//!   remplaçant son jeu à ce moment (jeu redéfini entre les deux champs d'une entrée). Chaque
+//!   jeu actif (en vigueur à la fin de l'entrée) est relu seul, dans un contexte qui ne contient
+//!   que le jeu dont il dépend (`dep` : SPS d'un PPS) : son arbre est celui de sa lecture à
+//!   l'indexation, même si ce jeu a été redéfini depuis.
 //! - [`au_data`] : mêmes jeux, image lue en mode rapide ; données de l'image ([`PicInfo`]) et
 //!   de sa séquence ([`SeqInfo`]).
 //! - [`PocWalker`] : POC des images lues dans l'ordre de décodage depuis un point de reprise ;
@@ -31,6 +35,7 @@ use crate::{MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, startcode};
 mod grid;
 
 /// Contexte de lecture d'une norme.
+#[derive(Clone)]
 enum Ctx {
     H264(ma_h264::Context),
     Hevc(ma_h265::Context),
@@ -95,6 +100,7 @@ pub struct UnitRead {
 }
 
 /// Contexte de lecture d'un flux : un `Context` de la norme, tampon de désemballage réutilisé.
+#[derive(Clone)]
 pub struct SyntaxContext {
     ctx: Ctx,
     rbsp: Rbsp,
@@ -211,6 +217,11 @@ impl SyntaxContext {
         a
     }
 
+    /// [`Self::activated`] d'un PPS peut-être inconnu (aucune tranche lue).
+    fn activated_by(&self, pps_id: Option<u32>) -> Activated {
+        pps_id.map(|id| self.activated(id)).unwrap_or_default()
+    }
+
     /// Règle d'interprétabilité d'une image ([`AuSyntax::interpretable`]) : H.264 et HEVC, jeux
     /// qu'active sa 1re tranche reçus et `core_ok` ; MPEG-2, séquence reçue.
     fn interpretable(&self, activated: &Activated) -> bool {
@@ -306,14 +317,17 @@ pub const MAX_DETAILED_NODES: usize = 1 << 19;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuSyntax {
     /// HEVC : VPS, SPS, PPS ; H.264 : SPS, PPS ; MPEG-2 : séquence, GOP. Dans cet ordre ; un
-    /// jeu sans ligne est absent.
+    /// jeu sans ligne est absent. Jeux en vigueur **à la fin de l'entrée** (`own` par-dessus
+    /// `before`) : PPS cité par la 1re tranche, et les jeux dont il dépend à ce moment.
     pub active: Vec<ActiveParam>,
     /// Unités de l'image, dans l'ordre du flux ; les [`MAX_DETAILED_UNITS`] premières.
     pub units: Vec<AuUnit>,
     /// Unités qui suivent, ni lues ni listées.
     pub omitted: u32,
     /// Faux si le PPS ou le SPS de la 1re tranche manque, ou n'a pas été lu jusqu'à ce dont
-    /// dépend l'en-tête de tranche (`core_ok`) ; MPEG-2 : faux sans séquence.
+    /// dépend l'en-tête de tranche (`core_ok`) ; MPEG-2 : faux sans séquence. Jugé sur le
+    /// contexte tel qu'il est à la 1re tranche : un jeu qu'apporte une unité suivante de
+    /// l'entrée n'y change rien.
     pub interpretable: bool,
 }
 
@@ -341,16 +355,22 @@ fn for_each_set_unit(codec: Codec, p: &StoredParam<'_>, mut f: impl FnMut(&[u8],
     }
 }
 
-/// Syntaxe de l'image `au` (octets de l'entrée d'index) sous les jeux `params` (lignes en
-/// vigueur à cette image, avec les jeux qu'elles citent par `dep`).
+/// Syntaxe de l'image `au` (octets de l'entrée d'index) sous les jeux `before` (lignes en
+/// vigueur à l'entrée précédente, avec les jeux qu'elles citent par `dep`) et `own` (lignes
+/// portées par l'entrée) ; voir le module.
 #[must_use]
-pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSyntax {
+pub fn au_syntax(
+    codec: Codec,
+    au: &[u8],
+    before: &[StoredParam<'_>],
+    own: &[StoredParam<'_>],
+) -> AuSyntax {
     let Prepared {
         mut cx,
-        activated,
+        first_pps,
         interpretable,
-    } = prepare(codec, au, params);
-    // 3. Unités de l'image, en détail (bornées).
+    } = prepare(codec, au, before, own);
+    // 3. Unités de l'image, en détail (bornées), dans l'ordre du flux.
     let all = units(codec, au).count();
     let omitted = u32::try_from(all.saturating_sub(MAX_DETAILED_UNITS)).unwrap_or(u32::MAX);
     let mut budget = MAX_DETAILED_NODES;
@@ -366,7 +386,15 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
             }
         })
         .collect();
-    // 4. Jeux actifs : la dernière ligne de chaque identifiant, relue sous son `dep`.
+    // Unités non détaillées : leurs jeux comptent pour la fin de l'entrée.
+    for (_, u) in units(codec, au).skip(MAX_DETAILED_UNITS) {
+        if param_kind(codec, unit_type(codec, u[0])).is_some() {
+            cx.parse(u, true, &mut Fast);
+        }
+    }
+    // 4. Jeux actifs, en vigueur à la fin de l'entrée : la dernière ligne de chaque
+    // identifiant, relue sous son `dep`.
+    let activated = cx.activated_by(first_pps);
     let wanted: Vec<(ParamKind, Option<u8>)> = match codec {
         Codec::H264 => vec![
             (ParamKind::Sps, activated.sps),
@@ -382,6 +410,7 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
             (ParamKind::Mpeg2Gop, Some(0)),
         ],
     };
+    let params: Vec<StoredParam<'_>> = before.iter().chain(own).copied().collect();
     let active = wanted
         .into_iter()
         .filter_map(|(kind, id)| {
@@ -391,7 +420,7 @@ pub fn au_syntax(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuSynta
                 .filter(|p| p.kind == kind && p.id == id)
                 .max_by_key(|p| p.serial)
         })
-        .map(|p| active_param(codec, p, params))
+        .map(|p| active_param(codec, p, &params))
         .collect();
     AuSyntax {
         active,
@@ -412,32 +441,76 @@ fn context(codec: Codec, params: &[StoredParam<'_>]) -> SyntaxContext {
     cx
 }
 
-/// Contexte prêt à lire l'image : jeux lus, jeux qu'active sa 1re tranche, SPS des SEI.
+/// Vrai si une unité de paramètres de `au` porte le jeu `p` : même genre, et des octets dont
+/// les uns commencent les autres (un jeu stocké peut être coupé à [`MAX_PARAM_SET_BYTES`] ; un
+/// bloc de séquence MPEG-2 commence par l'unité `sequence_header`).
+fn carried_by(codec: Codec, au: &[u8], p: &StoredParam<'_>) -> bool {
+    units(codec, au).any(|(_, u)| {
+        param_kind(codec, unit_type(codec, u[0])) == Some(p.kind)
+            && (u.starts_with(p.bytes) || p.bytes.starts_with(u))
+    })
+}
+
+/// Jeux en vigueur avant la 1re unité de l'entrée `au` (D10 de M5) : `before` (en vigueur à
+/// l'entrée précédente), puis les lignes de `own` (portées par l'entrée) que ses octets ne
+/// contiennent pas (jeu porté par un PES que l'entrée ne contient pas). Les autres lignes de
+/// `own` sont lues dans l'ordre du flux, avec les unités de l'entrée. Pour un parcours de POC
+/// ([`PocWalker::new`]) qui part de l'entrée `au`.
+#[must_use]
+pub fn sets_before_au<'a>(
+    codec: Codec,
+    au: &[u8],
+    before: &[StoredParam<'a>],
+    own: &[StoredParam<'a>],
+) -> Vec<StoredParam<'a>> {
+    before
+        .iter()
+        .chain(own.iter().filter(|p| !carried_by(codec, au, p)))
+        .copied()
+        .collect()
+}
+
+/// Contexte prêt à lire l'image : jeux en vigueur avant sa 1re unité, PPS de sa 1re tranche,
+/// SPS des SEI.
 struct Prepared {
     cx: SyntaxContext,
-    activated: Activated,
+    /// PPS cité par la 1re tranche (H.264, HEVC).
+    first_pps: Option<u32>,
     interpretable: bool,
 }
 
 /// Étapes communes à [`au_syntax`] et [`au_data`].
-fn prepare(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> Prepared {
-    // 1. Jeux dans l'ordre de leur réception.
-    let mut cx = context(codec, params);
-    // 2. Jeux qu'active la 1re tranche (H.264, HEVC). Une tranche MPEG-2 n'est pas lue ici :
-    // elle changerait la place des extensions que suit le contexte.
-    let first = units(codec, au)
-        .filter(|_| codec != Codec::Mpeg2)
-        .find(|(_, u)| startcode::is_slice(codec, unit_type(codec, u[0])))
-        .and_then(|(_, u)| {
-            let p = cx.parse(u, true, &mut Fast);
-            p.slice_pps()
-        });
-    let activated = first.map(|pps| cx.activated(pps)).unwrap_or_default();
+fn prepare(
+    codec: Codec,
+    au: &[u8],
+    before: &[StoredParam<'_>],
+    own: &[StoredParam<'_>],
+) -> Prepared {
+    // 1. Jeux en vigueur avant la 1re unité, dans l'ordre de leur réception.
+    let mut cx = context(codec, &sets_before_au(codec, au, before, own));
+    // 2. Contexte à la 1re tranche (sur une copie) : jeux de l'entrée qui la précèdent, puis la
+    // tranche elle-même (H.264, HEVC), qui dit les jeux qu'elle active. Une tranche MPEG-2 n'est
+    // pas lue : seule la séquence compte.
+    let mut at_first = cx.clone();
+    let mut first_pps = None;
+    for (_, u) in units(codec, au) {
+        let t = unit_type(codec, u[0]);
+        if startcode::is_slice(codec, t) {
+            if codec != Codec::Mpeg2 {
+                first_pps = at_first.parse(u, true, &mut Fast).slice_pps();
+            }
+            break;
+        }
+        if param_kind(codec, t).is_some() {
+            at_first.parse(u, true, &mut Fast);
+        }
+    }
+    let activated = at_first.activated_by(first_pps);
     cx.set_sei_sps(activated.sps.filter(|_| activated.found));
-    let interpretable = cx.interpretable(&activated);
+    let interpretable = at_first.interpretable(&activated);
     Prepared {
         cx,
-        activated,
+        first_pps,
         interpretable,
     }
 }
@@ -551,19 +624,26 @@ impl Collected {
     }
 }
 
-/// Données de l'image `au` (octets de l'entrée d'index) sous les jeux `params`, lue en mode
-/// rapide. Type d'image et type de NAL : ceux de la 1re tranche, comme l'index. Structure :
-/// paire de champs pour une entrée de deux images (deux AU), sinon d'après la 1re tranche
-/// (H.264 : MBAFF si le SPS l'autorise dans une image entière) ou `picture_structure`.
+/// Données de l'image `au` (octets de l'entrée d'index) sous les jeux `before` et `own` (voir
+/// [`au_syntax`]), lue en mode rapide ; séquence et grilles d'après les jeux en vigueur à la fin
+/// de l'entrée, interprétabilité jugée à la 1re tranche. Type d'image et type de NAL : ceux de
+/// la 1re tranche, comme l'index. Structure : paire de champs pour une entrée de deux images
+/// (deux AU), sinon d'après la 1re tranche (H.264 : MBAFF si le SPS l'autorise dans une image
+/// entière) ou `picture_structure`.
 /// Timecode et AFD : premiers rencontrés dans l'entrée (SEI ; MPEG-2 : GOP et données
 /// utilisateur).
 #[must_use]
-pub fn au_data(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuData {
+pub fn au_data(
+    codec: Codec,
+    au: &[u8],
+    before: &[StoredParam<'_>],
+    own: &[StoredParam<'_>],
+) -> AuData {
     let Prepared {
         mut cx,
-        activated,
+        first_pps,
         interpretable,
-    } = prepare(codec, au, params);
+    } = prepare(codec, au, before, own);
     let mut c = Collected {
         pictures: 0,
         slices: 0,
@@ -580,6 +660,7 @@ pub fn au_data(codec: Codec, au: &[u8], params: &[StoredParam<'_>]) -> AuData {
         c.unit(codec, p);
     }
     let (grids, tiles) = grids.finish(&cx);
+    let activated = cx.activated_by(first_pps);
     c.params.sort_by_key(|k| k.code());
     let pair = c.pictures >= 2;
     let mut pic = PicInfo {
@@ -747,6 +828,7 @@ fn mpeg2_data(ctx: &ma_mpeg2v::Context, c: &Collected, pic: &mut PicInfo) -> Opt
 }
 
 /// État du calcul de POC d'une norme.
+#[derive(Clone)]
 enum PocKind {
     H264(ma_h264::PocState),
     Hevc(ma_h265::PocState),
@@ -765,6 +847,7 @@ enum PocKind {
 /// **perdu** : plus aucun POC jusqu'à une image qui remet l'état à zéro (H.264 IDR ; HEVC IDR
 /// ou BLA), ou jusqu'au parcours suivant (point de reprise suivant). Les images avant la 1re
 /// calculée ne comptent pas : l'état n'a pas encore commencé (D8).
+#[derive(Clone)]
 pub struct PocWalker {
     cx: SyntaxContext,
     state: PocKind,
@@ -775,7 +858,8 @@ pub struct PocWalker {
 }
 
 impl PocWalker {
-    /// Parcours qui part des jeux `params` (lignes en vigueur au point de reprise).
+    /// Parcours qui part des jeux `params` : ceux en vigueur avant la 1re unité du point de
+    /// reprise ([`sets_before_au`]), dont l'entrée est la 1re donnée à [`Self::next`].
     #[must_use]
     pub fn new(codec: Codec, params: &[StoredParam<'_>]) -> PocWalker {
         let state = match codec {
@@ -981,10 +1065,10 @@ mod tests {
         for _ in 0..MAX_DETAILED_UNITS + 10 {
             au.extend_from_slice(&[0, 0, 0, 1, 0x0C, 0xFF, 0x80]);
         }
-        let s = au_syntax(Codec::H264, &au, &[]);
+        let s = au_syntax(Codec::H264, &au, &[], &[]);
         assert_eq!((s.units.len(), s.omitted), (MAX_DETAILED_UNITS, 10));
         assert!(!s.interpretable);
-        let small = au_syntax(Codec::H264, &au[..7], &[]);
+        let small = au_syntax(Codec::H264, &au[..7], &[], &[]);
         assert_eq!((small.units.len(), small.omitted), (1, 0));
         assert_eq!(small.units[0].unit_type, 12);
     }
@@ -1030,7 +1114,7 @@ mod tests {
     fn hostile_unit_tree_is_bounded_and_covers_the_unit() {
         // Revue finale de M4, Important 1 : 1 Mio donnait 8,4 millions de nœuds (~1 Go).
         let vps = hostile_vps(1 << 20);
-        let s = au_syntax(Codec::Hevc, &annexb(std::slice::from_ref(&vps)), &[]);
+        let s = au_syntax(Codec::Hevc, &annexb(std::slice::from_ref(&vps)), &[], &[]);
         let t = &s.units[0].tree;
         assert!(
             t.nodes.len() <= ma_bits::MAX_UNIT_NODES + 1,
@@ -1051,7 +1135,7 @@ mod tests {
         assert_eq!(t.faults, fast.faults.as_slice());
         assert_eq!(t.end, fast.end);
         // Unité ordinaire : arbre entier, non borné.
-        let small = au_syntax(Codec::Hevc, &annexb(&[hostile_vps(64)]), &[]);
+        let small = au_syntax(Codec::Hevc, &annexb(&[hostile_vps(64)]), &[], &[]);
         assert!(!small.units[0].tree.capped);
     }
 
@@ -1059,7 +1143,7 @@ mod tests {
     fn detailed_nodes_of_one_call_are_bounded() {
         // Seize unités hostiles de 256 Kio : la borne par appel coupe les dernières.
         let units: Vec<Vec<u8>> = (0..16).map(|_| hostile_vps(1 << 18)).collect();
-        let s = au_syntax(Codec::Hevc, &annexb(&units), &[]);
+        let s = au_syntax(Codec::Hevc, &annexb(&units), &[], &[]);
         let total: usize = s.units.iter().map(|u| u.tree.nodes.len()).sum();
         assert!(total <= MAX_DETAILED_NODES + s.units.len(), "{total} nœuds");
         assert_eq!(s.units.len(), 16);
@@ -1074,6 +1158,144 @@ mod tests {
             last.leaf_bits(),
             8 * ma_bits::rbsp(&units[15]).data.len() as u64
         );
+    }
+
+    /// NAL H.264 : en-tête puis charge échappée.
+    fn avc_nal(header: u8, w: ma_bits::BitWriter) -> Vec<u8> {
+        let mut v = vec![header];
+        v.extend(ma_bits::escape(&w.finish()));
+        v
+    }
+
+    /// SPS 0 entrelacé (PAFF, sans MBAFF), Main, 20 × 8 unités de carte ; `frame_num` sur 4
+    /// bits, POC de type 0 sur 6 bits.
+    fn avc_sps_paff() -> Vec<u8> {
+        let mut w = ma_bits::BitWriter::new();
+        w.u(8, 77);
+        w.u(8, 0);
+        w.u(8, 40);
+        w.ue(0);
+        w.ue(0); // log2_max_frame_num_minus4
+        w.ue(0); // pic_order_cnt_type
+        w.ue(2); // log2_max_pic_order_cnt_lsb_minus4
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(19);
+        w.ue(7);
+        w.u(1, 0); // frame_mbs_only_flag
+        w.u(1, 0); // mb_adaptive_frame_field_flag
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.u(1, 1);
+        avc_nal(0x67, w)
+    }
+
+    /// PPS 0 du SPS 0, CAVLC ; `deblocking` : `deblocking_filter_control_present_flag`.
+    fn avc_pps(deblocking: bool) -> Vec<u8> {
+        let mut w = ma_bits::BitWriter::new();
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(2, 0);
+        w.se(0);
+        w.se(0);
+        w.se(0);
+        w.u(1, u64::from(deblocking));
+        w.u(1, 0);
+        w.u(1, 0);
+        w.u(1, 1);
+        avc_nal(0x68, w)
+    }
+
+    /// Tranche IDR de type I d'un champ, PPS 0 ; `disable_deblocking_filter_idc` = 1 écrit
+    /// (lu seulement sous un PPS qui l'annonce).
+    fn avc_field(bottom: bool) -> Vec<u8> {
+        let mut w = ma_bits::BitWriter::new();
+        w.ue(0); // first_mb_in_slice
+        w.ue(7);
+        w.ue(0);
+        w.u(4, 0); // frame_num
+        w.u(1, 1); // field_pic_flag
+        w.u(1, u64::from(bottom));
+        w.ue(0); // idr_pic_id
+        w.u(6, u64::from(bottom));
+        w.u(1, 0);
+        w.u(1, 0);
+        w.se(0);
+        w.ue(1);
+        w.u(16, 0xA5A5);
+        avc_nal(0x65, w)
+    }
+
+    fn row(kind: ParamKind, serial: u32, dep: Option<u32>, bytes: &[u8]) -> StoredParam<'_> {
+        StoredParam {
+            kind,
+            id: 0,
+            serial,
+            dep,
+            decode_idx: 0,
+            offset: 0,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn set_redefined_between_the_two_fields() {
+        let (sps, pps_a, pps_b) = (avc_sps_paff(), avc_pps(false), avc_pps(true));
+        let before = [
+            row(ParamKind::Sps, 0, None, &sps),
+            row(ParamKind::Pps, 1, Some(0), &pps_a),
+        ];
+        let own = [StoredParam {
+            decode_idx: 1,
+            ..row(ParamKind::Pps, 2, Some(0), &pps_b)
+        }];
+        let au = annexb(&[avc_field(false), pps_b.clone(), avc_field(true)]);
+        let s = au_syntax(Codec::H264, &au, &before, &own);
+        assert!(s.interpretable);
+        let fields: Vec<_> = s.units.iter().filter(|u| u.unit_type == 5).collect();
+        assert_eq!(fields.len(), 2);
+        let has = |u: &AuUnit| {
+            u.tree
+                .nodes
+                .iter()
+                .any(|n| n.name == "disable_deblocking_filter_idc")
+        };
+        assert!(!has(fields[0]), "champ 1 lu sous le PPS A");
+        assert!(has(fields[1]), "champ 2 lu sous le PPS B");
+        let pps = s.active.iter().find(|a| a.kind == ParamKind::Pps).unwrap();
+        assert_eq!(pps.serial, 2, "jeux en vigueur à la fin de l'entrée");
+        let d = au_data(Codec::H264, &au, &before, &own);
+        assert_eq!(d.grids.len(), 2);
+        assert!(d.seq.is_some());
+    }
+
+    #[test]
+    fn first_slice_missing_its_set_is_not_interpretable_even_if_a_later_unit_brings_it() {
+        let (sps, pps) = (avc_sps_paff(), avc_pps(true));
+        let own = [
+            row(ParamKind::Sps, 0, None, &sps),
+            row(ParamKind::Pps, 1, Some(0), &pps),
+        ];
+        let au = annexb(&[avc_field(false), sps.clone(), pps.clone(), avc_field(true)]);
+        let s = au_syntax(Codec::H264, &au, &[], &own);
+        assert!(!s.interpretable);
+        let kinds: Vec<_> = s.active.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            [ParamKind::Sps, ParamKind::Pps],
+            "en vigueur à la fin"
+        );
+        assert!(au_data(Codec::H264, &au, &[], &own).seq.is_none());
+        // Mêmes lignes absentes des octets de l'entrée : lues avant la 1re unité.
+        let au = annexb(&[avc_field(false), avc_field(true)]);
+        assert!(au_syntax(Codec::H264, &au, &[], &own).interpretable);
     }
 
     #[test]

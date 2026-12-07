@@ -96,7 +96,8 @@ fn count(t: &UnitTree, name: &str) -> usize {
 }
 
 fn frame(syn: &SyntaxAccess, n: u32) -> FrameSyntax {
-    syn.frame(n).unwrap_or_else(|e| panic!("image {n} : {e:?}"))
+    syn.frame(n, &|| false)
+        .unwrap_or_else(|e| panic!("image {n} : {e:?}"))
 }
 
 /// 1re tranche de l'image.
@@ -758,19 +759,128 @@ fn unknown_frame_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (f, syn) = es_file(&write_temp(&dir, "small.h264", &data), Codec::H264);
     assert_eq!(f.source().len(), 3);
-    assert!(syn.frame(2).is_ok());
-    assert!(matches!(syn.frame(3), Err(SyntaxError::UnknownFrame)));
+    assert!(syn.frame(2, &|| false).is_ok());
     assert!(matches!(
-        syn.frame(u32::MAX),
+        syn.frame(3, &|| false),
+        Err(SyntaxError::UnknownFrame)
+    ));
+    assert!(matches!(
+        syn.frame(u32::MAX, &|| false),
         Err(SyntaxError::UnknownFrame)
     ));
     assert_eq!(u32::from(ES_TRACK), 0);
 }
 
+/// ES brut `path` en cours d'indexation, sur une base dont chaque validation est retardée de
+/// `delay`.
+fn es_file_delayed(path: &Path, codec: Codec, delay: Duration) -> (EsFile, SyntaxAccess) {
+    let store = Arc::new(Workspace::temporary().unwrap())
+        .create_store(StoreOptions {
+            commit_delay: delay,
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let f = EsFile::start(FileSource::open(path).unwrap(), codec, store);
+    let syn = f.syntax();
+    (f, syn)
+}
+
+#[test]
+fn uncommitted_entry_is_not_answered() {
+    // D10 : les lignes `param_sets` de l'entrée la plus récente peuvent manquer tant que
+    // l'écrivain ne les a pas validées ; aucune réponse n'est donnée sur elles.
+    let data = avc::stream(30, |i| {
+        if i % 10 == 0 {
+            vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "late.h264", &data);
+    let (mut f, syn) = es_file_delayed(&path, Codec::H264, Duration::from_secs(2));
+    let t0 = Instant::now();
+    while f.index().published() < 30 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "publication");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let last = 29;
+    assert!(f.store().committed_frames(ES_TRACK) <= last, "déjà validée");
+    let never = || false;
+    assert!(matches!(
+        syn.frame(last, &never),
+        Err(SyntaxError::NotCommitted)
+    ));
+    assert!(matches!(
+        syn.data(last, &never),
+        Err(SyntaxError::NotCommitted)
+    ));
+    assert!(matches!(syn.seq_size(last), Err(SyntaxError::NotCommitted)));
+    f.store().flush().unwrap();
+    assert!(syn.frame(last, &never).unwrap().syntax.interpretable);
+    assert_eq!(syn.data(last, &never).unwrap().poc, Some(2 * 9));
+    assert_eq!(syn.seq_size(last).unwrap(), Some((320, 240)));
+    f.join().unwrap();
+}
+
+#[test]
+fn poc_walk_is_cancellable() {
+    // Report de M4 : `data` n'était pas annulable (jusqu'à 4 096 entrées lues).
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = long_gop(&dir, 6_000);
+    let t0 = Instant::now();
+    assert!(matches!(
+        syn.data(5_000, &|| true),
+        Err(SyntaxError::Cancelled)
+    ));
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(100), "{took:?}");
+    assert_eq!(syn.data(5_000, &|| false).unwrap().poc, None);
+    // Annulé en cours de parcours : le parcours gardé reste celui d'avant l'appel.
+    assert_eq!(data(&syn, 100).poc, Some(200));
+    let calls = std::cell::Cell::new(0u32);
+    let late = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 50
+    };
+    assert!(matches!(
+        syn.data(4_000, &late),
+        Err(SyntaxError::Cancelled)
+    ));
+    let before = syn.au_reads();
+    assert_eq!(data(&syn, 101).poc, Some(202));
+    assert_eq!(
+        syn.au_reads() - before,
+        1,
+        "parcours d'avant l'appel repris"
+    );
+}
+
+#[test]
+fn seq_size_follows_a_resolution_change() {
+    // 1920 × 1080 (68 lignes de macroblocs, 8 lignes rognées), puis 1280 × 720 à l'IDR 10.
+    let data = avc::stream(20, |i| match i {
+        0 => vec![avc::sps(77, 1, 120, 68, 4), avc::pps(None)],
+        10 => vec![avc::sps(77, 1, 80, 45, 0)],
+        _ => vec![],
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = es_file(&write_temp(&dir, "sizes.h264", &data), Codec::H264);
+    for n in [0, 5, 9] {
+        assert_eq!(syn.seq_size(n).unwrap(), Some((1920, 1080)), "image {n}");
+    }
+    for n in [10, 15, 19] {
+        assert_eq!(syn.seq_size(n).unwrap(), Some((1280, 720)), "image {n}");
+    }
+    assert_eq!(syn.seq_size(3).unwrap(), Some((1920, 1080)), "en arrière");
+    assert!(matches!(syn.seq_size(20), Err(SyntaxError::UnknownFrame)));
+}
+
 // ------------------------------------------------------------ Données de séquence et d'image
 
 fn data(syn: &SyntaxAccess, n: u32) -> FrameData {
-    syn.data(n).unwrap_or_else(|e| panic!("image {n} : {e:?}"))
+    syn.data(n, &|| false)
+        .unwrap_or_else(|e| panic!("image {n} : {e:?}"))
 }
 
 fn level(major: i64, minor: i64) -> Interp {
@@ -893,17 +1003,44 @@ fn check_against_ffprobe(path: &Path, syn: &SyntaxAccess, seq: &SeqInfo) {
 }
 
 #[test]
-fn stats_are_cached_between_calls() {
-    // Revue finale de M4, mineur 3 : `stats` relisait la taille de chaque entrée et sondait la
-    // fréquence d'images à chaque appel (390–460 ms sur `mpts_long`).
-    let (_f, syn) = es_file(&corpus_file("es_h264"), Codec::H264);
+fn stats_is_constant_time() {
+    // Report de M4 : le 1er appel lisait la taille de chaque entrée (390 à 460 ms sur
+    // `mpts_long`). Le total est tenu par l'index : seule la fréquence d'images est sondée (au
+    // plus 16 entrées, une fois).
+    const N: u32 = 200_000;
+    let dir = tempfile::tempdir().unwrap();
+    let data = avc::stream(u64::from(N), |i| {
+        if i % 50 == 0 {
+            vec![avc::sps_25hz(), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let (f, syn) = es_file(&write_temp(&dir, "stats.h264", &data), Codec::H264);
+    let store = f.store();
+    let (reads, lanes) = (syn.au_reads(), lane_reads(store));
     let first = syn.stats().unwrap();
-    assert!(first.duration.is_some() && first.frames > 0);
-    let (reads, sized) = (syn.au_reads(), syn.sized_entries());
-    assert_eq!(sized, u64::from(first.frames));
+    assert_eq!(first.frames, N);
+    assert!(syn.au_reads() - reads <= 16, "sonde de la fréquence seule");
+    for (after, before) in lane_reads(store).iter().zip(lanes) {
+        assert!(
+            after - before <= 2 * 16,
+            "{after} − {before} lectures de lignes"
+        );
+    }
+    let (reads, lanes) = (syn.au_reads(), lane_reads(store));
     assert_eq!(syn.stats().unwrap(), first);
-    assert_eq!(syn.au_reads(), reads, "fréquence d'images gardée");
-    assert_eq!(syn.sized_entries(), sized, "octets des entrées gardés");
+    assert_eq!(syn.au_reads(), reads, "aucune entrée lue");
+    assert_eq!(lane_reads(store), lanes, "aucune ligne lue");
+    // Débit moyen : celui de la somme des tailles des entrées.
+    let src = f.source();
+    let bytes: u64 = (0..N)
+        .map(|i| u64::from(src.au_info(i).unwrap().unwrap().size))
+        .sum();
+    let d = first.duration.expect("durée");
+    assert_eq!(d, i64::from(N) * 3_600);
+    let want = u128::from(bytes) * 8 * 90_000 / u128::from(d.unsigned_abs());
+    assert_eq!(first.mean_bps.map(u128::from), Some(want));
 }
 
 #[test]
