@@ -723,7 +723,19 @@ fn cleanup_covers_main_and_fallback() {
             );
             assert!(!o.exists());
         }
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
     }
+    // L'autre dossier existe mais n'est pas sûr (repli en 0755) : non nettoyé, et signalé.
+    fs::set_permissions(&fb, fs::Permissions::from_mode(0o755)).unwrap();
+    let orphan = fb.join("ma-3-ef-0.sqlite");
+    fs::write(&orphan, b"").unwrap();
+    let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
+    assert!(orphan.exists(), "dossier refusé : jamais touché");
+    assert_eq!(report.failed, vec![fb.clone()]);
+    // Absent : rien à signaler.
+    let absent = fb_root.path().join("absent");
+    let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &absent).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
 /// Un ancêtre inscriptible par les autres sans bit sticky : refus (`ancestor`) ; avec le bit
