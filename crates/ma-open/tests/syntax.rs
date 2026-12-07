@@ -395,6 +395,28 @@ mod avc {
         nal(0x67, w)
     }
 
+    /// PPS 0 sans `deblocking_filter_control_present_flag` : les tranches qui le citent n'ont
+    /// pas de `disable_deblocking_filter_idc` (celui de [`pps`] l'a).
+    pub fn pps_no_deblocking() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(2, 0);
+        w.se(0);
+        w.se(0);
+        w.se(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x68, w)
+    }
+
     /// PPS 0 ; `scaling` : `transform_8x8_mode_flag` et `pic_scaling_matrix_present_flag` à 1,
     /// avec ce nombre de `pic_scaling_list_present_flag` à 0.
     pub fn pps(scaling: Option<u32>) -> Vec<u8> {
@@ -1718,9 +1740,115 @@ impl TsBuild {
         at
     }
 
+    /// PES vidéo quelconque (`stuffing` octets de bourrage dans son en-tête).
+    fn pes(&mut self, pts: Option<u64>, es: &[u8], stuffing: usize) {
+        let cc = self.next_cc(TS_PID, 0);
+        let pes = ma_ts::testutil::pes_bytes_with_id(0xE0, pts, None, es, stuffing);
+        let p = ma_ts::testutil::pes_packets(TS_PID, cc, &pes, 184);
+        self.next_cc(TS_PID, p.len());
+        self.packets.extend(p);
+    }
+
     fn bytes(&self) -> Vec<u8> {
         self.packets.iter().flatten().copied().collect()
     }
+}
+
+/// Le champ lit `disable_deblocking_filter_idc` (PPS qui l'annonce).
+fn deblocks(u: &AuUnit) -> bool {
+    count(&u.tree, "disable_deblocking_filter_idc") > 0
+}
+
+#[test]
+fn entry_with_too_many_sets_is_not_interpretable() {
+    // Revue de la Tâche 5 (A) : au-delà de `MAX_OWN_SETS` lignes dans une entrée, les jeux en
+    // vigueur à sa fin ne sont pas connus ; jamais un jeu périmé montré sans le dire.
+    let n = ma_store::MAX_OWN_SETS + 88;
+    let mut head = vec![avc::sps(77, 1, 20, 15, 0)];
+    // PPS 0 redéfini à chaque unité (contenus alternés : une ligne par unité).
+    head.extend((0..n).map(|k| {
+        if k % 2 == 0 {
+            avc::pps_no_deblocking()
+        } else {
+            avc::pps(None)
+        }
+    }));
+    let es = avc::stream(4, |i| if i == 0 { head.clone() } else { vec![] });
+    let dir = tempfile::tempdir().unwrap();
+    let (f, syn) = es_file(&write_temp(&dir, "many.h264", &es), Codec::H264);
+    let sets = f
+        .store()
+        .param_sets_for(ReadLane::Query, ES_TRACK, 0)
+        .unwrap();
+    assert!(sets.truncated, "{} lignes", sets.own.len());
+    let s = frame(&syn, 0);
+    assert!(!s.syntax.interpretable);
+    assert_eq!(s.syntax.active, []);
+    let d = data(&syn, 0);
+    assert_eq!((d.seq, d.grids.len(), d.poc), (None, 0, None));
+    assert_eq!(syn.seq_size(0).unwrap(), None);
+    // L'entrée suivante connaît le dernier PPS (en vigueur à l'entrée 0).
+    let next = frame(&syn, 1);
+    assert!(next.syntax.interpretable);
+    assert_eq!(
+        active(&next, ParamKind::Pps).serial,
+        u32::try_from(n).unwrap()
+    );
+}
+
+#[test]
+fn ts_sets_follow_their_position_in_the_stream() {
+    // Revue de la Tâche 5 (D) : paires de champs, un PES par champ.
+    // - Entrée 0 : SPS, PPS A (sans contrôle du filtre), champs sous A.
+    // - Entrée 1 : PPS B (avec contrôle) seul dans un PES, avant le PES du 1er champ.
+    // - Entrée 2 : PPS A redéfini entre les deux champs, en tête du PES du 2e champ dont
+    //   l'en-tête couvre deux paquets (200 octets de bourrage) : le jeu est porté par le 2e
+    //   paquet, l'entrée finit, ancrée au paquet du PUSI.
+    let (sps, a, b) = (avc::sps_paff(), avc::pps_no_deblocking(), avc::pps(None));
+    let field = |idr, frame: u64, bottom| {
+        avc::field_slice(idr, 0, frame, bottom, 4 * frame + u64::from(bottom))
+    };
+    let mut ts = TsBuild::new();
+    let pts = |k: u64| Some(1800 * (k + 2));
+    ts.pes(
+        pts(0),
+        &avc::es(&[sps, a.clone(), field(true, 0, false)]),
+        0,
+    );
+    ts.pes(pts(1), &avc::es(&[field(true, 0, true)]), 0);
+    ts.pes(None, &avc::es(&[b]), 0);
+    ts.pes(pts(2), &avc::es(&[field(false, 1, false)]), 0);
+    ts.pes(pts(3), &avc::es(&[field(false, 1, true)]), 0);
+    ts.pes(pts(4), &avc::es(&[field(false, 2, false)]), 0);
+    ts.pes(pts(5), &avc::es(&[a, field(false, 2, true)]), 200);
+    for k in 3..6 {
+        ts.pes(pts(2 * k), &avc::es(&[field(false, k, false)]), 0);
+        ts.pes(pts(2 * k + 1), &avc::es(&[field(false, k, true)]), 0);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (_media, syn) = opened_path(
+        &write_temp(&dir, "sets.ts", &ts.bytes()),
+        Duration::from_secs(30),
+    );
+    let fields = |n: u32| -> Vec<bool> {
+        let f = frame(&syn, n);
+        assert!(f.syntax.interpretable, "entrée {n}");
+        f.syntax
+            .units
+            .iter()
+            .filter(|u| ma_es::is_slice(Codec::H264, u.unit_type))
+            .map(deblocks)
+            .collect()
+    };
+    assert_eq!(fields(0), [false, false], "sous A");
+    assert_eq!(
+        fields(1),
+        [true, true],
+        "PPS B d'un PES hors des champs, avant le 1er"
+    );
+    assert_eq!(fields(2), [true, false], "A redéfini entre les champs");
+    assert_eq!(fields(3), [false, false]);
+    assert!(data(&syn, 2).seq.is_some());
 }
 
 /// SPS 0 Main 20 × 8 macroblocs dont `reserved_zero_2bits` vaut 1 (valeur réservée).
