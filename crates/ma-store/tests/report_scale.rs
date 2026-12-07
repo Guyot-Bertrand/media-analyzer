@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
-use ma_store::{MessageFilter, PageFrom, StoreOptions, StoredMessage, TextRenderer, Workspace};
+use ma_store::{
+    MessageFilter, PageFrom, RunKind, StoreOptions, StoredMessage, TextRenderer, Workspace,
+};
 
 const MESSAGES: u64 = 5_000_000;
 const IDS: usize = 50;
@@ -128,4 +130,60 @@ fn five_million_messages_page_fast() {
         assert!(t < Duration::from_secs(1), "page {name} : {t:?}");
     }
     assert!(delta_kb < 200 * 1024, "VmHWM +{delta_kb} kB");
+}
+
+/// Page du milieu de 5 millions de messages répartis sur trois analyses (indexation, TR, débits) :
+/// le rang se résout par dichotomie sur les marques ; même budget que la voie à une analyse.
+#[test]
+#[ma_trace::covers("RPT.SCALE.01")]
+fn five_million_messages_middle_page_over_three_runs() {
+    const DEF: MsgDef = MsgDef {
+        id: "bench-msg",
+        params: &[],
+    };
+    let workspace = Arc::new(Workspace::temporary().unwrap());
+    let s = workspace
+        .create_store(StoreOptions {
+            mute_after: None,
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let br = s.begin_run(RunKind::Bitrate, String::new(), 0).unwrap();
+    let mut sinks = [
+        s.message_sink(),
+        s.message_sink_in(tr),
+        s.message_sink_in(br),
+    ];
+    for i in 0..MESSAGES {
+        let sink = &mut sinks[usize::try_from(i % 3).unwrap()];
+        sink.push(Message::new(
+            &DEF,
+            Severity::Warning,
+            Family::Transport,
+            "bench",
+        ));
+    }
+    for sink in &mut sinks {
+        sink.flush().unwrap();
+    }
+    let f = MessageFilter::default();
+    let mut ts = Vec::new();
+    let mut page = Vec::new();
+    for _ in 0..MIDDLE_CALLS {
+        let (got, took) = timed(|| s.messages_at(&f, 2_500_000, 100).unwrap());
+        page = got;
+        ts.push(took);
+    }
+    ts.sort();
+    let median = ts[MIDDLE_CALLS / 2];
+    eprintln!("RPT.SCALE.01 (3 analyses) : milieu {ts:?}");
+    assert_eq!(page.len(), 100);
+    assert_eq!(page[0].seq, s.seq_at_row(&f, 2_500_000).unwrap().unwrap());
+    // Le rang cherché est le bon : exactement 2 500 000 messages le précèdent.
+    let before = s.messages(&f, PageFrom::Before(page[0].seq), 1).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(s.seq_at_row(&f, 2_499_999).unwrap(), Some(before[0].seq));
+    assert_eq!(s.seq_at_row(&f, MESSAGES).unwrap(), None);
+    assert!(median < MIDDLE_BUDGET, "médiane {median:?} sur {ts:?}");
 }
