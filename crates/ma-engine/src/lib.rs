@@ -1,0 +1,9 @@
+//! Moteur applicatif : façade unique au-dessus des crates d'analyse, que l'interface (M6) pilote
+//! sans jamais attendre sans borne.
+//!
+//! - [`api`] : contrat sérialisé (types `serde` distincts des types internes), dont le TypeScript
+//!   `contract/engine-api.ts` est tiré par [`api::ts`] ;
+//! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
+
+pub mod api;
+pub mod messages;

@@ -1,0 +1,19 @@
+[package]
+name = "ma-engine"
+description = "Moteur applicatif : façade unique au-dessus des crates d'analyse (session, tâches, requêtes, événements), contrat sérialisé et TypeScript généré"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ma-core = { path = "../ma-core" }
+serde = { version = "1", features = ["derive"] }
+ts-rs = "12"
+
+[dev-dependencies]
+ma-testkit = { path = "../ma-testkit" }
+serde_json = "1"

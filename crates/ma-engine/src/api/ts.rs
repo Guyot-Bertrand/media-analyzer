@@ -1,0 +1,86 @@
+//! TypeScript du contrat, assemblé à partir de `TS::decl` de chaque type, dans l'ordre d'une
+//! liste unique ([`TYPES`]) ; vérifié contre `contract/engine-api.ts` par un test de fraîcheur.
+
+use std::fmt::Write as _;
+
+use ts_rs::{Config, Dummy, TS};
+
+use super::{
+    API_VERSION, AnalysisKind, Answer, ApiError, Event, IoKind, JobId, JobInfo, JobKind, JobState,
+    JobStep, LifecycleMessage, MsgRef, NotReadyReason, ParamValue, Priority, Reply, RunRef,
+    SessionId, SessionState, Severity,
+};
+
+/// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
+pub struct TypeEntry {
+    pub name: fn() -> String,
+    pub decl: fn() -> String,
+    pub dependencies: fn() -> Vec<String>,
+}
+
+fn name<T: TS + 'static>() -> String {
+    T::ident(&Config::default())
+}
+
+fn decl<T: TS + 'static>() -> String {
+    T::decl(&Config::default())
+}
+
+fn dependencies<T: TS + 'static>() -> Vec<String> {
+    T::dependencies(&Config::default())
+        .into_iter()
+        .map(|d| d.ts_name)
+        .collect()
+}
+
+macro_rules! contract_types {
+    ($($t:ty),* $(,)?) => {
+        &[$(TypeEntry {
+            name: name::<$t>,
+            decl: decl::<$t>,
+            dependencies: dependencies::<$t>,
+        }),*]
+    };
+}
+
+/// Tous les types du contrat, dans l'ordre du fichier généré.
+pub const TYPES: &[TypeEntry] = contract_types![
+    SessionId,
+    JobId,
+    ParamValue,
+    MsgRef,
+    Severity,
+    IoKind,
+    NotReadyReason,
+    ApiError,
+    Reply<Dummy>,
+    Answer<Dummy>,
+    SessionState,
+    Priority,
+    JobKind,
+    JobState,
+    JobStep,
+    AnalysisKind,
+    RunRef,
+    JobInfo,
+    LifecycleMessage,
+    Event,
+];
+
+/// Contenu de `contract/engine-api.ts`.
+#[must_use]
+pub fn declarations() -> String {
+    let mut out = String::from(
+        "// Généré par ma-engine (cargo nextest run -p ma-engine contract). Ne pas modifier.\n\n",
+    );
+    let _ = writeln!(out, "export const API_VERSION = {API_VERSION};");
+    for entry in TYPES {
+        out.push_str("\nexport ");
+        // `ts-rs` laisse une espace avant le commentaire d'un champ documenté.
+        for line in (entry.decl)().lines() {
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+    }
+    out
+}

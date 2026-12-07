@@ -184,3 +184,21 @@ syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans seq
 syn-mpeg2-top-field = champ du haut
 syn-mpeg2-bottom-field = champ du bas
 syn-mpeg2-frame-picture = image entière
+
+# Erreurs de l'API du moteur (ma-engine)
+api-no-session = Aucun fichier ouvert.
+api-session-closed = Le fichier concerné a été fermé : la réponse ne vaut plus.
+api-not-ready = Donnée pas encore disponible : réessayer quand l'analyse en cours aura avancé.
+api-unknown-video = Piste vidéo { $video } inconnue.
+api-unknown-frame = Image { $index } inconnue dans la piste vidéo { $video }.
+api-unknown-job = Tâche inconnue ou déjà oubliée.
+api-invalid-request = Requête invalide : champ « { $field } » incorrect.
+api-cancelled = Tâche annulée.
+api-io-truncated = Le fichier a été tronqué pendant la lecture.
+api-io-modified = Le fichier a été modifié pendant la lecture.
+api-io-discarded = Les données de travail du fichier ont été supprimées (fichier fermé).
+api-io-not-found = Fichier introuvable.
+api-io-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
+api-io-other = Erreur de lecture du fichier.
+api-unsupported = Opération non prise en charge pour ce fichier.
+api-internal = Erreur interne du moteur.

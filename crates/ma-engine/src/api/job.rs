@@ -1,0 +1,80 @@
+//! Tâches de l'ordonnanceur.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::{ApiError, JobId, SessionId};
+
+/// Priorité d'une tâche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Interactive,
+    Near,
+    Background,
+}
+
+/// Genre de tâche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Index,
+    Transport,
+    SyntaxCheck,
+    Export,
+    SearchRebuild,
+    Query,
+}
+
+/// État d'une tâche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Pending,
+    Running,
+    Done,
+    Cancelled,
+    Failed,
+}
+
+/// Étape d'une tâche en cours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStep {
+    WaitingForIndex,
+    WaitingForSlot,
+    Reading,
+    Writing,
+    Finishing,
+}
+
+/// Genre d'analyse enregistrée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisKind {
+    Tr,
+    Bitrate,
+    Syntax,
+}
+
+/// Analyse enregistrée produite par une tâche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct RunRef {
+    pub kind: AnalysisKind,
+    pub run: u32,
+}
+
+/// Description d'une tâche.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct JobInfo {
+    pub id: JobId,
+    pub session: SessionId,
+    pub kind: JobKind,
+    pub priority: Priority,
+    pub state: JobState,
+    /// De 0 à 1 ; `None` si la tâche n'a pas de mesure d'avancement.
+    pub progress: Option<f32>,
+    pub step: Option<JobStep>,
+    pub runs: Vec<RunRef>,
+    pub error: Option<ApiError>,
+}
