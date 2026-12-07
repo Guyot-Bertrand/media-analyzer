@@ -1187,6 +1187,8 @@ mod tests {
             }
         })
         .unwrap();
+        // `inspect` rend la main avant la validation de la transaction.
+        s.flush().unwrap();
         let current = MessageFilter::default();
         assert_eq!(s.message_counts(&current).unwrap().errors, 4);
         let groups = s.message_groups(&current).unwrap();

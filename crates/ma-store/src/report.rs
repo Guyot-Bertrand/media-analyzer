@@ -992,7 +992,8 @@ pub(crate) fn counts(
     f: &MessageFilter,
     fts: Option<&str>,
 ) -> rusqlite::Result<MessageCounts> {
-    let w = Where::new(c, f, fts, true)?;
+    // Avec la recherche, la requête porte sur `messages` (« aucun PID » y est `NULL`).
+    let w = Where::new(c, f, fts, fts.is_none())?;
     let sql = if fts.is_none() {
         format!(
             "SELECT severity, sum(stored), sum(total - stored) FROM message_counts WHERE {}

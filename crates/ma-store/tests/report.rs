@@ -722,7 +722,11 @@ proptest! {
 
 #[test]
 fn filter_without_pid_selects_only_unbound_messages() {
-    let (_w, s) = store();
+    let (_w, s) = store_with(StoreOptions {
+        renderer: Some(renderer(false)),
+        mute_after: None,
+        ..StoreOptions::default()
+    });
     let unbound = |id| Message::new(&FILE_SHORT, Severity::Error, Family::File, id);
     let msgs = (0..3)
         .map(|_| unbound("a"))
@@ -746,6 +750,15 @@ fn filter_without_pid_selects_only_unbound_messages() {
         2
     );
     assert_eq!(s.messages_at(&f, 2, 10).unwrap().len(), 1);
+    // « Aucun PID » avec une recherche plein texte : compteurs et page comptent les mêmes messages.
+    let searched = MessageFilter {
+        text: Some("autre".into()),
+        pids: vec![PidSel::None],
+        ..MessageFilter::default()
+    };
+    assert_eq!(all(&s, &searched).len(), 3);
+    let counts = s.message_counts(&searched).unwrap();
+    assert_eq!((counts.errors, counts.warnings, counts.infos), (3, 0, 0));
     // Le groupe `(id, pid = None)` se déplie en exactement ses messages.
     let group = s
         .message_groups(&f)
@@ -765,9 +778,11 @@ fn filter_without_pid_selects_only_unbound_messages() {
     assert_eq!(got[0].seq, group.first_seq.unwrap());
 }
 
-/// Les messages d'une analyse remplacée ne comptent plus nulle part sous `Current`.
+/// Parcours de bout en bout (écrivain compris) d'une analyse remplacée. Le périmètre `RunScope`
+/// lui-même est discriminé par `groups_and_counts_follow_current_runs` (`store.rs`), où l'ancienne
+/// analyse est encore en base.
 #[test]
-fn counts_groups_and_rows_follow_the_current_run() {
+fn replaced_run_is_gone_end_to_end() {
     let (_w, s) = store();
     let tr1 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
     let mut sink = s.message_sink_in(tr1);

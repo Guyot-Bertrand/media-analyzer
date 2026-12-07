@@ -6,6 +6,7 @@ serial-timing = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = """
 test(=five_million_messages_page_fast)
+| test(=five_million_messages_middle_page_over_three_runs)
 | test(=message_flood_keeps_memory_bounded)
 | test(=abandon_during_first_frame_wait_closes_the_file)
 | test(=flood_keeps_exact_summary_under_default_mute)
