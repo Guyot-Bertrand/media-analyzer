@@ -414,7 +414,17 @@ fn check_dir(
     uid: u32,
     mode_ok: &dyn Fn(&fs::Metadata) -> Result<(), &'static str>,
 ) -> Result<(), StoreError> {
-    let md = fs::symlink_metadata(path)?;
+    check_dir_md(path, &fs::symlink_metadata(path)?, uid, mode_ok)
+}
+
+/// [`check_dir`] sur des métadonnées déjà lues (`lstat` du chemin, ou `fstat` d'un dossier
+/// ouvert) ; `path` ne sert qu'au message.
+fn check_dir_md(
+    path: &Path,
+    md: &fs::Metadata,
+    uid: u32,
+    mode_ok: &dyn Fn(&fs::Metadata) -> Result<(), &'static str>,
+) -> Result<(), StoreError> {
     if md.file_type().is_symlink() {
         return Err(unsafe_dir(path, "symlink"));
     }
@@ -424,7 +434,7 @@ fn check_dir(
     if md.uid() != uid {
         return Err(unsafe_dir(path, "owner"));
     }
-    mode_ok(&md).map_err(|reason| unsafe_dir(path, reason))
+    mode_ok(md).map_err(|reason| unsafe_dir(path, reason))
 }
 
 /// Droits interdits sur le dossier de repli : aucun pour le groupe ni les autres (0700).
@@ -432,13 +442,15 @@ const PRIVATE_FORBIDDEN: u32 = 0o077;
 
 /// Dossier de repli : à `uid`, sans aucun droit pour le groupe ni les autres (0700).
 fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
-    check_dir(path, uid, &|md| {
-        if md.mode() & PRIVATE_FORBIDDEN == 0 {
-            Ok(())
-        } else {
-            Err("mode")
-        }
-    })
+    check_dir(path, uid, &private_mode)
+}
+
+fn private_mode(md: &fs::Metadata) -> Result<(), &'static str> {
+    if md.mode() & PRIVATE_FORBIDDEN == 0 {
+        Ok(())
+    } else {
+        Err("mode")
+    }
 }
 
 /// Dossier de travail principal : à `uid`, pas un lien, jamais inscriptible par les autres, et
@@ -447,7 +459,12 @@ fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
 /// par leur chemin en suivant les liens : un tiers qui peut écrire dans le dossier pourrait y
 /// poser un lien.
 fn check_work_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
-    check_dir(path, uid, &|md| {
+    check_work_dir_md(path, &fs::symlink_metadata(path)?, uid)
+}
+
+/// [`check_work_dir`] sur des métadonnées déjà lues (`fstat` du dossier ouvert compris).
+fn check_work_dir_md(path: &Path, md: &fs::Metadata, uid: u32) -> Result<(), StoreError> {
+    check_dir_md(path, md, uid, &|md| {
         main_dir_verdict(
             md.mode(),
             md.gid(),
@@ -823,7 +840,7 @@ fn existing_ancestor(dir: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-/// Dossier de repli existant et sûr (0700 sur lui et son parent, ancêtres, local) : à nettoyer.
+/// Dossier de repli sûr (0700 sur lui et son parent, ancêtres, local) : à nettoyer.
 fn usable_fallback(fallback: &Path, uid: u32, is_remote: &dyn Fn(&Path) -> bool) -> bool {
     let private = fallback
         .parent()
@@ -834,16 +851,28 @@ fn usable_fallback(fallback: &Path, uid: u32, is_remote: &dyn Fn(&Path) -> bool)
     private && check_ancestors(fallback, uid).is_ok() && !is_remote(fallback)
 }
 
-/// Dossier principal existant et sûr (mêmes règles qu'à l'ouverture) : à nettoyer.
+/// Dossier principal sûr (mêmes règles qu'à l'ouverture) : à nettoyer.
 fn usable_main(dir: &Path, uid: u32) -> bool {
     check_work_dir(dir, uid).is_ok() && check_ancestors(dir, uid).is_ok()
 }
 
-/// Nettoie aussi `dir`, l'autre dossier (principal ou repli) ; une lecture du dossier en échec
-/// est comptée dans `failed`.
-fn cleanup_other(dir: &Path, own_instance: &str, report: &mut CleanupReport) {
-    if cleanup(dir, own_instance, report).is_err() {
-        report.failed.push(dir.to_owned());
+/// Nettoie aussi `dir`, l'autre dossier (principal ou repli), s'il existe. Existant mais refusé
+/// par `usable` (ses bases orphelines ne seraient jamais supprimées), ou illisible : `dir` est
+/// compté dans `failed`, jamais avalé. Absent : rien.
+fn cleanup_other(
+    dir: &Path,
+    usable: impl FnOnce() -> bool,
+    own_instance: &str,
+    report: &mut CleanupReport,
+) {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) if usable() => {
+            if cleanup(dir, own_instance, report).is_err() {
+                report.failed.push(dir.to_owned());
+            }
+        }
+        _ => report.failed.push(dir.to_owned()),
     }
 }
 
@@ -851,7 +880,8 @@ impl Workspace {
     /// Ouvre l'espace dans `dir` (créé au besoin) : prend le verrou de l'instance, puis nettoie
     /// les fichiers des instances mortes, dans le dossier effectif **et** dans l'autre (le repli
     /// quand l'espace s'ouvre sur le principal, le principal quand il s'ouvre sur le repli), si
-    /// celui-ci existe et passe les mêmes vérifications (sinon il n'est pas touché). Un dossier
+    /// celui-ci existe et passe les mêmes vérifications ; existant mais refusé, il n'est pas
+    /// touché et figure dans [`CleanupReport::failed`]. Un dossier
     /// sur système de fichiers réseau est remplacé par `/var/tmp/media-analyzer-<uid>/work`
     /// (message `store-workdir-remote` dans le rapport), lui-même vérifié local
     /// ([`path_is_on_remote_fs`]) : distant aussi, l'ouverture est refusée
@@ -905,15 +935,20 @@ impl Workspace {
             // Dossiers absents créés en 0700 ; un dossier existant garde ses droits.
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
             check_work_dir(dir, uid)?;
-            // Ouvert après la vérification (un lien est refusé avec son motif), puis comparé au
-            // chemin une fois les ancêtres vérifiés.
+            // Ouvert après la vérification (un lien est refusé avec son motif), puis revérifié
+            // sur le descripteur (`fstat`) : un dossier substitué entre `lstat` et `open` ne
+            // passe pas. Comparé au chemin une fois les ancêtres vérifiés.
             let handle = open_dir(dir)?;
+            check_work_dir_md(dir, &handle.metadata()?, uid)?;
             check_ancestors(dir, uid)?;
             check_same_dir(&handle, dir)?;
             let (ws, mut report) = Self::open_in(dir, handle, false, Vec::new())?;
-            if usable_fallback(fallback, uid, is_remote) {
-                cleanup_other(fallback, &ws.instance, &mut report);
-            }
+            cleanup_other(
+                fallback,
+                || usable_fallback(fallback, uid, is_remote),
+                &ws.instance,
+                &mut report,
+            );
             return Ok((ws, report));
         }
         if is_remote(existing_ancestor(fallback)) {
@@ -935,14 +970,12 @@ impl Workspace {
             );
         prepare_fallback(fallback, uid)?;
         let handle = open_dir(fallback)?;
-        check_private_dir(fallback, uid)?;
+        check_dir_md(fallback, &handle.metadata()?, uid, &private_mode)?;
         check_ancestors(fallback, uid)?;
         check_same_dir(&handle, fallback)?;
         let (ws, mut report) = Self::open_in(fallback, handle, false, vec![msg])?;
         // Le principal, distant, n'est jamais créé ; nettoyé s'il existe et reste sûr.
-        if usable_main(dir, uid) {
-            cleanup_other(dir, &ws.instance, &mut report);
-        }
+        cleanup_other(dir, || usable_main(dir, uid), &ws.instance, &mut report);
         Ok((ws, report))
     }
 

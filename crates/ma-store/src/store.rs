@@ -432,13 +432,13 @@ impl Store {
         self.lane(lane).reads.load(Ordering::Relaxed)
     }
 
-    /// Crochet de test (pré-vol F4) : requête `SELECT ma_test_sleep(ms)` sur la voie `lane` ; la
-    /// fonction SQL est enregistrée sur chaque connexion de lecture. Utilisé par les tests de
-    /// `ma-store` et de `ma-engine`.
+    /// Crochet de test (pré-vol F4) : requête récursive qui appelle `ms` fois `ma_test_sleep(1)`
+    /// sur la voie `lane` (environ `ms` millisecondes) ; la fonction SQL est enregistrée sur
+    /// chaque connexion de lecture. Utilisé par les tests de `ma-store` et de `ma-engine`.
     ///
-    /// L'attente est faite de `ms` appels `ma_test_sleep(1)` dans une requête récursive : SQLite
-    /// ne voit une interruption qu'entre deux instructions de sa machine, jamais pendant l'appel
-    /// d'une fonction ; `discard` l'interrompt ainsi en une milliseconde environ.
+    /// Pas de `SELECT ma_test_sleep(ms)` unique : SQLite ne voit une interruption qu'entre deux
+    /// instructions de sa machine, jamais pendant l'appel d'une fonction ; découpée ainsi, la
+    /// requête est interrompue par `discard` en une milliseconde environ.
     ///
     /// # Errors
     /// `Discarded` (y compris interrompue par `discard`), `Sqlite`.
