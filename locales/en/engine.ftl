@@ -184,3 +184,21 @@ syn-mpeg2-seq-changed = Sequence header differs from the previous one without a 
 syn-mpeg2-top-field = top field
 syn-mpeg2-bottom-field = bottom field
 syn-mpeg2-frame-picture = frame picture
+
+# Engine API errors (ma-engine)
+api-no-session = No file is open.
+api-session-closed = The file in question has been closed: the answer no longer applies.
+api-not-ready = Data not available yet: try again once the running analysis has progressed.
+api-unknown-video = Unknown video track { $video }.
+api-unknown-frame = Unknown frame { $index } in video track { $video }.
+api-unknown-job = Unknown or already forgotten job.
+api-invalid-request = Invalid request: field “{ $field }” is incorrect.
+api-cancelled = Job cancelled.
+api-io-truncated = The file was truncated while being read.
+api-io-modified = The file was modified while being read.
+api-io-discarded = The file's working data has been deleted (file closed).
+api-io-not-found = File not found.
+api-io-access-denied = Access denied: the file cannot be read (insufficient permissions).
+api-io-other = Error reading the file.
+api-unsupported = Operation not supported for this file.
+api-internal = Internal engine error.

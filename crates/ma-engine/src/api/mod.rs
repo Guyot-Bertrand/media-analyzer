@@ -1,0 +1,25 @@
+//! Contrat de l'API du moteur : types `serde` distincts des types internes, dont le TypeScript est
+//! tiré par [`ts`].
+//!
+//! Règle des énumérations : une énumération dont une variante au moins porte des données est
+//! étiquetée (`#[serde(tag = "type")]`, variantes struct ou unitaires) ; une énumération toute
+//! unitaire s'écrit comme une chaîne (`"error"`) et devient une union de chaînes en TypeScript.
+//! Les entiers de 64 bits sont déclarés `number` : les valeurs du moteur restent sous 2^53.
+
+mod error;
+mod event;
+mod ids;
+mod job;
+mod message;
+mod session;
+pub mod ts;
+
+pub use error::{ApiError, IoKind, NotReadyReason};
+pub use event::{Event, LifecycleMessage};
+pub use ids::{JobId, SessionId};
+pub use job::{AnalysisKind, JobInfo, JobKind, JobState, JobStep, Priority, RunRef};
+pub use message::{MsgRef, ParamValue, Severity};
+pub use session::{Answer, Reply, SessionState};
+
+/// Version du contrat ; incrémentée à toute rupture après le gel.
+pub const API_VERSION: u32 = 1;
