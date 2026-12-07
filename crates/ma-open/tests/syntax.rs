@@ -42,7 +42,12 @@ fn store() -> Arc<Store> {
 
 /// ES brut `path` indexé entièrement ; le fichier garde l'index vivant.
 fn es_file(path: &Path, codec: Codec) -> (EsFile, SyntaxAccess) {
-    let mut f = EsFile::start(FileSource::open(path).unwrap(), codec, store());
+    let mut f = EsFile::start_with_syntax(
+        FileSource::open(path).unwrap(),
+        codec,
+        store(),
+        ma_es::SyntaxLevel::Full,
+    );
     f.join().unwrap();
     let syn = f.syntax();
     (f, syn)
@@ -2560,4 +2565,26 @@ fn tr_observer_and_syntax_check_read_on_the_analysis_lane() {
             "{name} : aucune lecture en base ({after:?})"
         );
     }
+}
+
+/// Constructeurs de bas niveau : défaut `IndexOnly`, aligné sur le registre (report M4) ; aucun
+/// message de syntaxe sur un fichier fautif, l'index reste complet.
+#[test]
+fn low_level_defaults_index_only() {
+    assert_eq!(ma_es::SyntaxLevel::default(), ma_es::SyntaxLevel::IndexOnly);
+    assert_eq!(
+        ma_ts::IndexOptions::default().syntax,
+        ma_es::SyntaxLevel::IndexOnly
+    );
+    let (file, format, start) = ma_ts::probe(&corpus_file("syn_ts_sps_reserved")).unwrap();
+    let s = store();
+    let mut ts = ma_ts::TsFile::start(file, format, start, Arc::clone(&s));
+    ts.join().unwrap();
+    assert!(ts.index().progress().complete);
+    assert_eq!(syntax_messages(&s), []);
+    let s = store();
+    let es = corpus_file(ES[0].0);
+    let mut f = EsFile::start(FileSource::open(&es).unwrap(), ES[0].1, Arc::clone(&s));
+    f.join().unwrap();
+    assert_eq!(s.run_info(RunKind::Syntax).unwrap(), None);
 }

@@ -400,7 +400,8 @@ fn reporter_detaches_from_a_replaced_run() {
     assert!(r.check());
     let new = s.begin_run(RunKind::Tr, String::new(), 2_000).unwrap();
     assert!(!r.check());
-    assert!(r.is_detached());
+    // Détaché pour de bon : le constat ne se refait pas.
+    assert!(!r.check());
     r.progress(500).unwrap();
     r.complete(1_000).unwrap();
     r.abort(RunStatus::Failed);

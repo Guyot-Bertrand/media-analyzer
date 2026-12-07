@@ -409,9 +409,10 @@ impl ArrivalClock {
         Some((self.reference?, i64::try_from(t).unwrap_or(i64::MAX)))
     }
 
-    /// PID de PCR que suit l'horloge.
+    /// PID de PCR que suit l'horloge (tests : `reference_time` le rend avec l'heure).
+    #[cfg(test)]
     #[must_use]
-    pub fn reference_pid(&self) -> Option<u16> {
+    pub(crate) fn reference_pid(&self) -> Option<u16> {
         self.reference
     }
 }

@@ -121,6 +121,7 @@ use ma_store::{
     StoreSink, TrackRow,
 };
 
+use crate::bad_sync::{BadSyncRun, HeldSlot, continues};
 use crate::file::{BaseGuard, WeakGuard};
 use crate::messages::{AU_NO_PTS, AU_TOO_LARGE, AU_UNRESOLVED, FORCED_PUBLISH, PTS_DISCONTINUITY};
 use crate::observe::{Checks, FrameLookup, Observers, PacketObserver, PendingObservers, status_of};
@@ -189,18 +190,6 @@ pub struct AuInfo {
     pub fields: u8,
     /// Sous-titres CEA-608/708 présents dans l'entrée ([`AuMeta::captions`], d'un des champs).
     pub captions: bool,
-}
-
-/// Échantillon de PCR.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PcrSample {
-    pub packet_index: u64,
-    /// Offset de l'octet 0x47 du paquet.
-    pub offset: u64,
-    /// Ticks de 27 MHz, déroulés.
-    pub pcr: i64,
-    /// `discontinuity_indicator` du paquet.
-    pub discontinuity: bool,
 }
 
 /// Point d'accès aléatoire stocké sur un octet (`Recovery` garde son `pres_span` à part).
@@ -793,25 +782,6 @@ impl TsIndex {
             .ok_or_else(|| bad_row(row.len()))
     }
 
-    /// PCR du PID `pcr_pid` validés en base, par offset croissant (tous, une fois l'index
-    /// `complete`).
-    ///
-    /// # Errors
-    /// `Discarded`, `Sqlite`.
-    pub fn pcrs(&self, pcr_pid: u16) -> Result<Vec<PcrSample>, StoreError> {
-        Ok(self
-            .store
-            .pcrs(pcr_pid, 0, u64::MAX)?
-            .into_iter()
-            .map(|r| PcrSample {
-                packet_index: r.packet_index,
-                offset: r.offset,
-                pcr: r.pcr,
-                discontinuity: r.discontinuity,
-            })
-            .collect())
-    }
-
     /// Segments de PTS publiés du PID vidéo `pid`, dans l'ordre (vide pour un autre PID).
     #[must_use]
     pub fn segments(&self, pid: u16) -> Vec<Segment> {
@@ -891,12 +861,6 @@ impl TsIndex {
         (sh.structure.clone(), sh.generations.structure)
     }
 
-    /// Générations publiées (un verrou de lecture, O(1)).
-    #[must_use]
-    pub fn generations(&self) -> IndexGenerations {
-        self.read().generations
-    }
-
     /// Marques de l'index sous un seul verrou de lecture, si elles ont changé depuis `known` :
     /// `None` si les générations sont celles de `known` (O(1)) ; sinon les images publiées de
     /// chaque vidéo, et les vidéos de référence si la structure a changé.
@@ -918,12 +882,6 @@ impl TsIndex {
     #[must_use]
     pub fn frame_reads(&self) -> u64 {
         self.frame_reads.load(Ordering::Relaxed)
-    }
-
-    /// 1er programme de la PAT (dernière structure vue) ; `None` avant la PAT.
-    #[must_use]
-    pub fn first_program(&self) -> Option<u16> {
-        self.read().structure.programs.first().map(|p| p.number)
     }
 
     /// Image courante de la position `offset` (octet 0x47 d'un paquet) dans le programme
@@ -1121,10 +1079,9 @@ pub struct IndexOptions {
     pub chunk_size: usize,
     /// Intervalle entre deux publications (zéro : à chaque bloc).
     pub publish_every: Duration,
-    /// Lecture de la syntaxe vidéo. Défaut : `SyntaxLevel::Full` (fautes rendues en messages
-    /// de famille `Syntax`) ; `IndexOnly` n'en rend aucune. Les jeux de paramètres sont écrits
-    /// en base dans les deux cas. Ce défaut de bas niveau n'est pas celui du registre de
-    /// `ma-open`, qui indexe en `IndexOnly` (voir `SyntaxLevel`).
+    /// Lecture de la syntaxe vidéo. Défaut : `SyntaxLevel::IndexOnly`, sans faute rendue, comme
+    /// le registre de `ma-open` ; `Full` rend les fautes en messages de famille `Syntax`. Les
+    /// jeux de paramètres sont écrits en base dans les deux cas.
     pub syntax: SyntaxLevel,
 }
 
@@ -1133,7 +1090,7 @@ impl Default for IndexOptions {
         IndexOptions {
             chunk_size: 4 << 20,
             publish_every: Duration::from_millis(100),
-            syntax: SyntaxLevel::Full,
+            syntax: SyntaxLevel::default(),
         }
     }
 }
@@ -2664,7 +2621,12 @@ struct Indexer<'o> {
     /// Lignes `param_sets` prêtes, envoyées avant toute image (D3 : avant les lots qui les
     /// citent).
     rows: Vec<ParamSetRow>,
+    /// Par PID : compteur de continuité du dernier paquet lu ; [`NO_CC`] pour un PID jamais vu.
+    last_cc: Vec<u8>,
 }
+
+/// `Indexer::last_cc` d'un PID jamais vu.
+const NO_CC: u8 = 0xFF;
 
 /// Vidéo de référence de chaque programme de `structure` : sa 1re vidéo analysée et indexée
 /// (`slot` non nul) dans l'ordre de la PMT.
@@ -2708,7 +2670,24 @@ impl<'o> Indexer<'o> {
             frame_steps: Vec::new(),
             syntax_msgs: Vec::new(),
             rows: Vec::new(),
+            last_cc: vec![NO_CC; PID_COUNT],
         }
+    }
+
+    /// Créneau d'une suite `BadSync` lue (voir `BadSyncRun`) : lu comme un paquet si son
+    /// en-tête est cohérent, c'est-à-dire PID déjà vu et compteur de continuité qui continue la
+    /// chaîne du dernier paquet accepté de ce PID (le suivant, ou le même sans charge utile) ;
+    /// sinon sauté.
+    fn held_slot(&mut self, slot: &HeldSlot, sink: &mut dyn MessageSink) -> Result<(), StoreError> {
+        let Some(p) = slot.packet() else {
+            return Ok(());
+        };
+        let h = &p.packet.header;
+        let last = Some(self.last_cc[usize::from(h.pid)]).filter(|&c| c != NO_CC);
+        if !continues(last, *h) {
+            return Ok(());
+        }
+        self.packet(&p, sink)
     }
 
     /// Envoie les lignes `param_sets` prêtes (avant tout lot d'images).
@@ -2840,6 +2819,7 @@ impl<'o> Indexer<'o> {
         p: &ScannedPacket<'_>,
         sink: &mut dyn MessageSink,
     ) -> Result<(), StoreError> {
+        self.last_cc[usize::from(p.packet.header.pid)] = p.packet.header.cc;
         self.structure.push(p, sink);
         if self.structure.generation() != self.generation {
             self.generation = self.structure.generation();
@@ -3542,6 +3522,7 @@ fn index_pass(
     let mut checks = Checks::new(start, opts);
     let mut done = start;
     let observed = !obs.is_empty();
+    let mut held = BadSyncRun::new(format.size() as u64);
     loop {
         // Tests à chaque bloc et tous les `PUBLISH_CHECK_PACKETS` créneaux (bloc long à lire).
         if checks.due(done) {
@@ -3557,29 +3538,33 @@ fn index_pass(
                 sink.syntax_progress(done);
             }
         }
-        // Sans observateur, les paquets seuls (`next` saute les créneaux faux sans les relire) :
-        // l'indexation de M2a et M2b reste ce qu'elle était.
-        let step_result = if observed {
-            scanner.next_event(sink).map(|ev| {
-                ev.map(|ev| {
-                    checks.slot();
-                    if let ScanEvent::Packet(p) = &ev {
+        // Chaque créneau, faux compris : les créneaux `BadSync` sont gardés jusqu'à la fin de
+        // leur suite, qui décide s'ils sont lus (D13).
+        let step_result = scanner.next_event(sink).map(|ev| {
+            ev.map(|ev| {
+                checks.slot();
+                match &ev {
+                    ScanEvent::Packet(p) => {
+                        for slot in held.end_before(p.offset) {
+                            ix.held_slot(slot, sink)?;
+                        }
+                        held.clear();
                         done = p.offset + format.tail() as u64;
                         ix.packet(p, sink)?;
                     }
+                    ScanEvent::BadSync { offset, index, raw } => held.push(HeldSlot {
+                        offset: *offset,
+                        index: *index,
+                        raw: **raw,
+                    }),
+                    ScanEvent::BadAdaptation { .. } | ScanEvent::Resync { .. } => held.clear(),
+                }
+                if observed {
                     obs.event(&ev);
-                    Ok::<(), StoreError>(())
-                })
+                }
+                Ok::<(), StoreError>(())
             })
-        } else {
-            scanner.next(sink).map(|p| {
-                p.map(|p| {
-                    checks.slot();
-                    done = p.offset + format.tail() as u64;
-                    ix.packet(&p, sink)
-                })
-            })
-        };
+        });
         match step_result {
             Ok(Some(r)) => {
                 r?;
@@ -3833,6 +3818,7 @@ impl Drop for IndexHandle {
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 mod tests {
     use super::*;
+    use crate::bad_sync::MAX_BAD_SYNC_RUN;
     use crate::pes::MAX_AU_BYTES;
     use crate::read_es;
     use crate::testutil::{AfSpec, packet, pat, pes_bytes, pes_packets, pmt, psi_packets};
@@ -3948,6 +3934,7 @@ mod tests {
         }
     }
 
+    /// Indexation en `SyntaxLevel::Full` (fautes de syntaxe rendues dans `sink`).
     fn run(data: Vec<u8>) -> (TsIndex, VecSink, Result<(), IndexError>, MemSource) {
         let src = MemSource::new(data);
         let out = TsIndex::for_test(PacketFormat::Ts188, src.len());
@@ -3956,7 +3943,10 @@ mod tests {
             &src,
             0,
             &out,
-            &IndexOptions::default(),
+            &IndexOptions {
+                syntax: SyntaxLevel::Full,
+                ..IndexOptions::default()
+            },
             &mut sink,
             &AtomicBool::new(false),
         );
@@ -3980,7 +3970,6 @@ mod tests {
         assert!(size_of::<Record>() <= 96, "{}", size_of::<Record>());
         // Tailles citées par 07 §6.5 (croissance de l'index avec la durée).
         assert_eq!(size_of::<Record>(), 80);
-        assert_eq!(size_of::<PcrSample>(), 32);
     }
 
     #[test]
@@ -4104,7 +4093,7 @@ mod tests {
         ts.pes(0x100, 3600, &au(1, 3), 184);
         let (idx, _, r, _) = run(ts.bytes());
         r.unwrap();
-        let p = idx.pcrs(PCR_PID).unwrap();
+        let p = idx.store().pcrs(PCR_PID, 0, u64::MAX).unwrap();
         let wrap = 1i64 << 33;
         let ticks = |b: i64| b * 300 + 7;
         assert_eq!(
@@ -4117,7 +4106,7 @@ mod tests {
         );
         assert_eq!(p[0].packet_index, first);
         assert_eq!(p[0].offset, p[0].packet_index * 188);
-        assert_eq!(idx.pcrs(0x100).unwrap(), []);
+        assert_eq!(idx.store().pcrs(0x100, 0, u64::MAX).unwrap(), []);
     }
 
     #[test]
@@ -4930,7 +4919,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some(4)]
         );
-        let p = idx.pcrs(PID).unwrap();
+        let p = idx.store().pcrs(PID, 0, u64::MAX).unwrap();
         assert_eq!(
             p.last().map(|s| (s.pcr, s.discontinuity)),
             Some((15_000, true))
@@ -6054,10 +6043,13 @@ mod tests {
         }
         // Déjà versés sans publication : 2 lots de 4096 ; le reste à la publication.
         out.store().flush().unwrap();
-        assert_eq!(out.pcrs(PCR_PID).unwrap().len(), 2 * MAX_PCR_PENDING);
+        assert_eq!(
+            out.store().pcrs(PCR_PID, 0, u64::MAX).unwrap().len(),
+            2 * MAX_PCR_PENDING
+        );
         ix.publish(true, 0).unwrap();
         out.store().flush().unwrap();
-        let p = out.pcrs(PCR_PID).unwrap();
+        let p = out.store().pcrs(PCR_PID, 0, u64::MAX).unwrap();
         assert_eq!(p.len(), n);
         assert!(p.windows(2).all(|w| w[0].pcr < w[1].pcr));
     }
@@ -6822,12 +6814,13 @@ mod tests {
             at: IMAGES / 2,
             marks: Arc::clone(&marks),
         };
-        let mut f = crate::TsFile::start_observed(
+        let mut f = crate::TsFile::start_with_syntax(
             ma_io::FileSource::open(&path).unwrap(),
             PacketFormat::Ts188,
             0,
             Arc::clone(&store),
             vec![Box::new(probe)],
+            SyntaxLevel::Full,
         );
         f.join().unwrap();
         assert_eq!(
@@ -6956,5 +6949,99 @@ mod tests {
             Err(IndexError::Store(StoreError::Discarded))
         ));
         assert_eq!(f.index().with_video(avc::PID, VideoIndex::published), None);
+    }
+
+    // ------------------------------------------------------------ D13 : octet de synchro faux
+
+    /// Flux MPEG-2 de 40 images (I toutes les 10), PID vidéo 0x100 porteur du PCR, et numéros
+    /// des paquets vidéo à début de PES.
+    fn sync_stream() -> (Ts, Vec<usize>) {
+        const PID: u16 = 0x100;
+        let mut ts = Ts::default();
+        ts.tables(0, PID, PID);
+        let mut starts = Vec::new();
+        for n in 0..40u64 {
+            starts.push(ts.packets.len());
+            let pct = if n % 10 == 0 { 1 } else { 2 };
+            ts.pes(PID, 3600 * n, &au(pct, 3), 184);
+        }
+        (ts, starts)
+    }
+
+    /// Images indexées du PID 0x100 et nombre d'images abîmées, sur `ts` modifié par `edit`.
+    fn sync_pictures(edit: impl FnOnce(&mut Vec<[u8; 188]>)) -> (usize, usize) {
+        let (n, damaged, _) = sync_index(edit);
+        (n, damaged)
+    }
+
+    /// Comme [`sync_pictures`], avec les octets de chaque image relus par `read_es`.
+    fn sync_index(edit: impl FnOnce(&mut Vec<[u8; 188]>)) -> (usize, usize, Vec<Vec<u8>>) {
+        let (mut ts, _) = sync_stream();
+        edit(&mut ts.packets);
+        let (idx, _, r, src) = run(ts.bytes());
+        r.unwrap();
+        let e = all(&idx, 0x100);
+        let bytes = e
+            .iter()
+            .map(|(_, a)| {
+                let mut buf = Vec::new();
+                crate::read_es(&src, PacketFormat::Ts188, 0x100, a.start, a.end, &mut buf).unwrap();
+                buf
+            })
+            .collect();
+        (e.len(), e.iter().filter(|(_, a)| a.damaged).count(), bytes)
+    }
+
+    #[test]
+    fn bad_sync_run_with_a_consistent_header_is_read() {
+        let (_, starts) = sync_stream();
+        let clean = sync_index(|_| {});
+        assert_eq!((clean.0, clean.1), (40, 0));
+        // Un créneau seul, puis deux consécutifs (début de PES et suite), puis le plafond ;
+        // au début d'une image et au milieu. La relecture (`read_es`, contrôle de syntaxe,
+        // décodage) rend les mêmes octets que l'indexation.
+        for at in [starts[20], starts[20] + 1] {
+            for len in [1, 2, MAX_BAD_SYNC_RUN] {
+                let got = sync_index(|p| {
+                    for slot in &mut p[at..at + len] {
+                        slot[0] = 0;
+                    }
+                });
+                let diff: Vec<(usize, usize, usize)> = (0..40)
+                    .filter(|&i| got.2[i] != clean.2[i])
+                    .map(|i| (i, got.2[i].len(), clean.2[i].len()))
+                    .collect();
+                assert_eq!(got, clean, "suite de {len} au paquet {at} : {diff:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn bad_sync_run_longer_than_the_cap_is_skipped() {
+        let (_, starts) = sync_stream();
+        let at = starts[20];
+        let (n, damaged) = sync_pictures(|p| {
+            for slot in &mut p[at..=at + MAX_BAD_SYNC_RUN] {
+                slot[0] = 0;
+            }
+        });
+        // Sautée entière : l'image 20 perd son début (absente de l'index).
+        assert!(n < 40, "{n} images, {damaged} abîmées");
+    }
+
+    #[test]
+    fn bad_sync_slot_with_an_incoherent_header_is_skipped() {
+        let (_, starts) = sync_stream();
+        // Compteur de continuité faux : sauté (l'image qu'il commence est perdue).
+        let at = starts[20];
+        let (n, _) = sync_pictures(|p| {
+            p[at][0] = 0;
+            p[at][3] = (p[at][3] & 0xF0) | (p[at][3].wrapping_add(5) & 0x0F);
+        });
+        assert_eq!(n, 39);
+        // PID jamais vu : le 1er paquet vidéo, sauté (la 1re image est perdue).
+        let first = starts[0];
+        let (n, _) = sync_pictures(|p| p[first][0] = 0);
+        assert!(n < 40, "{n}");
     }
 }

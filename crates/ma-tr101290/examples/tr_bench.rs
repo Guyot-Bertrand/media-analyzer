@@ -261,7 +261,12 @@ impl<'a> NavProbe<'a> {
             store,
             pid,
             frames,
-            program: index.first_program().ok_or("aucun programme")?,
+            program: index
+                .structure()
+                .programs
+                .first()
+                .map(|p| p.number)
+                .ok_or("aucun programme")?,
             len: index.progress().bytes_total,
             ms: Vec::new(),
         })

@@ -366,7 +366,10 @@ fn indexing_is_unchanged_by_observers() {
         }
         for prog in plain.structure().programs {
             if let Some(pcr) = prog.pcr_pid {
-                assert_eq!(observed.pcrs(pcr).unwrap(), plain.pcrs(pcr).unwrap());
+                assert_eq!(
+                    observed.store().pcrs(pcr, 0, u64::MAX).unwrap(),
+                    plain.store().pcrs(pcr, 0, u64::MAX).unwrap()
+                );
             }
         }
         assert_eq!(sink.messages(), plain_sink.messages, "{name}");
@@ -701,7 +704,7 @@ fn frame_at_is_the_last_started_frame() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(ix.first_program(), Some(1));
+    assert_eq!(ix.structure().programs[0].number, 1);
     let pid = ix.reference_video(1).unwrap();
     let s = starts(&ix, pid);
     assert!(s.windows(2).all(|w| w[0] <= w[1]));
@@ -818,7 +821,7 @@ fn frame_at_is_pending_until_published() {
         empty.frame_at(ReadLane::Query, 1, 0, true).unwrap(),
         FrameLookup::NoVideo
     );
-    assert_eq!(empty.first_program(), None);
+    assert!(empty.structure().programs.is_empty());
 }
 
 /// C11 : PMT vue qui déclare une vidéo analysée, pas (encore) référencée ⇒ `Pending`, jamais
@@ -893,7 +896,7 @@ fn frame_at_without_video_is_no_video() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(out.first_program(), Some(1));
+    assert_eq!(out.structure().programs[0].number, 1);
     for all in [false, true] {
         assert_eq!(
             out.frame_at(ReadLane::Query, 1, 0, all).unwrap(),
@@ -943,16 +946,18 @@ fn reader_reads_the_file_directly() {
 fn generations_and_marks_follow_publication() {
     let (data, format, start) = load("h264_720p_closed");
     let fresh = TsIndex::for_test(format, data.len() as u64);
-    assert_eq!(fresh.generations(), ma_ts::IndexGenerations::default());
+    assert_eq!(
+        fresh.marks_since(None).unwrap().generations,
+        ma_ts::IndexGenerations::default()
+    );
     let (index, r, _) = index_observed(mem(data), format, start, IndexOptions::default(), vec![]);
     r.unwrap();
-    let g = index.generations();
+    let m = index.marks_since(None).unwrap();
+    let g = m.generations;
     assert!(g.structure >= 1 && g.frames >= 1, "{g:?}");
     assert_eq!(index.marks_since(Some(g)), None);
-    let m = index.marks_since(None).unwrap();
-    assert_eq!(m.generations, g);
     let refs = m.references.unwrap();
-    let program = index.first_program().unwrap();
+    let program = index.structure().programs[0].number;
     let video = index.reference_video(program).unwrap();
     assert!(refs.contains(&(program, video)), "{refs:?}");
     let published = index

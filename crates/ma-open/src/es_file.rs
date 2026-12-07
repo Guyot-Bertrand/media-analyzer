@@ -85,7 +85,8 @@ const READ_BLOCK: usize = 1 << 20;
 /// après chaque `push` : 128 unités au plus, d'au moins 4 octets, de 16 fautes au plus chacune.
 /// Cela ne borne pas les événements qu'une AU H.264 ou HEVC retient jusqu'à sa 1re tranche
 /// (jeux distincts avant la 1re image, en nombre quelconque) : la file peut alors déborder,
-/// et le nombre d'événements perdus est signalé en fin de flux (`syn-events-lost`).
+/// et le nombre d'événements perdus est signalé en fin de flux (`syn-events-lost`, déclaré par
+/// `ma_es::MESSAGES`).
 const PUSH_BLOCK: usize = 512;
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 const MAX_PENDING: usize = 4096;
@@ -975,12 +976,12 @@ impl EsFile {
     /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
     /// [`EsFile::abandon`].
     ///
-    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` : défaut de bas niveau, distinct de celui du
-    /// registre ([`crate::DEFAULT_SYNTAX_LAUNCH`] : `IndexOnly`, contrôle à la demande ; voir
-    /// `SyntaxLevel`). Le niveau se choisit par [`EsFile::start_with_syntax`].
+    /// Syntaxe vidéo au niveau par défaut, `SyntaxLevel::IndexOnly` (aucune analyse `Syntax`),
+    /// comme le registre ([`crate::DEFAULT_SYNTAX_LAUNCH`] : contrôle à la demande). Le niveau se
+    /// choisit par [`EsFile::start_with_syntax`].
     #[must_use]
     pub fn start(file: FileSource, codec: Codec, store: Arc<Store>) -> EsFile {
-        Self::start_with_syntax(file, codec, store, SyntaxLevel::Full)
+        Self::start_with_syntax(file, codec, store, SyntaxLevel::default())
     }
 
     /// Comme [`EsFile::start`], au niveau de syntaxe `syntax`. En `SyntaxLevel::Full`, une

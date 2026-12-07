@@ -691,3 +691,24 @@ fn close_cancels_transport_analysis() {
     drop(f);
     assert_eq!(bases(&ws), 0);
 }
+
+/// `syn-events-lost`, émis par les index TS et ES brut, est déclaré une fois, par le découpeur
+/// (`ma_es::MESSAGES`), et dans aucun autre catalogue de la chaîne d'ouverture.
+#[test]
+fn events_lost_is_declared_once() {
+    let id = "syn-events-lost";
+    assert!(ma_es::MESSAGES.iter().any(|m| m.id == id));
+    assert_eq!(ma_es::SYNTAX_EVENTS_LOST.id, id);
+    for (crate_name, catalog) in [
+        ("ma-ts", ma_ts::MESSAGES),
+        ("ma-open", MESSAGES),
+        ("ma-store", ma_store::MESSAGES),
+        ("ma-tr101290", ma_tr101290::MESSAGES),
+        ("ma-bits", ma_bits::rules::MESSAGES),
+    ] {
+        assert!(
+            catalog.iter().all(|m| m.id != id),
+            "{id} déclaré aussi par {crate_name}"
+        );
+    }
+}
