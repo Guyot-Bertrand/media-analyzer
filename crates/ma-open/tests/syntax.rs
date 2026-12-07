@@ -18,7 +18,9 @@ use ma_open::{
     DEFAULT_SYNTAX_LAUNCH, ES_TRACK, EsFile, EsReader, FrameData, FrameSyntax, FsResolver, Launch,
     Location, MAX_POC_WALK, MediaFile, OpenOptions, Registry, SyntaxAccess, SyntaxError, TsReader,
 };
-use ma_store::{MessageFilter, PageFrom, RunKind, RunStatus, Store, StoreOptions, Workspace};
+use ma_store::{
+    MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreOptions, Workspace,
+};
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
 };
@@ -2161,5 +2163,57 @@ fn corrupted_corpus_messages_equal_the_manifest() {
             .collect();
         want.sort();
         assert_eq!(got, want, "{}", e.name);
+    }
+}
+
+/// Lectures de la base par voie : (navigation, requêtes, analyses).
+fn lane_reads(store: &Store) -> [u64; 3] {
+    [ReadLane::Nav, ReadLane::Query, ReadLane::Analysis].map(|l| store.lane_reads(l))
+}
+
+/// Après une réanalyse TR de `ts_tr` et un contrôle de syntaxe (et celui d'un ES brut), toutes
+/// les lectures en base de leurs fils passent par la voie des analyses : ni la navigation ni les
+/// requêtes de l'écran ne les attendent.
+#[test]
+fn tr_observer_and_syntax_check_read_on_the_analysis_lane() {
+    let on_demand = OpenOptions {
+        syntax: Launch::OnDemand,
+        analysis: ma_tr101290::AnalysisOptions {
+            tr: Launch::OnDemand,
+            bitrate: Launch::OnDemand,
+            ..ma_tr101290::AnalysisOptions::default()
+        },
+    };
+    for name in ["ts_tr", "es_h264"] {
+        let ws = Arc::new(Workspace::temporary().unwrap());
+        let media = Registry::mvp_opts(on_demand.clone())
+            .open(
+                Location::File(corpus_file(name)),
+                Arc::new(FsResolver),
+                &ws,
+                StoreOptions::default(),
+            )
+            .unwrap();
+        indexed(media.as_ref(), WAIT);
+        let store = media.store();
+        store.flush().unwrap();
+        let before = lane_reads(store);
+        if let Some(ta) = media.transport() {
+            ta.analyze(&[RunKind::Tr], ta.config()).unwrap();
+            assert!(ta.wait_idle(WAIT), "{name} : réanalyse non terminée");
+        }
+        let sa = media.syntax_analysis().unwrap();
+        sa.check().unwrap();
+        assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete), "{name}");
+        let after = lane_reads(store);
+        assert_eq!(
+            after[..2],
+            before[..2],
+            "{name} : lectures hors de la voie des analyses"
+        );
+        assert!(
+            after[2] > before[2],
+            "{name} : aucune lecture en base ({after:?})"
+        );
     }
 }

@@ -115,8 +115,8 @@ use ma_es::{
 };
 use ma_io::{IoError, ReadAt};
 use ma_store::{
-    Detail, FrameIndex, ParamSetRow, PcrRow, RunReporter, RunStatus, Store, StoreError, StoreSink,
-    TrackRow,
+    Detail, FrameIndex, ParamSetRow, PcrRow, ReadLane, RunReporter, RunStatus, Store, StoreError,
+    StoreSink, TrackRow,
 };
 
 use crate::file::{BaseGuard, WeakGuard};
@@ -745,19 +745,31 @@ impl TsIndex {
     /// # Errors
     /// `Discarded`, `Sqlite` (lecture en base) ; `BadRowLength` pour une ligne illisible.
     pub fn au(&self, pid: u16, decode_idx: u32) -> Result<Option<AuInfo>, StoreError> {
+        self.au_on(ReadLane::Nav, pid, decode_idx)
+    }
+
+    /// Comme [`TsIndex::au`] (voie de la navigation), la base étant lue sur la voie `lane` : le
+    /// contrôle de syntaxe lit par [`ReadLane::Analysis`].
+    ///
+    /// # Errors
+    /// Celles de [`TsIndex::au`].
+    pub fn au_on(
+        &self,
+        lane: ReadLane,
+        pid: u16,
+        decode_idx: u32,
+    ) -> Result<Option<AuInfo>, StoreError> {
         let detail = self.with_video(pid, |v| v.frames.detail(decode_idx));
         let row = match detail {
             None | Some(Detail::Absent) => return Ok(None),
             Some(Detail::Tail(row)) => row,
             // Validé selon l'écrivain : son absence est un invariant rompu, jamais « non publié ».
-            Some(Detail::Stored) => {
-                self.store
-                    .frame_row(pid, decode_idx)?
-                    .ok_or(StoreError::MissingFrameRow {
-                        track: pid,
-                        idx: decode_idx,
-                    })?
-            }
+            Some(Detail::Stored) => self.store.frame_row_on(lane, pid, decode_idx)?.ok_or(
+                StoreError::MissingFrameRow {
+                    track: pid,
+                    idx: decode_idx,
+                },
+            )?,
         };
         Record::from_bytes(&row)
             .map(|r| Some(r.au()))
@@ -885,14 +897,16 @@ impl TsIndex {
     ///
     /// Un curseur par vidéo (dernier résultat et début de l'image suivante) sert le cas croissant
     /// sans lecture ; sinon, recherche dichotomique sur `start.packet_offset` (le début des images
-    /// croît avec `decode_idx`). Le détail validé est lu sur la connexion « requêtes » de la base,
-    /// jamais sur celle de la navigation (C12).
+    /// croît avec `decode_idx`). Le détail validé est lu sur la voie `lane` de la base, jamais
+    /// sur celle de la navigation (C12) : [`ReadLane::Analysis`] pour les observateurs TR,
+    /// [`ReadLane::Query`] pour l'écran.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite` (lecture en base) ; `BadRowLength`, `MissingFrameRow` pour un détail
     /// illisible ou absent.
     pub fn frame_at(
         &self,
+        lane: ReadLane,
         program: u16,
         offset: u64,
         all_published: bool,
@@ -966,7 +980,7 @@ impl TsIndex {
                 first + (end - first) / 2
             };
             next_first = false;
-            let at = self.start_offset(pid, mid)?;
+            let at = self.start_offset(lane, pid, mid)?;
             if at <= offset {
                 lo = Some((mid, at));
                 first = mid + 1;
@@ -997,8 +1011,8 @@ impl TsIndex {
     }
 
     /// `start.packet_offset` de l'image publiée `decode_idx` de `pid` : de la traîne, sinon de la
-    /// base par la connexion « requêtes ».
-    fn start_offset(&self, pid: u16, decode_idx: u32) -> Result<u64, StoreError> {
+    /// base par la voie `lane`.
+    fn start_offset(&self, lane: ReadLane, pid: u16, decode_idx: u32) -> Result<u64, StoreError> {
         let missing = StoreError::MissingFrameRow {
             track: pid,
             idx: decode_idx,
@@ -1009,7 +1023,7 @@ impl TsIndex {
             Some(Detail::Stored) => {
                 self.frame_reads.fetch_add(1, Ordering::Relaxed);
                 self.store
-                    .frame_row_query(pid, decode_idx)?
+                    .frame_row_on(lane, pid, decode_idx)?
                     .ok_or(missing)?
             }
         };

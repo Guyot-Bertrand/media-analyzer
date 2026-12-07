@@ -3,8 +3,9 @@
 //! - [`Workspace`] : dossier de travail, verrou d'instance, nettoyage des bases laissées par une
 //!   instance arrêtée, création des bases ;
 //! - [`Store`] : une base jetable, supprimée à la fermeture ([`Store::discard`] ou `Drop`) ;
-//!   écriture par un fil dédié à file bornée ([`WRITE_QUEUE`]), lectures sur deux connexions
-//!   (navigation, requêtes) qui n'attendent jamais l'écrivain ;
+//!   écriture par un fil dédié à file bornée ([`WRITE_QUEUE`]), lectures sur trois connexions,
+//!   une par voie ([`ReadLane`] : navigation, requêtes, analyses), qui n'attendent jamais
+//!   l'écrivain ni une autre voie ;
 //! - [`FrameIndex`] : table d'images compacte en mémoire (≤ 16 octets par image) et détail non
 //!   encore validé ;
 //! - [`PcrRow`], [`TrackRow`], unités ([`ma_core::Unit`]) : PCR, pistes et unités horodatées ;
@@ -55,7 +56,7 @@ pub use report::{
 };
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
-pub use store::{DEFAULT_MUTE_AFTER, Store, StoreOptions, StoredMessage, TextRenderer};
+pub use store::{DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer};
 pub use tr::{
     HIST_BUCKETS, HistDelta, OccurrencePos, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow,
 };

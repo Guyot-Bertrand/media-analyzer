@@ -34,6 +34,7 @@ ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame i
 # Espace de travail (ma-store)
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
 store-workdir-unsafe = Dossier de travail refusé : { $dir } n'est pas sûr (motif : { $reason }).
+store-workdir-fallback-remote = Le dossier de travail est sur un système de fichiers réseau, et le dossier de repli { $dir } aussi : aucun dossier local où créer la base de travail.
 
 # Ouverture d'un fichier (ma-open)
 open-empty = Le fichier est vide : aucun contenu à analyser.

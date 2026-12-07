@@ -211,7 +211,7 @@ fn run(args: &Args) -> Result<String, String> {
     let bytes = file.len();
     let workspace = match &args.work_dir {
         Some(d) => Workspace::open(d).map(|(w, _)| Arc::new(w)),
-        None => shared_workspace(),
+        None => shared_workspace().map(|(w, _)| w),
     }
     .map_err(|e| format!("espace de travail : {e}"))?;
     let store = workspace

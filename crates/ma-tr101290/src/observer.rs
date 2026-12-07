@@ -57,8 +57,8 @@ use std::time::{Duration, Instant};
 
 use ma_core::{Indicator, Message, MessageSink};
 use ma_store::{
-    HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS, OccurrencePos, RunId, RunKind, RunReporter, RunStatus,
-    Store, StoreError, StoreSink, TrBatch, TrStateRow, TrSummaryRow,
+    HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS, OccurrencePos, ReadLane, RunId, RunKind, RunReporter,
+    RunStatus, Store, StoreError, StoreSink, TrBatch, TrStateRow, TrSummaryRow,
 };
 use ma_ts::{FrameLookup, IndexGenerations, PacketFormat, PacketObserver, ScanEvent, TsIndex};
 
@@ -418,7 +418,7 @@ impl TrObserver {
             return Ok(true);
         }
         self.probes += 1;
-        Ok(index.frame_at(program, b.min, false)? == FrameLookup::Pending)
+        Ok(index.frame_at(ReadLane::Analysis, program, b.min, false)? == FrameLookup::Pending)
     }
 
     /// Passe de résolution. Les programmes bloqués dont la marque a changé sont revus (toute
@@ -476,7 +476,7 @@ impl TrObserver {
                 // les deux fera revoir le programme au lot suivant.
                 let mark = self.mark_of(program);
                 self.lookups += 1;
-                match index.frame_at(program, p.offset, all_published) {
+                match index.frame_at(ReadLane::Analysis, program, p.offset, all_published) {
                     Ok(FrameLookup::Frame(k)) => resolved.push((p, Some(k), false)),
                     Ok(FrameLookup::BeforeFirst | FrameLookup::NoVideo) => {
                         resolved.push((p, None, false));
@@ -793,7 +793,7 @@ mod tests {
             });
         }
         assert!(matches!(
-            index.frame_at(1, tail, false).unwrap(),
+            index.frame_at(ReadLane::Analysis, 1, tail, false).unwrap(),
             FrameLookup::Pending
         ));
         o.resolve_pending(index, false).unwrap();
@@ -806,7 +806,10 @@ mod tests {
         o.send_batch(true).unwrap();
         o.sink.as_mut().unwrap().flush().unwrap();
         let s = store.tr_summary(run, &[0x101]).unwrap();
-        let frame = |p: u64| match index.frame_at(1, p * 188, true).unwrap() {
+        let frame = |p: u64| match index
+            .frame_at(ReadLane::Analysis, 1, p * 188, true)
+            .unwrap()
+        {
             FrameLookup::Frame(k) => Some(k),
             _ => None,
         };

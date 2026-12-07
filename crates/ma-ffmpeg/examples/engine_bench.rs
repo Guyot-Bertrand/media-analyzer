@@ -389,7 +389,7 @@ fn open_registry(
     on: bool,
 ) -> Result<(Opened, FrameService, Size, Progressive), String> {
     let t0 = Instant::now();
-    let ws = shared_workspace().map_err(|e| format!("espace de travail : {e}"))?;
+    let (ws, _) = shared_workspace().map_err(|e| format!("espace de travail : {e}"))?;
     let registry = Registry::mvp_with(AnalysisOptions {
         config: TrConfig::default(),
         tr: launch(on),

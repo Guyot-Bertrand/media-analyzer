@@ -14,7 +14,7 @@ use ma_core::{Cause, CauseKind, Family, Indicator, IndicatorState};
 use ma_io::testing::MemSource;
 use ma_io::{IoError, ReadAt};
 use ma_store::{
-    HIST_BUCKETS, MessageFilter, PageFrom, RunId, RunKind, RunStatus, Store, StoreError,
+    HIST_BUCKETS, MessageFilter, PageFrom, ReadLane, RunId, RunKind, RunStatus, Store, StoreError,
     StoreOptions, StoredMessage, Workspace,
 };
 use ma_testkit::{corpus_file, manifest};
@@ -287,7 +287,7 @@ fn occurrence_carries_packet_offset_pid_program_arrival_and_frame() {
         assert_eq!(m.offset, Some(offset), "{m:?}");
         assert_eq!(m.program, Some(1), "{m:?}");
         assert!(m.arrival.is_some(), "{m:?}");
-        let want = image(index.frame_at(1, offset, true).unwrap());
+        let want = image(index.frame_at(ReadLane::Query, 1, offset, true).unwrap());
         assert!(want.is_some(), "paquet {} : pas d'image", x.packet);
         assert_eq!(m.decode_idx, want, "paquet {}", x.packet);
     }
@@ -316,7 +316,7 @@ fn every_occurrence_has_the_frame_of_its_position() {
             };
             let want = image(
                 f.index()
-                    .frame_at(program, m.offset.unwrap(), true)
+                    .frame_at(ReadLane::Query, program, m.offset.unwrap(), true)
                     .unwrap(),
             );
             assert_eq!(m.decode_idx, want, "{name} : {m:?}");

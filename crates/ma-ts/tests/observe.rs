@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use ma_core::{Message, MessageSink, VecSink};
 use ma_io::testing::{MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
-use ma_store::{RunStatus, StoreError, StoreOptions, Workspace};
+use ma_store::{ReadLane, RunStatus, StoreError, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
 use ma_ts::testutil::{packet, pat, pmt, psi_packets};
 use ma_ts::{
@@ -712,7 +712,7 @@ fn frame_at_is_the_last_started_frame() {
         if !shares {
             unique += 1;
             assert_eq!(
-                ix.frame_at(1, at, true).unwrap(),
+                ix.frame_at(ReadLane::Query, 1, at, true).unwrap(),
                 FrameLookup::Frame(k as u32)
             );
         }
@@ -723,7 +723,11 @@ fn frame_at_is_the_last_started_frame() {
             expected(&s, at - 1)
         };
         if at > 0 {
-            assert_eq!(ix.frame_at(1, at - 1, true).unwrap(), before, "{k}");
+            assert_eq!(
+                ix.frame_at(ReadLane::Query, 1, at - 1, true).unwrap(),
+                before,
+                "{k}"
+            );
         }
         probes.extend([at, at.saturating_sub(1), at + 100]);
     }
@@ -737,10 +741,14 @@ fn frame_at_is_the_last_started_frame() {
         probes.swap(i, (x % (i as u64 + 1)) as usize);
     }
     for &o in &probes {
-        assert_eq!(ix.frame_at(1, o, true).unwrap(), expected(&s, o), "{o}");
+        assert_eq!(
+            ix.frame_at(ReadLane::Query, 1, o, true).unwrap(),
+            expected(&s, o),
+            "{o}"
+        );
     }
     assert_eq!(
-        ix.frame_at(1, u64::MAX, true).unwrap(),
+        ix.frame_at(ReadLane::Query, 1, u64::MAX, true).unwrap(),
         FrameLookup::Frame(s.len() as u32 - 1)
     );
 }
@@ -760,7 +768,7 @@ fn frame_at_is_pending_until_published() {
         let Some(&last) = s.last() else {
             return;
         };
-        let lookup = |o| index.frame_at(1, o, false).unwrap();
+        let lookup = |o| index.frame_at(ReadLane::Query, 1, o, false).unwrap();
         if lookup(last) != FrameLookup::Pending || lookup(last + 1_000_000) != FrameLookup::Pending
         {
             notes.push(format!("pas Pending au-delà de {last}"));
@@ -791,16 +799,25 @@ fn frame_at_is_pending_until_published() {
     let s = starts(&index, pid);
     for n in checked {
         let last: u64 = n[3..].parse().unwrap();
-        assert_eq!(index.frame_at(1, last, true).unwrap(), expected(&s, last));
+        assert_eq!(
+            index.frame_at(ReadLane::Query, 1, last, true).unwrap(),
+            expected(&s, last)
+        );
         assert_ne!(
-            index.frame_at(1, last, false).unwrap(),
+            index.frame_at(ReadLane::Query, 1, last, false).unwrap(),
             FrameLookup::Pending
         );
     }
     // C11 : avant la PMT, la vidéo du programme est inconnue, pas absente.
     let empty = TsIndex::for_test(format, 0);
-    assert_eq!(empty.frame_at(1, 0, false).unwrap(), FrameLookup::Pending);
-    assert_eq!(empty.frame_at(1, 0, true).unwrap(), FrameLookup::NoVideo);
+    assert_eq!(
+        empty.frame_at(ReadLane::Query, 1, 0, false).unwrap(),
+        FrameLookup::Pending
+    );
+    assert_eq!(
+        empty.frame_at(ReadLane::Query, 1, 0, true).unwrap(),
+        FrameLookup::NoVideo
+    );
     assert_eq!(empty.first_program(), None);
 }
 
@@ -824,7 +841,10 @@ fn frame_at_is_pending_while_declared_video_is_unreferenced() {
     }
     let (mut rec, log) = Recorder::new();
     rec.on_publish = Some(Box::new(|index, notes| {
-        notes.push(format!("{:?}", index.frame_at(1, 0, false).unwrap()));
+        notes.push(format!(
+            "{:?}",
+            index.frame_at(ReadLane::Query, 1, 0, false).unwrap()
+        ));
     }));
     let opts = IndexOptions {
         publish_every: Duration::ZERO,
@@ -839,8 +859,14 @@ fn frame_at_is_pending_while_declared_video_is_unreferenced() {
     let log = lock(&log);
     assert!(log.notes.len() >= 2, "{:?}", log.notes);
     assert!(log.notes.iter().all(|n| n == "Pending"), "{:?}", log.notes);
-    assert_eq!(index.frame_at(1, 0, false).unwrap(), FrameLookup::Pending);
-    assert_eq!(index.frame_at(1, 0, true).unwrap(), FrameLookup::NoVideo);
+    assert_eq!(
+        index.frame_at(ReadLane::Query, 1, 0, false).unwrap(),
+        FrameLookup::Pending
+    );
+    assert_eq!(
+        index.frame_at(ReadLane::Query, 1, 0, true).unwrap(),
+        FrameLookup::NoVideo
+    );
 }
 
 /// Programme radio (PMT sans vidéo) : `NoVideo`, dès que la PMT est connue.
@@ -869,12 +895,24 @@ fn frame_at_without_video_is_no_video() {
     .unwrap();
     assert_eq!(out.first_program(), Some(1));
     for all in [false, true] {
-        assert_eq!(out.frame_at(1, 0, all).unwrap(), FrameLookup::NoVideo);
-        assert_eq!(out.frame_at(1, 5 * 188, all).unwrap(), FrameLookup::NoVideo);
+        assert_eq!(
+            out.frame_at(ReadLane::Query, 1, 0, all).unwrap(),
+            FrameLookup::NoVideo
+        );
+        assert_eq!(
+            out.frame_at(ReadLane::Query, 1, 5 * 188, all).unwrap(),
+            FrameLookup::NoVideo
+        );
     }
     // Programme absent de la PAT : inconnu tant que tout n'est pas publié.
-    assert_eq!(out.frame_at(7, 0, false).unwrap(), FrameLookup::Pending);
-    assert_eq!(out.frame_at(7, 0, true).unwrap(), FrameLookup::NoVideo);
+    assert_eq!(
+        out.frame_at(ReadLane::Query, 7, 0, false).unwrap(),
+        FrameLookup::Pending
+    );
+    assert_eq!(
+        out.frame_at(ReadLane::Query, 7, 0, true).unwrap(),
+        FrameLookup::NoVideo
+    );
 }
 
 // ------------------------------------------------------------------ fichier observé
@@ -939,7 +977,7 @@ fn generations_and_marks_follow_publication() {
         .start
         .packet_offset;
     assert!(matches!(
-        index.frame_at(program, mid, true).unwrap(),
+        index.frame_at(ReadLane::Query, program, mid, true).unwrap(),
         FrameLookup::Frame(_)
     ));
     assert!(index.frame_reads() > before);

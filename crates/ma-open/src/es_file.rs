@@ -58,7 +58,8 @@ use ma_es::{
 };
 use ma_io::{BlockCache, CacheConfig, FileSource, IoError, ReadAt};
 use ma_store::{
-    Detail, FrameIndex, RunId, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink,
+    Detail, FrameIndex, ReadLane, RunId, RunKind, RunReporter, RunStatus, Store, StoreError,
+    StoreSink,
 };
 use ma_ts::{BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents};
 
@@ -541,18 +542,26 @@ impl EsIndex {
     /// `Discarded`, `Sqlite` (lecture en base) ; `MissingFrameRow` (invariant rompu) ;
     /// `BadRowLength` pour une ligne illisible.
     pub fn au(&self, decode_idx: u32) -> Result<Option<EsAuInfo>, StoreError> {
+        self.au_on(ReadLane::Nav, decode_idx)
+    }
+
+    /// Comme [`EsIndex::au`] (voie de la navigation), la base étant lue sur la voie `lane` : le
+    /// contrôle de syntaxe lit par [`ReadLane::Analysis`].
+    ///
+    /// # Errors
+    /// Celles de [`EsIndex::au`].
+    pub fn au_on(&self, lane: ReadLane, decode_idx: u32) -> Result<Option<EsAuInfo>, StoreError> {
         let detail = self.read().frames.detail(decode_idx);
-        let row =
-            match detail {
-                Detail::Absent => return Ok(None),
-                Detail::Tail(row) => row,
-                Detail::Stored => self.store.frame_row(ES_TRACK, decode_idx)?.ok_or(
-                    StoreError::MissingFrameRow {
-                        track: ES_TRACK,
-                        idx: decode_idx,
-                    },
-                )?,
-            };
+        let row = match detail {
+            Detail::Absent => return Ok(None),
+            Detail::Tail(row) => row,
+            Detail::Stored => self.store.frame_row_on(lane, ES_TRACK, decode_idx)?.ok_or(
+                StoreError::MissingFrameRow {
+                    track: ES_TRACK,
+                    idx: decode_idx,
+                },
+            )?,
+        };
         EsAuInfo::from_bytes(&row)
             .map(Some)
             .ok_or(StoreError::BadRowLength {
