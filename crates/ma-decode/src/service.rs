@@ -669,6 +669,66 @@ mod tests {
         FrameService::start(nav, PrefetchConfig::default())
     }
 
+    /// Source dont la 1re lecture de l'AU `at` attend [`GatedSource::open`] : une demande en
+    /// cours y est observable et arrêtée.
+    struct GatedSource {
+        inner: FakeSource,
+        at: u32,
+        /// (AU `at` atteinte, barrière ouverte).
+        state: Mutex<(bool, bool)>,
+        changed: std::sync::Condvar,
+    }
+
+    impl GatedSource {
+        fn new(inner: FakeSource, at: u32) -> GatedSource {
+            GatedSource {
+                inner,
+                at,
+                state: Mutex::new((false, false)),
+                changed: std::sync::Condvar::new(),
+            }
+        }
+
+        /// Attend au plus `limit` qu'une lecture de l'AU `at` soit arrêtée à la barrière.
+        fn wait_reached(&self, limit: Duration) -> bool {
+            let g = self.state.lock().unwrap();
+            let (g, _) = self.changed.wait_timeout_while(g, limit, |s| !s.0).unwrap();
+            g.0
+        }
+
+        fn open(&self) {
+            self.state.lock().unwrap().1 = true;
+            self.changed.notify_all();
+        }
+    }
+
+    impl AuSource for GatedSource {
+        fn codec(&self) -> crate::Codec {
+            self.inner.codec()
+        }
+        fn len(&self) -> u32 {
+            self.inner.len()
+        }
+        fn entry(&self, decode_idx: u32) -> Option<crate::FrameEntry> {
+            self.inner.entry(decode_idx)
+        }
+        fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+            self.inner.decode_idx_of(pres_idx)
+        }
+        fn pts_order(&self) -> crate::PtsOrder {
+            self.inner.pts_order()
+        }
+        fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
+            if decode_idx == self.at {
+                let mut g = self.state.lock().unwrap();
+                g.0 = true;
+                self.changed.notify_all();
+                let _g = self.changed.wait_while(g, |s| !s.1).unwrap();
+            }
+            self.inner.read_au(decode_idx, buf)
+        }
+    }
+
     fn service(factory: FakeFactory) -> FrameService {
         service_on(Arc::new(factory.source.clone()), factory)
     }
@@ -979,17 +1039,24 @@ mod tests {
     #[test]
     fn near_requests_yield_to_explicit_ones() {
         let src = FakeSource::closed_gops(220, 24, 2);
-        let svc = service(delayed(&src, 5));
+        // La lecture de l'AU 25 (2e GOP, celui de la 2e proche) attend la demande explicite.
+        let gated = Arc::new(GatedSource::new(src.clone(), 25));
+        let svc = service_on(Arc::clone(&gated) as Arc<dyn AuSource>, delayed(&src, 5));
         assert!(!svc.busy());
         let near: Vec<_> = (0..20)
             .map(|i| svc.request_near(i * 24 + 12, small(), None))
             .collect();
-        // La 1re proche servie, le fil est sur la suivante (une quinzaine d'AU de 5 ms) : la
-        // demande explicite arrive pendant son décodage.
         let first = near[0].recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(oracle(&first.unwrap().image), Some(12));
+        // La 2e proche est en cours (arrêtée dans la lecture de l'AU 25) quand la demande
+        // explicite arrive : déterministe, quelle que soit la charge (revue de la Tâche 5).
+        assert!(
+            gated.wait_reached(Duration::from_secs(5)),
+            "2e proche jamais lancée"
+        );
         let explicit = svc.request(3000, small(), None);
         assert!(svc.busy());
+        gated.open();
         let f = explicit.recv().unwrap().unwrap();
         assert_eq!((f.pres_idx, oracle(&f.image)), (3000, Some(3000)));
         assert!(!svc.busy());

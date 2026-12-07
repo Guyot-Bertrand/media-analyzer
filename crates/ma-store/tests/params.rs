@@ -173,3 +173,20 @@ fn param_sets_for_splits_before_and_own() {
     let f = s.param_sets_for(ReadLane::Nav, t, 5).unwrap();
     assert_eq!((serials(&f.before), serials(&f.own)), (vec![0, 1], vec![]));
 }
+
+#[test]
+fn param_sets_for_bounds_the_rows_of_an_entry() {
+    let (_w, s) = store();
+    let t = 0x102;
+    let n = u32::try_from(ma_store::MAX_OWN_SETS).unwrap() + 10;
+    s.put_param_sets(
+        (0..n)
+            .map(|i| row(t, i, ParamKind::Pps, 0, None, 3))
+            .collect(),
+    )
+    .unwrap();
+    s.flush().unwrap();
+    let f = s.param_sets_for(ReadLane::Query, t, 3).unwrap();
+    assert_eq!(f.own.len(), ma_store::MAX_OWN_SETS);
+    assert_eq!(f.own.first().map(|r| r.serial), Some(0), "les premières");
+}

@@ -32,9 +32,10 @@ use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
     SeqInfo, SliceGrid, TileGrid,
 };
-use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax, sets_before_au};
+use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
 use ma_ts::TsAuSource;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -145,8 +146,35 @@ fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
     })
 }
 
+/// Sépare les lignes de l'entrée par leur **position** dans le fichier (D10 de M5, revue de la
+/// Tâche 5) : celles situées hors de ses octets (`span`, dans l'unité de `ParamSetRow::offset`)
+/// rejoignent `before`, en vigueur avant sa 1re unité ; celles de ses octets restent dans `own`,
+/// lues dans l'ordre du flux. Jamais par comparaison d'octets : un jeu hors de l'entrée répété à
+/// l'identique dans l'entrée (sans nouvelle ligne), ou une unité réduite à son en-tête, ne
+/// peuvent pas être pris l'un pour l'autre. Sans position connue (`span` absent), toutes restent
+/// dans `own`.
+fn split_own(sets: ParamSetsFor, span: Option<Range<u64>>) -> ParamSetsFor {
+    let ParamSetsFor { mut before, own } = sets;
+    let Some(span) = span else {
+        return ParamSetsFor { before, own };
+    };
+    let (own, outside): (Vec<_>, Vec<_>) = own.into_iter().partition(|r| span.contains(&r.offset));
+    before.extend(outside);
+    ParamSetsFor { before, own }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Fréquence d'images de [`SyntaxAccess::stats`].
+#[derive(Clone, Copy)]
+enum Rate {
+    /// À rechercher (entrées validées encore trop peu nombreuses).
+    Unknown,
+    /// Fixée : celle de la 1re séquence lisible, absente si elle n'en donne pas, ou absente faute
+    /// de séquence dans les [`STATS_PROBE`] premières entrées.
+    Fixed(Option<Ratio>),
 }
 
 /// Source d'AU de la piste.
@@ -184,9 +212,9 @@ pub struct SyntaxAccess {
     /// AU lues par cet accès.
     reads: AtomicU64,
     walk: Mutex<Option<Walk>>,
-    /// Fréquence d'images, gardée une fois trouvée ; absente, elle est recherchée à chaque appel
-    /// de [`SyntaxAccess::stats`] (les jeux d'une indexation en cours peuvent manquer encore).
-    rate: Mutex<Option<Ratio>>,
+    /// Fréquence d'images ; non fixée, elle est recherchée à chaque appel de
+    /// [`SyntaxAccess::stats`].
+    rate: Mutex<Rate>,
     /// Dernière taille rendue par [`SyntaxAccess::seq_size`] et le `serial` de son jeu.
     size: Mutex<Option<(u32, (u32, u32))>>,
 }
@@ -200,7 +228,7 @@ impl SyntaxAccess {
             store,
             reads: AtomicU64::new(0),
             walk: Mutex::new(None),
-            rate: Mutex::new(None),
+            rate: Mutex::new(Rate::Unknown),
             size: Mutex::new(None),
         }
     }
@@ -235,10 +263,39 @@ impl SyntaxAccess {
         Ok(entry)
     }
 
-    /// Jeux de l'entrée `decode_idx` (voie des requêtes).
-    fn sets(&self, decode_idx: u32) -> Result<ParamSetsFor, StoreError> {
-        self.store
-            .param_sets_for(ReadLane::Query, self.track, decode_idx)
+    /// Octets de l'entrée `decode_idx` dans le fichier, dans l'unité de `ParamSetRow::offset` :
+    /// ES brut, `[start, end)` ; TS, paquets du 1er au dernier (octet 0x47). En TS, une ligne
+    /// dont le paquet est celui où l'entrée commence compte comme dans l'entrée (un jeu placé
+    /// avant l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre
+    /// les deux entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet
+    /// (position d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant
+    /// la 1re unité, puis relue à sa place.
+    fn entry_span(&self, decode_idx: u32) -> Result<Option<Range<u64>>, StoreError> {
+        Ok(match &self.source {
+            Source::Ts(s) => s
+                .au_info(decode_idx)?
+                .map(|a| a.start.packet_offset..a.end.packet_offset.saturating_add(1)),
+            Source::Es(s) => s.au_info(decode_idx)?.map(|a| a.start..a.end),
+        })
+    }
+
+    /// Jeux de l'entrée `decode_idx` (voie des requêtes), séparés par position ([`split_own`]) ;
+    /// `cancel` est consulté après la lecture en base.
+    fn sets(
+        &self,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<ParamSetsFor, SyntaxError> {
+        let sets = self
+            .store
+            .param_sets_for(ReadLane::Query, self.track, decode_idx)?;
+        if cancel() {
+            return Err(SyntaxError::Cancelled);
+        }
+        if sets.own.is_empty() {
+            return Ok(sets);
+        }
+        Ok(split_own(sets, self.entry_span(decode_idx)?))
     }
 
     /// Syntaxe de l'image `decode_idx` : octets de l'entrée, jeux en vigueur, unités. `cancel`
@@ -262,7 +319,7 @@ impl SyntaxAccess {
         };
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(decode_idx)?;
+        let sets = self.sets(decode_idx, cancel)?;
         let syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
         Ok(FrameSyntax {
             entry,
@@ -301,7 +358,7 @@ impl SyntaxAccess {
         let entry = self.committed_entry(decode_idx)?;
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(decode_idx)?;
+        let sets = self.sets(decode_idx, cancel)?;
         let AuData {
             seq,
             pic,
@@ -392,14 +449,12 @@ impl SyntaxAccess {
             };
             if cur.is_none() {
                 // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5).
-                let sets = self.sets(i)?;
-                let (before, own) = (stored(&sets.before), stored(&sets.own));
-                let params = sets_before_au(self.codec, bytes, &before, &own);
+                let sets = self.sets(i, cancel)?;
                 cur = Some(Walk {
                     start,
                     pos: None,
                     poc: None,
-                    walker: PocWalker::new(self.codec, &params),
+                    walker: PocWalker::new(self.codec, &stored(&sets.before)),
                 });
             }
             let Some(w) = cur.as_mut() else {
@@ -413,26 +468,36 @@ impl SyntaxAccess {
         Ok(poc)
     }
 
-    /// Fréquence d'images de la 1re séquence lisible parmi les premières entrées (comme en M4 :
-    /// une ligne pas encore validée la fait manquer, jamais fausser, et elle est recherchée de
-    /// nouveau à l'appel suivant).
-    fn frame_rate(&self, frames: u32) -> Result<Option<Ratio>, SyntaxError> {
+    /// Fréquence d'images de la 1re séquence lisible parmi les premières entrées **validées**
+    /// (D10 : jamais sur des jeux incomplets). Fixée dès qu'une séquence est lue (avec ou sans
+    /// fréquence) ou que [`STATS_PROBE`] entrées sont sondées sans séquence ; sinon à rechercher
+    /// à l'appel suivant (entrées validées encore trop peu nombreuses). Une piste de moins de
+    /// [`STATS_PROBE`] entrées sans séquence lisible est donc sondée à chaque appel, sur au plus
+    /// `STATS_PROBE − 1` entrées.
+    fn frame_rate(&self, frames: u32) -> Result<Rate, SyntaxError> {
+        let probe = frames
+            .min(STATS_PROBE)
+            .min(self.store.committed_frames(self.track));
         let mut au = Vec::new();
-        for i in 0..frames.min(STATS_PROBE) {
+        for i in 0..probe {
             self.read_au(i, &mut au)?;
-            let sets = self.sets(i)?;
+            let sets = self.sets(i, &|| false)?;
             let data = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
             if let Some(seq) = data.seq {
-                return Ok(seq.frame_rate);
+                return Ok(Rate::Fixed(seq.frame_rate));
             }
         }
-        Ok(None)
+        Ok(if probe == STATS_PROBE {
+            Rate::Fixed(None)
+        } else {
+            Rate::Unknown
+        })
     }
 
     /// Nombre d'images, durée et débit moyen de la piste (entrées publiées), en temps constant :
     /// nombre d'entrées et octets d'ES lus sous le même verrou de l'index, qui tient leur total.
-    /// Seule la fréquence d'images est cherchée, dans au plus 16 entrées, jusqu'à ce qu'elle
-    /// soit trouvée. Durée : TS, dernier PTS de l'index − premier + une durée d'image
+    /// Seule la fréquence d'images est cherchée, dans au plus 16 entrées validées, jusqu'à ce
+    /// qu'elle soit fixée (voir `frame_rate`) ; avant, la durée d'un ES brut est absente. Durée : TS, dernier PTS de l'index − premier + une durée d'image
     /// (de la fréquence d'images, sinon l'écart moyen) ; ES brut, `frames / frame_rate`.
     ///
     /// # Errors
@@ -442,10 +507,13 @@ impl SyntaxAccess {
         let (frames, bytes) = self.source.published_bytes();
         let rate = {
             let mut rate = lock(&self.rate);
-            if rate.is_none() {
+            if let Rate::Unknown = *rate {
                 *rate = self.frame_rate(frames)?;
             }
-            *rate
+            match *rate {
+                Rate::Fixed(r) => r,
+                Rate::Unknown => None,
+            }
         };
         let hz = u128::from(PTS_HZ);
         let tick = |n: u32| {
@@ -495,7 +563,7 @@ impl SyntaxAccess {
     /// (lecture de l'AU), `Store`.
     pub fn seq_size(&self, decode_idx: u32) -> Result<Option<(u32, u32)>, SyntaxError> {
         self.committed_entry(decode_idx)?;
-        let sets = self.sets(decode_idx)?;
+        let sets = self.sets(decode_idx, &|| false)?;
         let key = seq_key(self.codec, &sets);
         if let Some(k) = key
             && let Some((kept, size)) = *lock(&self.size)
@@ -512,5 +580,52 @@ impl SyntaxAccess {
             *lock(&self.size) = Some((k, size));
         }
         Ok(size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(serial: u32, offset: u64, bytes: &[u8]) -> ParamSetRow {
+        ParamSetRow {
+            track: 0,
+            serial,
+            kind: ParamKind::Pps,
+            id: 0,
+            dep: None,
+            decode_idx: 1,
+            offset,
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    fn serials(rows: &[ParamSetRow]) -> Vec<u32> {
+        rows.iter().map(|r| r.serial).collect()
+    }
+
+    #[test]
+    fn own_rows_are_split_by_position_never_by_bytes() {
+        // Entrée aux octets [1 000, 2 000). (a) PPS hors de l'entrée, aux mêmes octets que celui
+        // qu'elle répète : `before`. (b) Unité réduite à son en-tête dans l'entrée : `own`.
+        let pps = [0x68, 0xCE, 0x3C, 0x80];
+        let sets = ParamSetsFor {
+            before: vec![row(0, 10, &pps)],
+            own: vec![
+                row(1, 600, &pps),
+                row(2, 1_000, &[0x68]),
+                row(3, 1_999, &pps),
+                row(4, 2_000, &pps),
+            ],
+        };
+        let got = split_own(sets.clone(), Some(1_000..2_000));
+        assert_eq!(serials(&got.before), [0, 1, 4]);
+        assert_eq!(serials(&got.own), [2, 3]);
+        // Sans position connue : toutes lues dans l'ordre du flux.
+        let got = split_own(sets, None);
+        assert_eq!(
+            (serials(&got.before), serials(&got.own)),
+            (vec![0], vec![1, 2, 3, 4])
+        );
     }
 }
