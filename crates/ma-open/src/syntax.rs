@@ -26,8 +26,8 @@
 //! l'indexation finie, chaque réponse est exacte. Contrat à reprendre avec l'API de requêtes (M5).
 
 use ma_core::{
-    AuSource, Codec, FrameEntry, PTS_HZ, PicInfo, PtsOrder, RapKind, Ratio, SeqInfo, SliceGrid,
-    TileGrid,
+    AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, PicInfo, PtsOrder, RapKind, Ratio, SeqInfo,
+    SliceGrid, TileGrid,
 };
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_store::{ParamSetRow, Store, StoreError};
@@ -42,8 +42,9 @@ use crate::es_file::EsAuSource;
 pub enum SyntaxError {
     #[error("image hors de l'index")]
     UnknownFrame,
+    /// Lecture de l'AU en échec (fichier tronqué ou modifié, base supprimée, autre).
     #[error(transparent)]
-    Io(#[from] std::io::Error),
+    Io(#[from] AuReadError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -232,7 +233,7 @@ impl SyntaxAccess {
         self.sized.load(Ordering::Relaxed)
     }
 
-    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.source.au().read_au(decode_idx, buf)
     }

@@ -70,6 +70,34 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
     }
 }
 
+/// `decode_idx` du premier RAP (ordre de décodage) ; aucune image avant lui n'est décodable.
+fn first_rap(src: &dyn AuSource) -> Option<u32> {
+    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.rap != RapKind::None))
+}
+
+/// Image `pres_idx` décodable ([`start_for`] l'accepte), sachant le premier RAP `rap` : une image
+/// décodée avant lui est rejetée sans recherche (pas de parcours quadratique d'une tête sans RAP).
+fn decodable(src: &dyn AuSource, rap: u32, pres_idx: u32) -> bool {
+    src.decode_idx_of(pres_idx)
+        .is_some_and(|d| d >= rap && start_for(src, d).is_ok())
+}
+
+/// Première image décodable en ordre de présentation (`pres_idx`) : celle de plus petit numéro
+/// que [`start_for`] accepte. Les images d'avant le premier RAP et ses images de tête sautables
+/// ne le sont pas. `None` si aucune ne l'est.
+#[must_use]
+pub fn first_decodable(src: &dyn AuSource) -> Option<u32> {
+    let rap = first_rap(src)?;
+    (0..src.len()).find(|&p| decodable(src, rap, p))
+}
+
+/// Dernière image décodable en ordre de présentation (`pres_idx`) ; `None` si aucune ne l'est.
+#[must_use]
+pub fn last_decodable(src: &dyn AuSource) -> Option<u32> {
+    let rap = first_rap(src)?;
+    (0..src.len()).rev().find(|&p| decodable(src, rap, p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +246,51 @@ mod tests {
         assert_eq!(start_for(&s, 7), Ok(0));
         assert_eq!(start_for(&s, 4), Ok(0));
         assert_eq!(start_for(&s, 6), Ok(6));
+    }
+
+    /// Image décodable de plus petit (ou plus grand) `pres_idx`, par la définition : `start_for`
+    /// l'accepte.
+    fn decodable_by_definition(s: &FakeSource) -> Vec<u32> {
+        (0..s.len())
+            .filter(|&p| start_for(s, s.decode_idx_of(p).unwrap()).is_ok())
+            .collect()
+    }
+
+    #[test]
+    fn first_and_last_decodable() {
+        let s = FakeSource::starting_mid_gop(3, 10, 2, 4);
+        let ok = decodable_by_definition(&s);
+        assert_eq!(first_decodable(&s), ok.first().copied());
+        assert_eq!(first_decodable(&s), Some(4));
+        assert_eq!(last_decodable(&s), ok.last().copied());
+        assert_eq!(last_decodable(&s), Some(s.len() - 1));
+        // GOP ouverts : les images de tête (RASL) du 1er CRA précèdent le CRA en présentation
+        // mais ne sont pas décodables ; la première est le CRA.
+        let s = FakeSource::open_gops(3, 8, 2);
+        assert_eq!(s.entry(1).unwrap().leading, Leading::Skippable);
+        assert_eq!(first_decodable(&s), Some(2));
+        assert_eq!(
+            first_decodable(&s),
+            decodable_by_definition(&s).first().copied()
+        );
+        assert_eq!(last_decodable(&s), Some(s.len() - 1));
+        // Lien rompu : les dernières images en tête d'un BLA ne comptent pas.
+        let s = FakeSource::broken_link_gops(2, 8, 2);
+        assert_eq!(
+            last_decodable(&s),
+            decodable_by_definition(&s).last().copied()
+        );
+        // Rien de décodable.
+        let none = FakeSource::starting_mid_gop(0, 10, 2, 5);
+        assert_eq!(
+            (first_decodable(&none), last_decodable(&none)),
+            (None, None)
+        );
+        let empty = FakeSource::closed_gops(0, 4, 0);
+        assert_eq!(
+            (first_decodable(&empty), last_decodable(&empty)),
+            (None, None)
+        );
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::index::{IndexError, IndexHandle, IndexOptions, OwnedSink, TsIndex, sp
 use crate::observe::PacketObserver;
 use crate::packet::PacketFormat;
 use crate::scan::OpenError;
-use crate::source::TsAuSource;
+use crate::source::{Health, TsAuSource};
 use crate::tables::StreamKind;
 
 /// Attente entre deux consultations de l'index pendant [`TsFile::wait_first_frame`].
@@ -124,14 +124,16 @@ impl Drop for BaseGuard {
     }
 }
 
-/// Jeton faible gardé par l'index : toute source construite sur cet index (y compris
-/// `TsAuSource::for_video`) prend le jeton tant qu'il vit.
+/// Jeton faible gardé par l'index : toute source construite sur cet index prend le jeton tant
+/// qu'il vit.
 pub(crate) type WeakGuard = Mutex<Weak<BaseGuard>>;
 
 /// Fichier TS en cours d'indexation sur sa base de travail (voir la documentation du module).
 pub struct TsFile {
     index: Arc<TsIndex>,
     io: Arc<BlockCache<FileSource>>,
+    /// État du fichier (modifié, tronqué), partagé par toutes ses sources.
+    health: Arc<Health>,
     direct: Arc<Direct>,
     cancel: Arc<AtomicBool>,
     /// Jeton de la base (voir la documentation du module).
@@ -249,6 +251,7 @@ impl TsFile {
         TsFile {
             index,
             io,
+            health: Arc::default(),
             direct,
             cancel: handle.cancel_flag(),
             guard,
@@ -275,12 +278,14 @@ impl TsFile {
     }
 
     /// Source d'AU du PID vidéo `pid` (lectures de l'indexeur comptées) ; `None` si `pid` n'est
-    /// pas (encore) une vidéo de l'index.
+    /// pas (encore) une vidéo de l'index. Les sources d'un même fichier partagent son cache de
+    /// blocs et l'état constaté du fichier (modifié, tronqué).
     #[must_use]
     pub fn source(&self, pid: u16) -> Option<TsAuSource> {
         TsAuSource::build(
             Arc::clone(&self.index),
             Arc::clone(&self.io),
+            Arc::clone(&self.health),
             pid,
             Some(Arc::clone(&self.direct)),
         )

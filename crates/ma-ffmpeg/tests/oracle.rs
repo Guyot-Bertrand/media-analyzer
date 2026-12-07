@@ -98,7 +98,7 @@ fn rasl_frames(name: &str, pref: ModePref, offset: u32) -> (u32, u32) {
             }
             Err(reason) => {
                 assert_eq!(reason, NotDecodable::LeadingOfFirstRap);
-                let err = nav.frame(e.pres_idx, vp, &never).unwrap_err();
+                let err = nav.frame(e.pres_idx, vp, None, &never).unwrap_err();
                 assert!(is_not_decodable(&err), "{err}");
                 refused += 1;
             }
@@ -136,7 +136,7 @@ fn rasl_of_the_first_cra_are_not_decodable() {
     let cra = src.entry(0).unwrap();
     assert_eq!(cra.rap, RapKind::Cra);
     let mut nav = navigator(src, ModePref::SoftwareOnly);
-    let f = nav.frame(cra.pres_idx, vp, &never).unwrap();
+    let f = nav.frame(cra.pres_idx, vp, None, &never).unwrap();
     let offset = common::code_of(&f, vp).unwrap() - cra.pres_idx;
     for pref in prefs() {
         let (ok, refused) = rasl_frames(name, pref, offset);
@@ -190,13 +190,13 @@ fn cut_file_frames_before_rap_not_decodable() {
     assert!(first_rap > 0);
     for d in 0..first_rap {
         let pres = src.entry(d).unwrap().pres_idx;
-        let err = nav.frame(pres, vp, &never).unwrap_err();
+        let err = nav.frame(pres, vp, None, &never).unwrap_err();
         assert!(is_not_decodable(&err), "AU {d} : {err}");
     }
     // Les images suivantes sont décodables ; le numéro incrusté est celui du fichier d'origine,
     // décalé d'une constante.
     let rap = src.entry(first_rap).unwrap().pres_idx;
-    let f = nav.frame(rap, vp, &never).unwrap();
+    let f = nav.frame(rap, vp, None, &never).unwrap();
     let code = common::code_of(&f, vp).unwrap();
     let offset = code - rap;
     for d in first_rap..src.len() {
@@ -246,7 +246,7 @@ fn check_framemd5(path: &Path, count: u32) {
             .unwrap()
             .unwrap()
             .pts_raw;
-        let frame = match nav.frame(pres, whole(full), &never) {
+        let frame = match nav.frame(pres, whole(full), None, &never) {
             Ok(f) => f,
             // Image de tête non décodable (fichier coupé) : ffmpeg ne la sort pas non plus.
             Err(e) if is_not_decodable(&e) => continue,
@@ -329,7 +329,7 @@ fn check_raw_es(name: &str, derived: &str, codec: ma_decode::Codec, count: u32) 
     asked.extend((mid - 4..mid + 7).rev());
     for d in asked {
         let f = nav
-            .frame(d, vp, &never)
+            .frame(d, vp, None, &never)
             .unwrap_or_else(|e| panic!("{name} : image {d} : {e}"));
         assert_eq!(f.pres_idx, d);
         assert_eq!(

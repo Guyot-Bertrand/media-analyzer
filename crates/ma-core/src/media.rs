@@ -75,6 +75,44 @@ pub enum PtsOrder {
     Decode,
 }
 
+/// Échec de [`AuSource::read_au`], typé pour que l'appelant distingue un fichier changé, une base
+/// supprimée et une autre erreur.
+///
+/// `Display` et `Error` sont écrits à la main : `ma-core` reste sans dépendance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuReadError {
+    /// Le fichier est plus court que lors de l'ouverture : l'AU dépasse la coupure.
+    Truncated { expected_len: u64, actual_len: u64 },
+    /// Le fichier a été modifié ou remplacé depuis l'ouverture (définitif).
+    Modified,
+    /// Base de travail supprimée.
+    Discarded,
+    /// Autre erreur : genre d'entrée-sortie et détail (non traduit, pour le diagnostic).
+    Other {
+        kind: std::io::ErrorKind,
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for AuReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuReadError::Truncated {
+                expected_len,
+                actual_len,
+            } => write!(
+                f,
+                "fichier tronqué : {expected_len} octets attendus, {actual_len} présents"
+            ),
+            AuReadError::Modified => f.write_str("fichier modifié depuis l'ouverture"),
+            AuReadError::Discarded => f.write_str("base supprimée"),
+            AuReadError::Other { kind, detail } => write!(f, "lecture ({kind}) : {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for AuReadError {}
+
 /// Source d'unités d'accès (une AU par image), indexée en ordre de décodage.
 pub trait AuSource: Send + Sync {
     fn codec(&self) -> Codec;
@@ -83,7 +121,11 @@ pub trait AuSource: Send + Sync {
     fn entry(&self, decode_idx: u32) -> Option<FrameEntry>;
     fn decode_idx_of(&self, pres_idx: u32) -> Option<u32>;
     /// Remplace le contenu de `buf` par l'AU demandée.
-    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> std::io::Result<()>;
+    ///
+    /// # Errors
+    /// [`AuReadError`] : fichier tronqué ou modifié, base supprimée, ou autre erreur (dont
+    /// `Other { kind: InvalidInput, .. }` pour une AU hors de l'index).
+    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError>;
 
     fn is_empty(&self) -> bool {
         self.len() == 0

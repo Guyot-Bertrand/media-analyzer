@@ -5959,7 +5959,7 @@ mod tests {
         // Les 4 premiers groupes : P (décodage 1, 4, 7, 10) et leurs B.
         for e in &entries[..13] {
             let frame = nav
-                .frame(e.pres_idx, vp, &|| false)
+                .frame(e.pres_idx, vp, None, &|| false)
                 .unwrap_or_else(|err| panic!("image {} ({:?}) : {err}", e.pres_idx, e.picture));
             assert_eq!(oracle(&frame.image), Some(e.pres_idx), "{:?}", e.picture);
         }
