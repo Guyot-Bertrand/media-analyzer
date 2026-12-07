@@ -53,6 +53,9 @@ const READ_BLOCK: usize = 1 << 20;
 /// Tranche de l'attente de la fin de l'indexation (notifiée) : l'annulation et la base sont
 /// consultées entre deux tranches.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
+/// Tranche de relecture de l'analyse de l'indexation après la fin de passe (sa fin, écrite
+/// avant la fin de passe, attend sa validation par l'écrivain, qui n'est jamais attendu).
+const STATUS_SLICE: Duration = Duration::from_millis(5);
 /// Entrées déjà rattachées gardées pour situer un événement tardif.
 const KEEP_ATTACHED: usize = 8;
 /// Fraction de la taille du fichier entre deux envois d'avancement.
@@ -653,8 +656,9 @@ impl SyntaxAnalysis {
 
     /// Attend au plus `timeout` la fin du dernier contrôle lancé et rend son issue ; sans
     /// contrôle lancé, celle de l'analyse de l'indexation (`WithIndex`), close avec la passe
-    /// d'indexation (attente de la fin de passe, notifiée). `None` : pas finie à temps, ou aucune
-    /// analyse.
+    /// d'indexation : attente de la fin de passe (notifiée), puis relecture de l'analyse en base
+    /// par tranches de [`STATUS_SLICE`] jusqu'à l'échéance (sa fin peut n'être pas encore
+    /// validée : l'écrivain n'est jamais attendu). `None` : pas finie à temps, ou aucune analyse.
     #[must_use]
     pub fn wait(&self, timeout: Duration) -> Option<RunStatus> {
         let job = lock(&self.job).clone();
@@ -664,10 +668,6 @@ impl SyntaxAnalysis {
         let t0 = Instant::now();
         loop {
             let ended = self.target.pass_ended();
-            if ended {
-                // L'analyse de l'indexation est close avant la fin de passe : sa fin est validée.
-                let _ = self.store.flush();
-            }
             let run = self.store.current_run(RunKind::Syntax)?;
             if let Ok(Some(info)) = self.info()
                 && info.run == run
@@ -676,10 +676,14 @@ impl SyntaxAnalysis {
                 return Some(info.status);
             }
             let left = timeout.saturating_sub(t0.elapsed());
-            if ended || left.is_zero() || self.store.is_discarded() {
+            if left.is_zero() || self.store.is_discarded() {
                 return None;
             }
-            let _ = self.target.wait_pass_end(left.min(WAIT_SLICE));
+            if ended {
+                std::thread::sleep(left.min(STATUS_SLICE));
+            } else {
+                let _ = self.target.wait_pass_end(left.min(WAIT_SLICE));
+            }
         }
     }
 }
@@ -710,10 +714,12 @@ fn run_check(target: &Target, store: &Arc<Store>, job: &Job) -> RunStatus {
         reporter.complete(target.len())?;
         Ok(())
     });
-    // Annulé, puis arrêté par la suite de l'annulation (`close` : index annulé, base
-    // supprimée) : `Cancelled`, jamais `Failed`.
+    // Annulé, ou base supprimée (`close`), puis arrêté par une erreur qui en découle (index
+    // annulé, base supprimée sous une lecture) : `Cancelled`, jamais `Failed`.
     let r = match r {
-        Err(Stop::Failed(_)) if job.cancel.load(Ordering::SeqCst) => Err(Stop::Cancelled),
+        Err(Stop::Failed(_)) if job.cancel.load(Ordering::SeqCst) || store.is_discarded() => {
+            Err(Stop::Cancelled)
+        }
         other => other,
     };
     match r {
@@ -742,7 +748,8 @@ fn pass(
         if job.cancel.load(Ordering::SeqCst) {
             Err(Stop::Cancelled)
         } else if store.is_discarded() {
-            Err(StoreError::Discarded.into())
+            // Base supprimée : fermeture, jamais un échec.
+            Err(Stop::Cancelled)
         } else {
             Ok(())
         }
@@ -831,12 +838,13 @@ mod tests {
     }
 
     #[test]
-    fn discarded_store_fails_the_check() {
+    fn discarded_store_cancels_the_check() {
         let (file, sa) = es_check();
         sa.check().unwrap();
         file.store().discard();
-        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Failed));
-        assert!(sa.failure().is_some());
+        // Base supprimée (fermeture) : jamais un échec.
+        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Cancelled));
+        assert!(sa.failure().is_none());
         // Plus de nouveau contrôle.
         assert!(matches!(sa.check(), Err(StoreError::Discarded)));
     }
@@ -911,6 +919,37 @@ mod tests {
         ));
     }
 
+    /// Lecteur qui supprime la base, puis échoue (fermeture sous une lecture en cours).
+    struct DiscardThenFail(Arc<Store>);
+
+    impl ReadAt for DiscardThenFail {
+        fn len(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, IoError> {
+            self.0.discard();
+            Err(IoError::Modified)
+        }
+    }
+
+    /// Base supprimée sous une lecture, sans annulation demandée : `Cancelled`, jamais `Failed`.
+    #[test]
+    fn error_after_discard_ends_cancelled() {
+        let (mut file, _) = es_check();
+        file.join().unwrap();
+        let store = Arc::clone(file.store());
+        let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
+        let job = Arc::new(Job::new(run));
+        let target = Target::Es {
+            index: Arc::clone(file.index()),
+            reader: Arc::new(DiscardThenFail(Arc::clone(&store))),
+        };
+        assert_eq!(run_check(&target, &store, &job), RunStatus::Cancelled);
+        assert!(lock(&job.failure).is_none());
+        assert!(!job.cancel.load(Ordering::SeqCst));
+    }
+
     /// Lecteur qui échoue toujours.
     struct MemFail;
 
@@ -959,6 +998,9 @@ mod tests {
             crate::OpenError::Io(IoError::Os(std::io::Error::other("os"))),
             crate::OpenError::Workspace(StoreError::WriterStopped),
             crate::OpenError::Abandoned,
+            crate::OpenError::AnalysisSettings(ma_tr101290::TrConfigError::ZeroDuration {
+                field: "pat_interval",
+            }),
         ];
         for e in &open {
             let copy = e.reissue();

@@ -857,9 +857,43 @@ fn analyze_refuses_an_invalid_config() {
     ));
 }
 
+/// `prepare` refuse une configuration invalide (`AnalyzeError::Config`), lancement avec
+/// l'indexation comme à la demande : aucune analyse commencée, aucune fenêtre ramenée en silence.
+#[test]
+fn prepare_refuses_an_invalid_config() {
+    for launch in [Launch::WithIndex, Launch::OnDemand] {
+        let mut config = TrConfig::default();
+        config.mean_rate_window = Duration::from_secs(601);
+        let store = temp_store();
+        let r = TransportAnalysis::prepare(
+            Arc::clone(&store),
+            PacketFormat::Ts188,
+            0,
+            1_000,
+            AnalysisOptions {
+                config,
+                tr: launch,
+                bitrate: launch,
+            },
+        );
+        assert!(
+            matches!(
+                r,
+                Err(AnalyzeError::Config(TrConfigError::MeanRateWindowTooLong { max }))
+                    if max == Duration::from_secs(600)
+            ),
+            "{launch:?}"
+        );
+        assert_eq!(store.current_run(RunKind::Tr), None);
+        assert_eq!(store.current_run(RunKind::Bitrate), None);
+    }
+}
+
 /// L'attente de l'index complet ne sonde pas : pendant une indexation ralentie à environ 1 s, le
-/// fil de réanalyse se réveille moins de 20 fois (fin de passe notifiée, tranches de 100 ms
-/// pour consulter l'annulation), contre environ 500 avec l'ancien sondage de 2 ms.
+/// fil de réanalyse se réveille au plus une fois par tranche de 100 ms (fin de passe notifiée,
+/// annulation consultée entre deux tranches), plus une marge : environ 15, contre environ 500
+/// avec l'ancien sondage de 2 ms. La borne suit la durée réelle de l'indexation (machine
+/// chargée).
 #[test]
 fn reanalysis_waits_without_polling() {
     let data = mem("ts_tr");
@@ -879,7 +913,8 @@ fn reanalysis_waits_without_polling() {
     let wakeups = m.ta.index_wakeups();
     eprintln!("indexation {indexed:?}, réveils de l'attente : {wakeups}");
     assert!(indexed >= Duration::from_millis(500), "{indexed:?}");
-    assert!(wakeups < 20, "{wakeups} réveils");
+    let bound = u64::try_from(indexed.as_millis() / 100).unwrap_or(u64::MAX) + 5;
+    assert!(wakeups <= bound, "{wakeups} réveils (borne {bound})");
     for kind in [RunKind::Tr, RunKind::Bitrate] {
         assert_eq!(run_of(&m.ta, kind).status, RunStatus::Complete, "{kind:?}");
     }

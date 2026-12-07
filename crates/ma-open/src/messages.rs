@@ -44,6 +44,12 @@ pub(crate) const OPEN_ABANDONED: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Réglages de l'analyse de transport refusés (durée nulle, fenêtre trop longue).
+pub(crate) const OPEN_ANALYSIS_SETTINGS: MsgDef = MsgDef {
+    id: "open-analysis-settings",
+    params: &[],
+};
+
 /// ES brut : point de reprise (`Recovery`) sans image de reprise avant le plafond de l'attente ;
 /// l'intervalle de reprise est borné à `frames` images (m2 de la Tâche 10).
 pub(crate) const RECOVERY_UNRESOLVED: MsgDef = MsgDef {
@@ -61,6 +67,7 @@ pub const MESSAGES: &[MsgDef] = &[
     OPEN_IO,
     OPEN_WORKSPACE,
     OPEN_ABANDONED,
+    OPEN_ANALYSIS_SETTINGS,
     RECOVERY_UNRESOLVED,
 ];
 

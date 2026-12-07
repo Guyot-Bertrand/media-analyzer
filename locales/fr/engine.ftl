@@ -45,6 +45,7 @@ open-no-video = Aucun flux vidéo dans ce fichier.
 open-io = Le fichier n'a pas pu être lu (erreur de lecture, fichier tronqué ou modifié pendant la lecture).
 open-workspace = La base de travail n'a pas pu être créée dans le dossier de travail.
 open-abandoned = Ouverture abandonnée : le fichier a été fermé.
+open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou la fenêtre du débit moyen dépasse 10 minutes.
 
 # Index d'un flux élémentaire brut (ma-open)
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.

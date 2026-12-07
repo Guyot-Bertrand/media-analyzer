@@ -26,6 +26,7 @@ test(=five_million_messages_page_fast)
 | test(=take_ready_never_waits)
 | test(=reanalysis_waits_without_polling)
 | test(=close_during_analyses_does_not_wait_for_the_writer)
+| test(=syntax_wait_is_bounded_with_a_backlogged_writer)
 """
 test-group = "serial-timing"
 
