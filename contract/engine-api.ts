@@ -6,7 +6,7 @@ export type SessionId = number;
 
 export type JobId = number;
 
-export type ParamValue = { "type": "int", "value": number } | { "type": "u_int", "value": number } | { "type": "pid", "value": number } | { "type": "text", "value": string };
+export type ParamValue = { "type": "int", "value": number } | { "type": "uint", "value": number } | { "type": "pid", "value": number } | { "type": "text", "value": string };
 
 export type MsgRef = { id: string, params: Array<[string, ParamValue]>, };
 

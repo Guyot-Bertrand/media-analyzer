@@ -133,7 +133,7 @@ fn msg_ref_params_round_trip() {
         &msg,
         concat!(
             r#"{"id":"api-unknown-frame","params":[["a",{"type":"int","value":-3}],"#,
-            r#"["b",{"type":"u_int","value":5}],["c",{"type":"pid","value":256}],"#,
+            r#"["b",{"type":"uint","value":5}],["c",{"type":"pid","value":256}],"#,
             r#"["d",{"type":"text","value":"a b"}]]}"#
         ),
     );
