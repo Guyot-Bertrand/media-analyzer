@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    MessageFilter, PageFrom, Store, StoreError, StoreOptions, StoredMessage, TextRenderer,
+    MessageFilter, PageFrom, PidSel, Store, StoreError, StoreOptions, StoredMessage, TextRenderer,
     Workspace,
 };
 
@@ -94,7 +94,7 @@ fn file_len(path: &std::path::Path, suffix: &str) -> u64 {
 fn combined_searches(s: &Store) -> Result<(f64, f64), StoreError> {
     let search_pid = MessageFilter {
         text: Some("msg 07".into()),
-        pids: vec![0x107],
+        pids: vec![PidSel::Pid(0x107)],
         ..MessageFilter::default()
     };
     let t = Instant::now();
@@ -102,7 +102,7 @@ fn combined_searches(s: &Store) -> Result<(f64, f64), StoreError> {
     let search_pid_ms = ms(t);
     let frequent_rare = MessageFilter {
         text: Some("bench".into()),
-        pids: vec![RARE_PID],
+        pids: vec![PidSel::Pid(RARE_PID)],
         ..MessageFilter::default()
     };
     let t = Instant::now();
@@ -172,7 +172,7 @@ fn run(args: &Args) -> Result<String, StoreError> {
     s.messages(&search, PageFrom::Start, PAGE)?;
     let search_ms = ms(t);
     let rare = MessageFilter {
-        pids: vec![RARE_PID],
+        pids: vec![PidSel::Pid(RARE_PID)],
         ..MessageFilter::default()
     };
     let t = Instant::now();

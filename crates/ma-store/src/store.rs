@@ -17,7 +17,7 @@ use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
 use crate::params::{self, ParamSetRow};
 use crate::report::{
-    self, MessageCounts, MessageFilter, MessageGroup, PageFrom, ReportWriter, StoreSink,
+    self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageFrom, ReportWriter, StoreSink,
 };
 use crate::runs::{self, RunId, RunInfo, RunKind, RunStatus};
 use crate::schema;
@@ -866,6 +866,53 @@ impl Store {
         })
     }
 
+    /// `seq` de la ligne `row` (0 = première) sous `f` ; `None` au-delà de la dernière.
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn seq_at_row(&self, f: &MessageFilter, row: u64) -> Result<Option<u64>, StoreError> {
+        let fts = self.fts(f)?;
+        read(&self.query, |c| {
+            report::seq_at_row(c, f, fts.as_deref(), row)
+        })
+    }
+
+    /// Messages rattachés à l'image `decode_idx` du PID `pid` (`None` : ES brut), par `seq`,
+    /// `limit` au plus.
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn messages_of_frame(
+        &self,
+        f: &MessageFilter,
+        pid: Option<u16>,
+        decode_idx: u32,
+        limit: u32,
+    ) -> Result<Vec<StoredMessage>, StoreError> {
+        let fts = self.fts(f)?;
+        read(&self.query, |c| {
+            report::messages_of_frame(c, f, fts.as_deref(), pid, decode_idx, limit)
+        })
+    }
+
+    /// Message de `seq` donné.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn message(&self, seq: u64) -> Result<Option<StoredMessage>, StoreError> {
+        read(&self.query, |c| report::message(c, seq))
+    }
+
+    /// Erreurs et avertissements enregistrés sous `f` (analyses de `f.runs`), par couple
+    /// `(pid, program)` (`None` : sans PID ou sans programme) ; lu dans `message_counts` tenue par
+    /// l'écrivain, sans parcours des messages. La recherche plein texte de `f` est ignorée.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn message_counts_by_node(&self, f: &MessageFilter) -> Result<Vec<NodeCounts>, StoreError> {
+        read(&self.query, |c| report::counts_by_node(c, f))
+    }
+
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
     ///
     /// # Errors
@@ -966,6 +1013,7 @@ impl Drop for Store {
 
 #[cfg(test)]
 mod tests {
+    use ma_core::MessageSink;
     use rusqlite::types::Value;
 
     use super::*;
@@ -1017,6 +1065,7 @@ mod tests {
                 "br_totals",
                 "frames",
                 "message_counts",
+                "message_marks",
                 "messages",
                 "messages_fts",
                 "meta",
@@ -1031,6 +1080,145 @@ mod tests {
                 "units"
             ]
         );
+    }
+
+    const MARKED: ma_core::MsgDef = ma_core::MsgDef {
+        id: "marked",
+        params: &[],
+    };
+
+    fn marked() -> Message {
+        Message::new(&MARKED, Severity::Error, Family::Tr101290, "1.4")
+    }
+
+    /// Marques `(k, seq)` de `run`, lues par la connexion de lecture.
+    fn marks(s: &Store, run: RunId) -> Vec<(u64, u64)> {
+        read(&s.query, |c| {
+            c.prepare("SELECT k, seq FROM message_marks WHERE run = ?1 ORDER BY k")?
+                .query_map([run], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn marks_are_written_every_4096_messages() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w
+            .create_store(StoreOptions {
+                mute_after: None,
+                ..StoreOptions::default()
+            })
+            .unwrap();
+        let mut sink = s.message_sink();
+        for _ in 0..10_000 {
+            sink.push(marked());
+        }
+        sink.flush().unwrap();
+        // `seq` part de 0 : les messages de rang 0, 4 096 et 8 192 sont les 1er, 4 097e et 8 193e.
+        assert_eq!(marks(&s, 0), [(0, 0), (1, 4_096), (2, 8_192)]);
+    }
+
+    #[test]
+    fn marks_count_stored_messages_only() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w
+            .create_store(StoreOptions {
+                mute_after: Some(5_000),
+                ..StoreOptions::default()
+            })
+            .unwrap();
+        let mut sink = s.message_sink();
+        for _ in 0..8_000 {
+            sink.push(marked());
+        }
+        sink.flush().unwrap();
+        assert_eq!(marks(&s, 0), [(0, 0), (1, 4_096)]);
+    }
+
+    #[test]
+    fn marks_follow_a_replaced_run() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w
+            .create_store(StoreOptions {
+                mute_after: None,
+                ..StoreOptions::default()
+            })
+            .unwrap();
+        let tr1 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+        let mut sink = s.message_sink_in(tr1);
+        for _ in 0..5_000 {
+            sink.push(marked());
+        }
+        sink.flush().unwrap();
+        assert_eq!(marks(&s, tr1).len(), 2);
+        let tr2 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+        let mut sink = s.message_sink_in(tr2);
+        for _ in 0..100 {
+            sink.push(marked());
+        }
+        sink.flush().unwrap();
+        assert_eq!(marks(&s, tr1), []);
+        // La nouvelle analyse recompte depuis 0.
+        assert_eq!(marks(&s, tr2).len(), 1);
+    }
+
+    /// L'ancienne analyse encore en base pendant la relance (lignes de `runs` et de
+    /// `message_counts` des deux) : `Current` ne cite que la plus récente de chaque genre.
+    #[test]
+    fn groups_and_counts_follow_current_runs() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w.create_store(StoreOptions::default()).unwrap();
+        s.inspect(|c| {
+            for (run, errors) in [(1, 10), (2, 4)] {
+                c.execute(
+                    "INSERT INTO runs(run, kind, config, status, bytes_done, bytes_total)
+                     VALUES (?1, 0, '', 0, 0, 0)",
+                    [run],
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO message_counts(run, id, pid, program, severity, family,
+                     sub_family, stored, total, first_seq, first_occ)
+                     VALUES (?1, ?2, -1, -1, 0, 4, '1.4', ?3, ?3, NULL, ?1)",
+                    rusqlite::params![run, format!("tr-run-{run}"), errors],
+                )
+                .unwrap();
+            }
+        })
+        .unwrap();
+        let current = MessageFilter::default();
+        assert_eq!(s.message_counts(&current).unwrap().errors, 4);
+        let groups = s.message_groups(&current).unwrap();
+        assert_eq!(
+            groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(),
+            ["tr-run-2"]
+        );
+        let nodes = s.message_counts_by_node(&current).unwrap();
+        assert_eq!(nodes.iter().map(|n| n.errors).sum::<u64>(), 4);
+        let all = MessageFilter {
+            runs: crate::RunScope::All,
+            ..MessageFilter::default()
+        };
+        assert_eq!(s.message_counts(&all).unwrap().errors, 14);
+        assert_eq!(s.message_groups(&all).unwrap().len(), 2);
+    }
+
+    /// La requête des messages d'une image passe par `messages_frame`.
+    #[test]
+    fn messages_of_frame_uses_its_index() {
+        let c = Connection::open_in_memory().unwrap();
+        schema::create(&c).unwrap();
+        let (sql, args) =
+            report::frame_query(&c, &MessageFilter::default(), None, Some(0x100), 12, 10).unwrap();
+        let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = st
+            .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let plan = plan.join(" ; ");
+        assert!(plan.contains("messages_frame"), "{plan}");
     }
 
     /// Minor différé de la Tâche 3 : si l'ouverture échoue, la base vide créée est supprimée.
