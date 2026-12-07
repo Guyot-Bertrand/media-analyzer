@@ -792,6 +792,7 @@ dependencies = [
  "ma-trace",
  "ma-ts",
  "proptest",
+ "thiserror",
 ]
 
 [[package]]

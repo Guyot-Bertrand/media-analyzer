@@ -369,7 +369,8 @@ fn reanalyze(
         None
     };
     let t = Instant::now();
-    ta.analyze(&kinds, TrConfig::default())
+    let runs = ta
+        .analyze(&kinds, TrConfig::default())
         .map_err(|e| format!("réanalyse : {e}"))?;
     loop {
         if ta.wait_idle(Duration::ZERO) {
@@ -394,10 +395,12 @@ fn reanalyze(
     if let Some(p) = &probe {
         out.nav_probe = p.json();
     }
-    for k in kinds {
+    // État des analyses lancées ici (identifiées par `analyze`), jamais d'une autre.
+    for (k, run) in runs {
         let status = ta
             .run(k)
             .map_err(|e| format!("état : {e}"))?
+            .filter(|r| r.run == run)
             .map_or("none".into(), |r| format!("{:?}", r.status));
         out.reanalyses.push(format!("\"{k:?}\": \"{status}\""));
     }

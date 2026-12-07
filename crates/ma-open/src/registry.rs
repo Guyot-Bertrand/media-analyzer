@@ -13,18 +13,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ma_core::{Alignment, AuSource, Codec, Progress};
-use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, Source, read_head};
+use ma_core::{Alignment, AuSource, Codec, FrameEntry, Progress};
+use ma_es::ParamSet;
+use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
 use ma_store::{Store, StoreError, StoreOptions, Workspace};
 use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
-use ma_ts::PacketFormat;
+use ma_ts::{PacketFormat, TsStructure, detect_format};
 
-use crate::check::SyntaxAnalysis;
+use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
     OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND,
     OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
-use crate::readers::{EsReader, TsReader};
+use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
 
 /// Lancement par défaut du contrôle de syntaxe vidéo : à la demande ([`SyntaxAnalysis::check`]).
@@ -37,24 +38,72 @@ use crate::syntax::SyntaxAccess;
 /// appelant qui contourne le registre choisit son niveau explicitement.
 pub const DEFAULT_SYNTAX_LAUNCH: Launch = Launch::OnDemand;
 
-/// Réglages d'ouverture des lecteurs du MVP : analyse de transport (TS) et lancement du contrôle
+/// Enveloppe du lecteur donné aux passes de fond (réanalyse de transport, contrôle de syntaxe) :
+/// reçoit le lecteur direct du fichier, rend celui que les passes liront (barrière de
+/// `ma-engine`, qui fait céder les analyses à la navigation).
+pub type BackgroundReader = Arc<dyn Fn(Arc<dyn ReadAt>) -> Arc<dyn ReadAt> + Send + Sync>;
+
+/// Réglages d'ouverture des lecteurs du MVP : analyse de transport (TS), lancement du contrôle
 /// de syntaxe vidéo (`WithIndex` : indexation en `SyntaxLevel::Full`, messages dans l'analyse
 /// `Syntax` ouverte au lancement ; `OnDemand` : indexation en `IndexOnly`, aucun message de
-/// syntaxe avant [`SyntaxAnalysis::check`]).
-#[derive(Debug, Clone)]
+/// syntaxe avant [`SyntaxAnalysis::check`]) et enveloppe du lecteur des passes de fond (`None` :
+/// lecteur direct ; l'indexation, elle, n'est jamais enveloppée).
+#[derive(Clone)]
 pub struct OpenOptions {
     pub analysis: AnalysisOptions,
     pub syntax: Launch,
+    /// Enveloppe du lecteur donné aux passes de fond (barrière de `ma-engine`).
+    pub background_reader: Option<BackgroundReader>,
+}
+
+impl std::fmt::Debug for OpenOptions {
+    /// `background_reader` montré `Some(..)` ou `None` (une fermeture n'est pas `Debug`).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenOptions")
+            .field("analysis", &self.analysis)
+            .field("syntax", &self.syntax)
+            .field(
+                "background_reader",
+                &wrap_name(self.background_reader.as_ref()),
+            )
+            .finish()
+    }
+}
+
+/// Valeur `Debug` écrite `..` (fermeture d'une enveloppe de lecteur).
+pub(crate) struct Elided;
+
+impl std::fmt::Debug for Elided {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
+/// Forme `Debug` d'une enveloppe de lecteur : `Some(..)` ou `None`.
+pub(crate) fn wrap_name(w: Option<&BackgroundReader>) -> Option<Elided> {
+    w.map(|_| Elided)
 }
 
 impl Default for OpenOptions {
-    /// `AnalysisOptions::default()`, [`DEFAULT_SYNTAX_LAUNCH`].
+    /// `AnalysisOptions::default()`, [`DEFAULT_SYNTAX_LAUNCH`], aucune enveloppe.
     fn default() -> OpenOptions {
         OpenOptions {
             analysis: AnalysisOptions::default(),
             syntax: DEFAULT_SYNTAX_LAUNCH,
+            background_reader: None,
         }
     }
+}
+
+/// Format imposé par l'appelant au lieu de la détection ([`Registry::probe_as`],
+/// [`crate::Opener::start_as`]) ; nommé ainsi pour ne pas se confondre avec
+/// `ma_engine::api::FormatChoice`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ForcedFormat {
+    /// Flux de transport : la tête doit en être un (`ma_ts::detect_format`).
+    Ts,
+    /// Flux élémentaire vidéo brut du codec donné, pris sans détection.
+    RawEs(Codec),
 }
 
 /// Désignation d'une ressource à ouvrir. M8 : URL, segments de playlist.
@@ -200,6 +249,21 @@ pub enum OpenError {
 }
 
 impl OpenError {
+    /// Copie (les erreurs d'E/S et de base ne sont pas `Clone`), règle de
+    /// `CheckError::reissue` : genre et texte gardés.
+    pub(crate) fn reissue(&self) -> OpenError {
+        match self {
+            OpenError::Empty => OpenError::Empty,
+            OpenError::AccessDenied => OpenError::AccessDenied,
+            OpenError::NotFound => OpenError::NotFound,
+            OpenError::Unrecognized => OpenError::Unrecognized,
+            OpenError::NoVideo => OpenError::NoVideo,
+            OpenError::Io(e) => OpenError::Io(copy_io(e)),
+            OpenError::Workspace(e) => OpenError::Workspace(copy_store(e)),
+            OpenError::Abandoned => OpenError::Abandoned,
+        }
+    }
+
     /// Identifiant Fluent du message (présent dans `locales/{fr,en}/engine.ftl`).
     #[must_use]
     pub fn message_id(&self) -> &'static str {
@@ -272,6 +336,31 @@ impl From<StoreError> for AlignError {
     }
 }
 
+/// Informations d'une image (entrée de l'index d'une piste vidéo), indépendantes du format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameInfo {
+    pub entry: FrameEntry,
+    /// Octet du fichier (TS : paquet du début du PES ; ES brut : début de l'entrée).
+    pub offset: u64,
+    /// Numéro du paquet à `offset` (TS) ; `None` sans paquets (ES brut).
+    pub packet: Option<u64>,
+    /// PTS du flux (`pts_raw`, 90 kHz), jamais celui de l'index ; `None` sans horodatage (ES
+    /// brut).
+    pub pts: Option<i64>,
+    /// DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
+    pub dts: Option<i64>,
+    pub pts_estimated: bool,
+    /// Octets d'ES de l'entrée.
+    pub size: u32,
+    /// Des octets de l'entrée ont été perdus (TS).
+    pub damaged: bool,
+    pub params: ParamSet,
+    /// 1, ou 2 pour une paire de champs.
+    pub fields: u8,
+    /// Sous-titres CEA-608/708 présents.
+    pub captions: bool,
+}
+
 /// Média ouvert, quel que soit son format : pistes vidéo, sources d'AU, avancement de
 /// l'indexation, alignement des autres pistes, base de travail.
 pub trait MediaFile: Send + Sync {
@@ -294,9 +383,25 @@ pub trait MediaFile: Send + Sync {
     /// `UnknownVideo`, `NotPublished`, `NotReferenceVideo`, `Store`.
     fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError>;
     fn store(&self) -> &Arc<Store>;
-    /// Annule l'indexation (sans l'attendre), l'analyse de transport s'il y en a une, et
-    /// supprime la base (`Store::discard`). Idempotent ; toute attente suivante rend `Abandoned`.
+    /// Arrête les analyses (contrôle de syntaxe, puis analyse de transport s'il y en a une), puis
+    /// l'indexation, puis supprime la base (`Store::discard`), sans rien attendre (ni l'écrivain
+    /// ni un fil) : une analyse en cours finit `Cancelled`, jamais `Failed` sur l'index annulé ou
+    /// la base supprimée. Idempotent ; toute attente suivante rend `Abandoned`.
     fn close(&self);
+    /// Informations de l'image `decode_idx` de la piste `video` ; `None` si ce n'est pas une
+    /// piste vidéo ou si l'image n'est pas publiée.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`, `BadRowLength`…).
+    fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError>;
+    /// Arrête l'indexation sans fermer : l'index publié reste lisible, la base reste ; l'index ne
+    /// sera jamais complet.
+    fn cancel_index(&self);
+    /// Structure d'un TS et sa génération (elle avance à chaque republication de la structure) ;
+    /// `None` pour un autre format.
+    fn ts_structure(&self) -> Option<(TsStructure, u32 /* génération */)> {
+        None
+    }
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour
     /// un autre format.
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {
@@ -360,8 +465,12 @@ impl Registry {
             Box::new(TsReader {
                 analysis: o.analysis,
                 syntax: o.syntax,
+                background_reader: o.background_reader.clone(),
             }),
-            Box::new(EsReader { syntax: o.syntax }),
+            Box::new(EsReader {
+                syntax: o.syntax,
+                background_reader: o.background_reader,
+            }),
         ]
     }
 
@@ -420,6 +529,42 @@ impl Registry {
     ) -> Result<(Input, usize, FormatKind), OpenError> {
         let input = Input::open(loc, resolver)?;
         let (reader, kind) = self.detect(&input.head).ok_or(OpenError::Unrecognized)?;
+        Ok((input, reader, kind))
+    }
+
+    /// Comme [`Registry::probe`], au format imposé `choice` au lieu de la détection :
+    /// [`ForcedFormat::Ts`] exige un TS dans la tête (`ma_ts::detect_format`, sinon
+    /// `Unrecognized`) ; [`ForcedFormat::RawEs`] rend `FormatKind::RawEs(codec)` sans détection.
+    /// Le lecteur est celui du registre qui porte le nom du format (`"ts"`, `"raw-es"`).
+    ///
+    /// # Errors
+    /// `AccessDenied`, `NotFound`, `Empty`, `Io` ; `Unrecognized` (TS non reconnu, ou aucun
+    /// lecteur du format dans le registre).
+    pub fn probe_as(
+        &self,
+        loc: Location,
+        resolver: Arc<dyn Resolver>,
+        choice: ForcedFormat,
+    ) -> Result<(Input, usize, FormatKind), OpenError> {
+        let input = Input::open(loc, resolver)?;
+        let (name, kind) = match choice {
+            ForcedFormat::Ts => {
+                let (format, start) = detect_format(&input.head).ok_or(OpenError::Unrecognized)?;
+                (
+                    TS_READER,
+                    FormatKind::Ts {
+                        format,
+                        start: start as u64,
+                    },
+                )
+            }
+            ForcedFormat::RawEs(codec) => (RAW_ES_READER, FormatKind::RawEs(codec)),
+        };
+        let reader = self
+            .readers
+            .iter()
+            .position(|r| r.name() == name)
+            .ok_or(OpenError::Unrecognized)?;
         Ok((input, reader, kind))
     }
 

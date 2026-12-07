@@ -1,9 +1,13 @@
 //! Lecteurs du MVP : TS ([`TsReader`], sur `ma_ts::TsFile`) et ES bruts ([`EsReader`], sur
 //! [`EsFile`]), et leurs [`MediaFile`].
 //!
-//! La base reçue par `open` appartient au média : [`MediaFile::close`] annule l'indexation (et
-//! l'analyse de transport d'un TS) sans l'attendre et la supprime ; sinon elle disparaît avec la dernière référence à la base
-//! (`Drop` de `Store`), le média et ses sources lâchés.
+//! La base reçue par `open` appartient au média : [`MediaFile::close`] annule le contrôle de
+//! syntaxe, l'analyse de transport d'un TS, puis l'indexation, sans rien attendre, et la
+//! supprime ; sinon elle disparaît avec la dernière référence à la base (`Drop` de `Store`), le
+//! média et ses sources lâchés.
+//!
+//! Les passes de fond (réanalyse de transport, contrôle de syntaxe) lisent le fichier par le
+//! lecteur direct, enveloppé par `background_reader` s'il est donné (barrière de `ma-engine`).
 //!
 //! Les lecteurs du MVP ne lisent que [`Source::File`] (positions de l'index, cache de blocs) ;
 //! une autre variante de [`Source`] (M8) rend `Unrecognized`. Généraliser `TsFile` et `EsFile` à
@@ -16,18 +20,31 @@ use ma_core::{Alignment, AuSource, Progress, PtsOrder};
 use ma_es::SyntaxLevel;
 use ma_es::detect_es;
 use ma_io::{FileSource, ReadAt, Source};
-use ma_store::Store;
+use ma_store::{Store, StoreError};
 use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
-use ma_ts::{IndexError, TsFile, detect_format};
+use ma_ts::{IndexError, TsFile, TsStructure, detect_format};
 
 use crate::check::SyntaxAnalysis;
 
 use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
 use crate::registry::{
-    AlignError, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, Input, MediaFile, OpenError,
-    VideoTrack,
+    AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, FrameInfo,
+    Input, MediaFile, OpenError, VideoTrack, wrap_name,
 };
 use crate::syntax::SyntaxAccess;
+
+/// Nom du lecteur TS ([`FormatReader::name`]).
+pub(crate) const TS_READER: &str = "ts";
+/// Nom du lecteur des ES bruts ([`FormatReader::name`]).
+pub(crate) const RAW_ES_READER: &str = "raw-es";
+
+/// Lecteur des passes de fond : `direct`, enveloppé par `wrap` s'il est donné.
+fn background(wrap: Option<&BackgroundReader>, direct: Arc<dyn ReadAt>) -> Arc<dyn ReadAt> {
+    match wrap {
+        Some(w) => w(direct),
+        None => direct,
+    }
+}
 
 /// Fichier local d'une entrée ; une autre variante de [`Source`] n'est pas lisible par les
 /// lecteurs du MVP.
@@ -70,12 +87,27 @@ fn index_error(e: IndexError) -> OpenError {
 
 /// Lecteur des flux de transport MPEG-2 (paquets de 188, 192, 204 et 208 octets). L'ouverture
 /// prépare l'analyse de transport selon `analysis` (greffons lancés avec l'indexation ou à la
-/// demande) et le contrôle de syntaxe vidéo selon `syntax` ; `Default` :
-/// `AnalysisOptions::default()`, [`DEFAULT_SYNTAX_LAUNCH`].
-#[derive(Debug, Clone)]
+/// demande) et le contrôle de syntaxe vidéo selon `syntax` ; les passes de fond lisent par
+/// `background_reader` (voir la documentation du module). `Default` :
+/// `AnalysisOptions::default()`, [`DEFAULT_SYNTAX_LAUNCH`], aucune enveloppe.
+#[derive(Clone)]
 pub struct TsReader {
     pub analysis: AnalysisOptions,
     pub syntax: Launch,
+    pub background_reader: Option<BackgroundReader>,
+}
+
+impl std::fmt::Debug for TsReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TsReader")
+            .field("analysis", &self.analysis)
+            .field("syntax", &self.syntax)
+            .field(
+                "background_reader",
+                &wrap_name(self.background_reader.as_ref()),
+            )
+            .finish()
+    }
 }
 
 impl Default for TsReader {
@@ -83,13 +115,14 @@ impl Default for TsReader {
         TsReader {
             analysis: AnalysisOptions::default(),
             syntax: DEFAULT_SYNTAX_LAUNCH,
+            background_reader: None,
         }
     }
 }
 
 impl FormatReader for TsReader {
     fn name(&self) -> &'static str {
-        "ts"
+        TS_READER
     }
 
     fn detect(&self, head: &[u8]) -> Option<FormatKind> {
@@ -126,11 +159,12 @@ impl FormatReader for TsReader {
             observers,
             syntax_level(self.syntax),
         );
-        transport.attach(Arc::clone(file.index()), file.reader());
+        let reader = background(self.background_reader.as_ref(), file.reader());
+        transport.attach(Arc::clone(file.index()), Arc::clone(&reader));
         let syntax = Arc::new(SyntaxAnalysis::ts(
             self.syntax,
             Arc::clone(file.index()),
-            file.reader(),
+            reader,
             Arc::clone(file.index().store()),
         ));
         Ok(Box::new(TsMedia {
@@ -213,15 +247,57 @@ impl MediaFile for TsMedia {
         self.file.index().store()
     }
 
-    /// Annule l'indexation et le contrôle de syntaxe, supprime la base, puis arrête l'analyse
-    /// de transport (ses fils s'arrêtent au bloc suivant ; base supprimée, rien n'est plus
-    /// écrit).
+    /// Arrête le contrôle de syntaxe et l'analyse de transport (leurs fils, arrêtés avant que
+    /// l'index soit annulé et la base supprimée sous eux, finissent `Cancelled`), puis
+    /// l'indexation, puis supprime la base. Rien n'est attendu ni écrit : les arrêts sont ceux
+    /// qui n'attendent pas l'écrivain (`stop`, pas `cancel`, qui valide `Cancelled` en base et
+    /// attendrait un écrivain en retard), la base étant supprimée aussitôt.
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.syntax.stop();
+        self.transport.stop();
         self.file.cancel();
-        self.syntax.cancel();
         self.store().discard();
-        self.transport.cancel();
+    }
+
+    /// Entrée de l'index et détail : `offset` et `packet` désignent le paquet qui porte le début
+    /// du PES de l'image (son numéro est déduit de celui du paquet du 1er octet de l'image, à la
+    /// période des paquets) ; `pts` est le PTS du flux (`AuInfo::pts_raw`).
+    fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
+        let Ok(pid) = u16::try_from(video) else {
+            return Ok(None);
+        };
+        let index = self.file.index();
+        let Some(entry) = index.with_video(pid, |v| v.entry(decode_idx)).flatten() else {
+            return Ok(None);
+        };
+        let Some(au) = index.au(pid, decode_idx)? else {
+            return Ok(None);
+        };
+        let stride = index.format().size() as u64;
+        let behind = au.start.packet_offset.saturating_sub(au.pes_packet) / stride;
+        Ok(Some(FrameInfo {
+            entry,
+            offset: au.pes_packet,
+            packet: Some(au.packet_index.saturating_sub(behind)),
+            pts: Some(au.pts_raw),
+            dts: au.dts,
+            pts_estimated: au.pts_estimated,
+            size: au.size,
+            damaged: au.damaged,
+            params: au.params,
+            fields: au.fields,
+            captions: au.captions,
+        }))
+    }
+
+    fn cancel_index(&self) {
+        self.file.cancel();
+    }
+
+    fn ts_structure(&self) -> Option<(TsStructure, u32)> {
+        let (structure, generation) = self.file.index().structure_marked();
+        Some((structure, u32::try_from(generation).unwrap_or(u32::MAX)))
     }
 
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {
@@ -244,23 +320,38 @@ impl MediaFile for TsMedia {
 /// qui est celle d'un TS n'en est jamais un, même si ce lecteur est essayé avant [`TsReader`] :
 /// la règle de synchronisation TS (`ma_ts::detect_format`, seule du moteur, sur toute la tête)
 /// est appliquée avant `ma_es::detect_es`. Le contrôle de syntaxe vidéo est lancé selon
-/// `syntax` ; `Default` : [`DEFAULT_SYNTAX_LAUNCH`].
-#[derive(Debug, Clone, Copy)]
+/// `syntax`, relu par `background_reader` (voir la documentation du module) ; `Default` :
+/// [`DEFAULT_SYNTAX_LAUNCH`], aucune enveloppe.
+#[derive(Clone)]
 pub struct EsReader {
     pub syntax: Launch,
+    pub background_reader: Option<BackgroundReader>,
+}
+
+impl std::fmt::Debug for EsReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EsReader")
+            .field("syntax", &self.syntax)
+            .field(
+                "background_reader",
+                &wrap_name(self.background_reader.as_ref()),
+            )
+            .finish()
+    }
 }
 
 impl Default for EsReader {
     fn default() -> EsReader {
         EsReader {
             syntax: DEFAULT_SYNTAX_LAUNCH,
+            background_reader: None,
         }
     }
 }
 
 impl FormatReader for EsReader {
     fn name(&self) -> &'static str {
-        "raw-es"
+        RAW_ES_READER
     }
 
     fn detect(&self, head: &[u8]) -> Option<FormatKind> {
@@ -281,7 +372,11 @@ impl FormatReader for EsReader {
         };
         let file = local_file(input.source)?;
         let file = EsFile::start_with_syntax(file, codec, store, syntax_level(self.syntax));
-        Ok(Box::new(EsMedia::new(file, self.syntax)))
+        Ok(Box::new(EsMedia::new(
+            file,
+            self.syntax,
+            self.background_reader.as_ref(),
+        )))
     }
 }
 
@@ -293,11 +388,11 @@ struct EsMedia {
 }
 
 impl EsMedia {
-    fn new(file: EsFile, launch: Launch) -> EsMedia {
+    fn new(file: EsFile, launch: Launch, wrap: Option<&BackgroundReader>) -> EsMedia {
         let syntax = Arc::new(SyntaxAnalysis::es(
             launch,
             Arc::clone(file.index()),
-            Arc::clone(file.io()),
+            background(wrap, file.reader()),
             Arc::clone(file.store()),
         ));
         EsMedia {
@@ -368,11 +463,44 @@ impl MediaFile for EsMedia {
         self.file.store()
     }
 
+    /// Arrête le contrôle de syntaxe, puis l'indexation, puis supprime la base, sans rien
+    /// attendre (voir `TsMedia::close`).
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.syntax.stop();
         self.file.cancel();
-        self.syntax.cancel();
         self.file.store().discard();
+    }
+
+    /// `offset` : début de l'entrée ; ni paquet, ni horodatage (ordre de décodage seul).
+    fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
+        if video != u32::from(ES_TRACK) {
+            return Ok(None);
+        }
+        let index = self.file.index();
+        let Some(entry) = index.entry(decode_idx) else {
+            return Ok(None);
+        };
+        let Some(au) = index.au(decode_idx)? else {
+            return Ok(None);
+        };
+        Ok(Some(FrameInfo {
+            entry,
+            offset: au.start,
+            packet: None,
+            pts: None,
+            dts: None,
+            pts_estimated: false,
+            size: au.size,
+            damaged: false,
+            params: au.params,
+            fields: au.fields,
+            captions: au.captions,
+        }))
+    }
+
+    fn cancel_index(&self) {
+        self.file.cancel();
     }
 
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
@@ -468,6 +596,7 @@ mod tests {
                 ws.create_store(ma_store::StoreOptions::default()).unwrap(),
             ),
             Launch::WithIndex,
+            None,
         );
         assert!(matches!(media.wait_first_frame(), Err(OpenError::NoVideo)));
         assert!(matches!(

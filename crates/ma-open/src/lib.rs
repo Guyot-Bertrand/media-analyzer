@@ -19,8 +19,15 @@
 //!   l'indexation ou à la demande selon [`OpenOptions::syntax`] ([`Registry::mvp_opts`]),
 //!   relancé par [`SyntaxAnalysis::check`], annulé par `close`.
 //! - Ouverture hors du fil appelant ([`Opener`], [`OpenTask`], spec M2b §3.4, PERF.JOB.01) :
-//!   état observable, abandon qui n'attend jamais un `open(2)` bloqué ; fichier courant
-//!   ([`Current`]) dont le changement supprime la base précédente (SET.WORK.01).
+//!   état observable, fichier pris sans attendre ([`OpenTask::take_ready`]), abandon qui
+//!   n'attend jamais un `open(2)` bloqué ; format imposé ([`ForcedFormat`],
+//!   [`Registry::probe_as`], [`Opener::start_as`]). Le fichier courant (SET.WORK.01) est tenu par
+//!   la session de `ma-engine`.
+//! - Fichier ouvert pilotable sans attente : informations d'une image ([`FrameInfo`],
+//!   [`MediaFile::frame_info`]), arrêt de l'indexation sans fermer
+//!   ([`MediaFile::cancel_index`]), structure d'un TS et sa génération
+//!   ([`MediaFile::ts_structure`]), lecteur des passes de fond enveloppé
+//!   ([`OpenOptions::background_reader`]).
 //! - Les erreurs d'indexation sont celles de `ma-ts` ([`IndexError`], réexportée).
 
 mod check;
@@ -39,8 +46,9 @@ pub use ma_ts::IndexError;
 pub use messages::MESSAGES;
 pub use readers::{EsReader, TsReader};
 pub use registry::{
-    AlignError, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, FsResolver, Input, Location,
-    MediaFile, OpenError, OpenOptions, Registry, Resolver, RootKind, VideoTrack,
+    AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, ForcedFormat, FormatKind, FormatReader,
+    FrameInfo, FsResolver, Input, Location, MediaFile, OpenError, OpenOptions, Registry, Resolver,
+    RootKind, VideoTrack,
 };
 pub use syntax::{FrameData, FrameSyntax, MAX_POC_WALK, SeqStats, SyntaxAccess, SyntaxError};
-pub use task::{Current, OpenStatus, OpenTask, Opener};
+pub use task::{OpenStatus, OpenTask, Opener};
