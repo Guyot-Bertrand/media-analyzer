@@ -104,6 +104,24 @@ pub enum Direction {
     Backward,
 }
 
+/// Usage d'une demande : il décide des images converties et de leur mise en cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Image de la vue ou préchargement : fenêtre du sens donné, images converties mises en cache.
+    View(Direction),
+    /// Demande « proche » (vignette) : seule la cible est convertie, et rien n'entre dans le
+    /// cache (les vignettes ont leur propre cache chez l'appelant et ne doivent pas évincer les
+    /// images préchargées de la vue).
+    Near,
+}
+
+/// Images à convertir pendant un décodage : `pts` → image, viewport, et mise en cache.
+struct Wanted {
+    frames: HashMap<i64, u32>,
+    vp: Viewport,
+    cache: bool,
+}
+
 /// Plus grand nombre de RAP essayés par [`Navigator::probe_size`].
 const PROBE_ATTEMPTS: usize = 8;
 
@@ -394,6 +412,11 @@ impl Navigator {
     /// d'affichage de la séquence de l'image si l'appelant la connaît, à défaut contre la taille de
     /// la dernière image décodée ; si aucune n'est connue, il est transmis tel quel (le décodeur le
     /// normalise). L'image rendue porte le viewport demandé et sa taille réelle (`full`).
+    ///
+    /// Hypothèse : un changement de taille n'arrive qu'à un point de reprise (nouvelle séquence),
+    /// donc `full` vaut pour toute la fenêtre décodée depuis le RAP de la cible. Sinon (taille qui
+    /// change dans un GOP), le décodeur rend une erreur pour l'image dont le viewport ne tient
+    /// pas dans sa taille, jamais une autre image.
     /// `cancel` est consulté entre deux AU : s'il renvoie vrai, la demande échoue en
     /// [`FrameError::Preempted`] et le décodage en cours reste réutilisable.
     pub fn frame(
@@ -411,7 +434,7 @@ impl Navigator {
         } else {
             Direction::Forward
         };
-        let frame = self.request(pres_idx, vp, full, dir, cancel)?;
+        let frame = self.request(pres_idx, vp, full, Purpose::View(dir), cancel)?;
         self.last_request = Some(pres_idx);
         Ok(frame)
     }
@@ -425,19 +448,26 @@ impl Navigator {
         dir: Direction,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
-        self.request(pres_idx, vp, None, dir, cancel)
+        self.request(pres_idx, vp, None, Purpose::View(dir), cancel)
     }
 
-    /// Taille d'affichage des images ; si elle est inconnue, décode avec un viewport minimal la
-    /// première image décodable, puis, en cas d'échec (hors préemption et erreur de lecture), les
-    /// RAP suivants, dans la limite de 8 essais.
+    /// Taille d'affichage de la **dernière image décodée** : elle suit les changements de
+    /// séquence, ce n'est pas une constante du fichier (pour la taille d'une image précise, voir
+    /// `full` de [`Self::frame`]). Si aucune image n'a encore été décodée, décode avec un viewport
+    /// minimal la première image décodable, puis, en cas d'échec (hors préemption et erreur de
+    /// lecture), les RAP suivants, dans la limite de 8 essais.
     pub fn probe_size(&mut self, cancel: &dyn Fn() -> bool) -> Result<Size, FrameError> {
         if let Some(size) = self.size {
             return Ok(size);
         }
         let mut last_err = None;
         for pres_idx in self.probe_candidates()? {
-            match self.fetch(pres_idx, PROBE_VIEWPORT, Direction::Forward, cancel) {
+            match self.fetch(
+                pres_idx,
+                PROBE_VIEWPORT,
+                Purpose::View(Direction::Forward),
+                cancel,
+            ) {
                 Ok(_) => {}
                 Err(e @ (FrameError::Preempted | FrameError::Io(_))) => return Err(e),
                 Err(e) => last_err = Some(e),
@@ -528,13 +558,14 @@ impl Navigator {
     }
 
     /// Demande validée (numéro d'image, viewport borné par `full` ou la dernière taille), servie
-    /// par [`Self::fetch`], sans modifier la dernière demande de premier plan.
+    /// par [`Self::fetch`] selon son usage `purpose`, sans modifier la dernière demande de premier
+    /// plan.
     pub(crate) fn request(
         &mut self,
         pres_idx: u32,
         vp: Viewport,
         full: Option<Size>,
-        dir: Direction,
+        purpose: Purpose,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
         let len = self.src.len();
@@ -547,19 +578,24 @@ impl Navigator {
             h: u32::MAX,
         });
         vp.normalized(bound).map_err(FrameError::Viewport)?;
-        self.fetch(pres_idx, vp, dir, cancel)
+        self.fetch(pres_idx, vp, purpose, cancel)
     }
 
     /// `pts` → image des images à convertir : fenêtre autour de la cible, hors images déjà en
-    /// cache (la cible y est toujours). Un `pts` porté par plusieurs images de la fenêtre (index
+    /// cache (la cible y est toujours) ; la cible seule pour une demande proche. Un `pts` porté par plusieurs images de la fenêtre (index
     /// qui viole R20) n'y reste que pour la cible ; les autres images de ce `pts` ne sont pas
     /// converties (une AU de même `pts` effectivement envoyée rend la cible ambiguë : voir
     /// [`Session::sent`]).
-    fn window(&self, target: u32, vp: Viewport, dir: Direction) -> HashMap<i64, u32> {
+    fn window(&self, target: u32, vp: Viewport, purpose: Purpose) -> HashMap<i64, u32> {
         let last = self.src.len().saturating_sub(1);
-        let (lo, hi) = match dir {
-            Direction::Backward => (target.saturating_sub(self.cfg.keep_behind), target),
-            Direction::Forward => (target, target.saturating_add(self.cfg.keep_ahead).min(last)),
+        let (lo, hi) = match purpose {
+            Purpose::Near => (target, target),
+            Purpose::View(Direction::Backward) => {
+                (target.saturating_sub(self.cfg.keep_behind), target)
+            }
+            Purpose::View(Direction::Forward) => {
+                (target, target.saturating_add(self.cfg.keep_ahead).min(last))
+            }
         };
         let mut map = HashMap::new();
         let mut doubled = HashSet::new();
@@ -595,15 +631,15 @@ impl Navigator {
         &mut self,
         pres_idx: u32,
         vp: Viewport,
-        dir: Direction,
+        purpose: Purpose,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
-        match self.fetch_once(pres_idx, vp, dir, cancel) {
+        match self.fetch_once(pres_idx, vp, purpose, cancel) {
             Err(FrameError::Decoder(e)) if self.falls_back_on(&e) => {
                 if !self.fall_back(pres_idx, &e) {
                     return Err(FrameError::Decoder(e));
                 }
-                self.fetch_once(pres_idx, vp, dir, cancel)
+                self.fetch_once(pres_idx, vp, purpose, cancel)
             }
             r => r,
         }
@@ -668,7 +704,7 @@ impl Navigator {
         &mut self,
         pres_idx: u32,
         vp: Viewport,
-        dir: Direction,
+        purpose: Purpose,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
         if let Some(frame) = self.cache.get(&(pres_idx, vp)) {
@@ -681,10 +717,14 @@ impl Navigator {
             .ok_or(FrameError::OutOfRange { pres_idx, len })?;
         let start = start_for(&*self.src, target.decode_idx)
             .map_err(|reason| FrameError::NotDecodable { pres_idx, reason })?;
-        let wanted = self.window(pres_idx, vp, dir);
+        let wanted = Wanted {
+            frames: self.window(pres_idx, vp, purpose),
+            vp,
+            cache: purpose != Purpose::Near,
+        };
         // Un seul nouvel essai, depuis le RAP, et seulement si le premier poursuivait un décodage.
         for restart in [false, true] {
-            match self.attempt(&target, start, vp, &wanted, restart, cancel)? {
+            match self.attempt(&target, start, &wanted, restart, cancel)? {
                 (Outcome::Found(frame), _) => return Ok(frame),
                 (Outcome::Missing { corrupt: Some(e) }, _) => return Err(FrameError::Decoder(e)),
                 (Outcome::Missing { corrupt: None }, true) => {}
@@ -704,8 +744,7 @@ impl Navigator {
         &mut self,
         target: &FrameEntry,
         start: u32,
-        vp: Viewport,
-        wanted: &HashMap<i64, u32>,
+        wanted: &Wanted,
         restart: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(Outcome, bool), FrameError> {
@@ -726,7 +765,7 @@ impl Navigator {
                 (Session::new(start, self.src.pts_order()), false)
             }
         };
-        let r = self.run(&mut session, target, limit, vp, wanted, cancel);
+        let r = self.run(&mut session, target, limit, wanted, cancel);
         if !matches!(r, Err(FrameError::Decoder(_))) {
             self.session = Some(session);
         }
@@ -796,11 +835,11 @@ impl Navigator {
         s: &mut Session,
         target: &FrameEntry,
         mut limit: u32,
-        vp: Viewport,
-        wanted: &HashMap<i64, u32>,
+        wanted: &Wanted,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Outcome, FrameError> {
-        let want = |pts: i64| wanted.contains_key(&pts).then_some(vp);
+        let vp = wanted.vp;
+        let want = |pts: i64| wanted.frames.contains_key(&pts).then_some(vp);
         let len = self.src.len();
         let missing = |s: &Session| Outcome::Missing {
             corrupt: s.corrupt.get(&target.decode_idx).cloned(),
@@ -859,7 +898,9 @@ impl Navigator {
                         full,
                     } => {
                         self.size = Some(full);
-                        if let Some(&pres_idx) = wanted.get(&pts).filter(|_| s.attributable(pts)) {
+                        if let Some(&pres_idx) =
+                            wanted.frames.get(&pts).filter(|_| s.attributable(pts))
+                        {
                             let frame = Arc::new(DecodedFrame {
                                 pres_idx,
                                 viewport: vp,
@@ -868,7 +909,9 @@ impl Navigator {
                                 full,
                                 blocks: None,
                             });
-                            self.cache.insert((pres_idx, vp), Arc::clone(&frame));
+                            if wanted.cache {
+                                self.cache.insert((pres_idx, vp), Arc::clone(&frame));
+                            }
                             if pres_idx == target.pres_idx {
                                 s.output(pts);
                                 return Ok(Outcome::Found(frame));
@@ -1448,6 +1491,28 @@ mod tests {
             .unwrap();
         assert_eq!(f.full, HD);
         assert_eq!(nav.frame_size(), Some(HD));
+    }
+
+    /// Revue de la Tâche 4 : une demande proche ne convertit que sa cible et n'entre pas dans le
+    /// cache (aucune éviction des images de la vue).
+    #[test]
+    fn near_request_converts_only_its_target_and_is_not_cached() {
+        let src = FakeSource::closed_gops(4, 24, 2);
+        let mut nav = nav(&src);
+        get(&mut nav, 40);
+        let converted = nav.stats().decoder.converted;
+        let f = nav
+            .request(30, small(), None, Purpose::Near, &never)
+            .unwrap();
+        assert_eq!(oracle(&f.image), Some(30));
+        assert_eq!(nav.stats().decoder.converted, converted + 1);
+        assert!(!nav.is_cached(30, &small()));
+        assert!(nav.is_cached(40, &small()), "image de la vue évincée");
+        // Servie depuis le cache si elle y est déjà (image de la vue).
+        let hits = nav.stats().cache_hits;
+        nav.request(40, small(), None, Purpose::Near, &never)
+            .unwrap();
+        assert_eq!(nav.stats().cache_hits, hits + 1);
     }
 
     /// Dette hors jalons : les événements non lus sont bornés ; les `CorruptAu` les plus anciens
