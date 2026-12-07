@@ -458,12 +458,14 @@ fn slot(kind: RunKind) -> usize {
 
 impl TransportAnalysis {
     /// Analyse de transport d'un fichier de format `format` dont la 1re synchro est à `start`
-    /// et la taille `bytes_total`. Commence l'analyse de chaque greffon [`Launch::WithIndex`]
-    /// (`begin_run`) et rend ses observateurs, à brancher sur la passe d'indexation ; puis
-    /// [`TransportAnalysis::attach`].
+    /// et la taille `bytes_total`. Valide les réglages ([`TrConfig::validate`], aussi pour un
+    /// lancement à la demande : ils deviennent la configuration courante), puis commence
+    /// l'analyse de chaque greffon [`Launch::WithIndex`] (`begin_run`) et rend ses observateurs,
+    /// à brancher sur la passe d'indexation ; puis [`TransportAnalysis::attach`].
     ///
     /// # Errors
-    /// Celles de `begin_run` (`Discarded`, `WriterStopped`, `WriterFailed`).
+    /// `Config` (réglages refusés : aucune analyse commencée) ; `Store` : celles de `begin_run`
+    /// (`Discarded`, `WriterStopped`, `WriterFailed`).
     #[allow(clippy::type_complexity)] // signature de la fiche
     pub fn prepare(
         store: Arc<Store>,
@@ -471,12 +473,13 @@ impl TransportAnalysis {
         start: u64,
         bytes_total: u64,
         opts: AnalysisOptions,
-    ) -> Result<(Arc<TransportAnalysis>, Vec<Box<dyn PacketObserver>>), StoreError> {
+    ) -> Result<(Arc<TransportAnalysis>, Vec<Box<dyn PacketObserver>>), AnalyzeError> {
         let AnalysisOptions {
             config,
             tr,
             bitrate,
         } = opts;
+        config.validate().map_err(AnalyzeError::Config)?;
         let shared = Arc::new(Shared {
             store,
             attached: Mutex::new(None),

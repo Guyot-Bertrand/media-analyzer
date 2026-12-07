@@ -45,6 +45,7 @@ open-no-video = No video stream in this file.
 open-io = The file could not be read (read error, file truncated or modified while reading).
 open-workspace = The work database could not be created in the work directory.
 open-abandoned = Opening abandoned: the file was closed.
+open-analysis-settings = Analysis settings refused: a duration is zero or the mean bitrate window exceeds 10 minutes.
 
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.

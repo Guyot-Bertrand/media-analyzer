@@ -569,13 +569,16 @@ fn opened_ts_exposes_transport_and_syntax() {
     f.close();
 }
 
-/// Fermeture pendant un contrôle de syntaxe : le contrôle est annulé avant l'indexation et la
-/// base ; il finit `Cancelled`, jamais `Failed` (index annulé ou base supprimée sous lui).
+/// Fermeture pendant un contrôle de syntaxe : il finit `Cancelled`, jamais `Failed` (index
+/// annulé ou base supprimée sous lui). Test de fumée : il ne fige pas l'ordre de `close` (les
+/// fenêtres de course sont trop étroites pour qu'un mauvais ordre échoue à coup sûr) ; le
+/// mappage est vérifié de façon déterministe par `check::tests::error_after_cancel_ends_cancelled`
+/// et `error_after_discard_ends_cancelled`.
 #[test]
 fn close_never_leaves_a_syntax_check_failed() {
     let ws = workspace();
     let reg = Registry::mvp();
-    for i in 0..200u32 {
+    for i in 0..20u32 {
         let name = if i % 2 == 0 { "ts_ref" } else { "es_h264" };
         let f = reg
             .open(loc(name), fs(), &ws, StoreOptions::default())
@@ -846,6 +849,63 @@ fn opener_usable_after_failed_open() {
     let task = op.start(loc("ts_ref"));
     let f = take(&task).unwrap();
     assert!(task.error().is_none());
+    f.close();
+}
+
+/// Réglages d'analyse refusés à l'ouverture d'un TS : erreur identifiée
+/// (`open-analysis-settings`), base supprimée.
+#[test]
+fn invalid_analysis_settings_fail_the_open() {
+    let ws = workspace();
+    let mut config = TrConfig::default();
+    config.pat_interval = Duration::ZERO;
+    let reg = Registry::mvp_with(AnalysisOptions {
+        config,
+        tr: Launch::WithIndex,
+        bitrate: Launch::OnDemand,
+    });
+    let task = Opener::new(
+        Arc::new(reg),
+        Arc::clone(&ws),
+        fs(),
+        StoreOptions::default(),
+    )
+    .start(loc("ts_ref"));
+    let e = take(&task).err().unwrap();
+    assert!(matches!(e, OpenError::AnalysisSettings(_)), "{e:?}");
+    assert_eq!(e.message_id(), "open-analysis-settings");
+    assert_eq!(bases(&ws), 0);
+}
+
+/// `SyntaxAnalysis::wait` sans contrôle lancé (analyse de l'indexation, `WithIndex`) n'attend
+/// jamais l'écrivain : écrivain en retard, `wait(0)` rend la main aussitôt et `wait(t)` au plus
+/// vers `t`.
+#[test]
+fn syntax_wait_is_bounded_with_a_backlogged_writer() {
+    let ws = workspace();
+    let opts = StoreOptions {
+        commit_delay: Duration::from_secs(5),
+        ..StoreOptions::default()
+    };
+    let reg = Registry::mvp_opts(OpenOptions {
+        syntax: Launch::WithIndex,
+        ..OpenOptions::default()
+    });
+    let f = reg.open(loc("ts_tracks"), fs(), &ws, opts).unwrap();
+    f.wait_first_frame().unwrap();
+    eventually("indexation finie", || f.progress().complete);
+    let sa = f.syntax_analysis().unwrap();
+    let t0 = Instant::now();
+    let _ = sa.wait(Duration::ZERO);
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(100), "wait(0) : {took:?}");
+    let t0 = Instant::now();
+    let _ = sa.wait(Duration::from_millis(200));
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(500), "wait(200 ms) : {took:?}");
+    // Une fois la fin validée, `Complete`.
+    f.store().flush().unwrap();
+    assert_eq!(sa.wait(Duration::ZERO), Some(RunStatus::Complete));
     f.close();
 }
 

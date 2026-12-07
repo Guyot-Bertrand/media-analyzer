@@ -17,13 +17,13 @@ use ma_core::{Alignment, AuSource, Codec, FrameEntry, Progress};
 use ma_es::ParamSet;
 use ma_io::{FileSource, HeadError, IoError, PROBE_BYTES, ReadAt, Source, read_head};
 use ma_store::{Store, StoreError, StoreOptions, Workspace};
-use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
+use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfigError, TransportAnalysis};
 use ma_ts::{PacketFormat, TsStructure, detect_format};
 
 use crate::check::{SyntaxAnalysis, copy_io, copy_store};
 use crate::messages::{
-    OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO, OPEN_NOT_FOUND,
-    OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
+    OPEN_ABANDONED, OPEN_ACCESS_DENIED, OPEN_ANALYSIS_SETTINGS, OPEN_EMPTY, OPEN_IO, OPEN_NO_VIDEO,
+    OPEN_NOT_FOUND, OPEN_UNRECOGNIZED, OPEN_WORKSPACE,
 };
 use crate::readers::{EsReader, RAW_ES_READER, TS_READER, TsReader};
 use crate::syntax::SyntaxAccess;
@@ -246,6 +246,9 @@ pub enum OpenError {
     /// Média fermé ([`MediaFile::close`]) ou base supprimée pendant l'ouverture.
     #[error("ouverture abandonnée")]
     Abandoned,
+    /// Réglages de l'analyse de transport refusés (`TrConfig::validate`).
+    #[error("réglages d'analyse : {0}")]
+    AnalysisSettings(TrConfigError),
 }
 
 impl OpenError {
@@ -261,6 +264,7 @@ impl OpenError {
             OpenError::Io(e) => OpenError::Io(copy_io(e)),
             OpenError::Workspace(e) => OpenError::Workspace(copy_store(e)),
             OpenError::Abandoned => OpenError::Abandoned,
+            OpenError::AnalysisSettings(e) => OpenError::AnalysisSettings(*e),
         }
     }
 
@@ -276,6 +280,7 @@ impl OpenError {
             OpenError::Io(_) => OPEN_IO.id,
             OpenError::Workspace(_) => OPEN_WORKSPACE.id,
             OpenError::Abandoned => OPEN_ABANDONED.id,
+            OpenError::AnalysisSettings(_) => OPEN_ANALYSIS_SETTINGS.id,
         }
     }
 }
@@ -287,6 +292,16 @@ impl From<HeadError> for OpenError {
             HeadError::AccessDenied => OpenError::AccessDenied,
             HeadError::NotFound => OpenError::NotFound,
             HeadError::Io(e) => OpenError::Io(e),
+        }
+    }
+}
+
+impl From<AnalyzeError> for OpenError {
+    /// Réglages refusés ⇒ `AnalysisSettings` ; base ⇒ comme `From<StoreError>`.
+    fn from(e: AnalyzeError) -> OpenError {
+        match e {
+            AnalyzeError::Config(e) => OpenError::AnalysisSettings(e),
+            AnalyzeError::Store(e) => e.into(),
         }
     }
 }
