@@ -216,6 +216,8 @@ struct Pending {
 struct Batch {
     entries: Vec<FrameEntry>,
     rows: Vec<u8>,
+    /// Octets des entrées du lot.
+    es_bytes: u64,
 }
 
 /// Construit les entrées en ordre de décodage (voir la documentation du module).
@@ -411,6 +413,7 @@ impl EsBuilder {
         let mut batch = Batch {
             entries: Vec::with_capacity(k),
             rows: Vec::with_capacity(k * ES_RECORD_BYTES),
+            es_bytes: 0,
         };
         for (d, p) in (self.base..).zip(self.pending.drain(..k)) {
             let span = p.recovery.and_then(|rc| rc.span).unwrap_or(0);
@@ -422,6 +425,7 @@ impl EsBuilder {
                 rap: rap_kind(p.rap, span),
                 leading: p.leading,
             });
+            batch.es_bytes += u64::from(p.info.size);
             p.info.to_bytes(&mut batch.rows);
         }
         self.base = self
@@ -446,6 +450,8 @@ impl EsBuilder {
 struct Shared {
     frames: FrameIndex,
     progress: Progress,
+    /// Octets des entrées publiées.
+    es_bytes: u64,
 }
 
 /// Index d'un ES brut, lisible pendant son indexation (verrou lecteurs/écrivain tenu brièvement
@@ -472,6 +478,7 @@ impl EsIndex {
                     bytes_total,
                     complete: false,
                 },
+                es_bytes: 0,
             }),
             ended: AtomicBool::new(false),
         }
@@ -518,6 +525,19 @@ impl EsIndex {
     #[must_use]
     pub fn entry(&self, decode_idx: u32) -> Option<FrameEntry> {
         self.read().frames.entry(decode_idx)
+    }
+
+    /// Octets d'ES des entrées publiées (somme de [`EsAuInfo::size`] sur `[0, published())`),
+    /// tenus à chaque publication.
+    #[must_use]
+    pub fn es_bytes(&self) -> u64 {
+        self.read().es_bytes
+    }
+
+    /// [`EsIndex::published`] et [`EsIndex::es_bytes`] lus sous le même verrou.
+    pub(crate) fn published_bytes(&self) -> (u32, u64) {
+        let sh = self.read();
+        (sh.frames.published(), sh.es_bytes)
     }
 
     #[must_use]
@@ -583,6 +603,7 @@ impl EsIndex {
             let out = if let Some(b) = batch {
                 sh.frames
                     .push(&b.entries, &b.entries_by_pres(), &b.rows, committed)?;
+                sh.es_bytes += b.es_bytes;
                 Some((first, b.rows))
             } else {
                 sh.frames.release_committed(committed);

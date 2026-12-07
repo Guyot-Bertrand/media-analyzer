@@ -501,6 +501,8 @@ pub struct VideoIndex {
     codec: Codec,
     frames: FrameIndex,
     segments: Vec<Segment>,
+    /// Octets d'ES des entrées publiées.
+    es_bytes: u64,
 }
 
 impl VideoIndex {
@@ -510,6 +512,7 @@ impl VideoIndex {
             codec,
             frames: FrameIndex::new(pid, RECORD_BYTES),
             segments: Vec::new(),
+            es_bytes: 0,
         }
     }
 
@@ -532,6 +535,14 @@ impl VideoIndex {
     #[must_use]
     pub fn entry(&self, decode_idx: u32) -> Option<FrameEntry> {
         self.frames.entry(decode_idx)
+    }
+
+    /// Octets d'ES des entrées publiées (somme de [`AuInfo::size`] sur `[0, published())`),
+    /// tenus à chaque publication : lu avec [`VideoIndex::published`] sous le même verrou
+    /// ([`TsIndex::with_video`]), le débit moyen se calcule sans lire une entrée.
+    #[must_use]
+    pub fn es_bytes(&self) -> u64 {
+        self.es_bytes
     }
 
     #[must_use]
@@ -3071,6 +3082,7 @@ impl<'o> Indexer<'o> {
             };
             let first = v.published();
             v.frames.push(&b.entries(first), &b.by_pres, &rows, done)?;
+            v.es_bytes += b.records.iter().map(|r| u64::from(r.size)).sum::<u64>();
             v.extend_segments(&b.segments);
             outgoing.push((v.pid, first, rows));
             sh.generations.frames += 1;
@@ -3982,6 +3994,9 @@ mod tests {
             assert_eq!(buf, want);
             assert_eq!(a.size as usize, want.len());
         }
+        // Total tenu par l'index : la somme des tailles des entrées publiées.
+        let total: u64 = e.iter().map(|(_, a)| u64::from(a.size)).sum();
+        assert_eq!(idx.with_video(PID, VideoIndex::es_bytes), Some(total));
     }
 
     #[test]

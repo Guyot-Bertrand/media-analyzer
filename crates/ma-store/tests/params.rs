@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use ma_core::ParamKind;
-use ma_store::{ParamSetRow, Store, StoreOptions, Workspace};
+use ma_store::{ParamSetRow, ReadLane, Store, StoreOptions, Workspace};
 
 fn store() -> (Arc<Workspace>, Arc<Store>) {
     let w = Arc::new(Workspace::temporary().unwrap());
@@ -148,4 +148,28 @@ fn param_sets_after_discard_is_an_error() {
     s.discard();
     assert!(s.put_param_sets(history(1)).is_err());
     assert!(s.param_sets_at(1, 0).is_err());
+}
+
+#[test]
+fn param_sets_for_splits_before_and_own() {
+    let (_w, s) = store();
+    let t = 0x101;
+    s.put_param_sets(vec![
+        row(t, 0, ParamKind::Sps, 0, None, 0),
+        row(t, 1, ParamKind::Pps, 0, Some(0), 0),
+        row(t, 2, ParamKind::Sps, 0, None, 10),
+        row(t, 3, ParamKind::Pps, 0, Some(2), 10),
+    ])
+    .unwrap();
+    s.flush().unwrap();
+    let reads = s.lane_reads(ReadLane::Query);
+    let f = s.param_sets_for(ReadLane::Query, t, 10).unwrap();
+    assert_eq!(serials(&f.before), [0, 1], "jeux de l'image 0");
+    assert_eq!(serials(&f.own), [2, 3], "lignes de l'image 10");
+    assert_eq!(s.lane_reads(ReadLane::Query), reads + 1, "une lecture");
+    let f = s.param_sets_for(ReadLane::Query, t, 0).unwrap();
+    assert!(f.before.is_empty());
+    assert_eq!(serials(&f.own), [0, 1]);
+    let f = s.param_sets_for(ReadLane::Nav, t, 5).unwrap();
+    assert_eq!((serials(&f.before), serials(&f.own)), (vec![0, 1], vec![]));
 }
