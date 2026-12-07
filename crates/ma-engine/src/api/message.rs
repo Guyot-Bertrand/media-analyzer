@@ -11,6 +11,7 @@ use ts_rs::TS;
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ParamValue {
     Int(#[ts(type = "number")] i64),
+    #[serde(rename = "uint")]
     UInt(#[ts(type = "number")] u64),
     Pid(u16),
     Text(String),
