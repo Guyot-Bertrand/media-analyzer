@@ -1,5 +1,6 @@
 //! Messages de `ma-open` (identifiants Fluent, jamais de phrase) : erreurs d'ouverture
-//! ([`crate::OpenError::message_id`], STRUCT.OPEN.04) et index des ES bruts.
+//! ([`crate::OpenError::message_id`], STRUCT.OPEN.04) et index des ES bruts. `syn-events-lost`,
+//! émis aussi pour un ES brut, est déclaré par le découpeur (`ma_es::MESSAGES`).
 
 use ma_core::MsgDef;
 

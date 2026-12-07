@@ -152,9 +152,8 @@ impl TsFile {
     /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
     /// [`TsFile::abandon`].
     ///
-    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` : défaut de bas niveau, distinct de celui du
-    /// registre de `ma-open` (`IndexOnly`, contrôle à la demande ; voir `SyntaxLevel`). Le niveau
-    /// se choisit par [`TsFile::start_with_syntax`].
+    /// Syntaxe vidéo au niveau par défaut, `SyntaxLevel::IndexOnly` (aucune analyse `Syntax`),
+    /// comme le registre de `ma-open`. Le niveau se choisit par [`TsFile::start_with_syntax`].
     #[must_use]
     pub fn start(file: FileSource, format: PacketFormat, start: u64, store: Arc<Store>) -> TsFile {
         Self::start_observed(file, format, start, store, Vec::new())
@@ -162,7 +161,7 @@ impl TsFile {
 
     /// Comme [`TsFile::start`], avec des observateurs branchés dans la passe d'indexation (voir
     /// [`crate::PacketObserver`]) : une seule lecture du fichier pour l'index et les analyses.
-    /// Syntaxe vidéo en niveau `SyntaxLevel::Full`.
+    /// Syntaxe vidéo au niveau par défaut, `SyntaxLevel::IndexOnly`.
     #[must_use]
     pub fn start_observed(
         file: FileSource,
@@ -171,7 +170,14 @@ impl TsFile {
         store: Arc<Store>,
         observers: Vec<Box<dyn PacketObserver>>,
     ) -> TsFile {
-        Self::start_with_syntax(file, format, start, store, observers, SyntaxLevel::Full)
+        Self::start_with_syntax(
+            file,
+            format,
+            start,
+            store,
+            observers,
+            SyntaxLevel::default(),
+        )
     }
 
     /// Comme [`TsFile::start_observed`], au niveau de syntaxe `syntax`. En `SyntaxLevel::Full`,
@@ -205,7 +211,7 @@ impl TsFile {
             store,
             true,
             Vec::new(),
-            SyntaxLevel::Full,
+            SyntaxLevel::default(),
         )
     }
 

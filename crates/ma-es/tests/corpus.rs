@@ -10,9 +10,22 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use ma_core::{Codec, ParamKind, PictureType};
-use ma_es::{AuBoundary, EsEvent, Field, NalLeading, ParamSet, ParamSetEvent, RapClass, framer};
+use ma_es::{
+    AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, ParamSetEvent,
+    RapClass, SyntaxLevel, framer_with,
+};
 use ma_testkit::{corpus_file, ffmpeg_es, ffprobe_packets, manifest};
 use proptest::prelude::*;
+
+/// Découpeur en `SyntaxLevel::Full` (le défaut est `IndexOnly`).
+fn full_framer(codec: Codec) -> Box<dyn AuFramer> {
+    framer_with(
+        codec,
+        FramerOptions {
+            syntax: SyntaxLevel::Full,
+        },
+    )
+}
 
 fn codec_of(name: &str) -> Codec {
     match manifest(name).codec.as_str() {
@@ -36,7 +49,7 @@ fn es_of(name: &'static str) -> &'static [u8] {
 
 /// Découpe `es` en morceaux de `chunk` octets.
 fn frame(codec: Codec, es: &[u8], chunk: usize) -> Vec<AuBoundary> {
-    let mut f = framer(codec);
+    let mut f = full_framer(codec);
     let mut out = Vec::new();
     for c in es.chunks(chunk) {
         f.push(c, &mut out);
@@ -269,7 +282,7 @@ fn head(name: &'static str) -> &'static [u8] {
 }
 
 fn chunked(codec: Codec, es: &[u8], sizes: &[usize]) -> Vec<AuBoundary> {
-    let mut f = framer(codec);
+    let mut f = full_framer(codec);
     let mut out = Vec::new();
     let mut pos = 0;
     for &n in sizes.iter().cycle() {
@@ -324,7 +337,7 @@ fn closed_gop_file_has_no_captions() {
 /// Découpage et événements d'un fichier d'ES brut du corpus, poussé par blocs de 64 Kio.
 fn raw_events(name: &str) -> (Vec<u8>, Vec<AuBoundary>, Vec<EsEvent>) {
     let es = std::fs::read(corpus_file(name)).unwrap();
-    let mut f = framer(codec_of(name));
+    let mut f = full_framer(codec_of(name));
     let mut out = Vec::new();
     let mut ev = Vec::new();
     for c in es.chunks(1 << 16) {

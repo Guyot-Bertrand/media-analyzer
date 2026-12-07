@@ -76,7 +76,15 @@ fn open(name: &str, opts: AnalysisOptions) -> Opened {
     let store = temp_store();
     let (ta, observers) =
         TransportAnalysis::prepare(Arc::clone(&store), format, start, len, opts).unwrap();
-    let mut file = TsFile::start_observed(file, format, start, Arc::clone(&store), observers);
+    // Syntaxe en `Full` : l'analyse `Syntax` est ouverte par l'indexeur.
+    let mut file = TsFile::start_with_syntax(
+        file,
+        format,
+        start,
+        Arc::clone(&store),
+        observers,
+        ma_ts::SyntaxLevel::Full,
+    );
     ta.attach(Arc::clone(file.index()), file.reader());
     file.join().unwrap();
     assert!(ta.wait_idle(IDLE), "analyses d'ouverture non terminées");
@@ -602,7 +610,7 @@ fn index_queries_stay_under_100ms_during_reanalysis() {
     let (pid, _) = index.videos()[0];
     let frames = index.with_video(pid, ma_ts::VideoIndex::published).unwrap();
     assert!(frames > 0);
-    let program = index.first_program().unwrap();
+    let program = index.structure().programs[0].number;
     let len = index.progress().bytes_total;
     let mut worst = Duration::ZERO;
     let mut i = 0u32;

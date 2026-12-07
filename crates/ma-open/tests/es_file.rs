@@ -28,8 +28,14 @@ fn store() -> Arc<Store> {
         .unwrap()
 }
 
+/// Indexation en `SyntaxLevel::Full` (analyse `Syntax` ouverte, fautes rendues).
 fn start(path: &Path, codec: Codec, store: Arc<Store>) -> EsFile {
-    EsFile::start(FileSource::open(path).unwrap(), codec, store)
+    EsFile::start_with_syntax(
+        FileSource::open(path).unwrap(),
+        codec,
+        store,
+        ma_es::SyntaxLevel::Full,
+    )
 }
 
 fn indexed(name: &str, codec: Codec) -> EsFile {

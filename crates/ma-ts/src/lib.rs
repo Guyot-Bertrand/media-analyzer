@@ -9,6 +9,7 @@
 //! seule ([`observe`]), image courante d'une position ([`TsIndex::frame_at`]).
 
 mod align;
+mod bad_sync;
 mod clock;
 mod es_read;
 mod file;
@@ -32,8 +33,8 @@ pub use clock::ArrivalClock;
 pub use es_read::{EsMap, read_entry, read_es};
 pub use file::TsFile;
 pub use index::{
-    AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, PcrSample,
-    RECORD_BYTES, Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
+    AuInfo, IndexError, IndexGenerations, IndexHandle, IndexMarks, IndexOptions, RECORD_BYTES,
+    Segment, TsIndex, VideoIndex, index, spawn_index, spawn_index_observed,
 };
 /// Avancement de l'indexation (déplacé dans `ma-core`, réexporté ici).
 pub use ma_core::Progress;

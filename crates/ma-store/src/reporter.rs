@@ -70,12 +70,6 @@ impl RunReporter {
         self.phase == Phase::Live
     }
 
-    /// Vrai si une autre analyse du genre a remplacé celle-ci (constaté par [`Self::check`]).
-    #[must_use]
-    pub fn is_detached(&self) -> bool {
-        self.phase == Phase::Detached
-    }
-
     /// Octets parcourus (sans effet une fois détaché ou clos).
     ///
     /// # Errors

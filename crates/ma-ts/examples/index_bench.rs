@@ -42,6 +42,9 @@ use ma_store::{
 };
 use ma_ts::{SyntaxLevel, TsFile, TsIndex, VideoIndex, probe};
 
+/// Fenêtre d'offsets des relectures de PCR en base (mémoire bornée quelle que soit la durée).
+const PCR_WINDOW: u64 = 64 << 20;
+
 struct Args {
     file: PathBuf,
     work_dir: Option<PathBuf>,
@@ -250,9 +253,18 @@ fn run(args: &Args) -> Result<String, String> {
         .collect();
     pcr_pids.sort_unstable();
     pcr_pids.dedup();
+    // PCR relus en base par fenêtres d'offsets.
     let mut pcrs = 0;
     for pid in pcr_pids {
-        pcrs += index.pcrs(pid).map_err(|e| format!("PCR : {e}"))?.len();
+        let mut from = 0;
+        while from < index.progress().bytes_total {
+            let to = from + PCR_WINDOW;
+            pcrs += store
+                .pcrs(pid, from, to - 1)
+                .map_err(|e| format!("PCR : {e}"))?
+                .len();
+            from = to;
+        }
     }
     let c = store
         .message_counts(&MessageFilter::default())
