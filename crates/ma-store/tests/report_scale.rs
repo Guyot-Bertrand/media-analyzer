@@ -14,6 +14,8 @@ const IDS: usize = 50;
 const PIDS: u64 = 20;
 /// Budget de la page du milieu (profil dev), médiane de [`MIDDLE_CALLS`] appels.
 const MIDDLE_BUDGET: Duration = Duration::from_millis(20);
+/// Budget de la page du milieu à trois analyses (test à trois analyses seulement).
+const THREE_RUNS_BUDGET: Duration = Duration::from_millis(50);
 const MIDDLE_CALLS: usize = 5;
 
 /// Rendu minimal : la recherche est remplie comme en production, sans coût de mise en forme.
@@ -185,5 +187,6 @@ fn five_million_messages_middle_page_over_three_runs() {
     assert_eq!(before.len(), 1);
     assert_eq!(s.seq_at_row(&f, 2_499_999).unwrap(), Some(before[0].seq));
     assert_eq!(s.seq_at_row(&f, MESSAGES).unwrap(), None);
-    assert!(median < MIDDLE_BUDGET, "médiane {median:?} sur {ts:?}");
+    // L'interface demande < 100 ms ; la marge couvre une machine chargée.
+    assert!(median < THREE_RUNS_BUDGET, "médiane {median:?} sur {ts:?}");
 }

@@ -21,6 +21,7 @@ use std::thread::JoinHandle;
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
 use crate::decoder::EventQueue;
+use crate::navigator::Purpose;
 use crate::{
     DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, DecodedFrame, Direction, FrameError,
     NavStats, Navigator, Size, Viewport,
@@ -207,6 +208,12 @@ impl Plan {
         self.next[i] = self.next[i].checked_add(1).unwrap_or(0);
     }
 
+    /// Reprend le plan depuis la distance 1 dans les deux sens : les images déjà en cache sont
+    /// sautées sans décodage, les autres (évincées entre-temps, ou abandonnées) sont refaites.
+    fn rearm(&mut self) {
+        self.next = [1, 1];
+    }
+
     /// Abandonne le sens `dir`.
     fn abandon(&mut self, dir: Direction) {
         let i = self.index(dir);
@@ -269,6 +276,7 @@ impl FrameService {
             shared: Arc::clone(&shared),
             queue: VecDeque::new(),
             near: VecDeque::new(),
+            near_served: false,
             plan: None,
             last: None,
         };
@@ -352,7 +360,9 @@ impl FrameService {
         self.shared.outstanding.load(SeqCst) > 0
     }
 
-    /// Taille d'affichage des images, apprise par le fil ([`Navigator::probe_size`]). Bloquante.
+    /// Taille d'affichage de la dernière image décodée par le fil (elle suit les changements de
+    /// séquence, ce n'est pas une constante du fichier) ; si aucune ne l'a été, sondée par
+    /// [`Navigator::probe_size`]. Bloquante.
     pub fn probe_size(&self) -> Result<Size, FrameError> {
         let (reply, rx) = crossbeam_channel::bounded(1);
         self.send(Msg::Probe { reply });
@@ -432,6 +442,8 @@ struct Worker {
     queue: VecDeque<Explicit>,
     /// Demandes proches reçues, pas encore servies, avec leur génération.
     near: VecDeque<(FrameReq, u64)>,
+    /// Une demande proche a été servie depuis le dernier réarmement du plan.
+    near_served: bool,
     plan: Option<Plan>,
     /// Dernière demande explicite servie.
     last: Option<u32>,
@@ -455,7 +467,15 @@ impl Worker {
             }
             if let Some((req, epoch)) = self.near.pop_front() {
                 self.serve_near(&req, epoch);
+                self.near_served = true;
                 continue;
+            }
+            // File des proches vidée : le plan repart de la cible (images en cache sautées), pour
+            // refaire ce que les demandes proches auraient pu défaire.
+            if std::mem::take(&mut self.near_served)
+                && let Some(plan) = &mut self.plan
+            {
+                plan.rearm();
             }
             if self.plan.as_ref().is_some_and(|p| p.peek().is_some()) {
                 self.prefetch_step();
@@ -535,7 +555,7 @@ impl Worker {
             let cancel = || shared.explicit_waiting() || shared.near_cancelled(epoch);
             let r = self
                 .nav
-                .request(req.pres_idx, req.vp, req.full, Direction::Forward, &cancel);
+                .request(req.pres_idx, req.vp, req.full, Purpose::Near, &cancel);
             self.publish();
             r
         };
@@ -581,7 +601,9 @@ impl Worker {
         let shared = Arc::clone(&self.shared);
         let result = self
             .nav
-            .request(pres_idx, vp, full, dir, &|| shared.preempted());
+            .request(pres_idx, vp, full, Purpose::View(dir), &|| {
+                shared.preempted()
+            });
         match result {
             // Préempté : l'image sera reprise si le plan reste le même (par exemple après un
             // sondage de taille ou une demande proche).
@@ -962,20 +984,34 @@ mod tests {
         let near: Vec<_> = (0..20)
             .map(|i| svc.request_near(i * 24 + 12, small(), None))
             .collect();
+        // La 1re proche servie, le fil est sur la suivante (une quinzaine d'AU de 5 ms) : la
+        // demande explicite arrive pendant son décodage.
+        let first = near[0].recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(oracle(&first.unwrap().image), Some(12));
         let explicit = svc.request(3000, small(), None);
         assert!(svc.busy());
         let f = explicit.recv().unwrap().unwrap();
         assert_eq!((f.pres_idx, oracle(&f.image)), (3000, Some(3000)));
         assert!(!svc.busy());
-        let done_before = near.iter().filter(|rx| !rx.is_empty()).count();
+        // Avant `cancel_near` : la proche interrompue a déjà sa réponse `Preempted`, et les
+        // proches ne sont pas toutes finies.
+        let early: Vec<_> = near[1..].iter().map(|rx| rx.try_recv().ok()).collect();
         assert!(
-            done_before < 20,
-            "les proches ont toutes fini avant l'explicite"
+            early
+                .iter()
+                .flatten()
+                .any(|r| r == &Err(FrameError::Preempted)),
+            "aucune proche préemptée avant cancel_near : {early:?}"
+        );
+        assert!(
+            early.iter().any(Option::is_none),
+            "les proches ont toutes fini"
         );
         svc.cancel_near();
-        let mut served = 0;
-        for (i, rx) in (0u32..).zip(&near) {
-            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        let mut served = 1;
+        for ((i, rx), got) in (1u32..).zip(&near[1..]).zip(early) {
+            let result = got.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            match result {
                 Ok(f) => {
                     assert_eq!(
                         (f.pres_idx, oracle(&f.image)),
@@ -993,6 +1029,55 @@ mod tests {
         let f = svc.request_near(10, small(), None).recv().unwrap().unwrap();
         assert_eq!(oracle(&f.image), Some(10));
         assert_eq!(svc.readiness().center, 3000);
+    }
+
+    /// Vignette de bande : petit viewport distinct de celui de la vue.
+    fn thumb() -> Viewport {
+        Viewport::fit(FAKE_SIZE, Size { w: 32, h: 18 })
+    }
+
+    /// Revue de la Tâche 4 : une bande de vignettes (demandes proches) ne défait pas le
+    /// préchargement de la vue. Les vignettes n'entrent pas dans le cache du navigateur (elles
+    /// n'évincent rien) et le plan est réarmé quand la file des proches se vide.
+    #[test]
+    fn near_requests_do_not_undo_the_prefetch() {
+        let src = FakeSource::closed_gops(220, 24, 2);
+        let svc = service(delayed(&src, 1));
+        get(&svc, 100, small());
+        assert!(wait_until(Duration::from_secs(5), || all_ready(&svc, 100)));
+        let near: Vec<_> = (0..60)
+            .map(|i| svc.request_near(i * 24 + 5, thumb(), None))
+            .collect();
+        for (i, rx) in (0u32..).zip(&near) {
+            let f = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+            assert_eq!((f.pres_idx, f.viewport), (i * 24 + 5, thumb()));
+            assert_eq!(oracle(&f.image), Some(i * 24 + 5));
+        }
+        let aus = svc.stats().aus_sent;
+        assert!(
+            wait_until(Duration::from_secs(5), || all_ready(&svc, 100)),
+            "{:?}",
+            svc.readiness()
+        );
+        // Rien à refaire : les images préchargées sont restées en cache.
+        assert_eq!(svc.stats().aus_sent, aus);
+        let hits = svc.stats().cache_hits;
+        get(&svc, 101, small());
+        assert_eq!(svc.stats().cache_hits, hits + 1);
+    }
+
+    /// Le plan réarmé refait les images préchargées qui ont quitté le cache.
+    #[test]
+    fn rearmed_plan_skips_cached_frames_and_redoes_the_others() {
+        let cfg = PrefetchConfig {
+            ahead: 2,
+            behind: 1,
+        };
+        let mut plan = Plan::new(10, small(), None, Direction::Forward, cfg);
+        assert_eq!(plan.by_ref().count(), 3);
+        assert_eq!(plan.peek(), None);
+        plan.rearm();
+        assert_eq!(plan.collect::<Vec<_>>().len(), 3);
     }
 
     #[test]
