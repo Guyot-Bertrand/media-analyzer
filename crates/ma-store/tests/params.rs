@@ -170,6 +170,7 @@ fn param_sets_for_splits_before_and_own() {
     let f = s.param_sets_for(ReadLane::Query, t, 0).unwrap();
     assert!(f.before.is_empty());
     assert_eq!(serials(&f.own), [0, 1]);
+    assert!(!f.truncated);
     let f = s.param_sets_for(ReadLane::Nav, t, 5).unwrap();
     assert_eq!((serials(&f.before), serials(&f.own)), (vec![0, 1], vec![]));
 }
@@ -178,10 +179,20 @@ fn param_sets_for_splits_before_and_own() {
 fn param_sets_for_bounds_the_rows_of_an_entry() {
     let (_w, s) = store();
     let t = 0x102;
-    let n = u32::try_from(ma_store::MAX_OWN_SETS).unwrap() + 10;
+    let max = u32::try_from(ma_store::MAX_OWN_SETS).unwrap();
+    // Image 3 : borne + 10 lignes ; image 4 : la borne exactement.
     s.put_param_sets(
-        (0..n)
-            .map(|i| row(t, i, ParamKind::Pps, 0, None, 3))
+        (0..2 * max + 10)
+            .map(|i| {
+                row(
+                    t,
+                    i,
+                    ParamKind::Pps,
+                    0,
+                    None,
+                    if i < max + 10 { 3 } else { 4 },
+                )
+            })
             .collect(),
     )
     .unwrap();
@@ -189,4 +200,10 @@ fn param_sets_for_bounds_the_rows_of_an_entry() {
     let f = s.param_sets_for(ReadLane::Query, t, 3).unwrap();
     assert_eq!(f.own.len(), ma_store::MAX_OWN_SETS);
     assert_eq!(f.own.first().map(|r| r.serial), Some(0), "les premières");
+    assert!(f.truncated, "coupe signalée");
+    let full = s.param_sets_for(ReadLane::Query, t, 4).unwrap();
+    assert_eq!(
+        (full.own.len(), full.truncated),
+        (ma_store::MAX_OWN_SETS, false)
+    );
 }

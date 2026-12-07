@@ -27,6 +27,10 @@
 //! [`SyntaxAccess::frame`], [`SyntaxAccess::data`] et [`SyntaxAccess::seq_size`] rendent
 //! [`SyntaxError::NotCommitted`] (jamais un arbre fait de jeux incomplets), et aucun parcours de
 //! POC n'est construit ni gardé sur elle.
+//!
+//! **Entrée aux lignes coupées** (plus de `ma_store::MAX_OWN_SETS` jeux portés, flux hostile) :
+//! les jeux en vigueur à sa fin ne peuvent pas être dits. Elle est rendue non interprétable,
+//! sans jeux actifs, sans séquence, grilles ni POC, et sa taille est inconnue.
 
 use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
@@ -35,7 +39,6 @@ use ma_core::{
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
 use ma_ts::TsAuSource;
-use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -147,20 +150,37 @@ fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
 }
 
 /// Sépare les lignes de l'entrée par leur **position** dans le fichier (D10 de M5, revue de la
-/// Tâche 5) : celles situées hors de ses octets (`span`, dans l'unité de `ParamSetRow::offset`)
-/// rejoignent `before`, en vigueur avant sa 1re unité ; celles de ses octets restent dans `own`,
-/// lues dans l'ordre du flux. Jamais par comparaison d'octets : un jeu hors de l'entrée répété à
-/// l'identique dans l'entrée (sans nouvelle ligne), ou une unité réduite à son en-tête, ne
-/// peuvent pas être pris l'un pour l'autre. Sans position connue (`span` absent), toutes restent
-/// dans `own`.
-fn split_own(sets: ParamSetsFor, span: Option<Range<u64>>) -> ParamSetsFor {
-    let ParamSetsFor { mut before, own } = sets;
-    let Some(span) = span else {
-        return ParamSetsFor { before, own };
+/// Tâche 5) : celles situées avant son 1er octet (`start`, dans l'unité de
+/// `ParamSetRow::offset`) rejoignent `before`, en vigueur avant sa 1re unité ; les autres
+/// restent dans `own`, lues dans l'ordre du flux. Jamais par comparaison d'octets : un jeu hors
+/// de l'entrée répété à l'identique dans l'entrée (sans nouvelle ligne), ou une unité réduite à
+/// son en-tête, ne peuvent pas être pris l'un pour l'autre.
+///
+/// Pas de borne de fin : une ligne n'est rattachée à l'entrée N que si son octet d'ES précède la
+/// fin de N (`SyntaxEvents::attach`), aucune ne la suit. Une borne de fin ne ferait que
+/// mal classer, en TS, un jeu du dernier PES de l'entrée dont l'en-tête couvre plusieurs
+/// paquets : la fin de l'entrée est ancrée au paquet du PUSI, la ligne au paquet qui porte le
+/// jeu. Sans position connue (`start` absent), toutes restent dans `own`.
+fn split_own(sets: ParamSetsFor, start: Option<u64>) -> ParamSetsFor {
+    let ParamSetsFor {
+        mut before,
+        own,
+        truncated,
+    } = sets;
+    let Some(start) = start else {
+        return ParamSetsFor {
+            before,
+            own,
+            truncated,
+        };
     };
-    let (own, outside): (Vec<_>, Vec<_>) = own.into_iter().partition(|r| span.contains(&r.offset));
+    let (own, outside): (Vec<_>, Vec<_>) = own.into_iter().partition(|r| r.offset >= start);
     before.extend(outside);
-    ParamSetsFor { before, own }
+    ParamSetsFor {
+        before,
+        own,
+        truncated,
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -263,19 +283,17 @@ impl SyntaxAccess {
         Ok(entry)
     }
 
-    /// Octets de l'entrée `decode_idx` dans le fichier, dans l'unité de `ParamSetRow::offset` :
-    /// ES brut, `[start, end)` ; TS, paquets du 1er au dernier (octet 0x47). En TS, une ligne
-    /// dont le paquet est celui où l'entrée commence compte comme dans l'entrée (un jeu placé
-    /// avant l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre
-    /// les deux entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet
-    /// (position d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant
-    /// la 1re unité, puis relue à sa place.
-    fn entry_span(&self, decode_idx: u32) -> Result<Option<Range<u64>>, StoreError> {
+    /// 1er octet de l'entrée `decode_idx` dans le fichier, dans l'unité de `ParamSetRow::offset`
+    /// ([`split_own`]) : ES brut, octet ; TS, paquet (octet 0x47) où l'entrée commence. En TS,
+    /// une ligne du paquet où l'entrée commence compte comme dans l'entrée (un jeu placé avant
+    /// l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre les deux
+    /// entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet (position
+    /// d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant la 1re
+    /// unité, puis relue à sa place.
+    fn entry_start(&self, decode_idx: u32) -> Result<Option<u64>, StoreError> {
         Ok(match &self.source {
-            Source::Ts(s) => s
-                .au_info(decode_idx)?
-                .map(|a| a.start.packet_offset..a.end.packet_offset.saturating_add(1)),
-            Source::Es(s) => s.au_info(decode_idx)?.map(|a| a.start..a.end),
+            Source::Ts(s) => s.au_info(decode_idx)?.map(|a| a.start.packet_offset),
+            Source::Es(s) => s.au_info(decode_idx)?.map(|a| a.start),
         })
     }
 
@@ -295,7 +313,7 @@ impl SyntaxAccess {
         if sets.own.is_empty() {
             return Ok(sets);
         }
-        Ok(split_own(sets, self.entry_span(decode_idx)?))
+        Ok(split_own(sets, self.entry_start(decode_idx)?))
     }
 
     /// Syntaxe de l'image `decode_idx` : octets de l'entrée, jeux en vigueur, unités. `cancel`
@@ -320,7 +338,13 @@ impl SyntaxAccess {
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
         let sets = self.sets(decode_idx, cancel)?;
-        let syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
+        let mut syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
+        if sets.truncated {
+            // Jeux en vigueur à la fin de l'entrée inconnus : aucun montré, entrée non
+            // interprétable (jamais un jeu périmé sans le dire).
+            syntax.active.clear();
+            syntax.interpretable = false;
+        }
         Ok(FrameSyntax {
             entry,
             damaged,
@@ -360,12 +384,19 @@ impl SyntaxAccess {
         self.read_au(decode_idx, &mut au)?;
         let sets = self.sets(decode_idx, cancel)?;
         let AuData {
-            seq,
+            mut seq,
             pic,
-            grids,
-            tiles,
+            mut grids,
+            mut tiles,
         } = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
-        let poc = self.poc(decode_idx, &au, cancel)?;
+        let poc = if sets.truncated {
+            // Entrée non interprétable (voir `frame`) : ni séquence, ni grilles, ni POC.
+            (seq, tiles) = (None, None);
+            grids.clear();
+            None
+        } else {
+            self.poc(decode_idx, &au, cancel)?
+        };
         Ok(FrameData {
             entry,
             size: u32::try_from(au.len()).unwrap_or(u32::MAX),
@@ -450,6 +481,10 @@ impl SyntaxAccess {
             if cur.is_none() {
                 // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5).
                 let sets = self.sets(i, cancel)?;
+                if sets.truncated {
+                    // Jeux du point de reprise incomplets : pas de parcours (le gardé reste).
+                    return Ok(None);
+                }
                 cur = Some(Walk {
                     start,
                     pos: None,
@@ -482,6 +517,9 @@ impl SyntaxAccess {
         for i in 0..probe {
             self.read_au(i, &mut au)?;
             let sets = self.sets(i, &|| false)?;
+            if sets.truncated {
+                continue;
+            }
             let data = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
             if let Some(seq) = data.seq {
                 return Ok(Rate::Fixed(seq.frame_rate));
@@ -564,6 +602,9 @@ impl SyntaxAccess {
     pub fn seq_size(&self, decode_idx: u32) -> Result<Option<(u32, u32)>, SyntaxError> {
         self.committed_entry(decode_idx)?;
         let sets = self.sets(decode_idx, &|| false)?;
+        if sets.truncated {
+            return Ok(None);
+        }
         let key = seq_key(self.codec, &sets);
         if let Some(k) = key
             && let Some((kept, size)) = *lock(&self.size)
@@ -606,7 +647,7 @@ mod tests {
 
     #[test]
     fn own_rows_are_split_by_position_never_by_bytes() {
-        // Entrée aux octets [1 000, 2 000). (a) PPS hors de l'entrée, aux mêmes octets que celui
+        // Entrée commençant à l'octet 1 000. (a) PPS avant l'entrée, aux mêmes octets que celui
         // qu'elle répète : `before`. (b) Unité réduite à son en-tête dans l'entrée : `own`.
         let pps = [0x68, 0xCE, 0x3C, 0x80];
         let sets = ParamSetsFor {
@@ -617,10 +658,11 @@ mod tests {
                 row(3, 1_999, &pps),
                 row(4, 2_000, &pps),
             ],
+            truncated: false,
         };
-        let got = split_own(sets.clone(), Some(1_000..2_000));
-        assert_eq!(serials(&got.before), [0, 1, 4]);
-        assert_eq!(serials(&got.own), [2, 3]);
+        let got = split_own(sets.clone(), Some(1_000));
+        assert_eq!(serials(&got.before), [0, 1]);
+        assert_eq!(serials(&got.own), [2, 3, 4]);
         // Sans position connue : toutes lues dans l'ordre du flux.
         let got = split_own(sets, None);
         assert_eq!(

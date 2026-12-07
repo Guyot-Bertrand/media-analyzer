@@ -85,7 +85,7 @@ pub(crate) fn at(
 }
 
 /// Lignes d'une entrée rendues au plus par [`crate::Store::param_sets_for`] (les premières, par
-/// `serial`). Une entrée réelle en porte quelques-unes ; une AU H.264 peut en principe redéfinir
+/// `serial` ; au-delà, [`ParamSetsFor::truncated`]). Une entrée réelle en porte quelques-unes ; une AU H.264 peut en principe redéfinir
 /// ses 32 SPS et 256 PPS. La borne garde un flux hostile (des milliers de jeux de 64 Kio dans une
 /// entrée) loin d'une lecture de plusieurs centaines de Mo : au plus 32 Mio.
 pub const MAX_OWN_SETS: usize = 512;
@@ -98,6 +98,9 @@ pub struct ParamSetsFor {
     pub before: Vec<ParamSetRow>,
     /// Portées par l'entrée N, par `serial` ; les [`MAX_OWN_SETS`] premières.
     pub own: Vec<ParamSetRow>,
+    /// L'entrée porte plus de [`MAX_OWN_SETS`] lignes : `own` n'en a qu'une partie, et les jeux
+    /// en vigueur à sa fin ne peuvent pas être dits (jamais un jeu périmé montré sans le dire).
+    pub truncated: bool,
 }
 
 /// Jeux de l'entrée `decode_idx` de la piste `track` ([`ParamSetsFor`]).
@@ -114,9 +117,16 @@ pub(crate) fn split_at(
         "SELECT {COLUMNS} FROM param_sets WHERE track = ?1 AND decode_idx = ?2
           ORDER BY serial LIMIT ?3"
     ))?;
-    let limit = i64::try_from(MAX_OWN_SETS).unwrap_or(i64::MAX);
-    let own = st
+    // Une de plus : sa présence dit la coupe.
+    let limit = i64::try_from(MAX_OWN_SETS + 1).unwrap_or(i64::MAX);
+    let mut own: Vec<ParamSetRow> = st
         .query_map(params![track, decode_idx, limit], read_row)?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(ParamSetsFor { before, own })
+    let truncated = own.len() > MAX_OWN_SETS;
+    own.truncate(MAX_OWN_SETS);
+    Ok(ParamSetsFor {
+        before,
+        own,
+        truncated,
+    })
 }
