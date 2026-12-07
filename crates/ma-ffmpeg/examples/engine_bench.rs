@@ -201,7 +201,7 @@ impl Bench<'_> {
         let t = Instant::now();
         let frame = self
             .service
-            .get(pres, self.vp)
+            .get(pres, self.vp, None)
             .map_err(|e| format!("image {pres} : {e}"))?;
         let dt = t.elapsed();
         let region = self.vp.region;
@@ -352,7 +352,7 @@ fn open_progressive(
     let full = service.probe_size().map_err(|e| format!("taille : {e}"))?;
     let probe_ms = t0.elapsed().as_secs_f64() * 1000.0;
     service
-        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }))
+        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }), None)
         .map_err(|e| format!("image 0 : {e}"))?;
     let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
     handle.join().map_err(|e| format!("indexation : {e}"))?;
@@ -421,7 +421,7 @@ fn open_registry(
     let full = service.probe_size().map_err(|e| format!("taille : {e}"))?;
     let probe_ms = t0.elapsed().as_secs_f64() * 1000.0;
     service
-        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }))
+        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }), None)
         .map_err(|e| format!("image 0 : {e}"))?;
     let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
     // `MediaFile` n'expose pas l'échec de l'indexation : attente bornée.

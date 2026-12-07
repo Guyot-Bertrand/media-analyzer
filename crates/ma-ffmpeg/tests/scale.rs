@@ -390,7 +390,7 @@ fn vpp_refused_viewports_degrade_without_fallback() {
         ModePref::Auto,
     );
     for vp in [Viewport::region_1to1(full, tiny), small] {
-        nav.frame(30, vp, &common::never).unwrap();
+        nav.frame(30, vp, None, &common::never).unwrap();
         assert_eq!(nav.take_events(), vec![]);
         assert_eq!(nav.mode(), DecodeMode::Hardware);
     }

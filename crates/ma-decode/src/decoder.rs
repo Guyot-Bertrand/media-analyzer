@@ -123,6 +123,9 @@ pub trait DecoderFactory: Send + Sync {
     fn open(&self, codec: Codec, pref: ModePref) -> Result<Box<dyn Decoder>, DecodeError>;
 }
 
+/// Événements gardés en attente de lecture, au plus ([`EventQueue`]).
+pub const MAX_PENDING_EVENTS: usize = 256;
+
 /// Événement notable émis pendant le décodage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeEvent {
@@ -134,6 +137,52 @@ pub enum DecodeEvent {
         decode_idx: u32,
         detail: String,
     },
+    /// Événements `CorruptAu` jetés faute de lecteur.
+    Dropped {
+        count: u32,
+    },
+}
+
+/// File bornée des événements non lus : au-delà de [`MAX_PENDING_EVENTS`], le `CorruptAu` le plus
+/// ancien est retiré et compté ; [`EventQueue::take`] rend en tête un [`DecodeEvent::Dropped`] si
+/// le compte n'est pas nul. `FellBackToSoftware` n'est jamais retiré (il y en a au plus un par
+/// navigateur).
+#[derive(Debug, Default)]
+pub(crate) struct EventQueue {
+    events: std::collections::VecDeque<DecodeEvent>,
+    dropped: u32,
+}
+
+impl EventQueue {
+    pub(crate) fn push(&mut self, event: DecodeEvent) {
+        if let DecodeEvent::Dropped { count } = event {
+            self.dropped = self.dropped.saturating_add(count);
+            return;
+        }
+        self.events.push_back(event);
+        if self.events.len() > MAX_PENDING_EVENTS
+            && let Some(oldest) = self
+                .events
+                .iter()
+                .position(|e| matches!(e, DecodeEvent::CorruptAu { .. }))
+        {
+            self.events.remove(oldest);
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn extend(&mut self, events: impl IntoIterator<Item = DecodeEvent>) {
+        for e in events {
+            self.push(e);
+        }
+    }
+
+    /// Événements en attente, précédés de `Dropped` si des événements ont été jetés.
+    pub(crate) fn take(&mut self) -> Vec<DecodeEvent> {
+        let dropped = std::mem::take(&mut self.dropped);
+        let head = (dropped > 0).then_some(DecodeEvent::Dropped { count: dropped });
+        head.into_iter().chain(self.events.drain(..)).collect()
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +196,41 @@ mod tests {
             detail: "échec".into(),
         };
         assert_eq!(e.to_string(), "erreur de décodage (Gpu) : échec");
+    }
+
+    fn corrupt(decode_idx: u32) -> DecodeEvent {
+        DecodeEvent::CorruptAu {
+            decode_idx,
+            detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn event_queue_drops_the_oldest_corrupt_au_and_keeps_fallbacks() {
+        let fell_back = DecodeEvent::FellBackToSoftware {
+            reason: "Gpu".into(),
+            at_pres: Some(1),
+        };
+        let mut q = EventQueue::default();
+        q.push(corrupt(0));
+        q.push(fell_back.clone());
+        for d in 1..300 {
+            q.push(corrupt(d));
+        }
+        let events = q.take();
+        assert_eq!(events.len(), MAX_PENDING_EVENTS + 1);
+        assert_eq!(events[0], DecodeEvent::Dropped { count: 45 });
+        assert_eq!(events[1], fell_back);
+        assert_eq!(events[2], corrupt(45));
+        assert_eq!(events[MAX_PENDING_EVENTS], corrupt(299));
+        assert_eq!(q.take(), []);
+        // Un `Dropped` reçu (d'un navigateur) s'ajoute au compte.
+        q.extend([DecodeEvent::Dropped { count: 3 }, corrupt(7)]);
+        q.push(DecodeEvent::Dropped { count: u32::MAX });
+        assert_eq!(
+            q.take(),
+            [DecodeEvent::Dropped { count: u32::MAX }, corrupt(7)]
+        );
     }
 
     #[test]

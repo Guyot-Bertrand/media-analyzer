@@ -1,21 +1,26 @@
 //! Service d'images : un fil de travail possède le [`Navigator`], sert les demandes explicites en
-//! priorité et précharge les images voisines de la dernière demande.
+//! priorité, puis les demandes « proches » (vignettes), et précharge les images voisines de la
+//! dernière demande explicite.
 //!
-//! Les demandes explicites passent par un canal. Un compteur de demandes en attente est consulté
-//! par le `cancel` du préchargement : une demande qui arrive pendant un préchargement le préempte
-//! entre deux AU. Après chaque demande servie, le fil précharge, pour le même viewport et du plus
-//! proche au plus lointain, les images du sens de la dernière navigation, puis celles de l'autre
-//! sens. L'état observable (images prêtes, mode, compteurs, événements) est publié dans un état
-//! partagé après chaque étape : le lire ne bloque jamais derrière un décodage en cours.
+//! Toutes les demandes passent par un canal. Deux compteurs de demandes en attente (explicites,
+//! proches) sont consultés par le `cancel` des travaux de moindre priorité : une demande
+//! explicite qui arrive préempte, entre deux AU, une demande proche ou un préchargement ; une
+//! demande proche préempte un préchargement. Après chaque demande explicite servie, le fil
+//! précharge, pour le même viewport et du plus proche au plus lointain, les images du sens de la
+//! navigation ([`prefetch_direction`]), puis celles de l'autre sens. Une demande proche ne
+//! déplace ni le centre du préchargement ni son sens. L'état observable (images prêtes, mode,
+//! compteurs, événements) est publié dans un état partagé après chaque étape : le lire ne bloque
+//! jamais derrière un décodage en cours.
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 
+use crate::decoder::EventQueue;
 use crate::{
     DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, DecodedFrame, Direction, FrameError,
     NavStats, Navigator, Size, Viewport,
@@ -50,14 +55,43 @@ pub struct Readiness {
     pub behind_ready: u32,
 }
 
-type FrameResult = Result<Arc<DecodedFrame>, FrameError>;
+/// Réponse à une demande d'image.
+pub type FrameResult = Result<Arc<DecodedFrame>, FrameError>;
+
+/// Sens du préchargement après la demande explicite `cur`, la précédente servie étant `last` :
+/// arrière seulement si `cur` recule de 1 à `max(1, cfg.behind)` images ; tout autre écart (saut
+/// avant, saut arrière lointain, première demande) précharge vers l'avant.
+pub(crate) fn prefetch_direction(last: Option<u32>, cur: u32, cfg: PrefetchConfig) -> Direction {
+    match last.and_then(|l| l.checked_sub(cur)) {
+        Some(step) if (1..=cfg.behind.max(1)).contains(&step) => Direction::Backward,
+        _ => Direction::Forward,
+    }
+}
+
+/// Demande d'une image.
+struct FrameReq {
+    pres_idx: u32,
+    vp: Viewport,
+    /// Taille d'affichage de la séquence, si l'appelant la connaît ([`Navigator::frame`]).
+    full: Option<Size>,
+    reply: Sender<FrameResult>,
+}
 
 enum Msg {
-    Frame {
-        pres_idx: u32,
-        vp: Viewport,
-        reply: Sender<FrameResult>,
+    Frame(FrameReq),
+    /// Demande proche, de la génération `epoch` de [`Shared::near_epoch`].
+    Near {
+        req: FrameReq,
+        epoch: u64,
     },
+    Probe {
+        reply: Sender<Result<Size, FrameError>>,
+    },
+}
+
+/// Demande explicite reçue par le fil.
+enum Explicit {
+    Frame(FrameReq),
     Probe {
         reply: Sender<Result<Size, FrameError>>,
     },
@@ -68,12 +102,19 @@ struct Published {
     readiness: Readiness,
     mode: DecodeMode,
     stats: NavStats,
-    events: Vec<DecodeEvent>,
+    events: EventQueue,
 }
 
 struct Shared {
-    /// Demandes envoyées et pas encore reçues par le fil.
+    /// Demandes explicites envoyées et pas encore reçues par le fil.
     pending: AtomicUsize,
+    /// Demandes proches envoyées et pas encore reçues par le fil.
+    near_pending: AtomicUsize,
+    /// Demandes explicites envoyées et pas encore répondues ([`FrameService::busy`]).
+    outstanding: AtomicUsize,
+    /// Génération des demandes proches : [`FrameService::cancel_near`] l'incrémente, ce qui
+    /// abandonne les demandes proches des générations précédentes.
+    near_epoch: AtomicU64,
     stop: AtomicBool,
     published: Mutex<Published>,
 }
@@ -89,8 +130,19 @@ impl Shared {
         self.stop.load(SeqCst)
     }
 
-    fn preempted(&self) -> bool {
+    /// Une demande explicite attend (ou le service s'arrête).
+    fn explicit_waiting(&self) -> bool {
         self.stopping() || self.pending.load(SeqCst) > 0
+    }
+
+    /// Préemption du préchargement : une demande explicite ou proche attend.
+    fn preempted(&self) -> bool {
+        self.explicit_waiting() || self.near_pending.load(SeqCst) > 0
+    }
+
+    /// Demande proche de la génération `epoch` abandonnée.
+    fn near_cancelled(&self, epoch: u64) -> bool {
+        self.near_epoch.load(SeqCst) != epoch
     }
 }
 
@@ -99,6 +151,8 @@ impl Shared {
 struct Plan {
     center: u32,
     vp: Viewport,
+    /// Taille de séquence donnée avec la demande explicite.
+    full: Option<Size>,
     order: [Direction; 2],
     /// Prochaine distance à précharger, par position dans `order`.
     next: [u32; 2],
@@ -107,7 +161,13 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(center: u32, vp: Viewport, first: Direction, cfg: PrefetchConfig) -> Plan {
+    fn new(
+        center: u32,
+        vp: Viewport,
+        full: Option<Size>,
+        first: Direction,
+        cfg: PrefetchConfig,
+    ) -> Plan {
         let limit_of = |d| match d {
             Direction::Forward => cfg.ahead,
             Direction::Backward => cfg.behind,
@@ -119,6 +179,7 @@ impl Plan {
         Plan {
             center,
             vp,
+            full,
             order,
             next: [1, 1],
             limit: [limit_of(order[0]), limit_of(order[1])],
@@ -190,12 +251,15 @@ impl FrameService {
         let (tx, rx) = crossbeam_channel::unbounded();
         let shared = Arc::new(Shared {
             pending: AtomicUsize::new(0),
+            near_pending: AtomicUsize::new(0),
+            outstanding: AtomicUsize::new(0),
+            near_epoch: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             published: Mutex::new(Published {
                 readiness: Readiness::default(),
                 mode: nav.mode(),
                 stats: nav.stats(),
-                events: Vec::new(),
+                events: EventQueue::default(),
             }),
         });
         let worker = Worker {
@@ -204,8 +268,9 @@ impl FrameService {
             rx,
             shared: Arc::clone(&shared),
             queue: VecDeque::new(),
+            near: VecDeque::new(),
             plan: None,
-            last: [None, None],
+            last: None,
         };
         let handle = std::thread::Builder::new()
             .name("ma-decode".into())
@@ -218,25 +283,73 @@ impl FrameService {
         }
     }
 
-    /// Demande explicite, bloquante : image `pres_idx` pour le viewport `vp`.
-    pub fn get(&self, pres_idx: u32, vp: Viewport) -> Result<Arc<DecodedFrame>, FrameError> {
-        self.request(pres_idx, vp)
+    /// Demande explicite, bloquante : image `pres_idx` pour le viewport `vp` (`full` : taille de
+    /// la séquence de l'image, si l'appelant la connaît ; voir [`Navigator::frame`]).
+    pub fn get(
+        &self,
+        pres_idx: u32,
+        vp: Viewport,
+        full: Option<Size>,
+    ) -> Result<Arc<DecodedFrame>, FrameError> {
+        self.request(pres_idx, vp, full)
             .recv()
             .unwrap_or_else(|_| Err(stopped()))
     }
 
     /// Demande explicite, non bloquante : la réponse arrive sur le canal rendu. Une demande
-    /// identique (même image, même viewport) arrivée pendant le traitement de celle-ci n'est pas
-    /// décodée à nouveau : toutes reçoivent la même réponse.
+    /// identique (même image, même viewport, même taille) arrivée pendant le traitement de
+    /// celle-ci n'est pas décodée à nouveau : toutes reçoivent la même réponse.
     #[must_use]
-    pub fn request(&self, pres_idx: u32, vp: Viewport) -> Receiver<FrameResult> {
+    pub fn request(
+        &self,
+        pres_idx: u32,
+        vp: Viewport,
+        full: Option<Size>,
+    ) -> Receiver<FrameResult> {
         let (reply, rx) = crossbeam_channel::bounded(1);
-        self.send(Msg::Frame {
+        self.send(Msg::Frame(FrameReq {
             pres_idx,
             vp,
+            full,
             reply,
+        }));
+        rx
+    }
+
+    /// Demande « proche » : servie quand aucune demande explicite n'attend ; préemptée par une
+    /// demande explicite (`FrameError::Preempted`) ; ne déplace ni le centre du préchargement ni
+    /// son sens.
+    #[must_use]
+    pub fn request_near(
+        &self,
+        pres_idx: u32,
+        vp: Viewport,
+        full: Option<Size>,
+    ) -> Receiver<FrameResult> {
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        let epoch = self.shared.near_epoch.load(SeqCst);
+        self.send(Msg::Near {
+            req: FrameReq {
+                pres_idx,
+                vp,
+                full,
+                reply,
+            },
+            epoch,
         });
         rx
+    }
+
+    /// Abandonne les demandes « proches » en attente (leurs récepteurs reçoivent `Preempted`).
+    /// Celle en cours de décodage est interrompue entre deux AU.
+    pub fn cancel_near(&self) {
+        self.shared.near_epoch.fetch_add(1, SeqCst);
+    }
+
+    /// Demande explicite en attente ou en cours.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.shared.outstanding.load(SeqCst) > 0
     }
 
     /// Taille d'affichage des images, apprise par le fil ([`Navigator::probe_size`]). Bloquante.
@@ -258,10 +371,11 @@ impl FrameService {
         self.shared.lock().mode
     }
 
-    /// Événements émis depuis le dernier appel.
+    /// Événements émis depuis le dernier appel, au plus [`crate::MAX_PENDING_EVENTS`] (plus un
+    /// [`DecodeEvent::Dropped`] en tête si des `CorruptAu` ont été jetés faute de lecteur).
     #[must_use]
     pub fn take_events(&self) -> Vec<DecodeEvent> {
-        std::mem::take(&mut self.shared.lock().events)
+        self.shared.lock().events.take()
     }
 
     /// Compteurs du navigateur, à la dernière étape terminée.
@@ -271,11 +385,21 @@ impl FrameService {
     }
 
     fn send(&self, msg: Msg) {
-        self.shared.pending.fetch_add(1, SeqCst);
+        let explicit = !matches!(msg, Msg::Near { .. });
+        let counter = if explicit {
+            self.shared.outstanding.fetch_add(1, SeqCst);
+            &self.shared.pending
+        } else {
+            &self.shared.near_pending
+        };
+        counter.fetch_add(1, SeqCst);
         let sent = self.tx.as_ref().is_some_and(|tx| tx.send(msg).is_ok());
         if !sent {
             // Le fil est arrêté : la réponse ne viendra pas (canal de réponse fermé).
-            self.shared.pending.fetch_sub(1, SeqCst);
+            counter.fetch_sub(1, SeqCst);
+            if explicit {
+                self.shared.outstanding.fetch_sub(1, SeqCst);
+            }
         }
     }
 }
@@ -304,11 +428,13 @@ struct Worker {
     cfg: PrefetchConfig,
     rx: Receiver<Msg>,
     shared: Arc<Shared>,
-    /// Demandes reçues, pas encore servies.
-    queue: VecDeque<Msg>,
+    /// Demandes explicites reçues, pas encore servies.
+    queue: VecDeque<Explicit>,
+    /// Demandes proches reçues, pas encore servies, avec leur génération.
+    near: VecDeque<(FrameReq, u64)>,
     plan: Option<Plan>,
-    /// Deux dernières demandes explicites servies : `[avant-dernière, dernière]`.
-    last: [Option<u32>; 2],
+    /// Dernière demande explicite servie.
+    last: Option<u32>,
 }
 
 impl Worker {
@@ -318,54 +444,80 @@ impl Worker {
                 self.handle(msg);
                 continue;
             }
-            let prefetching = self.plan.as_ref().is_some_and(|p| p.peek().is_some());
-            let msg = if prefetching {
-                match self.rx.try_recv() {
-                    Ok(msg) => msg,
-                    Err(TryRecvError::Empty) => {
-                        self.prefetch_step();
-                        continue;
-                    }
-                    Err(TryRecvError::Disconnected) => break,
+            // Toute demande arrivée passe avant les travaux de moindre priorité.
+            match self.rx.try_recv() {
+                Ok(msg) => {
+                    self.accept(msg);
+                    continue;
                 }
-            } else {
-                match self.rx.recv() {
-                    Ok(msg) => msg,
-                    Err(_) => break,
-                }
-            };
-            self.shared.pending.fetch_sub(1, SeqCst);
-            self.handle(msg);
+                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => {}
+            }
+            if let Some((req, epoch)) = self.near.pop_front() {
+                self.serve_near(&req, epoch);
+                continue;
+            }
+            if self.plan.as_ref().is_some_and(|p| p.peek().is_some()) {
+                self.prefetch_step();
+                continue;
+            }
+            match self.rx.recv() {
+                Ok(msg) => self.accept(msg),
+                Err(_) => break,
+            }
         }
     }
 
-    fn handle(&mut self, msg: Msg) {
+    /// Range une demande reçue dans sa file.
+    fn accept(&mut self, msg: Msg) {
+        match msg {
+            Msg::Frame(req) => {
+                self.shared.pending.fetch_sub(1, SeqCst);
+                self.queue.push_back(Explicit::Frame(req));
+            }
+            Msg::Probe { reply } => {
+                self.shared.pending.fetch_sub(1, SeqCst);
+                self.queue.push_back(Explicit::Probe { reply });
+            }
+            Msg::Near { req, epoch } => {
+                self.shared.near_pending.fetch_sub(1, SeqCst);
+                self.near.push_back((req, epoch));
+            }
+        }
+    }
+
+    /// Fin d'une demande explicite : `n` réponses vont partir ([`FrameService::busy`]).
+    fn answered(&self, n: usize) {
+        self.shared.outstanding.fetch_sub(n, SeqCst);
+    }
+
+    fn handle(&mut self, msg: Explicit) {
         let shared = Arc::clone(&self.shared);
         let cancel = || shared.stopping();
         match msg {
-            Msg::Probe { reply } => {
+            Explicit::Probe { reply } => {
                 let result = self.nav.probe_size(&cancel);
                 self.publish();
+                self.answered(1);
                 let _ = reply.send(result);
             }
-            Msg::Frame {
+            Explicit::Frame(FrameReq {
                 pres_idx,
                 vp,
+                full,
                 reply,
-            } => {
-                let result = self.nav.frame(pres_idx, vp, &cancel);
+            }) => {
+                let result = self.nav.frame(pres_idx, vp, full, &cancel);
                 let mut replies = vec![reply];
-                self.take_duplicates(pres_idx, vp, &mut replies);
+                self.take_duplicates(pres_idx, vp, full, &mut replies);
                 if result.is_ok() {
-                    self.last = [self.last[1], Some(pres_idx)];
-                    let dir = match self.last {
-                        [Some(prev), Some(cur)] if cur < prev => Direction::Backward,
-                        _ => Direction::Forward,
-                    };
-                    self.plan = Some(Plan::new(pres_idx, vp, dir, self.cfg));
+                    let dir = prefetch_direction(self.last, pres_idx, self.cfg);
+                    self.last = Some(pres_idx);
+                    self.plan = Some(Plan::new(pres_idx, vp, full, dir, self.cfg));
                 }
                 // Publier avant de répondre : l'appelant qui a sa réponse voit l'état à jour.
                 self.publish();
+                self.answered(replies.len());
                 for reply in replies {
                     let _ = reply.send(result.clone());
                 }
@@ -373,27 +525,42 @@ impl Worker {
         }
     }
 
-    /// Retire, en tête des demandes reçues, celles identiques à (`pres_idx`, `vp`) et garde leur
-    /// canal de réponse. Seules les demandes consécutives sont fusionnées, pour garder l'ordre.
+    /// Demande proche : abandonnée (`Preempted`) si sa génération est passée ; sinon servie,
+    /// préemptée par une demande explicite ou par [`FrameService::cancel_near`].
+    fn serve_near(&mut self, req: &FrameReq, epoch: u64) {
+        let result = if self.shared.near_cancelled(epoch) {
+            Err(FrameError::Preempted)
+        } else {
+            let shared = Arc::clone(&self.shared);
+            let cancel = || shared.explicit_waiting() || shared.near_cancelled(epoch);
+            let r = self
+                .nav
+                .request(req.pres_idx, req.vp, req.full, Direction::Forward, &cancel);
+            self.publish();
+            r
+        };
+        let _ = req.reply.send(result);
+    }
+
+    /// Retire, en tête des demandes explicites reçues, celles identiques à (`pres_idx`, `vp`,
+    /// `full`) et garde leur canal de réponse. Seules les demandes consécutives sont fusionnées,
+    /// pour garder l'ordre.
     fn take_duplicates(
         &mut self,
         pres_idx: u32,
         vp: Viewport,
+        full: Option<Size>,
         replies: &mut Vec<Sender<FrameResult>>,
     ) {
         while let Ok(msg) = self.rx.try_recv() {
-            self.shared.pending.fetch_sub(1, SeqCst);
-            self.queue.push_back(msg);
+            self.accept(msg);
         }
-        while let Some(Msg::Frame {
-            pres_idx: p, vp: v, ..
-        }) = self.queue.front()
-        {
-            if (*p, *v) != (pres_idx, vp) {
+        while let Some(Explicit::Frame(req)) = self.queue.front() {
+            if (req.pres_idx, req.vp, req.full) != (pres_idx, vp, full) {
                 break;
             }
-            if let Some(Msg::Frame { reply, .. }) = self.queue.pop_front() {
-                replies.push(reply);
+            if let Some(Explicit::Frame(req)) = self.queue.pop_front() {
+                replies.push(req.reply);
             }
         }
     }
@@ -406,7 +573,7 @@ impl Worker {
         let Some((pres_idx, dir)) = plan.peek() else {
             return;
         };
-        let vp = plan.vp;
+        let (vp, full) = (plan.vp, plan.full);
         if self.nav.is_cached(pres_idx, &vp) {
             plan.advance(dir);
             return;
@@ -414,10 +581,10 @@ impl Worker {
         let shared = Arc::clone(&self.shared);
         let result = self
             .nav
-            .prefetch_frame(pres_idx, vp, dir, &|| shared.preempted());
+            .request(pres_idx, vp, full, dir, &|| shared.preempted());
         match result {
             // Préempté : l'image sera reprise si le plan reste le même (par exemple après un
-            // sondage de taille).
+            // sondage de taille ou une demande proche).
             Err(FrameError::Preempted) => {}
             Err(FrameError::OutOfRange { .. }) => plan.abandon(dir),
             // Une image indécodable ou en erreur n'empêche pas de précharger les suivantes.
@@ -464,7 +631,7 @@ mod tests {
 
     use super::*;
     use crate::fake::{FAKE_SIZE, FakeFactory, FakeSource, oracle};
-    use crate::{AuSource, Direction, ModePref, NavConfig};
+    use crate::{AuSource, Direction, MAX_PENDING_EVENTS, ModePref, NavConfig};
 
     fn small() -> Viewport {
         Viewport::fit(FAKE_SIZE, Size { w: 64, h: 36 })
@@ -492,7 +659,7 @@ mod tests {
     }
 
     fn get(svc: &FrameService, pres: u32, vp: Viewport) -> Arc<DecodedFrame> {
-        let f = svc.get(pres, vp).unwrap();
+        let f = svc.get(pres, vp, None).unwrap();
         assert_eq!((f.pres_idx, f.viewport), (pres, vp));
         assert_eq!(oracle(&f.image), Some(pres), "oracle de l'image {pres}");
         f
@@ -630,7 +797,7 @@ mod tests {
         assert_eq!(svc.mode(), DecodeMode::Hardware);
         // Demande explicite posée pendant le préchargement : elle est en attente ou en cours
         // quand le matériel tombe, et doit être servie, avec la bonne image.
-        let pending = svc.request(50, small());
+        let pending = svc.request(50, small(), None);
         let f = pending
             .recv()
             .unwrap()
@@ -673,8 +840,8 @@ mod tests {
     fn duplicate_request_is_decoded_once() {
         let src = FakeSource::closed_gops(10, 24, 2);
         let svc = service(delayed(&src, 20));
-        let first = svc.request(100, small());
-        let second = svc.request(100, small());
+        let first = svc.request(100, small(), None);
+        let second = svc.request(100, small(), None);
         let (a, b) = (
             first.recv().unwrap().unwrap(),
             second.recv().unwrap().unwrap(),
@@ -690,7 +857,7 @@ mod tests {
         let svc = service(FakeFactory::new(&src));
         assert_eq!(svc.probe_size(), Ok(FAKE_SIZE));
         assert_eq!(
-            svc.get(48, small()),
+            svc.get(48, small(), None),
             Err(FrameError::OutOfRange {
                 pres_idx: 48,
                 len: 48
@@ -710,7 +877,7 @@ mod tests {
             ahead: 3,
             behind: 2,
         };
-        let fwd: Vec<_> = Plan::new(10, small(), Direction::Forward, cfg).collect();
+        let fwd: Vec<_> = Plan::new(10, small(), None, Direction::Forward, cfg).collect();
         assert_eq!(
             fwd,
             [
@@ -721,14 +888,126 @@ mod tests {
                 (8, Direction::Backward),
             ]
         );
-        let back: Vec<_> = Plan::new(1, small(), Direction::Backward, cfg)
+        let back: Vec<_> = Plan::new(1, small(), None, Direction::Backward, cfg)
             .map(|(p, _)| p)
             .collect();
         assert_eq!(back, [0, 2, 3, 4]);
-        let end: Vec<_> = Plan::new(u32::MAX - 1, small(), Direction::Forward, cfg)
+        let end: Vec<_> = Plan::new(u32::MAX - 1, small(), None, Direction::Forward, cfg)
             .map(|(p, _)| p)
             .collect();
         assert_eq!(end, [u32::MAX, u32::MAX - 2, u32::MAX - 3]);
+    }
+
+    /// Premier état prêt observé : celui où un sens est complet.
+    fn first_complete(svc: &FrameService) -> Readiness {
+        let seen = std::cell::Cell::new(Readiness::default());
+        assert!(
+            wait_until(Duration::from_secs(10), || {
+                seen.set(svc.readiness());
+                seen.get().ahead_ready == 8 || seen.get().behind_ready == 8
+            }),
+            "{:?}",
+            seen.get()
+        );
+        seen.get()
+    }
+
+    /// M5 (report M2a) : un saut arrière lointain précharge vers l'avant ; seul un pas arrière
+    /// court (au plus `behind` images) précharge d'abord en arrière.
+    #[test]
+    fn far_backward_jump_prefetches_forward() {
+        let src = FakeSource::closed_gops(30, 24, 2);
+        let svc = service(delayed(&src, 20));
+        get(&svc, 500, small());
+        get(&svc, 100, small());
+        let r = first_complete(&svc);
+        assert_eq!((r.center, r.ahead_ready, r.behind_ready), (100, 8, 0));
+
+        let svc = service(delayed(&src, 20));
+        get(&svc, 100, small());
+        get(&svc, 99, small());
+        let r = first_complete(&svc);
+        assert_eq!(r.center, 99);
+        assert_eq!(r.behind_ready, 8, "{r:?}");
+        assert!(r.ahead_ready < 8, "{r:?}");
+    }
+
+    #[test]
+    fn prefetch_direction_follows_short_backward_steps_only() {
+        let cfg = PrefetchConfig::default();
+        let dir = |last, cur| prefetch_direction(last, cur, cfg);
+        assert_eq!(dir(None, 10), Direction::Forward);
+        assert_eq!(dir(Some(10), 9), Direction::Backward);
+        assert_eq!(dir(Some(10), 2), Direction::Backward);
+        assert_eq!(dir(Some(10), 1), Direction::Forward);
+        assert_eq!(dir(Some(10), 10), Direction::Forward);
+        assert_eq!(dir(Some(10), 11), Direction::Forward);
+        // `behind` nul : un pas d'une image reste un pas arrière.
+        let none = PrefetchConfig {
+            ahead: 8,
+            behind: 0,
+        };
+        assert_eq!(prefetch_direction(Some(10), 9, none), Direction::Backward);
+        assert_eq!(prefetch_direction(Some(10), 8, none), Direction::Forward);
+    }
+
+    /// M5 (vignettes) : les demandes « proches » cèdent aux demandes explicites, rendent
+    /// `Preempted` quand elles sont interrompues ou abandonnées, et ne déplacent pas le
+    /// préchargement.
+    #[test]
+    fn near_requests_yield_to_explicit_ones() {
+        let src = FakeSource::closed_gops(220, 24, 2);
+        let svc = service(delayed(&src, 5));
+        assert!(!svc.busy());
+        let near: Vec<_> = (0..20)
+            .map(|i| svc.request_near(i * 24 + 12, small(), None))
+            .collect();
+        let explicit = svc.request(3000, small(), None);
+        assert!(svc.busy());
+        let f = explicit.recv().unwrap().unwrap();
+        assert_eq!((f.pres_idx, oracle(&f.image)), (3000, Some(3000)));
+        assert!(!svc.busy());
+        let done_before = near.iter().filter(|rx| !rx.is_empty()).count();
+        assert!(
+            done_before < 20,
+            "les proches ont toutes fini avant l'explicite"
+        );
+        svc.cancel_near();
+        let mut served = 0;
+        for (i, rx) in (0u32..).zip(&near) {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Ok(f) => {
+                    assert_eq!(
+                        (f.pres_idx, oracle(&f.image)),
+                        (i * 24 + 12, Some(i * 24 + 12))
+                    );
+                    served += 1;
+                }
+                Err(e) => assert_eq!(e, FrameError::Preempted, "proche {i}"),
+            }
+        }
+        assert!(served < 20, "{served}");
+        assert_eq!(svc.readiness().center, 3000);
+        assert!(wait_until(Duration::from_secs(5), || all_ready(&svc, 3000)));
+        // Seule, une demande proche est servie, sans déplacer le préchargement.
+        let f = svc.request_near(10, small(), None).recv().unwrap().unwrap();
+        assert_eq!(oracle(&f.image), Some(10));
+        assert_eq!(svc.readiness().center, 3000);
+    }
+
+    #[test]
+    fn service_events_are_bounded() {
+        let src = FakeSource::closed_gops(1, 1001, 0).with_corrupt((1..=1000).collect());
+        let svc = service(FakeFactory::new(&src));
+        assert!(svc.get(1000, small(), None).is_err());
+        assert!(svc.get(999, small(), None).is_err());
+        let events = svc.take_events();
+        assert_eq!(events.len(), MAX_PENDING_EVENTS + 1);
+        assert!(
+            matches!(events[0], DecodeEvent::Dropped { count } if count > 744),
+            "{:?}",
+            events[0]
+        );
     }
 
     #[test]

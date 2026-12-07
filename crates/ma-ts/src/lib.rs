@@ -50,7 +50,7 @@ pub use pes::{
 };
 pub use psi::{Section, SectionAssembler, crc32_mpeg2};
 pub use scan::{OpenError, PacketScanner, ScanEvent, ScannedPacket, probe};
-pub use source::{REVALIDATE_EVERY, TsAuSource};
+pub use source::{REVALIDATE_EVERY, TsAuSource, io_read_error, store_read_error};
 pub use structure::{EsInfo, Program, StructureBuilder, TsStructure};
 pub use syntax::{BytePos, MAX_PENDING_EVENTS, SyntaxEvents};
 pub use tables::{

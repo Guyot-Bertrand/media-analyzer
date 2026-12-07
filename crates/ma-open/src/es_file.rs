@@ -49,8 +49,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ma_core::{
-    AuSource, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType,
-    Progress, PtsOrder, Severity,
+    AuReadError, AuSource, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param,
+    PictureType, Progress, PtsOrder, Severity,
 };
 use ma_es::{
     AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
@@ -61,7 +61,10 @@ use ma_store::{
     Detail, FrameIndex, ReadLane, RunId, RunKind, RunReporter, RunStatus, Store, StoreError,
     StoreSink,
 };
-use ma_ts::{BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents};
+use ma_ts::{
+    BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents, io_read_error,
+    store_read_error,
+};
 
 use crate::messages::RECOVERY_UNRESOLVED;
 use crate::syntax::SyntaxAccess;
@@ -1154,15 +1157,22 @@ impl EsAuSource {
         Ok(())
     }
 
-    fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), IoError> {
+    fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         let au = self
             .au_info(decode_idx)
-            .map_err(|e| IoError::Os(io::Error::other(e)))?
-            .ok_or(IoError::InvalidData(OUT_OF_INDEX))?;
+            .map_err(|e| store_read_error(&e))?
+            .ok_or_else(|| AuReadError::Other {
+                kind: io::ErrorKind::InvalidInput,
+                detail: OUT_OF_INDEX.into(),
+            })?;
+        self.read_at(&au, buf).map_err(io_read_error)
+    }
+
+    fn read_at(&self, au: &EsAuInfo, buf: &mut Vec<u8>) -> Result<(), IoError> {
         if self.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY == REVALIDATE_EVERY - 1 {
             self.revalidate()?;
         }
-        self.gate(&au)?;
+        self.gate(au)?;
         let size = usize::try_from(au.end - au.start).unwrap_or(usize::MAX);
         if size > MAX_AU_BYTES {
             return Err(IoError::InvalidData(AU_TOO_LARGE));
@@ -1171,7 +1181,7 @@ impl EsAuSource {
         self.io.read_exact_at(au.start, buf).or_else(|e| {
             buf.clear();
             self.revalidate()?;
-            self.gate(&au)?;
+            self.gate(au)?;
             Err(e)
         })
     }
@@ -1194,11 +1204,8 @@ impl AuSource for EsAuSource {
         self.index.decode_idx_of(pres_idx)
     }
 
-    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
-        self.read(decode_idx, buf).map_err(|e| match e {
-            IoError::InvalidData(OUT_OF_INDEX) => io::Error::new(io::ErrorKind::InvalidInput, e),
-            other => other.into(),
-        })
+    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read(decode_idx, buf)
     }
 
     /// Ordre de décodage, pas d'horodatage (spec M2b §10.2).

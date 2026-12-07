@@ -13,12 +13,14 @@ mod types;
 pub use blocks::{BlockAttr, BlockKind, BlockNode, BlockTree};
 pub use decoder::{
     ConvertPath, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, Decoder, DecoderFactory,
-    DecoderStats, ModePref, Received,
+    DecoderStats, MAX_PENDING_EVENTS, ModePref, Received,
 };
-pub use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind};
+pub use ma_core::{
+    AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
+};
 pub use navigator::{Direction, FrameError, NavConfig, NavStats, Navigator};
-pub use plan::{NotDecodable, start_for};
-pub use service::{FrameService, PrefetchConfig, Readiness};
+pub use plan::{NotDecodable, first_decodable, last_decodable, start_for};
+pub use service::{FrameResult, FrameService, PrefetchConfig, Readiness};
 pub use types::{DecodedFrame, PixelLayout, Planes, Rect, Size, Viewport, ViewportError};
 
 #[cfg(test)]
