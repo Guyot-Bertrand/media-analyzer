@@ -130,7 +130,7 @@ fn file_len(path: &Path, suffix: &str) -> u64 {
 fn workspace(args: &Args) -> Result<Arc<Workspace>, String> {
     match &args.work_dir {
         Some(d) => Workspace::open(d).map(|(w, _)| Arc::new(w)),
-        None => shared_workspace(),
+        None => shared_workspace().map(|(w, _)| w),
     }
     .map_err(|e| format!("espace de travail : {e}"))
 }

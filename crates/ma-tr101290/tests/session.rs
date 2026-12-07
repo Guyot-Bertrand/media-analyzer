@@ -20,7 +20,7 @@ use ma_core::{Cause, Family, Indicator, IndicatorState, Param};
 use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
-    BitrateStats, MessageFilter, PageFrom, RunId, RunKind, RunStatus, SeriesPoint, Store,
+    BitrateStats, MessageFilter, PageFrom, ReadLane, RunId, RunKind, RunStatus, SeriesPoint, Store,
     StoreOptions, StoredMessage, TrStateRow, TrSummaryRow, Workspace,
 };
 use ma_testkit::corpus_file;
@@ -615,7 +615,7 @@ fn index_queries_stay_under_100ms_during_reanalysis() {
             0 => assert!(index.au(pid, k).unwrap().is_some()),
             1 => {
                 index
-                    .frame_at(program, u64::from(i) * 7_919 % len, true)
+                    .frame_at(ReadLane::Query, program, u64::from(i) * 7_919 % len, true)
                     .unwrap();
             }
             2 => {

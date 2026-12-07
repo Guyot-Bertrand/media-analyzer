@@ -49,8 +49,8 @@ use std::time::{Duration, Instant};
 
 use ma_io::ReadAt;
 use ma_store::{
-    MessageFilter, PageFrom, RunKind, RunStatus, Store, StoreError, StoreOptions, Workspace,
-    release_shared_workspace, shared_workspace,
+    MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreError, StoreOptions,
+    Workspace, release_shared_workspace, shared_workspace,
 };
 use ma_tr101290::{
     AnalysisOptions, BitrateObserver, Launch, TrConfig, TrObserver, TrObserverStats,
@@ -280,7 +280,12 @@ impl<'a> NavProbe<'a> {
             }
             1 => {
                 self.index
-                    .frame_at(self.program, u64::from(i) * 7_919 % self.len, true)
+                    .frame_at(
+                        ReadLane::Query,
+                        self.program,
+                        u64::from(i) * 7_919 % self.len,
+                        true,
+                    )
                     .map_err(|e| format!("frame_at : {e}"))?;
             }
             2 => {
@@ -406,7 +411,7 @@ fn run(args: &Args) -> Result<String, String> {
     let bytes = file.len();
     let workspace = match &args.work_dir {
         Some(d) => Workspace::open(d).map(|(w, _)| Arc::new(w)),
-        None => shared_workspace(),
+        None => shared_workspace().map(|(w, _)| w),
     }
     .map_err(|e| format!("espace de travail : {e}"))?;
     let store = workspace

@@ -1,17 +1,24 @@
 //! Une base de travail jetable : un fil écrivain (`ma-store`, seule connexion d'écriture, file
-//! bornée) et deux connexions de lecture, « navigation » (détail d'une image) et « requêtes »
-//! (PCR, pistes, unités). En WAL, une lecture n'attend jamais l'écrivain.
+//! bornée) et trois connexions de lecture, une par voie ([`ReadLane`]) : « navigation » (détail
+//! d'une image), « requêtes » (écran : PCR, pistes, unités, rapport) et « analyses » (passes de
+//! fond : observateurs TR, contrôle de syntaxe). En WAL, une lecture n'attend jamais l'écrivain ;
+//! chaque voie a son verrou, une voie n'attend donc jamais une autre.
+//!
+//! [`Store::discard`] interrompt (`sqlite3_interrupt`) la requête en cours sur les voies
+//! « requêtes » et « analyses » avant de prendre leurs verrous : une requête longue rend
+//! `Err(Discarded)` au lieu de retenir la fermeture.
 
 use std::ops::{Range, RangeInclusive};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
 use ma_core::{Cause, Family, Indicator, Message, Param, Severity, Unit};
-use rusqlite::Connection;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::{Connection, InterruptHandle};
 
 use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
@@ -79,11 +86,74 @@ impl Default for StoreOptions {
     }
 }
 
-/// Cache de page de la connexion d'écriture et de la connexion « requêtes », en Mio.
+/// Cache de page de la connexion d'écriture et des connexions « requêtes » et « analyses », en
+/// Mio.
 const WRITER_CACHE_MIB: u32 = 16;
 const QUERY_CACHE_MIB: u32 = 16;
 /// Cache de page de la connexion « navigation », en Mio.
 const NAV_CACHE_MIB: u32 = 4;
+
+/// Voie de lecture de la base : chaque voie a sa connexion et son verrou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadLane {
+    /// Navigation (jamais derrière l'écrivain).
+    Nav,
+    /// Requêtes de l'écran.
+    Query,
+    /// Passes de fond.
+    Analysis,
+}
+
+impl ReadLane {
+    fn slot(self) -> usize {
+        match self {
+            ReadLane::Nav => 0,
+            ReadLane::Query => 1,
+            ReadLane::Analysis => 2,
+        }
+    }
+}
+
+/// Une connexion de lecture : `None` après `discard`.
+struct Lane {
+    conn: Mutex<Option<Connection>>,
+    /// Interrompt la requête en cours (`discard`) ; `None` pour la navigation, faite de lectures
+    /// ponctuelles.
+    interrupt: Option<InterruptHandle>,
+    /// Lectures faites sur la voie (tests : [`Store::lane_reads`]).
+    reads: AtomicU64,
+}
+
+impl Lane {
+    fn new(conn: Connection, interruptible: bool) -> Lane {
+        Lane {
+            interrupt: interruptible.then(|| conn.get_interrupt_handle()),
+            conn: Mutex::new(Some(conn)),
+            reads: AtomicU64::new(0),
+        }
+    }
+
+    /// Ferme la connexion. La requête en cours est interrompue tant que le verrou est tenu (une
+    /// requête commencée juste après une interruption sans effet l'est au tour suivant).
+    fn close(&self) {
+        loop {
+            if let Some(h) = &self.interrupt {
+                h.interrupt();
+            }
+            match self.conn.try_lock() {
+                Ok(mut g) => {
+                    drop(g.take());
+                    return;
+                }
+                Err(TryLockError::Poisoned(p)) => {
+                    drop(p.into_inner().take());
+                    return;
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+}
 
 /// Base SQLite jetable d'un fichier ouvert ; ses fichiers sont supprimés à la fermeture.
 pub struct Store {
@@ -92,8 +162,8 @@ pub struct Store {
     /// File vers l'écrivain ; `None` après `discard`.
     tx: Mutex<Option<SyncSender<Cmd>>>,
     shared: Arc<Shared>,
-    nav: Mutex<Option<Connection>>,
-    query: Mutex<Option<Connection>>,
+    /// Voies de lecture, par `ReadLane::slot`.
+    lanes: [Lane; 3],
     discarded: AtomicBool,
     /// Suppressions de fichiers en échec (retentées par le nettoyage du démarrage suivant).
     remove_failures: AtomicUsize,
@@ -128,33 +198,47 @@ fn remove_files(path: &Path) -> usize {
     failures
 }
 
-/// Détail validé d'une image, lu sur la connexion `conn` (navigation ou requêtes).
-fn frame_row_on(
-    conn: &Mutex<Option<Connection>>,
-    track: u16,
-    idx: u32,
-) -> Result<Option<Vec<u8>>, StoreError> {
-    use rusqlite::OptionalExtension;
-    read(conn, |c| {
-        c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
-            .query_row(rusqlite::params![track, idx], |r| r.get(0))
-            .optional()
-    })
+/// Plus longue attente acceptée par `ma_test_sleep`, en millisecondes.
+const MAX_TEST_SLEEP_MS: i64 = 60_000;
+
+/// Connexion de lecture : lecture seule, cache de `cache_mib` Mio, fonction de test
+/// `ma_test_sleep(ms)` (attend `ms` millisecondes, bornées à une minute, et rend `ms`).
+fn open_reader(
+    path: &Path,
+    open: &dyn Fn(&Path) -> rusqlite::Result<Connection>,
+    cache_mib: u32,
+) -> rusqlite::Result<Connection> {
+    let c = open(path)?;
+    schema::configure_reader(&c, cache_mib)?;
+    c.create_scalar_function("ma_test_sleep", 1, FunctionFlags::SQLITE_UTF8, |ctx| {
+        let ms: i64 = ctx.get(0)?;
+        let wait = u64::try_from(ms.clamp(0, MAX_TEST_SLEEP_MS)).unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(wait));
+        Ok(ms)
+    })?;
+    Ok(c)
 }
 
-/// Connexions d'une base neuve : écrivain (schéma créé), navigation, requêtes.
+/// Connexions d'une base neuve : écrivain (schéma créé), puis une par voie de lecture.
 fn open_connections(
     path: &Path,
     open: &dyn Fn(&Path) -> rusqlite::Result<Connection>,
-) -> rusqlite::Result<(Connection, Connection, Connection)> {
+) -> rusqlite::Result<(Connection, [Lane; 3])> {
     let w = open(path)?;
     schema::configure(&w, WRITER_CACHE_MIB)?;
     schema::create(&w)?;
-    let nav = open(path)?;
-    schema::configure_reader(&nav, NAV_CACHE_MIB)?;
-    let query = open(path)?;
-    schema::configure_reader(&query, QUERY_CACHE_MIB)?;
-    Ok((w, nav, query))
+    let nav = open_reader(path, open, NAV_CACHE_MIB)?;
+    let query = open_reader(path, open, QUERY_CACHE_MIB)?;
+    // La voie des analyses s'ouvre comme celle des requêtes.
+    let analysis = open_reader(path, open, QUERY_CACHE_MIB)?;
+    Ok((
+        w,
+        [
+            Lane::new(nav, false),
+            Lane::new(query, true),
+            Lane::new(analysis, true),
+        ],
+    ))
 }
 
 /// Découpe `v` en lots de `max` éléments au plus, dans l'ordre ; chaque `split_off` ne copie que
@@ -252,16 +336,6 @@ fn split_br(b: BrBatch, max: usize) -> Vec<BrBatch> {
     out
 }
 
-/// Exécute `f` sur une connexion de lecture ; `Err(Discarded)` après `discard`.
-fn read<T>(
-    conn: &Mutex<Option<Connection>>,
-    f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-) -> Result<T, StoreError> {
-    let guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
-    let c = guard.as_ref().ok_or(StoreError::Discarded)?;
-    Ok(f(c)?)
-}
-
 impl Store {
     pub(crate) fn create(
         workspace: Arc<Workspace>,
@@ -285,7 +359,7 @@ impl Store {
             .mode(0o600)
             .open(&path)?;
         // Dès ici, tout échec supprime les fichiers créés.
-        let (conn, nav, query) = match open_connections(&path, open) {
+        let (conn, lanes) = match open_connections(&path, open) {
             Ok(c) => c,
             Err(e) => {
                 remove_files(&path);
@@ -304,7 +378,7 @@ impl Store {
                 .spawn(move || writer::run(conn, &rx, &shared, delay, report))
         };
         if let Err(e) = spawned {
-            drop((nav, query));
+            drop(lanes);
             remove_files(&path);
             return Err(e.into());
         }
@@ -314,14 +388,73 @@ impl Store {
             path,
             tx: Mutex::new(Some(tx)),
             shared,
-            nav: Mutex::new(Some(nav)),
-            query: Mutex::new(Some(query)),
+            lanes,
             discarded: AtomicBool::new(false),
             remove_failures: AtomicUsize::new(0),
             searchable,
             next_run: AtomicU32::new(1),
             current_runs: [const { AtomicU32::new(0) }; 3],
         })
+    }
+
+    fn lane(&self, lane: ReadLane) -> &Lane {
+        &self.lanes[lane.slot()]
+    }
+
+    /// Exécute `f` sur la connexion de la voie `lane` ; `Err(Discarded)` après `discard`, y
+    /// compris pour une requête interrompue par lui.
+    fn read<T>(
+        &self,
+        lane: ReadLane,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreError> {
+        let l = self.lane(lane);
+        let guard = l.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let c = guard.as_ref().ok_or(StoreError::Discarded)?;
+        if self.is_discarded() {
+            return Err(StoreError::Discarded);
+        }
+        l.reads.fetch_add(1, Ordering::Relaxed);
+        f(c).map_err(|e| {
+            if self.is_discarded() {
+                StoreError::Discarded
+            } else {
+                e.into()
+            }
+        })
+    }
+
+    /// Lectures faites sur la voie `lane` depuis la création (tests : voie empruntée par un
+    /// fil).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn lane_reads(&self, lane: ReadLane) -> u64 {
+        self.lane(lane).reads.load(Ordering::Relaxed)
+    }
+
+    /// Crochet de test (pré-vol F4) : requête `SELECT ma_test_sleep(ms)` sur la voie `lane` ; la
+    /// fonction SQL est enregistrée sur chaque connexion de lecture. Utilisé par les tests de
+    /// `ma-store` et de `ma-engine`.
+    ///
+    /// L'attente est faite de `ms` appels `ma_test_sleep(1)` dans une requête récursive : SQLite
+    /// ne voit une interruption qu'entre deux instructions de sa machine, jamais pendant l'appel
+    /// d'une fonction ; `discard` l'interrompt ainsi en une milliseconde environ.
+    ///
+    /// # Errors
+    /// `Discarded` (y compris interrompue par `discard`), `Sqlite`.
+    #[doc(hidden)]
+    pub fn sleep_on(&self, lane: ReadLane, ms: u32) -> Result<(), StoreError> {
+        self.read(lane, |c| {
+            c.query_row(
+                "WITH RECURSIVE t(n) AS (
+                     SELECT 0 UNION ALL
+                     SELECT n + 1 FROM t WHERE n < ?1 AND ma_test_sleep(1) >= 0)
+                 SELECT count(*) FROM t",
+                [ms],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .map(|_| ())
     }
 
     /// Chemin de la base (`.sqlite`).
@@ -446,6 +579,7 @@ impl Store {
     /// Jeux en vigueur à l'image `decode_idx` de la piste `track` : pour chaque (genre,
     /// identifiant), la ligne de plus grand `serial` dont `decode_idx` ≤ celui demandé, plus les
     /// lignes citées par leur `dep` (sans effet quand `dep` est absent) ; triées par `serial`.
+    /// Voie des requêtes.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -454,7 +588,20 @@ impl Store {
         track: u16,
         decode_idx: u32,
     ) -> Result<Vec<ParamSetRow>, StoreError> {
-        read(&self.query, |c| params::at(c, track, decode_idx))
+        self.param_sets_on(ReadLane::Query, track, decode_idx)
+    }
+
+    /// Comme [`Store::param_sets_at`], sur la voie `lane`.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn param_sets_on(
+        &self,
+        lane: ReadLane,
+        track: u16,
+        decode_idx: u32,
+    ) -> Result<Vec<ParamSetRow>, StoreError> {
+        self.read(lane, |c| params::at(c, track, decode_idx))
     }
 
     /// Pistes (une ligne existante du même PID est remplacée), mises en file comme
@@ -528,21 +675,32 @@ impl Store {
         self.shared.stats()
     }
 
-    /// Détail validé d'une image (connexion « navigation ») ; `None` s'il n'est pas en base.
+    /// Détail validé d'une image (voie de la navigation) ; `None` s'il n'est pas en base.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn frame_row(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
-        frame_row_on(&self.nav, track, idx)
+        self.frame_row_on(ReadLane::Nav, track, idx)
     }
 
-    /// Comme [`Store::frame_row`], sur la connexion « requêtes » : lectures des analyses
-    /// (`TsIndex::frame_at`), qui ne prennent jamais le verrou de la navigation.
+    /// Comme [`Store::frame_row`], sur la voie `lane` : les analyses (`TsIndex::frame_at`,
+    /// contrôle de syntaxe) lisent par [`ReadLane::Analysis`] et ne prennent jamais le verrou de
+    /// la navigation ni celui des requêtes de l'écran.
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
-    pub fn frame_row_query(&self, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError> {
-        frame_row_on(&self.query, track, idx)
+    pub fn frame_row_on(
+        &self,
+        lane: ReadLane,
+        track: u16,
+        idx: u32,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        use rusqlite::OptionalExtension;
+        self.read(lane, |c| {
+            c.prepare_cached("SELECT data FROM frames WHERE track = ?1 AND idx = ?2")?
+                .query_row(rusqlite::params![track, idx], |r| r.get(0))
+                .optional()
+        })
     }
 
     /// PCR du PID `pid` d'offset dans `[from_offset, to_offset]`, par offset croissant.
@@ -555,7 +713,9 @@ impl Store {
         from_offset: u64,
         to_offset: u64,
     ) -> Result<Vec<PcrRow>, StoreError> {
-        read(&self.query, |c| units::pcrs(c, pid, from_offset, to_offset))
+        self.read(ReadLane::Query, |c| {
+            units::pcrs(c, pid, from_offset, to_offset)
+        })
     }
 
     /// Pistes validées, par PID croissant.
@@ -563,7 +723,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn tracks(&self) -> Result<Vec<TrackRow>, StoreError> {
-        read(&self.query, units::tracks)
+        self.read(ReadLane::Query, units::tracks)
     }
 
     /// Unités du PID telles que `time < to && time + max(min(duration, MAX_UNIT_TICKS), 1) > from`
@@ -572,7 +732,9 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn units_overlapping(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
-        read(&self.query, |c| units::units_overlapping(c, pid, from, to))
+        self.read(ReadLane::Query, |c| {
+            units::units_overlapping(c, pid, from, to)
+        })
     }
 
     /// Dernière unité du segment `seg` d'instant `≤ t`.
@@ -585,7 +747,7 @@ impl Store {
         seg: u32,
         t: i64,
     ) -> Result<Option<Unit>, StoreError> {
-        read(&self.query, |c| {
+        self.read(ReadLane::Query, |c| {
             units::last_unit_at_or_before(c, pid, seg, t)
         })
     }
@@ -595,7 +757,9 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn units_starting_in(&self, pid: u16, from: i64, to: i64) -> Result<Vec<Unit>, StoreError> {
-        read(&self.query, |c| units::units_starting_in(c, pid, from, to))
+        self.read(ReadLane::Query, |c| {
+            units::units_starting_in(c, pid, from, to)
+        })
     }
 
     /// Unités validées du PID de rang dans `seqs`, par rang croissant, quel que soit leur
@@ -604,7 +768,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn units(&self, pid: u16, seqs: Range<u64>) -> Result<Vec<Unit>, StoreError> {
-        read(&self.query, |c| {
+        self.read(ReadLane::Query, |c| {
             units::units_by_seq(c, pid, seqs.start, seqs.end)
         })
     }
@@ -618,7 +782,9 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn untimed_between(&self, pid: u16, from: i64, to: i64) -> Result<Untimed, StoreError> {
-        read(&self.query, |c| units::untimed_between(c, pid, from, to))
+        self.read(ReadLane::Query, |c| {
+            units::untimed_between(c, pid, from, to)
+        })
     }
 
     /// Nombre d'unités non alignées (PTS brut connu, segment ambigu : `time == None`) dont
@@ -627,7 +793,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn unaligned_count(&self, pid: u16, hints: RangeInclusive<u32>) -> Result<u32, StoreError> {
-        read(&self.query, |c| units::unaligned_count(c, pid, &hints))
+        self.read(ReadLane::Query, |c| units::unaligned_count(c, pid, &hints))
     }
 
     /// Puits de messages du rapport pour l'indexation (`message_sink_in(0)`).
@@ -710,7 +876,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn run_info(&self, kind: RunKind) -> Result<Option<RunInfo>, StoreError> {
-        read(&self.query, |c| runs::info(c, kind))
+        self.read(ReadLane::Query, |c| runs::info(c, kind))
     }
 
     /// Résultats TR 101 290 de l'analyse `run` (voir [`TrBatch`] : états et résumés remplacent,
@@ -752,7 +918,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn tr_states(&self, run: RunId) -> Result<Vec<TrStateRow>, StoreError> {
-        read(&self.query, |c| tr::states(c, run))
+        self.read(ReadLane::Query, |c| tr::states(c, run))
     }
 
     /// Résumés validés de l'analyse `run` pour les PID `pids` (vide : tous, « aucun PID »
@@ -761,7 +927,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn tr_summary(&self, run: RunId, pids: &[u16]) -> Result<Vec<TrSummaryRow>, StoreError> {
-        read(&self.query, |c| tr::summary(c, run, pids))
+        self.read(ReadLane::Query, |c| tr::summary(c, run, pids))
     }
 
     /// Histogramme des occurrences de `ind` sur le PID `pid` (`None` : tous les PID), ramené à
@@ -776,7 +942,7 @@ impl Store {
         pid: Option<u16>,
         points: u32,
     ) -> Result<Vec<u64>, StoreError> {
-        read(&self.query, |c| tr::histogram(c, run, ind, pid, points))
+        self.read(ReadLane::Query, |c| tr::histogram(c, run, ind, pid, points))
     }
 
     /// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à `points`
@@ -790,7 +956,7 @@ impl Store {
         pid: u16,
         points: u32,
     ) -> Result<Vec<PcrInfoRow>, StoreError> {
-        read(&self.query, |c| tr::pcr_info(c, run, pid, points))
+        self.read(ReadLane::Query, |c| tr::pcr_info(c, run, pid, points))
     }
 
     /// Débits de l'analyse `run` : parts en paquets, débit du multiplex et débit moyen de chaque
@@ -804,7 +970,7 @@ impl Store {
         run: RunId,
         window_slices: u32,
     ) -> Result<BitrateStats, StoreError> {
-        read(&self.query, |c| bitrate::stats(c, run, window_slices))
+        self.read(ReadLane::Query, |c| bitrate::stats(c, run, window_slices))
     }
 
     /// Série du graphe de l'analyse `run` pour les PID `pids` (vide : tous), ramenée à `points`
@@ -819,7 +985,7 @@ impl Store {
         pids: &[u16],
         points: u32,
     ) -> Result<Vec<SeriesPoint>, StoreError> {
-        read(&self.query, |c| bitrate::series(c, run, pids, points))
+        self.read(ReadLane::Query, |c| bitrate::series(c, run, pids, points))
     }
 
     /// Expression FTS5 du filtre ; `SearchUnavailable` si un texte est cherché sans rendu.
@@ -844,7 +1010,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<StoredMessage>, StoreError> {
         let fts = self.fts(f)?;
-        read(&self.query, |c| {
+        self.read(ReadLane::Query, |c| {
             report::messages(c, f, fts.as_deref(), from, limit)
         })
     }
@@ -861,7 +1027,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<StoredMessage>, StoreError> {
         let fts = self.fts(f)?;
-        read(&self.query, |c| {
+        self.read(ReadLane::Query, |c| {
             report::messages_at(c, f, fts.as_deref(), row, limit)
         })
     }
@@ -872,7 +1038,7 @@ impl Store {
     /// `SearchUnavailable`, `Discarded`, `Sqlite`.
     pub fn seq_at_row(&self, f: &MessageFilter, row: u64) -> Result<Option<u64>, StoreError> {
         let fts = self.fts(f)?;
-        read(&self.query, |c| {
+        self.read(ReadLane::Query, |c| {
             report::seq_at_row(c, f, fts.as_deref(), row)
         })
     }
@@ -890,7 +1056,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<StoredMessage>, StoreError> {
         let fts = self.fts(f)?;
-        read(&self.query, |c| {
+        self.read(ReadLane::Query, |c| {
             report::messages_of_frame(c, f, fts.as_deref(), pid, decode_idx, limit)
         })
     }
@@ -900,7 +1066,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn message(&self, seq: u64) -> Result<Option<StoredMessage>, StoreError> {
-        read(&self.query, |c| report::message(c, seq))
+        self.read(ReadLane::Query, |c| report::message(c, seq))
     }
 
     /// Erreurs et avertissements enregistrés sous `f` (analyses de `f.runs`), par couple
@@ -910,7 +1076,7 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn message_counts_by_node(&self, f: &MessageFilter) -> Result<Vec<NodeCounts>, StoreError> {
-        read(&self.query, |c| report::counts_by_node(c, f))
+        self.read(ReadLane::Query, |c| report::counts_by_node(c, f))
     }
 
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).
@@ -919,7 +1085,7 @@ impl Store {
     /// `SearchUnavailable`, `Discarded`, `Sqlite`.
     pub fn message_counts(&self, f: &MessageFilter) -> Result<MessageCounts, StoreError> {
         let fts = self.fts(f)?;
-        read(&self.query, |c| report::counts(c, f, fts.as_deref()))
+        self.read(ReadLane::Query, |c| report::counts(c, f, fts.as_deref()))
     }
 
     /// Groupes `(id, pid)` sous le filtre, par `first_seq` croissant (RPT.GROUP.01).
@@ -928,7 +1094,7 @@ impl Store {
     /// `SearchUnavailable`, `Discarded`, `Sqlite`.
     pub fn message_groups(&self, f: &MessageFilter) -> Result<Vec<MessageGroup>, StoreError> {
         let fts = self.fts(f)?;
-        read(&self.query, |c| report::groups(c, f, fts.as_deref()))
+        self.read(ReadLane::Query, |c| report::groups(c, f, fts.as_deref()))
     }
 
     /// Change de rendu (changement de langue) : l'index de la recherche est reconstruit pour
@@ -952,7 +1118,9 @@ impl Store {
     }
 
     /// Supprime tout de suite la base, `-wal` et `-shm` ; toute opération suivante rend
-    /// `Err(Discarded)`. L'écrivain est réveillé et s'arrête sans être attendu. Idempotent.
+    /// `Err(Discarded)`. La requête en cours sur les voies « requêtes » et « analyses » est
+    /// interrompue (elle rend `Err(Discarded)`) ; l'écrivain est réveillé et s'arrête sans être
+    /// attendu. Idempotent.
     pub fn discard(&self) {
         self.discarded.store(true, Ordering::SeqCst);
         self.shared.stop();
@@ -962,19 +1130,17 @@ impl Store {
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
         );
+        // Interrompt les requêtes en cours avant de prendre le moindre verrou de lecture : une
+        // requête longue rend `Discarded` et libère sa voie.
+        for lane in &self.lanes {
+            if let Some(h) = &lane.interrupt {
+                h.interrupt();
+            }
+        }
         // Ferme les connexions de lecture d'abord (leurs fichiers sont alors libres), puis supprime.
-        drop(
-            self.nav
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
-        drop(
-            self.query
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        for lane in &self.lanes {
+            lane.close();
+        }
         let failures = remove_files(&self.path);
         self.remove_failures.fetch_add(failures, Ordering::SeqCst);
     }
@@ -1037,20 +1203,21 @@ mod tests {
         assert_eq!(mode, Value::Text("wal".into()));
         assert_eq!(sync, Value::Integer(0));
         assert_eq!(cache, Value::Integer(-16 * 1024));
-        let nav = read(&s.nav, |c| {
+        let nav = s.read(ReadLane::Nav, |c| {
             c.query_row("PRAGMA cache_size", [], |r| r.get::<_, i64>(0))
         });
         assert_eq!(nav.unwrap(), -4 * 1024);
-        let query_only = read(&s.query, |c| {
+        let query_only = s.read(ReadLane::Query, |c| {
             c.query_row("PRAGMA query_only", [], |r| r.get::<_, i64>(0))
         });
         assert_eq!(query_only.unwrap(), 1);
-        let tables = read(&s.query, |c| {
-            c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap();
+        let tables = s
+            .read(ReadLane::Query, |c| {
+                c.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap();
         let tables: Vec<&str> = tables
             .iter()
             .map(String::as_str)
@@ -1093,7 +1260,7 @@ mod tests {
 
     /// Marques `(k, seq)` de `run`, lues par la connexion de lecture.
     fn marks(s: &Store, run: RunId) -> Vec<(u64, u64)> {
-        read(&s.query, |c| {
+        s.read(ReadLane::Query, |c| {
             c.prepare("SELECT k, seq FROM message_marks WHERE run = ?1 ORDER BY k")?
                 .query_map([run], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect()
@@ -1292,6 +1459,33 @@ mod tests {
         assert!(again.unwrap_err().to_string().contains("UNIQUE"));
         s.discard();
         assert!(matches!(s.flush(), Err(StoreError::Discarded)));
+    }
+
+    /// Verrou de la voie des requêtes tenu 2 s par un autre fil : la voie des analyses répond
+    /// sans l'attendre.
+    #[test]
+    fn analysis_lane_does_not_wait_for_the_query_lane() {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w.create_store(StoreOptions::default()).unwrap();
+        s.put_frames(1, 0, 4, vec![7; 4]).unwrap();
+        s.flush().unwrap();
+        let (held, wait_held) = mpsc::channel();
+        let holder = {
+            let s = Arc::clone(&s);
+            std::thread::spawn(move || {
+                let guard = s.lane(ReadLane::Query).conn.lock().unwrap();
+                held.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(2));
+                drop(guard);
+            })
+        };
+        wait_held.recv().unwrap();
+        let t0 = std::time::Instant::now();
+        let row = s.frame_row_on(ReadLane::Analysis, 1, 0).unwrap();
+        let took = t0.elapsed();
+        assert_eq!(row, Some(vec![7; 4]));
+        assert!(took < Duration::from_millis(100), "{took:?}");
+        holder.join().unwrap();
     }
 
     #[test]

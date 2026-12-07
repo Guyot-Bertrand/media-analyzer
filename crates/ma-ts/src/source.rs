@@ -73,7 +73,9 @@ pub struct TsAuSource {
 
 /// Base neuve dans l'espace de travail partagé de l'application (`shared_workspace`).
 fn shared_store() -> Result<Arc<Store>, OpenError> {
-    Ok(shared_workspace()?.create_store(StoreOptions::default())?)
+    Ok(shared_workspace()?
+        .0
+        .create_store(StoreOptions::default())?)
 }
 
 impl TsAuSource {

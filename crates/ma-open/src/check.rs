@@ -33,7 +33,9 @@ use std::time::{Duration, Instant};
 use ma_core::{Cause, Codec, MessageSink};
 use ma_es::{AuFramer, EsEvent, FramerOptions, SyntaxLevel};
 use ma_io::{BlockCache, FileSource, IoError, ReadAt};
-use ma_store::{RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink};
+use ma_store::{
+    ReadLane, RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink,
+};
 use ma_tr101290::Launch;
 use ma_ts::{BytePos, EsMap, PacketFormat, SyntaxEvents, TsIndex, VideoIndex};
 
@@ -238,7 +240,9 @@ impl Target {
                 reader,
                 format,
             } => {
-                let au = index.au(track, i)?.ok_or(missing(track, i))?;
+                let au = index
+                    .au_on(ReadLane::Analysis, track, i)?
+                    .ok_or(missing(track, i))?;
                 let mut map = EsMap::default();
                 ma_ts::read_entry(&**reader, *format, track, &au, buf, &mut map)?;
                 let cause = au
@@ -255,7 +259,9 @@ impl Target {
                 Ok(au.end.packet_offset)
             }
             Target::Es { index, io } => {
-                let au = index.au(i)?.ok_or(missing(track, i))?;
+                let au = index
+                    .au_on(ReadLane::Analysis, i)?
+                    .ok_or(missing(track, i))?;
                 let size = au.end.saturating_sub(au.start);
                 let entry = Entry {
                     located: Located::Es { start: au.start },
