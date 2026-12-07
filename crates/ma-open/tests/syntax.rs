@@ -530,6 +530,24 @@ mod avc {
         nal(if idr { 0x65 } else { 0x41 }, w)
     }
 
+    /// Tranche P de référence d'une image entière (`field_pic_flag` = 0) sous [`sps_paff`].
+    pub fn frame_slice_paff(frame: u64, lsb: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(5);
+        w.ue(0);
+        w.u(4, frame % 16);
+        w.u(1, 0); // field_pic_flag
+        w.u(6, lsb % 64);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.se(0);
+        w.ue(1);
+        w.u(16, 0xA5A5);
+        nal(0x41, w)
+    }
+
     /// Unités précédées d'un code de début de 4 octets.
     pub fn es(units: &[Vec<u8>]) -> Vec<u8> {
         let mut v = Vec::new();
@@ -1798,9 +1816,13 @@ fn entry_with_too_many_sets_is_not_interpretable() {
 
 #[test]
 fn ts_sets_follow_their_position_in_the_stream() {
-    // Revue de la Tâche 5 (D) : paires de champs, un PES par champ.
+    // Revue de la Tâche 5 (D) : paires de champs PAFF, un PES par champ.
     // - Entrée 0 : SPS, PPS A (sans contrôle du filtre), champs sous A.
-    // - Entrée 1 : PPS B (avec contrôle) seul dans un PES, avant le PES du 1er champ.
+    // - Image sautée : PPS B (avec contrôle), puis une image entière suivie de plus de
+    //   `MAX_AU_BYTES` de remplissage (`ts-au-too-large`, absente de l'index). La ligne du PPS B
+    //   passe à l'entrée suivante (1), **hors de ses octets** : elle n'est appliquée avant son
+    //   1er champ que parce qu'elle est classée dans `before` (rangée dans `own`, les deux
+    //   champs seraient lus sous A).
     // - Entrée 2 : PPS A redéfini entre les deux champs, en tête du PES du 2e champ dont
     //   l'en-tête couvre deux paquets (200 octets de bourrage) : le jeu est porté par le 2e
     //   paquet, l'entrée finit, ancrée au paquet du PUSI.
@@ -1808,6 +1830,9 @@ fn ts_sets_follow_their_position_in_the_stream() {
     let field = |idr, frame: u64, bottom| {
         avc::field_slice(idr, 0, frame, bottom, 4 * frame + u64::from(bottom))
     };
+    let mut filler = vec![0x0C];
+    filler.resize(ma_ts::MAX_AU_BYTES + 1, 0xFF);
+    filler.push(0x80);
     let mut ts = TsBuild::new();
     let pts = |k: u64| Some(1800 * (k + 2));
     ts.pes(
@@ -1816,20 +1841,39 @@ fn ts_sets_follow_their_position_in_the_stream() {
         0,
     );
     ts.pes(pts(1), &avc::es(&[field(true, 0, true)]), 0);
-    ts.pes(None, &avc::es(&[b]), 0);
-    ts.pes(pts(2), &avc::es(&[field(false, 1, false)]), 0);
-    ts.pes(pts(3), &avc::es(&[field(false, 1, true)]), 0);
-    ts.pes(pts(4), &avc::es(&[field(false, 2, false)]), 0);
-    ts.pes(pts(5), &avc::es(&[a, field(false, 2, true)]), 200);
-    for k in 3..6 {
+    ts.pes(
+        pts(2),
+        &avc::es(&[b, avc::frame_slice_paff(1, 4), filler]),
+        0,
+    );
+    let entry1_at = ts.packets.len() as u64 * 188;
+    for k in 2..7 {
+        let second = if k == 3 {
+            avc::es(&[a.clone(), field(false, k, true)])
+        } else {
+            avc::es(&[field(false, k, true)])
+        };
         ts.pes(pts(2 * k), &avc::es(&[field(false, k, false)]), 0);
-        ts.pes(pts(2 * k + 1), &avc::es(&[field(false, k, true)]), 0);
+        ts.pes(pts(2 * k + 1), &second, if k == 3 { 200 } else { 0 });
     }
     let dir = tempfile::tempdir().unwrap();
-    let (_media, syn) = opened_path(
+    let (media, syn) = opened_path(
         &write_temp(&dir, "sets.ts", &ts.bytes()),
-        Duration::from_secs(30),
+        Duration::from_secs(120),
     );
+    assert_eq!(
+        syn.stats().unwrap().frames,
+        6,
+        "image sautée absente de l'index"
+    );
+    // La ligne du PPS B est rattachée à l'entrée 1 et située avant ses octets.
+    let own = media
+        .store()
+        .param_sets_for(ReadLane::Query, TS_PID, 1)
+        .unwrap()
+        .own;
+    let rows: Vec<_> = own.iter().map(|r| (r.kind, r.offset < entry1_at)).collect();
+    assert_eq!(rows, [(ParamKind::Pps, true)], "{own:?}");
     let fields = |n: u32| -> Vec<bool> {
         let f = frame(&syn, n);
         assert!(f.syntax.interpretable, "entrée {n}");
@@ -1844,7 +1888,7 @@ fn ts_sets_follow_their_position_in_the_stream() {
     assert_eq!(
         fields(1),
         [true, true],
-        "PPS B d'un PES hors des champs, avant le 1er"
+        "PPS B hors de l'entrée, avant son 1er champ"
     );
     assert_eq!(fields(2), [true, false], "A redéfini entre les champs");
     assert_eq!(fields(3), [false, false]);

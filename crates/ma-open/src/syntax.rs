@@ -156,11 +156,15 @@ fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
 /// de l'entrée répété à l'identique dans l'entrée (sans nouvelle ligne), ou une unité réduite à
 /// son en-tête, ne peuvent pas être pris l'un pour l'autre.
 ///
-/// Pas de borne de fin : une ligne n'est rattachée à l'entrée N que si son octet d'ES précède la
-/// fin de N (`SyntaxEvents::attach`), aucune ne la suit. Une borne de fin ne ferait que
-/// mal classer, en TS, un jeu du dernier PES de l'entrée dont l'en-tête couvre plusieurs
-/// paquets : la fin de l'entrée est ancrée au paquet du PUSI, la ligne au paquet qui porte le
-/// jeu. Sans position connue (`start` absent), toutes restent dans `own`.
+/// Pas de borne de fin. `SyntaxEvents::attach` ne rattache une ligne à l'entrée N que si son
+/// octet d'ES précède la fin de N ; seule exception, la file d'événements pleine
+/// (`SyntaxEvents::push`) rattache le plus ancien à l'entrée à venir, et une ligne peut alors
+/// se trouver dans les octets de N + 1 tout en étant rattachée à N. Elle reste dans `own`, sans
+/// conséquence : `own` ne sert qu'à désigner les jeux actifs de la fin de l'entrée, le jeu est
+/// lu à sa place avec les unités de N + 1. Une borne de fin ne ferait que mal classer, en TS,
+/// un jeu du dernier PES de l'entrée dont l'en-tête couvre plusieurs paquets : la fin de
+/// l'entrée est ancrée au paquet du PUSI, la ligne au paquet qui porte le jeu. Sans position
+/// connue (`start` absent), toutes restent dans `own`.
 fn split_own(sets: ParamSetsFor, start: Option<u64>) -> ParamSetsFor {
     let ParamSetsFor {
         mut before,
