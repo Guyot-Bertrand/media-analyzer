@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 use ma_core::{Alignment, AuSource, Codec, Progress, PtsOrder};
 use ma_io::{IoError, Source};
 use ma_open::{
-    AlignError, ES_TRACK, FormatKind, FormatReader, FsResolver, Input, Location, MESSAGES,
-    MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
+    AlignError, ES_TRACK, FormatKind, FormatReader, FrameInfo, FsResolver, Input, Location,
+    MESSAGES, MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
 };
 use ma_store::{RunKind, RunStatus, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
-use ma_tr101290::{AnalysisOptions, Launch, TrConfig};
+use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfig};
 use ma_ts::PacketFormat;
 use ma_ts::testutil::{pat, pmt, psi_packets};
 
@@ -419,6 +419,12 @@ impl MediaFile for PlaylistMedia {
     fn close(&self) {
         self.0.close();
     }
+    fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
+        self.0.frame_info(video, decode_idx)
+    }
+    fn cancel_index(&self) {
+        self.0.cancel_index();
+    }
 }
 
 impl FormatReader for Playlist {
@@ -680,7 +686,7 @@ fn close_cancels_transport_analysis() {
     assert!(t.wait_idle(Duration::from_secs(10)), "analyse non arrêtée");
     assert!(matches!(
         t.analyze(&[RunKind::Tr], TrConfig::default()),
-        Err(StoreError::Discarded)
+        Err(AnalyzeError::Store(StoreError::Discarded))
     ));
     drop(f);
     assert_eq!(bases(&ws), 0);

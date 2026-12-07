@@ -12,10 +12,13 @@
 //!
 //! # Réanalyse
 //!
-//! [`TransportAnalysis::analyze`] commence une analyse de chaque genre demandé (le
-//! commencement supprime l'analyse précédente du genre et ses résultats, D4), arrête le travail
-//! en cours de ces genres sans l'attendre, puis lance un fil `ma-tr` : attente **annulable** de
-//! l'index complet (`TsIndex::progress().complete`), puis passe `ma_ts::observe` sur le lecteur
+//! [`TransportAnalysis::analyze`] valide les réglages ([`TrConfig::validate`]), commence une
+//! analyse de chaque genre demandé (le commencement supprime l'analyse précédente du genre et ses
+//! résultats, D4) et rend leurs identifiants, arrête le travail en cours de ces genres sans
+//! l'attendre, puis lance un fil `ma-tr` : attente **annulable** de l'index complet
+//! (`TsIndex::progress().complete`), sans sondage (fin de passe notifiée,
+//! `TsIndex::wait_pass_end`, par tranches de [`WAIT_SLICE`] pour consulter l'annulation), puis
+//! passe `ma_ts::observe` sur le lecteur
 //! attaché ([`TransportAnalysis::attach`] : lectures directes comptées, jamais le cache de
 //! navigation), avec `IndexOptions::default()` (annulation consultée à chaque bloc et tous les
 //! `PUBLISH_CHECK_PACKETS` créneaux). Le code d'observation est celui de la passe d'indexation.
@@ -41,7 +44,7 @@
 //! annulée peut garder des indicateurs `Pending` (résultat partiel accepté).
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -54,7 +57,7 @@ use ma_store::{
 use ma_ts::{IndexOptions, PacketFormat, PacketObserver, ScanEvent, TsIndex, observe};
 
 use crate::bitrate::BitrateObserver;
-use crate::config::TrConfig;
+use crate::config::{TrConfig, TrConfigError};
 use crate::observer::TrObserver;
 
 /// Moment du lancement d'un greffon d'analyse.
@@ -94,8 +97,27 @@ impl Default for AnalysisOptions {
     }
 }
 
-/// Attente entre deux consultations de l'index pendant l'attente de l'index complet.
-const WAIT_POLL: Duration = Duration::from_millis(2);
+/// Tranche de l'attente de l'index complet (fin de passe notifiée) : l'annulation, la base et
+/// l'échec des observateurs d'ouverture sont consultés entre deux tranches.
+const WAIT_SLICE: Duration = Duration::from_millis(100);
+
+/// Échec d'un lancement ([`TransportAnalysis::analyze`]).
+#[derive(Debug, thiserror::Error)]
+pub enum AnalyzeError {
+    /// Réglages refusés ([`TrConfig::validate`]) : aucune analyse commencée.
+    #[error(transparent)]
+    Config(TrConfigError),
+    /// Base de travail (`Discarded` après `close` du média…) ; `Io` si le fil ne peut pas être
+    /// créé.
+    #[error(transparent)]
+    Store(StoreError),
+}
+
+impl From<StoreError> for AnalyzeError {
+    fn from(e: StoreError) -> AnalyzeError {
+        AnalyzeError::Store(e)
+    }
+}
 
 /// Durée d'une tranche de débit (`SLICE_TICKS` à 27 MHz) : 100 ms.
 const SLICE: Duration = Duration::from_millis(100);
@@ -399,8 +421,12 @@ type Attached = (Arc<TsIndex>, Arc<dyn ReadAt>);
 struct Shared {
     store: Arc<Store>,
     attached: Mutex<Option<Attached>>,
+    /// Notifiée par [`TransportAnalysis::attach`].
+    attached_cv: Condvar,
     pass: Arc<AtomicU8>,
     busy: Arc<Busy>,
+    /// Réveils des attentes de l'index complet ([`TransportAnalysis::index_wakeups`]).
+    wakeups: AtomicU64,
 }
 
 /// Analyse de transport d'un fichier ouvert (voir la documentation du module).
@@ -454,8 +480,10 @@ impl TransportAnalysis {
         let shared = Arc::new(Shared {
             store,
             attached: Mutex::new(None),
+            attached_cv: Condvar::new(),
             pass: Arc::new(AtomicU8::new(PASS_RUNNING)),
             busy: Arc::default(),
+            wakeups: AtomicU64::new(0),
         });
         let ta = TransportAnalysis {
             shared,
@@ -533,6 +561,15 @@ impl TransportAnalysis {
     /// de navigation : `TsFile::reader`). Une réanalyse demandée avant attend l'attachement.
     pub fn attach(&self, index: Arc<TsIndex>, src: Arc<dyn ReadAt>) {
         *lock(&self.shared.attached) = Some((index, src));
+        self.shared.attached_cv.notify_all();
+    }
+
+    /// Réveils des attentes de l'index complet depuis la création (compteur de test : une
+    /// attente se réveille à la fin de passe, ou toutes les [`WAIT_SLICE`]).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn index_wakeups(&self) -> u64 {
+        self.shared.wakeups.load(Ordering::Relaxed)
     }
 
     /// Réglages des contrôles de l'analyse TR courante (ceux de la dernière lancée).
@@ -541,19 +578,28 @@ impl TransportAnalysis {
         lock(&self.ctl).config.clone()
     }
 
-    /// `begin_run` de chaque genre (les résultats précédents sont remplacés au lancement, D4),
-    /// puis arrêt du travail en cours de ces genres (sans l'attendre : ses observateurs, déjà
-    /// remplacés, se détachent sans rien écrire), puis fil « ma-tr » : attente annulable de
-    /// l'index complet, puis `observe`.
+    /// Valide `cfg` ([`TrConfig::validate`]), puis `begin_run` de chaque genre (les résultats
+    /// précédents sont remplacés au lancement, D4), puis arrêt du travail en cours de ces genres
+    /// (sans l'attendre : ses observateurs, déjà remplacés, se détachent sans rien écrire), puis
+    /// fil « ma-tr » : attente annulable de l'index complet, puis `observe`. Rend l'analyse
+    /// commencée de chaque genre, dans l'ordre de `kinds` : ce sont les analyses courantes de la
+    /// base dès le retour.
     ///
     /// Seuls les genres de `kinds` sont arrêtés et relancés ; `cfg` devient la configuration
-    /// courante si `kinds` contient [`RunKind::Tr`]. `kinds` vide, ou réduit à [`RunKind::Syntax`] (qui n'est pas une analyse de transport) :
-    /// rien.
+    /// courante si `kinds` contient [`RunKind::Tr`]. Un genre répété compte une fois ; `kinds`
+    /// vide, ou réduit à [`RunKind::Syntax`] (qui n'est pas une analyse de transport) : rien
+    /// (liste vide), après validation de `cfg`.
     ///
     /// # Errors
-    /// Celles de `begin_run` (`Discarded` après `close` du média…) ; `Io` si le fil ne peut pas
-    /// être créé (ses analyses finissent alors `Failed`).
-    pub fn analyze(&self, kinds: &[RunKind], cfg: TrConfig) -> Result<(), StoreError> {
+    /// `Config` (réglages refusés : aucune analyse commencée) ; `Store` : celles de `begin_run`
+    /// (`Discarded` après `close` du média…), `Io` si le fil ne peut pas être créé (ses analyses
+    /// finissent alors `Failed`).
+    pub fn analyze(
+        &self,
+        kinds: &[RunKind],
+        cfg: TrConfig,
+    ) -> Result<Vec<(RunKind, RunId)>, AnalyzeError> {
+        cfg.validate().map_err(AnalyzeError::Config)?;
         let mut wanted: Vec<RunKind> = Vec::with_capacity(2);
         for &k in kinds {
             if k != RunKind::Syntax && !wanted.contains(&k) {
@@ -561,11 +607,11 @@ impl TransportAnalysis {
             }
         }
         if wanted.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut ctl = lock(&self.ctl);
         if self.shared.store.is_discarded() {
-            return Err(StoreError::Discarded);
+            return Err(StoreError::Discarded.into());
         }
         // Commencer d'abord : les observateurs remplacés se détachent sans rien écrire.
         let launched = self.launch(&wanted, &cfg, None)?;
@@ -578,6 +624,7 @@ impl TransportAnalysis {
             ctl.config = cfg;
         }
         let (lanes, observers): (Vec<_>, Vec<_>) = launched.into_iter().unzip();
+        let runs: Vec<(RunKind, RunId)> = lanes.iter().map(|l| (l.kind, l.run)).collect();
         let job = Arc::new(Job {
             cancel: AtomicBool::new(false),
             lanes,
@@ -604,9 +651,19 @@ impl TransportAnalysis {
                 lane.stop();
             }
             job.settle();
-            return Err(StoreError::Io(e));
+            return Err(StoreError::Io(e).into());
         }
-        Ok(())
+        Ok(runs)
+    }
+
+    /// Arrête le travail en cours sans rien écrire ni attendre (comme `Drop`) : les fils
+    /// s'arrêtent au bloc suivant, leurs observateurs ferment leurs analyses `Cancelled`. Pour une
+    /// fermeture (`MediaFile::close`, base supprimée ensuite) : [`TransportAnalysis::cancel`]
+    /// attend l'écrivain (validation de `Cancelled`), ce qu'une fermeture ne doit jamais faire.
+    pub fn stop(&self) {
+        for cur in lock(&self.ctl).current.iter().flatten() {
+            cur.stop();
+        }
     }
 
     /// Annule le travail en cours : chaque analyse en cours passe à `Cancelled` (validation
@@ -788,6 +845,10 @@ fn run_job(
 /// index complet pour une autre cause (`Failed` : `TsIndex::pass_ended` sans `complete`, avec ou
 /// sans greffon d'ouverture), ou observateurs d'ouverture jamais branchés ni finis (`Failed`, vu
 /// par leurs barrières).
+///
+/// Sans sondage : l'attente dort sur la fin de passe de l'index (`TsIndex::wait_pass_end`) ou sur
+/// l'attachement, par tranches de [`WAIT_SLICE`] (annulation consultée entre deux, donc vue en
+/// moins de 100 ms).
 fn wait_index(shared: &Shared, job: &Job) -> Result<Attached, RunStatus> {
     loop {
         if job.cancel.load(Ordering::SeqCst) || shared.store.is_discarded() {
@@ -798,28 +859,36 @@ fn wait_index(shared: &Shared, job: &Job) -> Result<Attached, RunStatus> {
             PASS_CANCELLED => return Err(RunStatus::Cancelled),
             _ => {}
         }
-        if let Some((index, src)) = lock(&shared.attached).as_ref() {
-            // `pass_ended` est posé après `complete` : lu d'abord, il rend `complete` définitif.
-            let ended = index.pass_ended();
-            if index.progress().complete {
-                return Ok((Arc::clone(index), Arc::clone(src)));
-            }
-            if ended {
-                // Annulation vue par l'index (avec ou sans greffon d'ouverture) ou par une
-                // barrière (qui marque la passe avant `pass_ended` : relue ici, une annulation lue
-                // trop tôt plus haut n'est pas prise pour un échec).
-                return Err(
-                    if index.pass_cancelled()
-                        || shared.pass.load(Ordering::SeqCst) == PASS_CANCELLED
-                    {
-                        RunStatus::Cancelled
-                    } else {
-                        RunStatus::Failed
-                    },
-                );
-            }
+        let attached = lock(&shared.attached);
+        let Some((index, src)) = attached.as_ref() else {
+            let _unused = shared
+                .attached_cv
+                .wait_timeout(attached, WAIT_SLICE)
+                .unwrap_or_else(PoisonError::into_inner);
+            shared.wakeups.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        let (index, src) = (Arc::clone(index), Arc::clone(src));
+        drop(attached);
+        // `pass_ended` est posé après `complete` : lu d'abord, il rend `complete` définitif.
+        let ended = index.pass_ended();
+        if index.progress().complete {
+            return Ok((index, src));
         }
-        std::thread::sleep(WAIT_POLL);
+        if ended {
+            // Annulation vue par l'index (avec ou sans greffon d'ouverture) ou par une
+            // barrière (qui marque la passe avant `pass_ended` : relue ici, une annulation lue
+            // trop tôt plus haut n'est pas prise pour un échec).
+            return Err(
+                if index.pass_cancelled() || shared.pass.load(Ordering::SeqCst) == PASS_CANCELLED {
+                    RunStatus::Cancelled
+                } else {
+                    RunStatus::Failed
+                },
+            );
+        }
+        let _ = index.wait_pass_end(WAIT_SLICE);
+        shared.wakeups.fetch_add(1, Ordering::Relaxed);
     }
 }
 

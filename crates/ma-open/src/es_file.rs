@@ -44,7 +44,7 @@
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -464,6 +464,9 @@ pub struct EsIndex {
     inner: RwLock<Shared>,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`EsIndex::pass_ended`]).
     ended: AtomicBool,
+    /// Fin de passe notifiée aux attentes ([`EsIndex::wait_pass_end`]) : `ended` est posé sous
+    /// ce verrou, puis la condition est notifiée.
+    pass_end: (Mutex<()>, Condvar),
 }
 
 impl EsIndex {
@@ -481,7 +484,29 @@ impl EsIndex {
                 es_bytes: 0,
             }),
             ended: AtomicBool::new(false),
+            pass_end: (Mutex::new(()), Condvar::new()),
         }
+    }
+
+    /// Attend la fin de la passe d'indexation (allée au bout, annulée ou en échec) au plus
+    /// `timeout`, sans sondage : l'indexeur notifie la fin de passe. Vrai si la passe est finie.
+    #[must_use]
+    pub fn wait_pass_end(&self, timeout: Duration) -> bool {
+        let (lock, cv) = &self.pass_end;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = cv
+            .wait_timeout_while(guard, timeout, |()| !self.pass_ended())
+            .unwrap_or_else(PoisonError::into_inner);
+        self.pass_ended()
+    }
+
+    /// Marque la passe terminée et réveille les attentes.
+    fn end_pass(&self) {
+        let (lock, cv) = &self.pass_end;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.ended.store(true, Ordering::SeqCst);
+        drop(guard);
+        cv.notify_all();
     }
 
     /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue (allée au bout,
@@ -640,7 +665,7 @@ impl Batch {
 }
 
 /// Lit `buf.len()` octets à `offset` ; une lecture courte avant la fin est une troncature.
-pub(crate) fn read_full(src: &FileSource, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+pub(crate) fn read_full(src: &dyn ReadAt, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
     let mut done = 0;
     while done < buf.len() {
         let at = offset + done as u64;
@@ -886,7 +911,7 @@ struct PassEnd<'a>(&'a EsIndex);
 
 impl Drop for PassEnd<'_> {
     fn drop(&mut self) {
-        self.0.ended.store(true, Ordering::SeqCst);
+        self.0.end_pass();
     }
 }
 
@@ -996,7 +1021,7 @@ impl EsFile {
                 outcome: None,
             },
             Err(e) => {
-                index.ended.store(true, Ordering::SeqCst);
+                index.end_pass();
                 Worker {
                     thread: None,
                     outcome: Some(Err(IndexError::Io(IoError::Os(e)))),
@@ -1031,6 +1056,12 @@ impl EsFile {
     #[must_use]
     pub fn io(&self) -> &Arc<BlockCache<FileSource>> {
         &self.io
+    }
+
+    /// Lecture directe du fichier, hors du cache de navigation (lecteur du contrôle de syntaxe).
+    #[must_use]
+    pub fn reader(&self) -> Arc<dyn ReadAt> {
+        Arc::new(Direct(Arc::clone(&self.io)))
     }
 
     /// Source d'AU de la piste [`ES_TRACK`] ; `len()` croît au fil des publications.
@@ -1117,6 +1148,19 @@ impl Drop for EsFile {
     fn drop(&mut self) {
         // Annule et lâche le fil (jamais attendu : `JoinHandle` lâché sans `join`).
         self.cancel();
+    }
+}
+
+/// Lecture directe de la source d'un cache de blocs ([`EsFile::reader`]).
+struct Direct(Arc<BlockCache<FileSource>>);
+
+impl ReadAt for Direct {
+    fn len(&self) -> u64 {
+        self.0.source().len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        self.0.source().read_at(offset, buf)
     }
 }
 

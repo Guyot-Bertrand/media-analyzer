@@ -1,25 +1,28 @@
 //! Ouverture hors du fil appelant (spec M2b §3.4) : état « ouverture en cours » observable,
-//! abandon qui rend la main sans attendre un `open(2)` bloqué (PERF.JOB.01), changement de
-//! fichier qui supprime la base précédente (SET.WORK.01, spec §2).
+//! fichier pris sans attendre (`OpenTask::take_ready`), abandon qui rend la main sans attendre
+//! un `open(2)` bloqué (PERF.JOB.01) et supprime la base (SET.WORK.01, spec §2) ; fichier ouvert
+//! (transport, syntaxe, fermeture, arrêt de l'indexation, format forcé, informations d'image).
 //!
 //! Bornes de temps : un appel qui ne doit pas attendre est comparé à un blocage d'au moins
-//! 5 s et doit rendre la main en moins de 1 s (borne large, insensible à la charge).
+//! 2 s et doit rendre la main en moins de 1 s (borne large, insensible à la charge) ;
+//! `take_ready` en moins de 10 ms (groupe `serial-timing`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Alignment, AuSource, Progress};
-use ma_io::{IoError, Source};
+use ma_core::{Alignment, AuSource, Codec, Progress};
+use ma_io::{IoError, ReadAt, Source};
 use ma_open::{
-    AlignError, Current, FormatKind, FormatReader, FsResolver, Input, Location, MediaFile,
-    OpenError, OpenStatus, Opener, Registry, Resolver, TsReader, VideoTrack,
+    AlignError, ES_TRACK, ForcedFormat, FormatKind, FormatReader, FrameInfo, FsResolver, Input,
+    Location, MediaFile, OpenError, OpenOptions, OpenStatus, OpenTask, Opener, Registry, Resolver,
+    TsReader, VideoTrack,
 };
-use ma_store::{Store, StoreOptions, Workspace};
-use ma_testkit::corpus_file;
-use ma_tr101290::{AnalysisOptions, Launch};
+use ma_store::{RunKind, RunStatus, Store, StoreError, StoreOptions, Workspace};
+use ma_testkit::{corpus_file, ffprobe_packets};
+use ma_tr101290::{AnalysisOptions, Launch, TrConfig};
 
 /// Ce qui ne doit pas attendre rend la main en moins de 1 s.
 const PROMPT: Duration = Duration::from_secs(1);
@@ -74,17 +77,11 @@ fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
     }
 }
 
-/// Attend la fin de l'ouverture courante (bornée à [`PATIENCE`]).
-fn settle(cur: &Current) -> OpenStatus {
-    let t0 = Instant::now();
-    loop {
-        let s = cur.status();
-        if s != OpenStatus::Opening {
-            return s;
-        }
-        assert!(t0.elapsed() < PATIENCE, "ouverture trop longue");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+/// Attend la fin de l'ouverture (bornée à [`PATIENCE`]) et prend son issue.
+fn take(task: &OpenTask) -> Result<Arc<dyn MediaFile>, OpenError> {
+    let status = task.wait(PATIENCE);
+    assert_ne!(status, OpenStatus::Opening, "ouverture trop longue");
+    task.take_ready().expect("issue prise une seule fois")
 }
 
 /// Numéro `n` de la base `<instance>-<n>.sqlite` (rang de création dans l'espace).
@@ -211,6 +208,12 @@ impl MediaFile for Probe {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.inner.close();
+    }
+    fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
+        self.inner.frame_info(video, decode_idx)
+    }
+    fn cancel_index(&self) {
+        self.inner.cancel_index();
     }
 }
 
@@ -355,13 +358,13 @@ impl FormatReader for Stalling {
 fn abandoning_while_blocked_deletes_the_base() {
     let ws = workspace();
     let (reg, h) = stalling(Stall::Open);
-    let mut cur = Current::new(Opener::new(
+    let op = Opener::new(
         Arc::new(reg),
         Arc::clone(&ws),
         fs(),
         StoreOptions::default(),
-    ));
-    cur.switch(loc("ts_ref"));
+    );
+    let task = op.start(loc("ts_ref"));
     h.entered.recv_timeout(PATIENCE).unwrap();
     let blocked = bases_in(ws.dir());
     assert_eq!(
@@ -369,21 +372,23 @@ fn abandoning_while_blocked_deletes_the_base() {
         1,
         "la base existe pendant le blocage du lecteur"
     );
-    assert_eq!(cur.status(), OpenStatus::Opening);
+    assert_eq!(task.status(), OpenStatus::Opening);
+    assert!(task.take_ready().is_none());
 
     let t0 = Instant::now();
-    cur.switch(loc("h264_720p_closed"));
+    task.abandon();
+    let next = op.start(loc("h264_720p_closed"));
     let took = t0.elapsed();
     assert!(
         took < PROMPT,
-        "switch a attendu le lecteur bloqué : {took:?}"
+        "l'abandon a attendu le lecteur bloqué : {took:?}"
     );
     assert!(
         !blocked[0].exists(),
-        "base de la tâche bloquée supprimée dès le retour de switch"
+        "base de la tâche bloquée supprimée dès le retour de l'abandon"
     );
-    assert_eq!(settle(&cur), OpenStatus::Ready);
-    let new = cur.file().unwrap().store().path().to_owned();
+    let f = take(&next).unwrap();
+    let new = f.store().path().to_owned();
     assert_ne!(new, blocked[0]);
 
     // Le lecteur bloqué finit plus tard : le média qu'il rend est fermé, jamais publié.
@@ -391,8 +396,10 @@ fn abandoning_while_blocked_deletes_the_base() {
     h.opened.recv_timeout(PATIENCE).unwrap();
     eventually("média tardif fermé", || h.closed.load(Ordering::SeqCst));
     assert_eq!(bases_in(ws.dir()), vec![new.clone()]);
-    assert_eq!(cur.file().unwrap().store().path(), new);
-    cur.close();
+    drop(next);
+    assert_eq!(f.store().path(), new, "le fichier pris garde sa base");
+    assert!(new.exists());
+    f.close();
     assert_eq!(bases(&ws), 0);
 }
 
@@ -477,7 +484,48 @@ fn dropping_a_ready_task_closes_its_file() {
     assert_eq!(bases(&ws), 0);
 }
 
-// ------------------------------------------------------------------ tâches et changement de fichier
+// ------------------------------------------------------------------ tâches
+
+/// Résolveur dont `open` dure [`SLOW_OPEN`] (sans signal), puis ouvre le fichier.
+struct Slow;
+
+const SLOW_OPEN: Duration = Duration::from_secs(2);
+
+impl Resolver for Slow {
+    fn open(&self, loc: &Location) -> Result<Source, IoError> {
+        std::thread::sleep(SLOW_OPEN);
+        FsResolver.open(loc)
+    }
+}
+
+/// `take_ready` n'attend jamais : `None` pendant l'ouverture (résolveur bloqué 2 s) en moins de
+/// 10 ms ; une fois prête, le fichier une seule fois.
+#[ma_trace::covers("PERF.JOB.01")]
+#[test]
+fn take_ready_never_waits() {
+    let ws = workspace();
+    let op = opener(&ws, Arc::new(Slow), StoreOptions::default());
+    let task = op.start(loc("ts_ref"));
+    for _ in 0..10 {
+        let t0 = Instant::now();
+        let r = task.take_ready();
+        let took = t0.elapsed();
+        assert!(r.is_none(), "rien de prêt pendant l'ouverture");
+        assert!(
+            took < Duration::from_millis(10),
+            "take_ready a attendu : {took:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(task.wait(PATIENCE), OpenStatus::Ready);
+    let f = task.take_ready().expect("prête").unwrap();
+    assert!(matches!(f.format(), FormatKind::Ts { .. }));
+    assert!(task.take_ready().is_none(), "rendu une seule fois");
+    drop(task);
+    assert_eq!(bases(&ws), 1, "la base du fichier pris est gardée");
+    f.close();
+    assert_eq!(bases(&ws), 0);
+}
 
 #[test]
 fn task_opens_in_the_background_and_hands_over_the_file() {
@@ -485,7 +533,8 @@ fn task_opens_in_the_background_and_hands_over_the_file() {
     let op = opener(&ws, fs(), StoreOptions::default());
     let task = op.start(loc("ts_ref"));
     assert!(task.error().is_none());
-    let f = task.take().unwrap();
+    let f = take(&task).unwrap();
+    drop(task);
     assert!(matches!(f.format(), FormatKind::Ts { .. }));
     let pid = f.wait_first_frame().unwrap();
     assert!(!f.source(pid).unwrap().is_empty());
@@ -496,61 +545,234 @@ fn task_opens_in_the_background_and_hands_over_the_file() {
     f.close();
     assert_eq!(bases(&ws), 0);
 
-    let e = op
-        .start(Location::File(PathBuf::from("/absent/fichier.ts")))
-        .take()
-        .err()
-        .unwrap();
+    let task = op.start(Location::File(PathBuf::from("/absent/fichier.ts")));
+    let e = take(&task).err().unwrap();
     assert_eq!(e.message_id(), "open-not-found");
+    // L'erreur reste lisible après avoir été rendue.
+    assert_eq!(task.error().unwrap().message_id(), "open-not-found");
+    assert!(task.take_ready().is_none());
 }
 
-#[ma_trace::covers("SET.WORK.01")]
+/// Régression de l'enveloppe `Taken` (M4) : le fichier rendu par la tâche expose l'analyse de
+/// transport, les arbres syntaxiques et le contrôle de syntaxe.
 #[test]
-fn switching_file_deletes_previous_base() {
+fn opened_ts_exposes_transport_and_syntax() {
     let ws = workspace();
-    let mut cur = Current::new(opener(&ws, fs(), StoreOptions::default()));
-    assert!(cur.file().is_none());
-    cur.switch(loc("ts_ref"));
-    assert_eq!(settle(&cur), OpenStatus::Ready);
-    let p = cur.file().unwrap().store().path().to_owned();
-    assert!(p.exists());
-    assert_eq!(cur.status(), OpenStatus::Ready);
-
-    cur.switch(loc("h264_720p_closed"));
-    assert!(
-        !p.exists(),
-        "base précédente supprimée dès le retour de switch"
-    );
-    assert_eq!(settle(&cur), OpenStatus::Ready);
-    let n = cur.file().unwrap().store().path().to_owned();
-    assert!(n.exists());
-    assert_eq!(bases_in(ws.dir()), vec![n]);
-    assert!(cur.error().is_none());
+    let op = opener(&ws, fs(), StoreOptions::default());
+    let task = op.start(loc("ts_ref"));
+    let f = take(&task).unwrap();
+    let video = f.wait_first_frame().unwrap();
+    assert!(f.transport().is_some());
+    assert!(f.syntax(video).is_some());
+    assert!(f.syntax_analysis().is_some());
+    assert!(f.ts_structure().is_some());
+    f.close();
 }
 
-/// Review Focus 3 : écrivain en retard (MPTS dense, disque lent).
+/// Fermeture pendant un contrôle de syntaxe : le contrôle est annulé avant l'indexation et la
+/// base ; il finit `Cancelled`, jamais `Failed` (index annulé ou base supprimée sous lui).
 #[test]
-fn switch_while_writer_is_backlogged_does_not_block() {
+fn close_never_leaves_a_syntax_check_failed() {
     let ws = workspace();
-    let opts = StoreOptions {
-        commit_delay: Duration::from_secs(5),
-        ..StoreOptions::default()
+    let reg = Registry::mvp();
+    for i in 0..200u32 {
+        let name = if i % 2 == 0 { "ts_ref" } else { "es_h264" };
+        let f = reg
+            .open(loc(name), fs(), &ws, StoreOptions::default())
+            .unwrap();
+        let sa = f.syntax_analysis().unwrap();
+        sa.check().unwrap();
+        if i % 4 >= 2 {
+            // Contrôle engagé plus loin (attente de l'index, lecture).
+            std::thread::sleep(Duration::from_micros(u64::from(i % 7) * 300));
+        }
+        f.close();
+        let status = sa.wait(PATIENCE);
+        assert_eq!(status, Some(RunStatus::Cancelled), "{name}, essai {i}");
+        assert!(sa.failure().is_none(), "{name}, essai {i}");
+    }
+    assert_eq!(bases(&ws), 0);
+}
+
+/// `cancel_index` arrête l'indexation sans fermer : l'index publié reste lisible, la base reste.
+#[test]
+fn cancel_index_keeps_the_published_index() {
+    let ws = workspace();
+    let f = Registry::mvp()
+        .open(loc("ts_cbr25"), fs(), &ws, StoreOptions::default())
+        .unwrap();
+    let video = f.wait_first_frame().unwrap();
+    f.cancel_index();
+    let src = f.source(video).unwrap();
+    eventually("indexation arrêtée", || {
+        let before = f.progress().bytes_done;
+        std::thread::sleep(Duration::from_millis(50));
+        f.progress().bytes_done == before
+    });
+    let p = f.progress();
+    assert!(!p.complete, "indexation allée au bout : {p:?}");
+    assert!(p.bytes_done < p.bytes_total);
+    assert!(!src.is_empty());
+    let mut buf = Vec::new();
+    src.read_au(0, &mut buf).unwrap();
+    assert_ne!(buf, Vec::<u8>::new());
+    assert!(f.frame_info(video, 0).unwrap().is_some());
+    assert!(!f.store().is_discarded());
+    f.close();
+    assert!(f.store().is_discarded());
+}
+
+/// Format imposé : `Ts` exige un TS reconnu dans la tête ; `RawEs` est pris tel quel.
+#[test]
+fn forced_format_opens_a_ts_and_refuses_a_non_ts() {
+    let reg = Registry::mvp();
+    let (_, reader, kind) = reg.probe_as(loc("ts_ref"), fs(), ForcedFormat::Ts).unwrap();
+    assert!(matches!(kind, FormatKind::Ts { .. }), "{kind:?}");
+    assert_eq!(reg.names()[reader], "ts");
+    assert!(matches!(
+        reg.probe_as(loc("es_h264"), fs(), ForcedFormat::Ts),
+        Err(OpenError::Unrecognized)
+    ));
+    let (_, reader, kind) = reg
+        .probe_as(loc("es_h264_bin"), fs(), ForcedFormat::RawEs(Codec::H264))
+        .unwrap();
+    assert_eq!(kind, FormatKind::RawEs(Codec::H264));
+    assert_eq!(reg.names()[reader], "raw-es");
+    // Absent : l'erreur de la ressource, pas celle du format.
+    assert!(matches!(
+        reg.probe_as(
+            Location::File(PathBuf::from("/absent/x.bin")),
+            fs(),
+            ForcedFormat::Ts
+        ),
+        Err(OpenError::NotFound)
+    ));
+
+    // Par l'`Opener` : un ES brut ouvert de force ; un TS refusé pour un ES.
+    let ws = workspace();
+    let op = opener(&ws, fs(), StoreOptions::default());
+    let task = op.start_as(loc("es_h264_bin"), Some(ForcedFormat::RawEs(Codec::H264)));
+    let f = take(&task).unwrap();
+    assert_eq!(f.format(), FormatKind::RawEs(Codec::H264));
+    f.close();
+    let task = op.start_as(loc("es_h264"), Some(ForcedFormat::Ts));
+    assert!(matches!(take(&task), Err(OpenError::Unrecognized)));
+    let task = op.start_as(loc("ts_ref"), None);
+    assert!(matches!(
+        take(&task).unwrap().format(),
+        FormatKind::Ts { .. }
+    ));
+}
+
+/// Informations d'une image : PTS du flux (celui de `ffprobe`), paquet du début du PES (TS) ;
+/// début de l'entrée, sans paquet ni PTS (ES brut).
+#[test]
+fn frame_info_gives_stream_pts_and_packet() {
+    let ws = workspace();
+    let reg = Registry::mvp();
+    let path = corpus_file("ts_ref");
+    let f = reg
+        .open(loc("ts_ref"), fs(), &ws, StoreOptions::default())
+        .unwrap();
+    let video = f.wait_first_frame().unwrap();
+    let FormatKind::Ts { format, start } = f.format() else {
+        panic!("TS attendu");
     };
-    let mut cur = Current::new(opener(&ws, fs(), opts));
-    cur.switch(loc("ts_tracks"));
-    assert_eq!(settle(&cur), OpenStatus::Ready);
-    let old = cur.file().unwrap().store().path().to_owned();
+    let info = f.frame_info(video, 0).unwrap().unwrap();
+    let probe = &ffprobe_packets(&path)[0];
+    let n = info.packet.expect("numéro de paquet d'un TS");
+    assert_eq!(info.offset, start + n * format.size() as u64);
+    assert_eq!(Some(info.offset), probe.pos, "paquet du début du PES");
+    assert_eq!(info.pts, probe.pts, "PTS du flux");
+    assert_eq!(info.dts, probe.dts);
+    assert_eq!(info.entry.decode_idx, 0);
+    assert!(info.size > 0);
+    assert!(!info.damaged && !info.pts_estimated);
+    assert!(f.frame_info(video, u32::MAX).unwrap().is_none());
+    assert!(f.frame_info(0x1FFF, 0).unwrap().is_none());
+    f.close();
 
-    let t0 = Instant::now();
-    cur.switch(loc("ts_ref"));
-    let took = t0.elapsed();
-    assert!(took < PROMPT, "switch a attendu l'écrivain : {took:?}");
-    assert!(!old.exists(), "ancienne base supprimée");
-    assert_eq!(settle(&cur), OpenStatus::Ready);
+    let f = reg
+        .open(loc("es_h264"), fs(), &ws, StoreOptions::default())
+        .unwrap();
+    let video = f.wait_first_frame().unwrap();
+    assert_eq!(video, u32::from(ES_TRACK));
+    let info = f.frame_info(video, 1).unwrap().unwrap();
+    assert_eq!((info.packet, info.pts, info.dts), (None, None, None));
+    let first = f.frame_info(video, 0).unwrap().unwrap();
+    assert_eq!(first.offset, 0, "1re entrée au début du fichier");
+    assert_eq!(info.offset, u64::from(first.size), "entrée suivante");
+    assert_eq!(info.entry.decode_idx, 1);
+    f.close();
+}
 
-    let t0 = Instant::now();
-    drop(cur);
-    assert!(t0.elapsed() < PROMPT, "Drop a attendu l'écrivain");
+/// Lecteur des passes de fond compté (enveloppe de `OpenOptions::background_reader`).
+struct Counted {
+    inner: Arc<dyn ReadAt>,
+    reads: Arc<AtomicU64>,
+}
+
+impl ReadAt for Counted {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.read_at(offset, buf)
+    }
+}
+
+/// Les passes de fond (contrôle de syntaxe d'un TS et d'un ES brut, réanalyse de transport)
+/// lisent par l'enveloppe donnée ; l'indexation, jamais.
+#[test]
+fn background_passes_read_through_the_wrapper() {
+    let reads = Arc::new(AtomicU64::new(0));
+    let r = Arc::clone(&reads);
+    let opts = OpenOptions {
+        background_reader: Some(Arc::new(move |inner: Arc<dyn ReadAt>| {
+            Arc::new(Counted {
+                inner,
+                reads: Arc::clone(&r),
+            }) as Arc<dyn ReadAt>
+        })),
+        ..OpenOptions::default()
+    };
+    assert!(format!("{opts:?}").contains("background_reader: Some(..)"));
+    assert!(format!("{:?}", OpenOptions::default()).contains("background_reader: None"));
+    let reg = Registry::mvp_opts(opts);
+    assert!(format!("{reg:?}").contains("ts"));
+    let ws = workspace();
+    let mut previous = 0;
+    for name in ["ts_ref", "es_h264"] {
+        let f = reg
+            .open(loc(name), fs(), &ws, StoreOptions::default())
+            .unwrap();
+        f.wait_first_frame().unwrap();
+        eventually("indexation finie", || f.progress().complete);
+        let before = reads.load(Ordering::SeqCst);
+        // Indexation finie, aucune passe de fond lancée : rien lu par l'enveloppe pendant
+        // l'indexation de ce fichier.
+        assert_eq!(before, previous, "{name} : indexation enveloppée");
+        let sa = f.syntax_analysis().unwrap();
+        sa.check().unwrap();
+        assert_eq!(sa.wait(PATIENCE), Some(RunStatus::Complete), "{name}");
+        let after_check = reads.load(Ordering::SeqCst);
+        assert!(
+            after_check > before,
+            "{name} : contrôle hors de l'enveloppe"
+        );
+        if let Some(t) = f.transport() {
+            t.analyze(&[RunKind::Tr], TrConfig::default()).unwrap();
+            assert!(t.wait_idle(PATIENCE));
+            assert!(
+                reads.load(Ordering::SeqCst) > after_check,
+                "réanalyse hors de l'enveloppe"
+            );
+        }
+        f.close();
+        previous = reads.load(Ordering::SeqCst);
+    }
 }
 
 #[test]
@@ -564,15 +786,15 @@ fn close_leaves_the_workspace_empty() {
     .unwrap();
     let (ws, _) = Workspace::open(dir.path()).unwrap();
     let ws = Arc::new(ws);
-    let mut cur = Current::new(opener(&ws, fs(), StoreOptions::default()));
-    cur.switch(loc("ts_ref"));
-    assert_eq!(settle(&cur), OpenStatus::Ready);
-    cur.close();
-    assert_eq!(cur.status(), OpenStatus::Abandoned, "plus rien d'ouvert");
-    assert!(cur.file().is_none());
+    let op = opener(&ws, fs(), StoreOptions::default());
+    let task = op.start(loc("ts_ref"));
+    let f = take(&task).unwrap();
+    drop(task);
+    f.close();
     assert_eq!(bases(&ws), 0);
-    cur.close(); // idempotent
-    drop(cur);
+    f.close(); // idempotent
+    drop(f);
+    drop(op);
     drop(ws);
     // Le dernier `Arc<Workspace>` part avec les fils (indexation annulée) : le verrou aussi.
     eventually("dossier de travail vidé", || {
@@ -580,26 +802,80 @@ fn close_leaves_the_workspace_empty() {
     });
 }
 
+/// Review Focus 3 : écrivain en retard (MPTS dense, disque lent) : fermer le fichier ne
+/// l'attend pas.
+#[test]
+fn close_while_writer_is_backlogged_does_not_block() {
+    let ws = workspace();
+    let opts = StoreOptions {
+        commit_delay: Duration::from_secs(5),
+        ..StoreOptions::default()
+    };
+    let op = opener(&ws, fs(), opts);
+    let task = op.start(loc("ts_tracks"));
+    let f = take(&task).unwrap();
+    let old = f.store().path().to_owned();
+    let t0 = Instant::now();
+    f.close();
+    drop(task);
+    let took = t0.elapsed();
+    assert!(took < PROMPT, "close a attendu l'écrivain : {took:?}");
+    assert!(!old.exists(), "base supprimée");
+    let t0 = Instant::now();
+    drop(f);
+    assert!(t0.elapsed() < PROMPT, "Drop a attendu l'écrivain");
+}
+
 #[ma_trace::covers("STRUCT.OPEN.04")]
 #[test]
-fn application_usable_after_failed_open() {
+fn opener_usable_after_failed_open() {
     let ws = workspace();
     let dir = tempfile::tempdir().unwrap();
     let text = dir.path().join("notes.ts");
     std::fs::write(&text, "Un fichier texte, ni TS ni ES.\n".repeat(500)).unwrap();
 
-    let mut cur = Current::new(opener(&ws, fs(), StoreOptions::default()));
-    cur.switch(Location::File(text));
-    assert_eq!(settle(&cur), OpenStatus::Failed);
-    assert_eq!(cur.error().unwrap().message_id(), "open-unrecognized");
-    assert!(cur.file().is_none());
-    assert_eq!(cur.status(), OpenStatus::Failed, "l'erreur reste lisible");
+    let op = opener(&ws, fs(), StoreOptions::default());
+    let task = op.start(Location::File(text));
+    assert_eq!(task.wait(PATIENCE), OpenStatus::Failed);
+    assert_eq!(task.error().unwrap().message_id(), "open-unrecognized");
+    let e = task.take_ready().unwrap().err().unwrap();
+    assert_eq!(e.message_id(), "open-unrecognized");
+    assert_eq!(task.status(), OpenStatus::Failed, "l'erreur reste lisible");
     assert_eq!(bases(&ws), 0);
 
-    cur.switch(loc("ts_ref"));
-    assert_eq!(settle(&cur), OpenStatus::Ready);
-    assert!(cur.error().is_none());
-    assert!(cur.file().is_some());
+    let task = op.start(loc("ts_ref"));
+    let f = take(&task).unwrap();
+    assert!(task.error().is_none());
+    f.close();
+}
+
+/// Fermeture pendant un contrôle de syntaxe et une analyse de transport, écrivain en retard :
+/// `close` n'attend pas l'écrivain (les analyses sont arrêtées sans validation en base) ; le
+/// contrôle finit `Cancelled`, les fils de transport s'arrêtent.
+#[test]
+fn close_during_analyses_does_not_wait_for_the_writer() {
+    let ws = workspace();
+    let opts = StoreOptions {
+        commit_delay: Duration::from_secs(5),
+        ..StoreOptions::default()
+    };
+    let f = Registry::mvp()
+        .open(loc("ts_tracks"), fs(), &ws, opts)
+        .unwrap();
+    f.wait_first_frame().unwrap();
+    let sa = f.syntax_analysis().unwrap();
+    sa.check().unwrap();
+    let t = f.transport().unwrap();
+    t.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let t0 = Instant::now();
+    f.close();
+    let took = t0.elapsed();
+    assert!(took < PROMPT, "close a attendu l'écrivain : {took:?}");
+    assert_eq!(sa.wait(PATIENCE), Some(RunStatus::Cancelled));
+    assert!(t.wait_idle(PATIENCE), "analyse de transport non arrêtée");
+    assert!(f.store().is_discarded());
 }
 
 /// Review Focus 1 : dossier de travail non inscriptible (home en lecture seule, quota).
@@ -621,20 +897,19 @@ fn unwritable_workspace_fails_open_cleanly() {
     let ws = Arc::new(ws);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
 
-    let mut cur = Current::new(opener(&ws, fs(), StoreOptions::default()));
-    cur.switch(loc("ts_ref"));
-    let status = settle(&cur);
+    let op = opener(&ws, fs(), StoreOptions::default());
+    let task = op.start(loc("ts_ref"));
+    let status = task.wait(PATIENCE);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(status, OpenStatus::Failed);
-    let e = cur.error().unwrap();
+    let e = task.error().unwrap();
     assert!(matches!(e, OpenError::Workspace(_)), "{e:?}");
     assert_eq!(e.message_id(), "open-workspace");
     assert_eq!(bases(&ws), 0);
 
     // Le dossier redevient inscriptible : un autre fichier s'ouvre.
-    cur.switch(loc("h264_720p_closed"));
-    assert_eq!(settle(&cur), OpenStatus::Ready);
-    cur.close();
+    let task = op.start(loc("h264_720p_closed"));
+    take(&task).unwrap().close();
     assert_eq!(bases(&ws), 0);
 }
 
@@ -672,7 +947,7 @@ fn panicking_reader_does_not_leave_the_task_opening() {
     );
     let task = op.start(loc("ts_ref"));
     assert_eq!(task.wait(PATIENCE), OpenStatus::Failed);
-    let e = task.take().err();
+    let e = task.take_ready().and_then(Result::err);
     assert!(
         matches!(
             e,

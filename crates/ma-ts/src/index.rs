@@ -101,7 +101,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::sync::{
+    Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
+};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -646,6 +648,9 @@ pub struct TsIndex {
     ended: AtomicBool,
     /// Passe d'indexation annulée ([`TsIndex::pass_cancelled`]).
     cancelled: AtomicBool,
+    /// Fin de passe notifiée aux attentes ([`TsIndex::wait_pass_end`]) : `ended` est posé sous
+    /// ce verrou, puis la condition est notifiée.
+    pass_end: (Mutex<()>, Condvar),
 }
 
 /// Curseur de [`TsIndex::frame_at`] : l'image `k` de la vidéo `pid` est l'image courante de
@@ -680,6 +685,7 @@ impl TsIndex {
             frame_reads: AtomicU64::new(0),
             ended: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            pass_end: (Mutex::new(()), Condvar::new()),
             inner: RwLock::new(Shared {
                 structure: TsStructure {
                     format,
@@ -835,8 +841,24 @@ impl TsIndex {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    /// Attend la fin de la passe d'indexation (allée au bout, annulée ou en échec) au plus
+    /// `timeout`, sans sondage : l'indexeur notifie la fin de passe. Vrai si la passe est finie.
+    #[must_use]
+    pub fn wait_pass_end(&self, timeout: Duration) -> bool {
+        let (lock, cv) = &self.pass_end;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = cv
+            .wait_timeout_while(guard, timeout, |()| !self.pass_ended())
+            .unwrap_or_else(PoisonError::into_inner);
+        self.pass_ended()
+    }
+
     fn end_pass(&self) {
+        let (lock, cv) = &self.pass_end;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         self.ended.store(true, Ordering::SeqCst);
+        drop(guard);
+        cv.notify_all();
     }
 
     /// Pistes du fichier autres que les vidéos analysées (une par PID, 1er programme qui le
@@ -859,6 +881,14 @@ impl TsIndex {
             .iter()
             .find(|r| r.0 == program)
             .map(|r| r.1)
+    }
+
+    /// Dernière structure vue et sa génération (`IndexGenerations::structure`), lues sous le
+    /// même verrou : une génération inchangée garantit la même structure.
+    #[must_use]
+    pub fn structure_marked(&self) -> (TsStructure, u64) {
+        let sh = self.read();
+        (sh.structure.clone(), sh.generations.structure)
     }
 
     /// Générations publiées (un verrou de lecture, O(1)).
@@ -5737,6 +5767,7 @@ mod tests {
         let len = data.len() as u64;
         let out = TsIndex::for_test(PacketFormat::Ts188, len);
         assert!(!out.pass_ended());
+        assert!(!out.wait_pass_end(Duration::from_millis(1)));
         let cancelled = AtomicBool::new(true);
         let r = index(
             &MemSource::new(data.clone()),
@@ -5748,8 +5779,18 @@ mod tests {
         );
         assert!(matches!(r, Err(IndexError::Cancelled)), "{r:?}");
         assert!(out.pass_ended() && !out.progress().complete);
+        assert!(out.wait_pass_end(Duration::ZERO));
         assert!(out.pass_cancelled());
-        let out = TsIndex::for_test(PacketFormat::Ts188, len);
+        // Fin de passe notifiée à une attente en cours (sans sondage) : réveillée bien avant
+        // son échéance.
+        let out = Arc::new(TsIndex::for_test(PacketFormat::Ts188, len));
+        let waiter = {
+            let out = Arc::clone(&out);
+            std::thread::spawn(move || {
+                let t0 = std::time::Instant::now();
+                (out.wait_pass_end(Duration::from_secs(60)), t0.elapsed())
+            })
+        };
         index(
             &MemSource::new(data),
             0,
@@ -5759,6 +5800,8 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
+        let (ended, elapsed) = waiter.join().unwrap();
+        assert!(ended && elapsed < Duration::from_secs(30), "{elapsed:?}");
         assert!(out.pass_ended() && out.progress().complete);
         assert!(!out.pass_cancelled());
     }

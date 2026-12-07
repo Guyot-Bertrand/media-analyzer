@@ -58,7 +58,7 @@ use ma_decode::{
 };
 use ma_ffmpeg::{FfmpegFactory, vaapi_available, vaapi_has_vpp};
 use ma_open::{FsResolver, Location, MediaFile, Registry};
-use ma_store::{RunKind, StoreOptions, shared_workspace};
+use ma_store::{RunKind, RunStatus, StoreOptions, shared_workspace};
 use ma_testkit::{manifest, read_frame_code_bits};
 use ma_tr101290::{AnalysisOptions, Launch, TrConfig, TransportAnalysis};
 use ma_ts::TsAuSource;
@@ -465,11 +465,23 @@ impl Reanalysis {
         let (s, d, t) = (Arc::clone(&stop), Arc::clone(&done), Arc::clone(&ta));
         let handle = std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
-                t.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+                let runs = t
+                    .analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
                     .map_err(|e| format!("réanalyse : {e}"))?;
                 while !t.wait_idle(Duration::from_millis(10)) {
                     if s.load(Ordering::SeqCst) {
                         return Ok(());
+                    }
+                }
+                // Comptée si les analyses lancées ici (identifiées par `analyze`) sont allées
+                // au bout.
+                for (kind, run) in runs {
+                    let info = t.run(kind).map_err(|e| format!("état : {e}"))?;
+                    if !info
+                        .as_ref()
+                        .is_some_and(|i| i.run == run && i.status == RunStatus::Complete)
+                    {
+                        return Err(format!("réanalyse {kind:?} inachevée : {info:?}"));
                     }
                 }
                 d.fetch_add(1, Ordering::SeqCst);

@@ -21,10 +21,12 @@ use ma_io::testing::{LatencySource, MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
 use ma_store::{
     BitrateStats, MessageFilter, PageFrom, ReadLane, RunId, RunKind, RunStatus, SeriesPoint, Store,
-    StoreOptions, StoredMessage, TrStateRow, TrSummaryRow, Workspace,
+    StoreError, StoreOptions, StoredMessage, TrStateRow, TrSummaryRow, Workspace,
 };
 use ma_testkit::corpus_file;
-use ma_tr101290::{AnalysisOptions, Launch, TrConfig, TransportAnalysis};
+use ma_tr101290::{
+    AnalysisOptions, AnalyzeError, Launch, TrConfig, TrConfigError, TransportAnalysis,
+};
 use ma_ts::{
     IndexError, IndexHandle, IndexOptions, PacketFormat, TsFile, TsIndex, probe,
     spawn_index_observed,
@@ -360,10 +362,8 @@ fn reanalysis_with_3s_limit_flags_the_4s_cut() {
     let opening = missing(run_of(&o.ta, RunKind::Tr).run);
     assert_eq!(opening, [39_848], "1.6 à l'ouverture");
 
-    let cfg = TrConfig {
-        pid_missing: Duration::from_secs(3),
-        ..TrConfig::default()
-    };
+    let mut cfg = TrConfig::default();
+    cfg.pid_missing = Duration::from_secs(3);
     o.ta.analyze(&[RunKind::Tr], cfg).unwrap();
     assert!(o.ta.wait_idle(IDLE));
     let run = run_of(&o.ta, RunKind::Tr);
@@ -799,4 +799,88 @@ fn default_options_launch_on_demand() {
         TransportAnalysis::prepare(temp_store(), PacketFormat::Ts188, 0, 1_000, with_index())
             .unwrap();
     assert_eq!(observers.len(), 2);
+}
+
+// ------------------------------------------------------------------ analyse lancée identifiée
+
+/// `analyze` rend l'analyse commencée de chaque genre : ce sont les analyses courantes de la base
+/// dès son retour.
+#[test]
+fn analyze_returns_the_runs_it_started() {
+    let o = open("ts_ref", on_demand());
+    let runs =
+        o.ta.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+            .unwrap();
+    assert_eq!(runs.len(), 2);
+    for (kind, run) in &runs {
+        assert_eq!(o.store.current_run(*kind), Some(*run), "{kind:?}");
+    }
+    let kinds: Vec<RunKind> = runs.iter().map(|r| r.0).collect();
+    assert_eq!(kinds, [RunKind::Tr, RunKind::Bitrate]);
+    // Genre répété, `Syntax` ignorée : une analyse par genre de transport.
+    let again =
+        o.ta.analyze(
+            &[RunKind::Tr, RunKind::Syntax, RunKind::Tr],
+            TrConfig::default(),
+        )
+        .unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(o.store.current_run(RunKind::Tr), Some(again[0].1));
+    assert_ne!(again[0].1, runs[0].1);
+    assert!(o.ta.wait_idle(IDLE));
+}
+
+/// Configuration invalide : refusée par `analyze` (`AnalyzeError::Config`), aucune analyse
+/// commencée.
+#[test]
+fn analyze_refuses_an_invalid_config() {
+    let o = open("ts_ref", on_demand());
+    let mut bad = TrConfig::default();
+    bad.pat_interval = Duration::ZERO;
+    let r = o.ta.analyze(&[RunKind::Tr, RunKind::Bitrate], bad);
+    assert!(
+        matches!(
+            r,
+            Err(AnalyzeError::Config(TrConfigError::ZeroDuration {
+                field: "pat_interval"
+            }))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(o.store.current_run(RunKind::Tr), None);
+    assert_eq!(o.store.current_run(RunKind::Bitrate), None);
+    // Erreur de la base : `AnalyzeError::Store`.
+    o.store.discard();
+    assert!(matches!(
+        o.ta.analyze(&[RunKind::Tr], TrConfig::default()),
+        Err(AnalyzeError::Store(StoreError::Discarded))
+    ));
+}
+
+/// L'attente de l'index complet ne sonde pas : pendant une indexation ralentie à environ 1 s, le
+/// fil de réanalyse se réveille moins de 20 fois (fin de passe notifiée, tranches de 100 ms
+/// pour consulter l'annulation), contre environ 500 avec l'ancien sondage de 2 ms.
+#[test]
+fn reanalysis_waits_without_polling() {
+    let data = mem("ts_tr");
+    let src: Arc<dyn ReadAt> = Arc::new(Throttled {
+        bytes_per_s: data.len(),
+        inner: data,
+    });
+    let m = index_in_memory(src, 64 << 10, on_demand(), |_| {
+        Arc::new(mem("ts_tr")) as Arc<dyn ReadAt>
+    });
+    let t0 = Instant::now();
+    m.ta.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+        .unwrap();
+    m.handle.join().unwrap();
+    let indexed = t0.elapsed();
+    assert!(m.ta.wait_idle(IDLE));
+    let wakeups = m.ta.index_wakeups();
+    eprintln!("indexation {indexed:?}, réveils de l'attente : {wakeups}");
+    assert!(indexed >= Duration::from_millis(500), "{indexed:?}");
+    assert!(wakeups < 20, "{wakeups} réveils");
+    for kind in [RunKind::Tr, RunKind::Bitrate] {
+        assert_eq!(run_of(&m.ta, kind).status, RunStatus::Complete, "{kind:?}");
+    }
 }

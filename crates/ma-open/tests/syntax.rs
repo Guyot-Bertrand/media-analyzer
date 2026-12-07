@@ -2526,6 +2526,7 @@ fn tr_observer_and_syntax_check_read_on_the_analysis_lane() {
             bitrate: Launch::OnDemand,
             ..ma_tr101290::AnalysisOptions::default()
         },
+        background_reader: None,
     };
     for name in ["ts_tr", "es_h264"] {
         let ws = Arc::new(Workspace::temporary().unwrap());
