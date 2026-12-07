@@ -5,7 +5,7 @@
 **Goal:** Une crate `ma-engine` donne à l'interface un seul point d'entrée : elle tient le fichier ouvert, ordonne les travaux de fond derrière la navigation, répond à toutes les requêtes sans jamais figer l'appelant, remonte toutes les erreurs, produit les exports, et fixe le contrat (types Rust sérialisables, TypeScript généré, enregistrements pour le mock) sur lequel M6 démarre.
 
 **Architecture:**
-- `ma-engine` : façade `Engine` (`Send + Sync`), une session au plus, identifiée. Les requêtes en mémoire s'exécutent sur le fil appelant ; celles qui lisent la base ou le fichier passent par des fils « interactifs » avec un budget de 100 ms, au-delà duquel elles deviennent une tâche à résultat différé. Un ordonnanceur à fils dédiés tient les tâches (identifiant, état, progression, annulation) et n'admet qu'une passe de fichier à la fois. Un canal d'événements unique, borné, fusionne les progressions.
+- `ma-engine` : façade `Engine` (`Send + Sync`), une session au plus, identifiée. Les requêtes en mémoire s'exécutent sur le fil appelant ; celles qui lisent la base ou le fichier passent par des fils « interactifs » avec un budget de 80 ms (`QUERY_BUDGET`), au-delà duquel elles deviennent une tâche à résultat différé : le fil appelant rend toujours la main en moins de 100 ms. Toute réponse cite sa session (`Reply` ou `Answer`, spec §3.1). Un ordonnanceur à fils dédiés tient les tâches (identifiant, état, progression, annulation) et n'admet qu'une passe de fichier à la fois. Un canal d'événements unique, borné, fusionne les progressions.
 - Les crates du dessous reçoivent ce qui leur manque pour être pilotées sans blocage : `ma-store` (rang par marques, connexion des analyses, `discard` qui interrompt), `ma-decode` (erreurs typées, demandes « proches », événements bornés), `ma-open` (ouverture sans attente, syntaxe annulable, jeux validés seulement), `ma-tr101290` (analyse lancée identifiée, attente sans sondage).
 - Le contrat vit dans `ma-engine::api` (types `serde`, distincts des types internes) ; `ts-rs` en tire `contract/engine-api.ts`, vérifié par un test de fraîcheur. Le moteur ne dépend ni de Tauri ni de `ma-ffmpeg` : la fabrique de décodeurs lui est donnée.
 
@@ -21,10 +21,10 @@ Le plan est écrit en supposant chaque recommandation acceptée. Ce que la spec 
 |---|---|---|
 | D1 | **Ce qui reste dans `ma-open`, ce qui monte dans `ma-engine`.** | Restent dans `ma-open` : registre, lecteurs, `Opener`, `OpenTask`, `SyntaxAccess`, `SyntaxAnalysis`. `Current` est **supprimé** (seuls ses tests l'appellent) : la session de `ma-engine` le remplace, avec l'état `Idle`. `OpenTask::take` (attente sans borne) est remplacé par `OpenTask::take_ready`, qui n'attend pas ; l'enveloppe `Taken` disparaît (elle ne relayait ni `transport`, ni `syntax`, ni `syntax_analysis` : voir « Écarts relevés dans le code »). `ma-engine` dépend de `ma-core`, `ma-io`, `ma-es`, `ma-ts`, `ma-store`, `ma-tr101290`, `ma-open`, `ma-decode` ; **pas** de `ma-ffmpeg` (fabrique `DecoderFactory` injectée ; `ma-ffmpeg` en dépendance de développement pour les tests, le banc et l'enregistreur). |
 | D2 | **`ts-rs` ou `specta` ; emplacement du TypeScript.** | **`ts-rs` 12.0** : version stable, licence MIT (dans `deny.toml`), dépendances `thiserror` et `syn`/`quote`/`proc-macro2` déjà présentes. `specta` n'existe qu'en 2.0.0-rc.28 (pré-version). Un seul fichier versionné, **`contract/engine-api.ts`** à la racine (M6 n'a pas encore de dossier), assemblé à partir de `TS::decl()` de chaque type, dans l'ordre d'une liste unique. Les entiers 64 bits sont déclarés `number` (`#[ts(type = "number")]`) : `serde_json` les écrit en nombres, et les valeurs du moteur (offsets, ticks de 27 MHz, PTS) restent sous 2^53. `cargo deny check` fait partie de la Tâche 1. |
-| D3 | **Forme de l'API.** | Méthodes de `Engine`, une par requête, nommées `famille_objet` (`report_page`, `syntax_frame`). Chacune prend le `SessionId` et rend `Result<T, ApiError>` ou `Result<Reply<T>, ApiError>`. `Reply::Ready(T)` si la réponse arrive dans le **budget de 100 ms** (`QUERY_BUDGET`), sinon `Reply::Deferred { job }` : la requête continue comme tâche annulable, son résultat se prend par `job_result`. Une requête différée plus récente de la même méthode annule la précédente. La couche Tauri de M6 enveloppe : une commande par méthode. |
+| D3 | **Forme de l'API.** | Méthodes de `Engine`, une par requête, nommées `famille_objet` (`report_page`, `syntax_frame`). Chacune prend le `SessionId` et rend `Result<Answer<T>, ApiError>` (`Answer { session, value }`) ou `Result<Reply<T>, ApiError>` : **toute réponse porte son `SessionId`** (spec §3.1, pré-vol F10). `Reply::Ready { session, value }` si la réponse arrive dans le **budget de 80 ms** (`QUERY_BUDGET`, pour que l'appelant reprenne la main en moins de 100 ms), sinon `Reply::Deferred { session, job }` : la requête continue comme tâche annulable, son résultat se prend par `job_result`. Une requête différée plus récente de la même méthode annule la précédente. La couche Tauri de M6 enveloppe : une commande par méthode. |
 | D4 | **Forme de l'ordonnanceur.** | **Fils dédiés nommés, pas `rayon`** : les travaux sont longs, bloquants (fichier, SQLite) et annulables ; le vol de tâches de `rayon` n'a pas de priorités et un travail bloquant y affame le groupe. Trois files, des fils propres à chaque priorité (un travail de fond n'occupe jamais un fil interactif) : `ma-int-{0,1}` (2), `ma-near` (1), `ma-bg-{0,1}` (2). Les passes existantes (indexation, fils `ma-tr`, contrôle de syntaxe) gardent leurs fils ; l'ordonnanceur les **admet** (les lance), les suit et les annule. **Une seule passe de fichier à la fois** (`MAX_FILE_PASSES = 1`) : TR 101 290 et débits demandés ensemble font une passe, le contrôle de syntaxe la suivante. C'est la configuration mesurée en 09 §2, où D8 tient en VA-API. |
 | D5 | **Céder à la navigation ; limite en décodage logiciel.** | Les demandes d'image vont au `FrameService` (son fil), jamais dans une file de l'ordonnanceur. En **décodage logiciel** (mode effectif du `FrameService`) et pendant qu'une navigation est active (demande d'image en attente, ou servie depuis moins de `NAV_HOLD = 150 ms`), les lectures de fichier des passes de fond attendent à une **barrière** (`NavGate`), au plus `MAX_YIELD = 100 ms` par lecture : la passe ralentit mais avance, et l'annulation reste sous 500 ms. En matériel, la barrière ne retient rien. La barrière enveloppe le lecteur (`ReadAt`) donné aux analyses ; aucun code d'analyse ne change. |
-| D6 | **Fusion et taille du canal d'événements.** | Deux parties sous un verrou. (a) Table des **derniers états**, une entrée par clé : état de session, progression d'indexation, progression de chaque tâche, compteurs du rapport, mode de décodage. Une nouvelle valeur remplace l'ancienne. (b) **File** des événements qui ne se fusionnent pas (fin de tâche, message du cycle de vie, résultat d'image, événement de décodage), `EVENT_QUEUE_CAP = 1 024`. File pleine : elle est vidée et remplacée par un seul `Event::Resync` ; l'appelant relit alors `jobs()`, `session()` et `lifecycle()`, qui gardent tout (rien n'est perdu, la mémoire est bornée). Débit : au plus 10 par seconde et par clé (02 §3.5), au moins 1 par seconde pendant une analyse. |
+| D6 | **Fusion et taille du canal d'événements.** | Deux parties sous un verrou. (a) Table des **derniers états**, une entrée par clé : progression d'indexation, progression de chaque tâche, compteurs du rapport, mode de décodage. Une nouvelle valeur remplace l'ancienne. (b) **File** des événements qui ne se fusionnent pas (changement d'état de session, qui peut porter une erreur ; fin de tâche, message du cycle de vie, résultat d'image, événement de décodage), `EVENT_QUEUE_CAP = 1 024`. File pleine : elle est vidée et remplacée par un seul `Event::Resync` ; l'appelant relit alors `jobs()`, `session()` et `lifecycle()`, qui gardent tout (rien n'est perdu, la mémoire est bornée). Débit : au plus 10 par seconde et par clé (02 §3.5), au moins 1 par seconde pendant une analyse. |
 | D7 | **Réglages : fichier et schéma.** | `$XDG_CONFIG_HOME/media-analyzer/settings.toml` (à défaut `~/.config/media-analyzer/settings.toml`), `version = 1`, écrit par fichier temporaire du même dossier, `fsync`, puis `rename`. Fichier illisible ou de type faux : renommé `settings.invalid.toml` (remplace le précédent), message `settings-invalid`, valeurs par défaut. Version supérieure à 1 : renommé `settings.v<N>.toml`, message `settings-newer-version`. Valeur hors bornes : ramenée à la borne, message `settings-clamped`. Clés inconnues ignorées. Sections : `[ui]`, `[video]`, `[analysis]`, `[report]`, `[tr101290]`, `[formats]` (détail en Tâche 8). |
 | D8 | **Enregistrements du mock.** | Un fichier JSON par fichier du corpus généré, commité : `contract/recordings/{ts_ref,tr_cc,mpts_3prog,es_h264}.json`. Forme : `{ api_version, file, calls: [{ method, request, response }], events: [...] }`, identifiant de session ramené à 1, chemins relatifs au corpus, aucun pixel (le descripteur d'image seul), aucune durée. Produits par l'exemple `record_mock` de `ma-engine` (pas un binaire livré), lancé par **`cargo xtask mock record`** ; `cargo xtask mock record --check` compare sans écrire. Visé : moins de 2 Mo au total. |
 | D9 | **Pagination par rang.** | Table `message_marks(run, k, seq)` tenue par l'écrivain : `seq` du message enregistré de rang `k × 4 096` de son analyse. Le rang d'une ligne sous un filtre fait des seules analyses courantes se résout par ces marques, sans `OFFSET` de plus de 4 095 lignes. Sous un autre filtre (gravité, famille, PID, texte), `OFFSET` reste, sur l'ensemble filtré ; son coût est mesuré en Tâche 21. L'alternative (curseur `seq` seul, sans accès par numéro de ligne) ne permet pas une barre de défilement exacte. |
@@ -37,7 +37,7 @@ Le plan est écrit en supposant chaque recommandation acceptée. Ce que la spec 
 
 ## Choix de conception (laissés au concepteur par la spec §9)
 
-- **Session.** `SessionId` : compteur du processus à partir de 1, jamais réutilisé. Une méthode appelée avec un identifiant qui n'est pas celui de la session courante rend `ApiError::SessionClosed`. La session garde un `Arc` de ses objets : une requête en cours quand la session change finit sur ses propres données, et sa réponse est remplacée par `SessionClosed` avant d'être rendue.
+- **Session.** `SessionId` : compteur du processus à partir de 1, jamais réutilisé. Une méthode appelée avec un identifiant qui n'est pas celui de la session courante rend `ApiError::SessionClosed`. La session garde un `Arc` de ses objets : une requête en cours quand la session change finit sur ses propres données, et sa réponse est remplacée par `SessionClosed` avant d'être rendue. Toute réponse porte le `SessionId` de la session qui l'a produite (`Reply::{Ready, Deferred}.session`, `Answer.session`) ; seuls `close` et `cancel_job` (qui ne rendent rien) et les accès aux octets hors JSON (`frame_pixels`, `syntax_bytes`) n'en portent pas.
 - **États** : `Idle`, `Opening`, `NeedsFormat` (extension inconnue), `Ready`, `Failed`, `Closed`. `Ready` dès la 1re image publiée, indexation en cours.
 - **Fermeture.** `close` et `open` rendent la main sans attendre : tâches annulées, puis `MediaFile::close` (qui n'attend rien), puis les objets de la session sont donnés au fil `ma-reaper`, qui les lâche (le `Drop` du `FrameService` joint son fil).
 - **Lancement des analyses.** Le moteur ouvre toujours en `Launch::OnDemand` (jamais greffé sur l'indexation : règle des 10 %). La décision se prend au premier instant où l'indexation est finie **et** le mode de décodage connu (`Hardware` ou `Software`).
@@ -51,7 +51,7 @@ Le plan est écrit en supposant chaque recommandation acceptée. Ce que la spec 
 - Règles de M0 à M4 : GPL-3.0-or-later, édition 2024, Rust stable, `clippy -D warnings` (pedantic), `cargo deny`, **90 % des lignes** par crate `crates/ma-*`, `cargo xtask ci` vert en local, aucune CI GitHub hors étiquette `v*`. Textes et documents en français, identifiants en anglais. `ma-engine` a `[lints] workspace = true`.
 - `unsafe` **uniquement dans `ma-ffmpeg`** ; `ma-engine` hérite de `unsafe_code = "forbid"`.
 - `ma-engine` ne dépend ni de Tauri, ni d'une bibliothèque graphique, ni de `ma-ffmpeg` (hors dépendances de développement).
-- **Aucun appel de l'API n'attend sans borne** : fil appelant bloqué au plus `QUERY_BUDGET = 100 ms` par requête ; `open`, `close`, `cancel_job`, `set_settings` rendent la main en moins de 100 ms.
+- **Aucun appel de l'API n'attend sans borne** : fil appelant bloqué au plus 100 ms par requête (`QUERY_BUDGET = 80 ms` d'attente, puis réponse différée ; `wait_frame` ramène son délai à `QUERY_BUDGET`) ; `open`, `close`, `cancel_job`, `set_settings` rendent la main en moins de 100 ms.
 - **Annulation** : toute tâche est arrêtée (état `Cancelled` lisible) en moins de **500 ms** ; ses résultats partiels restent consultables.
 - **Le moteur n'émet aucun texte en langue naturelle** hors exports : identifiant Fluent (`[a-z][a-z0-9-]*`) et paramètres typés, présents dans `locales/{fr,en}/engine.ftl` avec les mêmes variables (`catalog_is_complete` dans chaque crate qui déclare des messages, dont `ma-engine`).
 - **Types du contrat distincts des types internes** : aucun type de `ma-store`, `ma-open`, `ma-decode`, `ma-ts`, `ma-tr101290` ou `ma-core` n'apparaît dans une signature publique de `ma_engine::api`.
@@ -81,6 +81,31 @@ Le plan est écrit en supposant chaque recommandation acceptée. Ce que la spec 
 - **05 dit `other_video` à créer** : `TsFile::source(pid)` partage déjà le cache et l'identité ; reste `TsAuSource::for_video`, public, qui prend un cache de l'appelant. Tâche 4.
 - **Spec §3.6 « validation qui manque à `TrConfig` »** : `mean_rate_window` est plafonné en silence et `enabled` est un tableau public indexé par rang. Tâche 6.
 - **RPT.TABLE.01 « 12 messages »** : nombre de la maquette, non garanti par `ts_ref` (D11).
+
+## Amendements du pré-vol (2026-12-07)
+
+Constats de `.superpowers/sdd/2026-12-06-mvp-m5-moteur-applicatif/preflight.md`, tous acceptés ; chaque correction est portée dans la tâche qui la possède.
+
+1. `ParamValue` en `#[serde(tag = "type", content = "value")]` ; aller-retour des quatre genres testé (Tâche 1).
+2. `tag = "type"` pour les seules énumérations à données ; les énumérations unitaires en chaînes `snake_case` (Tâches 1, 8, 11).
+3. Tests des types `pub(crate)` (réglages, canal, ordonnanceur, barrière) en tests unitaires dans `src/` (Tâches 8, 9, 10).
+4. Crochets de test : `EngineOptions.test: TestHooks` (registre, options de base, rapport de nettoyage), `Engine::test_media`, lecteur factice sur `FakeSource`, `Store::sleep_on` (Tâches 3, 11 ; utilisés en 12 à 16, 19, 20).
+5. `QUERY_BUDGET = 80 ms` : l'appelant reprend la main en moins de 100 ms (Global Constraints, D3, Tâches 10, 16).
+6. Les événements `Session` ne se fusionnent pas (D6, Tâches 9, 11).
+7. `TransportAnalysis::analyze -> Result<Vec<(RunKind, RunId)>, AnalyzeError>` (Tâches 6, 16).
+8. Ordre : analyse TR de la Tâche 12 lancée par `test_media` ; chaque tâche 12 à 17 étend `request_racing_a_switch_never_answers_for_another_file` ; la Tâche 17 étend les tests des Tâches 14 et 16 qui appellent `report_page`.
+9. `NotReadyReason::JobRunning` (Tâche 1) ; `JobResult` et `job_result` dès la Tâche 11, chaque tâche y ajoute sa variante ; `syntax_bytes` borné, sans `Reply` (Tâches 10, 11, 15).
+10. Toute réponse porte son `SessionId` : `Reply::{Ready, Deferred}.session` et `Answer<T>` pour les méthodes qui rendent une donnée directement (Tâches 1, 11, 13 à 20).
+11. Messages de démarrage pris d'une seule source (`CleanupReport::messages` s'il existe, sinon `Workspace::startup_messages`) (Tâche 11).
+12. `Store::message_counts_by_node` (comptage par `(pid, program)` des analyses courantes) (Tâches 2, 12).
+13. Listes de fichiers complétées (`AuSource` de `ma-testkit` et `ma-core/tests` ; appelants de `reference_pid`, `first_program`, `is_detached`) (Tâches 4, 7).
+14. Bornes de minutage élargies ou remplacées par des compteurs, tests inscrits dans `serial-timing` (Tâches 2, 9, 10, 13).
+15. Enregistreur : `Deferred` résolu par `job_result`, `JobId` renumérotés, états finaux seuls (Tâche 18).
+16. `SettingsStore::set` : l'erreur porte ses messages (Tâches 8, 11).
+17. `wait_frame` ramène `timeout` à `QUERY_BUDGET` (Tâches 14, 21).
+18. `TrConfig::from_text` retiré (Tâche 6).
+19. Fichiers `api/event.rs`, `events.rs`, `messages.rs` ajoutés là où un événement ou un message naît ; `FrameError::Viewport` ⇒ `InvalidRequest { field: "region" }` ; repli ⇒ `decode-fallback` (`detail`) (Tâches 12, 13, 14, 16).
+20. `ma_open::ForcedFormat` (au lieu d'un second `FormatChoice`) ; `Locale { Fr, En }` défini en Tâche 17, repris en Tâches 19 et 20.
 
 ## Reports de 05 → tâches
 
@@ -131,8 +156,8 @@ crates/ma-engine/{Cargo.toml, src/{lib.rs,
     engine.rs (façade), session.rs, lifecycle.rs, events.rs (canal), sched.rs (ordonnanceur), gate.rs (NavGate), query.rs (budget),
     settings.rs, convert.rs (types internes → contrat), structure.rs, frames.rs, image.rs, syntax.rs, transport.rs, launch.rs, report.rs,
     export/{mod.rs, csv.rs, text.rs, views.rs, atomic.rs}, fluent.rs (rendu), messages.rs (catalogue)},
-    tests/{common/mod.rs, contract.rs, settings.rs, events.rs, sched.rs, session.rs, structure.rs, frames.rs, image.rs, syntax.rs,
-           transport.rs, report.rs, export.rs, recordings.rs},
+    tests/{common/mod.rs (crochets, lecteur factice), contract.rs, session.rs, structure.rs, frames.rs, image.rs, syntax.rs,
+           transport.rs, report.rs, export.rs, recordings.rs} (réglages, canal, ordonnanceur et barrière : tests unitaires dans `src/`),
     examples/{record_mock.rs, session_bench.rs}}
 contract/{engine-api.ts (généré), recordings/{ts_ref,tr_cc,mpts_3prog,es_h264}.json (générés)}
 crates/ma-core/src/media.rs (AuReadError)
@@ -154,18 +179,21 @@ requirements/mvp/{rapport,structure,navigation,reglages,performance}.yaml ; docs
 - Modify: `locales/{fr,en}/engine.ftl`
 
 **Interfaces:**
-- Produces (`ma_engine::api`, tous `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]`, énumérations en `#[serde(tag = "type", rename_all = "snake_case")]`, champs en `snake_case`) :
+- Produces (`ma_engine::api`, tous `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]`, champs en `snake_case`). **Règle serde des énumérations** (pré-vol F1, F2), valable pour tout le contrat et pour les réglages : une énumération dont une variante au moins porte des données est en `#[serde(tag = "type", rename_all = "snake_case")]`, avec des variantes struct ou unitaires (jamais de variante tuple sous `tag` seul) ; une énumération **toute unitaire** (`Severity`, `IoKind`, `NotReadyReason`, `SessionState`, `Priority`, `JobKind`, `JobState`, `JobStep`, `AnalysisKind`, puis `FormatChoice`, `Language`, `Theme`, `HwDecode`, `LaunchPolicy`, `NavMode`, `NodeState`…) est en `#[serde(rename_all = "snake_case")]`, sérialisée comme une chaîne (`"error"`, `"ts"`) et générée en union de chaînes TypeScript.
 
 ```rust
 pub const API_VERSION: u32 = 1;
 pub struct SessionId(pub u64);
 pub struct JobId(pub u64);
+/// Étiquette et contenu séparés (`{"type":"int","value":3}`) : serde refuse une variante tuple d'entier
+/// ou de chaîne sous une étiquette interne.
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ParamValue { Int(i64), UInt(u64), Pid(u16), Text(String) }
 /// Message à traduire par l'appelant : identifiant Fluent et paramètres nommés.
 pub struct MsgRef { pub id: String, pub params: Vec<(String, ParamValue)> }
 pub enum Severity { Error, Warning, Info }
 pub enum IoKind { Truncated, Modified, Discarded, NotFound, AccessDenied, Other }
-pub enum NotReadyReason { Opening, NotPublished, NotCommitted, IndexIncomplete, NoAnalysis }
+pub enum NotReadyReason { Opening, NotPublished, NotCommitted, IndexIncomplete, NoAnalysis, /** Tâche différée pas encore finie. */ JobRunning }
 pub enum ApiError {
     NoSession, SessionClosed { session: SessionId }, NotReady { reason: NotReadyReason },
     UnknownVideo { video: u32 }, UnknownFrame { video: u32, index: u32 }, UnknownJob { job: JobId },
@@ -173,7 +201,10 @@ pub enum ApiError {
     Unsupported, Workspace { message: MsgRef }, Internal { message: MsgRef },
 }
 impl ApiError { pub fn message(&self) -> MsgRef; }            // identifiant `api-…` de chaque variante
-pub enum Reply<T> { Ready { value: T }, Deferred { job: JobId } }
+/// Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite (spec §3.1).
+pub enum Reply<T> { Ready { session: SessionId, value: T }, Deferred { session: SessionId, job: JobId } }
+/// Réponse d'une méthode qui rend sa donnée directement (sans différé) ; cite la session (spec §3.1).
+pub struct Answer<T> { pub session: SessionId, pub value: T }
 pub enum SessionState { Idle, Opening, NeedsFormat, Ready, Failed, Closed }
 pub enum Priority { Interactive, Near, Background }
 pub enum JobKind { Index, Transport, SyntaxCheck, Export, SearchRebuild, Query }
@@ -202,7 +233,9 @@ pub mod ts { pub fn declarations() -> String; pub const TYPES: &[TypeEntry]; }
   - `contract_ts_is_fresh` : `ts::declarations()` égale le contenu de `contract/engine-api.ts` ; avec `MA_BLESS=1` le test réécrit le fichier puis passe. Le message d'échec dit `contrat périmé : MA_BLESS=1 cargo nextest run -p ma-engine contract_ts_is_fresh`.
   - `every_dependency_is_listed` : pour chaque entrée de `TYPES`, chacune de ses dépendances `ts-rs` est dans `TYPES` (aucun type hors liste dans le fichier).
   - `no_bigint_in_the_contract` : `declarations()` ne contient pas `bigint`.
-  - `json_round_trip_of_each_base_type` : `serde_json::to_string` puis `from_str` rend la même valeur pour `ApiError::UnknownFrame { video: 256, index: 7 }` (JSON `{"type":"unknown_frame","video":256,"index":7}`), `Reply::<u32>::Deferred { job: JobId(3) }` (JSON `{"type":"deferred","job":3}`), `Event::Resync` (JSON `{"type":"resync"}`), et un `JobInfo`.
+  - `json_round_trip_of_each_base_type` : `serde_json::to_string` puis `from_str` rend la même valeur pour `ApiError::UnknownFrame { video: 256, index: 7 }` (JSON `{"type":"unknown_frame","video":256,"index":7}`), `Reply::<u32>::Deferred { session: SessionId(1), job: JobId(3) }` (JSON `{"type":"deferred","session":1,"job":3}`), `Reply::<u32>::Ready { session: SessionId(1), value: 5 }` (JSON `{"type":"ready","session":1,"value":5}`), `Answer { session: SessionId(2), value: 7u32 }` (JSON `{"session":2,"value":7}`), `Event::Resync` (JSON `{"type":"resync"}`), `Severity::Warning` (JSON `"warning"`), et un `JobInfo`.
+  - `msg_ref_params_round_trip` : un `MsgRef` portant un paramètre de chaque genre (`Int(-3)`, `UInt(5)`, `Pid(256)`, `Text("a b")`) se sérialise (JSON des paramètres `{"type":"int","value":-3}`…) et se relit à l'identique.
+  - `unit_enums_are_strings` : `declarations()` déclare `Severity` comme `"error" | "warning" | "info"` (union de chaînes), et aucune énumération toute unitaire de `TYPES` ne produit d'objet `{ type: … }`.
   - `errors_have_a_catalogued_message` : pour une valeur de chaque variante d'`ApiError`, `message().id` est dans `MESSAGES` ; `catalog_is_complete`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine` ; Expected : FAIL (compilation).
 - [ ] **Step 3 : Implémenter** ; générer le fichier (`MA_BLESS=1`).
@@ -233,7 +266,11 @@ impl Store {
     /// Messages rattachés à l'image `decode_idx` du PID `pid` (`None` : ES brut), par `seq`, `limit` au plus.
     pub fn messages_of_frame(&self, f: &MessageFilter, pid: Option<u16>, decode_idx: u32, limit: u32) -> Result<Vec<StoredMessage>, StoreError>;
     pub fn message(&self, seq: u64) -> Result<Option<StoredMessage>, StoreError>;
+    /// Erreurs et avertissements enregistrés sous `f` (analyses de `f.runs`), par couple `(pid, program)`
+    /// (`None` : sans PID ou sans programme) ; lu dans `message_counts` tenue par l'écrivain, sans parcours des messages.
+    pub fn message_counts_by_node(&self, f: &MessageFilter) -> Result<Vec<NodeCounts>, StoreError>;
 }
+pub struct NodeCounts { pub pid: Option<u16>, pub program: Option<u16>, pub errors: u64, pub warnings: u64 }
 ```
 
 - `messages`, `messages_at`, `message_counts`, `message_groups` : signatures inchangées, restreintes par `f.runs`. `messages_at(f, row, limit)` = `seq_at_row` puis `messages(f, PageFrom::After(seq − 1), limit)`.
@@ -257,7 +294,8 @@ réponse   = plus petit seq s tel que rang(s) >= row + 1, par dichotomie sur [1,
   - `filter_without_pid_selects_only_unbound_messages` : 3 messages sans PID, 2 sur 0x100 ; `pids = [PidSel::None]` ⇒ 3 ; `[PidSel::None, PidSel::Pid(0x100)]` ⇒ 5 ; le groupe `(id, pid = None)` se déplie en exactement ses messages.
   - `groups_and_counts_follow_current_runs` : analyse TR 1 (10 erreurs) remplacée par TR 2 (4 erreurs) dont l'ancienne est encore en base pendant la relance ⇒ `message_counts(Current).errors == 4`, `message_groups(Current)` ne cite que TR 2, `RunScope::All` rend 14.
   - `messages_of_frame_uses_its_index` : `EXPLAIN QUERY PLAN` cite `messages_frame` ; 3 messages sur l'image 12 du PID 0x100, 1 sur l'image 12 d'un autre PID ⇒ 3.
-  - `five_million_messages_page_fast` (existant, `report_scale`) : la borne de la page du milieu passe de 1 s à **20 ms** (profil dev) ; elle n'est pas relâchée si le test échoue.
+  - `counts_by_node_split_pid_and_program` : messages d'erreur sur (0x100, programme 1) ×3, (0x100, sans programme) ×1, (sans PID, programme 2) ×2, avertissement (0x101, programme 1) ×1 ⇒ quatre lignes aux bons compteurs ; une analyse remplacée n'y compte plus (`RunScope::Current`). Si `message_counts` ne porte pas `program`, la colonne lui est ajoutée (clé de sourdine inchangée).
+  - `five_million_messages_page_fast` (existant, `report_scale`, groupe `serial-timing`) : la **médiane de 5 appels** de la page du milieu passe de 1 s à **20 ms** (profil dev) ; elle n'est pas relâchée si le test échoue.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-store` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; adapter les appelants de `MessageFilter.pids`.
 - [ ] **Step 4 : PASS** — Run: `cargo nextest run --workspace` ; Expected : PASS.
@@ -278,6 +316,9 @@ pub enum ReadLane { /** Navigation (jamais derrière l'écrivain). */ Nav, /** R
 impl Store {
     pub fn frame_row_on(&self, lane: ReadLane, track: u16, idx: u32) -> Result<Option<Vec<u8>>, StoreError>;
     pub fn param_sets_on(&self, lane: ReadLane, track: u16, decode_idx: u32) -> Result<Vec<ParamSetRow>, StoreError>;
+    /// Crochet de test (pré-vol F4) : requête `SELECT ma_test_sleep(ms)` sur la voie `lane` ; la fonction SQL
+    /// est enregistrée sur chaque connexion de lecture. Utilisé par les tests de `ma-store` et de `ma-engine`.
+    #[doc(hidden)] pub fn sleep_on(&self, lane: ReadLane, ms: u32) -> Result<(), StoreError>;
 }
 impl TsIndex { pub fn frame_at(&self, lane: ReadLane, program: u16, offset: u64, all_published: bool) -> Result<FrameLookup, StoreError>; }
 impl Workspace {
@@ -294,7 +335,7 @@ pub fn shared_workspace() -> Result<(Arc<Workspace>, Option<CleanupReport>), Sto
 - **Ancêtres** : chaque ancêtre du dossier de travail jusqu'à `/` doit appartenir à root ou à l'utilisateur, et n'être inscriptible ni par le groupe ni par les autres, sauf bit sticky ; sinon `UnsafeWorkDir` (`store-workdir-unsafe`, motif `ancestor`). L'espace garde le dossier ouvert ; `create_store` compare `(dev, ino)` du descripteur à ceux du chemin et refuse (`store-workdir-unsafe`, motif `replaced`) s'ils diffèrent. La fenêtre entre cette vérification et l'ouverture de la base par SQLite reste : elle est écrite dans la documentation du module.
 
 - [ ] **Step 1 : Tests qui échouent** :
-  - `discard_interrupts_a_long_query` (test interne ; fonction SQL de test `ma_test_sleep(ms)`) : une requête de 5 s sur `query` ; `discard()` appelé 50 ms après rend en moins de **100 ms** et la requête rend `Err(Discarded)`.
+  - `discard_interrupts_a_long_query` (`tests/workspace.rs`, par `Store::sleep_on`) : une requête de 5 s sur `ReadLane::Query` ; `discard()` appelé 50 ms après rend en moins de **100 ms** et la requête rend `Err(Discarded)`.
   - `analysis_lane_does_not_wait_for_the_query_lane` (interne) : verrou de `query` tenu 2 s par un autre fil ⇒ `frame_row_on(ReadLane::Analysis, …)` rend en moins de 100 ms.
   - `tr_observer_and_syntax_check_read_on_the_analysis_lane` : compteur de lectures par voie (`Store::lane_reads(lane)`, `#[doc(hidden)]`) ; après une réanalyse de `ts_tr` et un contrôle de syntaxe, les lectures faites par leurs fils sont toutes sur `Analysis`.
   - `remote_fallback_is_refused` : `open_with_fs` avec un prédicat qui dit « distant » pour les deux dossiers ⇒ `UnsafeWorkDir`, message `store-workdir-fallback-remote`.
@@ -312,7 +353,7 @@ pub fn shared_workspace() -> Result<(Arc<Workspace>, Option<CleanupReport>), Sto
 ### Task 4 : Décodage — erreurs de lecture typées, taille par séquence, sens du préchargement, événements bornés, demandes « proches »
 
 **Files:**
-- Modify: `crates/ma-core/src/{media.rs,lib.rs}`, `crates/ma-decode/src/{navigator.rs,service.rs,decoder.rs,fake.rs,plan.rs,lib.rs}`, `crates/ma-ts/src/source.rs`, `crates/ma-open/src/es_file.rs`, `crates/ma-ffmpeg` (tests et exemple), tests de `ma-ts` qui appellent `for_video`
+- Modify: `crates/ma-core/src/{media.rs,lib.rs}`, `crates/ma-decode/src/{navigator.rs,service.rs,decoder.rs,fake.rs,plan.rs,lib.rs}`, `crates/ma-ts/src/source.rs`, `crates/ma-open/src/es_file.rs`, `crates/ma-ffmpeg` (tests et exemple), tests de `ma-ts` qui appellent `for_video`, et toutes les autres implémentations d'`AuSource` : `crates/ma-testkit/src/corrupt.rs`, `crates/ma-core/tests/media.rs`, la source de test de `crates/ma-decode/src/navigator.rs`
 
 **Interfaces:**
 - Produces :
@@ -360,7 +401,7 @@ impl FakeSource { pub fn with_size_change(self, at_pres: u32, size: Size) -> Fak
   - (`ma-decode`) `viewport_is_bounded_by_the_sequence_size` : `FakeSource::closed_gops(4, 10, 0).with_size_change(20, Size { w: 1280, h: 720 })` (1920×1080 avant) ; `frame(25, Viewport::fit(1280×720, 1280×720), Some(1280×720), …)` rend une image dont `full == 1280×720` et `viewport.region == Rect { 0, 0, 1280, 720 }` ; puis `frame(5, fit(1920×1080, …), Some(1920×1080), …)` ⇒ `full == 1920×1080` ; `frame_size()` suit.
   - `far_backward_jump_prefetches_forward` : demandes 500 puis 100 ⇒ `readiness()` finit avec `ahead_ready == 8` et `behind_ready == 0` avant tout préchargement arrière ; demandes 100 puis 99 ⇒ sens arrière (comportement de M1 gardé).
   - `pending_events_are_bounded` : 1 000 AU corrompues, personne ne lit ⇒ `take_events().len() == 257`, le premier est `Dropped { count: 744 }`.
-  - `near_requests_yield_to_explicit_ones` : 20 `request_near` puis un `request` ⇒ le `request` est servi avant la fin des proches ; les proches préemptés rendent `Preempted` ; `cancel_near` vide les autres ; le centre de `readiness()` est celui du `request`.
+  - `near_requests_yield_to_explicit_ones` (fabrique factice à `au_delay` = 5 ms, pour que les proches ne finissent pas avant la demande explicite) : 20 `request_near` puis un `request` ⇒ le `request` est servi avant la fin des proches ; les proches préemptés rendent `Preempted` ; `cancel_near` vide les autres ; le centre de `readiness()` est celui du `request`.
   - `first_and_last_decodable` : `FakeSource::starting_mid_gop(3, 10, 2, 4)` ⇒ `first_decodable` = la 1re image que `start_for` accepte ; `open_gops` ⇒ les images de tête sautables du 1er GOP ne sont pas la première.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-core -p ma-decode -p ma-ts -p ma-open` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; adapter `ma-ffmpeg` (tests, `engine_bench`) aux signatures.
@@ -434,12 +475,14 @@ impl OpenTask {
     /// Sans attendre : `None` tant que l'ouverture est en cours ; ensuite le fichier ou l'erreur, une seule fois.
     pub fn take_ready(&self) -> Option<Result<Arc<dyn MediaFile>, OpenError>>;
 }
-pub enum FormatChoice { Ts, RawEs(Codec) }
+/// Format imposé par l'appelant (nommé ainsi pour ne pas se confondre avec `ma_engine::api::FormatChoice`).
+pub enum ForcedFormat { Ts, RawEs(Codec) }
 pub struct OpenOptions { pub analysis: AnalysisOptions, pub syntax: Launch,
                          /** Enveloppe du lecteur donné aux passes de fond (barrière de `ma-engine`). */
                          pub background_reader: Option<Arc<dyn Fn(Arc<dyn ReadAt>) -> Arc<dyn ReadAt> + Send + Sync>> }
-impl Registry { pub fn probe_as(&self, loc: Location, resolver: Arc<dyn Resolver>, choice: FormatChoice) -> Result<(Input, usize, FormatKind), OpenError>; }
-impl Opener { pub fn start_as(&self, loc: Location, choice: Option<FormatChoice>) -> OpenTask; }
+// `Debug` d'`OpenOptions` écrit à la main (la fermeture n'est pas `Debug`) : `background_reader` montré `Some(..)`/`None`.
+impl Registry { pub fn probe_as(&self, loc: Location, resolver: Arc<dyn Resolver>, choice: ForcedFormat) -> Result<(Input, usize, FormatKind), OpenError>; }
+impl Opener { pub fn start_as(&self, loc: Location, choice: Option<ForcedFormat>) -> OpenTask; }
 pub struct FrameInfo { pub entry: FrameEntry, /** Octet du fichier (TS : paquet du début du PES). */ pub offset: u64,
                        pub packet: Option<u64>, /** PTS du flux (`pts_raw`), jamais celui de l'index. */ pub pts: Option<i64>,
                        pub dts: Option<i64>, pub pts_estimated: bool, pub size: u32, pub damaged: bool, pub params: ParamSet, pub fields: u8, pub captions: bool }
@@ -455,21 +498,22 @@ pub trait MediaFile {
 impl TsIndex { /** Attend la fin de la passe d'indexation (finie, annulée ou en échec) au plus `timeout`. */
                pub fn wait_pass_end(&self, timeout: Duration) -> bool; }
 // ma-tr101290
-impl TransportAnalysis { pub fn analyze(&self, kinds: &[RunKind], cfg: TrConfig) -> Result<Vec<(RunKind, RunId)>, StoreError>; }
+pub enum AnalyzeError { Config(TrConfigError), Store(StoreError) }
+impl TransportAnalysis { pub fn analyze(&self, kinds: &[RunKind], cfg: TrConfig) -> Result<Vec<(RunKind, RunId)>, AnalyzeError>; }
 pub enum TrConfigError { ZeroDuration { field: &'static str }, MeanRateWindowTooLong { max: Duration } }
 impl TrConfig {
     pub fn validate(&self) -> Result<(), TrConfigError>;
-    /// Texte stable et relisible (`clé=valeur` par ligne, clés triées) ; `from_text(to_text(c)) == c`.
+    /// Texte stable (`clé=valeur` par ligne, clés triées), enregistré avec l'analyse (`begin_run`).
+    /// Pas de `from_text` : aucune lecture de ce texte n'a d'appelant (pré-vol F18).
     pub fn to_text(&self) -> String;
-    pub fn from_text(s: &str) -> Option<TrConfig>;
 }
 ```
 
-- `Current`, `OpenStatus::Abandoned` comme « rien d'ouvert » et `Taken` sont **supprimés** ; `OpenTask::take` aussi. `OpenStatus` garde `Opening`, `Ready`, `Failed`, `Abandoned` (abandon réel).
-- `TrConfig::enabled` devient privé (`is_enabled`, `with`). `analyze` refuse une configuration invalide (`validate`) par une nouvelle variante `StoreError`-compatible : le type d'erreur d'`analyze` devient `AnalyzeError { Config(TrConfigError), Store(StoreError) }`.
+- `Current`, `OpenStatus::Abandoned` comme « rien d'ouvert » et `Taken` sont **supprimés** ; `OpenTask::take` aussi. `take_ready` qui rend le fichier vide aussi la base gardée par l'état partagé (comme `take` aujourd'hui), pour que le `Drop` de l'`OpenTask` ne la supprime pas. `OpenStatus` garde `Opening`, `Ready`, `Failed`, `Abandoned` (abandon réel).
+- `TrConfig::enabled` devient privé (`is_enabled`, `with`). `analyze` refuse une configuration invalide (`validate`) par `AnalyzeError::Config` ; les erreurs du magasin passent par `AnalyzeError::Store` (`From<StoreError>`).
 - **Ordre de `close`** (`TsMedia`, `EsMedia`) : `closed = true`, `syntax.cancel()`, `transport.cancel()`, **puis** `file.cancel()`, puis `discard()`.
 - **Attente de l'index** : `WAIT_POLL` (`session.rs`) et `POLL` (`check.rs`) disparaissent ; les réanalyses attendent par `wait_pass_end` (condvar notifiée par l'indexeur à la fin de la passe) en tranches de 100 ms pour consulter l'annulation. `EsIndex` reçoit la même méthode.
-- `probe_as` : `FormatChoice::Ts` exige `detect_format` sur la tête (sinon `Unrecognized`) ; `RawEs(codec)` rend `FormatKind::RawEs(codec)` sans détection.
+- `probe_as` : `ForcedFormat::Ts` exige `detect_format` sur la tête (sinon `Unrecognized`) ; `RawEs(codec)` rend `FormatKind::RawEs(codec)` sans détection.
 
 - [ ] **Step 1 : Tests qui échouent** :
   - `take_ready_never_waits` : sur un `Resolver` bloqué 2 s, `take_ready()` rend `None` en moins de 10 ms ; une fois `Ready`, `Some(Ok(f))`, puis `None` au second appel.
@@ -479,18 +523,18 @@ impl TrConfig {
   - `forced_format_opens_a_ts_and_refuses_a_non_ts` : `probe_as(Ts)` sur `ts_ref` ⇒ `FormatKind::Ts` ; sur `es_h264` ⇒ `Err(Unrecognized)` ; `probe_as(RawEs(Codec::H264))` sur `es_h264_bin` ⇒ `RawEs(H264)`.
   - `frame_info_gives_stream_pts_and_packet` (`ts_ref`) : `frame_info(v, 0)` ⇒ `packet == Some(n)` et `offset` du paquet qui porte le début du PES de l'image 0, `pts == Some(pts_raw)` égal au PTS de `ffprobe` ; pour `es_h264` : `packet == None`, `pts == None`, `offset` = début de l'entrée.
   - (`ma-tr101290`) `analyze_returns_the_runs_it_started` : `analyze(&[Tr, Bitrate], cfg)` ⇒ deux couples dont les `RunId` sont ceux que `Store::current_run` rend aussitôt ; `reanalysis_waits_without_polling` : pendant l'attente de l'index (indexation ralentie de 1 s), le fil de réanalyse fait moins de 20 réveils (compteur de test), contre environ 500 avant.
-  - `tr_config_text_round_trips` (proptest) ; `tr_config_validation` : `pat_interval = 0` ⇒ `ZeroDuration { field: "pat_interval" }` ; `mean_rate_window = 601 s` ⇒ `MeanRateWindowTooLong { max: 600 s }`.
+  - `tr_config_text_is_stable` (proptest) : deux configurations égales donnent le même texte, deux différentes des textes différents, clés triées ; `analyze` avec une configuration invalide ⇒ `Err(AnalyzeError::Config(..))` et aucune analyse commencée ; `tr_config_validation` : `pat_interval = 0` ⇒ `ZeroDuration { field: "pat_interval" }` ; `mean_rate_window = 601 s` ⇒ `MeanRateWindowTooLong { max: 600 s }`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-open -p ma-ts -p ma-tr101290` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; retirer les tests de `Current` (leurs cas de session sont repris en Tâche 11) ; adapter `engine_bench` et `tr_bench`.
 - [ ] **Step 4 : PASS** — Run: `cargo nextest run --workspace --all-features` ; Expected : PASS.
-- [ ] **Step 5 : Commit** : `feat(ma-open): ouverture qui ne fait jamais attendre (take_ready), Current retiré, fichier ouvert qui expose transport et syntaxe, close qui annule les analyses avant l'index, format forcé, informations d'image ; analyse TR lancée identifiée, attente de l'index sans sondage, TrConfig validé et relisible (reports de M2b, M3, M4)`.
+- [ ] **Step 5 : Commit** : `feat(ma-open): ouverture qui ne fait jamais attendre (take_ready), Current retiré, fichier ouvert qui expose transport et syntaxe, close qui annule les analyses avant l'index, format forcé, informations d'image ; analyse TR lancée identifiée, attente de l'index sans sondage, TrConfig validé à texte stable (reports de M2b, M3, M4)`.
 
 ---
 
 ### Task 7 : Dette rattachée à M5 dans `ma-ts` et `ma-es` — SDT, créneau à synchro faux, défaut `IndexOnly`, catalogue, API sans appelant
 
 **Files:**
-- Modify: `crates/ma-ts/src/{structure.rs,index.rs,file.rs,clock.rs,messages.rs,lib.rs}`, `crates/ma-es/src/{lib.rs,events.rs,framer.rs}`, `crates/ma-open/src/{es_file.rs,messages.rs}`, `crates/ma-store/src/reporter.rs`, `crates/ma-ts/{examples/index_bench.rs,tests/*.rs}`, `crates/ma-open/tests/{index_guard.rs,fixtures/index_c988648.tsv}`, `fuzz/fuzz_targets/ts_index.rs`, `corpus/manifest.toml` (attendus de `tr_sync`)
+- Modify: `crates/ma-ts/src/{structure.rs,index.rs,file.rs,clock.rs,messages.rs,lib.rs}`, `crates/ma-es/src/{lib.rs,events.rs,framer.rs}`, `crates/ma-open/src/{es_file.rs,messages.rs}`, `crates/ma-store/src/reporter.rs`, `crates/ma-ts/{examples/index_bench.rs,tests/*.rs}`, `crates/ma-open/tests/{index_guard.rs,fixtures/index_c988648.tsv}`, `fuzz/fuzz_targets/ts_index.rs`, `fuzz/fuzz_targets/ts_scan_events.rs` (appelle `reference_pid`, qui devient `#[cfg(test)]` : l'appel est retiré, sinon la cible ne compile plus et le clippy du fuzz de `cargo xtask ci` échoue), `crates/ma-tr101290/{tests/session.rs,examples/tr_bench.rs}` (`first_program`), `crates/ma-store/tests/runs.rs` (`is_detached`), `corpus/manifest.toml` (attendus de `tr_sync`)
 
 **Interfaces:**
 - Produces :
@@ -509,7 +553,7 @@ impl TrConfig {
   - `events_lost_is_declared_once` : `syn-events-lost` est dans `ma_es::MESSAGES` et dans aucun autre catalogue ; `catalog_is_complete` de `ma-es`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-ts -p ma-es -p ma-open` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; les tests qui supposaient `Full` le demandent explicitement, sans affaiblissement.
-- [ ] **Step 4 : PASS** — Run: `cargo nextest run --workspace --all-features` ; Expected : PASS.
+- [ ] **Step 4 : PASS** — Run: `cargo nextest run --workspace --all-features && cargo xtask ci` (clippy du fuzz compris) ; Expected : PASS.
 - [ ] **Step 5 : Commit** : `fix(ma-ts): service retiré de la SDT, créneau isolé à octet de synchro faux lu quand son en-tête est cohérent, défaut IndexOnly des constructeurs, syn-events-lost déclaré dans ma-es, API sans appelant retirées (reports de M2a, M3, M4)`.
 
 ---
@@ -517,7 +561,7 @@ impl TrConfig {
 ### Task 8 : `ma-engine` — réglages (SET.PERSIST.01, SET.VIDEO.01)
 
 **Files:**
-- Create: `crates/ma-engine/src/{settings.rs,api/settings.rs}`, `crates/ma-engine/tests/settings.rs`
+- Create: `crates/ma-engine/src/{settings.rs,api/settings.rs}` (tests unitaires dans `src/settings.rs`, `#[cfg(test)] mod tests` : `SettingsStore` et `to_config` sont `pub(crate)`, hors de portée d'un test d'intégration)
 - Modify: `crates/ma-engine/src/{api/{mod.rs,ts.rs},messages.rs}`, `locales/{fr,en}/engine.ftl`, `contract/engine-api.ts`
 
 **Interfaces:**
@@ -536,7 +580,10 @@ pub struct ReportSettings { pub mute_after: u32 /* 0 : pas de sourdine ; défaut
 pub struct TrSettings { pub enabled: Vec<String> /* codes « 1.1 »…, défaut : les 13 */, pub pat_interval_ms: u32, pub pmt_interval_ms: u32,
     pub pid_missing_ms: u32, pub pid_missing_all_streams: bool, pub pcr_interval_ms: u32, pub pcr_discontinuity_ms: u32,
     pub pcr_accuracy_ns: u32, pub pts_interval_ms: u32, pub ignore_tei: bool, pub mean_rate_window_s: u32 /* 1..=600 */ }
+// Bornes basses : chaque `*_ms` et `pcr_accuracy_ns` au moins 1 (`TrConfig::validate` refuse une durée nulle) ;
+// une valeur 0 est ramenée à 1 avec `settings-clamped`.
 pub struct FormatSettings { /** Extension en minuscules, sans point → format. */ pub extensions: BTreeMap<String, FormatChoice> }
+/// Toute unitaire : écrite `"ts"`, `"h264"`… dans le TOML et le JSON (règle serde de la Tâche 1).
 pub enum FormatChoice { Ts, H264, Hevc, Mpeg2 }
 pub fn config_dir_from(xdg_config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf>;   // `<xdg>/media-analyzer`, sinon `<home>/.config/media-analyzer`
 pub(crate) struct SettingsStore { /* dossier, valeur courante */ }
@@ -545,7 +592,8 @@ impl SettingsStore {
     pub fn load(dir: &Path) -> (SettingsStore, Vec<LifecycleMessage>);
     pub fn get(&self) -> Settings;
     /// Valide, ramène aux bornes, écrit de façon atomique ; rend la valeur gardée et les messages.
-    pub fn set(&self, s: Settings) -> Result<(Settings, Vec<LifecycleMessage>), ApiError>;
+    /// Échec d'écriture : la nouvelle valeur reste en mémoire, l'erreur porte ses messages (`settings-write-failed`…).
+    pub fn set(&self, s: Settings) -> Result<(Settings, Vec<LifecycleMessage>), (ApiError, Vec<LifecycleMessage>)>;
 }
 impl TrSettings { pub(crate) fn to_config(&self) -> TrConfig; }
 ```
@@ -554,12 +602,13 @@ impl TrSettings { pub(crate) fn to_config(&self) -> TrConfig; }
 - Messages : `settings-invalid` (`file`, `kept_as`), `settings-newer-version` (`version`, `kept_as`), `settings-clamped` (`key`, `value`), `settings-write-failed` (`file`). Un échec d'écriture rend `ApiError::Io` ; la valeur en mémoire est gardée.
 
 - [ ] **Step 1 : Tests qui échouent** :
-  - `#[covers("SET.PERSIST.01")] modified_setting_survives_a_restart` : `set` avec `video.jump_gops = 3` et `formats.extensions = { "xyz": Ts }` ; un nouveau `load` du même dossier rend ces valeurs ; le fichier contient `version = 1`.
+  - `#[covers("SET.PERSIST.01")] modified_setting_survives_a_restart` : `set` avec `video.jump_gops = 3` et `formats.extensions = { "xyz": Ts }` ; un nouveau `load` du même dossier rend ces valeurs ; le fichier contient `version = 1` et la ligne `xyz = "ts"` (énumération unitaire en chaîne).
   - `#[covers("SET.PERSIST.01")] corrupt_file_warns_and_starts_with_defaults` : fichier `ceci n'est pas du toml [` ⇒ `get() == Settings::default()`, un message `settings-invalid` de gravité `Warning`, `settings.invalid.toml` contient les octets d'origine, `settings.toml` n'existe plus tant que rien n'est modifié.
   - `foreign_settings_never_prevent_startup` (Review Focus 4), un cas par ligne : fichier vide ⇒ défauts, aucun message ; `version = 7` ⇒ défauts, `settings-newer-version`, fichier gardé sous `settings.v7.toml` ; `mean_rate_window_s = 3600` ⇒ 600 et `settings-clamped` (`key = "tr101290.mean_rate_window_s"`) ; `jump_gops = 0` ⇒ 1 et `settings-clamped` ; clé inconnue `[ui] zoom = 2` ⇒ ignorée, aucun message ; `language = 12` (type faux) ⇒ `settings-invalid` ; dossier de réglages illisible (mode 0o000) ⇒ défauts et `settings-invalid`.
-  - `write_is_atomic` : après `set`, aucun fichier temporaire ne reste ; écriture dans un dossier en lecture seule ⇒ `Err(ApiError::Io { .. })`, `settings-write-failed`, `get()` rend la nouvelle valeur.
+  - `write_is_atomic` : après `set`, aucun fichier temporaire ne reste ; écriture dans un dossier en lecture seule ⇒ `Err((ApiError::Io { .. }, messages))` où `messages` contient `settings-write-failed`, et `get()` rend la nouvelle valeur.
   - `config_dir_respects_xdg` : `config_dir_from(Some("/x"), Some("/h")) == Some("/x/media-analyzer")` ; `(None, Some("/h"))` ⇒ `/h/.config/media-analyzer` ; `(Some(""), Some("/h"))` ⇒ comme `None` ; `(None, None)` ⇒ `None`.
-  - `tr_settings_map_to_a_valid_config` : `TrSettings::default().to_config() == TrConfig::default()` et `validate()` réussit pour toute valeur ramenée aux bornes (proptest).
+  - `tr_settings_map_to_a_valid_config` : `TrSettings::default().to_config() == TrConfig::default()` et `validate()` réussit pour toute valeur ramenée aux bornes, 0 compris (proptest).
+  - (Ces tests sont unitaires, dans `src/settings.rs` ; leurs noms gardent le filtre `settings`.)
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine settings` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; régénérer le contrat.
 - [ ] **Step 4 : PASS** — Run: `cargo nextest run -p ma-engine` ; Expected : PASS.
@@ -570,7 +619,8 @@ impl TrSettings { pub(crate) fn to_config(&self) -> TrConfig; }
 ### Task 9 : `ma-engine` — canal d'événements borné, à fusion
 
 **Files:**
-- Create: `crates/ma-engine/src/events.rs`, `crates/ma-engine/tests/events.rs`
+- Create: `crates/ma-engine/src/events.rs` (tests unitaires dans le même fichier : `EventHub` est `pub(crate)`)
+- Modify: `.config/nextest.toml` (`merged_keys_respect_the_rate_limit` et `unread_channel_stays_bounded_and_resyncs` dans `serial-timing`)
 
 **Interfaces:**
 - Consumes : `Event` (Tâche 1).
@@ -593,9 +643,10 @@ impl EventReceiver {
     /// Événements gardés (file et derniers états) : pour les tests et les mesures.
     pub fn pending(&self) -> usize;
 }
+impl EventHub { /** Même compte vu de l'émetteur (récepteur lâché compris). */ pub fn pending(&self) -> usize; }
 ```
 
-- **Clé de fusion** : `Session` ⇒ une clé ; `IndexProgress` ⇒ par session ; `Job` dont l'état est `Pending` ou `Running` ⇒ par `JobId` ; toute autre variante, et un `Job` dans un état final, vont en file. Un `Job` final retire la progression en attente de la même tâche.
+- **Clé de fusion** : `IndexProgress` ⇒ par session ; `Job` dont l'état est `Pending` ou `Running` ⇒ par `JobId` ; toute autre variante, dont **`Session`** (un changement d'état peut porter l'erreur d'une ouverture, spec §3.4), et un `Job` dans un état final, vont en file. Un `Job` final retire la progression en attente de la même tâche. Les variantes fusionnables ajoutées plus tard (`StructureChanged` en Tâche 12, `DecodeMode` en Tâche 14, `ReportCounts` en Tâche 16) ajoutent leur clé dans la fonction de clé de ce fichier.
 - **Ordre de sortie** : la file d'abord (ordre d'émission), puis les derniers états par ordre de dernière mise à jour. `Resync` sort avant tout le reste.
 - **Débit** : une clé fusionnable n'est rendue qu'une fois par `MIN_EVENT_INTERVAL` ; la dernière valeur attend, elle n'est pas jetée.
 
@@ -603,9 +654,10 @@ impl EventReceiver {
   - `progress_of_one_job_is_merged` : 10 000 `Job { Running, progress }` de la même tâche sans lecture ⇒ `pending() == 1`, et l'événement lu porte la dernière progression.
   - `final_states_are_never_merged_nor_lost` : 500 tâches finies (`Done`) sans lecture ⇒ 500 événements lus, dans l'ordre.
   - `unread_channel_stays_bounded_and_resyncs` (Review Focus 2) : 100 000 événements non fusionnables sans lecture ⇒ `pending() <= EVENT_QUEUE_CAP + 1` à tout moment (relevé toutes les 1 000 émissions) ; la 1re lecture rend `Event::Resync` ; `emit` n'a jamais bloqué (durée totale < 1 s).
-  - `merged_keys_respect_the_rate_limit` : une progression émise toutes les 1 ms pendant 1 s, lue en continu ⇒ entre 9 et 11 événements reçus, le dernier portant la dernière valeur.
+  - `merged_keys_respect_the_rate_limit` (`serial-timing`) : une progression émise toutes les 1 ms pendant environ 1 s, lue en continu ; `T` = durée réellement mesurée de l'émission ⇒ nombre d'événements reçus entre `floor(T / 100 ms) − 1` et `ceil(T / 100 ms) + 2`, le dernier portant la dernière valeur.
   - `final_job_event_supersedes_its_pending_progress` : `Running(0.4)` puis `Done` sans lecture ⇒ un seul événement, `Done`.
-  - `dropping_the_receiver_keeps_emit_cheap` : récepteur lâché, 100 000 `emit` ⇒ mémoire du canal inchangée (`pending` interne ≤ `EVENT_QUEUE_CAP + 1`).
+  - `session_events_are_never_merged` : `Session { Opening }`, `Session { Failed, error }`, `Session { Opening }` sans lecture ⇒ trois événements lus dans cet ordre, l'erreur intacte.
+  - `dropping_the_receiver_keeps_emit_cheap` : récepteur lâché, 100 000 `emit` ⇒ mémoire du canal inchangée (`EventHub::pending()` ≤ `EVENT_QUEUE_CAP + 1`).
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine events` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter.**
 - [ ] **Step 4 : PASS** — même commande.
@@ -616,7 +668,7 @@ impl EventReceiver {
 ### Task 10 : `ma-engine` — ordonnanceur : tâches, priorités, annulation, passe de fichier unique, barrière de navigation
 
 **Files:**
-- Create: `crates/ma-engine/src/{sched.rs,gate.rs,query.rs}`, `crates/ma-engine/tests/sched.rs`
+- Create: `crates/ma-engine/src/{sched.rs,gate.rs,query.rs}` (tests unitaires dans `src/sched.rs` et `src/gate.rs` : `Scheduler`, `NavGate`, `JobSpec`, `CancelToken` sont `pub(crate)` ; le module de test de `gate.rs` s'appelle `sched_gate` pour rester sous le filtre `sched`)
 - Modify: `.config/nextest.toml`
 
 **Interfaces:**
@@ -624,7 +676,8 @@ impl EventReceiver {
 - Produces :
 
 ```rust
-pub const QUERY_BUDGET: Duration = Duration::from_millis(100);
+/// Attente sur le fil appelant avant de différer : 80 ms, pour que l'appelant reprenne la main en moins de 100 ms.
+pub const QUERY_BUDGET: Duration = Duration::from_millis(80);
 pub const NAV_HOLD: Duration = Duration::from_millis(150);
 pub const MAX_YIELD: Duration = Duration::from_millis(100);
 pub const MAX_FILE_PASSES: usize = 1;
@@ -640,9 +693,11 @@ impl Scheduler {
     pub fn new(events: Arc<EventHub>, gate: Arc<NavGate>) -> Scheduler;
     /// `run` rend `Ok(résultat)` (gardé pour `take_result`), `Err(ApiError::Cancelled)` ou une autre erreur.
     pub fn submit<T: Send + 'static>(&self, spec: JobSpec, run: impl FnOnce(&JobCtx) -> Result<T, ApiError> + Send + 'static) -> JobId;
-    /// Exécute sur un fil interactif ; attend au plus `QUERY_BUDGET`, puis rend `Deferred` (la tâche continue).
+    /// Exécute sur un fil interactif ; attend au plus `QUERY_BUDGET`, puis rend `Deferred { session, job }` (la tâche
+    /// continue). `Ready` et `Deferred` portent `session`.
     pub fn query<T: Send + 'static>(&self, session: SessionId, slot: &'static str, run: impl FnOnce(&JobCtx) -> Result<T, ApiError> + Send + 'static) -> Result<Reply<T>, ApiError>;
-    pub fn take_result<T: 'static>(&self, job: JobId) -> Result<T, ApiError>;      // `NotReady`, `UnknownJob`, ou l'erreur de la tâche
+    /// `NotReady { reason: JobRunning }` tant que la tâche n'est pas finie, `UnknownJob`, ou l'erreur de la tâche.
+    pub fn take_result<T: 'static>(&self, job: JobId) -> Result<T, ApiError>;
     pub fn cancel(&self, job: JobId) -> Result<(), ApiError>;
     pub fn cancel_session(&self, session: SessionId);
     pub fn jobs(&self, session: SessionId) -> Vec<JobInfo>;
@@ -666,25 +721,25 @@ impl NavGate {
 
 - [ ] **Step 1 : Tests qui échouent** :
   - `interactive_work_never_waits_behind_background_work` : 4 tâches de fond de 1 s soumises ; une `query` de 1 ms rend `Ready` en moins de 50 ms.
-  - `slow_query_is_deferred_after_the_budget` : `query` d'un travail de 400 ms ⇒ `Deferred { job }` rendu entre 100 et 150 ms ; `take_result(job)` rend `NotReady { .. }` puis, après l'événement `Job { Done }`, la valeur ; un second `take_result` rend `UnknownJob`.
+  - `slow_query_is_deferred_after_the_budget` : `query` d'un travail de 400 ms ⇒ `Deferred { session, job }` (la session de l'appel) rendu entre 80 et 250 ms ; `take_result(job)` rend `NotReady { reason: JobRunning }` puis, après l'événement `Job { Done }`, la valeur ; un second `take_result` rend `UnknownJob`.
   - `newer_query_of_the_same_slot_cancels_the_older` : deux `query` différées du même `slot` ⇒ la 1re finit `Cancelled` ; d'un autre `slot` ⇒ les deux finissent.
   - `#[covers("PERF.JOB.01")] cancelled_job_stops_under_500ms` : tâche qui consulte `cancel` toutes les 10 ms ⇒ `cancel(job)` rend en moins de 100 ms et l'événement `Job { Cancelled }` arrive en moins de **500 ms** ; `cancel` d'une tâche `Pending` la finit `Cancelled` sans l'exécuter.
   - `only_one_file_pass_runs_at_a_time` : 3 tâches `file_pass` ⇒ jamais 2 en `Running` ; les autres sont `Pending` avec `WaitingForSlot` ; une tâche non `file_pass` tourne en parallèle.
   - `replacing_job_cancels_and_waits_for_the_old_one` : 10 soumissions de même clé `replaces` en 100 ms ⇒ une seule exécution va au bout, les 9 autres finissent `Cancelled`, et le compteur de travaux simultanés du test n'a jamais dépassé 1.
-  - `gate_holds_background_reads_only_in_software_during_navigation` : `set_software(true)`, `nav_begin()` ⇒ `yield_point()` dure entre 90 et 150 ms ; après `nav_end()` et `NAV_HOLD`, moins de 5 ms ; `set_software(false)` avec navigation active ⇒ moins de 5 ms.
+  - `gate_holds_background_reads_only_in_software_during_navigation` : `set_software(true)`, `nav_begin()` ⇒ `yield_point()` dure entre 90 et 250 ms ; après `nav_end()` et `NAV_HOLD`, moins de 5 ms ; `set_software(false)` avec navigation active ⇒ moins de 5 ms.
   - `panicking_job_fails_and_the_pool_survives` ; `cancel_session_cancels_every_job_of_that_session_only`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine sched` ; Expected : FAIL.
-- [ ] **Step 3 : Implémenter** ; inscrire les tests de minutage dans `serial-timing`.
+- [ ] **Step 3 : Implémenter** ; inscrire dans `serial-timing` tous les tests de minutage de cette tâche (`interactive_work_never_waits_behind_background_work`, `slow_query_is_deferred_after_the_budget`, `cancelled_job_stops_under_500ms`, `gate_holds_background_reads_only_in_software_during_navigation`, `replacing_job_cancels_and_waits_for_the_old_one`).
 - [ ] **Step 4 : PASS** — même commande.
-- [ ] **Step 5 : Commit** : `feat(ma-engine): ordonnanceur à fils dédiés (interactif, proche, fond), tâches annulables avec progression, requête différée au-delà de 100 ms, une passe de fichier à la fois, barrière de navigation en décodage logiciel`.
+- [ ] **Step 5 : Commit** : `feat(ma-engine): ordonnanceur à fils dédiés (interactif, proche, fond), tâches annulables avec progression, requête différée au-delà de 80 ms, une passe de fichier à la fois, barrière de navigation en décodage logiciel`.
 
 ---
 
 ### Task 11 : `ma-engine` — `Engine`, session et cycle de vie
 
 **Files:**
-- Create: `crates/ma-engine/src/{engine.rs,session.rs,lifecycle.rs,convert.rs}`, `crates/ma-engine/tests/{common/mod.rs,session.rs}`
-- Modify: `crates/ma-engine/src/{lib.rs,api/session.rs,api/ts.rs,messages.rs}`, `locales/{fr,en}/engine.ftl`, `contract/engine-api.ts`
+- Create: `crates/ma-engine/src/{engine.rs,session.rs,lifecycle.rs,convert.rs,hooks.rs}`, `crates/ma-engine/tests/{common/mod.rs,session.rs}`
+- Modify: `crates/ma-engine/src/{lib.rs,api/session.rs,api/job.rs (JobResult),api/ts.rs,messages.rs}`, `locales/{fr,en}/engine.ftl`, `contract/engine-api.ts`
 
 **Interfaces:**
 - Consumes : Tâches 3, 6, 8, 9, 10.
@@ -693,21 +748,45 @@ impl NavGate {
 ```rust
 pub struct EngineOptions { /** `None` : `config_dir_from` de l'environnement. */ pub config_dir: Option<PathBuf>,
                            /** `None` : espace partagé (`shared_workspace`). */ pub workspace: Option<Arc<Workspace>>,
-                           pub decoders: Arc<dyn DecoderFactory>, pub resolver: Arc<dyn Resolver> }
+                           pub decoders: Arc<dyn DecoderFactory>, pub resolver: Arc<dyn Resolver>,
+                           /** Crochets de test (pré-vol F4) ; `TestHooks::default()` en production. */
+                           #[doc(hidden)] pub test: TestHooks }
+#[doc(hidden)]
+#[derive(Default)]
+pub struct TestHooks {
+    /** Registre à la place de `Registry::mvp_opts` (lecteur factice sur `FakeSource`) ; ses `OpenOptions` reçoivent
+        quand même `Launch::OnDemand` et `background_reader` du moteur. */ pub registry: Option<Arc<Registry>>,
+    /** Retouche des `StoreOptions` de chaque session (`commit_delay`…), appliquée après les réglages. */
+    pub store_options: Option<Arc<dyn Fn(&mut StoreOptions) + Send + Sync>>,
+    /** Rapport de nettoyage d'un espace injecté par `workspace` (sinon perdu). */ pub cleanup: Option<CleanupReport>,
+    // La Tâche 16 ajoute `decode_mode`.
+}
 pub enum StartError { Workspace(ApiError), ConfigDirMissing }
 pub struct Engine { /* … */ }                                  // Send + Sync
 impl Engine {
     pub fn start(opts: EngineOptions) -> Result<(Engine, EventReceiver), StartError>;
     /// Ferme le fichier courant, puis lance l'ouverture ; rend l'identifiant de la nouvelle session sans attendre.
-    pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId;
+    pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId;   // `api::FormatChoice` → `ma_open::ForcedFormat` dans `convert.rs`
     pub fn close(&self, session: SessionId) -> Result<(), ApiError>;
     pub fn session(&self) -> SessionInfo;
     pub fn lifecycle(&self) -> Vec<LifecycleMessage>;           // 256 derniers
-    pub fn jobs(&self, session: SessionId) -> Result<Vec<JobInfo>, ApiError>;
+    pub fn jobs(&self, session: SessionId) -> Result<Answer<Vec<JobInfo>>, ApiError>;
     pub fn cancel_job(&self, session: SessionId, job: JobId) -> Result<(), ApiError>;
+    /// Résultat d'une requête différée (`Reply::Deferred`) ; `NotReady { reason: JobRunning }` tant qu'elle tourne.
+    pub fn job_result(&self, session: SessionId, job: JobId) -> Result<Answer<JobResult>, ApiError>;
     pub fn settings(&self) -> Settings;
+    /// Échec d'écriture : `Err(Io)`, la valeur reste appliquée en mémoire et les messages de `SettingsStore::set`
+    /// (`settings-write-failed`) passent par `lifecycle()` et `Event::Lifecycle`.
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError>;
+    /// Crochet de test : média de la session (lancer une analyse, écrire des messages, ralentir une requête).
+    #[doc(hidden)] pub fn test_media(&self, session: SessionId) -> Option<Arc<dyn MediaFile>>;
+    /// Crochet de test : requête du chemin normal (`Scheduler::query`, créneau `"test"`) qui dort `ms` sur la voie `Query`.
+    #[doc(hidden)] pub fn test_query(&self, session: SessionId, ms: u32) -> Result<Reply<u32>, ApiError>;
 }
+// api::job (créé ici ; chaque tâche qui pose une requête différable y ajoute sa variante : Tâches 12, 13, 15, 16, 17)
+/// `Unit` : tâche finie sans valeur (indexation, analyse, export, reconstruction de la recherche). Étiquetée
+/// (`tag = "type"`) dès maintenant : les variantes suivantes portent `value`.
+pub enum JobResult { Unit }
 // api::session
 pub struct SessionInfo { pub session: Option<SessionId>, pub state: SessionState, pub file: Option<FileInfo>, pub error: Option<ApiError>,
                          /** `NeedsFormat` : format reconnu dans le contenu, s'il y en a un. */ pub suggested: Option<FormatChoice> }
@@ -720,24 +799,29 @@ pub enum CodecName { H264, Hevc, Mpeg2 }
 ```
 
 - **Ouverture.** Extension connue (`ts`, `m2ts`, `mts`, `tts`, `trp`, `h264`, `264`, `avc`, `h265`, `265`, `hevc`, `m2v`, `mpv`, `es`, `bin`) ou associée dans `formats.extensions`, ou `format` donné ⇒ `Opener::start_as`. Sinon l'état passe à `NeedsFormat`, avec `suggested` (détection sur la tête, faite sur le fil d'ouverture), et rien n'est ouvert. `open(path, Some(choice))` sur une extension inconnue mémorise l'association **une fois le fichier `Ready`**.
-- **Base de la session** : `StoreOptions { mute_after: None si report.mute_after == 0, sinon Some(valeur), renderer: None jusqu'à la Tâche 17 }` ; registre `Registry::mvp_opts` en `Launch::OnDemand` pour TR, débits et syntaxe.
+- **Base de la session** : `StoreOptions { mute_after: None si report.mute_after == 0, sinon Some(valeur), renderer: None jusqu'à la Tâche 17 }`, puis retouchées par `TestHooks::store_options` s'il est donné ; registre `Registry::mvp_opts` en `Launch::OnDemand` pour TR, débits et syntaxe (ou `TestHooks::registry`).
 - **Suivi.** Un fil `ma-session` attend la tâche d'ouverture (`OpenTask::wait` en tranches de 100 ms), passe la session à `Ready` ou `Failed`, crée la tâche `Index` (progression = `bytes_done / bytes_total`, annulation = `MediaFile::cancel_index`) et émet `IndexProgress`. Aucune méthode de `Engine` n'attend ce fil.
-- **Messages du cycle de vie** (tous émis en `Event::Lifecycle` et gardés par `lifecycle()`) : chaque message de `CleanupReport::messages` et de `Workspace::startup_messages` ; `lifecycle-cleanup-failed` (`count`) si `CleanupReport::failed` n'est pas vide ; `lifecycle-cleanup-removed` (`count`, gravité `Info`) ; `lifecycle-remove-failed` (`count`) si `Store::remove_failures() > 0` après une fermeture ; les messages des réglages (Tâche 8). Le repli sur `/var/tmp` est le message `store-workdir-remote` existant.
+- **Messages du cycle de vie** (tous émis en `Event::Lifecycle` et gardés par `lifecycle()`) : les messages de démarrage pris d'**une seule source** — `CleanupReport::messages` quand un rapport existe (`shared_workspace` à la 1re ouverture, ou `TestHooks::cleanup`), sinon `Workspace::startup_messages` (les deux sont le même vecteur, `workspace.rs` : `open_in`) ; `lifecycle-cleanup-failed` (`count`) si `CleanupReport::failed` n'est pas vide ; `lifecycle-cleanup-removed` (`count`, gravité `Info`) ; `lifecycle-remove-failed` (`count`) si `Store::remove_failures() > 0` après une fermeture ; les messages des réglages (Tâche 8). Le repli sur `/var/tmp` est le message `store-workdir-remote` existant.
 - **Fermeture** : état `Closed` émis, `Scheduler::cancel_session`, `MediaFile::close`, objets confiés à `ma-reaper`.
-- `tests/common/mod.rs` : `engine_with_fake()` (fabrique `FakeFactory`, dossiers temporaires), `engine_with_ffmpeg()` (logiciel), `wait_state(rx, state, timeout)`, `wait_job(rx, job, timeout)`, `wait_index(engine, rx)`.
+- `tests/common/mod.rs` :
+  - **lecteur factice** `FakeReader` (`FormatReader`) : reconnaît un petit fichier d'en-tête `MAFAKE1` suivi de la description d'une `FakeSource` (constructeur et paramètres, `au_delay`, nombre d'images publiées par pas d'indexation) et rend un `FakeMedia` (`MediaFile` : `source`, `frame_info`, `progress`, `cancel_index`, `store` réel de la session) ; `FakeFactory` est construite sur la **même** `FakeSource` (elle ne décode que ses AU, `decode_idx` en petit-boutiste) ;
+  - `engine_with_fake(src: &FakeSource, hw: bool)` : registre `TestHooks::registry` = `FakeReader` puis les lecteurs du MVP, fabrique `FakeFactory`, dossiers temporaires ; `fake_file(dir, &src)` écrit le fichier d'en-tête ;
+  - `engine_with_ffmpeg()` (logiciel), `engine_with_hooks(TestHooks)` ; `wait_state(rx, state, timeout)`, `wait_job(rx, job, timeout)`, `wait_index(engine, rx)`.
 
 - [ ] **Step 1 : Tests qui échouent** :
   - `starts_idle` : `session()` ⇒ `state == Idle`, `session == None`.
   - `open_goes_opening_then_ready_and_reports_the_file` (`ts_ref`) : `open` rend en moins de 100 ms ; événements `Session { Opening }` puis `Session { Ready }` ; `FileInfo` : `name == "ts_ref.ts"`, `root == TransportStream { packet_size: 188 }`, une vidéo `Hevc` ; après l'indexation, `frames == 100` et `index.complete`.
   - `session_ids_are_never_reused` : trois `open` ⇒ identifiants 1, 2, 3 ; `close(SessionId(1))` après le 2e `open` ⇒ `Err(SessionClosed { session: 1 })`.
-  - `request_racing_a_switch_never_answers_for_another_file` (Review Focus 1) : sur A (`mpts_3prog`), une requête ralentie de 300 ms par un crochet de test est lancée ; `open(B = ts_ref)` pendant qu'elle tourne ⇒ la requête rend `Err(SessionClosed { session: A })` ; 200 répétitions avec des requêtes de chaque famille déjà posée, jamais une réponse `Ok` dont le contenu vient de B.
-  - `open_and_close_never_block` : `Resolver` bloqué 5 s ⇒ `open` < 100 ms, `close` < 100 ms, puis `open` d'un autre fichier réussit ; `close` pendant une requête de 5 s sur la base (fonction SQL de test) < 100 ms.
+  - `request_racing_a_switch_never_answers_for_another_file` (Review Focus 1) : sur A (`mpts_3prog`), une requête ralentie de 300 ms (`Engine::test_query(A, 300)`, requête cachée qui passe par `Scheduler::query` et fait `sleep_on(ReadLane::Query, 300)` sur la base de la session) est lancée ; `open(B = ts_ref)` pendant qu'elle tourne ⇒ la requête rend `Err(SessionClosed { session: A })` ; 200 répétitions ; toute réponse `Ok` porte `session == A` et un contenu de A. Le test tient une **liste de requêtes tournantes** (ici `test_query`, `jobs`, `job_result`) que chaque tâche 12 à 17 complète par ses méthodes.
+  - `answers_name_their_session` : après `open`, `jobs(s)` rend `Answer { session: s, .. }` ; après un second `open` (session `t`), `jobs(t).session == t` et `jobs(s)` ⇒ `Err(SessionClosed { session: s })`.
+  - `open_and_close_never_block` : `Resolver` bloqué 5 s ⇒ `open` < 100 ms, `close` < 100 ms, puis `open` d'un autre fichier réussit ; `close` pendant une requête de 5 s sur la base (`test_media(s).store().sleep_on(ReadLane::Query, 5_000)` sur un autre fil) < 100 ms, et la requête rend `Discarded`.
   - `failed_open_carries_a_typed_error` : fichier absent ⇒ `Failed`, `error == Some(Io { kind: NotFound })` ; fichier de zéros ⇒ `Unsupported` ; les deux avec un `message().id` du catalogue.
   - `#[covers("STRUCT.OPEN.05")] unknown_extension_asks_then_remembers` : copie de `ts_ref` nommée `a.xyz` ⇒ `NeedsFormat`, `suggested == Some(Ts)` ; `open(a.xyz, Some(Ts))` ⇒ `Ready` ; copie `b.xyz` ⇒ `Ready` directement ; les réglages relus du disque contiennent `xyz = "ts"`.
   - `forced_wrong_format_fails_and_is_not_remembered` : `es_h264` nommé `c.qqq` ouvert avec `Some(Ts)` ⇒ `Failed` (`Unsupported`), aucune association `qqq`.
-  - `lifecycle_messages_reach_the_caller` : espace ouvert avec un prédicat « distant » ⇒ `lifecycle()` contient `store-workdir-remote` ; une base orpheline déposée avant le démarrage ⇒ `lifecycle-cleanup-removed` avec `count = 1` ; réglages corrompus ⇒ `settings-invalid` ; chacun aussi reçu en `Event::Lifecycle`.
-  - `cancelling_the_index_job_keeps_the_session_usable` (`mpts_long` si présent, sinon indexation ralentie) : `cancel_job(index)` ⇒ `Job { Cancelled }` en moins de 500 ms, `state == Ready`, `index.cancelled == true`, les images publiées restent décrites.
-  - `mute_setting_is_applied_at_open` : `report.mute_after = 5`, fichier à 20 messages identiques sur un PID ⇒ 5 enregistrés, `muted == 15` (lu par `Store::message_counts`) ; `mute_after = 0` ⇒ 20 enregistrés.
+  - `lifecycle_messages_reach_the_caller` : espace ouvert par `Workspace::open_with_fs` avec un prédicat « distant », donné par `EngineOptions.workspace` avec son rapport dans `TestHooks::cleanup` ⇒ `lifecycle()` contient `store-workdir-remote` **une seule fois** ; une base orpheline déposée avant l'ouverture de l'espace ⇒ `lifecycle-cleanup-removed` avec `count = 1` ; réglages corrompus ⇒ `settings-invalid` ; chacun aussi reçu en `Event::Lifecycle` ; échec d'écriture des réglages (dossier en lecture seule) ⇒ `set_settings` rend `Err(Io)` et `lifecycle()` contient `settings-write-failed`.
+  - `cancelling_the_index_job_keeps_the_session_usable` (`mpts_long` si présent, sinon source factice indexée lentement par le `FakeReader`) : `cancel_job(index)` ⇒ `Job { Cancelled }` en moins de 500 ms, `state == Ready`, `index.cancelled == true`, les images publiées restent décrites.
+  - `mute_setting_is_applied_at_open` : `report.mute_after = 5`, 20 messages identiques sur un PID écrits par `test_media(s).store().message_sink()` ⇒ 5 enregistrés, `muted == 15` (lu par `Store::message_counts`) ; `mute_after = 0` ⇒ 20 enregistrés.
+  - `test_hooks_reach_the_session` : `TestHooks::store_options` qui pose `commit_delay = 2 s` ⇒ la base de la session l'a (une ligne écrite n'est pas validée avant 2 s) ; `job_result` d'une tâche `Index` finie ⇒ `Answer { value: JobResult::Unit, .. }`.
   - `closing_cancels_jobs_before_discarding` : 100 fermetures pendant l'indexation ⇒ jamais d'événement `Job { Failed }`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine session` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; régénérer le contrat.
@@ -750,10 +834,10 @@ pub enum CodecName { H264, Hevc, Mpeg2 }
 
 **Files:**
 - Create: `crates/ma-engine/src/{structure.rs,api/structure.rs}`, `crates/ma-engine/tests/structure.rs`
-- Modify: `crates/ma-engine/src/{engine.rs,api/ts.rs}`, `contract/engine-api.ts`
+- Modify: `crates/ma-engine/src/{engine.rs,events.rs (clé de StructureChanged),api/{event.rs,job.rs,ts.rs}}`, `crates/ma-engine/tests/session.rs` (requête tournante), `contract/engine-api.ts`
 
 **Interfaces:**
-- Consumes : `MediaFile::ts_structure` (Tâche 6), `Store::message_groups`, `Store::tr_states` (Tâche 2), session (Tâche 11).
+- Consumes : `MediaFile::ts_structure` (Tâche 6), `Store::message_counts_by_node` (Tâche 2), `Store::tr_states` (existant), session, `TestHooks`, `test_media`, `JobResult` (Tâche 11).
 - Produces :
 
 ```rust
@@ -768,17 +852,20 @@ pub enum NodeKind { TransportStream { ts_id: Option<u16>, packet_size: u16 }, Pa
     RawEs { codec: CodecName }, Other { name: String } }
 ```
 
-- **Agrégat** : compteurs d'un nœud `Stream` = messages des analyses courantes dont le PID est le sien (erreurs, avertissements), plus les indicateurs TR en `Error` ou `Warning` de ce PID ; `Program` = somme de ses flux, des messages portés par son `pmt_pid` et de ceux dont `program` est le sien ; racine = tout le rapport. État selon « Choix de conception ».
+- **Agrégat** (lu par `Store::message_counts_by_node` sous `RunScope::Current`, sans parcours des messages) : compteurs d'un nœud `Stream` = messages des analyses courantes dont le PID est le sien (erreurs, avertissements), plus les indicateurs TR en `Error` ou `Warning` de ce PID ; `Program` = somme de ses flux, des messages portés par son `pmt_pid` et de ceux dont `program` est le sien (un message compté une fois même s'il remplit deux critères) ; racine = tout le rapport.
+- `JobResult` gagne `Structure { value: StructureTree }`.
+- La requête tournante `structure` rejoint `request_racing_a_switch_never_answers_for_another_file` (Tâche 11). État selon « Choix de conception ».
 - **Clés périmées** : une ligne `tr_states` dont le PID n'appartient plus au programme qu'elle cite, dans la structure courante, est ignorée.
 - `Event::StructureChanged { session, generation }` est ajouté (fusionnable par session), émis quand la génération de la structure avance.
 
 - [ ] **Step 1 : Tests qui échouent** :
-  - `#[covers("STRUCT.TREE.07")] continuity_errors_light_the_stream_its_program_and_the_root` (`tr_cc`, analyse TR lancée et finie) : le nœud `pid:257` (0x101) a `state == Error` et `errors` égal au nombre d'occurrences 1.4 sur 0x101 du manifeste ; son programme et la racine ont `state == Error` ; un flux du même programme sans message a `state == Ok`.
+  - `#[covers("STRUCT.TREE.07")] continuity_errors_light_the_stream_its_program_and_the_root` (`tr_cc`, analyse TR lancée par `test_media(s).transport().analyze(&[Tr], TrConfig::default())` puis attendue par `wait_idle` — `start_analysis` n'existe qu'en Tâche 16) : le nœud `pid:257` (0x101) a `state == Error` et `errors` égal au nombre d'occurrences 1.4 sur 0x101 du manifeste ; son programme et la racine ont `state == Error` ; un flux du même programme sans message a `state == Ok`.
   - `#[covers("STRUCT.TREE.07")] clean_stream_is_ok` (`ts_ref`, indexation finie) : tous les nœuds `Ok`, `errors == 0`.
   - `nodes_are_pending_until_the_index_ends` : pendant l'indexation, un nœud sans message est `Pending`.
   - `tree_follows_the_mux` (`mpts_3prog`) : 3 nœuds `Program`, chacun avec ses flux et `video: Some(pid)` sur sa vidéo analysée ; `es_h264` ⇒ racine `RawEs { codec: H264 }` avec un nœud `video:0`.
   - `service_removed_from_the_sdt_leaves_the_tree` (flux synthétique de la Tâche 7) : le programme n'a plus de `service_name`, et `StructureChanged` est émis.
   - `stale_state_keys_are_filtered` : ligne `tr_states` écrite pour (PID 0x200, programme 1) alors que 0x200 est passé au programme 2 ⇒ le programme 1 n'en hérite pas.
+  - `structure_reply_names_its_session` : `structure(s)` ⇒ `Reply::Ready { session: s, .. }` ; une réponse différée ⇒ `Deferred { session: s, job }` et `job_result` ⇒ `Answer { session: s, value: JobResult::Structure { .. } }`.
   - `structure_has_no_text` : le JSON de la réponse ne contient aucune chaîne autre que les `id`, les noms de service lus dans le flux et les noms de variantes.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine structure` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; régénérer le contrat.
@@ -791,10 +878,10 @@ pub enum NodeKind { TransportStream { ts_id: Option<u16>, packet_size: u16 }, Pa
 
 **Files:**
 - Create: `crates/ma-engine/src/{frames.rs,api/frames.rs}`, `crates/ma-engine/tests/frames.rs`
-- Modify: `crates/ma-engine/src/{engine.rs,api/ts.rs}`, `contract/engine-api.ts`
+- Modify: `crates/ma-engine/src/{engine.rs,session.rs (émission d'IndexProgress),api/{event.rs,job.rs,ts.rs}}`, `crates/ma-engine/tests/session.rs` (requêtes tournantes), `contract/engine-api.ts`
 
 **Interfaces:**
-- Consumes : `MediaFile::{source, frame_info}`, `first_decodable`, `last_decodable` (Tâches 4, 6).
+- Consumes : `MediaFile::{source, frame_info}`, `first_decodable`, `last_decodable` (Tâches 4, 6), `engine_with_fake` et `FakeReader` (Tâche 11).
 - Produces :
 
 ```rust
@@ -814,18 +901,20 @@ impl Engine {
     pub fn select_video(&self, session: SessionId, video: u32) -> Result<(), ApiError>;
     /// `count` images du mode à partir de `from` (pres_idx), `count` ≤ `MAX_WINDOW`.
     pub fn frames_window(&self, session: SessionId, video: u32, mode: NavMode, from: u32, count: u32) -> Result<Reply<FrameWindow>, ApiError>;
-    pub fn nav_targets(&self, session: SessionId, video: u32, mode: NavMode, from: u32) -> Result<NavTargets, ApiError>;
+    pub fn nav_targets(&self, session: SessionId, video: u32, mode: NavMode, from: u32) -> Result<Answer<NavTargets>, ApiError>;
     /// « Aller à l'image N » : `Frame` si publiée, `None` au-delà de la dernière d'un index fini, `Unknown` si pas encore indexée.
-    pub fn goto_frame(&self, session: SessionId, video: u32, pres_idx: u32) -> Result<NavTarget, ApiError>;
+    pub fn goto_frame(&self, session: SessionId, video: u32, pres_idx: u32) -> Result<Answer<NavTarget>, ApiError>;
 }
 ```
 
+- `JobResult` gagne `FrameWindow { value: FrameWindow }`. Les requêtes tournantes `frames_window`, `nav_targets`, `goto_frame` rejoignent `request_racing_a_switch_never_answers_for_another_file`.
+
 - **Modes** : `Rap` = images dont `rap != RapKind::None` (MPEG-2 : `Intra { closed_gop: true }` seulement) ; `Intra` = `picture == I`. En mode `Rap` ou `Intra`, `prev` et `next` sautent d'image du mode en image du mode ; `prev_intra` et `next_intra` cherchent toujours une image I, en ordre de présentation.
 - `first` = `first_decodable`, `last` = `last_decodable` (de la partie publiée). `nav_targets` ne lit que la table en mémoire (pas de `Reply`).
-- `Event::IndexProgress` gagne `frames: Vec<VideoFrames { video, published }>`.
+- `Event::IndexProgress` gagne `frames: Vec<VideoFrames { video, published }>` (type dans `api/event.rs`, rempli par le suivi de session de `session.rs`).
 
 - [ ] **Step 1 : Tests qui échouent** :
-  - `#[covers("NAV.BTN.01")] intra_buttons_follow_presentation_order` (`FakeSource::closed_gops(600, 25, 2)` par la fabrique factice, puis `h264_720p_closed`) : depuis une image P au milieu d'un GOP, `next_intra` = l'image I suivante en présentation et `prev_intra` = la précédente (égales à celles d'un parcours naïf gardé dans le test) ; depuis 12 452 sur la source factice de 15 000 images : `next_intra == Frame { 12 475 }`, `prev_intra == Frame { 12 450 }`.
+  - `#[covers("NAV.BTN.01")] intra_buttons_follow_presentation_order` (`FakeSource::closed_gops(600, 25, 2)` par `engine_with_fake`, puis `h264_720p_closed`) : depuis une image P au milieu d'un GOP, `next_intra` = l'image I suivante en présentation et `prev_intra` = la précédente (égales à celles d'un parcours naïf gardé dans le test) ; depuis 12 452 sur la source factice de 15 000 images : `next_intra == Frame { 12 475 }`, `prev_intra == Frame { 12 450 }`.
   - `#[covers("NAV.BTN.01")] first_and_last_are_decodable_ends` (`hevc_720p_open_gop_from_cra`) : `first` = la 1re image décodable (pas une image de tête sautable), `last` = la dernière image publiée décodable.
   - `#[covers("NAV.BTN.01")] impossible_actions_are_none` : depuis `first` ⇒ `prev == None` et `prev_intra == None` ; depuis `last` ⇒ `next == None`, `next_intra == None`.
   - `#[covers("NAV.MODE.01")] rap_mode_lists_only_raps_and_steps_between_them` (`hevc_720p_open_gop`) : toutes les `items` de `frames_window(Rap, 0, 512)` ont `rap != None` ; `nav_targets(Rap, r).next` est le RAP suivant de la liste ; `mpeg2_576i_closed` ⇒ uniquement des I de GOP fermé.
@@ -833,7 +922,8 @@ impl Engine {
   - `window_is_bounded_and_ordered` : `count = 100_000` ⇒ `Err(InvalidRequest { field: "count" })` ; `items` strictement croissants en `pres_idx`.
   - `window_item_carries_stream_pts_packet_and_offset` (`ts_ref`, image 0) : `offset`, `packet` et `pts` égaux à ceux de `MediaFile::frame_info` ; `es_h264` ⇒ `pts == None`, `packet == None`.
   - `goto_frame_distinguishes_beyond_end_from_not_yet_indexed` : index fini, `pres_idx = frames` ⇒ `None` ; indexation en cours, au-delà du publié ⇒ `Unknown`.
-  - `scan_is_bounded` : source factice de 3 000 000 images sans I après la 1re ⇒ `next_intra == Unknown`, réponse en moins de 100 ms.
+  - `scan_is_bounded` (`engine_with_fake`) : source factice de 3 000 000 images sans I après la 1re ⇒ `next_intra == Unknown`, et le compteur d'entrées lues par la recherche (`#[doc(hidden)]`, propre à `frames.rs`) ne dépasse pas `MAX_NAV_SCAN` par sens ; aucune borne de durée (le profil dev la rendrait fragile ; la durée est mesurée en Tâche 21).
+  - `nav_answers_name_their_session` : `nav_targets(s, …)` et `goto_frame(s, …)` ⇒ `Answer { session: s, .. }` ; `frames_window` ⇒ `Reply` de session `s`.
   - `unknown_video_is_typed` : `frames_window(video = 9999)` ⇒ `Err(UnknownVideo { video: 9999 })`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine frames` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; régénérer le contrat.
@@ -846,10 +936,10 @@ impl Engine {
 
 **Files:**
 - Create: `crates/ma-engine/src/{image.rs,api/image.rs}`, `crates/ma-engine/tests/image.rs`
-- Modify: `crates/ma-engine/src/{engine.rs,session.rs,gate.rs,api/{event.rs,ts.rs}}`, `locales/{fr,en}/engine.ftl`, `contract/engine-api.ts`
+- Modify: `crates/ma-engine/src/{engine.rs,session.rs,gate.rs,events.rs (clé de DecodeMode),messages.rs (identifiants decode-*),api/{event.rs,ts.rs}}`, `crates/ma-engine/tests/session.rs` (requêtes tournantes), `locales/{fr,en}/engine.ftl`, `contract/engine-api.ts`
 
 **Interfaces:**
-- Consumes : `FrameService::{request, request_near, cancel_near, busy, mode, take_events}`, `SyntaxAccess::seq_size` (Tâches 4, 5), `NavGate` (Tâche 10), réglages `video` (Tâche 8).
+- Consumes : `FrameService::{request, request_near, cancel_near, busy, mode, take_events}`, `SyntaxAccess::seq_size` (Tâches 4, 5), `NavGate` (Tâche 10), réglages `video` (Tâche 8), `engine_with_fake` (Tâche 11).
 - Produces :
 
 ```rust
@@ -868,13 +958,15 @@ impl FramePixels { pub fn planes(&self) -> &[Vec<u8>]; pub fn byte_len(&self) ->
 pub enum DecodeNotice { FellBackToSoftware { at_pres: Option<u32>, reason: MsgRef }, CorruptFrames { count: u32, first_decode_idx: u32 } }
 impl Engine {
     /// Rend aussitôt ; l'issue arrive par `Event::Frame`. Une demande plus récente de la vue rend les précédentes `Cancelled`.
-    pub fn request_frame(&self, session: SessionId, req: FrameRequest) -> Result<FrameTicket, ApiError>;
+    pub fn request_frame(&self, session: SessionId, req: FrameRequest) -> Result<Answer<FrameTicket>, ApiError>;
     /// Vignettes : remplace l'ensemble demandé (les demandes hors du nouvel ensemble sont abandonnées).
-    pub fn request_thumbnails(&self, session: SessionId, video: u32, pres: Vec<u32>, out_w: u32, out_h: u32) -> Result<Vec<FrameTicket>, ApiError>;
-    pub fn wait_frame(&self, session: SessionId, ticket: FrameTicket, timeout: Duration) -> Result<Option<FrameDescriptor>, ApiError>;
-    /// Octets de l'image d'un ticket encore gardé (2 images de la vue, 256 vignettes) ; `None` sinon.
+    pub fn request_thumbnails(&self, session: SessionId, video: u32, pres: Vec<u32>, out_w: u32, out_h: u32) -> Result<Answer<Vec<FrameTicket>>, ApiError>;
+    /// Attend au plus `min(timeout, QUERY_BUDGET)` (jamais plus : Global Constraints) ; `value == None` si l'issue
+    /// n'est pas encore là (l'appelant rappelle, ou suit `Event::Frame`).
+    pub fn wait_frame(&self, session: SessionId, ticket: FrameTicket, timeout: Duration) -> Result<Answer<Option<FrameDescriptor>>, ApiError>;
+    /// Octets de l'image d'un ticket encore gardé (2 images de la vue, 256 vignettes) ; `None` sinon. Hors JSON : sans `Answer`.
     pub fn frame_pixels(&self, session: SessionId, ticket: FrameTicket) -> Result<Option<Arc<FramePixels>>, ApiError>;
-    pub fn decode_mode(&self, session: SessionId) -> Result<DecodeModeName, ApiError>;
+    pub fn decode_mode(&self, session: SessionId) -> Result<Answer<DecodeModeName>, ApiError>;
 }
 // Event (ajouts)
 Frame { session: SessionId, ticket: FrameTicket, outcome: FrameOutcome /* Ready { descriptor } | Failed { error } */ },
@@ -885,18 +977,21 @@ Decode { session: SessionId, video: u32, notice: DecodeNotice },
 - Un fil `ma-frames` par session reçoit les résultats du `FrameService`, range les pixels, émet les événements, vide `take_events` (`CorruptAu` regroupés en `CorruptFrames`, `Dropped` ajouté au compte) et tient la barrière : `nav_begin` à chaque `request_frame`, `nav_end` à son issue, `set_software(mode == Software)`.
 - La taille donnée au `FrameService` (`full`) est `SyntaxAccess::seq_size(decode_idx)` ; `NotCommitted` ou `None` ⇒ `None`.
 - `FrameService` construit avec `ModePref::SoftwareOnly` si `video.hw_decode == Off`, `PrefetchConfig` et `NavConfig` selon D14 ; reconstruit quand ces réglages changent ou que la piste change (l'ancien va à `ma-reaper`).
-- Erreurs : `FrameError::Io(e)` ⇒ `ApiError::Io { kind }` ; `OutOfRange` ⇒ `UnknownFrame` ; `Preempted` ⇒ `Cancelled` ; `NotDecodable`, `Decoder`, `DuplicatePts`, `DuplicateKey` ⇒ `ApiError::Decode` avec `decode-not-decodable` (`reason`), `decode-failed`, `decode-ambiguous`.
+- Erreurs : `FrameError::Io(e)` ⇒ `ApiError::Io { kind }` ; `OutOfRange` ⇒ `UnknownFrame` ; `Preempted` ⇒ `Cancelled` ; `Viewport(_)` ⇒ `InvalidRequest { field: "region" }` ; `NotDecodable`, `Decoder`, `DuplicatePts`, `DuplicateKey` ⇒ `ApiError::Decode` avec `decode-not-decodable` (`reason`), `decode-failed`, `decode-ambiguous`.
+- `DecodeEvent::FellBackToSoftware { reason: String }` ⇒ `DecodeNotice::FellBackToSoftware { reason: MsgRef { id: "decode-fallback", params: [("detail", Text(reason))] } }` : le texte du décodeur n'est qu'un paramètre. Les quatre identifiants `decode-*` sont déclarés dans `messages.rs` et dans `locales/{fr,en}/engine.ftl` (`catalog_is_complete`).
+- Les requêtes tournantes `decode_mode`, `request_frame` rejoignent `request_racing_a_switch_never_answers_for_another_file`.
 
 - [ ] **Step 1 : Tests qui échouent** :
-  - `frame_arrives_as_an_event_with_a_descriptor_and_pixels` (fabrique factice) : `request_frame` rend en moins de 10 ms ; `Event::Frame { Ready }` porte `pres_idx` demandé ; `frame_pixels(ticket)` rend des plans dont `oracle()` (numéro incrusté de `ma-decode::fake`) égale `pres_idx` ; `byte_len` = somme des `PlaneDesc::len`.
+  - `frame_arrives_as_an_event_with_a_descriptor_and_pixels` (`engine_with_fake`) : `request_frame` rend en moins de 10 ms un `Answer` de la session ; `Event::Frame { Ready }` porte `pres_idx` demandé ; `frame_pixels(ticket)` rend des plans dont `oracle()` (numéro incrusté de `ma-decode::fake`) égale `pres_idx` ; `byte_len` = somme des `PlaneDesc::len`.
   - `descriptor_never_names_another_picture` : 500 demandes au hasard, chacune remplacée avant sa fin une fois sur deux ⇒ tout `Ready` reçu a `descriptor.pres_idx` égal à celui de son ticket, et l'oracle de ses pixels aussi ; les remplacées rendent `Failed { Cancelled }`.
   - `#[covers("SET.VIDEO.01")] hardware_decoding_disabled_gives_software_and_correct_pictures` (`engine_with_ffmpeg`, `h264_720p_closed`) : `video.hw_decode = Off` ⇒ `decode_mode == Software` après la 1re image, et les numéros incrustés des images 0, 37 et 249 sont justes (`ma_testkit::frame_code`).
   - `changing_hw_decode_applies_without_reopening` : `set_settings` (`Auto` → `Off`) pendant la session ⇒ `Event::DecodeMode { Software }`, la session garde son identifiant, l'image suivante est juste.
   - `jump_gops_extends_the_prefetch` : `jump_gops = 3` ⇒ après une demande et 1 s, 24 images consécutives après le centre sont servies sans décodage (`NavStats::cache_hits` avance de 24 pour 24 demandes).
-  - `thumbnails_do_not_delay_the_view` : 200 vignettes demandées, puis une image de la vue ⇒ l'image de la vue arrive avant la 20e vignette ; un nouvel ensemble de vignettes abandonne l'ancien (`Failed { Cancelled }` pour celles qui n'y sont plus).
+  - `thumbnails_do_not_delay_the_view` (`engine_with_fake`, `au_delay` = 5 ms) : 200 vignettes demandées, puis une image de la vue ⇒ l'image de la vue arrive avant la 20e vignette ; un nouvel ensemble de vignettes abandonne l'ancien (`Failed { Cancelled }` pour celles qui n'y sont plus).
   - `pixels_are_kept_for_the_last_tickets_only` : 3 images de la vue ⇒ `frame_pixels` du 1er ticket rend `None` ; 300 vignettes ⇒ 256 gardées.
-  - `file_truncated_while_open_gives_a_typed_error_and_the_session_survives` (Review Focus 5 ; copie de `ts_ref` tronquée à la moitié après l'indexation, cache de blocs vidé par une demande lointaine) : `Event::Frame { Failed { Io { kind: Truncated } } }` ; `session().state == Ready` ; `report_page` (après la Tâche 17) et `structure` répondent encore ; fichier remplacé par un autre de même taille ⇒ `Modified`.
-  - `software_fallback_is_notified_once` : fabrique factice qui échoue en matériel ⇒ un `Decode { FellBackToSoftware }` et `DecodeMode { Software }`.
+  - `file_truncated_while_open_gives_a_typed_error_and_the_session_survives` (Review Focus 5 ; copie de `ts_ref` tronquée à la moitié après l'indexation, cache de blocs vidé par une demande lointaine) : `Event::Frame { Failed { Io { kind: Truncated } } }` ; `session().state == Ready` ; `structure` répond encore (la Tâche 17 ajoute `report_page` à ce test) ; fichier remplacé par un autre de même taille ⇒ `Modified`.
+  - `software_fallback_is_notified_once` (`engine_with_fake`, `hw_fail_after_receives`) : un `Decode { FellBackToSoftware }` dont `reason.id == "decode-fallback"`, et `DecodeMode { Software }`.
+  - `wait_frame_never_waits_beyond_the_budget` (`engine_with_fake`, `au_delay` = 50 ms) : `wait_frame(t, 5 s)` sur une image lente rend en moins de 100 ms `Answer { value: None, .. }` ; un `region` hors de l'image ⇒ `Err(InvalidRequest { field: "region" })`.
   - `size_change_in_the_stream_bounds_the_viewport` : flux à deux séquences (Tâche 5) ⇒ `full_w × full_h` et `region` suivent la séquence de l'image demandée, dans les deux sens.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine image --all-features` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; régénérer le contrat.
@@ -909,22 +1004,20 @@ Decode { session: SessionId, video: u32, notice: DecodeNotice },
 
 **Files:**
 - Create: `crates/ma-engine/src/{syntax.rs,api/syntax.rs}`, `crates/ma-engine/tests/syntax.rs`
-- Modify: `crates/ma-engine/src/{engine.rs,convert.rs,api/ts.rs}`, `contract/engine-api.ts`
+- Modify: `crates/ma-engine/src/{engine.rs,convert.rs,api/{job.rs,ts.rs}}`, `crates/ma-engine/tests/session.rs` (requêtes tournantes), `contract/engine-api.ts`
 
 **Interfaces:**
-- Consumes : `SyntaxAccess::{frame, data, stats}` (Tâche 5), `MediaFile::alignment`, `Scheduler::query` (Tâche 10).
+- Consumes : `SyntaxAccess::{frame, data, stats}` (Tâche 5), `MediaFile::alignment`, `Scheduler::query` (Tâche 10), `JobResult`, `job_result`, `TestHooks::store_options` (Tâche 11).
 - Produces :
 
 ```rust
 impl Engine {
     pub fn syntax_frame(&self, session: SessionId, video: u32, decode_idx: u32) -> Result<Reply<SyntaxFrame>, ApiError>;
     pub fn frame_data(&self, session: SessionId, video: u32, decode_idx: u32) -> Result<Reply<FrameDataView>, ApiError>;
-    pub fn seq_stats(&self, session: SessionId, video: u32) -> Result<SeqStatsView, ApiError>;
+    pub fn seq_stats(&self, session: SessionId, video: u32) -> Result<Answer<SeqStatsView>, ApiError>;
     pub fn alignment(&self, session: SessionId, video: u32, pres_idx: u32) -> Result<Reply<AlignmentView>, ApiError>;
-    pub fn job_result(&self, session: SessionId, job: JobId) -> Result<JobResult, ApiError>;
 }
-pub enum JobResult { SyntaxFrame { value: SyntaxFrame }, FrameData { value: FrameDataView }, Alignment { value: AlignmentView },
-                     FrameWindow { value: FrameWindow }, Structure { value: StructureTree } /* Tâches 16, 17, 19 en ajoutent */ }
+// JobResult (Tâche 11) gagne : SyntaxFrame { value: SyntaxFrame }, FrameData { value: FrameDataView }, Alignment { value: AlignmentView }
 pub enum InterpView { Name { name: String }, Msg { message: MsgRef } }
 pub enum NodeValue { U { value: u64 }, S { value: i64 }, Flag { value: bool }, Opaque }
 pub struct SyntaxNodeView { pub name: String, pub idx: Vec<u32>, pub bit_offset: u64, pub bit_len: u64, pub value: Option<NodeValue>,
@@ -939,19 +1032,22 @@ pub struct SyntaxFrame { pub video: u32, pub decode_idx: u32, pub pres_idx: u32,
 pub struct FrameDataView { /* miroir de `FrameData` : entry, size, poc, pic (PicInfo), seq (SeqInfo), grids, tiles — un type du contrat par type de ma-core::syntax */ }
 pub struct SeqStatsView { pub frames: u32, pub duration: Option<i64>, pub mean_bps: Option<u64> }
 pub struct AlignmentView { /* miroir de `Alignment` : video, pres_idx, order, time, duration, captions, tracks: Vec<TrackUnitsView> */ }
-impl Engine { /** Octets de l'entrée (vue hexadécimale), hors JSON. */
-              pub fn syntax_bytes(&self, session: SessionId, video: u32, decode_idx: u32) -> Result<Reply<Arc<[u8]>>, ApiError>; }
+impl Engine { /** Octets de l'entrée (vue hexadécimale), hors JSON, sans `Reply` ni `Answer` : une seule AU lue (`read_au`),
+                  sur le fil appelant, bornée par sa taille ; jamais différée (aucune variante `JobResult` ne porterait des octets). */
+              pub fn syntax_bytes(&self, session: SessionId, video: u32, decode_idx: u32) -> Result<Arc<[u8]>, ApiError>; }
 ```
 
 - Chaque type de `ma-core::syntax` (`SeqInfo`, `PicInfo`, `Timecode`, `Ratio`, `Scan`, `Chroma`, `PicStructure`, `SliceGrid`, `SliceArea`, `BlockRun`, `SliceShape`, `TileGrid`) et de `ma-core::track` (`TrackUnits`, `Unit`, `TrackKind`, `UnitKind`, `TimeKind`, `AlignRule`, `AlignStatus`) a son miroir dans le contrat, champ pour champ, noms des champs gardés ; la conversion est dans `convert.rs`. `nal_unit_name` reste une chaîne non traduite.
 - `SyntaxError::NotCommitted` ⇒ `NotReady { reason: NotCommitted }` ; `UnknownFrame` ⇒ `UnknownFrame` ; `Cancelled` ⇒ `Cancelled` ; `Read(e)` ⇒ `Io`.
 - Les trois requêtes lourdes passent par `Scheduler::query` (créneaux `"syntax_frame"`, `"frame_data"`, `"alignment"`), avec le jeton d'annulation de la tâche donné à `SyntaxAccess`.
+- Les requêtes tournantes `syntax_frame`, `frame_data`, `seq_stats`, `alignment` rejoignent `request_racing_a_switch_never_answers_for_another_file`.
 
 - [ ] **Step 1 : Tests qui échouent** :
   - `syntax_frame_mirrors_the_engine_tree` (`es_h264`, image 0) : mêmes nœuds (nom, indices, offset, longueur, valeur) que `SyntaxAccess::frame(0)`, dans le même ordre ; `active` a un SPS et un PPS.
   - `fault_is_a_message_reference` (`syn_sps_reserved`, image 0) : la feuille `reserved_zero_2bits` porte `fault.id == "syn-h264-sps-reserved-zero"` avec les paramètres `clause = "H.264 §7.4.2.1.1"` et `value = 3`.
-  - `uncommitted_entry_is_not_ready` : base à `commit_delay = 2 s`, entrée la plus récente ⇒ `Err(NotReady { reason: NotCommitted })` ; après l'indexation, `Ready`.
-  - `slow_data_is_deferred_and_cancellable` (flux de 6 000 images sans point de reprise, lecteur ralenti) : `frame_data(5_000)` ⇒ `Deferred { job }` ; une seconde `frame_data(10)` ⇒ la 1re tâche finit `Cancelled`, la seconde rend sa valeur ; `job_result` de la 1re ⇒ `Err(Cancelled)`.
+  - `uncommitted_entry_is_not_ready` : base à `commit_delay = 2 s` (`TestHooks::store_options`), entrée la plus récente ⇒ `Err(NotReady { reason: NotCommitted })` ; après l'indexation, `Ready`.
+  - `slow_data_is_deferred_and_cancellable` (flux de 6 000 images sans point de reprise, lecteur ralenti) : `frame_data(5_000)` ⇒ `Deferred { job }` ; une seconde `frame_data(10)` ⇒ la 1re tâche finit `Cancelled`, la seconde rend sa valeur ; `job_result` de la 1re ⇒ `Err(Cancelled)` ; `job_result` d'une tâche encore en cours ⇒ `Err(NotReady { reason: JobRunning })`.
+  - `syntax_answers_name_their_session` : `seq_stats(s)` ⇒ `Answer { session: s, .. }`, `syntax_frame(s)` ⇒ `Reply` de session `s` ; `syntax_bytes` d'une AU de `es_h264` rend ses octets (égaux à `SyntaxAccess::frame(0).au`).
   - `frame_data_carries_sequence_picture_and_grids` (`h264_1080i_mbaff`) : `seq.width == 1920`, `seq.height == 1080`, `pic.structure == Mbaff`, une grille ; `field_pair` synthétique ⇒ deux grilles.
   - `seq_stats_never_blocks` : pendant l'indexation de `mpts_long` (si présent), `seq_stats` rend en moins de 10 ms.
   - `alignment_lists_the_units_of_other_tracks` (`ts_tracks`) : mêmes unités que `MediaFile::alignment` ; `es_h264` ⇒ `tracks` vide et `order == Decode`.
@@ -967,10 +1063,10 @@ impl Engine { /** Octets de l'entrée (vue hexadécimale), hors JSON. */
 
 **Files:**
 - Create: `crates/ma-engine/src/{transport.rs,launch.rs,api/transport.rs}`, `crates/ma-engine/tests/transport.rs`
-- Modify: `crates/ma-engine/src/{engine.rs,session.rs,api/{event.rs,ts.rs}}`, `contract/engine-api.ts`, `.config/nextest.toml`
+- Modify: `crates/ma-engine/src/{engine.rs,session.rs,hooks.rs,events.rs (clé de ReportCounts),api/{event.rs,job.rs,ts.rs}}`, `crates/ma-engine/tests/session.rs` (requêtes tournantes), `contract/engine-api.ts`, `.config/nextest.toml`
 
 **Interfaces:**
-- Consumes : `TransportAnalysis::analyze` (Tâche 6), `SyntaxAnalysis::{check, cancel, wait, info}`, `Store::{tr_states, tr_summary, tr_histogram, pcr_info, bitrate_stats, bitrate_series, run_info}`, `Scheduler` (Tâche 10), `OpenOptions::background_reader` (Tâche 6), `DecodeMode` (Tâche 14).
+- Consumes : `TransportAnalysis::analyze -> Result<Vec<(RunKind, RunId)>, AnalyzeError>` (Tâche 6 ; `AnalyzeError::Config` ⇒ `ApiError::InvalidRequest { field: "tr101290" }`, `Store` ⇒ conversion habituelle), `TestHooks` (Tâche 11), `SyntaxAnalysis::{check, cancel, wait, info}`, `Store::{tr_states, tr_summary, tr_histogram, pcr_info, bitrate_stats, bitrate_series, run_info}`, `Scheduler` (Tâche 10), `OpenOptions::background_reader` (Tâche 6), `DecodeMode` (Tâche 14).
 - Produces :
 
 ```rust
@@ -989,8 +1085,8 @@ pub struct BitrateView { pub analysis: Option<AnalysisRef>, pub total_packets: u
 pub struct BitrateSeries { pub analysis: AnalysisRef, pub points: Vec<SeriesPointView> }
 impl Engine {
     /// Lance (ou relance) ; `Tr` et `Bitrate` demandés ensemble font une seule passe. Rend sans attendre.
-    pub fn start_analysis(&self, session: SessionId, kinds: Vec<AnalysisKind>) -> Result<Vec<JobId>, ApiError>;
-    pub fn analyses(&self, session: SessionId) -> Result<Vec<AnalysisStatus>, ApiError>;
+    pub fn start_analysis(&self, session: SessionId, kinds: Vec<AnalysisKind>) -> Result<Answer<Vec<JobId>>, ApiError>;
+    pub fn analyses(&self, session: SessionId) -> Result<Answer<Vec<AnalysisStatus>>, ApiError>;
     pub fn tr_dashboard(&self, session: SessionId, pids: Vec<u16>) -> Result<Reply<TrDashboard>, ApiError>;
     pub fn tr_histogram(&self, session: SessionId, indicator: String, pid: Option<u16>, points: u32) -> Result<Reply<TrHistogram>, ApiError>;
     pub fn pcr_info(&self, session: SessionId, pid: u16, points: u32) -> Result<Reply<PcrInfoView>, ApiError>;
@@ -1002,6 +1098,9 @@ pub struct AnalysisStatus { pub kind: AnalysisKind, /** Disponible pour ce forma
 // Event (ajouts)
 AnalysisAvailable { session: SessionId, kinds: Vec<AnalysisKind> },
 ReportCounts { session: SessionId, errors: u64, warnings: u64, infos: u64, muted: u64 },      // fusionnable
+// TestHooks (Tâche 11) gagne :
+/** Mode lu par la décision de lancement à la place de celui du `FrameService` (un vrai TS ne se décode pas par la
+    fabrique factice). */ pub decode_mode: Option<Arc<dyn Fn() -> DecodeModeName + Send + Sync>>,
 ```
 
 - **Décision de lancement** (`launch.rs`), prise une fois par session, à l'instant où l'indexation est finie (non annulée) et où le mode de décodage vaut `Hardware` ou `Software` :
@@ -1019,10 +1118,13 @@ ReportCounts { session: SessionId, errors: u64, warnings: u64, infos: u64, muted
 - Le registre de la session est construit avec `Launch::OnDemand` partout et `background_reader = NavGate::wrap`.
 - Clés périmées de `tr_states` filtrées comme en Tâche 12 ; les lignes sans PID (1.1, 1.2) sont gardées.
 - `JobResult` gagne une variante par réponse différable de cette tâche (`TrDashboard`, `TrHistogram`, `PcrInfo`, `BitrateStats`, `BitrateSeries`).
+- Les requêtes tournantes `analyses`, `tr_dashboard`, `bitrate_stats` rejoignent `request_racing_a_switch_never_answers_for_another_file`.
+- Lecture de l'analyse reflétée : `Store::run_info(kind)` rend la dernière ligne du genre ; elle n'est retenue que si son `run` est le `RunId` gardé par la session. `bitrate_stats(window_ms)` : tranches = `ceil(window_ms / 100)`, au moins 1 (même règle que `ma-tr101290`).
 
 - [ ] **Step 1 : Tests qui échouent** :
-  - `launch_policy_table` : les six cases du tableau, avec la fabrique factice en mode matériel puis logiciel : « lance » ⇒ deux tâches `Transport` puis `SyntaxCheck` créées sans appel ; « disponible » ⇒ un `AnalysisAvailable { [Tr, Bitrate, Syntax] }`, aucune tâche.
-  - `decision_waits_for_the_decode_mode` : indexation finie avant la 1re image ⇒ aucune décision tant que le mode est `Unknown` ; elle tombe à la 1re image.
+  - `launch_policy_table` (`ts_ref` et `es_h264`, mode imposé par `TestHooks::decode_mode`) : les six cases du tableau, en mode matériel puis logiciel : « lance » ⇒ deux tâches `Transport` puis `SyntaxCheck` créées sans appel ; « disponible » ⇒ un `AnalysisAvailable { [Tr, Bitrate, Syntax] }`, aucune tâche.
+  - `decision_waits_for_the_decode_mode` : indexation finie alors que `TestHooks::decode_mode` rend `Unknown` ⇒ aucune décision ; elle tombe dès qu'il rend `Hardware`. Même cas par `engine_with_fake` (matériel, sans crochet) : la décision tombe à la 1re image décodée.
+  - `transport_answers_name_their_session` : `start_analysis(s, …)` et `analyses(s)` ⇒ `Answer { session: s, .. }` ; `tr_dashboard(s, …)` ⇒ `Reply` de session `s`.
   - `analysis_requested_during_indexing_waits_for_the_index` : `start_analysis([Tr])` pendant l'indexation ⇒ tâche `Pending` / `WaitingForIndex`, puis `Running` à la fin ; aucun message TR n'est écrit avant.
   - `dashboard_shows_pending_indicators_then_fills` (`tr_cc`, lecteur ralenti) : au début, `analysis.state == Running` et au moins un indicateur `Pending` ; à la fin, 1.4 en `Error` avec `total` = occurrences du manifeste, `first.packet` = paquet du manifeste.
   - `progress_is_reported_at_least_once_per_second` (analyse ralentie à 5 s) : l'écart entre deux `Event::Job` de la tâche lus en continu ne dépasse jamais 1 s.
@@ -1032,7 +1134,7 @@ ReportCounts { session: SessionId, errors: u64, warnings: u64, infos: u64, muted
   - `changing_a_tr_setting_relaunches_only_tr` : `pat_interval_ms` modifié ⇒ nouvelle tâche `Transport`, pas de `SyntaxCheck`.
   - `mute_subset_is_stable_across_runs` (`tr_cc`, qui est un MPTS à défauts injectés ; `report.mute_after = 10`) : deux sessions successives ⇒ mêmes messages enregistrés (identifiant, PID, paquet), dans le même ordre.
   - `raw_es_has_no_transport` : `tr_dashboard` sur `es_h264` ⇒ `Err(Unsupported)` ; `analyses()` ⇒ `Tr` et `Bitrate` avec `available == false`.
-  - `#[covers("PERF.JOB.01")] queries_answer_within_100ms_during_indexing_and_analysis` (`uhd_big` ; absent ⇒ message et test non exécuté) : pendant l'indexation puis l'analyse TR, 2 000 requêtes tournantes (`structure`, `frames_window`, `nav_targets`, `tr_dashboard`, `report_page` après la Tâche 17) ⇒ aucune au-delà de 100 ms sur le fil appelant.
+  - `#[covers("PERF.JOB.01")] queries_answer_within_100ms_during_indexing_and_analysis` (`uhd_big` ; absent ⇒ message et test non exécuté) : pendant l'indexation puis l'analyse TR, 2 000 requêtes tournantes (`structure`, `frames_window`, `nav_targets`, `tr_dashboard` ; la Tâche 17 ajoute `report_page`) ⇒ aucune au-delà de 100 ms sur le fil appelant (budget de 80 ms, puis `Deferred`).
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine transport` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; régénérer le contrat ; inscrire les tests de minutage dans `serial-timing`.
 - [ ] **Step 4 : PASS** — même commande.
@@ -1044,7 +1146,7 @@ ReportCounts { session: SessionId, errors: u64, warnings: u64, infos: u64, muted
 
 **Files:**
 - Create: `crates/ma-engine/src/{report.rs,fluent.rs,api/report.rs}`, `crates/ma-engine/tests/report.rs`
-- Modify: `crates/ma-engine/{Cargo.toml (fluent-bundle),src/{engine.rs,session.rs,api/ts.rs}}`, `contract/engine-api.ts`
+- Modify: `crates/ma-engine/{Cargo.toml (fluent-bundle),src/{engine.rs,session.rs,api/{job.rs,ts.rs}}}`, `crates/ma-engine/tests/{session.rs,image.rs,transport.rs}` (extension des tests des Tâches 11, 14 et 16 à `report_page`), `contract/engine-api.ts`
 
 **Interfaces:**
 - Consumes : `Store::{messages, messages_at, seq_at_row, message_counts, message_groups, messages_of_frame, message, rebuild_search}` (Tâche 2), `TsIndex::frame_at` (Tâche 3).
@@ -1075,13 +1177,17 @@ impl Engine {
     /// Image à rendre courante pour le message `seq` (RPT.NAV.01, côté moteur).
     pub fn report_target(&self, session: SessionId, seq: u64) -> Result<Reply<Option<FrameRef>>, ApiError>;
 }
+/// Langue d'un rendu Fluent (recherche, exports texte) ; type du contrat, repris par les Tâches 19 et 20.
+pub enum Locale { Fr, En }
+impl Language { /** `System` ⇒ `LANG` (préfixe `en` ⇒ `En`), à défaut `Fr`. */ pub(crate) fn locale(&self) -> Locale; }
 pub(crate) struct Renderer { /* FluentBundle fr ou en, catalogues inclus par include_str! */ }
-impl Renderer { pub fn new(lang: Lang) -> Renderer; pub fn render(&self, m: &MsgRef) -> String; }     // implémente `ma_store::TextRenderer`
+impl Renderer { pub fn new(lang: Locale) -> Renderer; pub fn render(&self, m: &MsgRef) -> String; }     // implémente `ma_store::TextRenderer`
 ```
 
 - Toutes les requêtes portent `RunScope::Current`. `JobResult` gagne `ReportPage`, `ReportCounts`, `ReportGroups`, `ReportRows`, `ReportTarget`.
+- **Tests des tâches précédentes étendus ici** (ils attendaient le rapport) : `report_page` et `report_counts` rejoignent les requêtes tournantes de `request_racing_a_switch_never_answers_for_another_file` (Tâche 11) ; `file_truncated_while_open_gives_a_typed_error_and_the_session_survives` (Tâche 14) vérifie que `report_page` répond encore ; `queries_answer_within_100ms_during_indexing_and_analysis` (Tâche 16) ajoute `report_page` à ses requêtes.
 - **Image d'un message** : `decode_idx` du message et vidéo de son PID (ou vidéo de référence de son `program`) ; à défaut de `decode_idx`, `TsIndex::frame_at(ReadLane::Query, program, offset, false)` ; ES brut : piste unique. `None` pour un message global.
-- **Recherche** : la base de la session est créée avec `StoreOptions.renderer = Renderer` de la langue des réglages (`System` ⇒ `LANG`, à défaut français) ; `Renderer` rend sans marques d'isolation (`set_use_isolating(false)`) ; un identifiant absent du catalogue rend l'identifiant lui-même. Changer de langue lance la tâche de fond `SearchRebuild` (`Store::rebuild_search`).
+- **Recherche** : la base de la session est créée avec `StoreOptions.renderer = Renderer::new(settings.ui.language.locale())` ; `Renderer` rend sans marques d'isolation (`set_use_isolating(false)`) ; un identifiant absent du catalogue rend l'identifiant lui-même. Changer de langue lance la tâche de fond `SearchRebuild` (`Store::rebuild_search`).
 
 - [ ] **Step 1 : Tests qui échouent** :
   - `#[covers("RPT.TABLE.01")] every_message_of_the_reference_ts_has_its_six_columns` (`ts_ref`, toutes analyses finies) : chaque ligne de `report_page(Start, 500)` a `severity`, `family`, `sub_family` non vide et `description.id` présent dans un catalogue ; `frame` et `position` sont `None` ensemble seulement pour un message sans `offset` ni image ; `total` égale le nombre de lignes rendues. Le nombre est imprimé (`eprintln!`) pour la Tâche 22 (D11).
@@ -1094,6 +1200,7 @@ impl Renderer { pub fn new(lang: Lang) -> Renderer; pub fn render(&self, m: &Msg
   - `page_limit_is_enforced` : `limit = 501` ⇒ `Err(InvalidRequest { field: "limit" })`.
   - `report_counts_event_follows_the_analysis` : pendant une analyse TR, au moins un `Event::ReportCounts` dont `errors` croît, et le dernier égale `report_counts`.
   - `rows_have_no_text` : aucune chaîne à espace hors valeurs `Text` des paramètres.
+  - `report_replies_name_their_session` : `report_page(s, …)` ⇒ `Reply` de session `s` ; différée ⇒ `job_result` rend `Answer { session: s, value: JobResult::ReportPage { .. } }`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine report` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; `cargo deny check` (licences de `fluent-bundle` et de ses dépendances) ; régénérer le contrat.
 - [ ] **Step 4 : PASS** — Run: `cargo nextest run -p ma-engine && cargo deny check` ; Expected : PASS.
@@ -1112,14 +1219,16 @@ impl Renderer { pub fn new(lang: Lang) -> Renderer; pub fn render(&self, m: &Msg
 - Produces :
   - `cargo xtask mock record [--check] [--only <nom>] [--out <dossier>]` : lance `cargo run --release -p ma-engine --example record_mock --features ma-ffmpeg/<ffmpegN>` ; `--check` compare aux fichiers commités et échoue sur un écart.
   - **Scénario enregistré** (identique pour chaque fichier, décodage logiciel, `analysis.launch = Always`, langue `Fr`) : ouverture jusqu'à `Ready` ; fin de l'indexation et des analyses ; puis `session`, `settings`, `jobs`, `analyses`, `structure`, pour chaque vidéo `frames_window(All, 0, 64)`, `frames_window(Rap, 0, 64)`, `nav_targets(All, 0)`, `nav_targets(All, 10)`, `request_frame(image 0, 640×360)` et son `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment(0)`, `tr_dashboard([])`, `tr_histogram("1.4", None, 64)`, `bitrate_stats(1000)`, `bitrate_series([], 64)`, `report_page(Start, 100)`, `report_counts`, `report_groups`, une requête en erreur (`frames_window` d'une vidéo inconnue). Les événements sont enregistrés fusionnés : états de session, une progression par tâche, fins de tâche.
-  - **Normalisation** : `SessionId` ⇒ 1 ; `FileInfo.path` relatif (`ts_ref.ts`) ; clés d'objets dans l'ordre des champs Rust ; JSON indenté de 2 espaces, fin de ligne finale.
+  - **Déterminisme** (pré-vol F15) : chaque appel est rejoué jusqu'à sa valeur ; une réponse `Reply::Deferred` est résolue par `job_result` (attente par `Event::Job { Done }`) et **enregistrée comme `Reply::Ready`** avec sa valeur, quel qu'ait été le minutage ; les événements enregistrés sont les seuls états **finaux** (`Session` dans l'ordre, `Job` en état final, `Frame`, `AnalysisAvailable`), sans progression ni `ReportCounts` intermédiaire ; `IndexProgress` seulement à `complete == true`.
+  - **Normalisation** : `SessionId` ⇒ 1 ; `JobId` renumérotés 1, 2, 3… dans l'ordre de première apparition dans le fichier ; `FileInfo.path` relatif (`ts_ref.ts`) ; clés d'objets dans l'ordre des champs Rust ; JSON indenté de 2 espaces, fin de ligne finale.
   - `contract/README.md` : rôle du dossier, commandes de régénération, règle d'après gel (ajouts seulement ; rupture ⇒ `API_VERSION + 1`, enregistrements régénérés, note dans 05).
   - `tests/contract.rs` : instantané des **noms** du contrat à la version 1 (`contract/v1-names.txt`, un nom de type, de champ ou de variante par ligne), créé à cette tâche.
 
-- [ ] **Step 1 : Relecture du contrat** avant de le figer, écart par écart corrigé dans la tâche qui possède le type : aucun type interne dans une signature de `ma_engine::api` (`cargo doc -p ma-engine` ne cite aucune crate `ma_*` autre que `ma_engine` dans les signatures de `api`) ; chaque requête porte un `SessionId` ; chaque méthode qui lit la base ou le fichier rend un `Reply` ; chaque réponse de transport porte son `AnalysisRef` ; aucun champ `String` qui porterait un texte à traduire ; noms cohérents (`pres_idx`, `decode_idx`, `video`, `pid` partout).
+- [ ] **Step 1 : Relecture du contrat** avant de le figer, écart par écart corrigé dans la tâche qui possède le type : aucun type interne dans une signature de `ma_engine::api` (`cargo doc -p ma-engine` ne cite aucune crate `ma_*` autre que `ma_engine` dans les signatures de `api`) ; chaque requête porte un `SessionId` et **chaque réponse aussi** (`Reply` ou `Answer` ; seules exceptions : `close`, `cancel_job`, `frame_pixels`, `syntax_bytes`) ; chaque méthode qui lit la base ou le fichier de façon non bornée rend un `Reply` ; chaque réponse de transport porte son `AnalysisRef` ; aucun champ `String` qui porterait un texte à traduire ; noms cohérents (`pres_idx`, `decode_idx`, `video`, `pid` partout).
 - [ ] **Step 2 : Tests qui échouent** :
   - `recordings_deserialize_into_contract_types` (sans corpus) : chaque `calls[i]` de chaque fichier de `contract/recordings/` se désérialise dans les types Rust de sa méthode (table méthode → types de requête et de réponse) et se resérialise à l'identique ; `api_version == API_VERSION`.
-  - `recording_of_the_reference_ts_is_fresh` (`ts_ref` ; corpus absent ⇒ message explicite, test non exécuté) : le scénario rejoué donne le fichier commité.
+  - `recording_of_the_reference_ts_is_fresh` (`ts_ref` ; corpus absent ⇒ message explicite, test non exécuté) : le scénario rejoué donne le fichier commité ; rejoué deux fois, dont une sous charge (fil de fond qui occupe un cœur), il donne deux fois le même fichier.
+  - `recorded_replies_are_ready_and_name_session_1` : aucune réponse enregistrée n'est `Deferred` ; toute réponse porte `session == 1`.
   - `recordings_come_from_the_generated_corpus_only` : chaque `file` est un nom de `corpus/manifest.toml` sans `private`.
   - `recordings_are_small` : somme des tailles < 2 Mo.
   - `contract_only_grows` : chaque ligne de `contract/v1-names.txt` existe encore dans le contrat courant (un nom retiré ou renommé fait échouer, avec le message `rupture du contrat : voir contract/README.md`).
@@ -1139,14 +1248,14 @@ impl Renderer { pub fn new(lang: Lang) -> Renderer; pub fn render(&self, m: &Msg
 - Modify: `crates/ma-engine/src/{engine.rs,messages.rs,api/ts.rs}`, `locales/{fr,en}/engine.ftl`, `contract/{engine-api.ts,recordings/*.json}` (ajouts), `.config/nextest.toml`
 
 **Interfaces:**
-- Consumes : `Store::messages` (curseur `After`), `Renderer` (Tâche 17), `Scheduler::submit` (Tâche 10).
+- Consumes : `Store::messages` (curseur `After`), `Renderer` et `Locale` (Tâche 17), `Scheduler::submit` (Tâche 10), `test_media` (Tâche 11, injection de messages).
 - Produces :
 
 ```rust
 pub enum ExportFormat { Csv, Text }
-pub enum ExportLang { Fr, En }
-pub struct ReportExport { pub path: String, pub format: ExportFormat, pub filter: ReportFilter, /** Texte : langue ; `None` : celle des réglages. */ pub lang: Option<ExportLang> }
-impl Engine { /** Tâche de fond `Export` ; rend sans attendre. */ pub fn export_report(&self, session: SessionId, req: ReportExport) -> Result<JobId, ApiError>; }
+pub struct ReportExport { pub path: String, pub format: ExportFormat, pub filter: ReportFilter, /** Texte : langue ; `None` : celle des réglages. */ pub lang: Option<Locale> }
+impl Engine { /** Tâche de fond `Export` ; rend sans attendre ; `job_result` de la tâche finie : `JobResult::Unit`. */
+              pub fn export_report(&self, session: SessionId, req: ReportExport) -> Result<Answer<JobId>, ApiError>; }
 pub const EXPORT_PAGE: u32 = 4_096;
 pub(crate) struct AtomicFile { /* fichier temporaire `.<nom>.<pid>.<n>.part` du dossier cible */ }
 impl AtomicFile { pub fn create(path: &Path) -> Result<AtomicFile, ApiError>; pub fn writer(&mut self) -> &mut impl Write;
@@ -1166,6 +1275,7 @@ impl AtomicFile { pub fn create(path: &Path) -> Result<AtomicFile, ApiError>; pu
   - `#[covers("RPT.EXPORT.01")] text_export_follows_the_language` : le même export en `Fr` contient la description française de `ts-cc-gap` rendue avec ses paramètres (« Rupture du compteur de continuité sur le PID 257 : … »), en `En` la description anglaise ; la 2e ligne porte une date au format `AAAA-MM-JJTHH:MM:SSZ`.
   - `csv_escapes_special_characters` : paramètre `Text` contenant `a,"b"\nc` ⇒ champ `"a,""b""` + saut de ligne + `c"`, relu par un lecteur CSV de test en une seule valeur.
   - `failed_or_cancelled_export_leaves_the_path_untouched` (Review Focus 3) : dossier absent ⇒ tâche `Failed` (`Io { NotFound }`), rien de créé ; dossier en lecture seule ⇒ `Failed` (`Io { AccessDenied }`) ; chemin déjà occupé par un fichier « ancien » et export annulé à mi-course ⇒ `Cancelled`, le fichier contient toujours « ancien », aucun `.part` dans le dossier ; export réussi sur un chemin occupé ⇒ fichier remplacé en entier.
+  - Messages synthétiques des deux tests suivants : écrits dans la base de la session par `test_media(s).store().message_sink()` (puis `flush`), sourdine désactivée (`report.mute_after = 0`).
   - `export_is_cancellable_under_500ms` (600 000 messages synthétiques) : `cancel_job` ⇒ `Cancelled` en moins de 500 ms.
   - `export_memory_is_bounded` (5 000 000 de messages synthétiques, groupe `serial-timing`, profil dev) : `VmHWM` du processus croît de moins de **64 Mio** pendant l'export CSV ; nombre de lignes du fichier = 5 000 001.
   - `export_progress_reaches_one` : dernier `Event::Job` avant `Done` avec `progress >= 0.99`.
@@ -1184,14 +1294,14 @@ impl AtomicFile { pub fn create(path: &Path) -> Result<AtomicFile, ApiError>; pu
 - Modify: `crates/ma-engine/src/{engine.rs,api/export.rs,api/ts.rs,messages.rs}`, `crates/ma-engine/tests/export.rs`, `locales/{fr,en}/engine.ftl`, `contract/engine-api.ts`
 
 **Interfaces:**
-- Consumes : `AtomicFile`, `Renderer` (Tâches 17, 19) ; requêtes des Tâches 12, 15, 16.
+- Consumes : `AtomicFile`, `Renderer`, `Locale` (Tâches 17, 19) ; requêtes des Tâches 12, 15, 16 ; `TestHooks` (Tâche 11).
 - Produces :
 
 ```rust
 pub enum ViewExport { Structure, SyntaxTree { video: u32, decode_idx: u32 }, FrameData { video: u32, decode_idx: u32 },
                       TrSummary { pids: Vec<u16> }, Bitrates { window_ms: u32 } }
-pub struct ViewExportRequest { pub path: String, pub format: ExportFormat, pub view: ViewExport, pub lang: Option<ExportLang> }
-impl Engine { pub fn export_view(&self, session: SessionId, req: ViewExportRequest) -> Result<JobId, ApiError>; }
+pub struct ViewExportRequest { pub path: String, pub format: ExportFormat, pub view: ViewExport, pub lang: Option<Locale> }
+impl Engine { pub fn export_view(&self, session: SessionId, req: ViewExportRequest) -> Result<Answer<JobId>, ApiError>; }
 ```
 
 - **Colonnes CSV** (en-tête fixe, mêmes règles d'écriture qu'en Tâche 19) :
@@ -1213,7 +1323,7 @@ impl Engine { pub fn export_view(&self, session: SessionId, req: ViewExportReque
   - `syntax_export_lists_every_node_with_its_fault` (`syn_sps_reserved`) : la ligne de `reserved_zero_2bits` porte `fault_id = syn-h264-sps-reserved-zero` et `fault_clause = H.264 §7.4.2.1.1` ; le nombre de lignes égale le nombre de nœuds de `syntax_frame`.
   - `tr_summary_export_matches_the_dashboard` : `total` de la ligne 1.4 = celui de `tr_dashboard`.
   - `bitrate_export_uses_a_decimal_point` : `share` s'écrit `0.` suivi de chiffres dans le CSV, et avec une virgule dans le texte français.
-  - `view_export_of_an_uncommitted_frame_fails_typed` : `SyntaxTree` sur une entrée non validée ⇒ tâche `Failed` (`NotReady { NotCommitted }`), aucun fichier.
+  - `view_export_of_an_uncommitted_frame_fails_typed` (`commit_delay = 2 s` par `TestHooks::store_options`) : `SyntaxTree` sur une entrée non validée ⇒ tâche `Failed` (`NotReady { NotCommitted }`), aucun fichier.
   - `text_view_export_is_readable_in_both_languages` : en-têtes français puis anglais, différents ; `catalog_is_complete`.
 - [ ] **Step 2 : Vérifier l'échec** — Run: `cargo nextest run -p ma-engine export` ; Expected : FAIL.
 - [ ] **Step 3 : Implémenter** ; régénérer le contrat (ajouts).
@@ -1230,7 +1340,7 @@ impl Engine { pub fn export_view(&self, session: SessionId, req: ViewExportReque
 
 **Interfaces:**
 - Consumes : tout le moteur ; `uhd_big`, `mpts_long`.
-- Produces : `session_bench --file <f> --mode auto|sw --view fit:1920x1080 --analysis auto|never|loop --cancel <kind>:<ms> --export <n> --json <out>` : même scénario que `engine_bench` (1re image, fin de l'indexation, 100 sauts, 200 pas avant, 200 pas arrière ; le 1er pas de chaque sens à part), **passé par `Engine`** (`open`, `request_frame`, `wait_frame`). `loop` relance les analyses dès qu'elles finissent, pendant tous les scénarios. Champs JSON : ceux d'`engine_bench`, plus `api_overhead_us` (p50, p99 d'une requête en mémoire), `events_pending_max`, `cancel_ms` par genre, `export_ms`, `export_vm_hwm_kb`.
+- Produces : `session_bench --file <f> --mode auto|sw --view fit:1920x1080 --analysis auto|never|loop --cancel <kind>:<ms> --export <n> --json <out>` : même scénario que `engine_bench` (1re image, fin de l'indexation, 100 sauts, 200 pas avant, 200 pas arrière ; le 1er pas de chaque sens à part), **passé par `Engine`** (`open`, `request_frame`, puis `wait_frame` rappelé tant que sa valeur est `None` : chaque appel attend au plus `QUERY_BUDGET`, et la durée mesurée va de `request_frame` à la réception du descripteur). `loop` relance les analyses dès qu'elles finissent, pendant tous les scénarios. Champs JSON : ceux d'`engine_bench`, plus `api_overhead_us` (p50, p99 d'une requête en mémoire), `events_pending_max`, `cancel_ms` par genre, `export_ms`, `export_vm_hwm_kb`.
 
 - [ ] **Step 1 : Binaires** — construire avant toute série, sans compilation pendant une série : `cargo build --release -p ma-engine --example session_bench --features ma-ffmpeg/ffmpeg6`, `-p ma-ffmpeg --example engine_bench`, `-p ma-ts --example index_bench`, `-p ma-tr101290 --example tr_bench`, `-p ma-store --example report_bench`, `-p ma-open --example syntax_bench`. `MA_WORK_DIR=target/work` ; charge sur 1 min < 1,5 avant chaque exécution ; `uptime` et `top` dans `target/bench/m5/machine.log`.
 - [ ] **Step 2 : D8 en VA-API (critère de fin)** — `uhd_big`, `--mode auto`, séries appariées `loop, never, never, loop, loop, never` (3 exécutions de chaque). Pour chaque mesure de 09 §2 (saut p95, pas avant p90 et p99, pas arrière p90 et p99, pas de plus de 15 ms dans chaque sens) : médiane `loop` / médiane `never` ≤ **1,10**, ou au plus un pas lent de plus. **Si une mesure dépasse** : ne pas clore M5 ; profiler, ajuster la règle de D4 ou D5 (par exemple étendre la barrière au mode matériel pendant un saut), remesurer, consigner.
