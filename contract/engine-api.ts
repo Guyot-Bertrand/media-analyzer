@@ -42,7 +42,7 @@ export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: 
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
@@ -307,3 +307,317 @@ export type FrameWindow = { video: number, mode: NavMode,
  * Images publiées de la piste.
  */
 published: number, items: Array<FrameItem>, };
+
+export type InterpView = { "type": "name", name: string, } | { "type": "msg", message: MsgRef, };
+
+export type NodeValue = { "type": "u", value: number, } | { "type": "s", value: number, } | { "type": "flag", value: boolean, } | { "type": "opaque" };
+
+export type SyntaxNodeView = {
+/**
+ * Nom de l'élément de syntaxe de la norme.
+ */
+name: string,
+/**
+ * Indices du champ ou du groupe (`offset_for_ref_frame[i]`), au plus 3.
+ */
+idx: Array<number>, bit_offset: number, bit_len: number,
+/**
+ * `None` pour un groupe.
+ */
+value: NodeValue | null, interp: InterpView | null,
+/**
+ * Règle violée : message à paramètres `clause`, `value`.
+ */
+fault: MsgRef | null,
+/**
+ * Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
+ * une feuille).
+ */
+children: [number, number], };
+
+export type TreeEnd = "complete" | "cut" | "truncated" | "unreadable";
+
+export type UnitTreeView = { nodes: Array<SyntaxNodeView>, end: TreeEnd,
+/**
+ * Octets de l'unité dans le flux, octets d'émulation compris.
+ */
+stream_len: number,
+/**
+ * Arbre borné : suite en feuilles opaques.
+ */
+capped: boolean, };
+
+export type ActiveParamView = {
+/**
+ * `SeqHeader` : bloc de séquence MPEG-2 (en-tête et extensions qui le suivent) ;
+ * `GopHeader` : en-tête de GOP.
+ */
+kind: ParamSetName, id: number,
+/**
+ * Image qui porte le jeu.
+ */
+decode_idx: number,
+/**
+ * Octet du fichier (TS : octet 0x47 du paquet).
+ */
+offset: number,
+/**
+ * Un arbre par unité : un, sauf `SeqHeader` (en-tête et extensions).
+ */
+trees: Array<UnitTreeView>, };
+
+export type AuUnitView = {
+/**
+ * 1er octet de l'unité dans l'AU (après le code de début).
+ */
+offset: number,
+/**
+ * Type de NAL (H.264, HEVC) ou octet de code de début (MPEG-2).
+ */
+unit_type: number, tree: UnitTreeView, };
+
+export type SyntaxFrame = { video: number, decode_idx: number, pres_idx: number,
+/**
+ * Des octets de l'entrée ont été perdus (TS : rupture de continuité, TEI, brouillage).
+ */
+damaged: boolean,
+/**
+ * Faux si le jeu de paramètres de la 1re tranche manque ou n'est pas lisible.
+ */
+interpretable: boolean,
+/**
+ * Jeux en vigueur à la fin de l'entrée.
+ */
+active: Array<ActiveParamView>,
+/**
+ * Unités de l'image, dans l'ordre du flux (les premières, au plus `MAX_DETAILED_UNITS`).
+ */
+units: Array<AuUnitView>,
+/**
+ * Unités qui suivent, ni lues ni listées.
+ */
+omitted: number,
+/**
+ * Octets de l'entrée.
+ */
+au_len: number, };
+
+export type FrameEntryView = { decode_idx: number, pres_idx: number,
+/**
+ * PTS de l'index (90 kHz), clé de l'image ; ES brut : clé interne, jamais un horodatage.
+ */
+pts: number, picture: PictureKind, rap: RapName, leading: LeadingName, };
+
+export type RatioView = { num: number, den: number, };
+
+export type ScanName = "progressive" | "interlaced" | "unknown";
+
+export type ChromaName = "monochrome" | "c420" | "c422" | "c444";
+
+export type PicStructureName = "frame" | "top_field" | "bottom_field" | "field_pair" | "mbaff";
+
+export type TimecodeView = { hours: number, minutes: number, seconds: number, frames: number,
+/**
+ * Images sautées pour compenser une cadence NTSC.
+ */
+drop_frame: boolean, };
+
+export type SeqInfoView = { codec: CodecName, profile: InterpView,
+/**
+ * `None` en MPEG-1.
+ */
+level: InterpView | null,
+/**
+ * HEVC.
+ */
+tier: InterpView | null,
+/**
+ * Rognage appliqué.
+ */
+width: number, height: number,
+/**
+ * Taille codée, avant rognage.
+ */
+coded_width: number, coded_height: number,
+/**
+ * Images par seconde.
+ */
+frame_rate: RatioView | null, scan: ScanName, sar: RatioView | null, dar: RatioView | null, chroma: ChromaName, bit_depth_luma: number, bit_depth_chroma: number,
+/**
+ * HEVC : taille d'un CTB en échantillons de luminance.
+ */
+ctb_size: number | null, };
+
+export type PicInfoView = {
+/**
+ * Type de la 1re tranche.
+ */
+picture: PictureKind,
+/**
+ * H.264 et HEVC : type de NAL de la 1re tranche.
+ */
+nal_unit_type: number | null,
+/**
+ * Nom normatif du type de NAL, non traduit.
+ */
+nal_unit_name: string | null,
+/**
+ * MPEG-2.
+ */
+temporal_reference: number | null, structure: PicStructureName, scan: ScanName,
+/**
+ * Unités de tranche, des deux champs d'une paire.
+ */
+slices: number,
+/**
+ * HEVC ; 1 sans tiles.
+ */
+tiles: number | null,
+/**
+ * Jeux de paramètres présents dans l'entrée (`SeqHeader`, `GopHeader` en MPEG-2).
+ */
+params: Array<ParamSetName>, timecode: TimecodeView | null,
+/**
+ * `active_format` (AFD).
+ */
+afd: number | null, };
+
+export type BlockRunView = { y: number, x0: number, x1: number, };
+
+export type SliceShapeName = "runs" | "fmo" | "rows";
+
+export type SliceAreaView = {
+/**
+ * Rang dans l'ordre des adresses : S0, S1…
+ */
+index: number,
+/**
+ * Adresse du 1er bloc, telle que lue.
+ */
+first_block: number, picture: PictureKind,
+/**
+ * HEVC : nombre de segments dépendants rattachés.
+ */
+dependent_segments: number,
+/**
+ * H.264 FMO : groupe de la tranche, s'il est calculé.
+ */
+slice_group: number | null, runs: Array<BlockRunView>, };
+
+export type SliceGridView = {
+/**
+ * 16, ou la taille du CTB.
+ */
+block: number, width_blocks: number, height_blocks: number,
+/**
+ * Champ : les lignes de blocs sont celles de ce champ.
+ */
+structure: PicStructureName, shape: SliceShapeName, slices: Array<SliceAreaView>, };
+
+export type TileGridView = { ctb: number,
+/**
+ * Bornes en CTB, de 0 à la largeur : `colonnes + 1` valeurs.
+ */
+col_bd: Array<number>, row_bd: Array<number>,
+/**
+ * Taille de l'image décodée, avant rognage.
+ */
+width: number, height: number, };
+
+export type FrameDataView = { entry: FrameEntryView,
+/**
+ * Octets de l'entrée.
+ */
+size: number,
+/**
+ * `PicOrderCntVal` ; `None` en MPEG-2, pour une image non interprétable, ou trop loin du
+ * point de reprise.
+ */
+poc: number | null, pic: PicInfoView, seq: SeqInfoView | null,
+/**
+ * Une grille par image codée de l'entrée (deux pour une paire de champs).
+ */
+grids: Array<SliceGridView>,
+/**
+ * HEVC : tiles de l'image.
+ */
+tiles: TileGridView | null, };
+
+export type SeqStatsView = {
+/**
+ * Entrées publiées.
+ */
+frames: number,
+/**
+ * 90 kHz ; `None` sans horodatage ni fréquence d'images.
+ */
+duration: number | null,
+/**
+ * Débit moyen, en bit/s.
+ */
+mean_bps: number | null, };
+
+export type PtsOrderName = "presentation" | "decode";
+
+export type AudioCodecName = "aac_adts" | "aac_latm" | "ac3" | "eac3" | "mpeg_audio";
+
+export type TrackKindName = { "type": "audio", codec: AudioCodecName | null, } | { "type": "subtitles" } | { "type": "teletext" } | { "type": "scte35" } | { "type": "video_other" } | { "type": "data" };
+
+export type UnitKindName = "audio_frame" | "pes" | "section";
+
+export type TimeKindName = "pts" | "derived" | "arrival" | "none";
+
+export type AlignRuleName = "overlap" | "last_at_or_before" | "starts_in";
+
+export type AlignStatusName = { "type": "complete" } | { "type": "partial" } | { "type": "near_discontinuity", unaligned: number, };
+
+export type UnitView = { pid: number,
+/**
+ * Rang de l'unité dans sa piste.
+ */
+seq: number,
+/**
+ * Offset du paquet où elle commence.
+ */
+offset: number, size: number, kind: UnitKindName, time_kind: TimeKindName,
+/**
+ * Instant brut sur 33 bits (90 kHz).
+ */
+pts33: number | null,
+/**
+ * Durée en ticks de 90 kHz (trames audio).
+ */
+duration: number | null,
+/**
+ * Instant dans le repère de l'index ; `None` : non alignée ou sans instant.
+ */
+time: number | null,
+/**
+ * Segment retenu de la vidéo de référence.
+ */
+seg: number | null,
+/**
+ * Segment courant de la vidéo de référence à l'extraction de l'unité.
+ */
+seg_hint: number, damaged: boolean, };
+
+export type TrackUnitsView = { pid: number, kind: TrackKindName, rule: AlignRuleName, status: AlignStatusName, units: Array<UnitView>,
+/**
+ * Unités sans instant qui peuvent tomber dans l'image.
+ */
+unplaced: number, };
+
+export type AlignmentView = { video: number, pres_idx: number,
+/**
+ * `Decode` (ES brut) : `time` et `duration` sont une clé interne et son pas, jamais un
+ * horodatage à présenter.
+ */
+order: PtsOrderName,
+/**
+ * Instant de l'image dans le repère de l'index (ticks de 90 kHz).
+ */
+time: number, duration: number,
+/**
+ * L'image porte des sous-titres CEA-608/708.
+ */
+captions: boolean, tracks: Array<TrackUnitsView>, };

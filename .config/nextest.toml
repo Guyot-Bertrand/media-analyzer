@@ -55,6 +55,9 @@ test(=five_million_messages_page_fast)
 | test(=thumbnails_do_not_delay_the_view)
 | test(=wait_frame_never_waits_beyond_the_budget)
 | test(=a_late_close_of_the_dead_service_spares_the_rebuilt_one)
+| test(=uncommitted_entry_is_not_ready)
+| test(=slow_data_is_deferred_and_cancellable)
+| test(=seq_stats_never_blocks)
 """
 test-group = "serial-timing"
 

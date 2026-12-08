@@ -17,6 +17,7 @@ mod message;
 mod session;
 pub(crate) mod settings;
 mod structure;
+mod syntax;
 pub mod ts;
 
 pub use error::{ApiError, IoKind, NotReadyReason};
@@ -40,6 +41,13 @@ pub use settings::{
     ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
 };
 pub use structure::{NodeKind, NodeState, StreamKindName, StructureNode, StructureTree};
+pub use syntax::{
+    ActiveParamView, AlignRuleName, AlignStatusName, AlignmentView, AuUnitView, AudioCodecName,
+    BlockRunView, ChromaName, FrameDataView, FrameEntryView, InterpView, NodeValue, PicInfoView,
+    PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStatsView, SliceAreaView,
+    SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView, TimeKindName,
+    TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView, UnitView,
+};
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.
 pub const API_VERSION: u32 = 1;

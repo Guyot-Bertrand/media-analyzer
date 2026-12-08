@@ -42,9 +42,7 @@ fn structure(t: &TestEngine, s: SessionId) -> StructureTree {
                     }
                     Ok(a) => match a.value {
                         JobResult::Structure { value } => return value,
-                        other @ (JobResult::Unit | JobResult::FrameWindow { .. }) => {
-                            panic!("résultat d'une autre requête : {other:?}")
-                        }
+                        other => panic!("résultat d'une autre requête : {other:?}"),
                     },
                     Err(e) => panic!("résultat différé : {e:?}"),
                 }

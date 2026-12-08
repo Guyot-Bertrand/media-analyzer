@@ -204,6 +204,36 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
                     a.session
                 })
         }),
+        ("syntax_frame", |e, s| {
+            e.syntax_frame(s, shown_video(e), 10).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(value.decode_idx, 10, "contenu d'une autre requête");
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("frame_data", |e, s| {
+            e.frame_data(s, shown_video(e), 10).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(value.entry.decode_idx, 10, "contenu d'une autre requête");
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("seq_stats", |e, s| {
+            e.seq_stats(s, shown_video(e)).map(|a| a.session)
+        }),
+        ("alignment", |e, s| {
+            e.alignment(s, shown_video(e), 10).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(value.pres_idx, 10, "contenu d'une autre requête");
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
     ]
 }
 

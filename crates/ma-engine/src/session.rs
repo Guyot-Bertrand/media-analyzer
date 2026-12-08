@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ma_open::MediaFile;
+use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
     ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, SessionId, SessionInfo,
@@ -47,6 +47,8 @@ pub(crate) struct Data {
     pub nav_ends: Option<Ends>,
     /// Images décodées et vignettes (`image.rs`), créées à la première demande.
     pub frames: Option<Arc<Frames>>,
+    /// Accès à la syntaxe de chaque piste déjà demandée (`syntax.rs`), un par piste.
+    pub syntax: Vec<(u32, Arc<SyntaxAccess>)>,
 }
 
 pub(crate) struct Session {
@@ -70,6 +72,7 @@ impl Session {
                 index_cancelled: false,
                 nav_ends: None,
                 frames: None,
+                syntax: Vec::new(),
             }),
         }
     }
@@ -117,6 +120,8 @@ impl Session {
             return None;
         }
         d.suggested = None;
+        // Ses lectures passent par le média, fermé ensuite : rien à attendre en le lâchant.
+        d.syntax.clear();
         Some(Retired {
             media: d.media.take(),
             frames: d.frames.take(),
