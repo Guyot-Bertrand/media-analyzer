@@ -204,7 +204,7 @@ last: NavTarget, };
 
 export type PictureKind = "I" | "P" | "B";
 
-export type RapName = { "type": "none" } | { "type": "idr" } | { "type": "cra" } | { "type": "bla" } | { "type": "recovery", pres_span: number, } | { "type": "intra", closed_gop: boolean, };
+export type RapName = { "type": "none" } | { "type": "idr" } | { "type": "cra" } | { "type": "bla" } | { "type": "recovery" } | { "type": "intra", closed_gop: boolean, };
 
 export type LeadingName = "none" | "skippable" | "decodable";
 

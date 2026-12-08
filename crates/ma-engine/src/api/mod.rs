@@ -4,6 +4,7 @@
 //! Règle des énumérations : une énumération dont une variante au moins porte des données est
 //! étiquetée (`#[serde(tag = "type")]`, variantes struct ou unitaires) ; une énumération toute
 //! unitaire s'écrit comme une chaîne (`"error"`) et devient une union de chaînes en TypeScript.
+//! Les chaînes sont en `snake_case`, sauf `PictureKind` (`"I" | "P" | "B"`, en capitales).
 //! Les entiers de 64 bits sont déclarés `number` : les valeurs du moteur restent sous 2^53.
 
 mod error;

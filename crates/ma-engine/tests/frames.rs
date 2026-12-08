@@ -174,6 +174,15 @@ fn first_and_last_are_decodable_ends() {
         let n = targets(&t, s, video, mode, first + 10);
         assert_eq!((n.first, n.last), (frame(first), frame(last)), "{mode:?}");
     }
+    // Une RASL publiée est une cible d'« aller à », même non décodable.
+    assert_eq!(t.goto_frame(s, video, 0).unwrap().value, frame(0));
+    // La fenêtre dit la même chose que `start_for`, image par image.
+    let w = window(&t, s, video, NavMode::All, 0, MAX_WINDOW);
+    assert_eq!(w.items.len(), src.len() as usize);
+    for item in &w.items {
+        assert_eq!(item.decodable, decodable(item.pres_idx), "{item:?}");
+    }
+    assert!(!w.items[0].decodable);
 }
 
 #[ma_trace::covers("NAV.BTN.01")]
@@ -360,44 +369,67 @@ fn goto_frame_distinguishes_beyond_end_from_not_yet_indexed() {
     );
 }
 
-#[test]
-fn scan_is_bounded() {
-    // 3 000 000 images, une seule I (la première) : la recherche d'une I s'arrête à
-    // `MAX_NAV_SCAN` images dans chaque sens.
-    const FRAMES: u32 = 3_000_000;
-    let entries = (0..FRAMES)
-        .map(|i| FrameEntry {
-            decode_idx: i,
-            pres_idx: i,
-            pts: i64::from(i) * 3600,
-            picture: if i == 0 {
-                PictureType::I
-            } else {
-                PictureType::P
-            },
-            rap: if i == 0 { RapKind::Idr } else { RapKind::None },
-            leading: Leading::None,
+/// Source factice de `frames` images P, en ordre de décodage, dont la première est une IDR si
+/// `idr_first`.
+fn p_only(frames: u32, idr_first: bool) -> FakeSource {
+    let entries = (0..frames)
+        .map(|i| {
+            let idr = idr_first && i == 0;
+            FrameEntry {
+                decode_idx: i,
+                pres_idx: i,
+                pts: i64::from(i) * 3600,
+                picture: if idr { PictureType::I } else { PictureType::P },
+                rap: if idr { RapKind::Idr } else { RapKind::None },
+                leading: Leading::None,
+            }
         })
         .collect();
-    let src = FakeSource::from_entries(Codec::H264, entries);
+    FakeSource::from_entries(Codec::H264, entries)
+}
+
+/// Ouvre `src` sur un moteur factice ; la source du test est lâchée (le moteur garde la sienne).
+fn open_fake(src: FakeSource) -> (TestEngine, SessionId, u32) {
     let t = engine_with_fake(&src, false);
     let path = fake_file(t.files.path(), &src);
     drop(src);
     let (s, video) = open_indexed(&t, &path);
+    (t, s, video)
+}
+
+#[test]
+fn scan_is_bounded() {
+    // 3 000 000 images, une seule I (la première) : la marche de `last` vers son RAP et la
+    // recherche d'une I s'arrêtent à `MAX_NAV_SCAN` entrées.
+    const FRAMES: u32 = 3_000_000;
+    let (t, s, video) = open_fake(p_only(FRAMES, true));
     let n = targets(&t, s, video, NavMode::All, 10);
+    assert_eq!((n.first, n.last), (frame(0), NavTarget::Unknown));
     assert_eq!(n.next_intra, NavTarget::Unknown);
     assert_eq!(n.prev_intra, frame(0));
-    assert!(last_nav_scan() <= MAX_NAV_SCAN, "{}", last_nav_scan());
-    assert_eq!(n.last, frame(FRAMES - 1));
+    assert_eq!((n.prev, n.next), (frame(9), frame(11)));
+    assert_eq!(last_nav_scan(), MAX_NAV_SCAN);
+    // Bouts gardés dans la session : la marche n'est pas refaite.
     let n = targets(&t, s, video, NavMode::All, 2_500_000);
+    assert_eq!(n.last, NavTarget::Unknown);
     assert_eq!(n.prev_intra, NavTarget::Unknown);
     assert_eq!((n.prev, n.next), (frame(2_499_999), frame(2_500_001)));
-    assert!(last_nav_scan() <= MAX_NAV_SCAN, "{}", last_nav_scan());
+    assert_eq!(last_nav_scan(), MAX_NAV_SCAN);
     // Mode I : en arrière, plus de `MAX_NAV_SCAN` images sans I ; en avant, les 499 999
     // dernières images d'un index fini, sans I.
     let n = targets(&t, s, video, NavMode::Intra, 2_500_000);
     assert_eq!((n.prev, n.next), (NavTarget::Unknown, NavTarget::None));
-    assert!(last_nav_scan() <= MAX_NAV_SCAN, "{}", last_nav_scan());
+    assert_eq!(last_nav_scan(), MAX_NAV_SCAN);
+    drop(t);
+
+    // Aucun RAP dans les `MAX_NAV_SCAN` premières entrées : la marche vers le premier RAP
+    // abandonne, toutes les cibles sont inconnues.
+    let (t, s, video) = open_fake(p_only(MAX_NAV_SCAN + 1000, false));
+    let n = targets(&t, s, video, NavMode::All, 5);
+    for target in [n.first, n.prev_intra, n.prev, n.next, n.next_intra, n.last] {
+        assert_eq!(target, NavTarget::Unknown);
+    }
+    assert_eq!(last_nav_scan(), MAX_NAV_SCAN);
 }
 
 #[test]
@@ -500,4 +532,5 @@ fn index_progress_counts_published_frames_per_video() {
         .filter_map(|f| f.first().map(|v| v.published))
         .collect();
     assert!(counts.windows(2).all(|w| w[0] <= w[1]), "{counts:?}");
+    assert!(counts.iter().any(|&c| 0 < c && c < 100), "{counts:?}");
 }
