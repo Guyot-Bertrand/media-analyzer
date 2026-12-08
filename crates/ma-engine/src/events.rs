@@ -13,12 +13,20 @@
 //!
 //! Débit : une clé fusionnable n'est rendue qu'une fois par [`MIN_EVENT_INTERVAL`] ; sa dernière
 //! valeur attend, elle n'est pas jetée.
+//!
+//! Fins de tâche rendues (pour l'ordonnanceur, Tâche 10) : chaque `Event::Job` final que le
+//! récepteur a effectivement lu est noté ; [`EventHub::take_delivered_finals`] rend ces `JobId`
+//! et vide la liste. Une fin jetée par un débordement, ou gardée quand le récepteur est lâché,
+//! n'y figure jamais. L'ordonnanceur appelle `take_delivered_finals` avant chaque émission d'une
+//! fin de tâche : la liste ne contient alors que des fins lues dans la file, donc au plus
+//! [`EVENT_QUEUE_CAP`] identifiants. L'appel ne prend que le verrou du canal (aucun rappel, aucun
+//! ordre de verrous à tenir).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::api::{Event, JobId, JobState, SessionId};
+use crate::api::{Event, JobId, JobState, SessionId, SessionState};
 
 /// Événements gardés au plus, file et derniers états ensemble (au-delà : `Event::Resync`).
 pub const EVENT_QUEUE_CAP: usize = 1_024;
@@ -63,6 +71,8 @@ struct State {
     next_stamp: u64,
     /// Récepteur lâché : plus rien n'est gardé.
     closed: bool,
+    /// Fins de tâche lues par le récepteur, pas encore reprises par l'ordonnanceur.
+    delivered_finals: Vec<JobId>,
 }
 
 impl State {
@@ -79,27 +89,46 @@ impl State {
         }
     }
 
-    fn push(&mut self, e: Event) {
+    /// Garde l'événement. Rend `true` si un récepteur qui attend doit se réveiller : nouvel
+    /// élément de file, nouvelle clé (son échéance n'est pas encore connue du récepteur) ou clé
+    /// déjà prête. La mise à jour d'une clé gardée qui n'est pas prête ne réveille personne : le
+    /// récepteur attend déjà son échéance.
+    fn push(&mut self, e: Event, now: Instant) -> bool {
         if self.closed {
-            return;
+            return false;
         }
         if let Some(key) = merge_key(&e) {
             let stamp = self.next_stamp;
             self.next_stamp += 1;
             if let Some(slot) = self.latest.get_mut(&key) {
                 *slot = Latest { event: e, stamp };
-            } else {
-                self.make_room();
-                self.latest.insert(key, Latest { event: e, stamp });
+                return self
+                    .sent
+                    .get(&key)
+                    .is_none_or(|at| now.duration_since(*at) >= MIN_EVENT_INTERVAL);
             }
-            return;
+            self.make_room();
+            self.latest.insert(key, Latest { event: e, stamp });
+            return true;
         }
-        // Une fin de tâche remplace la progression en attente de la même tâche.
-        if let Event::Job { job } = &e {
-            self.latest.remove(&Key::Job(job.id));
+        match &e {
+            // Une fin de tâche remplace la progression en attente de la même tâche.
+            Event::Job { job } => {
+                self.latest.remove(&Key::Job(job.id));
+            }
+            // Une session finie ne rend plus sa progression d'indexation.
+            Event::Session {
+                session: Some(session),
+                state: SessionState::Closed | SessionState::Failed,
+                ..
+            } => {
+                self.latest.remove(&Key::Index(*session));
+            }
+            _ => {}
         }
         self.make_room();
         self.queue.push_back(e);
+        true
     }
 
     /// Prochain événement prêt à `now`, sinon l'instant où le premier dernier état le sera.
@@ -108,6 +137,10 @@ impl State {
             return Ok(Event::Resync);
         }
         if let Some(e) = self.queue.pop_front() {
+            // Un `Job` de la file est toujours une fin de tâche (`merge_key`).
+            if let Event::Job { job } = &e {
+                self.delivered_finals.push(job.id);
+            }
             return Ok(e);
         }
         self.sent
@@ -178,8 +211,16 @@ impl EventHub {
 
     /// Fusionnable (clé donnée par l'événement) ou mis en file ; ne bloque jamais.
     pub fn emit(&self, e: Event) {
-        self.shared.lock().push(e);
-        self.shared.ready.notify_one();
+        let wake = self.shared.lock().push(e, Instant::now());
+        if wake {
+            self.shared.ready.notify_one();
+        }
+    }
+
+    /// `JobId` des fins de tâche lues par le récepteur depuis l'appel précédent (voir la doc du
+    /// module).
+    pub fn take_delivered_finals(&self) -> Vec<JobId> {
+        std::mem::take(&mut self.shared.lock().delivered_finals)
     }
 
     /// Même compte que [`EventReceiver::pending`], vu de l'émetteur (récepteur lâché compris).
@@ -200,26 +241,39 @@ impl EventReceiver {
         self.shared.lock().take(Instant::now()).ok()
     }
 
-    /// Prochain événement prêt, en attendant au plus `timeout`.
+    /// Prochain événement prêt, en attendant au plus `timeout` (sans borne si l'échéance dépasse
+    /// ce qu'un `Instant` représente, `Duration::MAX` par exemple).
     #[must_use]
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Event> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now().checked_add(timeout);
         let mut state = self.shared.lock();
         loop {
             let now = Instant::now();
-            let wake = match state.take(now) {
+            let ready_at = match state.take(now) {
                 Ok(e) => return Some(e),
-                Err(ready_at) => ready_at.map_or(deadline, |at| at.min(deadline)),
+                Err(ready_at) => ready_at,
             };
-            if now >= deadline {
+            if deadline.is_some_and(|d| now >= d) {
                 return None;
             }
-            state = self
-                .shared
-                .ready
-                .wait_timeout(state, wake.saturating_duration_since(now))
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            let wake = match (ready_at, deadline) {
+                (Some(at), Some(d)) => Some(at.min(d)),
+                (at, d) => at.or(d),
+            };
+            state = match wake {
+                Some(wake) => {
+                    self.shared
+                        .ready
+                        .wait_timeout(state, wake.saturating_duration_since(now))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+                None => self
+                    .shared
+                    .ready
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner),
+            };
         }
     }
 
@@ -233,8 +287,11 @@ impl EventReceiver {
 impl Drop for EventReceiver {
     fn drop(&mut self) {
         let mut state = self.shared.lock();
+        // Les fins déjà lues restent à reprendre par l'ordonnanceur.
+        let delivered_finals = std::mem::take(&mut state.delivered_finals);
         *state = State {
             closed: true,
+            delivered_finals,
             ..State::default()
         };
     }
@@ -467,5 +524,121 @@ mod tests {
         assert_eq!(rx.pending(), 1);
         let e = rx.recv_timeout(MIN_EVENT_INTERVAL * 5);
         assert_eq!(e, Some(job(5, JobState::Running, Some(0.3))));
+    }
+
+    #[test]
+    fn delivered_final_is_reported() {
+        let (hub, rx) = EventHub::new();
+        hub.emit(job(1, JobState::Running, Some(0.5)));
+        hub.emit(job(2, JobState::Done, Some(1.0)));
+        hub.emit(job(3, JobState::Cancelled, None));
+        // Rien n'est lu : rien n'est rendu.
+        assert_eq!(hub.take_delivered_finals(), Vec::<JobId>::new());
+        assert_eq!(rx.try_recv(), Some(job(2, JobState::Done, Some(1.0))));
+        assert_eq!(hub.take_delivered_finals(), vec![JobId(2)]);
+        assert_eq!(drain(&rx).len(), 2);
+        // Une progression lue n'est pas une fin ; la liste a été vidée par l'appel précédent.
+        assert_eq!(hub.take_delivered_finals(), vec![JobId(3)]);
+        assert_eq!(hub.take_delivered_finals(), Vec::<JobId>::new());
+    }
+
+    #[test]
+    fn final_cleared_by_an_overflow_is_not_reported() {
+        let (hub, rx) = EventHub::new();
+        hub.emit(job(1, JobState::Done, Some(1.0)));
+        for seq in 0..EVENT_QUEUE_CAP as u64 {
+            hub.emit(lifecycle(seq));
+        }
+        hub.emit(job(2, JobState::Failed, None));
+        let got = drain(&rx);
+        assert_eq!(got.first(), Some(&Event::Resync));
+        assert!(!got.contains(&job(1, JobState::Done, Some(1.0))));
+        assert_eq!(hub.take_delivered_finals(), vec![JobId(2)]);
+    }
+
+    #[test]
+    fn final_kept_for_a_dropped_receiver_is_not_reported() {
+        let (hub, rx) = EventHub::new();
+        hub.emit(job(1, JobState::Done, Some(1.0)));
+        assert_eq!(rx.try_recv(), Some(job(1, JobState::Done, Some(1.0))));
+        hub.emit(job(2, JobState::Done, Some(1.0)));
+        drop(rx);
+        hub.emit(job(3, JobState::Done, Some(1.0)));
+        // La fin lue avant le lâcher reste rendue ; les autres ne l'ont jamais été.
+        assert_eq!(hub.take_delivered_finals(), vec![JobId(1)]);
+    }
+
+    #[test]
+    fn finished_session_drops_its_pending_index_progress() {
+        let (hub, rx) = EventHub::new();
+        let index = |s| Event::IndexProgress {
+            session: SessionId(s),
+            bytes_done: 10,
+            bytes_total: 100,
+            complete: false,
+        };
+        let session = |s, state| Event::Session {
+            session: Some(SessionId(s)),
+            state,
+            error: None,
+        };
+        for s in 1..=3 {
+            hub.emit(index(s));
+        }
+        hub.emit(session(1, SessionState::Closed));
+        hub.emit(session(2, SessionState::Failed));
+        assert_eq!(
+            drain(&rx),
+            vec![
+                session(1, SessionState::Closed),
+                session(2, SessionState::Failed),
+                index(3),
+            ]
+        );
+    }
+
+    #[test]
+    fn unbounded_timeout_returns_a_queued_event() {
+        let (hub, rx) = EventHub::new();
+        hub.emit(lifecycle(1));
+        assert_eq!(rx.recv_timeout(Duration::MAX), Some(lifecycle(1)));
+    }
+
+    #[test]
+    fn unbounded_timeout_waits_for_a_later_event() {
+        let (hub, rx) = EventHub::new();
+        let emitter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            hub.emit(lifecycle(2));
+            hub
+        });
+        assert_eq!(rx.recv_timeout(Duration::MAX), Some(lifecycle(2)));
+        drop(emitter.join().expect("émetteur"));
+    }
+
+    #[test]
+    fn pacing_is_exact_on_synthetic_instants() {
+        let mut st = State::default();
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let p = |v| job(9, JobState::Running, Some(v));
+        assert!(st.push(p(0.1), t0), "nouvelle clé : réveil");
+        assert_eq!(st.take(t0).ok(), Some(p(0.1)));
+        assert!(
+            st.push(p(0.2), ms(10)),
+            "nouvelle entrée : son échéance est à apprendre"
+        );
+        assert!(
+            !st.push(p(0.3), ms(20)),
+            "clé gardée, pas prête : pas de réveil"
+        );
+        assert_eq!(st.take(ms(50)).err(), Some(Some(ms(100))));
+        assert!(
+            st.push(p(0.4), ms(100)),
+            "clé gardée devenue prête : réveil"
+        );
+        assert_eq!(st.take(ms(100)).ok(), Some(p(0.4)));
+        assert_eq!(st.take(ms(150)).err(), Some(None));
+        assert!(st.push(lifecycle(1), ms(150)), "file : réveil");
     }
 }
