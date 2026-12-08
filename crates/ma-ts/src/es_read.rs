@@ -6,7 +6,7 @@
 use ma_core::{Message, MessageSink};
 use ma_io::{IoError, ReadAt};
 
-use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues};
+use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues, readable};
 use crate::index::AuInfo;
 use crate::packet::PacketFormat;
 use crate::pes::{EsChunk, EsPos, MAX_AU_BYTES, PesAssembler};
@@ -157,8 +157,13 @@ impl<'b> Replay<'b> {
         let Some(p) = slot.packet() else {
             return Ok(false);
         };
-        let h = &p.packet.header;
-        if h.pid != pid || (self.last_cc.is_some() && !continues(self.last_cc, *h)) {
+        let h = p.packet.header;
+        let coherent = if self.last_cc.is_some() {
+            continues(self.last_cc, h)
+        } else {
+            readable(h)
+        };
+        if h.pid != pid || !coherent {
             return Ok(false);
         }
         self.handle(&p, pid, pid_budget)
@@ -299,12 +304,17 @@ impl<'b> Replay<'b> {
                     if self.held_slot(slot, pid, pid_budget)? {
                         return Ok(true);
                     }
+                    // Créneau de la plage, lu ou non : il a son numéro (base du balayage suivant).
+                    self.last = Some(slot.index);
                 }
                 held.clear();
                 Ok(p.offset >= limit || self.handle(p, pid, pid_budget)?)
             }
             ScanEvent::BadSync { offset, .. } if *offset >= limit && held.is_empty() => Ok(true),
             ScanEvent::BadSync { offset, index, raw } => {
+                if *offset < limit {
+                    self.last = Some(*index);
+                }
                 held.push(HeldSlot {
                     offset: *offset,
                     index: *index,

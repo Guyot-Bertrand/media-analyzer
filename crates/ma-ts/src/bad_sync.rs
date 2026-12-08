@@ -26,18 +26,25 @@ impl HeldSlot {
     }
 }
 
-/// En-tête d'un créneau cohérent avec son PID : PID déjà vu (`last`, compteur de continuité
-/// du dernier paquet accepté du PID) et compteur qui continue la chaîne (le suivant, ou le
-/// même sans charge utile).
+/// En-tête d'un créneau lisible en soi : ni `transport_error_indicator`, ni
+/// `adaptation_field_control` réservé (0).
+pub(crate) fn readable(h: PacketHeader) -> bool {
+    !h.tei && h.afc != 0
+}
+
+/// En-tête d'un créneau cohérent avec son PID : lisible ([`readable`]), PID déjà vu (`last`,
+/// compteur de continuité du dernier paquet accepté du PID) et compteur qui continue la chaîne
+/// (le suivant, ou le même sans charge utile).
 pub(crate) fn continues(last: Option<u8>, h: PacketHeader) -> bool {
-    last.is_some_and(|last| {
-        let expected = if h.afc & 1 != 0 {
-            last.wrapping_add(1) & 0x0F
-        } else {
-            last
-        };
-        h.cc == expected
-    })
+    readable(h)
+        && last.is_some_and(|last| {
+            let expected = if h.afc & 1 != 0 {
+                last.wrapping_add(1) & 0x0F
+            } else {
+                last
+            };
+            h.cc == expected
+        })
 }
 
 /// Suite de créneaux `BadSync` consécutifs en attente (D13, élargie par la décision de la

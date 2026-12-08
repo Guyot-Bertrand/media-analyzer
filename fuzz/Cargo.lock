@@ -227,6 +227,7 @@ dependencies = [
  "ma-io",
  "ma-store",
  "ma-ts",
+ "thiserror",
 ]
 
 [[package]]
