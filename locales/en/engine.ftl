@@ -191,6 +191,7 @@ syn-mpeg2-frame-picture = frame picture
 api-no-session = No file is open.
 api-session-closed = The file in question has been closed: the answer no longer applies.
 api-not-ready = Data not available yet: try again once the running analysis has progressed.
+api-not-ready-au-not-loaded = Picture bytes not loaded yet: request its syntax first.
 api-unknown-video = Unknown video track { $video }.
 api-unknown-frame = Unknown frame { $index } in video track { $video }.
 api-unknown-job = Unknown or already forgotten job.

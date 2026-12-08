@@ -43,10 +43,11 @@ pub use settings::{
 pub use structure::{NodeKind, NodeState, StreamKindName, StructureNode, StructureTree};
 pub use syntax::{
     ActiveParamView, AlignRuleName, AlignStatusName, AlignmentView, AuUnitView, AudioCodecName,
-    BlockRunView, ChromaName, FrameDataView, FrameEntryView, InterpView, NodeValue, PicInfoView,
-    PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStatsView, SliceAreaView,
-    SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView, TimeKindName,
-    TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView, UnitView,
+    BlockRunView, ChromaName, FrameDataView, FrameEntryView, InterpView, NodeValue, ParamUnitView,
+    PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStatsView,
+    SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView,
+    TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView,
+    UnitView,
 };
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.

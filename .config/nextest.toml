@@ -57,7 +57,8 @@ test(=five_million_messages_page_fast)
 | test(=a_late_close_of_the_dead_service_spares_the_rebuilt_one)
 | test(=uncommitted_entry_is_not_ready)
 | test(=slow_data_is_deferred_and_cancellable)
-| test(=seq_stats_never_blocks)
+| test(=seq_stats_is_deferred_while_the_query_lane_is_busy)
+| test(=service_removed_from_the_sdt_leaves_the_tree)
 """
 test-group = "serial-timing"
 

@@ -44,4 +44,4 @@ pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};
 pub use hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
 pub use image::{MAX_THUMBNAILS, OUTCOMES_KEEP, THUMB_KEEP, VIEW_KEEP};
 pub use query::QUERY_BUDGET;
-pub use syntax::MAX_SYNTAX_BYTES;
+pub use syntax::{AU_CACHE_BYTES, AU_CACHE_ENTRIES, MAX_SYNTAX_BYTES};

@@ -29,6 +29,10 @@ pub enum NotReadyReason {
     NoAnalysis,
     /// Tâche différée pas encore finie.
     JobRunning,
+    /// Octets d'une AU pas chargés : `syntax_bytes` ne rend que ceux qu'une réponse de
+    /// `syntax_frame` a lus (l'image et les AU qui portent ses jeux en vigueur), gardés pour
+    /// quelques images.
+    AuNotLoaded,
 }
 
 /// Erreur d'une méthode du moteur.
@@ -36,18 +40,41 @@ pub enum NotReadyReason {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ApiError {
     NoSession,
-    SessionClosed { session: SessionId },
-    NotReady { reason: NotReadyReason },
-    UnknownVideo { video: u32 },
-    UnknownFrame { video: u32, index: u32 },
-    UnknownJob { job: JobId },
-    InvalidRequest { field: String },
+    SessionClosed {
+        session: SessionId,
+    },
+    NotReady {
+        reason: NotReadyReason,
+    },
+    UnknownVideo {
+        video: u32,
+    },
+    UnknownFrame {
+        video: u32,
+        index: u32,
+    },
+    UnknownJob {
+        job: JobId,
+    },
+    InvalidRequest {
+        field: String,
+    },
     Cancelled,
-    Io { kind: IoKind },
-    Decode { message: MsgRef },
+    Io {
+        kind: IoKind,
+    },
+    Decode {
+        message: MsgRef,
+    },
+    /// Opération non prise en charge pour ce fichier ; aussi l'alignement d'une vidéo qui n'est
+    /// la vidéo de référence d'aucun programme.
     Unsupported,
-    Workspace { message: MsgRef },
-    Internal { message: MsgRef },
+    Workspace {
+        message: MsgRef,
+    },
+    Internal {
+        message: MsgRef,
+    },
 }
 
 impl ApiError {
@@ -58,6 +85,9 @@ impl ApiError {
         match self {
             Self::NoSession => MsgRef::plain(messages::API_NO_SESSION),
             Self::SessionClosed { .. } => MsgRef::plain(messages::API_SESSION_CLOSED),
+            Self::NotReady {
+                reason: NotReadyReason::AuNotLoaded,
+            } => MsgRef::plain(messages::API_NOT_READY_AU_NOT_LOADED),
             Self::NotReady { .. } => MsgRef::plain(messages::API_NOT_READY),
             Self::UnknownVideo { video } => MsgRef::with(
                 messages::API_UNKNOWN_VIDEO,

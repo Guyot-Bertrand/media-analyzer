@@ -22,6 +22,7 @@ use crate::convert;
 use crate::events::EventHub;
 use crate::frames::Ends;
 use crate::image::Frames;
+use crate::syntax::AuCache;
 
 /// Ce qu'une session fermée laisse à fermer.
 pub(crate) struct Retired {
@@ -54,6 +55,9 @@ pub(crate) struct Data {
 pub(crate) struct Session {
     pub id: SessionId,
     pub path: PathBuf,
+    /// AU gardées pour `Engine::syntax_bytes` (`syntax.rs`), vidées à la fermeture ; à part du
+    /// verrou de la session (remplies par les tâches de `syntax_frame`).
+    pub aus: Arc<AuCache>,
     data: Mutex<Data>,
 }
 
@@ -62,6 +66,7 @@ impl Session {
         Session {
             id,
             path: path.to_owned(),
+            aus: Arc::new(AuCache::default()),
             data: Mutex::new(Data {
                 state: SessionState::Opening,
                 error: None,
@@ -122,6 +127,7 @@ impl Session {
         d.suggested = None;
         // Ses lectures passent par le média, fermé ensuite : rien à attendre en le lâchant.
         d.syntax.clear();
+        self.aus.close();
         Some(Retired {
             media: d.media.take(),
             frames: d.frames.take(),

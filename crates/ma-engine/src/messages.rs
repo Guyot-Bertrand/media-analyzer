@@ -19,6 +19,11 @@ pub(crate) const API_NOT_READY: MsgDef = MsgDef {
     id: "api-not-ready",
     params: &[],
 };
+/// Octets d'une AU pas encore chargés (`syntax_bytes` sans `syntax_frame` récent).
+pub(crate) const API_NOT_READY_AU_NOT_LOADED: MsgDef = MsgDef {
+    id: "api-not-ready-au-not-loaded",
+    params: &[],
+};
 /// Piste vidéo inconnue.
 pub(crate) const API_UNKNOWN_VIDEO: MsgDef = MsgDef {
     id: "api-unknown-video",
@@ -150,6 +155,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_NO_SESSION,
     API_SESSION_CLOSED,
     API_NOT_READY,
+    API_NOT_READY_AU_NOT_LOADED,
     API_UNKNOWN_VIDEO,
     API_UNKNOWN_FRAME,
     API_UNKNOWN_JOB,
