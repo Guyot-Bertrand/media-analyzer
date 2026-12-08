@@ -42,7 +42,7 @@ export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: 
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
@@ -106,7 +106,7 @@ export type FrameOutcome = { "type": "ready", descriptor: FrameDescriptor, } | {
 
 export type DecodeNotice = { "type": "fell_back_to_software", at_pres: number | null, reason: MsgRef, } | { "type": "corrupt_frames", count: number, first_decode_idx: number | null, };
 
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "resync" };
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, errors: number, warnings: number, infos: number, muted: number, } | { "type": "resync" };
 
 export type Language = "system" | "fr" | "en";
 
@@ -644,3 +644,136 @@ time: number, duration: number,
  * L'image porte des sous-titres CEA-608/708.
  */
 captions: boolean, tracks: Array<TrackUnitsView>, };
+
+export type RunState = "running" | "complete" | "cancelled" | "failed";
+
+export type AnalysisRef = { kind: AnalysisKind, run: number, state: RunState, bytes_done: number, bytes_total: number,
+/**
+ * Tâche qui l'a lancée.
+ */
+job: JobId | null, };
+
+export type AnalysisStatus = { kind: AnalysisKind,
+/**
+ * Disponible pour ce format (TS : les trois ; ES brut : `Syntax` seule).
+ */
+available: boolean,
+/**
+ * Dernière analyse lancée par la session (état relevé par sa tâche, sans lire la base).
+ */
+current: AnalysisRef | null,
+/**
+ * Lancement automatique retenu pour cette session ; `None` tant que la décision n'est pas
+ * prise (index pas fini, ou mode de décodage pas encore connu).
+ */
+auto: boolean | null, };
+
+export type IndicatorStateName = "pending" | "correct" | "not_evaluable" | "warning" | "error" | "disabled";
+
+export type IndicatorRow = {
+/**
+ * Code normatif, « 1.4 », « 2.3a » (non traduit).
+ */
+indicator: string, pid: number | null, program: number | null, state: IndicatorStateName,
+/**
+ * Contrôles faits (créneaux évalués).
+ */
+checks: number,
+/**
+ * Débit moyen mesuré par 2.4, en bit/s.
+ */
+mean_bps: number | null, };
+
+export type OccurrenceRef = {
+/**
+ * Numéro du paquet (rang dans le fichier, à partir de 0).
+ */
+packet: number,
+/**
+ * Offset de l'octet 0x47 du paquet.
+ */
+offset: number,
+/**
+ * Instant d'arrivée, en ticks de 27 MHz.
+ */
+arrival: number | null,
+/**
+ * Image d'affichage la plus proche.
+ */
+decode_idx: number | null, };
+
+export type SummaryRow = { indicator: string, pid: number | null, total: number, first: OccurrenceRef, last: OccurrenceRef, };
+
+export type TrDashboard = {
+/**
+ * `None` : aucune analyse TR lancée pour ce fichier.
+ */
+analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>, };
+
+export type TrHistogram = { analysis: AnalysisRef, buckets: Array<number>, };
+
+export type PcrInfoRowView = { pid: number,
+/**
+ * Tranche (arrivée / 100 ms) du groupe.
+ */
+slice: number,
+/**
+ * Débit moyen (pente de la droite de la dernière minute), en bit/s.
+ */
+mean_bps: number,
+/**
+ * Écarts extrêmes à cette droite, en ns, signés.
+ */
+dev_min_ns: number, dev_max_ns: number,
+/**
+ * PCR jugés.
+ */
+pcrs: number, };
+
+export type PcrInfoView = { analysis: AnalysisRef, rows: Array<PcrInfoRowView>, };
+
+export type PidRateView = { pid: number, packets: number,
+/**
+ * Part en paquets (somme des parts = 1).
+ */
+share: number,
+/**
+ * `share × mux_bps` ; `None` sans base de temps.
+ */
+mean_bps: number | null,
+/**
+ * Extrêmes sur la fenêtre glissante ; `None` sans base de temps ou sans tranche.
+ */
+min_bps: number | null, max_bps: number | null, };
+
+export type BitrateView = {
+/**
+ * `None` : aucune analyse de débits lancée pour ce fichier.
+ */
+analysis: AnalysisRef | null, total_packets: number,
+/**
+ * Débit du multiplex ; `None` sans base de temps.
+ */
+mux_bps: number | null,
+/**
+ * Par PID croissant.
+ */
+pids: Array<PidRateView>, };
+
+export type PidBpsView = { pid: number, bps: number, };
+
+export type SeriesPointView = { slice_from: number, slice_to: number,
+/**
+ * Premier paquet du groupe (ou, groupe vide, de la première tranche qui suit).
+ */
+offset: number, packet: number,
+/**
+ * Débit moyen de chaque PID demandé, par PID croissant.
+ */
+bps: Array<PidBpsView>,
+/**
+ * Débit du multiplex sur le groupe.
+ */
+total_bps: number, };
+
+export type BitrateSeries = { analysis: AnalysisRef, points: Array<SeriesPointView>, };

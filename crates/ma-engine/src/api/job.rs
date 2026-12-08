@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    AlignmentView, ApiError, FrameDataView, FrameWindow, JobId, SeqStatsView, SessionId,
-    StructureTree, SyntaxFrame,
+    AlignmentView, ApiError, BitrateSeries, BitrateView, FrameDataView, FrameWindow, JobId,
+    PcrInfoView, SeqStatsView, SessionId, StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
 };
 
 /// Priorité d'une tâche.
@@ -105,4 +105,14 @@ pub enum JobResult {
     Alignment { value: AlignmentView },
     /// Réponse différée de `Engine::seq_stats`.
     SeqStats { value: SeqStatsView },
+    /// Réponse différée de `Engine::tr_dashboard`.
+    TrDashboard { value: TrDashboard },
+    /// Réponse différée de `Engine::tr_histogram`.
+    TrHistogram { value: TrHistogram },
+    /// Réponse différée de `Engine::pcr_info`.
+    PcrInfo { value: PcrInfoView },
+    /// Réponse différée de `Engine::bitrate_stats`.
+    BitrateStats { value: BitrateView },
+    /// Réponse différée de `Engine::bitrate_series`.
+    BitrateSeries { value: BitrateSeries },
 }

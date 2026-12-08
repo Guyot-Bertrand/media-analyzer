@@ -13,7 +13,9 @@
 //!   fils de réanalyse remplacés ne s'accumulent pas. Une tâche à clé (`JobSpec::replaces`)
 //!   annule les tâches non finies de même clé et n'est admise qu'une fois leur travail rendu. La
 //!   clé est globale, sans session, pour la même raison : une relance attend l'arrêt de
-//!   l'ancienne passe, même ouverte par une autre session.
+//!   l'ancienne passe, même ouverte par une autre session. Une tâche qui attend l'index
+//!   (`JobSpec::waits_for_index`) reste `Pending` (`JobStep::WaitingForIndex`) jusqu'à
+//!   [`Scheduler::release_held`] ; d'ici là, elle ne retient pas le créneau des passes.
 //! - **Annulation** : une tâche en attente finit `Cancelled` sans être exécutée ; une tâche en
 //!   cours voit son jeton levé et finit quand son travail rend. `cancel` ne fait qu'en prendre
 //!   note : il rend la main tout de suite. Une tâche dont le jeton est levé finit `Cancelled`
@@ -154,6 +156,9 @@ pub(crate) struct JobSpec {
     pub file_pass: bool,
     /// Annule toute tâche non finie de même clé avant d'admettre celle-ci.
     pub replaces: Option<String>,
+    /// Retenue (`Pending`, `JobStep::WaitingForIndex`) jusqu'à [`Scheduler::release_held`] de sa
+    /// session.
+    pub waits_for_index: bool,
 }
 
 /// Tâche connue de l'ordonnanceur.
@@ -166,6 +171,8 @@ struct Job {
     cancel: CancelToken,
     file_pass: bool,
     replaces: Option<String>,
+    /// Retenue jusqu'à la fin de l'indexation de sa session ([`Scheduler::release_held`]).
+    held: bool,
     /// Méthode d'une requête (`query`).
     slot: Option<&'static str>,
     /// Émise et listée : toujours, sauf une requête pas (encore) différée.
@@ -226,6 +233,7 @@ impl State {
             .map(|id| &self.jobs[id])
             .filter(|other| {
                 other.file_pass
+                    && !other.held
                     && (other.info.state == JobState::Running || other.info.id < job.info.id)
             })
             .count();
@@ -233,7 +241,7 @@ impl State {
     }
 
     fn admissible(&self, job: &Job) -> bool {
-        if job.file_pass && !self.slot_free(job) {
+        if job.held || (job.file_pass && !self.slot_free(job)) {
             return false;
         }
         // Les tâches plus anciennes de même clé ont été annulées : on attend que leur travail
@@ -253,6 +261,17 @@ impl State {
             .iter()
             .position(|id| self.admissible(&self.jobs[id]))?;
         self.queues[queue_of(priority)].remove(pos)
+    }
+
+    /// Étape d'une tâche en attente : l'index, puis le créneau des passes.
+    fn pending_step(&self, job: &Job) -> Option<JobStep> {
+        if job.held {
+            Some(JobStep::WaitingForIndex)
+        } else if job.file_pass && !self.slot_free(job) {
+            Some(JobStep::WaitingForSlot)
+        } else {
+            None
+        }
     }
 
     /// Tâches de la session (non finies seulement si `active_only`), visibles ou non.
@@ -394,15 +413,15 @@ impl Inner {
         }
     }
 
-    /// Met à jour `WaitingForSlot` des passes de fichier en attente.
+    /// Met à jour l'étape (`WaitingForIndex`, `WaitingForSlot`) des tâches en attente.
     fn refresh_steps(&self, st: &mut State) {
         let changes: Vec<(JobId, Option<JobStep>)> = st
             .active
             .iter()
             .map(|id| &st.jobs[id])
-            .filter(|job| job.file_pass && job.info.state == JobState::Pending)
+            .filter(|job| (job.file_pass || job.held) && job.info.state == JobState::Pending)
             .filter_map(|job| {
-                let step = (!st.slot_free(job)).then_some(JobStep::WaitingForSlot);
+                let step = st.pending_step(job);
                 (job.info.step != step).then_some((job.info.id, step))
             })
             .collect();
@@ -450,6 +469,7 @@ impl Inner {
             cancel: CancelToken::default(),
             file_pass: spec.file_pass,
             replaces: spec.replaces,
+            held: spec.waits_for_index,
             slot,
             visible: slot.is_none(),
             work: Some(work),
@@ -461,9 +481,7 @@ impl Inner {
             last_emit: Instant::now(),
         };
         st.active.insert(id);
-        if job.file_pass && !st.slot_free(&job) {
-            job.info.step = Some(JobStep::WaitingForSlot);
-        }
+        job.info.step = st.pending_step(&job);
         self.report(&mut job);
         st.jobs.insert(id, job);
         st.queues[queue_of(spec.priority)].push_back(id);
@@ -716,6 +734,7 @@ impl Scheduler {
             priority: Priority::Interactive,
             file_pass: false,
             replaces: None,
+            waits_for_index: false,
         };
         self.inner.enqueue(spec, Some(slot), erase(run), &mut trash)
     }
@@ -816,6 +835,52 @@ impl Scheduler {
         drop(st);
         // Une requête de la session qui attend sa fin rend `SessionClosed` tout de suite.
         self.inner.done.notify_all();
+    }
+
+    /// Admet les tâches de la session retenues jusqu'à la fin de son indexation
+    /// (`JobSpec::waits_for_index`).
+    pub fn release_held(&self, session: SessionId) {
+        let mut st = self.inner.lock();
+        let held: Vec<JobId> = st
+            .of_session(session, true)
+            .into_iter()
+            .filter(|id| st.jobs[id].held)
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        for id in held {
+            st.jobs.get_mut(&id).expect("tâche active connue").held = false;
+        }
+        self.inner.refresh_steps(&mut st);
+        drop(st);
+        self.inner.work.notify_all();
+    }
+
+    /// Annule les tâches de la session encore retenues jusqu'à la fin de son indexation (index
+    /// arrêté ou en échec : elles ne seraient jamais admises) ; elles finissent `Cancelled`.
+    pub fn cancel_held(&self, session: SessionId) {
+        let mut trash = Trash::new();
+        let mut st = self.inner.lock();
+        let held: Vec<JobId> = st
+            .of_session(session, true)
+            .into_iter()
+            .filter(|id| st.jobs[id].held)
+            .collect();
+        for id in held {
+            self.inner.cancel(&mut st, id, &mut trash);
+        }
+    }
+
+    /// État d'une tâche listée ; `None` si elle est inconnue (retirée, ou requête pas encore
+    /// différée).
+    pub fn job_state(&self, job: JobId) -> Option<JobState> {
+        self.inner
+            .lock()
+            .jobs
+            .get(&job)
+            .filter(|j| j.listed())
+            .map(|j| j.info.state)
     }
 
     /// Session d'une tâche listée ; `None` si la tâche est inconnue (ou pas encore différée).
@@ -964,6 +1029,7 @@ mod tests {
             priority,
             file_pass: false,
             replaces: None,
+            waits_for_index: false,
         }
     }
 
@@ -1367,6 +1433,55 @@ mod tests {
         let got = finals(&rx, &passes, Duration::from_secs(2));
         assert!(got.values().all(|j| j.state == JobState::Done));
         assert_eq!(max.load(Ordering::Acquire), MAX_FILE_PASSES);
+    }
+
+    #[test]
+    fn held_job_waits_for_its_release_without_holding_the_slot() {
+        let (sched, rx) = setup();
+        let held = |session| JobSpec {
+            file_pass: true,
+            waits_for_index: true,
+            ..spec(session, Priority::Background)
+        };
+        let a = sched.submit(held(S), |_| Ok(()));
+        let j = info(&sched, S, a).expect("listée");
+        assert_eq!(
+            (j.state, j.step),
+            (JobState::Pending, Some(JobStep::WaitingForIndex))
+        );
+        // Une passe d'une autre session, soumise après, n'attend pas la tâche retenue.
+        let other = SessionId(2);
+        let b = sched.submit(
+            JobSpec {
+                file_pass: true,
+                ..spec(other, Priority::Background)
+            },
+            |_| Ok(()),
+        );
+        let got = finals(&rx, &[b], Duration::from_secs(2));
+        assert_eq!(got[&b].state, JobState::Done);
+        assert_eq!(state(&sched, a), Some(JobState::Pending));
+        // La libération d'une autre session ne l'admet pas ; celle de sa session, si.
+        sched.release_held(other);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(state(&sched, a), Some(JobState::Pending));
+        sched.release_held(S);
+        let got = finals(&rx, &[a], Duration::from_secs(2));
+        assert_eq!(got[&a].state, JobState::Done);
+        // Retenue puis annulée (index arrêté) : `Cancelled` sans être exécutée.
+        let ran = Arc::new(AtomicBool::new(false));
+        let c = {
+            let ran = Arc::clone(&ran);
+            sched.submit(held(S), move |_| {
+                ran.store(true, Ordering::Release);
+                Ok(())
+            })
+        };
+        sched.cancel_held(S);
+        let got = finals(&rx, &[c], Duration::from_secs(2));
+        assert_eq!(got[&c].state, JobState::Cancelled);
+        assert!(!ran.load(Ordering::Acquire));
+        assert_eq!(sched.job_state(c), Some(JobState::Cancelled));
     }
 
     #[test]

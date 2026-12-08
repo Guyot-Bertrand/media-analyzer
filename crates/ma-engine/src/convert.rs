@@ -3,6 +3,7 @@
 //! en français, jamais repris) : chaque variante devient une variante typée ou un identifiant
 //! Fluent.
 
+use ma_core::IndicatorState;
 use ma_core::{
     AlignRule, AlignStatus, Alignment, AuReadError, AudioCodec, BlockRun, Chroma, Codec,
     FrameEntry, Interp, Label, Leading, Message, Param, ParamKind, PicInfo, PicStructure,
@@ -14,17 +15,22 @@ use ma_decode::{
 };
 use ma_es::ParamSet;
 use ma_io::IoError;
-use ma_open::{AlignError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
-use ma_store::StoreError;
+use ma_open::{AlignError, CheckError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
+use ma_store::{
+    OccurrencePos, PcrInfoRow, PidRate, RunKind, RunStatus, SeriesPoint, StoreError, TrStateRow,
+    TrSummaryRow,
+};
+use ma_tr101290::AnalyzeError;
 
 use crate::api::{
-    AlignRuleName, AlignStatusName, AlignmentView, ApiError, AudioCodecName, BlockRunView,
-    ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice, FrameEntryView, InterpView,
-    IoKind, LeadingName, MsgRef, NotReadyReason, ParamSetName, ParamValue, PicInfoView,
-    PicStructureName, PictureKind, PixelLayoutName, PtsOrderName, RapName, RatioView, RootInfo,
-    ScanName, SeqInfoView, SeqStatsView, Severity, SliceAreaView, SliceGridView, SliceShapeName,
-    TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, UnitKindName,
-    UnitView,
+    AlignRuleName, AlignStatusName, AlignmentView, AnalysisKind, ApiError, AudioCodecName,
+    BlockRunView, ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice,
+    FrameEntryView, IndicatorRow, IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef,
+    NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView, PicInfoView,
+    PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName, PtsOrderName, RapName,
+    RatioView, RootInfo, RunState, ScanName, SeqInfoView, SeqStatsView, SeriesPointView, Severity,
+    SliceAreaView, SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName,
+    TimecodeView, TrackKindName, TrackUnitsView, UnitKindName, UnitView,
 };
 use crate::messages;
 
@@ -633,6 +639,125 @@ pub(crate) fn store_error(e: &StoreError) -> ApiError {
             message: message(m),
         },
         _ => internal(),
+    }
+}
+
+/// Échec du lancement d'une analyse de transport : réglages refusés (`InvalidRequest
+/// { field: "tr101290" }`) ou base (conversion habituelle).
+pub(crate) fn analyze_error(e: &AnalyzeError) -> ApiError {
+    match e {
+        AnalyzeError::Config(_) => ApiError::InvalidRequest {
+            field: "tr101290".to_owned(),
+        },
+        AnalyzeError::Store(e) => store_error(e),
+    }
+}
+
+/// Cause de l'échec d'un contrôle de syntaxe. Un contrôle arrêté parce que l'index n'a pas été
+/// achevé (`Unindexed` : indexation annulée sous lui) finit `Cancelled`, jamais en échec ; une
+/// entrée introuvable (invariant rompu) ou une cause à venir, `Internal`.
+pub(crate) fn check_error(e: &CheckError) -> ApiError {
+    match e {
+        CheckError::Unindexed => ApiError::Cancelled,
+        CheckError::Io(e) => io_error(e),
+        CheckError::Store(e) => store_error(e),
+        _ => internal(),
+    }
+}
+
+/// Genre d'analyse de la base.
+pub(crate) fn run_kind(k: AnalysisKind) -> RunKind {
+    match k {
+        AnalysisKind::Tr => RunKind::Tr,
+        AnalysisKind::Bitrate => RunKind::Bitrate,
+        AnalysisKind::Syntax => RunKind::Syntax,
+    }
+}
+
+pub(crate) fn run_state(s: RunStatus) -> RunState {
+    match s {
+        RunStatus::Running => RunState::Running,
+        RunStatus::Complete => RunState::Complete,
+        RunStatus::Cancelled => RunState::Cancelled,
+        RunStatus::Failed => RunState::Failed,
+    }
+}
+
+fn indicator_state(s: IndicatorState) -> IndicatorStateName {
+    match s {
+        IndicatorState::Pending => IndicatorStateName::Pending,
+        IndicatorState::Correct => IndicatorStateName::Correct,
+        IndicatorState::NotEvaluable => IndicatorStateName::NotEvaluable,
+        IndicatorState::Warning => IndicatorStateName::Warning,
+        IndicatorState::Error => IndicatorStateName::Error,
+        IndicatorState::Disabled => IndicatorStateName::Disabled,
+    }
+}
+
+pub(crate) fn indicator_row(r: &TrStateRow) -> IndicatorRow {
+    IndicatorRow {
+        indicator: r.indicator.code().to_owned(),
+        pid: r.pid,
+        program: r.program,
+        state: indicator_state(r.state),
+        checks: r.checks,
+        mean_bps: r.mean_bps,
+    }
+}
+
+fn occurrence(o: OccurrencePos) -> OccurrenceRef {
+    OccurrenceRef {
+        packet: o.packet,
+        offset: o.offset,
+        arrival: o.arrival,
+        decode_idx: o.decode_idx,
+    }
+}
+
+pub(crate) fn summary_row(r: &TrSummaryRow) -> SummaryRow {
+    SummaryRow {
+        indicator: r.indicator.code().to_owned(),
+        pid: r.pid,
+        total: r.total,
+        first: occurrence(r.first),
+        last: occurrence(r.last),
+    }
+}
+
+pub(crate) fn pcr_row(r: &PcrInfoRow) -> PcrInfoRowView {
+    PcrInfoRowView {
+        pid: r.pid,
+        slice: r.slice,
+        mean_bps: r.mean_bps,
+        dev_min_ns: r.dev_min_ns,
+        dev_max_ns: r.dev_max_ns,
+        pcrs: r.pcrs,
+    }
+}
+
+pub(crate) fn pid_rate(p: &PidRate) -> PidRateView {
+    PidRateView {
+        pid: p.pid,
+        packets: p.packets,
+        share: p.share,
+        mean_bps: p.mean_bps,
+        min_bps: p.min_bps,
+        max_bps: p.max_bps,
+    }
+}
+
+pub(crate) fn series_point(p: &SeriesPoint) -> SeriesPointView {
+    SeriesPointView {
+        slice_from: p.slice_from,
+        slice_to: p.slice_to,
+        offset: p.offset,
+        packet: p.packet,
+        bps: p
+            .bps
+            .iter()
+            .map(|&(pid, bps)| PidBpsView { pid, bps })
+            .collect(),
+        total_bps: p.total_bps,
     }
 }
 

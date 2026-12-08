@@ -23,6 +23,7 @@ use crate::events::EventHub;
 use crate::frames::Ends;
 use crate::image::Frames;
 use crate::syntax::AuCache;
+use crate::transport::Reflected;
 
 /// Ce qu'une session fermée laisse à fermer.
 pub(crate) struct Retired {
@@ -44,6 +45,16 @@ pub(crate) struct Data {
     pub index_job: Option<JobId>,
     /// Indexation arrêtée par l'annulation de sa tâche.
     pub index_cancelled: bool,
+    /// Indexation arrêtée sur une erreur (sans index complet).
+    pub index_failed: bool,
+    /// Index complet : les analyses demandées avant ont été admises (`launch.rs`).
+    pub index_done: bool,
+    /// Décision de lancement des analyses (option C, `launch.rs`) : `Some(true)` lancées,
+    /// `Some(false)` laissées à la demande ; `None` tant qu'elle n'est pas prise.
+    pub auto: Option<bool>,
+    /// Dernière analyse lancée de chaque genre (`Tr`, `Bitrate`, `Syntax`), que les réponses
+    /// reflètent (`transport.rs`).
+    pub analyses: [Option<Reflected>; 3],
     /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
     pub nav_ends: Option<Ends>,
     /// Images décodées et vignettes (`image.rs`), créées à la première demande.
@@ -75,6 +86,10 @@ impl Session {
                 video: None,
                 index_job: None,
                 index_cancelled: false,
+                index_failed: false,
+                index_done: false,
+                auto: None,
+                analyses: [None; 3],
                 nav_ends: None,
                 frames: None,
                 syntax: Vec::new(),

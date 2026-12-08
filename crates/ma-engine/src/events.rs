@@ -3,15 +3,16 @@
 //! Deux parties sous un même verrou :
 //! - les **derniers états**, une entrée par clé fusionnable (progression de l'indexation d'une
 //!   session, état `Pending` ou `Running` d'une tâche, génération de la structure d'une session,
-//!   mode de décodage d'une session) : une nouvelle valeur remplace l'ancienne ;
+//!   mode de décodage d'une session, compteurs du rapport d'une session) : une nouvelle valeur
+//!   remplace l'ancienne ;
 //! - la **file** des événements qui ne se fusionnent pas (changement d'état de session, qui peut
 //!   porter une erreur ; fin de tâche ; message du cycle de vie…), rendus dans l'ordre d'émission.
 //!
 //! Les deux ensemble gardent au plus [`EVENT_QUEUE_CAP`] événements. Au-delà, tout est vidé et
 //! remplacé par un seul [`Event::Resync`], rendu avant le reste : l'appelant relit alors `jobs()`,
-//! `session()`, `lifecycle()`, `structure()` et `decode_mode()`, qui gardent tout (chaque clé
-//! fusionnable a un tel accesseur de son état courant). La mémoire reste bornée même si personne
-//! ne lit, et `emit` ne bloque jamais que le temps du verrou.
+//! `session()`, `lifecycle()`, `structure()`, `decode_mode()` et `report_counts()` (Tâche 17),
+//! qui gardent tout (chaque clé fusionnable a un tel accesseur de son état courant). La mémoire
+//! reste bornée même si personne ne lit, et `emit` ne bloque jamais que le temps du verrou.
 //!
 //! Débit : une clé fusionnable n'est rendue qu'une fois par [`MIN_EVENT_INTERVAL`] ; sa dernière
 //! valeur attend, elle n'est pas jetée.
@@ -44,6 +45,7 @@ enum Key {
     Job(JobId),
     Structure(SessionId),
     DecodeMode(SessionId),
+    Report(SessionId),
 }
 
 /// Clé de fusion de l'événement ; `None` : il va en file.
@@ -52,6 +54,7 @@ fn merge_key(e: &Event) -> Option<Key> {
         Event::IndexProgress { session, .. } => Some(Key::Index(*session)),
         Event::StructureChanged { session, .. } => Some(Key::Structure(*session)),
         Event::DecodeMode { session, .. } => Some(Key::DecodeMode(*session)),
+        Event::ReportCounts { session, .. } => Some(Key::Report(*session)),
         Event::Job { job } if matches!(job.state, JobState::Pending | JobState::Running) => {
             Some(Key::Job(job.id))
         }
@@ -60,6 +63,7 @@ fn merge_key(e: &Event) -> Option<Key> {
         | Event::Lifecycle { .. }
         | Event::Frame { .. }
         | Event::Decode { .. }
+        | Event::AnalysisAvailable { .. }
         | Event::Resync => None,
     }
 }
@@ -127,8 +131,8 @@ impl State {
             Event::Job { job } => {
                 self.latest.remove(&Key::Job(job.id));
             }
-            // Une session finie ne rend plus sa progression d'indexation, sa structure ni son mode
-            // de décodage.
+            // Une session finie ne rend plus sa progression d'indexation, sa structure, son mode
+            // de décodage ni ses compteurs du rapport.
             Event::Session {
                 session: Some(session),
                 state: SessionState::Closed | SessionState::Failed,
@@ -137,6 +141,7 @@ impl State {
                 self.latest.remove(&Key::Index(*session));
                 self.latest.remove(&Key::Structure(*session));
                 self.latest.remove(&Key::DecodeMode(*session));
+                self.latest.remove(&Key::Report(*session));
             }
             _ => {}
         }

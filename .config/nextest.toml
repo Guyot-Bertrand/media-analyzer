@@ -59,6 +59,17 @@ test(=five_million_messages_page_fast)
 | test(=slow_data_is_deferred_and_cancellable)
 | test(=seq_stats_is_deferred_while_the_query_lane_is_busy)
 | test(=service_removed_from_the_sdt_leaves_the_tree)
+| test(=sched::tests::held_job_waits_for_its_release_without_holding_the_slot)
+| test(=decision_waits_for_the_decode_mode)
+| test(=analysis_requested_during_indexing_waits_for_the_index)
+| test(=dashboard_shows_pending_indicators_then_fills)
+| test(=progress_is_reported_at_least_once_per_second)
+| test(=reply_names_the_new_run_right_after_a_relaunch)
+| test(=cancelled_analysis_stops_under_500ms_and_keeps_partial_results)
+| test(=relaunch_storm_keeps_one_pass)
+| test(=close_during_the_final_reads_finishes_cancelled)
+| test(=syntax_check_waiting_on_a_cancelled_index_finishes_cancelled)
+| test(=queries_answer_within_100ms_during_indexing_and_analysis)
 """
 test-group = "serial-timing"
 

@@ -15,8 +15,8 @@ use common::{
 use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
-    ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind, JobResult,
-    JobState, NavMode, NotReadyReason, Reply, RootInfo, SessionId, SessionState,
+    AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
+    JobResult, JobState, NavMode, NotReadyReason, Reply, RootInfo, SessionId, SessionState,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -143,6 +143,10 @@ fn session_ids_are_never_reused() {
 /// 12 à 17 ajoute ses méthodes à [`racing_requests`].
 type Racing = fn(&Engine, SessionId) -> Result<SessionId, ApiError>;
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "liste des requêtes, une entrée par méthode"
+)]
 fn racing_requests() -> Vec<(&'static str, Racing)> {
     vec![
         ("test_query", |e, s| {
@@ -242,6 +246,27 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
                 Reply::Deferred { session, .. } => session,
             })
         }),
+        ("analyses", |e, s| e.analyses(s).map(|a| a.session)),
+        ("tr_dashboard", |e, s| {
+            // Une analyse lancée sur `s` : la réponse la reflète, jamais celle d'un autre fichier.
+            let job = e.start_analysis(s, vec![AnalysisKind::Tr])?.value[0];
+            e.tr_dashboard(s, Vec::new()).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(
+                        value.analysis.and_then(|a| a.job),
+                        Some(job),
+                        "contenu d'une autre requête"
+                    );
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("bitrate_stats", |e, s| {
+            e.bitrate_stats(s, 1_000).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
     ]
 }
 
@@ -252,6 +277,9 @@ const STRICT: &[&str] = &[
     "seq_stats",
     "alignment",
     "syntax_bytes",
+    "analyses",
+    "tr_dashboard",
+    "bitrate_stats",
 ];
 
 /// Piste montrée de la session courante (peut-être déjà celle du fichier suivant : la requête
