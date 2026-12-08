@@ -43,6 +43,11 @@ test(=five_million_messages_page_fast)
 | test(=sched::tests::shutdown_joins_every_thread)
 | test(=sched::tests::shutdown_names_a_thread_that_does_not_stop)
 | test(=sched::tests::query_of_a_closed_session_is_never_deferred)
+| test(=open_goes_opening_then_ready_and_reports_the_file)
+| test(=request_racing_a_switch_never_answers_for_another_file)
+| test(=open_and_close_never_block)
+| test(=cancelling_the_index_job_keeps_the_session_usable)
+| test(=test_hooks_reach_the_session)
 """
 test-group = "serial-timing"
 

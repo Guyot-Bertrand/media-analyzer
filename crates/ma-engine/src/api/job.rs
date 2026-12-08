@@ -78,3 +78,12 @@ pub struct JobInfo {
     pub runs: Vec<RunRef>,
     pub error: Option<ApiError>,
 }
+
+/// Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
+/// sa variante (portant `value`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum JobResult {
+    /// Tâche finie sans valeur (indexation, analyse, export, reconstruction de la recherche).
+    Unit,
+}

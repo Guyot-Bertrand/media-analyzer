@@ -1,13 +1,6 @@
 //! Requêtes bornées (décision D3) : exécutées sur un fil interactif, attendues au plus
 //! [`QUERY_BUDGET`] sur le fil appelant, puis rendues en différé (la tâche continue, annulable, et
 //! son résultat se prend par [`Scheduler::take_result`]).
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "branchées par les requêtes du moteur (Tâches 11 à 17)"
-    )
-)]
 
 use std::time::{Duration, Instant};
 

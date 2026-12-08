@@ -1,5 +1,6 @@
 //! Messages de `ma-engine` (identifiants Fluent, jamais de phrase) : erreurs de l'API
-//! ([`crate::api::ApiError::message`]) et réglages ([`crate::settings`]).
+//! ([`crate::api::ApiError::message`]), réglages ([`crate::settings`]) et cycle de vie (journal
+//! du moteur, `Engine::lifecycle`).
 
 use ma_core::MsgDef;
 
@@ -105,6 +106,23 @@ pub(crate) const SETTINGS_WRITE_FAILED: MsgDef = MsgDef {
     params: &["file"],
 };
 
+/// Fichiers du dossier de travail que le nettoyage au démarrage n'a pas pu supprimer (retentés
+/// au prochain démarrage).
+pub(crate) const LIFECYCLE_CLEANUP_FAILED: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-failed",
+    params: &["count"],
+};
+/// Fichiers d'instances arrêtées supprimés par le nettoyage au démarrage.
+pub(crate) const LIFECYCLE_CLEANUP_REMOVED: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-removed",
+    params: &["count"],
+};
+/// Fichiers de la base d'un fichier fermé que la fermeture n'a pas pu supprimer.
+pub(crate) const LIFECYCLE_REMOVE_FAILED: MsgDef = MsgDef {
+    id: "lifecycle-remove-failed",
+    params: &["count"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     API_NO_SESSION,
@@ -127,6 +145,9 @@ pub const MESSAGES: &[MsgDef] = &[
     SETTINGS_NEWER_VERSION,
     SETTINGS_CLAMPED,
     SETTINGS_WRITE_FAILED,
+    LIFECYCLE_CLEANUP_FAILED,
+    LIFECYCLE_CLEANUP_REMOVED,
+    LIFECYCLE_REMOVE_FAILED,
 ];
 
 #[cfg(test)]

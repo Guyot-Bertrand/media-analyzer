@@ -210,3 +210,8 @@ settings-invalid = Le fichier de réglages { $file } est illisible : valeurs par
 settings-newer-version = Le fichier de réglages vient d'une version plus récente (version { $version }) : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
 settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la limite.
 settings-write-failed = Impossible d'écrire le fichier de réglages { $file } : les changements sont gardés jusqu'à la fermeture de l'application.
+
+# Cycle de vie (ma-engine)
+lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).
+lifecycle-cleanup-removed = Fichiers laissés par une session précédente supprimés du dossier de travail : { $count }.
+lifecycle-remove-failed = Fichiers de travail du fichier fermé non supprimés : { $count } (supprimés au prochain démarrage).
