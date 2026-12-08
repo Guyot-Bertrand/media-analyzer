@@ -17,7 +17,7 @@
 //! valeur attend, elle n'est pas jetée.
 //!
 //! Fins de tâche rendues (pour l'ordonnanceur, Tâche 10) : chaque `Event::Job` final que le
-//! récepteur a effectivement lu est noté ; [`EventHub::take_delivered_finals`] rend ces `JobId`
+//! récepteur a effectivement lu est noté ; `EventHub::take_delivered_finals` rend ces `JobId`
 //! et vide la liste. Une fin jetée par un débordement, ou gardée quand le récepteur est lâché,
 //! n'y figure jamais. L'ordonnanceur appelle `take_delivered_finals` avant chaque émission d'une
 //! fin de tâche : la liste ne contient alors que des fins lues dans la file, donc au plus
