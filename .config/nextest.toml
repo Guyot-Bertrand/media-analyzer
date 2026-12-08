@@ -29,6 +29,15 @@ test(=five_million_messages_page_fast)
 | test(=syntax_wait_is_bounded_with_a_backlogged_writer)
 | test(=events::tests::merged_keys_respect_the_rate_limit)
 | test(=events::tests::unread_channel_stays_bounded_and_resyncs)
+| test(=sched::tests::interactive_work_never_waits_behind_background_work)
+| test(=sched::tests::slow_query_is_deferred_after_the_budget)
+| test(=sched::tests::newer_query_of_the_same_slot_cancels_the_older)
+| test(=sched::tests::cancelled_job_stops_under_500ms)
+| test(=sched::tests::replacing_job_cancels_and_waits_for_the_old_one)
+| test(=sched::tests::running_job_reports_progress_at_least_once_per_second)
+| test(=gate::sched_gate::gate_holds_background_reads_only_in_software_during_navigation)
+| test(=gate::sched_gate::switching_to_hardware_releases_a_waiting_read)
+| test(=gate::sched_gate::wrapped_reader_waits_at_the_gate)
 """
 test-group = "serial-timing"
 
