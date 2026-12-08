@@ -11,6 +11,11 @@ use ts_rs::TS;
 /// Version du schéma du fichier de réglages.
 pub const SETTINGS_VERSION: u32 = 1;
 
+/// Bornes de `video.jump_gops` (décision D14).
+pub(crate) const JUMP_GOPS: std::ops::RangeInclusive<u32> = 1..=4;
+/// Bornes de `tr101290.mean_rate_window_s` (`MAX_MEAN_RATE_WINDOW` : 600 s).
+pub(crate) const MEAN_RATE_WINDOW_S: std::ops::RangeInclusive<u32> = 1..=600;
+
 /// Langue de l'interface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -174,7 +179,7 @@ impl TrSettings {
     /// Réglages de l'analyseur. Les codes inconnus sont ignorés ; une valeur hors bornes est
     /// ramenée à la borne (un `TrConfig` produit est toujours valide).
     #[must_use]
-    #[allow(dead_code)] // branché sur l'analyse TR par la tâche suivante
+    #[cfg_attr(not(test), expect(dead_code, reason = "branché par la Tâche 9"))]
     pub(crate) fn to_config(&self) -> TrConfig {
         use std::time::Duration;
         let ms = |v: u32| Duration::from_millis(u64::from(v.max(1)));
@@ -195,7 +200,10 @@ impl TrSettings {
         } else {
             ma_tr101290::TeiPolicy::Analyze
         };
-        c.mean_rate_window = Duration::from_secs(u64::from(self.mean_rate_window_s.clamp(1, 600)));
+        c.mean_rate_window = Duration::from_secs(u64::from(
+            self.mean_rate_window_s
+                .clamp(*MEAN_RATE_WINDOW_S.start(), *MEAN_RATE_WINDOW_S.end()),
+        ));
         c
     }
 }

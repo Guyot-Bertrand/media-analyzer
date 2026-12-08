@@ -11,7 +11,9 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::api::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
 use crate::api::{
     ApiError, IoKind, LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity,
 };
@@ -20,7 +22,6 @@ use crate::messages;
 /// Nom du fichier de réglages.
 pub const SETTINGS_FILE: &str = "settings.toml";
 const INVALID_FILE: &str = "settings.invalid.toml";
-const TEMP_FILE: &str = "settings.toml.tmp";
 
 /// Dossier de configuration : `<xdg>/media-analyzer`, sinon `<home>/.config/media-analyzer`.
 /// Une valeur vide vaut une valeur absente (XDG Base Directory).
@@ -50,68 +51,110 @@ fn text(s: &str) -> ParamValue {
     ParamValue::Text(s.to_owned())
 }
 
+/// Entiers bornés : `(section, clé, borne basse, borne haute)`. Les durées valent au moins 1
+/// (`TrConfig::validate` refuse une durée nulle).
+fn bounds() -> Vec<(&'static str, &'static str, i64, i64)> {
+    let max = i64::from(u32::MAX);
+    let mut v = vec![
+        (
+            "video",
+            "jump_gops",
+            i64::from(*JUMP_GOPS.start()),
+            i64::from(*JUMP_GOPS.end()),
+        ),
+        ("report", "mute_after", 0, max),
+        (
+            "tr101290",
+            "mean_rate_window_s",
+            i64::from(*MEAN_RATE_WINDOW_S.start()),
+            i64::from(*MEAN_RATE_WINDOW_S.end()),
+        ),
+    ];
+    for key in [
+        "pat_interval_ms",
+        "pmt_interval_ms",
+        "pid_missing_ms",
+        "pcr_interval_ms",
+        "pcr_discontinuity_ms",
+        "pcr_accuracy_ns",
+        "pts_interval_ms",
+    ] {
+        v.push(("tr101290", key, 1, max));
+    }
+    v
+}
+
+/// Ramène à leurs bornes les entiers connus d'un fichier, avant la lecture typée : un entier
+/// hors d'un type Rust (`jump_gops = 300`, `-1`) est une valeur hors bornes, pas un fichier
+/// invalide. Rend `(clé, valeur d'origine)` de celles qui ont bougé.
+fn clamp_table(table: &mut toml::Table) -> Vec<(String, i64)> {
+    let mut out = Vec::new();
+    for (section, key, lo, hi) in bounds() {
+        let Some(toml::Value::Table(sec)) = table.get_mut(section) else {
+            continue;
+        };
+        if let Some(toml::Value::Integer(v)) = sec.get_mut(key) {
+            let kept = (*v).clamp(lo, hi);
+            if kept != *v {
+                out.push((format!("{section}.{key}"), *v));
+                *v = kept;
+            }
+        }
+    }
+    out
+}
+
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
 /// Les extensions sont mises en minuscules, sans point (sans message).
-fn clamp(s: &mut Settings) -> Vec<(&'static str, u64)> {
+fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
     let mut out = Vec::new();
-    let mut bound = |key: &'static str, v: &mut u32, lo: u32, hi: u32| {
-        let kept = (*v).clamp(lo, hi);
+    let mut bound = |key: &str, v: &mut u32, range: &std::ops::RangeInclusive<u32>| {
+        let kept = (*v).clamp(*range.start(), *range.end());
         if kept != *v {
-            out.push((key, u64::from(*v)));
+            out.push((key.to_owned(), i64::from(*v)));
             *v = kept;
         }
     };
+    let positive = 1..=u32::MAX;
     let mut gops = u32::from(s.video.jump_gops);
-    bound("video.jump_gops", &mut gops, 1, 4);
+    bound("video.jump_gops", &mut gops, &JUMP_GOPS);
     s.video.jump_gops = u8::try_from(gops).unwrap_or(4);
     let t = &mut s.tr101290;
     bound(
         "tr101290.pat_interval_ms",
         &mut t.pat_interval_ms,
-        1,
-        u32::MAX,
+        &positive,
     );
     bound(
         "tr101290.pmt_interval_ms",
         &mut t.pmt_interval_ms,
-        1,
-        u32::MAX,
+        &positive,
     );
-    bound(
-        "tr101290.pid_missing_ms",
-        &mut t.pid_missing_ms,
-        1,
-        u32::MAX,
-    );
+    bound("tr101290.pid_missing_ms", &mut t.pid_missing_ms, &positive);
     bound(
         "tr101290.pcr_interval_ms",
         &mut t.pcr_interval_ms,
-        1,
-        u32::MAX,
+        &positive,
     );
     bound(
         "tr101290.pcr_discontinuity_ms",
         &mut t.pcr_discontinuity_ms,
-        1,
-        u32::MAX,
+        &positive,
     );
     bound(
         "tr101290.pcr_accuracy_ns",
         &mut t.pcr_accuracy_ns,
-        1,
-        u32::MAX,
+        &positive,
     );
     bound(
         "tr101290.pts_interval_ms",
         &mut t.pts_interval_ms,
-        1,
-        u32::MAX,
+        &positive,
     );
     bound(
         "tr101290.mean_rate_window_s",
         &mut t.mean_rate_window_s,
-        1,
-        600,
+        &MEAN_RATE_WINDOW_S,
     );
     s.version = SETTINGS_VERSION;
     let normalized = std::mem::take(&mut s.formats.extensions)
@@ -122,40 +165,45 @@ fn clamp(s: &mut Settings) -> Vec<(&'static str, u64)> {
     out
 }
 
-fn clamped_messages(moved: Vec<(&'static str, u64)>) -> Vec<LifecycleMessage> {
+fn clamped_messages(moved: Vec<(String, i64)>) -> Vec<LifecycleMessage> {
     moved
         .into_iter()
         .map(|(key, value)| {
             lifecycle(
                 Severity::Warning,
                 messages::SETTINGS_CLAMPED,
-                vec![("key", text(key)), ("value", ParamValue::UInt(value))],
+                vec![("key", text(&key)), ("value", ParamValue::Int(value))],
             )
         })
         .collect()
 }
 
+/// Résultat d'une lecture : valeur, messages, et destination du fichier d'origine si sa mise de
+/// côté a échoué (il est alors toujours en place, jamais lu).
+type Read = (Settings, Vec<LifecycleMessage>, Option<String>);
+
 /// Réglages courants et leur fichier. `load` et `set` ne bloquent que le temps d'une lecture ou
 /// d'une écriture de fichier local.
-// Branché sur le moteur par la tâche suivante.
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "branché par la Tâche 9"))]
 pub(crate) struct SettingsStore {
     dir: PathBuf,
     current: Mutex<Settings>,
-    /// Sérialise les écritures (le fichier suit l'ordre des `set`) sans bloquer `get`.
-    write: Mutex<()>,
+    /// Sérialise les écritures (le fichier suit l'ordre des `set`) sans bloquer `get`. Porte la
+    /// destination d'une mise de côté qui a échoué : tant qu'elle n'a pas réussi, aucune écriture
+    /// ne remplace le fichier d'origine.
+    write: Mutex<Option<String>>,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "branché par la Tâche 9"))]
 impl SettingsStore {
     /// Ne rend jamais d'erreur : un fichier absent, invalide ou étranger donne les valeurs par
     /// défaut et des messages.
     pub fn load(dir: &Path) -> (SettingsStore, Vec<LifecycleMessage>) {
-        let (settings, messages) = read(dir);
+        let (settings, messages, pending) = read(dir);
         let store = SettingsStore {
             dir: dir.to_owned(),
             current: Mutex::new(settings),
-            write: Mutex::new(()),
+            write: Mutex::new(pending),
         };
         (store, messages)
     }
@@ -170,7 +218,8 @@ impl SettingsStore {
 
     /// Valide, ramène aux bornes, écrit de façon atomique ; rend la valeur gardée et les
     /// messages. Échec d'écriture : la nouvelle valeur reste en mémoire, l'erreur porte ses
-    /// messages (`settings-write-failed`).
+    /// messages (`settings-write-failed`). Si le fichier d'origine n'a pas pu être mis de côté au
+    /// chargement, la mise de côté est retentée d'abord ; si elle échoue encore, rien n'est écrit.
     ///
     /// # Errors
     /// `ApiError::Io` si le fichier ne peut pas être écrit.
@@ -179,7 +228,7 @@ impl SettingsStore {
         mut s: Settings,
     ) -> Result<(Settings, Vec<LifecycleMessage>), (ApiError, Vec<LifecycleMessage>)> {
         let mut messages = clamped_messages(clamp(&mut s));
-        let _writing = self
+        let mut pending = self
             .write
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -187,7 +236,14 @@ impl SettingsStore {
             .current
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = s.clone();
-        match write_atomic(&self.dir, &s) {
+        let written = match pending.as_deref() {
+            Some(to) => set_aside(&self.dir, to).and_then(|()| {
+                *pending = None;
+                write_atomic(&self.dir, &s)
+            }),
+            None => write_atomic(&self.dir, &s),
+        };
+        match written {
             Ok(()) => Ok((s, messages)),
             Err(e) => {
                 messages.push(lifecycle(
@@ -206,19 +262,34 @@ impl SettingsStore {
     }
 }
 
+/// Nom d'un fichier temporaire unique (processus et compteur) : deux instances de l'application
+/// ou deux écritures ne s'entremêlent pas.
+fn temp_name() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{SETTINGS_FILE}.{}.{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 /// Écrit `s` : fichier temporaire du même dossier, `fsync`, `rename` puis `fsync` du dossier.
 fn write_atomic(dir: &Path, s: &Settings) -> std::io::Result<()> {
+    write_via(dir, s, &dir.join(temp_name()))
+}
+
+/// [`write_atomic`] avec le chemin du fichier temporaire donné.
+fn write_via(dir: &Path, s: &Settings, tmp: &Path) -> std::io::Result<()> {
     let body = toml::to_string(s).map_err(std::io::Error::other)?;
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(TEMP_FILE);
     let result = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = fs::File::create(tmp)?;
         f.write_all(body.as_bytes())?;
         f.sync_all()?;
-        fs::rename(&tmp, dir.join(SETTINGS_FILE))
+        fs::rename(tmp, dir.join(SETTINGS_FILE))
     })();
     if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp);
         return result;
     }
     // Durabilité du rename ; un échec ici ne défait pas l'écriture.
@@ -228,34 +299,39 @@ fn write_atomic(dir: &Path, s: &Settings) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Met le fichier de côté sous `to` (remplace le précédent) ; rend le nom sous lequel il se trouve
-/// ensuite (l'original si le renommage échoue).
-fn set_aside(dir: &Path, to: &str) -> String {
-    match fs::rename(dir.join(SETTINGS_FILE), dir.join(to)) {
-        Ok(()) => to.to_owned(),
-        Err(_) => SETTINGS_FILE.to_owned(),
+/// Met le fichier de côté sous `to` (remplace le précédent).
+fn set_aside(dir: &Path, to: &str) -> std::io::Result<()> {
+    fs::rename(dir.join(SETTINGS_FILE), dir.join(to))
+}
+
+/// Met de côté et rend le nom où se trouve le fichier ensuite (l'original si la mise de côté
+/// échoue : la destination est alors rendue pour qu'un `set` la retente).
+fn put_aside(dir: &Path, to: &str) -> (String, Option<String>) {
+    match set_aside(dir, to) {
+        Ok(()) => (to.to_owned(), None),
+        Err(_) => (SETTINGS_FILE.to_owned(), Some(to.to_owned())),
     }
 }
 
-fn invalid(dir: &Path) -> (Settings, Vec<LifecycleMessage>) {
-    let kept_as = set_aside(dir, INVALID_FILE);
+fn invalid(dir: &Path) -> Read {
+    let (kept_as, pending) = put_aside(dir, INVALID_FILE);
     let msg = lifecycle(
         Severity::Warning,
         messages::SETTINGS_INVALID,
         vec![("file", text(SETTINGS_FILE)), ("kept_as", text(&kept_as))],
     );
-    (Settings::default(), vec![msg])
+    (Settings::default(), vec![msg], pending)
 }
 
-fn read(dir: &Path) -> (Settings, Vec<LifecycleMessage>) {
+fn read(dir: &Path) -> Read {
     let bytes = match fs::read(dir.join(SETTINGS_FILE)) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (Settings::default(), Vec::new());
+            return (Settings::default(), Vec::new(), None);
         }
         Err(_) => return invalid(dir),
     };
-    let Some(table) = String::from_utf8(bytes)
+    let Some(mut table) = String::from_utf8(bytes)
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok())
     else {
@@ -265,7 +341,7 @@ fn read(dir: &Path) -> (Settings, Vec<LifecycleMessage>) {
         None => {}
         Some(toml::Value::Integer(v)) if *v >= i64::from(SETTINGS_VERSION) => {
             if *v > i64::from(SETTINGS_VERSION) {
-                let kept_as = set_aside(dir, &format!("settings.v{v}.toml"));
+                let (kept_as, pending) = put_aside(dir, &format!("settings.v{v}.toml"));
                 let msg = lifecycle(
                     Severity::Warning,
                     messages::SETTINGS_NEWER_VERSION,
@@ -274,15 +350,17 @@ fn read(dir: &Path) -> (Settings, Vec<LifecycleMessage>) {
                         ("kept_as", text(&kept_as)),
                     ],
                 );
-                return (Settings::default(), vec![msg]);
+                return (Settings::default(), vec![msg], pending);
             }
         }
         Some(_) => return invalid(dir),
     }
+    // Un entier hors bornes (ou hors d'un type Rust) est ramené, il n'invalide pas le fichier.
+    let mut moved = clamp_table(&mut table);
     match table.try_into::<Settings>() {
         Ok(mut s) => {
-            let moved = clamp(&mut s);
-            (s, clamped_messages(moved))
+            moved.extend(clamp(&mut s));
+            (s, clamped_messages(moved), None)
         }
         Err(_) => invalid(dir),
     }
@@ -296,7 +374,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::api::{FormatChoice, TrSettings};
+    use crate::api::{FormatChoice, Theme, TrSettings};
 
     fn ids(messages: &[LifecycleMessage]) -> Vec<&str> {
         messages.iter().map(|m| m.message.id.as_str()).collect()
@@ -375,7 +453,7 @@ mod tests {
             param(&m[0], "key"),
             &ParamValue::Text("tr101290.mean_rate_window_s".into())
         );
-        assert_eq!(param(&m[0], "value"), &ParamValue::UInt(3600));
+        assert_eq!(param(&m[0], "value"), &ParamValue::Int(3600));
 
         // Nombre de GOP nul.
         let (_d, s, m) = load_str("[video]\njump_gops = 0\n");
@@ -436,6 +514,109 @@ mod tests {
         assert!(matches!(error, ApiError::Io { .. }), "{error:?}");
         assert!(ids(&messages).contains(&"settings-write-failed"));
         assert_eq!(store.get(), s);
+    }
+
+    /// Un entier hors bornes ou hors du type Rust est ramené sans perdre le reste du fichier.
+    fn assert_clamped_keeps_theme(
+        line: &str,
+        key: &str,
+        value: i64,
+        check: fn(&Settings) -> u32,
+        kept: u32,
+    ) {
+        let section = key.split('.').next().unwrap();
+        let name = key.split('.').nth(1).unwrap();
+        let (dir, s, m) = load_str(&format!("[ui]\ntheme = \"light\"\n[{section}]\n{line}\n"));
+        assert_eq!(s.ui.theme, Theme::Light, "{line}");
+        assert_eq!(check(&s), kept, "{line}");
+        assert_eq!(ids(&m), ["settings-clamped"], "{line}");
+        assert_eq!(param(&m[0], "key"), &ParamValue::Text(key.into()));
+        assert_eq!(param(&m[0], "value"), &ParamValue::Int(value));
+        assert!(dir.path().join(SETTINGS_FILE).exists(), "{name}");
+        assert!(!dir.path().join("settings.invalid.toml").exists());
+    }
+
+    #[test]
+    fn out_of_type_integers_are_clamped_not_invalid() {
+        let gops = |s: &Settings| u32::from(s.video.jump_gops);
+        assert_clamped_keeps_theme("jump_gops = 300", "video.jump_gops", 300, gops, 4);
+        assert_clamped_keeps_theme("jump_gops = 9", "video.jump_gops", 9, gops, 4);
+        assert_clamped_keeps_theme(
+            "mean_rate_window_s = -1",
+            "tr101290.mean_rate_window_s",
+            -1,
+            |s| s.tr101290.mean_rate_window_s,
+            1,
+        );
+        assert_clamped_keeps_theme(
+            "pat_interval_ms = -5",
+            "tr101290.pat_interval_ms",
+            -5,
+            |s| s.tr101290.pat_interval_ms,
+            1,
+        );
+        assert_clamped_keeps_theme(
+            "mute_after = 5000000000",
+            "report.mute_after",
+            5_000_000_000,
+            |s| s.report.mute_after,
+            u32::MAX,
+        );
+    }
+
+    #[test]
+    fn failed_set_aside_never_lets_set_replace_the_original() {
+        let raw = "ceci n'est pas du toml [";
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE), raw).unwrap();
+        // Le renommage vers `settings.invalid.toml` échoue : c'est un dossier.
+        let blocker = dir.path().join("settings.invalid.toml");
+        fs::create_dir(&blocker).unwrap();
+        fs::write(blocker.join("x"), b"x").unwrap();
+        let (store, m) = SettingsStore::load(dir.path());
+        assert_eq!(ids(&m), ["settings-invalid"]);
+        assert_eq!(
+            param(&m[0], "kept_as"),
+            &ParamValue::Text(SETTINGS_FILE.into())
+        );
+
+        let mut s = Settings::default();
+        s.video.jump_gops = 2;
+        let (error, messages) = store.set(s.clone()).unwrap_err();
+        assert!(matches!(error, ApiError::Io { .. }), "{error:?}");
+        assert!(ids(&messages).contains(&"settings-write-failed"));
+        assert_eq!(
+            fs::read(dir.path().join(SETTINGS_FILE)).unwrap(),
+            raw.as_bytes()
+        );
+        assert_eq!(store.get(), s);
+
+        // Une fois l'obstacle levé, le prochain `set` met l'original de côté puis écrit.
+        fs::remove_dir_all(&blocker).unwrap();
+        store.set(s.clone()).unwrap();
+        assert_eq!(fs::read(&blocker).unwrap(), raw.as_bytes());
+        assert_eq!(SettingsStore::load(dir.path()).0.get(), s);
+    }
+
+    #[test]
+    fn failure_before_rename_keeps_the_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = SettingsStore::load(dir.path());
+        store.set(Settings::default()).unwrap();
+        let before = fs::read(dir.path().join(SETTINGS_FILE)).unwrap();
+        // Création du fichier temporaire impossible : le chemin est un dossier. Une écriture sur
+        // place réussirait et changerait le fichier ; une écriture atomique échoue, intact.
+        let tmp = dir.path().join("tmp-is-a-dir");
+        fs::create_dir(&tmp).unwrap();
+        let mut s = Settings::default();
+        s.ui.hex_uppercase = false;
+        assert!(write_via(dir.path(), &s, &tmp).is_err());
+        assert_eq!(fs::read(dir.path().join(SETTINGS_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn temp_names_are_unique() {
+        assert_ne!(temp_name(), temp_name());
     }
 
     #[test]

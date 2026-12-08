@@ -12,7 +12,7 @@ mod ids;
 mod job;
 mod message;
 mod session;
-mod settings;
+pub(crate) mod settings;
 pub mod ts;
 
 pub use error::{ApiError, IoKind, NotReadyReason};
