@@ -8,15 +8,19 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{
     FAKE_TRACK, TestEngine, WAIT, engine_custom, engine_with_fake, engine_with_fake_factory,
-    engine_with_ffmpeg, fake_file, wait_index, wait_state,
+    engine_with_ffmpeg, fake_file, fake_registry, wait_index, wait_state,
 };
-use ma_core::AuSource;
+use ma_core::{AuSource, Codec};
 use ma_decode::fake::{FakeFactory, FakeSource};
-use ma_decode::{PixelLayout, Planes, Rect, Size};
+use ma_decode::{
+    DecodeError, DecodeMode, Decoder, DecoderFactory, DecoderStats, ModePref, PixelLayout, Planes,
+    Received, Rect, Size, Viewport,
+};
 use ma_engine::api::{
     ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameOutcome, FramePixels,
     FrameRequest, FrameTicket, HwDecode, IoKind, PixelLayoutName, Reply, SessionId, SessionState,
@@ -372,8 +376,12 @@ fn changing_hw_decode_applies_without_reopening() {
     );
 }
 
+/// D14 : `jump_gops` étend la fenêtre préchargée autour d'une demande de la vue. Ce test vérifie
+/// la fenêtre (images prêtes, servies par le cache sans décodage), pas des pas successifs de la
+/// vue : ceux-là recentrent le préchargement, dont les décodages peuvent évincer des images de la
+/// fenêtre (écart reporté à la Tâche 21).
 #[test]
-fn jump_gops_extends_the_prefetch() {
+fn jump_gops_extends_the_prefetched_window() {
     let src = FakeSource::closed_gops(20, 25, 2);
     let t = engine_with_fake(&src, false);
     let mut settings = t.settings();
@@ -569,19 +577,22 @@ fn file_truncated_while_open_gives_a_typed_error_and_the_session_survives() {
         .expect("ouverture")
         .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
         .expect("date");
+    // La 1re issue qui n'est pas une image (la revalidation n'a pas lieu à chaque lecture) est
+    // `Modified`.
     let mut seen = HashMap::new();
-    let modified = (0..frames).step_by(7).any(|p| {
+    let first_error = (0..frames).step_by(7).find_map(|p| {
         let ticket = request(&t, s, req(video, p, (320, 180)));
-        matches!(
-            outcome_of(&t, ticket, &mut seen),
-            FrameOutcome::Failed {
-                error: ApiError::Io {
-                    kind: IoKind::Modified
-                }
-            }
-        )
+        match outcome_of(&t, ticket, &mut seen) {
+            FrameOutcome::Ready { .. } => None,
+            FrameOutcome::Failed { error } => Some(error),
+        }
     });
-    assert!(modified, "remplacement non détecté");
+    assert_eq!(
+        first_error,
+        Some(ApiError::Io {
+            kind: IoKind::Modified
+        })
+    );
     assert_eq!(t.session().state, SessionState::Ready);
 }
 
@@ -837,4 +848,179 @@ fn requests_check_their_arguments() {
     assert_eq!(t.decode_mode(s), Err(closed.clone()));
     assert_eq!(t.wait_frame(s, far, Duration::ZERO), Err(closed.clone()));
     assert!(matches!(t.frame_pixels(s, far), Err(e) if e == closed));
+}
+
+#[test]
+fn repeated_thumbnails_share_one_ticket_and_one_request() {
+    let src = FakeSource::closed_gops(4, 25, 2);
+    let t = engine_with_fake(&src, false);
+    let s = open_fake(&t, &src);
+    let tickets = t
+        .request_thumbnails(s, FAKE_TRACK, vec![40, 41, 40, 40, 41], 32, 18)
+        .expect("vignettes")
+        .value;
+    assert_eq!(tickets.len(), 5);
+    assert_eq!(tickets[0], tickets[2]);
+    assert_eq!(tickets[0], tickets[3]);
+    assert_eq!(tickets[1], tickets[4]);
+    assert_ne!(tickets[0], tickets[1]);
+    let mut seen = HashMap::new();
+    assert_eq!(ready(outcome_of(&t, tickets[0], &mut seen)).pres_idx, 40);
+    assert_eq!(ready(outcome_of(&t, tickets[1], &mut seen)).pres_idx, 41);
+    // Une seule issue par ticket (`outcome_of` refuse les doublons), et aucune autre.
+    while let Some(e) = t.rx.recv_timeout(Duration::from_millis(200)) {
+        if let Event::Frame { ticket, .. } = e {
+            panic!("issue de trop pour {ticket:?}");
+        }
+    }
+}
+
+/// Fabrique factice qui panique sur commande : à l'ouverture d'un décodeur (fil `ma-frames`) ou
+/// à l'envoi d'une AU (fil `ma-decode` du service d'images).
+struct Panicky {
+    inner: FakeFactory,
+    on_open: Arc<AtomicBool>,
+    on_send: Arc<AtomicBool>,
+}
+
+impl DecoderFactory for Panicky {
+    fn open(&self, codec: Codec, pref: ModePref) -> Result<Box<dyn Decoder>, DecodeError> {
+        assert!(
+            !self.on_open.load(Ordering::SeqCst),
+            "panique simulée à l'ouverture"
+        );
+        Ok(Box::new(PanickyDecoder {
+            inner: self.inner.open(codec, pref)?,
+            on_send: Arc::clone(&self.on_send),
+        }))
+    }
+}
+
+struct PanickyDecoder {
+    inner: Box<dyn Decoder>,
+    on_send: Arc<AtomicBool>,
+}
+
+impl Decoder for PanickyDecoder {
+    fn mode(&self) -> DecodeMode {
+        self.inner.mode()
+    }
+    fn latency(&self) -> u32 {
+        self.inner.latency()
+    }
+    fn send(&mut self, pts: i64, au: &[u8]) -> Result<(), DecodeError> {
+        assert!(
+            !self.on_send.load(Ordering::SeqCst),
+            "panique simulée du service"
+        );
+        self.inner.send(pts, au)
+    }
+    fn send_eof(&mut self) -> Result<(), DecodeError> {
+        self.inner.send_eof()
+    }
+    fn receive(&mut self, want: &dyn Fn(i64) -> Option<Viewport>) -> Result<Received, DecodeError> {
+        self.inner.receive(want)
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn stats(&self) -> DecoderStats {
+        self.inner.stats()
+    }
+}
+
+/// Moteur sur `src` avec la fabrique [`Panicky`] ; rend ses deux commandes.
+fn panicky_engine(src: &FakeSource) -> (TestEngine, Arc<AtomicBool>, Arc<AtomicBool>) {
+    let (on_open, on_send) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let t = engine_custom(
+        Arc::new(Panicky {
+            inner: FakeFactory::new(src),
+            on_open: Arc::clone(&on_open),
+            on_send: Arc::clone(&on_send),
+        }),
+        Arc::new(FsResolver),
+        ma_engine::TestHooks {
+            registry: Some(fake_registry(src)),
+            ..ma_engine::TestHooks::default()
+        },
+    );
+    (t, on_open, on_send)
+}
+
+fn internal() -> ApiError {
+    ApiError::Internal {
+        message: ma_engine::api::MsgRef {
+            id: "api-internal".to_owned(),
+            params: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn a_dead_frame_service_fails_its_requests_and_is_rebuilt() {
+    let src = FakeSource::closed_gops(16, 25, 2);
+    let (t, _, on_send) = panicky_engine(&src);
+    let s = open_fake(&t, &src);
+    frame(&t, s, req(FAKE_TRACK, 10, OUT));
+    // Le fil du service panique à la prochaine AU : vignettes et vue en attente finissent
+    // `Internal`, sans être renvoyées au service mort (aucune boucle : toutes finissent).
+    on_send.store(true, Ordering::SeqCst);
+    let thumbs = t
+        .request_thumbnails(s, FAKE_TRACK, vec![200, 250, 300], 32, 18)
+        .expect("vignettes")
+        .value;
+    let view = request(&t, s, req(FAKE_TRACK, 350, OUT));
+    let mut seen = HashMap::new();
+    for ticket in thumbs.iter().chain([&view]) {
+        assert_eq!(failed(outcome_of(&t, *ticket, &mut seen)), internal());
+    }
+    // Service reconstruit à la demande suivante.
+    on_send.store(false, Ordering::SeqCst);
+    let (ticket, d) = frame(&t, s, req(FAKE_TRACK, 350, OUT));
+    assert_eq!(d.pres_idx, 350);
+    assert_eq!(fake_oracle(&pixels(&t, s, ticket).expect("pixels")), 350);
+    let again = t
+        .request_thumbnails(s, FAKE_TRACK, vec![200], 32, 18)
+        .expect("vignettes")
+        .value;
+    assert_eq!(ready(outcome_of(&t, again[0], &mut seen)).pres_idx, 200);
+}
+
+#[test]
+fn a_panic_of_the_frames_thread_fails_pending_requests_and_restarts() {
+    let src = FakeSource::closed_gops(4, 25, 2);
+    let (t, on_open, _) = panicky_engine(&src);
+    let s = open_fake(&t, &src);
+    // Le fil `ma-frames` panique en construisant le service d'images.
+    on_open.store(true, Ordering::SeqCst);
+    let view = request(&t, s, req(FAKE_TRACK, 10, OUT));
+    let thumbs = t
+        .request_thumbnails(s, FAKE_TRACK, vec![1, 2, 3], 32, 18)
+        .expect("vignettes")
+        .value;
+    let mut seen = HashMap::new();
+    for ticket in [&view].into_iter().chain(&thumbs) {
+        assert_eq!(failed(outcome_of(&t, *ticket, &mut seen)), internal());
+    }
+    // Le moteur relance un fil : au plus une demande refusée (celle qui constate la mort).
+    on_open.store(false, Ordering::SeqCst);
+    let mut outcomes = Vec::new();
+    for _ in 0..2 {
+        let ticket = request(&t, s, req(FAKE_TRACK, 10, OUT));
+        let o = outcome_of(&t, ticket, &mut seen);
+        let done = matches!(o, FrameOutcome::Ready { .. });
+        outcomes.push(o);
+        if done {
+            break;
+        }
+    }
+    let last = outcomes.pop().expect("issue");
+    assert_eq!(ready(last).pres_idx, 10);
+    for o in outcomes {
+        assert_eq!(failed(o), internal());
+    }
+    assert_eq!(t.session().state, SessionState::Ready);
 }

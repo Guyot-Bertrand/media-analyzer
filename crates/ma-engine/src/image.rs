@@ -1,8 +1,9 @@
 //! Image décodée et vignettes d'une session (SET.VIDEO.01, D5, D14, D15).
 //!
 //! - **Tickets.** `Engine::request_frame` et `Engine::request_thumbnails` rendent aussitôt des
-//!   tickets ; l'issue de chacun arrive une seule fois par `Event::Frame` (`Ready` avec le
-//!   descripteur, ou `Failed`) et se relit par `Engine::wait_frame`. Les pixels restent hors JSON
+//!   tickets ; chacun finit une seule fois (`Ready` avec le descripteur, ou `Failed`), issue
+//!   émise par `Event::Frame` et relue par `Engine::wait_frame`. Une vignette gardée redemandée
+//!   émet à nouveau son `Ready` (voir « Vignettes »). Les pixels restent hors JSON
 //!   (`Engine::frame_pixels`).
 //! - **Vue.** Une demande plus récente rend la précédente `Cancelled` aussitôt (décision prise
 //!   sur le fil appelant, sous le verrou du registre). Le fil `ma-frames` n'envoie au
@@ -15,10 +16,11 @@
 //!   nouvel ensemble finissent `Cancelled`, `cancel_near` abandonne la file du service, et les
 //!   demandes encore attendues lui sont renvoyées. Une vignette déjà demandée (même piste, même
 //!   image, même taille) garde son ticket : en attente, elle continue ; finie et gardée, son
-//!   issue est rendue à nouveau par `Event::Frame`. Une vignette préemptée par la vue est
-//!   redemandée.
-//! - **Pixels.** Gardés par ticket : les 2 dernières images de la vue, et les 256 vignettes les
-//!   plus récemment rendues ou demandées (LRU) ; jamais dans une tâche de l'ordonnanceur. Les
+//!   issue est rendue à nouveau par `Event::Frame`. Une image répétée dans `pres` rend le même
+//!   ticket et n'est demandée qu'une fois. Une vignette préemptée par la vue est redemandée.
+//! - **Pixels.** Gardés par ticket : les 2 dernières images de la vue, et les vignettes les plus
+//!   récemment rendues ou demandées (LRU d'au plus [`THUMB_KEEP`] images et [`THUMB_BYTES`]
+//!   octets, la plus récente toujours gardée) ; jamais dans une tâche de l'ordonnanceur. Les
 //!   issues finies sont gardées au plus [`OUTCOMES_KEEP`] (celles dont les pixels sont gardés
 //!   restent).
 //! - **Service d'images.** Un `FrameService` pour la piste demandée, construit sur `ma-frames`
@@ -31,12 +33,21 @@
 //!   aucune : le décodeur borne la région à la taille réelle de l'image.
 //! - **Mode et notifications.** Après chaque issue, et au plus tard toutes les [`POLL`] :
 //!   `Event::DecodeMode` quand le mode effectif change (et la barrière passe en logiciel ou en
-//!   matériel), `Event::Decode` pour le repli logiciel et les images corrompues regroupées.
+//!   matériel), `Event::Decode` pour le repli logiciel et les images corrompues regroupées. Un
+//!   service construit en `ModePref::SoftwareOnly` passe la barrière en logiciel dès sa
+//!   construction : la première navigation est déjà protégée.
+//! - **Pannes.** Un service d'images mort (canal de réponse fermé : son fil a paniqué) finit les
+//!   demandes qui l'attendaient en `Internal`, sans les renvoyer, et est lâché : la demande
+//!   suivante en construit un neuf. Si le fil `ma-frames` lui-même panique, le registre est
+//!   marqué mort et toutes les demandes en attente finissent `Internal` ; toute demande
+//!   ultérieure à ce registre finit `Internal` aussitôt, et le moteur relance un fil à la
+//!   suivante.
 //!
 //! Verrous : registre (`Book`), puis canal ; aucun code d'une autre crate sous le registre.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -62,6 +73,8 @@ use crate::messages;
 pub const VIEW_KEEP: usize = 2;
 /// Vignettes dont les pixels sont gardés (LRU).
 pub const THUMB_KEEP: usize = 256;
+/// Octets de pixels des vignettes gardées, au plus (hors la plus récente, toujours gardée).
+pub const THUMB_BYTES: usize = 64 << 20;
 /// Issues finies gardées au plus (hors celles dont les pixels sont gardés).
 pub const OUTCOMES_KEEP: usize = 1_024;
 /// Vignettes demandées au plus par `request_thumbnails` (autant qu'une fenêtre, `MAX_WINDOW`).
@@ -77,6 +90,8 @@ pub(crate) struct Env {
     pub hub: Arc<EventHub>,
     pub gate: Arc<NavGate>,
     pub decoders: Arc<dyn DecoderFactory>,
+    /// Compteur des tickets du moteur.
+    pub tickets: Arc<AtomicU64>,
     /// Réglages `video` courants (relus à chaque construction du service).
     pub video: Box<dyn Fn() -> VideoSettings + Send + Sync>,
     /// Confie un travail à `ma-reaper`.
@@ -115,7 +130,9 @@ struct Thumb {
 /// Registre des tickets, des issues et des pixels gardés.
 #[derive(Default)]
 struct Book {
-    next_ticket: u64,
+    /// Compteur des tickets, partagé par tous les fils `ma-frames` du moteur : un ticket n'est
+    /// jamais réutilisé, même après la relance d'un fil.
+    tickets: Arc<AtomicU64>,
     slots: HashMap<u64, Slot>,
     /// Tickets finis, du plus ancien au plus récent.
     done: VecDeque<u64>,
@@ -127,17 +144,20 @@ struct Book {
     thumb_set: Vec<u64>,
     /// Pixels des vignettes (LRU).
     thumbs: HashMap<u64, Thumb>,
+    /// Octets des pixels de `thumbs`.
+    thumb_bytes: usize,
     tick: u64,
     /// Vignette → ticket (en attente dans l'ensemble courant, ou pixels gardés).
     by_key: HashMap<ThumbKey, u64>,
     mode: Option<DecodeModeName>,
     stats: Option<(NavStats, Readiness)>,
+    /// Fil `ma-frames` mort (panique) : plus rien n'est servi.
+    dead: bool,
 }
 
 impl Book {
     fn new_ticket(&mut self, kind: Kind) -> u64 {
-        self.next_ticket += 1;
-        let t = self.next_ticket;
+        let t = self.tickets.fetch_add(1, Ordering::Relaxed) + 1;
         self.slots.insert(
             t,
             Slot {
@@ -205,23 +225,35 @@ impl Book {
         Some(event)
     }
 
+    /// Garde les pixels d'une vignette ; évince les moins récemment utilisées au-delà de
+    /// [`THUMB_KEEP`] images ou de [`THUMB_BYTES`] octets (la nouvelle reste).
     fn keep_thumb(&mut self, t: u64, pixels: Arc<FramePixels>) {
         self.tick += 1;
-        self.thumbs.insert(
+        self.thumb_bytes += pixels.byte_len();
+        if let Some(old) = self.thumbs.insert(
             t,
             Thumb {
                 pixels,
                 used: self.tick,
             },
-        );
-        if self.thumbs.len() > THUMB_KEEP
-            && let Some(old) = self
+        ) {
+            self.thumb_bytes -= old.pixels.byte_len();
+        }
+        while self.thumbs.len() > 1
+            && (self.thumbs.len() > THUMB_KEEP || self.thumb_bytes > THUMB_BYTES)
+        {
+            let Some(old) = self
                 .thumbs
                 .iter()
+                .filter(|(k, _)| **k != t)
                 .min_by_key(|(_, th)| th.used)
-                .map(|(t, _)| *t)
-        {
-            self.thumbs.remove(&old);
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            if let Some(th) = self.thumbs.remove(&old) {
+                self.thumb_bytes -= th.pixels.byte_len();
+            }
             if let Some(Slot {
                 kind: Kind::Thumb(key),
                 ..
@@ -231,6 +263,21 @@ impl Book {
                 self.by_key.remove(key);
             }
         }
+    }
+
+    /// Fil mort : marque le registre et finit toutes les demandes en attente en `Internal`.
+    fn kill(&mut self) -> Vec<(u64, FrameOutcome)> {
+        self.dead = true;
+        let pending: Vec<u64> = self
+            .slots
+            .iter()
+            .filter(|(_, s)| matches!(s.state, State::Pending))
+            .map(|(t, _)| *t)
+            .collect();
+        pending
+            .into_iter()
+            .filter_map(|t| Some((t, self.finish(t, Err(internal()))?)))
+            .collect()
     }
 
     /// Oublie les issues finies les plus anciennes au-delà de [`OUTCOMES_KEEP`], sauf celles dont
@@ -305,7 +352,10 @@ impl Frames {
     ) -> std::io::Result<Frames> {
         let (tx, rx) = crossbeam_channel::unbounded();
         let shared = Arc::new(Shared {
-            book: Mutex::new(Book::default()),
+            book: Mutex::new(Book {
+                tickets: Arc::clone(&env.tickets),
+                ..Book::default()
+            }),
             changed: Condvar::new(),
         });
         let hub = Arc::clone(&env.hub);
@@ -321,9 +371,16 @@ impl Frames {
             thumbs: None,
             near: Vec::new(),
         };
+        let (book, hub_w) = (Arc::clone(&shared), Arc::clone(&hub));
         let handle = thread::Builder::new()
             .name("ma-frames".into())
-            .spawn(move || worker.run())?;
+            .spawn(move || {
+                if catch_unwind(AssertUnwindSafe(|| worker.run())).is_err() {
+                    let events = book.lock().kill();
+                    book.changed.notify_all();
+                    emit_frames(&hub_w, session, events);
+                }
+            })?;
         Ok(Frames {
             session,
             hub,
@@ -337,33 +394,56 @@ impl Frames {
         emit_frames(&self.hub, self.session, events);
     }
 
-    /// Demande de la vue : la précédente, si elle attend encore, finit `Cancelled`.
-    pub fn request_frame(&self, req: FrameRequest, guard: NavGuard) -> FrameTicket {
+    /// Finit `tickets` en `Internal` (fil `ma-frames` mort, ou commande refusée).
+    fn fail_dead(&self, tickets: impl IntoIterator<Item = u64>) {
+        let mut book = self.shared.lock();
+        let events: Vec<_> = tickets
+            .into_iter()
+            .filter_map(|t| Some((t, book.finish(t, Err(internal()))?)))
+            .collect();
+        drop(book);
+        self.shared.changed.notify_all();
+        self.emit(events);
+    }
+
+    /// Demande de la vue : la précédente, si elle attend encore, finit `Cancelled`. Rend aussi
+    /// `false` si le fil `ma-frames` est mort (le ticket est alors fini `Internal`).
+    pub fn request_frame(&self, req: FrameRequest, guard: NavGuard) -> (FrameTicket, bool) {
         let mut book = self.shared.lock();
         let ticket = book.new_ticket(Kind::View);
         let replaced = book
             .view_latest
             .replace(ticket)
             .and_then(|old| Some((old, book.finish(old, Err(ApiError::Cancelled))?)));
+        let dead = book.dead;
         drop(book);
         self.shared.changed.notify_all();
         self.emit(replaced.into_iter().collect());
-        let _ = self.tx.send(Cmd::Frame(ViewReq {
-            ticket,
-            req,
-            _guard: guard,
-        }));
-        FrameTicket(ticket)
+        let sent = !dead
+            && self
+                .tx
+                .send(Cmd::Frame(ViewReq {
+                    ticket,
+                    req,
+                    _guard: guard,
+                }))
+                .is_ok();
+        if !sent {
+            self.fail_dead([ticket]);
+        }
+        (FrameTicket(ticket), sent)
     }
 
     /// Nouvel ensemble de vignettes : un ticket par image de `pres` (dans l'ordre), repris d'une
-    /// demande identique en attente ou gardée.
+    /// demande identique en attente ou gardée ; une image répétée rend le même ticket et n'est
+    /// demandée qu'une fois. Rend aussi `false` si le fil `ma-frames` est mort (les tickets en
+    /// attente sont alors finis `Internal`).
     pub fn request_thumbnails(
         &self,
         video: u32,
         pres: Vec<u32>,
         out: (u32, u32),
-    ) -> Vec<FrameTicket> {
+    ) -> (Vec<FrameTicket>, bool) {
         let mut book = self.shared.lock();
         let mut tickets = Vec::with_capacity(pres.len());
         let mut set = Vec::new();
@@ -379,7 +459,9 @@ impl Frames {
             });
             let t = if let Some(t) = reused {
                 if book.is_pending(t) {
-                    set.push((t, p));
+                    if !set.iter().any(|(s, _)| *s == t) {
+                        set.push((t, p));
+                    }
                 } else {
                     book.touch(t);
                     // Issue déjà rendue : à nouveau par l'événement.
@@ -412,11 +494,16 @@ impl Frames {
                 events.push((t, e));
             }
         }
+        let dead = book.dead;
         drop(book);
         self.shared.changed.notify_all();
         self.emit(events);
-        let _ = self.tx.send(Cmd::Thumbs { video, out, set });
-        tickets
+        let pending: Vec<u64> = set.iter().map(|(t, _)| *t).collect();
+        let alive = !dead && self.tx.send(Cmd::Thumbs { video, out, set }).is_ok();
+        if !alive {
+            self.fail_dead(pending);
+        }
+        (tickets, alive)
     }
 
     /// Issue du ticket, attendue au plus `timeout` ; `Ok(None)` si elle n'est pas encore là.
@@ -552,6 +639,9 @@ enum Got {
     Cmd(Cmd),
     View(FrameResult),
     Near(usize, FrameResult),
+    /// Canal de réponse fermé : le service d'images est mort.
+    ViewGone,
+    NearGone(usize),
     Tick,
 }
 
@@ -570,9 +660,10 @@ struct Worker {
     near: Vec<Sent>,
 }
 
-/// Réponse d'un service lâché (canal de réponse fermé).
-fn gone() -> FrameResult {
-    Err(FrameError::Preempted)
+fn internal() -> ApiError {
+    ApiError::Internal {
+        message: MsgRef::plain(messages::API_INTERNAL),
+    }
 }
 
 fn region_rect(r: Option<ViewRect>) -> Rect {
@@ -682,12 +773,6 @@ fn configs(v: &VideoSettings) -> (PrefetchConfig, NavConfig) {
     (prefetch, nav)
 }
 
-fn decode_failed() -> ApiError {
-    ApiError::Decode {
-        message: MsgRef::plain(messages::DECODE_FAILED),
-    }
-}
-
 impl Worker {
     fn run(mut self) {
         loop {
@@ -712,6 +797,22 @@ impl Worker {
                     }
                 }
                 Got::Near(i, r) => self.done_near(i, r),
+                Got::ViewGone => {
+                    if let Some(f) = self.inflight.take() {
+                        self.service_died();
+                        self.finish(f.view.ticket, Err(internal()));
+                    }
+                    if let Some(v) = self.next.take() {
+                        self.send_view(v);
+                    }
+                }
+                Got::NearGone(i) => {
+                    if i < self.near.len() {
+                        let sent = self.near.swap_remove(i);
+                        self.service_died();
+                        self.finish(sent.ticket, Err(internal()));
+                    }
+                }
                 Got::Tick => {}
             }
             self.publish();
@@ -734,10 +835,11 @@ impl Worker {
         if let (Some(v), Some(f)) = (view, &self.inflight)
             && v == i
         {
-            return Got::View(op.recv(&f.sent.rx).unwrap_or_else(|_| gone()));
+            return op.recv(&f.sent.rx).map_or(Got::ViewGone, Got::View);
         }
         let k = near.iter().position(|&n| n == i).unwrap_or_default();
-        Got::Near(k, op.recv(&self.near[k].rx).unwrap_or_else(|_| gone()))
+        op.recv(&self.near[k].rx)
+            .map_or(Got::NearGone(k), |r| Got::Near(k, r))
     }
 
     /// Service de la piste `video`, construit (ou reconstruit pour une autre piste) au besoin.
@@ -779,14 +881,16 @@ impl Worker {
         let (prefetch, nav) = configs(&v);
         let navigator =
             ma_decode::Navigator::new(Arc::clone(&src), Arc::clone(&self.env.decoders), pref, nav)
-                .map_err(|_| decode_failed())?;
+                .map_err(|e| convert::decoder_open_error(&e))?;
         // `FrameService::start` panique si le fil ne peut pas être créé.
         let service = catch_unwind(AssertUnwindSafe(|| {
             FrameService::start(navigator, prefetch)
         }))
-        .map_err(|_| ApiError::Internal {
-            message: MsgRef::plain(messages::API_INTERNAL),
-        })?;
+        .map_err(|_| internal())?;
+        if pref == ModePref::SoftwareOnly {
+            // Barrière en logiciel dès la construction (D5) : la 1re navigation est protégée.
+            self.env.gate.set_software(true);
+        }
         Ok(Svc {
             video,
             service,
@@ -795,6 +899,12 @@ impl Worker {
             built: v,
             mode: None,
         })
+    }
+
+    /// Service mort (son fil a paniqué) : lâché, la demande suivante en construit un neuf. Les
+    /// demandes qui l'attendent encore finiront chacune `Internal` à la fermeture de leur canal.
+    fn service_died(&mut self) {
+        self.retire_service();
     }
 
     /// Confie le service courant à `ma-reaper`.
@@ -946,7 +1056,16 @@ impl Worker {
         r: FrameResult,
     ) -> Result<(FrameDescriptor, Arc<FramePixels>), ApiError> {
         let frame = r.map_err(|e| convert::frame_error(&e, sent.video))?;
-        let decode_idx = sent.decode_idx.unwrap_or_default();
+        // Une image servie est publiée : son index de décodage est connu (sinon `OutOfRange`).
+        let decode_idx = sent
+            .decode_idx
+            .or_else(|| {
+                self.svc
+                    .as_ref()
+                    .filter(|s| s.video == sent.video)
+                    .and_then(|s| s.src.decode_idx_of(frame.pres_idx))
+            })
+            .ok_or_else(internal)?;
         let d = descriptor(sent.ticket, sent.video, decode_idx, &frame, self.mode());
         Ok((d, Arc::new(FramePixels { frame })))
     }
@@ -1175,5 +1294,92 @@ mod tests {
         assert!(book.has_pixels(tickets[0]));
         assert!(!book.has_pixels(tickets[1]));
         assert_eq!(book.by_key.len(), THUMB_KEEP);
+    }
+
+    /// Pixels de `bytes` octets en un plan.
+    fn sized(bytes: usize) -> Arc<FramePixels> {
+        let size = Size { w: 2, h: 2 };
+        Arc::new(FramePixels {
+            frame: Arc::new(DecodedFrame {
+                pres_idx: 0,
+                viewport: viewport(None, (2, 2)),
+                image: Planes {
+                    layout: PixelLayout::Planar8,
+                    size,
+                    planes: vec![vec![0; bytes]],
+                    strides: vec![2],
+                },
+                corrupt: false,
+                full: size,
+                blocks: None,
+            }),
+        })
+    }
+
+    #[test]
+    fn thumbnail_pixels_stay_under_the_byte_budget() {
+        let mut book = Book::default();
+        let big = THUMB_BYTES / 4 + 1;
+        let mut tickets = Vec::new();
+        for pres in 0..6 {
+            let key = ThumbKey {
+                video: 0,
+                pres,
+                out: (2, 2),
+            };
+            let t = book.new_ticket(Kind::Thumb(key));
+            book.by_key.insert(key, t);
+            let d = descriptor(t, 0, 0, &sized(big).frame, DecodeModeName::Software);
+            book.finish(t, Ok((d, sized(big))));
+            tickets.push(t);
+            assert!(
+                book.thumb_bytes <= THUMB_BYTES,
+                "{} octets",
+                book.thumb_bytes
+            );
+            assert_eq!(
+                book.thumb_bytes,
+                book.thumbs
+                    .values()
+                    .map(|th| th.pixels.byte_len())
+                    .sum::<usize>()
+            );
+        }
+        // Trois vignettes de plus d'un quart du budget tiennent, pas quatre : les plus anciennes
+        // partent, et leur clé avec elles.
+        assert_eq!(book.thumbs.len(), 3);
+        assert!(tickets[3..].iter().all(|t| book.has_pixels(*t)));
+        assert_eq!(book.by_key.len(), 3);
+        // Une vignette plus grande que tout le budget reste seule gardée.
+        let key = ThumbKey {
+            video: 0,
+            pres: 99,
+            out: (2, 2),
+        };
+        let t = book.new_ticket(Kind::Thumb(key));
+        let huge = sized(THUMB_BYTES + 1);
+        let d = descriptor(t, 0, 0, &huge.frame, DecodeModeName::Software);
+        book.finish(t, Ok((d, huge)));
+        assert_eq!(book.thumbs.len(), 1);
+        assert!(book.has_pixels(t));
+    }
+
+    #[test]
+    fn a_dead_book_fails_every_pending_ticket() {
+        let mut book = Book::default();
+        let done = book.new_ticket(Kind::View);
+        ready(&mut book, done);
+        let pending = [book.new_ticket(Kind::View), book.new_ticket(Kind::View)];
+        let mut events = book.kill();
+        events.sort_by_key(|(t, _)| *t);
+        assert!(book.dead);
+        assert_eq!(
+            events,
+            pending
+                .iter()
+                .map(|t| (*t, FrameOutcome::Failed { error: internal() }))
+                .collect::<Vec<_>>()
+        );
+        assert!(matches!(book.slots[&done].state, State::Done(Ok(_))));
     }
 }

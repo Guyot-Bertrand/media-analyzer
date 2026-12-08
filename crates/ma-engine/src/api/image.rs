@@ -9,7 +9,7 @@ use ts_rs::TS;
 
 use super::{ApiError, MsgRef};
 
-/// Ticket d'une demande d'image (vue ou vignette) : compteur de la session, jamais réutilisé.
+/// Ticket d'une demande d'image (vue ou vignette) : compteur du moteur, jamais réutilisé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct FrameTicket(#[ts(type = "number")] pub u64);
 
@@ -122,8 +122,12 @@ pub enum DecodeNotice {
         reason: MsgRef,
     },
     /// Images décodées malgré une erreur du flux depuis la notification précédente ; `count`
-    /// compte aussi celles dont le détail a été jeté faute de lecteur.
-    CorruptFrames { count: u32, first_decode_idx: u32 },
+    /// compte aussi celles dont le détail a été jeté faute de lecteur. `first_decode_idx` :
+    /// première de celles dont le détail reste, absent si toutes ont été jetées.
+    CorruptFrames {
+        count: u32,
+        first_decode_idx: Option<u32>,
+    },
 }
 
 /// Octets d'une image rendue, hors JSON : plans dans l'ordre de [`FrameDescriptor::planes`].

@@ -51,7 +51,7 @@ test(=five_million_messages_page_fast)
 | test(=structure_reply_names_its_session)
 | test(=nodes_are_pending_until_the_index_ends)
 | test(=frame_arrives_as_an_event_with_a_descriptor_and_pixels)
-| test(=jump_gops_extends_the_prefetch)
+| test(=jump_gops_extends_the_prefetched_window)
 | test(=thumbnails_do_not_delay_the_view)
 | test(=wait_frame_never_waits_beyond_the_budget)
 """

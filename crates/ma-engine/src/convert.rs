@@ -4,7 +4,9 @@
 //! Fluent.
 
 use ma_core::{AuReadError, Codec, Leading, Message, Param, PictureType, RapKind};
-use ma_decode::{DecodeEvent, DecodeMode, FrameError, NotDecodable, PixelLayout};
+use ma_decode::{
+    DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, FrameError, NotDecodable, PixelLayout,
+};
 use ma_es::ParamSet;
 use ma_io::IoError;
 use ma_open::{ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
@@ -238,9 +240,24 @@ pub(crate) fn frame_error(e: &FrameError, video: u32) -> ApiError {
     }
 }
 
+/// Échec de l'ouverture du décodeur (`Navigator::new`) : codec ou profil non pris en charge,
+/// sinon `decode-failed` (le texte du décodeur n'est jamais repris).
+pub(crate) fn decoder_open_error(e: &DecodeError) -> ApiError {
+    match e.kind {
+        DecodeErrorKind::Unsupported => ApiError::Unsupported,
+        DecodeErrorKind::InvalidData
+        | DecodeErrorKind::Gpu
+        | DecodeErrorKind::Device
+        | DecodeErrorKind::Internal => ApiError::Decode {
+            message: MsgRef::plain(messages::DECODE_FAILED),
+        },
+    }
+}
+
 /// Événements d'un relevé de `FrameService::take_events` : le repli logiciel tel quel (le texte
 /// du décodeur n'est qu'un paramètre de `decode-fallback`), les `CorruptAu` regroupés en un seul
-/// `CorruptFrames` (`Dropped` ajouté au compte ; aucun si aucun `CorruptAu` n'est resté).
+/// `CorruptFrames` (`Dropped` ajouté au compte ; `first_decode_idx` absent si aucun `CorruptAu`
+/// n'est resté, le compte étant alors fait des seuls jetés).
 pub(crate) fn decode_notices(events: Vec<DecodeEvent>) -> Vec<DecodeNotice> {
     let mut out = Vec::new();
     let mut count = 0_u32;
@@ -263,10 +280,10 @@ pub(crate) fn decode_notices(events: Vec<DecodeEvent>) -> Vec<DecodeNotice> {
             DecodeEvent::Dropped { count: n } => count = count.saturating_add(n),
         }
     }
-    if let Some(first_decode_idx) = first {
+    if count > 0 {
         out.push(DecodeNotice::CorruptFrames {
             count,
-            first_decode_idx,
+            first_decode_idx: first,
         });
     }
     out
@@ -528,15 +545,44 @@ mod tests {
                 },
                 DecodeNotice::CorruptFrames {
                     count: 5,
-                    first_decode_idx: 12,
+                    first_decode_idx: Some(12),
                 },
             ]
         );
-        // Rien de corrompu resté : pas de `CorruptFrames`.
+        // Seuls des jetés : comptés, sans première image connue.
         assert_eq!(
             decode_notices(vec![DecodeEvent::Dropped { count: 2 }]),
-            Vec::new()
+            vec![DecodeNotice::CorruptFrames {
+                count: 2,
+                first_decode_idx: None,
+            }]
         );
+        assert_eq!(decode_notices(Vec::new()), Vec::new());
+    }
+
+    #[test]
+    fn decoder_open_errors_keep_unsupported() {
+        let e = |kind| DecodeError {
+            kind,
+            detail: "texte jamais repris".into(),
+        };
+        assert_eq!(
+            decoder_open_error(&e(DecodeErrorKind::Unsupported)),
+            ApiError::Unsupported
+        );
+        for kind in [
+            DecodeErrorKind::InvalidData,
+            DecodeErrorKind::Gpu,
+            DecodeErrorKind::Device,
+            DecodeErrorKind::Internal,
+        ] {
+            assert_eq!(
+                decoder_open_error(&e(kind)),
+                ApiError::Decode {
+                    message: MsgRef::plain(messages::DECODE_FAILED)
+                }
+            );
+        }
     }
 
     #[test]

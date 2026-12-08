@@ -33,6 +33,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -195,6 +196,8 @@ struct Core {
     workspace: Arc<Workspace>,
     resolver: Arc<dyn Resolver>,
     decoders: Arc<dyn DecoderFactory>,
+    /// Compteur des tickets d'image, jamais réutilisés.
+    frame_tickets: Arc<AtomicU64>,
     registry: Option<RegistryFactory>,
     store_options: Option<StoreOptionsHook>,
     reaper: Reaper,
@@ -444,6 +447,7 @@ impl Core {
             hub: Arc::clone(&self.hub),
             gate: Arc::clone(&self.gate),
             decoders: Arc::clone(&self.decoders),
+            tickets: Arc::clone(&self.frame_tickets),
             video: Box::new(move || {
                 settings
                     .upgrade()
@@ -533,6 +537,15 @@ fn index_failure(e: Option<OpenError>) -> ApiError {
     match e {
         Some(e) if !matches!(e, OpenError::Abandoned) => convert::open_error(&e),
         _ => internal(),
+    }
+}
+
+/// Fil `ma-frames` mort : oublié par la session, la demande suivante en relance un (le fil mort
+/// est déjà fini : rien à arrêter).
+fn forget_frames(s: &Session, frames: &Arc<Frames>) {
+    let mut d = s.lock();
+    if d.frames.as_ref().is_some_and(|f| Arc::ptr_eq(f, frames)) {
+        d.frames = None;
     }
 }
 
@@ -631,6 +644,7 @@ impl Engine {
             workspace,
             resolver,
             decoders,
+            frame_tickets: Arc::new(AtomicU64::new(0)),
             registry: test.registry,
             store_options: test.store_options,
             reaper,
@@ -784,7 +798,6 @@ impl Engine {
     /// Décodage matériel et `jump_gops` s'appliquent aussitôt (D15) : le service d'images de la
     /// session est reconstruit.
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
-        let before = self.core.settings.get().video;
         let r = match self.core.settings.set(s) {
             Ok((s, messages)) => {
                 self.core.journal.push_all(messages);
@@ -795,13 +808,12 @@ impl Engine {
                 Err(e)
             }
         };
-        // Gardée en mémoire même si l'écriture a échoué.
-        if self.core.settings.get().video != before {
-            let current = self.lock().session.clone();
-            let frames = current.and_then(|s| s.lock().frames.clone());
-            if let Some(f) = frames {
-                f.video_changed();
-            }
+        // Gardée en mémoire même si l'écriture a échoué ; `ma-frames` compare aux réglages de son
+        // service et ne le reconstruit que s'ils diffèrent.
+        let current = self.lock().session.clone();
+        let frames = current.and_then(|s| s.lock().frames.clone());
+        if let Some(f) = frames {
+            f.video_changed();
         }
         r
     }
@@ -1002,8 +1014,11 @@ impl Engine {
             });
         }
         let frames = self.frames_of(&s, media)?;
+        let (value, alive) = frames.request_frame(req, self.core.gate.nav_begin());
+        if !alive {
+            forget_frames(&s, &frames);
+        }
         drop(s);
-        let value = frames.request_frame(req, self.core.gate.nav_begin());
         self.still_open(session)?;
         Ok(Answer { session, value })
     }
@@ -1032,8 +1047,11 @@ impl Engine {
         }
         check_out(out_w, out_h)?;
         let frames = self.frames_of(&s, media)?;
+        let (value, alive) = frames.request_thumbnails(video, pres, (out_w, out_h));
+        if !alive {
+            forget_frames(&s, &frames);
+        }
         drop(s);
-        let value = frames.request_thumbnails(video, pres, (out_w, out_h));
         self.still_open(session)?;
         Ok(Answer { session, value })
     }
