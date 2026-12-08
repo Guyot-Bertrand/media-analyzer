@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+crossbeam-channel = "0.5"
 ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
 ma-es = { path = "../ma-es" }

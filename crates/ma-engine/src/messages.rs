@@ -1,5 +1,5 @@
 //! Messages de `ma-engine` (identifiants Fluent, jamais de phrase) : erreurs de l'API
-//! ([`crate::api::ApiError::message`]), réglages ([`crate::settings`]) et cycle de vie (journal
+//! ([`crate::api::ApiError::message`]), décodage des images, réglages ([`crate::settings`]) et cycle de vie (journal
 //! du moteur, `Engine::lifecycle`).
 
 use ma_core::MsgDef;
@@ -85,6 +85,28 @@ pub(crate) const API_INTERNAL: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Image indécodable ; `reason` : `before_first_rap`, `leading_of_first_rap`, `broken_link` ou
+/// `out_of_range`.
+pub(crate) const DECODE_NOT_DECODABLE: MsgDef = MsgDef {
+    id: "decode-not-decodable",
+    params: &["reason"],
+};
+/// Échec du décodeur.
+pub(crate) const DECODE_FAILED: MsgDef = MsgDef {
+    id: "decode-failed",
+    params: &[],
+};
+/// Image non identifiable : plusieurs images envoyées au décodeur portent sa clé.
+pub(crate) const DECODE_AMBIGUOUS: MsgDef = MsgDef {
+    id: "decode-ambiguous",
+    params: &[],
+};
+/// Repli du décodage matériel vers le logiciel ; `detail` : texte du décodeur, non traduit.
+pub(crate) const DECODE_FALLBACK: MsgDef = MsgDef {
+    id: "decode-fallback",
+    params: &["detail"],
+};
+
 /// Fichier de réglages illisible ou de type faux, mis de côté ; valeurs par défaut.
 pub(crate) const SETTINGS_INVALID: MsgDef = MsgDef {
     id: "settings-invalid",
@@ -141,6 +163,10 @@ pub const MESSAGES: &[MsgDef] = &[
     API_IO_OTHER,
     API_UNSUPPORTED,
     API_INTERNAL,
+    DECODE_NOT_DECODABLE,
+    DECODE_FAILED,
+    DECODE_AMBIGUOUS,
+    DECODE_FALLBACK,
     SETTINGS_INVALID,
     SETTINGS_NEWER_VERSION,
     SETTINGS_CLAMPED,

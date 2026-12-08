@@ -205,6 +205,17 @@ api-io-other = Error reading the file.
 api-unsupported = Operation not supported for this file.
 api-internal = Internal engine error.
 
+# Picture decoding (ma-engine)
+decode-not-decodable = { $reason ->
+    [before_first_rap] Picture not decodable: it precedes the first random access point.
+    [leading_of_first_rap] Picture not decodable: it depends on missing pictures, before the first random access point.
+    [broken_link] Picture not decodable: it depends on pictures replaced at a splice (broken link).
+   *[other] Picture not decodable: picture number outside the file.
+}
+decode-failed = The decoder could not render the picture.
+decode-ambiguous = Picture cannot be identified: several pictures of the stream carry the same timestamp.
+decode-fallback = Hardware decoding failed: switched to software decoding ({ $detail }).
+
 # Settings (ma-engine)
 settings-invalid = The settings file { $file } is unreadable: defaults are used, the file was kept as { $kept_as }.
 settings-newer-version = The settings file comes from a newer version (version { $version }): defaults are used, the file was kept as { $kept_as }.

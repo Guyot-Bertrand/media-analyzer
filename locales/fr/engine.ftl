@@ -205,6 +205,17 @@ api-io-other = Erreur de lecture du fichier.
 api-unsupported = Opération non prise en charge pour ce fichier.
 api-internal = Erreur interne du moteur.
 
+# Décodage des images (ma-engine)
+decode-not-decodable = { $reason ->
+    [before_first_rap] Image non décodable : elle précède le premier point d'accès aléatoire.
+    [leading_of_first_rap] Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
+    [broken_link] Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
+   *[other] Image non décodable : numéro d'image hors du fichier.
+}
+decode-failed = Le décodeur n'a pas pu rendre l'image.
+decode-ambiguous = Image non identifiable : plusieurs images du flux portent le même horodatage.
+decode-fallback = Décodage matériel en échec : passage au décodage logiciel ({ $detail }).
+
 # Réglages (ma-engine)
 settings-invalid = Le fichier de réglages { $file } est illisible : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
 settings-newer-version = Le fichier de réglages vient d'une version plus récente (version { $version }) : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.

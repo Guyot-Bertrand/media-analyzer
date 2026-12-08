@@ -11,6 +11,7 @@ mod error;
 mod event;
 mod frames;
 mod ids;
+mod image;
 mod job;
 mod message;
 mod session;
@@ -25,6 +26,10 @@ pub use frames::{
     PictureKind, RapName,
 };
 pub use ids::{JobId, SessionId};
+pub use image::{
+    DecodeModeName, DecodeNotice, FrameDescriptor, FrameOutcome, FramePixels, FrameRequest,
+    FrameTicket, PixelLayoutName, PlaneDesc, ViewRect,
+};
 pub use job::{AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Priority, RunRef};
 pub use message::{MsgRef, ParamValue, Severity};
 pub use session::{

@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ApiError, JobInfo, MsgRef, SessionId, SessionState, Severity};
+use super::{
+    ApiError, DecodeModeName, DecodeNotice, FrameOutcome, FrameTicket, JobInfo, MsgRef, SessionId,
+    SessionState, Severity,
+};
 
 /// Message du cycle de vie (ouverture, réglages…), numéroté.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -49,7 +52,26 @@ pub enum Event {
     /// La structure du fichier a changé (fusionné par session) : `structure()` rend la
     /// génération `generation` ou une plus récente.
     StructureChanged { session: SessionId, generation: u32 },
-    /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()` et
-    /// `structure()`.
+    /// Issue d'une demande d'image (vue ou vignette).
+    Frame {
+        session: SessionId,
+        ticket: FrameTicket,
+        outcome: FrameOutcome,
+    },
+    /// Mode de décodage effectif du service d'images de la piste `video` (fusionné par session).
+    /// Accesseur : `decode_mode()`.
+    DecodeMode {
+        session: SessionId,
+        video: u32,
+        mode: DecodeModeName,
+    },
+    /// Événement notable du décodage de la piste `video`.
+    Decode {
+        session: SessionId,
+        video: u32,
+        notice: DecodeNotice,
+    },
+    /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`
+    /// et `decode_mode()`.
     Resync,
 }

@@ -15,8 +15,8 @@ use common::{
 use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
-    ApiError, CodecName, Event, FormatChoice, IoKind, JobId, JobKind, JobResult, JobState, NavMode,
-    Reply, RootInfo, SessionId, SessionState,
+    ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind, JobResult,
+    JobState, NavMode, Reply, RootInfo, SessionId, SessionState,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -186,6 +186,23 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
         }),
         ("goto_frame", |e, s| {
             e.goto_frame(s, shown_video(e), 10).map(|a| a.session)
+        }),
+        ("decode_mode", |e, s| e.decode_mode(s).map(|a| a.session)),
+        ("request_frame", |e, s| {
+            let req = FrameRequest {
+                video: shown_video(e),
+                pres_idx: 10,
+                region: None,
+                out_w: 64,
+                out_h: 36,
+            };
+            let ticket = e.request_frame(s, req)?;
+            // L'issue, attendue dans le budget, cite aussi la session.
+            e.wait_frame(s, ticket.value, Duration::from_millis(80))
+                .map(|a| {
+                    assert_eq!(a.session, ticket.session);
+                    a.session
+                })
         }),
     ]
 }

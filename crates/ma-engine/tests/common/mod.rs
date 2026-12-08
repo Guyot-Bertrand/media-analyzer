@@ -473,6 +473,20 @@ pub fn engine_with_fake_hooks(src: &FakeSource, hw: bool, test: TestHooks) -> Te
     )
 }
 
+/// Moteur sur la source de `factory` (lecteur factice), avec cette fabrique telle quelle : délai
+/// par AU (`au_delay`), échec du matériel (`hw_fail_after_receives`)…
+pub fn engine_with_fake_factory(factory: FakeFactory) -> TestEngine {
+    let registry = fake_registry(&factory.source);
+    engine_custom(
+        Arc::new(factory),
+        Arc::new(FsResolver),
+        TestHooks {
+            registry: Some(registry),
+            ..TestHooks::default()
+        },
+    )
+}
+
 /// Lit les événements jusqu'à `Session { state }` ; rend la session de l'événement. Échoue sur
 /// un `Failed` inattendu ou au-delà de `timeout`.
 pub fn wait_state(rx: &EventReceiver, state: SessionState, timeout: Duration) -> Option<SessionId> {

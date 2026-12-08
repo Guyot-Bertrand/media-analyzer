@@ -38,7 +38,7 @@ use std::thread;
 use std::time::Duration;
 
 use ma_core::AuSource;
-use ma_decode::DecoderFactory;
+use ma_decode::{DecoderFactory, NavStats, Readiness};
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
     Opener, Registry, Resolver,
@@ -47,17 +47,20 @@ use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspac
 use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
-    Answer, ApiError, Event, FormatChoice, FrameWindow, JobId, JobInfo, JobKind, JobResult,
-    JobStep, MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, Priority, Reply, SessionId,
-    SessionInfo, SessionState, Settings, StructureTree,
+    Answer, ApiError, DecodeModeName, Event, FormatChoice, FrameDescriptor, FramePixels,
+    FrameRequest, FrameTicket, FrameWindow, JobId, JobInfo, JobKind, JobResult, JobStep, MsgRef,
+    NavMode, NavTarget, NavTargets, NotReadyReason, Priority, Reply, SessionId, SessionInfo,
+    SessionState, Settings, StructureTree,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
 use crate::hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
+use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
 use crate::messages;
+use crate::query::QUERY_BUDGET;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
 use crate::session::{self, Session};
 use crate::settings::{SettingsStore, config_dir_from};
@@ -108,9 +111,6 @@ fn internal() -> ApiError {
         message: MsgRef::plain(messages::API_INTERNAL),
     }
 }
-
-/// Travail à faire hors du fil appelant, sur `ma-reaper`.
-type Chore = Box<dyn FnOnce() + Send>;
 
 /// Fil `ma-reaper` : ferme et lâche les objets des sessions fermées, dans l'ordre.
 struct Reaper {
@@ -194,7 +194,6 @@ struct Core {
     gate: Arc<NavGate>,
     workspace: Arc<Workspace>,
     resolver: Arc<dyn Resolver>,
-    #[expect(dead_code, reason = "branchée par le service d'images (Tâche 14)")]
     decoders: Arc<dyn DecoderFactory>,
     registry: Option<RegistryFactory>,
     store_options: Option<StoreOptionsHook>,
@@ -412,16 +411,49 @@ impl Core {
         }
     }
 
-    /// Fermeture d'une session déjà passée à `Closed` : tâches annulées et oubliées, média confié
-    /// à `ma-reaper` (fermé une fois les tâches de fond arrêtées, au plus [`RETIRE_WAIT`]).
-    fn retire(self: &Arc<Self>, id: SessionId, media: Option<Arc<dyn MediaFile>>) {
+    /// Fermeture d'une session déjà passée à `Closed` : tâches annulées et oubliées ; sur
+    /// `ma-reaper`, fil `ma-frames` arrêté (son service d'images lâché), puis média fermé une fois
+    /// les tâches de fond arrêtées (au plus [`RETIRE_WAIT`]).
+    fn retire(
+        self: &Arc<Self>,
+        id: SessionId,
+        media: Option<Arc<dyn MediaFile>>,
+        frames: Option<Arc<Frames>>,
+    ) {
         self.sched.close_session(id);
-        if let Some(media) = media {
-            let core = Arc::clone(self);
-            self.reaper.give(Box::new(move || {
+        if media.is_none() && frames.is_none() {
+            return;
+        }
+        let core = Arc::clone(self);
+        self.reaper.give(Box::new(move || {
+            if let Some(frames) = frames {
+                frames.stop();
+            }
+            if let Some(media) = media {
                 core.sched.wait_session(id, RETIRE_WAIT);
                 core.close_media(media.as_ref());
-            }));
+            }
+        }));
+    }
+
+    /// Ce que reçoit le fil `ma-frames` d'une session (le cœur n'y est tenu que faiblement).
+    fn frames_env(self: &Arc<Self>) -> image::Env {
+        let settings = Arc::downgrade(self);
+        let reaper = Arc::downgrade(self);
+        image::Env {
+            hub: Arc::clone(&self.hub),
+            gate: Arc::clone(&self.gate),
+            decoders: Arc::clone(&self.decoders),
+            video: Box::new(move || {
+                settings
+                    .upgrade()
+                    .map(|c| c.settings.get().video)
+                    .unwrap_or_default()
+            }),
+            retire: Box::new(move |chore: Chore| match reaper.upgrade() {
+                Some(c) => c.reaper.give(chore),
+                None => chore(),
+            }),
         }
     }
 }
@@ -502,6 +534,18 @@ fn index_failure(e: Option<OpenError>) -> ApiError {
         Some(e) if !matches!(e, OpenError::Abandoned) => convert::open_error(&e),
         _ => internal(),
     }
+}
+
+/// Taille de sortie non nulle.
+fn check_out(out_w: u32, out_h: u32) -> Result<(), ApiError> {
+    let field = match (out_w, out_h) {
+        (0, _) => "out_w",
+        (_, 0) => "out_h",
+        _ => return Ok(()),
+    };
+    Err(ApiError::InvalidRequest {
+        field: field.to_owned(),
+    })
 }
 
 #[expect(
@@ -607,7 +651,7 @@ impl Engine {
         if let Some(s) = &cur.session
             && let Some(retired) = s.close(&self.core.hub)
         {
-            self.core.retire(s.id, retired.media);
+            self.core.retire(s.id, retired.media, retired.frames);
         }
     }
 
@@ -736,8 +780,12 @@ impl Engine {
     ///
     /// # Errors
     /// `Io` si le fichier ne peut pas être écrit : la valeur reste appliquée en mémoire.
+    ///
+    /// Décodage matériel et `jump_gops` s'appliquent aussitôt (D15) : le service d'images de la
+    /// session est reconstruit.
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
-        match self.core.settings.set(s) {
+        let before = self.core.settings.get().video;
+        let r = match self.core.settings.set(s) {
             Ok((s, messages)) => {
                 self.core.journal.push_all(messages);
                 Ok(s)
@@ -746,7 +794,16 @@ impl Engine {
                 self.core.journal.push_all(messages);
                 Err(e)
             }
+        };
+        // Gardée en mémoire même si l'écriture a échoué.
+        if self.core.settings.get().video != before {
+            let current = self.lock().session.clone();
+            let frames = current.and_then(|s| s.lock().frames.clone());
+            if let Some(f) = frames {
+                f.video_changed();
+            }
         }
+        r
     }
 
     /// Arbre de structure du fichier et état agrégé de chaque nœud (STRUCT.TREE.07, voir
@@ -901,6 +958,143 @@ impl Engine {
         let value = frames::goto(src.as_ref(), complete, pres_idx);
         self.still_open(session)?;
         Ok(Answer { session, value })
+    }
+
+    /// Images de la session ouverte `session` (fil `ma-frames` lancé à la première demande).
+    fn frames_of(&self, s: &Session, media: Arc<dyn MediaFile>) -> Result<Arc<Frames>, ApiError> {
+        let mut d = s.lock();
+        if d.state == SessionState::Closed {
+            return Err(ApiError::SessionClosed { session: s.id });
+        }
+        if let Some(f) = &d.frames {
+            return Ok(Arc::clone(f));
+        }
+        let f =
+            Arc::new(Frames::start(s.id, media, self.core.frames_env()).map_err(|_| internal())?);
+        d.frames = Some(Arc::clone(&f));
+        Ok(f)
+    }
+
+    /// Images de la session ouverte `session`, si une image y a été demandée.
+    fn frames_if_any(&self, session: SessionId) -> Result<Option<Arc<Frames>>, ApiError> {
+        let s = self.open_session(session)?;
+        let f = s.lock().frames.clone();
+        Ok(f)
+    }
+
+    /// Demande une image de la vue ; rend aussitôt son ticket. L'issue arrive par `Event::Frame`
+    /// (et se relit par `wait_frame`) ; une demande plus récente rend les précédentes
+    /// `Cancelled` (voir `image.rs`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `InvalidRequest { field }` (`out_w`, `out_h` nuls, ou `region` vide).
+    pub fn request_frame(
+        &self,
+        session: SessionId,
+        req: FrameRequest,
+    ) -> Result<Answer<FrameTicket>, ApiError> {
+        let (s, media, _) = self.video_source(session, req.video)?;
+        check_out(req.out_w, req.out_h)?;
+        if req.region.is_some_and(|r| r.w == 0 || r.h == 0) {
+            return Err(ApiError::InvalidRequest {
+                field: "region".to_owned(),
+            });
+        }
+        let frames = self.frames_of(&s, media)?;
+        drop(s);
+        let value = frames.request_frame(req, self.core.gate.nav_begin());
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Vignettes : demandes « proches » de l'image entière de chaque `pres` (au plus
+    /// [`MAX_THUMBNAILS`]) à la taille `out_w × out_h`, servies quand la vue n'attend rien. Remplace
+    /// l'ensemble demandé : les demandes hors du nouvel ensemble finissent `Cancelled`. Une
+    /// vignette déjà demandée garde son ticket (voir `image.rs`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `InvalidRequest { field }` (`pres` trop long, `out_w` ou `out_h` nuls).
+    pub fn request_thumbnails(
+        &self,
+        session: SessionId,
+        video: u32,
+        pres: Vec<u32>,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<Answer<Vec<FrameTicket>>, ApiError> {
+        let (s, media, _) = self.video_source(session, video)?;
+        if pres.len() > MAX_THUMBNAILS {
+            return Err(ApiError::InvalidRequest {
+                field: "pres".to_owned(),
+            });
+        }
+        check_out(out_w, out_h)?;
+        let frames = self.frames_of(&s, media)?;
+        drop(s);
+        let value = frames.request_thumbnails(video, pres, (out_w, out_h));
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Issue du ticket : attend au plus `min(timeout, QUERY_BUDGET)` ; `value == None` si elle
+    /// n'est pas encore là (l'appelant rappelle, ou suit `Event::Frame`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `InvalidRequest { field: "ticket" }` (ticket inconnu ou
+    /// oublié), ou l'erreur de la demande (`Cancelled`, `Io`, `Decode`, `UnknownFrame`,
+    /// `InvalidRequest { field: "region" }`…).
+    pub fn wait_frame(
+        &self,
+        session: SessionId,
+        ticket: FrameTicket,
+        timeout: Duration,
+    ) -> Result<Answer<Option<FrameDescriptor>>, ApiError> {
+        let frames = self
+            .frames_if_any(session)?
+            .ok_or(ApiError::InvalidRequest {
+                field: "ticket".to_owned(),
+            })?;
+        let value = frames.wait(ticket, timeout.min(QUERY_BUDGET))?;
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Octets de l'image d'un ticket encore gardé (les 2 dernières images de la vue, les 256
+    /// vignettes les plus récentes) ; `None` sinon. Hors JSON, sans `Answer`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`.
+    pub fn frame_pixels(
+        &self,
+        session: SessionId,
+        ticket: FrameTicket,
+    ) -> Result<Option<Arc<FramePixels>>, ApiError> {
+        let value = self.frames_if_any(session)?.and_then(|f| f.pixels(ticket));
+        self.still_open(session)?;
+        Ok(value)
+    }
+
+    /// Mode de décodage effectif du service d'images de la session (`Unknown` avant la première
+    /// image) ; accesseur de l'état fusionné par `Event::DecodeMode`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`.
+    pub fn decode_mode(&self, session: SessionId) -> Result<Answer<DecodeModeName>, ApiError> {
+        let value = self
+            .frames_if_any(session)?
+            .map_or(DecodeModeName::Unknown, |f| f.mode());
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Crochet de test : compteurs du navigateur et images prêtes du service d'images de la
+    /// session, au dernier relevé.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_frame_stats(&self, session: SessionId) -> Option<(NavStats, Readiness)> {
+        self.frames_if_any(session).ok()??.stats()
     }
 
     /// Crochet de test : média de la session (lancer une analyse, écrire des messages, ralentir

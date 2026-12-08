@@ -21,11 +21,14 @@ use crate::api::{
 use crate::convert;
 use crate::events::EventHub;
 use crate::frames::Ends;
+use crate::image::Frames;
 
 /// Ce qu'une session fermée laisse à fermer.
 pub(crate) struct Retired {
     /// Média ouvert (aucun si la session n'était pas `Ready`).
     pub media: Option<Arc<dyn MediaFile>>,
+    /// Images de la session (fil `ma-frames`), si une image a été demandée.
+    pub frames: Option<Arc<Frames>>,
 }
 
 /// Ce qui change dans une session.
@@ -42,6 +45,8 @@ pub(crate) struct Data {
     pub index_cancelled: bool,
     /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
     pub nav_ends: Option<Ends>,
+    /// Images décodées et vignettes (`image.rs`), créées à la première demande.
+    pub frames: Option<Arc<Frames>>,
 }
 
 pub(crate) struct Session {
@@ -64,6 +69,7 @@ impl Session {
                 index_job: None,
                 index_cancelled: false,
                 nav_ends: None,
+                frames: None,
             }),
         }
     }
@@ -113,6 +119,7 @@ impl Session {
         d.suggested = None;
         Some(Retired {
             media: d.media.take(),
+            frames: d.frames.take(),
         })
     }
 

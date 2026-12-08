@@ -10,10 +10,6 @@
 //!
 //! La barrière enveloppe le lecteur ([`NavGate::wrap`]) donné aux analyses : aucun code d'analyse
 //! ne change.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "branchée par le service d'images (Tâche 14)")
-)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
