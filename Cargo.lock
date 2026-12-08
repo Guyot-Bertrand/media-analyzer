@@ -656,6 +656,7 @@ name = "ma-engine"
 version = "0.1.0"
 dependencies = [
  "ma-core",
+ "ma-io",
  "ma-testkit",
  "ma-tr101290",
  "ma-trace",

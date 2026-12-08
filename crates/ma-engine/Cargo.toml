@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 ma-core = { path = "../ma-core" }
+ma-io = { path = "../ma-io" }
 ma-tr101290 = { path = "../ma-tr101290" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
