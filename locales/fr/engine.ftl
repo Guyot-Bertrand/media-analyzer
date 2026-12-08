@@ -204,3 +204,9 @@ api-io-access-denied = Accès refusé : le fichier ne peut pas être lu (droits 
 api-io-other = Erreur de lecture du fichier.
 api-unsupported = Opération non prise en charge pour ce fichier.
 api-internal = Erreur interne du moteur.
+
+# Réglages (ma-engine)
+settings-invalid = Le fichier de réglages { $file } est illisible : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
+settings-newer-version = Le fichier de réglages vient d'une version plus récente (version { $version }) : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
+settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la limite.
+settings-write-failed = Impossible d'écrire le fichier de réglages { $file } : les changements sont gardés jusqu'à la fermeture de l'application.

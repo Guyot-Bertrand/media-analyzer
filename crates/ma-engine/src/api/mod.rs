@@ -12,6 +12,7 @@ mod ids;
 mod job;
 mod message;
 mod session;
+mod settings;
 pub mod ts;
 
 pub use error::{ApiError, IoKind, NotReadyReason};
@@ -20,6 +21,10 @@ pub use ids::{JobId, SessionId};
 pub use job::{AnalysisKind, JobInfo, JobKind, JobState, JobStep, Priority, RunRef};
 pub use message::{MsgRef, ParamValue, Severity};
 pub use session::{Answer, Reply, SessionState};
+pub use settings::{
+    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy,
+    ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
+};
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.
 pub const API_VERSION: u32 = 1;

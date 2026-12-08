@@ -6,9 +6,11 @@ use std::fmt::Write as _;
 use ts_rs::{Config, Dummy, TS};
 
 use super::{
-    API_VERSION, AnalysisKind, Answer, ApiError, Event, IoKind, JobId, JobInfo, JobKind, JobState,
-    JobStep, LifecycleMessage, MsgRef, NotReadyReason, ParamValue, Priority, Reply, RunRef,
-    SessionId, SessionState, Severity,
+    API_VERSION, AnalysisKind, AnalysisSettings, Answer, ApiError, Event, FormatChoice,
+    FormatSettings, HwDecode, IoKind, JobId, JobInfo, JobKind, JobState, JobStep, Language,
+    LaunchPolicy, LifecycleMessage, MsgRef, NotReadyReason, ParamValue, Priority, Reply,
+    ReportSettings, RunRef, SessionId, SessionState, Settings, Severity, Theme, TrSettings,
+    UiSettings, VideoSettings,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
@@ -65,6 +67,18 @@ pub const TYPES: &[TypeEntry] = contract_types![
     JobInfo,
     LifecycleMessage,
     Event,
+    Language,
+    Theme,
+    HwDecode,
+    LaunchPolicy,
+    FormatChoice,
+    UiSettings,
+    VideoSettings,
+    AnalysisSettings,
+    ReportSettings,
+    TrSettings,
+    FormatSettings,
+    Settings,
 ];
 
 /// Contenu de `contract/engine-api.ts`.

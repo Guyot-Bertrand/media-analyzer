@@ -45,3 +45,52 @@ progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiEr
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
 export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "resync" };
+
+export type Language = "system" | "fr" | "en";
+
+export type Theme = "dark" | "light";
+
+export type HwDecode = "auto" | "off";
+
+export type LaunchPolicy = "auto" | "on_demand" | "always";
+
+export type FormatChoice = "ts" | "h264" | "hevc" | "mpeg2";
+
+export type UiSettings = { language: Language, theme: Theme,
+/**
+ * Hexadécimal en majuscules.
+ */
+hex_uppercase: boolean, };
+
+export type VideoSettings = { hw_decode: HwDecode,
+/**
+ * Nombre de GOP décodés lors d'un saut, de 1 à 4 (décision D14).
+ */
+jump_gops: number, };
+
+export type AnalysisSettings = { launch: LaunchPolicy, };
+
+export type ReportSettings = {
+/**
+ * Nombre de messages par code au-delà duquel les suivants sont mis en sourdine ; 0 : pas de
+ * sourdine. Pris en compte à la prochaine ouverture.
+ */
+mute_after: number, };
+
+export type TrSettings = {
+/**
+ * Codes des indicateurs actifs (« 1.1 », « 2.3a »…).
+ */
+enabled: Array<string>, pat_interval_ms: number, pmt_interval_ms: number, pid_missing_ms: number, pid_missing_all_streams: boolean, pcr_interval_ms: number, pcr_discontinuity_ms: number, pcr_accuracy_ns: number, pts_interval_ms: number, ignore_tei: boolean,
+/**
+ * Fenêtre du débit moyen, de 1 à 600 s.
+ */
+mean_rate_window_s: number, };
+
+export type FormatSettings = {
+/**
+ * Extension en minuscules, sans point → format.
+ */
+extensions: { [key in string]: FormatChoice }, };
+
+export type Settings = { version: number, ui: UiSettings, video: VideoSettings, analysis: AnalysisSettings, report: ReportSettings, tr101290: TrSettings, formats: FormatSettings, };
