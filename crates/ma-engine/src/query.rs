@@ -4,7 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::api::{ApiError, Reply, SessionId};
+use crate::api::{ApiError, JobResult, MsgRef, Reply, SessionId};
+use crate::messages;
 use crate::sched::{Awaited, JobCtx, Scheduler, downcast};
 
 /// Attente sur le fil appelant avant de différer : 80 ms, pour que l'appelant reprenne la main en
@@ -30,6 +31,27 @@ impl Scheduler {
                 downcast(outcome).map(|value| Reply::Ready { session, value })
             }
             Awaited::Deferred => Ok(Reply::Deferred { session, job }),
+        }
+    }
+
+    /// Comme [`Scheduler::query`], pour une méthode de l'API : la valeur d'une réponse différée
+    /// se prend par `job_result`, qui rend un [`JobResult`]. La tâche garde donc
+    /// `wrap(valeur)` ; une réponse dans le budget est rendue par `unwrap`.
+    pub fn query_api<T: Send + 'static>(
+        &self,
+        session: SessionId,
+        slot: &'static str,
+        wrap: fn(T) -> JobResult,
+        unwrap: fn(JobResult) -> Option<T>,
+        run: impl FnOnce(&JobCtx) -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<Reply<T>, ApiError> {
+        match self.query(session, slot, move |ctx| run(ctx).map(wrap))? {
+            Reply::Ready { session, value } => unwrap(value)
+                .map(|value| Reply::Ready { session, value })
+                .ok_or(ApiError::Internal {
+                    message: MsgRef::plain(messages::API_INTERNAL),
+                }),
+            Reply::Deferred { session, job } => Ok(Reply::Deferred { session, job }),
         }
     }
 }

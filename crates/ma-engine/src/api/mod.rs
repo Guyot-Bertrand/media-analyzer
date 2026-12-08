@@ -13,6 +13,7 @@ mod job;
 mod message;
 mod session;
 pub(crate) mod settings;
+mod structure;
 pub mod ts;
 
 pub use error::{ApiError, IoKind, NotReadyReason};
@@ -27,6 +28,7 @@ pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy,
     ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
 };
+pub use structure::{NodeKind, NodeState, StreamKindName, StructureNode, StructureTree};
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.
 pub const API_VERSION: u32 = 1;

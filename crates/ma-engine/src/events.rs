@@ -2,13 +2,15 @@
 //!
 //! Deux parties sous un même verrou :
 //! - les **derniers états**, une entrée par clé fusionnable (progression de l'indexation d'une
-//!   session, état `Pending` ou `Running` d'une tâche) : une nouvelle valeur remplace l'ancienne ;
+//!   session, état `Pending` ou `Running` d'une tâche, génération de la structure d'une session) :
+//!   une nouvelle valeur remplace l'ancienne ;
 //! - la **file** des événements qui ne se fusionnent pas (changement d'état de session, qui peut
 //!   porter une erreur ; fin de tâche ; message du cycle de vie…), rendus dans l'ordre d'émission.
 //!
 //! Les deux ensemble gardent au plus [`EVENT_QUEUE_CAP`] événements. Au-delà, tout est vidé et
 //! remplacé par un seul [`Event::Resync`], rendu avant le reste : l'appelant relit alors `jobs()`,
-//! `session()` et `lifecycle()`, qui gardent tout. La mémoire reste bornée même si personne ne lit,
+//! `session()`, `lifecycle()` et `structure()`, qui gardent tout (chaque clé fusionnable a un tel
+//! accesseur de son état courant). La mémoire reste bornée même si personne ne lit,
 //! et `emit` ne bloque jamais que le temps du verrou.
 //!
 //! Débit : une clé fusionnable n'est rendue qu'une fois par [`MIN_EVENT_INTERVAL`] ; sa dernière
@@ -40,12 +42,14 @@ pub const MIN_EVENT_INTERVAL: Duration = Duration::from_millis(100);
 enum Key {
     Index(SessionId),
     Job(JobId),
+    Structure(SessionId),
 }
 
 /// Clé de fusion de l'événement ; `None` : il va en file.
 fn merge_key(e: &Event) -> Option<Key> {
     match e {
         Event::IndexProgress { session, .. } => Some(Key::Index(*session)),
+        Event::StructureChanged { session, .. } => Some(Key::Structure(*session)),
         Event::Job { job } if matches!(job.state, JobState::Pending | JobState::Running) => {
             Some(Key::Job(job.id))
         }
@@ -116,13 +120,14 @@ impl State {
             Event::Job { job } => {
                 self.latest.remove(&Key::Job(job.id));
             }
-            // Une session finie ne rend plus sa progression d'indexation.
+            // Une session finie ne rend plus sa progression d'indexation ni sa structure.
             Event::Session {
                 session: Some(session),
                 state: SessionState::Closed | SessionState::Failed,
                 ..
             } => {
                 self.latest.remove(&Key::Index(*session));
+                self.latest.remove(&Key::Structure(*session));
             }
             _ => {}
         }
@@ -594,6 +599,27 @@ mod tests {
                 index(3),
             ]
         );
+    }
+
+    #[test]
+    fn structure_changes_merge_per_session_and_end_with_it() {
+        let (hub, rx) = EventHub::new();
+        let changed = |s, generation| Event::StructureChanged {
+            session: SessionId(s),
+            generation,
+        };
+        for g in 1..=3 {
+            hub.emit(changed(1, g));
+            hub.emit(changed(2, g));
+        }
+        hub.emit(Event::Session {
+            session: Some(SessionId(1)),
+            state: SessionState::Closed,
+            error: None,
+        });
+        let got = drain(&rx);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[1], changed(2, 3));
     }
 
     #[test]

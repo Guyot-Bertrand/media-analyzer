@@ -48,6 +48,8 @@ test(=five_million_messages_page_fast)
 | test(=open_and_close_never_block)
 | test(=cancelling_the_index_job_keeps_the_session_usable)
 | test(=test_hooks_reach_the_session)
+| test(=structure_reply_names_its_session)
+| test(=nodes_are_pending_until_the_index_ends)
 """
 test-group = "serial-timing"
 

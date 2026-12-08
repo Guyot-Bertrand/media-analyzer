@@ -8,9 +8,10 @@ use ts_rs::{Config, Dummy, TS};
 use super::{
     API_VERSION, AnalysisKind, AnalysisSettings, Answer, ApiError, CodecName, Event, FileInfo,
     FormatChoice, FormatSettings, HwDecode, IndexInfo, IoKind, JobId, JobInfo, JobKind, JobResult,
-    JobState, JobStep, Language, LaunchPolicy, LifecycleMessage, MsgRef, NotReadyReason,
-    ParamValue, Priority, Reply, ReportSettings, RootInfo, RunRef, SessionId, SessionInfo,
-    SessionState, Settings, Severity, Theme, TrSettings, UiSettings, VideoInfo, VideoSettings,
+    JobState, JobStep, Language, LaunchPolicy, LifecycleMessage, MsgRef, NodeKind, NodeState,
+    NotReadyReason, ParamValue, Priority, Reply, ReportSettings, RootInfo, RunRef, SessionId,
+    SessionInfo, SessionState, Settings, Severity, StreamKindName, StructureNode, StructureTree,
+    Theme, TrSettings, UiSettings, VideoInfo, VideoSettings,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
@@ -86,6 +87,11 @@ pub const TYPES: &[TypeEntry] = contract_types![
     VideoInfo,
     FileInfo,
     SessionInfo,
+    NodeState,
+    StreamKindName,
+    NodeKind,
+    StructureNode,
+    StructureTree,
 ];
 
 /// Contenu de `contract/engine-api.ts`.

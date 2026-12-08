@@ -42,11 +42,11 @@ export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: 
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "resync" };
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "resync" };
 
 export type Language = "system" | "fr" | "en";
 
@@ -157,3 +157,13 @@ error: ApiError | null,
  * `NeedsFormat` : format reconnu dans le contenu, s'il y en a un.
  */
 suggested: FormatChoice | null, };
+
+export type NodeState = "error" | "warning" | "ok" | "pending";
+
+export type StreamKindName = "video" | "audio" | "audio_aac" | "audio_aac_latm" | "audio_ac3" | "audio_eac3" | "audio_ac4" | "audio_mpeg" | "subtitles" | "teletext" | "scte35" | "data";
+
+export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program", number: number, pmt_pid: number, pcr_pid: number | null, service_name: string | null, provider: string | null, } | { "type": "stream", pid: number, stream_type: number, kind: StreamKindName, codec: CodecName | null, carries_pcr: boolean, analysed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
+
+export type StructureNode = { id: string, kind: NodeKind, state: NodeState, errors: number, warnings: number, children: Array<StructureNode>, };
+
+export type StructureTree = { generation: number, root: StructureNode, };
