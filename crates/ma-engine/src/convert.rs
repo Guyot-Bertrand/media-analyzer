@@ -3,13 +3,14 @@
 //! en français, jamais repris) : chaque variante devient une variante typée ou un identifiant
 //! Fluent.
 
-use ma_core::{Codec, Message, Param};
+use ma_core::{AuReadError, Codec, Message, Param};
 use ma_io::IoError;
-use ma_open::{ForcedFormat, FormatKind, OpenError, RootKind};
+use ma_open::{ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::StoreError;
 
 use crate::api::{
-    ApiError, CodecName, FormatChoice, IoKind, MsgRef, ParamValue, RootInfo, Severity,
+    ApiError, CodecName, FormatChoice, IoKind, MsgRef, NotReadyReason, ParamValue, RootInfo,
+    Severity,
 };
 use crate::messages;
 
@@ -106,6 +107,33 @@ pub(crate) fn io_error(e: &IoError) -> ApiError {
         IoError::Os(e) => io_kind(e.kind()),
     };
     ApiError::Io { kind }
+}
+
+/// Échec de la lecture d'une AU (`AuSource::read_au`), par variante (son texte, en français,
+/// n'est jamais repris).
+#[cfg_attr(not(test), expect(dead_code, reason = "branché par T14/T15"))]
+pub(crate) fn au_read_error(e: &AuReadError) -> ApiError {
+    let kind = match e {
+        AuReadError::Truncated { .. } => IoKind::Truncated,
+        AuReadError::Modified => IoKind::Modified,
+        AuReadError::Discarded => IoKind::Discarded,
+        AuReadError::Other { kind, .. } => io_kind(*kind),
+    };
+    ApiError::Io { kind }
+}
+
+/// Échec d'une requête de syntaxe sur l'image `index` (ordre de décodage) de la piste `video`.
+#[cfg_attr(not(test), expect(dead_code, reason = "branché par T14/T15"))]
+pub(crate) fn syntax_error(e: &SyntaxError, video: u32, index: u32) -> ApiError {
+    match e {
+        SyntaxError::UnknownFrame => ApiError::UnknownFrame { video, index },
+        SyntaxError::NotCommitted => ApiError::NotReady {
+            reason: NotReadyReason::NotCommitted,
+        },
+        SyntaxError::Cancelled => ApiError::Cancelled,
+        SyntaxError::Read(e) => au_read_error(e),
+        SyntaxError::Store(e) => store_error(e),
+    }
 }
 
 fn internal() -> ApiError {
@@ -233,6 +261,74 @@ mod tests {
         }
         let e = OpenError::Workspace(StoreError::WriterStopped);
         assert_eq!(open_error(&e).message().id, e.message_id());
+    }
+
+    #[test]
+    fn au_read_errors_are_typed_by_variant() {
+        let io = |kind| ApiError::Io { kind };
+        let other = |k| AuReadError::Other {
+            kind: k,
+            detail: "détail jamais repris".into(),
+        };
+        let cases = [
+            (
+                AuReadError::Truncated {
+                    expected_len: 2,
+                    actual_len: 1,
+                },
+                io(IoKind::Truncated),
+            ),
+            (AuReadError::Modified, io(IoKind::Modified)),
+            (AuReadError::Discarded, io(IoKind::Discarded)),
+            (other(std::io::ErrorKind::NotFound), io(IoKind::NotFound)),
+            (
+                other(std::io::ErrorKind::PermissionDenied),
+                io(IoKind::AccessDenied),
+            ),
+            (other(std::io::ErrorKind::InvalidInput), io(IoKind::Other)),
+        ];
+        for (e, expected) in cases {
+            assert_eq!(au_read_error(&e), expected, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn syntax_errors_are_typed() {
+        let cases = [
+            (
+                SyntaxError::UnknownFrame,
+                ApiError::UnknownFrame {
+                    video: 0x100,
+                    index: 7,
+                },
+            ),
+            (
+                SyntaxError::NotCommitted,
+                ApiError::NotReady {
+                    reason: NotReadyReason::NotCommitted,
+                },
+            ),
+            (SyntaxError::Cancelled, ApiError::Cancelled),
+            (
+                SyntaxError::Read(AuReadError::Modified),
+                ApiError::Io {
+                    kind: IoKind::Modified,
+                },
+            ),
+            (
+                SyntaxError::Store(StoreError::Discarded),
+                ApiError::Io {
+                    kind: IoKind::Discarded,
+                },
+            ),
+        ];
+        for (e, expected) in cases {
+            assert_eq!(syntax_error(&e, 0x100, 7), expected, "{e:?}");
+        }
+        assert!(matches!(
+            syntax_error(&SyntaxError::Store(StoreError::WriterStopped), 0, 0),
+            ApiError::Internal { .. }
+        ));
     }
 
     #[test]

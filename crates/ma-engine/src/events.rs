@@ -187,10 +187,6 @@ pub(crate) struct EventHub {
     shared: Arc<Shared>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "branché par le moteur (Tâche 11)")
-)]
 impl EventHub {
     pub fn new() -> (EventHub, EventReceiver) {
         let shared = Arc::new(Shared {
@@ -220,6 +216,13 @@ impl EventHub {
     }
 
     /// Même compte que [`EventReceiver::pending`], vu de l'émetteur (récepteur lâché compris).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "mesure des tests de débordement du canal seulement"
+        )
+    )]
     pub fn pending(&self) -> usize {
         self.shared.lock().pending()
     }

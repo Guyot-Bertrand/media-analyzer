@@ -215,6 +215,9 @@ impl MediaFile for Probe {
     fn cancel_index(&self) {
         self.inner.cancel_index();
     }
+    fn index_end(&self) -> Option<Result<(), OpenError>> {
+        self.inner.index_end()
+    }
 }
 
 /// Où le lecteur de test bloque.

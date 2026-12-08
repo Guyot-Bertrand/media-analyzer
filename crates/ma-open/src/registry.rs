@@ -412,6 +412,11 @@ pub trait MediaFile: Send + Sync {
     /// Arrête l'indexation sans fermer : l'index publié reste lisible, la base reste ; l'index ne
     /// sera jamais complet.
     fn cancel_index(&self);
+    /// Fin de l'indexation, sans attendre : `None` tant qu'elle tourne ; ensuite `Ok(())` ou son
+    /// erreur (`Io`, `Workspace` ; `Abandoned` après [`MediaFile::cancel_index`] ou
+    /// [`MediaFile::close`]). Lue avant [`MediaFile::progress`], une fin `Ok` va avec un index
+    /// complet.
+    fn index_end(&self) -> Option<Result<(), OpenError>>;
     /// Structure d'un TS et sa génération (elle avance à chaque republication de la structure) ;
     /// `None` pour un autre format.
     fn ts_structure(&self) -> Option<(TsStructure, u32 /* génération */)> {

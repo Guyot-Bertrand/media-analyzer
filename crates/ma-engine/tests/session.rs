@@ -533,6 +533,7 @@ fn cancelling_the_index_job_keeps_the_session_usable() {
         FakeIndexing {
             step_frames: 10,
             step_ms: 10,
+            fail_at: None,
         },
     );
     cancel_index_case(&t, &slow);
@@ -542,6 +543,45 @@ fn cancelling_the_index_job_keeps_the_session_usable() {
             "mpts_long absent : variante sur fichier réel non exécutée (cargo xtask corpus gen --big)"
         ),
     }
+}
+
+#[test]
+fn index_failure_after_ready_fails_the_index_job() {
+    let src = FakeSource::closed_gops(30, 10, 2);
+    let t = engine_with_fake(&src, true);
+    // L'indexation publie 40 images puis s'arrête en erreur (fichier modifié).
+    let path = fake_file_with(
+        t.files.path(),
+        "failing.bin",
+        &src,
+        FakeIndexing {
+            step_frames: 10,
+            step_ms: 20,
+            fail_at: Some(40),
+        },
+    );
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = index_job(&t, s);
+    let info = wait_job(&t.rx, job, WAIT);
+    let modified = Some(ApiError::Io {
+        kind: IoKind::Modified,
+    });
+    assert_eq!(info.state, JobState::Failed);
+    assert_eq!(info.error, modified);
+    // Visible aussi dans la liste des tâches ; la session reste utilisable sur l'index partiel.
+    let listed = t.jobs(s).expect("tâches");
+    let listed = listed
+        .value
+        .iter()
+        .find(|j| j.id == job)
+        .expect("tâche listée");
+    assert_eq!((listed.state, &listed.error), (JobState::Failed, &modified));
+    let session = t.session();
+    assert_eq!(session.state, SessionState::Ready);
+    let file = session.file.expect("fichier");
+    assert!(!file.index.complete);
+    assert_eq!(file.videos.iter().map(|v| v.frames).sum::<u32>(), 40);
 }
 
 /// Écrit 20 messages identiques sur un PID dans la base de la session et rend (enregistrés,

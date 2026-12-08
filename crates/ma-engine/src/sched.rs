@@ -17,8 +17,9 @@
 //! - **Annulation** : une tâche en attente finit `Cancelled` sans être exécutée ; une tâche en
 //!   cours voit son jeton levé et finit quand son travail rend. `cancel` ne fait qu'en prendre
 //!   note : il rend la main tout de suite. Une tâche dont le jeton est levé finit `Cancelled`
-//!   même si son travail rend une autre erreur (base supprimée, index annulé sous elle par la
-//!   fermeture de la session) : une annulation n'est jamais vue comme un échec.
+//!   aussi quand son travail rend une erreur que l'annulation explique (base supprimée
+//!   `Io{Discarded}`, index arrêté `NotReady{IndexIncomplete}`) : une annulation n'est jamais vue
+//!   comme un échec. Les autres erreurs, dont une panique (`Internal`), restent `Failed`.
 //! - **Navigation** (D5) : en décodage logiciel et pendant une navigation, un fil de fond qui
 //!   vient de prendre une tâche attend à la barrière ([`NavGate::yield_point`], au plus
 //!   `MAX_YIELD`, hors du verrou) avant de lancer son travail ; une tâche annulée pendant cette
@@ -62,8 +63,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::api::{
-    ApiError, Event, JobId, JobInfo, JobKind, JobState, JobStep, MsgRef, NotReadyReason, Priority,
-    RunRef, SessionId,
+    ApiError, Event, IoKind, JobId, JobInfo, JobKind, JobState, JobStep, MsgRef, NotReadyReason,
+    Priority, RunRef, SessionId,
 };
 use crate::events::EventHub;
 use crate::gate::NavGate;
@@ -342,9 +343,10 @@ impl Inner {
                 info.progress = info.progress.map(|_| 1.0);
                 job.result = Some(value);
             }
-            // Une tâche annulée qui échoue ensuite (base supprimée, index annulé sous elle par la
-            // fermeture) finit `Cancelled`, jamais `Failed`.
-            Err(_) if cancelled => info.state = JobState::Cancelled,
+            // Une tâche annulée qui échoue ensuite à cause de l'annulation (base supprimée, index
+            // arrêté sous elle par la fermeture) finit `Cancelled`, jamais `Failed`. Toute autre
+            // erreur, et d'abord une panique (`Internal`), reste un échec.
+            Err(e) if cancelled && cancel_aftermath(&e) => info.state = JobState::Cancelled,
             Err(ApiError::Cancelled) => info.state = JobState::Cancelled,
             Err(e) => {
                 info.state = JobState::Failed;
@@ -916,6 +918,21 @@ pub(crate) fn downcast<T: 'static>(outcome: Outcome) -> Result<T, ApiError> {
         })
 }
 
+/// Erreur qu'une annulation suffit à expliquer : la fermeture de la session supprime la base
+/// (`Io{Discarded}`) ou arrête l'indexation (`NotReady{IndexIncomplete}`) sous la tâche.
+fn cancel_aftermath(e: &ApiError) -> bool {
+    matches!(
+        e,
+        ApiError::Cancelled
+            | ApiError::Io {
+                kind: IoKind::Discarded
+            }
+            | ApiError::NotReady {
+                reason: NotReadyReason::IndexIncomplete
+            }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -1153,6 +1170,45 @@ mod tests {
         let failed = sched.submit(bg(), move |_| Err::<(), _>(discarded()));
         let got = finals(&rx, &[failed], Duration::from_secs(2));
         assert_eq!(got[&failed].state, JobState::Failed);
+    }
+
+    #[test]
+    fn cancelled_job_that_panics_or_fails_otherwise_finishes_failed() {
+        let (sched, rx) = setup();
+        let until_cancelled = |ctx: &JobCtx| {
+            while !ctx.cancel.is_cancelled() {
+                sleep(Duration::from_millis(2));
+            }
+        };
+        let panics = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
+            until_cancelled(ctx);
+            panic!("panique après l'annulation");
+        });
+        let fails = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
+            until_cancelled(ctx);
+            Err(ApiError::Io {
+                kind: crate::api::IoKind::Modified,
+            })
+        });
+        for id in [panics, fails] {
+            assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
+                == Some(JobState::Running)));
+            sched.cancel(id).expect("annulation");
+        }
+        let got = finals(&rx, &[panics, fails], Duration::from_secs(2));
+        assert_eq!(got[&panics].state, JobState::Failed);
+        assert!(
+            matches!(&got[&panics].error, Some(ApiError::Internal { message }) if *message == MsgRef::plain(messages::API_INTERNAL)),
+            "{:?}",
+            got[&panics].error
+        );
+        assert_eq!(got[&fails].state, JobState::Failed);
+        assert_eq!(
+            got[&fails].error,
+            Some(ApiError::Io {
+                kind: crate::api::IoKind::Modified
+            })
+        );
     }
 
     #[test]

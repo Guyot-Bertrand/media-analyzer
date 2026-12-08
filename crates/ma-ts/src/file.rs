@@ -340,6 +340,16 @@ impl TsFile {
         }
     }
 
+    /// Fin de l'indexation, sans attendre : `None` tant que son fil tourne ; ensuite `Ok(())`
+    /// ou son erreur (copie : `join` la rend aussi ; `Cancelled` après [`TsFile::cancel`]).
+    #[must_use]
+    pub fn index_end(&self) -> Option<Result<(), IndexError>> {
+        if !self.is_finished() {
+            return None;
+        }
+        Some(self.failure().map_or(Ok(()), Err))
+    }
+
     /// Demande l'arrêt de l'indexation (au bloc suivant) ; l'index partiel reste valable.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);

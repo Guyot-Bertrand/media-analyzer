@@ -221,15 +221,24 @@ impl SettingsStore {
     ///
     /// # Errors
     /// `ApiError::Io` si le fichier ne peut pas être écrit.
-    pub fn set(
-        &self,
-        mut s: Settings,
-    ) -> Result<(Settings, Vec<LifecycleMessage>), (ApiError, Vec<LifecycleMessage>)> {
-        let mut messages = clamped_messages(clamp(&mut s));
+    pub fn set(&self, s: Settings) -> Written {
+        self.update(|cur| *cur = s)
+    }
+
+    /// Comme [`SettingsStore::set`], la nouvelle valeur étant `f` appliquée à la valeur courante,
+    /// lue sous le verrou des écritures : aucune écriture concurrente n'est perdue entre la
+    /// lecture et l'écriture.
+    ///
+    /// # Errors
+    /// `ApiError::Io` si le fichier ne peut pas être écrit.
+    pub fn update(&self, f: impl FnOnce(&mut Settings)) -> Written {
         let mut pending = self
             .write
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = self.get();
+        f(&mut s);
+        let mut messages = clamped_messages(clamp(&mut s));
         *self
             .current
             .lock()
@@ -259,6 +268,10 @@ impl SettingsStore {
         }
     }
 }
+
+/// Issue d'une écriture : valeur gardée et messages, ou erreur et messages.
+pub(crate) type Written =
+    Result<(Settings, Vec<LifecycleMessage>), (ApiError, Vec<LifecycleMessage>)>;
 
 /// Nom d'un fichier temporaire unique (processus et compteur) : deux instances de l'application
 /// ou deux écritures ne s'entremêlent pas.
@@ -610,6 +623,61 @@ mod tests {
         s.ui.hex_uppercase = false;
         assert!(write_via(dir.path(), &s, &tmp).is_err());
         assert_eq!(fs::read(dir.path().join(SETTINGS_FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn concurrent_updates_are_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = SettingsStore::load(dir.path());
+        let store = std::sync::Arc::new(store);
+        // Chaque fil ajoute son extension pendant que d'autres réécrivent la valeur entière : une
+        // lecture suivie d'une écriture hors du verrou en perdrait.
+        let workers: Vec<_> = (0..16)
+            .map(|i| {
+                let store = std::sync::Arc::clone(&store);
+                std::thread::spawn(move || {
+                    store
+                        .update(|s| {
+                            s.formats
+                                .extensions
+                                .insert(format!("e{i}"), FormatChoice::Ts);
+                        })
+                        .unwrap();
+                    let mut s = store.get();
+                    s.ui.hex_uppercase = i % 2 == 0;
+                    store.update(|cur| cur.ui = s.ui).unwrap();
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        let expected: Vec<String> = {
+            let mut v: Vec<String> = (0..16).map(|i| format!("e{i}")).collect();
+            v.sort();
+            v
+        };
+        let keys = |s: &Settings| s.formats.extensions.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(keys(&store.get()), expected);
+        let (again, _) = SettingsStore::load(dir.path());
+        assert_eq!(keys(&again.get()), expected, "fichier");
+    }
+
+    #[test]
+    fn update_starts_from_the_latest_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = SettingsStore::load(dir.path());
+        let mut s = store.get();
+        s.report.mute_after = 9;
+        store.set(s).unwrap();
+        let (kept, _) = store
+            .update(|s| {
+                assert_eq!(s.report.mute_after, 9);
+                s.video.jump_gops = 9;
+            })
+            .unwrap();
+        assert_eq!(kept.report.mute_after, 9);
+        assert_eq!(kept.video.jump_gops, 4, "ramené aux bornes");
     }
 
     #[test]
