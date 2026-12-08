@@ -19,6 +19,10 @@ pub type StoreOptionsHook = Arc<dyn Fn(&mut StoreOptions) + Send + Sync>;
 /// Mode de décodage imposé à la décision de lancement des analyses.
 pub type DecodeModeHook = Arc<dyn Fn() -> DecodeModeName + Send + Sync>;
 
+/// Appelé sur le fil d'une tâche d'analyse quand son suivi voit les fils de l'analyse arrêtés
+/// pour la première fois, avant ses dernières lectures (barrière des tests de fermeture).
+pub type TrackHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
 #[doc(hidden)]
 #[derive(Default)]
@@ -36,6 +40,8 @@ pub struct TestHooks {
     /// se décode pas par la fabrique factice). Relu toutes les [`crate::LAUNCH_POLL`] après la
     /// fin de l'indexation, tant qu'il rend `Unknown`.
     pub decode_mode: Option<DecodeModeHook>,
+    /// Voir [`TrackHook`].
+    pub tracking_stopped: Option<TrackHook>,
 }
 
 impl std::fmt::Debug for TestHooks {
@@ -45,6 +51,10 @@ impl std::fmt::Debug for TestHooks {
             .field("store_options", &self.store_options.as_ref().map(|_| ".."))
             .field("cleanup", &self.cleanup)
             .field("decode_mode", &self.decode_mode.as_ref().map(|_| ".."))
+            .field(
+                "tracking_stopped",
+                &self.tracking_stopped.as_ref().map(|_| ".."),
+            )
             .finish()
     }
 }

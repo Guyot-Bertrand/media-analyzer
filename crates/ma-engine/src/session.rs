@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, SessionId, SessionInfo,
-    SessionState, VideoFrames, VideoInfo,
+    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, ReportCountsView, SessionId,
+    SessionInfo, SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -24,6 +24,7 @@ use crate::frames::Ends;
 use crate::image::Frames;
 use crate::syntax::AuCache;
 use crate::transport::Reflected;
+use ma_tr101290::TrConfig;
 
 /// Ce qu'une session fermée laisse à fermer.
 pub(crate) struct Retired {
@@ -55,6 +56,11 @@ pub(crate) struct Data {
     /// Dernière analyse lancée de chaque genre (`Tr`, `Bitrate`, `Syntax`), que les réponses
     /// reflètent (`transport.rs`).
     pub analyses: [Option<Reflected>; 3],
+    /// Derniers compteurs du rapport émis (`Event::ReportCounts`), relus par
+    /// `Engine::report_counts`.
+    pub report: ReportCountsView,
+    /// Réglages de la dernière analyse TR soumise (`launch.rs`).
+    pub tr_config: Option<TrConfig>,
     /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
     pub nav_ends: Option<Ends>,
     /// Images décodées et vignettes (`image.rs`), créées à la première demande.
@@ -90,6 +96,8 @@ impl Session {
                 index_done: false,
                 auto: None,
                 analyses: [None; 3],
+                report: ReportCountsView::default(),
+                tr_config: None,
                 nav_ends: None,
                 frames: None,
                 syntax: Vec::new(),

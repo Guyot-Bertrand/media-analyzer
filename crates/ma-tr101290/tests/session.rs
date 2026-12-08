@@ -26,6 +26,7 @@ use ma_store::{
 use ma_testkit::corpus_file;
 use ma_tr101290::{
     AnalysisOptions, AnalyzeError, Launch, TrConfig, TrConfigError, TransportAnalysis,
+    TransportFailure,
 };
 use ma_ts::{
     IndexError, IndexHandle, IndexOptions, PacketFormat, TsFile, TsIndex, probe,
@@ -752,6 +753,33 @@ fn reanalysis_fails_when_indexing_fails_without_opening_analyses() {
     for kind in [RunKind::Tr, RunKind::Bitrate] {
         assert_eq!(run_of(&m.ta, kind).status, RunStatus::Failed, "{kind:?}");
     }
+    let failure = m.ta.failure();
+    assert!(
+        matches!(failure, Some(TransportFailure::Unindexed)),
+        "{failure:?}"
+    );
+}
+
+/// L'écrivain arrêté sur une erreur pendant une réanalyse : elle finit sans `Complete`, et sa
+/// cause est la base (`WriterFailed`), jamais une lecture.
+#[test]
+fn writer_failure_is_kept_as_the_failure_cause() {
+    let (o, watched) = throttled_reanalysis("tr_cc", Duration::from_millis(300));
+    assert!(o.ta.failure().is_none());
+    watched.wait_reads_over(1);
+    // Même ligne deux fois : clé primaire violée, l'écrivain s'arrête.
+    o.store.put_frames(999, 0, 4, vec![0; 4]).unwrap();
+    let _ = o.store.put_frames(999, 0, 4, vec![0; 4]);
+    assert!(o.store.flush().is_err());
+    assert!(o.ta.wait_idle(IDLE));
+    let failure = o.ta.failure();
+    assert!(
+        matches!(
+            failure,
+            Some(TransportFailure::Store(StoreError::WriterFailed(_)))
+        ),
+        "{failure:?}"
+    );
 }
 
 /// Indexation annulée (sans `discard` de la base), avec ou sans greffons d'ouverture : la

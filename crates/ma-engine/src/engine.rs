@@ -51,14 +51,15 @@ use crate::api::{
     AlignmentView, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries, BitrateView,
     DecodeModeName, Event, FormatChoice, FrameDataView, FrameDescriptor, FramePixels, FrameRequest,
     FrameTicket, FrameWindow, JobId, JobInfo, JobKind, JobResult, JobStep, MsgRef, NavMode,
-    NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply, SeqStatsView, SessionId,
-    SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
+    NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply, ReportCountsView,
+    SeqStatsView, SessionId, SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame,
+    TrDashboard, TrHistogram,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
-use crate::hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks};
+use crate::hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks, TrackHook};
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
 use crate::messages;
@@ -206,6 +207,8 @@ pub(crate) struct Core {
     store_options: Option<StoreOptionsHook>,
     /// Crochet de test : mode lu par la décision de lancement (`TestHooks::decode_mode`).
     pub(crate) decode_mode: Option<DecodeModeHook>,
+    /// Crochet de test : barrière du suivi des analyses (`TestHooks::tracking_stopped`).
+    pub(crate) tracking_stopped: Option<TrackHook>,
     reaper: Reaper,
 }
 
@@ -677,6 +680,7 @@ impl Engine {
             registry: test.registry,
             store_options: test.store_options,
             decode_mode: test.decode_mode,
+            tracking_stopped: test.tracking_stopped,
             reaper,
         });
         let engine = Engine {
@@ -829,7 +833,6 @@ impl Engine {
     /// session est reconstruit. Un changement de `[tr101290]` relance l'analyse TR de la session
     /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`).
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
-        let old_tr = self.core.settings.get().tr101290;
         let r = match self.core.settings.set(s) {
             Ok((s, messages)) => {
                 self.core.journal.push_all(messages);
@@ -842,10 +845,9 @@ impl Engine {
         };
         // Gardée en mémoire même si l'écriture a échoué ; `ma-frames` compare aux réglages de son
         // service et ne le reconstruit que s'ils diffèrent.
+        // Toujours : la comparaison se fait sous le verrou de la session (`launch.rs`).
         let current = self.lock().session.clone();
-        if let Some(session) = &current
-            && self.core.settings.get().tr101290 != old_tr
-        {
+        if let Some(session) = &current {
             self.core.tr_settings_changed(session);
         }
         let frames = current.and_then(|s| s.lock().frames.clone());
@@ -1446,6 +1448,19 @@ impl Engine {
         value.map(|value| Answer { session, value })
     }
 
+    /// Derniers compteurs du rapport relevés par le suivi des analyses (ceux du dernier
+    /// `Event::ReportCounts`, sans lire la base) : accesseur de l'état fusionné, à relire après
+    /// un `Event::Resync`. Tous nuls tant qu'aucune analyse n'a été suivie. La Tâche 17 y ajoute
+    /// le filtre du rapport.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`.
+    pub fn report_counts(&self, session: SessionId) -> Result<Answer<ReportCountsView>, ApiError> {
+        let value = self.open_session(session).map(|s| s.lock().report);
+        self.still_open(session)?;
+        value.map(|value| Answer { session, value })
+    }
+
     /// Média de la session ouverte `session`, qui doit avoir une analyse de transport (TS), et
     /// analyse reflétée du genre `kind` ; verrous du moteur et de la session rendus.
     fn transport_source(
@@ -1556,7 +1571,8 @@ impl Engine {
         reply
     }
 
-    /// Informations PCR du PID `pid` de l'analyse TR reflétée, ramenées à `points` groupes.
+    /// Informations PCR du PID `pid` de l'analyse TR reflétée, ramenées à `points` groupes (au
+    /// plus `ma_store::MAX_PCR_POINTS`).
     /// Différable (créneau `"pcr_info"`).
     ///
     /// # Errors

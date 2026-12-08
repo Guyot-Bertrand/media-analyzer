@@ -24,6 +24,9 @@ use rusqlite::{Connection, Row, Transaction, params};
 /// Tranches de l'histogramme d'un (indicateur, PID) sur la durée du fichier.
 pub const HIST_BUCKETS: u32 = 1_024;
 
+/// Groupes rendus au plus par `Store::pcr_info` (comme `MAX_SERIES_POINTS` pour les débits).
+pub const MAX_PCR_POINTS: u32 = 4_096;
+
 /// État d'un indicateur sur un PID, un programme ou le flux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrStateRow {
@@ -327,8 +330,8 @@ pub(crate) fn histogram(
     Ok(out)
 }
 
-/// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à `points` groupes
-/// contigus au plus (`points` nul : vide) ; un groupe sans tranche n'a pas de ligne. Ligne d'un
+/// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à
+/// `min(points, MAX_PCR_POINTS)` groupes contigus au plus (`points` nul : vide) ; un groupe sans tranche n'a pas de ligne. Ligne d'un
 /// groupe : `slice` de sa première tranche, écarts extrêmes, PCR sommés, `mean_bps` moyen
 /// pondéré par les PCR (moyenne simple si aucun PCR).
 pub(crate) fn pcr_info(
@@ -356,7 +359,7 @@ pub(crate) fn pcr_info(
         return Ok(Vec::new());
     };
     let n = last.abs_diff(first) + 1;
-    let points = u64::from(points).min(n);
+    let points = u64::from(points.min(MAX_PCR_POINTS)).min(n);
     let mut st = c.prepare_cached(
         "SELECT slice, mean_bps, dev_min_ns, dev_max_ns, pcrs FROM tr_pcr_info
          WHERE run = ?1 AND pid = ?2 ORDER BY slice",

@@ -46,9 +46,9 @@ pub use engine::{Engine, EngineOptions, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAI
 #[doc(hidden)]
 pub use frames::last_nav_scan;
 pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};
-pub use hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks};
+pub use hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks, TrackHook};
 pub use image::{MAX_THUMBNAILS, OUTCOMES_KEEP, THUMB_KEEP, VIEW_KEEP};
 pub use launch::LAUNCH_POLL;
 pub use query::QUERY_BUDGET;
 pub use syntax::{AU_CACHE_BYTES, AU_CACHE_ENTRIES, MAX_SYNTAX_BYTES};
-pub use transport::{CANCEL_SLICE, TRACK_SLICE};
+pub use transport::{CANCEL_SLICE, STOP_BUDGET, TRACK_SLICE};

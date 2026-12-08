@@ -16,13 +16,13 @@ use super::{
     NavMode, NavTarget, NavTargets, NodeKind, NodeState, NodeValue, NotReadyReason, OccurrenceRef,
     ParamSetName, ParamUnitView, ParamValue, PcrInfoRowView, PcrInfoView, PicInfoView,
     PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName, PlaneDesc, Priority,
-    PtsOrderName, RapName, RatioView, Reply, ReportSettings, RootInfo, RunRef, RunState, ScanName,
-    SeqInfoView, SeqStatsView, SeriesPointView, SessionId, SessionInfo, SessionState, Settings,
-    Severity, SliceAreaView, SliceGridView, SliceShapeName, StreamKindName, StructureNode,
-    StructureTree, SummaryRow, SyntaxFrame, SyntaxNodeView, Theme, TileGridView, TimeKindName,
-    TimecodeView, TrDashboard, TrHistogram, TrSettings, TrackKindName, TrackUnitsView, TreeEnd,
-    UiSettings, UnitKindName, UnitTreeView, UnitView, VideoFrames, VideoInfo, VideoSettings,
-    ViewRect,
+    PtsOrderName, RapName, RatioView, Reply, ReportCountsView, ReportSettings, RootInfo, RunRef,
+    RunState, ScanName, SeqInfoView, SeqStatsView, SeriesPointView, SessionId, SessionInfo,
+    SessionState, Settings, Severity, SliceAreaView, SliceGridView, SliceShapeName, StreamKindName,
+    StructureNode, StructureTree, SummaryRow, SyntaxFrame, SyntaxNodeView, Theme, TileGridView,
+    TimeKindName, TimecodeView, TrDashboard, TrHistogram, TrSettings, TrackKindName,
+    TrackUnitsView, TreeEnd, UiSettings, UnitKindName, UnitTreeView, UnitView, VideoFrames,
+    VideoInfo, VideoSettings, ViewRect,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
@@ -173,6 +173,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     PidBpsView,
     SeriesPointView,
     BitrateSeries,
+    ReportCountsView,
 ];
 
 /// Contenu de `contract/engine-api.ts`.

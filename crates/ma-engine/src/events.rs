@@ -10,7 +10,7 @@
 //!
 //! Les deux ensemble gardent au plus [`EVENT_QUEUE_CAP`] événements. Au-delà, tout est vidé et
 //! remplacé par un seul [`Event::Resync`], rendu avant le reste : l'appelant relit alors `jobs()`,
-//! `session()`, `lifecycle()`, `structure()`, `decode_mode()` et `report_counts()` (Tâche 17),
+//! `session()`, `lifecycle()`, `structure()`, `decode_mode()` et `report_counts()`,
 //! qui gardent tout (chaque clé fusionnable a un tel accesseur de son état courant). La mémoire
 //! reste bornée même si personne ne lit, et `emit` ne bloque jamais que le temps du verrou.
 //!

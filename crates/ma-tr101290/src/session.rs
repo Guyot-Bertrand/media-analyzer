@@ -49,12 +49,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ma_core::Indicator;
-use ma_io::ReadAt;
+use ma_io::{IoError, ReadAt};
 use ma_store::{
     BitrateStats, PcrInfoRow, RunId, RunInfo, RunKind, RunStatus, SLICE_TICKS, SeriesPoint, Store,
     StoreError, TrStateRow, TrSummaryRow,
 };
-use ma_ts::{IndexOptions, PacketFormat, PacketObserver, ScanEvent, TsIndex, observe};
+use ma_ts::{IndexError, IndexOptions, PacketFormat, PacketObserver, ScanEvent, TsIndex, observe};
 
 use crate::bitrate::BitrateObserver;
 use crate::config::{TrConfig, TrConfigError};
@@ -111,6 +111,28 @@ pub enum AnalyzeError {
     /// créé.
     #[error(transparent)]
     Store(StoreError),
+}
+
+/// Cause de l'échec (`RunStatus::Failed`) d'une analyse de transport
+/// ([`TransportAnalysis::failure`]).
+#[derive(Debug, thiserror::Error)]
+pub enum TransportFailure {
+    /// L'indexation s'est terminée sans index complet (réanalyse qui l'attendait).
+    #[error("indexation inachevée")]
+    Unindexed,
+    /// Lecture du fichier (modifié, tronqué…).
+    #[error(transparent)]
+    Io(IoError),
+    /// Base de travail (écrivain arrêté sur une erreur, base supprimée…).
+    #[error(transparent)]
+    Store(StoreError),
+}
+
+/// Cause gardée par un couloir (copiée à chaque lecture : `IndexError` n'est pas `Clone`).
+#[derive(Debug)]
+enum Failure {
+    Unindexed,
+    Pass(IndexError),
 }
 
 impl From<StoreError> for AnalyzeError {
@@ -191,6 +213,8 @@ struct Lane {
     stopped: AtomicBool,
     ended: AtomicBool,
     busy: Arc<Busy>,
+    /// Première cause d'échec de l'analyse du couloir.
+    failure: Mutex<Option<Failure>>,
 }
 
 impl Lane {
@@ -203,7 +227,37 @@ impl Lane {
             stopped: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             busy: Arc::clone(busy),
+            failure: Mutex::new(None),
         })
+    }
+
+    /// Garde la cause d'échec `f` (la première seulement).
+    fn fail(&self, f: Failure) {
+        lock(&self.failure).get_or_insert(f);
+    }
+
+    /// Garde l'erreur de base `e` rendue par l'observateur du couloir et la rend.
+    fn keep(&self, e: StoreError) -> StoreError {
+        let kept = IndexError::Store(e);
+        let back = kept.reissue();
+        self.fail(Failure::Pass(kept));
+        match back {
+            IndexError::Store(e) => e,
+            // `reissue` garde la variante.
+            IndexError::Io(_) | IndexError::Cancelled => StoreError::WriterStopped,
+        }
+    }
+
+    /// Cause d'échec gardée (copie).
+    fn failure(&self) -> Option<TransportFailure> {
+        match lock(&self.failure).as_ref()? {
+            Failure::Unindexed => Some(TransportFailure::Unindexed),
+            Failure::Pass(e) => match e.reissue() {
+                IndexError::Io(e) => Some(TransportFailure::Io(e)),
+                IndexError::Store(e) => Some(TransportFailure::Store(e)),
+                IndexError::Cancelled => None,
+            },
+        }
     }
 
     /// Arrête le couloir ; vrai s'il était en cours (ni arrêté, ni en fin de passe).
@@ -326,7 +380,7 @@ impl PacketObserver for Gated {
         }
         let r = self.inner.publish(index, done);
         self.isolated = r.is_err();
-        r
+        r.map_err(|e| self.lane.keep(e))
     }
 
     fn finish(&mut self, index: &TsIndex, end: u64) -> Result<(), StoreError> {
@@ -338,7 +392,7 @@ impl PacketObserver for Gated {
             self.close(RunStatus::Cancelled);
             return Ok(());
         }
-        let r = self.inner.finish(index, end);
+        let r = self.inner.finish(index, end).map_err(|e| self.lane.keep(e));
         if r.is_err() {
             self.isolated = true;
             self.state = GateState::Failing;
@@ -690,6 +744,19 @@ impl TransportAnalysis {
         }
     }
 
+    /// Cause de l'échec (`RunStatus::Failed`) d'une analyse courante : lecture du fichier, base
+    /// (une erreur rendue par l'écrivain, à la publication ou à la fin de passe), ou indexation
+    /// finie sans index complet ; `None` si aucune n'a échoué (ou sans cause connue : observateur
+    /// lâché sans fin).
+    #[must_use]
+    pub fn failure(&self) -> Option<TransportFailure> {
+        lock(&self.ctl)
+            .current
+            .iter()
+            .flatten()
+            .find_map(|c| c.lane.failure())
+    }
+
     /// Analyse courante validée du genre `kind` (`None` : jamais lancée).
     ///
     /// # Errors
@@ -823,8 +890,9 @@ fn run_job(
     let _alive = BusyGuard(Arc::clone(&shared.busy));
     match wait_index(shared, job) {
         Ok((index, src)) => {
-            // L'erreur (annulation, lecture, base) est rendue aux observateurs par `abort`.
-            let _ = observe(
+            // L'erreur (annulation, lecture, base) est rendue aux observateurs par `abort` ; sa
+            // cause est gardée par les couloirs.
+            let r = observe(
                 src.as_ref(),
                 start,
                 &index,
@@ -833,8 +901,20 @@ fn run_job(
                 &job.cancel,
                 &mut |_| {},
             );
+            if let Err(e) = r
+                && !matches!(e, IndexError::Cancelled)
+            {
+                for lane in &job.lanes {
+                    lane.fail(Failure::Pass(e.reissue()));
+                }
+            }
         }
         Err(status) => {
+            if status == RunStatus::Failed {
+                for lane in &job.lanes {
+                    lane.fail(Failure::Unindexed);
+                }
+            }
             for o in &mut observers {
                 o.abort(status);
             }

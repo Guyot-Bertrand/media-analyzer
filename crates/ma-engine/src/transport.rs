@@ -7,15 +7,24 @@
 //!   avant (`JobStep::WaitingForIndex`). Elle lance l'analyse (`TransportAnalysis::analyze` avec
 //!   les réglages `[tr101290]` du moment, ou `SyntaxAnalysis::check`), publie ses `runs`, puis la
 //!   suit par tranches de [`TRACK_SLICE`] : progression (`bytes_done / bytes_total` de sa ligne
-//!   `runs`), état gardé dans la session et `Event::ReportCounts`. L'annulation est consultée
-//!   toutes les [`CANCEL_SLICE`] : `TransportAnalysis::cancel` ou `SyntaxAnalysis::cancel`
-//!   (analyse `Cancelled` lisible au retour, résultats partiels gardés). Une tâche de transport
-//!   attend d'abord que les fils de la passe qu'elle remplace soient arrêtés
-//!   (`TransportAnalysis::wait_idle`) : jamais deux groupes de fils `ma-tr` vivants.
-//! - **Fin** : quand les fils de l'analyse sont arrêtés et que sa ligne `runs` est finale en
-//!   base : `Complete` ⇒ `Done` ; `Cancelled` (fermeture, analyse remplacée) ⇒ `Cancelled` ;
-//!   `Failed` ⇒ `Failed` (contrôle de syntaxe : cause de `SyntaxAnalysis::failure`, voir
-//!   `convert::check_error` ; transport, sans cause rendue : `Io { Other }`).
+//!   `runs`), état gardé dans la session, compteurs du rapport gardés (`Engine::report_counts`)
+//!   et `Event::ReportCounts`. Les lectures du suivi passent par la voie « analyses » de la base
+//!   (`ReadLane::Analysis`) : jamais derrière une requête de l'écran différée sur la voie
+//!   « requêtes ». L'annulation est consultée toutes les [`CANCEL_SLICE`] (et avant chaque relevé
+//!   des compteurs) : `TransportAnalysis::cancel` ou `SyntaxAnalysis::cancel` (analyse `Cancelled`
+//!   lisible au retour, résultats partiels gardés), puis arrêt des fils attendu au plus
+//!   [`STOP_BUDGET`] : la passe libère son créneau une fois ses fils arrêtés (au-delà du budget,
+//!   sur une lecture bloquée, elle le libère quand même, fils en cours d'arrêt). Une tâche de
+//!   transport attend aussi, avant de lancer, que les fils de la passe qu'elle remplace soient
+//!   arrêtés (`TransportAnalysis::wait_idle`) : jamais deux groupes de fils `ma-tr` vivants.
+//! - **Fin** : quand les fils de l'analyse sont arrêtés, sa ligne `runs` est relue ; si elle n'est
+//!   pas finale, la tâche attend la validation de tout ce qui a été écrit (`Store::flush` : un
+//!   écrivain arrêté sur une erreur la fait finir `Failed`, par `convert::store_error`), relit, et
+//!   une ligne encore en cours est un invariant rompu (`Internal`) : le suivi ne tourne jamais
+//!   sans fin. Ligne finale : `Complete` ⇒ `Done` ; `Cancelled` (fermeture, analyse remplacée) ⇒
+//!   `Cancelled` ; `Failed` ⇒ `Failed` (cause de `SyntaxAnalysis::failure`, voir
+//!   `convert::check_error`, ou de `TransportAnalysis::failure`, voir `convert::transport_error` ;
+//!   `Internal` sans cause connue).
 //! - **Analyse reflétée** : la session garde, par genre, la dernière tâche lancée et le `RunId`
 //!   rendu par son lancement ([`Reflected`]). Les requêtes lisent la base **par ce `RunId`**
 //!   (jamais l'analyse courante de `ma-tr101290`) : `Store::run_info` n'est retenue que si sa
@@ -24,21 +33,21 @@
 //!   vides, jamais les résultats de l'analyse précédente.
 
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use ma_core::Indicator;
 use ma_open::{MediaFile, SyntaxAnalysis};
-use ma_store::{MessageFilter, RunInfo, RunStatus, Store};
+use ma_store::{MessageFilter, ReadLane, RunInfo, RunStatus, Store};
 use ma_tr101290::{TrConfig, TransportAnalysis};
 
 use crate::api::{
-    AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateView, Event, IoKind, JobId,
-    JobResult, JobState, JobStep, NotReadyReason, PcrInfoView, RunRef, RunState, SessionState,
-    TrDashboard, TrHistogram,
+    AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateView, Event, JobId, JobResult,
+    JobState, JobStep, NotReadyReason, PcrInfoView, ReportCountsView, RunRef, RunState,
+    SessionState, TrDashboard, TrHistogram,
 };
 use crate::convert;
 use crate::events::EventHub;
+use crate::hooks::TrackHook;
 use crate::sched::{JobCtx, Scheduler};
 use crate::session::{Data, Session};
 use crate::structure;
@@ -47,6 +56,9 @@ use crate::structure;
 pub const TRACK_SLICE: Duration = Duration::from_millis(250);
 /// Période de consultation de l'annulation pendant le suivi.
 pub const CANCEL_SLICE: Duration = Duration::from_millis(50);
+/// Attente au plus de l'arrêt des fils d'une analyse annulée, comptée dès l'annulation vue :
+/// avec [`CANCEL_SLICE`], la tâche finit `Cancelled` en moins de 500 ms (PERF.JOB.01).
+pub const STOP_BUDGET: Duration = Duration::from_millis(400);
 
 /// Genres d'analyse, dans l'ordre des tableaux de la session.
 pub(crate) const KINDS: [AnalysisKind; 3] = [
@@ -343,6 +355,8 @@ pub(crate) struct Tracker {
     pub hub: Arc<EventHub>,
     pub session: Arc<Session>,
     pub store: Arc<Store>,
+    /// Crochet de test `TestHooks::tracking_stopped`.
+    pub stopped_hook: Option<TrackHook>,
 }
 
 impl Tracker {
@@ -383,14 +397,24 @@ impl Tracker {
         }
     }
 
-    /// `Event::ReportCounts` des analyses courantes (une session fermée n'émet plus rien) ; un
-    /// échec de lecture n'arrête pas l'analyse.
+    /// Compteurs du rapport des analyses courantes, gardés dans la session et émis
+    /// (`Event::ReportCounts`) sous son verrou (une session fermée n'émet plus rien) ; un échec
+    /// de lecture n'arrête pas l'analyse.
     fn report_counts(&self) {
-        let Ok(c) = self.store.message_counts(&MessageFilter::default()) else {
+        let Ok(c) = self
+            .store
+            .message_counts_on(ReadLane::Analysis, &MessageFilter::default())
+        else {
             return;
         };
-        let d = self.session.lock();
+        let mut d = self.session.lock();
         if d.state != SessionState::Closed {
+            d.report = ReportCountsView {
+                errors: c.errors,
+                warnings: c.warnings,
+                infos: c.infos,
+                muted: c.muted,
+            };
             self.hub.emit(Event::ReportCounts {
                 session: self.session.id,
                 errors: c.errors,
@@ -413,60 +437,89 @@ impl Tracker {
                 }
                 let info = self
                     .store
-                    .run_info(kind)
+                    .run_info_on(ReadLane::Analysis, kind)
                     .map_err(|e| convert::store_error(&e))?;
                 Ok(info.filter(|i| i.run == rr.run))
             })
             .collect()
     }
 
-    /// Suit les analyses `runs` de la tâche jusqu'à leur fin : `idle` attend au plus
-    /// [`CANCEL_SLICE`] l'arrêt de leurs fils ; `cancel` les annule. Rend leurs états finaux.
+    /// Annulée : `cancel`, puis arrêt des fils attendu au plus [`STOP_BUDGET`] depuis `seen`.
+    fn stop(
+        &self,
+        ctx: &JobCtx,
+        runs: &[RunRef],
+        seen: Instant,
+        idle: &mut impl FnMut(Duration) -> bool,
+        cancel: impl FnOnce(),
+    ) -> ApiError {
+        cancel();
+        let deadline = seen + STOP_BUDGET;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if idle(left.min(CANCEL_SLICE)) || left.is_zero() {
+                break;
+            }
+        }
+        self.cancelled(ctx.id, runs);
+        ApiError::Cancelled
+    }
+
+    /// Suit les analyses `runs` de la tâche jusqu'à leur fin : `idle(t)` attend au plus `t`
+    /// l'arrêt de leurs fils ; `cancel` les annule. Rend leurs états finaux.
     fn follow(
         &self,
         ctx: &JobCtx,
         runs: &[RunRef],
-        mut idle: impl FnMut() -> bool,
+        mut idle: impl FnMut(Duration) -> bool,
         cancel: impl FnOnce(),
     ) -> Result<Vec<RunStatus>, ApiError> {
+        let ended = |infos: &[Option<RunInfo>]| {
+            infos
+                .iter()
+                .all(|i| i.as_ref().is_some_and(|i| i.status != RunStatus::Running))
+        };
         let mut last: Option<Instant> = None;
         loop {
             if ctx.cancel.is_cancelled() {
-                cancel();
-                self.cancelled(ctx.id, runs);
-                return Err(ApiError::Cancelled);
+                return Err(self.stop(ctx, runs, Instant::now(), &mut idle, cancel));
             }
-            let stopped = idle();
+            let stopped = idle(CANCEL_SLICE);
             let due = last.is_none_or(|t| t.elapsed() >= TRACK_SLICE);
             if !stopped && !due {
                 continue;
             }
-            let infos = self.infos(runs)?;
-            let done = stopped
-                && infos
-                    .iter()
-                    .all(|i| i.as_ref().is_some_and(|i| i.status != RunStatus::Running));
-            if due || done {
-                for (rr, info) in runs.iter().zip(&infos) {
-                    self.update(ctx.id, rr.kind, rr.run, info.as_ref());
-                }
-                let (bytes_done, bytes_total) = infos
-                    .first()
-                    .and_then(Option::as_ref)
-                    .map_or((0, 0), |i| (i.bytes_done, i.bytes_total));
-                ctx.progress(fraction(bytes_done, bytes_total), Some(JobStep::Reading));
-                self.report_counts();
-                last = Some(Instant::now());
+            if stopped && let Some(hook) = &self.stopped_hook {
+                hook();
             }
-            if done {
+            let mut infos = self.infos(runs)?;
+            if stopped && !ended(&infos) {
+                // Fils arrêtés, ligne finale pas encore validée : l'écrivain la valide, ou s'est
+                // arrêté sur une erreur (ligne restée `Running` à jamais).
+                self.store.flush().map_err(|e| convert::store_error(&e))?;
+                infos = self.infos(runs)?;
+                if !ended(&infos) {
+                    return Err(convert::internal());
+                }
+            }
+            for (rr, info) in runs.iter().zip(&infos) {
+                self.update(ctx.id, rr.kind, rr.run, info.as_ref());
+            }
+            let (bytes_done, bytes_total) = infos
+                .first()
+                .and_then(Option::as_ref)
+                .map_or((0, 0), |i| (i.bytes_done, i.bytes_total));
+            ctx.progress(fraction(bytes_done, bytes_total), Some(JobStep::Reading));
+            // Annulée pendant les lectures : pas de relevé des compteurs (lecture de plus).
+            if !ctx.cancel.is_cancelled() {
+                self.report_counts();
+            }
+            last = Some(Instant::now());
+            if stopped {
                 return Ok(infos
                     .into_iter()
                     .map(|i| i.map_or(RunStatus::Failed, |i| i.status))
                     .collect());
-            }
-            if stopped {
-                // Fils arrêtés, ligne finale pas encore validée par l'écrivain.
-                thread::sleep(CANCEL_SLICE);
             }
         }
     }
@@ -489,11 +542,7 @@ fn fraction(done: u64, total: u64) -> f32 {
 fn run_refs(runs: &[(ma_store::RunKind, u32)]) -> Vec<RunRef> {
     runs.iter()
         .map(|&(kind, run)| RunRef {
-            kind: match kind {
-                ma_store::RunKind::Tr => AnalysisKind::Tr,
-                ma_store::RunKind::Bitrate => AnalysisKind::Bitrate,
-                ma_store::RunKind::Syntax => AnalysisKind::Syntax,
-            },
+            kind: convert::analysis_kind(kind),
             run,
         })
         .collect()
@@ -526,12 +575,11 @@ pub(crate) fn transport_work(
             tracker.started(ctx.id, rr.kind, rr.run);
         }
         ctx.set_runs(runs.clone());
-        let statuses = tracker.follow(ctx, &runs, || ta.wait_idle(CANCEL_SLICE), || ta.cancel())?;
+        let statuses = tracker.follow(ctx, &runs, |t| ta.wait_idle(t), || ta.cancel())?;
         if statuses.contains(&RunStatus::Failed) {
-            // `ma-tr101290` ne rend pas la cause d'une passe en échec (lecture du fichier).
-            return Err(ApiError::Io {
-                kind: IoKind::Other,
-            });
+            return Err(ta
+                .failure()
+                .map_or_else(convert::internal, |e| convert::transport_error(&e)));
         }
         if statuses.contains(&RunStatus::Cancelled) {
             return Err(ApiError::Cancelled);
@@ -556,20 +604,12 @@ pub(crate) fn syntax_work(
         }];
         tracker.started(ctx.id, AnalysisKind::Syntax, run);
         ctx.set_runs(runs.clone());
-        let statuses = tracker.follow(
-            ctx,
-            &runs,
-            || sa.wait(CANCEL_SLICE).is_some(),
-            || sa.cancel(),
-        )?;
+        let statuses = tracker.follow(ctx, &runs, |t| sa.wait(t).is_some(), || sa.cancel())?;
         match statuses.first() {
             Some(RunStatus::Complete) => Ok(JobResult::Unit),
-            Some(RunStatus::Failed) => Err(sa.failure().map_or_else(
-                || ApiError::Io {
-                    kind: IoKind::Other,
-                },
-                |e| convert::check_error(&e),
-            )),
+            Some(RunStatus::Failed) => Err(sa
+                .failure()
+                .map_or_else(convert::internal, |e| convert::check_error(&e))),
             _ => Err(ApiError::Cancelled),
         }
     }
