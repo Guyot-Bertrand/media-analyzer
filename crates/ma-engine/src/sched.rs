@@ -16,7 +16,9 @@
 //!   l'ancienne passe, même ouverte par une autre session.
 //! - **Annulation** : une tâche en attente finit `Cancelled` sans être exécutée ; une tâche en
 //!   cours voit son jeton levé et finit quand son travail rend. `cancel` ne fait qu'en prendre
-//!   note : il rend la main tout de suite.
+//!   note : il rend la main tout de suite. Une tâche dont le jeton est levé finit `Cancelled`
+//!   même si son travail rend une autre erreur (base supprimée, index annulé sous elle par la
+//!   fermeture de la session) : une annulation n'est jamais vue comme un échec.
 //! - **Navigation** (D5) : en décodage logiciel et pendant une navigation, un fil de fond qui
 //!   vient de prendre une tâche attend à la barrière ([`NavGate::yield_point`], au plus
 //!   `MAX_YIELD`, hors du verrou) avant de lancer son travail ; une tâche annulée pendant cette
@@ -331,6 +333,7 @@ impl Inner {
         if let Some(work) = job.work.take() {
             trash.push(Box::new(work));
         }
+        let cancelled = job.cancel.is_cancelled();
         let info = &mut job.info;
         info.step = None;
         match outcome {
@@ -339,6 +342,9 @@ impl Inner {
                 info.progress = info.progress.map(|_| 1.0);
                 job.result = Some(value);
             }
+            // Une tâche annulée qui échoue ensuite (base supprimée, index annulé sous elle par la
+            // fermeture) finit `Cancelled`, jamais `Failed`.
+            Err(_) if cancelled => info.state = JobState::Cancelled,
             Err(ApiError::Cancelled) => info.state = JobState::Cancelled,
             Err(e) => {
                 info.state = JobState::Failed;
@@ -810,6 +816,43 @@ impl Scheduler {
         self.inner.done.notify_all();
     }
 
+    /// Session d'une tâche listée ; `None` si la tâche est inconnue (ou pas encore différée).
+    pub fn job_session(&self, job: JobId) -> Option<SessionId> {
+        self.inner
+            .lock()
+            .jobs
+            .get(&job)
+            .filter(|j| j.listed())
+            .map(|j| j.info.session)
+    }
+
+    /// Attend au plus `timeout` que les tâches non finies de la session, oubliées comprises, aient
+    /// rendu ; rend `true` si c'est le cas. Les requêtes ne sont pas attendues : elles lisent sur
+    /// la voie « requêtes » de la base, que `Store::discard` interrompt.
+    pub fn wait_session(&self, session: SessionId, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut st = self.inner.lock();
+        loop {
+            let running = st.active.iter().any(|id| {
+                let j = &st.jobs[id];
+                j.info.session == session && j.info.kind != JobKind::Query
+            });
+            if !running {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            st = self
+                .inner
+                .done
+                .wait_timeout(st, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
     /// Tâches de la session par identifiant ; les finies rendues ici comptent comme lues.
     pub fn jobs(&self, session: SessionId) -> Vec<JobInfo> {
         let mut st = self.inner.lock();
@@ -1085,6 +1128,86 @@ mod tests {
         assert_eq!(got[&c].state, JobState::Done);
         assert_eq!(got[&d].state, JobState::Done);
         assert_eq!(sched.take_result::<u8>(c), Ok(1));
+    }
+
+    #[test]
+    fn cancelled_job_that_then_fails_finishes_cancelled() {
+        let (sched, rx) = setup();
+        let discarded = || ApiError::Io {
+            kind: crate::api::IoKind::Discarded,
+        };
+        let id = sched.submit(bg(), move |ctx| {
+            while !ctx.cancel.is_cancelled() {
+                sleep(Duration::from_millis(2));
+            }
+            // La base a été supprimée sous la tâche : elle rend l'erreur de la lecture.
+            Err::<(), _>(discarded())
+        });
+        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
+            == Some(JobState::Running)));
+        sched.cancel(id).expect("annulation");
+        let got = finals(&rx, &[id], Duration::from_secs(2));
+        assert_eq!(got[&id].state, JobState::Cancelled);
+        assert_eq!(got[&id].error, None);
+        // Sans annulation, la même erreur est un échec.
+        let failed = sched.submit(bg(), move |_| Err::<(), _>(discarded()));
+        let got = finals(&rx, &[failed], Duration::from_secs(2));
+        assert_eq!(got[&failed].state, JobState::Failed);
+    }
+
+    #[test]
+    fn job_session_names_listed_jobs_only() {
+        let (sched, _rx) = setup();
+        let other = SessionId(2);
+        let id = sched.submit(spec(other, Priority::Background), |_| Ok(()));
+        assert_eq!(sched.job_session(id), Some(other));
+        assert_eq!(sched.job_session(JobId(u64::MAX)), None);
+        // Une requête pas encore différée n'est pas listée.
+        let release = Arc::new(AtomicBool::new(false));
+        let r = Arc::clone(&release);
+        let q = sched.enqueue_query(S, "t", move |ctx| hold(ctx, &r));
+        assert_eq!(sched.job_session(q), None);
+        release.store(true, Ordering::Release);
+        sched.close_session(other);
+        assert_eq!(sched.job_session(id), None);
+    }
+
+    #[test]
+    fn wait_session_waits_for_background_jobs_not_queries() {
+        let (sched, _rx) = setup();
+        // Une requête qui ignore son jeton : jamais attendue.
+        let query = Arc::new(AtomicBool::new(false));
+        let q = Arc::clone(&query);
+        let _ = sched.enqueue_query(S, "t", move |_| {
+            while !q.load(Ordering::Acquire) {
+                sleep(Duration::from_millis(2));
+            }
+            Ok(())
+        });
+        // Une tâche de fond qui ignore son jeton jusqu'à `release`.
+        let release = Arc::new(AtomicBool::new(false));
+        let r = Arc::clone(&release);
+        let id = sched.submit(bg(), move |_| {
+            while !r.load(Ordering::Acquire) {
+                sleep(Duration::from_millis(2));
+            }
+            Ok(())
+        });
+        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
+            == Some(JobState::Running)));
+        sched.close_session(S);
+        assert!(!sched.wait_session(S, Duration::from_millis(50)));
+        assert!(sched.wait_session(SessionId(9), Duration::ZERO));
+        let releaser = {
+            let release = Arc::clone(&release);
+            std::thread::spawn(move || {
+                sleep(Duration::from_millis(30));
+                release.store(true, Ordering::Release);
+            })
+        };
+        assert!(sched.wait_session(S, Duration::from_secs(5)));
+        releaser.join().unwrap();
+        query.store(true, Ordering::Release);
     }
 
     #[test]

@@ -1,0 +1,771 @@
+//! Façade du moteur (spec §3.1) : `Engine` tient l'espace de travail, les réglages, le canal
+//! d'événements, l'ordonnanceur et **une session au plus**, celle du fichier courant.
+//!
+//! - **Ouverture** (`Engine::open`) : la session précédente est fermée, une nouvelle est créée
+//!   (`Opening`, identifiant jamais réutilisé) et rendue aussitôt ; un fil `ma-session` la suit :
+//!   - extension connue ([`KNOWN_EXTENSIONS`]), associée dans `formats.extensions`, ou format
+//!     donné : `Opener::start_as` sur un fil `ma-open`, attendu par tranches de
+//!     [`OPEN_SLICE`] ; puis `Ready` (tâche `Index` créée) ou `Failed` (erreur typée) ;
+//!   - sinon : tête lue et détectée sur ce fil, puis `NeedsFormat` avec le format reconnu, sans
+//!     rien ouvrir. `open(chemin, Some(format))` sur une extension inconnue mémorise l'association
+//!     une fois le fichier ouvert.
+//!
+//!   Aucune méthode de `Engine` n'attend ce fil ; une session fermée pendant l'ouverture
+//!   l'abandonne (le fil `ma-open` n'est jamais attendu).
+//! - **Fermeture** (`Engine::close`, et toute ouverture) : `Closed` émis, tâches de la session
+//!   annulées (`Scheduler::close_session`), puis le média est confié au fil `ma-reaper`, qui
+//!   attend au plus [`RETIRE_WAIT`] l'arrêt des tâches de fond de la session avant de le fermer
+//!   (`MediaFile::close`, qui supprime la base) : aucune tâche ne voit son index annulé ou sa base
+//!   supprimée comme un échec (une tâche annulée finit d'ailleurs toujours `Cancelled`,
+//!   `sched.rs`). Les requêtes en cours ne sont pas attendues : la suppression de la base les
+//!   interrompt. Les échecs de suppression remontent en `lifecycle-remove-failed`.
+//! - **Réponses** : toute méthode qui prend une session vérifie qu'elle est la session courante
+//!   et ouverte, avant **et après** son travail : une réponse obtenue pendant un changement de
+//!   fichier est remplacée par `SessionClosed`, jamais rendue pour un autre fichier.
+//!
+//! Verrous, dans cet ordre : moteur (session courante), session, ordonnanceur, canal ; le journal
+//! du cycle de vie ne prend que le canal.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use ma_decode::DecoderFactory;
+use ma_open::{
+    BackgroundReader, Input, Launch, Location, MediaFile, OpenOptions, OpenStatus, Opener,
+    Registry, Resolver,
+};
+use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspace};
+use ma_tr101290::AnalysisOptions;
+
+use crate::api::{
+    Answer, ApiError, Event, FormatChoice, JobId, JobInfo, JobKind, JobResult, JobStep, MsgRef,
+    NotReadyReason, Priority, Reply, SessionId, SessionInfo, SessionState, Settings,
+};
+use crate::convert;
+use crate::events::{EventHub, EventReceiver};
+use crate::gate::NavGate;
+use crate::hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
+use crate::lifecycle::{self, Journal};
+use crate::messages;
+use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
+use crate::session::{self, Session};
+use crate::settings::{SettingsStore, config_dir_from};
+
+/// Extensions ouvertes sans demander le format (détection par le contenu).
+pub const KNOWN_EXTENSIONS: &[&str] = &[
+    "ts", "m2ts", "mts", "tts", "trp", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "mpv",
+    "es", "bin",
+];
+/// Tranche d'attente de l'ouverture par le fil `ma-session` (la fermeture est vue entre deux).
+pub const OPEN_SLICE: Duration = Duration::from_millis(100);
+/// Attente au plus, par `ma-reaper`, de l'arrêt des tâches d'une session fermée avant la
+/// suppression de sa base (délai d'annulation de PERF.JOB.01).
+pub const RETIRE_WAIT: Duration = Duration::from_millis(500);
+/// Période de relevé de l'avancement de l'indexation (et de l'annulation de sa tâche).
+const INDEX_POLL: Duration = Duration::from_millis(50);
+/// Attente au plus de la fin du fil `ma-reaper` à l'arrêt du moteur.
+const REAPER_STOP: Duration = Duration::from_millis(500);
+
+/// Options de démarrage du moteur.
+pub struct EngineOptions {
+    /// `None` : `config_dir_from` de l'environnement (`XDG_CONFIG_HOME`, `HOME`).
+    pub config_dir: Option<PathBuf>,
+    /// `None` : espace partagé (`shared_workspace`).
+    pub workspace: Option<Arc<Workspace>>,
+    /// Fabrique de décodeurs (le moteur ne dépend pas de `ma-ffmpeg`).
+    pub decoders: Arc<dyn DecoderFactory>,
+    pub resolver: Arc<dyn Resolver>,
+    /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
+    #[doc(hidden)]
+    pub test: TestHooks,
+}
+
+/// Échec du démarrage.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartError {
+    /// Espace de travail indisponible (`ApiError::Workspace`, avec son message).
+    Workspace(ApiError),
+    /// Ni `XDG_CONFIG_HOME` ni `HOME` : aucun dossier pour les réglages.
+    ConfigDirMissing,
+    /// Fil du moteur impossible à créer (`ApiError::Internal`).
+    Internal(ApiError),
+}
+
+fn internal() -> ApiError {
+    ApiError::Internal {
+        message: MsgRef::plain(messages::API_INTERNAL),
+    }
+}
+
+/// Travail à faire hors du fil appelant, sur `ma-reaper`.
+type Chore = Box<dyn FnOnce() + Send>;
+
+/// Fil `ma-reaper` : ferme et lâche les objets des sessions fermées, dans l'ordre.
+struct Reaper {
+    tx: Mutex<Option<mpsc::Sender<Chore>>>,
+    /// Déconnecté à la sortie du fil.
+    exited: Mutex<Option<mpsc::Receiver<()>>>,
+    thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl Reaper {
+    fn start() -> std::io::Result<Reaper> {
+        let (tx, rx) = mpsc::channel::<Chore>();
+        let (alive, exited) = mpsc::channel::<()>();
+        let handle = thread::Builder::new()
+            .name("ma-reaper".into())
+            .spawn(move || {
+                let _alive = alive;
+                for chore in rx {
+                    // Un objet qui panique en se fermant n'arrête pas le fil.
+                    let _ = catch_unwind(AssertUnwindSafe(chore));
+                }
+            })?;
+        Ok(Reaper {
+            tx: Mutex::new(Some(tx)),
+            exited: Mutex::new(Some(exited)),
+            thread: Mutex::new(Some(handle)),
+        })
+    }
+
+    /// Confie `chore` au fil ; fil arrêté (arrêt du moteur) : fait sur place.
+    fn give(&self, chore: Chore) {
+        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
+        let refused = match tx.as_ref() {
+            Some(tx) => tx.send(chore).err().map(|e| e.0),
+            None => Some(chore),
+        };
+        drop(tx);
+        if let Some(chore) = refused {
+            chore();
+        }
+    }
+
+    /// Laisse le fil finir ce qu'il a reçu, en l'attendant au plus `timeout` (sinon détaché).
+    fn stop(&self, timeout: Duration) {
+        drop(
+            self.tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+        let exited = self
+            .exited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let done = exited.is_none_or(|rx| {
+            matches!(
+                rx.recv_timeout(timeout),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            )
+        });
+        let handle = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(h) = handle
+            && done
+        {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Ce que partagent la façade, les fils `ma-session` et `ma-reaper`.
+struct Core {
+    sched: Scheduler,
+    hub: Arc<EventHub>,
+    journal: Journal,
+    settings: SettingsStore,
+    gate: Arc<NavGate>,
+    workspace: Arc<Workspace>,
+    resolver: Arc<dyn Resolver>,
+    #[expect(dead_code, reason = "branchée par le service d'images (Tâche 14)")]
+    decoders: Arc<dyn DecoderFactory>,
+    registry: Option<RegistryFactory>,
+    store_options: Option<StoreOptionsHook>,
+    reaper: Reaper,
+}
+
+/// Suite d'une ouverture, décidée sur le fil appelant.
+enum Plan {
+    /// Ouvrir (format imposé, sinon détecté) ; mémoriser l'association si `remember`.
+    Open {
+        forced: Option<FormatChoice>,
+        remember: Option<String>,
+    },
+    /// Extension inconnue : détecter et demander le format.
+    Ask,
+}
+
+impl Core {
+    fn plan(&self, path: &Path, format: Option<FormatChoice>) -> Plan {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let known = KNOWN_EXTENSIONS.contains(&ext.as_str());
+        let associated = self.settings.get().formats.extensions.get(&ext).copied();
+        match (format, associated) {
+            (Some(f), _) => Plan::Open {
+                forced: Some(f),
+                remember: (!ext.is_empty() && !known && associated != Some(f)).then_some(ext),
+            },
+            (None, Some(f)) => Plan::Open {
+                forced: Some(f),
+                remember: None,
+            },
+            (None, None) if known => Plan::Open {
+                forced: None,
+                remember: None,
+            },
+            (None, None) => Plan::Ask,
+        }
+    }
+
+    /// Registre d'une ouverture : analyses toutes à la demande (jamais greffées sur
+    /// l'indexation), réglages TR courants, passes de fond derrière la barrière de navigation.
+    fn registry(&self) -> Registry {
+        let gate = Arc::clone(&self.gate);
+        let wrap: BackgroundReader = Arc::new(move |r| gate.wrap(r));
+        let o = OpenOptions {
+            analysis: AnalysisOptions {
+                config: self.settings.get().tr101290.to_config(),
+                tr: Launch::OnDemand,
+                bitrate: Launch::OnDemand,
+            },
+            syntax: Launch::OnDemand,
+            background_reader: Some(wrap),
+        };
+        match &self.registry {
+            Some(make) => make(o),
+            None => Registry::mvp_opts(o),
+        }
+    }
+
+    /// Options de la base d'une session : sourdine des réglages (0 : aucune), puis le crochet.
+    fn store_options(&self) -> StoreOptions {
+        let mute = self.settings.get().report.mute_after;
+        let mut o = StoreOptions {
+            mute_after: (mute != 0).then_some(mute),
+            renderer: None,
+            ..StoreOptions::default()
+        };
+        if let Some(hook) = &self.store_options {
+            hook(&mut o);
+        }
+        o
+    }
+
+    /// Fil `ma-session` : suit l'ouverture de `session` jusqu'à `NeedsFormat`, `Ready` ou
+    /// `Failed`, ou jusqu'à sa fermeture.
+    fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
+        let registry = Arc::new(self.registry());
+        match plan {
+            Plan::Ask => self.ask(session, &registry),
+            Plan::Open { forced, remember } => {
+                let opener = Opener::new(
+                    registry,
+                    Arc::clone(&self.workspace),
+                    Arc::clone(&self.resolver),
+                    self.store_options(),
+                );
+                let task = opener.start_as(
+                    Location::File(session.path.clone()),
+                    forced.map(convert::forced),
+                );
+                loop {
+                    if session.is_closed() {
+                        // La tâche lâchée abandonne l'ouverture sans attendre son fil.
+                        return;
+                    }
+                    if task.wait(OPEN_SLICE) != OpenStatus::Opening {
+                        break;
+                    }
+                }
+                match task.take_ready() {
+                    Some(Ok(media)) => {
+                        let remember = remember.zip(forced);
+                        self.ready(session, media, remember);
+                    }
+                    Some(Err(e)) => self.fail(session, convert::open_error(&e)),
+                    None => self.fail(session, internal()),
+                }
+            }
+        }
+    }
+
+    fn fail(&self, session: &Session, error: ApiError) {
+        let mut d = session.lock();
+        session.set_state(&mut d, &self.hub, SessionState::Failed, Some(error));
+    }
+
+    /// Extension inconnue : tête lue et détectée, rien n'est ouvert.
+    fn ask(&self, session: &Session, registry: &Registry) {
+        let input = Input::open(
+            Location::File(session.path.clone()),
+            Arc::clone(&self.resolver),
+        );
+        let mut d = session.lock();
+        if d.state == SessionState::Closed {
+            return;
+        }
+        match input {
+            Ok(input) => {
+                d.suggested = registry
+                    .detect(&input.head)
+                    .and_then(|(_, kind)| convert::suggested(kind));
+                session.set_state(&mut d, &self.hub, SessionState::NeedsFormat, None);
+            }
+            Err(e) => {
+                session.set_state(
+                    &mut d,
+                    &self.hub,
+                    SessionState::Failed,
+                    Some(convert::open_error(&e)),
+                );
+            }
+        }
+    }
+
+    /// Fichier ouvert : association mémorisée, session `Ready`, tâche `Index` créée. Une session
+    /// fermée entre-temps ferme le média.
+    fn ready(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        media: Arc<dyn MediaFile>,
+        remember: Option<(String, FormatChoice)>,
+    ) {
+        // Déjà publiée (l'ouverture l'a attendue) : ne bloque pas.
+        let video = media.wait_first_frame().ok();
+        if let Some((ext, format)) = remember {
+            self.remember(ext, format);
+        }
+        let mut d = session.lock();
+        if d.state == SessionState::Closed {
+            drop(d);
+            self.close_media(media.as_ref());
+            return;
+        }
+        d.media = Some(Arc::clone(&media));
+        d.video = video;
+        session.set_state(&mut d, &self.hub, SessionState::Ready, None);
+        let spec = JobSpec {
+            session: session.id,
+            kind: JobKind::Index,
+            priority: Priority::Background,
+            // L'indexation a déjà son fil (lancée par l'ouverture) : la tâche la suit et
+            // l'annule, elle n'occupe pas le créneau des passes de fond.
+            file_pass: false,
+            replaces: None,
+        };
+        let work = index_work(Arc::clone(&self.hub), Arc::clone(session), media);
+        d.index_job = Some(self.sched.submit(spec, work));
+    }
+
+    /// Mémorise `ext → format` ; les messages de l'écriture vont au journal.
+    fn remember(&self, ext: String, format: FormatChoice) {
+        let mut s = self.settings.get();
+        s.formats.extensions.insert(ext, format);
+        let messages = match self.settings.set(s) {
+            Ok((_, m)) | Err((_, m)) => m,
+        };
+        self.journal.push_all(messages);
+    }
+
+    /// Ferme le média (sans rien attendre) et signale les fichiers que la suppression a laissés.
+    fn close_media(&self, media: &dyn MediaFile) {
+        media.close();
+        let failures = media.store().remove_failures();
+        if failures > 0 {
+            self.journal.push(lifecycle::remove_failed(failures));
+        }
+    }
+
+    /// Fermeture d'une session déjà passée à `Closed` : tâches annulées et oubliées, média confié
+    /// à `ma-reaper` (fermé une fois les tâches de fond arrêtées, au plus [`RETIRE_WAIT`]).
+    fn retire(self: &Arc<Self>, id: SessionId, media: Option<Arc<dyn MediaFile>>) {
+        self.sched.close_session(id);
+        if let Some(media) = media {
+            let core = Arc::clone(self);
+            self.reaper.give(Box::new(move || {
+                core.sched.wait_session(id, RETIRE_WAIT);
+                core.close_media(media.as_ref());
+            }));
+        }
+    }
+}
+
+/// Travail de la tâche `Index` : relève l'avancement (progression `bytes_done / bytes_total`,
+/// `Event::IndexProgress`) jusqu'à la fin de l'indexation ; annulée, elle l'arrête
+/// (`MediaFile::cancel_index`) sans fermer le fichier.
+fn index_work(
+    hub: Arc<EventHub>,
+    session: Arc<Session>,
+    media: Arc<dyn MediaFile>,
+) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
+    move |ctx| {
+        let mut last = None;
+        loop {
+            let p = media.progress();
+            if last != Some(p) {
+                let d = session.lock();
+                // Une session fermée ne rend plus son avancement.
+                if d.state != SessionState::Closed {
+                    hub.emit(Event::IndexProgress {
+                        session: session.id,
+                        bytes_done: p.bytes_done,
+                        bytes_total: p.bytes_total,
+                        complete: p.complete,
+                    });
+                }
+                drop(d);
+                last = Some(p);
+            }
+            if p.complete {
+                return Ok(JobResult::Unit);
+            }
+            ctx.progress(
+                fraction(p.bytes_done, p.bytes_total),
+                Some(JobStep::Reading),
+            );
+            if ctx.cancel.is_cancelled() {
+                media.cancel_index();
+                session.lock().index_cancelled = true;
+                return Err(ApiError::Cancelled);
+            }
+            thread::sleep(INDEX_POLL);
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "fraction d'avancement, de 0 à 1"
+)]
+fn fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (done as f64 / total as f64) as f32
+    }
+}
+
+/// Session courante (la dernière ouverte, même fermée ou en échec) et compteur des identifiants.
+#[derive(Default)]
+struct Current {
+    session: Option<Arc<Session>>,
+    last_id: u64,
+}
+
+/// Moteur applicatif (voir la documentation du module) ; `Send + Sync`.
+pub struct Engine {
+    core: Arc<Core>,
+    current: Mutex<Current>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("session", &self.session())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    /// Démarre le moteur : réglages lus, espace de travail ouvert, fils lancés ; les messages du
+    /// démarrage (nettoyage, repli, réglages) sont déjà dans `lifecycle()` et dans le canal rendu.
+    ///
+    /// # Errors
+    /// `ConfigDirMissing`, `Workspace` (espace partagé indisponible), `Internal` (fil).
+    pub fn start(opts: EngineOptions) -> Result<(Engine, EventReceiver), StartError> {
+        let EngineOptions {
+            config_dir,
+            workspace,
+            decoders,
+            resolver,
+            test,
+        } = opts;
+        let dir = config_dir
+            .or_else(|| {
+                config_dir_from(
+                    std::env::var_os("XDG_CONFIG_HOME"),
+                    std::env::var_os("HOME"),
+                )
+            })
+            .ok_or(StartError::ConfigDirMissing)?;
+        let (workspace, report): (Arc<Workspace>, Option<CleanupReport>) = match workspace {
+            Some(ws) => (ws, test.cleanup),
+            None => shared_workspace()
+                .map_err(|e| StartError::Workspace(convert::workspace_error(&e)))?,
+        };
+        let (hub, rx) = EventHub::new();
+        let hub = Arc::new(hub);
+        let gate = Arc::new(NavGate::default());
+        let thread_error = |_| StartError::Internal(internal());
+        let sched = Scheduler::new(Arc::clone(&hub), Arc::clone(&gate)).map_err(thread_error)?;
+        let reaper = Reaper::start().map_err(thread_error)?;
+        let journal = Journal::new(Arc::clone(&hub));
+        let (settings, settings_messages) = SettingsStore::load(&dir);
+        journal.push_all(lifecycle::startup(&workspace, report.as_ref()));
+        journal.push_all(settings_messages);
+        let core = Arc::new(Core {
+            sched,
+            hub,
+            journal,
+            settings,
+            gate,
+            workspace,
+            resolver,
+            decoders,
+            registry: test.registry,
+            store_options: test.store_options,
+            reaper,
+        });
+        let engine = Engine {
+            core,
+            current: Mutex::new(Current::default()),
+        };
+        Ok((engine, rx))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Current> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ferme la session courante si elle ne l'est pas déjà.
+    fn close_current(&self, cur: &Current) {
+        if let Some(s) = &cur.session
+            && let Some(retired) = s.close(&self.core.hub)
+        {
+            self.core.retire(s.id, retired.media);
+        }
+    }
+
+    /// La session courante si c'est `session` et qu'elle est ouverte.
+    fn open_session(&self, session: SessionId) -> Result<Arc<Session>, ApiError> {
+        let cur = self.lock();
+        match &cur.session {
+            None => Err(ApiError::NoSession),
+            Some(s) if s.id == session && !s.is_closed() => Ok(Arc::clone(s)),
+            Some(_) => Err(ApiError::SessionClosed { session }),
+        }
+    }
+
+    /// Ferme le fichier courant, puis lance l'ouverture ; rend l'identifiant de la nouvelle
+    /// session sans attendre (voir la documentation du module).
+    pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId {
+        let mut cur = self.lock();
+        self.close_current(&cur);
+        cur.last_id += 1;
+        let id = SessionId(cur.last_id);
+        let session = Arc::new(Session::new(id, path));
+        self.core.hub.emit(Event::Session {
+            session: Some(id),
+            state: SessionState::Opening,
+            error: None,
+        });
+        cur.session = Some(Arc::clone(&session));
+        drop(cur);
+        let plan = self.core.plan(path, format);
+        let core = Arc::clone(&self.core);
+        let follower = Arc::clone(&session);
+        let spawned = thread::Builder::new()
+            .name("ma-session".into())
+            .spawn(move || core.follow(&follower, plan));
+        if spawned.is_err() {
+            self.core.fail(&session, internal());
+        }
+        id
+    }
+
+    /// Ferme la session : `Closed` émis, tâches annulées, base supprimée hors du fil appelant.
+    ///
+    /// # Errors
+    /// `SessionClosed` si `session` n'est pas la session courante ouverte ; `NoSession`.
+    pub fn close(&self, session: SessionId) -> Result<(), ApiError> {
+        let cur = self.lock();
+        match &cur.session {
+            None => Err(ApiError::NoSession),
+            Some(s) if s.id == session && !s.is_closed() => {
+                self.close_current(&cur);
+                Ok(())
+            }
+            Some(_) => Err(ApiError::SessionClosed { session }),
+        }
+    }
+
+    /// Session courante, ou la dernière (fermée, ou en échec avec son erreur) jusqu'à
+    /// l'ouverture suivante ; `Idle` avant la première.
+    #[must_use]
+    pub fn session(&self) -> SessionInfo {
+        self.lock()
+            .session
+            .as_ref()
+            .map_or_else(session::idle, |s| s.info())
+    }
+
+    /// Messages du cycle de vie, les [`lifecycle::LIFECYCLE_CAP`] derniers.
+    #[must_use]
+    pub fn lifecycle(&self) -> Vec<crate::api::LifecycleMessage> {
+        self.core.journal.messages()
+    }
+
+    /// Vérifie, après un travail, que `session` est encore la session courante ouverte.
+    fn still_open(&self, session: SessionId) -> Result<(), ApiError> {
+        self.open_session(session).map(|_| ())
+    }
+
+    /// Tâches de la session.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`.
+    pub fn jobs(&self, session: SessionId) -> Result<Answer<Vec<JobInfo>>, ApiError> {
+        self.open_session(session)?;
+        let value = self.core.sched.jobs(session);
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Annule la tâche `job` de la session ; rend la main sans attendre son arrêt.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `UnknownJob` (tâche inconnue ou d'une autre session).
+    pub fn cancel_job(&self, session: SessionId, job: JobId) -> Result<(), ApiError> {
+        self.open_session(session)?;
+        if self.core.sched.job_session(job) != Some(session) {
+            return Err(ApiError::UnknownJob { job });
+        }
+        self.core.sched.cancel(job)
+    }
+
+    /// Résultat d'une tâche finie ou d'une requête différée (`Reply::Deferred`) ;
+    /// `NotReady { reason: JobRunning }` tant qu'elle tourne. Pris une seule fois.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `UnknownJob`, `NotReady`, ou l'erreur de la tâche.
+    pub fn job_result(
+        &self,
+        session: SessionId,
+        job: JobId,
+    ) -> Result<Answer<JobResult>, ApiError> {
+        self.open_session(session)?;
+        if self.core.sched.job_session(job) != Some(session) {
+            return Err(ApiError::UnknownJob { job });
+        }
+        let value = self.core.sched.take_result::<JobResult>(job)?;
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.core.settings.get()
+    }
+
+    /// Valide, ramène aux bornes, écrit ; rend la valeur gardée. Les messages (`settings-clamped`,
+    /// `settings-write-failed`) passent par `lifecycle()` et `Event::Lifecycle`.
+    ///
+    /// # Errors
+    /// `Io` si le fichier ne peut pas être écrit : la valeur reste appliquée en mémoire.
+    pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
+        match self.core.settings.set(s) {
+            Ok((s, messages)) => {
+                self.core.journal.push_all(messages);
+                Ok(s)
+            }
+            Err((e, messages)) => {
+                self.core.journal.push_all(messages);
+                Err(e)
+            }
+        }
+    }
+
+    /// Crochet de test : média de la session (lancer une analyse, écrire des messages, ralentir
+    /// une requête).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_media(&self, session: SessionId) -> Option<Arc<dyn MediaFile>> {
+        self.open_session(session).ok()?.media()
+    }
+
+    /// Crochet de test : requête du chemin normal (`Scheduler::query`, créneau `"test"`) qui dort
+    /// `ms` sur la voie `Query` de la base de la session.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }` (pas encore de base), erreurs de la
+    /// base.
+    #[doc(hidden)]
+    pub fn test_query(&self, session: SessionId, ms: u32) -> Result<Reply<u32>, ApiError> {
+        let s = self.open_session(session)?;
+        let store = s
+            .media()
+            .map(|m| Arc::clone(m.store()))
+            .ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+        drop(s);
+        let reply = self.core.sched.query(session, "test", move |_ctx| {
+            store
+                .sleep_on(ReadLane::Query, ms)
+                .map_err(|e| convert::store_error(&e))?;
+            Ok(ms)
+        });
+        self.still_open(session)?;
+        reply
+    }
+}
+
+impl Drop for Engine {
+    /// Ferme la session courante, arrête l'ordonnanceur (au plus `SHUTDOWN_TIMEOUT`) puis le fil
+    /// `ma-reaper` (au plus `REAPER_STOP`) ; un fil qui ne s'arrête pas à temps reste détaché.
+    fn drop(&mut self) {
+        let cur = self.lock();
+        self.close_current(&cur);
+        drop(cur);
+        let _ = self.core.sched.shutdown(SHUTDOWN_TIMEOUT);
+        self.core.reaper.stop(REAPER_STOP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_is_send_and_sync() {
+        fn check<T: Send + Sync>() {}
+        check::<Engine>();
+    }
+
+    #[test]
+    fn reaper_runs_chores_in_order_and_inline_once_stopped() {
+        let reaper = Reaper::start().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for i in 0..3 {
+            let seen = Arc::clone(&seen);
+            reaper.give(Box::new(move || seen.lock().unwrap().push(i)));
+        }
+        // Une tâche qui panique n'arrête pas le fil.
+        reaper.give(Box::new(|| panic!("fermeture qui panique")));
+        let s = Arc::clone(&seen);
+        reaper.give(Box::new(move || s.lock().unwrap().push(3)));
+        reaper.stop(Duration::from_secs(5));
+        assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2, 3]);
+        let s = Arc::clone(&seen);
+        reaper.give(Box::new(move || s.lock().unwrap().push(4)));
+        assert_eq!(seen.lock().unwrap().last(), Some(&4));
+    }
+
+    #[test]
+    fn fraction_is_bounded() {
+        assert!(fraction(0, 0).abs() < f32::EPSILON);
+        assert!((fraction(5, 10) - 0.5).abs() < f32::EPSILON);
+    }
+}

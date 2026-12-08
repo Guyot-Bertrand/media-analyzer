@@ -210,3 +210,8 @@ settings-invalid = The settings file { $file } is unreadable: defaults are used,
 settings-newer-version = The settings file comes from a newer version (version { $version }): defaults are used, the file was kept as { $kept_as }.
 settings-clamped = Setting { $key } is out of range ({ $value }): brought back to the limit.
 settings-write-failed = Cannot write the settings file { $file }: changes are kept until the application is closed.
+
+# Lifecycle (ma-engine)
+lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).
+lifecycle-cleanup-removed = Files left by a previous session deleted from the working folder: { $count }.
+lifecycle-remove-failed = Working files of the closed file not deleted: { $count } (deleted at the next startup).

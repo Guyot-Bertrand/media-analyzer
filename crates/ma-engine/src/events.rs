@@ -183,10 +183,6 @@ impl Shared {
 }
 
 /// Émetteur du canal, tenu par le moteur.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "branché par le moteur (Tâche 11)")
-)]
 pub(crate) struct EventHub {
     shared: Arc<Shared>,
 }

@@ -184,7 +184,6 @@ type Read = (Settings, Vec<LifecycleMessage>, Option<String>);
 
 /// Réglages courants et leur fichier. `load` et `set` ne bloquent que le temps d'une lecture ou
 /// d'une écriture de fichier local.
-#[cfg_attr(not(test), expect(dead_code, reason = "branché par la Tâche 9"))]
 pub(crate) struct SettingsStore {
     dir: PathBuf,
     current: Mutex<Settings>,
@@ -194,7 +193,6 @@ pub(crate) struct SettingsStore {
     write: Mutex<Option<String>>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "branché par la Tâche 9"))]
 impl SettingsStore {
     /// Ne rend jamais d'erreur : un fichier absent, invalide ou étranger donne les valeurs par
     /// défaut et des messages.

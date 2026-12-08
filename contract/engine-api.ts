@@ -42,6 +42,8 @@ export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: 
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
+export type JobResult = { "type": "unit" };
+
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
 export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "resync" };
@@ -94,3 +96,64 @@ export type FormatSettings = {
 extensions: { [key in string]: FormatChoice }, };
 
 export type Settings = { version: number, ui: UiSettings, video: VideoSettings, analysis: AnalysisSettings, report: ReportSettings, tr101290: TrSettings, formats: FormatSettings, };
+
+export type CodecName = "h264" | "hevc" | "mpeg2";
+
+export type RootInfo = { "type": "transport_stream", packet_size: number, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
+
+export type IndexInfo = { bytes_done: number, bytes_total: number,
+/**
+ * Indexation allée jusqu'à la fin du fichier.
+ */
+complete: boolean,
+/**
+ * Indexation arrêtée par l'annulation de sa tâche : l'index publié reste lisible, il ne
+ * sera jamais complet.
+ */
+cancelled: boolean, };
+
+export type VideoInfo = {
+/**
+ * PID d'un TS ; identifiant interne de la piste pour un ES brut.
+ */
+id: number, codec: CodecName,
+/**
+ * Programme (TS) ; `None` hors programme ou sans programme.
+ */
+program: number | null,
+/**
+ * Images publiées à cet instant (le nombre grandit pendant l'indexation).
+ */
+frames: number, };
+
+export type FileInfo = { path: string,
+/**
+ * Nom du fichier, sans dossier.
+ */
+name: string,
+/**
+ * Taille en octets.
+ */
+size: number, root: RootInfo, index: IndexInfo, videos: Array<VideoInfo>,
+/**
+ * Piste montrée.
+ */
+video: number | null, };
+
+export type SessionInfo = {
+/**
+ * `None` : aucune session n'a encore été ouverte (`Idle`).
+ */
+session: SessionId | null, state: SessionState,
+/**
+ * Présent une fois le fichier `Ready`.
+ */
+file: FileInfo | null,
+/**
+ * Erreur d'une session `Failed`.
+ */
+error: ApiError | null,
+/**
+ * `NeedsFormat` : format reconnu dans le contenu, s'il y en a un.
+ */
+suggested: FormatChoice | null, };

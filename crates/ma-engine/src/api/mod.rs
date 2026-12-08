@@ -18,9 +18,11 @@ pub mod ts;
 pub use error::{ApiError, IoKind, NotReadyReason};
 pub use event::{Event, LifecycleMessage};
 pub use ids::{JobId, SessionId};
-pub use job::{AnalysisKind, JobInfo, JobKind, JobState, JobStep, Priority, RunRef};
+pub use job::{AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Priority, RunRef};
 pub use message::{MsgRef, ParamValue, Severity};
-pub use session::{Answer, Reply, SessionState};
+pub use session::{
+    Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, SessionInfo, SessionState, VideoInfo,
+};
 pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy,
     ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,

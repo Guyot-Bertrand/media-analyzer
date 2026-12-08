@@ -179,7 +179,6 @@ impl TrSettings {
     /// Réglages de l'analyseur. Les codes inconnus sont ignorés ; une valeur hors bornes est
     /// ramenée à la borne (un `TrConfig` produit est toujours valide).
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code, reason = "branché par la Tâche 9"))]
     pub(crate) fn to_config(&self) -> TrConfig {
         use std::time::Duration;
         let ms = |v: u32| Duration::from_millis(u64::from(v.max(1)));

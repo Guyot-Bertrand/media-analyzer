@@ -149,6 +149,11 @@ fn unit_enums_are_strings() {
     // Une union dont chaque membre n'est qu'une étiquette (`{ "type": "x" }`) est une énumération
     // toute unitaire écrite en objets : elle doit être une union de chaînes.
     for entry in ts::TYPES {
+        // Étiquetée dès sa création : chaque requête différable lui ajoute une variante qui porte
+        // `value` (Tâches 12 à 17).
+        if (entry.name)() == "JobResult" {
+            continue;
+        }
         let decl = (entry.decl)();
         let Some((_, body)) = decl.split_once(" = ") else {
             continue;
