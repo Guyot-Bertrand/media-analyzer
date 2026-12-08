@@ -42,11 +42,13 @@ export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: 
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "resync" };
+export type VideoFrames = { video: number, published: number, };
+
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "resync" };
 
 export type Language = "system" | "fr" | "en";
 
@@ -167,3 +169,83 @@ export type NodeKind = { "type": "transport_stream", ts_id: number | null, packe
 export type StructureNode = { id: string, kind: NodeKind, state: NodeState, errors: number, warnings: number, children: Array<StructureNode>, };
 
 export type StructureTree = { generation: number, root: StructureNode, };
+
+export type NavMode = "all" | "rap" | "intra";
+
+export type NavAction = "first" | "prev_intra" | "prev" | "next" | "next_intra" | "last";
+
+export type NavTarget = { "type": "frame", pres_idx: number, } | { "type": "none" } | { "type": "unknown" };
+
+export type NavTargets = { from: number, mode: NavMode,
+/**
+ * Première image décodable.
+ */
+first: NavTarget,
+/**
+ * Image I précédente, quel que soit le mode.
+ */
+prev_intra: NavTarget,
+/**
+ * Image précédente du mode.
+ */
+prev: NavTarget,
+/**
+ * Image suivante du mode.
+ */
+next: NavTarget,
+/**
+ * Image I suivante, quel que soit le mode.
+ */
+next_intra: NavTarget,
+/**
+ * Dernière image décodable de la partie publiée.
+ */
+last: NavTarget, };
+
+export type PictureKind = "I" | "P" | "B";
+
+export type RapName = { "type": "none" } | { "type": "idr" } | { "type": "cra" } | { "type": "bla" } | { "type": "recovery", pres_span: number, } | { "type": "intra", closed_gop: boolean, };
+
+export type LeadingName = "none" | "skippable" | "decodable";
+
+export type ParamSetName = "vps" | "sps" | "pps" | "sei" | "aud" | "seq_header" | "seq_ext" | "gop_header";
+
+export type FrameItem = { pres_idx: number, decode_idx: number, picture: PictureKind, rap: RapName, leading: LeadingName, param_sets: Array<ParamSetName>,
+/**
+ * Octet du fichier (TS : paquet du début du PES ; ES brut : début de l'entrée).
+ */
+offset: number,
+/**
+ * Numéro du paquet à `offset` (TS) ; `None` sans paquets (ES brut).
+ */
+packet: number | null,
+/**
+ * PTS du flux, 90 kHz.
+ */
+pts: number | null,
+/**
+ * DTS du flux ; `None` pour un PTS estimé ou sans horodatage.
+ */
+dts: number | null, pts_estimated: boolean,
+/**
+ * Octets d'ES de l'image.
+ */
+size: number,
+/**
+ * Des octets de l'image ont été perdus (TS).
+ */
+damaged: boolean,
+/**
+ * 1, ou 2 pour une paire de champs.
+ */
+fields: number,
+/**
+ * L'image peut être décodée (elle suit le premier RAP et n'en dépend pas d'un absent).
+ */
+decodable: boolean, };
+
+export type FrameWindow = { video: number, mode: NavMode,
+/**
+ * Images publiées de la piste.
+ */
+published: number, items: Array<FrameItem>, };

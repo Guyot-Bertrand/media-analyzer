@@ -14,6 +14,13 @@ pub struct LifecycleMessage {
     pub message: MsgRef,
 }
 
+/// Images publiées d'une piste vidéo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct VideoFrames {
+    pub video: u32,
+    pub published: u32,
+}
+
 /// Événement du canal unique du moteur.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -24,7 +31,8 @@ pub enum Event {
         state: SessionState,
         error: Option<ApiError>,
     },
-    /// Avancement de l'indexation.
+    /// Avancement de l'indexation (fusionné par session) ; `frames` : images publiées de chaque
+    /// piste vidéo (partie indexée, NAV.BAR.02). Accesseur : `session()`.
     IndexProgress {
         session: SessionId,
         #[ts(type = "number")]
@@ -32,6 +40,7 @@ pub enum Event {
         #[ts(type = "number")]
         bytes_total: u64,
         complete: bool,
+        frames: Vec<VideoFrames>,
     },
     /// État d'une tâche.
     Job { job: JobInfo },

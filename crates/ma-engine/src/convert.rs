@@ -3,14 +3,15 @@
 //! en français, jamais repris) : chaque variante devient une variante typée ou un identifiant
 //! Fluent.
 
-use ma_core::{AuReadError, Codec, Message, Param};
+use ma_core::{AuReadError, Codec, Leading, Message, Param, PictureType, RapKind};
+use ma_es::ParamSet;
 use ma_io::IoError;
 use ma_open::{ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::StoreError;
 
 use crate::api::{
-    ApiError, CodecName, FormatChoice, IoKind, MsgRef, NotReadyReason, ParamValue, RootInfo,
-    Severity,
+    ApiError, CodecName, FormatChoice, IoKind, LeadingName, MsgRef, NotReadyReason, ParamSetName,
+    ParamValue, PictureKind, RapName, RootInfo, Severity,
 };
 use crate::messages;
 
@@ -89,6 +90,51 @@ pub(crate) fn message(m: &Message) -> MsgRef {
             .map(|(k, v)| ((*k).to_owned(), param(v)))
             .collect(),
     }
+}
+
+pub(crate) fn picture(p: PictureType) -> PictureKind {
+    match p {
+        PictureType::I => PictureKind::I,
+        PictureType::P => PictureKind::P,
+        PictureType::B => PictureKind::B,
+    }
+}
+
+pub(crate) fn rap(r: RapKind) -> RapName {
+    match r {
+        RapKind::None => RapName::None,
+        RapKind::Idr => RapName::Idr,
+        RapKind::Cra => RapName::Cra,
+        RapKind::Bla => RapName::Bla,
+        RapKind::Recovery { pres_span } => RapName::Recovery { pres_span },
+        RapKind::Intra { closed_gop } => RapName::Intra { closed_gop },
+    }
+}
+
+pub(crate) fn leading(l: Leading) -> LeadingName {
+    match l {
+        Leading::None => LeadingName::None,
+        Leading::Skippable => LeadingName::Skippable,
+        Leading::Decodable => LeadingName::Decodable,
+    }
+}
+
+/// Unités présentes dans `p`, dans l'ordre de [`ParamSetName`].
+pub(crate) fn param_sets(p: ParamSet) -> Vec<ParamSetName> {
+    [
+        (ParamSet::VPS, ParamSetName::Vps),
+        (ParamSet::SPS, ParamSetName::Sps),
+        (ParamSet::PPS, ParamSetName::Pps),
+        (ParamSet::SEI, ParamSetName::Sei),
+        (ParamSet::AUD, ParamSetName::Aud),
+        (ParamSet::SEQ_HEADER, ParamSetName::SeqHeader),
+        (ParamSet::SEQ_EXT, ParamSetName::SeqExt),
+        (ParamSet::GOP_HEADER, ParamSetName::GopHeader),
+    ]
+    .into_iter()
+    .filter(|(set, _)| p.contains(*set))
+    .map(|(_, name)| name)
+    .collect()
 }
 
 fn io_kind(kind: std::io::ErrorKind) -> IoKind {

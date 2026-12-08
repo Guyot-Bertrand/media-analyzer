@@ -498,6 +498,7 @@ mod tests {
             bytes_done: done,
             bytes_total: 100,
             complete: false,
+            frames: Vec::new(),
         };
         hub.emit(index(10));
         hub.emit(job(2, JobState::Running, Some(0.1)));
@@ -580,6 +581,7 @@ mod tests {
             bytes_done: 10,
             bytes_total: 100,
             complete: false,
+            frames: Vec::new(),
         };
         let session = |s, state| Event::Session {
             session: Some(SessionId(s)),

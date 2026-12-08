@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use ma_core::AuSource;
 use ma_decode::DecoderFactory;
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
@@ -46,11 +47,13 @@ use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspac
 use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
-    Answer, ApiError, Event, FormatChoice, JobId, JobInfo, JobKind, JobResult, JobStep, MsgRef,
-    NotReadyReason, Priority, Reply, SessionId, SessionInfo, SessionState, Settings, StructureTree,
+    Answer, ApiError, Event, FormatChoice, FrameWindow, JobId, JobInfo, JobKind, JobResult,
+    JobStep, MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, Priority, Reply, SessionId,
+    SessionInfo, SessionState, Settings, StructureTree,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
+use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
 use crate::hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
 use crate::lifecycle::{self, Journal};
@@ -424,11 +427,11 @@ impl Core {
 }
 
 /// Travail de la tâche `Index` : relève l'avancement (progression `bytes_done / bytes_total`,
-/// `Event::IndexProgress`) et la génération de la structure d'un TS (`Event::StructureChanged`
-/// quand elle avance) jusqu'à la fin de l'indexation. Finit `Done` sur un index complet,
-/// `Failed` (erreur typée de l'indexation : `Io`, `Workspace`…) si l'indexation s'arrête sur une
-/// erreur ; annulée, elle arrête l'indexation (`MediaFile::cancel_index`) sans fermer le fichier
-/// et finit `Cancelled`.
+/// `Event::IndexProgress` avec les images publiées de chaque piste) et la génération de la
+/// structure d'un TS (`Event::StructureChanged` quand elle avance) jusqu'à la fin de
+/// l'indexation. Finit `Done` sur un index complet, `Failed` (erreur typée de l'indexation : `Io`,
+/// `Workspace`…) si l'indexation s'arrête sur une erreur ; annulée, elle arrête l'indexation
+/// (`MediaFile::cancel_index`) sans fermer le fichier et finit `Cancelled`.
 fn index_work(
     hub: Arc<EventHub>,
     session: Arc<Session>,
@@ -441,18 +444,22 @@ fn index_work(
             // Fin lue avant l'avancement : un fil fini a déjà publié son état final.
             let end = media.index_end();
             let p = media.progress();
-            // Lue après l'avancement : un index complet a déjà publié sa structure finale.
+            // Lues après l'avancement : un index complet a déjà publié ses images et sa
+            // structure finales.
+            let frames = session::video_frames(media.as_ref());
             let generation = media.ts_structure().map(|(_, g)| g);
-            if last != Some(p) || generation != last_generation {
+            let progressed = last.as_ref() != Some(&(p, frames.clone()));
+            if progressed || generation != last_generation {
                 let d = session.lock();
                 // Une session fermée ne rend plus son avancement ni sa structure.
                 if d.state != SessionState::Closed {
-                    if last != Some(p) {
+                    if progressed {
                         hub.emit(Event::IndexProgress {
                             session: session.id,
                             bytes_done: p.bytes_done,
                             bytes_total: p.bytes_total,
                             complete: p.complete,
+                            frames: frames.clone(),
                         });
                     }
                     if let Some(g) = generation.filter(|_| generation != last_generation) {
@@ -463,7 +470,7 @@ fn index_work(
                     }
                 }
                 drop(d);
-                last = Some(p);
+                last = Some((p, frames));
                 last_generation = generation;
             }
             if p.complete {
@@ -509,6 +516,9 @@ fn fraction(done: u64, total: u64) -> f32 {
         (done as f64 / total as f64) as f32
     }
 }
+
+/// Média d'une session et source d'une de ses pistes vidéo.
+type VideoSource = (Arc<dyn MediaFile>, Arc<dyn AuSource>);
 
 /// Session courante (la dernière ouverte, même fermée ou en échec) et compteur des identifiants.
 #[derive(Default)]
@@ -758,12 +768,130 @@ impl Engine {
             |value| JobResult::Structure { value },
             |r| match r {
                 JobResult::Structure { value } => Some(value),
-                JobResult::Unit => None,
+                JobResult::Unit | JobResult::FrameWindow { .. } => None,
             },
             move |_ctx| structure::read(media.as_ref()),
         );
         self.still_open(session)?;
         reply
+    }
+
+    /// Média de la session ouverte `session` et source de sa piste `video` ; verrous du moteur et
+    /// de la session rendus.
+    fn video_source(&self, session: SessionId, video: u32) -> Result<VideoSource, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        drop(s);
+        let src = media
+            .source(video)
+            .ok_or(ApiError::UnknownVideo { video })?;
+        Ok((media, src))
+    }
+
+    /// Rend `video` piste montrée de la session (`FileInfo::video`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
+    pub fn select_video(&self, session: SessionId, video: u32) -> Result<(), ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        // Lu hors du verrou de la session (code de `ma-open`).
+        if media.source(video).is_none() {
+            return Err(ApiError::UnknownVideo { video });
+        }
+        let mut d = s.lock();
+        if d.state == SessionState::Closed {
+            return Err(ApiError::SessionClosed { session });
+        }
+        d.video = Some(video);
+        Ok(())
+    }
+
+    /// `count` images du mode à partir de `from` (`pres_idx`), `count` ≤ `MAX_WINDOW`, en ordre de
+    /// présentation (vignettes, voir `frames.rs`) ; lit le détail des images en base, donc
+    /// différable.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `InvalidRequest { field: "count" }`, erreurs de la base.
+    pub fn frames_window(
+        &self,
+        session: SessionId,
+        video: u32,
+        mode: NavMode,
+        from: u32,
+        count: u32,
+    ) -> Result<Reply<FrameWindow>, ApiError> {
+        let (media, src) = self.video_source(session, video)?;
+        if count > MAX_WINDOW {
+            return Err(ApiError::InvalidRequest {
+                field: "count".to_owned(),
+            });
+        }
+        let reply = self.core.sched.query_api(
+            session,
+            "frames_window",
+            |value| JobResult::FrameWindow { value },
+            |r| match r {
+                JobResult::FrameWindow { value } => Some(value),
+                JobResult::Unit | JobResult::Structure { .. } => None,
+            },
+            move |ctx| {
+                frames::window(
+                    media.as_ref(),
+                    src.as_ref(),
+                    video,
+                    mode,
+                    from,
+                    count,
+                    &ctx.cancel,
+                )
+            },
+        );
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Cibles des six boutons depuis l'image `from` dans le mode `mode` (NAV.BTN.01, voir
+    /// `frames.rs`) ; ne lit que la table d'images en mémoire, sur le fil appelant.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
+    pub fn nav_targets(
+        &self,
+        session: SessionId,
+        video: u32,
+        mode: NavMode,
+        from: u32,
+    ) -> Result<Answer<NavTargets>, ApiError> {
+        let (media, src) = self.video_source(session, video)?;
+        // Lu avant la table : un index complet a déjà publié toutes ses images.
+        let complete = media.progress().complete;
+        let value = frames::targets(src.as_ref(), complete, mode, from);
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// « Aller à l'image N » : `Frame` si publiée, `None` au-delà de la dernière d'un index
+    /// fini, `Unknown` si pas encore indexée.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
+    pub fn goto_frame(
+        &self,
+        session: SessionId,
+        video: u32,
+        pres_idx: u32,
+    ) -> Result<Answer<NavTarget>, ApiError> {
+        let (media, src) = self.video_source(session, video)?;
+        let complete = media.progress().complete;
+        let value = frames::goto(src.as_ref(), complete, pres_idx);
+        self.still_open(session)?;
+        Ok(Answer { session, value })
     }
 
     /// Crochet de test : média de la session (lancer une analyse, écrire des messages, ralentir

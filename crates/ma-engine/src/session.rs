@@ -4,7 +4,8 @@
 //! (voir `engine.rs`) qui la fait passer à `NeedsFormat`, `Ready` ou `Failed`. La fermeture la
 //! passe à `Closed` et lui retire son média. Chaque transition est émise en `Event::Session` sous
 //! le verrou de la session : l'ordre des événements est celui des états, et une session fermée
-//! ne change plus.
+//! ne change plus. Le suivi de l'indexation (`engine.rs`) émet `Event::IndexProgress` avec les
+//! images publiées de chaque piste ([`video_frames`]).
 //!
 //! Verrous : moteur, puis session, puis ordonnanceur, puis canal (et journal, puis canal).
 
@@ -15,7 +16,7 @@ use ma_open::MediaFile;
 
 use crate::api::{
     ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, SessionId, SessionInfo,
-    SessionState, VideoInfo,
+    SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -155,6 +156,19 @@ impl Session {
             video: d.video,
         }
     }
+}
+
+/// Images publiées de chaque piste vidéo de `media` (`Event::IndexProgress`, relevé par le
+/// suivi de l'indexation ; à lire hors du verrou de la session).
+pub(crate) fn video_frames(media: &dyn MediaFile) -> Vec<VideoFrames> {
+    media
+        .videos()
+        .into_iter()
+        .map(|t| VideoFrames {
+            video: t.id,
+            published: media.source(t.id).map_or(0, |s| s.len()),
+        })
+        .collect()
 }
 
 /// Session d'un moteur sans fichier ouvert.

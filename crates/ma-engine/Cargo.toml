@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
+ma-es = { path = "../ma-es" }
 ma-io = { path = "../ma-io" }
 ma-open = { path = "../ma-open" }
 ma-store = { path = "../ma-store" }
@@ -23,7 +24,6 @@ ts-rs = "12"
 
 [dev-dependencies]
 ma-decode = { path = "../ma-decode", features = ["fake"] }
-ma-es = { path = "../ma-es" }
 ma-ffmpeg = { path = "../ma-ffmpeg" }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
