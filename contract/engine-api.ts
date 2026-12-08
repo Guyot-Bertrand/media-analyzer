@@ -48,7 +48,65 @@ export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRe
 
 export type VideoFrames = { video: number, published: number, };
 
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "resync" };
+export type FrameTicket = number;
+
+export type ViewRect = { x: number, y: number, w: number, h: number, };
+
+export type FrameRequest = { video: number, pres_idx: number,
+/**
+ * Partie de l'image à rendre. `None` : toute l'image.
+ */
+region: ViewRect | null,
+/**
+ * Taille de sortie en pixels.
+ */
+out_w: number, out_h: number, };
+
+export type PixelLayoutName = "planar8" | "planar10" | "semi_planar8" | "semi_planar10";
+
+export type DecodeModeName = "unknown" | "hardware" | "software";
+
+export type PlaneDesc = {
+/**
+ * Largeur en échantillons ; plan Cb/Cr entrelacé (NV12, P010) : en couples Cb/Cr.
+ */
+width: number, height: number,
+/**
+ * Octets par ligne (au moins `2 × width` en 16 bits, `4 × width` pour un couple 16 bits).
+ */
+stride: number,
+/**
+ * Position du plan dans la suite des plans mis bout à bout.
+ */
+offset: number, len: number, };
+
+export type FrameDescriptor = { ticket: FrameTicket, video: number, pres_idx: number, decode_idx: number,
+/**
+ * Taille d'affichage de l'image décodée.
+ */
+full_w: number, full_h: number,
+/**
+ * Région réellement rendue (bornée à l'image, alignée sur le pair).
+ */
+region: ViewRect, out_w: number, out_h: number, layout: PixelLayoutName, planes: Array<PlaneDesc>,
+/**
+ * Somme des `len` des plans.
+ */
+byte_len: number,
+/**
+ * Image décodée malgré une erreur du flux (AU corrompue, référence absente).
+ */
+corrupt: boolean,
+/**
+ * Mode du décodeur qui l'a rendue.
+ */
+mode: DecodeModeName, };
+
+export type FrameOutcome = { "type": "ready", descriptor: FrameDescriptor, } | { "type": "failed", error: ApiError, };
+
+export type DecodeNotice = { "type": "fell_back_to_software", at_pres: number | null, reason: MsgRef, } | { "type": "corrupt_frames", count: number, first_decode_idx: number, };
+
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "resync" };
 
 export type Language = "system" | "fr" | "en";
 

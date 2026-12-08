@@ -6,14 +6,15 @@ use std::fmt::Write as _;
 use ts_rs::{Config, Dummy, TS};
 
 use super::{
-    API_VERSION, AnalysisKind, AnalysisSettings, Answer, ApiError, CodecName, Event, FileInfo,
-    FormatChoice, FormatSettings, FrameItem, FrameWindow, HwDecode, IndexInfo, IoKind, JobId,
+    API_VERSION, AnalysisKind, AnalysisSettings, Answer, ApiError, CodecName, DecodeModeName,
+    DecodeNotice, Event, FileInfo, FormatChoice, FormatSettings, FrameDescriptor, FrameItem,
+    FrameOutcome, FrameRequest, FrameTicket, FrameWindow, HwDecode, IndexInfo, IoKind, JobId,
     JobInfo, JobKind, JobResult, JobState, JobStep, Language, LaunchPolicy, LeadingName,
     LifecycleMessage, MsgRef, NavAction, NavMode, NavTarget, NavTargets, NodeKind, NodeState,
-    NotReadyReason, ParamSetName, ParamValue, PictureKind, Priority, RapName, Reply,
-    ReportSettings, RootInfo, RunRef, SessionId, SessionInfo, SessionState, Settings, Severity,
-    StreamKindName, StructureNode, StructureTree, Theme, TrSettings, UiSettings, VideoFrames,
-    VideoInfo, VideoSettings,
+    NotReadyReason, ParamSetName, ParamValue, PictureKind, PixelLayoutName, PlaneDesc, Priority,
+    RapName, Reply, ReportSettings, RootInfo, RunRef, SessionId, SessionInfo, SessionState,
+    Settings, Severity, StreamKindName, StructureNode, StructureTree, Theme, TrSettings,
+    UiSettings, VideoFrames, VideoInfo, VideoSettings, ViewRect,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
@@ -71,6 +72,15 @@ pub const TYPES: &[TypeEntry] = contract_types![
     JobResult,
     LifecycleMessage,
     VideoFrames,
+    FrameTicket,
+    ViewRect,
+    FrameRequest,
+    PixelLayoutName,
+    DecodeModeName,
+    PlaneDesc,
+    FrameDescriptor,
+    FrameOutcome,
+    DecodeNotice,
     Event,
     Language,
     Theme,

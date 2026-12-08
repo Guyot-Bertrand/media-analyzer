@@ -655,6 +655,7 @@ dependencies = [
 name = "ma-engine"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "ma-core",
  "ma-decode",
  "ma-es",

@@ -4,14 +4,16 @@
 //! Fluent.
 
 use ma_core::{AuReadError, Codec, Leading, Message, Param, PictureType, RapKind};
+use ma_decode::{DecodeEvent, DecodeMode, FrameError, NotDecodable, PixelLayout};
 use ma_es::ParamSet;
 use ma_io::IoError;
 use ma_open::{ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::StoreError;
 
 use crate::api::{
-    ApiError, CodecName, FormatChoice, IoKind, LeadingName, MsgRef, NotReadyReason, ParamSetName,
-    ParamValue, PictureKind, RapName, RootInfo, Severity,
+    ApiError, CodecName, DecodeModeName, DecodeNotice, FormatChoice, IoKind, LeadingName, MsgRef,
+    NotReadyReason, ParamSetName, ParamValue, PictureKind, PixelLayoutName, RapName, RootInfo,
+    Severity,
 };
 use crate::messages;
 
@@ -157,7 +159,6 @@ pub(crate) fn io_error(e: &IoError) -> ApiError {
 
 /// Échec de la lecture d'une AU (`AuSource::read_au`), par variante (son texte, en français,
 /// n'est jamais repris).
-#[cfg_attr(not(test), expect(dead_code, reason = "branché par T14/T15"))]
 pub(crate) fn au_read_error(e: &AuReadError) -> ApiError {
     let kind = match e {
         AuReadError::Truncated { .. } => IoKind::Truncated,
@@ -180,6 +181,95 @@ pub(crate) fn syntax_error(e: &SyntaxError, video: u32, index: u32) -> ApiError 
         SyntaxError::Read(e) => au_read_error(e),
         SyntaxError::Store(e) => store_error(e),
     }
+}
+
+/// Mode de décodage effectif.
+pub(crate) fn decode_mode(m: DecodeMode) -> DecodeModeName {
+    match m {
+        DecodeMode::Unknown => DecodeModeName::Unknown,
+        DecodeMode::Hardware => DecodeModeName::Hardware,
+        DecodeMode::Software => DecodeModeName::Software,
+    }
+}
+
+pub(crate) fn pixel_layout(l: PixelLayout) -> PixelLayoutName {
+    match l {
+        PixelLayout::Planar8 => PixelLayoutName::Planar8,
+        PixelLayout::Planar10 => PixelLayoutName::Planar10,
+        PixelLayout::SemiPlanar8 => PixelLayoutName::SemiPlanar8,
+        PixelLayout::SemiPlanar10 => PixelLayoutName::SemiPlanar10,
+    }
+}
+
+fn not_decodable(r: NotDecodable) -> &'static str {
+    match r {
+        NotDecodable::BeforeFirstRap => "before_first_rap",
+        NotDecodable::LeadingOfFirstRap => "leading_of_first_rap",
+        NotDecodable::BrokenLink => "broken_link",
+        NotDecodable::OutOfRange => "out_of_range",
+    }
+}
+
+/// Échec d'une demande d'image de la piste `video`, par variante (le texte du décodeur n'est
+/// jamais repris).
+pub(crate) fn frame_error(e: &FrameError, video: u32) -> ApiError {
+    let decode = |message| ApiError::Decode { message };
+    match e {
+        FrameError::Io(e) => au_read_error(e),
+        FrameError::OutOfRange { pres_idx, .. } => ApiError::UnknownFrame {
+            video,
+            index: *pres_idx,
+        },
+        FrameError::Preempted => ApiError::Cancelled,
+        FrameError::Viewport(_) => ApiError::InvalidRequest {
+            field: "region".to_owned(),
+        },
+        FrameError::NotDecodable { reason, .. } => decode(MsgRef::with(
+            messages::DECODE_NOT_DECODABLE,
+            vec![(
+                "reason",
+                ParamValue::Text(not_decodable(*reason).to_owned()),
+            )],
+        )),
+        FrameError::Decoder(_) => decode(MsgRef::plain(messages::DECODE_FAILED)),
+        FrameError::DuplicatePts { .. } | FrameError::DuplicateKey { .. } => {
+            decode(MsgRef::plain(messages::DECODE_AMBIGUOUS))
+        }
+    }
+}
+
+/// Événements d'un relevé de `FrameService::take_events` : le repli logiciel tel quel (le texte
+/// du décodeur n'est qu'un paramètre de `decode-fallback`), les `CorruptAu` regroupés en un seul
+/// `CorruptFrames` (`Dropped` ajouté au compte ; aucun si aucun `CorruptAu` n'est resté).
+pub(crate) fn decode_notices(events: Vec<DecodeEvent>) -> Vec<DecodeNotice> {
+    let mut out = Vec::new();
+    let mut count = 0_u32;
+    let mut first = None;
+    for e in events {
+        match e {
+            DecodeEvent::FellBackToSoftware { reason, at_pres } => {
+                out.push(DecodeNotice::FellBackToSoftware {
+                    at_pres,
+                    reason: MsgRef::with(
+                        messages::DECODE_FALLBACK,
+                        vec![("detail", ParamValue::Text(reason))],
+                    ),
+                });
+            }
+            DecodeEvent::CorruptAu { decode_idx, .. } => {
+                count = count.saturating_add(1);
+                first.get_or_insert(decode_idx);
+            }
+            DecodeEvent::Dropped { count: n } => count = count.saturating_add(n),
+        }
+    }
+    if let Some(first_decode_idx) = first {
+        out.push(DecodeNotice::CorruptFrames {
+            count,
+            first_decode_idx,
+        });
+    }
+    out
 }
 
 fn internal() -> ApiError {
@@ -336,6 +426,117 @@ mod tests {
         for (e, expected) in cases {
             assert_eq!(au_read_error(&e), expected, "{e:?}");
         }
+    }
+
+    #[test]
+    fn frame_errors_are_typed_without_the_decoder_text() {
+        let decode = |def: ma_core::MsgDef, params: Vec<(&str, ParamValue)>| ApiError::Decode {
+            message: MsgRef::with(def, params),
+        };
+        let reason = |r: &str| vec![("reason", ParamValue::Text(r.to_owned()))];
+        let cases = [
+            (
+                FrameError::Io(AuReadError::Modified),
+                ApiError::Io {
+                    kind: IoKind::Modified,
+                },
+            ),
+            (
+                FrameError::OutOfRange {
+                    pres_idx: 9,
+                    len: 3,
+                },
+                ApiError::UnknownFrame {
+                    video: 0x100,
+                    index: 9,
+                },
+            ),
+            (FrameError::Preempted, ApiError::Cancelled),
+            (
+                FrameError::Viewport(ma_decode::ViewportError::Empty),
+                ApiError::InvalidRequest {
+                    field: "region".to_owned(),
+                },
+            ),
+            (
+                FrameError::NotDecodable {
+                    pres_idx: 0,
+                    reason: NotDecodable::LeadingOfFirstRap,
+                },
+                decode(
+                    messages::DECODE_NOT_DECODABLE,
+                    reason("leading_of_first_rap"),
+                ),
+            ),
+            (
+                FrameError::NotDecodable {
+                    pres_idx: 0,
+                    reason: NotDecodable::BrokenLink,
+                },
+                decode(messages::DECODE_NOT_DECODABLE, reason("broken_link")),
+            ),
+            (
+                FrameError::Decoder(ma_decode::DecodeError {
+                    kind: ma_decode::DecodeErrorKind::InvalidData,
+                    detail: "texte jamais repris".into(),
+                }),
+                decode(messages::DECODE_FAILED, Vec::new()),
+            ),
+            (
+                FrameError::DuplicatePts {
+                    pres_idx: 1,
+                    pts: 2,
+                },
+                decode(messages::DECODE_AMBIGUOUS, Vec::new()),
+            ),
+            (
+                FrameError::DuplicateKey { pres_idx: 1 },
+                decode(messages::DECODE_AMBIGUOUS, Vec::new()),
+            ),
+        ];
+        for (e, expected) in cases {
+            assert_eq!(frame_error(&e, 0x100), expected, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn corrupt_frames_are_grouped_and_the_fallback_carries_its_detail() {
+        let notices = decode_notices(vec![
+            DecodeEvent::Dropped { count: 3 },
+            DecodeEvent::CorruptAu {
+                decode_idx: 12,
+                detail: "x".into(),
+            },
+            DecodeEvent::FellBackToSoftware {
+                reason: "vaapi: EIO".into(),
+                at_pres: Some(4),
+            },
+            DecodeEvent::CorruptAu {
+                decode_idx: 7,
+                detail: "y".into(),
+            },
+        ]);
+        assert_eq!(
+            notices,
+            vec![
+                DecodeNotice::FellBackToSoftware {
+                    at_pres: Some(4),
+                    reason: MsgRef::with(
+                        messages::DECODE_FALLBACK,
+                        vec![("detail", ParamValue::Text("vaapi: EIO".into()))],
+                    ),
+                },
+                DecodeNotice::CorruptFrames {
+                    count: 5,
+                    first_decode_idx: 12,
+                },
+            ]
+        );
+        // Rien de corrompu resté : pas de `CorruptFrames`.
+        assert_eq!(
+            decode_notices(vec![DecodeEvent::Dropped { count: 2 }]),
+            Vec::new()
+        );
     }
 
     #[test]
