@@ -619,6 +619,14 @@ mod tests {
         });
         let got = drain(&rx);
         assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(
+            got[0],
+            Event::Session {
+                session: Some(SessionId(1)),
+                state: SessionState::Closed,
+                error: None,
+            }
+        );
         assert_eq!(got[1], changed(2, 3));
     }
 

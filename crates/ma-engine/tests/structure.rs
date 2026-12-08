@@ -115,6 +115,16 @@ fn continuity_errors_light_the_stream_its_program_and_the_root() {
     let stream = find(&tree, "pid:257");
     assert_eq!(stream.state, NodeState::Error);
     assert_eq!(stream.errors, u64::try_from(expected).unwrap());
+    // Le flux voisin ne compte que les siens : aucune erreur de 0x101 ne s'y ajoute.
+    let sibling = manifest("tr_cc")
+        .expect()
+        .iter()
+        .filter(|e| e.ind == "1.4" && e.pid == Some(0x100))
+        .count();
+    assert_eq!(
+        find(&tree, "pid:256").errors,
+        u64::try_from(sibling).unwrap()
+    );
     let program = program_of(&tree, "pid:257");
     assert_eq!(program.state, NodeState::Error);
     assert_eq!(tree.root.state, NodeState::Error);
@@ -197,7 +207,8 @@ fn tree_follows_the_mux() {
     assert_eq!(
         tree.root.kind,
         NodeKind::RawEs {
-            codec: CodecName::H264
+            codec: CodecName::H264,
+            video: 0,
         }
     );
 }
@@ -304,7 +315,12 @@ fn service_removed_from_the_sdt_leaves_the_tree() {
     let seen = index_with_structure_events(&t, s);
     let tree = structure(&t, s);
     assert_eq!(service(&tree), None, "{tree:#?}");
-    assert!(tree.generation > before.generation);
+    // Plus aucun service : le nœud `sdt` (rien à signaler sur 0x11) quitte l'arbre.
+    assert!(nodes(&tree.root).iter().all(|n| n.id != "sdt"), "{tree:#?}");
+    assert!(
+        !seen.is_empty(),
+        "aucun StructureChanged pendant l'indexation"
+    );
     if seen.last() != Some(&tree.generation) {
         // Dernière valeur fusionnée, rendue après son intervalle.
         wait_structure_changed(&t, s, tree.generation);
@@ -379,9 +395,16 @@ fn structure_reply_names_its_session() {
     ));
 
     // La voie « requêtes » occupée : la requête dépasse son budget.
+    // Poignée de main : `lane_reads` n'avance qu'une fois le verrou de la voie pris.
     let store = std::sync::Arc::clone(t.test_media(s).expect("média").store());
-    let busy = std::thread::spawn(move || store.sleep_on(ReadLane::Query, 400));
-    std::thread::sleep(Duration::from_millis(50));
+    let reads = store.lane_reads(ReadLane::Query);
+    let holder = std::sync::Arc::clone(&store);
+    let busy = std::thread::spawn(move || holder.sleep_on(ReadLane::Query, 400));
+    let deadline = Instant::now() + WAIT;
+    while store.lane_reads(ReadLane::Query) == reads {
+        assert!(Instant::now() < deadline, "voie jamais prise");
+        std::thread::yield_now();
+    }
     let reply = t.structure(s).expect("structure");
     let Reply::Deferred { session, job } = reply else {
         panic!("réponse non différée : {reply:?}");

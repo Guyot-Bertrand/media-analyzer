@@ -8,6 +8,9 @@ use super::CodecName;
 /// État agrégé d'un nœud (« Choix de conception ») : `Error` si un message d'erreur ou un
 /// indicateur en erreur concerne le nœud ou un descendant ; sinon `Warning` de même ; sinon
 /// `Pending` tant que l'indexation n'est pas finie ; sinon `Ok`.
+///
+/// Une indexation annulée n'est jamais complète : les nœuds sans erreur ni avertissement restent
+/// alors `Pending` (le fichier n'a pas été parcouru en entier).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeState {
@@ -67,9 +70,11 @@ pub enum NodeKind {
         analysed: bool,
         video: Option<u32>,
     },
-    /// Racine d'un flux élémentaire vidéo brut (nœud `video:<piste>`).
+    /// Racine d'un flux élémentaire vidéo brut (nœud `video:<video>`) ; `video` : sa piste
+    /// vidéo, celle des requêtes d'images.
     RawEs {
         codec: CodecName,
+        video: u32,
     },
     /// Racine d'un format d'un autre lecteur, nommé par lui (identifiant, jamais affiché).
     Other {

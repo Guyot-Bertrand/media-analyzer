@@ -245,11 +245,13 @@ impl TsTree<'_> {
             ));
         }
         let sdt = self.pid_tally(PID_SDT);
-        let sdt_seen = s.programs.iter().any(|p| p.service.is_some())
+        // La structure ne dit pas si une SDT a été vue : le nœud est montré s'il a un service ou
+        // quelque chose à signaler sur son PID.
+        let show_sdt = s.programs.iter().any(|p| p.service.is_some())
             || sdt.errors + sdt.warnings > 0
             || sdt.tr_error
             || sdt.tr_warning;
-        if sdt_seen {
+        if show_sdt {
             children.push(node("sdt".into(), NodeKind::Sdt, sdt, Vec::new(), indexed));
         }
         children.extend(s.programs.iter().map(|p| self.program(p)));
@@ -312,10 +314,17 @@ pub(crate) fn build(inputs: &Inputs) -> StructureTree {
     let all = Tally::sum(inputs.counts.iter());
     let root = match convert::root(inputs.format) {
         RootInfo::RawEs { codec } => {
-            let track = inputs.videos.first().map_or(0, |v| v.id);
+            // Le lecteur d'ES brut déclare sa piste unique, `ES_TRACK`, dès l'ouverture : la
+            // liste n'est jamais vide pour un média ouvert. Le repli sur `ES_TRACK` (et non sur
+            // une valeur inventée) garde l'identifiant de cette piste si un autre lecteur d'ES
+            // n'en déclarait pas.
+            let video = inputs
+                .videos
+                .first()
+                .map_or(u32::from(ma_open::ES_TRACK), |v| v.id);
             node(
-                format!("video:{track}"),
-                NodeKind::RawEs { codec },
+                format!("video:{video}"),
+                NodeKind::RawEs { codec, video },
                 all,
                 Vec::new(),
                 inputs.indexed,
