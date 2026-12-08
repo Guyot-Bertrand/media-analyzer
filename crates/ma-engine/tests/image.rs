@@ -868,6 +868,24 @@ fn repeated_thumbnails_share_one_ticket_and_one_request() {
     assert_eq!(ready(outcome_of(&t, tickets[0], &mut seen)).pres_idx, 40);
     assert_eq!(ready(outcome_of(&t, tickets[1], &mut seen)).pres_idx, 41);
     // Une seule issue par ticket (`outcome_of` refuse les doublons), et aucune autre.
+    no_more_frames(&t);
+    // Vignettes gardées, répétées : mêmes tickets, rendues à nouveau une fois chacune.
+    let kept = t
+        .request_thumbnails(s, FAKE_TRACK, vec![41, 40, 41, 41, 40], 32, 18)
+        .expect("vignettes")
+        .value;
+    assert_eq!(
+        kept,
+        [tickets[1], tickets[0], tickets[1], tickets[1], tickets[0]]
+    );
+    let mut seen = HashMap::new();
+    assert_eq!(ready(outcome_of(&t, tickets[0], &mut seen)).pres_idx, 40);
+    assert_eq!(ready(outcome_of(&t, tickets[1], &mut seen)).pres_idx, 41);
+    no_more_frames(&t);
+}
+
+/// Aucune autre issue n'arrive.
+fn no_more_frames(t: &TestEngine) {
     while let Some(e) = t.rx.recv_timeout(Duration::from_millis(200)) {
         if let Event::Frame { ticket, .. } = e {
             panic!("issue de trop pour {ticket:?}");
@@ -876,29 +894,39 @@ fn repeated_thumbnails_share_one_ticket_and_one_request() {
 }
 
 /// Fabrique factice qui panique sur commande : à l'ouverture d'un décodeur (fil `ma-frames`) ou
-/// à l'envoi d'une AU (fil `ma-decode` du service d'images).
+/// à l'envoi d'une AU (fil `ma-decode` du service d'images) ; `once` : une seule fois, après
+/// [`ONCE_DELAY`] (le temps d'envoyer d'autres demandes au service condamné).
 struct Panicky {
     inner: FakeFactory,
+    knobs: Knobs,
+}
+
+/// Commandes de [`Panicky`].
+#[derive(Clone, Default)]
+struct Knobs {
     on_open: Arc<AtomicBool>,
     on_send: Arc<AtomicBool>,
+    once: Arc<AtomicBool>,
 }
+
+const ONCE_DELAY: Duration = Duration::from_millis(600);
 
 impl DecoderFactory for Panicky {
     fn open(&self, codec: Codec, pref: ModePref) -> Result<Box<dyn Decoder>, DecodeError> {
         assert!(
-            !self.on_open.load(Ordering::SeqCst),
+            !self.knobs.on_open.load(Ordering::SeqCst),
             "panique simulée à l'ouverture"
         );
         Ok(Box::new(PanickyDecoder {
             inner: self.inner.open(codec, pref)?,
-            on_send: Arc::clone(&self.on_send),
+            knobs: self.knobs.clone(),
         }))
     }
 }
 
 struct PanickyDecoder {
     inner: Box<dyn Decoder>,
-    on_send: Arc<AtomicBool>,
+    knobs: Knobs,
 }
 
 impl Decoder for PanickyDecoder {
@@ -909,8 +937,12 @@ impl Decoder for PanickyDecoder {
         self.inner.latency()
     }
     fn send(&mut self, pts: i64, au: &[u8]) -> Result<(), DecodeError> {
+        if self.knobs.once.swap(false, Ordering::SeqCst) {
+            std::thread::sleep(ONCE_DELAY);
+            panic!("panique simulée du service, une fois");
+        }
         assert!(
-            !self.on_send.load(Ordering::SeqCst),
+            !self.knobs.on_send.load(Ordering::SeqCst),
             "panique simulée du service"
         );
         self.inner.send(pts, au)
@@ -929,17 +961,13 @@ impl Decoder for PanickyDecoder {
     }
 }
 
-/// Moteur sur `src` avec la fabrique [`Panicky`] ; rend ses deux commandes.
-fn panicky_engine(src: &FakeSource) -> (TestEngine, Arc<AtomicBool>, Arc<AtomicBool>) {
-    let (on_open, on_send) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-    );
+/// Moteur sur `src` avec la fabrique [`Panicky`] ; rend ses commandes.
+fn panicky_engine(src: &FakeSource) -> (TestEngine, Knobs) {
+    let knobs = Knobs::default();
     let t = engine_custom(
         Arc::new(Panicky {
             inner: FakeFactory::new(src),
-            on_open: Arc::clone(&on_open),
-            on_send: Arc::clone(&on_send),
+            knobs: knobs.clone(),
         }),
         Arc::new(FsResolver),
         ma_engine::TestHooks {
@@ -947,7 +975,7 @@ fn panicky_engine(src: &FakeSource) -> (TestEngine, Arc<AtomicBool>, Arc<AtomicB
             ..ma_engine::TestHooks::default()
         },
     );
-    (t, on_open, on_send)
+    (t, knobs)
 }
 
 fn internal() -> ApiError {
@@ -962,7 +990,8 @@ fn internal() -> ApiError {
 #[test]
 fn a_dead_frame_service_fails_its_requests_and_is_rebuilt() {
     let src = FakeSource::closed_gops(16, 25, 2);
-    let (t, _, on_send) = panicky_engine(&src);
+    let (t, knobs) = panicky_engine(&src);
+    let on_send = knobs.on_send;
     let s = open_fake(&t, &src);
     frame(&t, s, req(FAKE_TRACK, 10, OUT));
     // Le fil du service panique à la prochaine AU : vignettes et vue en attente finissent
@@ -992,7 +1021,8 @@ fn a_dead_frame_service_fails_its_requests_and_is_rebuilt() {
 #[test]
 fn a_panic_of_the_frames_thread_fails_pending_requests_and_restarts() {
     let src = FakeSource::closed_gops(4, 25, 2);
-    let (t, on_open, _) = panicky_engine(&src);
+    let (t, knobs) = panicky_engine(&src);
+    let on_open = knobs.on_open;
     let s = open_fake(&t, &src);
     // Le fil `ma-frames` panique en construisant le service d'images.
     on_open.store(true, Ordering::SeqCst);
@@ -1023,4 +1053,38 @@ fn a_panic_of_the_frames_thread_fails_pending_requests_and_restarts() {
         assert_eq!(failed(o), internal());
     }
     assert_eq!(t.session().state, SessionState::Ready);
+}
+
+#[test]
+fn a_late_close_of_the_dead_service_spares_the_rebuilt_one() {
+    let src = FakeSource::closed_gops(16, 25, 2);
+    let (t, knobs) = panicky_engine(&src);
+    let s = open_fake(&t, &src);
+    frame(&t, s, req(FAKE_TRACK, 10, OUT));
+    // Le service panique une fois, après avoir reçu les vignettes et la vue ; une 2e demande de
+    // la vue attend la fin de la 1re (elle l'annule) dans le fil `ma-frames`. Test de temps
+    // (groupe `serial-timing`).
+    knobs.once.store(true, Ordering::SeqCst);
+    let thumbs = t
+        .request_thumbnails(s, FAKE_TRACK, vec![200, 250, 300], 32, 18)
+        .expect("vignettes")
+        .value;
+    let first = request(&t, s, req(FAKE_TRACK, 350, OUT));
+    // Le temps que le fil `ma-frames` envoie la 1re au service (bien avant sa panique).
+    std::thread::sleep(Duration::from_millis(150));
+    let second = request(&t, s, req(FAKE_TRACK, 360, OUT));
+    let mut seen = HashMap::new();
+    assert_eq!(
+        failed(outcome_of(&t, first, &mut seen)),
+        ApiError::Cancelled
+    );
+    for ticket in &thumbs {
+        assert_eq!(failed(outcome_of(&t, *ticket, &mut seen)), internal());
+    }
+    // Les canaux du service mort fermés ensuite ne retirent pas le service reconstruit pour la
+    // 2e demande : elle finit prête, une seule fois.
+    let d = ready(outcome_of(&t, second, &mut seen));
+    assert_eq!(d.pres_idx, 360);
+    assert_eq!(fake_oracle(&pixels(&t, s, second).expect("pixels")), 360);
+    no_more_frames(&t);
 }

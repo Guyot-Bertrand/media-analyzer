@@ -36,12 +36,17 @@
 //!   matériel), `Event::Decode` pour le repli logiciel et les images corrompues regroupées. Un
 //!   service construit en `ModePref::SoftwareOnly` passe la barrière en logiciel dès sa
 //!   construction : la première navigation est déjà protégée.
-//! - **Pannes.** Un service d'images mort (canal de réponse fermé : son fil a paniqué) finit les
-//!   demandes qui l'attendaient en `Internal`, sans les renvoyer, et est lâché : la demande
-//!   suivante en construit un neuf. Si le fil `ma-frames` lui-même panique, le registre est
-//!   marqué mort et toutes les demandes en attente finissent `Internal` ; toute demande
+//! - **Pannes.** Un service d'images mort (canal de réponse fermé : son fil a paniqué) finit
+//!   d'un coup toutes les demandes qui l'attendaient (la vue et les vignettes) en `Internal`,
+//!   sans les renvoyer, et est lâché : la demande suivante en construit un neuf. Chaque service
+//!   porte une génération, et chaque demande celle du service qui l'a reçue : la fermeture
+//!   tardive d'un canal de l'ancien ne touche jamais le service reconstruit. Si le fil
+//!   `ma-frames` lui-même panique, le registre est marqué mort et toutes les demandes en
+//!   attente finissent `Internal` (chacune rendue une fois par `Event::Frame`) ; toute demande
 //!   ultérieure à ce registre finit `Internal` aussitôt, et le moteur relance un fil à la
-//!   suivante.
+//!   suivante. Le registre mort est alors oublié : sur ses tickets, `wait_frame` rend
+//!   `InvalidRequest { field: "ticket" }` et `frame_pixels` rien ; leur issue n'est connue que
+//!   par l'événement.
 //!
 //! Verrous : registre (`Book`), puis canal ; aucun code d'une autre crate sous le registre.
 
@@ -370,6 +375,7 @@ impl Frames {
             next: None,
             thumbs: None,
             near: Vec::new(),
+            generation: 0,
         };
         let (book, hub_w) = (Arc::clone(&shared), Arc::clone(&hub));
         let handle = thread::Builder::new()
@@ -464,11 +470,13 @@ impl Frames {
                     }
                 } else {
                     book.touch(t);
-                    // Issue déjà rendue : à nouveau par l'événement.
-                    if let Some(Slot {
-                        state: State::Done(Ok(d)),
-                        ..
-                    }) = book.slots.get(&t)
+                    // Issue déjà rendue : à nouveau par l'événement, une fois par ticket même si
+                    // l'image est répétée dans `pres`.
+                    if !events.iter().any(|(e, _)| *e == t)
+                        && let Some(Slot {
+                            state: State::Done(Ok(d)),
+                            ..
+                        }) = book.slots.get(&t)
                     {
                         events.push((
                             t,
@@ -603,6 +611,8 @@ fn emit_frames(hub: &EventHub, session: SessionId, events: Vec<(u64, FrameOutcom
 
 /// Service d'images d'une piste.
 struct Svc {
+    /// Génération : distingue ce service de ceux qu'il remplace.
+    generation: u64,
     video: u32,
     service: FrameService,
     src: Arc<dyn AuSource>,
@@ -615,6 +625,8 @@ struct Svc {
 
 /// Demande envoyée au service : ticket, piste, image, index de décodage, réponse.
 struct Sent {
+    /// Génération du service qui l'a reçue.
+    generation: u64,
     ticket: u64,
     video: u32,
     pres: u32,
@@ -639,9 +651,8 @@ enum Got {
     Cmd(Cmd),
     View(FrameResult),
     Near(usize, FrameResult),
-    /// Canal de réponse fermé : le service d'images est mort.
-    ViewGone,
-    NearGone(usize),
+    /// Canal de réponse fermé : le service d'images de cette génération est mort.
+    Gone(u64),
     Tick,
 }
 
@@ -658,6 +669,8 @@ struct Worker {
     thumbs: Option<ThumbSet>,
     /// Vignettes envoyées au service.
     near: Vec<Sent>,
+    /// Génération du dernier service construit.
+    generation: u64,
 }
 
 fn internal() -> ApiError {
@@ -759,6 +772,14 @@ fn descriptor(
     }
 }
 
+/// Barrière en logiciel dès la construction quand le matériel est exclu (D5) : la 1re navigation
+/// est protégée avant que le service n'émette son mode.
+fn pref_gate(pref: ModePref, gate: &NavGate) {
+    if pref == ModePref::SoftwareOnly {
+        gate.set_software(true);
+    }
+}
+
 /// Préchargement et cache du navigateur selon `jump_gops` (D14).
 fn configs(v: &VideoSettings) -> (PrefetchConfig, NavConfig) {
     let jg = u32::from(v.jump_gops.max(1));
@@ -797,20 +818,12 @@ impl Worker {
                     }
                 }
                 Got::Near(i, r) => self.done_near(i, r),
-                Got::ViewGone => {
-                    if let Some(f) = self.inflight.take() {
-                        self.service_died();
-                        self.finish(f.view.ticket, Err(internal()));
-                    }
-                    if let Some(v) = self.next.take() {
+                Got::Gone(generation) => {
+                    self.service_gone(generation);
+                    if self.inflight.is_none()
+                        && let Some(v) = self.next.take()
+                    {
                         self.send_view(v);
-                    }
-                }
-                Got::NearGone(i) => {
-                    if i < self.near.len() {
-                        let sent = self.near.swap_remove(i);
-                        self.service_died();
-                        self.finish(sent.ticket, Err(internal()));
                     }
                 }
                 Got::Tick => {}
@@ -835,11 +848,18 @@ impl Worker {
         if let (Some(v), Some(f)) = (view, &self.inflight)
             && v == i
         {
-            return op.recv(&f.sent.rx).map_or(Got::ViewGone, Got::View);
+            return op
+                .recv(&f.sent.rx)
+                .map_or(Got::Gone(f.sent.generation), Got::View);
         }
-        let k = near.iter().position(|&n| n == i).unwrap_or_default();
-        op.recv(&self.near[k].rx)
-            .map_or(Got::NearGone(k), |r| Got::Near(k, r))
+        // Une opération choisie est toujours l'un des canaux inscrits ; sinon, rien n'est lu (et
+        // jamais une autre vignette à sa place).
+        let Some(k) = near.iter().position(|&n| n == i) else {
+            return Got::Tick;
+        };
+        let sent = &self.near[k];
+        op.recv(&sent.rx)
+            .map_or(Got::Gone(sent.generation), |r| Got::Near(k, r))
     }
 
     /// Service de la piste `video`, construit (ou reconstruit pour une autre piste) au besoin.
@@ -869,7 +889,7 @@ impl Worker {
         Ok(())
     }
 
-    fn build(&self, video: u32, v: VideoSettings) -> Result<Svc, ApiError> {
+    fn build(&mut self, video: u32, v: VideoSettings) -> Result<Svc, ApiError> {
         let src = self
             .media
             .source(video)
@@ -887,11 +907,10 @@ impl Worker {
             FrameService::start(navigator, prefetch)
         }))
         .map_err(|_| internal())?;
-        if pref == ModePref::SoftwareOnly {
-            // Barrière en logiciel dès la construction (D5) : la 1re navigation est protégée.
-            self.env.gate.set_software(true);
-        }
+        pref_gate(pref, &self.env.gate);
+        self.generation += 1;
         Ok(Svc {
+            generation: self.generation,
             video,
             service,
             src,
@@ -901,10 +920,35 @@ impl Worker {
         })
     }
 
-    /// Service mort (son fil a paniqué) : lâché, la demande suivante en construit un neuf. Les
-    /// demandes qui l'attendent encore finiront chacune `Internal` à la fermeture de leur canal.
-    fn service_died(&mut self) {
-        self.retire_service();
+    /// Service de génération `generation` mort (son fil a paniqué) : lâché s'il est encore le
+    /// service courant (la demande suivante en construit un neuf), et toutes ses demandes encore
+    /// attendues (la vue et les vignettes) finies `Internal` d'un coup. Un service construit
+    /// depuis n'est jamais touché : la fermeture tardive d'un canal de l'ancien ne le retire pas.
+    fn service_gone(&mut self, generation: u64) {
+        if self
+            .svc
+            .as_ref()
+            .is_some_and(|s| s.generation == generation)
+        {
+            self.retire_service();
+        }
+        let mut tickets = Vec::new();
+        if self
+            .inflight
+            .as_ref()
+            .is_some_and(|f| f.sent.generation == generation)
+            && let Some(f) = self.inflight.take()
+        {
+            tickets.push(f.view.ticket);
+        }
+        self.near.retain(|n| {
+            let dead = n.generation == generation;
+            if dead {
+                tickets.push(n.ticket);
+            }
+            !dead
+        });
+        self.fail_all(tickets, &internal());
     }
 
     /// Confie le service courant à `ma-reaper`.
@@ -1010,6 +1054,7 @@ impl Worker {
             svc.service.request(pres, vp, full)
         };
         Some(Sent {
+            generation: svc.generation,
             ticket,
             video,
             pres,
@@ -1137,6 +1182,15 @@ impl Worker {
 mod tests {
     use super::*;
     use ma_decode::{PixelLayout, Planes};
+
+    #[test]
+    fn software_only_sets_the_gate_at_construction() {
+        let gate = NavGate::default();
+        pref_gate(ModePref::Auto, &gate);
+        assert!(!gate.is_software());
+        pref_gate(ModePref::SoftwareOnly, &gate);
+        assert!(gate.is_software());
+    }
 
     #[test]
     fn jump_gops_sets_prefetch_and_cache() {
