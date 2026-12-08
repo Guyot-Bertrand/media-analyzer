@@ -1,11 +1,12 @@
 //! Barrière de navigation (décision D5) : en décodage logiciel, les lectures de fichier des passes
 //! de fond cèdent à la navigation.
 //!
-//! Une navigation est active tant qu'une demande d'image est en attente (`nav_begin` sans son
-//! `nav_end`), puis pendant [`NAV_HOLD`] après la dernière servie. En décodage logiciel et pendant
-//! une navigation active, chaque lecture d'une passe de fond attend à la barrière, au plus
-//! [`MAX_YIELD`] : la passe ralentit mais avance, et son annulation reste sous 500 ms. En
-//! décodage matériel, la barrière ne retient rien (une lecture atomique, sans verrou).
+//! Une navigation est active tant qu'une demande d'image est en attente (une [`NavGuard`] rendue
+//! par [`NavGate::nav_begin`] est tenue), puis pendant [`NAV_HOLD`] après la dernière servie. En
+//! décodage logiciel et pendant une navigation active, chaque lecture d'une passe de fond attend
+//! à la barrière, au plus [`MAX_YIELD`] : la passe ralentit mais avance, et son annulation reste
+//! sous 500 ms. En décodage matériel, la barrière ne retient rien (une lecture atomique, sans
+//! verrou).
 //!
 //! La barrière enveloppe le lecteur ([`NavGate::wrap`]) donné aux analyses : aucun code d'analyse
 //! ne change.
@@ -71,13 +72,17 @@ impl NavGate {
         self.changed.notify_all();
     }
 
-    /// Une demande d'image commence (à apparier avec [`NavGate::nav_end`]).
-    pub fn nav_begin(&self) {
+    /// Une demande d'image commence ; elle finit quand la garde rendue est lâchée (même par une
+    /// panique).
+    pub fn nav_begin(self: &Arc<Self>) -> NavGuard {
         self.lock().active += 1;
+        NavGuard {
+            gate: Arc::clone(self),
+        }
     }
 
     /// Une demande d'image est servie (ou abandonnée) : la navigation reste active [`NAV_HOLD`].
-    pub fn nav_end(&self) {
+    fn nav_end(&self) {
         let mut nav = self.lock();
         nav.active = nav.active.saturating_sub(1);
         nav.last_end = Some(Instant::now());
@@ -118,6 +123,18 @@ impl NavGate {
     }
 }
 
+/// Demande d'image en cours : la lâcher la finit ([`NavGate::nav_begin`]).
+#[must_use = "la navigation finit quand la garde est lâchée"]
+pub(crate) struct NavGuard {
+    gate: Arc<NavGate>,
+}
+
+impl Drop for NavGuard {
+    fn drop(&mut self) {
+        self.gate.nav_end();
+    }
+}
+
 /// Lecteur d'une passe de fond, retenu à la barrière.
 struct GatedReader {
     gate: Arc<NavGate>,
@@ -148,8 +165,8 @@ mod sched_gate {
 
     #[test]
     fn gate_holds_background_reads_only_in_software_during_navigation() {
-        let gate = NavGate::default();
-        gate.nav_begin();
+        let gate = Arc::new(NavGate::default());
+        let nav = gate.nav_begin();
         // Matériel : rien n'est retenu, même en pleine navigation.
         let t = timed(|| gate.yield_point());
         assert!(t < Duration::from_millis(5), "matériel : {t:?}");
@@ -159,14 +176,14 @@ mod sched_gate {
             (Duration::from_millis(90)..Duration::from_millis(250)).contains(&t),
             "logiciel en navigation : {t:?}"
         );
-        gate.nav_end();
+        drop(nav);
         // Encore active pendant `NAV_HOLD` après la dernière image servie.
         let t = timed(|| gate.yield_point());
         assert!(t >= Duration::from_millis(50), "pendant NAV_HOLD : {t:?}");
         std::thread::sleep(NAV_HOLD);
         let t = timed(|| gate.yield_point());
         assert!(t < Duration::from_millis(5), "navigation finie : {t:?}");
-        gate.nav_begin();
+        let _nav = gate.nav_begin();
         gate.set_software(false);
         let t = timed(|| gate.yield_point());
         assert!(t < Duration::from_millis(5), "retour au matériel : {t:?}");
@@ -176,7 +193,7 @@ mod sched_gate {
     fn switching_to_hardware_releases_a_waiting_read() {
         let gate = Arc::new(NavGate::default());
         gate.set_software(true);
-        gate.nav_begin();
+        let _nav = gate.nav_begin();
         let waiter = {
             let gate = Arc::clone(&gate);
             std::thread::spawn(move || timed(|| gate.yield_point()))
@@ -212,12 +229,29 @@ mod sched_gate {
         assert_eq!(buf, [3, 4, 5, 6]);
         assert!(t < Duration::from_millis(5), "matériel : {t:?}");
         gate.set_software(true);
-        gate.nav_begin();
+        let _nav = gate.nav_begin();
         let t = timed(|| assert_eq!(reader.read_at(8, &mut buf).expect("lecture"), 2));
         assert_eq!(buf[..2], [8, 9]);
         assert!(
             t >= Duration::from_millis(90),
             "logiciel en navigation : {t:?}"
         );
+    }
+
+    #[test]
+    fn panic_while_navigating_still_releases_the_gate() {
+        let gate = Arc::new(NavGate::default());
+        gate.set_software(true);
+        let navigator = {
+            let gate = Arc::clone(&gate);
+            std::thread::spawn(move || {
+                let _nav = gate.nav_begin();
+                panic!("demande d'image en échec");
+            })
+        };
+        assert!(navigator.join().is_err());
+        std::thread::sleep(NAV_HOLD);
+        let t = timed(|| gate.yield_point());
+        assert!(t < Duration::from_millis(5), "barrière tenue : {t:?}");
     }
 }
