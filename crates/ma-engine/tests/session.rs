@@ -169,6 +169,11 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
                 .unwrap_or(JobId(u64::MAX));
             e.job_result(s, job).map(|a| a.session)
         }),
+        ("structure", |e, s| {
+            e.structure(s).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
     ]
 }
 

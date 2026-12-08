@@ -47,7 +47,7 @@ use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
     Answer, ApiError, Event, FormatChoice, JobId, JobInfo, JobKind, JobResult, JobStep, MsgRef,
-    NotReadyReason, Priority, Reply, SessionId, SessionInfo, SessionState, Settings,
+    NotReadyReason, Priority, Reply, SessionId, SessionInfo, SessionState, Settings, StructureTree,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
@@ -58,6 +58,7 @@ use crate::messages;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
 use crate::session::{self, Session};
 use crate::settings::{SettingsStore, config_dir_from};
+use crate::structure;
 
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
@@ -423,7 +424,8 @@ impl Core {
 }
 
 /// Travail de la tâche `Index` : relève l'avancement (progression `bytes_done / bytes_total`,
-/// `Event::IndexProgress`) jusqu'à la fin de l'indexation. Finit `Done` sur un index complet,
+/// `Event::IndexProgress`) et la génération de la structure d'un TS (`Event::StructureChanged`
+/// quand elle avance) jusqu'à la fin de l'indexation. Finit `Done` sur un index complet,
 /// `Failed` (erreur typée de l'indexation : `Io`, `Workspace`…) si l'indexation s'arrête sur une
 /// erreur ; annulée, elle arrête l'indexation (`MediaFile::cancel_index`) sans fermer le fichier
 /// et finit `Cancelled`.
@@ -434,23 +436,35 @@ fn index_work(
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
     move |ctx| {
         let mut last = None;
+        let mut last_generation = None;
         loop {
             // Fin lue avant l'avancement : un fil fini a déjà publié son état final.
             let end = media.index_end();
             let p = media.progress();
-            if last != Some(p) {
+            // Lue après l'avancement : un index complet a déjà publié sa structure finale.
+            let generation = media.ts_structure().map(|(_, g)| g);
+            if last != Some(p) || generation != last_generation {
                 let d = session.lock();
-                // Une session fermée ne rend plus son avancement.
+                // Une session fermée ne rend plus son avancement ni sa structure.
                 if d.state != SessionState::Closed {
-                    hub.emit(Event::IndexProgress {
-                        session: session.id,
-                        bytes_done: p.bytes_done,
-                        bytes_total: p.bytes_total,
-                        complete: p.complete,
-                    });
+                    if last != Some(p) {
+                        hub.emit(Event::IndexProgress {
+                            session: session.id,
+                            bytes_done: p.bytes_done,
+                            bytes_total: p.bytes_total,
+                            complete: p.complete,
+                        });
+                    }
+                    if let Some(g) = generation.filter(|_| generation != last_generation) {
+                        hub.emit(Event::StructureChanged {
+                            session: session.id,
+                            generation: g,
+                        });
+                    }
                 }
                 drop(d);
                 last = Some(p);
+                last_generation = generation;
             }
             if p.complete {
                 return Ok(JobResult::Unit);
@@ -723,6 +737,33 @@ impl Engine {
                 Err(e)
             }
         }
+    }
+
+    /// Arbre de structure du fichier et état agrégé de chaque nœud (STRUCT.TREE.07, voir
+    /// `structure.rs`) ; lit la base (compteurs et états TR des analyses courantes), donc
+    /// différable. Accesseur de l'état fusionné par `Event::StructureChanged`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }` (fichier pas encore ouvert), erreurs
+    /// de la base.
+    pub fn structure(&self, session: SessionId) -> Result<Reply<StructureTree>, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        drop(s);
+        let reply = self.core.sched.query_api(
+            session,
+            "structure",
+            |value| JobResult::Structure { value },
+            |r| match r {
+                JobResult::Structure { value } => Some(value),
+                JobResult::Unit => None,
+            },
+            move |_ctx| structure::read(media.as_ref()),
+        );
+        self.still_open(session)?;
+        reply
     }
 
     /// Crochet de test : média de la session (lancer une analyse, écrire des messages, ralentir

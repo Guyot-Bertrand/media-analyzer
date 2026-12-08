@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ApiError, JobId, SessionId};
+use super::{ApiError, JobId, SessionId, StructureTree};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -86,4 +86,6 @@ pub struct JobInfo {
 pub enum JobResult {
     /// Tâche finie sans valeur (indexation, analyse, export, reconstruction de la recherche).
     Unit,
+    /// Réponse différée de `Engine::structure`.
+    Structure { value: StructureTree },
 }

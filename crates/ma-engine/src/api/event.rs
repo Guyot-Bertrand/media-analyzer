@@ -37,6 +37,10 @@ pub enum Event {
     Job { job: JobInfo },
     /// Message du cycle de vie.
     Lifecycle { message: LifecycleMessage },
-    /// File d'événements débordée : relire `jobs()`, `session()` et `lifecycle()`.
+    /// La structure du fichier a changé (fusionné par session) : `structure()` rend la
+    /// génération `generation` ou une plus récente.
+    StructureChanged { session: SessionId, generation: u32 },
+    /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()` et
+    /// `structure()`.
     Resync,
 }

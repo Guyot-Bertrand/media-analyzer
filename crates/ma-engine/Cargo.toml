@@ -15,6 +15,7 @@ ma-decode = { path = "../ma-decode" }
 ma-io = { path = "../ma-io" }
 ma-open = { path = "../ma-open" }
 ma-store = { path = "../ma-store" }
+ma-ts = { path = "../ma-ts" }
 ma-tr101290 = { path = "../ma-tr101290" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"

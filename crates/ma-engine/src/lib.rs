@@ -11,6 +11,7 @@
 //!   `QUERY_BUDGET` (D3), barrière de navigation en décodage logiciel (D5) ;
 //! - `session`, `lifecycle`, `convert` : session, journal du cycle de vie, conversions des types
 //!   internes vers le contrat ;
+//! - `structure` : arbre de structure du fichier et état agrégé de ses nœuds (STRUCT.TREE.07) ;
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
 pub mod api;
@@ -25,6 +26,7 @@ mod query;
 mod sched;
 mod session;
 pub mod settings;
+mod structure;
 
 pub use engine::{Engine, EngineOptions, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError};
 pub use hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
