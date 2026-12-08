@@ -15,12 +15,12 @@ use common::{
 use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
-    ApiError, CodecName, Event, FormatChoice, IoKind, JobId, JobKind, JobResult, JobState, Reply,
-    RootInfo, SessionId, SessionState,
+    ApiError, CodecName, Event, FormatChoice, IoKind, JobId, JobKind, JobResult, JobState, NavMode,
+    Reply, RootInfo, SessionId, SessionState,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
-use ma_engine::{Engine, TestHooks};
+use ma_engine::{Engine, MAX_WINDOW, TestHooks};
 use ma_io::{IoError, Source};
 use ma_open::{FsResolver, Location, Resolver};
 use ma_store::{MessageFilter, ReadLane, StoreError, Workspace};
@@ -174,7 +174,26 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
                 Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
             })
         }),
+        ("frames_window", |e, s| {
+            e.frames_window(s, shown_video(e), NavMode::All, 0, MAX_WINDOW)
+                .map(|r| match r {
+                    Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+                })
+        }),
+        ("nav_targets", |e, s| {
+            e.nav_targets(s, shown_video(e), NavMode::Intra, 10)
+                .map(|a| a.session)
+        }),
+        ("goto_frame", |e, s| {
+            e.goto_frame(s, shown_video(e), 10).map(|a| a.session)
+        }),
     ]
+}
+
+/// Piste montrée de la session courante (peut-être déjà celle du fichier suivant : la requête
+/// rend alors `SessionClosed` ou `UnknownVideo`, jamais une réponse pour l'autre fichier).
+fn shown_video(e: &Engine) -> u32 {
+    e.session().file.and_then(|f| f.video).unwrap_or(u32::MAX)
 }
 
 /// Review Focus 1 : une requête en cours pendant un changement de fichier ne répond jamais pour

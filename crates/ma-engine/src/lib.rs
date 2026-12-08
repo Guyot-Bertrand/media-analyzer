@@ -12,12 +12,15 @@
 //! - `session`, `lifecycle`, `convert` : session, journal du cycle de vie, conversions des types
 //!   internes vers le contrat ;
 //! - `structure` : arbre de structure du fichier et état agrégé de ses nœuds (STRUCT.TREE.07) ;
+//! - `frames` : fenêtre d'images des vignettes, cibles des boutons de navigation, modes
+//!   toutes / RAP / I, « aller à l'image N » (NAV.BTN.01, NAV.MODE.01) ;
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
 pub mod api;
 mod convert;
 mod engine;
 pub mod events;
+mod frames;
 mod gate;
 mod hooks;
 pub mod lifecycle;
@@ -29,4 +32,7 @@ pub mod settings;
 mod structure;
 
 pub use engine::{Engine, EngineOptions, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError};
+#[doc(hidden)]
+pub use frames::last_nav_scan;
+pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};
 pub use hooks::{RegistryFactory, StoreOptionsHook, TestHooks};

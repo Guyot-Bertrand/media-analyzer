@@ -7,11 +7,13 @@ use ts_rs::{Config, Dummy, TS};
 
 use super::{
     API_VERSION, AnalysisKind, AnalysisSettings, Answer, ApiError, CodecName, Event, FileInfo,
-    FormatChoice, FormatSettings, HwDecode, IndexInfo, IoKind, JobId, JobInfo, JobKind, JobResult,
-    JobState, JobStep, Language, LaunchPolicy, LifecycleMessage, MsgRef, NodeKind, NodeState,
-    NotReadyReason, ParamValue, Priority, Reply, ReportSettings, RootInfo, RunRef, SessionId,
-    SessionInfo, SessionState, Settings, Severity, StreamKindName, StructureNode, StructureTree,
-    Theme, TrSettings, UiSettings, VideoInfo, VideoSettings,
+    FormatChoice, FormatSettings, FrameItem, FrameWindow, HwDecode, IndexInfo, IoKind, JobId,
+    JobInfo, JobKind, JobResult, JobState, JobStep, Language, LaunchPolicy, LeadingName,
+    LifecycleMessage, MsgRef, NavAction, NavMode, NavTarget, NavTargets, NodeKind, NodeState,
+    NotReadyReason, ParamSetName, ParamValue, PictureKind, Priority, RapName, Reply,
+    ReportSettings, RootInfo, RunRef, SessionId, SessionInfo, SessionState, Settings, Severity,
+    StreamKindName, StructureNode, StructureTree, Theme, TrSettings, UiSettings, VideoFrames,
+    VideoInfo, VideoSettings,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
@@ -68,6 +70,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     JobInfo,
     JobResult,
     LifecycleMessage,
+    VideoFrames,
     Event,
     Language,
     Theme,
@@ -92,6 +95,16 @@ pub const TYPES: &[TypeEntry] = contract_types![
     NodeKind,
     StructureNode,
     StructureTree,
+    NavMode,
+    NavAction,
+    NavTarget,
+    NavTargets,
+    PictureKind,
+    RapName,
+    LeadingName,
+    ParamSetName,
+    FrameItem,
+    FrameWindow,
 ];
 
 /// Contenu de `contract/engine-api.ts`.

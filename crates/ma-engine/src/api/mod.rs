@@ -8,6 +8,7 @@
 
 mod error;
 mod event;
+mod frames;
 mod ids;
 mod job;
 mod message;
@@ -17,7 +18,11 @@ mod structure;
 pub mod ts;
 
 pub use error::{ApiError, IoKind, NotReadyReason};
-pub use event::{Event, LifecycleMessage};
+pub use event::{Event, LifecycleMessage, VideoFrames};
+pub use frames::{
+    FrameItem, FrameWindow, LeadingName, NavAction, NavMode, NavTarget, NavTargets, ParamSetName,
+    PictureKind, RapName,
+};
 pub use ids::{JobId, SessionId};
 pub use job::{AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Priority, RunRef};
 pub use message::{MsgRef, ParamValue, Severity};

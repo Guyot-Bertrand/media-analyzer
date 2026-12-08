@@ -74,9 +74,10 @@ pub fn fake_file(dir: &Path, src: &FakeSource) -> PathBuf {
 }
 
 /// Lecteur factice : reconnaît l'en-tête `MAFAKE1` et rend un [`FakeMedia`] sur la source donnée
-/// au moteur (la même que celle de la fabrique de décodeurs).
+/// au moteur (la même que celle de la fabrique de décodeurs), partagée sans copie (une source de
+/// millions d'images n'est pas recopiée à chaque `source()`).
 pub struct FakeReader {
-    pub source: FakeSource,
+    pub source: Arc<FakeSource>,
 }
 
 fn field(text: &str, key: &str) -> Option<u64> {
@@ -114,7 +115,11 @@ impl FormatReader for FakeReader {
             step_ms: field(&text, "step_ms").unwrap_or(1),
             fail_at: field(&text, "fail_at").and_then(|v| u32::try_from(v).ok()),
         };
-        Ok(Box::new(FakeMedia::start(self.source.clone(), idx, store)))
+        Ok(Box::new(FakeMedia::start(
+            Arc::clone(&self.source),
+            idx,
+            store,
+        )))
     }
 }
 
@@ -149,13 +154,13 @@ impl FakeState {
 /// Média factice : une piste ([`FAKE_TRACK`]) dont les images sont publiées par un fil au rythme
 /// de [`FakeIndexing`] ; base réelle de la session.
 pub struct FakeMedia {
-    source: FakeSource,
+    source: Arc<FakeSource>,
     state: Arc<FakeState>,
     store: Arc<Store>,
 }
 
 impl FakeMedia {
-    fn start(source: FakeSource, idx: FakeIndexing, store: Arc<Store>) -> FakeMedia {
+    fn start(source: Arc<FakeSource>, idx: FakeIndexing, store: Arc<Store>) -> FakeMedia {
         let state = Arc::new(FakeState {
             published: AtomicU32::new(0),
             stop: AtomicBool::new(false),
@@ -204,7 +209,7 @@ impl FakeMedia {
 
 /// Vue des images publiées d'une source factice.
 struct Published {
-    source: FakeSource,
+    source: Arc<FakeSource>,
     state: Arc<FakeState>,
 }
 
@@ -260,7 +265,7 @@ impl MediaFile for FakeMedia {
     fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
         (video == FAKE_TRACK).then(|| {
             Arc::new(Published {
-                source: self.source.clone(),
+                source: Arc::clone(&self.source),
                 state: Arc::clone(&self.state),
             }) as Arc<dyn AuSource>
         })
@@ -429,11 +434,11 @@ pub fn engine_with_ffmpeg() -> TestEngine {
 /// Registre du moteur avec le lecteur factice sur `src` devant les lecteurs du MVP (qui reçoivent
 /// les options d'ouverture du moteur).
 pub fn fake_registry(src: &FakeSource) -> ma_engine::RegistryFactory {
-    let src = src.clone();
+    let src = Arc::new(src.clone());
     Arc::new(move |o: OpenOptions| {
         Registry::with(vec![
             Box::new(FakeReader {
-                source: src.clone(),
+                source: Arc::clone(&src),
             }),
             Box::new(TsReader {
                 analysis: o.analysis.clone(),

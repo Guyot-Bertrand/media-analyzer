@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ApiError, JobId, SessionId, StructureTree};
+use super::{ApiError, FrameWindow, JobId, SessionId, StructureTree};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -88,4 +88,6 @@ pub enum JobResult {
     Unit,
     /// Réponse différée de `Engine::structure`.
     Structure { value: StructureTree },
+    /// Réponse différée de `Engine::frames_window`.
+    FrameWindow { value: FrameWindow },
 }
