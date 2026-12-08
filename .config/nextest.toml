@@ -38,6 +38,11 @@ test(=five_million_messages_page_fast)
 | test(=gate::sched_gate::gate_holds_background_reads_only_in_software_during_navigation)
 | test(=gate::sched_gate::switching_to_hardware_releases_a_waiting_read)
 | test(=gate::sched_gate::wrapped_reader_waits_at_the_gate)
+| test(=gate::sched_gate::panic_while_navigating_still_releases_the_gate)
+| test(=sched::tests::background_job_waits_at_the_gate_before_starting)
+| test(=sched::tests::shutdown_joins_every_thread)
+| test(=sched::tests::shutdown_names_a_thread_that_does_not_stop)
+| test(=sched::tests::query_of_a_closed_session_is_never_deferred)
 """
 test-group = "serial-timing"
 

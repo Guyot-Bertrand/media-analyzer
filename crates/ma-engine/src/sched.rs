@@ -5,30 +5,45 @@
 //!   jamais un fil interactif. Chaque file sert la première tâche admissible, dans l'ordre
 //!   d'arrivée.
 //! - **Admission** : une passe de fichier (`JobSpec::file_pass`) reste `Pending`
-//!   (`JobStep::WaitingForSlot`) tant que [`MAX_FILE_PASSES`] passes de sa session, en cours ou
-//!   soumises avant elle, ne sont pas finies. « Finie » veut dire que son travail a rendu : une
-//!   passe qui lance ses propres fils les arrête avant de rendre, si bien que les fils de
-//!   réanalyse remplacés ne s'accumulent pas. Une tâche à clé (`JobSpec::replaces`) annule les
-//!   tâches non finies de même clé et n'est admise qu'une fois leur travail rendu.
+//!   (`JobStep::WaitingForSlot`) tant que [`MAX_FILE_PASSES`] passes, en cours ou soumises avant
+//!   elle, ne sont pas finies, **toutes sessions confondues** : la machine fait une passe à la
+//!   fois (configuration mesurée de D4), et la passe d'une nouvelle session ne chevauche pas
+//!   celle d'une session fermée qui s'arrête encore. « Finie » veut dire que son travail a
+//!   rendu : une passe qui lance ses propres fils les arrête avant de rendre, si bien que les
+//!   fils de réanalyse remplacés ne s'accumulent pas. Une tâche à clé (`JobSpec::replaces`)
+//!   annule les tâches non finies de même clé et n'est admise qu'une fois leur travail rendu. La
+//!   clé est globale, sans session, pour la même raison : une relance attend l'arrêt de
+//!   l'ancienne passe, même ouverte par une autre session.
 //! - **Annulation** : une tâche en attente finit `Cancelled` sans être exécutée ; une tâche en
 //!   cours voit son jeton levé et finit quand son travail rend. `cancel` ne fait qu'en prendre
 //!   note : il rend la main tout de suite.
-//! - **Navigation** (D5) : en décodage logiciel et pendant une navigation, un fil de fond attend à
-//!   la barrière ([`NavGate::yield_point`], au plus `MAX_YIELD`) avant de démarrer une tâche ; les
-//!   lectures des passes elles-mêmes y attendent par le lecteur que [`NavGate::wrap`] leur donne.
+//! - **Navigation** (D5) : en décodage logiciel et pendant une navigation, un fil de fond qui
+//!   vient de prendre une tâche attend à la barrière ([`NavGate::yield_point`], au plus
+//!   `MAX_YIELD`, hors du verrou) avant de lancer son travail ; une tâche annulée pendant cette
+//!   attente n'est pas lancée. Les lectures des passes elles-mêmes y attendent par le lecteur que
+//!   [`NavGate::wrap`] leur donne.
 //! - Une tâche qui panique finit `Failed` (`ApiError::Internal`, `api-internal`) ; son fil
 //!   survit.
-//! - **Événements** : chaque changement d'état d'une tâche visible est émis sous le verrou de
+//! - **Événements** : chaque changement d'état d'une tâche listée est émis sous le verrou de
 //!   l'ordonnanceur (l'ordre des émissions suit celui des états ; le verrou du canal est une
 //!   feuille, il ne rappelle jamais l'ordonnanceur). Une tâche en cours est rendue au moins une
 //!   fois par [`PROGRESS_HEARTBEAT`] par le fil `ma-sched-tick`, même si son travail ne signale
 //!   rien ; le canal limite chaque tâche à 10 rendus par seconde. Les requêtes (`query`) restent
-//!   invisibles (ni événement, ni `jobs()`) tant qu'elles ne sont pas différées.
+//!   invisibles (ni événement, ni `jobs()`) tant qu'elles ne sont pas différées. Une tâche d'une
+//!   session fermée n'émet plus rien, sauf sa fin.
 //! - **Tâches finies** : gardées jusqu'à [`Scheduler::close_session`]. Au-delà de
 //!   [`MAX_FINISHED_JOBS`], les plus anciennes **lues** sont retirées : lue veut dire que le canal
 //!   a rendu sa fin ([`EventHub::take_delivered_finals`], relevé avant chaque émission d'une fin)
 //!   ou que `jobs()` l'a rendue finie (rattrapage après un `Resync`). Une fin jamais lue n'est
-//!   jamais retirée.
+//!   jamais retirée. Leur nombre reste pourtant borné en pratique :
+//!   - le moteur ne soumet de lui-même qu'un petit nombre fixe de tâches par session
+//!     (indexation, analyses lancées, reconstruction de l'index de recherche) ;
+//!   - tout le reste est demandé par l'appelant (analyse, export…), qui lit leurs fins ;
+//!   - les requêtes différées sont au plus une par créneau (`slot`), la précédente étant retirée
+//!     à la requête suivante ;
+//!   - `close_session` purge toutes les tâches de la session.
+//! - **Arrêt** : [`Scheduler::shutdown`] (appelé par `Drop`) annule tout puis joint chaque fil
+//!   dans un délai borné, et nomme ceux qui ne se sont pas arrêtés.
 //! - Les objets lâchés (travail d'une tâche annulée avant d'être lancée, résultat d'une tâche
 //!   retirée) le sont hors du verrou : leur `Drop` peut rappeler l'ordonnanceur.
 #![cfg_attr(
@@ -52,12 +67,14 @@ use crate::events::EventHub;
 use crate::gate::NavGate;
 use crate::messages;
 
-/// Passes de fichier admises en même temps dans une session.
+/// Passes de fichier admises en même temps, toutes sessions confondues.
 pub const MAX_FILE_PASSES: usize = 1;
 /// Tâches finies gardées au plus (seules celles dont la fin a été lue sont retirées).
 pub const MAX_FINISHED_JOBS: usize = 1_024;
 /// Une tâche en cours est rendue au moins une fois par cet intervalle (spec §3.4).
 pub const PROGRESS_HEARTBEAT: Duration = Duration::from_secs(1);
+/// Délai d'arrêt des fils par `Drop` (celui de l'annulation, PERF.JOB.01).
+pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Fils de travail et leur file.
 const WORKERS: [(&str, Priority); 5] = [
@@ -183,6 +200,8 @@ struct State {
     finished: BTreeMap<u64, JobId>,
     next_finish: u64,
     shutdown: bool,
+    /// Fils lancés et pas encore sortis.
+    alive: usize,
 }
 
 fn queue_of(priority: Priority) -> usize {
@@ -194,8 +213,8 @@ fn queue_of(priority: Priority) -> usize {
 }
 
 impl State {
-    /// Une passe de fichier n'est admise que si moins de [`MAX_FILE_PASSES`] passes de sa
-    /// session sont en cours ou soumises avant elle sans être finies.
+    /// Une passe de fichier n'est admise que si moins de [`MAX_FILE_PASSES`] passes, toutes
+    /// sessions confondues, sont en cours ou soumises avant elle sans être finies.
     fn slot_free(&self, job: &Job) -> bool {
         let ahead = self
             .active
@@ -204,7 +223,6 @@ impl State {
             .map(|id| &self.jobs[id])
             .filter(|other| {
                 other.file_pass
-                    && other.info.session == job.info.session
                     && (other.info.state == JobState::Running || other.info.id < job.info.id)
             })
             .count();
@@ -267,6 +285,8 @@ struct Inner {
     done: Condvar,
     /// Réveille le fil `ma-sched-tick` (tâche lancée ou rendue visible, arrêt).
     tick: Condvar,
+    /// Réveille `shutdown` à la sortie d'un fil.
+    exited: Condvar,
     events: Arc<EventHub>,
     gate: Arc<NavGate>,
 }
@@ -278,14 +298,18 @@ impl Inner {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Émet l'état d'une tâche visible.
+    /// Émet l'état d'une tâche listée (ni requête pas encore différée, ni session fermée).
     fn report(&self, job: &mut Job) {
-        if job.visible {
-            self.events.emit(Event::Job {
-                job: job.info.clone(),
-            });
-            job.last_emit = Instant::now();
+        if job.listed() {
+            self.emit(job);
         }
+    }
+
+    fn emit(&self, job: &mut Job) {
+        self.events.emit(Event::Job {
+            job: job.info.clone(),
+        });
+        job.last_emit = Instant::now();
     }
 
     /// Finit la tâche avec `outcome`, émet sa fin, puis retire ce qui doit l'être.
@@ -297,6 +321,7 @@ impl Inner {
             }
         }
         if !st.active.remove(&id) {
+            trash.push(Box::new(outcome));
             return;
         }
         let seq = st.next_finish;
@@ -321,7 +346,11 @@ impl Inner {
             }
         }
         job.finish = Some(seq);
-        self.report(job);
+        // La fin d'une tâche d'une session fermée est encore émise (exactement une fin par tâche
+        // rendue visible).
+        if job.visible {
+            self.emit(job);
+        }
         if job.forget {
             st.remove(id, trash);
         }
@@ -439,10 +468,6 @@ impl Inner {
     /// Fil de travail d'une file.
     fn run_worker(self: &Arc<Self>, priority: Priority) {
         loop {
-            if priority == Priority::Background {
-                // En logiciel, pendant une navigation, une tâche de fond attend avant de démarrer.
-                self.gate.yield_point();
-            }
             let mut st = self.lock();
             let id = loop {
                 if st.shutdown {
@@ -466,11 +491,20 @@ impl Inner {
             self.refresh_steps(&mut st);
             drop(st);
             self.tick.notify_one();
-            let outcome = catch_unwind(AssertUnwindSafe(|| work(&ctx))).unwrap_or_else(|_| {
-                Err(ApiError::Internal {
-                    message: MsgRef::plain(messages::API_INTERNAL),
+            if priority == Priority::Background {
+                // En logiciel, pendant une navigation, le travail de fond attend avant de démarrer.
+                self.gate.yield_point();
+            }
+            let outcome = if ctx.cancel.is_cancelled() {
+                drop(work);
+                Err(ApiError::Cancelled)
+            } else {
+                catch_unwind(AssertUnwindSafe(|| work(&ctx))).unwrap_or_else(|_| {
+                    Err(ApiError::Internal {
+                        message: MsgRef::plain(messages::API_INTERNAL),
+                    })
                 })
-            });
+            };
             let mut trash = Trash::new();
             let mut st = self.lock();
             self.finish(&mut st, id, outcome, &mut trash);
@@ -491,7 +525,7 @@ impl Inner {
             let State { active, jobs, .. } = &mut *st;
             for id in active.iter() {
                 let job = jobs.get_mut(id).expect("tâche active connue");
-                if !job.visible || job.info.state != JobState::Running {
+                if !job.listed() || job.info.state != JobState::Running {
                     continue;
                 }
                 if now.duration_since(job.last_emit) >= PROGRESS_HEARTBEAT {
@@ -513,6 +547,18 @@ impl Inner {
     }
 }
 
+/// Compte un fil vivant ; sa sortie (même par une panique) réveille `shutdown`.
+struct Alive(Arc<Inner>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        let mut st = self.0.lock();
+        st.alive -= 1;
+        drop(st);
+        self.0.exited.notify_all();
+    }
+}
+
 /// Fin d'une requête attendue dans son budget.
 pub(crate) enum Awaited {
     /// Finie dans le budget : son issue, la tâche retirée.
@@ -524,32 +570,100 @@ pub(crate) enum Awaited {
 /// Ordonnanceur à fils dédiés (voir la doc du module).
 pub(crate) struct Scheduler {
     inner: Arc<Inner>,
+    threads: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
 impl Scheduler {
-    /// Lance les fils de travail et le fil `ma-sched-tick`.
-    pub fn new(events: Arc<EventHub>, gate: Arc<NavGate>) -> Scheduler {
-        let inner = Arc::new(Inner {
-            state: Mutex::new(State::default()),
-            work: Condvar::new(),
-            done: Condvar::new(),
-            tick: Condvar::new(),
-            events,
-            gate,
-        });
+    /// Lance les fils de travail et le fil `ma-sched-tick`. Si un fil ne peut être créé, ceux
+    /// déjà lancés sont arrêtés et l'erreur est rendue.
+    pub fn new(events: Arc<EventHub>, gate: Arc<NavGate>) -> std::io::Result<Scheduler> {
+        let sched = Scheduler {
+            inner: Arc::new(Inner {
+                state: Mutex::new(State::default()),
+                work: Condvar::new(),
+                done: Condvar::new(),
+                tick: Condvar::new(),
+                exited: Condvar::new(),
+                events,
+                gate,
+            }),
+            threads: Mutex::new(Vec::new()),
+        };
         for (name, priority) in WORKERS {
-            let inner = Arc::clone(&inner);
-            thread::Builder::new()
-                .name(name.into())
-                .spawn(move || inner.run_worker(priority))
-                .expect("fil de l'ordonnanceur");
+            sched.spawn(name, move |inner| inner.run_worker(priority))?;
         }
-        let tick = Arc::clone(&inner);
-        thread::Builder::new()
-            .name("ma-sched-tick".into())
-            .spawn(move || tick.run_heartbeat())
-            .expect("fil de l'ordonnanceur");
-        Scheduler { inner }
+        sched.spawn("ma-sched-tick", |inner| inner.run_heartbeat())?;
+        Ok(sched)
+    }
+
+    fn spawn(
+        &self,
+        name: &str,
+        body: impl FnOnce(&Arc<Inner>) + Send + 'static,
+    ) -> std::io::Result<()> {
+        let inner = Arc::clone(&self.inner);
+        // Compté avant le lancement : le fil le décompte en sortant.
+        self.inner.lock().alive += 1;
+        let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+            let alive = Alive(inner);
+            body(&alive.0);
+        });
+        match spawned {
+            Ok(handle) => {
+                self.threads
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(handle);
+                Ok(())
+            }
+            Err(e) => {
+                self.inner.lock().alive -= 1;
+                Err(e)
+            }
+        }
+    }
+
+    /// Annule toutes les tâches, arrête les fils et les joint, en attendant au plus `timeout`.
+    /// Rend les noms des fils qui ne se sont pas arrêtés à temps (un travail qui ignore son
+    /// jeton) ; ils sont laissés détachés. Un second appel ne fait rien.
+    pub fn shutdown(&self, timeout: Duration) -> Result<(), Vec<String>> {
+        let deadline = Instant::now() + timeout;
+        let mut trash = Trash::new();
+        let mut st = self.inner.lock();
+        st.shutdown = true;
+        let active: Vec<JobId> = st.active.iter().copied().collect();
+        for id in active {
+            self.inner.cancel(&mut st, id, &mut trash);
+        }
+        self.inner.work.notify_all();
+        self.inner.tick.notify_all();
+        self.inner.done.notify_all();
+        while st.alive > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            st = self
+                .inner
+                .exited
+                .wait_timeout(st, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(st);
+        let handles =
+            std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut stuck = Vec::new();
+        for handle in handles {
+            if handle.is_finished() {
+                // Sorti : la jonction n'attend pas. Un fil n'a pas de panique à rendre (les
+                // travaux sont protégés).
+                let _ = handle.join();
+            } else {
+                stuck.push(handle.thread().name().unwrap_or_default().to_owned());
+            }
+        }
+        if stuck.is_empty() { Ok(()) } else { Err(stuck) }
     }
 
     /// Soumet une tâche. `run` rend `Ok(résultat)` (gardé pour [`Scheduler::take_result`]),
@@ -598,15 +712,20 @@ impl Scheduler {
         self.inner.enqueue(spec, Some(slot), erase(run), &mut trash)
     }
 
-    /// Attend la fin de la requête `job` jusqu'à `deadline` ; au-delà, la rend visible.
-    pub(crate) fn await_query(&self, job: JobId, deadline: Instant) -> Awaited {
+    /// Attend la fin de la requête `job` de `session` jusqu'à `deadline` ; au-delà, la rend
+    /// visible. Une requête d'une session fermée rend `SessionClosed` sans jamais devenir visible.
+    pub(crate) fn await_query(&self, session: SessionId, job: JobId, deadline: Instant) -> Awaited {
         let mut trash = Trash::new();
         let mut st = self.inner.lock();
         loop {
+            let closed = Awaited::Finished(Err(ApiError::SessionClosed { session }));
             let Some(j) = st.jobs.get_mut(&job) else {
                 // Retirée par la fermeture de sa session.
-                return Awaited::Finished(Err(ApiError::Cancelled));
+                return closed;
             };
+            if j.forget {
+                return closed;
+            }
             if j.finish.is_some() {
                 let outcome = take_outcome(j);
                 st.remove(job, &mut trash);
@@ -686,6 +805,9 @@ impl Scheduler {
                 st.remove(id, &mut trash);
             }
         }
+        drop(st);
+        // Une requête de la session qui attend sa fin rend `SessionClosed` tout de suite.
+        self.inner.done.notify_all();
     }
 
     /// Tâches de la session par identifiant ; les finies rendues ici comptent comme lues.
@@ -713,19 +835,10 @@ impl Scheduler {
 }
 
 impl Drop for Scheduler {
-    /// Annule tout et arrête les fils sans les attendre : chacun rend après son travail en cours.
+    /// [`Scheduler::shutdown`] borné à [`SHUTDOWN_TIMEOUT`] ; les fils qui ne s'arrêtent pas à
+    /// temps restent détachés (personne à qui le dire ici).
     fn drop(&mut self) {
-        let mut trash = Trash::new();
-        let mut st = self.inner.lock();
-        st.shutdown = true;
-        let active: Vec<JobId> = st.active.iter().copied().collect();
-        for id in active {
-            self.inner.cancel(&mut st, id, &mut trash);
-        }
-        drop(st);
-        self.inner.work.notify_all();
-        self.inner.tick.notify_all();
-        self.inner.done.notify_all();
+        let _ = self.shutdown(SHUTDOWN_TIMEOUT);
     }
 }
 
@@ -775,8 +888,12 @@ mod tests {
     const S: SessionId = SessionId(1);
 
     fn setup() -> (Scheduler, EventReceiver) {
+        setup_with(Arc::new(NavGate::default()))
+    }
+
+    fn setup_with(gate: Arc<NavGate>) -> (Scheduler, EventReceiver) {
         let (hub, rx) = EventHub::new();
-        let sched = Scheduler::new(Arc::new(hub), Arc::new(NavGate::default()));
+        let sched = Scheduler::new(Arc::new(hub), gate).expect("ordonnanceur");
         (sched, rx)
     }
 
@@ -1271,7 +1388,8 @@ mod tests {
             .map(|(_, j)| j)
             .filter(|j| j.state == JobState::Running)
             .collect();
-        assert!(running.len() >= 3, "{seen:?}");
+        // Au moins le lancement et un battement ; l'écart entre deux rendus dit le reste.
+        assert!(running.len() >= 2, "{seen:?}");
         let latest = running.last().expect("en cours");
         assert_eq!(latest.progress, Some(0.5));
         assert_eq!(latest.step, Some(JobStep::Reading));
@@ -1285,5 +1403,159 @@ mod tests {
         assert_eq!(done.progress, Some(1.0));
         assert_eq!(done.step, None);
         assert_eq!(done.runs.len(), 1);
+    }
+
+    #[test]
+    fn background_job_waits_at_the_gate_before_starting() {
+        let gate = Arc::new(NavGate::default());
+        let (sched, rx) = setup_with(Arc::clone(&gate));
+        // Les fils de fond sont au repos, en attente de travail.
+        let warm = sched.submit(bg(), |_| Ok(()));
+        finals(&rx, &[warm], Duration::from_secs(2));
+        gate.set_software(true);
+        let nav = gate.nav_begin();
+        let submitted = Instant::now();
+        let id = sched.submit(bg(), move |_| Ok(submitted.elapsed()));
+        finals(&rx, &[id], Duration::from_secs(2));
+        let started = sched.take_result::<Duration>(id).expect("résultat");
+        assert!(
+            started >= Duration::from_millis(90),
+            "lancée après {started:?} en pleine navigation"
+        );
+        // Une tâche interactive n'attend pas à la barrière.
+        let start = Instant::now();
+        assert_eq!(
+            sched.query(S, "q", |_| Ok(1_u8)),
+            Ok(Reply::Ready {
+                session: S,
+                value: 1
+            })
+        );
+        assert!(start.elapsed() < Duration::from_millis(50));
+        drop(nav);
+    }
+
+    #[test]
+    fn shutdown_joins_every_thread() {
+        let (sched, _rx) = setup();
+        sched.submit(bg(), |ctx| cancellable(ctx, Duration::from_secs(10)));
+        sched.submit(spec(S, Priority::Interactive), |ctx| {
+            cancellable(ctx, Duration::from_secs(10))
+        });
+        assert!(wait_until(Duration::from_secs(1), || sched
+            .jobs(S)
+            .iter()
+            .all(|j| j.state == JobState::Running)));
+        let start = Instant::now();
+        assert_eq!(sched.shutdown(SHUTDOWN_TIMEOUT), Ok(()));
+        assert!(start.elapsed() < SHUTDOWN_TIMEOUT);
+        assert!(sched.threads.lock().expect("fils").is_empty());
+        assert_eq!(sched.inner.lock().alive, 0);
+        assert_eq!(sched.shutdown(SHUTDOWN_TIMEOUT), Ok(()));
+    }
+
+    #[test]
+    fn shutdown_names_a_thread_that_does_not_stop() {
+        let (sched, _rx) = setup();
+        let id = sched.submit(bg(), |_| {
+            sleep(Duration::from_millis(400));
+            Ok(())
+        });
+        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
+            == Some(JobState::Running)));
+        let stuck = sched
+            .shutdown(Duration::from_millis(50))
+            .expect_err("un travail ignore son jeton");
+        assert_eq!(stuck.len(), 1, "{stuck:?}");
+        assert!(stuck[0].starts_with("ma-bg-"), "{stuck:?}");
+    }
+
+    #[test]
+    fn closed_session_job_emits_nothing_but_its_final() {
+        let (sched, rx) = setup();
+        // Avant la fermeture, progression 0,1 ; après (jeton levé, ignoré 1,2 s), 0,9.
+        let id = sched.submit(bg(), |ctx| -> Result<(), ApiError> {
+            while !ctx.cancel.is_cancelled() {
+                ctx.progress(0.1, None);
+                sleep(Duration::from_millis(10));
+            }
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(1_200) {
+                ctx.progress(0.9, None);
+                sleep(Duration::from_millis(10));
+            }
+            Err(ApiError::Cancelled)
+        });
+        assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
+            == Some(JobState::Running)));
+        sched.close_session(S);
+        let mut fin = None;
+        while fin.is_none() {
+            match rx.recv_timeout(Duration::from_secs(3)) {
+                Some(Event::Job { job }) if job.id == id => {
+                    if is_final(job.state) {
+                        fin = Some(job);
+                    } else {
+                        assert_ne!(job.progress, Some(0.9), "rendue après la fermeture");
+                    }
+                }
+                Some(_) => {}
+                None => panic!("pas de fin"),
+            }
+        }
+        assert_eq!(fin.map(|j| j.state), Some(JobState::Cancelled));
+    }
+
+    #[test]
+    fn query_of_a_closed_session_is_never_deferred() {
+        let (sched, rx) = setup();
+        let sched = Arc::new(sched);
+        let caller = {
+            let sched = Arc::clone(&sched);
+            std::thread::spawn(move || {
+                sched.query(S, "q", |_| {
+                    // Ignore son jeton : la requête dépasse son budget.
+                    sleep(Duration::from_millis(300));
+                    Ok(1_u8)
+                })
+            })
+        };
+        sleep(Duration::from_millis(20));
+        sched.close_session(S);
+        assert_eq!(
+            caller.join().expect("appelant"),
+            Err(ApiError::SessionClosed { session: S })
+        );
+        assert!(wait_until(Duration::from_secs(2), || sched.unfinished() == 0));
+        let events: Vec<Event> = std::iter::from_fn(|| rx.try_recv()).collect();
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Job { .. })),
+            "{events:?}"
+        );
+        assert_eq!(sched.jobs(S), Vec::new());
+    }
+
+    #[test]
+    fn file_pass_slot_is_shared_across_sessions() {
+        let (sched, rx) = setup();
+        let release = Arc::new(AtomicBool::new(false));
+        let pass = |session| JobSpec {
+            file_pass: true,
+            ..spec(session, Priority::Background)
+        };
+        let old = {
+            let release = Arc::clone(&release);
+            sched.submit(pass(S), move |ctx| hold(ctx, &release))
+        };
+        assert!(wait_until(Duration::from_secs(1), || state(&sched, old)
+            == Some(JobState::Running)));
+        let other = SessionId(2);
+        let new = sched.submit(pass(other), |_| Ok(()));
+        let waiting = info(&sched, other, new).expect("listée");
+        assert_eq!(waiting.state, JobState::Pending);
+        assert_eq!(waiting.step, Some(JobStep::WaitingForSlot));
+        release.store(true, Ordering::Release);
+        let got = finals(&rx, &[old, new], Duration::from_secs(2));
+        assert!(got.values().all(|j| j.state == JobState::Done));
     }
 }

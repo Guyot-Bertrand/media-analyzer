@@ -32,7 +32,7 @@ impl Scheduler {
     ) -> Result<Reply<T>, ApiError> {
         let deadline = Instant::now() + QUERY_BUDGET;
         let job = self.enqueue_query(session, slot, run);
-        match self.await_query(job, deadline) {
+        match self.await_query(session, job, deadline) {
             Awaited::Finished(outcome) => {
                 downcast(outcome).map(|value| Reply::Ready { session, value })
             }
