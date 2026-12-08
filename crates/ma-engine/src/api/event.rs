@@ -72,6 +72,6 @@ pub enum Event {
         notice: DecodeNotice,
     },
     /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`
-    /// et `decode_mode()`.
+    /// et `decode_mode()`, et l'issue de chaque ticket d'image encore attendu par `wait_frame`.
     Resync,
 }
