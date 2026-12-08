@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    ApiError, DecodeModeName, DecodeNotice, FrameOutcome, FrameTicket, JobInfo, MsgRef, SessionId,
-    SessionState, Severity,
+    AnalysisKind, ApiError, DecodeModeName, DecodeNotice, FrameOutcome, FrameTicket, JobInfo,
+    MsgRef, SessionId, SessionState, Severity,
 };
 
 /// Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -71,7 +71,28 @@ pub enum Event {
         video: u32,
         notice: DecodeNotice,
     },
-    /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`
-    /// et `decode_mode()`, et l'issue de chaque ticket d'image encore attendu par `wait_frame`.
+    /// Analyses disponibles mais pas lancées : la décision de lancement (option C, à la fin de
+    /// l'indexation, le mode de décodage connu) les laisse à la demande (`Engine::start_analysis`).
+    /// Émis une fois par session au plus ; l'état se relit par `analyses()` (`auto == Some(false)`).
+    AnalysisAvailable {
+        session: SessionId,
+        kinds: Vec<AnalysisKind>,
+    },
+    /// Compteurs du rapport sous les analyses courantes (fusionné par session), relevés par les
+    /// tâches d'analyse à chaque tranche de leur suivi. Accesseur : `report_counts()`.
+    ReportCounts {
+        session: SessionId,
+        #[ts(type = "number")]
+        errors: u64,
+        #[ts(type = "number")]
+        warnings: u64,
+        #[ts(type = "number")]
+        infos: u64,
+        #[ts(type = "number")]
+        muted: u64,
+    },
+    /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`,
+    /// `decode_mode()` et `report_counts()`, et l'issue de chaque ticket d'image encore attendu
+    /// par `wait_frame`.
     Resync,
 }

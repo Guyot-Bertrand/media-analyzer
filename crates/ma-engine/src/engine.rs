@@ -34,11 +34,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use ma_core::AuSource;
+use ma_core::{AuSource, Indicator};
 use ma_decode::{DecoderFactory, NavStats, Readiness};
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
@@ -48,16 +48,17 @@ use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspac
 use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
-    AlignmentView, Answer, ApiError, DecodeModeName, Event, FormatChoice, FrameDataView,
-    FrameDescriptor, FramePixels, FrameRequest, FrameTicket, FrameWindow, JobId, JobInfo, JobKind,
-    JobResult, JobStep, MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, Priority, Reply,
-    SeqStatsView, SessionId, SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame,
+    AlignmentView, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries, BitrateView,
+    DecodeModeName, Event, FormatChoice, FrameDataView, FrameDescriptor, FramePixels, FrameRequest,
+    FrameTicket, FrameWindow, JobId, JobInfo, JobKind, JobResult, JobStep, MsgRef, NavMode,
+    NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply, SeqStatsView, SessionId,
+    SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
-use crate::hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
+use crate::hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks};
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
 use crate::messages;
@@ -67,6 +68,7 @@ use crate::session::{self, Session};
 use crate::settings::{SettingsStore, config_dir_from};
 use crate::structure;
 use crate::syntax;
+use crate::transport;
 
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
@@ -187,12 +189,13 @@ impl Reaper {
     }
 }
 
-/// Ce que partagent la façade, les fils `ma-session` et `ma-reaper`.
-struct Core {
-    sched: Scheduler,
-    hub: Arc<EventHub>,
+/// Ce que partagent la façade, les fils `ma-session`, `ma-reaper` et `ma-launch` (et le lancement
+/// des analyses, `launch.rs`).
+pub(crate) struct Core {
+    pub(crate) sched: Scheduler,
+    pub(crate) hub: Arc<EventHub>,
     journal: Journal,
-    settings: SettingsStore,
+    pub(crate) settings: SettingsStore,
     gate: Arc<NavGate>,
     workspace: Arc<Workspace>,
     resolver: Arc<dyn Resolver>,
@@ -201,6 +204,8 @@ struct Core {
     frame_tickets: Arc<AtomicU64>,
     registry: Option<RegistryFactory>,
     store_options: Option<StoreOptionsHook>,
+    /// Crochet de test : mode lu par la décision de lancement (`TestHooks::decode_mode`).
+    pub(crate) decode_mode: Option<DecodeModeHook>,
     reaper: Reaper,
 }
 
@@ -389,8 +394,9 @@ impl Core {
             // l'annule, elle n'occupe pas le créneau des passes de fond.
             file_pass: false,
             replaces: None,
+            waits_for_index: false,
         };
-        let work = index_work(Arc::clone(&self.hub), Arc::clone(session), media);
+        let work = index_work(Arc::downgrade(self), Arc::clone(session), media);
         d.index_job = Some(self.sched.submit(spec, work));
     }
 
@@ -440,10 +446,12 @@ impl Core {
         }));
     }
 
-    /// Ce que reçoit le fil `ma-frames` d'une session (le cœur n'y est tenu que faiblement).
-    fn frames_env(self: &Arc<Self>) -> image::Env {
+    /// Ce que reçoit le fil `ma-frames` de `session` (le cœur et la session n'y sont tenus que
+    /// faiblement).
+    fn frames_env(self: &Arc<Self>, session: &Arc<Session>) -> image::Env {
         let settings = Arc::downgrade(self);
         let reaper = Arc::downgrade(self);
+        let launcher = (Arc::downgrade(self), Arc::downgrade(session));
         image::Env {
             hub: Arc::clone(&self.hub),
             gate: Arc::clone(&self.gate),
@@ -459,6 +467,11 @@ impl Core {
                 Some(c) => c.reaper.give(chore),
                 None => chore(),
             }),
+            mode_changed: Box::new(move || {
+                if let (Some(core), Some(session)) = (launcher.0.upgrade(), launcher.1.upgrade()) {
+                    core.decide(&session);
+                }
+            }),
         }
     }
 }
@@ -466,15 +479,20 @@ impl Core {
 /// Travail de la tâche `Index` : relève l'avancement (progression `bytes_done / bytes_total`,
 /// `Event::IndexProgress` avec les images publiées de chaque piste) et la génération de la
 /// structure d'un TS (`Event::StructureChanged` quand elle avance) jusqu'à la fin de
-/// l'indexation. Finit `Done` sur un index complet, `Failed` (erreur typée de l'indexation : `Io`,
-/// `Workspace`…) si l'indexation s'arrête sur une erreur ; annulée, elle arrête l'indexation
-/// (`MediaFile::cancel_index`) sans fermer le fichier et finit `Cancelled`.
+/// l'indexation. Finit `Done` sur un index complet (les analyses qui l'attendaient sont admises,
+/// puis la décision de lancement est tentée, `launch.rs`), `Failed` (erreur typée de
+/// l'indexation : `Io`, `Workspace`…) si l'indexation s'arrête sur une erreur ; annulée, elle
+/// arrête l'indexation (`MediaFile::cancel_index`) sans fermer le fichier et finit `Cancelled`.
+/// Arrêtée sans index complet, les analyses qui l'attendaient finissent `Cancelled`.
 fn index_work(
-    hub: Arc<EventHub>,
+    core: Weak<Core>,
     session: Arc<Session>,
     media: Arc<dyn MediaFile>,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
     move |ctx| {
+        let Some(hub) = core.upgrade().map(|c| Arc::clone(&c.hub)) else {
+            return Err(ApiError::Cancelled);
+        };
         let mut last = None;
         let mut last_generation = None;
         loop {
@@ -511,14 +529,22 @@ fn index_work(
                 last_generation = generation;
             }
             if p.complete {
+                if let Some(core) = core.upgrade() {
+                    core.index_complete(&session);
+                }
                 return Ok(JobResult::Unit);
             }
             if ctx.cancel.is_cancelled() {
                 media.cancel_index();
-                session.lock().index_cancelled = true;
+                if let Some(core) = core.upgrade() {
+                    core.index_stopped(&session, true);
+                }
                 return Err(ApiError::Cancelled);
             }
             if let Some(end) = end {
+                if let Some(core) = core.upgrade() {
+                    core.index_stopped(&session, false);
+                }
                 return Err(index_failure(end.err()));
             }
             ctx.progress(
@@ -650,6 +676,7 @@ impl Engine {
             frame_tickets: Arc::new(AtomicU64::new(0)),
             registry: test.registry,
             store_options: test.store_options,
+            decode_mode: test.decode_mode,
             reaper,
         });
         let engine = Engine {
@@ -799,8 +826,10 @@ impl Engine {
     /// `Io` si le fichier ne peut pas être écrit : la valeur reste appliquée en mémoire.
     ///
     /// Décodage matériel et `jump_gops` s'appliquent aussitôt (D15) : le service d'images de la
-    /// session est reconstruit.
+    /// session est reconstruit. Un changement de `[tr101290]` relance l'analyse TR de la session
+    /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`).
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
+        let old_tr = self.core.settings.get().tr101290;
         let r = match self.core.settings.set(s) {
             Ok((s, messages)) => {
                 self.core.journal.push_all(messages);
@@ -814,6 +843,11 @@ impl Engine {
         // Gardée en mémoire même si l'écriture a échoué ; `ma-frames` compare aux réglages de son
         // service et ne le reconstruit que s'ils diffèrent.
         let current = self.lock().session.clone();
+        if let Some(session) = &current
+            && self.core.settings.get().tr101290 != old_tr
+        {
+            self.core.tr_settings_changed(session);
+        }
         let frames = current.and_then(|s| s.lock().frames.clone());
         if let Some(f) = frames {
             f.video_changed();
@@ -845,7 +879,12 @@ impl Engine {
                 | JobResult::SyntaxFrame { .. }
                 | JobResult::FrameData { .. }
                 | JobResult::Alignment { .. }
-                | JobResult::SeqStats { .. } => None,
+                | JobResult::SeqStats { .. }
+                | JobResult::TrDashboard { .. }
+                | JobResult::TrHistogram { .. }
+                | JobResult::PcrInfo { .. }
+                | JobResult::BitrateStats { .. }
+                | JobResult::BitrateSeries { .. } => None,
             },
             move |_ctx| structure::read(media.as_ref()),
         );
@@ -919,7 +958,12 @@ impl Engine {
                 | JobResult::SyntaxFrame { .. }
                 | JobResult::FrameData { .. }
                 | JobResult::Alignment { .. }
-                | JobResult::SeqStats { .. } => None,
+                | JobResult::SeqStats { .. }
+                | JobResult::TrDashboard { .. }
+                | JobResult::TrHistogram { .. }
+                | JobResult::PcrInfo { .. }
+                | JobResult::BitrateStats { .. }
+                | JobResult::BitrateSeries { .. } => None,
             },
             move |ctx| {
                 frames::window(
@@ -986,7 +1030,11 @@ impl Engine {
     }
 
     /// Images de la session ouverte `session` (fil `ma-frames` lancé à la première demande).
-    fn frames_of(&self, s: &Session, media: Arc<dyn MediaFile>) -> Result<Arc<Frames>, ApiError> {
+    fn frames_of(
+        &self,
+        s: &Arc<Session>,
+        media: Arc<dyn MediaFile>,
+    ) -> Result<Arc<Frames>, ApiError> {
         let mut d = s.lock();
         if d.state == SessionState::Closed {
             return Err(ApiError::SessionClosed { session: s.id });
@@ -995,7 +1043,7 @@ impl Engine {
             return Ok(Arc::clone(f));
         }
         let f =
-            Arc::new(Frames::start(s.id, media, self.core.frames_env()).map_err(|_| internal())?);
+            Arc::new(Frames::start(s.id, media, self.core.frames_env(s)).map_err(|_| internal())?);
         d.frames = Some(Arc::clone(&f));
         Ok(f)
     }
@@ -1174,7 +1222,12 @@ impl Engine {
                         | JobResult::FrameWindow { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
-                        | JobResult::SeqStats { .. } => None,
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. } => None,
                     },
                     move |ctx| job.run(&ctx.cancel),
                 )
@@ -1209,7 +1262,12 @@ impl Engine {
                     | JobResult::FrameWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::Alignment { .. }
-                    | JobResult::SeqStats { .. } => None,
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. } => None,
                 },
                 move |ctx| syntax::data(&acc, video, decode_idx, &ctx.cancel),
             )
@@ -1242,7 +1300,12 @@ impl Engine {
                     | JobResult::FrameWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::FrameData { .. }
-                    | JobResult::Alignment { .. } => None,
+                    | JobResult::Alignment { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. } => None,
                 },
                 move |_ctx| syntax::stats(&acc),
             )
@@ -1281,7 +1344,12 @@ impl Engine {
                     | JobResult::FrameWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::FrameData { .. }
-                    | JobResult::SeqStats { .. } => None,
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. } => None,
                 },
                 move |ctx| syntax::alignment(media.as_ref(), video, pres_idx, &ctx.cancel),
             )
@@ -1313,6 +1381,300 @@ impl Engine {
         });
         self.still_open(session)?;
         bytes
+    }
+
+    /// Lance (ou relance) les analyses `kinds` ; `Tr` et `Bitrate` demandés ensemble font une
+    /// seule passe (une tâche `Transport`), `Syntax` la suivante (une tâche `SyntaxCheck`). Rend
+    /// les tâches créées sans attendre ; demandées avant la fin de l'indexation, elles attendent
+    /// l'index (`JobStep::WaitingForIndex`). Voir `launch.rs` et `transport.rs`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { IndexIncomplete }`
+    /// (indexation arrêtée), `InvalidRequest { field: "kinds" }` (liste vide),
+    /// `InvalidRequest { field: "tr101290" }` (réglages refusés), `Unsupported` (genre
+    /// indisponible pour ce format : TR 101 290 et débits sur un ES brut).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature du contrat (valeurs possédées, comme les commandes de M6)"
+    )]
+    pub fn start_analysis(
+        &self,
+        session: SessionId,
+        kinds: Vec<AnalysisKind>,
+    ) -> Result<Answer<Vec<JobId>>, ApiError> {
+        let jobs = self.open_session(session).and_then(|s| {
+            if kinds.is_empty() {
+                return Err(ApiError::InvalidRequest {
+                    field: "kinds".to_owned(),
+                });
+            }
+            let media = s.media().ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+            let mut d = s.lock();
+            self.core.submit_analyses(&s, &mut d, &media, &kinds)
+        });
+        self.still_open(session)?;
+        jobs.map(|value| Answer { session, value })
+    }
+
+    /// État de chaque genre d'analyse (`Tr`, `Bitrate`, `Syntax`) : disponible pour ce format,
+    /// dernière analyse lancée (état relevé par sa tâche, sans lire la base), décision de
+    /// lancement automatique.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`.
+    pub fn analyses(&self, session: SessionId) -> Result<Answer<Vec<AnalysisStatus>>, ApiError> {
+        let value = self.open_session(session).and_then(|s| {
+            let media = s.media().ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+            let available = transport::available(media.as_ref());
+            let d = s.lock();
+            Ok(transport::KINDS
+                .iter()
+                .map(|&kind| AnalysisStatus {
+                    kind,
+                    available: available.contains(&kind),
+                    current: transport::snapshot(&self.core.sched, &d, kind)
+                        .map(|snap| snap.memory()),
+                    auto: d.auto,
+                })
+                .collect())
+        });
+        self.still_open(session)?;
+        value.map(|value| Answer { session, value })
+    }
+
+    /// Média de la session ouverte `session`, qui doit avoir une analyse de transport (TS), et
+    /// analyse reflétée du genre `kind` ; verrous du moteur et de la session rendus.
+    fn transport_source(
+        &self,
+        session: SessionId,
+        kind: AnalysisKind,
+    ) -> Result<(Arc<dyn MediaFile>, Option<transport::Snapshot>), ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        if media.transport().is_none() {
+            return Err(ApiError::Unsupported);
+        }
+        let d = s.lock();
+        let snap = transport::snapshot(&self.core.sched, &d, kind);
+        Ok((media, snap))
+    }
+
+    /// Tableau de bord TR 101 290 de l'analyse TR reflétée : états des indicateurs (« en cours »
+    /// tant qu'ils ne sont pas évalués, clés périmées filtrées) et résumés, pour les PID `pids`
+    /// (vide : tous, lignes sans PID comprises). `analysis == None` sans analyse TR lancée. Lit la
+    /// base, donc différable (créneau `"tr_dashboard"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported` (pas de transport : ES
+    /// brut), erreurs de la base.
+    pub fn tr_dashboard(
+        &self,
+        session: SessionId,
+        pids: Vec<u16>,
+    ) -> Result<Reply<TrDashboard>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Tr)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "tr_dashboard",
+                    |value| JobResult::TrDashboard { value },
+                    |r| match r {
+                        JobResult::TrDashboard { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. } => None,
+                    },
+                    move |_ctx| transport::dashboard(media.as_ref(), snap, &pids),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Histogramme des occurrences de l'indicateur `indicator` (code normatif, « 1.4 ») sur `pid`
+    /// (`None` : tous) de l'analyse TR reflétée, ramené à `points` sommes (au plus
+    /// `ma_store::HIST_BUCKETS`). Différable (créneau `"tr_histogram"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`,
+    /// `InvalidRequest { field: "indicator" }` (code inconnu), `NotReady { NoAnalysis }` (aucune
+    /// analyse TR lancée), erreurs de la base.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature du contrat (valeurs possédées, comme les commandes de M6)"
+    )]
+    pub fn tr_histogram(
+        &self,
+        session: SessionId,
+        indicator: String,
+        pid: Option<u16>,
+        points: u32,
+    ) -> Result<Reply<TrHistogram>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Tr)
+            .and_then(|(media, snap)| {
+                let ind = Indicator::from_code(&indicator).ok_or(ApiError::InvalidRequest {
+                    field: "indicator".to_owned(),
+                })?;
+                self.core.sched.query_api(
+                    session,
+                    "tr_histogram",
+                    |value| JobResult::TrHistogram { value },
+                    |r| match r {
+                        JobResult::TrHistogram { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. } => None,
+                    },
+                    move |_ctx| transport::histogram(media.store(), snap, ind, pid, points),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Informations PCR du PID `pid` de l'analyse TR reflétée, ramenées à `points` groupes.
+    /// Différable (créneau `"pcr_info"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`,
+    /// `NotReady { NoAnalysis }`, erreurs de la base.
+    pub fn pcr_info(
+        &self,
+        session: SessionId,
+        pid: u16,
+        points: u32,
+    ) -> Result<Reply<PcrInfoView>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Tr)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "pcr_info",
+                    |value| JobResult::PcrInfo { value },
+                    |r| match r {
+                        JobResult::PcrInfo { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. } => None,
+                    },
+                    move |_ctx| transport::pcr(media.store(), snap, pid, points),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Débits de l'analyse de débits reflétée : parts, débit du multiplex et de chaque PID,
+    /// extrêmes sur une fenêtre glissante de `window_ms` (tranches de 100 ms, arrondi supérieur,
+    /// au moins une). `analysis == None` sans analyse de débits lancée. Différable (créneau
+    /// `"bitrate_stats"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`, erreurs de la base.
+    pub fn bitrate_stats(
+        &self,
+        session: SessionId,
+        window_ms: u32,
+    ) -> Result<Reply<BitrateView>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Bitrate)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "bitrate_stats",
+                    |value| JobResult::BitrateStats { value },
+                    |r| match r {
+                        JobResult::BitrateStats { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateSeries { .. } => None,
+                    },
+                    move |_ctx| transport::bitrate_stats(media.store(), snap, window_ms),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Série du graphe des débits de l'analyse reflétée pour `pids` (vide : tous), ramenée à
+    /// `points` points (plafonné à `ma_store::MAX_SERIES_POINTS`). Différable (créneau
+    /// `"bitrate_series"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`,
+    /// `NotReady { NoAnalysis }`, erreurs de la base.
+    pub fn bitrate_series(
+        &self,
+        session: SessionId,
+        pids: Vec<u16>,
+        points: u32,
+    ) -> Result<Reply<BitrateSeries>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Bitrate)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "bitrate_series",
+                    |value| JobResult::BitrateSeries { value },
+                    |r| match r {
+                        JobResult::BitrateSeries { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. } => None,
+                    },
+                    move |_ctx| transport::bitrate_series(media.store(), snap, &pids, points),
+                )
+            });
+        self.still_open(session)?;
+        reply
     }
 
     /// Crochet de test : compteurs du navigateur et images prêtes du service d'images de la

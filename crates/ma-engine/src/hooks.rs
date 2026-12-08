@@ -6,6 +6,8 @@ use std::sync::Arc;
 use ma_open::{OpenOptions, Registry};
 use ma_store::{CleanupReport, StoreOptions};
 
+use crate::api::DecodeModeName;
+
 /// Fabrique du registre d'une ouverture : reçoit les options d'ouverture du moteur
 /// (`Launch::OnDemand` partout, lecteur des passes de fond enveloppé par la barrière de
 /// navigation) et rend le registre à utiliser.
@@ -13,6 +15,9 @@ pub type RegistryFactory = Arc<dyn Fn(OpenOptions) -> Registry + Send + Sync>;
 
 /// Retouche des `StoreOptions` d'une session, appliquée après les réglages.
 pub type StoreOptionsHook = Arc<dyn Fn(&mut StoreOptions) + Send + Sync>;
+
+/// Mode de décodage imposé à la décision de lancement des analyses.
+pub type DecodeModeHook = Arc<dyn Fn() -> DecodeModeName + Send + Sync>;
 
 /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
 #[doc(hidden)]
@@ -27,7 +32,10 @@ pub struct TestHooks {
     pub store_options: Option<StoreOptionsHook>,
     /// Rapport de nettoyage d'un espace injecté par `EngineOptions::workspace` (sinon perdu).
     pub cleanup: Option<CleanupReport>,
-    // La Tâche 16 ajoute `decode_mode`.
+    /// Mode lu par la décision de lancement à la place de celui du `FrameService` (un vrai TS ne
+    /// se décode pas par la fabrique factice). Relu toutes les [`crate::LAUNCH_POLL`] après la
+    /// fin de l'indexation, tant qu'il rend `Unknown`.
+    pub decode_mode: Option<DecodeModeHook>,
 }
 
 impl std::fmt::Debug for TestHooks {
@@ -36,6 +44,7 @@ impl std::fmt::Debug for TestHooks {
             .field("registry", &self.registry.as_ref().map(|_| ".."))
             .field("store_options", &self.store_options.as_ref().map(|_| ".."))
             .field("cleanup", &self.cleanup)
+            .field("decode_mode", &self.decode_mode.as_ref().map(|_| ".."))
             .finish()
     }
 }

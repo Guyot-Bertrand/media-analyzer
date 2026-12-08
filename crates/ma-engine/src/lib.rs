@@ -18,6 +18,9 @@
 //!   toutes / RAP / I, « aller à l'image N » (NAV.BTN.01, NAV.MODE.01) ;
 //! - `syntax` : syntaxe d'une image (arbres des jeux en vigueur et des unités), données
 //!   Séquence et Image, statistiques, grilles, alignement des autres pistes ;
+//! - `launch`, `transport` : lancement des analyses (option C : automatique en décodage
+//!   matériel, à la demande en logiciel), tâches qui les suivent, TR 101 290 et débits de
+//!   l'analyse reflétée, résultats partiels ;
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
 pub mod api;
@@ -28,6 +31,7 @@ mod frames;
 mod gate;
 mod hooks;
 mod image;
+mod launch;
 pub mod lifecycle;
 pub mod messages;
 mod query;
@@ -36,12 +40,15 @@ mod session;
 pub mod settings;
 mod structure;
 mod syntax;
+mod transport;
 
 pub use engine::{Engine, EngineOptions, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError};
 #[doc(hidden)]
 pub use frames::last_nav_scan;
 pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};
-pub use hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
+pub use hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks};
 pub use image::{MAX_THUMBNAILS, OUTCOMES_KEEP, THUMB_KEEP, VIEW_KEEP};
+pub use launch::LAUNCH_POLL;
 pub use query::QUERY_BUDGET;
 pub use syntax::{AU_CACHE_BYTES, AU_CACHE_ENTRIES, MAX_SYNTAX_BYTES};
+pub use transport::{CANCEL_SLICE, TRACK_SLICE};

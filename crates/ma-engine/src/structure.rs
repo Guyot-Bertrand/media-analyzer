@@ -121,6 +121,19 @@ fn is_current(row: &TrStateRow, programs: &[(u16, BTreeSet<u16>)]) -> bool {
         .is_some_and(|(_, pids)| row.pid.is_none_or(|pid| pids.contains(&pid)))
 }
 
+/// Lignes d'état TR qui ne sont pas périmées dans la structure `ts` (voir [`is_current`]) ; sans
+/// structure de TS, toutes. Les lignes sans programme (1.1, 1.2, PID hors programme) sont gardées.
+pub(crate) fn current_states(rows: Vec<TrStateRow>, ts: Option<&TsStructure>) -> Vec<TrStateRow> {
+    let Some(s) = ts else {
+        return rows;
+    };
+    let programs: Vec<(u16, BTreeSet<u16>)> =
+        s.programs.iter().map(|p| (p.number, members(p))).collect();
+    rows.into_iter()
+        .filter(|r| is_current(r, &programs))
+        .collect()
+}
+
 fn stream_kind(k: StreamKind) -> StreamKindName {
     match k {
         StreamKind::Video(_) => StreamKindName::Video,

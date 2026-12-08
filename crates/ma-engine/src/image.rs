@@ -35,7 +35,8 @@
 //!   `Event::DecodeMode` quand le mode effectif change (et la barrière passe en logiciel ou en
 //!   matériel), `Event::Decode` pour le repli logiciel et les images corrompues regroupées. Un
 //!   service construit en `ModePref::SoftwareOnly` passe la barrière en logiciel dès sa
-//!   construction : la première navigation est déjà protégée.
+//!   construction : la première navigation est déjà protégée. Un mode qui change tente aussi la
+//!   décision de lancement des analyses (`launch.rs`).
 //! - **Pannes.** Un service d'images mort (canal de réponse fermé : son fil a paniqué) finit
 //!   d'un coup toutes les demandes qui l'attendaient (la vue et les vignettes) en `Internal`,
 //!   sans les renvoyer, et est lâché : la demande suivante en construit un neuf. Chaque service
@@ -101,6 +102,9 @@ pub(crate) struct Env {
     pub video: Box<dyn Fn() -> VideoSettings + Send + Sync>,
     /// Confie un travail à `ma-reaper`.
     pub retire: Box<dyn Fn(Chore) + Send + Sync>,
+    /// Mode effectif changé (après son `Event::DecodeMode`, hors du registre) : décision de
+    /// lancement des analyses (`launch.rs`).
+    pub mode_changed: Box<dyn Fn() + Send + Sync>,
 }
 
 /// Vignette : piste, image, taille de sortie.
@@ -1174,6 +1178,9 @@ impl Worker {
                 video,
                 notice,
             });
+        }
+        if changed {
+            (self.env.mode_changed)();
         }
     }
 }

@@ -18,6 +18,7 @@ mod session;
 pub(crate) mod settings;
 mod structure;
 mod syntax;
+mod transport;
 pub mod ts;
 
 pub use error::{ApiError, IoKind, NotReadyReason};
@@ -48,6 +49,11 @@ pub use syntax::{
     SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView,
     TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView,
     UnitView,
+};
+pub use transport::{
+    AnalysisRef, AnalysisStatus, BitrateSeries, BitrateView, IndicatorRow, IndicatorStateName,
+    OccurrenceRef, PcrInfoRowView, PcrInfoView, PidBpsView, PidRateView, RunState, SeriesPointView,
+    SummaryRow, TrDashboard, TrHistogram,
 };
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.

@@ -1,0 +1,293 @@
+//! Lancement des analyses (option C, décision 3 de la spec) : demandes de l'appelant
+//! (`Engine::start_analysis`), décision automatique à la fin de l'indexation, relance sur un
+//! changement des réglages `[tr101290]` (D15).
+//!
+//! - **Décision**, prise une fois par session, au premier instant où l'indexation est finie (index
+//!   complet, non annulée) **et** où le mode de décodage effectif du `FrameService` de la piste
+//!   ouverte (repli compris ; à défaut, `TestHooks::decode_mode`) vaut `Hardware` ou `Software` :
+//!
+//!   | `analysis.launch` | `Hardware` | `Software` |
+//!   |---|---|---|
+//!   | `Auto` | lance | disponible |
+//!   | `OnDemand` | disponible | disponible |
+//!   | `Always` | lance | lance |
+//!
+//!   « Lance » : une tâche `Transport` (TR 101 290 et débits, une passe) puis une tâche
+//!   `SyntaxCheck` (ES brut : `SyntaxCheck` seule), en priorité de fond. « Disponible » :
+//!   `Event::AnalysisAvailable` avec les genres disponibles, aucune tâche. Elle est tentée à la
+//!   fin de l'indexation et à chaque changement du mode de décodage (fil `ma-frames`) ; avec
+//!   `TestHooks::decode_mode`, un fil `ma-launch` relit le crochet toutes les [`LAUNCH_POLL`]
+//!   jusqu'à la décision. Un repli logiciel **après** la décision ne l'annule pas : la barrière
+//!   de navigation (D5) prend le relais.
+//! - **Demande** : une tâche par passe (voir `transport.rs`) ; demandée avant la fin de
+//!   l'indexation, elle reste `Pending` (`JobStep::WaitingForIndex`) et est admise à sa fin ;
+//!   l'indexation arrêtée (annulée ou en échec), elle finit `Cancelled`, et toute demande
+//!   suivante rend `NotReady { IndexIncomplete }`. Une demande de transport qui remplace une
+//!   tâche de transport non finie reprend aussi ses genres (demander les débits pendant une
+//!   analyse TR relance les deux en une passe, au lieu d'abandonner TR).
+//! - **Réglages** : un changement de `[tr101290]` relance `Tr` (et `Bitrate` s'il avait été lancé
+//!   par la même tâche) si la session a lancé une analyse TR (finie, annulée ou en cours) ;
+//!   l'analyse reçoit `TrSettings::to_config()` des réglages du moment.
+
+use std::sync::{Arc, Weak};
+use std::thread;
+use std::time::Duration;
+
+use ma_open::MediaFile;
+
+use crate::api::{
+    AnalysisKind, ApiError, DecodeModeName, Event, JobId, JobKind, JobState, LaunchPolicy,
+    NotReadyReason, Priority, SessionState,
+};
+use crate::engine::Core;
+use crate::sched::JobSpec;
+use crate::session::{Data, Session};
+use crate::transport::{self, Reflected, Tracker};
+
+/// Période de relecture de `TestHooks::decode_mode` en attendant la décision.
+pub const LAUNCH_POLL: Duration = Duration::from_millis(20);
+
+/// Décision de la table pour `policy` dans le mode `mode` : `Some(true)` lance, `Some(false)`
+/// signale ; `None` tant que le mode est inconnu.
+pub(crate) fn launches(policy: LaunchPolicy, mode: DecodeModeName) -> Option<bool> {
+    match (policy, mode) {
+        (_, DecodeModeName::Unknown) => None,
+        (LaunchPolicy::Always, _) | (LaunchPolicy::Auto, DecodeModeName::Hardware) => Some(true),
+        (LaunchPolicy::Auto | LaunchPolicy::OnDemand, _) => Some(false),
+    }
+}
+
+/// Plus rien à décider : session fermée, indexation arrêtée, ou décision déjà prise.
+fn settled(d: &Data) -> bool {
+    d.state == SessionState::Closed || d.index_cancelled || d.index_failed || d.auto.is_some()
+}
+
+impl Core {
+    /// Tente la décision de lancement de `session` (voir la documentation du module) ; rend
+    /// `true` s'il n'y a plus rien à décider.
+    pub(crate) fn decide(self: &Arc<Self>, session: &Arc<Session>) -> bool {
+        let frames = {
+            let d = session.lock();
+            if settled(&d) {
+                return true;
+            }
+            if !d.index_done {
+                return false;
+            }
+            d.frames.clone()
+        };
+        // Hors du verrou de la session : crochet de test, registre des images.
+        let mode = match &self.decode_mode {
+            Some(hook) => hook(),
+            None => frames.map_or(DecodeModeName::Unknown, |f| f.mode()),
+        };
+        let Some(launch) = launches(self.settings.get().analysis.launch, mode) else {
+            return false;
+        };
+        let Some(media) = session.media() else {
+            return true;
+        };
+        let kinds = transport::available(media.as_ref());
+        let mut d = session.lock();
+        if settled(&d) {
+            return true;
+        }
+        d.auto = Some(launch);
+        if launch {
+            // Erreurs ignorées : rien d'indisponible n'est demandé, la session est ouverte et
+            // l'index complet (vérifiés sous le même verrou).
+            if kinds.contains(&AnalysisKind::Tr) {
+                let _ = self.submit_analyses(
+                    session,
+                    &mut d,
+                    &media,
+                    &[AnalysisKind::Tr, AnalysisKind::Bitrate],
+                );
+            }
+            if kinds.contains(&AnalysisKind::Syntax) {
+                let _ = self.submit_analyses(session, &mut d, &media, &[AnalysisKind::Syntax]);
+            }
+        } else if !kinds.is_empty() {
+            self.hub.emit(Event::AnalysisAvailable {
+                session: session.id,
+                kinds,
+            });
+        }
+        true
+    }
+
+    /// Soumet les tâches qui lancent `kinds` (verrou de la session tenu : l'admission des tâches
+    /// retenues par l'index ne peut pas passer entre la lecture de `index_done` et la soumission).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NotReady { IndexIncomplete }` (indexation arrêtée), `Unsupported` (genre
+    /// indisponible pour ce format), `InvalidRequest { field: "tr101290" }` (réglages refusés).
+    pub(crate) fn submit_analyses(
+        &self,
+        session: &Arc<Session>,
+        d: &mut Data,
+        media: &Arc<dyn MediaFile>,
+        kinds: &[AnalysisKind],
+    ) -> Result<Vec<JobId>, ApiError> {
+        if d.state == SessionState::Closed {
+            return Err(ApiError::SessionClosed {
+                session: session.id,
+            });
+        }
+        if d.index_cancelled || d.index_failed {
+            return Err(ApiError::NotReady {
+                reason: NotReadyReason::IndexIncomplete,
+            });
+        }
+        let available = transport::available(media.as_ref());
+        if kinds.iter().any(|k| !available.contains(k)) {
+            return Err(ApiError::Unsupported);
+        }
+        let held = !d.index_done;
+        let bytes_total = media.progress().bytes_total;
+        let tracker = || Tracker {
+            hub: Arc::clone(&self.hub),
+            session: Arc::clone(session),
+            store: Arc::clone(media.store()),
+        };
+        let spec = |kind, key: &str| JobSpec {
+            session: session.id,
+            kind,
+            priority: Priority::Background,
+            file_pass: true,
+            replaces: Some(key.to_owned()),
+            waits_for_index: held,
+        };
+        let mut jobs = Vec::new();
+        let transport_kinds = [AnalysisKind::Tr, AnalysisKind::Bitrate];
+        if kinds.iter().any(|k| transport_kinds.contains(k)) {
+            let ta = media.transport().ok_or(ApiError::Unsupported)?;
+            let cfg = self.settings.get().tr101290.to_config();
+            cfg.validate().map_err(|_| ApiError::InvalidRequest {
+                field: "tr101290".to_owned(),
+            })?;
+            // Genres de la tâche de transport non finie que celle-ci remplace.
+            let unfinished = |k: AnalysisKind| {
+                d.analyses[transport::slot(k)].is_some_and(|r| {
+                    matches!(
+                        self.sched.job_state(r.job),
+                        Some(JobState::Pending | JobState::Running)
+                    )
+                })
+            };
+            let wanted: Vec<AnalysisKind> = transport_kinds
+                .into_iter()
+                .filter(|k| kinds.contains(k) || unfinished(*k))
+                .collect();
+            let work = transport::transport_work(tracker(), ta, wanted.clone(), cfg);
+            let id = self
+                .sched
+                .submit(spec(JobKind::Transport, "transport"), work);
+            for k in wanted {
+                d.analyses[transport::slot(k)] = Some(Reflected::requested(id, bytes_total));
+            }
+            jobs.push(id);
+        }
+        if kinds.contains(&AnalysisKind::Syntax) {
+            let sa = media.syntax_analysis().ok_or(ApiError::Unsupported)?;
+            let work = transport::syntax_work(tracker(), sa);
+            let id = self
+                .sched
+                .submit(spec(JobKind::SyntaxCheck, "syntax"), work);
+            d.analyses[transport::slot(AnalysisKind::Syntax)] =
+                Some(Reflected::requested(id, bytes_total));
+            jobs.push(id);
+        }
+        Ok(jobs)
+    }
+
+    /// Index de `session` complet : analyses retenues admises, puis décision de lancement.
+    pub(crate) fn index_complete(self: &Arc<Self>, session: &Arc<Session>) {
+        {
+            let mut d = session.lock();
+            if d.state == SessionState::Closed {
+                return;
+            }
+            d.index_done = true;
+            self.sched.release_held(session.id);
+        }
+        if self.decide(session) || self.decode_mode.is_none() {
+            return;
+        }
+        // Crochet de test : relu jusqu'à ce qu'il rende un mode connu.
+        let core = Arc::downgrade(self);
+        let session = Arc::clone(session);
+        let _ = thread::Builder::new()
+            .name("ma-launch".into())
+            .spawn(move || watch(&core, &session));
+    }
+
+    /// Indexation de `session` arrêtée sans index complet (`cancelled` : par l'annulation de sa
+    /// tâche) : les analyses qui l'attendaient finissent `Cancelled`.
+    pub(crate) fn index_stopped(&self, session: &Session, cancelled: bool) {
+        let mut d = session.lock();
+        if cancelled {
+            d.index_cancelled = true;
+        } else {
+            d.index_failed = true;
+        }
+        self.sched.cancel_held(session.id);
+    }
+
+    /// Réglages `[tr101290]` changés : relance de l'analyse TR de la session, s'il y en a une.
+    pub(crate) fn tr_settings_changed(&self, session: &Arc<Session>) {
+        let Some(media) = session.media() else {
+            return;
+        };
+        let mut d = session.lock();
+        let Some(tr) = d.analyses[transport::slot(AnalysisKind::Tr)] else {
+            return;
+        };
+        let with_bitrate =
+            d.analyses[transport::slot(AnalysisKind::Bitrate)].is_some_and(|b| b.job == tr.job);
+        let kinds: &[AnalysisKind] = if with_bitrate {
+            &[AnalysisKind::Tr, AnalysisKind::Bitrate]
+        } else {
+            &[AnalysisKind::Tr]
+        };
+        // Session fermée ou index arrêté entre-temps : rien à relancer.
+        let _ = self.submit_analyses(session, &mut d, &media, kinds);
+    }
+}
+
+/// Fil `ma-launch` : tente la décision toutes les [`LAUNCH_POLL`] jusqu'à ce qu'il n'y ait plus
+/// rien à décider (ou que le moteur soit arrêté).
+fn watch(core: &Weak<Core>, session: &Arc<Session>) {
+    loop {
+        thread::sleep(LAUNCH_POLL);
+        match core.upgrade() {
+            Some(core) if !core.decide(session) => {}
+            _ => return,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_table() {
+        use DecodeModeName::{Hardware, Software, Unknown};
+        use LaunchPolicy::{Always, Auto, OnDemand};
+        let cases = [
+            (Auto, Hardware, Some(true)),
+            (Auto, Software, Some(false)),
+            (OnDemand, Hardware, Some(false)),
+            (OnDemand, Software, Some(false)),
+            (Always, Hardware, Some(true)),
+            (Always, Software, Some(true)),
+            (Auto, Unknown, None),
+            (OnDemand, Unknown, None),
+            (Always, Unknown, None),
+        ];
+        for (policy, mode, expected) in cases {
+            assert_eq!(launches(policy, mode), expected, "{policy:?} {mode:?}");
+        }
+    }
+}
