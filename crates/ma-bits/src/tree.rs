@@ -50,6 +50,14 @@ impl UnitTree {
         }
     }
 
+    /// Positions des octets d'émulation (`0x03` de `00 00 03`) retirés à la lecture, croissantes :
+    /// en octets depuis le 1er octet de l'unité dans le flux (après le code de début, en-tête de
+    /// NAL compris), octets d'émulation comptés. Vide pour MPEG-2, qui n'en a pas.
+    #[must_use]
+    pub fn emulation(&self) -> &[u32] {
+        &self.removed
+    }
+
     /// Bit de l'unité désemballée → bit dans le flux.
     #[must_use]
     pub fn stream_bit(&self, unit_bit: u64) -> u64 {
@@ -103,6 +111,8 @@ mod tests {
         let faults = s.faults.clone();
         let tree = UnitTree::from_parts(t, &faults, End::Complete, Some(&r), stream.len());
         assert_eq!(tree.stream_len, 6);
+        assert_eq!(tree.emulation(), [3]);
+        assert_eq!(stream[3], 3);
         assert_eq!(tree.end, End::Complete);
         assert_eq!(tree.faults, []);
         assert_eq!(tree.stream_bit(24), 32);
@@ -134,6 +144,7 @@ mod tests {
         let faults = s.faults.clone();
         let tree = UnitTree::from_parts(t, &faults, End::Cut, None, 2);
         assert_eq!((tree.stream_bit(13), tree.unit_bit(13)), (13, 13));
+        assert_eq!(tree.emulation(), &[] as &[u32]);
         assert_eq!(tree.faults, faults.as_slice());
         assert_eq!(tree.end, End::Cut);
         assert_eq!(tree.first_field_in_byte(0), Some(0));

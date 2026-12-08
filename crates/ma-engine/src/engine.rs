@@ -66,7 +66,7 @@ use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
 use crate::session::{self, Session};
 use crate::settings::{SettingsStore, config_dir_from};
 use crate::structure;
-use crate::syntax::{self, MAX_SYNTAX_BYTES};
+use crate::syntax;
 
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
@@ -577,6 +577,8 @@ fn fraction(done: u64, total: u64) -> f32 {
 
 /// Session, son média et la source d'une de ses pistes vidéo.
 type VideoSource = (Arc<Session>, Arc<dyn MediaFile>, Arc<dyn AuSource>);
+/// Session ouverte, son média et l'accès à la syntaxe d'une piste.
+type SyntaxSource = (Arc<Session>, Arc<dyn MediaFile>, Arc<ma_open::SyntaxAccess>);
 
 /// Session courante (la dernière ouverte, même fermée ou en échec) et compteur des identifiants.
 #[derive(Default)]
@@ -842,7 +844,8 @@ impl Engine {
                 | JobResult::FrameWindow { .. }
                 | JobResult::SyntaxFrame { .. }
                 | JobResult::FrameData { .. }
-                | JobResult::Alignment { .. } => None,
+                | JobResult::Alignment { .. }
+                | JobResult::SeqStats { .. } => None,
             },
             move |_ctx| structure::read(media.as_ref()),
         );
@@ -915,7 +918,8 @@ impl Engine {
                 | JobResult::Structure { .. }
                 | JobResult::SyntaxFrame { .. }
                 | JobResult::FrameData { .. }
-                | JobResult::Alignment { .. } => None,
+                | JobResult::Alignment { .. }
+                | JobResult::SeqStats { .. } => None,
             },
             move |ctx| {
                 frames::window(
@@ -1123,21 +1127,20 @@ impl Engine {
 
     /// Session ouverte `session`, son média et l'accès à la syntaxe de sa piste `video` (gardé
     /// dans la session) ; verrous du moteur et de la session rendus.
-    fn syntax_access(
-        &self,
-        session: SessionId,
-        video: u32,
-    ) -> Result<Arc<ma_open::SyntaxAccess>, ApiError> {
+    fn syntax_access(&self, session: SessionId, video: u32) -> Result<SyntaxSource, ApiError> {
         let s = self.open_session(session)?;
         let media = s.media().ok_or(ApiError::NotReady {
             reason: NotReadyReason::Opening,
         })?;
-        syntax::access(&s, media.as_ref(), video)
+        let acc = syntax::access(&s, media.as_ref(), video)?;
+        Ok((s, media, acc))
     }
 
     /// Syntaxe de l'image `decode_idx` de la piste `video` : jeux en vigueur à la fin de l'entrée
-    /// (arbre de gauche), unités de l'image (arbre de droite), voir `syntax.rs`. Relit l'AU et les
-    /// jeux en base, donc différable (créneau `"syntax_frame"`) et annulable.
+    /// (arbre de gauche, chaque unité située dans l'AU qui porte le jeu), unités de l'image
+    /// (arbre de droite), voir `syntax.rs`. Relit l'AU et les jeux en base, donc différable
+    /// (créneau `"syntax_frame"`) et annulable. Les octets lus (l'AU de l'image et celles qui
+    /// portent ses jeux en vigueur) sont gardés pour [`Engine::syntax_bytes`].
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotCommitted }` (lignes
@@ -1149,21 +1152,35 @@ impl Engine {
         video: u32,
         decode_idx: u32,
     ) -> Result<Reply<SyntaxFrame>, ApiError> {
-        let acc = self.syntax_access(session, video)?;
-        let reply = self.core.sched.query_api(
-            session,
-            "syntax_frame",
-            |value| JobResult::SyntaxFrame { value },
-            |r| match r {
-                JobResult::SyntaxFrame { value } => Some(value),
-                JobResult::Unit
-                | JobResult::Structure { .. }
-                | JobResult::FrameWindow { .. }
-                | JobResult::FrameData { .. }
-                | JobResult::Alignment { .. } => None,
-            },
-            move |ctx| syntax::frame(&acc, video, decode_idx, &ctx.cancel),
-        );
+        let reply = self
+            .syntax_access(session, video)
+            .and_then(|(s, media, acc)| {
+                let job = syntax::FrameJob {
+                    acc,
+                    media,
+                    aus: Arc::clone(&s.aus),
+                    video,
+                    decode_idx,
+                };
+                drop(s);
+                self.core.sched.query_api(
+                    session,
+                    "syntax_frame",
+                    |value| JobResult::SyntaxFrame { value },
+                    |r| match r {
+                        JobResult::SyntaxFrame { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. } => None,
+                    },
+                    move |ctx| job.run(&ctx.cancel),
+                )
+            });
+        // Toute issue, erreur comprise, est vérifiée après coup (une lecture qui échoue sous un
+        // fichier fermé devient `SessionClosed`).
         self.still_open(session)?;
         reply
     }
@@ -1180,28 +1197,31 @@ impl Engine {
         video: u32,
         decode_idx: u32,
     ) -> Result<Reply<FrameDataView>, ApiError> {
-        let acc = self.syntax_access(session, video)?;
-        let reply = self.core.sched.query_api(
-            session,
-            "frame_data",
-            |value| JobResult::FrameData { value },
-            |r| match r {
-                JobResult::FrameData { value } => Some(value),
-                JobResult::Unit
-                | JobResult::Structure { .. }
-                | JobResult::FrameWindow { .. }
-                | JobResult::SyntaxFrame { .. }
-                | JobResult::Alignment { .. } => None,
-            },
-            move |ctx| syntax::data(&acc, video, decode_idx, &ctx.cancel),
-        );
+        let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
+            self.core.sched.query_api(
+                session,
+                "frame_data",
+                |value| JobResult::FrameData { value },
+                |r| match r {
+                    JobResult::FrameData { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FrameWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. } => None,
+                },
+                move |ctx| syntax::data(&acc, video, decode_idx, &ctx.cancel),
+            )
+        });
         self.still_open(session)?;
         reply
     }
 
-    /// Nombre d'images, durée et débit moyen de la piste `video` (DATA.SEQ.01), sur le fil
-    /// appelant, en temps constant : seule la fréquence d'images est cherchée, dans au plus 16
-    /// entrées validées, jusqu'à ce qu'elle soit fixée.
+    /// Nombre d'images, durée et débit moyen de la piste `video` (DATA.SEQ.01). Presque toujours
+    /// en temps constant, mais tant que la fréquence d'images n'est pas fixée, la recherche lit
+    /// jusqu'à 16 entrées validées et leurs jeux sur la voie « requêtes » de la base, qui peut
+    /// être occupée : différable (créneau `"seq_stats"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`, `Unsupported`, `Io`.
@@ -1209,11 +1229,26 @@ impl Engine {
         &self,
         session: SessionId,
         video: u32,
-    ) -> Result<Answer<SeqStatsView>, ApiError> {
-        let acc = self.syntax_access(session, video)?;
-        let value = syntax::stats(&acc, video)?;
+    ) -> Result<Reply<SeqStatsView>, ApiError> {
+        let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
+            self.core.sched.query_api(
+                session,
+                "seq_stats",
+                |value| JobResult::SeqStats { value },
+                |r| match r {
+                    JobResult::SeqStats { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FrameWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. } => None,
+                },
+                move |_ctx| syntax::stats(&acc),
+            )
+        });
         self.still_open(session)?;
-        Ok(Answer { session, value })
+        reply
     }
 
     /// Unités des autres pistes du programme rattachées à l'image `pres_idx` de la piste `video`
@@ -1222,66 +1257,62 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotPublished }`,
-    /// `UnknownVideo`, `Unsupported` (vidéo qui n'est la référence d'aucun programme),
-    /// `Cancelled`, erreurs de la base.
+    /// `UnknownVideo`, `Unsupported` (`AlignError::NotReferenceVideo` : vidéo qui n'est la vidéo
+    /// de référence d'aucun programme), `Cancelled`, erreurs de la base.
     pub fn alignment(
         &self,
         session: SessionId,
         video: u32,
         pres_idx: u32,
     ) -> Result<Reply<AlignmentView>, ApiError> {
-        let s = self.open_session(session)?;
-        let media = s.media().ok_or(ApiError::NotReady {
-            reason: NotReadyReason::Opening,
-        })?;
-        drop(s);
-        let reply = self.core.sched.query_api(
-            session,
-            "alignment",
-            |value| JobResult::Alignment { value },
-            |r| match r {
-                JobResult::Alignment { value } => Some(value),
-                JobResult::Unit
-                | JobResult::Structure { .. }
-                | JobResult::FrameWindow { .. }
-                | JobResult::SyntaxFrame { .. }
-                | JobResult::FrameData { .. } => None,
-            },
-            move |ctx| syntax::alignment(media.as_ref(), video, pres_idx, &ctx.cancel),
-        );
+        let reply = self.open_session(session).and_then(|s| {
+            let media = s.media().ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+            drop(s);
+            self.core.sched.query_api(
+                session,
+                "alignment",
+                |value| JobResult::Alignment { value },
+                |r| match r {
+                    JobResult::Alignment { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FrameWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::SeqStats { .. } => None,
+                },
+                move |ctx| syntax::alignment(media.as_ref(), video, pres_idx, &ctx.cancel),
+            )
+        });
         self.still_open(session)?;
         reply
     }
 
     /// Octets de l'entrée `decode_idx` de la piste `video` (vue hexadécimale), hors JSON, sans
-    /// `Reply` ni `Answer` : une seule AU lue (`AuSource::read_au`) sur le fil appelant, jamais
-    /// différée (aucune variante de `JobResult` ne porte d'octets). Bornée par la taille d'une AU
-    /// de l'index, [`MAX_SYNTAX_BYTES`].
+    /// `Reply` ni `Answer`, en temps constant : rendus depuis les AU gardées par les réponses de
+    /// [`Engine::syntax_frame`] (l'image et les AU qui portent ses jeux en vigueur ; au plus
+    /// [`crate::AU_CACHE_ENTRIES`] AU et [`crate::AU_CACHE_BYTES`] octets, les plus récentes),
+    /// jamais relus du fichier. Une AU fait au plus [`crate::MAX_SYNTAX_BYTES`] octets (borne que
+    /// les lecteurs TS et ES imposent à l'indexation).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`, `UnknownFrame`
-    /// (image non publiée), `Io`, `Unsupported` (AU plus grande que la borne).
+    /// `SessionClosed`, `NoSession`, `NotReady { AuNotLoaded }` (AU pas gardée : demander
+    /// d'abord `syntax_frame`).
     pub fn syntax_bytes(
         &self,
         session: SessionId,
         video: u32,
         decode_idx: u32,
     ) -> Result<Arc<[u8]>, ApiError> {
-        let (_, _, src) = self.video_source(session, video)?;
-        if src.entry(decode_idx).is_none() {
-            return Err(ApiError::UnknownFrame {
-                video,
-                index: decode_idx,
-            });
-        }
-        let mut au = Vec::new();
-        src.read_au(decode_idx, &mut au)
-            .map_err(|e| convert::au_read_error(&e))?;
-        if au.len() > MAX_SYNTAX_BYTES {
-            return Err(ApiError::Unsupported);
-        }
+        let bytes = self.open_session(session).and_then(|s| {
+            s.aus.get(video, decode_idx).ok_or(ApiError::NotReady {
+                reason: NotReadyReason::AuNotLoaded,
+            })
+        });
         self.still_open(session)?;
-        Ok(Arc::from(au))
+        bytes
     }
 
     /// Crochet de test : compteurs du navigateur et images prêtes du service d'images de la

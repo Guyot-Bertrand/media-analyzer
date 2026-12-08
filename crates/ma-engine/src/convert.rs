@@ -223,8 +223,11 @@ pub(crate) fn param_kind(k: ParamKind) -> ParamSetName {
 }
 
 /// Interprétation par message : identifiant et paramètres nommés d'après le catalogue des
-/// interprétations communes (`ma_bits::rules::LABELS`, seules à porter des paramètres) ; une
-/// interprétation propre à une norme (MPEG-2 : `TOP_FIELD`…) n'en a pas.
+/// interprétations communes (`ma_bits::rules::LABELS`). Ce sont les seules à porter des
+/// paramètres : niveau (`LEVEL`), rapport (`RATIO`) et fréquence (`RATE`), que `ma-h264`,
+/// `ma-h265` et `ma-mpeg2v` emploient tous ; une interprétation propre à une norme (MPEG-2 :
+/// `TOP_FIELD`, `BOTTOM_FIELD`, `FRAME_PICTURE`) est déclarée sans paramètre et toujours
+/// construite avec `[0, 0]` (relevé de M5, T15) : ses arguments ne portent rien.
 fn label(l: Label) -> MsgRef {
     let params = ma_bits::rules::LABELS
         .iter()

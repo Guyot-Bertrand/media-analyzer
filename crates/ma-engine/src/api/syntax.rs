@@ -19,7 +19,8 @@ pub enum InterpView {
     Msg { message: MsgRef },
 }
 
-/// Valeur d'un champ.
+/// Valeur d'un champ. `U` est un `number` en TypeScript : une valeur au-delà de 2^53 (champ
+/// de 64 bits lu d'un flux hostile) y perd sa précision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeValue {
@@ -53,7 +54,10 @@ pub struct SyntaxNodeView {
     /// `None` pour un groupe.
     pub value: Option<NodeValue>,
     pub interp: Option<InterpView>,
-    /// Règle violée : message à paramètres `clause`, `value`.
+    /// Règle violée : message à paramètres `clause`, `value`. `value` est la valeur fautive d'un
+    /// champ ; sur un groupe (`value` du nœud absente), il ne veut rien dire (0 quand aucune
+    /// faute de la règle ne porte de valeur pour lui, par exemple un groupe traversé par un
+    /// arrêt de lecture, dont la faute est celle de la règle qui a arrêté).
     pub fault: Option<MsgRef>,
     /// Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
     /// une feuille).
@@ -80,6 +84,24 @@ pub struct UnitTreeView {
     pub stream_len: u32,
     /// Arbre borné : suite en feuilles opaques.
     pub capped: bool,
+    /// Positions des octets d'émulation (`0x03` de `00 00 03`, H.264 et HEVC) retirés avant la
+    /// lecture, croissantes : en octets depuis le 1er octet de l'unité dans le flux (après le
+    /// code de début, en-tête de NAL compris), octets d'émulation comptés. Avec l'`offset` de
+    /// l'unité dans son AU, `syntax_bytes[offset + p] == 0x03` pour chaque `p`. Les offsets en
+    /// bits des nœuds comptent dans l'unité désemballée : un octet du flux d'indice `i` porte
+    /// l'octet désemballé `i − (positions < i)`. Vide pour MPEG-2, qui n'en a pas.
+    pub emulation: Vec<u32>,
+}
+
+/// Unité d'un jeu de paramètres en vigueur.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ParamUnitView {
+    /// 1er octet de l'unité (après le code de début) dans l'AU de l'image qui porte le jeu
+    /// (`ActiveParamView::decode_idx`, octets rendus par `syntax_bytes`), comme
+    /// `AuUnitView::offset` ; `None` si le jeu n'est pas dans les octets de cette AU (jeu porté
+    /// par un PES que l'entrée ne contient pas).
+    pub offset: Option<u32>,
+    pub tree: UnitTreeView,
 }
 
 /// Jeu de paramètres en vigueur à la fin de l'entrée (arbre de gauche).
@@ -94,8 +116,9 @@ pub struct ActiveParamView {
     /// Octet du fichier (TS : octet 0x47 du paquet).
     #[ts(type = "number")]
     pub offset: u64,
-    /// Un arbre par unité : un, sauf `SeqHeader` (en-tête et extensions).
-    pub trees: Vec<UnitTreeView>,
+    /// Un arbre par unité, avec sa place dans l'AU qui porte le jeu : un, sauf `SeqHeader`
+    /// (en-tête et extensions).
+    pub trees: Vec<ParamUnitView>,
 }
 
 /// Unité de l'image (arbre de droite).
@@ -420,7 +443,8 @@ pub enum AlignStatusName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UnitView {
     pub pid: u16,
-    /// Rang de l'unité dans sa piste.
+    /// Rang de l'unité dans sa piste. `seq` et `offset` sont des `number` en TypeScript : exacts
+    /// sous 2^53 (au-delà de tout fichier réel).
     #[ts(type = "number")]
     pub seq: u64,
     /// Offset du paquet où elle commence.

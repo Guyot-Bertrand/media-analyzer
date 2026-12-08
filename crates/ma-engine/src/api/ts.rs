@@ -13,13 +13,13 @@ use super::{
     FrameTicket, FrameWindow, HwDecode, IndexInfo, InterpView, IoKind, JobId, JobInfo, JobKind,
     JobResult, JobState, JobStep, Language, LaunchPolicy, LeadingName, LifecycleMessage, MsgRef,
     NavAction, NavMode, NavTarget, NavTargets, NodeKind, NodeState, NodeValue, NotReadyReason,
-    ParamSetName, ParamValue, PicInfoView, PicStructureName, PictureKind, PixelLayoutName,
-    PlaneDesc, Priority, PtsOrderName, RapName, RatioView, Reply, ReportSettings, RootInfo, RunRef,
-    ScanName, SeqInfoView, SeqStatsView, SessionId, SessionInfo, SessionState, Settings, Severity,
-    SliceAreaView, SliceGridView, SliceShapeName, StreamKindName, StructureNode, StructureTree,
-    SyntaxFrame, SyntaxNodeView, Theme, TileGridView, TimeKindName, TimecodeView, TrSettings,
-    TrackKindName, TrackUnitsView, TreeEnd, UiSettings, UnitKindName, UnitTreeView, UnitView,
-    VideoFrames, VideoInfo, VideoSettings, ViewRect,
+    ParamSetName, ParamUnitView, ParamValue, PicInfoView, PicStructureName, PictureKind,
+    PixelLayoutName, PlaneDesc, Priority, PtsOrderName, RapName, RatioView, Reply, ReportSettings,
+    RootInfo, RunRef, ScanName, SeqInfoView, SeqStatsView, SessionId, SessionInfo, SessionState,
+    Settings, Severity, SliceAreaView, SliceGridView, SliceShapeName, StreamKindName,
+    StructureNode, StructureTree, SyntaxFrame, SyntaxNodeView, Theme, TileGridView, TimeKindName,
+    TimecodeView, TrSettings, TrackKindName, TrackUnitsView, TreeEnd, UiSettings, UnitKindName,
+    UnitTreeView, UnitView, VideoFrames, VideoInfo, VideoSettings, ViewRect,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
@@ -125,6 +125,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     SyntaxNodeView,
     TreeEnd,
     UnitTreeView,
+    ParamUnitView,
     ActiveParamView,
     AuUnitView,
     SyntaxFrame,

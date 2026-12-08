@@ -16,7 +16,7 @@ use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind, JobResult,
-    JobState, NavMode, Reply, RootInfo, SessionId, SessionState,
+    JobState, NavMode, NotReadyReason, Reply, RootInfo, SessionId, SessionState,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -223,7 +223,15 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
             })
         }),
         ("seq_stats", |e, s| {
-            e.seq_stats(s, shown_video(e)).map(|a| a.session)
+            e.seq_stats(s, shown_video(e)).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("syntax_bytes", |e, s| {
+            let video = shown_video(e);
+            // Octets gardés par une réponse de `syntax_frame` dans le budget, sinon absents.
+            e.syntax_frame(s, video, 10)?;
+            e.syntax_bytes(s, video, 10).map(|_| s)
         }),
         ("alignment", |e, s| {
             e.alignment(s, shown_video(e), 10).map(|r| match r {
@@ -236,6 +244,15 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
         }),
     ]
 }
+
+/// Requêtes dont toute erreur causée par la fermeture doit être `SessionClosed`.
+const STRICT: &[&str] = &[
+    "syntax_frame",
+    "frame_data",
+    "seq_stats",
+    "alignment",
+    "syntax_bytes",
+];
 
 /// Piste montrée de la session courante (peut-être déjà celle du fichier suivant : la requête
 /// rend alors `SessionClosed` ou `UnknownVideo`, jamais une réponse pour l'autre fichier).
@@ -270,7 +287,25 @@ fn request_racing_a_switch_never_answers_for_another_file() {
                     closed_slow += 1;
                 }
             }
-            Err(e) => assert!(name != "test_query", "{name} : {e:?}"),
+            Err(e) => {
+                assert!(name != "test_query", "{name} : {e:?}");
+                // Requêtes de syntaxe : une erreur due au changement de fichier (base supprimée,
+                // tâche annulée, lecture interrompue) est toujours rendue `SessionClosed` ; seule
+                // une donnée pas encore prête du fichier encore ouvert reste possible.
+                if STRICT.contains(&name) {
+                    assert!(
+                        matches!(
+                            e,
+                            ApiError::NotReady {
+                                reason: NotReadyReason::NotCommitted
+                                    | NotReadyReason::NotPublished
+                                    | NotReadyReason::AuNotLoaded
+                            }
+                        ),
+                        "{name} : erreur qui n'est pas SessionClosed : {e:?}"
+                    );
+                }
+            }
         }
         if name == "test_query" && switched_after < Duration::from_millis(60) {
             assert_eq!(

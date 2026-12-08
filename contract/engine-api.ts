@@ -14,7 +14,7 @@ export type Severity = "error" | "warning" | "info";
 
 export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "access_denied" | "other";
 
-export type NotReadyReason = "opening" | "not_published" | "not_committed" | "index_incomplete" | "no_analysis" | "job_running";
+export type NotReadyReason = "opening" | "not_published" | "not_committed" | "index_incomplete" | "no_analysis" | "job_running" | "au_not_loaded";
 
 export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, index: number, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: string, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported" } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
 
@@ -42,7 +42,7 @@ export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: 
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
@@ -326,7 +326,10 @@ idx: Array<number>, bit_offset: number, bit_len: number,
  */
 value: NodeValue | null, interp: InterpView | null,
 /**
- * Règle violée : message à paramètres `clause`, `value`.
+ * Règle violée : message à paramètres `clause`, `value`. `value` est la valeur fautive d'un
+ * champ ; sur un groupe (`value` du nœud absente), il ne veut rien dire (0 quand aucune
+ * faute de la règle ne porte de valeur pour lui, par exemple un groupe traversé par un
+ * arrêt de lecture, dont la faute est celle de la règle qui a arrêté).
  */
 fault: MsgRef | null,
 /**
@@ -345,7 +348,25 @@ stream_len: number,
 /**
  * Arbre borné : suite en feuilles opaques.
  */
-capped: boolean, };
+capped: boolean,
+/**
+ * Positions des octets d'émulation (`0x03` de `00 00 03`, H.264 et HEVC) retirés avant la
+ * lecture, croissantes : en octets depuis le 1er octet de l'unité dans le flux (après le
+ * code de début, en-tête de NAL compris), octets d'émulation comptés. Avec l'`offset` de
+ * l'unité dans son AU, `syntax_bytes[offset + p] == 0x03` pour chaque `p`. Les offsets en
+ * bits des nœuds comptent dans l'unité désemballée : un octet du flux d'indice `i` porte
+ * l'octet désemballé `i − (positions < i)`. Vide pour MPEG-2, qui n'en a pas.
+ */
+emulation: Array<number>, };
+
+export type ParamUnitView = {
+/**
+ * 1er octet de l'unité (après le code de début) dans l'AU de l'image qui porte le jeu
+ * (`ActiveParamView::decode_idx`, octets rendus par `syntax_bytes`), comme
+ * `AuUnitView::offset` ; `None` si le jeu n'est pas dans les octets de cette AU (jeu porté
+ * par un PES que l'entrée ne contient pas).
+ */
+offset: number | null, tree: UnitTreeView, };
 
 export type ActiveParamView = {
 /**
@@ -362,9 +383,10 @@ decode_idx: number,
  */
 offset: number,
 /**
- * Un arbre par unité : un, sauf `SeqHeader` (en-tête et extensions).
+ * Un arbre par unité, avec sa place dans l'AU qui porte le jeu : un, sauf `SeqHeader`
+ * (en-tête et extensions).
  */
-trees: Array<UnitTreeView>, };
+trees: Array<ParamUnitView>, };
 
 export type AuUnitView = {
 /**
@@ -573,7 +595,8 @@ export type AlignStatusName = { "type": "complete" } | { "type": "partial" } | {
 
 export type UnitView = { pid: number,
 /**
- * Rang de l'unité dans sa piste.
+ * Rang de l'unité dans sa piste. `seq` et `offset` sont des `number` en TypeScript : exacts
+ * sous 2^53 (au-delà de tout fichier réel).
  */
 seq: number,
 /**

@@ -191,6 +191,7 @@ syn-mpeg2-frame-picture = image entière
 api-no-session = Aucun fichier ouvert.
 api-session-closed = Le fichier concerné a été fermé : la réponse ne vaut plus.
 api-not-ready = Donnée pas encore disponible : réessayer quand l'analyse en cours aura avancé.
+api-not-ready-au-not-loaded = Octets de l'image pas encore chargés : demander d'abord sa syntaxe.
 api-unknown-video = Piste vidéo { $video } inconnue.
 api-unknown-frame = Image { $index } inconnue dans la piste vidéo { $video }.
 api-unknown-job = Tâche inconnue ou déjà oubliée.
