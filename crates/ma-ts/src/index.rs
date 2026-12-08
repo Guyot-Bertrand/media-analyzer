@@ -6953,8 +6953,8 @@ mod tests {
 
     // ------------------------------------------------------------ D13 : octet de synchro faux
 
-    /// Flux MPEG-2 de 40 images (I toutes les 10), PID vidéo 0x100 porteur du PCR, et numéros
-    /// des paquets vidéo à début de PES.
+    /// Flux MPEG-2 de 40 images (I toutes les 10, 7 paquets chacune), PID vidéo 0x100 porteur du
+    /// PCR, et numéros des paquets vidéo à début de PES.
     fn sync_stream() -> (Ts, Vec<usize>) {
         const PID: u16 = 0x100;
         let mut ts = Ts::default();
@@ -6963,7 +6963,10 @@ mod tests {
         for n in 0..40u64 {
             starts.push(ts.packets.len());
             let pct = if n % 10 == 0 { 1 } else { 2 };
-            ts.pes(PID, 3600 * n, &au(pct, 3), 184);
+            // Bourrage de fin : une image sur 7 paquets, plus que la plus longue suite lue.
+            let mut es = au(pct, 3);
+            es.extend([0x55; 1000]);
+            ts.pes(PID, 3600 * n, &es, 184);
         }
         (ts, starts)
     }
@@ -6974,8 +6977,11 @@ mod tests {
         (n, damaged)
     }
 
-    /// Comme [`sync_pictures`], avec les octets de chaque image relus par `read_es`.
-    fn sync_index(edit: impl FnOnce(&mut Vec<[u8; 188]>)) -> (usize, usize, Vec<Vec<u8>>) {
+    /// Images relues : (PTS, abîmée, octets relus par `read_es`).
+    type Pictures = Vec<(i64, bool, Vec<u8>)>;
+
+    /// Comme [`sync_pictures`], avec chaque image relue par `read_es`.
+    fn sync_index(edit: impl FnOnce(&mut Vec<[u8; 188]>)) -> (usize, usize, Pictures) {
         let (mut ts, _) = sync_stream();
         edit(&mut ts.packets);
         let (idx, _, r, src) = run(ts.bytes());
@@ -6983,10 +6989,10 @@ mod tests {
         let e = all(&idx, 0x100);
         let bytes = e
             .iter()
-            .map(|(_, a)| {
+            .map(|(f, a)| {
                 let mut buf = Vec::new();
                 crate::read_es(&src, PacketFormat::Ts188, 0x100, a.start, a.end, &mut buf).unwrap();
-                buf
+                (f.pts, a.damaged, buf)
             })
             .collect();
         (e.len(), e.iter().filter(|(_, a)| a.damaged).count(), bytes)
@@ -6998,20 +7004,17 @@ mod tests {
         let clean = sync_index(|_| {});
         assert_eq!((clean.0, clean.1), (40, 0));
         // Un créneau seul, puis deux consécutifs (début de PES et suite), puis le plafond ;
-        // au début d'une image et au milieu. La relecture (`read_es`, contrôle de syntaxe,
-        // décodage) rend les mêmes octets que l'indexation.
-        for at in [starts[20], starts[20] + 1] {
+        // au début d'une image, au milieu, et à cheval sur la fin d'une image (suite ouverte à
+        // la borne de la relecture). La relecture (`read_es`, contrôle de syntaxe, décodage)
+        // rend les mêmes octets que l'indexation.
+        for at in [starts[20], starts[20] + 1, starts[21] - 2] {
             for len in [1, 2, MAX_BAD_SYNC_RUN] {
                 let got = sync_index(|p| {
                     for slot in &mut p[at..at + len] {
                         slot[0] = 0;
                     }
                 });
-                let diff: Vec<(usize, usize, usize)> = (0..40)
-                    .filter(|&i| got.2[i] != clean.2[i])
-                    .map(|i| (i, got.2[i].len(), clean.2[i].len()))
-                    .collect();
-                assert_eq!(got, clean, "suite de {len} au paquet {at} : {diff:?}");
+                assert_eq!(got, clean, "suite de {len} au paquet {at}");
             }
         }
     }
@@ -7020,13 +7023,59 @@ mod tests {
     fn bad_sync_run_longer_than_the_cap_is_skipped() {
         let (_, starts) = sync_stream();
         let at = starts[20];
-        let (n, damaged) = sync_pictures(|p| {
+        // La suite ne touche que l'image 20 (pas le début de la 21).
+        assert!(at + MAX_BAD_SYNC_RUN < starts[21], "{starts:?}");
+        let clean = sync_index(|_| {}).2;
+        let (n, damaged, got) = sync_index(|p| {
             for slot in &mut p[at..=at + MAX_BAD_SYNC_RUN] {
                 slot[0] = 0;
             }
         });
-        // Sautée entière : l'image 20 perd son début (absente de l'index).
-        assert!(n < 40, "{n} images, {damaged} abîmées");
+        // Sautée entière : l'image 20 perd son début (absente de l'index), elle seule.
+        assert_eq!(n, 39, "{damaged} abîmées");
+        let lost = clean[20].0;
+        assert!(got.iter().all(|g| g.0 != lost));
+        // Les images non touchées se relisent comme dans le flux sain.
+        let mut same = 0;
+        for (pts, hurt, bytes) in &got {
+            let c = clean.iter().find(|c| c.0 == *pts).unwrap();
+            if !hurt {
+                assert_eq!(bytes, &c.2, "PTS {pts}");
+                same += 1;
+            }
+        }
+        assert!(same >= 37, "{same}");
+    }
+
+    /// Créneau `transport_error_indicator` ou à `adaptation_field_control` réservé (0) au milieu
+    /// d'une image : sauté, même avec un compteur dans la chaîne. Le paquet vidéo suivant révèle
+    /// donc la perte (`ts-cc-gap`) et l'image est abîmée ; lu, il aurait effacé l'historique du
+    /// compteur (TEI) ou retiré ses octets en silence (afc 0).
+    #[test]
+    fn bad_sync_slot_with_tei_or_reserved_afc_is_skipped() {
+        let (_, starts) = sync_stream();
+        let at = starts[20] + 2;
+        let tei = |p: &mut [u8; 188]| p[1] |= 0x80;
+        // afc 0, compteur du paquet précédent (un paquet sans charge garde son compteur).
+        let afc0 = |p: &mut [u8; 188]| {
+            p[3] = (p[3] & 0xC0) | (p[3].wrapping_sub(1) & 0x0F);
+        };
+        for (name, edit) in [("TEI", &tei as &dyn Fn(&mut [u8; 188])), ("afc 0", &afc0)] {
+            let (mut ts, _) = sync_stream();
+            ts.packets[at][0] = 0;
+            edit(&mut ts.packets[at]);
+            let (idx, sink, r, _) = run(ts.bytes());
+            r.unwrap();
+            let gaps = sink
+                .messages
+                .iter()
+                .filter(|m| m.id == "ts-cc-gap" && m.pid == Some(0x100))
+                .count();
+            assert_eq!(gaps, 1, "{name}");
+            let e = all(&idx, 0x100);
+            assert_eq!(e.len(), 40, "{name}");
+            assert_eq!(e.iter().filter(|(_, a)| a.damaged).count(), 1, "{name}");
+        }
     }
 
     #[test]
