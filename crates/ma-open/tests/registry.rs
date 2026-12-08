@@ -425,6 +425,9 @@ impl MediaFile for PlaylistMedia {
     fn cancel_index(&self) {
         self.0.cancel_index();
     }
+    fn index_end(&self) -> Option<Result<(), OpenError>> {
+        self.0.index_end()
+    }
 }
 
 impl FormatReader for Playlist {
@@ -710,5 +713,43 @@ fn events_lost_is_declared_once() {
             catalog.iter().all(|m| m.id != id),
             "{id} déclaré aussi par {crate_name}"
         );
+    }
+}
+
+/// Attend la fin de l'indexation de `f` (sans attendre son fil plus de 30 s).
+fn wait_end(f: &dyn MediaFile) -> Result<(), OpenError> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(r) = f.index_end() {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "indexation sans fin");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn index_end_reports_completion_and_cancellation() {
+    let ws = workspace();
+    let reg = Registry::mvp();
+    for name in ["ts_ref", "es_h264"] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        assert!(wait_end(f.as_ref()).is_ok(), "{name}");
+        assert!(
+            f.progress().complete,
+            "{name} : fin Ok avec un index complet"
+        );
+        f.close();
+    }
+    for name in ["ts_cbr25", "es_h264"] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        f.wait_first_frame().unwrap();
+        f.cancel_index();
+        match wait_end(f.as_ref()) {
+            // Indexation déjà finie avant l'annulation : rien à signaler.
+            Ok(()) => assert!(f.progress().complete, "{name}"),
+            Err(e) => assert!(matches!(e, OpenError::Abandoned), "{name} : {e:?}"),
+        }
+        f.close();
     }
 }

@@ -12,10 +12,7 @@
 //! ne change.
 #![cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "branchée par la session et le service d'images (Tâches 11, 14)"
-    )
+    expect(dead_code, reason = "branchée par le service d'images (Tâche 14)")
 )]
 
 use std::sync::atomic::{AtomicBool, Ordering};

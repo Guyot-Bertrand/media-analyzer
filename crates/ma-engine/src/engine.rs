@@ -8,7 +8,9 @@
 //!     [`OPEN_SLICE`] ; puis `Ready` (tâche `Index` créée) ou `Failed` (erreur typée) ;
 //!   - sinon : tête lue et détectée sur ce fil, puis `NeedsFormat` avec le format reconnu, sans
 //!     rien ouvrir. `open(chemin, Some(format))` sur une extension inconnue mémorise l'association
-//!     une fois le fichier ouvert.
+//!     une fois le fichier ouvert. Une association des réglages prime sur la détection, même
+//!     pour une extension connue : une association périmée (`bin = "h264"` écrite à la main)
+//!     force donc ce format ; le moteur ne mémorise que les extensions inconnues.
 //!
 //!   Aucune méthode de `Engine` n'attend ce fil ; une session fermée pendant l'ouverture
 //!   l'abandonne (le fil `ma-open` n'est jamais attendu).
@@ -18,7 +20,10 @@
 //!   (`MediaFile::close`, qui supprime la base) : aucune tâche ne voit son index annulé ou sa base
 //!   supprimée comme un échec (une tâche annulée finit d'ailleurs toujours `Cancelled`,
 //!   `sched.rs`). Les requêtes en cours ne sont pas attendues : la suppression de la base les
-//!   interrompt. Les échecs de suppression remontent en `lifecycle-remove-failed`.
+//!   interrompt. Les échecs de suppression remontent en `lifecycle-remove-failed`. Fermer
+//!   explicitement une session `Failed` la passe à `Closed` et efface son erreur de `session()`
+//!   (l'événement `Failed` l'a portée) ; sans fermeture, elle reste lisible jusqu'à l'ouverture
+//!   suivante.
 //! - **Réponses** : toute méthode qui prend une session vérifie qu'elle est la session courante
 //!   et ouverte, avant **et après** son travail : une réponse obtenue pendant un changement de
 //!   fichier est remplacée par `SessionClosed`, jamais rendue pour un autre fichier.
@@ -34,8 +39,8 @@ use std::time::Duration;
 
 use ma_decode::DecoderFactory;
 use ma_open::{
-    BackgroundReader, Input, Launch, Location, MediaFile, OpenOptions, OpenStatus, Opener,
-    Registry, Resolver,
+    BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
+    Opener, Registry, Resolver,
 };
 use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspace};
 use ma_tr101290::AnalysisOptions;
@@ -341,8 +346,22 @@ impl Core {
         media: Arc<dyn MediaFile>,
         remember: Option<(String, FormatChoice)>,
     ) {
-        // Déjà publiée (l'ouverture l'a attendue) : ne bloque pas.
-        let video = media.wait_first_frame().ok();
+        // Déjà satisfaite (l'ouverture l'a attendue) : ne bloque pas. Elle échoue pourtant si
+        // l'indexation a échoué depuis (fil fini sans index complet) : ce n'est pas un échec de
+        // l'ouverture, des images sont publiées ; la tâche `Index` rapporte l'erreur
+        // (`Failed`), et la piste montrée est la première qui a des images.
+        let video = media.wait_first_frame().ok().or_else(|| {
+            media
+                .videos()
+                .into_iter()
+                .find(|t| media.source(t.id).is_some_and(|s| !s.is_empty()))
+                .map(|t| t.id)
+        });
+        if session.is_closed() {
+            self.close_media(media.as_ref());
+            return;
+        }
+        // Écriture du fichier de réglages hors de tout verrou de session.
         if let Some((ext, format)) = remember {
             self.remember(ext, format);
         }
@@ -370,9 +389,11 @@ impl Core {
 
     /// Mémorise `ext → format` ; les messages de l'écriture vont au journal.
     fn remember(&self, ext: String, format: FormatChoice) {
-        let mut s = self.settings.get();
-        s.formats.extensions.insert(ext, format);
-        let messages = match self.settings.set(s) {
+        // Lue et écrite sous le verrou des écritures : un `set_settings` concurrent n'est pas
+        // écrasé par une valeur lue avant lui.
+        let messages = match self.settings.update(|s| {
+            s.formats.extensions.insert(ext, format);
+        }) {
             Ok((_, m)) | Err((_, m)) => m,
         };
         self.journal.push_all(messages);
@@ -402,8 +423,10 @@ impl Core {
 }
 
 /// Travail de la tâche `Index` : relève l'avancement (progression `bytes_done / bytes_total`,
-/// `Event::IndexProgress`) jusqu'à la fin de l'indexation ; annulée, elle l'arrête
-/// (`MediaFile::cancel_index`) sans fermer le fichier.
+/// `Event::IndexProgress`) jusqu'à la fin de l'indexation. Finit `Done` sur un index complet,
+/// `Failed` (erreur typée de l'indexation : `Io`, `Workspace`…) si l'indexation s'arrête sur une
+/// erreur ; annulée, elle arrête l'indexation (`MediaFile::cancel_index`) sans fermer le fichier
+/// et finit `Cancelled`.
 fn index_work(
     hub: Arc<EventHub>,
     session: Arc<Session>,
@@ -412,6 +435,8 @@ fn index_work(
     move |ctx| {
         let mut last = None;
         loop {
+            // Fin lue avant l'avancement : un fil fini a déjà publié son état final.
+            let end = media.index_end();
             let p = media.progress();
             if last != Some(p) {
                 let d = session.lock();
@@ -430,17 +455,31 @@ fn index_work(
             if p.complete {
                 return Ok(JobResult::Unit);
             }
-            ctx.progress(
-                fraction(p.bytes_done, p.bytes_total),
-                Some(JobStep::Reading),
-            );
             if ctx.cancel.is_cancelled() {
                 media.cancel_index();
                 session.lock().index_cancelled = true;
                 return Err(ApiError::Cancelled);
             }
+            if let Some(end) = end {
+                return Err(index_failure(end.err()));
+            }
+            ctx.progress(
+                fraction(p.bytes_done, p.bytes_total),
+                Some(JobStep::Reading),
+            );
             thread::sleep(INDEX_POLL);
         }
+    }
+}
+
+/// Erreur d'une indexation finie sans index complet, sa tâche n'étant pas annulée. Arrêtée par
+/// une annulation ou une fermeture (`Abandoned`), ou finie sans erreur ni index complet : seule
+/// la tâche arrête l'indexation, et la fermeture annule la tâche avant de fermer le média ; c'est
+/// donc une erreur interne (un ordre de fermeture rompu), jamais rapportée comme une annulation.
+fn index_failure(e: Option<OpenError>) -> ApiError {
+    match e {
+        Some(e) if !matches!(e, OpenError::Abandoned) => convert::open_error(&e),
+        _ => internal(),
     }
 }
 
@@ -605,10 +644,9 @@ impl Engine {
     /// l'ouverture suivante ; `Idle` avant la première.
     #[must_use]
     pub fn session(&self) -> SessionInfo {
-        self.lock()
-            .session
-            .as_ref()
-            .map_or_else(session::idle, |s| s.info())
+        // Verrou du moteur rendu avant de lire le média (`ma-open`).
+        let current = self.lock().session.clone();
+        current.map_or_else(session::idle, |s| s.info())
     }
 
     /// Messages du cycle de vie, les [`lifecycle::LIFECYCLE_CAP`] derniers.

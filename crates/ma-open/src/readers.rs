@@ -295,6 +295,10 @@ impl MediaFile for TsMedia {
         self.file.cancel();
     }
 
+    fn index_end(&self) -> Option<Result<(), OpenError>> {
+        self.file.index_end().map(|r| r.map_err(index_error))
+    }
+
     fn ts_structure(&self) -> Option<(TsStructure, u32)> {
         let (structure, generation) = self.file.index().structure_marked();
         Some((structure, u32::try_from(generation).unwrap_or(u32::MAX)))
@@ -501,6 +505,10 @@ impl MediaFile for EsMedia {
 
     fn cancel_index(&self) {
         self.file.cancel();
+    }
+
+    fn index_end(&self) -> Option<Result<(), OpenError>> {
+        self.file.index_end().map(|r| r.map_err(index_error))
     }
 
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {

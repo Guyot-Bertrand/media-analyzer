@@ -31,11 +31,14 @@ pub const FAKE_TRACK: u32 = 0x100;
 /// Délai généreux des attentes d'événements.
 pub const WAIT: Duration = Duration::from_secs(30);
 
-/// Indexation simulée d'un média factice : `step_frames` images publiées toutes les `step_ms`.
+/// Indexation simulée d'un média factice : `step_frames` images publiées toutes les `step_ms` ;
+/// avec `fail_at`, elle s'arrête en erreur (`OpenError::Io(Modified)`) une fois ce nombre
+/// d'images publiées.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeIndexing {
     pub step_frames: u32,
     pub step_ms: u64,
+    pub fail_at: Option<u32>,
 }
 
 impl Default for FakeIndexing {
@@ -44,6 +47,7 @@ impl Default for FakeIndexing {
         Self {
             step_frames: u32::MAX,
             step_ms: 1,
+            fail_at: None,
         }
     }
 }
@@ -52,11 +56,13 @@ impl Default for FakeIndexing {
 /// rythme d'indexation.
 pub fn fake_file_with(dir: &Path, name: &str, src: &FakeSource, idx: FakeIndexing) -> PathBuf {
     let path = dir.join(name);
+    let fail = idx.fail_at.map(|n| format!("fail_at={n}\n"));
     let body = format!(
-        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n",
+        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n{}",
         src.len(),
         idx.step_frames,
-        idx.step_ms
+        idx.step_ms,
+        fail.unwrap_or_default()
     );
     std::fs::write(&path, body).expect("écriture du fichier factice");
     path
@@ -106,9 +112,20 @@ impl FormatReader for FakeReader {
                 .and_then(|v| u32::try_from(v).ok())
                 .unwrap_or(u32::MAX),
             step_ms: field(&text, "step_ms").unwrap_or(1),
+            fail_at: field(&text, "fail_at").and_then(|v| u32::try_from(v).ok()),
         };
         Ok(Box::new(FakeMedia::start(self.source.clone(), idx, store)))
     }
+}
+
+/// Fin du fil d'indexation factice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FakeEnd {
+    Complete,
+    /// Arrêtée par `cancel_index` ou `close`.
+    Stopped,
+    /// Échec simulé (`fail_at`).
+    Failed,
 }
 
 /// État partagé d'un média factice et de son fil d'indexation.
@@ -116,6 +133,8 @@ struct FakeState {
     published: AtomicU32,
     stop: AtomicBool,
     closed: AtomicBool,
+    /// Fin du fil, écrite après sa dernière publication.
+    end: Mutex<Option<FakeEnd>>,
     lock: Mutex<()>,
     changed: Condvar,
 }
@@ -141,6 +160,7 @@ impl FakeMedia {
             published: AtomicU32::new(0),
             stop: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            end: Mutex::new(None),
             lock: Mutex::new(()),
             changed: Condvar::new(),
         });
@@ -149,19 +169,24 @@ impl FakeMedia {
         std::thread::Builder::new()
             .name("fake-index".into())
             .spawn(move || {
-                loop {
+                let limit = idx.fail_at.map_or(total, |n| n.min(total));
+                let end = loop {
                     if st.stop.load(Ordering::SeqCst) {
-                        break;
+                        break FakeEnd::Stopped;
                     }
                     let now = st.published.load(Ordering::SeqCst);
-                    let next = now.saturating_add(idx.step_frames).min(total);
+                    let next = now.saturating_add(idx.step_frames).min(limit);
                     st.published.store(next, Ordering::SeqCst);
                     st.notify();
                     if next == total {
-                        break;
+                        break FakeEnd::Complete;
+                    }
+                    if next == limit {
+                        break FakeEnd::Failed;
                     }
                     std::thread::sleep(Duration::from_millis(idx.step_ms));
-                }
+                };
+                *st.end.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
                 st.notify();
             })
             .expect("fil d'indexation factice");
@@ -309,6 +334,19 @@ impl MediaFile for FakeMedia {
 
     fn cancel_index(&self) {
         self.state.stop.store(true, Ordering::SeqCst);
+    }
+
+    fn index_end(&self) -> Option<Result<(), OpenError>> {
+        let end = *self
+            .state
+            .end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        end.map(|e| match e {
+            FakeEnd::Complete => Ok(()),
+            FakeEnd::Stopped => Err(OpenError::Abandoned),
+            FakeEnd::Failed => Err(OpenError::Io(ma_io::IoError::Modified)),
+        })
     }
 }
 
