@@ -162,7 +162,7 @@ export type NodeState = "error" | "warning" | "ok" | "pending";
 
 export type StreamKindName = "video" | "audio" | "audio_aac" | "audio_aac_latm" | "audio_ac3" | "audio_eac3" | "audio_ac4" | "audio_mpeg" | "subtitles" | "teletext" | "scte35" | "data";
 
-export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program", number: number, pmt_pid: number, pcr_pid: number | null, service_name: string | null, provider: string | null, } | { "type": "stream", pid: number, stream_type: number, kind: StreamKindName, codec: CodecName | null, carries_pcr: boolean, analysed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
+export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program", number: number, pmt_pid: number, pcr_pid: number | null, service_name: string | null, provider: string | null, } | { "type": "stream", pid: number, stream_type: number, kind: StreamKindName, codec: CodecName | null, carries_pcr: boolean, analysed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
 
 export type StructureNode = { id: string, kind: NodeKind, state: NodeState, errors: number, warnings: number, children: Array<StructureNode>, };
 
