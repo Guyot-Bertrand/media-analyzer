@@ -3,7 +3,9 @@
 //!
 //! - [`api`] : contrat sérialisé (types `serde` distincts des types internes), dont le TypeScript
 //!   `contract/engine-api.ts` est tiré par [`api::ts`] ;
+//! - [`settings`] : réglages persistés en TOML (SET.PERSIST.01) ;
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
 pub mod api;
 pub mod messages;
+pub mod settings;

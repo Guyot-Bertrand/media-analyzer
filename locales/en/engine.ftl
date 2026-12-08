@@ -204,3 +204,9 @@ api-io-access-denied = Access denied: the file cannot be read (insufficient perm
 api-io-other = Error reading the file.
 api-unsupported = Operation not supported for this file.
 api-internal = Internal engine error.
+
+# Settings (ma-engine)
+settings-invalid = The settings file { $file } is unreadable: defaults are used, the file was kept as { $kept_as }.
+settings-newer-version = The settings file comes from a newer version (version { $version }): defaults are used, the file was kept as { $kept_as }.
+settings-clamped = Setting { $key } is out of range ({ $value }): brought back to the limit.
+settings-write-failed = Cannot write the settings file { $file }: changes are kept until the application is closed.

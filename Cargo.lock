@@ -657,8 +657,13 @@ version = "0.1.0"
 dependencies = [
  "ma-core",
  "ma-testkit",
+ "ma-tr101290",
+ "ma-trace",
+ "proptest",
  "serde",
  "serde_json",
+ "tempfile",
+ "toml",
  "ts-rs",
 ]
 

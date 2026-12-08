@@ -1,5 +1,5 @@
 //! Messages de `ma-engine` (identifiants Fluent, jamais de phrase) : erreurs de l'API
-//! ([`crate::api::ApiError::message`]).
+//! ([`crate::api::ApiError::message`]) et réglages ([`crate::settings`]).
 
 use ma_core::MsgDef;
 
@@ -84,6 +84,27 @@ pub(crate) const API_INTERNAL: MsgDef = MsgDef {
     params: &[],
 };
 
+/// Fichier de réglages illisible ou de type faux, mis de côté ; valeurs par défaut.
+pub(crate) const SETTINGS_INVALID: MsgDef = MsgDef {
+    id: "settings-invalid",
+    params: &["file", "kept_as"],
+};
+/// Fichier de réglages d'une version plus récente, mis de côté ; valeurs par défaut.
+pub(crate) const SETTINGS_NEWER_VERSION: MsgDef = MsgDef {
+    id: "settings-newer-version",
+    params: &["version", "kept_as"],
+};
+/// Réglage hors bornes ramené à la borne.
+pub(crate) const SETTINGS_CLAMPED: MsgDef = MsgDef {
+    id: "settings-clamped",
+    params: &["key", "value"],
+};
+/// Écriture du fichier de réglages impossible (la valeur reste en mémoire).
+pub(crate) const SETTINGS_WRITE_FAILED: MsgDef = MsgDef {
+    id: "settings-write-failed",
+    params: &["file"],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     API_NO_SESSION,
@@ -102,6 +123,10 @@ pub const MESSAGES: &[MsgDef] = &[
     API_IO_OTHER,
     API_UNSUPPORTED,
     API_INTERNAL,
+    SETTINGS_INVALID,
+    SETTINGS_NEWER_VERSION,
+    SETTINGS_CLAMPED,
+    SETTINGS_WRITE_FAILED,
 ];
 
 #[cfg(test)]
