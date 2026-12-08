@@ -20,7 +20,7 @@ use ma_store::{
     OccurrencePos, PcrInfoRow, PidRate, RunKind, RunStatus, SeriesPoint, StoreError, TrStateRow,
     TrSummaryRow,
 };
-use ma_tr101290::AnalyzeError;
+use ma_tr101290::{AnalyzeError, TransportFailure};
 
 use crate::api::{
     AlignRuleName, AlignStatusName, AlignmentView, AnalysisKind, ApiError, AudioCodecName,
@@ -620,7 +620,7 @@ pub(crate) fn decode_notices(events: Vec<DecodeEvent>) -> Vec<DecodeNotice> {
     out
 }
 
-fn internal() -> ApiError {
+pub(crate) fn internal() -> ApiError {
     ApiError::Internal {
         message: MsgRef::plain(messages::API_INTERNAL),
     }
@@ -662,6 +662,26 @@ pub(crate) fn check_error(e: &CheckError) -> ApiError {
         CheckError::Io(e) => io_error(e),
         CheckError::Store(e) => store_error(e),
         _ => internal(),
+    }
+}
+
+/// Échec d'une analyse de transport (`TransportAnalysis::failure`) : lecture du fichier (`Io`),
+/// base (conversion habituelle : un écrivain arrêté sur une erreur est `Internal`, jamais `Io`),
+/// indexation finie sans index complet (`Cancelled`, comme `check_error`).
+pub(crate) fn transport_error(e: &TransportFailure) -> ApiError {
+    match e {
+        TransportFailure::Unindexed => ApiError::Cancelled,
+        TransportFailure::Io(e) => io_error(e),
+        TransportFailure::Store(e) => store_error(e),
+    }
+}
+
+/// Genre d'analyse du contrat.
+pub(crate) fn analysis_kind(k: RunKind) -> AnalysisKind {
+    match k {
+        RunKind::Tr => AnalysisKind::Tr,
+        RunKind::Bitrate => AnalysisKind::Bitrate,
+        RunKind::Syntax => AnalysisKind::Syntax,
     }
 }
 

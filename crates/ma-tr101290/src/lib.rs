@@ -48,7 +48,7 @@ pub use pcr::{
 };
 pub use session::{
     AnalysisOptions, AnalyzeError, DEFAULT_BITRATE_LAUNCH, DEFAULT_TR_LAUNCH, Launch,
-    TransportAnalysis,
+    TransportAnalysis, TransportFailure,
 };
 #[cfg(any(test, feature = "testutil"))]
 pub use testmux::SynthMux;

@@ -52,8 +52,8 @@ pub use syntax::{
 };
 pub use transport::{
     AnalysisRef, AnalysisStatus, BitrateSeries, BitrateView, IndicatorRow, IndicatorStateName,
-    OccurrenceRef, PcrInfoRowView, PcrInfoView, PidBpsView, PidRateView, RunState, SeriesPointView,
-    SummaryRow, TrDashboard, TrHistogram,
+    OccurrenceRef, PcrInfoRowView, PcrInfoView, PidBpsView, PidRateView, ReportCountsView,
+    RunState, SeriesPointView, SummaryRow, TrDashboard, TrHistogram,
 };
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.

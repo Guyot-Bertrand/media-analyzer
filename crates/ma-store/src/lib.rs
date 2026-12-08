@@ -59,7 +59,8 @@ pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
 pub use store::{DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer};
 pub use tr::{
-    HIST_BUCKETS, HistDelta, OccurrencePos, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow,
+    HIST_BUCKETS, HistDelta, MAX_PCR_POINTS, OccurrencePos, PcrInfoRow, TrBatch, TrStateRow,
+    TrSummaryRow,
 };
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
 pub use workspace::{

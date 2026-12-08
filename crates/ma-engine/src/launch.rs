@@ -3,8 +3,11 @@
 //! changement des réglages `[tr101290]` (D15).
 //!
 //! - **Décision**, prise une fois par session, au premier instant où l'indexation est finie (index
-//!   complet, non annulée) **et** où le mode de décodage effectif du `FrameService` de la piste
-//!   ouverte (repli compris ; à défaut, `TestHooks::decode_mode`) vaut `Hardware` ou `Software` :
+//!   complet, non annulée) **et** où le mode de décodage est connu (décision du contrôleur,
+//!   `decisions.md`) : `Always` lance sans l'attendre ; une session sans piste vidéo, ou avec
+//!   `video.hw_decode = off`, est en `Software` d'emblée (aucune image à attendre) ; sinon, le
+//!   mode effectif du `FrameService` de la piste ouverte (repli compris ; à défaut,
+//!   `TestHooks::decode_mode`), `Hardware` ou `Software` :
 //!
 //!   | `analysis.launch` | `Hardware` | `Software` |
 //!   |---|---|---|
@@ -27,7 +30,13 @@
 //!   analyse TR relance les deux en une passe, au lieu d'abandonner TR).
 //! - **Réglages** : un changement de `[tr101290]` relance `Tr` (et `Bitrate` s'il avait été lancé
 //!   par la même tâche) si la session a lancé une analyse TR (finie, annulée ou en cours) ;
-//!   l'analyse reçoit `TrSettings::to_config()` des réglages du moment.
+//!   l'analyse reçoit `TrSettings::to_config()` des réglages du moment. `Engine::set_settings`
+//!   appelle toujours `Core::tr_settings_changed`, qui compare sous le verrou de la session les
+//!   réglages du moment à ceux de la dernière analyse TR soumise (`Data::tr_config`) : deux
+//!   changements concurrents finissent par l'analyse des derniers réglages, sans relance en double.
+//! - **Verrous** : les réglages (`SettingsStore::get`, verrou feuille : copie, aucun autre verrou
+//!   pris) se lisent sous le verrou de la session ; ils viennent après elle dans l'ordre des
+//!   verrous.
 
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -36,8 +45,8 @@ use std::time::Duration;
 use ma_open::MediaFile;
 
 use crate::api::{
-    AnalysisKind, ApiError, DecodeModeName, Event, JobId, JobKind, JobState, LaunchPolicy,
-    NotReadyReason, Priority, SessionState,
+    AnalysisKind, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind, JobState,
+    LaunchPolicy, NotReadyReason, Priority, SessionState,
 };
 use crate::engine::Core;
 use crate::sched::JobSpec;
@@ -48,11 +57,11 @@ use crate::transport::{self, Reflected, Tracker};
 pub const LAUNCH_POLL: Duration = Duration::from_millis(20);
 
 /// Décision de la table pour `policy` dans le mode `mode` : `Some(true)` lance, `Some(false)`
-/// signale ; `None` tant que le mode est inconnu.
+/// signale ; `None` tant que le mode est inconnu (`Always` n'attend pas le mode).
 pub(crate) fn launches(policy: LaunchPolicy, mode: DecodeModeName) -> Option<bool> {
     match (policy, mode) {
-        (_, DecodeModeName::Unknown) => None,
         (LaunchPolicy::Always, _) | (LaunchPolicy::Auto, DecodeModeName::Hardware) => Some(true),
+        (_, DecodeModeName::Unknown) => None,
         (LaunchPolicy::Auto | LaunchPolicy::OnDemand, _) => Some(false),
     }
 }
@@ -66,7 +75,7 @@ impl Core {
     /// Tente la décision de lancement de `session` (voir la documentation du module) ; rend
     /// `true` s'il n'y a plus rien à décider.
     pub(crate) fn decide(self: &Arc<Self>, session: &Arc<Session>) -> bool {
-        let frames = {
+        let (frames, video) = {
             let d = session.lock();
             if settled(&d) {
                 return true;
@@ -74,14 +83,23 @@ impl Core {
             if !d.index_done {
                 return false;
             }
-            d.frames.clone()
+            (d.frames.clone(), d.video.is_some())
         };
-        // Hors du verrou de la session : crochet de test, registre des images.
-        let mode = match &self.decode_mode {
-            Some(hook) => hook(),
-            None => frames.map_or(DecodeModeName::Unknown, |f| f.mode()),
+        // Hors du verrou de la session : réglages, crochet de test, registre des images.
+        let settings = self.settings.get();
+        let policy = settings.analysis.launch;
+        let mode = if policy == LaunchPolicy::Always {
+            DecodeModeName::Unknown
+        } else if !video || settings.video.hw_decode == HwDecode::Off {
+            // Aucune image à attendre : logiciel d'emblée.
+            DecodeModeName::Software
+        } else {
+            match &self.decode_mode {
+                Some(hook) => hook(),
+                None => frames.map_or(DecodeModeName::Unknown, |f| f.mode()),
+            }
         };
-        let Some(launch) = launches(self.settings.get().analysis.launch, mode) else {
+        let Some(launch) = launches(policy, mode) else {
             return false;
         };
         let Some(media) = session.media() else {
@@ -117,7 +135,8 @@ impl Core {
     }
 
     /// Soumet les tâches qui lancent `kinds` (verrou de la session tenu : l'admission des tâches
-    /// retenues par l'index ne peut pas passer entre la lecture de `index_done` et la soumission).
+    /// retenues par l'index ne peut pas passer entre la lecture de `index_done` et la soumission ;
+    /// les réglages, verrou feuille, sont lus dessous).
     ///
     /// # Errors
     /// `SessionClosed`, `NotReady { IndexIncomplete }` (indexation arrêtée), `Unsupported` (genre
@@ -149,6 +168,7 @@ impl Core {
             hub: Arc::clone(&self.hub),
             session: Arc::clone(session),
             store: Arc::clone(media.store()),
+            stopped_hook: self.tracking_stopped.clone(),
         };
         let spec = |kind, key: &str| JobSpec {
             session: session.id,
@@ -179,6 +199,9 @@ impl Core {
                 .into_iter()
                 .filter(|k| kinds.contains(k) || unfinished(*k))
                 .collect();
+            if wanted.contains(&AnalysisKind::Tr) {
+                d.tr_config = Some(cfg.clone());
+            }
             let work = transport::transport_work(tracker(), ta, wanted.clone(), cfg);
             let id = self
                 .sched
@@ -234,7 +257,9 @@ impl Core {
         self.sched.cancel_held(session.id);
     }
 
-    /// Réglages `[tr101290]` changés : relance de l'analyse TR de la session, s'il y en a une.
+    /// Réglages peut-être changés : relance de l'analyse TR de la session, s'il y en a une et si
+    /// les réglages `[tr101290]` du moment diffèrent de ceux de la dernière soumise (comparés
+    /// sous le verrou de la session : voir la documentation du module).
     pub(crate) fn tr_settings_changed(&self, session: &Arc<Session>) {
         let Some(media) = session.media() else {
             return;
@@ -243,6 +268,9 @@ impl Core {
         let Some(tr) = d.analyses[transport::slot(AnalysisKind::Tr)] else {
             return;
         };
+        if d.tr_config.as_ref() == Some(&self.settings.get().tr101290.to_config()) {
+            return;
+        }
         let with_bitrate =
             d.analyses[transport::slot(AnalysisKind::Bitrate)].is_some_and(|b| b.job == tr.job);
         let kinds: &[AnalysisKind] = if with_bitrate {
@@ -284,7 +312,7 @@ mod tests {
             (Always, Software, Some(true)),
             (Auto, Unknown, None),
             (OnDemand, Unknown, None),
-            (Always, Unknown, None),
+            (Always, Unknown, Some(true)),
         ];
         for (policy, mode, expected) in cases {
             assert_eq!(launches(policy, mode), expected, "{policy:?} {mode:?}");

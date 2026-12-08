@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
@@ -16,19 +16,24 @@ use common::{
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateView, DecodeModeName, Event,
-    FrameRequest, IndicatorStateName, JobId, JobInfo, JobKind, JobResult, JobState, JobStep,
-    LaunchPolicy, NavMode, NotReadyReason, Reply, RunState, SessionId, SessionState, TrDashboard,
+    FrameRequest, HwDecode, IndicatorStateName, JobId, JobInfo, JobKind, JobResult, JobState,
+    JobStep, LaunchPolicy, NavMode, NotReadyReason, Reply, ReportCountsView, RunState, SessionId,
+    SessionState, TrDashboard,
 };
-use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, TestHooks};
+use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
 use ma_open::{BackgroundReader, OpenOptions, Registry};
-use ma_store::{MessageFilter, RunKind};
+use ma_store::{MessageFilter, ReadLane, RunKind};
 use ma_testkit::{corpus_file, corpus_file_if_present, manifest};
 
-/// Lecteur des passes de fond ralenti : `per_mib` par Mio lu (l'indexation n'est pas touchée).
+/// Lecteur des passes de fond ralenti : `per_mib` par Mio lu (l'indexation n'est pas touchée),
+/// par pas de 5 ms. `hurry` levé : les lectures, y compris celle en cours, vont à la vitesse du
+/// disque. Le ralenti figure un long fichier, pas un disque lent : une annulation mesurée lève
+/// `hurry`, le bloc de 4 Mio en lecture finit alors comme sur un vrai disque.
 struct Slow {
     inner: Arc<dyn ReadAt>,
     per_mib: Duration,
+    hurry: Arc<AtomicBool>,
 }
 
 impl ReadAt for Slow {
@@ -39,22 +44,32 @@ impl ReadAt for Slow {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
         #[expect(clippy::cast_precision_loss, reason = "délai de test")]
         let mib = buf.len() as f64 / f64::from(1 << 20);
-        std::thread::sleep(self.per_mib.mul_f64(mib));
+        let until = Instant::now() + self.per_mib.mul_f64(mib);
+        while Instant::now() < until && !self.hurry.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.inner.read_at(offset, buf)
     }
 }
 
-/// Crochets : analyses lues à `per_mib` par Mio (par-dessus la barrière du moteur).
-fn slowed(per_mib: Duration) -> TestHooks {
+/// Crochets : analyses lues à `per_mib` par Mio (par-dessus la barrière du moteur), jusqu'à ce
+/// que `hurry` soit levé.
+fn slowed_until(per_mib: Duration, hurry: &Arc<AtomicBool>) -> TestHooks {
+    let hurry = Arc::clone(hurry);
     TestHooks {
         registry: Some(Arc::new(move |o: OpenOptions| {
             let gate = o.background_reader.clone();
+            let hurry = Arc::clone(&hurry);
             let wrap: BackgroundReader = Arc::new(move |r| {
                 let r = match &gate {
                     Some(g) => g(r),
                     None => r,
                 };
-                Arc::new(Slow { inner: r, per_mib }) as Arc<dyn ReadAt>
+                Arc::new(Slow {
+                    inner: r,
+                    per_mib,
+                    hurry: Arc::clone(&hurry),
+                }) as Arc<dyn ReadAt>
             });
             Registry::mvp_opts(OpenOptions {
                 background_reader: Some(wrap),
@@ -65,9 +80,20 @@ fn slowed(per_mib: Duration) -> TestHooks {
     }
 }
 
+/// Crochets : analyses lues à `per_mib` par Mio, du début à la fin.
+fn slowed(per_mib: Duration) -> TestHooks {
+    slowed_until(per_mib, &Arc::new(AtomicBool::new(false)))
+}
+
 /// Analyse de `tr_cc` (10 Mo) ralentie à environ 5 s.
 fn five_seconds() -> TestHooks {
     slowed(Duration::from_millis(500))
+}
+
+/// Comme [`five_seconds`], ralenti levé par le drapeau rendu.
+fn five_seconds_until() -> (TestHooks, Arc<AtomicBool>) {
+    let hurry = Arc::new(AtomicBool::new(false));
+    (slowed_until(Duration::from_millis(500), &hurry), hurry)
 }
 
 fn delayed_commits(delay: Duration) -> TestHooks {
@@ -407,16 +433,28 @@ fn analysis_requested_during_indexing_waits_for_the_index() {
     let store = Arc::clone(t.test_media(s).expect("média").store());
     // Tant qu'elle attend, aucune analyse TR n'est commencée (aucun message TR écrit) ; elle ne
     // l'est qu'une fois l'index complet.
+    let state = |t: &TestEngine| {
+        analysis_jobs(t, s)
+            .into_iter()
+            .find(|j| j.id == job)
+            .map(|j| j.state)
+    };
     assert!(wait_until(WAIT, || {
+        let running = state(&t) != Some(JobState::Pending);
         let started = store.current_run(RunKind::Tr).is_some();
-        if started {
-            assert!(
-                indexed(&t),
-                "analyse commencée avant la fin de l'indexation"
-            );
+        if running || started {
+            assert!(indexed(&t), "tâche admise avant la fin de l'indexation");
         }
-        started
+        if !running {
+            assert!(!started, "analyse commencée par une tâche en attente");
+        }
+        running
     }));
+    assert!(
+        matches!(state(&t), Some(JobState::Running | JobState::Done)),
+        "{:?}",
+        state(&t)
+    );
     let end = wait_job(&t.rx, job, WAIT);
     assert_eq!(end.state, JobState::Done, "{end:?}");
     assert_eq!(end.runs.len(), 1);
@@ -453,10 +491,14 @@ fn first_states(t: &TestEngine, s: SessionId) -> (JobId, TrDashboard) {
 fn dashboard_shows_pending_indicators_then_fills() {
     // Les états sont validés au plus tôt après 4 096 paquets (`PUBLISH_CHECK_PACKETS`) : 1,5 s
     // de `tr_cc` à 4 Mb/s, où tout est déjà évalué ; 0,23 s de `ts_cbr25` à 27 Mb/s, où 2.4
-    // (précision du PCR, 8 PCR de part et d'autre) ne l'est pas encore.
-    let t = engine_with_hooks(slowed(Duration::from_millis(100)));
+    // (précision du PCR, 8 PCR de part et d'autre) ne l'est pas encore. Lecture à 500 ms par Mio
+    // (2 s par bloc) jusqu'aux premiers états : le premier relevé ne peut pas être manqué ; puis
+    // à la vitesse du disque.
+    let (hooks, hurry) = five_seconds_until();
+    let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "ts_cbr25");
     let (job, first) = first_states(&t, s);
+    hurry.store(true, Ordering::Release);
     let analysis = first.analysis.expect("analyse reflétée");
     assert_eq!(analysis.state, RunState::Running, "{first:#?}");
     assert_eq!(analysis.job, Some(job));
@@ -556,7 +598,9 @@ fn reply_names_the_new_run_right_after_a_relaunch() {
     assert_eq!(analysis.job, Some(again));
     assert!(first.summary.is_empty(), "{first:#?}");
     // Jusqu'à la fin de la relance, jamais les lignes de `a`.
+    let deadline = Instant::now() + WAIT;
     loop {
+        assert!(Instant::now() < deadline, "relance jamais finie");
         let r = dashboard(&t, s).analysis.expect("analyse");
         assert_ne!(r.run, a);
         if r.state == RunState::Complete {
@@ -567,12 +611,15 @@ fn reply_names_the_new_run_right_after_a_relaunch() {
     assert_eq!(wait_job(&t.rx, again, WAIT).state, JobState::Done);
 }
 
-/// Annule `job` : la fin `Cancelled` arrive en moins de 500 ms.
-fn cancel_fast(t: &TestEngine, s: SessionId, job: JobId) {
+/// Annule `job` (lectures à la vitesse du disque dès la demande, voir [`Slow`]) : la fin
+/// `Cancelled` arrive en moins de 500 ms, fils de l'analyse arrêtés ; puis ralenti rétabli.
+fn cancel_fast(t: &TestEngine, s: SessionId, job: JobId, hurry: &AtomicBool) {
+    hurry.store(true, Ordering::Release);
     let asked = Instant::now();
     t.cancel_job(s, job).expect("annulation");
     let end = wait_job(&t.rx, job, WAIT);
     let took = asked.elapsed();
+    hurry.store(false, Ordering::Release);
     assert_eq!(end.state, JobState::Cancelled, "{end:?}");
     assert!(took < Duration::from_millis(500), "annulée en {took:?}");
 }
@@ -581,11 +628,18 @@ fn cancel_fast(t: &TestEngine, s: SessionId, job: JobId) {
 #[ma_trace::covers("PERF.JOB.01")]
 fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
     // TR 101 290 : `tr_cc` (défauts injectés, un résumé à garder) ; `ts_tr` est propre.
-    let t = engine_with_hooks(five_seconds());
+    let (hooks, hurry) = five_seconds_until();
+    let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "tr_cc");
     let job = start(&t, s, &[AnalysisKind::Tr])[0];
     assert!(wait_until(WAIT, || !dashboard(&t, s).summary.is_empty()));
-    cancel_fast(&t, s, job);
+    cancel_fast(&t, s, job, &hurry);
+    let ta = t
+        .test_media(s)
+        .expect("média")
+        .transport()
+        .expect("transport");
+    assert!(ta.wait_idle(Duration::ZERO), "fils ma-tr encore vivants");
     let d = dashboard(&t, s);
     assert_eq!(d.analysis.expect("analyse").state, RunState::Cancelled);
     assert_ne!(d.summary.len(), 0);
@@ -593,7 +647,7 @@ fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
     // Transport demandé avec les débits : les tranches écrites restent.
     let job = start(&t, s, &[AnalysisKind::Tr, AnalysisKind::Bitrate])[0];
     assert!(wait_until(WAIT, || bitrate(&t, s).total_packets > 0));
-    cancel_fast(&t, s, job);
+    cancel_fast(&t, s, job, &hurry);
     let b = bitrate(&t, s);
     assert_eq!(b.analysis.expect("analyse").state, RunState::Cancelled);
     assert!(b.total_packets > 0 && !b.pids.is_empty(), "{b:?}");
@@ -603,13 +657,23 @@ fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
     );
 
     // Contrôle de syntaxe (ES brut, relu par blocs ralentis).
-    let t = engine_with_hooks(five_seconds());
+    let (hooks, hurry) = five_seconds_until();
+    let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "es_h264");
     let job = start(&t, s, &[AnalysisKind::Syntax])[0];
     assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Syntax)
         .current
         .is_some_and(|c| c.run != 0 && c.bytes_done > 0)));
-    cancel_fast(&t, s, job);
+    cancel_fast(&t, s, job, &hurry);
+    let sa = t
+        .test_media(s)
+        .expect("média")
+        .syntax_analysis()
+        .expect("syntaxe");
+    assert!(
+        sa.wait(Duration::ZERO).is_some(),
+        "contrôle de syntaxe encore en cours"
+    );
     let current = status(&t, s, AnalysisKind::Syntax)
         .current
         .expect("analyse");
@@ -777,29 +841,290 @@ fn raw_es_has_no_transport() {
     );
 }
 
+/// Loquet à usage unique entre le test et le crochet `tracking_stopped`.
+#[derive(Default)]
+struct Latch {
+    open: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl Latch {
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+
+    fn wait(&self) -> bool {
+        let open = self.open.lock().unwrap();
+        let (open, _) = self.cv.wait_timeout_while(open, WAIT, |o| !*o).unwrap();
+        *open
+    }
+}
+
+/// Crochets : le suivi de la première analyse s'arrête, fils de l'analyse arrêtés, avant ses
+/// dernières lectures ; `reached` ouvert, il attend `go`.
+fn paused_tracking() -> (TestHooks, Arc<Latch>, Arc<Latch>) {
+    let (reached, go) = (Arc::new(Latch::default()), Arc::new(Latch::default()));
+    let armed = AtomicBool::new(true);
+    let hook = {
+        let (reached, go) = (Arc::clone(&reached), Arc::clone(&go));
+        move || {
+            if armed.swap(false, Ordering::AcqRel) {
+                reached.open();
+                assert!(go.wait(), "barrière jamais levée");
+            }
+        }
+    };
+    let hooks = TestHooks {
+        tracking_stopped: Some(Arc::new(hook)),
+        ..TestHooks::default()
+    };
+    (hooks, reached, go)
+}
+
 #[test]
 fn close_during_the_final_reads_finishes_cancelled() {
-    // Validations retardées : les fils `ma-tr` finis, la tâche relit la ligne de l'analyse
-    // jusqu'à sa validation ; une fermeture pendant ce temps (base supprimée) finit `Cancelled`.
-    let t = engine_with_hooks(delayed_commits(Duration::from_millis(300)));
-    let mut cancelled = 0;
-    for i in 0..6_u64 {
+    // Fils de l'analyse arrêtés, suivi retenu avant ses dernières lectures ; fermeture : la base
+    // est supprimée (au plus `RETIRE_WAIT` après), puis le suivi relit : `Discarded`, jeton levé
+    // par la fermeture ⇒ `Cancelled`, à chaque fois.
+    for _ in 0..3 {
+        let (hooks, reached, go) = paused_tracking();
+        let t = engine_with_hooks(hooks);
         let s = open_indexed(&t, "ts_ref");
         let job = start(&t, s, &[AnalysisKind::Tr])[0];
-        let media = t.test_media(s).expect("média");
-        let ta = media.transport().expect("transport");
-        // Fils de l'analyse arrêtés (passe finie), ligne finale pas encore validée.
-        assert!(ta.wait_idle(WAIT));
-        std::thread::sleep(Duration::from_millis(30 * i));
+        let store = Arc::clone(t.test_media(s).expect("média").store());
+        assert!(reached.wait(), "suivi jamais arrêté");
         t.close(s).expect("fermeture");
+        assert!(wait_until(WAIT, || store.is_discarded()));
+        go.open();
         let end = wait_job(&t.rx, job, WAIT);
-        assert!(
-            matches!(end.state, JobState::Cancelled | JobState::Done),
-            "{end:?}"
-        );
-        cancelled += usize::from(end.state == JobState::Cancelled);
+        assert_eq!(end.state, JobState::Cancelled, "{end:?}");
     }
-    assert!(cancelled > 0, "aucune fermeture pendant les relectures");
+}
+
+#[test]
+fn read_discarded_under_the_tracker_finishes_cancelled() {
+    // Le suivi est dans sa lecture (voie « analyses » tenue au-delà de `RETIRE_WAIT`) quand la
+    // fermeture supprime la base : `Discarded` relabellisé `Cancelled` (jeton levé).
+    let (hooks, reached, go) = paused_tracking();
+    let t = engine_with_hooks(hooks);
+    let s = open_indexed(&t, "ts_ref");
+    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    assert!(reached.wait(), "suivi jamais arrêté");
+    let before = store.lane_reads(ReadLane::Analysis);
+    let holder = {
+        let store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            let ms = u32::try_from(RETIRE_WAIT.as_millis()).unwrap() * 10;
+            store.sleep_on(ReadLane::Analysis, ms)
+        })
+    };
+    assert!(wait_until(WAIT, || store.lane_reads(ReadLane::Analysis) > before));
+    go.open();
+    t.close(s).expect("fermeture");
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Cancelled, "{end:?}");
+    assert!(matches!(
+        holder.join().expect("voie tenue"),
+        Err(ma_store::StoreError::Discarded)
+    ));
+}
+
+#[test]
+fn tracking_ends_when_the_writer_fails() {
+    // Écrivain arrêté sur une erreur pendant l'analyse : la ligne de l'analyse reste `Running`
+    // en base ; la tâche finit `Failed` (`Internal` : la base, jamais `Io`) et libère son
+    // créneau.
+    let (hooks, hurry) = five_seconds_until();
+    let t = engine_with_hooks(hooks);
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr)
+        .current
+        .is_some_and(|c| c.bytes_done > 0)));
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    // Même ligne deux fois : clé primaire violée, l'écrivain s'arrête.
+    store.put_frames(999, 0, 4, vec![0; 4]).expect("envoi");
+    let _ = store.put_frames(999, 0, 4, vec![0; 4]);
+    assert!(store.flush().is_err());
+    hurry.store(true, Ordering::Release);
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Failed, "{end:?}");
+    assert!(
+        matches!(end.error, Some(ApiError::Internal { .. })),
+        "{end:?}"
+    );
+    // Créneau libéré : une passe suivante est admise.
+    let next = start(&t, s, &[AnalysisKind::Syntax])[0];
+    let after = wait_job(&t.rx, next, WAIT);
+    assert_ne!(after.state, JobState::Pending, "{after:?}");
+}
+
+#[test]
+fn next_pass_waits_for_the_cancelled_threads() {
+    // 300 ms par bloc de 4 Mio, jamais levé : les fils `ma-tr` finissent leur bloc en cours
+    // (moins que `STOP_BUDGET`) ; la passe suivante n'est admise qu'une fois arrêtés.
+    let t = engine_with_hooks(slowed(Duration::from_millis(75)));
+    let s = open_indexed(&t, "ts_cbr25");
+    let tr = start(&t, s, &[AnalysisKind::Tr])[0];
+    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr)
+        .current
+        .is_some_and(|c| c.bytes_done > 0)));
+    let syntax = start(&t, s, &[AnalysisKind::Syntax])[0];
+    let ta = t
+        .test_media(s)
+        .expect("média")
+        .transport()
+        .expect("transport");
+    assert!(!ta.wait_idle(Duration::ZERO), "analyse TR déjà finie");
+    t.cancel_job(s, tr).expect("annulation");
+    wait_job_state(&t, syntax, JobState::Running);
+    assert!(
+        ta.wait_idle(Duration::ZERO),
+        "passe suivante admise avant l'arrêt des fils ma-tr"
+    );
+    let ended = analysis_jobs(&t, s).into_iter().find(|j| j.id == tr);
+    assert_eq!(ended.map(|j| j.state), Some(JobState::Cancelled));
+}
+
+#[test]
+fn report_counts_are_read_back_after_a_resync() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "tr_cc");
+    assert_eq!(
+        t.report_counts(s).expect("compteurs").value,
+        ReportCountsView::default()
+    );
+    // Relances sans lire les événements : la file déborde (`Event::Resync`).
+    let mut last = None;
+    for _ in 0..1_100 {
+        last = Some(start(&t, s, &[AnalysisKind::Tr])[0]);
+    }
+    let last = last.expect("relance");
+    assert!(wait_until(WAIT * 4, || analysis_jobs(&t, s)
+        .iter()
+        .any(|j| j.id == last && j.state == JobState::Done)));
+    assert_eq!(t.rx.try_recv(), Some(Event::Resync));
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    let c = store
+        .message_counts(&MessageFilter::default())
+        .expect("compteurs en base");
+    let counts = t.report_counts(s).expect("compteurs");
+    assert_eq!(counts.session, s);
+    assert_eq!(
+        counts.value,
+        ReportCountsView {
+            errors: c.errors,
+            warnings: c.warnings,
+            infos: c.infos,
+            muted: c.muted,
+        }
+    );
+    assert!(counts.value.errors > 0, "{counts:?}");
+    t.close(s).expect("fermeture");
+    assert_eq!(
+        t.report_counts(s).unwrap_err(),
+        ApiError::SessionClosed { session: s }
+    );
+}
+
+/// CRC 32 des sections MPEG-2 (polynôme 0x04C11DB7, sans réflexion).
+fn mpeg_crc(data: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for &b in data {
+        crc ^= u32::from(b) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 {
+                (crc << 1) ^ 0x04C1_1DB7
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// Copie de `ts_ref` sans piste vidéo : dans chaque PMT, les flux vidéo (MPEG-1/2, MPEG-4,
+/// H.264, HEVC) deviennent des données privées (0x06), CRC recalculé.
+fn without_video(dir: &Path) -> std::path::PathBuf {
+    let mut data = std::fs::read(corpus_file("ts_ref")).expect("ts_ref");
+    let pid = |p: &[u8]| (u16::from(p[1] & 0x1F) << 8) | u16::from(p[2]);
+    let mut retyped = 0;
+    for p in data.as_chunks_mut::<188>().0 {
+        // PMT de `ts_ref` (PID 0x1000), début de section, charge utile seule.
+        if pid(p) != 0x1000 || p[1] & 0x40 == 0 || (p[3] >> 4) & 0x3 != 1 {
+            continue;
+        }
+        let at = 5 + usize::from(p[4]);
+        let len = (usize::from(p[at + 1] & 0x0F) << 8) | usize::from(p[at + 2]);
+        let end = at + 3 + len - 4;
+        let info = (usize::from(p[at + 10] & 0x0F) << 8) | usize::from(p[at + 11]);
+        let mut es = at + 12 + info;
+        while es + 5 <= end {
+            if matches!(p[es], 0x01 | 0x02 | 0x10 | 0x1B | 0x24) {
+                p[es] = 0x06;
+                retyped += 1;
+            }
+            es += 5 + ((usize::from(p[es + 3] & 0x0F) << 8) | usize::from(p[es + 4]));
+        }
+        let crc = mpeg_crc(&p[at..end]);
+        p[end..end + 4].copy_from_slice(&crc.to_be_bytes());
+    }
+    assert!(retyped > 0, "aucune PMT retouchée");
+    let path = dir.join("no_video.ts");
+    std::fs::write(&path, data).expect("copie");
+    path
+}
+
+#[test]
+fn launch_decision_does_not_wait_for_frames_that_cannot_come() {
+    // Sans crochet ni image demandée, le mode du service d'images reste inconnu ; la décision
+    // est prise quand même.
+    let decided = |t: &TestEngine, s: SessionId| {
+        assert!(
+            wait_until(WAIT, || statuses(t, s)[0].auto.is_some()),
+            "aucune décision"
+        );
+        statuses(t, s)[0].auto
+    };
+    // `hw_decode = off` : logiciel d'emblée, `Auto` laisse à la demande.
+    let t = engine_with_hooks(TestHooks::default());
+    let mut st = t.settings();
+    st.video.hw_decode = HwDecode::Off;
+    t.set_settings(st).expect("réglages");
+    let s = open_indexed(&t, "ts_ref");
+    assert_eq!(decided(&t, s), Some(false));
+    assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new());
+
+    // Sans piste vidéo : la règle (logiciel d'emblée) est gardée par `launch.rs`, mais un tel
+    // fichier n'ouvre pas de session (`OpenError::NoVideo` ⇒ `Unsupported`).
+    let t = engine_with_hooks(TestHooks::default());
+    t.open(&without_video(t.files.path()), None);
+    let failed = loop {
+        match t.rx.recv_timeout(WAIT) {
+            Some(Event::Session {
+                state: SessionState::Failed,
+                error,
+                ..
+            }) => break error,
+            Some(Event::Session {
+                state: SessionState::Ready,
+                ..
+            }) => panic!("fichier sans vidéo ouvert"),
+            Some(_) => {}
+            None => panic!("ouverture sans issue"),
+        }
+    };
+    assert_eq!(failed, Some(ApiError::Unsupported));
+
+    // `Always` : lancé sans attendre le mode.
+    let t = engine_with_hooks(TestHooks::default());
+    set_launch(&t, LaunchPolicy::Always);
+    let s = open_indexed(&t, "ts_ref");
+    assert_eq!(decided(&t, s), Some(true));
+    let jobs: Vec<JobKind> = analysis_jobs(&t, s).iter().map(|j| j.kind).collect();
+    assert_eq!(jobs, vec![JobKind::Transport, JobKind::SyntaxCheck]);
 }
 
 #[test]

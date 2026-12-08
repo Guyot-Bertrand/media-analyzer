@@ -7,8 +7,8 @@ use std::sync::Arc;
 use ma_core::{Indicator, IndicatorState};
 use ma_store::{
     BrBatch, BrSlicePos, BrSliceRow, BrTiming, HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS,
-    MAX_SERIES_POINTS, OccurrencePos, PcrInfoRow, RunKind, SLICE_TICKS, Store, StoreOptions,
-    TrBatch, TrStateRow, TrSummaryRow, Workspace,
+    MAX_PCR_POINTS, MAX_SERIES_POINTS, OccurrencePos, PcrInfoRow, ReadLane, RunKind, SLICE_TICKS,
+    Store, StoreOptions, TrBatch, TrStateRow, TrSummaryRow, Workspace,
 };
 
 fn store() -> (Arc<Workspace>, Arc<Store>) {
@@ -341,6 +341,7 @@ fn pcr_info_regroups_slices() {
     assert_eq!(s.pcr_info(run, 0x200, 10).unwrap(), [other]);
     assert_eq!(s.pcr_info(run, 0x300, 10).unwrap(), []);
     assert_eq!(s.pcr_info(run, 0x100, 0).unwrap(), []);
+    assert_eq!(s.pcr_info(run, 0x100, u32::MAX).unwrap(), want);
     let ten = s.pcr_info(run, 0x100, 10).unwrap();
     assert_eq!(ten.len(), 10);
     // Groupe 0 : tranches 0 à 9 ; PCR sommés, écarts extrêmes, débit moyen pondéré.
@@ -761,4 +762,49 @@ fn batches_need_a_live_run_of_their_kind() {
     s.put_bitrate(br, some_br()).unwrap();
     s.flush().unwrap();
     assert!(!tr_is_empty(&s, tr) && !br_is_empty(&s, br));
+}
+
+#[test]
+fn pcr_info_is_capped_and_run_info_reads_on_the_given_lane() {
+    let (_w, s) = store();
+    let run = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let n = i64::from(MAX_PCR_POINTS) + 900;
+    let rows: Vec<PcrInfoRow> = (0..n)
+        .map(|slice| PcrInfoRow {
+            pid: 0x100,
+            slice,
+            mean_bps: 1_000,
+            dev_min_ns: 0,
+            dev_max_ns: 0,
+            pcrs: 1,
+        })
+        .collect();
+    s.put_tr(
+        run,
+        TrBatch {
+            pcr_info: rows,
+            ..TrBatch::default()
+        },
+    )
+    .unwrap();
+    s.flush().unwrap();
+    let all = s.pcr_info(run, 0x100, u32::MAX).unwrap();
+    assert!(all.len() <= MAX_PCR_POINTS as usize, "{}", all.len());
+    assert_eq!(
+        all.iter().map(|r| u64::from(r.pcrs)).sum::<u64>(),
+        u64::try_from(n).unwrap()
+    );
+    // Voie « analyses » : la voie « requêtes » n'est pas empruntée.
+    let (query, analysis) = (
+        s.lane_reads(ReadLane::Query),
+        s.lane_reads(ReadLane::Analysis),
+    );
+    assert_eq!(
+        s.run_info_on(ReadLane::Analysis, RunKind::Tr).unwrap(),
+        s.run_info(RunKind::Tr).unwrap()
+    );
+    s.message_counts_on(ReadLane::Analysis, &ma_store::MessageFilter::default())
+        .unwrap();
+    assert_eq!(s.lane_reads(ReadLane::Analysis), analysis + 2);
+    assert_eq!(s.lane_reads(ReadLane::Query), query + 1);
 }

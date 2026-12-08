@@ -777,3 +777,5 @@ bps: Array<PidBpsView>,
 total_bps: number, };
 
 export type BitrateSeries = { analysis: AnalysisRef, points: Array<SeriesPointView>, };
+
+export type ReportCountsView = { errors: number, warnings: number, infos: number, muted: number, };

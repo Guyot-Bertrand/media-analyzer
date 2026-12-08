@@ -893,7 +893,20 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn run_info(&self, kind: RunKind) -> Result<Option<RunInfo>, StoreError> {
-        self.read(ReadLane::Query, |c| runs::info(c, kind))
+        self.run_info_on(ReadLane::Query, kind)
+    }
+
+    /// [`Store::run_info`] sur la voie `lane` (le suivi d'une passe de fond lit par
+    /// [`ReadLane::Analysis`], jamais derrière une requête de l'écran).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn run_info_on(
+        &self,
+        lane: ReadLane,
+        kind: RunKind,
+    ) -> Result<Option<RunInfo>, StoreError> {
+        self.read(lane, |c| runs::info(c, kind))
     }
 
     /// Résultats TR 101 290 de l'analyse `run` (voir [`TrBatch`] : états et résumés remplacent,
@@ -963,7 +976,8 @@ impl Store {
     }
 
     /// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à `points`
-    /// groupes contigus au plus (un groupe sans tranche n'a pas de ligne).
+    /// groupes contigus au plus (plafonné à [`MAX_PCR_POINTS`](crate::MAX_PCR_POINTS) ; un groupe
+    /// sans tranche n'a pas de ligne).
     ///
     /// # Errors
     /// `Discarded`, `Sqlite`.
@@ -1101,8 +1115,21 @@ impl Store {
     /// # Errors
     /// `SearchUnavailable`, `Discarded`, `Sqlite`.
     pub fn message_counts(&self, f: &MessageFilter) -> Result<MessageCounts, StoreError> {
+        self.message_counts_on(ReadLane::Query, f)
+    }
+
+    /// [`Store::message_counts`] sur la voie `lane` (suivi d'une passe de fond :
+    /// [`ReadLane::Analysis`]).
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn message_counts_on(
+        &self,
+        lane: ReadLane,
+        f: &MessageFilter,
+    ) -> Result<MessageCounts, StoreError> {
         let fts = self.fts(f)?;
-        self.read(ReadLane::Query, |c| report::counts(c, f, fts.as_deref()))
+        self.read(lane, |c| report::counts(c, f, fts.as_deref()))
     }
 
     /// Groupes `(id, pid)` sous le filtre, par `first_seq` croissant (RPT.GROUP.01).
