@@ -10,8 +10,10 @@ use ts_rs::TS;
 pub enum NavMode {
     /// Toutes les images.
     All,
-    /// Points d'accès aléatoire seulement (IDR, CRA, BLA, point de reprise ; en MPEG-2, I de GOP
-    /// fermé seulement).
+    /// Points d'accès aléatoire seulement (NAV.MODE.01, lecture littérale) : IDR, CRA, BLA (dont
+    /// une I MPEG-2 à `broken_link`), point de reprise H.264 (SEI « recovery point »), et en
+    /// MPEG-2 les I de GOP fermé seulement. Une I de GOP ouvert MPEG-2 n'en est pas : sur un
+    /// MPEG-2 de diffusion en GOP ouverts, ce mode montre donc peu d'images.
     Rap,
     /// Images I seulement.
     Intra,
@@ -37,7 +39,9 @@ pub enum NavTarget {
     Frame { pres_idx: u32 },
     /// Action impossible depuis cette image.
     None,
-    /// Recherche arrêtée à `MAX_NAV_SCAN` images, ou partie non indexée.
+    /// Recherche arrêtée à `MAX_NAV_SCAN` images, ou partie non indexée. Un index arrêté avant
+    /// la fin (tâche annulée, échec) n'est jamais complet : au-delà de sa partie publiée, la
+    /// réponse reste `Unknown`.
     Unknown,
 }
 
@@ -75,8 +79,9 @@ impl NavTargets {
     }
 }
 
-/// Type d'image.
+/// Type d'image ; écrit en capitales (`"I"`), exception à la règle des énumérations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum PictureKind {
     I,
     P,
@@ -92,11 +97,9 @@ pub enum RapName {
     Idr,
     Cra,
     Bla,
-    /// Point de reprise ; `pres_span` images, en présentation à partir de lui, pas encore
-    /// correctes.
-    Recovery {
-        pres_span: u32,
-    },
+    /// Point de reprise (SEI « recovery point » H.264). L'étendue de reprise n'est pas rendue :
+    /// elle se compte en présentation pour un TS, en décodage pour un ES brut.
+    Recovery,
     /// Image I (MPEG-2) ; un RAP seulement si son GOP est fermé.
     Intra {
         closed_gop: bool,

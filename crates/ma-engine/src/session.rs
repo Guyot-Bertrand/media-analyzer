@@ -20,6 +20,7 @@ use crate::api::{
 };
 use crate::convert;
 use crate::events::EventHub;
+use crate::frames::Ends;
 
 /// Ce qu'une session fermée laisse à fermer.
 pub(crate) struct Retired {
@@ -39,6 +40,8 @@ pub(crate) struct Data {
     pub index_job: Option<JobId>,
     /// Indexation arrêtée par l'annulation de sa tâche.
     pub index_cancelled: bool,
+    /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
+    pub nav_ends: Option<Ends>,
 }
 
 pub(crate) struct Session {
@@ -60,6 +63,7 @@ impl Session {
                 video: None,
                 index_job: None,
                 index_cancelled: false,
+                nav_ends: None,
             }),
         }
     }
@@ -134,7 +138,7 @@ impl Session {
                 id: t.id,
                 codec: convert::codec(t.codec),
                 program: t.program,
-                frames: media.source(t.id).map_or(0, |s| s.len()),
+                frames: published(media, t.id),
             })
             .collect();
         FileInfo {
@@ -158,6 +162,12 @@ impl Session {
     }
 }
 
+/// Images publiées de la piste `video` de `media` (0 si ce n'est pas, ou pas encore, une piste
+/// vidéo).
+fn published(media: &dyn MediaFile, video: u32) -> u32 {
+    media.source(video).map_or(0, |s| s.len())
+}
+
 /// Images publiées de chaque piste vidéo de `media` (`Event::IndexProgress`, relevé par le
 /// suivi de l'indexation ; à lire hors du verrou de la session).
 pub(crate) fn video_frames(media: &dyn MediaFile) -> Vec<VideoFrames> {
@@ -166,7 +176,7 @@ pub(crate) fn video_frames(media: &dyn MediaFile) -> Vec<VideoFrames> {
         .into_iter()
         .map(|t| VideoFrames {
             video: t.id,
-            published: media.source(t.id).map_or(0, |s| s.len()),
+            published: published(media, t.id),
         })
         .collect()
 }

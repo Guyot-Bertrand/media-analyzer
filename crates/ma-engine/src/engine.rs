@@ -517,8 +517,8 @@ fn fraction(done: u64, total: u64) -> f32 {
     }
 }
 
-/// Média d'une session et source d'une de ses pistes vidéo.
-type VideoSource = (Arc<dyn MediaFile>, Arc<dyn AuSource>);
+/// Session, son média et la source d'une de ses pistes vidéo.
+type VideoSource = (Arc<Session>, Arc<dyn MediaFile>, Arc<dyn AuSource>);
 
 /// Session courante (la dernière ouverte, même fermée ou en échec) et compteur des identifiants.
 #[derive(Default)]
@@ -776,18 +776,17 @@ impl Engine {
         reply
     }
 
-    /// Média de la session ouverte `session` et source de sa piste `video` ; verrous du moteur et
-    /// de la session rendus.
+    /// Session ouverte `session`, son média et la source de sa piste `video` ; verrous du moteur
+    /// et de la session rendus.
     fn video_source(&self, session: SessionId, video: u32) -> Result<VideoSource, ApiError> {
         let s = self.open_session(session)?;
         let media = s.media().ok_or(ApiError::NotReady {
             reason: NotReadyReason::Opening,
         })?;
-        drop(s);
         let src = media
             .source(video)
             .ok_or(ApiError::UnknownVideo { video })?;
-        Ok((media, src))
+        Ok((s, media, src))
     }
 
     /// Rend `video` piste montrée de la session (`FileInfo::video`).
@@ -826,7 +825,7 @@ impl Engine {
         from: u32,
         count: u32,
     ) -> Result<Reply<FrameWindow>, ApiError> {
-        let (media, src) = self.video_source(session, video)?;
+        let (_, media, src) = self.video_source(session, video)?;
         if count > MAX_WINDOW {
             return Err(ApiError::InvalidRequest {
                 field: "count".to_owned(),
@@ -857,7 +856,9 @@ impl Engine {
     }
 
     /// Cibles des six boutons depuis l'image `from` dans le mode `mode` (NAV.BTN.01, voir
-    /// `frames.rs`) ; ne lit que la table d'images en mémoire, sur le fil appelant.
+    /// `frames.rs`) ; ne lit que la table d'images en mémoire, sur le fil appelant, chaque marche
+    /// et chaque recherche bornée à `MAX_NAV_SCAN` entrées ; les bouts décodables sont gardés
+    /// dans la session.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
@@ -868,16 +869,24 @@ impl Engine {
         mode: NavMode,
         from: u32,
     ) -> Result<Answer<NavTargets>, ApiError> {
-        let (media, src) = self.video_source(session, video)?;
+        let (s, media, src) = self.video_source(session, video)?;
         // Lu avant la table : un index complet a déjà publié toutes ses images.
         let complete = media.progress().complete;
-        let value = frames::targets(src.as_ref(), complete, mode, from);
+        let cached = s.lock().nav_ends;
+        // Calculé hors du verrou de la session (table de `ma-open`).
+        let (value, ends) = frames::targets(src.as_ref(), video, complete, cached, mode, from);
+        s.lock().nav_ends = Some(ends);
         self.still_open(session)?;
         Ok(Answer { session, value })
     }
 
     /// « Aller à l'image N » : `Frame` si publiée, `None` au-delà de la dernière d'un index
     /// fini, `Unknown` si pas encore indexée.
+    ///
+    /// Une image publiée mais non décodable (image de tête sautable du premier RAP, image d'avant
+    /// le premier RAP) rend aussi `Frame` : la demande de son image peut alors échouer. Un index
+    /// arrêté avant la fin (tâche annulée, échec) n'est jamais complet : au-delà de la partie
+    /// publiée, la réponse reste `Unknown`.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
@@ -887,7 +896,7 @@ impl Engine {
         video: u32,
         pres_idx: u32,
     ) -> Result<Answer<NavTarget>, ApiError> {
-        let (media, src) = self.video_source(session, video)?;
+        let (_, media, src) = self.video_source(session, video)?;
         let complete = media.progress().complete;
         let value = frames::goto(src.as_ref(), complete, pres_idx);
         self.still_open(session)?;

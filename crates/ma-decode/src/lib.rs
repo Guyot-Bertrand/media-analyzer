@@ -19,7 +19,10 @@ pub use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, Leading, PictureType, PtsOrder, RapKind,
 };
 pub use navigator::{Direction, FrameError, NavConfig, NavStats, Navigator};
-pub use plan::{NotDecodable, first_decodable, last_decodable, start_for};
+pub use plan::{
+    Exhausted, NotDecodable, first_decodable, first_decodable_within, first_rap_within,
+    last_decodable, last_decodable_within, start_for, start_for_within,
+};
 pub use service::{FrameResult, FrameService, PrefetchConfig, Readiness};
 pub use types::{DecodedFrame, PixelLayout, Planes, Rect, Size, Viewport, ViewportError};
 

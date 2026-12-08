@@ -106,7 +106,7 @@ pub(crate) fn rap(r: RapKind) -> RapName {
         RapKind::Idr => RapName::Idr,
         RapKind::Cra => RapName::Cra,
         RapKind::Bla => RapName::Bla,
-        RapKind::Recovery { pres_span } => RapName::Recovery { pres_span },
+        RapKind::Recovery { .. } => RapName::Recovery,
         RapKind::Intra { closed_gop } => RapName::Intra { closed_gop },
     }
 }
