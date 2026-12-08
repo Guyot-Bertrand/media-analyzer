@@ -1059,6 +1059,11 @@ impl Engine {
     /// Issue du ticket : attend au plus `min(timeout, QUERY_BUDGET)` ; `value == None` si elle
     /// n'est pas encore là (l'appelant rappelle, ou suit `Event::Frame`).
     ///
+    /// Après une panique du fil d'images de la session, son registre est oublié à la demande
+    /// suivante : sur les tickets qu'il portait, `wait_frame` rend alors `InvalidRequest
+    /// { field: "ticket" }`, alors que leur issue (`Internal`) a bien été rendue, une fois, par
+    /// `Event::Frame`. L'événement fait foi.
+    ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `InvalidRequest { field: "ticket" }` (ticket inconnu ou
     /// oublié), ou l'erreur de la demande (`Cancelled`, `Io`, `Decode`, `UnknownFrame`,

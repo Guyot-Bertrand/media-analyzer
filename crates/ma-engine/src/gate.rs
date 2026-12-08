@@ -65,6 +65,12 @@ impl NavGate {
         self.changed.notify_all();
     }
 
+    /// Mode logiciel en vigueur (crochet de test).
+    #[cfg(test)]
+    pub(crate) fn is_software(&self) -> bool {
+        self.software.load(Ordering::Acquire)
+    }
+
     /// Une demande d'image commence ; elle finit quand la garde rendue est lâchée (même par une
     /// panique).
     pub fn nav_begin(self: &Arc<Self>) -> NavGuard {
