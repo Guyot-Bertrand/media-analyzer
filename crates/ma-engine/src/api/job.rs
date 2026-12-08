@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{ApiError, FrameWindow, JobId, SessionId, StructureTree};
+use super::{
+    AlignmentView, ApiError, FrameDataView, FrameWindow, JobId, SessionId, StructureTree,
+    SyntaxFrame,
+};
 
 /// Priorité d'une tâche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -83,6 +86,10 @@ pub struct JobInfo {
 /// sa variante (portant `value`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "forme du contrat (valeur non enveloppée) ; un résultat est rendu seul, jamais tenu en tableau"
+)]
 pub enum JobResult {
     /// Tâche finie sans valeur (indexation, analyse, export, reconstruction de la recherche).
     Unit,
@@ -90,4 +97,10 @@ pub enum JobResult {
     Structure { value: StructureTree },
     /// Réponse différée de `Engine::frames_window`.
     FrameWindow { value: FrameWindow },
+    /// Réponse différée de `Engine::syntax_frame`.
+    SyntaxFrame { value: SyntaxFrame },
+    /// Réponse différée de `Engine::frame_data`.
+    FrameData { value: FrameDataView },
+    /// Réponse différée de `Engine::alignment`.
+    Alignment { value: AlignmentView },
 }

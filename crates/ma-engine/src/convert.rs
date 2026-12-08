@@ -3,19 +3,28 @@
 //! en français, jamais repris) : chaque variante devient une variante typée ou un identifiant
 //! Fluent.
 
-use ma_core::{AuReadError, Codec, Leading, Message, Param, PictureType, RapKind};
+use ma_core::{
+    AlignRule, AlignStatus, Alignment, AuReadError, AudioCodec, BlockRun, Chroma, Codec,
+    FrameEntry, Interp, Label, Leading, Message, Param, ParamKind, PicInfo, PicStructure,
+    PictureType, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape,
+    TileGrid, TimeKind, Timecode, TrackKind, TrackUnits, Unit, UnitKind,
+};
 use ma_decode::{
     DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, FrameError, NotDecodable, PixelLayout,
 };
 use ma_es::ParamSet;
 use ma_io::IoError;
-use ma_open::{ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
+use ma_open::{AlignError, ForcedFormat, FormatKind, OpenError, RootKind, SyntaxError};
 use ma_store::StoreError;
 
 use crate::api::{
-    ApiError, CodecName, DecodeModeName, DecodeNotice, FormatChoice, IoKind, LeadingName, MsgRef,
-    NotReadyReason, ParamSetName, ParamValue, PictureKind, PixelLayoutName, RapName, RootInfo,
-    Severity,
+    AlignRuleName, AlignStatusName, AlignmentView, ApiError, AudioCodecName, BlockRunView,
+    ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice, FrameEntryView, InterpView,
+    IoKind, LeadingName, MsgRef, NotReadyReason, ParamSetName, ParamValue, PicInfoView,
+    PicStructureName, PictureKind, PixelLayoutName, PtsOrderName, RapName, RatioView, RootInfo,
+    ScanName, SeqInfoView, SeqStatsView, Severity, SliceAreaView, SliceGridView, SliceShapeName,
+    TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, UnitKindName,
+    UnitView,
 };
 use crate::messages;
 
@@ -172,7 +181,6 @@ pub(crate) fn au_read_error(e: &AuReadError) -> ApiError {
 }
 
 /// Échec d'une requête de syntaxe sur l'image `index` (ordre de décodage) de la piste `video`.
-#[cfg_attr(not(test), expect(dead_code, reason = "branché par T14/T15"))]
 pub(crate) fn syntax_error(e: &SyntaxError, video: u32, index: u32) -> ApiError {
     match e {
         SyntaxError::UnknownFrame => ApiError::UnknownFrame { video, index },
@@ -182,6 +190,320 @@ pub(crate) fn syntax_error(e: &SyntaxError, video: u32, index: u32) -> ApiError 
         SyntaxError::Cancelled => ApiError::Cancelled,
         SyntaxError::Read(e) => au_read_error(e),
         SyntaxError::Store(e) => store_error(e),
+    }
+}
+
+/// Échec de `MediaFile::alignment` sur l'image `pres_idx` de la piste `video` : piste inconnue,
+/// image pas encore publiée (`NotReady { NotPublished }`), vidéo qui n'est la référence d'aucun
+/// programme (`Unsupported` : l'alignement ne s'y applique pas), base ; une variante à venir,
+/// `Internal`.
+pub(crate) fn align_error(e: &AlignError, video: u32) -> ApiError {
+    match e {
+        AlignError::UnknownVideo => ApiError::UnknownVideo { video },
+        AlignError::NotPublished => ApiError::NotReady {
+            reason: NotReadyReason::NotPublished,
+        },
+        AlignError::NotReferenceVideo => ApiError::Unsupported,
+        AlignError::Store(e) => store_error(e),
+        // `AlignError` est `#[non_exhaustive]`.
+        _ => internal(),
+    }
+}
+
+/// Jeu de paramètres d'une ligne `param_sets` : MPEG-2, bloc de séquence (`SeqHeader`) et en-tête
+/// de GOP (`GopHeader`).
+pub(crate) fn param_kind(k: ParamKind) -> ParamSetName {
+    match k {
+        ParamKind::Vps => ParamSetName::Vps,
+        ParamKind::Sps => ParamSetName::Sps,
+        ParamKind::Pps => ParamSetName::Pps,
+        ParamKind::Mpeg2Sequence => ParamSetName::SeqHeader,
+        ParamKind::Mpeg2Gop => ParamSetName::GopHeader,
+    }
+}
+
+/// Interprétation par message : identifiant et paramètres nommés d'après le catalogue des
+/// interprétations communes (`ma_bits::rules::LABELS`, seules à porter des paramètres) ; une
+/// interprétation propre à une norme (MPEG-2 : `TOP_FIELD`…) n'en a pas.
+fn label(l: Label) -> MsgRef {
+    let params = ma_bits::rules::LABELS
+        .iter()
+        .find(|d| d.id == l.id)
+        .map(|d| {
+            d.params
+                .iter()
+                .zip(l.args)
+                .map(|(k, v)| ((*k).to_owned(), ParamValue::Int(v)))
+                .collect()
+        })
+        .unwrap_or_default();
+    MsgRef {
+        id: l.id.to_owned(),
+        params,
+    }
+}
+
+pub(crate) fn interp(i: Interp) -> InterpView {
+    match i {
+        Interp::Name(name) => InterpView::Name {
+            name: name.to_owned(),
+        },
+        Interp::Msg(l) => InterpView::Msg { message: label(l) },
+    }
+}
+
+pub(crate) fn frame_entry(e: FrameEntry) -> FrameEntryView {
+    FrameEntryView {
+        decode_idx: e.decode_idx,
+        pres_idx: e.pres_idx,
+        pts: e.pts,
+        picture: picture(e.picture),
+        rap: rap(e.rap),
+        leading: leading(e.leading),
+    }
+}
+
+fn ratio(r: Ratio) -> RatioView {
+    RatioView {
+        num: r.num,
+        den: r.den,
+    }
+}
+
+fn scan(s: Scan) -> ScanName {
+    match s {
+        Scan::Progressive => ScanName::Progressive,
+        Scan::Interlaced => ScanName::Interlaced,
+        Scan::Unknown => ScanName::Unknown,
+    }
+}
+
+fn chroma(c: Chroma) -> ChromaName {
+    match c {
+        Chroma::Monochrome => ChromaName::Monochrome,
+        Chroma::C420 => ChromaName::C420,
+        Chroma::C422 => ChromaName::C422,
+        Chroma::C444 => ChromaName::C444,
+    }
+}
+
+fn pic_structure(s: PicStructure) -> PicStructureName {
+    match s {
+        PicStructure::Frame => PicStructureName::Frame,
+        PicStructure::TopField => PicStructureName::TopField,
+        PicStructure::BottomField => PicStructureName::BottomField,
+        PicStructure::FieldPair => PicStructureName::FieldPair,
+        PicStructure::Mbaff => PicStructureName::Mbaff,
+    }
+}
+
+fn timecode(t: Timecode) -> TimecodeView {
+    TimecodeView {
+        hours: t.hours,
+        minutes: t.minutes,
+        seconds: t.seconds,
+        frames: t.frames,
+        drop_frame: t.drop_frame,
+    }
+}
+
+pub(crate) fn seq_info(s: &SeqInfo) -> SeqInfoView {
+    SeqInfoView {
+        codec: codec(s.codec),
+        profile: interp(s.profile),
+        level: s.level.map(interp),
+        tier: s.tier.map(interp),
+        width: s.width,
+        height: s.height,
+        coded_width: s.coded_width,
+        coded_height: s.coded_height,
+        frame_rate: s.frame_rate.map(ratio),
+        scan: scan(s.scan),
+        sar: s.sar.map(ratio),
+        dar: s.dar.map(ratio),
+        chroma: chroma(s.chroma),
+        bit_depth_luma: s.bit_depth_luma,
+        bit_depth_chroma: s.bit_depth_chroma,
+        ctb_size: s.ctb_size,
+    }
+}
+
+pub(crate) fn pic_info(p: &PicInfo) -> PicInfoView {
+    PicInfoView {
+        picture: picture(p.picture),
+        nal_unit_type: p.nal_unit_type,
+        nal_unit_name: p.nal_unit_name.map(str::to_owned),
+        temporal_reference: p.temporal_reference,
+        structure: pic_structure(p.structure),
+        scan: scan(p.scan),
+        slices: p.slices,
+        tiles: p.tiles,
+        params: p.params.iter().copied().map(param_kind).collect(),
+        timecode: p.timecode.map(timecode),
+        afd: p.afd,
+    }
+}
+
+fn block_run(r: &BlockRun) -> BlockRunView {
+    BlockRunView {
+        y: r.y,
+        x0: r.x0,
+        x1: r.x1,
+    }
+}
+
+fn slice_shape(s: SliceShape) -> SliceShapeName {
+    match s {
+        SliceShape::Runs => SliceShapeName::Runs,
+        SliceShape::Fmo => SliceShapeName::Fmo,
+        SliceShape::Rows => SliceShapeName::Rows,
+    }
+}
+
+fn slice_area(a: &SliceArea) -> SliceAreaView {
+    SliceAreaView {
+        index: a.index,
+        first_block: a.first_block,
+        picture: picture(a.picture),
+        dependent_segments: a.dependent_segments,
+        slice_group: a.slice_group,
+        runs: a.runs.iter().map(block_run).collect(),
+    }
+}
+
+pub(crate) fn slice_grid(g: &SliceGrid) -> SliceGridView {
+    SliceGridView {
+        block: g.block,
+        width_blocks: g.width_blocks,
+        height_blocks: g.height_blocks,
+        structure: pic_structure(g.structure),
+        shape: slice_shape(g.shape),
+        slices: g.slices.iter().map(slice_area).collect(),
+    }
+}
+
+pub(crate) fn tile_grid(t: &TileGrid) -> TileGridView {
+    TileGridView {
+        ctb: t.ctb,
+        col_bd: t.col_bd.clone(),
+        row_bd: t.row_bd.clone(),
+        width: t.width,
+        height: t.height,
+    }
+}
+
+pub(crate) fn seq_stats(s: ma_open::SeqStats) -> SeqStatsView {
+    SeqStatsView {
+        frames: s.frames,
+        duration: s.duration,
+        mean_bps: s.mean_bps,
+    }
+}
+
+fn pts_order(o: PtsOrder) -> PtsOrderName {
+    match o {
+        PtsOrder::Presentation => PtsOrderName::Presentation,
+        PtsOrder::Decode => PtsOrderName::Decode,
+    }
+}
+
+fn audio_codec(c: AudioCodec) -> AudioCodecName {
+    match c {
+        AudioCodec::AacAdts => AudioCodecName::AacAdts,
+        AudioCodec::AacLatm => AudioCodecName::AacLatm,
+        AudioCodec::Ac3 => AudioCodecName::Ac3,
+        AudioCodec::Eac3 => AudioCodecName::Eac3,
+        AudioCodec::MpegAudio => AudioCodecName::MpegAudio,
+    }
+}
+
+fn track_kind(k: TrackKind) -> TrackKindName {
+    match k {
+        TrackKind::Audio(c) => TrackKindName::Audio {
+            codec: c.map(audio_codec),
+        },
+        TrackKind::Subtitles => TrackKindName::Subtitles,
+        TrackKind::Teletext => TrackKindName::Teletext,
+        TrackKind::Scte35 => TrackKindName::Scte35,
+        TrackKind::VideoOther => TrackKindName::VideoOther,
+        TrackKind::Data => TrackKindName::Data,
+    }
+}
+
+fn unit_kind(k: UnitKind) -> UnitKindName {
+    match k {
+        UnitKind::AudioFrame => UnitKindName::AudioFrame,
+        UnitKind::Pes => UnitKindName::Pes,
+        UnitKind::Section => UnitKindName::Section,
+    }
+}
+
+fn time_kind(k: TimeKind) -> TimeKindName {
+    match k {
+        TimeKind::Pts => TimeKindName::Pts,
+        TimeKind::Derived => TimeKindName::Derived,
+        TimeKind::Arrival => TimeKindName::Arrival,
+        TimeKind::None => TimeKindName::None,
+    }
+}
+
+fn align_rule(r: AlignRule) -> AlignRuleName {
+    match r {
+        AlignRule::Overlap => AlignRuleName::Overlap,
+        AlignRule::LastAtOrBefore => AlignRuleName::LastAtOrBefore,
+        AlignRule::StartsIn => AlignRuleName::StartsIn,
+    }
+}
+
+fn align_status(s: &AlignStatus) -> AlignStatusName {
+    match s {
+        AlignStatus::Complete => AlignStatusName::Complete,
+        AlignStatus::Partial => AlignStatusName::Partial,
+        AlignStatus::NearDiscontinuity { unaligned } => AlignStatusName::NearDiscontinuity {
+            unaligned: *unaligned,
+        },
+    }
+}
+
+fn unit(u: &Unit) -> UnitView {
+    UnitView {
+        pid: u.pid,
+        seq: u.seq,
+        offset: u.offset,
+        size: u.size,
+        kind: unit_kind(u.kind),
+        time_kind: time_kind(u.time_kind),
+        pts33: u.pts33,
+        duration: u.duration,
+        time: u.time,
+        seg: u.seg,
+        seg_hint: u.seg_hint,
+        damaged: u.damaged,
+    }
+}
+
+fn track_units(t: &TrackUnits) -> TrackUnitsView {
+    TrackUnitsView {
+        pid: t.pid,
+        kind: track_kind(t.kind),
+        rule: align_rule(t.rule),
+        status: align_status(&t.status),
+        units: t.units.iter().map(unit).collect(),
+        unplaced: t.unplaced,
+    }
+}
+
+/// Alignement de l'image `pres_idx` de la piste `video` (le PID de la vidéo n'est pas repris :
+/// la piste du moteur le désigne).
+pub(crate) fn alignment(a: &Alignment, video: u32) -> AlignmentView {
+    AlignmentView {
+        video,
+        pres_idx: a.pres_idx,
+        order: pts_order(a.order),
+        time: a.time,
+        duration: a.duration,
+        captions: a.captions,
+        tracks: a.tracks.iter().map(track_units).collect(),
     }
 }
 
@@ -681,6 +1003,297 @@ mod tests {
             RootInfo::RawEs {
                 codec: CodecName::Mpeg2
             }
+        );
+    }
+
+    #[test]
+    fn align_errors_are_typed() {
+        assert_eq!(
+            align_error(&AlignError::UnknownVideo, 3),
+            ApiError::UnknownVideo { video: 3 }
+        );
+        assert_eq!(
+            align_error(&AlignError::NotPublished, 3),
+            ApiError::NotReady {
+                reason: NotReadyReason::NotPublished
+            }
+        );
+        assert_eq!(
+            align_error(&AlignError::NotReferenceVideo, 3),
+            ApiError::Unsupported
+        );
+        assert_eq!(
+            align_error(&AlignError::Store(StoreError::Discarded), 3),
+            ApiError::Io {
+                kind: IoKind::Discarded
+            }
+        );
+    }
+
+    #[test]
+    fn labels_name_their_params_from_the_common_catalog() {
+        let level = interp(Interp::Msg(Label {
+            id: "syn-level",
+            args: [4, 1],
+        }));
+        let InterpView::Msg { message } = level else {
+            panic!("message attendu");
+        };
+        assert_eq!(message.id, "syn-level");
+        assert_eq!(
+            message.params,
+            [
+                ("major".to_owned(), ParamValue::Int(4)),
+                ("minor".to_owned(), ParamValue::Int(1))
+            ]
+        );
+        // Interprétation propre à une norme, sans paramètre.
+        let own = interp(Interp::Msg(Label {
+            id: "syn-mpeg2-top-field",
+            args: [0, 0],
+        }));
+        assert!(matches!(own, InterpView::Msg { message } if message.params.is_empty()));
+        assert_eq!(
+            interp(Interp::Name("High")),
+            InterpView::Name {
+                name: "High".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn every_track_kind_status_and_time_is_mirrored() {
+        let unit = |kind, time_kind| Unit {
+            pid: 0x101,
+            seq: 4,
+            offset: 188,
+            size: 10,
+            kind,
+            time_kind,
+            pts33: Some(9),
+            duration: None,
+            time: None,
+            seg: None,
+            seg_hint: 1,
+            damaged: true,
+        };
+        let track = |kind, status| TrackUnits {
+            pid: 0x101,
+            kind,
+            rule: AlignRule::StartsIn,
+            status,
+            units: vec![unit(UnitKind::Section, TimeKind::Arrival)],
+            unplaced: 2,
+        };
+        let a = Alignment {
+            video_pid: 0x100,
+            pres_idx: 7,
+            order: PtsOrder::Presentation,
+            time: 3_600,
+            duration: 3_600,
+            captions: true,
+            tracks: vec![
+                track(
+                    TrackKind::Audio(Some(AudioCodec::Eac3)),
+                    AlignStatus::Complete,
+                ),
+                track(TrackKind::Audio(None), AlignStatus::Partial),
+                track(
+                    TrackKind::Subtitles,
+                    AlignStatus::NearDiscontinuity { unaligned: 3 },
+                ),
+                track(TrackKind::Teletext, AlignStatus::Complete),
+                track(TrackKind::Scte35, AlignStatus::Complete),
+                track(TrackKind::VideoOther, AlignStatus::Complete),
+                track(TrackKind::Data, AlignStatus::Complete),
+            ],
+        };
+        let v = alignment(&a, 0x100);
+        assert_eq!(
+            (v.video, v.pres_idx, v.order),
+            (0x100, 7, PtsOrderName::Presentation)
+        );
+        let kinds: Vec<_> = v.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                TrackKindName::Audio {
+                    codec: Some(AudioCodecName::Eac3)
+                },
+                TrackKindName::Audio { codec: None },
+                TrackKindName::Subtitles,
+                TrackKindName::Teletext,
+                TrackKindName::Scte35,
+                TrackKindName::VideoOther,
+                TrackKindName::Data,
+            ]
+        );
+        assert_eq!(
+            v.tracks[2].status,
+            AlignStatusName::NearDiscontinuity { unaligned: 3 }
+        );
+        assert_eq!(v.tracks[1].status, AlignStatusName::Partial);
+        let u = v.tracks[0].units[0];
+        assert_eq!(
+            (u.kind, u.time_kind, u.pts33, u.seg_hint, u.damaged),
+            (
+                UnitKindName::Section,
+                TimeKindName::Arrival,
+                Some(9),
+                1,
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn small_enums_are_mirrored() {
+        let names = [
+            audio_codec(AudioCodec::AacAdts),
+            audio_codec(AudioCodec::AacLatm),
+            audio_codec(AudioCodec::Ac3),
+            audio_codec(AudioCodec::MpegAudio),
+        ];
+        assert_eq!(
+            names,
+            [
+                AudioCodecName::AacAdts,
+                AudioCodecName::AacLatm,
+                AudioCodecName::Ac3,
+                AudioCodecName::MpegAudio
+            ]
+        );
+        assert_eq!(unit_kind(UnitKind::AudioFrame), UnitKindName::AudioFrame);
+        assert_eq!(unit_kind(UnitKind::Pes), UnitKindName::Pes);
+        assert_eq!(time_kind(TimeKind::Pts), TimeKindName::Pts);
+        assert_eq!(time_kind(TimeKind::Derived), TimeKindName::Derived);
+        assert_eq!(time_kind(TimeKind::None), TimeKindName::None);
+        assert_eq!(align_rule(AlignRule::Overlap), AlignRuleName::Overlap);
+        assert_eq!(
+            align_rule(AlignRule::LastAtOrBefore),
+            AlignRuleName::LastAtOrBefore
+        );
+        assert_eq!(pts_order(PtsOrder::Decode), PtsOrderName::Decode);
+        let chromas = [Chroma::Monochrome, Chroma::C420, Chroma::C444].map(chroma);
+        assert_eq!(
+            chromas,
+            [ChromaName::Monochrome, ChromaName::C420, ChromaName::C444]
+        );
+        assert_eq!(slice_shape(SliceShape::Rows), SliceShapeName::Rows);
+        assert_eq!(slice_shape(SliceShape::Runs), SliceShapeName::Runs);
+        assert_eq!(
+            pic_structure(PicStructure::TopField),
+            PicStructureName::TopField
+        );
+        assert_eq!(param_kind(ParamKind::Sps), ParamSetName::Sps);
+        assert_eq!(param_kind(ParamKind::Pps), ParamSetName::Pps);
+        let tiles = tile_grid(&TileGrid {
+            ctb: 64,
+            col_bd: vec![0, 10, 20],
+            row_bd: vec![0, 12],
+            width: 1280,
+            height: 768,
+        });
+        assert_eq!((tiles.col_bd.len(), tiles.width), (3, 1280));
+    }
+
+    #[test]
+    fn sequence_picture_and_grids_are_mirrored() {
+        let seq = SeqInfo {
+            codec: Codec::Hevc,
+            profile: Interp::Name("Main 10"),
+            level: None,
+            tier: Some(Interp::Name("Main")),
+            width: 1280,
+            height: 720,
+            coded_width: 1280,
+            coded_height: 768,
+            frame_rate: Some(Ratio { num: 50, den: 1 }),
+            scan: Scan::Unknown,
+            sar: Some(Ratio { num: 1, den: 1 }),
+            dar: None,
+            chroma: Chroma::C422,
+            bit_depth_luma: 10,
+            bit_depth_chroma: 10,
+            ctb_size: Some(64),
+        };
+        let v = seq_info(&seq);
+        assert_eq!(v.codec, CodecName::Hevc);
+        assert_eq!(v.frame_rate, Some(RatioView { num: 50, den: 1 }));
+        assert_eq!(
+            (v.scan, v.chroma, v.ctb_size),
+            (ScanName::Unknown, ChromaName::C422, Some(64))
+        );
+        let pic = PicInfo {
+            picture: PictureType::B,
+            nal_unit_type: Some(1),
+            nal_unit_name: Some("TRAIL_R"),
+            temporal_reference: Some(3),
+            structure: PicStructure::BottomField,
+            scan: Scan::Progressive,
+            slices: 2,
+            tiles: Some(4),
+            params: vec![
+                ParamKind::Vps,
+                ParamKind::Mpeg2Sequence,
+                ParamKind::Mpeg2Gop,
+            ],
+            timecode: Some(Timecode {
+                hours: 1,
+                minutes: 2,
+                seconds: 3,
+                frames: 4,
+                drop_frame: true,
+            }),
+            afd: Some(8),
+        };
+        let p = pic_info(&pic);
+        assert_eq!(p.picture, PictureKind::B);
+        assert_eq!(p.nal_unit_name.as_deref(), Some("TRAIL_R"));
+        assert_eq!(p.structure, PicStructureName::BottomField);
+        assert_eq!(
+            p.params,
+            [
+                ParamSetName::Vps,
+                ParamSetName::SeqHeader,
+                ParamSetName::GopHeader
+            ]
+        );
+        assert_eq!(
+            p.timecode.map(|t| (t.frames, t.drop_frame)),
+            Some((4, true))
+        );
+        let grid = SliceGrid {
+            block: 64,
+            width_blocks: 20,
+            height_blocks: 12,
+            structure: PicStructure::Frame,
+            shape: SliceShape::Fmo,
+            slices: vec![SliceArea {
+                index: 0,
+                first_block: 0,
+                picture: PictureType::I,
+                dependent_segments: 1,
+                slice_group: Some(2),
+                runs: vec![BlockRun {
+                    y: 0,
+                    x0: 0,
+                    x1: 20,
+                }],
+            }],
+        };
+        let g = slice_grid(&grid);
+        assert_eq!(
+            (g.shape, g.structure),
+            (SliceShapeName::Fmo, PicStructureName::Frame)
+        );
+        assert_eq!(
+            g.slices[0].runs,
+            [BlockRunView {
+                y: 0,
+                x0: 0,
+                x1: 20
+            }]
         );
     }
 

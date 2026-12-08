@@ -16,6 +16,8 @@
 //!   réglages vidéo appliqués à chaud (SET.VIDEO.01) ;
 //! - `frames` : fenêtre d'images des vignettes, cibles des boutons de navigation, modes
 //!   toutes / RAP / I, « aller à l'image N » (NAV.BTN.01, NAV.MODE.01) ;
+//! - `syntax` : syntaxe d'une image (arbres des jeux en vigueur et des unités), données
+//!   Séquence et Image, statistiques, grilles, alignement des autres pistes ;
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
 pub mod api;
@@ -33,6 +35,7 @@ mod sched;
 mod session;
 pub mod settings;
 mod structure;
+mod syntax;
 
 pub use engine::{Engine, EngineOptions, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError};
 #[doc(hidden)]
@@ -41,3 +44,4 @@ pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};
 pub use hooks::{RegistryFactory, StoreOptionsHook, TestHooks};
 pub use image::{MAX_THUMBNAILS, OUTCOMES_KEEP, THUMB_KEEP, VIEW_KEEP};
 pub use query::QUERY_BUDGET;
+pub use syntax::MAX_SYNTAX_BYTES;
