@@ -75,6 +75,8 @@ test(=five_million_messages_page_fast)
 | test(=writer_failure_is_kept_as_the_failure_cause)
 | test(=syntax_check_waiting_on_a_cancelled_index_finishes_cancelled)
 | test(=queries_answer_within_100ms_during_indexing_and_analysis)
+| test(=report_counts_event_follows_the_analysis)
+| test(=report_replies_name_their_session)
 """
 test-group = "serial-timing"
 

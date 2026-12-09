@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 crossbeam-channel = "0.5"
+fluent-bundle = "0.16"
 ma-bits = { path = "../ma-bits" }
 ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
@@ -23,6 +24,7 @@ ma-tr101290 = { path = "../ma-tr101290" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 ts-rs = "12"
+unic-langid = "0.9"
 
 [dev-dependencies]
 ma-bits = { path = "../ma-bits", features = ["writer"] }

@@ -79,7 +79,8 @@ pub enum Event {
         kinds: Vec<AnalysisKind>,
     },
     /// Compteurs du rapport sous les analyses courantes (fusionné par session), relevés par les
-    /// tâches d'analyse à chaque tranche de leur suivi. Accesseur : `report_counts()`.
+    /// tâches d'analyse à chaque tranche de leur suivi. Accesseur : `report_counts()` sous le filtre
+    /// vide.
     ReportCounts {
         session: SessionId,
         #[ts(type = "number")]

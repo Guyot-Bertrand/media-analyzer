@@ -42,8 +42,8 @@ use ma_tr101290::{TrConfig, TransportAnalysis};
 
 use crate::api::{
     AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateView, Event, JobId, JobResult,
-    JobState, JobStep, NotReadyReason, PcrInfoView, ReportCountsView, RunRef, RunState,
-    SessionState, TrDashboard, TrHistogram,
+    JobState, JobStep, NotReadyReason, PcrInfoView, RunRef, RunState, SessionState, TrDashboard,
+    TrHistogram,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -399,12 +399,12 @@ impl Tracker {
         }
     }
 
-    /// Compteurs du rapport des analyses courantes, gardés dans la session et émis
-    /// (`Event::ReportCounts`) sous son verrou (une session fermée n'émet plus rien) ; un échec
-    /// de lecture n'arrête pas l'analyse.
+    /// Compteurs du rapport des analyses courantes, émis (`Event::ReportCounts`) sous le verrou
+    /// de la session (une session fermée n'émet plus rien) ; un échec de lecture n'arrête pas
+    /// l'analyse. Leur accesseur, `Engine::report_counts`, les relit en base.
     ///
-    /// Lecture et écriture se font sous `Session::report_read` : de deux suivis simultanés
-    /// (transport et syntaxe), le dernier à écrire a lu le dernier, jamais des compteurs plus
+    /// Lecture et émission se font sous `Session::report_read` : de deux suivis simultanés
+    /// (transport et syntaxe), le dernier à émettre a lu le dernier, jamais des compteurs plus
     /// anciens que ceux déjà émis.
     fn report_counts(&self) {
         let _read = self.session.report_read();
@@ -414,14 +414,8 @@ impl Tracker {
         else {
             return;
         };
-        let mut d = self.session.lock();
+        let d = self.session.lock();
         if d.state != SessionState::Closed {
-            d.report = ReportCountsView {
-                errors: c.errors,
-                warnings: c.warnings,
-                infos: c.infos,
-                muted: c.muted,
-            };
             self.hub.emit(Event::ReportCounts {
                 session: self.session.id,
                 errors: c.errors,

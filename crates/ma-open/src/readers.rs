@@ -20,9 +20,9 @@ use ma_core::{Alignment, AuSource, Progress, PtsOrder};
 use ma_es::SyntaxLevel;
 use ma_es::detect_es;
 use ma_io::{FileSource, ReadAt, Source};
-use ma_store::{Store, StoreError};
+use ma_store::{ReadLane, Store, StoreError};
 use ma_tr101290::{AnalysisOptions, Launch, TransportAnalysis};
-use ma_ts::{IndexError, TsFile, TsStructure, detect_format};
+use ma_ts::{FrameLookup, IndexError, TsFile, TsStructure, detect_format};
 
 use crate::check::SyntaxAnalysis;
 
@@ -302,6 +302,23 @@ impl MediaFile for TsMedia {
     fn ts_structure(&self) -> Option<(TsStructure, u32)> {
         let (structure, generation) = self.file.index().structure_marked();
         Some((structure, u32::try_from(generation).unwrap_or(u32::MAX)))
+    }
+
+    fn reference_video(&self, program: u16) -> Option<u32> {
+        self.file.index().reference_video(program).map(u32::from)
+    }
+
+    fn frame_at(&self, program: u16, offset: u64) -> Result<Option<u32>, StoreError> {
+        Ok(
+            match self
+                .file
+                .index()
+                .frame_at(ReadLane::Query, program, offset, false)?
+            {
+                FrameLookup::Frame(k) => Some(k),
+                FrameLookup::BeforeFirst | FrameLookup::NoVideo | FrameLookup::Pending => None,
+            },
+        )
     }
 
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {

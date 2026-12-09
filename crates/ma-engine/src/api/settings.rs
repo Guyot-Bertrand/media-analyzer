@@ -27,6 +27,26 @@ pub enum Language {
     En,
 }
 
+impl Language {
+    /// Langue des rendus Fluent du moteur : `System` ⇒ `LANG` (préfixe `en` ⇒ `En`), à défaut
+    /// `Fr`.
+    pub(crate) fn locale(self) -> super::Locale {
+        match self {
+            Language::Fr => super::Locale::Fr,
+            Language::En => super::Locale::En,
+            Language::System => system_locale(std::env::var("LANG").ok().as_deref()),
+        }
+    }
+}
+
+/// Langue du système d'après `LANG` (`en_US.UTF-8` ⇒ `En`) ; `Fr` à défaut.
+fn system_locale(lang: Option<&str>) -> super::Locale {
+    match lang {
+        Some(l) if l.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("en")) => super::Locale::En,
+        _ => super::Locale::Fr,
+    }
+}
+
 /// Thème de l'interface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -239,5 +259,23 @@ impl Default for Settings {
             tr101290: TrSettings::default(),
             formats: FormatSettings::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Locale;
+
+    #[test]
+    fn system_language_follows_lang() {
+        assert_eq!(system_locale(Some("en_US.UTF-8")), Locale::En);
+        assert_eq!(system_locale(Some("EN")), Locale::En);
+        assert_eq!(system_locale(Some("fr_FR.UTF-8")), Locale::Fr);
+        assert_eq!(system_locale(Some("C")), Locale::Fr);
+        assert_eq!(system_locale(Some("e")), Locale::Fr);
+        assert_eq!(system_locale(None), Locale::Fr);
+        assert_eq!(Language::En.locale(), Locale::En);
+        assert_eq!(Language::Fr.locale(), Locale::Fr);
     }
 }

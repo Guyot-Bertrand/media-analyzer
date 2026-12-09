@@ -422,6 +422,24 @@ pub trait MediaFile: Send + Sync {
     fn ts_structure(&self) -> Option<(TsStructure, u32 /* génération */)> {
         None
     }
+    /// Vidéo de référence du programme `program` d'un TS (`TsIndex::reference_video` : celle
+    /// dont les images situent les messages du programme) ; `None` pour un programme sans vidéo
+    /// ou inconnu, ou pour un autre format.
+    fn reference_video(&self, program: u16) -> Option<u32> {
+        let _ = program;
+        None
+    }
+    /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
+    /// `offset` (`TsIndex::frame_at` sur la voie [`ma_store::ReadLane::Query`], index peut-être
+    /// en cours) : son `decode_idx`, `None` si la position n'a pas (encore) d'image ou pour un
+    /// autre format.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn frame_at(&self, program: u16, offset: u64) -> Result<Option<u32>, StoreError> {
+        let _ = (program, offset);
+        Ok(None)
+    }
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour
     /// un autre format.
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {

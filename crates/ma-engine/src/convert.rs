@@ -90,7 +90,7 @@ pub(crate) fn severity(s: ma_core::Severity) -> Severity {
     }
 }
 
-fn param(p: &Param) -> ParamValue {
+pub(crate) fn param(p: &Param) -> ParamValue {
     match p {
         Param::Int(v) => ParamValue::Int(*v),
         Param::UInt(v) => ParamValue::UInt(*v),

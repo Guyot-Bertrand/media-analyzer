@@ -215,9 +215,10 @@ pub struct BitrateSeries {
     pub points: Vec<SeriesPointView>,
 }
 
-/// Compteurs du rapport sous les analyses courantes : les derniers relevés par le suivi d'une
-/// analyse (`Event::ReportCounts`), relus par `Engine::report_counts` après un `Event::Resync`.
-/// Tous nuls tant qu'aucune analyse n'a été suivie.
+/// Compteurs du rapport sous les analyses courantes (`Engine::report_counts`, sous un filtre) :
+/// messages enregistrés par gravité, occurrences en sourdine (`muted`, 0 sous une recherche plein
+/// texte). Sous le filtre vide, ceux que relève le suivi d'une analyse (`Event::ReportCounts`),
+/// relus après un `Event::Resync`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ReportCountsView {
     #[ts(type = "number")]

@@ -42,7 +42,7 @@ export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: 
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCountsView, } | { "type": "report_groups", value: Array<ReportGroup>, } | { "type": "report_rows", value: Array<ReportRow>, } | { "type": "report_target", value: FrameRef | null, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
@@ -779,3 +779,72 @@ total_bps: number, };
 export type BitrateSeries = { analysis: AnalysisRef, points: Array<SeriesPointView>, };
 
 export type ReportCountsView = { errors: number, warnings: number, infos: number, muted: number, };
+
+export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax";
+
+export type PidFilter = { "type": "pid", pid: number, } | { "type": "none" };
+
+export type ReportFilter = { severities: Array<Severity>, families: Array<FamilyName>, sub_families: Array<string>, pids: Array<PidFilter>,
+/**
+ * Identifiants Fluent.
+ */
+ids: Array<string>, text: string | null, };
+
+export type ReportFrom = { "type": "start" } | { "type": "end" } | { "type": "after", seq: number, } | { "type": "before", seq: number, } | { "type": "row", row: number, };
+
+export type FrameRef = { video: number, decode_idx: number, pres_idx: number | null, };
+
+export type CauseRef = { "type": "indicator", indicator: string, packet: number, } | { "type": "transport_loss", packet: number, };
+
+export type ReportRow = {
+/**
+ * Identifiant du message (croissant dans l'ordre d'arrivée, avec des trous).
+ */
+seq: number,
+/**
+ * Analyse du message (0 : indexation).
+ */
+run: number, severity: Severity, family: FamilyName, sub_family: string,
+/**
+ * Colonne « Image » ; `None` pour un message global ou une position sans image.
+ */
+frame: FrameRef | null,
+/**
+ * Colonne « Position » (octet).
+ */
+position: number | null,
+/**
+ * Colonne « Description ».
+ */
+description: MsgRef, pid: number | null,
+/**
+ * Numéro du paquet (rang dans le fichier, à partir de 0).
+ */
+packet: number | null, program: number | null,
+/**
+ * Instant d'arrivée, en ticks de 27 MHz.
+ */
+arrival: number | null, cause: CauseRef | null, };
+
+export type ReportPage = {
+/**
+ * Par `seq` croissant.
+ */
+rows: Array<ReportRow>,
+/**
+ * Lignes sous le filtre.
+ */
+total: number,
+/**
+ * Rang de la 1re ligne, pour `Start` et `Row`.
+ */
+first_row: number | null,
+/**
+ * Analyses dont viennent les lignes : l'indexation (0) et l'analyse courante de chaque
+ * genre, par numéro croissant.
+ */
+runs: Array<number>, };
+
+export type ReportGroup = { id: string, pid: number | null, severity: Severity, family: FamilyName, stored: number, total: number, first_seq: number | null, };
+
+export type Locale = "fr" | "en";

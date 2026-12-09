@@ -1,0 +1,177 @@
+//! Rapport (RPT.TABLE.01) : pages filtrées, par curseur (`seq`) ou par rang, compteurs et groupes
+//! des analyses courantes, messages d'une image, image d'un message (RPT.NAV.01, côté moteur).
+//!
+//! Une ligne porte les six colonnes du tableau : Type (`severity`), Famille (`family`),
+//! Sous-famille (`sub_family`), Image (`frame`), Position (`position`, octet) et Description
+//! (`description`, identifiant Fluent et paramètres : aucun texte).
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::{MsgRef, Severity};
+
+/// Lignes au plus par page (`report_page`, `report_of_frame`) : une page différée est gardée par
+/// sa tâche jusqu'à `job_result`, elle reste donc petite.
+pub const MAX_PAGE: u32 = 500;
+
+/// Famille d'un message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum FamilyName {
+    File,
+    Transport,
+    Video,
+    Decode,
+    /// Contrôles ETSI TR 101 290 (sous-famille : priorité de l'indicateur, « p1 » à « p3 »).
+    Tr101290,
+    /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
+    Syntax,
+}
+
+/// PID retenu par un filtre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PidFilter {
+    Pid {
+        pid: u16,
+    },
+    /// Messages sans PID.
+    None,
+}
+
+/// Filtre du rapport : chaque liste vide ne filtre pas ; les critères se combinent par ET, les
+/// valeurs d'une même liste par OU. `text` : recherche dans le texte rendu dans la langue des
+/// réglages (mots en préfixe, par ET, accents ignorés). Toujours restreint aux analyses
+/// courantes (l'indexation et la dernière analyse de chaque genre).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReportFilter {
+    pub severities: Vec<Severity>,
+    pub families: Vec<FamilyName>,
+    pub sub_families: Vec<String>,
+    pub pids: Vec<PidFilter>,
+    /// Identifiants Fluent.
+    pub ids: Vec<String>,
+    pub text: Option<String>,
+}
+
+/// Début d'une page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ReportFrom {
+    /// Premières lignes.
+    Start,
+    /// Dernières lignes.
+    End,
+    /// Lignes de `seq` strictement supérieur.
+    After {
+        #[ts(type = "number")]
+        seq: u64,
+    },
+    /// Lignes de `seq` strictement inférieur (les plus proches).
+    Before {
+        #[ts(type = "number")]
+        seq: u64,
+    },
+    /// À partir de la ligne de rang `row` sous le filtre (0 : la première) : position d'une
+    /// barre de défilement.
+    Row {
+        #[ts(type = "number")]
+        row: u64,
+    },
+}
+
+/// Image d'un message : `decode_idx` dans la piste `video` (identifiant des requêtes d'image) ;
+/// `pres_idx` tant que l'image n'est pas publiée : `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct FrameRef {
+    pub video: u32,
+    pub decode_idx: u32,
+    pub pres_idx: Option<u32>,
+}
+
+/// Cause d'une occurrence TR 101 290.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CauseRef {
+    /// L'occurrence de l'indicateur `indicator` (code normatif, « 1.1 ») au paquet `packet`.
+    Indicator {
+        indicator: String,
+        #[ts(type = "number")]
+        packet: u64,
+    },
+    /// Octets perdus dans le transport, au paquet `packet`.
+    TransportLoss {
+        #[ts(type = "number")]
+        packet: u64,
+    },
+}
+
+/// Ligne du rapport.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ReportRow {
+    /// Identifiant du message (croissant dans l'ordre d'arrivée, avec des trous).
+    #[ts(type = "number")]
+    pub seq: u64,
+    /// Analyse du message (0 : indexation).
+    pub run: u32,
+    pub severity: Severity,
+    pub family: FamilyName,
+    pub sub_family: String,
+    /// Colonne « Image » ; `None` pour un message global ou une position sans image.
+    pub frame: Option<FrameRef>,
+    /// Colonne « Position » (octet).
+    #[ts(type = "number | null")]
+    pub position: Option<u64>,
+    /// Colonne « Description ».
+    pub description: MsgRef,
+    pub pid: Option<u16>,
+    /// Numéro du paquet (rang dans le fichier, à partir de 0).
+    #[ts(type = "number | null")]
+    pub packet: Option<u64>,
+    pub program: Option<u16>,
+    /// Instant d'arrivée, en ticks de 27 MHz.
+    #[ts(type = "number | null")]
+    pub arrival: Option<i64>,
+    pub cause: Option<CauseRef>,
+}
+
+/// Page du rapport.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ReportPage {
+    /// Par `seq` croissant.
+    pub rows: Vec<ReportRow>,
+    /// Lignes sous le filtre.
+    #[ts(type = "number")]
+    pub total: u64,
+    /// Rang de la 1re ligne, pour `Start` et `Row`.
+    #[ts(type = "number | null")]
+    pub first_row: Option<u64>,
+    /// Analyses dont viennent les lignes : l'indexation (0) et l'analyse courante de chaque
+    /// genre, par numéro croissant.
+    pub runs: Vec<u32>,
+}
+
+/// Groupe de messages d'une même clé `(id, pid)` (RPT.GROUP.01) : gravité et famille de sa
+/// première occurrence ; `stored` messages enregistrés sur `total` occurrences (sourdine) ;
+/// `first_seq` : premier message enregistré (où naviguer), `None` si tous sont en sourdine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReportGroup {
+    pub id: String,
+    pub pid: Option<u16>,
+    pub severity: Severity,
+    pub family: FamilyName,
+    #[ts(type = "number")]
+    pub stored: u64,
+    #[ts(type = "number")]
+    pub total: u64,
+    #[ts(type = "number | null")]
+    pub first_seq: Option<u64>,
+}
+
+/// Langue d'un rendu Fluent côté moteur (recherche, exports texte).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Locale {
+    Fr,
+    En,
+}

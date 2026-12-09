@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, ReportCountsView, SessionId,
-    SessionInfo, SessionState, VideoFrames, VideoInfo,
+    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, Locale, SessionId, SessionInfo,
+    SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -56,9 +56,10 @@ pub(crate) struct Data {
     /// Dernière analyse lancée de chaque genre (`Tr`, `Bitrate`, `Syntax`), que les réponses
     /// reflètent (`transport.rs`).
     pub analyses: [Option<Reflected>; 3],
-    /// Derniers compteurs du rapport émis (`Event::ReportCounts`), relus par
-    /// `Engine::report_counts`.
-    pub report: ReportCountsView,
+    /// Langue de l'index de recherche du rapport : celle du rendu de la base à sa création,
+    /// puis celle de la dernière reconstruction lancée (`SearchRebuild`) ; `None` avant que la
+    /// base soit demandée.
+    pub locale: Option<Locale>,
     /// Réglages de la dernière analyse TR soumise (`launch.rs`).
     pub tr_config: Option<TrConfig>,
     /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
@@ -76,7 +77,7 @@ pub(crate) struct Session {
     /// verrou de la session (remplies par les tâches de `syntax_frame`).
     pub aus: Arc<AuCache>,
     /// Relevé des compteurs du rapport (`Tracker::report_counts`) : lecture en base puis
-    /// écriture sous le verrou de la session, en une section. Vient avant le verrou de la
+    /// émission sous le verrou de la session, en une section. Vient avant le verrou de la
     /// session dans l'ordre des verrous.
     report_read: Mutex<()>,
     data: Mutex<Data>,
@@ -101,7 +102,7 @@ impl Session {
                 index_done: false,
                 auto: None,
                 analyses: [None; 3],
-                report: ReportCountsView::default(),
+                locale: None,
                 tr_config: None,
                 nav_ends: None,
                 frames: None,

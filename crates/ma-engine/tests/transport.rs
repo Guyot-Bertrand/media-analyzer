@@ -17,8 +17,8 @@ use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateView, DecodeModeName, Event,
     FrameRequest, HwDecode, IndicatorStateName, JobId, JobInfo, JobKind, JobResult, JobState,
-    JobStep, LaunchPolicy, NavMode, NotReadyReason, Reply, ReportCountsView, RunState, SessionId,
-    SessionState, TrDashboard,
+    JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCountsView,
+    ReportFilter, ReportFrom, RunState, SessionId, SessionState, TrDashboard,
 };
 use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
@@ -1056,14 +1056,38 @@ fn next_pass_waits_for_the_cancelled_threads() {
     assert_eq!(ended.map(|j| j.state), Some(JobState::Cancelled));
 }
 
+fn report_counts(t: &Engine, s: SessionId) -> ReportCountsView {
+    value(
+        t,
+        s,
+        t.report_counts(s, ReportFilter::default()),
+        |r| match r {
+            JobResult::ReportCounts { value } => Some(value),
+            _ => None,
+        },
+    )
+}
+
+/// Compteurs en base des analyses courantes de `s`.
+fn stored_counts(t: &Engine, s: SessionId) -> ReportCountsView {
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    let c = store
+        .message_counts(&MessageFilter::default())
+        .expect("compteurs en base");
+    ReportCountsView {
+        errors: c.errors,
+        warnings: c.warnings,
+        infos: c.infos,
+        muted: c.muted,
+    }
+}
+
 #[test]
 fn report_counts_are_read_back_after_a_resync() {
     let t = engine_with_hooks(TestHooks::default());
     let s = open_indexed(&t, "tr_cc");
-    assert_eq!(
-        t.report_counts(s).expect("compteurs").value,
-        ReportCountsView::default()
-    );
+    // Avant toute analyse : les messages de l'indexation.
+    assert_eq!(report_counts(&t, s), stored_counts(&t, s));
     // Relances sans lire les événements : la file déborde (`Event::Resync`).
     let mut last = None;
     for _ in 0..1_100 {
@@ -1074,27 +1098,64 @@ fn report_counts_are_read_back_after_a_resync() {
         .iter()
         .any(|j| j.id == last && j.state == JobState::Done)));
     assert_eq!(t.rx.try_recv(), Some(Event::Resync));
-    let store = Arc::clone(t.test_media(s).expect("média").store());
-    let c = store
-        .message_counts(&MessageFilter::default())
-        .expect("compteurs en base");
-    let counts = t.report_counts(s).expect("compteurs");
-    assert_eq!(counts.session, s);
-    assert_eq!(
-        counts.value,
-        ReportCountsView {
-            errors: c.errors,
-            warnings: c.warnings,
-            infos: c.infos,
-            muted: c.muted,
-        }
-    );
-    assert!(counts.value.errors > 0, "{counts:?}");
+    let counts = report_counts(&t, s);
+    assert_eq!(counts, stored_counts(&t, s));
+    assert!(counts.errors > 0, "{counts:?}");
     t.close(s).expect("fermeture");
     assert_eq!(
-        t.report_counts(s).unwrap_err(),
+        t.report_counts(s, ReportFilter::default()).unwrap_err(),
         ApiError::SessionClosed { session: s }
     );
+}
+
+#[test]
+fn report_counts_event_follows_the_analysis() {
+    // Analyse ralentie (environ 5 s) : plusieurs relevés pendant qu'elle avance.
+    let t = engine_with_hooks(five_seconds());
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let mut seen = Vec::new();
+    let mut done = false;
+    let deadline = Instant::now() + WAIT * 2;
+    // Jusqu'à la fin de la tâche, puis ce qui reste dans la file (un relevé retenu par la limite
+    // de débit du canal arrive dans les 100 ms).
+    loop {
+        let e = if done {
+            t.rx.recv_timeout(Duration::from_millis(500))
+        } else {
+            let left = deadline.saturating_duration_since(Instant::now());
+            Some(t.rx.recv_timeout(left).expect("analyse non finie"))
+        };
+        match e {
+            Some(Event::ReportCounts {
+                session,
+                errors,
+                warnings,
+                infos,
+                muted,
+            }) => {
+                assert_eq!(session, s);
+                seen.push(ReportCountsView {
+                    errors,
+                    warnings,
+                    infos,
+                    muted,
+                });
+            }
+            Some(Event::Job { job: info }) if info.id == job && info.state == JobState::Done => {
+                done = true;
+            }
+            Some(Event::Resync) => panic!("événements perdus"),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    assert!(
+        seen.windows(2).any(|w| w[1].errors > w[0].errors),
+        "aucun relevé croissant : {seen:?}"
+    );
+    // Le dernier relevé émis est celui que l'accesseur relit.
+    assert_eq!(seen.last().copied(), Some(report_counts(&t, s)));
 }
 
 /// CRC 32 des sections MPEG-2 (polynôme 0x04C11DB7, sans réflexion).
@@ -1228,7 +1289,7 @@ fn syntax_check_waiting_on_a_cancelled_index_finishes_cancelled() {
 /// Requête tournante (`name`, appel) de la mesure de 100 ms.
 type Timed = fn(&Engine, SessionId, u32) -> Result<(), ApiError>;
 
-fn timed_requests() -> [(&'static str, Timed); 4] {
+fn timed_requests() -> [(&'static str, Timed); 5] {
     [
         ("structure", |e, s, _| e.structure(s).map(|_| ())),
         ("frames_window", |e, s, v| {
@@ -1240,6 +1301,10 @@ fn timed_requests() -> [(&'static str, Timed); 4] {
         }),
         ("tr_dashboard", |e, s, _| {
             e.tr_dashboard(s, Vec::new()).map(|_| ())
+        }),
+        ("report_page", |e, s, _| {
+            e.report_page(s, ReportFilter::default(), ReportFrom::End, MAX_PAGE)
+                .map(|_| ())
         }),
     ]
 }

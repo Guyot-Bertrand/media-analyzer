@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    AlignmentView, ApiError, BitrateSeries, BitrateView, FrameDataView, FrameWindow, JobId,
-    PcrInfoView, SeqStatsView, SessionId, StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
+    AlignmentView, ApiError, BitrateSeries, BitrateView, FrameDataView, FrameRef, FrameWindow,
+    JobId, PcrInfoView, ReportCountsView, ReportGroup, ReportPage, ReportRow, SeqStatsView,
+    SessionId, StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
 };
 
 /// Priorité d'une tâche.
@@ -115,4 +116,14 @@ pub enum JobResult {
     BitrateStats { value: BitrateView },
     /// Réponse différée de `Engine::bitrate_series`.
     BitrateSeries { value: BitrateSeries },
+    /// Réponse différée de `Engine::report_page`.
+    ReportPage { value: ReportPage },
+    /// Réponse différée de `Engine::report_counts`.
+    ReportCounts { value: ReportCountsView },
+    /// Réponse différée de `Engine::report_groups`.
+    ReportGroups { value: Vec<ReportGroup> },
+    /// Réponse différée de `Engine::report_of_frame`.
+    ReportRows { value: Vec<ReportRow> },
+    /// Réponse différée de `Engine::report_target`.
+    ReportTarget { value: Option<FrameRef> },
 }
