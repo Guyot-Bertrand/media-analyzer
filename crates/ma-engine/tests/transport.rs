@@ -25,6 +25,7 @@ use ma_io::{IoError, ReadAt};
 use ma_open::{BackgroundReader, OpenOptions, Registry};
 use ma_store::{MessageFilter, ReadLane, RunKind};
 use ma_testkit::{corpus_file, corpus_file_if_present, manifest};
+use ma_tr101290::TrConfig;
 
 /// Lecteur des passes de fond ralenti : `per_mib` par Mio lu (l'indexation n'est pas touchée),
 /// par pas de 5 ms. `hurry` levé : les lectures, y compris celle en cours, vont à la vitesse du
@@ -619,9 +620,21 @@ fn cancel_fast(t: &TestEngine, s: SessionId, job: JobId, hurry: &AtomicBool) {
     t.cancel_job(s, job).expect("annulation");
     let end = wait_job(&t.rx, job, WAIT);
     let took = asked.elapsed();
-    hurry.store(false, Ordering::Release);
     assert_eq!(end.state, JobState::Cancelled, "{end:?}");
     assert!(took < Duration::from_millis(500), "annulée en {took:?}");
+    // Ralenti rétabli une fois les fils arrêtés seulement : un fil encore vivant ne reprend
+    // jamais des lectures lentes.
+    let media = t.test_media(s).expect("média");
+    let idle = match media.transport() {
+        Some(ta) => ta.wait_idle(WAIT),
+        None => media
+            .syntax_analysis()
+            .expect("syntaxe")
+            .wait(WAIT)
+            .is_some(),
+    };
+    assert!(idle, "fils de l'analyse encore vivants");
+    hurry.store(false, Ordering::Release);
 }
 
 #[test]
@@ -955,10 +968,65 @@ fn tracking_ends_when_the_writer_fails() {
         matches!(end.error, Some(ApiError::Internal { .. })),
         "{end:?}"
     );
+    // L'analyse reflétée suit la tâche : jamais `Running` après sa fin.
+    let current = status(&t, s, AnalysisKind::Tr).current.expect("analyse");
+    assert_eq!(
+        (current.job, current.state),
+        (Some(job), RunState::Failed),
+        "{current:?}"
+    );
     // Créneau libéré : une passe suivante est admise.
     let next = start(&t, s, &[AnalysisKind::Syntax])[0];
     let after = wait_job(&t.rx, next, WAIT);
     assert_ne!(after.state, JobState::Pending, "{after:?}");
+}
+
+#[test]
+fn analysis_replaced_outside_its_job_is_not_left_running() {
+    // Analyse TR relancée hors du moteur (`TransportAnalysis::analyze`) : le suivi de la tâche
+    // voit une autre analyse courante et finit `Cancelled` ; son analyse reflétée aussi. Une
+    // relance par le moteur ensuite est reflétée telle quelle.
+    let (hooks, hurry) = five_seconds_until();
+    let t = engine_with_hooks(hooks);
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr)
+        .current
+        .is_some_and(|c| c.bytes_done > 0)));
+    let run = status(&t, s, AnalysisKind::Tr)
+        .current
+        .expect("analyse")
+        .run;
+    let ta = t
+        .test_media(s)
+        .expect("média")
+        .transport()
+        .expect("transport");
+    let outside = ta
+        .analyze(&[RunKind::Tr], TrConfig::default())
+        .expect("relance hors du moteur");
+    assert_ne!(outside.first().map(|&(_, r)| r), Some(run));
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Cancelled, "{end:?}");
+    let current = status(&t, s, AnalysisKind::Tr).current.expect("analyse");
+    assert_eq!(
+        (current.job, current.run, current.state),
+        (Some(job), run, RunState::Cancelled),
+        "{current:?}"
+    );
+    hurry.store(true, Ordering::Release);
+    assert!(ta.wait_idle(WAIT), "fils ma-tr encore vivants");
+
+    // Relance par le moteur : l'analyse reflétée est la sienne.
+    let next = start(&t, s, &[AnalysisKind::Tr])[0];
+    let end = wait_job(&t.rx, next, WAIT);
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+    let current = status(&t, s, AnalysisKind::Tr).current.expect("analyse");
+    assert_eq!(
+        (current.job, current.state),
+        (Some(next), RunState::Complete),
+        "{current:?}"
+    );
 }
 
 #[test]

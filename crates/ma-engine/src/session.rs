@@ -75,6 +75,10 @@ pub(crate) struct Session {
     /// AU gardées pour `Engine::syntax_bytes` (`syntax.rs`), vidées à la fermeture ; à part du
     /// verrou de la session (remplies par les tâches de `syntax_frame`).
     pub aus: Arc<AuCache>,
+    /// Relevé des compteurs du rapport (`Tracker::report_counts`) : lecture en base puis
+    /// écriture sous le verrou de la session, en une section. Vient avant le verrou de la
+    /// session dans l'ordre des verrous.
+    report_read: Mutex<()>,
     data: Mutex<Data>,
 }
 
@@ -84,6 +88,7 @@ impl Session {
             id,
             path: path.to_owned(),
             aus: Arc::new(AuCache::default()),
+            report_read: Mutex::new(()),
             data: Mutex::new(Data {
                 state: SessionState::Opening,
                 error: None,
@@ -103,6 +108,13 @@ impl Session {
                 syntax: Vec::new(),
             }),
         }
+    }
+
+    /// Section du relevé des compteurs du rapport (voir `report_read`).
+    pub fn report_read(&self) -> MutexGuard<'_, ()> {
+        self.report_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Data> {

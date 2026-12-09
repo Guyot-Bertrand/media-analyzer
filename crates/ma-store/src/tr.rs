@@ -331,9 +331,9 @@ pub(crate) fn histogram(
 }
 
 /// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à
-/// `min(points, MAX_PCR_POINTS)` groupes contigus au plus (`points` nul : vide) ; un groupe sans tranche n'a pas de ligne. Ligne d'un
-/// groupe : `slice` de sa première tranche, écarts extrêmes, PCR sommés, `mean_bps` moyen
-/// pondéré par les PCR (moyenne simple si aucun PCR).
+/// `min(points, MAX_PCR_POINTS)` groupes contigus au plus (`points` nul : vide) ; un groupe sans
+/// tranche n'a pas de ligne. Ligne d'un groupe : `slice` de sa première tranche, écarts
+/// extrêmes, PCR sommés, `mean_bps` moyen pondéré par les PCR (moyenne simple si aucun PCR).
 pub(crate) fn pcr_info(
     c: &Connection,
     run: u32,

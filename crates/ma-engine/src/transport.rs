@@ -383,8 +383,10 @@ impl Tracker {
         }
     }
 
-    /// Analyses de la tâche `job` arrêtées par son annulation.
-    fn cancelled(&self, job: JobId, runs: &[RunRef]) {
+    /// Analyses de la tâche `job` arrêtées sans fin relevée en base (annulation, erreur du
+    /// suivi) : celles encore `Running` passent à `state`. Une analyse reflétée lancée depuis par
+    /// une autre tâche (remplacement) n'est pas touchée.
+    fn ended(&self, job: JobId, runs: &[RunRef], state: RunState) {
         let mut d = self.session.lock();
         for rr in runs {
             if let Some(r) = d.analyses[slot(rr.kind)]
@@ -392,7 +394,7 @@ impl Tracker {
                 .filter(|r| r.job == job && r.run == Some(rr.run))
                 && r.state == RunState::Running
             {
-                r.state = RunState::Cancelled;
+                r.state = state;
             }
         }
     }
@@ -400,7 +402,12 @@ impl Tracker {
     /// Compteurs du rapport des analyses courantes, gardés dans la session et émis
     /// (`Event::ReportCounts`) sous son verrou (une session fermée n'émet plus rien) ; un échec
     /// de lecture n'arrête pas l'analyse.
+    ///
+    /// Lecture et écriture se font sous `Session::report_read` : de deux suivis simultanés
+    /// (transport et syntaxe), le dernier à écrire a lu le dernier, jamais des compteurs plus
+    /// anciens que ceux déjà émis.
     fn report_counts(&self) {
+        let _read = self.session.report_read();
         let Ok(c) = self
             .store
             .message_counts_on(ReadLane::Analysis, &MessageFilter::default())
@@ -444,30 +451,34 @@ impl Tracker {
             .collect()
     }
 
-    /// Annulée : `cancel`, puis arrêt des fils attendu au plus [`STOP_BUDGET`] depuis `seen`.
-    fn stop(
+    /// Suit les analyses `runs` de la tâche jusqu'à leur fin : `idle(t)` attend au plus `t`
+    /// l'arrêt de leurs fils ; `cancel` les annule. Rend leurs états finaux.
+    ///
+    /// Sur toute sortie en erreur, les analyses reflétées de la tâche encore `Running` passent à
+    /// `Cancelled` (annulation, analyse remplacée hors de la tâche) ou à `Failed` (cause portée
+    /// par la fin de la tâche), puis les compteurs du rapport sont relevés comme à une fin
+    /// normale : l'état reflété ne reste jamais `Running` après la fin de la tâche.
+    fn follow(
         &self,
         ctx: &JobCtx,
         runs: &[RunRef],
-        seen: Instant,
-        idle: &mut impl FnMut(Duration) -> bool,
+        idle: impl FnMut(Duration) -> bool,
         cancel: impl FnOnce(),
-    ) -> ApiError {
-        cancel();
-        let deadline = seen + STOP_BUDGET;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if idle(left.min(CANCEL_SLICE)) || left.is_zero() {
-                break;
+    ) -> Result<Vec<RunStatus>, ApiError> {
+        let tracked = self.track(ctx, runs, idle, cancel);
+        if let Err(e) = &tracked {
+            if matches!(e, ApiError::Cancelled) {
+                self.ended(ctx.id, runs, RunState::Cancelled);
+            } else {
+                self.ended(ctx.id, runs, RunState::Failed);
+                self.report_counts();
             }
         }
-        self.cancelled(ctx.id, runs);
-        ApiError::Cancelled
+        tracked
     }
 
-    /// Suit les analyses `runs` de la tâche jusqu'à leur fin : `idle(t)` attend au plus `t`
-    /// l'arrêt de leurs fils ; `cancel` les annule. Rend leurs états finaux.
-    fn follow(
+    /// Corps de [`Tracker::follow`].
+    fn track(
         &self,
         ctx: &JobCtx,
         runs: &[RunRef],
@@ -482,7 +493,7 @@ impl Tracker {
         let mut last: Option<Instant> = None;
         loop {
             if ctx.cancel.is_cancelled() {
-                return Err(self.stop(ctx, runs, Instant::now(), &mut idle, cancel));
+                return Err(stop(Instant::now(), &mut idle, cancel));
             }
             let stopped = idle(CANCEL_SLICE);
             let due = last.is_none_or(|t| t.elapsed() >= TRACK_SLICE);
@@ -523,6 +534,19 @@ impl Tracker {
             }
         }
     }
+}
+
+/// Annulée : `cancel`, puis arrêt des fils attendu au plus [`STOP_BUDGET`] depuis `seen`.
+fn stop(seen: Instant, idle: &mut impl FnMut(Duration) -> bool, cancel: impl FnOnce()) -> ApiError {
+    cancel();
+    let deadline = seen + STOP_BUDGET;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if idle(left.min(CANCEL_SLICE)) || left.is_zero() {
+            break;
+        }
+    }
+    ApiError::Cancelled
 }
 
 #[expect(
