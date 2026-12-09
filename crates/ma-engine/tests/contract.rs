@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use ma_engine::api::{
-    AnalysisKind, Answer, ApiError, Event, IoKind, JobId, JobInfo, JobKind, JobState, JobStep,
-    MsgRef, NotDecodableReason, NotReadyReason, ParamValue, Priority, Reply, RunRef, SessionId,
-    Severity, UnsupportedReason, ts,
+    AnalysisKind, Answer, ApiError, AudioCodecName, Event, IoKind, JobId, JobInfo, JobKind,
+    JobState, JobStep, MsgRef, NotDecodableReason, NotReadyReason, ParamValue, Priority, Reply,
+    ReportFilter, RunRef, SessionId, Severity, StreamKindName, TrackKindName, UnsupportedReason,
+    ts,
 };
 use ma_engine::messages::MESSAGES;
 use serde::Serialize;
@@ -191,6 +192,30 @@ fn msg(id: &str) -> MsgRef {
         id: id.to_owned(),
         params: Vec::new(),
     }
+}
+
+#[test]
+fn audio_has_one_tagged_form_and_filters_default_their_fields() {
+    // Même forme pour l'arbre de structure et l'alignement ; `ac4` dans le seul jeu de codecs.
+    round_trip(
+        &StreamKindName::Audio {
+            codec: Some(AudioCodecName::Ac4),
+        },
+        r#"{"type":"audio","codec":"ac4"}"#,
+    );
+    round_trip(
+        &TrackKindName::Audio {
+            codec: Some(AudioCodecName::AacAdts),
+        },
+        r#"{"type":"audio","codec":"aac_adts"}"#,
+    );
+    round_trip(&StreamKindName::Video, r#"{"type":"video"}"#);
+    // Filtre du rapport : champ absent ⇒ valeur par défaut.
+    let empty: ReportFilter = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty, ReportFilter::default());
+    let errors: ReportFilter = serde_json::from_str(r#"{"severities":["error"]}"#).unwrap();
+    assert_eq!(errors.severities, vec![Severity::Error]);
+    assert!(errors.families.is_empty() && errors.text.is_none());
 }
 
 #[test]

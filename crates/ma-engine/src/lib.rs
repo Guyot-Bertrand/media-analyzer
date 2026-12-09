@@ -52,6 +52,7 @@ pub use engine::{Engine, EngineOptions, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAI
 #[doc(hidden)]
 pub use frames::last_nav_scan;
 pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};
+#[doc(hidden)]
 pub use hooks::{
     DecodeModeHook, RebuildHook, RegistryFactory, StoreOptionsHook, TestHooks, TrackHook,
 };

@@ -549,6 +549,48 @@ fn dashboard_shows_pending_indicators_then_fills() {
 }
 
 #[test]
+fn tr_replies_echo_their_request_and_locate_occurrences() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let file = t.session().file.expect("fichier");
+    let videos: Vec<u32> = file.videos.iter().map(|v| v.video).collect();
+    // Occurrence du tableau de bord : image de la vidéo de référence, située en présentation.
+    let row = dashboard(&t, s)
+        .summary
+        .into_iter()
+        .find(|r| r.indicator == "1.4" && r.pid == Some(0x101))
+        .expect("résumé 1.4 de 0x101");
+    for o in [row.first, row.last] {
+        let f = o.frame.expect("image de l'occurrence");
+        assert!(videos.contains(&f.video), "{f:?} hors de {videos:?}");
+        assert!(f.pres_idx.is_some(), "{f:?}");
+    }
+    // Histogramme : requête rappelée, étendue en octets jusqu'à la fin du fichier, total exact.
+    let h = value(
+        &t,
+        s,
+        t.tr_histogram(s, "1.4".into(), Some(0x101), 16),
+        |r| match r {
+            JobResult::TrHistogram { value } => Some(value),
+            _ => None,
+        },
+    );
+    assert_eq!((h.indicator.as_str(), h.pid), ("1.4", Some(0x101)));
+    assert!(h.offset_from < h.offset_to, "{h:?}");
+    assert_eq!(h.offset_to, file.size);
+    assert_eq!(h.buckets.len(), 16);
+    assert_eq!(h.buckets.iter().sum::<u64>(), row.total);
+    // Informations PCR : PID rappelé.
+    let p = value(&t, s, t.pcr_info(s, 0x100, 16), |r| match r {
+        JobResult::PcrInfo { value } => Some(value),
+        _ => None,
+    });
+    assert_eq!(p.pid, 0x100);
+}
+
+#[test]
 fn progress_is_reported_at_least_once_per_second() {
     let t = engine_with_hooks(five_seconds());
     let s = open_indexed(&t, "tr_cc");
@@ -1077,11 +1119,20 @@ fn stored_counts(t: &Engine, s: SessionId) -> ReportCountsView {
     let c = store
         .message_counts(&MessageFilter::default())
         .expect("compteurs en base");
+    let mut runs: Vec<u32> = std::iter::once(0)
+        .chain(
+            [RunKind::Tr, RunKind::Bitrate, RunKind::Syntax]
+                .into_iter()
+                .filter_map(|k| store.current_run(k)),
+        )
+        .collect();
+    runs.sort_unstable();
     ReportCountsView {
         errors: c.errors,
         warnings: c.warnings,
         infos: c.infos,
         muted: c.muted,
+        runs,
     }
 }
 
@@ -1130,20 +1181,9 @@ fn report_counts_event_follows_the_analysis() {
             Some(t.rx.recv_timeout(left).expect("analyse non finie"))
         };
         match e {
-            Some(Event::ReportCounts {
-                session,
-                errors,
-                warnings,
-                infos,
-                muted,
-            }) => {
+            Some(Event::ReportCounts { session, counts }) => {
                 assert_eq!(session, s);
-                seen.push(ReportCountsView {
-                    errors,
-                    warnings,
-                    infos,
-                    muted,
-                });
+                seen.push(counts);
             }
             Some(Event::Job { job: info }) if info.job == job && info.state == JobState::Done => {
                 done = true;
@@ -1158,7 +1198,7 @@ fn report_counts_event_follows_the_analysis() {
         "aucun relevé croissant : {seen:?}"
     );
     // Le dernier relevé émis est celui que l'accesseur relit.
-    assert_eq!(seen.last().copied(), Some(report_counts(&t, s)));
+    assert_eq!(seen.last().cloned(), Some(report_counts(&t, s)));
 }
 
 /// CRC 32 des sections MPEG-2 (polynôme 0x04C11DB7, sans réflexion).

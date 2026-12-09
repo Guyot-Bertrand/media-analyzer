@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    AnalysisKind, ApiError, DecodeModeName, DecodeNotice, FrameOutcome, FrameTicket, JobInfo,
-    MsgRef, SessionId, SessionState, Severity,
+    AnalysisKind, ApiError, DecodeModeName, DecodeNotice, FrameOutcome, FrameTicket, IndexInfo,
+    JobInfo, MsgRef, ReportCountsView, SessionId, SessionState, Severity,
 };
 
 /// Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -34,15 +34,12 @@ pub enum Event {
         state: SessionState,
         error: Option<ApiError>,
     },
-    /// Avancement de l'indexation (fusionné par session) ; `frames` : images publiées de chaque
-    /// piste vidéo (partie indexée, NAV.BAR.02). Accesseur : `session()`.
+    /// Avancement de l'indexation (fusionné par session), de même forme que `FileInfo::index` ;
+    /// `frames` : images publiées de chaque piste vidéo (partie indexée, NAV.BAR.02). Accesseur :
+    /// `session()`.
     IndexProgress {
         session: SessionId,
-        #[ts(type = "number")]
-        bytes_done: u64,
-        #[ts(type = "number")]
-        bytes_total: u64,
-        complete: bool,
+        index: IndexInfo,
         frames: Vec<VideoFrames>,
     },
     /// État d'une tâche.
@@ -85,14 +82,7 @@ pub enum Event {
     /// la tranche suivante corrige.
     ReportCounts {
         session: SessionId,
-        #[ts(type = "number")]
-        errors: u64,
-        #[ts(type = "number")]
-        warnings: u64,
-        #[ts(type = "number")]
-        infos: u64,
-        #[ts(type = "number")]
-        muted: u64,
+        counts: ReportCountsView,
     },
     /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`,
     /// `decode_mode()` et `report_counts()`, et l'issue de chaque ticket d'image encore attendu

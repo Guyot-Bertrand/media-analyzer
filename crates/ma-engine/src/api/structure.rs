@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::CodecName;
+use super::{AudioCodecName, CodecName};
 
 /// État agrégé d'un nœud (« Choix de conception ») : `Error` si un message d'erreur ou un
 /// indicateur en erreur concerne le nœud ou un descendant ; sinon `Warning` de même ; sinon
@@ -20,20 +20,17 @@ pub enum NodeState {
     Pending,
 }
 
-/// Nature d'un flux élémentaire (le libellé est rendu par l'interface).
+/// Nature d'un flux élémentaire (le libellé est rendu par l'interface) ; l'audio a la forme de
+/// `TrackKindName::Audio`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamKindName {
-    /// Vidéo ; son codec est dans `codec` s'il est analysé.
+    /// Vidéo ; son codec est dans `NodeKind::Stream::codec` s'il est analysé.
     Video,
-    /// Audio générique.
-    Audio,
-    AudioAac,
-    AudioAacLatm,
-    AudioAc3,
-    AudioEac3,
-    AudioAc4,
-    AudioMpeg,
+    /// `codec` absent : audio de codec non reconnu.
+    Audio {
+        codec: Option<AudioCodecName>,
+    },
     Subtitles,
     Teletext,
     Scte35,

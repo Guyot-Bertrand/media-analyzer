@@ -84,6 +84,10 @@ fn window(
 fn targets(t: &TestEngine, s: SessionId, video: u32, mode: NavMode, from: u32) -> NavTargets {
     let a = t.nav_targets(s, video, mode, from).expect("cibles");
     assert_eq!(a.session, s);
+    assert_eq!(
+        (a.value.video, a.value.from, a.value.mode),
+        (video, from, mode)
+    );
     a.value
 }
 
@@ -517,12 +521,11 @@ fn index_progress_counts_published_frames_per_video() {
         match t.rx.recv_timeout(left) {
             Some(Event::IndexProgress {
                 session,
-                complete,
+                index,
                 frames,
-                ..
             }) if session == s => {
                 seen.push(frames);
-                if complete {
+                if index.complete {
                     break;
                 }
             }

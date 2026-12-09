@@ -52,10 +52,14 @@ pub enum PixelLayoutName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DecodeModeName {
-    /// Aucune image encore décodée (matériel attaché, pas encore confirmé), ou aucun décodeur.
+    /// Aucune image encore décodée (service d'images pas encore démarré, ou matériel attaché pas
+    /// encore confirmé).
     Unknown,
     Hardware,
     Software,
+    /// Aucun décodeur : son ouverture a été refusée (codec ou profil non pris en charge, échec
+    /// du décodeur), aucune image ne peut être rendue pour la piste.
+    Unavailable,
 }
 
 /// Plan d'une image rendue, dans la suite des plans mis bout à bout.

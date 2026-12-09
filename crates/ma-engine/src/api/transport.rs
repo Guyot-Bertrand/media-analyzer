@@ -3,11 +3,17 @@
 //!
 //! Chaque réponse dit quelle analyse elle reflète ([`AnalysisRef`]) : celle que la session a
 //! lancée en dernier pour ce genre, jamais la précédente.
+//!
+//! Règle « pas d'analyse » (aucune analyse du genre lancée pour ce fichier) :
+//! - les réponses d'**ensemble**, qui ont un sens sans analyse (tableau de bord
+//!   `tr_dashboard`, débits `bitrate_stats`), rendent `analysis: None` et des listes vides ;
+//! - les réponses de **détail**, qui n'en ont pas (histogramme `tr_histogram`, informations PCR
+//!   `pcr_info`, série `bitrate_series`), rendent l'erreur `NotReady { reason: NoAnalysis }`.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{AnalysisKind, JobId};
+use super::{AnalysisKind, FrameRef, JobId};
 
 /// État d'une analyse enregistrée.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -96,8 +102,9 @@ pub struct OccurrenceRef {
     /// Instant d'arrivée, en ticks de 27 MHz.
     #[ts(type = "number | null")]
     pub arrival: Option<i64>,
-    /// Image d'affichage la plus proche.
-    pub decode_idx: Option<u32>,
+    /// Image de la vidéo de référence du programme de l'occurrence qui contient sa position
+    /// (comme `ReportRow::frame`) ; `None` sans image situable.
+    pub frame: Option<FrameRef>,
 }
 
 /// Résumé d'un (indicateur, PID) : total exact (hors sourdine), première et dernière occurrence.
@@ -121,10 +128,21 @@ pub struct TrDashboard {
     pub summary: Vec<SummaryRow>,
 }
 
-/// Histogramme des occurrences d'un indicateur sur la durée du fichier.
+/// Histogramme des occurrences de l'indicateur `indicator` (sur `pid`, ou tous les PID) le long
+/// du fichier, en octets : les `buckets` découpent `[offset_from, offset_to)` (de la 1re synchro
+/// à la fin du fichier) en parts contiguës, par offset croissant. L'histogramme est tenu sur
+/// 1 024 tranches égales de cette étendue ; la part `i` sur `n` en somme les tranches
+/// `⌊i × 1024 / n⌋` à `⌊(i + 1) × 1024 / n⌋` exclue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TrHistogram {
     pub analysis: AnalysisRef,
+    /// Code normatif de la requête, « 1.4 ».
+    pub indicator: String,
+    pub pid: Option<u16>,
+    #[ts(type = "number")]
+    pub offset_from: u64,
+    #[ts(type = "number")]
+    pub offset_to: u64,
     #[ts(type = "Array<number>")]
     pub buckets: Vec<u64>,
 }
@@ -152,6 +170,7 @@ pub struct PcrInfoRowView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct PcrInfoView {
     pub analysis: AnalysisRef,
+    pub pid: u16,
     pub rows: Vec<PcrInfoRowView>,
 }
 
@@ -219,7 +238,7 @@ pub struct BitrateSeries {
 /// messages enregistrés par gravité, occurrences en sourdine (`muted`, 0 sous une recherche plein
 /// texte). Sous le filtre vide, ceux que relève le suivi d'une analyse (`Event::ReportCounts`),
 /// relus après un `Event::Resync`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ReportCountsView {
     #[ts(type = "number")]
     pub errors: u64,
@@ -229,4 +248,7 @@ pub struct ReportCountsView {
     pub infos: u64,
     #[ts(type = "number")]
     pub muted: u64,
+    /// Analyses comptées : l'indexation (0) et l'analyse courante de chaque genre, par numéro
+    /// croissant (comme `ReportPage::runs`).
+    pub runs: Vec<u32>,
 }

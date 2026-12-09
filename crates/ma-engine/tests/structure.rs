@@ -264,11 +264,9 @@ fn index_with_structure_events(t: &TestEngine, s: SessionId) -> Vec<u32> {
                 session,
                 generation,
             }) if session == s => generations.push(generation),
-            Some(Event::IndexProgress {
-                session,
-                complete: true,
-                ..
-            }) if session == s => last = Some(structure(t, s).generation),
+            Some(Event::IndexProgress { session, index, .. }) if session == s && index.complete => {
+                last = Some(structure(t, s).generation);
+            }
             Some(_) => {}
             None => panic!(
                 "indexation de {s:?} non finie ou structure finale non signalée en {WAIT:?} \

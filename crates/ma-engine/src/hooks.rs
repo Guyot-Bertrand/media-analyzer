@@ -11,20 +11,25 @@ use crate::api::DecodeModeName;
 /// Fabrique du registre d'une ouverture : reçoit les options d'ouverture du moteur
 /// (`Launch::OnDemand` partout, lecteur des passes de fond enveloppé par la barrière de
 /// navigation) et rend le registre à utiliser.
+#[doc(hidden)]
 pub type RegistryFactory = Arc<dyn Fn(OpenOptions) -> Registry + Send + Sync>;
 
 /// Retouche des `StoreOptions` d'une session, appliquée après les réglages.
+#[doc(hidden)]
 pub type StoreOptionsHook = Arc<dyn Fn(&mut StoreOptions) + Send + Sync>;
 
 /// Mode de décodage imposé à la décision de lancement des analyses.
+#[doc(hidden)]
 pub type DecodeModeHook = Arc<dyn Fn() -> DecodeModeName + Send + Sync>;
 
 /// Appelé sur le fil d'une tâche d'analyse quand son suivi voit les fils de l'analyse arrêtés
 /// pour la première fois, avant ses dernières lectures (barrière des tests de fermeture).
+#[doc(hidden)]
 pub type TrackHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Appelé sur un fil `ma-search` juste avant sa reconstruction de l'index de recherche (tenir
 /// une reconstruction en cours).
+#[doc(hidden)]
 pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.

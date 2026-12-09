@@ -43,11 +43,12 @@ use ma_tr101290::{TrConfig, TransportAnalysis};
 use crate::api::{
     AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateView, Event, JobId, JobResult,
     JobState, JobStep, NotReadyReason, PcrInfoView, RunRef, RunState, SessionState, TrDashboard,
-    TrHistogram,
+    TrHistogram, UnsupportedReason,
 };
 use crate::convert;
 use crate::events::EventHub;
 use crate::hooks::TrackHook;
+use crate::report;
 use crate::sched::{JobCtx, Scheduler};
 use crate::session::{Data, Session};
 use crate::structure;
@@ -225,6 +226,7 @@ pub(crate) fn dashboard(
         Some(run) => {
             let rows = store.tr_states(run).map_err(|e| convert::store_error(&e))?;
             let ts = media.ts_structure().map(|(s, _)| s);
+            let mut locator = report::Locator::new(media);
             let states = structure::current_states(rows, ts.as_ref())
                 .iter()
                 .filter(|r| pids.is_empty() || r.pid.is_some_and(|p| pids.contains(&p)))
@@ -234,7 +236,7 @@ pub(crate) fn dashboard(
                 .tr_summary(run, pids)
                 .map_err(|e| convert::store_error(&e))?
                 .iter()
-                .map(convert::summary_row)
+                .map(|r| convert::summary_row(r, &mut |pid, d| locator.occurrence(pid, d)))
                 .collect();
             (states, summary)
         }
@@ -253,14 +255,20 @@ fn no_analysis() -> ApiError {
     }
 }
 
-/// Histogramme de `indicator` (sur `pid`, ou tous) de l'analyse TR reflétée.
+/// Histogramme de `indicator` (sur `pid`, ou tous) de l'analyse TR reflétée, sur l'étendue
+/// analysée du fichier (`TransportAnalysis::span`).
 pub(crate) fn histogram(
-    store: &Store,
+    media: &dyn MediaFile,
     snap: Option<Snapshot>,
     indicator: Indicator,
     pid: Option<u16>,
     points: u32,
 ) -> Result<TrHistogram, ApiError> {
+    let span = media
+        .transport()
+        .ok_or_else(|| convert::unsupported(UnsupportedReason::NoTransport))?
+        .span();
+    let store = media.store();
     let snap = snap.ok_or_else(no_analysis)?;
     let (analysis, run) = snap.read(store)?;
     let buckets = match run {
@@ -269,7 +277,14 @@ pub(crate) fn histogram(
             .map_err(|e| convert::store_error(&e))?,
         None => Vec::new(),
     };
-    Ok(TrHistogram { analysis, buckets })
+    Ok(TrHistogram {
+        analysis,
+        indicator: indicator.code().to_owned(),
+        pid,
+        offset_from: span.start,
+        offset_to: span.end,
+        buckets,
+    })
 }
 
 /// Informations PCR du PID `pid` de l'analyse TR reflétée.
@@ -290,7 +305,11 @@ pub(crate) fn pcr(
             .collect(),
         None => Vec::new(),
     };
-    Ok(PcrInfoView { analysis, rows })
+    Ok(PcrInfoView {
+        analysis,
+        pid,
+        rows,
+    })
 }
 
 /// Tranches de 100 ms d'une fenêtre de `window_ms` : arrondi supérieur, au moins une (règle de
@@ -622,6 +641,7 @@ pub(crate) fn syntax_work(
 /// l'événement qui arrive ensuite ; la tranche suivante (ou la fin) rétablit l'accord.
 pub(crate) fn emit_report_counts(session: &Session, store: &Store, hub: &EventHub) {
     let _read = session.report_read();
+    let runs = report::current_runs(store);
     let Ok(c) = store.message_counts_on(ReadLane::Analysis, &MessageFilter::default()) else {
         return;
     };
@@ -629,10 +649,7 @@ pub(crate) fn emit_report_counts(session: &Session, store: &Store, hub: &EventHu
     if d.state != SessionState::Closed {
         hub.emit(Event::ReportCounts {
             session: session.id,
-            errors: c.errors,
-            warnings: c.warnings,
-            infos: c.infos,
-            muted: c.muted,
+            counts: report::counts_view(c, runs),
         });
     }
 }

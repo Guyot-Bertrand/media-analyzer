@@ -509,9 +509,12 @@ mod tests {
         let (hub, rx) = EventHub::new();
         let index = |done| Event::IndexProgress {
             session: SessionId(1),
-            bytes_done: done,
-            bytes_total: 100,
-            complete: false,
+            index: crate::api::IndexInfo {
+                bytes_done: done,
+                bytes_total: 100,
+                complete: false,
+                cancelled: false,
+            },
             frames: Vec::new(),
         };
         hub.emit(index(10));
@@ -592,9 +595,12 @@ mod tests {
         let (hub, rx) = EventHub::new();
         let index = |s| Event::IndexProgress {
             session: SessionId(s),
-            bytes_done: 10,
-            bytes_total: 100,
-            complete: false,
+            index: crate::api::IndexInfo {
+                bytes_done: 10,
+                bytes_total: 100,
+                complete: false,
+                cancelled: false,
+            },
             frames: Vec::new(),
         };
         let session = |s, state| Event::Session {

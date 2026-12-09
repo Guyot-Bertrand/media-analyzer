@@ -58,7 +58,8 @@ use crate::transport::{self, Reflected, Tracker};
 pub const LAUNCH_POLL: Duration = Duration::from_millis(20);
 
 /// Décision de la table pour `policy` dans le mode `mode` : `Some(true)` lance, `Some(false)`
-/// signale ; `None` tant que le mode est inconnu (`Always` n'attend pas le mode).
+/// signale ; `None` tant que le mode est inconnu (`Always` n'attend pas le mode). Sans décodeur
+/// (`Unavailable`), comme en logiciel : rien à protéger, rien à attendre.
 pub(crate) fn launches(policy: LaunchPolicy, mode: DecodeModeName) -> Option<bool> {
     match (policy, mode) {
         (LaunchPolicy::Always, _) | (LaunchPolicy::Auto, DecodeModeName::Hardware) => Some(true),
@@ -141,7 +142,8 @@ impl Core {
     ///
     /// # Errors
     /// `SessionClosed`, `NotReady { IndexIncomplete }` (indexation arrêtée), `Unsupported` (genre
-    /// indisponible pour ce format : `NoTransport` ou `NoSyntax`), `InvalidRequest { field: "tr101290" }` (réglages refusés).
+    /// indisponible pour ce format : `NoTransport` ou `NoSyntax`),
+    /// `InvalidRequest { field: "tr101290" }` (réglages refusés).
     pub(crate) fn submit_analyses(
         &self,
         session: &Arc<Session>,
@@ -309,7 +311,7 @@ mod tests {
 
     #[test]
     fn launch_table() {
-        use DecodeModeName::{Hardware, Software, Unknown};
+        use DecodeModeName::{Hardware, Software, Unavailable, Unknown};
         use LaunchPolicy::{Always, Auto, OnDemand};
         let cases = [
             (Auto, Hardware, Some(true)),
@@ -321,6 +323,9 @@ mod tests {
             (Auto, Unknown, None),
             (OnDemand, Unknown, None),
             (Always, Unknown, Some(true)),
+            (Auto, Unavailable, Some(false)),
+            (OnDemand, Unavailable, Some(false)),
+            (Always, Unavailable, Some(true)),
         ];
         for (policy, mode, expected) in cases {
             assert_eq!(launches(policy, mode), expected, "{policy:?} {mode:?}");

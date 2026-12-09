@@ -67,14 +67,20 @@ pub enum HwDecode {
     Off,
 }
 
-/// Quand lancer les analyses à la fin de l'indexation.
+/// Quand lancer les analyses à la fin de l'indexation (décision prise une fois par session, à la
+/// fin de l'indexation, voir `Event::AnalysisAvailable`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchPolicy {
-    /// Selon le mode de décodage et la taille du fichier.
+    /// Selon le mode de décodage seul (option C) : lancées en décodage matériel ; laissées à la
+    /// demande en décodage logiciel, sans décodeur, sans piste vidéo ou avec `hw_decode = off`
+    /// (les analyses ralentiraient la navigation). La décision attend le mode de décodage s'il
+    /// n'est pas encore connu.
     #[default]
     Auto,
+    /// Jamais lancées seules : `Event::AnalysisAvailable`, puis `Engine::start_analysis`.
     OnDemand,
+    /// Toujours lancées, sans attendre le mode de décodage.
     Always,
 }
 

@@ -903,9 +903,18 @@ impl Worker {
             HwDecode::Auto => ModePref::Auto,
         };
         let (prefetch, nav) = configs(&v);
-        let navigator =
-            ma_decode::Navigator::new(Arc::clone(&src), Arc::clone(&self.env.decoders), pref, nav)
-                .map_err(|e| convert::decoder_open_error(&e))?;
+        let navigator = match ma_decode::Navigator::new(
+            Arc::clone(&src),
+            Arc::clone(&self.env.decoders),
+            pref,
+            nav,
+        ) {
+            Ok(n) => n,
+            Err(e) => {
+                self.no_decoder(video);
+                return Err(convert::decoder_open_error(&e));
+            }
+        };
         // `FrameService::start` panique si le fil ne peut pas être créé.
         let service = catch_unwind(AssertUnwindSafe(|| {
             FrameService::start(navigator, prefetch)
@@ -922,6 +931,28 @@ impl Worker {
             built: v,
             mode: None,
         })
+    }
+
+    /// Ouverture du décodeur de la piste `video` refusée : mode `Unavailable` publié (événement à
+    /// chaque changement), la barrière de navigation ne retient rien (aucune navigation à
+    /// protéger). Une demande suivante retente l'ouverture ; réussie, `publish` publie le mode du
+    /// nouveau service.
+    fn no_decoder(&mut self, video: u32) {
+        let mode = DecodeModeName::Unavailable;
+        let changed = {
+            let mut book = self.shared.lock();
+            let changed = book.mode != Some(mode);
+            book.mode = Some(mode);
+            changed
+        };
+        if changed {
+            self.env.gate.set_software(false);
+            self.env.hub.emit(Event::DecodeMode {
+                session: self.session,
+                video,
+                mode,
+            });
+        }
     }
 
     /// Service de génération `generation` mort (son fil a paniqué) : lâché s'il est encore le
