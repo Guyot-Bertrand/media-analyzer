@@ -26,7 +26,6 @@ pub enum NotReadyReason {
     NotPublished,
     NotCommitted,
     IndexIncomplete,
-    NoAnalysis,
     /// Tâche différée pas encore finie.
     JobRunning,
     /// Octets d'une AU pas chargés : `syntax_bytes` ne rend que ceux qu'une réponse de

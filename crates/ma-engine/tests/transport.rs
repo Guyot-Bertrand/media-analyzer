@@ -405,15 +405,30 @@ fn transport_answers_name_their_session() {
     assert_eq!(t.analyses(s).unwrap_err(), closed);
     assert_eq!(t.tr_dashboard(s, Vec::new()).unwrap_err(), closed);
     assert_eq!(t.bitrate_stats(s, 1_000).unwrap_err(), closed);
-    // Rien de lancé sur la nouvelle session : aucune analyse reflétée.
+    // Rien de lancé sur la nouvelle session : toute réponse est prête, sans analyse reflétée et
+    // vide (règle unique « pas d'analyse »).
     assert_eq!(dashboard(&t, u).analysis, None);
     assert_eq!(bitrate(&t, u).analysis, None);
-    assert_eq!(
-        t.bitrate_series(u, Vec::new(), 16),
-        Err(ApiError::NotReady {
-            reason: NotReadyReason::NoAnalysis
-        })
+    let series = value(&t, u, t.bitrate_series(u, Vec::new(), 16), |r| match r {
+        JobResult::BitrateSeries { value } => Some(value),
+        _ => None,
+    });
+    assert_eq!((series.analysis, series.points.len()), (None, 0));
+    let hist = value(
+        &t,
+        u,
+        t.tr_histogram(u, "1.4".into(), None, 16),
+        |r| match r {
+            JobResult::TrHistogram { value } => Some(value),
+            _ => None,
+        },
     );
+    assert_eq!((hist.analysis, hist.buckets.len()), (None, 0));
+    let pcr = value(&t, u, t.pcr_info(u, 256, 16), |r| match r {
+        JobResult::PcrInfo { value } => Some(value),
+        _ => None,
+    });
+    assert_eq!((pcr.analysis, pcr.rows.len()), (None, 0));
 }
 
 #[test]

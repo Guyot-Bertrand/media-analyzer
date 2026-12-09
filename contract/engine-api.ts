@@ -14,7 +14,7 @@ export type Severity = "error" | "warning" | "info";
 
 export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "access_denied" | "other";
 
-export type NotReadyReason = "opening" | "not_published" | "not_committed" | "index_incomplete" | "no_analysis" | "job_running" | "au_not_loaded";
+export type NotReadyReason = "opening" | "not_published" | "not_committed" | "index_incomplete" | "job_running" | "au_not_loaded";
 
 export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "codec" | "no_syntax";
 
@@ -730,7 +730,11 @@ export type TrDashboard = {
  */
 analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>, };
 
-export type TrHistogram = { analysis: AnalysisRef,
+export type TrHistogram = {
+/**
+ * `None` : aucune analyse TR lancée pour ce fichier (`buckets` vide).
+ */
+analysis: AnalysisRef | null,
 /**
  * Code normatif de la requête, « 1.4 ».
  */
@@ -754,7 +758,11 @@ dev_min_ns: number, dev_max_ns: number,
  */
 pcrs: number, };
 
-export type PcrInfoView = { analysis: AnalysisRef, pid: number, rows: Array<PcrInfoRowView>, };
+export type PcrInfoView = {
+/**
+ * `None` : aucune analyse TR lancée pour ce fichier (`rows` vide).
+ */
+analysis: AnalysisRef | null, pid: number, rows: Array<PcrInfoRowView>, };
 
 export type PidRateView = { pid: number, packets: number,
 /**
@@ -800,7 +808,11 @@ bps: Array<PidBpsView>,
  */
 total_bps: number, };
 
-export type BitrateSeries = { analysis: AnalysisRef, points: Array<SeriesPointView>, };
+export type BitrateSeries = {
+/**
+ * `None` : aucune analyse de débits lancée pour ce fichier (`points` vide).
+ */
+analysis: AnalysisRef | null, points: Array<SeriesPointView>, };
 
 export type ReportCountsView = { errors: number, warnings: number, infos: number, muted: number,
 /**

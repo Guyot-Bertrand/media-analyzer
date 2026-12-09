@@ -42,8 +42,8 @@ use ma_tr101290::{TrConfig, TransportAnalysis};
 
 use crate::api::{
     AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateView, Event, JobId, JobResult,
-    JobState, JobStep, NotReadyReason, PcrInfoView, RunRef, RunState, SessionState, TrDashboard,
-    TrHistogram, UnsupportedReason,
+    JobState, JobStep, PcrInfoView, RunRef, RunState, SessionState, TrDashboard, TrHistogram,
+    UnsupportedReason,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -249,9 +249,15 @@ pub(crate) fn dashboard(
     })
 }
 
-fn no_analysis() -> ApiError {
-    ApiError::NotReady {
-        reason: NotReadyReason::NoAnalysis,
+/// Analyse reflétée et sa ligne en base : `(None, None)` sans analyse du genre (règle « pas
+/// d'analyse »).
+fn reflected(
+    store: &Store,
+    snap: Option<Snapshot>,
+) -> Result<(Option<AnalysisRef>, Option<u32>), ApiError> {
+    match snap {
+        Some(snap) => snap.read(store).map(|(a, run)| (Some(a), run)),
+        None => Ok((None, None)),
     }
 }
 
@@ -269,8 +275,7 @@ pub(crate) fn histogram(
         .ok_or_else(|| convert::unsupported(UnsupportedReason::NoTransport))?
         .span();
     let store = media.store();
-    let snap = snap.ok_or_else(no_analysis)?;
-    let (analysis, run) = snap.read(store)?;
+    let (analysis, run) = reflected(store, snap)?;
     let buckets = match run {
         Some(run) => store
             .tr_histogram(run, indicator, pid, points)
@@ -294,8 +299,7 @@ pub(crate) fn pcr(
     pid: u16,
     points: u32,
 ) -> Result<PcrInfoView, ApiError> {
-    let snap = snap.ok_or_else(no_analysis)?;
-    let (analysis, run) = snap.read(store)?;
+    let (analysis, run) = reflected(store, snap)?;
     let rows = match run {
         Some(run) => store
             .pcr_info(run, pid, points)
@@ -355,8 +359,7 @@ pub(crate) fn bitrate_series(
     pids: &[u16],
     points: u32,
 ) -> Result<BitrateSeries, ApiError> {
-    let snap = snap.ok_or_else(no_analysis)?;
-    let (analysis, run) = snap.read(store)?;
+    let (analysis, run) = reflected(store, snap)?;
     let points = match run {
         Some(run) => store
             .bitrate_series(run, pids, points)
