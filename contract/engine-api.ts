@@ -16,7 +16,11 @@ export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "acc
 
 export type NotReadyReason = "opening" | "not_published" | "not_committed" | "index_incomplete" | "no_analysis" | "job_running" | "au_not_loaded";
 
-export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, index: number, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: string, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported" } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
+export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "codec" | "no_syntax";
+
+export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range";
+
+export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, pres_idx: number | null, decode_idx: number | null, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: string, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
 
 export type Reply<T> = { "type": "ready", session: SessionId, value: T, } | { "type": "deferred", session: SessionId, job: JobId, };
 

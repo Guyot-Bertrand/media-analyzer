@@ -841,7 +841,8 @@ fn requests_check_their_arguments() {
         failed(outcome_of(&t, far, &mut HashMap::new())),
         ApiError::UnknownFrame {
             video: FAKE_TRACK,
-            index: 10_000
+            pres_idx: Some(10_000),
+            decode_idx: None,
         }
     );
     // Session fermée : rien n'est rendu pour elle.

@@ -193,7 +193,11 @@ api-session-closed = Le fichier concerné a été fermé : la réponse ne vaut p
 api-not-ready = Donnée pas encore disponible : réessayer quand l'analyse en cours aura avancé.
 api-not-ready-au-not-loaded = Octets de l'image pas encore chargés : demander d'abord sa syntaxe.
 api-unknown-video = Piste vidéo { $video } inconnue.
-api-unknown-frame = Image { $index } inconnue dans la piste vidéo { $video }.
+api-unknown-frame = { $order ->
+    [pres] Image { $index } (ordre de présentation) inconnue dans la piste vidéo { $video }.
+    [decode] Image { $index } (ordre de décodage) inconnue dans la piste vidéo { $video }.
+   *[other] Image inconnue dans la piste vidéo { $video }.
+}
 api-unknown-job = Tâche inconnue ou déjà oubliée.
 api-invalid-request = Requête invalide : champ « { $field } » incorrect.
 api-cancelled = Tâche annulée.
@@ -203,16 +207,20 @@ api-io-discarded = Les données de travail du fichier ont été supprimées (fic
 api-io-not-found = Fichier introuvable.
 api-io-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
 api-io-other = Erreur de lecture du fichier.
-api-unsupported = Opération non prise en charge pour ce fichier.
+api-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.
+api-unsupported-unrecognized = Format non reconnu ou non pris en charge.
+api-unsupported-no-video = Aucun flux vidéo dans ce fichier.
+api-unsupported-no-transport = Analyse impossible : ce fichier n'est pas un flux de transport (flux élémentaire brut).
+api-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n'est la vidéo de référence d'aucun programme.
+api-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
+api-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
 api-internal = Erreur interne du moteur.
+api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
+api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
+api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
+api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
 
 # Décodage des images (ma-engine)
-decode-not-decodable = { $reason ->
-    [before_first_rap] Image non décodable : elle précède le premier point d'accès aléatoire.
-    [leading_of_first_rap] Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
-    [broken_link] Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
-   *[other] Image non décodable : numéro d'image hors du fichier.
-}
 decode-failed = Le décodeur n'a pas pu rendre l'image.
 decode-ambiguous = Image non identifiable : plusieurs images du flux portent le même horodatage.
 decode-fallback = Décodage matériel en échec : passage au décodage logiciel ({ $detail }).

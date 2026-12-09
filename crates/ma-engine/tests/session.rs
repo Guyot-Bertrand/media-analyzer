@@ -18,7 +18,7 @@ use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
     JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportFilter, ReportFrom,
-    RootInfo, SessionId, SessionState,
+    RootInfo, SessionId, SessionState, UnsupportedReason,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -471,10 +471,13 @@ fn failed_open_carries_a_typed_error() {
             break error;
         }
     };
-    assert_eq!(error, Some(ApiError::Unsupported));
-    assert!(catalogued(&ApiError::Unsupported));
+    let unrecognized = ApiError::Unsupported {
+        reason: UnsupportedReason::Unrecognized,
+    };
+    assert_eq!(error, Some(unrecognized.clone()));
+    assert!(catalogued(&unrecognized));
     // Gardée jusqu'à l'ouverture suivante.
-    assert_eq!(t.session().error, Some(ApiError::Unsupported));
+    assert_eq!(t.session().error, Some(unrecognized));
     assert_eq!(t.jobs(s).map(|a| a.value), Ok(Vec::new()));
 }
 
@@ -522,7 +525,12 @@ fn forced_wrong_format_fails_and_is_not_remembered() {
     let c = copy_as(t.files.path(), &corpus_file("es_h264"), "c.qqq");
     let s = t.open(&c, Some(FormatChoice::Ts));
     assert_eq!(wait_state(&t.rx, SessionState::Failed, WAIT), Some(s));
-    assert_eq!(t.session().error, Some(ApiError::Unsupported));
+    assert_eq!(
+        t.session().error,
+        Some(ApiError::Unsupported {
+            reason: UnsupportedReason::Unrecognized
+        })
+    );
     assert!(!t.settings().formats.extensions.contains_key("qqq"));
     assert!(!settings_on_disk(&t).contains("qqq"));
 }

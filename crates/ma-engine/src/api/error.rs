@@ -35,6 +35,41 @@ pub enum NotReadyReason {
     AuNotLoaded,
 }
 
+/// Raison d'un `ApiError::Unsupported` : ce que le fichier n'a pas pour l'opération demandée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum UnsupportedReason {
+    /// Ouverture : fichier vide.
+    EmptyFile,
+    /// Ouverture : format non reconnu.
+    Unrecognized,
+    /// Ouverture : aucune piste vidéo.
+    NoVideo,
+    /// Analyse de transport (TR 101 290, débits) demandée sur un fichier sans transport (ES
+    /// brut).
+    NoTransport,
+    /// Alignement d'une vidéo qui n'est la vidéo de référence d'aucun programme.
+    NotReferenceVideo,
+    /// Codec ou profil que le décodeur ne prend pas en charge.
+    Codec,
+    /// Arbres syntaxiques ou contrôle de syntaxe demandés sur un format qui n'en a pas.
+    NoSyntax,
+}
+
+/// Raison d'un `ApiError::NotDecodable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum NotDecodableReason {
+    /// L'image précède le premier point d'accès aléatoire.
+    BeforeFirstRap,
+    /// Image de tête du premier point d'accès : elle dépend d'images absentes.
+    LeadingOfFirstRap,
+    /// Elle dépend d'images remplacées par un raccordement (lien rompu).
+    BrokenLink,
+    /// Numéro d'image hors du fichier.
+    OutOfRange,
+}
+
 /// Erreur d'une méthode du moteur.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -49,9 +84,12 @@ pub enum ApiError {
     UnknownVideo {
         video: u32,
     },
+    /// Image inconnue dans la piste `video` : un seul des deux numéros est rempli, celui de la
+    /// requête (`pres_idx` pour une image à rendre, `decode_idx` pour la syntaxe d'une image).
     UnknownFrame {
         video: u32,
-        index: u32,
+        pres_idx: Option<u32>,
+        decode_idx: Option<u32>,
     },
     UnknownJob {
         job: JobId,
@@ -63,12 +101,18 @@ pub enum ApiError {
     Io {
         kind: IoKind,
     },
+    /// Image que le décodeur ne peut pas rendre, par construction du flux.
+    NotDecodable {
+        reason: NotDecodableReason,
+    },
+    /// Échec du décodeur (`decode-failed`) ou image non identifiable (`decode-ambiguous`).
     Decode {
         message: MsgRef,
     },
-    /// Opération non prise en charge pour ce fichier ; aussi l'alignement d'une vidéo qui n'est
-    /// la vidéo de référence d'aucun programme.
-    Unsupported,
+    /// Opération non prise en charge pour ce fichier.
+    Unsupported {
+        reason: UnsupportedReason,
+    },
     Workspace {
         message: MsgRef,
     },
@@ -78,8 +122,9 @@ pub enum ApiError {
 }
 
 impl ApiError {
-    /// Message à afficher : identifiant `api-…` de la variante, ou le message porté par
-    /// `Decode`, `Workspace` et `Internal`.
+    /// Message à afficher : identifiant `api-…` de la variante (une par raison pour
+    /// `NotDecodable` et `Unsupported`), ou le message porté par `Decode`, `Workspace` et
+    /// `Internal`.
     #[must_use]
     pub fn message(&self) -> MsgRef {
         match self {
@@ -93,13 +138,27 @@ impl ApiError {
                 messages::API_UNKNOWN_VIDEO,
                 vec![("video", ParamValue::UInt(u64::from(*video)))],
             ),
-            Self::UnknownFrame { video, index } => MsgRef::with(
-                messages::API_UNKNOWN_FRAME,
-                vec![
-                    ("video", ParamValue::UInt(u64::from(*video))),
-                    ("index", ParamValue::UInt(u64::from(*index))),
-                ],
-            ),
+            Self::UnknownFrame {
+                video,
+                pres_idx,
+                decode_idx,
+            } => {
+                // `order` : ordre du numéro rendu (`pres`, `decode`) ; `none` si aucun (jamais
+                // produit par le moteur).
+                let (order, index) = match (pres_idx, decode_idx) {
+                    (Some(p), _) => ("pres", *p),
+                    (None, Some(d)) => ("decode", *d),
+                    (None, None) => ("none", 0),
+                };
+                MsgRef::with(
+                    messages::API_UNKNOWN_FRAME,
+                    vec![
+                        ("video", ParamValue::UInt(u64::from(*video))),
+                        ("index", ParamValue::UInt(u64::from(index))),
+                        ("order", ParamValue::Text(order.to_owned())),
+                    ],
+                )
+            }
             Self::UnknownJob { .. } => MsgRef::plain(messages::API_UNKNOWN_JOB),
             Self::InvalidRequest { field } => MsgRef::with(
                 messages::API_INVALID_REQUEST,
@@ -114,7 +173,25 @@ impl ApiError {
                 IoKind::AccessDenied => messages::API_IO_ACCESS_DENIED,
                 IoKind::Other => messages::API_IO_OTHER,
             }),
-            Self::Unsupported => MsgRef::plain(messages::API_UNSUPPORTED),
+            Self::NotDecodable { reason } => MsgRef::plain(match reason {
+                NotDecodableReason::BeforeFirstRap => messages::API_NOT_DECODABLE_BEFORE_FIRST_RAP,
+                NotDecodableReason::LeadingOfFirstRap => {
+                    messages::API_NOT_DECODABLE_LEADING_OF_FIRST_RAP
+                }
+                NotDecodableReason::BrokenLink => messages::API_NOT_DECODABLE_BROKEN_LINK,
+                NotDecodableReason::OutOfRange => messages::API_NOT_DECODABLE_OUT_OF_RANGE,
+            }),
+            Self::Unsupported { reason } => MsgRef::plain(match reason {
+                UnsupportedReason::EmptyFile => messages::API_UNSUPPORTED_EMPTY_FILE,
+                UnsupportedReason::Unrecognized => messages::API_UNSUPPORTED_UNRECOGNIZED,
+                UnsupportedReason::NoVideo => messages::API_UNSUPPORTED_NO_VIDEO,
+                UnsupportedReason::NoTransport => messages::API_UNSUPPORTED_NO_TRANSPORT,
+                UnsupportedReason::NotReferenceVideo => {
+                    messages::API_UNSUPPORTED_NOT_REFERENCE_VIDEO
+                }
+                UnsupportedReason::Codec => messages::API_UNSUPPORTED_CODEC,
+                UnsupportedReason::NoSyntax => messages::API_UNSUPPORTED_NO_SYNTAX,
+            }),
             Self::Decode { message } | Self::Workspace { message } | Self::Internal { message } => {
                 message.clone()
             }

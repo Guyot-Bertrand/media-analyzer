@@ -18,7 +18,7 @@ use ma_engine::api::{
     AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateView, DecodeModeName, Event,
     FrameRequest, HwDecode, IndicatorStateName, JobId, JobInfo, JobKind, JobResult, JobState,
     JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCountsView,
-    ReportFilter, ReportFrom, RunState, SessionId, SessionState, TrDashboard,
+    ReportFilter, ReportFrom, RunState, SessionId, SessionState, TrDashboard, UnsupportedReason,
 };
 use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
@@ -836,11 +836,14 @@ fn mute_subset_is_stable_across_runs() {
 fn raw_es_has_no_transport() {
     let t = engine_with_hooks(TestHooks::default());
     let s = open_indexed(&t, "es_h264");
-    assert_eq!(t.tr_dashboard(s, Vec::new()), Err(ApiError::Unsupported));
-    assert_eq!(t.bitrate_stats(s, 1_000), Err(ApiError::Unsupported));
+    let no_transport = ApiError::Unsupported {
+        reason: UnsupportedReason::NoTransport,
+    };
+    assert_eq!(t.tr_dashboard(s, Vec::new()), Err(no_transport.clone()));
+    assert_eq!(t.bitrate_stats(s, 1_000), Err(no_transport.clone()));
     assert_eq!(
         t.start_analysis(s, vec![AnalysisKind::Tr]),
-        Err(ApiError::Unsupported)
+        Err(no_transport)
     );
     let a = statuses(&t, s);
     let available: Vec<(AnalysisKind, bool)> = a.iter().map(|a| (a.kind, a.available)).collect();
@@ -1227,7 +1230,7 @@ fn launch_decision_does_not_wait_for_frames_that_cannot_come() {
     assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new());
 
     // Sans piste vidéo : la règle (logiciel d'emblée) est gardée par `launch.rs`, mais un tel
-    // fichier n'ouvre pas de session (`OpenError::NoVideo` ⇒ `Unsupported`).
+    // fichier n'ouvre pas de session (`OpenError::NoVideo` ⇒ `Unsupported { NoVideo }`).
     let t = engine_with_hooks(TestHooks::default());
     t.open(&without_video(t.files.path()), None);
     let failed = loop {
@@ -1245,7 +1248,12 @@ fn launch_decision_does_not_wait_for_frames_that_cannot_come() {
             None => panic!("ouverture sans issue"),
         }
     };
-    assert_eq!(failed, Some(ApiError::Unsupported));
+    assert_eq!(
+        failed,
+        Some(ApiError::Unsupported {
+            reason: UnsupportedReason::NoVideo
+        })
+    );
 
     // `Always` : lancé sans attendre le mode.
     let t = engine_with_hooks(TestHooks::default());
