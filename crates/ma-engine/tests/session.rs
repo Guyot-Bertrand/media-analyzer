@@ -485,6 +485,18 @@ fn settings_on_disk(t: &TestEngine) -> String {
     std::fs::read_to_string(t.config.path().join("settings.toml")).unwrap_or_default()
 }
 
+/// Attend que le fichier de réglages contienne `needle` (écriture du fil `ma-settings`).
+fn wait_settings_on_disk(t: &TestEngine, needle: &str) -> bool {
+    let end = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < end {
+        if settings_on_disk(t).contains(needle) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
 #[test]
 #[ma_trace::covers("STRUCT.OPEN.05")]
 fn unknown_extension_asks_then_remembers() {
@@ -513,7 +525,26 @@ fn unknown_extension_asks_then_remembers() {
         "{states:?}"
     );
     assert!(
-        settings_on_disk(&t).contains("xyz = \"ts\""),
+        wait_settings_on_disk(&t, "xyz = \"ts\""),
+        "{}",
+        settings_on_disk(&t)
+    );
+}
+
+#[test]
+fn set_settings_returns_at_once_and_the_write_lands() {
+    let t = engine_with_ffmpeg();
+    let mut s = t.settings();
+    s.report.mute_after = 77;
+    let kept = t.set_settings(s).expect("réglages");
+    assert_eq!(kept.report.mute_after, 77);
+    assert_eq!(
+        t.settings().report.mute_after,
+        77,
+        "en mémoire dès le retour"
+    );
+    assert!(
+        wait_settings_on_disk(&t, "mute_after = 77"),
         "{}",
         settings_on_disk(&t)
     );
@@ -618,7 +649,8 @@ fn lifecycle_messages_reach_the_caller() {
         );
     }
 
-    // Écriture des réglages impossible : erreur typée, valeur gardée, message remonté.
+    // Écriture des réglages impossible : la valeur est gardée, la réponse n'a pas d'erreur
+    // d'E/S, l'échec arrive au journal par le fil `ma-settings`.
     std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
     if std::fs::write(config.path().join("probe"), b"").is_ok() {
         eprintln!("exécuté en root : échec d'écriture des réglages non vérifiable");
@@ -627,11 +659,19 @@ fn lifecycle_messages_reach_the_caller() {
     let mut s = engine.settings();
     s.report.mute_after = 7;
     let r = engine.set_settings(s);
-    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(matches!(r, Err(ApiError::Io { .. })), "{r:?}");
+    assert_eq!(r.map(|s| s.report.mute_after), Ok(7));
     assert_eq!(engine.settings().report.mute_after, 7);
+    let end = Instant::now() + WAIT;
+    let mut failed = false;
+    while !failed && Instant::now() < end {
+        failed = matches!(
+            rx.recv_timeout(Duration::from_millis(10)),
+            Some(Event::Lifecycle { message }) if message.message.id == "settings-write-failed"
+        );
+    }
+    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed, "settings-write-failed attendu");
     assert_eq!(has(&engine, "settings-write-failed"), 1);
-    assert!(lifecycle_events(&rx).contains(&"settings-write-failed".to_owned()));
 }
 
 /// Annule la tâche d'indexation de `path` (ouvert dans `t`) et vérifie la session ensuite.

@@ -91,6 +91,8 @@ pub const RETIRE_WAIT: Duration = Duration::from_millis(500);
 const INDEX_POLL: Duration = Duration::from_millis(50);
 /// Attente au plus de la fin du fil `ma-reaper` à l'arrêt du moteur.
 const REAPER_STOP: Duration = Duration::from_millis(500);
+/// Attente au plus de la dernière écriture des réglages à la fermeture du moteur.
+const SETTINGS_STOP: Duration = Duration::from_secs(2);
 
 /// Options de démarrage du moteur.
 pub struct EngineOptions {
@@ -201,7 +203,7 @@ impl Reaper {
 pub(crate) struct Core {
     pub(crate) sched: Scheduler,
     pub(crate) hub: Arc<EventHub>,
-    journal: Journal,
+    journal: Arc<Journal>,
     pub(crate) settings: SettingsStore,
     gate: Arc<NavGate>,
     workspace: Arc<Workspace>,
@@ -469,11 +471,9 @@ impl Core {
     fn remember(&self, ext: String, format: FormatChoice) {
         // Lue et écrite sous le verrou des écritures : un `set_settings` concurrent n'est pas
         // écrasé par une valeur lue avant lui.
-        let messages = match self.settings.update(|s| {
+        let (_, messages) = self.settings.update(|s| {
             s.formats.extensions.insert(ext, format);
-        }) {
-            Ok((_, m)) | Err((_, m)) => m,
-        };
+        });
         self.journal.push_all(messages);
     }
 
@@ -787,8 +787,10 @@ impl Engine {
         let thread_error = |_| StartError::Internal(internal());
         let sched = Scheduler::new(Arc::clone(&hub), Arc::clone(&gate)).map_err(thread_error)?;
         let reaper = Reaper::start().map_err(thread_error)?;
-        let journal = Journal::new(Arc::clone(&hub));
-        let (settings, settings_messages) = SettingsStore::load(&dir);
+        let journal = Arc::new(Journal::new(Arc::clone(&hub)));
+        let sink = Arc::clone(&journal);
+        let (settings, settings_messages) =
+            SettingsStore::load(&dir, Arc::new(move |m| sink.push_all(m))).map_err(thread_error)?;
         journal.push_all(lifecycle::startup(&workspace, report.as_ref()));
         journal.push_all(settings_messages);
         let core = Arc::new(Core {
@@ -953,36 +955,27 @@ impl Engine {
         self.core.settings.get()
     }
 
-    /// Valide, ramène aux bornes, écrit ; rend la valeur gardée. Les messages (`settings-clamped`,
-    /// `settings-write-failed`) passent par `lifecycle()` et `Event::Lifecycle`. Méthode globale
-    /// du moteur (sans session).
-    ///
-    /// Exception à la règle des 100 ms : l'écriture atomique du fichier (fichier temporaire,
-    /// `fsync`, `rename`, `fsync` du dossier) se fait sur le fil appelant, pour que l'appel rende
-    /// l'issue de l'écriture (`Io` en cas d'échec) ; sa durée est celle du disque (quelques
-    /// millisecondes sur un disque local). Le reste (service d'images, relance TR, index de
-    /// recherche) part en tâche de fond.
+    /// Valide, ramène aux bornes et applique en mémoire ; rend la valeur gardée. Les messages des
+    /// valeurs ramenées (`settings-clamped`) passent par `lifecycle()` et `Event::Lifecycle`
+    /// avant le retour. Méthode globale du moteur (sans session), sous 100 ms comme les autres :
+    /// l'écriture atomique du fichier (fichier temporaire, `fsync`, `rename`) se fait sur le fil
+    /// `ma-settings`, la dernière valeur demandée gagnant ; son échec arrive plus tard au journal
+    /// (`settings-write-failed`), la valeur restant appliquée. Le reste (service d'images,
+    /// relance TR, index de recherche) part en tâche de fond.
     ///
     /// # Errors
-    /// `Io` si le fichier ne peut pas être écrit : la valeur reste appliquée en mémoire.
+    /// Aucune aujourd'hui (les valeurs hors bornes sont ramenées, pas refusées) ; le `Result`
+    /// réserve au contrat les refus de validation (`InvalidRequest`).
     ///
     /// Décodage matériel et `jump_gops` s'appliquent aussitôt (D15) : le service d'images de la
     /// session est reconstruit. Un changement de `[tr101290]` relance l'analyse TR de la session
     /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`). Un changement
     /// de langue reconstruit l'index de recherche du rapport en tâche de fond (`SearchRebuild`).
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
-        let r = match self.core.settings.set(s) {
-            Ok((s, messages)) => {
-                self.core.journal.push_all(messages);
-                Ok(s)
-            }
-            Err((e, messages)) => {
-                self.core.journal.push_all(messages);
-                Err(e)
-            }
-        };
-        // Gardée en mémoire même si l'écriture a échoué ; `ma-frames` compare aux réglages de son
-        // service et ne le reconstruit que s'ils diffèrent.
+        let (kept, messages) = self.core.settings.set(s);
+        self.core.journal.push_all(messages);
+        // `ma-frames` compare aux réglages de son service et ne le reconstruit que s'ils
+        // diffèrent.
         // Toujours : la comparaison se fait sous le verrou de la session (`launch.rs`).
         let current = self.lock().session.clone();
         if let Some(session) = &current {
@@ -993,7 +986,7 @@ impl Engine {
         if let Some(f) = frames {
             f.video_changed();
         }
-        r
+        Ok(kept)
     }
 
     /// Arbre de structure du fichier et état agrégé de chaque nœud (STRUCT.TREE.07, voir
@@ -2181,13 +2174,15 @@ impl Engine {
 
 impl Drop for Engine {
     /// Ferme la session courante, arrête l'ordonnanceur (au plus `SHUTDOWN_TIMEOUT`) puis le fil
-    /// `ma-reaper` (au plus `REAPER_STOP`) ; un fil qui ne s'arrête pas à temps reste détaché.
+    /// `ma-reaper` (au plus `REAPER_STOP`), et enfin le fil `ma-settings` après sa dernière
+    /// écriture (au plus `SETTINGS_STOP`) ; un fil qui ne s'arrête pas à temps reste détaché.
     fn drop(&mut self) {
         let cur = self.lock();
         self.close_current(&cur);
         drop(cur);
         let _ = self.core.sched.shutdown(SHUTDOWN_TIMEOUT);
         self.core.reaper.stop(REAPER_STOP);
+        self.core.settings.stop(SETTINGS_STOP);
     }
 }
 
