@@ -16,7 +16,8 @@ use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
-    JobResult, JobState, NavMode, NotReadyReason, Reply, RootInfo, SessionId, SessionState,
+    JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportFilter, ReportFrom,
+    RootInfo, SessionId, SessionState,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -267,6 +268,18 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
                 Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
             })
         }),
+        ("report_page", |e, s| {
+            e.report_page(s, ReportFilter::default(), ReportFrom::Start, MAX_PAGE)
+                .map(|r| match r {
+                    Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+                })
+        }),
+        ("report_counts", |e, s| {
+            e.report_counts(s, ReportFilter::default())
+                .map(|r| match r {
+                    Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+                })
+        }),
     ]
 }
 
@@ -280,6 +293,8 @@ const STRICT: &[&str] = &[
     "analyses",
     "tr_dashboard",
     "bitrate_stats",
+    "report_page",
+    "report_counts",
 ];
 
 /// Piste montrée de la session courante (peut-être déjà celle du fichier suivant : la requête

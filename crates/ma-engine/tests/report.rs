@@ -1,0 +1,561 @@
+//! API du rapport (RPT.TABLE.01) : six colonnes, pages par rang ou par curseur, filtres dont
+//! « sans PID », compteurs et groupes des analyses courantes, image d'un message (RPT.NAV.01,
+//! côté moteur), messages d'une image, recherche dans la langue des réglages.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::{TestEngine, WAIT, engine_with_ffmpeg, wait_index, wait_job, wait_state};
+use ma_engine::Engine;
+use ma_engine::api::{
+    AnalysisKind, ApiError, FamilyName, FrameRef, JobKind, JobResult, JobState, Language, MAX_PAGE,
+    NotReadyReason, PidFilter, Reply, ReportCountsView, ReportFilter, ReportFrom, ReportGroup,
+    ReportPage, ReportRow, SessionId, SessionState,
+};
+use ma_store::ReadLane;
+use ma_testkit::{corpus_file, manifest};
+
+fn open_indexed(t: &TestEngine, name: &str) -> SessionId {
+    let s = t.open(&corpus_file(name), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(t, &t.rx);
+    s
+}
+
+/// Lance les analyses `kinds` et attend leur fin (`Done`).
+fn analyse(t: &TestEngine, s: SessionId, kinds: &[AnalysisKind]) {
+    let jobs = t
+        .start_analysis(s, kinds.to_vec())
+        .expect("lancement")
+        .value;
+    for job in jobs {
+        let end = wait_job(&t.rx, job, WAIT * 2);
+        assert_eq!(end.state, JobState::Done, "{end:?}");
+    }
+}
+
+/// Valeur d'une réponse, en prenant le résultat d'une réponse différée.
+fn value<T>(
+    t: &Engine,
+    s: SessionId,
+    r: Result<Reply<T>, ApiError>,
+    unwrap: fn(JobResult) -> Option<T>,
+) -> T {
+    match r.expect("requête") {
+        Reply::Ready { session, value } => {
+            assert_eq!(session, s);
+            value
+        }
+        Reply::Deferred { session, job } => {
+            assert_eq!(session, s);
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match t.job_result(s, job) {
+                    Err(ApiError::NotReady {
+                        reason: NotReadyReason::JobRunning,
+                    }) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(a) => {
+                        assert_eq!(a.session, s);
+                        return unwrap(a.value).expect("résultat d'une autre requête");
+                    }
+                    Err(e) => panic!("résultat différé : {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+fn page(t: &Engine, s: SessionId, f: &ReportFilter, from: ReportFrom, limit: u32) -> ReportPage {
+    value(
+        t,
+        s,
+        t.report_page(s, f.clone(), from, limit),
+        |r| match r {
+            JobResult::ReportPage { value } => Some(value),
+            _ => None,
+        },
+    )
+}
+
+fn counts(t: &Engine, s: SessionId, f: &ReportFilter) -> ReportCountsView {
+    value(t, s, t.report_counts(s, f.clone()), |r| match r {
+        JobResult::ReportCounts { value } => Some(value),
+        _ => None,
+    })
+}
+
+fn groups(t: &Engine, s: SessionId, f: &ReportFilter) -> Vec<ReportGroup> {
+    value(t, s, t.report_groups(s, f.clone()), |r| match r {
+        JobResult::ReportGroups { value } => Some(value),
+        _ => None,
+    })
+}
+
+fn target(t: &Engine, s: SessionId, seq: u64) -> Option<FrameRef> {
+    value(t, s, t.report_target(s, seq), |r| match r {
+        JobResult::ReportTarget { value } => Some(value),
+        _ => None,
+    })
+}
+
+/// Toutes les lignes sous `f`, page après page par curseur.
+fn all_rows(t: &Engine, s: SessionId, f: &ReportFilter) -> Vec<ReportRow> {
+    let mut out: Vec<ReportRow> = Vec::new();
+    let mut from = ReportFrom::Start;
+    loop {
+        let p = page(t, s, f, from, 50);
+        let Some(last) = p.rows.last().map(|r| r.seq) else {
+            return out;
+        };
+        out.extend(p.rows);
+        from = ReportFrom::After { seq: last };
+    }
+}
+
+/// Identifiants des deux catalogues.
+fn catalog_ids() -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for lang in ["fr", "en"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../locales")
+            .join(lang)
+            .join("engine.ftl");
+        let text = std::fs::read_to_string(path).expect("catalogue");
+        ids.extend(text.lines().filter_map(|l| {
+            let (id, _) = l.split_once(" =")?;
+            (id.starts_with(|c: char| c.is_ascii_lowercase())
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+            .then(|| id.to_owned())
+        }));
+    }
+    ids
+}
+
+/// Ouvre `name`, en fait toutes les analyses, et vérifie les six colonnes de chaque message ;
+/// rend leur nombre.
+fn check_six_columns(name: &str) -> usize {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, name);
+    analyse(
+        &t,
+        s,
+        &[
+            AnalysisKind::Tr,
+            AnalysisKind::Bitrate,
+            AnalysisKind::Syntax,
+        ],
+    );
+    let store = std::sync::Arc::clone(t.test_media(s).expect("média").store());
+    let catalog = catalog_ids();
+    let p = page(&t, s, &ReportFilter::default(), ReportFrom::Start, MAX_PAGE);
+    assert_eq!(p.total, u64::try_from(p.rows.len()).unwrap(), "{name}");
+    assert_eq!(p.first_row, Some(0));
+    assert!(p.runs.contains(&0) && p.runs.len() == 4, "{:?}", p.runs);
+    for row in &p.rows {
+        assert!(!row.sub_family.is_empty(), "{row:?}");
+        assert!(catalog.contains(&row.description.id), "{row:?}");
+        let stored = store.message(row.seq).expect("lecture").expect("message");
+        assert_eq!(row.position, stored.offset);
+        if row.frame.is_none() && row.position.is_none() {
+            assert!(
+                stored.offset.is_none() && stored.decode_idx.is_none(),
+                "{row:?}"
+            );
+        }
+        if stored.decode_idx.is_some() {
+            assert_eq!(
+                row.frame.map(|f| f.decode_idx),
+                stored.decode_idx,
+                "{row:?}"
+            );
+        }
+    }
+    p.rows.len()
+}
+
+#[test]
+#[ma_trace::covers("RPT.TABLE.01")]
+fn every_message_of_the_reference_ts_has_its_six_columns() {
+    // Nombre relevé pour la Tâche 22 (D11 : RPT.TABLE.01 cite « 12 messages »).
+    eprintln!("ts_ref : {} messages", check_six_columns("ts_ref"));
+    // `ts_ref` peut n'en avoir aucun : la vérification porte aussi sur un fichier qui en a.
+    let n = check_six_columns("tr_cc");
+    assert!(n > 0, "tr_cc sans message");
+}
+
+#[test]
+fn row_access_matches_sequential_paging() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "tr_cc");
+    analyse(&t, s, &[AnalysisKind::Tr, AnalysisKind::Bitrate]);
+    let filter = ReportFilter::default();
+    let all = all_rows(&t, s, &filter);
+    let total = page(&t, s, &filter, ReportFrom::Start, 0).total;
+    assert_eq!(total, u64::try_from(all.len()).unwrap());
+    assert!(all.len() >= 6, "{}", all.len());
+    // 20 rangs répartis sur toutes les lignes.
+    for i in 0..20u64 {
+        let row = i * (total - 1) / 19;
+        let at = page(&t, s, &filter, ReportFrom::Row { row }, 3);
+        assert_eq!(at.first_row, Some(row));
+        let k = usize::try_from(row).unwrap();
+        assert_eq!(at.rows[0], all[k], "rang {row}");
+        assert_eq!(at.rows.len(), 3.min(all.len() - k));
+    }
+    // Au-delà de la dernière ligne : page vide.
+    let beyond = page(&t, s, &filter, ReportFrom::Row { row: total }, 3);
+    assert!(beyond.rows.is_empty(), "{beyond:?}");
+    // Curseurs de fin.
+    let last = page(&t, s, &filter, ReportFrom::End, 2);
+    assert_eq!(last.rows, all[all.len() - 2..].to_vec());
+    let before = page(&t, s, &filter, ReportFrom::Before { seq: all[5].seq }, 2);
+    assert_eq!(before.rows, all[3..5].to_vec());
+    assert_eq!(before.first_row, None);
+}
+
+#[test]
+fn filter_without_pid_and_by_pid() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "tr_sync");
+    analyse(&t, s, &[AnalysisKind::Tr]);
+    let all = all_rows(&t, s, &ReportFilter::default());
+    let none = ReportFilter {
+        pids: vec![PidFilter::None],
+        ..ReportFilter::default()
+    };
+    let without = all_rows(&t, s, &none);
+    assert!(!without.is_empty(), "aucun message sans PID");
+    assert!(without.iter().all(|r| r.pid.is_none()), "{without:?}");
+    assert_eq!(
+        without.len(),
+        all.iter().filter(|r| r.pid.is_none()).count()
+    );
+    let pid = all.iter().find_map(|r| r.pid).expect("message d'un PID");
+    let by_pid = ReportFilter {
+        pids: vec![PidFilter::Pid { pid }],
+        ..ReportFilter::default()
+    };
+    let on_pid = all_rows(&t, s, &by_pid);
+    assert_eq!(
+        on_pid.len(),
+        all.iter().filter(|r| r.pid == Some(pid)).count()
+    );
+    let both = ReportFilter {
+        pids: vec![PidFilter::None, PidFilter::Pid { pid }],
+        ..ReportFilter::default()
+    };
+    assert_eq!(
+        page(&t, s, &both, ReportFrom::Start, 0).total,
+        u64::try_from(without.len() + on_pid.len()).unwrap()
+    );
+}
+
+#[test]
+fn counts_and_groups_follow_the_current_analyses() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "tr_cc");
+    let cc = continuity();
+    let expected = u64::try_from(
+        manifest("tr_cc")
+            .expect()
+            .iter()
+            .filter(|e| e.ind == "1.4")
+            .count(),
+    )
+    .unwrap();
+    assert!(expected > 0);
+    analyse(&t, s, &[AnalysisKind::Tr]);
+    let first = counts(&t, s, &ReportFilter::default());
+    let on_cc = counts(&t, s, &cc);
+    assert_eq!(
+        on_cc.errors + on_cc.warnings + on_cc.infos + on_cc.muted,
+        expected,
+        "{on_cc:?}"
+    );
+    // Relance : les compteurs et les groupes ne comptent que la nouvelle analyse.
+    analyse(&t, s, &[AnalysisKind::Tr]);
+    assert_eq!(counts(&t, s, &ReportFilter::default()), first);
+    let on_cc = counts(&t, s, &cc);
+    assert_eq!(
+        on_cc.errors + on_cc.warnings + on_cc.infos + on_cc.muted,
+        expected,
+        "{on_cc:?}"
+    );
+    let cc_groups = groups(&t, s, &cc);
+    assert!(!cc_groups.is_empty(), "aucun groupe");
+    assert!(
+        cc_groups
+            .iter()
+            .all(|g| g.family == FamilyName::Tr101290 && g.first_seq.is_some()),
+        "{cc_groups:?}"
+    );
+    assert_eq!(
+        cc_groups.iter().map(|g| g.total).sum::<u64>(),
+        expected,
+        "{cc_groups:?}"
+    );
+    // Les lignes viennent toutes de l'analyse courante (ou de l'indexation).
+    let rows = page(&t, s, &ReportFilter::default(), ReportFrom::Start, MAX_PAGE);
+    assert!(
+        rows.rows.iter().all(|r| rows.runs.contains(&r.run)),
+        "{:?}",
+        rows.runs
+    );
+}
+
+/// Messages des occurrences de l'indicateur 1.4 (sous-famille : la priorité, « p1 »).
+fn continuity() -> ReportFilter {
+    ReportFilter {
+        families: vec![FamilyName::Tr101290],
+        sub_families: vec!["p1".to_owned()],
+        ids: vec!["tr-cc-error".to_owned(), "tr-cc-duplicate".to_owned()],
+        ..ReportFilter::default()
+    }
+}
+
+fn set_language(t: &Engine, language: Language) {
+    let mut st = t.settings();
+    st.ui.language = language;
+    t.set_settings(st).expect("réglages");
+}
+
+fn search(t: &Engine, s: SessionId, text: &str) -> Vec<ReportRow> {
+    all_rows(
+        t,
+        s,
+        &ReportFilter {
+            text: Some(text.to_owned()),
+            ..ReportFilter::default()
+        },
+    )
+}
+
+#[test]
+fn search_follows_the_language() {
+    let t = engine_with_ffmpeg();
+    set_language(&t, Language::Fr);
+    let s = open_indexed(&t, "tr_cc");
+    let fr = search(&t, s, "continuité");
+    assert!(!fr.is_empty(), "rien trouvé en français");
+    assert!(fr.iter().all(|r| r.description.id == "ts-cc-gap"), "{fr:?}");
+    let none = search(&t, s, "continuity");
+    assert!(none.is_empty(), "{none:?}");
+    set_language(&t, Language::En);
+    let rebuild = t
+        .jobs(s)
+        .expect("tâches")
+        .value
+        .into_iter()
+        .find(|j| j.kind == JobKind::SearchRebuild)
+        .expect("reconstruction de la recherche lancée");
+    let deadline = Instant::now() + WAIT;
+    while t
+        .jobs(s)
+        .expect("tâches")
+        .value
+        .iter()
+        .any(|j| j.id == rebuild.id && j.state != JobState::Done)
+    {
+        assert!(Instant::now() < deadline, "reconstruction non finie");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let en = search(&t, s, "continuity");
+    assert_eq!(
+        en.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        fr.iter().map(|r| r.seq).collect::<Vec<_>>()
+    );
+    let none = search(&t, s, "continuité");
+    assert!(none.is_empty(), "{none:?}");
+    // Même langue : rien n'est relancé.
+    set_language(&t, Language::En);
+    let rebuilds = t
+        .jobs(s)
+        .expect("tâches")
+        .value
+        .iter()
+        .filter(|j| j.kind == JobKind::SearchRebuild)
+        .count();
+    assert_eq!(rebuilds, 1);
+}
+
+#[test]
+fn report_target_of_the_first_continuity_error() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "tr_cc");
+    analyse(&t, s, &[AnalysisKind::Tr]);
+    let first = manifest("tr_cc")
+        .expect()
+        .iter()
+        .filter(|e| e.ind == "1.4")
+        .map(|e| e.packet)
+        .min()
+        .expect("1.4 au manifeste");
+    let cc = continuity();
+    let row = page(&t, s, &cc, ReportFrom::Start, 1)
+        .rows
+        .into_iter()
+        .next()
+        .expect("1re erreur 1.4");
+    assert_eq!(row.packet, Some(first));
+    // Image attendue : la dernière image de la vidéo de référence qui commence au plus au
+    // paquet de l'erreur.
+    let media = t.test_media(s).expect("média");
+    let video = media.videos()[0].id;
+    let published = media.source(video).expect("source").len();
+    let offset = first * 188;
+    let expected = (0..published)
+        .take_while(|&k| {
+            media
+                .frame_info(video, k)
+                .expect("détail")
+                .expect("image")
+                .offset
+                <= offset
+        })
+        .last()
+        .expect("image avant l'erreur");
+    let got = target(&t, s, row.seq).expect("image du message");
+    assert_eq!((got.video, got.decode_idx), (video, expected));
+    assert_eq!(row.frame, Some(got));
+    assert!(got.pres_idx.is_some());
+    // Message inconnu : aucune image.
+    assert_eq!(target(&t, s, u64::MAX >> 12), None);
+}
+
+#[test]
+fn report_of_frame_lists_its_messages() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "syn_ts_sps_reserved");
+    analyse(&t, s, &[AnalysisKind::Syntax]);
+    let video = t.session().file.and_then(|f| f.video).expect("piste");
+    let rows = value(
+        &t,
+        s,
+        t.report_of_frame(s, video, 0, MAX_PAGE),
+        |r| match r {
+            JobResult::ReportRows { value } => Some(value),
+            _ => None,
+        },
+    );
+    let row = rows
+        .iter()
+        .find(|r| r.description.id == "syn-h264-sps-reserved-zero")
+        .unwrap_or_else(|| panic!("{rows:?}"));
+    assert_eq!(row.family, FamilyName::Syntax);
+    assert_eq!(row.frame.map(|f| (f.video, f.decode_idx)), Some((video, 0)));
+    assert_eq!(
+        t.report_of_frame(s, video + 1, 0, 10),
+        Err(ApiError::UnknownVideo { video: video + 1 })
+    );
+}
+
+#[test]
+fn page_limit_is_enforced() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "ts_ref");
+    let invalid = ApiError::InvalidRequest {
+        field: "limit".to_owned(),
+    };
+    assert_eq!(
+        t.report_page(s, ReportFilter::default(), ReportFrom::Start, MAX_PAGE + 1),
+        Err(invalid.clone())
+    );
+    assert_eq!(t.report_of_frame(s, 0, 0, MAX_PAGE + 1), Err(invalid));
+    assert!(
+        t.report_page(s, ReportFilter::default(), ReportFrom::Start, MAX_PAGE)
+            .is_ok()
+    );
+}
+
+/// Chaînes du JSON, avec la clé qui les porte.
+fn strings(v: &serde_json::Value, key: &str, out: &mut Vec<(String, String)>) {
+    match v {
+        serde_json::Value::String(s) => out.push((key.to_owned(), s.clone())),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, key, out)),
+        serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| strings(x, k, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn rows_have_no_text() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "tr_cc");
+    analyse(&t, s, &[AnalysisKind::Tr]);
+    let p = page(&t, s, &ReportFilter::default(), ReportFrom::Start, MAX_PAGE);
+    assert!(!p.rows.is_empty(), "rapport vide");
+    let mut found = Vec::new();
+    strings(&serde_json::to_value(&p).expect("JSON"), "", &mut found);
+    strings(
+        &serde_json::to_value(groups(&t, s, &ReportFilter::default())).expect("JSON"),
+        "",
+        &mut found,
+    );
+    for (key, text) in found {
+        // Seules les valeurs `Text` des paramètres (noms normatifs, chemins) peuvent en porter.
+        assert!(
+            !text.contains(' ') || key == "value",
+            "texte dans la réponse : {key} = {text:?}"
+        );
+    }
+}
+
+#[test]
+fn report_replies_name_their_session() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "ts_ref");
+    assert!(matches!(
+        t.report_page(s, ReportFilter::default(), ReportFrom::Start, 10),
+        Ok(Reply::Ready { session, .. }) if session == s
+    ));
+    // La voie « requêtes » occupée : la requête dépasse son budget. Poignée de main :
+    // `lane_reads` n'avance qu'une fois le verrou de la voie pris.
+    let store = std::sync::Arc::clone(t.test_media(s).expect("média").store());
+    let reads = store.lane_reads(ReadLane::Query);
+    let holder = std::sync::Arc::clone(&store);
+    let busy = std::thread::spawn(move || holder.sleep_on(ReadLane::Query, 400));
+    let deadline = Instant::now() + WAIT;
+    while store.lane_reads(ReadLane::Query) == reads {
+        assert!(Instant::now() < deadline, "voie jamais prise");
+        std::thread::yield_now();
+    }
+    let reply = t
+        .report_page(s, ReportFilter::default(), ReportFrom::Start, 10)
+        .expect("page");
+    let Reply::Deferred { session, job } = reply else {
+        panic!("réponse non différée : {reply:?}");
+    };
+    assert_eq!(session, s);
+    busy.join().expect("fil").expect("attente sur la voie");
+    let deadline = Instant::now() + WAIT;
+    let answer = loop {
+        match t.job_result(s, job) {
+            Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => break other.expect("résultat différé"),
+        }
+    };
+    assert_eq!(answer.session, s);
+    assert!(matches!(answer.value, JobResult::ReportPage { .. }));
+    // Session fermée : `SessionClosed`, pour chaque requête du rapport.
+    t.close(s).expect("fermeture");
+    let closed = ApiError::SessionClosed { session: s };
+    assert_eq!(
+        t.report_counts(s, ReportFilter::default()),
+        Err(closed.clone())
+    );
+    assert_eq!(
+        t.report_groups(s, ReportFilter::default()),
+        Err(closed.clone())
+    );
+    assert_eq!(t.report_target(s, 0), Err(closed.clone()));
+    assert_eq!(t.report_of_frame(s, 0, 0, 1), Err(closed));
+}

@@ -14,6 +14,7 @@ mod ids;
 mod image;
 mod job;
 mod message;
+mod report;
 mod session;
 pub(crate) mod settings;
 mod structure;
@@ -34,6 +35,10 @@ pub use image::{
 };
 pub use job::{AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Priority, RunRef};
 pub use message::{MsgRef, ParamValue, Severity};
+pub use report::{
+    CauseRef, FamilyName, FrameRef, Locale, MAX_PAGE, PidFilter, ReportFilter, ReportFrom,
+    ReportGroup, ReportPage, ReportRow,
+};
 pub use session::{
     Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, SessionInfo, SessionState, VideoInfo,
 };

@@ -23,8 +23,8 @@ use ma_decode::{
 };
 use ma_engine::api::{
     ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameOutcome, FramePixels,
-    FrameRequest, FrameTicket, HwDecode, IoKind, PixelLayoutName, Reply, SessionId, SessionState,
-    ViewRect,
+    FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply, ReportFilter,
+    ReportFrom, SessionId, SessionState, ViewRect,
 };
 use ma_engine::{QUERY_BUDGET, THUMB_KEEP};
 use ma_open::FsResolver;
@@ -565,6 +565,12 @@ fn file_truncated_while_open_gives_a_typed_error_and_the_session_survives() {
     let info = t.session();
     assert_eq!((info.session, info.state), (Some(s), SessionState::Ready));
     match t.structure(s).expect("structure") {
+        Reply::Ready { session, .. } | Reply::Deferred { session, .. } => assert_eq!(session, s),
+    }
+    match t
+        .report_page(s, ReportFilter::default(), ReportFrom::Start, MAX_PAGE)
+        .expect("rapport")
+    {
         Reply::Ready { session, .. } | Reply::Deferred { session, .. } => assert_eq!(session, s),
     }
     // Contenu remplacé par un autre de même taille (même fichier ouvert, date changée).

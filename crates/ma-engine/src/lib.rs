@@ -21,12 +21,16 @@
 //! - `launch`, `transport` : lancement des analyses (option C : automatique en décodage
 //!   matériel, à la demande en logiciel), tâches qui les suivent, TR 101 290 et débits de
 //!   l'analyse reflétée, résultats partiels ;
+//! - `report` : pages du rapport (par rang ou par curseur), compteurs et groupes des analyses
+//!   courantes, image d'un message, recherche dans la langue des réglages ;
+//! - `fluent` : rendu Fluent côté moteur (recherche, exports) ;
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
 pub mod api;
 mod convert;
 mod engine;
 pub mod events;
+mod fluent;
 mod frames;
 mod gate;
 mod hooks;
@@ -35,6 +39,7 @@ mod launch;
 pub mod lifecycle;
 pub mod messages;
 mod query;
+mod report;
 mod sched;
 mod session;
 pub mod settings;

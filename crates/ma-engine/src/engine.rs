@@ -49,14 +49,16 @@ use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
     AlignmentView, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries, BitrateView,
-    DecodeModeName, Event, FormatChoice, FrameDataView, FrameDescriptor, FramePixels, FrameRequest,
-    FrameTicket, FrameWindow, JobId, JobInfo, JobKind, JobResult, JobStep, MsgRef, NavMode,
-    NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply, ReportCountsView,
-    SeqStatsView, SessionId, SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame,
-    TrDashboard, TrHistogram,
+    DecodeModeName, Event, FormatChoice, FrameDataView, FrameDescriptor, FramePixels, FrameRef,
+    FrameRequest, FrameTicket, FrameWindow, JobId, JobInfo, JobKind, JobResult, JobStep, Locale,
+    MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply,
+    ReportCountsView, ReportFilter, ReportFrom, ReportGroup, ReportPage, ReportRow, SeqStatsView,
+    SessionId, SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame, TrDashboard,
+    TrHistogram,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
+use crate::fluent::Renderer;
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
 use crate::hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks, TrackHook};
@@ -64,6 +66,7 @@ use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
 use crate::messages;
 use crate::query::QUERY_BUDGET;
+use crate::report;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
 use crate::session::{self, Session};
 use crate::settings::{SettingsStore, config_dir_from};
@@ -268,12 +271,13 @@ impl Core {
         }
     }
 
-    /// Options de la base d'une session : sourdine des réglages (0 : aucune), puis le crochet.
-    fn store_options(&self) -> StoreOptions {
+    /// Options de la base d'une session : sourdine des réglages (0 : aucune), rendu de la
+    /// recherche dans la langue `locale`, puis le crochet.
+    fn store_options(&self, locale: Locale) -> StoreOptions {
         let mute = self.settings.get().report.mute_after;
         let mut o = StoreOptions {
             mute_after: (mute != 0).then_some(mute),
-            renderer: None,
+            renderer: Some(Arc::new(Renderer::new(locale))),
             ..StoreOptions::default()
         };
         if let Some(hook) = &self.store_options {
@@ -289,11 +293,15 @@ impl Core {
         match plan {
             Plan::Ask => self.ask(session, &registry),
             Plan::Open { forced, remember } => {
+                // Langue notée avant la création de la base : un changement de langue pendant
+                // l'ouverture est rattrapé une fois le fichier ouvert (`sync_search`).
+                let locale = self.settings.get().ui.language.locale();
+                session.lock().locale = Some(locale);
                 let opener = Opener::new(
                     registry,
                     Arc::clone(&self.workspace),
                     Arc::clone(&self.resolver),
-                    self.store_options(),
+                    self.store_options(locale),
                 );
                 let task = opener.start_as(
                     Location::File(session.path.clone()),
@@ -399,8 +407,42 @@ impl Core {
             replaces: None,
             waits_for_index: false,
         };
+        // Langue changée pendant l'ouverture : l'index de recherche est reconstruit.
+        self.sync_search(session, &mut d, &media);
         let work = index_work(Arc::downgrade(self), Arc::clone(session), media);
         d.index_job = Some(self.sched.submit(spec, work));
+    }
+
+    /// Langue des réglages peut-être changée : l'index de recherche de la session ouverte est
+    /// reconstruit s'il n'est pas (ou ne va pas être) dans cette langue.
+    pub(crate) fn language_changed(&self, session: &Session) {
+        let Some(media) = session.media() else {
+            return;
+        };
+        let mut d = session.lock();
+        self.sync_search(session, &mut d, &media);
+    }
+
+    /// Lance la tâche de fond `SearchRebuild` si la langue de l'index de `session` (`d.locale`)
+    /// n'est pas celle des réglages ; une reconstruction encore en cours est remplacée.
+    fn sync_search(&self, session: &Session, d: &mut session::Data, media: &Arc<dyn MediaFile>) {
+        let locale = self.settings.get().ui.language.locale();
+        if d.state == SessionState::Closed || d.locale == Some(locale) {
+            return;
+        }
+        d.locale = Some(locale);
+        let spec = JobSpec {
+            session: session.id,
+            kind: JobKind::SearchRebuild,
+            priority: Priority::Background,
+            file_pass: false,
+            replaces: Some("search_rebuild".to_owned()),
+            waits_for_index: false,
+        };
+        self.sched.submit(
+            spec,
+            report::rebuild_search(Arc::clone(media.store()), locale),
+        );
     }
 
     /// Mémorise `ext → format` ; les messages de l'écriture vont au journal.
@@ -831,7 +873,8 @@ impl Engine {
     ///
     /// Décodage matériel et `jump_gops` s'appliquent aussitôt (D15) : le service d'images de la
     /// session est reconstruit. Un changement de `[tr101290]` relance l'analyse TR de la session
-    /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`).
+    /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`). Un changement
+    /// de langue reconstruit l'index de recherche du rapport en tâche de fond (`SearchRebuild`).
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
         let r = match self.core.settings.set(s) {
             Ok((s, messages)) => {
@@ -849,6 +892,7 @@ impl Engine {
         let current = self.lock().session.clone();
         if let Some(session) = &current {
             self.core.tr_settings_changed(session);
+            self.core.language_changed(session);
         }
         let frames = current.and_then(|s| s.lock().frames.clone());
         if let Some(f) = frames {
@@ -886,7 +930,12 @@ impl Engine {
                 | JobResult::TrHistogram { .. }
                 | JobResult::PcrInfo { .. }
                 | JobResult::BitrateStats { .. }
-                | JobResult::BitrateSeries { .. } => None,
+                | JobResult::BitrateSeries { .. }
+                | JobResult::ReportPage { .. }
+                | JobResult::ReportCounts { .. }
+                | JobResult::ReportGroups { .. }
+                | JobResult::ReportRows { .. }
+                | JobResult::ReportTarget { .. } => None,
             },
             move |_ctx| structure::read(media.as_ref()),
         );
@@ -965,7 +1014,12 @@ impl Engine {
                 | JobResult::TrHistogram { .. }
                 | JobResult::PcrInfo { .. }
                 | JobResult::BitrateStats { .. }
-                | JobResult::BitrateSeries { .. } => None,
+                | JobResult::BitrateSeries { .. }
+                | JobResult::ReportPage { .. }
+                | JobResult::ReportCounts { .. }
+                | JobResult::ReportGroups { .. }
+                | JobResult::ReportRows { .. }
+                | JobResult::ReportTarget { .. } => None,
             },
             move |ctx| {
                 frames::window(
@@ -1229,7 +1283,12 @@ impl Engine {
                         | JobResult::TrHistogram { .. }
                         | JobResult::PcrInfo { .. }
                         | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. } => None,
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportTarget { .. } => None,
                     },
                     move |ctx| job.run(&ctx.cancel),
                 )
@@ -1269,7 +1328,12 @@ impl Engine {
                     | JobResult::TrHistogram { .. }
                     | JobResult::PcrInfo { .. }
                     | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. } => None,
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportTarget { .. } => None,
                 },
                 move |ctx| syntax::data(&acc, video, decode_idx, &ctx.cancel),
             )
@@ -1307,7 +1371,12 @@ impl Engine {
                     | JobResult::TrHistogram { .. }
                     | JobResult::PcrInfo { .. }
                     | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. } => None,
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportTarget { .. } => None,
                 },
                 move |_ctx| syntax::stats(&acc),
             )
@@ -1351,7 +1420,12 @@ impl Engine {
                     | JobResult::TrHistogram { .. }
                     | JobResult::PcrInfo { .. }
                     | JobResult::BitrateStats { .. }
-                    | JobResult::BitrateSeries { .. } => None,
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportTarget { .. } => None,
                 },
                 move |ctx| syntax::alignment(media.as_ref(), video, pres_idx, &ctx.cancel),
             )
@@ -1448,17 +1522,235 @@ impl Engine {
         value.map(|value| Answer { session, value })
     }
 
-    /// Derniers compteurs du rapport relevés par le suivi des analyses (ceux du dernier
-    /// `Event::ReportCounts`, sans lire la base) : accesseur de l'état fusionné, à relire après
-    /// un `Event::Resync`. Tous nuls tant qu'aucune analyse n'a été suivie. La Tâche 17 y ajoute
-    /// le filtre du rapport.
+    /// Média de la session ouverte `session` (`NotReady { Opening }` avant qu'il le soit) ;
+    /// verrous du moteur et de la session rendus.
+    fn session_media(&self, session: SessionId) -> Result<Arc<dyn MediaFile>, ApiError> {
+        self.open_session(session)?
+            .media()
+            .ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })
+    }
+
+    /// Page du rapport sous `filter` (analyses courantes), à partir de `from`, `limit` lignes au
+    /// plus ([`crate::api::MAX_PAGE`]) : les six colonnes de RPT.TABLE.01, `total` des lignes sous
+    /// le filtre et rang de la 1re ligne pour `Start` et `Row` (voir `report.rs`). Lit la base,
+    /// donc différable (créneau `"report_page"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`.
-    pub fn report_counts(&self, session: SessionId) -> Result<Answer<ReportCountsView>, ApiError> {
-        let value = self.open_session(session).map(|s| s.lock().report);
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "limit" }`
+    /// (au-delà de `MAX_PAGE`), erreurs de la base.
+    pub fn report_page(
+        &self,
+        session: SessionId,
+        filter: ReportFilter,
+        from: ReportFrom,
+        limit: u32,
+    ) -> Result<Reply<ReportPage>, ApiError> {
+        let reply = report::check_limit(limit)
+            .and_then(|()| self.session_media(session))
+            .and_then(|media| {
+                self.core.sched.query_api(
+                    session,
+                    "report_page",
+                    |value| JobResult::ReportPage { value },
+                    |r| match r {
+                        JobResult::ReportPage { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| report::page(media.as_ref(), &filter, from, limit),
+                )
+            });
         self.still_open(session)?;
-        value.map(|value| Answer { session, value })
+        reply
+    }
+
+    /// Compteurs du rapport sous `filter` (analyses courantes) : messages enregistrés par gravité
+    /// et occurrences en sourdine. Avec le filtre vide, accesseur de l'état fusionné par
+    /// `Event::ReportCounts` (à relire après un `Event::Resync`) : la valeur en base, jamais plus
+    /// ancienne que le dernier événement. Différable (créneau `"report_counts"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
+    pub fn report_counts(
+        &self,
+        session: SessionId,
+        filter: ReportFilter,
+    ) -> Result<Reply<ReportCountsView>, ApiError> {
+        let reply = self.session_media(session).and_then(|media| {
+            self.core.sched.query_api(
+                session,
+                "report_counts",
+                |value| JobResult::ReportCounts { value },
+                |r| match r {
+                    JobResult::ReportCounts { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FrameWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportTarget { .. } => None,
+                },
+                move |_ctx| report::counts(media.store(), &filter),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Groupes `(id, pid)` du rapport sous `filter` (analyses courantes), par première
+    /// occurrence (RPT.GROUP.01). Différable (créneau `"report_groups"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
+    pub fn report_groups(
+        &self,
+        session: SessionId,
+        filter: ReportFilter,
+    ) -> Result<Reply<Vec<ReportGroup>>, ApiError> {
+        let reply = self.session_media(session).and_then(|media| {
+            self.core.sched.query_api(
+                session,
+                "report_groups",
+                |value| JobResult::ReportGroups { value },
+                |r| match r {
+                    JobResult::ReportGroups { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FrameWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportTarget { .. } => None,
+                },
+                move |_ctx| report::groups(media.store(), &filter),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Messages de l'image `decode_idx` de la piste `video` (ceux de son PID ; ES brut : sans
+    /// PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`]). Différable (créneau
+    /// `"report_of_frame"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "limit" }`,
+    /// `UnknownVideo`, erreurs de la base.
+    pub fn report_of_frame(
+        &self,
+        session: SessionId,
+        video: u32,
+        decode_idx: u32,
+        limit: u32,
+    ) -> Result<Reply<Vec<ReportRow>>, ApiError> {
+        let reply = report::check_limit(limit)
+            .and_then(|()| self.session_media(session))
+            .and_then(|media| {
+                self.core.sched.query_api(
+                    session,
+                    "report_of_frame",
+                    |value| JobResult::ReportRows { value },
+                    |r| match r {
+                        JobResult::ReportRows { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FrameWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| report::of_frame(media.as_ref(), video, decode_idx, limit),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Image à rendre courante pour le message `seq` (RPT.NAV.01, côté moteur) : celle de sa
+    /// colonne « Image » ; `None` pour un message global, ou inconnu (analyse remplacée depuis).
+    /// Différable (créneau `"report_target"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
+    pub fn report_target(
+        &self,
+        session: SessionId,
+        seq: u64,
+    ) -> Result<Reply<Option<FrameRef>>, ApiError> {
+        let reply = self.session_media(session).and_then(|media| {
+            self.core.sched.query_api(
+                session,
+                "report_target",
+                |value| JobResult::ReportTarget { value },
+                |r| match r {
+                    JobResult::ReportTarget { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FrameWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportRows { .. } => None,
+                },
+                move |_ctx| report::target(media.as_ref(), seq),
+            )
+        });
+        self.still_open(session)?;
+        reply
     }
 
     /// Média de la session ouverte `session`, qui doit avoir une analyse de transport (TS), et
@@ -1512,7 +1804,12 @@ impl Engine {
                         | JobResult::TrHistogram { .. }
                         | JobResult::PcrInfo { .. }
                         | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. } => None,
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::dashboard(media.as_ref(), snap, &pids),
                 )
@@ -1562,7 +1859,12 @@ impl Engine {
                         | JobResult::TrDashboard { .. }
                         | JobResult::PcrInfo { .. }
                         | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. } => None,
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::histogram(media.store(), snap, ind, pid, points),
                 )
@@ -1603,7 +1905,12 @@ impl Engine {
                         | JobResult::TrDashboard { .. }
                         | JobResult::TrHistogram { .. }
                         | JobResult::BitrateStats { .. }
-                        | JobResult::BitrateSeries { .. } => None,
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::pcr(media.store(), snap, pid, points),
                 )
@@ -1643,7 +1950,12 @@ impl Engine {
                         | JobResult::TrDashboard { .. }
                         | JobResult::TrHistogram { .. }
                         | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateSeries { .. } => None,
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::bitrate_stats(media.store(), snap, window_ms),
                 )
@@ -1684,7 +1996,12 @@ impl Engine {
                         | JobResult::TrDashboard { .. }
                         | JobResult::TrHistogram { .. }
                         | JobResult::PcrInfo { .. }
-                        | JobResult::BitrateStats { .. } => None,
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::bitrate_series(media.store(), snap, &pids, points),
                 )

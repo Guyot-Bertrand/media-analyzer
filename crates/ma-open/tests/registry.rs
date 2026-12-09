@@ -271,6 +271,28 @@ fn ts_media_file_exposes_alignment() {
     f.close();
 }
 
+#[test]
+fn ts_media_file_locates_positions_in_frames() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
+    wait_complete(&*f);
+    let track = f.videos().into_iter().next().expect("piste");
+    let program = track.program.expect("programme");
+    assert_eq!(f.reference_video(program), Some(track.id));
+    assert_eq!(f.reference_video(program.wrapping_add(1)), None);
+    for k in [0, 5, 40] {
+        let at = f.frame_info(track.id, k).unwrap().expect("image").offset;
+        assert_eq!(f.frame_at(program, at).unwrap(), Some(k), "image {k}");
+    }
+    assert_eq!(f.frame_at(program.wrapping_add(1), 0).unwrap(), None);
+    f.close();
+    let es = open(&reg, &corpus_file("es_h264"), &ws).unwrap();
+    assert_eq!(es.reference_video(1), None);
+    assert_eq!(es.frame_at(1, 0).unwrap(), None);
+    es.close();
+}
+
 /// TS valide sans aucun flux vidéo (PAT et PMT d'un seul flux audio).
 fn audio_only() -> Vec<u8> {
     let mut v = Vec::new();
