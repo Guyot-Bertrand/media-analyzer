@@ -22,22 +22,26 @@ mod syntax;
 mod transport;
 pub mod ts;
 
-pub use error::{ApiError, IoKind, NotDecodableReason, NotReadyReason, UnsupportedReason};
-pub use event::{Event, LifecycleMessage, VideoFrames};
+pub use error::{
+    ApiError, IoKind, NotDecodableReason, NotReadyReason, RequestField, UnsupportedReason,
+};
+pub use event::{Event, Lifecycle, LifecycleMessage, VideoFrames};
 pub use frames::{
-    FrameItem, FrameWindow, LeadingName, NavAction, NavMode, NavTarget, NavTargets, ParamSetName,
+    FrameItem, FramesWindow, LeadingName, NavAction, NavMode, NavTarget, NavTargets, ParamSetName,
     PictureKind, RapName,
 };
 pub use ids::{JobId, SessionId};
 pub use image::{
     DecodeModeName, DecodeNotice, FrameDescriptor, FrameOutcome, FramePixels, FrameRequest,
-    FrameTicket, PixelLayoutName, PlaneDesc, ViewRect,
+    FrameTicket, PixelLayoutName, PlaneDesc, Thumbnails, ViewRect,
 };
-pub use job::{AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Priority, RunRef};
+pub use job::{
+    AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Jobs, Priority, RunRef,
+};
 pub use message::{MsgRef, ParamValue, Severity};
 pub use report::{
     CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,
-    ReportFrom, ReportGroup, ReportGroups, ReportPage, ReportRow, ReportRows,
+    ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
 };
 pub use session::{
     Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, SessionInfo, SessionState, VideoInfo,
@@ -48,17 +52,18 @@ pub use settings::{
 };
 pub use structure::{NodeKind, NodeState, StreamKindName, StructureNode, StructureTree};
 pub use syntax::{
-    ActiveParamView, AlignRuleName, AlignStatusName, AlignmentView, AuUnitView, AudioCodecName,
-    BlockRunView, ChromaName, FrameDataView, FrameEntryView, InterpView, NodeValue, ParamUnitView,
-    PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStatsView,
+    ActiveParamView, AlignRuleName, AlignStatusName, Alignment, AuUnitView, AudioCodecName,
+    BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, NodeValue, ParamUnitView,
+    PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStats,
     SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView,
     TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView,
     UnitView,
 };
 pub use transport::{
-    AnalysisRef, AnalysisStatus, BitrateSeries, BitrateView, IndicatorRow, IndicatorStateName,
-    OccurrenceRef, PcrInfoRowView, PcrInfoView, PidBpsView, PidRateView, ReportCountsView,
-    RunState, SeriesPointView, SummaryRow, TrDashboard, TrHistogram,
+    Analyses, AnalysisRef, AnalysisStatus, BitrateSeries, BitrateStats, IndicatorRow,
+    IndicatorStateName, OccurrenceRef, PcrInfo, PcrInfoRowView, PidBpsView, PidRateView,
+    ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TrDashboard, TrHistogram,
+    TrIndicatorCode, TrPriority,
 };
 
 /// Version du contrat ; incrémentée à toute rupture après le gel.

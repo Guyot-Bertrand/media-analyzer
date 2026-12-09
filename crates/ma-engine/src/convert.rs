@@ -5,8 +5,8 @@
 
 use ma_core::IndicatorState;
 use ma_core::{
-    AlignRule, AlignStatus, Alignment, AuReadError, AudioCodec, BlockRun, Chroma, Codec,
-    FrameEntry, Interp, Label, Leading, Message, Param, ParamKind, PicInfo, PicStructure,
+    AlignRule, AlignStatus, Alignment as CoreAlignment, AuReadError, AudioCodec, BlockRun, Chroma,
+    Codec, FrameEntry, Interp, Label, Leading, Message, Param, ParamKind, PicInfo, PicStructure,
     PictureType, PtsOrder, RapKind, Ratio, Scan, SeqInfo, SliceArea, SliceGrid, SliceShape,
     TileGrid, TimeKind, Timecode, TrackKind, TrackUnits, Unit, UnitKind,
 };
@@ -23,15 +23,15 @@ use ma_store::{
 use ma_tr101290::{AnalyzeError, TransportFailure};
 
 use crate::api::{
-    AlignRuleName, AlignStatusName, AlignmentView, AnalysisKind, ApiError, AudioCodecName,
+    AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, AudioCodecName,
     BlockRunView, ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice,
     FrameEntryView, FrameRef, IndicatorRow, IndicatorStateName, InterpView, IoKind, LeadingName,
     MsgRef, NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue,
     PcrInfoRowView, PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView,
-    PixelLayoutName, PtsOrderName, RapName, RatioView, RootInfo, RunState, ScanName, SeqInfoView,
-    SeqStatsView, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName,
-    SummaryRow, TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView,
-    UnitKindName, UnitView, UnsupportedReason,
+    PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField, RootInfo, RunState, ScanName,
+    SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName,
+    SummaryRow, TileGridView, TimeKindName, TimecodeView, TrIndicatorCode, TrackKindName,
+    TrackUnitsView, UnitKindName, UnitView, UnsupportedReason,
 };
 use crate::messages;
 
@@ -409,8 +409,8 @@ pub(crate) fn tile_grid(t: &TileGrid) -> TileGridView {
     }
 }
 
-pub(crate) fn seq_stats(video: u32, s: ma_open::SeqStats) -> SeqStatsView {
-    SeqStatsView {
+pub(crate) fn seq_stats(video: u32, s: ma_open::SeqStats) -> SeqStats {
+    SeqStats {
         video,
         published: s.frames,
         duration: s.duration,
@@ -486,7 +486,7 @@ fn align_status(s: &AlignStatus) -> AlignStatusName {
 fn unit(u: &Unit) -> UnitView {
     UnitView {
         pid: u.pid,
-        seq: u.seq,
+        unit_idx: u.seq,
         offset: u.offset,
         size: u.size,
         kind: unit_kind(u.kind),
@@ -513,8 +513,8 @@ fn track_units(t: &TrackUnits) -> TrackUnitsView {
 
 /// Alignement de l'image `pres_idx` de la piste `video` (le PID de la vidéo n'est pas repris :
 /// la piste du moteur le désigne).
-pub(crate) fn alignment(a: &Alignment, video: u32) -> AlignmentView {
-    AlignmentView {
+pub(crate) fn alignment(a: &CoreAlignment, video: u32) -> Alignment {
+    Alignment {
         video,
         pres_idx: a.pres_idx,
         order: pts_order(a.order),
@@ -565,7 +565,7 @@ pub(crate) fn frame_error(e: &FrameError, video: u32) -> ApiError {
         },
         FrameError::Preempted => ApiError::Cancelled,
         FrameError::Viewport(_) => ApiError::InvalidRequest {
-            field: "region".to_owned(),
+            field: RequestField::Region,
         },
         FrameError::NotDecodable { reason, .. } => ApiError::NotDecodable {
             reason: not_decodable(*reason),
@@ -655,7 +655,7 @@ pub(crate) fn store_error(e: &StoreError) -> ApiError {
 pub(crate) fn analyze_error(e: &AnalyzeError) -> ApiError {
     match e {
         AnalyzeError::Config(_) => ApiError::InvalidRequest {
-            field: "tr101290".to_owned(),
+            field: RequestField::Tr101290,
         },
         AnalyzeError::Store(e) => store_error(e),
     }
@@ -687,7 +687,7 @@ pub(crate) fn transport_error(e: &TransportFailure) -> ApiError {
 /// Genre d'analyse du contrat.
 pub(crate) fn analysis_kind(k: RunKind) -> AnalysisKind {
     match k {
-        RunKind::Tr => AnalysisKind::Tr,
+        RunKind::Tr => AnalysisKind::Tr101290,
         RunKind::Bitrate => AnalysisKind::Bitrate,
         RunKind::Syntax => AnalysisKind::Syntax,
     }
@@ -696,7 +696,7 @@ pub(crate) fn analysis_kind(k: RunKind) -> AnalysisKind {
 /// Genre d'analyse de la base.
 pub(crate) fn run_kind(k: AnalysisKind) -> RunKind {
     match k {
-        AnalysisKind::Tr => RunKind::Tr,
+        AnalysisKind::Tr101290 => RunKind::Tr,
         AnalysisKind::Bitrate => RunKind::Bitrate,
         AnalysisKind::Syntax => RunKind::Syntax,
     }
@@ -724,7 +724,7 @@ fn indicator_state(s: IndicatorState) -> IndicatorStateName {
 
 pub(crate) fn indicator_row(r: &TrStateRow) -> IndicatorRow {
     IndicatorRow {
-        indicator: r.indicator.code().to_owned(),
+        indicator: TrIndicatorCode::of(r.indicator),
         pid: r.pid,
         program: r.program,
         state: indicator_state(r.state),
@@ -749,7 +749,7 @@ pub(crate) fn summary_row(
     frame: &mut dyn FnMut(Option<u16>, Option<u32>) -> Option<FrameRef>,
 ) -> SummaryRow {
     SummaryRow {
-        indicator: r.indicator.code().to_owned(),
+        indicator: TrIndicatorCode::of(r.indicator),
         pid: r.pid,
         total: r.total,
         first: occurrence(r.first, frame(r.pid, r.first.decode_idx)),
@@ -836,7 +836,7 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
         OpenError::Workspace(e) => workspace_error(e),
         OpenError::Abandoned => ApiError::Cancelled,
         OpenError::AnalysisSettings(_) => ApiError::InvalidRequest {
-            field: "tr101290".to_owned(),
+            field: RequestField::Tr101290,
         },
     }
 }
@@ -965,7 +965,7 @@ mod tests {
             (
                 FrameError::Viewport(ma_decode::ViewportError::Empty),
                 ApiError::InvalidRequest {
-                    field: "region".to_owned(),
+                    field: RequestField::Region,
                 },
             ),
             (
@@ -1258,7 +1258,7 @@ mod tests {
             units: vec![unit(UnitKind::Section, TimeKind::Arrival)],
             unplaced: 2,
         };
-        let a = Alignment {
+        let a = CoreAlignment {
             video_pid: 0x100,
             pres_idx: 7,
             order: PtsOrder::Presentation,

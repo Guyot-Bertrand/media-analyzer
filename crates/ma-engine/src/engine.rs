@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ma_core::{AuSource, Indicator};
+use ma_core::AuSource;
 use ma_decode::{DecoderFactory, NavStats, Readiness};
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
@@ -48,13 +48,14 @@ use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspac
 use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
-    AlignmentView, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries, BitrateView,
-    DecodeModeName, Event, FormatChoice, FrameDataView, FrameDescriptor, FramePixels, FrameRef,
-    FrameRequest, FrameTicket, FrameWindow, IndexInfo, JobId, JobInfo, JobKind, JobResult, JobStep,
-    Locale, MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply,
-    ReportCountsView, ReportFilter, ReportFrom, ReportGroups, ReportPage, ReportRows, SeqStatsView,
-    SessionId, SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame, TrDashboard,
-    TrHistogram, UnsupportedReason,
+    Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
+    BitrateStats, DecodeModeName, Event, FormatChoice, FrameData, FrameDescriptor, FramePixels,
+    FrameRef, FrameRequest, FrameTicket, FramesWindow, IndexInfo, JobId, JobKind, JobResult,
+    JobStep, Jobs, Lifecycle, Locale, MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason,
+    PcrInfo, Priority, Reply, ReportCounts, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame,
+    ReportPage, RequestField, SeqStats, SessionId, SessionInfo, SessionState, Settings,
+    StartedAnalyses, StructureTree, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram,
+    TrIndicatorCode, UnsupportedReason,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
@@ -706,13 +707,11 @@ fn forget_frames(s: &Session, frames: &Arc<Frames>) {
 /// Taille de sortie non nulle.
 fn check_out(out_width: u32, out_height: u32) -> Result<(), ApiError> {
     let field = match (out_width, out_height) {
-        (0, _) => "out_width",
-        (_, 0) => "out_height",
+        (0, _) => RequestField::OutWidth,
+        (_, 0) => RequestField::OutHeight,
         _ => return Ok(()),
     };
-    Err(ApiError::InvalidRequest {
-        field: field.to_owned(),
-    })
+    Err(ApiError::InvalidRequest { field })
 }
 
 #[expect(
@@ -897,8 +896,10 @@ impl Engine {
     /// Messages du cycle de vie, les [`lifecycle::LIFECYCLE_CAP`] derniers. Méthode globale du
     /// moteur (journal de toutes les sessions) : la réponse ne cite pas de session.
     #[must_use]
-    pub fn lifecycle(&self) -> Vec<crate::api::LifecycleMessage> {
-        self.core.journal.messages()
+    pub fn lifecycle(&self) -> Lifecycle {
+        Lifecycle {
+            messages: self.core.journal.messages(),
+        }
     }
 
     /// Vérifie, après un travail, que `session` est encore la session courante ouverte.
@@ -910,9 +911,11 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`.
-    pub fn jobs(&self, session: SessionId) -> Result<Answer<Vec<JobInfo>>, ApiError> {
+    pub fn jobs(&self, session: SessionId) -> Result<Answer<Jobs>, ApiError> {
         self.open_session(session)?;
-        let value = self.core.sched.jobs(session);
+        let value = Jobs {
+            jobs: self.core.sched.jobs(session),
+        };
         self.still_open(session)?;
         Ok(Answer { session, value })
     }
@@ -1079,11 +1082,11 @@ impl Engine {
         mode: NavMode,
         from: u32,
         count: u32,
-    ) -> Result<Reply<FrameWindow>, ApiError> {
+    ) -> Result<Reply<FramesWindow>, ApiError> {
         let (_, media, src) = self.video_source(session, video)?;
         if count > MAX_WINDOW {
             return Err(ApiError::InvalidRequest {
-                field: "count".to_owned(),
+                field: RequestField::Count,
             });
         }
         let reply = self.core.sched.query_api(
@@ -1215,7 +1218,7 @@ impl Engine {
         check_out(req.out_width, req.out_height)?;
         if req.region.is_some_and(|r| r.width == 0 || r.height == 0) {
             return Err(ApiError::InvalidRequest {
-                field: "region".to_owned(),
+                field: RequestField::Region,
             });
         }
         let frames = self.frames_of(&s, media)?;
@@ -1243,16 +1246,17 @@ impl Engine {
         pres: Vec<u32>,
         out_width: u32,
         out_height: u32,
-    ) -> Result<Answer<Vec<FrameTicket>>, ApiError> {
+    ) -> Result<Answer<Thumbnails>, ApiError> {
         let (s, media, _) = self.video_source(session, video)?;
         if pres.len() > MAX_THUMBNAILS {
             return Err(ApiError::InvalidRequest {
-                field: "pres".to_owned(),
+                field: RequestField::Pres,
             });
         }
         check_out(out_width, out_height)?;
         let frames = self.frames_of(&s, media)?;
-        let (value, alive) = frames.request_thumbnails(video, pres, (out_width, out_height));
+        let (tickets, alive) = frames.request_thumbnails(video, pres, (out_width, out_height));
+        let value = Thumbnails { tickets };
         if !alive {
             forget_frames(&s, &frames);
         }
@@ -1283,7 +1287,7 @@ impl Engine {
         let frames = self
             .frames_if_any(session)?
             .ok_or(ApiError::InvalidRequest {
-                field: "ticket".to_owned(),
+                field: RequestField::Ticket,
             })?;
         let value = frames.wait(ticket, timeout.min(QUERY_BUDGET))?;
         self.still_open(session)?;
@@ -1400,7 +1404,7 @@ impl Engine {
         session: SessionId,
         video: u32,
         decode_idx: u32,
-    ) -> Result<Reply<FrameDataView>, ApiError> {
+    ) -> Result<Reply<FrameData>, ApiError> {
         let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
             self.core.sched.query_api(
                 session,
@@ -1440,11 +1444,7 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
     /// `Unsupported { NoSyntax }`, `Io`.
-    pub fn seq_stats(
-        &self,
-        session: SessionId,
-        video: u32,
-    ) -> Result<Reply<SeqStatsView>, ApiError> {
+    pub fn seq_stats(&self, session: SessionId, video: u32) -> Result<Reply<SeqStats>, ApiError> {
         let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
             self.core.sched.query_api(
                 session,
@@ -1489,7 +1489,7 @@ impl Engine {
         session: SessionId,
         video: u32,
         pres_idx: u32,
-    ) -> Result<Reply<AlignmentView>, ApiError> {
+    ) -> Result<Reply<Alignment>, ApiError> {
         let reply = self.open_session(session).and_then(|s| {
             let media = s.media().ok_or(ApiError::NotReady {
                 reason: NotReadyReason::Opening,
@@ -1550,7 +1550,7 @@ impl Engine {
         bytes
     }
 
-    /// Lance (ou relance) les analyses `kinds` ; `Tr` et `Bitrate` demandés ensemble font une
+    /// Lance (ou relance) les analyses `kinds` ; `Tr101290` et `Bitrate` demandés ensemble font une
     /// seule passe (une tâche `Transport`), `Syntax` la suivante (une tâche `SyntaxCheck`). Rend
     /// les tâches créées sans attendre ; demandées avant la fin de l'indexation, elles attendent
     /// l'index (`JobStep::WaitingForIndex`). Voir `launch.rs` et `transport.rs`.
@@ -1569,11 +1569,11 @@ impl Engine {
         &self,
         session: SessionId,
         kinds: Vec<AnalysisKind>,
-    ) -> Result<Answer<Vec<JobId>>, ApiError> {
+    ) -> Result<Answer<StartedAnalyses>, ApiError> {
         let jobs = self.open_session(session).and_then(|s| {
             if kinds.is_empty() {
                 return Err(ApiError::InvalidRequest {
-                    field: "kinds".to_owned(),
+                    field: RequestField::Kinds,
                 });
             }
             let media = s.media().ok_or(ApiError::NotReady {
@@ -1583,16 +1583,19 @@ impl Engine {
             self.core.submit_analyses(&s, &mut d, &media, &kinds)
         });
         self.still_open(session)?;
-        jobs.map(|value| Answer { session, value })
+        jobs.map(|jobs| Answer {
+            session,
+            value: StartedAnalyses { jobs },
+        })
     }
 
-    /// État de chaque genre d'analyse (`Tr`, `Bitrate`, `Syntax`) : disponible pour ce format,
-    /// dernière analyse lancée (état relevé par sa tâche, sans lire la base), décision de
+    /// État de chaque genre d'analyse (`Tr101290`, `Bitrate`, `Syntax`) : disponible pour ce
+    /// format, dernière analyse lancée (état relevé par sa tâche, sans lire la base), décision de
     /// lancement automatique.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`.
-    pub fn analyses(&self, session: SessionId) -> Result<Answer<Vec<AnalysisStatus>>, ApiError> {
+    pub fn analyses(&self, session: SessionId) -> Result<Answer<Analyses>, ApiError> {
         let value = self.open_session(session).and_then(|s| {
             let media = s.media().ok_or(ApiError::NotReady {
                 reason: NotReadyReason::Opening,
@@ -1611,7 +1614,10 @@ impl Engine {
                 .collect())
         });
         self.still_open(session)?;
-        value.map(|value| Answer { session, value })
+        value.map(|analyses| Answer {
+            session,
+            value: Analyses { analyses },
+        })
     }
 
     /// Média de la session ouverte `session` (`NotReady { Opening }` avant qu'il le soit) ;
@@ -1686,7 +1692,7 @@ impl Engine {
         &self,
         session: SessionId,
         filter: ReportFilter,
-    ) -> Result<Reply<ReportCountsView>, ApiError> {
+    ) -> Result<Reply<ReportCounts>, ApiError> {
         let reply = self.session_media(session).and_then(|media| {
             self.core.sched.query_api(
                 session,
@@ -1773,7 +1779,7 @@ impl Engine {
         video: u32,
         decode_idx: u32,
         limit: u32,
-    ) -> Result<Reply<ReportRows>, ApiError> {
+    ) -> Result<Reply<ReportOfFrame>, ApiError> {
         let reply = report::check_limit(limit)
             .and_then(|()| self.session_media(session))
             .and_then(|media| {
@@ -1882,7 +1888,7 @@ impl Engine {
         pids: Vec<u16>,
     ) -> Result<Reply<TrDashboard>, ApiError> {
         let reply = self
-            .transport_source(session, AnalysisKind::Tr)
+            .transport_source(session, AnalysisKind::Tr101290)
             .and_then(|(media, snap)| {
                 self.core.sched.query_api(
                     session,
@@ -1914,31 +1920,24 @@ impl Engine {
         reply
     }
 
-    /// Histogramme des occurrences de l'indicateur `indicator` (code normatif, « 1.4 ») sur `pid`
+    /// Histogramme des occurrences de l'indicateur `indicator` sur `pid`
     /// (`None` : tous) de l'analyse TR reflétée, ramené à `points` sommes (au plus
     /// `ma_store::HIST_BUCKETS`). Différable (créneau `"tr_histogram"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
-    /// `InvalidRequest { field: "indicator" }` (code inconnu), erreurs de la base. Sans analyse
-    /// TR lancée : prête, `analysis: None` et `buckets` vide.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "signature du contrat (valeurs possédées, comme les commandes de M6)"
-    )]
+    /// erreurs de la base. Sans analyse TR lancée : prête, `analysis: None` et `buckets` vide.
     pub fn tr_histogram(
         &self,
         session: SessionId,
-        indicator: String,
+        indicator: TrIndicatorCode,
         pid: Option<u16>,
         points: u32,
     ) -> Result<Reply<TrHistogram>, ApiError> {
         let reply = self
-            .transport_source(session, AnalysisKind::Tr)
+            .transport_source(session, AnalysisKind::Tr101290)
             .and_then(|(media, snap)| {
-                let ind = Indicator::from_code(&indicator).ok_or(ApiError::InvalidRequest {
-                    field: "indicator".to_owned(),
-                })?;
+                let ind = indicator.indicator();
                 self.core.sched.query_api(
                     session,
                     "tr_histogram",
@@ -1981,9 +1980,9 @@ impl Engine {
         session: SessionId,
         pid: u16,
         points: u32,
-    ) -> Result<Reply<PcrInfoView>, ApiError> {
+    ) -> Result<Reply<PcrInfo>, ApiError> {
         let reply = self
-            .transport_source(session, AnalysisKind::Tr)
+            .transport_source(session, AnalysisKind::Tr101290)
             .and_then(|(media, snap)| {
                 self.core.sched.query_api(
                     session,
@@ -2027,7 +2026,7 @@ impl Engine {
         &self,
         session: SessionId,
         window_ms: u32,
-    ) -> Result<Reply<BitrateView>, ApiError> {
+    ) -> Result<Reply<BitrateStats>, ApiError> {
         let reply = self
             .transport_source(session, AnalysisKind::Bitrate)
             .and_then(|(media, snap)| {

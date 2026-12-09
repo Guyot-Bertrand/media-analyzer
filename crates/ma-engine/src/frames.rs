@@ -31,7 +31,7 @@ use ma_core::{AuSource, FrameEntry, Leading, PictureType, RapKind};
 use ma_decode::{Exhausted, first_decodable_within, first_rap_within, last_decodable_within};
 use ma_open::MediaFile;
 
-use crate::api::{ApiError, FrameItem, FrameWindow, NavMode, NavTarget, NavTargets};
+use crate::api::{ApiError, FrameItem, FramesWindow, NavMode, NavTarget, NavTargets};
 use crate::convert;
 use crate::sched::CancelToken;
 
@@ -357,7 +357,7 @@ pub(crate) fn window(
     from: u32,
     count: u32,
     cancel: &CancelToken,
-) -> Result<FrameWindow, ApiError> {
+) -> Result<FramesWindow, ApiError> {
     let mut items = Vec::new();
     let mut raps = src.decode_idx_of(from).map(|d0| Raps::new(src, d0));
     let mut pres_idx = from;
@@ -401,7 +401,7 @@ pub(crate) fn window(
         };
         pres_idx = next;
     }
-    Ok(FrameWindow {
+    Ok(FramesWindow {
         video,
         mode,
         published: src.len(),

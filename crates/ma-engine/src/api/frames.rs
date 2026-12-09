@@ -170,7 +170,7 @@ pub struct FrameItem {
 
 /// Images du mode `mode` de la piste `video`, en ordre de présentation croissant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct FrameWindow {
+pub struct FramesWindow {
     pub video: u32,
     pub mode: NavMode,
     /// Images publiées de la piste.

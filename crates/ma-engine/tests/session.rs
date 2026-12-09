@@ -65,7 +65,7 @@ fn copy_as(dir: &Path, src: &Path, name: &str) -> PathBuf {
 }
 
 fn index_job(engine: &Engine, s: SessionId) -> JobId {
-    let jobs = engine.jobs(s).expect("tâches de la session").value;
+    let jobs = engine.jobs(s).expect("tâches de la session").value.jobs;
     jobs.iter()
         .find(|j| j.kind == JobKind::Index)
         .unwrap_or_else(|| panic!("pas de tâche Index : {jobs:?}"))
@@ -162,7 +162,7 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
         }),
         ("jobs", |e, s| {
             e.jobs(s).map(|a| {
-                assert!(a.value.iter().all(|j| j.session == s), "{:?}", a.value);
+                assert!(a.value.jobs.iter().all(|j| j.session == s), "{:?}", a.value);
                 a.session
             })
         }),
@@ -171,7 +171,7 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
             let job = e
                 .jobs(s)
                 .ok()
-                .and_then(|a| a.value.first().map(|j| j.job))
+                .and_then(|a| a.value.jobs.first().map(|j| j.job))
                 .unwrap_or(JobId(u64::MAX));
             e.job_result(s, job).map(|a| a.session)
         }),
@@ -251,7 +251,10 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
         ("analyses", |e, s| e.analyses(s).map(|a| a.session)),
         ("tr_dashboard", |e, s| {
             // Une analyse lancée sur `s` : la réponse la reflète, jamais celle d'un autre fichier.
-            let job = e.start_analysis(s, vec![AnalysisKind::Tr])?.value[0];
+            let job = e
+                .start_analysis(s, vec![AnalysisKind::Tr101290])?
+                .value
+                .jobs[0];
             e.tr_dashboard(s, Vec::new()).map(|r| match r {
                 Reply::Ready { session, value } => {
                     assert_eq!(
@@ -478,7 +481,7 @@ fn failed_open_carries_a_typed_error() {
     assert!(catalogued(&unrecognized));
     // Gardée jusqu'à l'ouverture suivante.
     assert_eq!(t.session().error, Some(unrecognized));
-    assert_eq!(t.jobs(s).map(|a| a.value), Ok(Vec::new()));
+    assert_eq!(t.jobs(s).map(|a| a.value.jobs), Ok(Vec::new()));
 }
 
 fn settings_on_disk(t: &TestEngine) -> String {
@@ -569,6 +572,7 @@ fn forced_wrong_format_fails_and_is_not_remembered() {
 fn has(engine: &Engine, id: &str) -> usize {
     engine
         .lifecycle()
+        .messages
         .iter()
         .filter(|m| m.message.id == id)
         .count()
@@ -621,17 +625,18 @@ fn lifecycle_messages_reach_the_caller() {
     assert_eq!(has(&engine, "settings-invalid"), 1);
     let removed: Vec<_> = engine
         .lifecycle()
+        .messages
         .into_iter()
         .filter(|m| m.message.id == "lifecycle-cleanup-removed")
         .collect();
-    assert_eq!(removed.len(), 1, "{:?}", engine.lifecycle());
+    assert_eq!(removed.len(), 1, "{:?}", engine.lifecycle().messages);
     assert_eq!(
         removed[0].message.params,
         vec![("count".to_owned(), ma_engine::api::ParamValue::UInt(1))]
     );
     assert_eq!(removed[0].severity, ma_engine::api::Severity::Info);
     // Numérotés par le journal, dans l'ordre.
-    let seqs: Vec<u64> = engine.lifecycle().iter().map(|m| m.seq).collect();
+    let seqs: Vec<u64> = engine.lifecycle().messages.iter().map(|m| m.seq).collect();
     assert!(
         seqs.windows(2).all(|w| w[0] < w[1]) && seqs[0] > 0,
         "{seqs:?}"
@@ -751,6 +756,7 @@ fn job_state(t: &Engine, s: SessionId, job: JobId) -> Option<JobState> {
     t.jobs(s)
         .expect("tâches de la session")
         .value
+        .jobs
         .iter()
         .find(|j| j.job == job)
         .map(|j| j.state)
@@ -775,9 +781,10 @@ fn cancelling_the_pending_index_job_stops_the_index() {
     let job = index_job(&t, s);
     assert_eq!(job_state(&t, s, job), Some(JobState::Pending));
     let held = t
-        .start_analysis(s, vec![AnalysisKind::Tr])
+        .start_analysis(s, vec![AnalysisKind::Tr101290])
         .expect("analyse demandée")
-        .value[0];
+        .value
+        .jobs[0];
     assert_eq!(job_state(&t, s, held), Some(JobState::Pending));
     assert!(
         !t.session().file.expect("fichier").index.complete,
@@ -890,6 +897,7 @@ fn index_failure_after_ready_fails_the_index_job() {
     let listed = t.jobs(s).expect("tâches");
     let listed = listed
         .value
+        .jobs
         .iter()
         .find(|j| j.job == job)
         .expect("tâche listée");

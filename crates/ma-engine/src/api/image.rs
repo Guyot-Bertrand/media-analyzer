@@ -13,6 +13,13 @@ use super::{ApiError, MsgRef};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct FrameTicket(#[ts(type = "number")] pub u64);
 
+/// Tickets des vignettes demandées (`Engine::request_thumbnails`), un par entrée de `pres`, dans
+/// l'ordre de la demande.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Thumbnails {
+    pub tickets: Vec<FrameTicket>,
+}
+
 /// Rectangle en pixels de l'image d'affichage, origine en haut à gauche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ViewRect {

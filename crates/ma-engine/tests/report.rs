@@ -14,8 +14,9 @@ use common::{
 };
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, FamilyName, FrameRef, JobKind, JobResult, JobState, Language,
-    MAX_PAGE, NotReadyReason, PidFilter, Reply, ReportCountsView, ReportFilter, ReportFrom,
-    ReportGroup, ReportPage, ReportRow, SessionId, SessionState, Severity,
+    MAX_PAGE, NotReadyReason, PidFilter, Reply, ReportCounts, ReportFilter, ReportFrom,
+    ReportGroup, ReportPage, ReportRow, RequestField, SessionId, SessionState, Severity,
+    TrIndicatorCode,
 };
 use ma_engine::{Engine, TestHooks};
 use ma_store::ReadLane;
@@ -33,7 +34,8 @@ fn analyse(t: &TestEngine, s: SessionId, kinds: &[AnalysisKind]) {
     let jobs = t
         .start_analysis(s, kinds.to_vec())
         .expect("lancement")
-        .value;
+        .value
+        .jobs;
     for job in jobs {
         let end = wait_job(&t.rx, job, WAIT * 2);
         assert_eq!(end.state, JobState::Done, "{end:?}");
@@ -85,7 +87,7 @@ fn page(t: &Engine, s: SessionId, f: &ReportFilter, from: ReportFrom, limit: u32
     )
 }
 
-fn counts(t: &Engine, s: SessionId, f: &ReportFilter) -> ReportCountsView {
+fn counts(t: &Engine, s: SessionId, f: &ReportFilter) -> ReportCounts {
     value(t, s, t.report_counts(s, f.clone()), |r| match r {
         JobResult::ReportCounts { value } => Some(value),
         _ => None,
@@ -153,7 +155,7 @@ fn check_six_columns(name: &str) -> usize {
         &t,
         s,
         &[
-            AnalysisKind::Tr,
+            AnalysisKind::Tr101290,
             AnalysisKind::Bitrate,
             AnalysisKind::Syntax,
         ],
@@ -175,11 +177,16 @@ fn check_six_columns(name: &str) -> usize {
             tr && row.severity != Severity::Info,
             "{row:?}"
         );
-        if let Some(code) = &row.indicator {
-            assert_eq!(row.sub_family, format!("p{}", &code[..1]), "{row:?}");
+        if let Some(code) = row.indicator {
+            assert_eq!(row.sub_family, format!("p{}", &code.code()[..1]), "{row:?}");
+            assert_eq!(row.tr_priority, Some(code.priority()), "{row:?}");
+            let p = serde_json::to_value(code.priority()).unwrap();
+            assert_eq!(p.as_str(), Some(row.sub_family.as_str()), "{row:?}");
+        } else {
+            assert_eq!(row.tr_priority, None, "{row:?}");
         }
         if row.description.id.starts_with("tr-cc-") {
-            assert_eq!(row.indicator.as_deref(), Some("1.4"), "{row:?}");
+            assert_eq!(row.indicator, Some(TrIndicatorCode::Continuity), "{row:?}");
         }
         assert!(catalog.contains(&row.description.id), "{row:?}");
         let stored = store.message(row.seq).expect("lecture").expect("message");
@@ -218,7 +225,7 @@ fn every_message_of_the_reference_ts_has_its_six_columns() {
 fn row_access_matches_sequential_paging() {
     let t = engine_with_ffmpeg();
     let s = open_indexed(&t, "tr_cc");
-    analyse(&t, s, &[AnalysisKind::Tr, AnalysisKind::Bitrate]);
+    analyse(&t, s, &[AnalysisKind::Tr101290, AnalysisKind::Bitrate]);
     let filter = ReportFilter::default();
     let all = all_rows(&t, s, &filter);
     let total = page(&t, s, &filter, ReportFrom::Start, 0).total;
@@ -248,7 +255,7 @@ fn row_access_matches_sequential_paging() {
 fn filter_without_pid_and_by_pid() {
     let t = engine_with_ffmpeg();
     let s = open_indexed(&t, "tr_sync");
-    analyse(&t, s, &[AnalysisKind::Tr]);
+    analyse(&t, s, &[AnalysisKind::Tr101290]);
     let all = all_rows(&t, s, &ReportFilter::default());
     let none = ReportFilter {
         pids: vec![PidFilter::None],
@@ -295,7 +302,7 @@ fn counts_and_groups_follow_the_current_analyses() {
     )
     .unwrap();
     assert!(expected > 0);
-    analyse(&t, s, &[AnalysisKind::Tr]);
+    analyse(&t, s, &[AnalysisKind::Tr101290]);
     let first = counts(&t, s, &ReportFilter::default());
     let on_cc = counts(&t, s, &cc);
     assert_eq!(
@@ -304,9 +311,9 @@ fn counts_and_groups_follow_the_current_analyses() {
         "{on_cc:?}"
     );
     // Relance : les compteurs et les groupes ne comptent que la nouvelle analyse.
-    analyse(&t, s, &[AnalysisKind::Tr]);
+    analyse(&t, s, &[AnalysisKind::Tr101290]);
     let again = counts(&t, s, &ReportFilter::default());
-    let totals = |c: &ReportCountsView| (c.errors, c.warnings, c.infos, c.muted);
+    let totals = |c: &ReportCounts| (c.errors, c.warnings, c.infos, c.muted);
     assert_eq!(totals(&again), totals(&first));
     // `runs` nomme l'analyse comptée : la relance en est une nouvelle.
     assert_ne!(again.runs, first.runs);
@@ -381,6 +388,7 @@ fn search_follows_the_language() {
         .jobs(s)
         .expect("tâches")
         .value
+        .jobs
         .into_iter()
         .find(|j| j.kind == JobKind::SearchRebuild)
         .expect("reconstruction de la recherche lancée");
@@ -389,6 +397,7 @@ fn search_follows_the_language() {
         .jobs(s)
         .expect("tâches")
         .value
+        .jobs
         .iter()
         .any(|j| j.job == rebuild.job && j.state != JobState::Done)
     {
@@ -408,6 +417,7 @@ fn search_follows_the_language() {
         .jobs(s)
         .expect("tâches")
         .value
+        .jobs
         .iter()
         .filter(|j| j.kind == JobKind::SearchRebuild)
         .count();
@@ -416,7 +426,7 @@ fn search_follows_the_language() {
 
 /// Tâches `SearchRebuild` de `s` : (toutes, non finies).
 fn rebuilds(t: &Engine, s: SessionId) -> (usize, usize) {
-    let jobs = t.jobs(s).expect("tâches").value;
+    let jobs = t.jobs(s).expect("tâches").value.jobs;
     let all: Vec<_> = jobs
         .iter()
         .filter(|j| j.kind == JobKind::SearchRebuild)
@@ -508,6 +518,7 @@ fn cancelled_pending_rebuild_is_retried_by_the_next_change() {
         .jobs(s)
         .expect("tâches")
         .value
+        .jobs
         .into_iter()
         .find(|j| j.kind == JobKind::SearchRebuild)
         .expect("reconstruction lancée");
@@ -566,6 +577,7 @@ fn orphan_rebuild_then_language_back_ends_in_the_settings_language() {
         .jobs(s)
         .expect("tâches")
         .value
+        .jobs
         .into_iter()
         .find(|j| j.kind == JobKind::SearchRebuild)
         .expect("reconstruction lancée");
@@ -631,7 +643,7 @@ fn report_counts_follow_the_indexing() {
 fn report_target_of_the_first_continuity_error() {
     let t = engine_with_ffmpeg();
     let s = open_indexed(&t, "tr_cc");
-    analyse(&t, s, &[AnalysisKind::Tr]);
+    analyse(&t, s, &[AnalysisKind::Tr101290]);
     let first = manifest("tr_cc")
         .expect()
         .iter()
@@ -713,7 +725,7 @@ fn page_limit_is_enforced() {
     let t = engine_with_ffmpeg();
     let s = open_indexed(&t, "ts_ref");
     let invalid = ApiError::InvalidRequest {
-        field: "limit".to_owned(),
+        field: RequestField::Limit,
     };
     assert_eq!(
         t.report_page(s, ReportFilter::default(), ReportFrom::Start, MAX_PAGE + 1),
@@ -740,7 +752,7 @@ fn strings(v: &serde_json::Value, key: &str, out: &mut Vec<(String, String)>) {
 fn rows_have_no_text() {
     let t = engine_with_ffmpeg();
     let s = open_indexed(&t, "tr_cc");
-    analyse(&t, s, &[AnalysisKind::Tr]);
+    analyse(&t, s, &[AnalysisKind::Tr101290]);
     let p = page(&t, s, &ReportFilter::default(), ReportFrom::Start, MAX_PAGE);
     assert!(!p.rows.is_empty(), "rapport vide");
     let mut found = Vec::new();

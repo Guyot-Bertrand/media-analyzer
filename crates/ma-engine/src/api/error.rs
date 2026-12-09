@@ -69,6 +69,49 @@ pub enum NotDecodableReason {
     OutOfRange,
 }
 
+/// Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
+/// TypeScript).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestField {
+    /// Nombre d'images demandé (fenêtre de la liste des images).
+    Count,
+    /// Liste des genres d'analyse vide.
+    Kinds,
+    /// Taille de page.
+    Limit,
+    /// Liste des vignettes trop longue.
+    Pres,
+    /// Partie d'image vide ou hors de l'image.
+    Region,
+    /// Ticket inconnu ou oublié.
+    Ticket,
+    /// Réglages TR 101 290 refusés.
+    Tr101290,
+    /// Largeur de sortie nulle.
+    OutWidth,
+    /// Hauteur de sortie nulle.
+    OutHeight,
+}
+
+impl RequestField {
+    /// Nom du paramètre, celui du JSON (« `out_width` »).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Kinds => "kinds",
+            Self::Limit => "limit",
+            Self::Pres => "pres",
+            Self::Region => "region",
+            Self::Ticket => "ticket",
+            Self::Tr101290 => "tr101290",
+            Self::OutWidth => "out_width",
+            Self::OutHeight => "out_height",
+        }
+    }
+}
+
 /// Erreur d'une méthode du moteur.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -94,7 +137,7 @@ pub enum ApiError {
         job: JobId,
     },
     InvalidRequest {
-        field: String,
+        field: RequestField,
     },
     Cancelled,
     Io {
@@ -161,7 +204,7 @@ impl ApiError {
             Self::UnknownJob { .. } => MsgRef::plain(messages::API_UNKNOWN_JOB),
             Self::InvalidRequest { field } => MsgRef::with(
                 messages::API_INVALID_REQUEST,
-                vec![("field", ParamValue::Text(field.clone()))],
+                vec![("field", ParamValue::Text(field.name().to_owned()))],
             ),
             Self::Cancelled => MsgRef::plain(messages::API_CANCELLED),
             Self::Io { kind } => MsgRef::plain(match kind {

@@ -31,8 +31,8 @@ use ma_ts::TsStructure;
 
 use crate::api::{
     ApiError, CauseRef, FamilyName, FrameRef, MAX_GROUPS, MAX_PAGE, MsgRef, PidFilter,
-    ReportCountsView, ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportPage, ReportRow,
-    ReportRows,
+    ReportCounts, ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage,
+    ReportRow, RequestField, TrIndicatorCode,
 };
 use crate::convert;
 
@@ -40,7 +40,7 @@ use crate::convert;
 pub(crate) fn check_limit(limit: u32) -> Result<(), ApiError> {
     if limit > MAX_PAGE {
         return Err(ApiError::InvalidRequest {
-            field: "limit".to_owned(),
+            field: RequestField::Limit,
         });
     }
     Ok(())
@@ -97,8 +97,8 @@ pub(crate) fn message_filter(f: &ReportFilter) -> MessageFilter {
 }
 
 /// Compteurs `c` des analyses `runs`.
-pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCountsView {
-    ReportCountsView {
+pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCounts {
+    ReportCounts {
         errors: c.errors,
         warnings: c.warnings,
         infos: c.infos,
@@ -156,7 +156,7 @@ pub(crate) fn page(
 }
 
 /// Compteurs du rapport sous `filter`.
-pub(crate) fn counts(store: &Store, filter: &ReportFilter) -> Result<ReportCountsView, ApiError> {
+pub(crate) fn counts(store: &Store, filter: &ReportFilter) -> Result<ReportCounts, ApiError> {
     let runs = current_runs(store);
     store
         .message_counts(&message_filter(filter))
@@ -200,7 +200,7 @@ pub(crate) fn of_frame(
     video: u32,
     decode_idx: u32,
     limit: u32,
-) -> Result<ReportRows, ApiError> {
+) -> Result<ReportOfFrame, ApiError> {
     if !media.videos().iter().any(|t| t.id == video) {
         return Err(ApiError::UnknownVideo { video });
     }
@@ -221,7 +221,7 @@ pub(crate) fn of_frame(
         .into_iter()
         .map(|m| locator.row(m))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(ReportRows { rows, more })
+    Ok(ReportOfFrame { rows, more })
 }
 
 /// Image du message `seq` ; `None` pour un message global ou inconnu (analyse remplacée).
@@ -336,7 +336,7 @@ impl<'a> Locator<'a> {
         let indicator = (m.family == Family::Tr101290)
             .then(|| indicator_of(&m.id))
             .flatten()
-            .map(|i| i.code().to_owned());
+            .map(TrIndicatorCode::of);
         Ok(ReportRow {
             seq: m.seq,
             run: m.run,
@@ -353,6 +353,7 @@ impl<'a> Locator<'a> {
                     .collect(),
             },
             indicator,
+            tr_priority: indicator.map(TrIndicatorCode::priority),
             sub_family: m.sub_family,
             pid: m.pid,
             packet: m.packet,
@@ -360,7 +361,7 @@ impl<'a> Locator<'a> {
             arrival: m.arrival,
             cause: m.cause.map(|c| match c.kind {
                 CauseKind::Indicator(i) => CauseRef::Indicator {
-                    indicator: i.code().to_owned(),
+                    indicator: TrIndicatorCode::of(i),
                     packet: c.packet,
                 },
                 CauseKind::TransportLoss => CauseRef::TransportLoss { packet: c.packet },
@@ -418,7 +419,7 @@ mod tests {
         assert_eq!(
             check_limit(MAX_PAGE + 1),
             Err(ApiError::InvalidRequest {
-                field: "limit".to_owned()
+                field: RequestField::Limit
             })
         );
     }

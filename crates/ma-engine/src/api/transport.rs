@@ -13,6 +13,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use ma_core::Indicator;
+
 use super::{AnalysisKind, FrameRef, JobId};
 
 /// État d'une analyse enregistrée.
@@ -59,6 +61,124 @@ pub struct AnalysisStatus {
     pub auto: Option<bool>,
 }
 
+/// État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
+/// `Syntax`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Analyses {
+    pub analyses: Vec<AnalysisStatus>,
+}
+
+/// Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct StartedAnalyses {
+    pub jobs: Vec<JobId>,
+}
+
+/// Code normatif d'un indicateur TR 101 290 (« 1.1 » … « 2.6 », « 2.3a », « 2.3b ») : identifiant
+/// non traduit, union de chaînes en TypeScript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+pub enum TrIndicatorCode {
+    #[serde(rename = "1.1")]
+    SyncLoss,
+    #[serde(rename = "1.2")]
+    SyncByte,
+    #[serde(rename = "1.3")]
+    Pat,
+    #[serde(rename = "1.4")]
+    Continuity,
+    #[serde(rename = "1.5")]
+    Pmt,
+    #[serde(rename = "1.6")]
+    PidMissing,
+    #[serde(rename = "2.1")]
+    TransportError,
+    #[serde(rename = "2.2")]
+    Crc,
+    #[serde(rename = "2.3a")]
+    PcrRepetition,
+    #[serde(rename = "2.3b")]
+    PcrDiscontinuity,
+    #[serde(rename = "2.4")]
+    PcrAccuracy,
+    #[serde(rename = "2.5")]
+    Pts,
+    #[serde(rename = "2.6")]
+    Cat,
+}
+
+impl TrIndicatorCode {
+    /// Indicateur du moteur TR 101 290.
+    #[must_use]
+    pub fn indicator(self) -> Indicator {
+        match self {
+            Self::SyncLoss => Indicator::SyncLoss,
+            Self::SyncByte => Indicator::SyncByte,
+            Self::Pat => Indicator::Pat,
+            Self::Continuity => Indicator::Continuity,
+            Self::Pmt => Indicator::Pmt,
+            Self::PidMissing => Indicator::PidMissing,
+            Self::TransportError => Indicator::TransportError,
+            Self::Crc => Indicator::Crc,
+            Self::PcrRepetition => Indicator::PcrRepetition,
+            Self::PcrDiscontinuity => Indicator::PcrDiscontinuity,
+            Self::PcrAccuracy => Indicator::PcrAccuracy,
+            Self::Pts => Indicator::Pts,
+            Self::Cat => Indicator::Cat,
+        }
+    }
+
+    /// Code de l'indicateur `i`.
+    #[must_use]
+    pub fn of(i: Indicator) -> TrIndicatorCode {
+        Indicator::ALL
+            .into_iter()
+            .zip(Self::ALL)
+            .find_map(|(j, c)| (j == i).then_some(c))
+            .unwrap_or(Self::SyncLoss)
+    }
+
+    /// Les 13 codes, dans l'ordre de la norme (celui de `Indicator::ALL`).
+    pub const ALL: [TrIndicatorCode; 13] = [
+        Self::SyncLoss,
+        Self::SyncByte,
+        Self::Pat,
+        Self::Continuity,
+        Self::Pmt,
+        Self::PidMissing,
+        Self::TransportError,
+        Self::Crc,
+        Self::PcrRepetition,
+        Self::PcrDiscontinuity,
+        Self::PcrAccuracy,
+        Self::Pts,
+        Self::Cat,
+    ];
+
+    /// Code normatif, « 1.4 » (celui du JSON).
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        self.indicator().code()
+    }
+
+    /// Priorité de la norme de l'indicateur.
+    #[must_use]
+    pub fn priority(self) -> TrPriority {
+        if self.indicator().priority() == 1 {
+            TrPriority::P1
+        } else {
+            TrPriority::P2
+        }
+    }
+}
+
+/// Priorité TR 101 290 : sous-famille des messages de la famille `tr101290` (`p1`, `p2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TrPriority {
+    P1,
+    P2,
+}
+
 /// État d'un indicateur TR 101 290.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -77,8 +197,7 @@ pub enum IndicatorStateName {
 /// État d'un indicateur sur un PID, un programme ou le flux.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct IndicatorRow {
-    /// Code normatif, « 1.4 », « 2.3a » (non traduit).
-    pub indicator: String,
+    pub indicator: TrIndicatorCode,
     pub pid: Option<u16>,
     pub program: Option<u16>,
     pub state: IndicatorStateName,
@@ -110,7 +229,7 @@ pub struct OccurrenceRef {
 /// Résumé d'un (indicateur, PID) : total exact (hors sourdine), première et dernière occurrence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SummaryRow {
-    pub indicator: String,
+    pub indicator: TrIndicatorCode,
     pub pid: Option<u16>,
     #[ts(type = "number")]
     pub total: u64,
@@ -137,8 +256,8 @@ pub struct TrDashboard {
 pub struct TrHistogram {
     /// `None` : aucune analyse TR lancée pour ce fichier (`buckets` vide).
     pub analysis: Option<AnalysisRef>,
-    /// Code normatif de la requête, « 1.4 ».
-    pub indicator: String,
+    /// Indicateur de la requête.
+    pub indicator: TrIndicatorCode,
     pub pid: Option<u16>,
     #[ts(type = "number")]
     pub offset_from: u64,
@@ -169,7 +288,7 @@ pub struct PcrInfoRowView {
 
 /// Informations PCR d'un PID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct PcrInfoView {
+pub struct PcrInfo {
     /// `None` : aucune analyse TR lancée pour ce fichier (`rows` vide).
     pub analysis: Option<AnalysisRef>,
     pub pid: u16,
@@ -193,7 +312,7 @@ pub struct PidRateView {
 
 /// Débits de l'analyse de débits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct BitrateView {
+pub struct BitrateStats {
     /// `None` : aucune analyse de débits lancée pour ce fichier.
     pub analysis: Option<AnalysisRef>,
     #[ts(type = "number")]
@@ -242,7 +361,7 @@ pub struct BitrateSeries {
 /// texte). Sous le filtre vide, ceux que relève le suivi d'une analyse (`Event::ReportCounts`),
 /// relus après un `Event::Resync`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct ReportCountsView {
+pub struct ReportCounts {
     #[ts(type = "number")]
     pub errors: u64,
     #[ts(type = "number")]

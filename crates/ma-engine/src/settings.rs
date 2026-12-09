@@ -16,7 +16,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::api::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
-use crate::api::{LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity};
+use crate::api::{
+    LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity, TrIndicatorCode,
+};
 use crate::messages;
 
 /// Nom du fichier de réglages.
@@ -101,7 +103,22 @@ fn clamp_table(table: &mut toml::Table) -> Vec<(String, i64)> {
             }
         }
     }
+    forget_unknown_codes(table);
     out
+}
+
+/// Retire de `tr101290.enabled` les codes d'indicateur inconnus (fichier d'une autre version) :
+/// ignorés, ils n'invalident pas le fichier.
+fn forget_unknown_codes(table: &mut toml::Table) {
+    let Some(toml::Value::Table(sec)) = table.get_mut("tr101290") else {
+        return;
+    };
+    if let Some(toml::Value::Array(codes)) = sec.get_mut("enabled") {
+        codes.retain(|c| {
+            c.as_str()
+                .is_some_and(|c| TrIndicatorCode::ALL.iter().any(|k| k.code() == c))
+        });
+    }
 }
 
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
@@ -798,6 +815,16 @@ mod tests {
         store.stop(Duration::from_secs(10));
         assert_eq!(load(dir.path()).0.get().video.jump_gops, 4);
         assert!(failed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_indicator_codes_are_ignored_not_invalid() {
+        let (dir, s, m) =
+            load_str("[ui]\ntheme = \"light\"\n[tr101290]\nenabled = [\"1.4\", \"9.9\", 3]\n");
+        assert_eq!(s.tr101290.enabled, [TrIndicatorCode::Continuity]);
+        assert_eq!(s.ui.theme, Theme::Light);
+        assert_eq!(ids(&m), Vec::<&str>::new());
+        assert!(!dir.path().join(INVALID_FILE).exists());
     }
 
     #[test]

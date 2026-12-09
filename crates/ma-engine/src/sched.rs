@@ -1656,7 +1656,7 @@ mod tests {
         let id = sched.submit(bg(), |ctx| {
             ctx.progress(0.5, Some(JobStep::Reading));
             ctx.set_runs(vec![RunRef {
-                kind: AnalysisKind::Tr,
+                kind: AnalysisKind::Tr101290,
                 run: 3,
             }]);
             sleep(Duration::from_millis(2_500));

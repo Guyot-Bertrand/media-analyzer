@@ -68,7 +68,7 @@ use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
     ApiError, DecodeModeName, Event, FrameDescriptor, FrameOutcome, FramePixels, FrameRequest,
-    FrameTicket, HwDecode, MsgRef, PlaneDesc, SessionId, VideoSettings, ViewRect,
+    FrameTicket, HwDecode, MsgRef, PlaneDesc, RequestField, SessionId, VideoSettings, ViewRect,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -534,7 +534,7 @@ impl Frames {
             match book.slots.get(&ticket.0).map(|s| &s.state) {
                 None => {
                     return Err(ApiError::InvalidRequest {
-                        field: "ticket".to_owned(),
+                        field: RequestField::Ticket,
                     });
                 }
                 Some(State::Done(r)) => return r.clone().map(Some),

@@ -41,9 +41,9 @@ use ma_store::{MessageFilter, ReadLane, RunInfo, RunStatus, Store};
 use ma_tr101290::{TrConfig, TransportAnalysis};
 
 use crate::api::{
-    AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateView, Event, JobId, JobResult,
-    JobState, JobStep, PcrInfoView, RunRef, RunState, SessionState, TrDashboard, TrHistogram,
-    UnsupportedReason,
+    AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateStats, Event, JobId, JobResult,
+    JobState, JobStep, PcrInfo, RunRef, RunState, SessionState, TrDashboard, TrHistogram,
+    TrIndicatorCode, UnsupportedReason,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -63,7 +63,7 @@ pub const STOP_BUDGET: Duration = Duration::from_millis(400);
 
 /// Genres d'analyse, dans l'ordre des tableaux de la session.
 pub(crate) const KINDS: [AnalysisKind; 3] = [
-    AnalysisKind::Tr,
+    AnalysisKind::Tr101290,
     AnalysisKind::Bitrate,
     AnalysisKind::Syntax,
 ];
@@ -71,7 +71,7 @@ pub(crate) const KINDS: [AnalysisKind; 3] = [
 /// Rang du genre dans `Data::analyses`.
 pub(crate) fn slot(kind: AnalysisKind) -> usize {
     match kind {
-        AnalysisKind::Tr => 0,
+        AnalysisKind::Tr101290 => 0,
         AnalysisKind::Bitrate => 1,
         AnalysisKind::Syntax => 2,
     }
@@ -103,11 +103,11 @@ impl Reflected {
     }
 }
 
-/// Genres disponibles pour ce média : TS ⇒ `Tr`, `Bitrate`, `Syntax` ; ES brut ⇒ `Syntax`.
+/// Genres disponibles pour ce média : TS ⇒ `Tr101290`, `Bitrate`, `Syntax` ; ES brut ⇒ `Syntax`.
 pub(crate) fn available(media: &dyn MediaFile) -> Vec<AnalysisKind> {
     let mut kinds = Vec::with_capacity(3);
     if media.transport().is_some() {
-        kinds.extend([AnalysisKind::Tr, AnalysisKind::Bitrate]);
+        kinds.extend([AnalysisKind::Tr101290, AnalysisKind::Bitrate]);
     }
     if media.syntax_analysis().is_some() {
         kinds.push(AnalysisKind::Syntax);
@@ -284,7 +284,7 @@ pub(crate) fn histogram(
     };
     Ok(TrHistogram {
         analysis,
-        indicator: indicator.code().to_owned(),
+        indicator: TrIndicatorCode::of(indicator),
         pid,
         offset_from: span.start,
         offset_to: span.end,
@@ -298,7 +298,7 @@ pub(crate) fn pcr(
     snap: Option<Snapshot>,
     pid: u16,
     points: u32,
-) -> Result<PcrInfoView, ApiError> {
+) -> Result<PcrInfo, ApiError> {
     let (analysis, run) = reflected(store, snap)?;
     let rows = match run {
         Some(run) => store
@@ -309,7 +309,7 @@ pub(crate) fn pcr(
             .collect(),
         None => Vec::new(),
     };
-    Ok(PcrInfoView {
+    Ok(PcrInfo {
         analysis,
         pid,
         rows,
@@ -327,8 +327,8 @@ pub(crate) fn bitrate_stats(
     store: &Store,
     snap: Option<Snapshot>,
     window_ms: u32,
-) -> Result<BitrateView, ApiError> {
-    let empty = |analysis| BitrateView {
+) -> Result<BitrateStats, ApiError> {
+    let empty = |analysis| BitrateStats {
         analysis,
         total_packets: 0,
         mux_bps: None,
@@ -344,7 +344,7 @@ pub(crate) fn bitrate_stats(
     let stats = store
         .bitrate_stats(run, window_slices(window_ms))
         .map_err(|e| convert::store_error(&e))?;
-    Ok(BitrateView {
+    Ok(BitrateStats {
         analysis: Some(analysis),
         total_packets: stats.total_packets,
         mux_bps: stats.mux_bps,
@@ -673,7 +673,7 @@ mod tests {
 
     fn snap(run: Option<u32>, job_state: Option<JobState>) -> Snapshot {
         Snapshot {
-            kind: AnalysisKind::Tr,
+            kind: AnalysisKind::Tr101290,
             r: Reflected {
                 run,
                 state: RunState::Complete,

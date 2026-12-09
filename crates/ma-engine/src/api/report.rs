@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{MsgRef, Severity};
+use super::{MsgRef, Severity, TrIndicatorCode, TrPriority};
 
 /// Lignes au plus par page (`report_page`, `report_of_frame`) : une page différée est gardée par
 /// sa tâche jusqu'à `job_result`, elle reste donc petite.
@@ -101,9 +101,9 @@ pub struct FrameRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CauseRef {
-    /// L'occurrence de l'indicateur `indicator` (code normatif, « 1.1 ») au paquet `packet`.
+    /// L'occurrence de l'indicateur `indicator` au paquet `packet`.
     Indicator {
-        indicator: String,
+        indicator: TrIndicatorCode,
         #[ts(type = "number")]
         packet: u64,
     },
@@ -125,9 +125,12 @@ pub struct ReportRow {
     pub severity: Severity,
     pub family: FamilyName,
     pub sub_family: String,
-    /// Indicateur TR 101 290 d'un message de cette famille (code normatif, « 1.4 ») ; `None`
-    /// pour les autres messages (et les informations TR). Identifiant, pas texte à afficher.
-    pub indicator: Option<String>,
+    /// Indicateur TR 101 290 d'un message de cette famille ; `None` pour les autres messages
+    /// (et les informations TR). Identifiant, pas texte à afficher.
+    pub indicator: Option<TrIndicatorCode>,
+    /// Priorité de `indicator` (la sous-famille `sub_family` de la ligne, typée) ; `None` avec
+    /// lui.
+    pub tr_priority: Option<TrPriority>,
     /// Colonne « Image » ; `None` pour un message global ou une position sans image.
     pub frame: Option<FrameRef>,
     /// Colonne « Position » : octet du fichier.
@@ -192,7 +195,7 @@ pub struct ReportGroups {
 
 /// Messages d'une image (`Engine::report_of_frame`), par `seq`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct ReportRows {
+pub struct ReportOfFrame {
     pub rows: Vec<ReportRow>,
     /// D'autres messages de l'image suivent, au-delà de `limit`.
     pub more: bool,

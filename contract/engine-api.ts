@@ -20,7 +20,9 @@ export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no
 
 export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range";
 
-export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, pres_idx: number | null, decode_idx: number | null, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: string, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
+export type RequestField = "count" | "kinds" | "limit" | "pres" | "region" | "ticket" | "tr101290" | "out_width" | "out_height";
+
+export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, pres_idx: number | null, decode_idx: number | null, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
 
 export type Reply<T> = { "type": "ready", session: SessionId, value: T, } | { "type": "deferred", session: SessionId, job: JobId, };
 
@@ -36,7 +38,7 @@ export type JobState = "pending" | "running" | "done" | "cancelled" | "failed";
 
 export type JobStep = "waiting_for_index" | "waiting_for_slot" | "reading" | "writing" | "finishing";
 
-export type AnalysisKind = "tr" | "bitrate" | "syntax";
+export type AnalysisKind = "tr101290" | "bitrate" | "syntax";
 
 export type RunRef = { kind: AnalysisKind, run: number, };
 
@@ -46,13 +48,23 @@ export type JobInfo = { job: JobId, session: SessionId, kind: JobKind, priority:
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frames_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCountsView, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportRows, } | { "type": "report_target", value: FrameRef | null, };
+export type Jobs = { jobs: Array<JobInfo>, };
+
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
+
+export type Lifecycle = {
+/**
+ * Les `LIFECYCLE_CAP` derniers messages, par numéro croissant.
+ */
+messages: Array<LifecycleMessage>, };
 
 export type VideoFrames = { video: number, published: number, };
 
 export type FrameTicket = number;
+
+export type Thumbnails = { tickets: Array<FrameTicket>, };
 
 export type ViewRect = { x: number, y: number, width: number, height: number, };
 
@@ -110,7 +122,7 @@ export type FrameOutcome = { "type": "ready", descriptor: FrameDescriptor, } | {
 
 export type DecodeNotice = { "type": "fell_back_to_software", pres_idx: number | null, reason: MsgRef, } | { "type": "corrupt_frames", count: number, first_decode_idx: number | null, };
 
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCountsView, } | { "type": "resync" };
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "resync" };
 
 export type Language = "system" | "fr" | "en";
 
@@ -145,9 +157,10 @@ mute_after: number, };
 
 export type TrSettings = {
 /**
- * Codes des indicateurs actifs (« 1.1 », « 2.3a »…).
+ * Indicateurs actifs. Dans `settings.toml`, un code inconnu (fichier d'une autre version)
+ * est ignoré à la lecture, il n'invalide pas les réglages.
  */
-enabled: Array<string>, pat_interval_ms: number, pmt_interval_ms: number, pid_missing_ms: number, pid_missing_all_streams: boolean, pcr_interval_ms: number, pcr_discontinuity_ms: number, pcr_accuracy_ns: number, pts_interval_ms: number, ignore_tei: boolean,
+enabled: Array<TrIndicatorCode>, pat_interval_ms: number, pmt_interval_ms: number, pid_missing_ms: number, pid_missing_all_streams: boolean, pcr_interval_ms: number, pcr_discontinuity_ms: number, pcr_accuracy_ns: number, pts_interval_ms: number, ignore_tei: boolean,
 /**
  * Fenêtre du débit moyen, de 1 à 600 s.
  */
@@ -315,7 +328,7 @@ fields: number,
  */
 decodable: boolean, };
 
-export type FrameWindow = { video: number, mode: NavMode,
+export type FramesWindow = { video: number, mode: NavMode,
 /**
  * Images publiées de la piste.
  */
@@ -565,7 +578,7 @@ col_bd: Array<number>, row_bd: Array<number>,
  */
 width: number, height: number, };
 
-export type FrameDataView = { video: number, entry: FrameEntryView,
+export type FrameData = { video: number, entry: FrameEntryView,
 /**
  * Octets de l'entrée.
  */
@@ -574,7 +587,11 @@ size: number,
  * `PicOrderCntVal` ; `None` en MPEG-2, pour une image non interprétable, ou trop loin du
  * point de reprise.
  */
-poc: number | null, pic: PicInfoView, seq: SeqInfoView | null,
+poc: number | null, pic: PicInfoView,
+/**
+ * Séquence active de l'image (`seq` est réservé aux numéros d'ordre : messages, journal).
+ */
+sequence: SeqInfoView | null,
 /**
  * Une grille par image codée de l'entrée (deux pour une paire de champs).
  */
@@ -584,7 +601,7 @@ grids: Array<SliceGridView>,
  */
 tiles: TileGridView | null, };
 
-export type SeqStatsView = { video: number,
+export type SeqStats = { video: number,
 /**
  * Entrées publiées.
  */
@@ -614,10 +631,10 @@ export type AlignStatusName = { "type": "complete" } | { "type": "partial" } | {
 
 export type UnitView = { pid: number,
 /**
- * Rang de l'unité dans sa piste. `seq` et `offset` sont des `number` en TypeScript : exacts
- * sous 2^53 (au-delà de tout fichier réel).
+ * Rang de l'unité dans sa piste. `unit_idx` et `offset` sont des `number` en TypeScript :
+ * exacts sous 2^53 (au-delà de tout fichier réel).
  */
-seq: number,
+unit_idx: number,
 /**
  * Offset du paquet où elle commence.
  */
@@ -649,7 +666,7 @@ export type TrackUnitsView = { pid: number, kind: TrackKindName, rule: AlignRule
  */
 unplaced: number, };
 
-export type AlignmentView = { video: number, pres_idx: number,
+export type Alignment = { video: number, pres_idx: number,
 /**
  * `Decode` (ES brut) : `time` et `duration` sont une clé interne et son pas, jamais un
  * horodatage à présenter.
@@ -687,13 +704,17 @@ current: AnalysisRef | null,
  */
 auto: boolean | null, };
 
+export type Analyses = { analyses: Array<AnalysisStatus>, };
+
+export type StartedAnalyses = { jobs: Array<JobId>, };
+
+export type TrIndicatorCode = "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "2.1" | "2.2" | "2.3a" | "2.3b" | "2.4" | "2.5" | "2.6";
+
+export type TrPriority = "p1" | "p2";
+
 export type IndicatorStateName = "pending" | "correct" | "not_evaluable" | "warning" | "error" | "disabled";
 
-export type IndicatorRow = {
-/**
- * Code normatif, « 1.4 », « 2.3a » (non traduit).
- */
-indicator: string, pid: number | null, program: number | null, state: IndicatorStateName,
+export type IndicatorRow = { indicator: TrIndicatorCode, pid: number | null, program: number | null, state: IndicatorStateName,
 /**
  * Contrôles faits (créneaux évalués).
  */
@@ -722,7 +743,7 @@ arrival: number | null,
  */
 frame: FrameRef | null, };
 
-export type SummaryRow = { indicator: string, pid: number | null, total: number, first: OccurrenceRef, last: OccurrenceRef, };
+export type SummaryRow = { indicator: TrIndicatorCode, pid: number | null, total: number, first: OccurrenceRef, last: OccurrenceRef, };
 
 export type TrDashboard = {
 /**
@@ -736,9 +757,9 @@ export type TrHistogram = {
  */
 analysis: AnalysisRef | null,
 /**
- * Code normatif de la requête, « 1.4 ».
+ * Indicateur de la requête.
  */
-indicator: string, pid: number | null, offset_from: number, offset_to: number, buckets: Array<number>, };
+indicator: TrIndicatorCode, pid: number | null, offset_from: number, offset_to: number, buckets: Array<number>, };
 
 export type PcrInfoRowView = { pid: number,
 /**
@@ -758,7 +779,7 @@ dev_min_ns: number, dev_max_ns: number,
  */
 pcrs: number, };
 
-export type PcrInfoView = {
+export type PcrInfo = {
 /**
  * `None` : aucune analyse TR lancée pour ce fichier (`rows` vide).
  */
@@ -778,7 +799,7 @@ mean_bps: number | null,
  */
 min_bps: number | null, max_bps: number | null, };
 
-export type BitrateView = {
+export type BitrateStats = {
 /**
  * `None` : aucune analyse de débits lancée pour ce fichier.
  */
@@ -814,7 +835,7 @@ export type BitrateSeries = {
  */
 analysis: AnalysisRef | null, points: Array<SeriesPointView>, };
 
-export type ReportCountsView = { errors: number, warnings: number, infos: number, muted: number,
+export type ReportCounts = { errors: number, warnings: number, infos: number, muted: number,
 /**
  * Analyses comptées : l'indexation (0) et l'analyse courante de chaque genre, par numéro
  * croissant (comme `ReportPage::runs`).
@@ -835,7 +856,7 @@ export type ReportFrom = { "type": "start" } | { "type": "end" } | { "type": "af
 
 export type FrameRef = { video: number, decode_idx: number, pres_idx: number | null, };
 
-export type CauseRef = { "type": "indicator", indicator: string, packet: number, } | { "type": "transport_loss", packet: number, };
+export type CauseRef = { "type": "indicator", indicator: TrIndicatorCode, packet: number, } | { "type": "transport_loss", packet: number, };
 
 export type ReportRow = {
 /**
@@ -847,10 +868,15 @@ seq: number,
  */
 run: number, severity: Severity, family: FamilyName, sub_family: string,
 /**
- * Indicateur TR 101 290 d'un message de cette famille (code normatif, « 1.4 ») ; `None`
- * pour les autres messages (et les informations TR). Identifiant, pas texte à afficher.
+ * Indicateur TR 101 290 d'un message de cette famille ; `None` pour les autres messages
+ * (et les informations TR). Identifiant, pas texte à afficher.
  */
-indicator: string | null,
+indicator: TrIndicatorCode | null,
+/**
+ * Priorité de `indicator` (la sous-famille `sub_family` de la ligne, typée) ; `None` avec
+ * lui.
+ */
+tr_priority: TrPriority | null,
 /**
  * Colonne « Image » ; `None` pour un message global ou une position sans image.
  */
@@ -903,7 +929,7 @@ truncated: boolean,
  */
 runs: Array<number>, };
 
-export type ReportRows = { rows: Array<ReportRow>,
+export type ReportOfFrame = { rows: Array<ReportRow>,
 /**
  * D'autres messages de l'image suivent, au-delà de `limit`.
  */

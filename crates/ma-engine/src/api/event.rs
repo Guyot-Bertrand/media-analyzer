@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use super::{
     AnalysisKind, ApiError, DecodeModeName, DecodeNotice, FrameOutcome, FrameTicket, IndexInfo,
-    JobInfo, MsgRef, ReportCountsView, SessionId, SessionState, Severity,
+    JobInfo, MsgRef, ReportCounts, SessionId, SessionState, Severity,
 };
 
 /// Message du cycle de vie (ouverture, réglages…), numéroté.
@@ -15,6 +15,13 @@ pub struct LifecycleMessage {
     pub seq: u64,
     pub severity: Severity,
     pub message: MsgRef,
+}
+
+/// Journal du cycle de vie (`Engine::lifecycle`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct Lifecycle {
+    /// Les `LIFECYCLE_CAP` derniers messages, par numéro croissant.
+    pub messages: Vec<LifecycleMessage>,
 }
 
 /// Images publiées d'une piste vidéo.
@@ -82,7 +89,7 @@ pub enum Event {
     /// la tranche suivante corrige.
     ReportCounts {
         session: SessionId,
-        counts: ReportCountsView,
+        counts: ReportCounts,
     },
     /// File d'événements débordée : relire `jobs()`, `session()`, `lifecycle()`, `structure()`,
     /// `decode_mode()` et `report_counts()`, et l'issue de chaque ticket d'image encore attendu
