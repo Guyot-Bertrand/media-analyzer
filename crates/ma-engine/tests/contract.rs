@@ -276,6 +276,7 @@ fn each_reason_has_its_own_catalogued_message() {
         UnsupportedReason::NotReferenceVideo,
         UnsupportedReason::Codec,
         UnsupportedReason::NoSyntax,
+        UnsupportedReason::PathNotUtf8,
     ]
     .map(|reason| ApiError::Unsupported { reason })
     .into_iter()

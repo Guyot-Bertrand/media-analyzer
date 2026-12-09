@@ -115,6 +115,11 @@ pub(crate) const API_UNSUPPORTED_NO_SYNTAX: MsgDef = MsgDef {
     id: "api-unsupported-no-syntax",
     params: &[],
 };
+/// Chemin du fichier qui n'est pas de l'UTF-8.
+pub(crate) const API_UNSUPPORTED_PATH_NOT_UTF8: MsgDef = MsgDef {
+    id: "api-unsupported-path-not-utf8",
+    params: &[],
+};
 /// Image non décodable : avant le premier point d'accès aléatoire.
 pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
     id: "api-not-decodable-before-first-rap",
@@ -224,6 +229,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_NOT_REFERENCE_VIDEO,
     API_UNSUPPORTED_CODEC,
     API_UNSUPPORTED_NO_SYNTAX,
+    API_UNSUPPORTED_PATH_NOT_UTF8,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,
     API_NOT_DECODABLE_LEADING_OF_FIRST_RAP,

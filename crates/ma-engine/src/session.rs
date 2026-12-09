@@ -196,12 +196,14 @@ impl Session {
             })
             .collect();
         FileInfo {
-            path: self.path.to_string_lossy().into_owned(),
+            // UTF-8 : `Engine::open` refuse les autres chemins.
+            path: self.path.to_str().unwrap_or_default().to_owned(),
             name: self
                 .path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned(),
             size: p.bytes_total,
             root: convert::root(media.format()),
             index: IndexInfo {

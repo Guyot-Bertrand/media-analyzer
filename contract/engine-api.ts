@@ -16,7 +16,7 @@ export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "acc
 
 export type NotReadyReason = "opening" | "not_published" | "not_committed" | "index_incomplete" | "job_running" | "au_not_loaded";
 
-export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "codec" | "no_syntax";
+export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "codec" | "no_syntax" | "path_not_utf8";
 
 export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range";
 

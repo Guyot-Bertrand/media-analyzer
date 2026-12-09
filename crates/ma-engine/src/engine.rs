@@ -841,7 +841,8 @@ impl Engine {
 
     /// Ferme le fichier courant, puis lance l'ouverture ; rend l'identifiant de la nouvelle
     /// session sans attendre (voir la documentation du module). Méthode globale du moteur : elle
-    /// ne prend pas de session, elle en crée une.
+    /// ne prend pas de session, elle en crée une. Un chemin qui n'est pas de l'UTF-8 est refusé :
+    /// session `Failed` avec `Unsupported { PathNotUtf8 }`.
     pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId {
         let mut cur = self.lock();
         self.close_current(&cur);
@@ -855,6 +856,14 @@ impl Engine {
         });
         cur.session = Some(Arc::clone(&session));
         drop(cur);
+        // Le chemin passe le contrat en chaîne (`FileInfo::path`) : sans perte, ou refusé.
+        if path.to_str().is_none() {
+            self.core.fail(
+                &session,
+                convert::unsupported(UnsupportedReason::PathNotUtf8),
+            );
+            return id;
+        }
         let plan = self.core.plan(path, format);
         let core = Arc::clone(&self.core);
         let follower = Arc::clone(&session);
