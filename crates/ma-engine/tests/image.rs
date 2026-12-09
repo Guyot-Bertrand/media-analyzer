@@ -1053,10 +1053,16 @@ fn a_refused_decoder_gives_unavailable_then_a_retry_decodes() {
         t.decode_mode(s).expect("mode").value,
         DecodeModeName::Unavailable
     );
-    // Décodeur accepté à la demande suivante : image rendue, mode du nouveau service.
+    // Décodeur accepté à la demande suivante : image rendue, puis mode du nouveau service. Le
+    // mode est publié après l'issue de l'image (le nouveau service passe d'abord par `Unknown`,
+    // rien encore décodé) : il est attendu, pas lu aussitôt.
     knobs.refuse.store(false, Ordering::SeqCst);
     let (_, d) = frame(&t, s, req(FAKE_TRACK, 10, OUT));
     assert_eq!(d.pres_idx, 10);
+    let deadline = Instant::now() + WAIT;
+    while t.decode_mode(s).expect("mode").value != d.mode && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(t.decode_mode(s).expect("mode").value, d.mode);
 }
 
