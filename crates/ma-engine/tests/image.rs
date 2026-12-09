@@ -24,7 +24,7 @@ use ma_decode::{
 use ma_engine::api::{
     ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameOutcome, FramePixels,
     FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply, ReportFilter,
-    ReportFrom, SessionId, SessionState, ViewRect,
+    ReportFrom, SessionId, SessionState, UnsupportedReason, ViewRect,
 };
 use ma_engine::{QUERY_BUDGET, THUMB_KEEP};
 use ma_open::FsResolver;
@@ -910,7 +910,8 @@ fn no_more_frames(t: &TestEngine) {
 
 /// Fabrique factice qui panique sur commande : à l'ouverture d'un décodeur (fil `ma-frames`) ou
 /// à l'envoi d'une AU (fil `ma-decode` du service d'images) ; `once` : une seule fois, après
-/// [`ONCE_DELAY`] (le temps d'envoyer d'autres demandes au service condamné).
+/// [`ONCE_DELAY`] (le temps d'envoyer d'autres demandes au service condamné). `refuse` : refuse
+/// l'ouverture d'un décodeur (codec non pris en charge), sans paniquer.
 struct Panicky {
     inner: FakeFactory,
     knobs: Knobs,
@@ -922,6 +923,7 @@ struct Knobs {
     on_open: Arc<AtomicBool>,
     on_send: Arc<AtomicBool>,
     once: Arc<AtomicBool>,
+    refuse: Arc<AtomicBool>,
 }
 
 const ONCE_DELAY: Duration = Duration::from_millis(600);
@@ -932,6 +934,12 @@ impl DecoderFactory for Panicky {
             !self.knobs.on_open.load(Ordering::SeqCst),
             "panique simulée à l'ouverture"
         );
+        if self.knobs.refuse.load(Ordering::SeqCst) {
+            return Err(DecodeError {
+                kind: ma_decode::DecodeErrorKind::Unsupported,
+                detail: "codec refusé (test)".into(),
+            });
+        }
         Ok(Box::new(PanickyDecoder {
             inner: self.inner.open(codec, pref)?,
             knobs: self.knobs.clone(),
@@ -1000,6 +1008,52 @@ fn internal() -> ApiError {
             params: Vec::new(),
         },
     }
+}
+
+#[test]
+fn a_refused_decoder_gives_unavailable_then_a_retry_decodes() {
+    let src = FakeSource::closed_gops(4, 25, 2);
+    let (t, knobs) = panicky_engine(&src);
+    let s = open_fake(&t, &src);
+    assert_eq!(
+        t.decode_mode(s).expect("mode").value,
+        DecodeModeName::Unknown
+    );
+    // Ouverture refusée : la demande échoue (codec), le mode devient `Unavailable`, signalé.
+    knobs.refuse.store(true, Ordering::SeqCst);
+    let view = request(&t, s, req(FAKE_TRACK, 10, OUT));
+    // Issue de la demande (file) et mode (état fusionné), dans un ordre quelconque.
+    let (mut outcome, mut mode) = (None, None);
+    let deadline = Instant::now() + WAIT;
+    while outcome.is_none() || mode.is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match t.rx.recv_timeout(left) {
+            Some(Event::Frame {
+                ticket, outcome: o, ..
+            }) if ticket == view => outcome = Some(o),
+            Some(Event::DecodeMode {
+                session, mode: m, ..
+            }) if session == s => mode = Some(m),
+            Some(_) => {}
+            None => panic!("issue {outcome:?} ou mode {mode:?} manquant en {WAIT:?}"),
+        }
+    }
+    assert_eq!(
+        outcome.map(failed),
+        Some(ApiError::Unsupported {
+            reason: UnsupportedReason::Codec
+        })
+    );
+    assert_eq!(mode, Some(DecodeModeName::Unavailable));
+    assert_eq!(
+        t.decode_mode(s).expect("mode").value,
+        DecodeModeName::Unavailable
+    );
+    // Décodeur accepté à la demande suivante : image rendue, mode du nouveau service.
+    knobs.refuse.store(false, Ordering::SeqCst);
+    let (_, d) = frame(&t, s, req(FAKE_TRACK, 10, OUT));
+    assert_eq!(d.pres_idx, 10);
+    assert_eq!(t.decode_mode(s).expect("mode").value, d.mode);
 }
 
 #[test]

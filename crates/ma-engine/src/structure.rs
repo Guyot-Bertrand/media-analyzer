@@ -22,7 +22,8 @@ use ma_store::{MessageFilter, NodeCounts, RunKind, TrStateRow};
 use ma_ts::{AudioKind, EsInfo, Program, StreamKind, TsStructure};
 
 use crate::api::{
-    ApiError, NodeKind, NodeState, RootInfo, StreamKindName, StructureNode, StructureTree,
+    ApiError, AudioCodecName, NodeKind, NodeState, RootInfo, StreamKindName, StructureNode,
+    StructureTree,
 };
 use crate::convert;
 
@@ -137,14 +138,16 @@ pub(crate) fn current_states(rows: Vec<TrStateRow>, ts: Option<&TsStructure>) ->
 fn stream_kind(k: StreamKind) -> StreamKindName {
     match k {
         StreamKind::Video(_) => StreamKindName::Video,
-        StreamKind::Audio(None) => StreamKindName::Audio,
-        StreamKind::Audio(Some(a)) => match a {
-            AudioKind::Aac => StreamKindName::AudioAac,
-            AudioKind::AacLatm => StreamKindName::AudioAacLatm,
-            AudioKind::Ac3 => StreamKindName::AudioAc3,
-            AudioKind::Eac3 => StreamKindName::AudioEac3,
-            AudioKind::Ac4 => StreamKindName::AudioAc4,
-            AudioKind::Mpeg => StreamKindName::AudioMpeg,
+        StreamKind::Audio(None) => StreamKindName::Audio { codec: None },
+        StreamKind::Audio(Some(a)) => StreamKindName::Audio {
+            codec: Some(match a {
+                AudioKind::Aac => AudioCodecName::AacAdts,
+                AudioKind::AacLatm => AudioCodecName::AacLatm,
+                AudioKind::Ac3 => AudioCodecName::Ac3,
+                AudioKind::Eac3 => AudioCodecName::Eac3,
+                AudioKind::Ac4 => AudioCodecName::Ac4,
+                AudioKind::Mpeg => AudioCodecName::MpegAudio,
+            }),
         },
         StreamKind::Subtitles => StreamKindName::Subtitles,
         StreamKind::Teletext => StreamKindName::Teletext,

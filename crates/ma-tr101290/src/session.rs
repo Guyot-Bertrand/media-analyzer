@@ -610,7 +610,10 @@ impl TransportAnalysis {
         Ok(out)
     }
 
-    fn span(&self) -> Range<u64> {
+    /// Étendue analysée du fichier, de la 1re synchro à la fin : celle que découpent les tranches
+    /// de l'histogramme TR 101 290 (`HIST_BUCKETS`).
+    #[must_use]
+    pub fn span(&self) -> Range<u64> {
         self.start..self.bytes_total
     }
 

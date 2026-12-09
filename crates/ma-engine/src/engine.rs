@@ -50,9 +50,9 @@ use ma_tr101290::AnalysisOptions;
 use crate::api::{
     AlignmentView, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries, BitrateView,
     DecodeModeName, Event, FormatChoice, FrameDataView, FrameDescriptor, FramePixels, FrameRef,
-    FrameRequest, FrameTicket, FrameWindow, JobId, JobInfo, JobKind, JobResult, JobStep, Locale,
-    MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply,
-    ReportCountsView, ReportFilter, ReportFrom, ReportGroup, ReportPage, ReportRow, SeqStatsView,
+    FrameRequest, FrameTicket, FrameWindow, IndexInfo, JobId, JobInfo, JobKind, JobResult, JobStep,
+    Locale, MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply,
+    ReportCountsView, ReportFilter, ReportFrom, ReportGroups, ReportPage, ReportRows, SeqStatsView,
     SessionId, SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame, TrDashboard,
     TrHistogram, UnsupportedReason,
 };
@@ -600,9 +600,12 @@ fn index_work(
                     if progressed {
                         hub.emit(Event::IndexProgress {
                             session: session.id,
-                            bytes_done: p.bytes_done,
-                            bytes_total: p.bytes_total,
-                            complete: p.complete,
+                            index: IndexInfo {
+                                bytes_done: p.bytes_done,
+                                bytes_total: p.bytes_total,
+                                complete: p.complete,
+                                cancelled: d.index_cancelled,
+                            },
                             frames: frames.clone(),
                         });
                     }
@@ -836,7 +839,8 @@ impl Engine {
     }
 
     /// Ferme le fichier courant, puis lance l'ouverture ; rend l'identifiant de la nouvelle
-    /// session sans attendre (voir la documentation du module).
+    /// session sans attendre (voir la documentation du module). Méthode globale du moteur : elle
+    /// ne prend pas de session, elle en crée une.
     pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId {
         let mut cur = self.lock();
         self.close_current(&cur);
@@ -879,7 +883,8 @@ impl Engine {
     }
 
     /// Session courante, ou la dernière (fermée, ou en échec avec son erreur) jusqu'à
-    /// l'ouverture suivante ; `Idle` avant la première.
+    /// l'ouverture suivante ; `Idle` avant la première. Méthode globale du moteur : la session
+    /// est dans la réponse (`SessionInfo::session`).
     #[must_use]
     pub fn session(&self) -> SessionInfo {
         // Verrou du moteur rendu avant de lire le média (`ma-open`).
@@ -887,7 +892,8 @@ impl Engine {
         current.map_or_else(session::idle, |s| s.info())
     }
 
-    /// Messages du cycle de vie, les [`lifecycle::LIFECYCLE_CAP`] derniers.
+    /// Messages du cycle de vie, les [`lifecycle::LIFECYCLE_CAP`] derniers. Méthode globale du
+    /// moteur (journal de toutes les sessions) : la réponse ne cite pas de session.
     #[must_use]
     pub fn lifecycle(&self) -> Vec<crate::api::LifecycleMessage> {
         self.core.journal.messages()
@@ -940,13 +946,22 @@ impl Engine {
         Ok(Answer { session, value })
     }
 
+    /// Réglages courants. Méthode globale du moteur (sans session) : la réponse ne cite pas de
+    /// session.
     #[must_use]
     pub fn settings(&self) -> Settings {
         self.core.settings.get()
     }
 
     /// Valide, ramène aux bornes, écrit ; rend la valeur gardée. Les messages (`settings-clamped`,
-    /// `settings-write-failed`) passent par `lifecycle()` et `Event::Lifecycle`.
+    /// `settings-write-failed`) passent par `lifecycle()` et `Event::Lifecycle`. Méthode globale
+    /// du moteur (sans session).
+    ///
+    /// Exception à la règle des 100 ms : l'écriture atomique du fichier (fichier temporaire,
+    /// `fsync`, `rename`, `fsync` du dossier) se fait sur le fil appelant, pour que l'appel rende
+    /// l'issue de l'écriture (`Io` en cas d'échec) ; sa durée est celle du disque (quelques
+    /// millisecondes sur un disque local). Le reste (service d'images, relance TR, index de
+    /// recherche) part en tâche de fond.
     ///
     /// # Errors
     /// `Io` si le fichier ne peut pas être écrit : la valeur reste appliquée en mémoire.
@@ -1264,7 +1279,8 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `InvalidRequest { field: "ticket" }` (ticket inconnu ou
     /// oublié), ou l'erreur de la demande (`Cancelled`, `Io`, `NotDecodable`, `Decode`,
-    /// `UnknownFrame` avec `pres_idx`, `Unsupported { Codec }`, `InvalidRequest { field: "region" }`…).
+    /// `UnknownFrame` avec `pres_idx`, `Unsupported { Codec }`,
+    /// `InvalidRequest { field: "region" }`…).
     pub fn wait_frame(
         &self,
         session: SessionId,
@@ -1297,7 +1313,8 @@ impl Engine {
     }
 
     /// Mode de décodage effectif du service d'images de la session (`Unknown` avant la première
-    /// image) ; accesseur de l'état fusionné par `Event::DecodeMode`.
+    /// image, `Unavailable` si l'ouverture du décodeur a été refusée) ; accesseur de l'état
+    /// fusionné par `Event::DecodeMode`.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`.
@@ -1459,7 +1476,7 @@ impl Engine {
                     | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
-                move |_ctx| syntax::stats(&acc),
+                move |_ctx| syntax::stats(&acc, video),
             )
         });
         self.still_open(session)?;
@@ -1709,8 +1726,8 @@ impl Engine {
     }
 
     /// Groupes `(id, pid)` du rapport sous `filter` (analyses courantes), par première
-    /// occurrence (RPT.GROUP.01), les [`crate::api::MAX_GROUPS`] premiers. Différable (créneau
-    /// `"report_groups"`).
+    /// occurrence (RPT.GROUP.01), les [`crate::api::MAX_GROUPS`] premiers (`truncated` s'il y en
+    /// a d'autres), avec les analyses comptées. Différable (créneau `"report_groups"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
@@ -1718,7 +1735,7 @@ impl Engine {
         &self,
         session: SessionId,
         filter: ReportFilter,
-    ) -> Result<Reply<Vec<ReportGroup>>, ApiError> {
+    ) -> Result<Reply<ReportGroups>, ApiError> {
         let reply = self.session_media(session).and_then(|media| {
             self.core.sched.query_api(
                 session,
@@ -1751,8 +1768,8 @@ impl Engine {
     }
 
     /// Messages de l'image `decode_idx` de la piste `video` (ceux de son PID ; ES brut : sans
-    /// PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`]). Différable (créneau
-    /// `"report_of_frame"`).
+    /// PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`] ; `more` s'il y en a d'autres).
+    /// Différable (créneau `"report_of_frame"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "limit" }`,
@@ -1763,7 +1780,7 @@ impl Engine {
         video: u32,
         decode_idx: u32,
         limit: u32,
-    ) -> Result<Reply<Vec<ReportRow>>, ApiError> {
+    ) -> Result<Reply<ReportRows>, ApiError> {
         let reply = report::check_limit(limit)
             .and_then(|()| self.session_media(session))
             .and_then(|media| {
@@ -1952,7 +1969,7 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |_ctx| transport::histogram(media.store(), snap, ind, pid, points),
+                    move |_ctx| transport::histogram(media.as_ref(), snap, ind, pid, points),
                 )
             });
         self.still_open(session)?;

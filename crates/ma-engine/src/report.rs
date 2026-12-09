@@ -31,7 +31,8 @@ use ma_ts::TsStructure;
 
 use crate::api::{
     ApiError, CauseRef, FamilyName, FrameRef, MAX_GROUPS, MAX_PAGE, MsgRef, PidFilter,
-    ReportCountsView, ReportFilter, ReportFrom, ReportGroup, ReportPage, ReportRow,
+    ReportCountsView, ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportPage, ReportRow,
+    ReportRows,
 };
 use crate::convert;
 
@@ -95,17 +96,19 @@ pub(crate) fn message_filter(f: &ReportFilter) -> MessageFilter {
     }
 }
 
-fn counts_view(c: MessageCounts) -> ReportCountsView {
+/// Compteurs `c` des analyses `runs`.
+pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCountsView {
     ReportCountsView {
         errors: c.errors,
         warnings: c.warnings,
         infos: c.infos,
         muted: c.muted,
+        runs,
     }
 }
 
 /// Analyses courantes : l'indexation (0) et l'analyse courante de chaque genre.
-fn current_runs(store: &Store) -> Vec<u32> {
+pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
     let mut runs: Vec<u32> = std::iter::once(0)
         .chain(
             [RunKind::Tr, RunKind::Bitrate, RunKind::Syntax]
@@ -154,9 +157,10 @@ pub(crate) fn page(
 
 /// Compteurs du rapport sous `filter`.
 pub(crate) fn counts(store: &Store, filter: &ReportFilter) -> Result<ReportCountsView, ApiError> {
+    let runs = current_runs(store);
     store
         .message_counts(&message_filter(filter))
-        .map(counts_view)
+        .map(|c| counts_view(c, runs))
         .map_err(|e| convert::store_error(&e))
 }
 
@@ -173,22 +177,30 @@ fn group(g: MessageGroup) -> ReportGroup {
 }
 
 /// Groupes `(id, pid)` sous `filter`, par première occurrence, les [`MAX_GROUPS`] premiers
-/// (plafond appliqué par la requête).
-pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<Vec<ReportGroup>, ApiError> {
-    store
-        .message_groups_first(&message_filter(filter), MAX_GROUPS)
-        .map(|g| g.into_iter().map(group).collect())
-        .map_err(|e| convert::store_error(&e))
+/// (plafond appliqué par la requête, qui en lit un de plus pour savoir s'il y en a d'autres).
+pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<ReportGroups, ApiError> {
+    let runs = current_runs(store);
+    let mut groups = store
+        .message_groups_first(&message_filter(filter), MAX_GROUPS + 1)
+        .map_err(|e| convert::store_error(&e))?;
+    let truncated = groups.len() > MAX_GROUPS as usize;
+    groups.truncate(MAX_GROUPS as usize);
+    Ok(ReportGroups {
+        groups: groups.into_iter().map(group).collect(),
+        truncated,
+        runs,
+    })
 }
 
 /// Messages rattachés à l'image `decode_idx` de la piste `video` (ceux du PID de la vidéo, ou
-/// sans PID pour un ES brut), `limit` au plus.
+/// sans PID pour un ES brut), `limit` au plus (un de plus est lu pour savoir s'il y en a
+/// d'autres).
 pub(crate) fn of_frame(
     media: &dyn MediaFile,
     video: u32,
     decode_idx: u32,
     limit: u32,
-) -> Result<Vec<ReportRow>, ApiError> {
+) -> Result<ReportRows, ApiError> {
     if !media.videos().iter().any(|t| t.id == video) {
         return Err(ApiError::UnknownVideo { video });
     }
@@ -198,12 +210,18 @@ pub(crate) fn of_frame(
         None
     };
     let f = message_filter(&ReportFilter::default());
-    let messages = media
+    let mut messages = media
         .store()
-        .messages_of_frame(&f, pid, decode_idx, limit)
+        .messages_of_frame(&f, pid, decode_idx, limit.saturating_add(1))
         .map_err(|e| convert::store_error(&e))?;
+    let more = messages.len() > limit as usize;
+    messages.truncate(limit as usize);
     let mut locator = Locator::new(media);
-    messages.into_iter().map(|m| locator.row(m)).collect()
+    let rows = messages
+        .into_iter()
+        .map(|m| locator.row(m))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ReportRows { rows, more })
 }
 
 /// Image du message `seq` ; `None` pour un message global ou inconnu (analyse remplacée).
@@ -219,8 +237,9 @@ pub(crate) fn target(media: &dyn MediaFile, seq: u64) -> Result<Option<FrameRef>
 }
 
 /// Images des messages d'une réponse (voir la documentation du module) : structure, pistes et
-/// sources relues une fois par réponse.
-struct Locator<'a> {
+/// sources relues une fois par réponse. Sert aussi aux occurrences TR 101 290 du tableau de bord
+/// ([`Locator::occurrence`]).
+pub(crate) struct Locator<'a> {
     media: &'a dyn MediaFile,
     ts: Option<TsStructure>,
     videos: Vec<u32>,
@@ -228,7 +247,7 @@ struct Locator<'a> {
 }
 
 impl<'a> Locator<'a> {
-    fn new(media: &'a dyn MediaFile) -> Self {
+    pub(crate) fn new(media: &'a dyn MediaFile) -> Self {
         Locator {
             media,
             ts: media.ts_structure().map(|(s, _)| s),
@@ -280,6 +299,26 @@ impl<'a> Locator<'a> {
             decode_idx,
             pres_idx: self.pres_idx(video, decode_idx),
         }))
+    }
+
+    /// Image `decode_idx` d'une occurrence TR 101 290 du PID `pid` : celle de la vidéo de
+    /// référence du programme du PID (à défaut, sans PID ou PID hors programme, du premier
+    /// programme de la PAT, celui que l'analyse prend alors pour situer l'occurrence).
+    pub(crate) fn occurrence(
+        &mut self,
+        pid: Option<u16>,
+        decode_idx: Option<u32>,
+    ) -> Option<FrameRef> {
+        let decode_idx = decode_idx?;
+        let program = pid
+            .and_then(|p| self.program_of(p))
+            .or_else(|| self.ts.as_ref()?.programs.first().map(|p| p.number))?;
+        let video = self.media.reference_video(program)?;
+        Some(FrameRef {
+            video,
+            decode_idx,
+            pres_idx: self.pres_idx(video, decode_idx),
+        })
     }
 
     fn pres_idx(&mut self, video: u32, decode_idx: u32) -> Option<u32> {

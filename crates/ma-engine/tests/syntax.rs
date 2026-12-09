@@ -89,10 +89,12 @@ fn syntax_frame(t: &TestEngine, s: SessionId, video: u32, n: u32) -> SyntaxFrame
 
 fn frame_data(t: &TestEngine, s: SessionId, video: u32, n: u32) -> FrameDataView {
     let reply = t.frame_data(s, video, n).expect("données");
-    value(t, s, reply, |r| match r {
+    let d = value(t, s, reply, |r| match r {
         JobResult::FrameData { value } => Some(value),
         _ => None,
-    })
+    });
+    assert_eq!((d.video, d.entry.decode_idx), (video, n));
+    d
 }
 
 fn alignment(t: &TestEngine, s: SessionId, video: u32, pres: u32) -> AlignmentView {
@@ -632,7 +634,7 @@ fn seq_stats_is_deferred_while_the_query_lane_is_busy() {
         JobResult::SeqStats { value } => value,
         other => panic!("résultat d'une autre requête : {other:?}"),
     };
-    assert_eq!(stats.published, frames);
+    assert_eq!((stats.video, stats.published), (video, frames));
     // Fréquence fixée : la suite répond dans le budget.
     let again = t.seq_stats(s, video).expect("statistiques");
     assert!(matches!(again, Reply::Ready { value, .. } if value == stats));

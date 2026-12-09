@@ -205,6 +205,7 @@ pub(crate) fn targets(
     let ends = ends(src, video, published, complete, cached);
     let NavTarget::Frame { pres_idx: first } = ends.first else {
         let t = NavTargets {
+            video,
             from,
             mode,
             first: ends.first,
@@ -236,6 +237,7 @@ pub(crate) fn targets(
     };
     let of_mode = |e: &FrameEntry| in_mode(mode, e);
     let t = NavTargets {
+        video,
         from,
         mode,
         first: ends.first,

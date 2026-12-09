@@ -46,7 +46,7 @@ export type JobInfo = { job: JobId, session: SessionId, kind: JobKind, priority:
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frames_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCountsView, } | { "type": "report_groups", value: Array<ReportGroup>, } | { "type": "report_of_frame", value: Array<ReportRow>, } | { "type": "report_target", value: FrameRef | null, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frames_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCountsView, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportRows, } | { "type": "report_target", value: FrameRef | null, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
@@ -68,7 +68,7 @@ out_width: number, out_height: number, };
 
 export type PixelLayoutName = "planar8" | "planar10" | "semi_planar8" | "semi_planar10";
 
-export type DecodeModeName = "unknown" | "hardware" | "software";
+export type DecodeModeName = "unknown" | "hardware" | "software" | "unavailable";
 
 export type PlaneDesc = {
 /**
@@ -110,7 +110,7 @@ export type FrameOutcome = { "type": "ready", descriptor: FrameDescriptor, } | {
 
 export type DecodeNotice = { "type": "fell_back_to_software", pres_idx: number | null, reason: MsgRef, } | { "type": "corrupt_frames", count: number, first_decode_idx: number | null, };
 
-export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, errors: number, warnings: number, infos: number, muted: number, } | { "type": "resync" };
+export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCountsView, } | { "type": "resync" };
 
 export type Language = "system" | "fr" | "en";
 
@@ -225,7 +225,7 @@ suggested: FormatChoice | null, };
 
 export type NodeState = "error" | "warning" | "ok" | "pending";
 
-export type StreamKindName = "video" | "audio" | "audio_aac" | "audio_aac_latm" | "audio_ac3" | "audio_eac3" | "audio_ac4" | "audio_mpeg" | "subtitles" | "teletext" | "scte35" | "data";
+export type StreamKindName = { "type": "video" } | { "type": "audio", codec: AudioCodecName | null, } | { "type": "subtitles" } | { "type": "teletext" } | { "type": "scte35" } | { "type": "data" };
 
 export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program",
 /**
@@ -247,7 +247,7 @@ export type NavAction = "first" | "prev_intra" | "prev" | "next" | "next_intra" 
 
 export type NavTarget = { "type": "frame", pres_idx: number, } | { "type": "none" } | { "type": "unknown" };
 
-export type NavTargets = { from: number, mode: NavMode,
+export type NavTargets = { video: number, from: number, mode: NavMode,
 /**
  * Première image décodable.
  */
@@ -340,9 +340,10 @@ idx: Array<number>, bit_offset: number, bit_len: number,
 value: NodeValue | null, interp: InterpView | null,
 /**
  * Règle violée : message à paramètres `clause`, `value`. `value` est la valeur fautive d'un
- * champ ; sur un groupe (`value` du nœud absente), il ne veut rien dire (0 quand aucune
- * faute de la règle ne porte de valeur pour lui, par exemple un groupe traversé par un
- * arrêt de lecture, dont la faute est celle de la règle qui a arrêté).
+ * champ (`Int`, ou `UInt` pour un champ non signé au-delà de `i64::MAX`) ; sur un groupe
+ * (`value` du nœud absente), il ne veut rien dire (0 quand aucune faute de la règle ne porte
+ * de valeur pour lui, par exemple un groupe traversé par un arrêt de lecture, dont la faute
+ * est celle de la règle qui a arrêté).
  */
 fault: MsgRef | null,
 /**
@@ -564,7 +565,7 @@ col_bd: Array<number>, row_bd: Array<number>,
  */
 width: number, height: number, };
 
-export type FrameDataView = { entry: FrameEntryView,
+export type FrameDataView = { video: number, entry: FrameEntryView,
 /**
  * Octets de l'entrée.
  */
@@ -583,7 +584,7 @@ grids: Array<SliceGridView>,
  */
 tiles: TileGridView | null, };
 
-export type SeqStatsView = {
+export type SeqStatsView = { video: number,
 /**
  * Entrées publiées.
  */
@@ -599,7 +600,7 @@ mean_bps: number | null, };
 
 export type PtsOrderName = "presentation" | "decode";
 
-export type AudioCodecName = "aac_adts" | "aac_latm" | "ac3" | "eac3" | "mpeg_audio";
+export type AudioCodecName = "aac_adts" | "aac_latm" | "ac3" | "eac3" | "ac4" | "mpeg_audio";
 
 export type TrackKindName = { "type": "audio", codec: AudioCodecName | null, } | { "type": "subtitles" } | { "type": "teletext" } | { "type": "scte35" } | { "type": "video_other" } | { "type": "data" };
 
@@ -716,9 +717,10 @@ offset: number,
  */
 arrival: number | null,
 /**
- * Image d'affichage la plus proche.
+ * Image de la vidéo de référence du programme de l'occurrence qui contient sa position
+ * (comme `ReportRow::frame`) ; `None` sans image situable.
  */
-decode_idx: number | null, };
+frame: FrameRef | null, };
 
 export type SummaryRow = { indicator: string, pid: number | null, total: number, first: OccurrenceRef, last: OccurrenceRef, };
 
@@ -728,7 +730,11 @@ export type TrDashboard = {
  */
 analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>, };
 
-export type TrHistogram = { analysis: AnalysisRef, buckets: Array<number>, };
+export type TrHistogram = { analysis: AnalysisRef,
+/**
+ * Code normatif de la requête, « 1.4 ».
+ */
+indicator: string, pid: number | null, offset_from: number, offset_to: number, buckets: Array<number>, };
 
 export type PcrInfoRowView = { pid: number,
 /**
@@ -748,7 +754,7 @@ dev_min_ns: number, dev_max_ns: number,
  */
 pcrs: number, };
 
-export type PcrInfoView = { analysis: AnalysisRef, rows: Array<PcrInfoRowView>, };
+export type PcrInfoView = { analysis: AnalysisRef, pid: number, rows: Array<PcrInfoRowView>, };
 
 export type PidRateView = { pid: number, packets: number,
 /**
@@ -796,7 +802,12 @@ total_bps: number, };
 
 export type BitrateSeries = { analysis: AnalysisRef, points: Array<SeriesPointView>, };
 
-export type ReportCountsView = { errors: number, warnings: number, infos: number, muted: number, };
+export type ReportCountsView = { errors: number, warnings: number, infos: number, muted: number,
+/**
+ * Analyses comptées : l'indexation (0) et l'analyse courante de chaque genre, par numéro
+ * croissant (comme `ReportPage::runs`).
+ */
+runs: Array<number>, };
 
 export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax";
 
@@ -869,5 +880,21 @@ first_row: number | null,
 runs: Array<number>, };
 
 export type ReportGroup = { id: string, pid: number | null, severity: Severity, family: FamilyName, stored: number, total: number, first_seq: number | null, };
+
+export type ReportGroups = { groups: Array<ReportGroup>,
+/**
+ * D'autres groupes suivent, au-delà de [`MAX_GROUPS`].
+ */
+truncated: boolean,
+/**
+ * Analyses dont viennent les groupes (comme `ReportPage::runs`).
+ */
+runs: Array<number>, };
+
+export type ReportRows = { rows: Array<ReportRow>,
+/**
+ * D'autres messages de l'image suivent, au-delà de `limit`.
+ */
+more: boolean, };
 
 export type Locale = "fr" | "en";

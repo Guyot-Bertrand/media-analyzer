@@ -55,9 +55,10 @@ pub struct SyntaxNodeView {
     pub value: Option<NodeValue>,
     pub interp: Option<InterpView>,
     /// Règle violée : message à paramètres `clause`, `value`. `value` est la valeur fautive d'un
-    /// champ ; sur un groupe (`value` du nœud absente), il ne veut rien dire (0 quand aucune
-    /// faute de la règle ne porte de valeur pour lui, par exemple un groupe traversé par un
-    /// arrêt de lecture, dont la faute est celle de la règle qui a arrêté).
+    /// champ (`Int`, ou `UInt` pour un champ non signé au-delà de `i64::MAX`) ; sur un groupe
+    /// (`value` du nœud absente), il ne veut rien dire (0 quand aucune faute de la règle ne porte
+    /// de valeur pour lui, par exemple un groupe traversé par un arrêt de lecture, dont la faute
+    /// est celle de la règle qui a arrêté).
     pub fault: Option<MsgRef>,
     /// Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
     /// une feuille).
@@ -331,6 +332,7 @@ pub struct TileGridView {
 /// Données d'une image (`Engine::frame_data`, DATA.PIC.01) et de sa séquence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct FrameDataView {
+    pub video: u32,
     pub entry: FrameEntryView,
     /// Octets de l'entrée.
     pub size: u32,
@@ -345,9 +347,10 @@ pub struct FrameDataView {
     pub tiles: Option<TileGridView>,
 }
 
-/// Données de séquence de la piste (`Engine::seq_stats`, DATA.SEQ.01).
+/// Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SeqStatsView {
+    pub video: u32,
     /// Entrées publiées.
     pub published: u32,
     /// 90 kHz ; `None` sans horodatage ni fréquence d'images.
@@ -368,7 +371,8 @@ pub enum PtsOrderName {
     Decode,
 }
 
-/// Codec audio reconnu.
+/// Codec audio reconnu (`StreamKindName::Audio`, `TrackKindName::Audio`). `Ac4` n'est reconnu
+/// que dans la PMT (aucune trame AC-4 n'est découpée : une piste AC-4 a `codec` absent).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioCodecName {
@@ -376,6 +380,7 @@ pub enum AudioCodecName {
     AacLatm,
     Ac3,
     Eac3,
+    Ac4,
     MpegAudio,
 }
 

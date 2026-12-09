@@ -25,13 +25,13 @@ use ma_tr101290::{AnalyzeError, TransportFailure};
 use crate::api::{
     AlignRuleName, AlignStatusName, AlignmentView, AnalysisKind, ApiError, AudioCodecName,
     BlockRunView, ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice,
-    FrameEntryView, IndicatorRow, IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef,
-    NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView,
-    PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName,
-    PtsOrderName, RapName, RatioView, RootInfo, RunState, ScanName, SeqInfoView, SeqStatsView,
-    SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName, SummaryRow,
-    TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, UnitKindName,
-    UnitView, UnsupportedReason,
+    FrameEntryView, FrameRef, IndicatorRow, IndicatorStateName, InterpView, IoKind, LeadingName,
+    MsgRef, NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue,
+    PcrInfoRowView, PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView,
+    PixelLayoutName, PtsOrderName, RapName, RatioView, RootInfo, RunState, ScanName, SeqInfoView,
+    SeqStatsView, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName,
+    SummaryRow, TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView,
+    UnitKindName, UnitView, UnsupportedReason,
 };
 use crate::messages;
 
@@ -409,8 +409,9 @@ pub(crate) fn tile_grid(t: &TileGrid) -> TileGridView {
     }
 }
 
-pub(crate) fn seq_stats(s: ma_open::SeqStats) -> SeqStatsView {
+pub(crate) fn seq_stats(video: u32, s: ma_open::SeqStats) -> SeqStatsView {
     SeqStatsView {
+        video,
         published: s.frames,
         duration: s.duration,
         mean_bps: s.mean_bps,
@@ -732,22 +733,27 @@ pub(crate) fn indicator_row(r: &TrStateRow) -> IndicatorRow {
     }
 }
 
-fn occurrence(o: OccurrencePos) -> OccurrenceRef {
+fn occurrence(o: OccurrencePos, frame: Option<FrameRef>) -> OccurrenceRef {
     OccurrenceRef {
         packet: o.packet,
         offset: o.offset,
         arrival: o.arrival,
-        decode_idx: o.decode_idx,
+        frame,
     }
 }
 
-pub(crate) fn summary_row(r: &TrSummaryRow) -> SummaryRow {
+/// Résumé d'un (indicateur, PID) ; `frame` situe l'image (`decode_idx` de la base) d'une
+/// occurrence du PID (`report::Locator::occurrence`).
+pub(crate) fn summary_row(
+    r: &TrSummaryRow,
+    frame: &mut dyn FnMut(Option<u16>, Option<u32>) -> Option<FrameRef>,
+) -> SummaryRow {
     SummaryRow {
         indicator: r.indicator.code().to_owned(),
         pid: r.pid,
         total: r.total,
-        first: occurrence(r.first),
-        last: occurrence(r.last),
+        first: occurrence(r.first, frame(r.pid, r.first.decode_idx)),
+        last: occurrence(r.last, frame(r.pid, r.last.decode_idx)),
     }
 }
 

@@ -5,7 +5,7 @@ use ts_rs::TS;
 
 use super::{
     AlignmentView, ApiError, BitrateSeries, BitrateView, FrameDataView, FrameRef, FrameWindow,
-    JobId, PcrInfoView, ReportCountsView, ReportGroup, ReportPage, ReportRow, SeqStatsView,
+    JobId, PcrInfoView, ReportCountsView, ReportGroups, ReportPage, ReportRows, SeqStatsView,
     SessionId, StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
 };
 
@@ -121,9 +121,9 @@ pub enum JobResult {
     /// Réponse différée de `Engine::report_counts`.
     ReportCounts { value: ReportCountsView },
     /// Réponse différée de `Engine::report_groups`.
-    ReportGroups { value: Vec<ReportGroup> },
+    ReportGroups { value: ReportGroups },
     /// Réponse différée de `Engine::report_of_frame`.
-    ReportOfFrame { value: Vec<ReportRow> },
+    ReportOfFrame { value: ReportRows },
     /// Réponse différée de `Engine::report_target`.
     ReportTarget { value: Option<FrameRef> },
 }

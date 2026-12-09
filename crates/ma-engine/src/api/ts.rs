@@ -18,13 +18,13 @@ use super::{
     ParamUnitView, ParamValue, PcrInfoRowView, PcrInfoView, PicInfoView, PicStructureName,
     PictureKind, PidBpsView, PidFilter, PidRateView, PixelLayoutName, PlaneDesc, Priority,
     PtsOrderName, RapName, RatioView, Reply, ReportCountsView, ReportFilter, ReportFrom,
-    ReportGroup, ReportPage, ReportRow, ReportSettings, RootInfo, RunRef, RunState, ScanName,
-    SeqInfoView, SeqStatsView, SeriesPointView, SessionId, SessionInfo, SessionState, Settings,
-    Severity, SliceAreaView, SliceGridView, SliceShapeName, StreamKindName, StructureNode,
-    StructureTree, SummaryRow, SyntaxFrame, SyntaxNodeView, Theme, TileGridView, TimeKindName,
-    TimecodeView, TrDashboard, TrHistogram, TrSettings, TrackKindName, TrackUnitsView, TreeEnd,
-    UiSettings, UnitKindName, UnitTreeView, UnitView, UnsupportedReason, VideoFrames, VideoInfo,
-    VideoSettings, ViewRect,
+    ReportGroup, ReportGroups, ReportPage, ReportRow, ReportRows, ReportSettings, RootInfo, RunRef,
+    RunState, ScanName, SeqInfoView, SeqStatsView, SeriesPointView, SessionId, SessionInfo,
+    SessionState, Settings, Severity, SliceAreaView, SliceGridView, SliceShapeName, StreamKindName,
+    StructureNode, StructureTree, SummaryRow, SyntaxFrame, SyntaxNodeView, Theme, TileGridView,
+    TimeKindName, TimecodeView, TrDashboard, TrHistogram, TrSettings, TrackKindName,
+    TrackUnitsView, TreeEnd, UiSettings, UnitKindName, UnitTreeView, UnitView, UnsupportedReason,
+    VideoFrames, VideoInfo, VideoSettings, ViewRect,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
@@ -187,6 +187,8 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ReportRow,
     ReportPage,
     ReportGroup,
+    ReportGroups,
+    ReportRows,
     Locale,
 ];
 

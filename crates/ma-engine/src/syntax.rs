@@ -185,14 +185,17 @@ fn fault(rule: &'static Rule, node: &SyntaxNode, faults: &[Fault]) -> MsgRef {
         .filter(same)
         .find(|f| f.bit == node.bit_offset)
         .or_else(|| faults.iter().find(same).filter(|_| opaque))
-        .map(|f| f.value)
+        .map(|f| ParamValue::Int(f.value))
         .or_else(|| match node.value {
-            Some(Value::U(v)) => i64::try_from(v).ok(),
-            Some(Value::S(v)) => Some(v),
-            Some(Value::Flag(b)) => Some(i64::from(b)),
+            // Au-delà de `i64::MAX`, la valeur du champ est rendue telle quelle, en `UInt`.
+            Some(Value::U(v)) => {
+                Some(i64::try_from(v).map_or(ParamValue::UInt(v), ParamValue::Int))
+            }
+            Some(Value::S(v)) => Some(ParamValue::Int(v)),
+            Some(Value::Flag(b)) => Some(ParamValue::Int(i64::from(b))),
             Some(Value::Opaque) | None => None,
         })
-        .unwrap_or(0);
+        .unwrap_or(ParamValue::Int(0));
     MsgRef {
         id: rule.def.id.to_owned(),
         params: vec![
@@ -200,7 +203,7 @@ fn fault(rule: &'static Rule, node: &SyntaxNode, faults: &[Fault]) -> MsgRef {
                 "clause".to_owned(),
                 ParamValue::Text(rule.clause.to_owned()),
             ),
-            ("value".to_owned(), ParamValue::Int(v)),
+            ("value".to_owned(), v),
         ],
     }
 }
@@ -387,6 +390,7 @@ pub(crate) fn data(
         .data(decode_idx, &|| cancel.is_cancelled())
         .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
     Ok(FrameDataView {
+        video,
         entry: convert::frame_entry(d.entry),
         size: d.size,
         poc: d.poc,
@@ -397,19 +401,21 @@ pub(crate) fn data(
     })
 }
 
-/// Statistiques de la piste, en temps constant (sauf la recherche de la fréquence d'images, au
-/// plus 16 entrées validées, jusqu'à ce qu'elle soit fixée). `SyntaxAccess::stats` ne rend que
-/// `Read` et `Store` ; toute autre variante serait une erreur interne.
-pub(crate) fn stats(acc: &SyntaxAccess) -> Result<SeqStatsView, ApiError> {
-    acc.stats().map(convert::seq_stats).map_err(|e| match e {
-        SyntaxError::Read(e) => convert::au_read_error(&e),
-        SyntaxError::Store(e) => convert::store_error(&e),
-        SyntaxError::UnknownFrame | SyntaxError::NotCommitted | SyntaxError::Cancelled => {
-            ApiError::Internal {
-                message: MsgRef::plain(crate::messages::API_INTERNAL),
+/// Statistiques de la piste `video`, en temps constant (sauf la recherche de la fréquence
+/// d'images, au plus 16 entrées validées, jusqu'à ce qu'elle soit fixée). `SyntaxAccess::stats`
+/// ne rend que `Read` et `Store` ; toute autre variante serait une erreur interne.
+pub(crate) fn stats(acc: &SyntaxAccess, video: u32) -> Result<SeqStatsView, ApiError> {
+    acc.stats()
+        .map(|s| convert::seq_stats(video, s))
+        .map_err(|e| match e {
+            SyntaxError::Read(e) => convert::au_read_error(&e),
+            SyntaxError::Store(e) => convert::store_error(&e),
+            SyntaxError::UnknownFrame | SyntaxError::NotCommitted | SyntaxError::Cancelled => {
+                ApiError::Internal {
+                    message: MsgRef::plain(crate::messages::API_INTERNAL),
+                }
             }
-        }
-    })
+        })
 }
 
 /// Unités des autres pistes rattachées à l'image `pres_idx` de la piste `video`.
@@ -490,6 +496,12 @@ mod tests {
         assert_eq!(
             param(&fault(&RULE, &group, &[]), "value"),
             ParamValue::Int(0)
+        );
+        // Champ non signé au-delà de `i64::MAX` : rendu tel quel, jamais ramené à 0.
+        let big = leaf(8, Some(Value::U(u64::MAX)));
+        assert_eq!(
+            param(&fault(&RULE, &big, &[]), "value"),
+            ParamValue::UInt(u64::MAX)
         );
     }
 

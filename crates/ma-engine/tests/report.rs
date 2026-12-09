@@ -93,10 +93,13 @@ fn counts(t: &Engine, s: SessionId, f: &ReportFilter) -> ReportCountsView {
 }
 
 fn groups(t: &Engine, s: SessionId, f: &ReportFilter) -> Vec<ReportGroup> {
-    value(t, s, t.report_groups(s, f.clone()), |r| match r {
+    let g = value(t, s, t.report_groups(s, f.clone()), |r| match r {
         JobResult::ReportGroups { value } => Some(value),
         _ => None,
-    })
+    });
+    assert!(!g.truncated, "moins de MAX_GROUPS groupes");
+    assert_eq!(g.runs, counts(t, s, f).runs, "mêmes analyses");
+    g.groups
 }
 
 fn target(t: &Engine, s: SessionId, seq: u64) -> Option<FrameRef> {
@@ -302,7 +305,12 @@ fn counts_and_groups_follow_the_current_analyses() {
     );
     // Relance : les compteurs et les groupes ne comptent que la nouvelle analyse.
     analyse(&t, s, &[AnalysisKind::Tr]);
-    assert_eq!(counts(&t, s, &ReportFilter::default()), first);
+    let again = counts(&t, s, &ReportFilter::default());
+    let totals = |c: &ReportCountsView| (c.errors, c.warnings, c.infos, c.muted);
+    assert_eq!(totals(&again), totals(&first));
+    // `runs` nomme l'analyse comptée : la relance en est une nouvelle.
+    assert_ne!(again.runs, first.runs);
+    assert_eq!(again.runs.len(), first.runs.len());
     let on_cc = counts(&t, s, &cc);
     assert_eq!(
         on_cc.errors + on_cc.warnings + on_cc.infos + on_cc.muted,
@@ -604,23 +612,10 @@ fn report_counts_follow_the_indexing() {
             deadline.saturating_duration_since(Instant::now())
         };
         match t.rx.recv_timeout(left) {
-            Some(Event::ReportCounts {
-                session,
-                errors,
-                warnings,
-                infos,
-                muted,
-            }) if session == s => seen.push(ReportCountsView {
-                errors,
-                warnings,
-                infos,
-                muted,
-            }),
-            Some(Event::IndexProgress {
-                session,
-                complete: true,
-                ..
-            }) if session == s => complete = true,
+            Some(Event::ReportCounts { session, counts }) if session == s => seen.push(counts),
+            Some(Event::IndexProgress { session, index, .. }) if session == s && index.complete => {
+                complete = true;
+            }
             Some(_) => {}
             None if complete => break,
             None => panic!("indexation non finie"),
@@ -691,12 +686,22 @@ fn report_of_frame_lists_its_messages() {
             _ => None,
         },
     );
+    assert!(!rows.more, "tous les messages de l'image");
     let row = rows
+        .rows
         .iter()
         .find(|r| r.description.id == "syn-h264-sps-reserved-zero")
         .unwrap_or_else(|| panic!("{rows:?}"));
     assert_eq!(row.family, FamilyName::Syntax);
     assert_eq!(row.frame.map(|f| (f.video, f.decode_idx)), Some((video, 0)));
+    // Plafond atteint : `more` dit que d'autres messages de l'image suivent.
+    let n = u32::try_from(rows.rows.len()).unwrap();
+    let cut = value(&t, s, t.report_of_frame(s, video, 0, n - 1), |r| match r {
+        JobResult::ReportOfFrame { value } => Some(value),
+        _ => None,
+    });
+    assert!(cut.more);
+    assert_eq!(cut.rows[..], rows.rows[..rows.rows.len() - 1]);
     assert_eq!(
         t.report_of_frame(s, video + 1, 0, 10),
         Err(ApiError::UnknownVideo { video: video + 1 })

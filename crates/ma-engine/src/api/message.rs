@@ -6,7 +6,10 @@ use ts_rs::TS;
 /// Valeur d'un paramètre de message.
 ///
 /// Étiquette et contenu séparés (`{"type":"int","value":3}`) : serde refuse une variante tuple
-/// d'entier ou de chaîne sous une étiquette interne.
+/// d'entier ou de chaîne sous une étiquette interne. `Int` et `UInt` portent 64 bits côté Rust
+/// mais sont des `number` en TypeScript (règle du module) : exacts sous 2^53, ce que respectent
+/// les valeurs du moteur (offsets, compteurs, numéros) ; une valeur lue d'un flux hostile au-delà
+/// (champ de syntaxe de 64 bits, rendu `UInt`) y perd sa précision, comme `NodeValue::U`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ParamValue {

@@ -37,7 +37,7 @@ pub use job::{AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Prio
 pub use message::{MsgRef, ParamValue, Severity};
 pub use report::{
     CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,
-    ReportFrom, ReportGroup, ReportPage, ReportRow,
+    ReportFrom, ReportGroup, ReportGroups, ReportPage, ReportRow, ReportRows,
 };
 pub use session::{
     Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, SessionInfo, SessionState, VideoInfo,

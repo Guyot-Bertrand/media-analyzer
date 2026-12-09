@@ -48,8 +48,10 @@ pub enum PidFilter {
 /// Filtre du rapport : chaque liste vide ne filtre pas ; les critères se combinent par ET, les
 /// valeurs d'une même liste par OU. `text` : recherche dans le texte rendu dans la langue des
 /// réglages (mots en préfixe, par ET, accents ignorés). Toujours restreint aux analyses
-/// courantes (l'indexation et la dernière analyse de chaque genre).
+/// courantes (l'indexation et la dernière analyse de chaque genre). Champ absent du JSON : sa
+/// valeur par défaut (liste vide, pas de texte).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
 pub struct ReportFilter {
     pub severities: Vec<Severity>,
     pub families: Vec<FamilyName>,
@@ -175,6 +177,25 @@ pub struct ReportGroup {
     pub total: u64,
     #[ts(type = "number | null")]
     pub first_seq: Option<u64>,
+}
+
+/// Groupes du rapport (`Engine::report_groups`) : les [`MAX_GROUPS`] premiers par première
+/// occurrence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ReportGroups {
+    pub groups: Vec<ReportGroup>,
+    /// D'autres groupes suivent, au-delà de [`MAX_GROUPS`].
+    pub truncated: bool,
+    /// Analyses dont viennent les groupes (comme `ReportPage::runs`).
+    pub runs: Vec<u32>,
+}
+
+/// Messages d'une image (`Engine::report_of_frame`), par `seq`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ReportRows {
+    pub rows: Vec<ReportRow>,
+    /// D'autres messages de l'image suivent, au-delà de `limit`.
+    pub more: bool,
 }
 
 /// Langue d'un rendu Fluent côté moteur (recherche, exports texte).

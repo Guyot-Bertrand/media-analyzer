@@ -44,9 +44,11 @@ pub enum NavTarget {
     Unknown,
 }
 
-/// Cibles des six boutons depuis l'image `from` (ordre de présentation), dans le mode `mode`.
+/// Cibles des six boutons depuis l'image `from` (ordre de présentation) de la piste `video`, dans
+/// le mode `mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct NavTargets {
+    pub video: u32,
     pub from: u32,
     pub mode: NavMode,
     /// Première image décodable.
