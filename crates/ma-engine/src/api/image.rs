@@ -18,8 +18,8 @@ pub struct FrameTicket(#[ts(type = "number")] pub u64);
 pub struct ViewRect {
     pub x: u32,
     pub y: u32,
-    pub w: u32,
-    pub h: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Demande d'une image de la vue.
@@ -30,8 +30,8 @@ pub struct FrameRequest {
     /// Partie de l'image à rendre. `None` : toute l'image.
     pub region: Option<ViewRect>,
     /// Taille de sortie en pixels.
-    pub out_w: u32,
-    pub out_h: u32,
+    pub out_width: u32,
+    pub out_height: u32,
 }
 
 /// Disposition des plans d'une image rendue.
@@ -81,12 +81,12 @@ pub struct FrameDescriptor {
     pub pres_idx: u32,
     pub decode_idx: u32,
     /// Taille d'affichage de l'image décodée.
-    pub full_w: u32,
-    pub full_h: u32,
+    pub full_width: u32,
+    pub full_height: u32,
     /// Région réellement rendue (bornée à l'image, alignée sur le pair).
     pub region: ViewRect,
-    pub out_w: u32,
-    pub out_h: u32,
+    pub out_width: u32,
+    pub out_height: u32,
     pub layout: PixelLayoutName,
     pub planes: Vec<PlaneDesc>,
     /// Somme des `len` des plans.
@@ -117,8 +117,9 @@ pub enum FrameOutcome {
 pub enum DecodeNotice {
     /// Le décodeur matériel a échoué : repli logiciel (une fois par service d'images).
     /// `reason` : `decode-fallback`, dont le paramètre `detail` est le texte du décodeur.
+    /// `pres_idx` : image demandée quand le repli a eu lieu, si connue.
     FellBackToSoftware {
-        at_pres: Option<u32>,
+        pres_idx: Option<u32>,
         reason: MsgRef,
     },
     /// Images décodées malgré une erreur du flux depuis la notification précédente ; `count`

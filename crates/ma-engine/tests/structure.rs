@@ -186,7 +186,7 @@ fn tree_follows_the_mux() {
             .filter_map(|c| match c.kind {
                 NodeKind::Stream {
                     pid,
-                    analysed: true,
+                    analyzed: true,
                     video,
                     ..
                 } => Some((pid, video)),
@@ -324,7 +324,9 @@ fn stale_state_keys_are_filtered() {
     let tree = structure(&t, s);
     let progs = programs(&tree);
     let number = |p: &StructureNode| match p.kind {
-        NodeKind::Program { number, .. } => number,
+        NodeKind::Program {
+            program: number, ..
+        } => number,
         _ => unreachable!(),
     };
     let (one, two) = (progs[0], progs[1]);

@@ -40,13 +40,13 @@ export type AnalysisKind = "tr" | "bitrate" | "syntax";
 
 export type RunRef = { kind: AnalysisKind, run: number, };
 
-export type JobInfo = { id: JobId, session: SessionId, kind: JobKind, priority: Priority, state: JobState,
+export type JobInfo = { job: JobId, session: SessionId, kind: JobKind, priority: Priority, state: JobState,
 /**
  * De 0 à 1 ; `None` si la tâche n'a pas de mesure d'avancement.
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frame_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCountsView, } | { "type": "report_groups", value: Array<ReportGroup>, } | { "type": "report_rows", value: Array<ReportRow>, } | { "type": "report_target", value: FrameRef | null, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frames_window", value: FrameWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameDataView, } | { "type": "alignment", value: AlignmentView, } | { "type": "seq_stats", value: SeqStatsView, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfoView, } | { "type": "bitrate_stats", value: BitrateView, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCountsView, } | { "type": "report_groups", value: Array<ReportGroup>, } | { "type": "report_of_frame", value: Array<ReportRow>, } | { "type": "report_target", value: FrameRef | null, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
@@ -54,7 +54,7 @@ export type VideoFrames = { video: number, published: number, };
 
 export type FrameTicket = number;
 
-export type ViewRect = { x: number, y: number, w: number, h: number, };
+export type ViewRect = { x: number, y: number, width: number, height: number, };
 
 export type FrameRequest = { video: number, pres_idx: number,
 /**
@@ -64,7 +64,7 @@ region: ViewRect | null,
 /**
  * Taille de sortie en pixels.
  */
-out_w: number, out_h: number, };
+out_width: number, out_height: number, };
 
 export type PixelLayoutName = "planar8" | "planar10" | "semi_planar8" | "semi_planar10";
 
@@ -88,11 +88,11 @@ export type FrameDescriptor = { ticket: FrameTicket, video: number, pres_idx: nu
 /**
  * Taille d'affichage de l'image décodée.
  */
-full_w: number, full_h: number,
+full_width: number, full_height: number,
 /**
  * Région réellement rendue (bornée à l'image, alignée sur le pair).
  */
-region: ViewRect, out_w: number, out_h: number, layout: PixelLayoutName, planes: Array<PlaneDesc>,
+region: ViewRect, out_width: number, out_height: number, layout: PixelLayoutName, planes: Array<PlaneDesc>,
 /**
  * Somme des `len` des plans.
  */
@@ -108,7 +108,7 @@ mode: DecodeModeName, };
 
 export type FrameOutcome = { "type": "ready", descriptor: FrameDescriptor, } | { "type": "failed", error: ApiError, };
 
-export type DecodeNotice = { "type": "fell_back_to_software", at_pres: number | null, reason: MsgRef, } | { "type": "corrupt_frames", count: number, first_decode_idx: number | null, };
+export type DecodeNotice = { "type": "fell_back_to_software", pres_idx: number | null, reason: MsgRef, } | { "type": "corrupt_frames", count: number, first_decode_idx: number | null, };
 
 export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, bytes_done: number, bytes_total: number, complete: boolean, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, errors: number, warnings: number, infos: number, muted: number, } | { "type": "resync" };
 
@@ -178,9 +178,10 @@ cancelled: boolean, };
 
 export type VideoInfo = {
 /**
- * PID d'un TS ; identifiant interne de la piste pour un ES brut.
+ * Piste vidéo (identifiant des requêtes d'images) : PID d'un TS ; identifiant interne de la
+ * piste pour un ES brut.
  */
-id: number, codec: CodecName,
+video: number, codec: CodecName,
 /**
  * Programme (TS) ; `None` hors programme ou sans programme.
  */
@@ -188,7 +189,7 @@ program: number | null,
 /**
  * Images publiées à cet instant (le nombre grandit pendant l'indexation).
  */
-frames: number, };
+published: number, };
 
 export type FileInfo = { path: string,
 /**
@@ -226,7 +227,15 @@ export type NodeState = "error" | "warning" | "ok" | "pending";
 
 export type StreamKindName = "video" | "audio" | "audio_aac" | "audio_aac_latm" | "audio_ac3" | "audio_eac3" | "audio_ac4" | "audio_mpeg" | "subtitles" | "teletext" | "scte35" | "data";
 
-export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program", number: number, pmt_pid: number, pcr_pid: number | null, service_name: string | null, provider: string | null, } | { "type": "stream", pid: number, stream_type: number, kind: StreamKindName, codec: CodecName | null, carries_pcr: boolean, analysed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
+export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program",
+/**
+ * `program_number` de la PAT.
+ */
+program: number, pmt_pid: number, pcr_pid: number | null, service_name: string | null, provider: string | null, } | { "type": "stream", pid: number, stream_type: number, kind: StreamKindName, codec: CodecName | null, carries_pcr: boolean,
+/**
+ * Flux analysé (piste vidéo indexée).
+ */
+analyzed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
 
 export type StructureNode = { id: string, kind: NodeKind, state: NodeState, errors: number, warnings: number, children: Array<StructureNode>, };
 
@@ -426,13 +435,14 @@ omitted: number,
 /**
  * Octets de l'entrée.
  */
-au_len: number, };
+size: number, };
 
 export type FrameEntryView = { decode_idx: number, pres_idx: number,
 /**
- * PTS de l'index (90 kHz), clé de l'image ; ES brut : clé interne, jamais un horodatage.
+ * Instant de l'index (90 kHz, PTS), clé de l'image ; ES brut : clé interne, jamais un
+ * horodatage (`PtsOrderName::Decode`).
  */
-pts: number, picture: PictureKind, rap: RapName, leading: LeadingName, };
+time: number, picture: PictureKind, rap: RapName, leading: LeadingName, };
 
 export type RatioView = { num: number, den: number, };
 
@@ -502,7 +512,7 @@ tiles: number | null,
 /**
  * Jeux de paramètres présents dans l'entrée (`SeqHeader`, `GopHeader` en MPEG-2).
  */
-params: Array<ParamSetName>, timecode: TimecodeView | null,
+param_sets: Array<ParamSetName>, timecode: TimecodeView | null,
 /**
  * `active_format` (AFD).
  */
@@ -540,7 +550,11 @@ block: number, width_blocks: number, height_blocks: number,
  */
 structure: PicStructureName, shape: SliceShapeName, slices: Array<SliceAreaView>, };
 
-export type TileGridView = { ctb: number,
+export type TileGridView = {
+/**
+ * Taille d'un CTB en échantillons de luminance.
+ */
+ctb_size: number,
 /**
  * Bornes en CTB, de 0 à la largeur : `colonnes + 1` valeurs.
  */
@@ -573,7 +587,7 @@ export type SeqStatsView = {
 /**
  * Entrées publiées.
  */
-frames: number,
+published: number,
 /**
  * 90 kHz ; `None` sans horodatage ni fréquence d'images.
  */
@@ -819,9 +833,9 @@ indicator: string | null,
  */
 frame: FrameRef | null,
 /**
- * Colonne « Position » (octet).
+ * Colonne « Position » : octet du fichier.
  */
-position: number | null,
+offset: number | null,
 /**
  * Colonne « Description ».
  */

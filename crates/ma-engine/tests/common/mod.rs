@@ -549,7 +549,7 @@ pub fn wait_job(rx: &EventReceiver, job: JobId, timeout: Duration) -> JobInfo {
             .recv_timeout(left)
             .unwrap_or_else(|| panic!("pas de fin de la tâche {job:?} en {timeout:?}"));
         if let Event::Job { job: info } = e
-            && info.id == job
+            && info.job == job
             && matches!(
                 info.state,
                 JobState::Done | JobState::Cancelled | JobState::Failed

@@ -149,7 +149,7 @@ pub struct SyntaxFrame {
     /// Unités qui suivent, ni lues ni listées.
     pub omitted: u32,
     /// Octets de l'entrée.
-    pub au_len: u32,
+    pub size: u32,
 }
 
 /// Entrée d'index d'une image.
@@ -157,9 +157,10 @@ pub struct SyntaxFrame {
 pub struct FrameEntryView {
     pub decode_idx: u32,
     pub pres_idx: u32,
-    /// PTS de l'index (90 kHz), clé de l'image ; ES brut : clé interne, jamais un horodatage.
+    /// Instant de l'index (90 kHz, PTS), clé de l'image ; ES brut : clé interne, jamais un
+    /// horodatage (`PtsOrderName::Decode`).
     #[ts(type = "number")]
-    pub pts: i64,
+    pub time: i64,
     pub picture: PictureKind,
     pub rap: RapName,
     pub leading: LeadingName,
@@ -260,7 +261,7 @@ pub struct PicInfoView {
     /// HEVC ; 1 sans tiles.
     pub tiles: Option<u32>,
     /// Jeux de paramètres présents dans l'entrée (`SeqHeader`, `GopHeader` en MPEG-2).
-    pub params: Vec<ParamSetName>,
+    pub param_sets: Vec<ParamSetName>,
     pub timecode: Option<TimecodeView>,
     /// `active_format` (AFD).
     pub afd: Option<u8>,
@@ -317,7 +318,8 @@ pub struct SliceGridView {
 /// Découpage d'une image HEVC en tiles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TileGridView {
-    pub ctb: u16,
+    /// Taille d'un CTB en échantillons de luminance.
+    pub ctb_size: u16,
     /// Bornes en CTB, de 0 à la largeur : `colonnes + 1` valeurs.
     pub col_bd: Vec<u32>,
     pub row_bd: Vec<u32>,
@@ -347,7 +349,7 @@ pub struct FrameDataView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SeqStatsView {
     /// Entrées publiées.
-    pub frames: u32,
+    pub published: u32,
     /// 90 kHz ; `None` sans horodatage ni fréquence d'images.
     #[ts(type = "number | null")]
     pub duration: Option<i64>,

@@ -109,7 +109,7 @@ fn json_round_trip_of_each_base_type() {
     round_trip(&Severity::Warning, r#""warning""#);
     round_trip(
         &JobInfo {
-            id: JobId(4),
+            job: JobId(4),
             session: SessionId(1),
             kind: JobKind::Transport,
             priority: Priority::Background,
@@ -125,7 +125,7 @@ fn json_round_trip_of_each_base_type() {
             }),
         },
         concat!(
-            r#"{"id":4,"session":1,"kind":"transport","priority":"background","state":"running","#,
+            r#"{"job":4,"session":1,"kind":"transport","priority":"background","state":"running","#,
             r#""progress":0.5,"step":"reading","runs":[{"kind":"tr","run":2}],"#,
             r#""error":{"type":"io","kind":"truncated"}}"#
         ),

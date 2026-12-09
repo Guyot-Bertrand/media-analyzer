@@ -180,8 +180,8 @@ fn check_six_columns(name: &str) -> usize {
         }
         assert!(catalog.contains(&row.description.id), "{row:?}");
         let stored = store.message(row.seq).expect("lecture").expect("message");
-        assert_eq!(row.position, stored.offset);
-        if row.frame.is_none() && row.position.is_none() {
+        assert_eq!(row.offset, stored.offset);
+        if row.frame.is_none() && row.offset.is_none() {
             assert!(
                 stored.offset.is_none() && stored.decode_idx.is_none(),
                 "{row:?}"
@@ -382,7 +382,7 @@ fn search_follows_the_language() {
         .expect("tâches")
         .value
         .iter()
-        .any(|j| j.id == rebuild.id && j.state != JobState::Done)
+        .any(|j| j.job == rebuild.job && j.state != JobState::Done)
     {
         assert!(Instant::now() < deadline, "reconstruction non finie");
         std::thread::sleep(Duration::from_millis(5));
@@ -504,8 +504,8 @@ fn cancelled_pending_rebuild_is_retried_by_the_next_change() {
         .find(|j| j.kind == JobKind::SearchRebuild)
         .expect("reconstruction lancée");
     assert_eq!(job.state, JobState::Pending);
-    t.cancel_job(s, job.id).expect("annulation");
-    assert_eq!(wait_job(&t.rx, job.id, WAIT).state, JobState::Cancelled);
+    t.cancel_job(s, job.job).expect("annulation");
+    assert_eq!(wait_job(&t.rx, job.job, WAIT).state, JobState::Cancelled);
     drop((release_a, release_b));
     assert_eq!(settle_rebuilds(&t, s).1, 0);
     assert!(
@@ -562,8 +562,8 @@ fn orphan_rebuild_then_language_back_ends_in_the_settings_language() {
         .find(|j| j.kind == JobKind::SearchRebuild)
         .expect("reconstruction lancée");
     assert_eq!(job.state, JobState::Running);
-    t.cancel_job(s, job.id).expect("annulation");
-    assert_eq!(wait_job(&t.rx, job.id, WAIT).state, JobState::Cancelled);
+    t.cancel_job(s, job.job).expect("annulation");
+    assert_eq!(wait_job(&t.rx, job.job, WAIT).state, JobState::Cancelled);
     // L'orphelin réussit : l'index passe à l'anglais, langue des réglages.
     {
         let (lock, cv) = &*gate;
@@ -687,7 +687,7 @@ fn report_of_frame_lists_its_messages() {
         s,
         t.report_of_frame(s, video, 0, MAX_PAGE),
         |r| match r {
-            JobResult::ReportRows { value } => Some(value),
+            JobResult::ReportOfFrame { value } => Some(value),
             _ => None,
         },
     );

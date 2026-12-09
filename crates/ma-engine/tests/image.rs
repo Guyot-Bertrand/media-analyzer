@@ -55,8 +55,8 @@ fn req(video: u32, pres_idx: u32, out: (u32, u32)) -> FrameRequest {
         video,
         pres_idx,
         region: None,
-        out_w: out.0,
-        out_h: out.1,
+        out_width: out.0,
+        out_height: out.1,
     }
 }
 
@@ -141,8 +141,8 @@ fn planes(d: &FrameDescriptor, p: &FramePixels) -> Planes {
     Planes {
         layout,
         size: Size {
-            w: d.out_w,
-            h: d.out_h,
+            w: d.out_width,
+            h: d.out_height,
         },
         planes: p.planes().to_vec(),
         strides: d.planes.iter().map(|pl| pl.stride).collect(),
@@ -155,12 +155,12 @@ fn corpus_code(t: &TestEngine, s: SessionId, ticket: FrameTicket, d: &FrameDescr
     let region = Rect {
         x: d.region.x,
         y: d.region.y,
-        w: d.region.w,
-        h: d.region.h,
+        w: d.region.width,
+        h: d.region.height,
     };
     let full = Size {
-        w: d.full_w,
-        h: d.full_h,
+        w: d.full_width,
+        h: d.full_height,
     };
     read_frame_code(&planes(d, &p), region, full).expect("numéro incrusté")
 }
@@ -210,15 +210,15 @@ fn frame_arrives_as_an_event_with_a_descriptor_and_pixels() {
     let d = ready(outcome_of(&t, ticket, &mut HashMap::new()));
     assert_eq!((d.ticket, d.video, d.pres_idx), (ticket, FAKE_TRACK, 37));
     assert_eq!(Some(d.decode_idx), src.decode_idx_of(37));
-    assert_eq!((d.out_w, d.out_h), OUT);
-    assert_eq!((d.full_w, d.full_h), (1280, 720));
+    assert_eq!((d.out_width, d.out_height), OUT);
+    assert_eq!((d.full_width, d.full_height), (1280, 720));
     assert_eq!(
         d.region,
         ViewRect {
             x: 0,
             y: 0,
-            w: 1280,
-            h: 720
+            width: 1280,
+            height: 720
         }
     );
     let kept = pixels(&t, s, ticket).expect("pixels gardés");
@@ -542,9 +542,9 @@ fn file_truncated_while_open_gives_a_typed_error_and_the_session_survives() {
     let frames = t
         .session()
         .file
-        .and_then(|f| f.videos.into_iter().find(|v| v.id == video))
+        .and_then(|f| f.videos.into_iter().find(|v| v.video == video))
         .expect("piste")
-        .frames;
+        .published;
     let (_, d) = frame(&t, s, req(video, 3, (320, 180)));
     assert_eq!(d.pres_idx, 3);
     let size = std::fs::metadata(&path).expect("taille").len();
@@ -698,8 +698,8 @@ fn wait_frame_never_waits_beyond_the_budget() {
             region: Some(ViewRect {
                 x: 5_000,
                 y: 5_000,
-                w: 100,
-                h: 100,
+                width: 100,
+                height: 100,
             }),
             ..req(FAKE_TRACK, 21, OUT)
         },
@@ -768,24 +768,29 @@ fn size_change_in_the_stream_bounds_the_viewport() {
     let t = engine_with_ffmpeg();
     let path = two_sequences(t.files.path());
     let (s, video) = open_indexed(&t, &path);
-    let whole = |w, h| ViewRect { x: 0, y: 0, w, h };
+    let whole = |w, h| ViewRect {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+    };
     for pres in [0, 5, 9, 10, 15, 19, 12, 3, 0] {
         let (width, height) = if pres < 10 { (320, 240) } else { (160, 120) };
         let (_, d) = frame(&t, s, req(video, pres, (320, 240)));
         assert_eq!(
-            (d.pres_idx, d.full_w, d.full_h),
+            (d.pres_idx, d.full_width, d.full_height),
             (pres, width, height),
             "image {pres}"
         );
         assert_eq!(d.region, whole(width, height), "image {pres}");
-        assert_eq!((d.out_w, d.out_h), (width, height), "image {pres}");
+        assert_eq!((d.out_width, d.out_height), (width, height), "image {pres}");
         // Région de la 1re séquence demandée sur la 2e : bornée à l'image.
         let r = FrameRequest {
             region: Some(ViewRect {
                 x: 100,
                 y: 60,
-                w: 200,
-                h: 160,
+                width: 200,
+                height: 160,
             }),
             ..req(video, pres, (200, 160))
         };
@@ -793,11 +798,14 @@ fn size_change_in_the_stream_bounds_the_viewport() {
         let expected = ViewRect {
             x: 100,
             y: 60,
-            w: width.min(300) - 100,
-            h: height.min(220) - 60,
+            width: width.min(300) - 100,
+            height: height.min(220) - 60,
         };
         assert_eq!(bounded.region, expected, "région de l'image {pres}");
-        assert_eq!((bounded.out_w, bounded.out_h), (expected.w, expected.h));
+        assert_eq!(
+            (bounded.out_width, bounded.out_height),
+            (expected.width, expected.height)
+        );
     }
 }
 
@@ -811,18 +819,18 @@ fn requests_check_their_arguments() {
     };
     assert_eq!(
         t.request_frame(s, req(FAKE_TRACK, 0, (0, 10))),
-        Err(field("out_w"))
+        Err(field("out_width"))
     );
     assert_eq!(
         t.request_frame(s, req(FAKE_TRACK, 0, (10, 0))),
-        Err(field("out_h"))
+        Err(field("out_height"))
     );
     let empty = FrameRequest {
         region: Some(ViewRect {
             x: 0,
             y: 0,
-            w: 0,
-            h: 4,
+            width: 0,
+            height: 4,
         }),
         ..req(FAKE_TRACK, 0, OUT)
     };

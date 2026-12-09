@@ -339,7 +339,7 @@ impl FrameJob {
             active: views,
             units: f.syntax.units.iter().map(au_unit).collect(),
             omitted: f.syntax.omitted,
-            au_len: u32::try_from(au.len()).unwrap_or(u32::MAX),
+            size: u32::try_from(au.len()).unwrap_or(u32::MAX),
         })
     }
 

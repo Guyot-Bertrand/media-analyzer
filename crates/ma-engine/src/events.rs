@@ -56,7 +56,7 @@ fn merge_key(e: &Event) -> Option<Key> {
         Event::DecodeMode { session, .. } => Some(Key::DecodeMode(*session)),
         Event::ReportCounts { session, .. } => Some(Key::Report(*session)),
         Event::Job { job } if matches!(job.state, JobState::Pending | JobState::Running) => {
-            Some(Key::Job(job.id))
+            Some(Key::Job(job.job))
         }
         Event::Session { .. }
         | Event::Job { .. }
@@ -129,7 +129,7 @@ impl State {
         match &e {
             // Une fin de tâche remplace la progression en attente de la même tâche.
             Event::Job { job } => {
-                self.latest.remove(&Key::Job(job.id));
+                self.latest.remove(&Key::Job(job.job));
             }
             // Une session finie ne rend plus sa progression d'indexation, sa structure, son mode
             // de décodage ni ses compteurs du rapport.
@@ -158,7 +158,7 @@ impl State {
         if let Some(e) = self.queue.pop_front() {
             // Un `Job` de la file est toujours une fin de tâche (`merge_key`).
             if let Event::Job { job } = &e {
-                self.delivered_finals.push(job.id);
+                self.delivered_finals.push(job.job);
             }
             return Ok(e);
         }
@@ -327,7 +327,7 @@ mod tests {
     fn job(id: u64, state: JobState, progress: Option<f32>) -> Event {
         Event::Job {
             job: JobInfo {
-                id: JobId(id),
+                job: JobId(id),
                 session: SessionId(1),
                 kind: JobKind::Transport,
                 priority: Priority::Background,

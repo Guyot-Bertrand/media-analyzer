@@ -694,8 +694,8 @@ fn region_rect(r: Option<ViewRect>) -> Rect {
         |r| Rect {
             x: r.x,
             y: r.y,
-            w: r.w,
-            h: r.h,
+            w: r.width,
+            h: r.height,
         },
     )
 }
@@ -758,16 +758,16 @@ fn descriptor(
         video,
         pres_idx: frame.pres_idx,
         decode_idx,
-        full_w: frame.full.w,
-        full_h: frame.full.h,
+        full_width: frame.full.w,
+        full_height: frame.full.h,
         region: ViewRect {
             x: region.x,
             y: region.y,
-            w: region.w,
-            h: region.h,
+            width: region.w,
+            height: region.h,
         },
-        out_w: frame.image.size.w,
-        out_h: frame.image.size.h,
+        out_width: frame.image.size.w,
+        out_height: frame.image.size.h,
         layout: convert::pixel_layout(frame.image.layout),
         byte_len: planes.iter().map(|p| p.len).sum(),
         planes,
@@ -1038,7 +1038,7 @@ impl Worker {
             self.finish(v.ticket, Err(e));
             return;
         }
-        let vp = viewport(v.req.region, (v.req.out_w, v.req.out_h));
+        let vp = viewport(v.req.region, (v.req.out_width, v.req.out_height));
         if let Some(sent) = self.send(v.ticket, v.req.video, v.req.pres_idx, vp, false) {
             self.inflight = Some(Inflight { view: v, sent });
         }
@@ -1258,11 +1258,14 @@ mod tests {
             ViewRect {
                 x: 0,
                 y: 0,
-                w: 10,
-                h: 6
+                width: 10,
+                height: 6
             }
         );
-        assert_eq!((d.full_w, d.full_h, d.out_w, d.out_h), (10, 6, 5, 3));
+        assert_eq!(
+            (d.full_width, d.full_height, d.out_width, d.out_height),
+            (10, 6, 5, 3)
+        );
         assert_eq!((d.pres_idx, d.decode_idx), (7, 9));
     }
 
