@@ -71,7 +71,7 @@ pub struct RunRef {
 /// Description d'une tâche.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct JobInfo {
-    pub id: JobId,
+    pub job: JobId,
     pub session: SessionId,
     pub kind: JobKind,
     pub priority: Priority,
@@ -84,7 +84,7 @@ pub struct JobInfo {
 }
 
 /// Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
-/// sa variante (portant `value`).
+/// sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[expect(
@@ -97,7 +97,7 @@ pub enum JobResult {
     /// Réponse différée de `Engine::structure`.
     Structure { value: StructureTree },
     /// Réponse différée de `Engine::frames_window`.
-    FrameWindow { value: FrameWindow },
+    FramesWindow { value: FrameWindow },
     /// Réponse différée de `Engine::syntax_frame`.
     SyntaxFrame { value: SyntaxFrame },
     /// Réponse différée de `Engine::frame_data`.
@@ -123,7 +123,7 @@ pub enum JobResult {
     /// Réponse différée de `Engine::report_groups`.
     ReportGroups { value: Vec<ReportGroup> },
     /// Réponse différée de `Engine::report_of_frame`.
-    ReportRows { value: Vec<ReportRow> },
+    ReportOfFrame { value: Vec<ReportRow> },
     /// Réponse différée de `Engine::report_target`.
     ReportTarget { value: Option<FrameRef> },
 }

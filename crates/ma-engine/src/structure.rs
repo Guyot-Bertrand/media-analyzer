@@ -190,7 +190,7 @@ impl TsTree<'_> {
             kind: stream_kind(es.kind),
             codec,
             carries_pcr: es.carries_pcr,
-            analysed: es.analysed,
+            analyzed: es.analysed,
             video,
         };
         node(
@@ -224,7 +224,7 @@ impl TsTree<'_> {
             .map(|es| self.stream(p.number, es))
             .collect();
         let kind = NodeKind::Program {
-            number: p.number,
+            program: p.number,
             pmt_pid: p.pmt_pid,
             pcr_pid: p.pcr_pid,
             service_name: p.service.as_ref().map(|s| s.name.clone()),

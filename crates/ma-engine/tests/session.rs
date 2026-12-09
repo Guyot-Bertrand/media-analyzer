@@ -69,7 +69,7 @@ fn index_job(engine: &Engine, s: SessionId) -> JobId {
     jobs.iter()
         .find(|j| j.kind == JobKind::Index)
         .unwrap_or_else(|| panic!("pas de tâche Index : {jobs:?}"))
-        .id
+        .job
 }
 
 fn catalogued(e: &ApiError) -> bool {
@@ -107,10 +107,10 @@ fn open_goes_opening_then_ready_and_reports_the_file() {
     assert_eq!(file.root, RootInfo::TransportStream { packet_size: 188 });
     assert_eq!(file.videos.len(), 1, "{:?}", file.videos);
     assert_eq!(file.videos[0].codec, CodecName::Hevc);
-    assert_eq!(file.video, Some(file.videos[0].id));
+    assert_eq!(file.video, Some(file.videos[0].video));
     wait_index(&t, &t.rx);
     let file = t.session().file.expect("fichier décrit");
-    assert_eq!(file.videos[0].frames, 100);
+    assert_eq!(file.videos[0].published, 100);
     assert!(file.index.complete);
     assert!(!file.index.cancelled);
     assert_eq!(file.index.bytes_done, file.index.bytes_total);
@@ -171,7 +171,7 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
             let job = e
                 .jobs(s)
                 .ok()
-                .and_then(|a| a.value.first().map(|j| j.id))
+                .and_then(|a| a.value.first().map(|j| j.job))
                 .unwrap_or(JobId(u64::MAX));
             e.job_result(s, job).map(|a| a.session)
         }),
@@ -199,8 +199,8 @@ fn racing_requests() -> Vec<(&'static str, Racing)> {
                 video: shown_video(e),
                 pres_idx: 10,
                 region: None,
-                out_w: 64,
-                out_h: 36,
+                out_width: 64,
+                out_height: 36,
             };
             let ticket = e.request_frame(s, req)?;
             // L'issue, attendue dans le budget, cite aussi la session.
@@ -654,13 +654,13 @@ fn cancel_index_case(t: &TestEngine, path: &Path) {
     let file = session.file.expect("fichier");
     assert!(file.index.cancelled);
     assert!(!file.index.complete);
-    let frames = file.videos.iter().map(|v| v.frames).sum::<u32>();
+    let frames = file.videos.iter().map(|v| v.published).sum::<u32>();
     assert!(frames > 0, "images publiées décrites : {file:?}");
     // Ce qui était lu avant l'arrêt finit d'être publié (au bloc suivant), puis plus rien : les
     // images publiées restent, l'index ne grandit plus et n'est jamais complet.
     let published = || -> (u32, bool) {
         let f = t.session().file.expect("fichier");
-        (f.videos.iter().map(|v| v.frames).sum(), f.index.complete)
+        (f.videos.iter().map(|v| v.published).sum(), f.index.complete)
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last = published();
@@ -712,7 +712,7 @@ fn job_state(t: &Engine, s: SessionId, job: JobId) -> Option<JobState> {
         .expect("tâches de la session")
         .value
         .iter()
-        .find(|j| j.id == job)
+        .find(|j| j.job == job)
         .map(|j| j.state)
 }
 
@@ -754,7 +754,7 @@ fn cancelling_the_pending_index_job_stops_the_index() {
     drop((release_a, release_b));
     let published = || -> (u32, bool) {
         let f = t.session().file.expect("fichier");
-        (f.videos.iter().map(|v| v.frames).sum(), f.index.complete)
+        (f.videos.iter().map(|v| v.published).sum(), f.index.complete)
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last = published();
@@ -802,7 +802,7 @@ fn a_panicking_index_job_stops_the_index() {
     // L'indexation, que plus rien ne suit, est arrêtée : l'index ne grandit plus.
     let published = || -> (u32, bool) {
         let f = t.session().file.expect("fichier");
-        (f.videos.iter().map(|v| v.frames).sum(), f.index.complete)
+        (f.videos.iter().map(|v| v.published).sum(), f.index.complete)
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last = published();
@@ -851,14 +851,14 @@ fn index_failure_after_ready_fails_the_index_job() {
     let listed = listed
         .value
         .iter()
-        .find(|j| j.id == job)
+        .find(|j| j.job == job)
         .expect("tâche listée");
     assert_eq!((listed.state, &listed.error), (JobState::Failed, &modified));
     let session = t.session();
     assert_eq!(session.state, SessionState::Ready);
     let file = session.file.expect("fichier");
     assert!(!file.index.complete);
-    assert_eq!(file.videos.iter().map(|v| v.frames).sum::<u32>(), 40);
+    assert_eq!(file.videos.iter().map(|v| v.published).sum::<u32>(), 40);
 }
 
 /// Écrit 20 messages identiques sur un PID dans la base de la session et rend (enregistrés,

@@ -273,7 +273,7 @@ pub(crate) fn frame_entry(e: FrameEntry) -> FrameEntryView {
     FrameEntryView {
         decode_idx: e.decode_idx,
         pres_idx: e.pres_idx,
-        pts: e.pts,
+        time: e.pts,
         picture: picture(e.picture),
         rap: rap(e.rap),
         leading: leading(e.leading),
@@ -355,7 +355,7 @@ pub(crate) fn pic_info(p: &PicInfo) -> PicInfoView {
         scan: scan(p.scan),
         slices: p.slices,
         tiles: p.tiles,
-        params: p.params.iter().copied().map(param_kind).collect(),
+        param_sets: p.params.iter().copied().map(param_kind).collect(),
         timecode: p.timecode.map(timecode),
         afd: p.afd,
     }
@@ -401,7 +401,7 @@ pub(crate) fn slice_grid(g: &SliceGrid) -> SliceGridView {
 
 pub(crate) fn tile_grid(t: &TileGrid) -> TileGridView {
     TileGridView {
-        ctb: t.ctb,
+        ctb_size: t.ctb,
         col_bd: t.col_bd.clone(),
         row_bd: t.row_bd.clone(),
         width: t.width,
@@ -411,7 +411,7 @@ pub(crate) fn tile_grid(t: &TileGrid) -> TileGridView {
 
 pub(crate) fn seq_stats(s: ma_open::SeqStats) -> SeqStatsView {
     SeqStatsView {
-        frames: s.frames,
+        published: s.frames,
         duration: s.duration,
         mean_bps: s.mean_bps,
     }
@@ -604,7 +604,7 @@ pub(crate) fn decode_notices(events: Vec<DecodeEvent>) -> Vec<DecodeNotice> {
         match e {
             DecodeEvent::FellBackToSoftware { reason, at_pres } => {
                 out.push(DecodeNotice::FellBackToSoftware {
-                    at_pres,
+                    pres_idx: at_pres,
                     reason: MsgRef::with(
                         messages::DECODE_FALLBACK,
                         vec![("detail", ParamValue::Text(reason))],
@@ -1025,7 +1025,7 @@ mod tests {
             notices,
             vec![
                 DecodeNotice::FellBackToSoftware {
-                    at_pres: Some(4),
+                    pres_idx: Some(4),
                     reason: MsgRef::with(
                         messages::DECODE_FALLBACK,
                         vec![("detail", ParamValue::Text("vaapi: EIO".into()))],
@@ -1419,7 +1419,7 @@ mod tests {
         assert_eq!(p.nal_unit_name.as_deref(), Some("TRAIL_R"));
         assert_eq!(p.structure, PicStructureName::BottomField);
         assert_eq!(
-            p.params,
+            p.param_sets,
             [
                 ParamSetName::Vps,
                 ParamSetName::SeqHeader,

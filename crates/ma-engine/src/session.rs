@@ -189,10 +189,10 @@ impl Session {
             .videos()
             .into_iter()
             .map(|t| VideoInfo {
-                id: t.id,
+                video: t.id,
                 codec: convert::codec(t.codec),
                 program: t.program,
-                frames: published(media, t.id),
+                published: published(media, t.id),
             })
             .collect();
         FileInfo {

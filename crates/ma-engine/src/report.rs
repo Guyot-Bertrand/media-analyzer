@@ -304,7 +304,7 @@ impl<'a> Locator<'a> {
             severity: convert::severity(m.severity),
             family: family(m.family),
             frame,
-            position: m.offset,
+            offset: m.offset,
             description: MsgRef {
                 id: m.id,
                 params: m

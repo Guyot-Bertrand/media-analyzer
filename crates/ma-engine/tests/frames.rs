@@ -15,7 +15,7 @@ use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, RapKind};
 use ma_decode::fake::FakeSource;
 use ma_decode::start_for;
 use ma_engine::api::{
-    ApiError, Event, FrameItem, FrameWindow, JobResult, LeadingName, NavMode, NavTarget,
+    Answer, ApiError, Event, FrameItem, FrameWindow, JobResult, LeadingName, NavMode, NavTarget,
     NavTargets, NotReadyReason, PictureKind, RapName, Reply, SessionId, SessionState, VideoFrames,
 };
 use ma_engine::{MAX_NAV_SCAN, MAX_WINDOW, last_nav_scan};
@@ -71,7 +71,7 @@ fn window(
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Ok(a) => match a.value {
-                        JobResult::FrameWindow { value } => return value,
+                        JobResult::FramesWindow { value } => return value,
                         other => panic!("résultat d'une autre requête : {other:?}"),
                     },
                     Err(e) => panic!("résultat différé : {e:?}"),
@@ -479,10 +479,16 @@ fn unknown_video_is_typed() {
     let other = file
         .videos
         .iter()
-        .map(|v| v.id)
+        .map(|v| v.video)
         .find(|&v| Some(v) != file.video)
         .expect("autre piste vidéo");
-    assert_eq!(t.select_video(s, other), Ok(()));
+    assert_eq!(
+        t.select_video(s, other),
+        Ok(Answer {
+            session: s,
+            value: ()
+        })
+    );
     assert_eq!(t.session().file.unwrap().video, Some(other));
     assert_ne!(window(&t, s, other, NavMode::All, 0, 4).items, []);
 }

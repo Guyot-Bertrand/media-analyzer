@@ -2,7 +2,7 @@
 //! des analyses courantes, messages d'une image, image d'un message (RPT.NAV.01, côté moteur).
 //!
 //! Une ligne porte les six colonnes du tableau : Type (`severity`), Famille (`family`),
-//! Sous-famille (`sub_family`), Image (`frame`), Position (`position`, octet) et Description
+//! Sous-famille (`sub_family`), Image (`frame`), Position (`offset`, octet) et Description
 //! (`description`, identifiant Fluent et paramètres : aucun texte).
 
 use serde::{Deserialize, Serialize};
@@ -128,9 +128,9 @@ pub struct ReportRow {
     pub indicator: Option<String>,
     /// Colonne « Image » ; `None` pour un message global ou une position sans image.
     pub frame: Option<FrameRef>,
-    /// Colonne « Position » (octet).
+    /// Colonne « Position » : octet du fichier.
     #[ts(type = "number | null")]
-    pub position: Option<u64>,
+    pub offset: Option<u64>,
     /// Colonne « Description ».
     pub description: MsgRef,
     pub pid: Option<u16>,

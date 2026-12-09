@@ -152,7 +152,7 @@ fn syntax_frame_mirrors_the_engine_tree() {
     assert_eq!(f.pres_idx, want.entry.pres_idx);
     assert_eq!(f.interpretable, want.syntax.interpretable);
     assert_eq!(f.omitted, want.syntax.omitted);
-    assert_eq!(f.au_len as usize, want.au.len());
+    assert_eq!(f.size as usize, want.au.len());
     assert_eq!(f.units.len(), want.syntax.units.len());
     for (got, want) in f.units.iter().zip(&want.syntax.units) {
         assert_eq!((got.offset, got.unit_type), (want.offset, want.unit_type));
@@ -516,7 +516,7 @@ fn syntax_bytes_are_those_loaded_by_syntax_frame() {
     let want = access(&t, s, video).frame(3, &|| false).expect("arbre");
     let bytes = t.syntax_bytes(s, video, 3).expect("octets gardés");
     assert_eq!(&bytes[..], &want.au[..]);
-    assert_eq!(bytes.len(), f.au_len as usize);
+    assert_eq!(bytes.len(), f.size as usize);
     // Les AU qui portent les jeux en vigueur sont gardées, chaque unité y est située.
     assert_eq!(f.active.len(), 2);
     for a in &f.active {
@@ -632,7 +632,7 @@ fn seq_stats_is_deferred_while_the_query_lane_is_busy() {
         JobResult::SeqStats { value } => value,
         other => panic!("résultat d'une autre requête : {other:?}"),
     };
-    assert_eq!(stats.frames, frames);
+    assert_eq!(stats.published, frames);
     // Fréquence fixée : la suite répond dans le budget.
     let again = t.seq_stats(s, video).expect("statistiques");
     assert!(matches!(again, Reply::Ready { value, .. } if value == stats));

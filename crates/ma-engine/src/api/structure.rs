@@ -54,7 +54,8 @@ pub enum NodeKind {
     Sdt,
     /// Programme de la PAT ; service et fournisseur lus dans la SDT (texte du flux, non traduit).
     Program {
-        number: u16,
+        /// `program_number` de la PAT.
+        program: u16,
         pmt_pid: u16,
         pcr_pid: Option<u16>,
         service_name: Option<String>,
@@ -67,7 +68,8 @@ pub enum NodeKind {
         kind: StreamKindName,
         codec: Option<CodecName>,
         carries_pcr: bool,
-        analysed: bool,
+        /// Flux analysé (piste vidéo indexée).
+        analyzed: bool,
         video: Option<u32>,
     },
     /// Racine d'un flux élémentaire vidéo brut (nœud `video:<video>`) ; `video` : sa piste

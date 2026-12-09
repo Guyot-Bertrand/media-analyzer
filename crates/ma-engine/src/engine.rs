@@ -701,10 +701,10 @@ fn forget_frames(s: &Session, frames: &Arc<Frames>) {
 }
 
 /// Taille de sortie non nulle.
-fn check_out(out_w: u32, out_h: u32) -> Result<(), ApiError> {
-    let field = match (out_w, out_h) {
-        (0, _) => "out_w",
-        (_, 0) => "out_h",
+fn check_out(out_width: u32, out_height: u32) -> Result<(), ApiError> {
+    let field = match (out_width, out_height) {
+        (0, _) => "out_width",
+        (_, 0) => "out_height",
         _ => return Ok(()),
     };
     Err(ApiError::InvalidRequest {
@@ -1001,7 +1001,7 @@ impl Engine {
             |r| match r {
                 JobResult::Structure { value } => Some(value),
                 JobResult::Unit
-                | JobResult::FrameWindow { .. }
+                | JobResult::FramesWindow { .. }
                 | JobResult::SyntaxFrame { .. }
                 | JobResult::FrameData { .. }
                 | JobResult::Alignment { .. }
@@ -1014,7 +1014,7 @@ impl Engine {
                 | JobResult::ReportPage { .. }
                 | JobResult::ReportCounts { .. }
                 | JobResult::ReportGroups { .. }
-                | JobResult::ReportRows { .. }
+                | JobResult::ReportOfFrame { .. }
                 | JobResult::ReportTarget { .. } => None,
             },
             move |_ctx| structure::read(media.as_ref()),
@@ -1036,11 +1036,11 @@ impl Engine {
         Ok((s, media, src))
     }
 
-    /// Rend `video` piste montrée de la session (`FileInfo::video`).
+    /// Rend `video` piste montrée de la session (`FileInfo::video`) ; la réponse cite la session.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
-    pub fn select_video(&self, session: SessionId, video: u32) -> Result<(), ApiError> {
+    pub fn select_video(&self, session: SessionId, video: u32) -> Result<Answer<()>, ApiError> {
         let s = self.open_session(session)?;
         let media = s.media().ok_or(ApiError::NotReady {
             reason: NotReadyReason::Opening,
@@ -1054,7 +1054,7 @@ impl Engine {
             return Err(ApiError::SessionClosed { session });
         }
         d.video = Some(video);
-        Ok(())
+        Ok(Answer { session, value: () })
     }
 
     /// `count` images du mode à partir de `from` (`pres_idx`), `count` ≤ `MAX_WINDOW`, en ordre de
@@ -1081,9 +1081,9 @@ impl Engine {
         let reply = self.core.sched.query_api(
             session,
             "frames_window",
-            |value| JobResult::FrameWindow { value },
+            |value| JobResult::FramesWindow { value },
             |r| match r {
-                JobResult::FrameWindow { value } => Some(value),
+                JobResult::FramesWindow { value } => Some(value),
                 JobResult::Unit
                 | JobResult::Structure { .. }
                 | JobResult::SyntaxFrame { .. }
@@ -1098,7 +1098,7 @@ impl Engine {
                 | JobResult::ReportPage { .. }
                 | JobResult::ReportCounts { .. }
                 | JobResult::ReportGroups { .. }
-                | JobResult::ReportRows { .. }
+                | JobResult::ReportOfFrame { .. }
                 | JobResult::ReportTarget { .. } => None,
             },
             move |ctx| {
@@ -1197,15 +1197,15 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
-    /// `InvalidRequest { field }` (`out_w`, `out_h` nuls, ou `region` vide).
+    /// `InvalidRequest { field }` (`out_width`, `out_height` nuls, ou `region` vide).
     pub fn request_frame(
         &self,
         session: SessionId,
         req: FrameRequest,
     ) -> Result<Answer<FrameTicket>, ApiError> {
         let (s, media, _) = self.video_source(session, req.video)?;
-        check_out(req.out_w, req.out_h)?;
-        if req.region.is_some_and(|r| r.w == 0 || r.h == 0) {
+        check_out(req.out_width, req.out_height)?;
+        if req.region.is_some_and(|r| r.width == 0 || r.height == 0) {
             return Err(ApiError::InvalidRequest {
                 field: "region".to_owned(),
             });
@@ -1221,20 +1221,20 @@ impl Engine {
     }
 
     /// Vignettes : demandes « proches » de l'image entière de chaque `pres` (au plus
-    /// [`MAX_THUMBNAILS`]) à la taille `out_w × out_h`, servies quand la vue n'attend rien. Remplace
-    /// l'ensemble demandé : les demandes hors du nouvel ensemble finissent `Cancelled`. Une
-    /// vignette déjà demandée garde son ticket (voir `image.rs`).
+    /// [`MAX_THUMBNAILS`]) à la taille `out_width × out_height`, servies quand la vue n'attend
+    /// rien. Remplace l'ensemble demandé : les demandes hors du nouvel ensemble finissent
+    /// `Cancelled`. Une vignette déjà demandée garde son ticket (voir `image.rs`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
-    /// `InvalidRequest { field }` (`pres` trop long, `out_w` ou `out_h` nuls).
+    /// `InvalidRequest { field }` (`pres` trop long, `out_width` ou `out_height` nuls).
     pub fn request_thumbnails(
         &self,
         session: SessionId,
         video: u32,
         pres: Vec<u32>,
-        out_w: u32,
-        out_h: u32,
+        out_width: u32,
+        out_height: u32,
     ) -> Result<Answer<Vec<FrameTicket>>, ApiError> {
         let (s, media, _) = self.video_source(session, video)?;
         if pres.len() > MAX_THUMBNAILS {
@@ -1242,9 +1242,9 @@ impl Engine {
                 field: "pres".to_owned(),
             });
         }
-        check_out(out_w, out_h)?;
+        check_out(out_width, out_height)?;
         let frames = self.frames_of(&s, media)?;
-        let (value, alive) = frames.request_thumbnails(video, pres, (out_w, out_h));
+        let (value, alive) = frames.request_thumbnails(video, pres, (out_width, out_height));
         if !alive {
             forget_frames(&s, &frames);
         }
@@ -1355,7 +1355,7 @@ impl Engine {
                         JobResult::SyntaxFrame { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
                         | JobResult::SeqStats { .. }
@@ -1367,7 +1367,7 @@ impl Engine {
                         | JobResult::ReportPage { .. }
                         | JobResult::ReportCounts { .. }
                         | JobResult::ReportGroups { .. }
-                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
                     move |ctx| job.run(&ctx.cancel),
@@ -1400,7 +1400,7 @@ impl Engine {
                     JobResult::FrameData { value } => Some(value),
                     JobResult::Unit
                     | JobResult::Structure { .. }
-                    | JobResult::FrameWindow { .. }
+                    | JobResult::FramesWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::Alignment { .. }
                     | JobResult::SeqStats { .. }
@@ -1412,7 +1412,7 @@ impl Engine {
                     | JobResult::ReportPage { .. }
                     | JobResult::ReportCounts { .. }
                     | JobResult::ReportGroups { .. }
-                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
                 move |ctx| syntax::data(&acc, video, decode_idx, &ctx.cancel),
@@ -1444,7 +1444,7 @@ impl Engine {
                     JobResult::SeqStats { value } => Some(value),
                     JobResult::Unit
                     | JobResult::Structure { .. }
-                    | JobResult::FrameWindow { .. }
+                    | JobResult::FramesWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::FrameData { .. }
                     | JobResult::Alignment { .. }
@@ -1456,7 +1456,7 @@ impl Engine {
                     | JobResult::ReportPage { .. }
                     | JobResult::ReportCounts { .. }
                     | JobResult::ReportGroups { .. }
-                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
                 move |_ctx| syntax::stats(&acc),
@@ -1493,7 +1493,7 @@ impl Engine {
                     JobResult::Alignment { value } => Some(value),
                     JobResult::Unit
                     | JobResult::Structure { .. }
-                    | JobResult::FrameWindow { .. }
+                    | JobResult::FramesWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::FrameData { .. }
                     | JobResult::SeqStats { .. }
@@ -1505,7 +1505,7 @@ impl Engine {
                     | JobResult::ReportPage { .. }
                     | JobResult::ReportCounts { .. }
                     | JobResult::ReportGroups { .. }
-                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
                 move |ctx| syntax::alignment(media.as_ref(), video, pres_idx, &ctx.cancel),
@@ -1640,7 +1640,7 @@ impl Engine {
                         JobResult::ReportPage { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::SyntaxFrame { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
@@ -1652,7 +1652,7 @@ impl Engine {
                         | JobResult::BitrateSeries { .. }
                         | JobResult::ReportCounts { .. }
                         | JobResult::ReportGroups { .. }
-                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| report::page(media.as_ref(), &filter, from, limit),
@@ -1686,7 +1686,7 @@ impl Engine {
                     JobResult::ReportCounts { value } => Some(value),
                     JobResult::Unit
                     | JobResult::Structure { .. }
-                    | JobResult::FrameWindow { .. }
+                    | JobResult::FramesWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::FrameData { .. }
                     | JobResult::Alignment { .. }
@@ -1698,7 +1698,7 @@ impl Engine {
                     | JobResult::BitrateSeries { .. }
                     | JobResult::ReportPage { .. }
                     | JobResult::ReportGroups { .. }
-                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
                 move |_ctx| report::counts(media.store(), &filter),
@@ -1728,7 +1728,7 @@ impl Engine {
                     JobResult::ReportGroups { value } => Some(value),
                     JobResult::Unit
                     | JobResult::Structure { .. }
-                    | JobResult::FrameWindow { .. }
+                    | JobResult::FramesWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::FrameData { .. }
                     | JobResult::Alignment { .. }
@@ -1740,7 +1740,7 @@ impl Engine {
                     | JobResult::BitrateSeries { .. }
                     | JobResult::ReportPage { .. }
                     | JobResult::ReportCounts { .. }
-                    | JobResult::ReportRows { .. }
+                    | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
                 move |_ctx| report::groups(media.store(), &filter),
@@ -1770,12 +1770,12 @@ impl Engine {
                 self.core.sched.query_api(
                     session,
                     "report_of_frame",
-                    |value| JobResult::ReportRows { value },
+                    |value| JobResult::ReportOfFrame { value },
                     |r| match r {
-                        JobResult::ReportRows { value } => Some(value),
+                        JobResult::ReportOfFrame { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::SyntaxFrame { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
@@ -1817,7 +1817,7 @@ impl Engine {
                     JobResult::ReportTarget { value } => Some(value),
                     JobResult::Unit
                     | JobResult::Structure { .. }
-                    | JobResult::FrameWindow { .. }
+                    | JobResult::FramesWindow { .. }
                     | JobResult::SyntaxFrame { .. }
                     | JobResult::FrameData { .. }
                     | JobResult::Alignment { .. }
@@ -1830,7 +1830,7 @@ impl Engine {
                     | JobResult::ReportPage { .. }
                     | JobResult::ReportCounts { .. }
                     | JobResult::ReportGroups { .. }
-                    | JobResult::ReportRows { .. } => None,
+                    | JobResult::ReportOfFrame { .. } => None,
                 },
                 move |_ctx| report::target(media.as_ref(), seq),
             )
@@ -1882,7 +1882,7 @@ impl Engine {
                         JobResult::TrDashboard { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::SyntaxFrame { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
@@ -1894,7 +1894,7 @@ impl Engine {
                         | JobResult::ReportPage { .. }
                         | JobResult::ReportCounts { .. }
                         | JobResult::ReportGroups { .. }
-                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::dashboard(media.as_ref(), snap, &pids),
@@ -1937,7 +1937,7 @@ impl Engine {
                         JobResult::TrHistogram { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::SyntaxFrame { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
@@ -1949,7 +1949,7 @@ impl Engine {
                         | JobResult::ReportPage { .. }
                         | JobResult::ReportCounts { .. }
                         | JobResult::ReportGroups { .. }
-                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::histogram(media.store(), snap, ind, pid, points),
@@ -1983,7 +1983,7 @@ impl Engine {
                         JobResult::PcrInfo { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::SyntaxFrame { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
@@ -1995,7 +1995,7 @@ impl Engine {
                         | JobResult::ReportPage { .. }
                         | JobResult::ReportCounts { .. }
                         | JobResult::ReportGroups { .. }
-                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::pcr(media.store(), snap, pid, points),
@@ -2029,7 +2029,7 @@ impl Engine {
                         JobResult::BitrateStats { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::SyntaxFrame { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
@@ -2041,7 +2041,7 @@ impl Engine {
                         | JobResult::ReportPage { .. }
                         | JobResult::ReportCounts { .. }
                         | JobResult::ReportGroups { .. }
-                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::bitrate_stats(media.store(), snap, window_ms),
@@ -2075,7 +2075,7 @@ impl Engine {
                         JobResult::BitrateSeries { value } => Some(value),
                         JobResult::Unit
                         | JobResult::Structure { .. }
-                        | JobResult::FrameWindow { .. }
+                        | JobResult::FramesWindow { .. }
                         | JobResult::SyntaxFrame { .. }
                         | JobResult::FrameData { .. }
                         | JobResult::Alignment { .. }
@@ -2087,7 +2087,7 @@ impl Engine {
                         | JobResult::ReportPage { .. }
                         | JobResult::ReportCounts { .. }
                         | JobResult::ReportGroups { .. }
-                        | JobResult::ReportRows { .. }
+                        | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
                     move |_ctx| transport::bitrate_series(media.store(), snap, &pids, points),

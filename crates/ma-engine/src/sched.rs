@@ -229,12 +229,12 @@ impl State {
         let ahead = self
             .active
             .iter()
-            .filter(|id| **id != job.info.id)
+            .filter(|id| **id != job.info.job)
             .map(|id| &self.jobs[id])
             .filter(|other| {
                 other.file_pass
                     && !other.held
-                    && (other.info.state == JobState::Running || other.info.id < job.info.id)
+                    && (other.info.state == JobState::Running || other.info.job < job.info.job)
             })
             .count();
         ahead < MAX_FILE_PASSES
@@ -250,7 +250,7 @@ impl State {
             !self
                 .active
                 .iter()
-                .any(|id| *id < job.info.id && self.jobs[id].replaces.as_ref() == Some(key))
+                .any(|id| *id < job.info.job && self.jobs[id].replaces.as_ref() == Some(key))
         })
     }
 
@@ -280,7 +280,7 @@ impl State {
             .values()
             .filter(|j| j.info.session == session && !j.forget)
             .filter(|j| !active_only || j.finish.is_none())
-            .map(|j| j.info.id)
+            .map(|j| j.info.job)
             .collect()
     }
 
@@ -422,7 +422,7 @@ impl Inner {
             .filter(|job| (job.file_pass || job.held) && job.info.state == JobState::Pending)
             .filter_map(|job| {
                 let step = st.pending_step(job);
-                (job.info.step != step).then_some((job.info.id, step))
+                (job.info.step != step).then_some((job.info.job, step))
             })
             .collect();
         for (id, step) in changes {
@@ -456,7 +456,7 @@ impl Inner {
         }
         let mut job = Job {
             info: JobInfo {
-                id,
+                job: id,
                 session: spec.session,
                 kind: spec.kind,
                 priority: spec.priority,
@@ -718,7 +718,7 @@ impl Scheduler {
                 .jobs
                 .values()
                 .filter(|j| j.visible && j.info.session == session && j.slot == Some(slot))
-                .map(|j| j.info.id)
+                .map(|j| j.info.job)
                 .collect();
             for id in older {
                 if st.active.contains(&id) {
@@ -934,7 +934,7 @@ impl Scheduler {
                 j.info.clone()
             })
             .collect();
-        out.sort_by_key(|j| j.id.0);
+        out.sort_by_key(|j| j.job.0);
         out
     }
 
@@ -965,7 +965,7 @@ fn take_outcome(job: &mut Job) -> Outcome {
         JobState::Done => job
             .result
             .take()
-            .ok_or(ApiError::UnknownJob { job: job.info.id }),
+            .ok_or(ApiError::UnknownJob { job: job.info.job }),
         JobState::Cancelled => Err(ApiError::Cancelled),
         _ => Err(job.info.error.clone().unwrap_or(ApiError::Internal {
             message: MsgRef::plain(messages::API_INTERNAL),
@@ -1061,7 +1061,7 @@ mod tests {
     }
 
     fn info(sched: &Scheduler, session: SessionId, id: JobId) -> Option<JobInfo> {
-        sched.jobs(session).into_iter().find(|j| j.id == id)
+        sched.jobs(session).into_iter().find(|j| j.job == id)
     }
 
     fn state(sched: &Scheduler, id: JobId) -> Option<JobState> {
@@ -1093,8 +1093,8 @@ mod tests {
         while got.len() < ids.len() {
             let left = timeout.saturating_sub(start.elapsed());
             match rx.recv_timeout(left) {
-                Some(Event::Job { job }) if ids.contains(&job.id) && is_final(job.state) => {
-                    got.insert(job.id, job);
+                Some(Event::Job { job }) if ids.contains(&job.job) && is_final(job.state) => {
+                    got.insert(job.job, job);
                 }
                 Some(_) => {}
                 None => panic!("fins reçues {got:?} sur {ids:?} en {timeout:?}"),
@@ -1616,17 +1616,17 @@ mod tests {
         assert!(n > MAX_FINISHED_JOBS);
         assert_eq!(listed.len(), n);
         assert!(listed.iter().all(|j| j.state == JobState::Done));
-        assert_eq!(listed.iter().map(|j| j.id).collect::<Vec<_>>(), ids);
+        assert_eq!(listed.iter().map(|j| j.job).collect::<Vec<_>>(), ids);
         // Lues par `jobs()`, elles peuvent maintenant être retirées, les plus anciennes d'abord.
         let last = sched.submit(bg(), |_| Ok(()));
         assert!(wait_until(Duration::from_secs(2), || sched.unfinished() == 0));
         let listed = sched.jobs(S);
         assert_eq!(listed.len(), MAX_FINISHED_JOBS);
-        assert_eq!(listed.last().map(|j| j.id), Some(last));
+        assert_eq!(listed.last().map(|j| j.job), Some(last));
         // Retirées par ordre de fin, qui suit celui de soumission à un fil de fond près.
         let evicted: Vec<JobId> = ids
             .iter()
-            .filter(|id| !listed.iter().any(|j| j.id == **id))
+            .filter(|id| !listed.iter().any(|j| j.job == **id))
             .copied()
             .collect();
         assert_eq!(evicted.len(), n + 1 - MAX_FINISHED_JOBS);
@@ -1646,8 +1646,8 @@ mod tests {
         // Sans `jobs()` : seules les fins rendues par le canal sont lues ; la plus ancienne part.
         let listed = sched.jobs(S);
         assert_eq!(listed.len(), MAX_FINISHED_JOBS);
-        assert_eq!(listed.first().map(|j| j.id), Some(ids[1]));
-        assert_eq!(listed.last().map(|j| j.id), ids.last().copied());
+        assert_eq!(listed.first().map(|j| j.job), Some(ids[1]));
+        assert_eq!(listed.last().map(|j| j.job), ids.last().copied());
     }
 
     #[test]
@@ -1666,7 +1666,7 @@ mod tests {
         let mut seen = Vec::new();
         loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
-                Some(Event::Job { job }) if job.id == id => {
+                Some(Event::Job { job }) if job.job == id => {
                     let last = is_final(job.state);
                     seen.push((start.elapsed(), job));
                     if last {
@@ -1786,7 +1786,7 @@ mod tests {
         let mut fin = None;
         while fin.is_none() {
             match rx.recv_timeout(Duration::from_secs(3)) {
-                Some(Event::Job { job }) if job.id == id => {
+                Some(Event::Job { job }) if job.job == id => {
                     if is_final(job.state) {
                         fin = Some(job);
                     } else {

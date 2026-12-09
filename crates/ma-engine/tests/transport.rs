@@ -211,7 +211,7 @@ fn wait_job_state(t: &TestEngine, job: JobId, state: JobState) -> JobInfo {
             t.rx.recv_timeout(left)
                 .unwrap_or_else(|| panic!("pas d'état {state:?} de la tâche {job:?}"));
         if let Event::Job { job: info } = e
-            && info.id == job
+            && info.job == job
             && info.state == state
         {
             return info;
@@ -334,8 +334,8 @@ fn decision_waits_for_the_decode_mode() {
                 video: FAKE_TRACK,
                 pres_idx: 0,
                 region: None,
-                out_w: 64,
-                out_h: 36,
+                out_width: 64,
+                out_height: 36,
             },
         )
         .expect("demande d'image")
@@ -425,7 +425,7 @@ fn analysis_requested_during_indexing_waits_for_the_index() {
     let job = start(&t, s, &[AnalysisKind::Tr])[0];
     let info = analysis_jobs(&t, s)
         .into_iter()
-        .find(|j| j.id == job)
+        .find(|j| j.job == job)
         .expect("tâche listée");
     assert_eq!(
         (info.state, info.step),
@@ -437,7 +437,7 @@ fn analysis_requested_during_indexing_waits_for_the_index() {
     let state = |t: &TestEngine| {
         analysis_jobs(t, s)
             .into_iter()
-            .find(|j| j.id == job)
+            .find(|j| j.job == job)
             .map(|j| j.state)
     };
     assert!(wait_until(WAIT, || {
@@ -561,7 +561,7 @@ fn progress_is_reported_at_least_once_per_second() {
         let Some(Event::Job { job: info }) = t.rx.recv_timeout(Duration::from_millis(10)) else {
             continue;
         };
-        if info.id != job {
+        if info.job != job {
             continue;
         }
         gaps.push(last.elapsed());
@@ -756,7 +756,7 @@ fn relaunch_storm_keeps_one_pass() {
     assert_eq!(jobs.len(), 11, "{jobs:#?}");
     let done: Vec<_> = jobs.iter().filter(|j| j.state == JobState::Done).collect();
     assert_eq!(done.len(), 1, "{jobs:#?}");
-    assert_eq!(done[0].id, jobs.last().expect("relance").id);
+    assert_eq!(done[0].job, jobs.last().expect("relance").job);
     assert!(
         jobs[..10].iter().all(|j| j.state == JobState::Cancelled),
         "{jobs:#?}"
@@ -782,19 +782,19 @@ fn changing_a_tr_setting_relaunches_only_tr() {
     for job in start(&t, s, &[AnalysisKind::Tr, AnalysisKind::Syntax]) {
         assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
     }
-    let before: BTreeSet<JobId> = analysis_jobs(&t, s).iter().map(|j| j.id).collect();
+    let before: BTreeSet<JobId> = analysis_jobs(&t, s).iter().map(|j| j.job).collect();
     let mut st = t.settings();
     st.tr101290.pat_interval_ms += 100;
     t.set_settings(st).expect("réglages");
     let new: Vec<JobInfo> = analysis_jobs(&t, s)
         .into_iter()
-        .filter(|j| !before.contains(&j.id))
+        .filter(|j| !before.contains(&j.job))
         .collect();
     assert_eq!(
         new.iter().map(|j| j.kind).collect::<Vec<_>>(),
         vec![JobKind::Transport]
     );
-    let end = wait_job(&t.rx, new[0].id, WAIT);
+    let end = wait_job(&t.rx, new[0].job, WAIT);
     assert_eq!(end.state, JobState::Done);
     assert_eq!(
         end.runs.iter().map(|r| r.kind).collect::<Vec<_>>(),
@@ -1055,7 +1055,7 @@ fn next_pass_waits_for_the_cancelled_threads() {
         ta.wait_idle(Duration::ZERO),
         "passe suivante admise avant l'arrêt des fils ma-tr"
     );
-    let ended = analysis_jobs(&t, s).into_iter().find(|j| j.id == tr);
+    let ended = analysis_jobs(&t, s).into_iter().find(|j| j.job == tr);
     assert_eq!(ended.map(|j| j.state), Some(JobState::Cancelled));
 }
 
@@ -1099,7 +1099,7 @@ fn report_counts_are_read_back_after_a_resync() {
     let last = last.expect("relance");
     assert!(wait_until(WAIT * 4, || analysis_jobs(&t, s)
         .iter()
-        .any(|j| j.id == last && j.state == JobState::Done)));
+        .any(|j| j.job == last && j.state == JobState::Done)));
     assert_eq!(t.rx.try_recv(), Some(Event::Resync));
     let counts = report_counts(&t, s);
     assert_eq!(counts, stored_counts(&t, s));
@@ -1145,7 +1145,7 @@ fn report_counts_event_follows_the_analysis() {
                     muted,
                 });
             }
-            Some(Event::Job { job: info }) if info.id == job && info.state == JobState::Done => {
+            Some(Event::Job { job: info }) if info.job == job && info.state == JobState::Done => {
                 done = true;
             }
             Some(Event::Resync) => panic!("événements perdus"),
@@ -1276,7 +1276,7 @@ fn syntax_check_waiting_on_a_cancelled_index_finishes_cancelled() {
         .into_iter()
         .find(|j| j.kind == JobKind::Index)
         .expect("indexation")
-        .id;
+        .job;
     t.cancel_job(s, index).expect("annulation de l'indexation");
     let end = wait_job(&t.rx, job, WAIT);
     assert_eq!(end.state, JobState::Cancelled, "{end:?}");
@@ -1350,7 +1350,7 @@ fn queries_answer_within_100ms_during_indexing_and_analysis() {
     run("indexation", 1_000);
     assert!(wait_until(WAIT * 10, || analysis_jobs(&t, s)
         .iter()
-        .any(|j| j.id == job && j.state == JobState::Running)));
+        .any(|j| j.job == job && j.state == JobState::Running)));
     run("analyse", 1_000);
     assert_eq!(
         statuses(&t, s)[0].current.map(|c| c.state),

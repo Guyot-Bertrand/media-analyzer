@@ -75,13 +75,14 @@ pub struct IndexInfo {
 /// Piste vidéo du fichier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct VideoInfo {
-    /// PID d'un TS ; identifiant interne de la piste pour un ES brut.
-    pub id: u32,
+    /// Piste vidéo (identifiant des requêtes d'images) : PID d'un TS ; identifiant interne de la
+    /// piste pour un ES brut.
+    pub video: u32,
     pub codec: CodecName,
     /// Programme (TS) ; `None` hors programme ou sans programme.
     pub program: Option<u16>,
     /// Images publiées à cet instant (le nombre grandit pendant l'indexation).
-    pub frames: u32,
+    pub published: u32,
 }
 
 /// Fichier ouvert par la session.
