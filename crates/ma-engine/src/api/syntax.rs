@@ -331,7 +331,7 @@ pub struct TileGridView {
 
 /// Données d'une image (`Engine::frame_data`, DATA.PIC.01) et de sa séquence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct FrameDataView {
+pub struct FrameData {
     pub video: u32,
     pub entry: FrameEntryView,
     /// Octets de l'entrée.
@@ -340,7 +340,8 @@ pub struct FrameDataView {
     /// point de reprise.
     pub poc: Option<i32>,
     pub pic: PicInfoView,
-    pub seq: Option<SeqInfoView>,
+    /// Séquence active de l'image (`seq` est réservé aux numéros d'ordre : messages, journal).
+    pub sequence: Option<SeqInfoView>,
     /// Une grille par image codée de l'entrée (deux pour une paire de champs).
     pub grids: Vec<SliceGridView>,
     /// HEVC : tiles de l'image.
@@ -349,7 +350,7 @@ pub struct FrameDataView {
 
 /// Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct SeqStatsView {
+pub struct SeqStats {
     pub video: u32,
     /// Entrées publiées.
     pub published: u32,
@@ -450,10 +451,10 @@ pub enum AlignStatusName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UnitView {
     pub pid: u16,
-    /// Rang de l'unité dans sa piste. `seq` et `offset` sont des `number` en TypeScript : exacts
-    /// sous 2^53 (au-delà de tout fichier réel).
+    /// Rang de l'unité dans sa piste. `unit_idx` et `offset` sont des `number` en TypeScript :
+    /// exacts sous 2^53 (au-delà de tout fichier réel).
     #[ts(type = "number")]
-    pub seq: u64,
+    pub unit_idx: u64,
     /// Offset du paquet où elle commence.
     #[ts(type = "number")]
     pub offset: u64,
@@ -490,7 +491,7 @@ pub struct TrackUnitsView {
 /// « Une image et tout ce qui l'accompagne » (`Engine::alignment`) : unités des autres pistes
 /// du programme.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct AlignmentView {
+pub struct Alignment {
     pub video: u32,
     pub pres_idx: u32,
     /// `Decode` (ES brut) : `time` et `duration` sont une clé interne et son pas, jamais un

@@ -15,7 +15,7 @@ use ma_bits::{UnitTree, Value};
 use ma_core::PicStructure;
 use ma_engine::TestHooks;
 use ma_engine::api::{
-    AlignmentView, ApiError, FrameDataView, JobId, JobResult, JobState, NodeValue, NotReadyReason,
+    Alignment, ApiError, FrameData, JobId, JobResult, JobState, NodeValue, NotReadyReason,
     ParamSetName, ParamValue, PicStructureName, PtsOrderName, Reply, SessionId, SessionState,
     SyntaxFrame, SyntaxNodeView, UnitTreeView,
 };
@@ -87,7 +87,7 @@ fn syntax_frame(t: &TestEngine, s: SessionId, video: u32, n: u32) -> SyntaxFrame
     })
 }
 
-fn frame_data(t: &TestEngine, s: SessionId, video: u32, n: u32) -> FrameDataView {
+fn frame_data(t: &TestEngine, s: SessionId, video: u32, n: u32) -> FrameData {
     let reply = t.frame_data(s, video, n).expect("données");
     let d = value(t, s, reply, |r| match r {
         JobResult::FrameData { value } => Some(value),
@@ -97,7 +97,7 @@ fn frame_data(t: &TestEngine, s: SessionId, video: u32, n: u32) -> FrameDataView
     d
 }
 
-fn alignment(t: &TestEngine, s: SessionId, video: u32, pres: u32) -> AlignmentView {
+fn alignment(t: &TestEngine, s: SessionId, video: u32, pres: u32) -> Alignment {
     let reply = t.alignment(s, video, pres).expect("alignement");
     value(t, s, reply, |r| match r {
         JobResult::Alignment { value } => Some(value),
@@ -580,7 +580,7 @@ fn frame_data_carries_sequence_picture_and_grids() {
     let (s, video) = open_indexed(&t, &corpus_file("h264_1080i_mbaff"));
     let d = frame_data(&t, s, video, 0);
     let want = access(&t, s, video).data(0, &|| false).expect("données");
-    let seq = d.seq.as_ref().expect("séquence");
+    let seq = d.sequence.as_ref().expect("séquence");
     assert_eq!((seq.width, seq.height), (1920, 1080));
     assert_eq!(want.pic.structure, PicStructure::Mbaff);
     assert_eq!(d.pic.structure, PicStructureName::Mbaff);
@@ -663,7 +663,7 @@ fn alignment_lists_the_units_of_other_tracks() {
             let units: Vec<_> = track
                 .units
                 .iter()
-                .map(|u| (u.pid, u.seq, u.offset, u.size, u.time, u.duration))
+                .map(|u| (u.pid, u.unit_idx, u.offset, u.size, u.time, u.duration))
                 .collect();
             let wanted: Vec<_> = expected
                 .units

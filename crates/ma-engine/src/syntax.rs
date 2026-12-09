@@ -36,9 +36,8 @@ use ma_open::{MediaFile, SyntaxAccess, SyntaxError};
 use ma_store::ReadLane;
 
 use crate::api::{
-    ActiveParamView, AlignmentView, ApiError, AuUnitView, FrameDataView, MsgRef, NodeValue,
-    ParamUnitView, ParamValue, SeqStatsView, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView,
-    UnsupportedReason,
+    ActiveParamView, Alignment, ApiError, AuUnitView, FrameData, MsgRef, NodeValue, ParamUnitView,
+    ParamValue, SeqStats, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView, UnsupportedReason,
 };
 use crate::convert;
 use crate::sched::CancelToken;
@@ -385,17 +384,17 @@ pub(crate) fn data(
     video: u32,
     decode_idx: u32,
     cancel: &CancelToken,
-) -> Result<FrameDataView, ApiError> {
+) -> Result<FrameData, ApiError> {
     let d = acc
         .data(decode_idx, &|| cancel.is_cancelled())
         .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
-    Ok(FrameDataView {
+    Ok(FrameData {
         video,
         entry: convert::frame_entry(d.entry),
         size: d.size,
         poc: d.poc,
         pic: convert::pic_info(&d.pic),
-        seq: d.seq.as_ref().map(convert::seq_info),
+        sequence: d.seq.as_ref().map(convert::seq_info),
         grids: d.grids.iter().map(convert::slice_grid).collect(),
         tiles: d.tiles.as_ref().map(convert::tile_grid),
     })
@@ -404,7 +403,7 @@ pub(crate) fn data(
 /// Statistiques de la piste `video`, en temps constant (sauf la recherche de la fréquence
 /// d'images, au plus 16 entrées validées, jusqu'à ce qu'elle soit fixée). `SyntaxAccess::stats`
 /// ne rend que `Read` et `Store` ; toute autre variante serait une erreur interne.
-pub(crate) fn stats(acc: &SyntaxAccess, video: u32) -> Result<SeqStatsView, ApiError> {
+pub(crate) fn stats(acc: &SyntaxAccess, video: u32) -> Result<SeqStats, ApiError> {
     acc.stats()
         .map(|s| convert::seq_stats(video, s))
         .map_err(|e| match e {
@@ -424,7 +423,7 @@ pub(crate) fn alignment(
     video: u32,
     pres_idx: u32,
     cancel: &CancelToken,
-) -> Result<AlignmentView, ApiError> {
+) -> Result<Alignment, ApiError> {
     let a = media
         .alignment(video, pres_idx)
         .map_err(|e| convert::align_error(&e, video))?;

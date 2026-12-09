@@ -15,8 +15,9 @@ use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, RapKind};
 use ma_decode::fake::FakeSource;
 use ma_decode::start_for;
 use ma_engine::api::{
-    Answer, ApiError, Event, FrameItem, FrameWindow, JobResult, LeadingName, NavMode, NavTarget,
-    NavTargets, NotReadyReason, PictureKind, RapName, Reply, SessionId, SessionState, VideoFrames,
+    Answer, ApiError, Event, FrameItem, FramesWindow, JobResult, LeadingName, NavMode, NavTarget,
+    NavTargets, NotReadyReason, PictureKind, RapName, Reply, RequestField, SessionId, SessionState,
+    VideoFrames,
 };
 use ma_engine::{MAX_NAV_SCAN, MAX_WINDOW, last_nav_scan};
 use ma_open::MediaFile;
@@ -51,7 +52,7 @@ fn window(
     mode: NavMode,
     from: u32,
     count: u32,
-) -> FrameWindow {
+) -> FramesWindow {
     match t
         .frames_window(s, video, mode, from, count)
         .expect("fenêtre")
@@ -294,7 +295,7 @@ fn window_is_bounded_and_ordered() {
     assert_eq!(
         t.frames_window(s, video, NavMode::All, 0, 100_000),
         Err(ApiError::InvalidRequest {
-            field: "count".to_owned()
+            field: RequestField::Count
         })
     );
     let frames = source(&t, s, video).len();

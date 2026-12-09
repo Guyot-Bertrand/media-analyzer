@@ -15,10 +15,11 @@ use common::{
 };
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
-    AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateView, DecodeModeName, Event,
+    AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateStats, DecodeModeName, Event,
     FrameRequest, HwDecode, IndicatorStateName, JobId, JobInfo, JobKind, JobResult, JobState,
-    JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCountsView,
-    ReportFilter, ReportFrom, RunState, SessionId, SessionState, TrDashboard, UnsupportedReason,
+    JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCounts, ReportFilter,
+    ReportFrom, RequestField, RunState, SessionId, SessionState, TrDashboard, TrIndicatorCode,
+    UnsupportedReason,
 };
 use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
@@ -155,7 +156,7 @@ fn dashboard(t: &Engine, s: SessionId) -> TrDashboard {
     })
 }
 
-fn bitrate(t: &Engine, s: SessionId) -> BitrateView {
+fn bitrate(t: &Engine, s: SessionId) -> BitrateStats {
     value(t, s, t.bitrate_stats(s, 1_000), |r| match r {
         JobResult::BitrateStats { value } => Some(value),
         _ => None,
@@ -163,7 +164,7 @@ fn bitrate(t: &Engine, s: SessionId) -> BitrateView {
 }
 
 fn statuses(t: &Engine, s: SessionId) -> Vec<AnalysisStatus> {
-    t.analyses(s).expect("analyses").value
+    t.analyses(s).expect("analyses").value.analyses
 }
 
 fn status(t: &Engine, s: SessionId, kind: AnalysisKind) -> AnalysisStatus {
@@ -178,6 +179,7 @@ fn analysis_jobs(t: &Engine, s: SessionId) -> Vec<JobInfo> {
     t.jobs(s)
         .expect("tâches")
         .value
+        .jobs
         .into_iter()
         .filter(|j| j.kind != JobKind::Index)
         .collect()
@@ -186,7 +188,7 @@ fn analysis_jobs(t: &Engine, s: SessionId) -> Vec<JobInfo> {
 fn start(t: &Engine, s: SessionId, kinds: &[AnalysisKind]) -> Vec<JobId> {
     let a = t.start_analysis(s, kinds.to_vec()).expect("lancement");
     assert_eq!(a.session, s);
-    a.value
+    a.value.jobs
 }
 
 fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
@@ -254,7 +256,7 @@ fn launch_policy_table() {
         let (kinds, launched_jobs) = if name == "ts_ref" {
             (
                 vec![
-                    AnalysisKind::Tr,
+                    AnalysisKind::Tr101290,
                     AnalysisKind::Bitrate,
                     AnalysisKind::Syntax,
                 ],
@@ -312,8 +314,12 @@ fn decision_waits_for_the_decode_mode() {
     assert_eq!(analysis_jobs(&t, s), Vec::<JobInfo>::new());
     mode.store(1, Ordering::Release);
     assert!(
-        wait_until(Duration::from_secs(5), || status(&t, s, AnalysisKind::Tr)
-            .auto
+        wait_until(Duration::from_secs(5), || status(
+            &t,
+            s,
+            AnalysisKind::Tr101290
+        )
+        .auto
             == Some(true)),
         "décision non prise une fois le mode connu"
     );
@@ -326,7 +332,7 @@ fn decision_waits_for_the_decode_mode() {
     let s = open(&t, &fake_file(t.files.path(), &src));
     wait_index(&t, &t.rx);
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(status(&t, s, AnalysisKind::Tr).auto, None);
+    assert_eq!(status(&t, s, AnalysisKind::Tr101290).auto, None);
     let ticket = t
         .request_frame(
             s,
@@ -346,8 +352,12 @@ fn decision_waits_for_the_decode_mode() {
         .value
         .is_some()));
     assert!(
-        wait_until(Duration::from_secs(5), || status(&t, s, AnalysisKind::Tr)
-            .auto
+        wait_until(Duration::from_secs(5), || status(
+            &t,
+            s,
+            AnalysisKind::Tr101290
+        )
+        .auto
             == Some(true)),
         "décision non prise à la 1re image décodée (matériel)"
     );
@@ -361,7 +371,7 @@ fn transport_answers_name_their_session() {
     let t = engine_with_hooks(TestHooks::default());
     let s = open_indexed(&t, "ts_ref");
     assert_eq!(
-        t.start_analysis(s, vec![AnalysisKind::Tr, AnalysisKind::Bitrate])
+        t.start_analysis(s, vec![AnalysisKind::Tr101290, AnalysisKind::Bitrate])
             .expect("lancement")
             .session,
         s
@@ -373,7 +383,7 @@ fn transport_answers_name_their_session() {
     );
     assert_eq!(
         session_of(
-            &t.tr_histogram(s, "1.4".into(), None, 16)
+            &t.tr_histogram(s, TrIndicatorCode::Continuity, None, 16)
                 .expect("histogramme")
         ),
         s
@@ -385,21 +395,16 @@ fn transport_answers_name_their_session() {
         s
     );
     assert_eq!(
-        t.tr_histogram(s, "9.9".into(), None, 16),
-        Err(ApiError::InvalidRequest {
-            field: "indicator".into()
-        })
-    );
-    assert_eq!(
         t.start_analysis(s, Vec::new()),
         Err(ApiError::InvalidRequest {
-            field: "kinds".into()
+            field: RequestField::Kinds
         })
     );
     let u = open(&t, &corpus_file("ts_ref"));
     let closed = ApiError::SessionClosed { session: s };
     assert_eq!(
-        t.start_analysis(s, vec![AnalysisKind::Tr]).unwrap_err(),
+        t.start_analysis(s, vec![AnalysisKind::Tr101290])
+            .unwrap_err(),
         closed
     );
     assert_eq!(t.analyses(s).unwrap_err(), closed);
@@ -417,7 +422,7 @@ fn transport_answers_name_their_session() {
     let hist = value(
         &t,
         u,
-        t.tr_histogram(u, "1.4".into(), None, 16),
+        t.tr_histogram(u, TrIndicatorCode::Continuity, None, 16),
         |r| match r {
             JobResult::TrHistogram { value } => Some(value),
             _ => None,
@@ -437,7 +442,7 @@ fn analysis_requested_during_indexing_waits_for_the_index() {
     let s = open(&t, &corpus_file("ts_ref"));
     let indexed = |t: &TestEngine| t.session().file.expect("fichier").index.complete;
     assert!(!indexed(&t), "index déjà complet");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     let info = analysis_jobs(&t, s)
         .into_iter()
         .find(|j| j.job == job)
@@ -492,7 +497,7 @@ fn expected(name: &str, ind: &str, pid: u16) -> (u64, u64) {
 
 /// Analyse TR lancée sur `name` (déjà indexé) ; premier tableau dont les états sont validés.
 fn first_states(t: &TestEngine, s: SessionId) -> (JobId, TrDashboard) {
-    let job = start(t, s, &[AnalysisKind::Tr])[0];
+    let job = start(t, s, &[AnalysisKind::Tr101290])[0];
     let mut first = None;
     assert!(wait_until(WAIT, || {
         let d = dashboard(t, s);
@@ -522,7 +527,7 @@ fn dashboard_shows_pending_indicators_then_fills() {
         .states
         .iter()
         .filter(|r| r.state == IndicatorStateName::Pending)
-        .map(|r| (r.indicator.clone(), r.pid))
+        .map(|r| (r.indicator, r.pid))
         .collect();
     assert!(
         !pending.is_empty(),
@@ -549,16 +554,18 @@ fn dashboard_shows_pending_indicators_then_fills() {
     let end = dashboard(&t, s);
     assert_eq!(end.analysis.expect("analyse").state, RunState::Complete);
     assert!(
-        end.states.iter().any(|r| r.indicator == "1.4"
-            && r.pid == Some(0x101)
-            && r.state == IndicatorStateName::Error),
+        end.states
+            .iter()
+            .any(|r| r.indicator == TrIndicatorCode::Continuity
+                && r.pid == Some(0x101)
+                && r.state == IndicatorStateName::Error),
         "{end:#?}"
     );
     let (total, packet) = expected("tr_cc", "1.4", 0x101);
     let row = end
         .summary
         .iter()
-        .find(|r| r.indicator == "1.4" && r.pid == Some(0x101))
+        .find(|r| r.indicator == TrIndicatorCode::Continuity && r.pid == Some(0x101))
         .expect("résumé 1.4 de 0x101");
     assert_eq!((row.total, row.first.packet), (total, packet));
 }
@@ -567,7 +574,7 @@ fn dashboard_shows_pending_indicators_then_fills() {
 fn tr_replies_echo_their_request_and_locate_occurrences() {
     let t = engine_with_hooks(TestHooks::default());
     let s = open_indexed(&t, "tr_cc");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
     let file = t.session().file.expect("fichier");
     let videos: Vec<u32> = file.videos.iter().map(|v| v.video).collect();
@@ -575,7 +582,7 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     let row = dashboard(&t, s)
         .summary
         .into_iter()
-        .find(|r| r.indicator == "1.4" && r.pid == Some(0x101))
+        .find(|r| r.indicator == TrIndicatorCode::Continuity && r.pid == Some(0x101))
         .expect("résumé 1.4 de 0x101");
     for o in [row.first, row.last] {
         let f = o.frame.expect("image de l'occurrence");
@@ -586,13 +593,16 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     let h = value(
         &t,
         s,
-        t.tr_histogram(s, "1.4".into(), Some(0x101), 16),
+        t.tr_histogram(s, TrIndicatorCode::Continuity, Some(0x101), 16),
         |r| match r {
             JobResult::TrHistogram { value } => Some(value),
             _ => None,
         },
     );
-    assert_eq!((h.indicator.as_str(), h.pid), ("1.4", Some(0x101)));
+    assert_eq!(
+        (h.indicator, h.pid),
+        (TrIndicatorCode::Continuity, Some(0x101))
+    );
     assert!(h.offset_from < h.offset_to, "{h:?}");
     assert_eq!(h.offset_to, file.size);
     assert_eq!(h.buckets.len(), 16);
@@ -609,7 +619,7 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
 fn progress_is_reported_at_least_once_per_second() {
     let t = engine_with_hooks(five_seconds());
     let s = open_indexed(&t, "tr_cc");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     let mut last = Instant::now();
     let mut gaps = Vec::new();
     let deadline = Instant::now() + WAIT;
@@ -643,12 +653,12 @@ fn progress_is_reported_at_least_once_per_second() {
 fn reply_names_the_new_run_right_after_a_relaunch() {
     let t = engine_with_hooks(TestHooks::default());
     let s = open_indexed(&t, "tr_cc");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
     let before = dashboard(&t, s);
     let a = before.analysis.expect("analyse").run;
     assert_ne!(before.summary.len(), 0);
-    let again = start(&t, s, &[AnalysisKind::Tr])[0];
+    let again = start(&t, s, &[AnalysisKind::Tr101290])[0];
     let first = dashboard(&t, s);
     let analysis = first.analysis.expect("analyse reflétée");
     assert_ne!(analysis.run, a);
@@ -701,7 +711,7 @@ fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
     let (hooks, hurry) = five_seconds_until();
     let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "tr_cc");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     assert!(wait_until(WAIT, || !dashboard(&t, s).summary.is_empty()));
     cancel_fast(&t, s, job, &hurry);
     let ta = t
@@ -715,7 +725,7 @@ fn cancelled_analysis_stops_under_500ms_and_keeps_partial_results() {
     assert_ne!(d.summary.len(), 0);
 
     // Transport demandé avec les débits : les tranches écrites restent.
-    let job = start(&t, s, &[AnalysisKind::Tr, AnalysisKind::Bitrate])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290, AnalysisKind::Bitrate])[0];
     assert!(wait_until(WAIT, || bitrate(&t, s).total_packets > 0));
     cancel_fast(&t, s, job, &hurry);
     let b = bitrate(&t, s);
@@ -776,7 +786,7 @@ fn tr_threads() -> usize {
 fn relaunch_storm_keeps_one_pass() {
     let t = engine_with_hooks(slowed(Duration::from_millis(200)));
     let s = open_indexed(&t, "tr_cc");
-    let first = start(&t, s, &[AnalysisKind::Tr])[0];
+    let first = start(&t, s, &[AnalysisKind::Tr101290])[0];
     wait_job_state(&t, first, JobState::Running);
     // Compteur de test : fils `ma-tr` vivants, relevés en continu.
     let stop = Arc::new(AtomicBool::new(false));
@@ -836,7 +846,7 @@ fn relaunch_storm_keeps_one_pass() {
 fn changing_a_tr_setting_relaunches_only_tr() {
     let t = engine_with_hooks(TestHooks::default());
     let s = open_indexed(&t, "ts_ref");
-    for job in start(&t, s, &[AnalysisKind::Tr, AnalysisKind::Syntax]) {
+    for job in start(&t, s, &[AnalysisKind::Tr101290, AnalysisKind::Syntax]) {
         assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
     }
     let before: BTreeSet<JobId> = analysis_jobs(&t, s).iter().map(|j| j.job).collect();
@@ -855,7 +865,7 @@ fn changing_a_tr_setting_relaunches_only_tr() {
     assert_eq!(end.state, JobState::Done);
     assert_eq!(
         end.runs.iter().map(|r| r.kind).collect::<Vec<_>>(),
-        vec![AnalysisKind::Tr]
+        vec![AnalysisKind::Tr101290]
     );
     // Un réglage d'un autre domaine ne relance rien.
     let mut st = t.settings();
@@ -873,7 +883,7 @@ fn mute_subset_is_stable_across_runs() {
     let mut runs = Vec::new();
     for _ in 0..2 {
         let s = open_indexed(&t, "tr_cc");
-        let job = start(&t, s, &[AnalysisKind::Tr])[0];
+        let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
         assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
         let store = Arc::clone(t.test_media(s).expect("média").store());
         store.flush().expect("validation");
@@ -899,7 +909,7 @@ fn raw_es_has_no_transport() {
     assert_eq!(t.tr_dashboard(s, Vec::new()), Err(no_transport.clone()));
     assert_eq!(t.bitrate_stats(s, 1_000), Err(no_transport.clone()));
     assert_eq!(
-        t.start_analysis(s, vec![AnalysisKind::Tr]),
+        t.start_analysis(s, vec![AnalysisKind::Tr101290]),
         Err(no_transport)
     );
     let a = statuses(&t, s);
@@ -907,7 +917,7 @@ fn raw_es_has_no_transport() {
     assert_eq!(
         available,
         vec![
-            (AnalysisKind::Tr, false),
+            (AnalysisKind::Tr101290, false),
             (AnalysisKind::Bitrate, false),
             (AnalysisKind::Syntax, true),
         ]
@@ -964,7 +974,7 @@ fn close_during_the_final_reads_finishes_cancelled() {
         let (hooks, reached, go) = paused_tracking();
         let t = engine_with_hooks(hooks);
         let s = open_indexed(&t, "ts_ref");
-        let job = start(&t, s, &[AnalysisKind::Tr])[0];
+        let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
         let store = Arc::clone(t.test_media(s).expect("média").store());
         assert!(reached.wait(), "suivi jamais arrêté");
         t.close(s).expect("fermeture");
@@ -982,7 +992,7 @@ fn read_discarded_under_the_tracker_finishes_cancelled() {
     let (hooks, reached, go) = paused_tracking();
     let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "ts_ref");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     let store = Arc::clone(t.test_media(s).expect("média").store());
     assert!(reached.wait(), "suivi jamais arrêté");
     let before = store.lane_reads(ReadLane::Analysis);
@@ -1012,8 +1022,8 @@ fn tracking_ends_when_the_writer_fails() {
     let (hooks, hurry) = five_seconds_until();
     let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "tr_cc");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
-    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr)
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr101290)
         .current
         .is_some_and(|c| c.bytes_done > 0)));
     let store = Arc::clone(t.test_media(s).expect("média").store());
@@ -1029,7 +1039,9 @@ fn tracking_ends_when_the_writer_fails() {
         "{end:?}"
     );
     // L'analyse reflétée suit la tâche : jamais `Running` après sa fin.
-    let current = status(&t, s, AnalysisKind::Tr).current.expect("analyse");
+    let current = status(&t, s, AnalysisKind::Tr101290)
+        .current
+        .expect("analyse");
     assert_eq!(
         (current.job, current.state),
         (Some(job), RunState::Failed),
@@ -1049,11 +1061,11 @@ fn analysis_replaced_outside_its_job_is_not_left_running() {
     let (hooks, hurry) = five_seconds_until();
     let t = engine_with_hooks(hooks);
     let s = open_indexed(&t, "tr_cc");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
-    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr)
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr101290)
         .current
         .is_some_and(|c| c.bytes_done > 0)));
-    let run = status(&t, s, AnalysisKind::Tr)
+    let run = status(&t, s, AnalysisKind::Tr101290)
         .current
         .expect("analyse")
         .run;
@@ -1068,7 +1080,9 @@ fn analysis_replaced_outside_its_job_is_not_left_running() {
     assert_ne!(outside.first().map(|&(_, r)| r), Some(run));
     let end = wait_job(&t.rx, job, WAIT);
     assert_eq!(end.state, JobState::Cancelled, "{end:?}");
-    let current = status(&t, s, AnalysisKind::Tr).current.expect("analyse");
+    let current = status(&t, s, AnalysisKind::Tr101290)
+        .current
+        .expect("analyse");
     assert_eq!(
         (current.job, current.run, current.state),
         (Some(job), run, RunState::Cancelled),
@@ -1078,10 +1092,12 @@ fn analysis_replaced_outside_its_job_is_not_left_running() {
     assert!(ta.wait_idle(WAIT), "fils ma-tr encore vivants");
 
     // Relance par le moteur : l'analyse reflétée est la sienne.
-    let next = start(&t, s, &[AnalysisKind::Tr])[0];
+    let next = start(&t, s, &[AnalysisKind::Tr101290])[0];
     let end = wait_job(&t.rx, next, WAIT);
     assert_eq!(end.state, JobState::Done, "{end:?}");
-    let current = status(&t, s, AnalysisKind::Tr).current.expect("analyse");
+    let current = status(&t, s, AnalysisKind::Tr101290)
+        .current
+        .expect("analyse");
     assert_eq!(
         (current.job, current.state),
         (Some(next), RunState::Complete),
@@ -1095,8 +1111,8 @@ fn next_pass_waits_for_the_cancelled_threads() {
     // (moins que `STOP_BUDGET`) ; la passe suivante n'est admise qu'une fois arrêtés.
     let t = engine_with_hooks(slowed(Duration::from_millis(75)));
     let s = open_indexed(&t, "ts_cbr25");
-    let tr = start(&t, s, &[AnalysisKind::Tr])[0];
-    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr)
+    let tr = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert!(wait_until(WAIT, || status(&t, s, AnalysisKind::Tr101290)
         .current
         .is_some_and(|c| c.bytes_done > 0)));
     let syntax = start(&t, s, &[AnalysisKind::Syntax])[0];
@@ -1116,7 +1132,7 @@ fn next_pass_waits_for_the_cancelled_threads() {
     assert_eq!(ended.map(|j| j.state), Some(JobState::Cancelled));
 }
 
-fn report_counts(t: &Engine, s: SessionId) -> ReportCountsView {
+fn report_counts(t: &Engine, s: SessionId) -> ReportCounts {
     value(
         t,
         s,
@@ -1129,7 +1145,7 @@ fn report_counts(t: &Engine, s: SessionId) -> ReportCountsView {
 }
 
 /// Compteurs en base des analyses courantes de `s`.
-fn stored_counts(t: &Engine, s: SessionId) -> ReportCountsView {
+fn stored_counts(t: &Engine, s: SessionId) -> ReportCounts {
     let store = Arc::clone(t.test_media(s).expect("média").store());
     let c = store
         .message_counts(&MessageFilter::default())
@@ -1142,7 +1158,7 @@ fn stored_counts(t: &Engine, s: SessionId) -> ReportCountsView {
         )
         .collect();
     runs.sort_unstable();
-    ReportCountsView {
+    ReportCounts {
         errors: c.errors,
         warnings: c.warnings,
         infos: c.infos,
@@ -1160,7 +1176,7 @@ fn report_counts_are_read_back_after_a_resync() {
     // Relances sans lire les événements : la file déborde (`Event::Resync`).
     let mut last = None;
     for _ in 0..1_100 {
-        last = Some(start(&t, s, &[AnalysisKind::Tr])[0]);
+        last = Some(start(&t, s, &[AnalysisKind::Tr101290])[0]);
     }
     let last = last.expect("relance");
     assert!(wait_until(WAIT * 4, || analysis_jobs(&t, s)
@@ -1182,7 +1198,7 @@ fn report_counts_event_follows_the_analysis() {
     // Analyse ralentie (environ 5 s) : plusieurs relevés pendant qu'elle avance.
     let t = engine_with_hooks(five_seconds());
     let s = open_indexed(&t, "tr_cc");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     let mut seen = Vec::new();
     let mut done = false;
     let deadline = Instant::now() + WAIT * 2;
@@ -1328,6 +1344,7 @@ fn syntax_check_waiting_on_a_cancelled_index_finishes_cancelled() {
         .jobs(s)
         .expect("tâches")
         .value
+        .jobs
         .into_iter()
         .find(|j| j.kind == JobKind::Index)
         .expect("indexation")
@@ -1382,7 +1399,7 @@ fn queries_answer_within_100ms_during_indexing_and_analysis() {
     let t = engine_with_hooks(TestHooks::default());
     let s = open(&t, &path);
     let video = t.session().file.and_then(|f| f.video).expect("piste");
-    let job = start(&t, s, &[AnalysisKind::Tr])[0];
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
     let requests = timed_requests();
     let worst = Mutex::new(Vec::new());
     let run = |phase: &str, n: usize| {

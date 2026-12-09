@@ -28,8 +28,8 @@
 //!   suivante rend `NotReady { IndexIncomplete }`. Une demande de transport qui remplace une
 //!   tâche de transport non finie reprend aussi ses genres (demander les débits pendant une
 //!   analyse TR relance les deux en une passe, au lieu d'abandonner TR).
-//! - **Réglages** : un changement de `[tr101290]` relance `Tr` (et `Bitrate` s'il avait été lancé
-//!   par la même tâche) si la session a lancé une analyse TR (finie, annulée ou en cours) ;
+//! - **Réglages** : un changement de `[tr101290]` relance `Tr101290` (et `Bitrate` s'il avait été
+//!   lancé par la même tâche) si la session a lancé une analyse TR (finie, annulée ou en cours) ;
 //!   l'analyse reçoit `TrSettings::to_config()` des réglages du moment. `Engine::set_settings`
 //!   appelle toujours `Core::tr_settings_changed`, qui compare sous le verrou de la session les
 //!   réglages du moment à ceux de la dernière analyse TR soumise (`Data::tr_config`) : deux
@@ -46,7 +46,7 @@ use ma_open::MediaFile;
 
 use crate::api::{
     AnalysisKind, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind, JobState,
-    LaunchPolicy, NotReadyReason, Priority, SessionState, UnsupportedReason,
+    LaunchPolicy, NotReadyReason, Priority, RequestField, SessionState, UnsupportedReason,
 };
 use crate::convert;
 use crate::engine::Core;
@@ -116,12 +116,12 @@ impl Core {
         if launch {
             // Erreurs ignorées : rien d'indisponible n'est demandé, la session est ouverte et
             // l'index complet (vérifiés sous le même verrou).
-            if kinds.contains(&AnalysisKind::Tr) {
+            if kinds.contains(&AnalysisKind::Tr101290) {
                 let _ = self.submit_analyses(
                     session,
                     &mut d,
                     &media,
-                    &[AnalysisKind::Tr, AnalysisKind::Bitrate],
+                    &[AnalysisKind::Tr101290, AnalysisKind::Bitrate],
                 );
             }
             if kinds.contains(&AnalysisKind::Syntax) {
@@ -164,7 +164,7 @@ impl Core {
         let available = transport::available(media.as_ref());
         if let Some(k) = kinds.iter().find(|k| !available.contains(k)) {
             return Err(convert::unsupported(match k {
-                AnalysisKind::Tr | AnalysisKind::Bitrate => UnsupportedReason::NoTransport,
+                AnalysisKind::Tr101290 | AnalysisKind::Bitrate => UnsupportedReason::NoTransport,
                 AnalysisKind::Syntax => UnsupportedReason::NoSyntax,
             }));
         }
@@ -185,14 +185,14 @@ impl Core {
             waits_for_index: held,
         };
         let mut jobs = Vec::new();
-        let transport_kinds = [AnalysisKind::Tr, AnalysisKind::Bitrate];
+        let transport_kinds = [AnalysisKind::Tr101290, AnalysisKind::Bitrate];
         if kinds.iter().any(|k| transport_kinds.contains(k)) {
             let ta = media
                 .transport()
                 .ok_or_else(|| convert::unsupported(UnsupportedReason::NoTransport))?;
             let cfg = self.settings.get().tr101290.to_config();
             cfg.validate().map_err(|_| ApiError::InvalidRequest {
-                field: "tr101290".to_owned(),
+                field: RequestField::Tr101290,
             })?;
             // Genres de la tâche de transport non finie que celle-ci remplace.
             let unfinished = |k: AnalysisKind| {
@@ -207,7 +207,7 @@ impl Core {
                 .into_iter()
                 .filter(|k| kinds.contains(k) || unfinished(*k))
                 .collect();
-            if wanted.contains(&AnalysisKind::Tr) {
+            if wanted.contains(&AnalysisKind::Tr101290) {
                 d.tr_config = Some(cfg.clone());
             }
             let work = transport::transport_work(tracker(), ta, wanted.clone(), cfg);
@@ -275,7 +275,7 @@ impl Core {
             return;
         };
         let mut d = session.lock();
-        let Some(tr) = d.analyses[transport::slot(AnalysisKind::Tr)] else {
+        let Some(tr) = d.analyses[transport::slot(AnalysisKind::Tr101290)] else {
             return;
         };
         if d.tr_config.as_ref() == Some(&self.settings.get().tr101290.to_config()) {
@@ -284,9 +284,9 @@ impl Core {
         let with_bitrate =
             d.analyses[transport::slot(AnalysisKind::Bitrate)].is_some_and(|b| b.job == tr.job);
         let kinds: &[AnalysisKind] = if with_bitrate {
-            &[AnalysisKind::Tr, AnalysisKind::Bitrate]
+            &[AnalysisKind::Tr101290, AnalysisKind::Bitrate]
         } else {
-            &[AnalysisKind::Tr]
+            &[AnalysisKind::Tr101290]
         };
         // Session fermée ou index arrêté entre-temps : rien à relancer.
         let _ = self.submit_analyses(session, &mut d, &media, kinds);

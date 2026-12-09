@@ -24,7 +24,7 @@ use ma_decode::{
 use ma_engine::api::{
     ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameOutcome, FramePixels,
     FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply, ReportFilter,
-    ReportFrom, SessionId, SessionState, UnsupportedReason, ViewRect,
+    ReportFrom, RequestField, SessionId, SessionState, UnsupportedReason, ViewRect,
 };
 use ma_engine::{QUERY_BUDGET, THUMB_KEEP};
 use ma_open::FsResolver;
@@ -410,7 +410,8 @@ fn jump_gops_extends_the_prefetched_window() {
     let tickets = t
         .request_thumbnails(s, FAKE_TRACK, pres.clone(), OUT.0, OUT.1)
         .expect("demandes")
-        .value;
+        .value
+        .tickets;
     let mut seen = HashMap::new();
     for (ticket, p) in tickets.iter().zip(&pres) {
         assert_eq!(ready(outcome_of(&t, *ticket, &mut seen)).pres_idx, *p);
@@ -434,7 +435,7 @@ fn thumbnails_do_not_delay_the_view() {
         .request_thumbnails(s, FAKE_TRACK, pres.clone(), 64, 36)
         .expect("vignettes");
     assert_eq!(thumbs.session, s);
-    assert_eq!(thumbs.value.len(), 200);
+    assert_eq!(thumbs.value.tickets.len(), 200);
     let view = request(&t, s, req(FAKE_TRACK, 1_212, OUT));
     let mut seen = HashMap::new();
     let d = ready(outcome_of(&t, view, &mut seen));
@@ -451,12 +452,13 @@ fn thumbnails_do_not_delay_the_view() {
     let again = t
         .request_thumbnails(s, FAKE_TRACK, next.clone(), 64, 36)
         .expect("vignettes")
-        .value;
-    assert_eq!(again[..10], thumbs.value[..10], "tickets repris");
+        .value
+        .tickets;
+    assert_eq!(again[..10], thumbs.value.tickets[..10], "tickets repris");
     for ticket in &again {
         outcome_of(&t, *ticket, &mut seen);
     }
-    for (i, ticket) in thumbs.value.iter().enumerate() {
+    for (i, ticket) in thumbs.value.tickets.iter().enumerate() {
         let o = outcome_of(&t, *ticket, &mut seen);
         if let FrameOutcome::Ready { descriptor } = &o {
             assert_eq!(descriptor.pres_idx, pres[i]);
@@ -464,7 +466,7 @@ fn thumbnails_do_not_delay_the_view() {
             assert_eq!(failed(o), ApiError::Cancelled, "vignette {}", pres[i]);
         }
     }
-    let dropped = thumbs.value[10..]
+    let dropped = thumbs.value.tickets[10..]
         .iter()
         .filter(|t| matches!(seen[*t], FrameOutcome::Failed { .. }))
         .count();
@@ -492,7 +494,8 @@ fn pixels_are_kept_for_the_last_tickets_only() {
     let thumbs = t
         .request_thumbnails(s, FAKE_TRACK, (0..300).collect(), 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     let mut seen = HashMap::new();
     for ticket in &thumbs {
         ready(outcome_of(&t, *ticket, &mut seen));
@@ -513,7 +516,8 @@ fn pixels_are_kept_for_the_last_tickets_only() {
     let again = t
         .request_thumbnails(s, FAKE_TRACK, vec![299], 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     assert_eq!(again, vec![kept_ticket]);
     let e = wait_event(
         &t,
@@ -716,13 +720,13 @@ fn wait_frame_never_waits_beyond_the_budget() {
     assert_eq!(
         err,
         ApiError::InvalidRequest {
-            field: "region".to_owned()
+            field: RequestField::Region
         }
     );
     assert_eq!(
         t.wait_frame(s, FrameTicket(u64::MAX), Duration::ZERO),
         Err(ApiError::InvalidRequest {
-            field: "ticket".to_owned()
+            field: RequestField::Ticket
         })
     );
 }
@@ -814,16 +818,14 @@ fn requests_check_their_arguments() {
     let src = FakeSource::closed_gops(2, 25, 2);
     let t = engine_with_fake(&src, false);
     let s = open_fake(&t, &src);
-    let field = |f: &str| ApiError::InvalidRequest {
-        field: f.to_owned(),
-    };
+    let field = |field: RequestField| ApiError::InvalidRequest { field };
     assert_eq!(
         t.request_frame(s, req(FAKE_TRACK, 0, (0, 10))),
-        Err(field("out_width"))
+        Err(field(RequestField::OutWidth))
     );
     assert_eq!(
         t.request_frame(s, req(FAKE_TRACK, 0, (10, 0))),
-        Err(field("out_height"))
+        Err(field(RequestField::OutHeight))
     );
     let empty = FrameRequest {
         region: Some(ViewRect {
@@ -834,14 +836,14 @@ fn requests_check_their_arguments() {
         }),
         ..req(FAKE_TRACK, 0, OUT)
     };
-    assert_eq!(t.request_frame(s, empty), Err(field("region")));
+    assert_eq!(t.request_frame(s, empty), Err(field(RequestField::Region)));
     assert_eq!(
         t.request_frame(s, req(7, 0, OUT)),
         Err(ApiError::UnknownVideo { video: 7 })
     );
     assert_eq!(
         t.request_thumbnails(s, FAKE_TRACK, vec![0; 513], 8, 8),
-        Err(field("pres"))
+        Err(field(RequestField::Pres))
     );
     // Image hors du fichier : erreur typée de l'issue.
     let far = request(&t, s, req(FAKE_TRACK, 10_000, OUT));
@@ -873,7 +875,8 @@ fn repeated_thumbnails_share_one_ticket_and_one_request() {
     let tickets = t
         .request_thumbnails(s, FAKE_TRACK, vec![40, 41, 40, 40, 41], 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     assert_eq!(tickets.len(), 5);
     assert_eq!(tickets[0], tickets[2]);
     assert_eq!(tickets[0], tickets[3]);
@@ -888,7 +891,8 @@ fn repeated_thumbnails_share_one_ticket_and_one_request() {
     let kept = t
         .request_thumbnails(s, FAKE_TRACK, vec![41, 40, 41, 41, 40], 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     assert_eq!(
         kept,
         [tickets[1], tickets[0], tickets[1], tickets[1], tickets[0]]
@@ -1069,7 +1073,8 @@ fn a_dead_frame_service_fails_its_requests_and_is_rebuilt() {
     let thumbs = t
         .request_thumbnails(s, FAKE_TRACK, vec![200, 250, 300], 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     let view = request(&t, s, req(FAKE_TRACK, 350, OUT));
     let mut seen = HashMap::new();
     for ticket in thumbs.iter().chain([&view]) {
@@ -1083,7 +1088,8 @@ fn a_dead_frame_service_fails_its_requests_and_is_rebuilt() {
     let again = t
         .request_thumbnails(s, FAKE_TRACK, vec![200], 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     assert_eq!(ready(outcome_of(&t, again[0], &mut seen)).pres_idx, 200);
 }
 
@@ -1099,7 +1105,8 @@ fn a_panic_of_the_frames_thread_fails_pending_requests_and_restarts() {
     let thumbs = t
         .request_thumbnails(s, FAKE_TRACK, vec![1, 2, 3], 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     let mut seen = HashMap::new();
     for ticket in [&view].into_iter().chain(&thumbs) {
         assert_eq!(failed(outcome_of(&t, *ticket, &mut seen)), internal());
@@ -1137,7 +1144,8 @@ fn a_late_close_of_the_dead_service_spares_the_rebuilt_one() {
     let thumbs = t
         .request_thumbnails(s, FAKE_TRACK, vec![200, 250, 300], 32, 18)
         .expect("vignettes")
-        .value;
+        .value
+        .tickets;
     let first = request(&t, s, req(FAKE_TRACK, 350, OUT));
     // Le temps que le fil `ma-frames` envoie la 1re au service (bien avant sa panique).
     std::thread::sleep(Duration::from_millis(150));

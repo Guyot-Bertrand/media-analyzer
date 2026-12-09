@@ -8,6 +8,8 @@ use ma_tr101290::TrConfig;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::TrIndicatorCode;
+
 /// Version du schéma du fichier de réglages.
 pub const SETTINGS_VERSION: u32 = 1;
 
@@ -158,8 +160,9 @@ impl Default for ReportSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct TrSettings {
-    /// Codes des indicateurs actifs (« 1.1 », « 2.3a »…).
-    pub enabled: Vec<String>,
+    /// Indicateurs actifs. Dans `settings.toml`, un code inconnu (fichier d'une autre version)
+    /// est ignoré à la lecture, il n'invalide pas les réglages.
+    pub enabled: Vec<TrIndicatorCode>,
     pub pat_interval_ms: u32,
     pub pmt_interval_ms: u32,
     pub pid_missing_ms: u32,
@@ -185,7 +188,7 @@ impl Default for TrSettings {
             enabled: Indicator::ALL
                 .iter()
                 .filter(|&&i| c.is_enabled(i))
-                .map(|i| i.code().to_owned())
+                .map(|&i| TrIndicatorCode::of(i))
                 .collect(),
             pat_interval_ms: millis(c.pat_interval),
             pmt_interval_ms: millis(c.pmt_interval),
@@ -202,7 +205,7 @@ impl Default for TrSettings {
 }
 
 impl TrSettings {
-    /// Réglages de l'analyseur. Les codes inconnus sont ignorés ; une valeur hors bornes est
+    /// Réglages de l'analyseur. Une valeur hors bornes est
     /// ramenée à la borne (un `TrConfig` produit est toujours valide).
     #[must_use]
     pub(crate) fn to_config(&self) -> TrConfig {
@@ -210,7 +213,7 @@ impl TrSettings {
         let ms = |v: u32| Duration::from_millis(u64::from(v.max(1)));
         let mut c = TrConfig::all_disabled();
         for i in Indicator::ALL {
-            c = c.with(i, self.enabled.iter().any(|code| code == i.code()));
+            c = c.with(i, self.enabled.contains(&TrIndicatorCode::of(i)));
         }
         c.pat_interval = ms(self.pat_interval_ms);
         c.pmt_interval = ms(self.pmt_interval_ms);

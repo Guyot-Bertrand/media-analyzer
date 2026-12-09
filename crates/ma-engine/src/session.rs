@@ -54,7 +54,7 @@ pub(crate) struct Data {
     /// Décision de lancement des analyses (option C, `launch.rs`) : `Some(true)` lancées,
     /// `Some(false)` laissées à la demande ; `None` tant qu'elle n'est pas prise.
     pub auto: Option<bool>,
-    /// Dernière analyse lancée de chaque genre (`Tr`, `Bitrate`, `Syntax`), que les réponses
+    /// Dernière analyse lancée de chaque genre (`Tr101290`, `Bitrate`, `Syntax`), que les réponses
     /// reflètent (`transport.rs`).
     pub analyses: [Option<Reflected>; 3],
     /// Index de recherche du rapport : langue voulue, langue en base, reconstruction en cours

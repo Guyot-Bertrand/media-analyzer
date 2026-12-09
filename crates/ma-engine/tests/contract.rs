@@ -3,11 +3,12 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use ma_core::Indicator;
 use ma_engine::api::{
     AnalysisKind, Answer, ApiError, AudioCodecName, Event, IoKind, JobId, JobInfo, JobKind,
     JobState, JobStep, MsgRef, NotDecodableReason, NotReadyReason, ParamValue, Priority, Reply,
-    ReportFilter, RunRef, SessionId, Severity, StreamKindName, TrackKindName, UnsupportedReason,
-    ts,
+    ReportFilter, RequestField, RunRef, SessionId, Severity, StreamKindName, TrIndicatorCode,
+    TrackKindName, UnsupportedReason, ts,
 };
 use ma_engine::messages::MESSAGES;
 use serde::Serialize;
@@ -118,7 +119,7 @@ fn json_round_trip_of_each_base_type() {
             progress: Some(0.5),
             step: Some(JobStep::Reading),
             runs: vec![RunRef {
-                kind: AnalysisKind::Tr,
+                kind: AnalysisKind::Tr101290,
                 run: 2,
             }],
             error: Some(ApiError::Io {
@@ -127,7 +128,7 @@ fn json_round_trip_of_each_base_type() {
         },
         concat!(
             r#"{"job":4,"session":1,"kind":"transport","priority":"background","state":"running","#,
-            r#""progress":0.5,"step":"reading","runs":[{"kind":"tr","run":2}],"#,
+            r#""progress":0.5,"step":"reading","runs":[{"kind":"tr101290","run":2}],"#,
             r#""error":{"type":"io","kind":"truncated"}}"#
         ),
     );
@@ -219,6 +220,52 @@ fn audio_has_one_tagged_form_and_filters_default_their_fields() {
 }
 
 #[test]
+fn closed_sets_are_string_unions() {
+    // Codes d'indicateur : le code normatif, dans les deux sens, et une union en TypeScript.
+    for (code, i) in TrIndicatorCode::ALL.into_iter().zip(Indicator::ALL) {
+        assert_eq!(TrIndicatorCode::of(i), code);
+        assert_eq!(code.indicator(), i);
+        let json = serde_json::to_string(&code).unwrap();
+        assert_eq!(json, format!("\"{}\"", i.code()));
+        assert_eq!(
+            serde_json::from_str::<TrIndicatorCode>(&json).unwrap(),
+            code
+        );
+        let priority = if i.priority() == 1 {
+            "\"p1\""
+        } else {
+            "\"p2\""
+        };
+        assert_eq!(serde_json::to_string(&code.priority()).unwrap(), priority);
+    }
+    assert!(serde_json::from_str::<TrIndicatorCode>("\"9.9\"").is_err());
+    // Paramètre refusé : son nom est celui du JSON.
+    for field in [
+        RequestField::Count,
+        RequestField::Kinds,
+        RequestField::Limit,
+        RequestField::Pres,
+        RequestField::Region,
+        RequestField::Ticket,
+        RequestField::Tr101290,
+        RequestField::OutWidth,
+        RequestField::OutHeight,
+    ] {
+        let json = serde_json::to_string(&field).unwrap();
+        assert_eq!(json, format!("\"{}\"", field.name()));
+    }
+    let ts = ts::declarations();
+    for union in [
+        "type TrIndicatorCode = \"1.1\" | \"1.2\"",
+        "type TrPriority = \"p1\" | \"p2\"",
+        "type RequestField = \"count\" | \"kinds\"",
+        "type AnalysisKind = \"tr101290\" | \"bitrate\" | \"syntax\"",
+    ] {
+        assert!(ts.contains(union), "{union}");
+    }
+}
+
+#[test]
 fn each_reason_has_its_own_catalogued_message() {
     let ids: BTreeSet<&str> = MESSAGES.iter().map(|m| m.id).collect();
     let errors: Vec<ApiError> = [
@@ -268,7 +315,7 @@ fn errors_have_a_catalogued_message() {
         },
         ApiError::UnknownJob { job: JobId(5) },
         ApiError::InvalidRequest {
-            field: "limit".to_owned(),
+            field: RequestField::Limit,
         },
         ApiError::Cancelled,
         ApiError::Io {

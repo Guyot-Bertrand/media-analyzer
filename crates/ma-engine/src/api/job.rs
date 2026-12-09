@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{
-    AlignmentView, ApiError, BitrateSeries, BitrateView, FrameDataView, FrameRef, FrameWindow,
-    JobId, PcrInfoView, ReportCountsView, ReportGroups, ReportPage, ReportRows, SeqStatsView,
-    SessionId, StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
+    Alignment, ApiError, BitrateSeries, BitrateStats, FrameData, FrameRef, FramesWindow, JobId,
+    PcrInfo, ReportCounts, ReportGroups, ReportOfFrame, ReportPage, SeqStats, SessionId,
+    StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
 };
 
 /// Priorité d'une tâche.
@@ -56,7 +56,8 @@ pub enum JobStep {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisKind {
-    Tr,
+    /// TR 101 290.
+    Tr101290,
     Bitrate,
     Syntax,
 }
@@ -83,6 +84,12 @@ pub struct JobInfo {
     pub error: Option<ApiError>,
 }
 
+/// Tâches de la session (`Engine::jobs`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct Jobs {
+    pub jobs: Vec<JobInfo>,
+}
+
 /// Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
 /// sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -97,33 +104,33 @@ pub enum JobResult {
     /// Réponse différée de `Engine::structure`.
     Structure { value: StructureTree },
     /// Réponse différée de `Engine::frames_window`.
-    FramesWindow { value: FrameWindow },
+    FramesWindow { value: FramesWindow },
     /// Réponse différée de `Engine::syntax_frame`.
     SyntaxFrame { value: SyntaxFrame },
     /// Réponse différée de `Engine::frame_data`.
-    FrameData { value: FrameDataView },
+    FrameData { value: FrameData },
     /// Réponse différée de `Engine::alignment`.
-    Alignment { value: AlignmentView },
+    Alignment { value: Alignment },
     /// Réponse différée de `Engine::seq_stats`.
-    SeqStats { value: SeqStatsView },
+    SeqStats { value: SeqStats },
     /// Réponse différée de `Engine::tr_dashboard`.
     TrDashboard { value: TrDashboard },
     /// Réponse différée de `Engine::tr_histogram`.
     TrHistogram { value: TrHistogram },
     /// Réponse différée de `Engine::pcr_info`.
-    PcrInfo { value: PcrInfoView },
+    PcrInfo { value: PcrInfo },
     /// Réponse différée de `Engine::bitrate_stats`.
-    BitrateStats { value: BitrateView },
+    BitrateStats { value: BitrateStats },
     /// Réponse différée de `Engine::bitrate_series`.
     BitrateSeries { value: BitrateSeries },
     /// Réponse différée de `Engine::report_page`.
     ReportPage { value: ReportPage },
     /// Réponse différée de `Engine::report_counts`.
-    ReportCounts { value: ReportCountsView },
+    ReportCounts { value: ReportCounts },
     /// Réponse différée de `Engine::report_groups`.
     ReportGroups { value: ReportGroups },
     /// Réponse différée de `Engine::report_of_frame`.
-    ReportOfFrame { value: ReportRows },
+    ReportOfFrame { value: ReportOfFrame },
     /// Réponse différée de `Engine::report_target`.
     ReportTarget { value: Option<FrameRef> },
 }
