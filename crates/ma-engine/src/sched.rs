@@ -676,14 +676,17 @@ impl Scheduler {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+        // Tous les fils ont passé leur sortie (`Alive` lâché) : chacun finit de rendre la main,
+        // `is_finished` peut encore être faux un instant ; la jonction n'attend que cela.
+        let all_out = st.alive == 0;
         drop(st);
         let handles =
             std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
         let mut stuck = Vec::new();
         for handle in handles {
-            if handle.is_finished() {
-                // Sorti : la jonction n'attend pas. Un fil n'a pas de panique à rendre (les
-                // travaux sont protégés).
+            if all_out || handle.is_finished() {
+                // Sorti : la jonction n'attend pas (ou à peine). Un fil n'a pas de panique à
+                // rendre (les travaux sont protégés).
                 let _ = handle.join();
             } else {
                 stuck.push(handle.thread().name().unwrap_or_default().to_owned());
