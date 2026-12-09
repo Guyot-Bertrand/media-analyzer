@@ -14,6 +14,11 @@ use super::{MsgRef, Severity};
 /// sa tâche jusqu'à `job_result`, elle reste donc petite.
 pub const MAX_PAGE: u32 = 500;
 
+/// Groupes au plus rendus par `report_groups` (les premiers par première occurrence) : une
+/// réponse différée est gardée par sa tâche, elle reste petite. Les clés `(id, pid)` d'un fichier
+/// réel sont bien moins nombreuses.
+pub const MAX_GROUPS: u32 = 1_000;
+
 /// Famille d'un message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -22,7 +27,8 @@ pub enum FamilyName {
     Transport,
     Video,
     Decode,
-    /// Contrôles ETSI TR 101 290 (sous-famille : priorité de l'indicateur, « p1 » à « p3 »).
+    /// Contrôles ETSI TR 101 290 (sous-famille : priorité de l'indicateur, « p1 » ou « p2 » ;
+    /// indicateur : `ReportRow::indicator`).
     Tr101290,
     /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
     Syntax,
@@ -117,6 +123,9 @@ pub struct ReportRow {
     pub severity: Severity,
     pub family: FamilyName,
     pub sub_family: String,
+    /// Indicateur TR 101 290 d'un message de cette famille (code normatif, « 1.4 ») ; `None`
+    /// pour les autres messages (et les informations TR). Identifiant, pas texte à afficher.
+    pub indicator: Option<String>,
     /// Colonne « Image » ; `None` pour un message global ou une position sans image.
     pub frame: Option<FrameRef>,
     /// Colonne « Position » (octet).

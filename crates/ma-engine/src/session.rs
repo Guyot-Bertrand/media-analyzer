@@ -15,13 +15,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, Locale, SessionId, SessionInfo,
+    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, SessionId, SessionInfo,
     SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
 use crate::events::EventHub;
 use crate::frames::Ends;
 use crate::image::Frames;
+use crate::search::Search;
 use crate::syntax::AuCache;
 use crate::transport::Reflected;
 use ma_tr101290::TrConfig;
@@ -56,10 +57,9 @@ pub(crate) struct Data {
     /// Dernière analyse lancée de chaque genre (`Tr`, `Bitrate`, `Syntax`), que les réponses
     /// reflètent (`transport.rs`).
     pub analyses: [Option<Reflected>; 3],
-    /// Langue de l'index de recherche du rapport : celle du rendu de la base à sa création,
-    /// puis celle de la dernière reconstruction lancée (`SearchRebuild`) ; `None` avant que la
-    /// base soit demandée.
-    pub locale: Option<Locale>,
+    /// Index de recherche du rapport : langue voulue, langue en base, reconstruction en cours
+    /// (`search.rs`).
+    pub search: Search,
     /// Réglages de la dernière analyse TR soumise (`launch.rs`).
     pub tr_config: Option<TrConfig>,
     /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
@@ -102,7 +102,7 @@ impl Session {
                 index_done: false,
                 auto: None,
                 analyses: [None; 3],
-                locale: None,
+                search: Search::default(),
                 tr_config: None,
                 nav_ends: None,
                 frames: None,

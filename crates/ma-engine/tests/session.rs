@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use common::{
     FakeIndexing, TestEngine, WAIT, engine_custom, engine_with_fake, engine_with_fake_hooks,
-    engine_with_ffmpeg, fake_file, fake_file_with, wait_index, wait_job, wait_state,
+    engine_with_ffmpeg, engine_with_hooks, fake_file, fake_file_with, wait_index, wait_job,
+    wait_state,
 };
 use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
@@ -683,6 +684,8 @@ fn cancelling_the_index_job_keeps_the_session_usable() {
             step_frames: 10,
             step_ms: 10,
             fail_at: None,
+            // Jamais finie avant l'annulation.
+            hold_at: Some(100),
         },
     );
     cancel_index_case(&t, &slow);
@@ -692,6 +695,74 @@ fn cancelling_the_index_job_keeps_the_session_usable() {
             "mpts_long absent : variante sur fichier réel non exécutée (cargo xtask corpus gen --big)"
         ),
     }
+}
+
+/// État de la tâche `job` dans la liste des tâches de `s`.
+fn job_state(t: &Engine, s: SessionId, job: JobId) -> Option<JobState> {
+    t.jobs(s)
+        .expect("tâches de la session")
+        .value
+        .iter()
+        .find(|j| j.id == job)
+        .map(|j| j.state)
+}
+
+#[test]
+fn cancelling_the_pending_index_job_stops_the_index() {
+    // Index de `ts_ref` retenu par des validations différées : pas fini pendant le test.
+    let t = engine_with_hooks(TestHooks {
+        store_options: Some(Arc::new(|o: &mut ma_store::StoreOptions| {
+            o.commit_delay = Duration::from_secs(60);
+        })),
+        ..TestHooks::default()
+    });
+    // Les deux fils `ma-bg` occupés : la tâche d'indexation reste en attente.
+    let (release_a, until_a) = std::sync::mpsc::channel::<()>();
+    let (release_b, until_b) = std::sync::mpsc::channel::<()>();
+    t.test_occupy_background(until_a);
+    t.test_occupy_background(until_b);
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = index_job(&t, s);
+    assert_eq!(job_state(&t, s, job), Some(JobState::Pending));
+    let held = t
+        .start_analysis(s, vec![AnalysisKind::Tr])
+        .expect("analyse demandée")
+        .value[0];
+    assert_eq!(job_state(&t, s, held), Some(JobState::Pending));
+    assert!(
+        !t.session().file.expect("fichier").index.complete,
+        "indexation déjà finie : test sans objet"
+    );
+
+    assert_eq!(t.cancel_job(s, job), Ok(()));
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
+    // Sans jamais avoir tourné, la tâche a arrêté l'indexation et les analyses qui l'attendaient.
+    assert_eq!(wait_job(&t.rx, held, WAIT).state, JobState::Cancelled);
+    let file = t.session().file.expect("fichier");
+    assert!(file.index.cancelled, "{:?}", file.index);
+    assert!(!file.index.complete);
+    drop((release_a, release_b));
+    let published = || -> (u32, bool) {
+        let f = t.session().file.expect("fichier");
+        (f.videos.iter().map(|v| v.frames).sum(), f.index.complete)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = published();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = published();
+        assert!(now.0 >= last.0 && !now.1, "{last:?} puis {now:?}");
+        if now == last {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "l'indexation annulée publie encore"
+        );
+        last = now;
+    }
+    assert_eq!(t.session().state, SessionState::Ready);
 }
 
 #[test]
@@ -707,6 +778,7 @@ fn index_failure_after_ready_fails_the_index_job() {
             step_frames: 10,
             step_ms: 20,
             fail_at: Some(40),
+            hold_at: None,
         },
     );
     let s = t.open(&path, None);

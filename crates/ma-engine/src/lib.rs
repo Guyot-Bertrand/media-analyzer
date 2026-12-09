@@ -41,6 +41,7 @@ pub mod messages;
 mod query;
 mod report;
 mod sched;
+mod search;
 mod session;
 pub mod settings;
 mod structure;

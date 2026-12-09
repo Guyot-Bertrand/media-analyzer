@@ -13,35 +13,27 @@
 //!   est celle de la vidéo de référence) ; sans `decode_idx`, l'image de la vidéo de référence
 //!   qui contient sa position (`MediaFile::frame_at`) ; ES brut : sa piste unique. `None` pour
 //!   un message global (ni image ni position situable).
-//! - **Recherche** : la base est créée avec un rendu Fluent ([`Renderer`]) dans la langue des
-//!   réglages ; un changement de langue lance une tâche de fond `SearchRebuild`
-//!   (`Store::rebuild_search`). Cette reconstruction est faite par l'écrivain, d'un bloc : la
-//!   tâche l'attend sur un fil `ma-search` et rend `Cancelled` dès son annulation (le fil finit
-//!   avec la reconstruction, un par changement de langue au plus).
+//! - **Recherche** : la base est créée avec un rendu Fluent dans la langue des réglages ; un
+//!   changement de langue la reconstruit (`search.rs`).
+//! - **Groupes** : au plus [`MAX_GROUPS`], les premiers par première occurrence.
 
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
-use std::thread;
-use std::time::Duration;
+use std::sync::Arc;
 
 use ma_core::{AuSource, CauseKind, Family};
 use ma_open::MediaFile;
 use ma_store::{
-    MessageCounts, MessageFilter, MessageGroup, PageFrom, PidSel, RunKind, RunScope, Store,
+    MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, RunKind, RunScope, Store,
     StoredMessage,
 };
+use ma_tr101290::indicator_of;
 use ma_ts::TsStructure;
 
 use crate::api::{
-    ApiError, CauseRef, FamilyName, FrameRef, JobResult, Locale, MAX_PAGE, MsgRef, PidFilter,
+    ApiError, CauseRef, FamilyName, FrameRef, MAX_GROUPS, MAX_PAGE, MsgRef, PidFilter,
     ReportCountsView, ReportFilter, ReportFrom, ReportGroup, ReportPage, ReportRow,
 };
 use crate::convert;
-use crate::fluent::Renderer;
-use crate::sched::JobCtx;
-
-/// Relevé de l'annulation d'une reconstruction de l'index de recherche.
-const REBUILD_POLL: Duration = Duration::from_millis(20);
 
 /// `limit` d'une page : au plus [`MAX_PAGE`].
 pub(crate) fn check_limit(limit: u32) -> Result<(), ApiError> {
@@ -103,10 +95,6 @@ pub(crate) fn message_filter(f: &ReportFilter) -> MessageFilter {
     }
 }
 
-fn store_error(e: &ma_store::StoreError) -> ApiError {
-    convert::store_error(e)
-}
-
 fn counts_view(c: MessageCounts) -> ReportCountsView {
     ReportCountsView {
         errors: c.errors,
@@ -140,15 +128,17 @@ pub(crate) fn page(
     let store = media.store();
     let f = message_filter(filter);
     let runs = current_runs(store);
-    let (messages, first_row) = match from {
-        ReportFrom::Row { row } => (store.messages_at(&f, row, limit), Some(row)),
-        ReportFrom::Start => (store.messages(&f, PageFrom::Start, limit), Some(0)),
-        ReportFrom::End => (store.messages(&f, PageFrom::End, limit), None),
-        ReportFrom::After { seq } => (store.messages(&f, PageFrom::After(seq), limit), None),
-        ReportFrom::Before { seq } => (store.messages(&f, PageFrom::Before(seq), limit), None),
+    let (at, first_row) = match from {
+        ReportFrom::Row { row } => (PageAt::Row(row), Some(row)),
+        ReportFrom::Start => (PageAt::Cursor(PageFrom::Start), Some(0)),
+        ReportFrom::End => (PageAt::Cursor(PageFrom::End), None),
+        ReportFrom::After { seq } => (PageAt::Cursor(PageFrom::After(seq)), None),
+        ReportFrom::Before { seq } => (PageAt::Cursor(PageFrom::Before(seq)), None),
     };
-    let messages = messages.map_err(|e| store_error(&e))?;
-    let c = store.message_counts(&f).map_err(|e| store_error(&e))?;
+    // Lignes et total d'une même lecture : ils s'accordent.
+    let (messages, c) = store
+        .page_with_counts(&f, at, limit)
+        .map_err(|e| convert::store_error(&e))?;
     let mut locator = Locator::new(media);
     let rows = messages
         .into_iter()
@@ -167,7 +157,7 @@ pub(crate) fn counts(store: &Store, filter: &ReportFilter) -> Result<ReportCount
     store
         .message_counts(&message_filter(filter))
         .map(counts_view)
-        .map_err(|e| store_error(&e))
+        .map_err(|e| convert::store_error(&e))
 }
 
 fn group(g: MessageGroup) -> ReportGroup {
@@ -182,12 +172,12 @@ fn group(g: MessageGroup) -> ReportGroup {
     }
 }
 
-/// Groupes `(id, pid)` sous `filter`, par première occurrence.
+/// Groupes `(id, pid)` sous `filter`, par première occurrence, les [`MAX_GROUPS`] premiers.
 pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<Vec<ReportGroup>, ApiError> {
     store
         .message_groups(&message_filter(filter))
-        .map(|g| g.into_iter().map(group).collect())
-        .map_err(|e| store_error(&e))
+        .map(|g| g.into_iter().take(MAX_GROUPS as usize).map(group).collect())
+        .map_err(|e| convert::store_error(&e))
 }
 
 /// Messages rattachés à l'image `decode_idx` de la piste `video` (ceux du PID de la vidéo, ou
@@ -210,14 +200,18 @@ pub(crate) fn of_frame(
     let messages = media
         .store()
         .messages_of_frame(&f, pid, decode_idx, limit)
-        .map_err(|e| store_error(&e))?;
+        .map_err(|e| convert::store_error(&e))?;
     let mut locator = Locator::new(media);
     messages.into_iter().map(|m| locator.row(m)).collect()
 }
 
 /// Image du message `seq` ; `None` pour un message global ou inconnu (analyse remplacée).
 pub(crate) fn target(media: &dyn MediaFile, seq: u64) -> Result<Option<FrameRef>, ApiError> {
-    let Some(m) = media.store().message(seq).map_err(|e| store_error(&e))? else {
+    let Some(m) = media
+        .store()
+        .message(seq)
+        .map_err(|e| convert::store_error(&e))?
+    else {
         return Ok(None);
     };
     Locator::new(media).frame(&m)
@@ -275,7 +269,7 @@ impl<'a> Locator<'a> {
                 (None, Some(offset), Some(p), Some(v)) => self
                     .media
                     .frame_at(p, offset)
-                    .map_err(|e| store_error(&e))?
+                    .map_err(|e| convert::store_error(&e))?
                     .map(|d| (v, d)),
                 _ => None,
             }
@@ -299,6 +293,10 @@ impl<'a> Locator<'a> {
 
     fn row(&mut self, m: StoredMessage) -> Result<ReportRow, ApiError> {
         let frame = self.frame(&m)?;
+        let indicator = (m.family == Family::Tr101290)
+            .then(|| indicator_of(&m.id))
+            .flatten()
+            .map(|i| i.code().to_owned());
         Ok(ReportRow {
             seq: m.seq,
             run: m.run,
@@ -314,6 +312,7 @@ impl<'a> Locator<'a> {
                     .map(|(k, v)| (k.clone(), convert::param(v)))
                     .collect(),
             },
+            indicator,
             sub_family: m.sub_family,
             pid: m.pid,
             packet: m.packet,
@@ -327,33 +326,6 @@ impl<'a> Locator<'a> {
                 CauseKind::TransportLoss => CauseRef::TransportLoss { packet: c.packet },
             }),
         })
-    }
-}
-
-/// Travail de la tâche `SearchRebuild` : index de recherche de `store` reconstruit dans la langue
-/// `locale` (voir la documentation du module).
-pub(crate) fn rebuild_search(
-    store: Arc<Store>,
-    locale: Locale,
-) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
-    move |ctx| {
-        let (tx, rx) = mpsc::channel();
-        thread::Builder::new()
-            .name("ma-search".into())
-            .spawn(move || {
-                let _ = tx.send(store.rebuild_search(Arc::new(Renderer::new(locale))));
-            })
-            .map_err(|_| convert::internal())?;
-        loop {
-            match rx.recv_timeout(REBUILD_POLL) {
-                Ok(r) => return r.map(|()| JobResult::Unit).map_err(|e| store_error(&e)),
-                Err(mpsc::RecvTimeoutError::Timeout) if ctx.cancel.is_cancelled() => {
-                    return Err(ApiError::Cancelled);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(convert::internal()),
-            }
-        }
     }
 }
 

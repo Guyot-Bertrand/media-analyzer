@@ -128,6 +128,15 @@ pub enum PageFrom {
     Before(u64),
 }
 
+/// Début d'une page lue avec ses compteurs ([`Store::page_with_counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAt {
+    /// Curseur sur `seq`.
+    Cursor(PageFrom),
+    /// Ligne de rang donné sous le filtre (0 = première).
+    Row(u64),
+}
+
 /// Compteurs du rapport sous un filtre : `errors`, `warnings`, `infos` comptent les messages
 /// enregistrés ; `muted` les occurrences non enregistrées (sourdine) des clés retenues. Avec une
 /// recherche plein texte, `muted` vaut 0 (un message non enregistré n'a pas de texte). Calculés

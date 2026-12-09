@@ -227,3 +227,4 @@ settings-write-failed = Impossible d'écrire le fichier de réglages { $file } :
 lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).
 lifecycle-cleanup-removed = Fichiers laissés par une session précédente supprimés du dossier de travail : { $count }.
 lifecycle-remove-failed = Fichiers de travail du fichier fermé non supprimés : { $count } (supprimés au prochain démarrage).
+lifecycle-search-rebuild-failed = La recherche dans le rapport n'a pas pu être reconstruite dans la langue choisie : elle reste dans l'ancienne langue (nouvel essai au prochain changement de langue).

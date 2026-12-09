@@ -24,6 +24,18 @@ pub(crate) struct Renderer {
     bundle: FluentBundle<FluentResource>,
 }
 
+/// Charge le catalogue `source` dans `bundle` ; rend les fautes de lecture puis de chargement.
+fn load(bundle: &mut FluentBundle<FluentResource>, source: &str) -> Vec<String> {
+    let (resource, mut errors) = match FluentResource::try_new(source.to_owned()) {
+        Ok(r) => (r, Vec::new()),
+        Err((r, errs)) => (r, errs.iter().map(|e| format!("{e:?}")).collect()),
+    };
+    if let Err(errs) = bundle.add_resource(resource) {
+        errors.extend(errs.iter().map(|e| format!("{e:?}")));
+    }
+    errors
+}
+
 impl Renderer {
     pub fn new(lang: Locale) -> Renderer {
         let (tag, source) = match lang {
@@ -33,10 +45,10 @@ impl Renderer {
         let id: LanguageIdentifier = tag.parse().unwrap_or_default();
         let mut bundle = FluentBundle::new_concurrent(vec![id]);
         bundle.set_use_isolating(false);
-        // Un catalogue mal formé garde ses entrées lisibles (vérifié par `catalog_is_complete`).
-        let resource = FluentResource::try_new(source.to_owned()).unwrap_or_else(|(r, _)| r);
-        // Doublons ignorés : la première entrée reste.
-        let _ = bundle.add_resource(resource);
+        // En production, un catalogue fautif garde ses entrées lisibles (la première d'un doublon
+        // reste) ; en débogage, la faute est signalée (`catalogs_load_without_errors`).
+        let errors = load(&mut bundle, source);
+        debug_assert!(errors.is_empty(), "catalogue « {tag} » fautif : {errors:?}");
         Renderer { bundle }
     }
 
@@ -96,6 +108,23 @@ mod tests {
             id: id.to_owned(),
             params: params.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
         }
+    }
+
+    #[test]
+    fn catalogs_load_without_errors() {
+        for (tag, source) in [("fr", FR), ("en", EN)] {
+            assert!(
+                FluentResource::try_new(source.to_owned()).is_ok(),
+                "catalogue « {tag} » illisible"
+            );
+            let mut bundle = FluentBundle::new_concurrent(vec![tag.parse().unwrap()]);
+            assert_eq!(load(&mut bundle, source), Vec::<String>::new(), "{tag}");
+        }
+        // Une faute est bien rendue (doublon d'identifiant).
+        let mut bundle = FluentBundle::new_concurrent(vec!["fr".parse().unwrap()]);
+        assert!(load(&mut bundle, "a = 1\n").is_empty(), "catalogue sain");
+        assert_eq!(load(&mut bundle, "a = 2\n").len(), 1);
+        assert_eq!(load(&mut bundle, "a = {\n").len(), 1);
     }
 
     #[test]

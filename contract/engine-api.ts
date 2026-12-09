@@ -806,6 +806,11 @@ seq: number,
  */
 run: number, severity: Severity, family: FamilyName, sub_family: string,
 /**
+ * Indicateur TR 101 290 d'un message de cette famille (code normatif, « 1.4 ») ; `None`
+ * pour les autres messages (et les informations TR). Identifiant, pas texte à afficher.
+ */
+indicator: string | null,
+/**
  * Colonne « Image » ; `None` pour un message global ou une position sans image.
  */
 frame: FrameRef | null,

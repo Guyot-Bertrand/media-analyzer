@@ -227,3 +227,4 @@ settings-write-failed = Cannot write the settings file { $file }: changes are ke
 lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).
 lifecycle-cleanup-removed = Files left by a previous session deleted from the working folder: { $count }.
 lifecycle-remove-failed = Working files of the closed file not deleted: { $count } (deleted at the next startup).
+lifecycle-search-rebuild-failed = The report search could not be rebuilt in the chosen language: it stays in the previous language (retried at the next language change).

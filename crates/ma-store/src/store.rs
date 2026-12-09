@@ -24,7 +24,8 @@ use crate::bitrate::{self, BitrateStats, BrBatch, SeriesPoint};
 use crate::error::StoreError;
 use crate::params::{self, ParamSetRow, ParamSetsFor};
 use crate::report::{
-    self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageFrom, ReportWriter, StoreSink,
+    self, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageAt, PageFrom, ReportWriter,
+    StoreSink,
 };
 use crate::runs::{self, RunId, RunInfo, RunKind, RunStatus};
 use crate::schema;
@@ -1060,6 +1061,31 @@ impl Store {
         let fts = self.fts(f)?;
         self.read(ReadLane::Query, |c| {
             report::messages_at(c, f, fts.as_deref(), row, limit)
+        })
+    }
+
+    /// Page de `limit` messages au plus à partir de `at` (comme [`Store::messages`] ou
+    /// [`Store::messages_at`]) et compteurs sous `f` ([`Store::message_counts`]), lus dans une
+    /// même transaction de lecture : la page et le total s'accordent.
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn page_with_counts(
+        &self,
+        f: &MessageFilter,
+        at: PageAt,
+        limit: u32,
+    ) -> Result<(Vec<StoredMessage>, MessageCounts), StoreError> {
+        let fts = self.fts(f)?;
+        self.read(ReadLane::Query, |c| {
+            let tx = c.unchecked_transaction()?;
+            let rows = match at {
+                PageAt::Cursor(from) => report::messages(&tx, f, fts.as_deref(), from, limit)?,
+                PageAt::Row(row) => report::messages_at(&tx, f, fts.as_deref(), row, limit)?,
+            };
+            let counts = report::counts(&tx, f, fts.as_deref())?;
+            tx.commit()?;
+            Ok((rows, counts))
         })
     }
 

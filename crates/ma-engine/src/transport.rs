@@ -399,31 +399,9 @@ impl Tracker {
         }
     }
 
-    /// Compteurs du rapport des analyses courantes, émis (`Event::ReportCounts`) sous le verrou
-    /// de la session (une session fermée n'émet plus rien) ; un échec de lecture n'arrête pas
-    /// l'analyse. Leur accesseur, `Engine::report_counts`, les relit en base.
-    ///
-    /// Lecture et émission se font sous `Session::report_read` : de deux suivis simultanés
-    /// (transport et syntaxe), le dernier à émettre a lu le dernier, jamais des compteurs plus
-    /// anciens que ceux déjà émis.
+    /// Compteurs du rapport émis ([`emit_report_counts`]).
     fn report_counts(&self) {
-        let _read = self.session.report_read();
-        let Ok(c) = self
-            .store
-            .message_counts_on(ReadLane::Analysis, &MessageFilter::default())
-        else {
-            return;
-        };
-        let d = self.session.lock();
-        if d.state != SessionState::Closed {
-            self.hub.emit(Event::ReportCounts {
-                session: self.session.id,
-                errors: c.errors,
-                warnings: c.warnings,
-                infos: c.infos,
-                muted: c.muted,
-            });
-        }
+        emit_report_counts(&self.session, &self.store, &self.hub);
     }
 
     /// Lignes `runs` validées des analyses `runs` (`None` : pas encore validée). Une analyse qui
@@ -630,6 +608,32 @@ pub(crate) fn syntax_work(
                 .map_or_else(convert::internal, |e| convert::check_error(&e))),
             _ => Err(ApiError::Cancelled),
         }
+    }
+}
+
+/// Compteurs du rapport des analyses courantes, émis (`Event::ReportCounts`) sous le verrou de la
+/// session (une session fermée n'émet plus rien) ; un échec de lecture n'arrête pas l'appelant
+/// (suivi d'une analyse, tâche d'indexation). Leur accesseur, `Engine::report_counts`, les relit
+/// en base.
+///
+/// Lecture (voie `Analysis`) et émission se font sous `Session::report_read` : de deux émetteurs
+/// simultanés, le dernier à émettre a lu le dernier, jamais des compteurs plus anciens que ceux
+/// déjà émis. Un accesseur lu entre deux tranches peut rendre des compteurs plus récents que
+/// l'événement qui arrive ensuite ; la tranche suivante (ou la fin) rétablit l'accord.
+pub(crate) fn emit_report_counts(session: &Session, store: &Store, hub: &EventHub) {
+    let _read = session.report_read();
+    let Ok(c) = store.message_counts_on(ReadLane::Analysis, &MessageFilter::default()) else {
+        return;
+    };
+    let d = session.lock();
+    if d.state != SessionState::Closed {
+        hub.emit(Event::ReportCounts {
+            session: session.id,
+            errors: c.errors,
+            warnings: c.warnings,
+            infos: c.infos,
+            muted: c.muted,
+        });
     }
 }
 

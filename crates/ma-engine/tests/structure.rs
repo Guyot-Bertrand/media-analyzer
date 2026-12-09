@@ -245,12 +245,19 @@ fn empty_sdt(version: u8, cc: u8) -> Vec<u8> {
     p
 }
 
-/// Lit les événements jusqu'à la fin de l'indexation de `s` ; rend les générations reçues par
-/// `StructureChanged` pour `s`.
+/// Lit les événements jusqu'à avoir reçu, dans n'importe quel ordre, la fin de l'indexation de
+/// `s` et le `StructureChanged` de la génération finale de son arbre (une valeur fusionnée peut
+/// être rendue après son intervalle, donc après la fin) ; rend les générations reçues pour `s`.
 fn index_with_structure_events(t: &TestEngine, s: SessionId) -> Vec<u32> {
     let deadline = Instant::now() + WAIT;
     let mut generations = Vec::new();
+    let mut last = None;
     loop {
+        if let Some(g) = last
+            && generations.contains(&g)
+        {
+            return generations;
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         match t.rx.recv_timeout(left) {
             Some(Event::StructureChanged {
@@ -261,25 +268,12 @@ fn index_with_structure_events(t: &TestEngine, s: SessionId) -> Vec<u32> {
                 session,
                 complete: true,
                 ..
-            }) if session == s => return generations,
+            }) if session == s => last = Some(structure(t, s).generation),
             Some(_) => {}
-            None => panic!("indexation de {s:?} non finie en {WAIT:?}"),
-        }
-    }
-}
-
-/// Lit les événements jusqu'à `StructureChanged { session: s, generation }`.
-fn wait_structure_changed(t: &TestEngine, s: SessionId, generation: u32) {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match t.rx.recv_timeout(left) {
-            Some(Event::StructureChanged {
-                session,
-                generation: g,
-            }) if session == s && g == generation => return,
-            Some(_) => {}
-            None => panic!("pas de StructureChanged {generation} pour {s:?}"),
+            None => panic!(
+                "indexation de {s:?} non finie ou structure finale non signalée en {WAIT:?} \
+                 (générations {generations:?}, finale {last:?})"
+            ),
         }
     }
 }
@@ -316,13 +310,10 @@ fn service_removed_from_the_sdt_leaves_the_tree() {
     // Plus aucun service : le nœud `sdt` (rien à signaler sur 0x11) quitte l'arbre.
     assert!(nodes(&tree.root).iter().all(|n| n.id != "sdt"), "{tree:#?}");
     assert!(
-        !seen.is_empty(),
-        "aucun StructureChanged pendant l'indexation"
+        seen.contains(&tree.generation),
+        "{seen:?} / {}",
+        tree.generation
     );
-    if seen.last() != Some(&tree.generation) {
-        // Dernière valeur fusionnée, rendue après son intervalle.
-        wait_structure_changed(&t, s, tree.generation);
-    }
 }
 
 #[test]
