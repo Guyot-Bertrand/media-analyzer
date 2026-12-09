@@ -1045,52 +1045,43 @@ fn group_row(r: &Row<'_>) -> rusqlite::Result<MessageGroup> {
     })
 }
 
-/// Groupes `(id, pid)` sous le filtre, dans l'ordre de leur première occurrence.
+/// Groupes `(id, pid)` sous le filtre, dans l'ordre de leur première occurrence, les `limit`
+/// premiers (`None` : tous). Le plafond est appliqué par la requête : temps et mémoire bornés.
 pub(crate) fn groups(
     conn: &Connection,
     filter: &MessageFilter,
     fts: Option<&str>,
+    limit: Option<u32>,
 ) -> rusqlite::Result<Vec<MessageGroup>> {
     let w = Where::new(conn, filter, fts, fts.is_none())?;
-    if fts.is_some() {
+    let mut args = w.args.clone();
+    args.push(Value::Integer(limit.map_or(-1, i64::from)));
+    let sql = if fts.is_some() {
         // Gravité et famille : celles de la ligne du `min(seq)` (colonnes nues, règle SQLite).
-        let sql = format!(
+        format!(
             "SELECT id, pid, severity, family, count(*), count(*), min(seq) FROM {} WHERE {}
-             GROUP BY id, pid ORDER BY min(seq)",
+             GROUP BY id, pid ORDER BY min(seq) LIMIT ?",
             w.from(),
             w.sql()
-        );
-        return conn
-            .prepare_cached(&sql)?
-            .query_map(params_from_iter(&w.args), group_row)?
-            .collect();
-    }
-    // Lignes de compteurs (une par clé en pratique) par première occurrence, réunies par clé :
-    // la première ligne d'une clé donne gravité et famille du groupe.
-    let sql = format!(
-        "SELECT id, pid, severity, family, stored, total, first_seq FROM message_counts
-         WHERE {} ORDER BY first_occ",
-        w.sql()
-    );
-    let mut out: Vec<MessageGroup> = Vec::new();
-    let mut index: HashMap<(String, Option<u16>), usize> = HashMap::new();
-    let mut st = conn.prepare_cached(&sql)?;
-    for row in st.query_map(params_from_iter(&w.args), group_row)? {
-        let row = row?;
-        if let Some(&pos) = index.get(&(row.id.clone(), row.pid)) {
-            let group = &mut out[pos];
-            group.stored += row.stored;
-            group.total += row.total;
-            group.first_seq = match (group.first_seq, row.first_seq) {
-                (Some(x), Some(y)) => Some(x.min(y)),
-                (x, y) => x.or(y),
-            };
-        } else {
-            index.insert((row.id.clone(), row.pid), out.len());
-            out.push(row);
-        }
-    }
-    Ok(out)
+        )
+    } else {
+        // Lignes de compteurs (une par clé en pratique) réunies par clé : la ligne de première
+        // occurrence d'une clé donne gravité et famille du groupe, les compteurs s'additionnent.
+        format!(
+            "SELECT id, pid, severity, family, stored, total, first_seq FROM (
+                 SELECT id, pid, severity, family,
+                        sum(stored) OVER k AS stored, sum(total) OVER k AS total,
+                        min(first_seq) OVER k AS first_seq, min(first_occ) OVER k AS key_occ,
+                        row_number() OVER (PARTITION BY id, pid ORDER BY first_occ, run) AS rn
+                 FROM message_counts WHERE {}
+                 WINDOW k AS (PARTITION BY id, pid))
+             WHERE rn = 1 ORDER BY key_occ, id, pid LIMIT ?",
+            w.sql()
+        )
+    };
+    conn.prepare_cached(&sql)?
+        .query_map(params_from_iter(&args), group_row)?
+        .collect()
 }
 
 #[cfg(test)]

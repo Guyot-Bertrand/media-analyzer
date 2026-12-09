@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn message_builder_keeps_tr_positions() {
-        let plain = Message::new(&DEF, Severity::Error, Family::Tr101290, "1.4");
+        let plain = Message::new(&DEF, Severity::Error, Family::Tr101290, "p1");
         assert_eq!(
             (plain.packet, plain.program, plain.arrival, plain.cause),
             (None, None, None, None)

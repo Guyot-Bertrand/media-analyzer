@@ -686,6 +686,7 @@ fn cancelling_the_index_job_keeps_the_session_usable() {
             fail_at: None,
             // Jamais finie avant l'annulation.
             hold_at: Some(100),
+            panic_at: None,
         },
     );
     cancel_index_case(&t, &slow);
@@ -766,6 +767,52 @@ fn cancelling_the_pending_index_job_stops_the_index() {
 }
 
 #[test]
+fn a_panicking_index_job_stops_the_index() {
+    let src = FakeSource::closed_gops(300, 10, 2);
+    let t = engine_with_fake(&src, true);
+    let path = fake_file_with(
+        t.files.path(),
+        "panics.bin",
+        &src,
+        FakeIndexing {
+            step_frames: 10,
+            step_ms: 10,
+            fail_at: None,
+            hold_at: None,
+            panic_at: Some(50),
+        },
+    );
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = index_job(&t, s);
+    let info = wait_job(&t.rx, job, WAIT);
+    assert_eq!(info.state, JobState::Failed);
+    assert!(
+        matches!(info.error, Some(ApiError::Internal { .. })),
+        "{info:?}"
+    );
+    // L'indexation, que plus rien ne suit, est arrêtée : l'index ne grandit plus.
+    let published = || -> (u32, bool) {
+        let f = t.session().file.expect("fichier");
+        (f.videos.iter().map(|v| v.frames).sum(), f.index.complete)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = published();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = published();
+        assert!(!now.1, "index complet malgré la panique");
+        if now == last {
+            break;
+        }
+        assert!(Instant::now() < deadline, "l'indexation publie encore");
+        last = now;
+    }
+    assert!(last.0 < 3_000, "{last:?}");
+    assert_eq!(t.session().state, SessionState::Ready);
+}
+
+#[test]
 fn index_failure_after_ready_fails_the_index_job() {
     let src = FakeSource::closed_gops(30, 10, 2);
     let t = engine_with_fake(&src, true);
@@ -779,6 +826,7 @@ fn index_failure_after_ready_fails_the_index_job() {
             step_ms: 20,
             fail_at: Some(40),
             hold_at: None,
+            panic_at: None,
         },
     );
     let s = t.open(&path, None);

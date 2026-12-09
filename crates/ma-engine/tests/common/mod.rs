@@ -34,13 +34,16 @@ pub const WAIT: Duration = Duration::from_secs(30);
 /// Indexation simulée d'un média factice : `step_frames` images publiées toutes les `step_ms` ;
 /// avec `fail_at`, elle s'arrête en erreur (`OpenError::Io(Modified)`) une fois ce nombre
 /// d'images publiées ; avec `hold_at`, elle s'arrête une fois ce nombre d'images publiées et
-/// attend son annulation (`cancel_index`, `close`) sans jamais finir.
+/// attend son annulation (`cancel_index`, `close`) sans jamais finir ; avec `panic_at`,
+/// `MediaFile::index_end` (lu par la seule tâche d'indexation) panique une fois ce nombre
+/// d'images publiées.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeIndexing {
     pub step_frames: u32,
     pub step_ms: u64,
     pub fail_at: Option<u32>,
     pub hold_at: Option<u32>,
+    pub panic_at: Option<u32>,
 }
 
 impl Default for FakeIndexing {
@@ -51,6 +54,7 @@ impl Default for FakeIndexing {
             step_ms: 1,
             fail_at: None,
             hold_at: None,
+            panic_at: None,
         }
     }
 }
@@ -61,13 +65,15 @@ pub fn fake_file_with(dir: &Path, name: &str, src: &FakeSource, idx: FakeIndexin
     let path = dir.join(name);
     let fail = idx.fail_at.map(|n| format!("fail_at={n}\n"));
     let hold = idx.hold_at.map(|n| format!("hold_at={n}\n"));
+    let panic = idx.panic_at.map(|n| format!("panic_at={n}\n"));
     let body = format!(
-        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n{}{}",
+        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n{}{}{}",
         src.len(),
         idx.step_frames,
         idx.step_ms,
         fail.unwrap_or_default(),
-        hold.unwrap_or_default()
+        hold.unwrap_or_default(),
+        panic.unwrap_or_default()
     );
     std::fs::write(&path, body).expect("écriture du fichier factice");
     path
@@ -120,6 +126,7 @@ impl FormatReader for FakeReader {
             step_ms: field(&text, "step_ms").unwrap_or(1),
             fail_at: field(&text, "fail_at").and_then(|v| u32::try_from(v).ok()),
             hold_at: field(&text, "hold_at").and_then(|v| u32::try_from(v).ok()),
+            panic_at: field(&text, "panic_at").and_then(|v| u32::try_from(v).ok()),
         };
         Ok(Box::new(FakeMedia::start(
             Arc::clone(&self.source),
@@ -163,6 +170,7 @@ pub struct FakeMedia {
     source: Arc<FakeSource>,
     state: Arc<FakeState>,
     store: Arc<Store>,
+    panic_at: Option<u32>,
 }
 
 impl FakeMedia {
@@ -213,6 +221,7 @@ impl FakeMedia {
             source,
             state,
             store,
+            panic_at: idx.panic_at,
         }
     }
 
@@ -356,6 +365,10 @@ impl MediaFile for FakeMedia {
     }
 
     fn index_end(&self) -> Option<Result<(), OpenError>> {
+        assert!(
+            self.panic_at.is_none_or(|n| self.published() < n),
+            "panique simulée de la tâche d'indexation"
+        );
         let end = *self
             .state
             .end
