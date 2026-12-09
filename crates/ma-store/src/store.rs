@@ -1164,7 +1164,25 @@ impl Store {
     /// `SearchUnavailable`, `Discarded`, `Sqlite`.
     pub fn message_groups(&self, f: &MessageFilter) -> Result<Vec<MessageGroup>, StoreError> {
         let fts = self.fts(f)?;
-        self.read(ReadLane::Query, |c| report::groups(c, f, fts.as_deref()))
+        self.read(ReadLane::Query, |c| {
+            report::groups(c, f, fts.as_deref(), None)
+        })
+    }
+
+    /// Comme [`Store::message_groups`], les `limit` premiers seulement ; le plafond est appliqué
+    /// par la requête (temps et mémoire bornés par `limit`, pas par le nombre de clés).
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn message_groups_first(
+        &self,
+        f: &MessageFilter,
+        limit: u32,
+    ) -> Result<Vec<MessageGroup>, StoreError> {
+        let fts = self.fts(f)?;
+        self.read(ReadLane::Query, |c| {
+            report::groups(c, f, fts.as_deref(), Some(limit))
+        })
     }
 
     /// Change de rendu (changement de langue) : l'index de la recherche est reconstruit pour

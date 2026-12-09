@@ -54,20 +54,65 @@ impl Search {
         self.applied = Some(locale);
     }
 
-    /// Demande `locale` ; rend le jeton d'une tâche à soumettre, `None` si rien n'est à faire
-    /// (langue déjà demandée, base pas encore créée) ou si la tâche en vie s'en charge.
+    /// Demande `locale` ; rend le jeton d'une tâche à soumettre, `None` si la tâche en vie s'en
+    /// charge ou si rien n'est à faire (base pas encore créée ; sans tâche en vie, index déjà dans
+    /// cette langue et aucun fil `ma-search` en cours). Sans tâche en vie, la décision porte sur
+    /// `applied`, jamais sur une demande antérieure.
     pub fn request(&mut self, locale: Locale) -> Option<u64> {
-        if self.applied.is_none() || self.wanted == Some(locale) {
-            return None;
-        }
+        self.applied?;
         self.wanted = Some(locale);
-        if self.worker.is_some() {
+        if self.worker.is_some() || (self.applied == Some(locale) && !self.rebuilding) {
             return None;
         }
         self.last_token += 1;
         self.worker = Some(self.last_token);
         self.worker
     }
+
+    /// Tâche `token` sortie autrement que finie (annulée, en échec, paniquée).
+    fn abandoned(&mut self, token: u64) {
+        if self.worker == Some(token) {
+            self.worker = None;
+            self.wanted = self.applied;
+        }
+    }
+
+    /// Prochaine étape de la tâche `token` ; `Started` marque le fil `ma-search` lancé.
+    fn next(&mut self) -> Next {
+        if self.rebuilding {
+            return Next::Busy;
+        }
+        if let Some(locale) = self.wanted.filter(|w| self.applied != Some(*w)) {
+            self.rebuilding = true;
+            Next::Rebuild(locale)
+        } else {
+            // Sous le même verrou que la relève : une demande qui suit soumet une tâche.
+            self.worker = None;
+            Next::Done
+        }
+    }
+
+    /// Fin d'un fil `ma-search` vers `locale` (`ok` : réussie) ; rend `true` si c'était un
+    /// orphelin (aucune tâche en vie) : l'appelant réaccorde alors l'index aux réglages.
+    fn finished(&mut self, locale: Locale, ok: bool) -> bool {
+        self.rebuilding = false;
+        if ok {
+            self.applied = Some(locale);
+        }
+        let orphan = self.worker.is_none();
+        if orphan {
+            self.wanted = self.applied;
+        }
+        orphan
+    }
+}
+
+/// Décision de [`Search::next`].
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Done,
+    Busy,
+    Rebuild(Locale),
 }
 
 /// Ce que la tâche fait ensuite.
@@ -92,11 +137,7 @@ struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let mut d = self.session.lock();
-        if d.search.worker == Some(self.token) {
-            d.search.worker = None;
-            d.search.wanted = d.search.applied;
-        }
+        self.session.lock().search.abandoned(self.token);
     }
 }
 
@@ -106,15 +147,11 @@ impl Worker {
         if d.state == SessionState::Closed {
             return Err(ApiError::Cancelled);
         }
-        if d.search.rebuilding {
-            return Ok(Step::Busy);
-        }
-        let Some(locale) = d.search.wanted.filter(|w| d.search.applied != Some(*w)) else {
-            // Sous le même verrou que la relève : une demande qui suit soumet une tâche.
-            d.search.worker = None;
-            return Ok(Step::Done);
+        let locale = match d.search.next() {
+            Next::Done => return Ok(Step::Done),
+            Next::Busy => return Ok(Step::Busy),
+            Next::Rebuild(locale) => locale,
         };
-        d.search.rebuilding = true;
         drop(d);
         let (tx, rx) = mpsc::channel();
         let (core, session, store) = (
@@ -125,6 +162,7 @@ impl Worker {
         let spawned = thread::Builder::new()
             .name("ma-search".into())
             .spawn(move || rebuild(&core, &session, &store, locale, &tx));
+        // Fil non lancé : rien ne reconstruit, l'index garde sa langue.
         if spawned.is_err() {
             self.session.lock().search.rebuilding = false;
             return Err(convert::internal());
@@ -134,30 +172,30 @@ impl Worker {
 }
 
 /// Fil `ma-search` : reconstruit dans `locale`, publie l'issue dans l'état de la session, puis
-/// la rend à la tâche ; une erreur que plus personne n'attend va au journal.
+/// la rend à la tâche. Orphelin (sa tâche annulée, aucune autre en vie) : une erreur va au
+/// journal et l'index est réaccordé à la langue des réglages (`Core::language_changed`), si bien
+/// qu'une fois tout au repos, l'index est dans la langue des réglages ou une reconstruction est
+/// soumise.
 fn rebuild(
     core: &Weak<Core>,
-    session: &Session,
+    session: &Arc<Session>,
     store: &Store,
     locale: Locale,
     tx: &mpsc::Sender<Result<(), StoreError>>,
 ) {
-    let r = store.rebuild_search(Arc::new(Renderer::new(locale)));
-    {
-        let mut d = session.lock();
-        d.search.rebuilding = false;
-        match &r {
-            Ok(()) => d.search.applied = Some(locale),
-            // Aucune tâche pour la rendre : la demande suivante relance.
-            Err(_) if d.search.worker.is_none() => d.search.wanted = d.search.applied,
-            Err(_) => {}
-        }
+    if let Some(hook) = core.upgrade().and_then(|c| c.search_rebuild.clone()) {
+        hook();
     }
+    let r = store.rebuild_search(Arc::new(Renderer::new(locale)));
+    let orphan = session.lock().search.finished(locale, r.is_ok());
     if let Err(mpsc::SendError(Err(e))) = tx.send(r)
         && !matches!(e, StoreError::Discarded)
         && let Some(core) = core.upgrade()
     {
         core.log(lifecycle::search_rebuild_failed());
+    }
+    if orphan && let Some(core) = core.upgrade() {
+        core.language_changed(session);
     }
 }
 
@@ -215,10 +253,54 @@ mod tests {
         assert_eq!(s.request(Locale::Fr), None);
         assert_eq!(s.request(Locale::En), None);
         assert_eq!(s.wanted, Some(Locale::En));
-        assert_eq!(s.worker, Some(t));
+        assert_eq!(s.next(), Next::Rebuild(Locale::En));
+        assert_eq!(s.next(), Next::Busy);
+        assert!(!s.finished(Locale::En, true), "pas orphelin");
+        assert_eq!(s.next(), Next::Done);
+        assert_eq!(s.worker, None);
         // Tâche sortie en échec : la même demande relance.
-        s.worker = None;
-        s.wanted = s.applied;
-        assert!(s.request(Locale::En).is_some_and(|u| u > t));
+        let u = s.request(Locale::Fr).expect("tâche");
+        assert!(u > t);
+        s.abandoned(u);
+        assert!(s.request(Locale::Fr).is_some());
+    }
+
+    #[test]
+    fn an_orphan_that_succeeds_does_not_hide_a_later_request() {
+        // Fr en base ; En demandé, sa tâche annulée pendant la reconstruction.
+        let mut s = Search::default();
+        s.created(Locale::Fr);
+        let t = s.request(Locale::En).expect("tâche");
+        assert_eq!(s.next(), Next::Rebuild(Locale::En));
+        s.abandoned(t);
+        // L'orphelin réussit : En en base.
+        assert!(s.finished(Locale::En, true), "orphelin");
+        assert_eq!(s.applied, Some(Locale::En));
+        // Fr redemandé : reconstruit.
+        let u = s.request(Locale::Fr).expect("reconstruction vers fr");
+        assert_eq!(s.next(), Next::Rebuild(Locale::Fr));
+        assert!(!s.finished(Locale::Fr, true));
+        assert_eq!(s.next(), Next::Done);
+        assert!(u > t);
+        assert_eq!(s.applied, Some(Locale::Fr));
+    }
+
+    #[test]
+    fn a_request_behind_an_orphan_waits_for_it() {
+        let mut s = Search::default();
+        s.created(Locale::Fr);
+        let t = s.request(Locale::En).expect("tâche");
+        assert_eq!(s.next(), Next::Rebuild(Locale::En));
+        s.abandoned(t);
+        // Fr redemandé pendant l'orphelin (Fr encore en base) : une tâche attend l'orphelin.
+        let u = s.request(Locale::Fr).expect("tâche derrière l'orphelin");
+        assert_eq!(s.next(), Next::Busy);
+        // Annulée pendant l'attente, puis l'orphelin réussit : réaccord demandé.
+        s.abandoned(u);
+        assert!(s.finished(Locale::En, true));
+        assert!(
+            s.request(Locale::Fr).is_some(),
+            "fr réclamé par le réaccord"
+        );
     }
 }

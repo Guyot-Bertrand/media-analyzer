@@ -61,7 +61,9 @@ use crate::events::{EventHub, EventReceiver};
 use crate::fluent::Renderer;
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
-use crate::hooks::{DecodeModeHook, RegistryFactory, StoreOptionsHook, TestHooks, TrackHook};
+use crate::hooks::{
+    DecodeModeHook, RebuildHook, RegistryFactory, StoreOptionsHook, TestHooks, TrackHook,
+};
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
 use crate::messages;
@@ -213,6 +215,8 @@ pub(crate) struct Core {
     pub(crate) decode_mode: Option<DecodeModeHook>,
     /// Crochet de test : barrière du suivi des analyses (`TestHooks::tracking_stopped`).
     pub(crate) tracking_stopped: Option<TrackHook>,
+    /// Crochet de test : avant chaque reconstruction de la recherche (`TestHooks::search_rebuild`).
+    pub(crate) search_rebuild: Option<RebuildHook>,
     reaper: Reaper,
 }
 
@@ -644,8 +648,10 @@ fn index_work(
 /// Garde de la tâche d'indexation : lâchée sans avoir tourné (tâche annulée en attente, ou
 /// trouvée annulée par son fil), elle fait ce que la tâche aurait fait de son annulation :
 /// indexation arrêtée et analyses retenues annulées ; un index déjà complet est pris comme tel.
-/// Lâchée hors du verrou de l'ordonnanceur (et de celui de la session) : elle prend celui de la
-/// session.
+/// Lâchée par une panique de la tâche (la tâche finit `Failed`, `Internal`), elle arrête
+/// l'indexation, que plus rien ne suit, comme un échec (`index_stopped(false)`). Lâchée hors du
+/// verrou de l'ordonnanceur (et de celui de la session, déjà rendu par le déroulement) : elle
+/// prend celui de la session.
 struct IndexGuard {
     core: Weak<Core>,
     session: Arc<Session>,
@@ -655,13 +661,17 @@ struct IndexGuard {
 
 impl Drop for IndexGuard {
     fn drop(&mut self) {
-        if self.ran {
+        let panicked = thread::panicking();
+        if self.ran && !panicked {
             return;
         }
         let Some(core) = self.core.upgrade() else {
             return;
         };
-        if self.media.progress().complete {
+        if panicked {
+            self.media.cancel_index();
+            core.index_stopped(&self.session, false);
+        } else if self.media.progress().complete {
             core.index_complete(&self.session);
         } else {
             self.media.cancel_index();
@@ -792,6 +802,7 @@ impl Engine {
             store_options: test.store_options,
             decode_mode: test.decode_mode,
             tracking_stopped: test.tracking_stopped,
+            search_rebuild: test.search_rebuild,
             reaper,
         });
         let engine = Engine {

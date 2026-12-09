@@ -172,11 +172,12 @@ fn group(g: MessageGroup) -> ReportGroup {
     }
 }
 
-/// Groupes `(id, pid)` sous `filter`, par première occurrence, les [`MAX_GROUPS`] premiers.
+/// Groupes `(id, pid)` sous `filter`, par première occurrence, les [`MAX_GROUPS`] premiers
+/// (plafond appliqué par la requête).
 pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<Vec<ReportGroup>, ApiError> {
     store
-        .message_groups(&message_filter(filter))
-        .map(|g| g.into_iter().take(MAX_GROUPS as usize).map(group).collect())
+        .message_groups_first(&message_filter(filter), MAX_GROUPS)
+        .map(|g| g.into_iter().map(group).collect())
         .map_err(|e| convert::store_error(&e))
 }
 

@@ -23,6 +23,10 @@ pub type DecodeModeHook = Arc<dyn Fn() -> DecodeModeName + Send + Sync>;
 /// pour la première fois, avant ses dernières lectures (barrière des tests de fermeture).
 pub type TrackHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Appelé sur un fil `ma-search` juste avant sa reconstruction de l'index de recherche (tenir
+/// une reconstruction en cours).
+pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
 #[doc(hidden)]
 #[derive(Default)]
@@ -42,6 +46,8 @@ pub struct TestHooks {
     pub decode_mode: Option<DecodeModeHook>,
     /// Voir [`TrackHook`].
     pub tracking_stopped: Option<TrackHook>,
+    /// Voir [`RebuildHook`].
+    pub search_rebuild: Option<RebuildHook>,
 }
 
 impl std::fmt::Debug for TestHooks {
@@ -54,6 +60,10 @@ impl std::fmt::Debug for TestHooks {
             .field(
                 "tracking_stopped",
                 &self.tracking_stopped.as_ref().map(|_| ".."),
+            )
+            .field(
+                "search_rebuild",
+                &self.search_rebuild.as_ref().map(|_| ".."),
             )
             .finish()
     }

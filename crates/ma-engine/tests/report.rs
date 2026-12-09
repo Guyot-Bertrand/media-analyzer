@@ -6,15 +6,18 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{TestEngine, WAIT, engine_with_ffmpeg, wait_index, wait_job, wait_state};
-use ma_engine::Engine;
+use common::{
+    TestEngine, WAIT, engine_with_ffmpeg, engine_with_hooks, wait_index, wait_job, wait_state,
+};
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, FamilyName, FrameRef, JobKind, JobResult, JobState, Language,
     MAX_PAGE, NotReadyReason, PidFilter, Reply, ReportCountsView, ReportFilter, ReportFrom,
     ReportGroup, ReportPage, ReportRow, SessionId, SessionState, Severity,
 };
+use ma_engine::{Engine, TestHooks};
 use ma_store::ReadLane;
 use ma_testkit::{corpus_file, manifest};
 
@@ -453,11 +456,20 @@ fn rapid_language_changes_end_in_the_last_language() {
     let s = open_indexed(&t, "tr_cc");
     let fr = search(&t, s, "continuité");
     assert!(!fr.is_empty(), "rien trouvé en français");
-    for _ in 0..10 {
-        set_language(&t, Language::En);
-        set_language(&t, Language::Fr);
+    // Relevé après chaque changement, pendant la rafale, puis jusqu'au repos.
+    let (mut threads, mut live) = (0, 0);
+    for language in [Language::En, Language::Fr]
+        .into_iter()
+        .cycle()
+        .take(20)
+        .chain([Language::En])
+    {
+        set_language(&t, language);
+        threads = threads.max(search_threads());
+        live = live.max(rebuilds(&t, s).1);
     }
-    set_language(&t, Language::En);
+    assert!(threads <= 1, "{threads} fils ma-search ensemble (rafale)");
+    assert!(live <= 1, "{live} reconstructions en vie ensemble (rafale)");
     let (threads, live) = settle_rebuilds(&t, s);
     assert!(threads <= 1, "{threads} fils ma-search ensemble");
     assert!(live <= 1, "{live} reconstructions en vie ensemble");
@@ -511,6 +523,68 @@ fn cancelled_pending_rebuild_is_retried_by_the_next_change() {
     assert!(
         search(&t, s, "continuité").is_empty(),
         "index encore en français"
+    );
+}
+
+#[test]
+fn orphan_rebuild_then_language_back_ends_in_the_settings_language() {
+    // Reconstructions tenues avant leur début jusqu'à `go`.
+    let gate = Arc::new((Mutex::new((0_u32, false)), Condvar::new()));
+    let hook = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        search_rebuild: Some(Arc::new(move || {
+            let (lock, cv) = &*hook;
+            let mut held = lock.lock().unwrap();
+            held.0 += 1;
+            cv.notify_all();
+            while !held.1 {
+                held = cv.wait(held).unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    });
+    set_language(&t, Language::Fr);
+    let s = open_indexed(&t, "tr_cc");
+    set_language(&t, Language::En);
+    // Reconstruction vers l'anglais en cours (fil `ma-search` tenu), puis sa tâche annulée.
+    {
+        let (lock, cv) = &*gate;
+        let held = lock.lock().unwrap();
+        let (held, timeout) = cv.wait_timeout_while(held, WAIT, |h| h.0 == 0).unwrap();
+        assert!(!timeout.timed_out(), "reconstruction jamais commencée");
+        drop(held);
+    }
+    let job = t
+        .jobs(s)
+        .expect("tâches")
+        .value
+        .into_iter()
+        .find(|j| j.kind == JobKind::SearchRebuild)
+        .expect("reconstruction lancée");
+    assert_eq!(job.state, JobState::Running);
+    t.cancel_job(s, job.id).expect("annulation");
+    assert_eq!(wait_job(&t.rx, job.id, WAIT).state, JobState::Cancelled);
+    // L'orphelin réussit : l'index passe à l'anglais, langue des réglages.
+    {
+        let (lock, cv) = &*gate;
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+    }
+    settle_rebuilds(&t, s);
+    assert!(
+        !search(&t, s, "continuity").is_empty(),
+        "orphelin non appliqué"
+    );
+    // Retour au français : reconstruit.
+    set_language(&t, Language::Fr);
+    settle_rebuilds(&t, s);
+    assert!(
+        !search(&t, s, "continuité").is_empty(),
+        "index pas en français"
+    );
+    assert!(
+        search(&t, s, "continuity").is_empty(),
+        "index encore en anglais"
     );
 }
 

@@ -311,6 +311,29 @@ fn cc_errors_are_grouped_per_pid() {
 }
 
 #[test]
+fn capped_groups_are_the_first_ones() {
+    let (_w, s) = store_with(StoreOptions {
+        mute_after: None,
+        renderer: Some(renderer(false)),
+        ..StoreOptions::default()
+    });
+    // 300 clés, dans l'ordre de leur première occurrence, puis une seconde occurrence de chacune.
+    push_all(
+        &s,
+        (0..600u16).map(|i| cc(0x100 + i % 300, u64::from(i) * 188)),
+    );
+    for f in [MessageFilter::default(), text("discontinuité")] {
+        let all = s.message_groups(&f).unwrap();
+        assert_eq!(all.len(), 300, "{f:?}");
+        assert!(all.iter().all(|g| g.total == 2), "{f:?}");
+        let first = s.message_groups_first(&f, 7).unwrap();
+        assert_eq!(first, all[..7], "{f:?}");
+        assert_eq!(s.message_groups_first(&f, 0).unwrap(), []);
+        assert_eq!(s.message_groups_first(&f, 1_000).unwrap(), all);
+    }
+}
+
+#[test]
 fn filters_combine() {
     let (_w, s) = store();
     let m = |sev, fam, sub, pid: Option<u16>| {
