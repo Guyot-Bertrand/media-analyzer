@@ -1920,8 +1920,8 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
-    /// `InvalidRequest { field: "indicator" }` (code inconnu), `NotReady { NoAnalysis }` (aucune
-    /// analyse TR lancée), erreurs de la base.
+    /// `InvalidRequest { field: "indicator" }` (code inconnu), erreurs de la base. Sans analyse
+    /// TR lancée : prête, `analysis: None` et `buckets` vide.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "signature du contrat (valeurs possédées, comme les commandes de M6)"
@@ -1975,7 +1975,7 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
-    /// `NotReady { NoAnalysis }`, erreurs de la base.
+    /// erreurs de la base. Sans analyse lancée : prête, `analysis: None` et contenu vide.
     pub fn pcr_info(
         &self,
         session: SessionId,
@@ -2067,7 +2067,7 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
-    /// `NotReady { NoAnalysis }`, erreurs de la base.
+    /// erreurs de la base. Sans analyse lancée : prête, `analysis: None` et contenu vide.
     pub fn bitrate_series(
         &self,
         session: SessionId,

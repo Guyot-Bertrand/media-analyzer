@@ -4,11 +4,11 @@
 //! Chaque réponse dit quelle analyse elle reflète ([`AnalysisRef`]) : celle que la session a
 //! lancée en dernier pour ce genre, jamais la précédente.
 //!
-//! Règle « pas d'analyse » (aucune analyse du genre lancée pour ce fichier) :
-//! - les réponses d'**ensemble**, qui ont un sens sans analyse (tableau de bord
-//!   `tr_dashboard`, débits `bitrate_stats`), rendent `analysis: None` et des listes vides ;
-//! - les réponses de **détail**, qui n'en ont pas (histogramme `tr_histogram`, informations PCR
-//!   `pcr_info`, série `bitrate_series`), rendent l'erreur `NotReady { reason: NoAnalysis }`.
+//! Règle « pas d'analyse », unique : toute réponse d'une analyse de transport (tableau de bord
+//! `tr_dashboard`, histogramme `tr_histogram`, informations PCR `pcr_info`, débits
+//! `bitrate_stats`, série `bitrate_series`) porte `analysis: Option<AnalysisRef>` ; sans analyse
+//! du genre lancée pour ce fichier, elle est prête (`Reply::Ready`) avec `analysis: None` et un
+//! contenu vide (listes vides, compteurs à 0), jamais une erreur.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -135,7 +135,8 @@ pub struct TrDashboard {
 /// `⌊i × 1024 / n⌋` à `⌊(i + 1) × 1024 / n⌋` exclue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TrHistogram {
-    pub analysis: AnalysisRef,
+    /// `None` : aucune analyse TR lancée pour ce fichier (`buckets` vide).
+    pub analysis: Option<AnalysisRef>,
     /// Code normatif de la requête, « 1.4 ».
     pub indicator: String,
     pub pid: Option<u16>,
@@ -169,7 +170,8 @@ pub struct PcrInfoRowView {
 /// Informations PCR d'un PID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct PcrInfoView {
-    pub analysis: AnalysisRef,
+    /// `None` : aucune analyse TR lancée pour ce fichier (`rows` vide).
+    pub analysis: Option<AnalysisRef>,
     pub pid: u16,
     pub rows: Vec<PcrInfoRowView>,
 }
@@ -230,7 +232,8 @@ pub struct SeriesPointView {
 /// Série du graphe des débits (au plus `ma_store::MAX_SERIES_POINTS` points).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct BitrateSeries {
-    pub analysis: AnalysisRef,
+    /// `None` : aucune analyse de débits lancée pour ce fichier (`points` vide).
+    pub analysis: Option<AnalysisRef>,
     pub points: Vec<SeriesPointView>,
 }
 
