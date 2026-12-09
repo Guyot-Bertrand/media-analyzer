@@ -46,8 +46,9 @@ use ma_open::MediaFile;
 
 use crate::api::{
     AnalysisKind, ApiError, DecodeModeName, Event, HwDecode, JobId, JobKind, JobState,
-    LaunchPolicy, NotReadyReason, Priority, SessionState,
+    LaunchPolicy, NotReadyReason, Priority, SessionState, UnsupportedReason,
 };
+use crate::convert;
 use crate::engine::Core;
 use crate::sched::JobSpec;
 use crate::session::{Data, Session};
@@ -140,7 +141,7 @@ impl Core {
     ///
     /// # Errors
     /// `SessionClosed`, `NotReady { IndexIncomplete }` (indexation arrêtée), `Unsupported` (genre
-    /// indisponible pour ce format), `InvalidRequest { field: "tr101290" }` (réglages refusés).
+    /// indisponible pour ce format : `NoTransport` ou `NoSyntax`), `InvalidRequest { field: "tr101290" }` (réglages refusés).
     pub(crate) fn submit_analyses(
         &self,
         session: &Arc<Session>,
@@ -159,8 +160,11 @@ impl Core {
             });
         }
         let available = transport::available(media.as_ref());
-        if kinds.iter().any(|k| !available.contains(k)) {
-            return Err(ApiError::Unsupported);
+        if let Some(k) = kinds.iter().find(|k| !available.contains(k)) {
+            return Err(convert::unsupported(match k {
+                AnalysisKind::Tr | AnalysisKind::Bitrate => UnsupportedReason::NoTransport,
+                AnalysisKind::Syntax => UnsupportedReason::NoSyntax,
+            }));
         }
         let held = !d.index_done;
         let bytes_total = media.progress().bytes_total;
@@ -181,7 +185,9 @@ impl Core {
         let mut jobs = Vec::new();
         let transport_kinds = [AnalysisKind::Tr, AnalysisKind::Bitrate];
         if kinds.iter().any(|k| transport_kinds.contains(k)) {
-            let ta = media.transport().ok_or(ApiError::Unsupported)?;
+            let ta = media
+                .transport()
+                .ok_or_else(|| convert::unsupported(UnsupportedReason::NoTransport))?;
             let cfg = self.settings.get().tr101290.to_config();
             cfg.validate().map_err(|_| ApiError::InvalidRequest {
                 field: "tr101290".to_owned(),
@@ -212,7 +218,9 @@ impl Core {
             jobs.push(id);
         }
         if kinds.contains(&AnalysisKind::Syntax) {
-            let sa = media.syntax_analysis().ok_or(ApiError::Unsupported)?;
+            let sa = media
+                .syntax_analysis()
+                .ok_or_else(|| convert::unsupported(UnsupportedReason::NoSyntax))?;
             let work = transport::syntax_work(tracker(), sa);
             let id = self
                 .sched

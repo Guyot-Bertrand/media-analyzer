@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use ma_engine::api::{
     AnalysisKind, Answer, ApiError, Event, IoKind, JobId, JobInfo, JobKind, JobState, JobStep,
-    MsgRef, NotReadyReason, ParamValue, Priority, Reply, RunRef, SessionId, Severity, ts,
+    MsgRef, NotDecodableReason, NotReadyReason, ParamValue, Priority, Reply, RunRef, SessionId,
+    Severity, UnsupportedReason, ts,
 };
 use ma_engine::messages::MESSAGES;
 use serde::Serialize;
@@ -66,9 +67,22 @@ fn json_round_trip_of_each_base_type() {
     round_trip(
         &ApiError::UnknownFrame {
             video: 256,
-            index: 7,
+            pres_idx: None,
+            decode_idx: Some(7),
         },
-        r#"{"type":"unknown_frame","video":256,"index":7}"#,
+        r#"{"type":"unknown_frame","video":256,"pres_idx":null,"decode_idx":7}"#,
+    );
+    round_trip(
+        &ApiError::Unsupported {
+            reason: UnsupportedReason::NoTransport,
+        },
+        r#"{"type":"unsupported","reason":"no_transport"}"#,
+    );
+    round_trip(
+        &ApiError::NotDecodable {
+            reason: NotDecodableReason::BeforeFirstRap,
+        },
+        r#"{"type":"not_decodable","reason":"before_first_rap"}"#,
     );
     round_trip(
         &Reply::<u32>::Deferred {
@@ -180,6 +194,37 @@ fn msg(id: &str) -> MsgRef {
 }
 
 #[test]
+fn each_reason_has_its_own_catalogued_message() {
+    let ids: BTreeSet<&str> = MESSAGES.iter().map(|m| m.id).collect();
+    let errors: Vec<ApiError> = [
+        UnsupportedReason::EmptyFile,
+        UnsupportedReason::Unrecognized,
+        UnsupportedReason::NoVideo,
+        UnsupportedReason::NoTransport,
+        UnsupportedReason::NotReferenceVideo,
+        UnsupportedReason::Codec,
+        UnsupportedReason::NoSyntax,
+    ]
+    .map(|reason| ApiError::Unsupported { reason })
+    .into_iter()
+    .chain(
+        [
+            NotDecodableReason::BeforeFirstRap,
+            NotDecodableReason::LeadingOfFirstRap,
+            NotDecodableReason::BrokenLink,
+            NotDecodableReason::OutOfRange,
+        ]
+        .map(|reason| ApiError::NotDecodable { reason }),
+    )
+    .collect();
+    let distinct: BTreeSet<String> = errors.iter().map(|e| e.message().id).collect();
+    assert_eq!(distinct.len(), errors.len(), "une raison, un message");
+    for id in &distinct {
+        assert!(ids.contains(id.as_str()), "{id} non catalogué");
+    }
+}
+
+#[test]
 fn errors_have_a_catalogued_message() {
     let ids: BTreeSet<&str> = MESSAGES.iter().map(|m| m.id).collect();
     let own = [
@@ -191,7 +236,11 @@ fn errors_have_a_catalogued_message() {
             reason: NotReadyReason::JobRunning,
         },
         ApiError::UnknownVideo { video: 2 },
-        ApiError::UnknownFrame { video: 2, index: 9 },
+        ApiError::UnknownFrame {
+            video: 2,
+            pres_idx: Some(9),
+            decode_idx: None,
+        },
         ApiError::UnknownJob { job: JobId(5) },
         ApiError::InvalidRequest {
             field: "limit".to_owned(),
@@ -215,7 +264,6 @@ fn errors_have_a_catalogued_message() {
         ApiError::Io {
             kind: IoKind::Other,
         },
-        ApiError::Unsupported,
         ApiError::Internal {
             message: msg("api-internal"),
         },
@@ -229,14 +277,24 @@ fn errors_have_a_catalogued_message() {
         );
     }
     // Paramètres nommés comme dans le catalogue.
-    let frame = ApiError::UnknownFrame { video: 2, index: 9 }.message();
-    assert_eq!(
-        frame.params,
+    let frame = |pres_idx, decode_idx| {
+        ApiError::UnknownFrame {
+            video: 2,
+            pres_idx,
+            decode_idx,
+        }
+        .message()
+        .params
+    };
+    let params = |index, order: &str| {
         vec![
             ("video".to_owned(), ParamValue::UInt(2)),
-            ("index".to_owned(), ParamValue::UInt(9)),
+            ("index".to_owned(), ParamValue::UInt(index)),
+            ("order".to_owned(), ParamValue::Text(order.to_owned())),
         ]
-    );
+    };
+    assert_eq!(frame(Some(9), None), params(9, "pres"));
+    assert_eq!(frame(None, Some(4)), params(4, "decode"));
     // Les variantes qui portent le message d'une crate du dessous le rendent tel quel.
     let carried = MsgRef {
         id: "open-workspace".to_owned(),

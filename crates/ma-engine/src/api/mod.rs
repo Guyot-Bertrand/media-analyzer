@@ -22,7 +22,7 @@ mod syntax;
 mod transport;
 pub mod ts;
 
-pub use error::{ApiError, IoKind, NotReadyReason};
+pub use error::{ApiError, IoKind, NotDecodableReason, NotReadyReason, UnsupportedReason};
 pub use event::{Event, LifecycleMessage, VideoFrames};
 pub use frames::{
     FrameItem, FrameWindow, LeadingName, NavAction, NavMode, NavTarget, NavTargets, ParamSetName,

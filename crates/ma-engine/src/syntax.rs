@@ -38,6 +38,7 @@ use ma_store::ReadLane;
 use crate::api::{
     ActiveParamView, AlignmentView, ApiError, AuUnitView, FrameDataView, MsgRef, NodeValue,
     ParamUnitView, ParamValue, SeqStatsView, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView,
+    UnsupportedReason,
 };
 use crate::convert;
 use crate::sched::CancelToken;
@@ -128,7 +129,8 @@ impl AuCache {
 /// hors du verrou de la session.
 ///
 /// # Errors
-/// `UnknownVideo` (pas une piste vidéo), `Unsupported` (format sans arbres syntaxiques),
+/// `UnknownVideo` (pas une piste vidéo), `Unsupported { NoSyntax }` (format sans arbres
+/// syntaxiques),
 /// `SessionClosed`.
 pub(crate) fn access(
     s: &Session,
@@ -142,7 +144,7 @@ pub(crate) fn access(
         return Err(if media.source(video).is_none() {
             ApiError::UnknownVideo { video }
         } else {
-            ApiError::Unsupported
+            convert::unsupported(UnsupportedReason::NoSyntax)
         });
     };
     let mut d = s.lock();

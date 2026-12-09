@@ -29,10 +29,11 @@ pub(crate) const API_UNKNOWN_VIDEO: MsgDef = MsgDef {
     id: "api-unknown-video",
     params: &["video"],
 };
-/// Image inconnue dans une piste vidéo.
+/// Image inconnue dans une piste vidéo ; `order` : `pres` (ordre de présentation), `decode`
+/// (ordre de décodage) ou `none`.
 pub(crate) const API_UNKNOWN_FRAME: MsgDef = MsgDef {
     id: "api-unknown-frame",
-    params: &["video", "index"],
+    params: &["video", "index", "order"],
 };
 /// Tâche inconnue.
 pub(crate) const API_UNKNOWN_JOB: MsgDef = MsgDef {
@@ -79,9 +80,59 @@ pub(crate) const API_IO_OTHER: MsgDef = MsgDef {
     id: "api-io-other",
     params: &[],
 };
-/// Opération non prise en charge pour ce fichier.
-pub(crate) const API_UNSUPPORTED: MsgDef = MsgDef {
-    id: "api-unsupported",
+/// Ouverture : fichier vide.
+pub(crate) const API_UNSUPPORTED_EMPTY_FILE: MsgDef = MsgDef {
+    id: "api-unsupported-empty-file",
+    params: &[],
+};
+/// Ouverture : format non reconnu.
+pub(crate) const API_UNSUPPORTED_UNRECOGNIZED: MsgDef = MsgDef {
+    id: "api-unsupported-unrecognized",
+    params: &[],
+};
+/// Ouverture : aucune piste vidéo.
+pub(crate) const API_UNSUPPORTED_NO_VIDEO: MsgDef = MsgDef {
+    id: "api-unsupported-no-video",
+    params: &[],
+};
+/// Analyse de transport sur un fichier sans transport (ES brut).
+pub(crate) const API_UNSUPPORTED_NO_TRANSPORT: MsgDef = MsgDef {
+    id: "api-unsupported-no-transport",
+    params: &[],
+};
+/// Alignement d'une vidéo qui n'est la référence d'aucun programme.
+pub(crate) const API_UNSUPPORTED_NOT_REFERENCE_VIDEO: MsgDef = MsgDef {
+    id: "api-unsupported-not-reference-video",
+    params: &[],
+};
+/// Codec ou profil non pris en charge par le décodeur.
+pub(crate) const API_UNSUPPORTED_CODEC: MsgDef = MsgDef {
+    id: "api-unsupported-codec",
+    params: &[],
+};
+/// Format sans arbres syntaxiques ni contrôle de syntaxe.
+pub(crate) const API_UNSUPPORTED_NO_SYNTAX: MsgDef = MsgDef {
+    id: "api-unsupported-no-syntax",
+    params: &[],
+};
+/// Image non décodable : avant le premier point d'accès aléatoire.
+pub(crate) const API_NOT_DECODABLE_BEFORE_FIRST_RAP: MsgDef = MsgDef {
+    id: "api-not-decodable-before-first-rap",
+    params: &[],
+};
+/// Image non décodable : image de tête du premier point d'accès.
+pub(crate) const API_NOT_DECODABLE_LEADING_OF_FIRST_RAP: MsgDef = MsgDef {
+    id: "api-not-decodable-leading-of-first-rap",
+    params: &[],
+};
+/// Image non décodable : lien rompu.
+pub(crate) const API_NOT_DECODABLE_BROKEN_LINK: MsgDef = MsgDef {
+    id: "api-not-decodable-broken-link",
+    params: &[],
+};
+/// Image non décodable : numéro hors du fichier.
+pub(crate) const API_NOT_DECODABLE_OUT_OF_RANGE: MsgDef = MsgDef {
+    id: "api-not-decodable-out-of-range",
     params: &[],
 };
 /// Erreur interne du moteur (tâche qui a paniqué…).
@@ -90,12 +141,6 @@ pub(crate) const API_INTERNAL: MsgDef = MsgDef {
     params: &[],
 };
 
-/// Image indécodable ; `reason` : `before_first_rap`, `leading_of_first_rap`, `broken_link` ou
-/// `out_of_range`.
-pub(crate) const DECODE_NOT_DECODABLE: MsgDef = MsgDef {
-    id: "decode-not-decodable",
-    params: &["reason"],
-};
 /// Échec du décodeur.
 pub(crate) const DECODE_FAILED: MsgDef = MsgDef {
     id: "decode-failed",
@@ -172,9 +217,18 @@ pub const MESSAGES: &[MsgDef] = &[
     API_IO_NOT_FOUND,
     API_IO_ACCESS_DENIED,
     API_IO_OTHER,
-    API_UNSUPPORTED,
+    API_UNSUPPORTED_EMPTY_FILE,
+    API_UNSUPPORTED_UNRECOGNIZED,
+    API_UNSUPPORTED_NO_VIDEO,
+    API_UNSUPPORTED_NO_TRANSPORT,
+    API_UNSUPPORTED_NOT_REFERENCE_VIDEO,
+    API_UNSUPPORTED_CODEC,
+    API_UNSUPPORTED_NO_SYNTAX,
     API_INTERNAL,
-    DECODE_NOT_DECODABLE,
+    API_NOT_DECODABLE_BEFORE_FIRST_RAP,
+    API_NOT_DECODABLE_LEADING_OF_FIRST_RAP,
+    API_NOT_DECODABLE_BROKEN_LINK,
+    API_NOT_DECODABLE_OUT_OF_RANGE,
     DECODE_FAILED,
     DECODE_AMBIGUOUS,
     DECODE_FALLBACK,

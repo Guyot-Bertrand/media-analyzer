@@ -193,7 +193,11 @@ api-session-closed = The file in question has been closed: the answer no longer 
 api-not-ready = Data not available yet: try again once the running analysis has progressed.
 api-not-ready-au-not-loaded = Picture bytes not loaded yet: request its syntax first.
 api-unknown-video = Unknown video track { $video }.
-api-unknown-frame = Unknown frame { $index } in video track { $video }.
+api-unknown-frame = { $order ->
+    [pres] Unknown frame { $index } (presentation order) in video track { $video }.
+    [decode] Unknown frame { $index } (decoding order) in video track { $video }.
+   *[other] Unknown frame in video track { $video }.
+}
 api-unknown-job = Unknown or already forgotten job.
 api-invalid-request = Invalid request: field “{ $field }” is incorrect.
 api-cancelled = Job cancelled.
@@ -203,16 +207,20 @@ api-io-discarded = The file's working data has been deleted (file closed).
 api-io-not-found = File not found.
 api-io-access-denied = Access denied: the file cannot be read (insufficient permissions).
 api-io-other = Error reading the file.
-api-unsupported = Operation not supported for this file.
+api-unsupported-empty-file = The file is empty: nothing to analyse.
+api-unsupported-unrecognized = Unrecognized or unsupported format.
+api-unsupported-no-video = No video stream in this file.
+api-unsupported-no-transport = Analysis not possible: this file is not a transport stream (raw elementary stream).
+api-unsupported-not-reference-video = Alignment not possible: this video track is not the reference video of any program.
+api-unsupported-codec = Video codec or profile not supported by the decoder.
+api-unsupported-no-syntax = Syntax not available for this file format.
 api-internal = Internal engine error.
+api-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
+api-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
+api-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
+api-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
 
 # Picture decoding (ma-engine)
-decode-not-decodable = { $reason ->
-    [before_first_rap] Picture not decodable: it precedes the first random access point.
-    [leading_of_first_rap] Picture not decodable: it depends on missing pictures, before the first random access point.
-    [broken_link] Picture not decodable: it depends on pictures replaced at a splice (broken link).
-   *[other] Picture not decodable: picture number outside the file.
-}
 decode-failed = The decoder could not render the picture.
 decode-ambiguous = Picture cannot be identified: several pictures of the stream carry the same timestamp.
 decode-fallback = Hardware decoding failed: switched to software decoding ({ $detail }).

@@ -26,11 +26,12 @@ use crate::api::{
     AlignRuleName, AlignStatusName, AlignmentView, AnalysisKind, ApiError, AudioCodecName,
     BlockRunView, ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice,
     FrameEntryView, IndicatorRow, IndicatorStateName, InterpView, IoKind, LeadingName, MsgRef,
-    NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView, PicInfoView,
-    PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName, PtsOrderName, RapName,
-    RatioView, RootInfo, RunState, ScanName, SeqInfoView, SeqStatsView, SeriesPointView, Severity,
-    SliceAreaView, SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName,
-    TimecodeView, TrackKindName, TrackUnitsView, UnitKindName, UnitView,
+    NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue, PcrInfoRowView,
+    PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView, PixelLayoutName,
+    PtsOrderName, RapName, RatioView, RootInfo, RunState, ScanName, SeqInfoView, SeqStatsView,
+    SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName, SummaryRow,
+    TileGridView, TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, UnitKindName,
+    UnitView, UnsupportedReason,
 };
 use crate::messages;
 
@@ -186,10 +187,14 @@ pub(crate) fn au_read_error(e: &AuReadError) -> ApiError {
     ApiError::Io { kind }
 }
 
-/// Échec d'une requête de syntaxe sur l'image `index` (ordre de décodage) de la piste `video`.
-pub(crate) fn syntax_error(e: &SyntaxError, video: u32, index: u32) -> ApiError {
+/// Échec d'une requête de syntaxe sur l'image `decode_idx` de la piste `video`.
+pub(crate) fn syntax_error(e: &SyntaxError, video: u32, decode_idx: u32) -> ApiError {
     match e {
-        SyntaxError::UnknownFrame => ApiError::UnknownFrame { video, index },
+        SyntaxError::UnknownFrame => ApiError::UnknownFrame {
+            video,
+            pres_idx: None,
+            decode_idx: Some(decode_idx),
+        },
         SyntaxError::NotCommitted => ApiError::NotReady {
             reason: NotReadyReason::NotCommitted,
         },
@@ -201,7 +206,8 @@ pub(crate) fn syntax_error(e: &SyntaxError, video: u32, index: u32) -> ApiError 
 
 /// Échec de `MediaFile::alignment` sur l'image `pres_idx` de la piste `video` : piste inconnue,
 /// image pas encore publiée (`NotReady { NotPublished }`), vidéo qui n'est la référence d'aucun
-/// programme (`Unsupported` : l'alignement ne s'y applique pas), base ; une variante à venir,
+/// programme (`Unsupported { NotReferenceVideo }` : l'alignement ne s'y applique pas), base ;
+/// une variante à venir,
 /// `Internal`.
 pub(crate) fn align_error(e: &AlignError, video: u32) -> ApiError {
     match e {
@@ -209,7 +215,9 @@ pub(crate) fn align_error(e: &AlignError, video: u32) -> ApiError {
         AlignError::NotPublished => ApiError::NotReady {
             reason: NotReadyReason::NotPublished,
         },
-        AlignError::NotReferenceVideo => ApiError::Unsupported,
+        AlignError::NotReferenceVideo => ApiError::Unsupported {
+            reason: UnsupportedReason::NotReferenceVideo,
+        },
         AlignError::Store(e) => store_error(e),
         // `AlignError` est `#[non_exhaustive]`.
         _ => internal(),
@@ -534,12 +542,12 @@ pub(crate) fn pixel_layout(l: PixelLayout) -> PixelLayoutName {
     }
 }
 
-fn not_decodable(r: NotDecodable) -> &'static str {
+fn not_decodable(r: NotDecodable) -> NotDecodableReason {
     match r {
-        NotDecodable::BeforeFirstRap => "before_first_rap",
-        NotDecodable::LeadingOfFirstRap => "leading_of_first_rap",
-        NotDecodable::BrokenLink => "broken_link",
-        NotDecodable::OutOfRange => "out_of_range",
+        NotDecodable::BeforeFirstRap => NotDecodableReason::BeforeFirstRap,
+        NotDecodable::LeadingOfFirstRap => NotDecodableReason::LeadingOfFirstRap,
+        NotDecodable::BrokenLink => NotDecodableReason::BrokenLink,
+        NotDecodable::OutOfRange => NotDecodableReason::OutOfRange,
     }
 }
 
@@ -551,19 +559,16 @@ pub(crate) fn frame_error(e: &FrameError, video: u32) -> ApiError {
         FrameError::Io(e) => au_read_error(e),
         FrameError::OutOfRange { pres_idx, .. } => ApiError::UnknownFrame {
             video,
-            index: *pres_idx,
+            pres_idx: Some(*pres_idx),
+            decode_idx: None,
         },
         FrameError::Preempted => ApiError::Cancelled,
         FrameError::Viewport(_) => ApiError::InvalidRequest {
             field: "region".to_owned(),
         },
-        FrameError::NotDecodable { reason, .. } => decode(MsgRef::with(
-            messages::DECODE_NOT_DECODABLE,
-            vec![(
-                "reason",
-                ParamValue::Text(not_decodable(*reason).to_owned()),
-            )],
-        )),
+        FrameError::NotDecodable { reason, .. } => ApiError::NotDecodable {
+            reason: not_decodable(*reason),
+        },
         FrameError::Decoder(_) => decode(MsgRef::plain(messages::DECODE_FAILED)),
         FrameError::DuplicatePts { .. } | FrameError::DuplicateKey { .. } => {
             decode(MsgRef::plain(messages::DECODE_AMBIGUOUS))
@@ -575,7 +580,9 @@ pub(crate) fn frame_error(e: &FrameError, video: u32) -> ApiError {
 /// sinon `decode-failed` (le texte du décodeur n'est jamais repris).
 pub(crate) fn decoder_open_error(e: &DecodeError) -> ApiError {
     match e.kind {
-        DecodeErrorKind::Unsupported => ApiError::Unsupported,
+        DecodeErrorKind::Unsupported => ApiError::Unsupported {
+            reason: UnsupportedReason::Codec,
+        },
         DecodeErrorKind::InvalidData
         | DecodeErrorKind::Gpu
         | DecodeErrorKind::Device
@@ -803,6 +810,10 @@ pub(crate) fn workspace_error(e: &StoreError) -> ApiError {
 /// Identifiant de `OpenError::Workspace` (catalogue de `ma-open`).
 const OPEN_WORKSPACE: &str = "open-workspace";
 
+pub(crate) fn unsupported(reason: UnsupportedReason) -> ApiError {
+    ApiError::Unsupported { reason }
+}
+
 /// Échec d'une ouverture.
 pub(crate) fn open_error(e: &OpenError) -> ApiError {
     match e {
@@ -812,7 +823,9 @@ pub(crate) fn open_error(e: &OpenError) -> ApiError {
         OpenError::AccessDenied => ApiError::Io {
             kind: IoKind::AccessDenied,
         },
-        OpenError::Empty | OpenError::Unrecognized | OpenError::NoVideo => ApiError::Unsupported,
+        OpenError::Empty => unsupported(UnsupportedReason::EmptyFile),
+        OpenError::Unrecognized => unsupported(UnsupportedReason::Unrecognized),
+        OpenError::NoVideo => unsupported(UnsupportedReason::NoVideo),
         OpenError::Io(e) => io_error(e),
         OpenError::Workspace(e) => workspace_error(e),
         OpenError::Abandoned => ApiError::Cancelled,
@@ -842,8 +855,12 @@ mod tests {
                     kind: IoKind::AccessDenied,
                 },
             ),
-            (OpenError::Empty, ApiError::Unsupported),
-            (OpenError::NoVideo, ApiError::Unsupported),
+            (OpenError::Empty, unsupported(UnsupportedReason::EmptyFile)),
+            (
+                OpenError::Unrecognized,
+                unsupported(UnsupportedReason::Unrecognized),
+            ),
+            (OpenError::NoVideo, unsupported(UnsupportedReason::NoVideo)),
             (OpenError::Abandoned, ApiError::Cancelled),
             (
                 OpenError::Io(IoError::Modified),
@@ -920,7 +937,6 @@ mod tests {
         let decode = |def: ma_core::MsgDef, params: Vec<(&str, ParamValue)>| ApiError::Decode {
             message: MsgRef::with(def, params),
         };
-        let reason = |r: &str| vec![("reason", ParamValue::Text(r.to_owned()))];
         let cases = [
             (
                 FrameError::Io(AuReadError::Modified),
@@ -935,7 +951,8 @@ mod tests {
                 },
                 ApiError::UnknownFrame {
                     video: 0x100,
-                    index: 9,
+                    pres_idx: Some(9),
+                    decode_idx: None,
                 },
             ),
             (FrameError::Preempted, ApiError::Cancelled),
@@ -950,17 +967,18 @@ mod tests {
                     pres_idx: 0,
                     reason: NotDecodable::LeadingOfFirstRap,
                 },
-                decode(
-                    messages::DECODE_NOT_DECODABLE,
-                    reason("leading_of_first_rap"),
-                ),
+                ApiError::NotDecodable {
+                    reason: NotDecodableReason::LeadingOfFirstRap,
+                },
             ),
             (
                 FrameError::NotDecodable {
                     pres_idx: 0,
                     reason: NotDecodable::BrokenLink,
                 },
-                decode(messages::DECODE_NOT_DECODABLE, reason("broken_link")),
+                ApiError::NotDecodable {
+                    reason: NotDecodableReason::BrokenLink,
+                },
             ),
             (
                 FrameError::Decoder(ma_decode::DecodeError {
@@ -1038,7 +1056,7 @@ mod tests {
         };
         assert_eq!(
             decoder_open_error(&e(DecodeErrorKind::Unsupported)),
-            ApiError::Unsupported
+            unsupported(UnsupportedReason::Codec)
         );
         for kind in [
             DecodeErrorKind::InvalidData,
@@ -1062,7 +1080,8 @@ mod tests {
                 SyntaxError::UnknownFrame,
                 ApiError::UnknownFrame {
                     video: 0x100,
-                    index: 7,
+                    pres_idx: None,
+                    decode_idx: Some(7),
                 },
             ),
             (
@@ -1168,7 +1187,7 @@ mod tests {
         );
         assert_eq!(
             align_error(&AlignError::NotReferenceVideo, 3),
-            ApiError::Unsupported
+            unsupported(UnsupportedReason::NotReferenceVideo)
         );
         assert_eq!(
             align_error(&AlignError::Store(StoreError::Discarded), 3),

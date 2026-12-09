@@ -54,7 +54,7 @@ use crate::api::{
     MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason, PcrInfoView, Priority, Reply,
     ReportCountsView, ReportFilter, ReportFrom, ReportGroup, ReportPage, ReportRow, SeqStatsView,
     SessionId, SessionInfo, SessionState, Settings, StructureTree, SyntaxFrame, TrDashboard,
-    TrHistogram,
+    TrHistogram, UnsupportedReason,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
@@ -1263,8 +1263,8 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `InvalidRequest { field: "ticket" }` (ticket inconnu ou
-    /// oublié), ou l'erreur de la demande (`Cancelled`, `Io`, `Decode`, `UnknownFrame`,
-    /// `InvalidRequest { field: "region" }`…).
+    /// oublié), ou l'erreur de la demande (`Cancelled`, `Io`, `NotDecodable`, `Decode`,
+    /// `UnknownFrame` avec `pres_idx`, `Unsupported { Codec }`, `InvalidRequest { field: "region" }`…).
     pub fn wait_frame(
         &self,
         session: SessionId,
@@ -1328,8 +1328,8 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotCommitted }` (lignes
-    /// de l'entrée pas encore validées), `UnknownVideo`, `UnknownFrame`, `Unsupported` (format sans
-    /// arbres), `Cancelled`, `Io`.
+    /// de l'entrée pas encore validées), `UnknownVideo`, `UnknownFrame` (avec `decode_idx`),
+    /// `Unsupported { NoSyntax }` (format sans arbres), `Cancelled`, `Io`.
     pub fn syntax_frame(
         &self,
         session: SessionId,
@@ -1428,7 +1428,8 @@ impl Engine {
     /// être occupée : différable (créneau `"seq_stats"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`, `Unsupported`, `Io`.
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `Unsupported { NoSyntax }`, `Io`.
     pub fn seq_stats(
         &self,
         session: SessionId,
@@ -1471,8 +1472,8 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotPublished }`,
-    /// `UnknownVideo`, `Unsupported` (`AlignError::NotReferenceVideo` : vidéo qui n'est la vidéo
-    /// de référence d'aucun programme), `Cancelled`, erreurs de la base.
+    /// `UnknownVideo`, `Unsupported { NotReferenceVideo }` (vidéo qui n'est la vidéo de
+    /// référence d'aucun programme), `Cancelled`, erreurs de la base.
     pub fn alignment(
         &self,
         session: SessionId,
@@ -1548,7 +1549,8 @@ impl Engine {
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { IndexIncomplete }`
     /// (indexation arrêtée), `InvalidRequest { field: "kinds" }` (liste vide),
     /// `InvalidRequest { field: "tr101290" }` (réglages refusés), `Unsupported` (genre
-    /// indisponible pour ce format : TR 101 290 et débits sur un ES brut).
+    /// indisponible pour ce format : `NoTransport` pour TR 101 290 et débits sur un ES brut,
+    /// `NoSyntax`).
     #[expect(
         clippy::needless_pass_by_value,
         reason = "signature du contrat (valeurs possédées, comme les commandes de M6)"
@@ -1849,7 +1851,7 @@ impl Engine {
             reason: NotReadyReason::Opening,
         })?;
         if media.transport().is_none() {
-            return Err(ApiError::Unsupported);
+            return Err(convert::unsupported(UnsupportedReason::NoTransport));
         }
         let d = s.lock();
         let snap = transport::snapshot(&self.core.sched, &d, kind);
@@ -1862,8 +1864,8 @@ impl Engine {
     /// base, donc différable (créneau `"tr_dashboard"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported` (pas de transport : ES
-    /// brut), erreurs de la base.
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`
+    /// (ES brut), erreurs de la base.
     pub fn tr_dashboard(
         &self,
         session: SessionId,
@@ -1907,7 +1909,7 @@ impl Engine {
     /// `ma_store::HIST_BUCKETS`). Différable (créneau `"tr_histogram"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`,
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
     /// `InvalidRequest { field: "indicator" }` (code inconnu), `NotReady { NoAnalysis }` (aucune
     /// analyse TR lancée), erreurs de la base.
     #[expect(
@@ -1962,7 +1964,7 @@ impl Engine {
     /// Différable (créneau `"pcr_info"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`,
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
     /// `NotReady { NoAnalysis }`, erreurs de la base.
     pub fn pcr_info(
         &self,
@@ -2009,7 +2011,8 @@ impl Engine {
     /// `"bitrate_stats"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`, erreurs de la base.
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
+    /// erreurs de la base.
     pub fn bitrate_stats(
         &self,
         session: SessionId,
@@ -2053,7 +2056,7 @@ impl Engine {
     /// `"bitrate_series"`).
     ///
     /// # Errors
-    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported`,
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
     /// `NotReady { NoAnalysis }`, erreurs de la base.
     pub fn bitrate_series(
         &self,

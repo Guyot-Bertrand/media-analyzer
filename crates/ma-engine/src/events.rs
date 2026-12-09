@@ -478,7 +478,7 @@ mod tests {
         };
         let sent = vec![
             session(SessionState::Opening, None),
-            session(SessionState::Failed, Some(ApiError::Unsupported)),
+            session(SessionState::Failed, Some(ApiError::Cancelled)),
             session(SessionState::Opening, None),
         ];
         for e in &sent {
