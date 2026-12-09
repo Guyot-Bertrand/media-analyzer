@@ -251,7 +251,7 @@ fn rap_mode_lists_only_raps_and_steps_between_them() {
     assert_eq!(listed, raps);
     steps_between(&t, s, video, NavMode::Rap, &w.items);
 
-    // MPEG-2 : seules les I de GOP fermé sont des RAP.
+    // MPEG-2 : toute image I est un RAP (ce fichier n'a que des GOP fermés).
     let t = engine_with_ffmpeg();
     let (s, video) = open_indexed(&t, &corpus_file("mpeg2_576i_closed"));
     let w = window(&t, s, video, NavMode::Rap, 0, MAX_WINDOW);

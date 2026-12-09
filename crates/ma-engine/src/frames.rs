@@ -1,7 +1,8 @@
 //! Images d'une piste et navigation (NAV.BTN.01, NAV.MODE.01), sur la table d'images en mémoire
 //! (`AuSource`) ; seule la fenêtre lit aussi le détail des images en base (`frame_info`).
 //!
-//! - **Modes** : voir [`NavMode`] (`Rap` exclut les I de GOP ouvert MPEG-2).
+//! - **Modes** : voir [`NavMode`] (`Rap` garde tout point où le décodeur peut démarrer, dont les
+//!   I MPEG-2 de GOP ouvert).
 //! - **Bouts** ([`Ends`]) : `first` et `last` sont la première et la dernière image décodable de
 //!   la partie publiée, calculées par les variantes bornées de `ma-decode`
 //!   (`first_rap_within`, `first_decodable_within`, `last_decodable_within`), chaque marche
@@ -60,7 +61,7 @@ fn record(reads: u32) {
 fn in_mode(mode: NavMode, e: &FrameEntry) -> bool {
     match mode {
         NavMode::All => true,
-        NavMode::Rap => !matches!(e.rap, RapKind::None | RapKind::Intra { closed_gop: false }),
+        NavMode::Rap => !matches!(e.rap, RapKind::None),
         NavMode::Intra => e.picture == PictureType::I,
     }
 }
@@ -470,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn open_gop_mpeg2_intra_is_not_a_rap() {
+    fn open_gop_mpeg2_intra_is_a_rap() {
         let e = |rap| FrameEntry {
             decode_idx: 0,
             pres_idx: 0,
@@ -481,7 +482,7 @@ mod tests {
         };
         let open = e(RapKind::Intra { closed_gop: false });
         let closed = e(RapKind::Intra { closed_gop: true });
-        assert!(!in_mode(NavMode::Rap, &open) && in_mode(NavMode::Intra, &open));
+        assert!(in_mode(NavMode::Rap, &open) && in_mode(NavMode::Intra, &open));
         assert!(in_mode(NavMode::Rap, &closed));
         assert!(in_mode(NavMode::Rap, &e(RapKind::Cra)));
         assert!(!in_mode(NavMode::Rap, &e(RapKind::None)));

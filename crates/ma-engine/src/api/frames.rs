@@ -10,10 +10,9 @@ use ts_rs::TS;
 pub enum NavMode {
     /// Toutes les images.
     All,
-    /// Points d'accès aléatoire seulement (NAV.MODE.01, lecture littérale) : IDR, CRA, BLA (dont
-    /// une I MPEG-2 à `broken_link`), point de reprise H.264 (SEI « recovery point »), et en
-    /// MPEG-2 les I de GOP fermé seulement. Une I de GOP ouvert MPEG-2 n'en est pas : sur un
-    /// MPEG-2 de diffusion en GOP ouverts, ce mode montre donc peu d'images.
+    /// Points d'accès aléatoire seulement (NAV.MODE.01) : toute image où le décodeur peut
+    /// démarrer, soit IDR, CRA, BLA (dont une I MPEG-2 à `broken_link`), point de reprise H.264
+    /// (SEI « recovery point ») et, en MPEG-2, toute image I, GOP ouvert ou fermé.
     Rap,
     /// Images I seulement.
     Intra,
