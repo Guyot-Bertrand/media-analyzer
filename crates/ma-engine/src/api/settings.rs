@@ -30,18 +30,37 @@ pub enum Language {
 }
 
 impl Language {
-    /// Langue des rendus Fluent du moteur : `System` ⇒ `LANG` (préfixe `en` ⇒ `En`), à défaut
+    /// Langue des rendus Fluent du moteur : `System` ⇒ la langue des messages du système
+    /// (`LC_ALL`, puis `LC_MESSAGES`, puis `LANG`, comme POSIX ; préfixe `en` ⇒ `En`), à défaut
     /// `Fr`.
     pub(crate) fn locale(self) -> super::Locale {
         match self {
             Language::Fr => super::Locale::Fr,
             Language::En => super::Locale::En,
-            Language::System => system_locale(std::env::var("LANG").ok().as_deref()),
+            Language::System => {
+                let var = |name| std::env::var(name).ok();
+                system_locale(
+                    messages_locale(var("LC_ALL"), var("LC_MESSAGES"), var("LANG")).as_deref(),
+                )
+            }
         }
     }
 }
 
-/// Langue du système d'après `LANG` (`en_US.UTF-8` ⇒ `En`) ; `Fr` à défaut.
+/// Variable qui fixe la langue des messages (POSIX) : la première non vide de `LC_ALL`,
+/// `LC_MESSAGES`, `LANG`.
+fn messages_locale(
+    lc_all: Option<String>,
+    lc_messages: Option<String>,
+    lang: Option<String>,
+) -> Option<String> {
+    [lc_all, lc_messages, lang]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.is_empty())
+}
+
+/// Langue du système d'après sa valeur (`en_US.UTF-8` ⇒ `En`) ; `Fr` à défaut.
 fn system_locale(lang: Option<&str>) -> super::Locale {
     match lang {
         Some(l) if l.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("en")) => super::Locale::En,
@@ -284,6 +303,20 @@ mod tests {
         assert_eq!(system_locale(Some("C")), Locale::Fr);
         assert_eq!(system_locale(Some("e")), Locale::Fr);
         assert_eq!(system_locale(None), Locale::Fr);
+        let s = |v: &str| Some(v.to_owned());
+        let pick = |a, m, l| messages_locale(a, m, l);
+        assert_eq!(
+            pick(s("en_GB"), s("fr_FR"), s("fr_FR")),
+            s("en_GB"),
+            "LC_ALL d'abord"
+        );
+        assert_eq!(
+            pick(s(""), s("en_US"), s("fr_FR")),
+            s("en_US"),
+            "puis LC_MESSAGES"
+        );
+        assert_eq!(pick(None, s(""), s("en_US")), s("en_US"), "puis LANG");
+        assert_eq!(pick(None, None, None), None);
         assert_eq!(Language::En.locale(), Locale::En);
         assert_eq!(Language::Fr.locale(), Locale::Fr);
     }

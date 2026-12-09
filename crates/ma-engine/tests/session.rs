@@ -554,6 +554,26 @@ fn set_settings_returns_at_once_and_the_write_lands() {
 }
 
 #[test]
+fn a_path_that_is_not_utf8_is_refused_not_mangled() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let t = engine_with_ffmpeg();
+    let to = t
+        .files
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"ref-\xff.ts"));
+    std::fs::copy(corpus_file("ts_ref"), &to).expect("copie du fichier de corpus");
+    let s = t.open(&to, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Failed, WAIT), Some(s));
+    let info = t.session();
+    let refused = ApiError::Unsupported {
+        reason: UnsupportedReason::PathNotUtf8,
+    };
+    assert_eq!(info.error, Some(refused.clone()));
+    assert!(catalogued(&refused));
+    assert_eq!(info.file, None, "rien n'est ouvert");
+}
+
+#[test]
 fn forced_wrong_format_fails_and_is_not_remembered() {
     let t = engine_with_ffmpeg();
     let c = copy_as(t.files.path(), &corpus_file("es_h264"), "c.qqq");

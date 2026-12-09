@@ -53,6 +53,8 @@ pub enum UnsupportedReason {
     Codec,
     /// Arbres syntaxiques ou contrôle de syntaxe demandés sur un format qui n'en a pas.
     NoSyntax,
+    /// Ouverture : chemin qui n'est pas de l'UTF-8 (il ne passerait pas le contrat sans perte).
+    PathNotUtf8,
 }
 
 /// Raison d'un `ApiError::NotDecodable`.
@@ -233,6 +235,7 @@ impl ApiError {
                 }
                 UnsupportedReason::Codec => messages::API_UNSUPPORTED_CODEC,
                 UnsupportedReason::NoSyntax => messages::API_UNSUPPORTED_NO_SYNTAX,
+                UnsupportedReason::PathNotUtf8 => messages::API_UNSUPPORTED_PATH_NOT_UTF8,
             }),
             Self::Decode { message } | Self::Workspace { message } | Self::Internal { message } => {
                 message.clone()

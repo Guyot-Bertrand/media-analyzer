@@ -214,6 +214,7 @@ api-unsupported-no-transport = Analyse impossible : ce fichier n'est pas un flux
 api-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n'est la vidéo de référence d'aucun programme.
 api-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 api-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
+api-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n'est pas du texte UTF-8.
 api-internal = Erreur interne du moteur.
 api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
 api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
