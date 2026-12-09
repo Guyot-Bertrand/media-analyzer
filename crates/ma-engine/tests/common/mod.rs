@@ -33,12 +33,14 @@ pub const WAIT: Duration = Duration::from_secs(30);
 
 /// Indexation simulée d'un média factice : `step_frames` images publiées toutes les `step_ms` ;
 /// avec `fail_at`, elle s'arrête en erreur (`OpenError::Io(Modified)`) une fois ce nombre
-/// d'images publiées.
+/// d'images publiées ; avec `hold_at`, elle s'arrête une fois ce nombre d'images publiées et
+/// attend son annulation (`cancel_index`, `close`) sans jamais finir.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeIndexing {
     pub step_frames: u32,
     pub step_ms: u64,
     pub fail_at: Option<u32>,
+    pub hold_at: Option<u32>,
 }
 
 impl Default for FakeIndexing {
@@ -48,6 +50,7 @@ impl Default for FakeIndexing {
             step_frames: u32::MAX,
             step_ms: 1,
             fail_at: None,
+            hold_at: None,
         }
     }
 }
@@ -57,12 +60,14 @@ impl Default for FakeIndexing {
 pub fn fake_file_with(dir: &Path, name: &str, src: &FakeSource, idx: FakeIndexing) -> PathBuf {
     let path = dir.join(name);
     let fail = idx.fail_at.map(|n| format!("fail_at={n}\n"));
+    let hold = idx.hold_at.map(|n| format!("hold_at={n}\n"));
     let body = format!(
-        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n{}",
+        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n{}{}",
         src.len(),
         idx.step_frames,
         idx.step_ms,
-        fail.unwrap_or_default()
+        fail.unwrap_or_default(),
+        hold.unwrap_or_default()
     );
     std::fs::write(&path, body).expect("écriture du fichier factice");
     path
@@ -114,6 +119,7 @@ impl FormatReader for FakeReader {
                 .unwrap_or(u32::MAX),
             step_ms: field(&text, "step_ms").unwrap_or(1),
             fail_at: field(&text, "fail_at").and_then(|v| u32::try_from(v).ok()),
+            hold_at: field(&text, "hold_at").and_then(|v| u32::try_from(v).ok()),
         };
         Ok(Box::new(FakeMedia::start(
             Arc::clone(&self.source),
@@ -180,7 +186,15 @@ impl FakeMedia {
                         break FakeEnd::Stopped;
                     }
                     let now = st.published.load(Ordering::SeqCst);
-                    let next = now.saturating_add(idx.step_frames).min(limit);
+                    if idx.hold_at.is_some_and(|h| now >= h) {
+                        // Retenue : rien de plus avant l'annulation.
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    let next = now
+                        .saturating_add(idx.step_frames)
+                        .min(limit)
+                        .min(idx.hold_at.unwrap_or(u32::MAX));
                     st.published.store(next, Ordering::SeqCst);
                     st.notify();
                     if next == total {

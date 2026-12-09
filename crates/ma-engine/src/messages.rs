@@ -149,6 +149,11 @@ pub(crate) const LIFECYCLE_REMOVE_FAILED: MsgDef = MsgDef {
     id: "lifecycle-remove-failed",
     params: &["count"],
 };
+/// Reconstruction de l'index de recherche du rapport en échec, après l'annulation de sa tâche.
+pub(crate) const SEARCH_REBUILD_FAILED: MsgDef = MsgDef {
+    id: "lifecycle-search-rebuild-failed",
+    params: &[],
+};
 
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
@@ -180,6 +185,7 @@ pub const MESSAGES: &[MsgDef] = &[
     LIFECYCLE_CLEANUP_FAILED,
     LIFECYCLE_CLEANUP_REMOVED,
     LIFECYCLE_REMOVE_FAILED,
+    SEARCH_REBUILD_FAILED,
 ];
 
 #[cfg(test)]

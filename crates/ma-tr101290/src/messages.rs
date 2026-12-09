@@ -173,6 +173,41 @@ pub const MESSAGES: &[MsgDef] = &[
     PTS_ABSENT,
 ];
 
+/// Indicateur de chaque message d'occurrence (les messages d'information n'en ont pas).
+const INDICATORS: &[(MsgDef, Indicator)] = &[
+    (SYNC_LOSS, Indicator::SyncLoss),
+    (SYNC_BYTE, Indicator::SyncByte),
+    (SYNC_OFFGRID, Indicator::SyncByte),
+    (CC_ERROR, Indicator::Continuity),
+    (CC_DUPLICATE, Indicator::Continuity),
+    (TRANSPORT_ERROR, Indicator::TransportError),
+    (PAT_INTERVAL, Indicator::Pat),
+    (PAT_TABLE_ID, Indicator::Pat),
+    (PAT_SCRAMBLED, Indicator::Pat),
+    (PMT_INTERVAL, Indicator::Pmt),
+    (PMT_SCRAMBLED, Indicator::Pmt),
+    (PID_MISSING, Indicator::PidMissing),
+    (CRC, Indicator::Crc),
+    (CAT_MISSING, Indicator::Cat),
+    (CAT_TABLE_ID, Indicator::Cat),
+    (PCR_REPETITION, Indicator::PcrRepetition),
+    (PCR_ABSENT, Indicator::PcrRepetition),
+    (PCR_DISCONTINUITY, Indicator::PcrDiscontinuity),
+    (PCR_ACCURACY, Indicator::PcrAccuracy),
+    (PTS_REPETITION, Indicator::Pts),
+    (PTS_ABSENT, Indicator::Pts),
+];
+
+/// Indicateur dont le message `id` signale une occurrence ; `None` pour un message
+/// d'information ou d'une autre famille.
+#[must_use]
+pub fn indicator_of(id: &str) -> Option<Indicator> {
+    INDICATORS
+        .iter()
+        .find(|(def, _)| def.id == id)
+        .map(|(_, i)| *i)
+}
+
 /// Sous-famille d'un indicateur : sa priorité.
 fn sub_family(priority: u8) -> &'static str {
     if priority == 1 { "p1" } else { "p2" }
@@ -180,6 +215,7 @@ fn sub_family(priority: u8) -> &'static str {
 
 /// Message d'une occurrence de `indicator`.
 pub(crate) fn occurrence(def: &MsgDef, indicator: Indicator) -> Message {
+    debug_assert_eq!(indicator_of(def.id), Some(indicator), "{}", def.id);
     Message::new(
         def,
         indicator.severity(),
@@ -198,6 +234,27 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn every_occurrence_message_has_one_indicator() {
+        let infos = [
+            SYNC_REGAINED,
+            PMT_BUDGET,
+            PCR_ACCURACY_VBR,
+            NO_TIMEBASE,
+            FORMAT_UNSUPPORTED,
+        ];
+        for def in MESSAGES {
+            assert_eq!(
+                indicator_of(def.id).is_none(),
+                infos.contains(def),
+                "{}",
+                def.id
+            );
+        }
+        assert_eq!(indicator_of("tr-cc-error"), Some(Indicator::Continuity));
+        assert_eq!(indicator_of("ts-cc-gap"), None);
+    }
 
     #[test]
     fn catalog_is_complete() {

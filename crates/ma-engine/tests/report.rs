@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use common::{TestEngine, WAIT, engine_with_ffmpeg, wait_index, wait_job, wait_state};
 use ma_engine::Engine;
 use ma_engine::api::{
-    AnalysisKind, ApiError, FamilyName, FrameRef, JobKind, JobResult, JobState, Language, MAX_PAGE,
-    NotReadyReason, PidFilter, Reply, ReportCountsView, ReportFilter, ReportFrom, ReportGroup,
-    ReportPage, ReportRow, SessionId, SessionState,
+    AnalysisKind, ApiError, Event, FamilyName, FrameRef, JobKind, JobResult, JobState, Language,
+    MAX_PAGE, NotReadyReason, PidFilter, Reply, ReportCountsView, ReportFilter, ReportFrom,
+    ReportGroup, ReportPage, ReportRow, SessionId, SessionState, Severity,
 };
 use ma_store::ReadLane;
 use ma_testkit::{corpus_file, manifest};
@@ -155,11 +155,26 @@ fn check_six_columns(name: &str) -> usize {
     let store = std::sync::Arc::clone(t.test_media(s).expect("média").store());
     let catalog = catalog_ids();
     let p = page(&t, s, &ReportFilter::default(), ReportFrom::Start, MAX_PAGE);
-    assert_eq!(p.total, u64::try_from(p.rows.len()).unwrap(), "{name}");
+    let rows = all_rows(&t, s, &ReportFilter::default());
+    assert_eq!(p.total, u64::try_from(rows.len()).unwrap(), "{name}");
     assert_eq!(p.first_row, Some(0));
     assert!(p.runs.contains(&0) && p.runs.len() == 4, "{:?}", p.runs);
-    for row in &p.rows {
+    for row in &rows {
         assert!(!row.sub_family.is_empty(), "{row:?}");
+        // Indicateur : celui d'une occurrence TR 101 290, jamais pour une autre famille ; la
+        // sous-famille TR est la priorité, première décimale du code.
+        let tr = row.family == FamilyName::Tr101290;
+        assert_eq!(
+            row.indicator.is_some(),
+            tr && row.severity != Severity::Info,
+            "{row:?}"
+        );
+        if let Some(code) = &row.indicator {
+            assert_eq!(row.sub_family, format!("p{}", &code[..1]), "{row:?}");
+        }
+        if row.description.id.starts_with("tr-cc-") {
+            assert_eq!(row.indicator.as_deref(), Some("1.4"), "{row:?}");
+        }
         assert!(catalog.contains(&row.description.id), "{row:?}");
         let stored = store.message(row.seq).expect("lecture").expect("message");
         assert_eq!(row.position, stored.offset);
@@ -177,7 +192,7 @@ fn check_six_columns(name: &str) -> usize {
             );
         }
     }
-    p.rows.len()
+    rows.len()
 }
 
 #[test]
@@ -188,6 +203,9 @@ fn every_message_of_the_reference_ts_has_its_six_columns() {
     // `ts_ref` peut n'en avoir aucun : la vérification porte aussi sur un fichier qui en a.
     let n = check_six_columns("tr_cc");
     assert!(n > 0, "tr_cc sans message");
+    // `tr_sync` a des messages sans PID (perte de synchronisation).
+    let n = check_six_columns("tr_sync");
+    assert!(n > 0, "tr_sync sans message");
 }
 
 #[test]
@@ -383,6 +401,161 @@ fn search_follows_the_language() {
         .filter(|j| j.kind == JobKind::SearchRebuild)
         .count();
     assert_eq!(rebuilds, 1);
+}
+
+/// Tâches `SearchRebuild` de `s` : (toutes, non finies).
+fn rebuilds(t: &Engine, s: SessionId) -> (usize, usize) {
+    let jobs = t.jobs(s).expect("tâches").value;
+    let all: Vec<_> = jobs
+        .iter()
+        .filter(|j| j.kind == JobKind::SearchRebuild)
+        .collect();
+    let live = all
+        .iter()
+        .filter(|j| matches!(j.state, JobState::Pending | JobState::Running))
+        .count();
+    (all.len(), live)
+}
+
+/// Fils `ma-search` du processus (un processus par test sous nextest).
+fn search_threads() -> usize {
+    std::fs::read_dir("/proc/self/task").map_or(0, |d| {
+        d.filter_map(Result::ok)
+            .filter(|e| {
+                std::fs::read_to_string(e.path().join("comm"))
+                    .is_ok_and(|c| c.trim() == "ma-search")
+            })
+            .count()
+    })
+}
+
+/// Attend qu'aucune reconstruction ne reste en vie ; rend le plus grand nombre de fils
+/// `ma-search` et de tâches en vie vus ensemble.
+fn settle_rebuilds(t: &Engine, s: SessionId) -> (usize, usize) {
+    let deadline = Instant::now() + WAIT;
+    let (mut threads, mut live) = (0, 0);
+    loop {
+        threads = threads.max(search_threads());
+        let now = rebuilds(t, s).1;
+        live = live.max(now);
+        if now == 0 && search_threads() == 0 {
+            return (threads, live);
+        }
+        assert!(Instant::now() < deadline, "reconstructions non finies");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn rapid_language_changes_end_in_the_last_language() {
+    let t = engine_with_ffmpeg();
+    set_language(&t, Language::Fr);
+    let s = open_indexed(&t, "tr_cc");
+    let fr = search(&t, s, "continuité");
+    assert!(!fr.is_empty(), "rien trouvé en français");
+    for _ in 0..10 {
+        set_language(&t, Language::En);
+        set_language(&t, Language::Fr);
+    }
+    set_language(&t, Language::En);
+    let (threads, live) = settle_rebuilds(&t, s);
+    assert!(threads <= 1, "{threads} fils ma-search ensemble");
+    assert!(live <= 1, "{live} reconstructions en vie ensemble");
+    let en = search(&t, s, "continuity");
+    assert_eq!(
+        en.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        fr.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        "dernière langue demandée : anglais"
+    );
+    assert!(
+        search(&t, s, "continuité").is_empty(),
+        "index encore en français"
+    );
+}
+
+#[test]
+fn cancelled_pending_rebuild_is_retried_by_the_next_change() {
+    let t = engine_with_ffmpeg();
+    set_language(&t, Language::Fr);
+    let s = open_indexed(&t, "tr_cc");
+    // Les deux fils `ma-bg` occupés : la reconstruction reste en attente.
+    let (release_a, until_a) = std::sync::mpsc::channel::<()>();
+    let (release_b, until_b) = std::sync::mpsc::channel::<()>();
+    t.test_occupy_background(until_a);
+    t.test_occupy_background(until_b);
+    set_language(&t, Language::En);
+    let job = t
+        .jobs(s)
+        .expect("tâches")
+        .value
+        .into_iter()
+        .find(|j| j.kind == JobKind::SearchRebuild)
+        .expect("reconstruction lancée");
+    assert_eq!(job.state, JobState::Pending);
+    t.cancel_job(s, job.id).expect("annulation");
+    assert_eq!(wait_job(&t.rx, job.id, WAIT).state, JobState::Cancelled);
+    drop((release_a, release_b));
+    assert_eq!(settle_rebuilds(&t, s).1, 0);
+    assert!(
+        search(&t, s, "continuity").is_empty(),
+        "jamais reconstruite"
+    );
+    // La même langue, redemandée, relance.
+    set_language(&t, Language::En);
+    assert_eq!(rebuilds(&t, s).0, 2, "reconstruction relancée");
+    settle_rebuilds(&t, s);
+    assert!(
+        !search(&t, s, "continuity").is_empty(),
+        "index pas en anglais"
+    );
+    assert!(
+        search(&t, s, "continuité").is_empty(),
+        "index encore en français"
+    );
+}
+
+#[test]
+fn report_counts_follow_the_indexing() {
+    let t = engine_with_ffmpeg();
+    let s = t.open(&corpus_file("tr_cc"), None);
+    let deadline = Instant::now() + WAIT;
+    let mut seen = Vec::new();
+    let mut complete = false;
+    // Jusqu'à la fin de l'indexation, puis le temps que l'intervalle de fusion rende la
+    // dernière valeur.
+    loop {
+        let left = if complete {
+            Duration::from_millis(500)
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        match t.rx.recv_timeout(left) {
+            Some(Event::ReportCounts {
+                session,
+                errors,
+                warnings,
+                infos,
+                muted,
+            }) if session == s => seen.push(ReportCountsView {
+                errors,
+                warnings,
+                infos,
+                muted,
+            }),
+            Some(Event::IndexProgress {
+                session,
+                complete: true,
+                ..
+            }) if session == s => complete = true,
+            Some(_) => {}
+            None if complete => break,
+            None => panic!("indexation non finie"),
+        }
+    }
+    // Aucune analyse lancée : les compteurs sont ceux des messages de l'indexation.
+    let now = counts(&t, s, &ReportFilter::default());
+    assert!(now.warnings > 0, "{now:?}");
+    assert_eq!(seen.last(), Some(&now), "{seen:?}");
 }
 
 #[test]

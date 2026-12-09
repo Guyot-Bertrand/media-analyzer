@@ -17,7 +17,7 @@ pub enum Family {
     Transport,
     Video,
     Decode,
-    /// Contrôles ETSI TR 101 290 (sous-famille : code de l'indicateur).
+    /// Contrôles ETSI TR 101 290 (sous-famille : priorité de l'indicateur, « p1 » ou « p2 »).
     Tr101290,
     /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
     Syntax,

@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ma_core::{AuSource, Indicator};
 use ma_decode::{DecoderFactory, NavStats, Readiness};
@@ -68,11 +68,12 @@ use crate::messages;
 use crate::query::QUERY_BUDGET;
 use crate::report;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
+use crate::search;
 use crate::session::{self, Session};
 use crate::settings::{SettingsStore, config_dir_from};
 use crate::structure;
 use crate::syntax;
-use crate::transport;
+use crate::transport::{self, TRACK_SLICE};
 
 /// Extensions ouvertes sans demander le format (détection par le contenu).
 pub const KNOWN_EXTENSIONS: &[&str] = &[
@@ -296,7 +297,7 @@ impl Core {
                 // Langue notée avant la création de la base : un changement de langue pendant
                 // l'ouverture est rattrapé une fois le fichier ouvert (`sync_search`).
                 let locale = self.settings.get().ui.language.locale();
-                session.lock().locale = Some(locale);
+                session.lock().search.created(locale);
                 let opener = Opener::new(
                     registry,
                     Arc::clone(&self.workspace),
@@ -415,7 +416,7 @@ impl Core {
 
     /// Langue des réglages peut-être changée : l'index de recherche de la session ouverte est
     /// reconstruit s'il n'est pas (ou ne va pas être) dans cette langue.
-    pub(crate) fn language_changed(&self, session: &Session) {
+    pub(crate) fn language_changed(self: &Arc<Self>, session: &Arc<Session>) {
         let Some(media) = session.media() else {
             return;
         };
@@ -423,26 +424,41 @@ impl Core {
         self.sync_search(session, &mut d, &media);
     }
 
-    /// Lance la tâche de fond `SearchRebuild` si la langue de l'index de `session` (`d.locale`)
-    /// n'est pas celle des réglages ; une reconstruction encore en cours est remplacée.
-    fn sync_search(&self, session: &Session, d: &mut session::Data, media: &Arc<dyn MediaFile>) {
+    /// Demande l'index de recherche de `session` dans la langue des réglages ; soumet la tâche
+    /// de fond `SearchRebuild` s'il en faut une (`search.rs`).
+    fn sync_search(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        d: &mut session::Data,
+        media: &Arc<dyn MediaFile>,
+    ) {
         let locale = self.settings.get().ui.language.locale();
-        if d.state == SessionState::Closed || d.locale == Some(locale) {
+        if d.state == SessionState::Closed {
             return;
         }
-        d.locale = Some(locale);
+        let Some(token) = d.search.request(locale) else {
+            return;
+        };
         let spec = JobSpec {
             session: session.id,
             kind: JobKind::SearchRebuild,
             priority: Priority::Background,
             file_pass: false,
-            replaces: Some("search_rebuild".to_owned()),
+            replaces: None,
             waits_for_index: false,
         };
-        self.sched.submit(
-            spec,
-            report::rebuild_search(Arc::clone(media.store()), locale),
+        let work = search::worker(
+            Arc::downgrade(self),
+            Arc::clone(session),
+            Arc::clone(media.store()),
+            token,
         );
+        self.sched.submit(spec, work);
+    }
+
+    /// Message du journal.
+    pub(crate) fn log(&self, m: crate::api::LifecycleMessage) {
+        self.journal.push(m);
     }
 
     /// Mémorise `ext → format` ; les messages de l'écriture vont au journal.
@@ -534,12 +550,29 @@ fn index_work(
     session: Arc<Session>,
     media: Arc<dyn MediaFile>,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
+    // Tâche annulée en attente (jamais exécutée) : sa fermeture est lâchée hors du verrou de
+    // l'ordonnanceur, et la garde arrête l'indexation à sa place.
+    let mut guard = IndexGuard {
+        core,
+        session,
+        media,
+        ran: false,
+    };
     move |ctx| {
+        guard.ran = true;
+        let IndexGuard {
+            core,
+            session,
+            media,
+            ..
+        } = &guard;
         let Some(hub) = core.upgrade().map(|c| Arc::clone(&c.hub)) else {
             return Err(ApiError::Cancelled);
         };
+        let store = Arc::clone(media.store());
         let mut last = None;
         let mut last_generation = None;
+        let mut last_counts: Option<Instant> = None;
         loop {
             // Fin lue avant l'avancement : un fil fini a déjà publié son état final.
             let end = media.index_end();
@@ -551,8 +584,15 @@ fn index_work(
             let progressed = last.as_ref() != Some(&(p, frames.clone()));
             if progressed || generation != last_generation {
                 let d = session.lock();
-                // Une session fermée ne rend plus son avancement ni sa structure.
+                // Une session fermée ne rend plus son avancement ni sa structure. La structure
+                // précède l'avancement : la fin (`complete`) suit la dernière structure.
                 if d.state != SessionState::Closed {
+                    if let Some(g) = generation.filter(|_| generation != last_generation) {
+                        hub.emit(Event::StructureChanged {
+                            session: session.id,
+                            generation: g,
+                        });
+                    }
                     if progressed {
                         hub.emit(Event::IndexProgress {
                             session: session.id,
@@ -562,33 +602,33 @@ fn index_work(
                             frames: frames.clone(),
                         });
                     }
-                    if let Some(g) = generation.filter(|_| generation != last_generation) {
-                        hub.emit(Event::StructureChanged {
-                            session: session.id,
-                            generation: g,
-                        });
-                    }
                 }
                 drop(d);
                 last = Some((p, frames));
                 last_generation = generation;
             }
+            // Compteurs du rapport (messages de l'indexation) : par tranches, et à la fin.
+            if p.complete || last_counts.is_none_or(|t| t.elapsed() >= TRACK_SLICE) {
+                transport::emit_report_counts(session, &store, &hub);
+                last_counts = Some(Instant::now());
+            }
             if p.complete {
                 if let Some(core) = core.upgrade() {
-                    core.index_complete(&session);
+                    core.index_complete(session);
                 }
                 return Ok(JobResult::Unit);
             }
             if ctx.cancel.is_cancelled() {
                 media.cancel_index();
                 if let Some(core) = core.upgrade() {
-                    core.index_stopped(&session, true);
+                    core.index_stopped(session, true);
                 }
                 return Err(ApiError::Cancelled);
             }
             if let Some(end) = end {
+                transport::emit_report_counts(session, &store, &hub);
                 if let Some(core) = core.upgrade() {
-                    core.index_stopped(&session, false);
+                    core.index_stopped(session, false);
                 }
                 return Err(index_failure(end.err()));
             }
@@ -597,6 +637,35 @@ fn index_work(
                 Some(JobStep::Reading),
             );
             thread::sleep(INDEX_POLL);
+        }
+    }
+}
+
+/// Garde de la tâche d'indexation : lâchée sans avoir tourné (tâche annulée en attente, ou
+/// trouvée annulée par son fil), elle fait ce que la tâche aurait fait de son annulation :
+/// indexation arrêtée et analyses retenues annulées ; un index déjà complet est pris comme tel.
+/// Lâchée hors du verrou de l'ordonnanceur (et de celui de la session) : elle prend celui de la
+/// session.
+struct IndexGuard {
+    core: Weak<Core>,
+    session: Arc<Session>,
+    media: Arc<dyn MediaFile>,
+    ran: bool,
+}
+
+impl Drop for IndexGuard {
+    fn drop(&mut self) {
+        if self.ran {
+            return;
+        }
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        if self.media.progress().complete {
+            core.index_complete(&self.session);
+        } else {
+            self.media.cancel_index();
+            core.index_stopped(&self.session, true);
         }
     }
 }
@@ -1583,7 +1652,10 @@ impl Engine {
     /// Compteurs du rapport sous `filter` (analyses courantes) : messages enregistrés par gravité
     /// et occurrences en sourdine. Avec le filtre vide, accesseur de l'état fusionné par
     /// `Event::ReportCounts` (à relire après un `Event::Resync`) : la valeur en base, jamais plus
-    /// ancienne que le dernier événement. Différable (créneau `"report_counts"`).
+    /// ancienne que le dernier événement. Lue entre deux tranches, elle peut être brièvement plus
+    /// récente qu'un événement qui arrive après elle (relevé avant la lecture, émis après) ; la
+    /// tranche suivante, ou la fin de la tâche, rétablit l'accord. Différable (créneau
+    /// `"report_counts"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
@@ -1624,7 +1696,8 @@ impl Engine {
     }
 
     /// Groupes `(id, pid)` du rapport sous `filter` (analyses courantes), par première
-    /// occurrence (RPT.GROUP.01). Différable (créneau `"report_groups"`).
+    /// occurrence (RPT.GROUP.01), les [`crate::api::MAX_GROUPS`] premiers. Différable (créneau
+    /// `"report_groups"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
@@ -2024,6 +2097,28 @@ impl Engine {
     #[must_use]
     pub fn test_media(&self, session: SessionId) -> Option<Arc<dyn MediaFile>> {
         self.open_session(session).ok()?.media()
+    }
+
+    /// Crochet de test : tâche de fond (`Query`, session 0) qui occupe un fil `ma-bg` jusqu'à ce
+    /// que `release` rende ou soit lâché ; rend une fois la tâche commencée (au plus 30 s).
+    #[doc(hidden)]
+    pub fn test_occupy_background(&self, release: mpsc::Receiver<()>) -> JobId {
+        let (started, begun) = mpsc::channel();
+        let spec = JobSpec {
+            session: SessionId(0),
+            kind: JobKind::Query,
+            priority: Priority::Background,
+            file_pass: false,
+            replaces: None,
+            waits_for_index: false,
+        };
+        let job = self.core.sched.submit(spec, move |_ctx| {
+            let _ = started.send(());
+            let _ = release.recv();
+            Ok(JobResult::Unit)
+        });
+        let _ = begun.recv_timeout(Duration::from_secs(30));
+        job
     }
 
     /// Crochet de test : requête du chemin normal (`Scheduler::query`, créneau `"test"`) qui dort

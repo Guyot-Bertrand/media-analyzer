@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    MessageFilter, NodeCounts, PageFrom, PidSel, RunKind, RunScope, Store, StoreError,
+    MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind, RunScope, Store, StoreError,
     StoreOptions, StoredMessage, TextRenderer, Workspace,
 };
 use ma_ts::testutil::packet;
@@ -477,6 +477,16 @@ fn messages_at_matches_the_filtered_order() {
         [7_500, 7_501]
     );
     assert!(s.messages_at(&none, 15_003, 2).unwrap().is_empty());
+    // Page et compteurs d'une même lecture.
+    let (rows, counts) = s.page_with_counts(&f, PageAt::Row(10), 3).unwrap();
+    assert_eq!(seqs(&rows), seqs(&warnings[10..13]));
+    assert_eq!(counts, s.message_counts(&f).unwrap());
+    assert_eq!(counts.warnings, 5_001);
+    let (rows, counts) = s
+        .page_with_counts(&none, PageAt::Cursor(PageFrom::End), 2)
+        .unwrap();
+    assert_eq!(seqs(&rows), [15_001, 15_002]);
+    assert_eq!(counts.errors + counts.warnings + counts.infos, 15_003);
 }
 
 #[test]

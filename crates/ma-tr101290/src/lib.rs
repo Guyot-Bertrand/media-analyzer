@@ -41,7 +41,7 @@ pub mod testmux;
 pub use analyzer::{TrAnalyzer, TrOutput};
 pub use bitrate::{BitrateMeter, BitrateObserver};
 pub use config::{MAX_MEAN_RATE_WINDOW, TeiPolicy, TrConfig, TrConfigError};
-pub use messages::MESSAGES;
+pub use messages::{MESSAGES, indicator_of};
 pub use observer::{MAX_PENDING_OCCURRENCES, TrObserver, TrObserverStats};
 pub use pcr::{
     ACCURACY_HALF_WINDOW, ACCURACY_MIN_INTERVALS, MEAN_RATE_DECIMATION_TICKS, VBR_TOLERANCE_PPM,
