@@ -15,7 +15,9 @@
 //!   clé est globale, sans session, pour la même raison : une relance attend l'arrêt de
 //!   l'ancienne passe, même ouverte par une autre session. Une tâche qui attend l'index
 //!   (`JobSpec::waits_for_index`) reste `Pending` (`JobStep::WaitingForIndex`) jusqu'à
-//!   [`Scheduler::release_held`] ; d'ici là, elle ne retient pas le créneau des passes.
+//!   [`Scheduler::release_held`] ; d'ici là, elle ne retient pas le créneau des passes. Une
+//!   tâche qui en suit une autre ([`Scheduler::submit_after`]) n'est ni listée ni admise avant la
+//!   fin de celle-ci, et devient listée sous le même verrou que cette fin.
 //! - **Annulation** : une tâche en attente finit `Cancelled` sans être exécutée ; une tâche en
 //!   cours voit son jeton levé et finit quand son travail rend. `cancel` ne fait qu'en prendre
 //!   note : il rend la main tout de suite. Une tâche dont le jeton est levé finit `Cancelled`
@@ -189,6 +191,9 @@ struct Job {
     read: bool,
     /// Session fermée : retirée dès sa fin, invisible d'ici là.
     forget: bool,
+    /// Tâche qui doit finir avant que celle-ci soit listée et admise
+    /// ([`Scheduler::submit_after`]).
+    after: Option<JobId>,
     last_emit: Instant,
 }
 
@@ -241,7 +246,7 @@ impl State {
     }
 
     fn admissible(&self, job: &Job) -> bool {
-        if job.held || (job.file_pass && !self.slot_free(job)) {
+        if job.held || job.after.is_some() || (job.file_pass && !self.slot_free(job)) {
             return false;
         }
         // Les tâches plus anciennes de même clé ont été annulées : on attend que leur travail
@@ -373,13 +378,29 @@ impl Inner {
             }
         }
         job.finish = Some(seq);
+        // Annulée avant la fin de celle qu'elle suit : jamais listée, retirée comme une requête.
+        let unlisted = job.after.is_some();
         // La fin d'une tâche d'une session fermée est encore émise (exactement une fin par tâche
         // rendue visible).
         if job.visible {
             self.emit(job);
         }
-        if job.forget {
+        if job.forget || unlisted {
             st.remove(id, trash);
+        }
+        // Les tâches qui la suivent sont listées sous le même verrou que sa fin : `jobs()` ne
+        // les voit jamais en vie ensemble.
+        let next: Vec<JobId> = st
+            .active
+            .iter()
+            .filter(|n| st.jobs[*n].after == Some(id))
+            .copied()
+            .collect();
+        for n in next {
+            let job = st.jobs.get_mut(&n).expect("tâche active connue");
+            job.after = None;
+            job.visible = true;
+            self.report(job);
         }
         let excess = st.finished.len().saturating_sub(MAX_FINISHED_JOBS);
         if excess > 0 {
@@ -437,10 +458,12 @@ impl Inner {
         self: &Arc<Self>,
         spec: JobSpec,
         slot: Option<&'static str>,
+        after: Option<JobId>,
         work: Work,
         trash: &mut Trash,
     ) -> JobId {
         let mut st = self.lock();
+        let after = after.filter(|a| st.active.contains(a));
         st.next_id += 1;
         let id = JobId(st.next_id);
         if let Some(key) = &spec.replaces {
@@ -471,13 +494,14 @@ impl Inner {
             replaces: spec.replaces,
             held: spec.waits_for_index,
             slot,
-            visible: slot.is_none(),
+            visible: slot.is_none() && after.is_none(),
             work: Some(work),
             result: None,
             taken: false,
             finish: None,
             read: false,
             forget: false,
+            after,
             last_emit: Instant::now(),
         };
         st.active.insert(id);
@@ -703,7 +727,22 @@ impl Scheduler {
         run: impl FnOnce(&JobCtx) -> Result<T, ApiError> + Send + 'static,
     ) -> JobId {
         let mut trash = Trash::new();
-        self.inner.enqueue(spec, None, erase(run), &mut trash)
+        self.inner.enqueue(spec, None, None, erase(run), &mut trash)
+    }
+
+    /// Soumet une tâche qui suit `after` : tant que `after` n'a pas fini, elle n'est ni listée
+    /// (ni `jobs()`, ni événement), ni admise ; elle l'est sous le même verrou que la fin de
+    /// `after`. Annulée d'ici là, elle est retirée sans avoir été listée. `after` inconnue ou
+    /// finie : comme [`Scheduler::submit`].
+    pub fn submit_after<T: Send + 'static>(
+        &self,
+        spec: JobSpec,
+        after: Option<JobId>,
+        run: impl FnOnce(&JobCtx) -> Result<T, ApiError> + Send + 'static,
+    ) -> JobId {
+        let mut trash = Trash::new();
+        self.inner
+            .enqueue(spec, None, after, erase(run), &mut trash)
     }
 
     /// Requête `slot` : annule les requêtes différées encore en cours du même `(session, slot)`,
@@ -739,7 +778,8 @@ impl Scheduler {
             replaces: None,
             waits_for_index: false,
         };
-        self.inner.enqueue(spec, Some(slot), erase(run), &mut trash)
+        self.inner
+            .enqueue(spec, Some(slot), None, erase(run), &mut trash)
     }
 
     /// Attend la fin de la requête `job` de `session` jusqu'à `deadline` ; au-delà, la rend
@@ -1485,6 +1525,91 @@ mod tests {
         assert_eq!(got[&c].state, JobState::Cancelled);
         assert!(!ran.load(Ordering::Acquire));
         assert_eq!(sched.job_state(c), Some(JobState::Cancelled));
+    }
+
+    /// Tâche qui en suit une autre : ni listée ni lancée tant que la première n'a pas fini ;
+    /// listée sous le verrou de cette fin, si bien que `jobs()` ne les voit jamais en vie
+    /// ensemble. Annulée avant, elle n'est jamais listée.
+    #[test]
+    fn chained_job_is_listed_when_the_one_it_follows_finishes() {
+        let (sched, rx) = setup();
+        let release = Arc::new(AtomicBool::new(false));
+        let first = {
+            let release = Arc::clone(&release);
+            sched.submit(bg(), move |ctx| hold(ctx, &release))
+        };
+        assert!(wait_until(Duration::from_secs(2), || state(&sched, first)
+            == Some(JobState::Running)));
+        let ran = Arc::new(AtomicBool::new(false));
+        let next = {
+            let ran = Arc::clone(&ran);
+            sched.submit_after(bg(), Some(first), move |_| {
+                ran.store(true, Ordering::Release);
+                Ok(())
+            })
+        };
+        sleep(Duration::from_millis(30));
+        assert_eq!(
+            info(&sched, S, next),
+            None,
+            "listée avant la fin de la première"
+        );
+        assert!(
+            !ran.load(Ordering::Acquire),
+            "lancée avant la fin de la première"
+        );
+        // Relevé continu pendant la fin de `first` : jamais deux tâches en vie.
+        let watch = std::thread::scope(|scope| {
+            let w = scope.spawn(|| {
+                let mut live_max = 0;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    let jobs = sched.jobs(S);
+                    let live = jobs.iter().filter(|j| !is_final(j.state)).count();
+                    live_max = live_max.max(live);
+                    if jobs.iter().any(|j| j.job == next && is_final(j.state)) {
+                        break;
+                    }
+                }
+                live_max
+            });
+            release.store(true, Ordering::Release);
+            w.join().expect("relevé")
+        });
+        assert_eq!(watch, 1);
+        let got = finals(&rx, &[first, next], Duration::from_secs(2));
+        assert_eq!(
+            (got[&first].state, got[&next].state),
+            (JobState::Done, JobState::Done)
+        );
+        assert!(ran.load(Ordering::Acquire));
+        // Suit une tâche finie : comme `submit`.
+        let late = sched.submit_after(bg(), Some(first), |_| Ok(()));
+        assert_eq!(
+            finals(&rx, &[late], Duration::from_secs(2))[&late].state,
+            JobState::Done
+        );
+        // Annulée pendant qu'elle suit : jamais listée, jamais lancée.
+        release.store(false, Ordering::Release);
+        let blocker = {
+            let release = Arc::clone(&release);
+            sched.submit(bg(), move |ctx| hold(ctx, &release))
+        };
+        assert!(wait_until(Duration::from_secs(2), || state(
+            &sched, blocker
+        ) == Some(
+            JobState::Running
+        )));
+        let follower = sched.submit_after(bg(), Some(blocker), |_| -> Result<(), ApiError> {
+            panic!("lancée")
+        });
+        sched.cancel_session(S);
+        assert_eq!(
+            finals(&rx, &[blocker], Duration::from_secs(2))[&blocker].state,
+            JobState::Cancelled
+        );
+        assert_eq!(info(&sched, S, follower), None);
+        assert_eq!(sched.unfinished(), 0);
     }
 
     #[test]

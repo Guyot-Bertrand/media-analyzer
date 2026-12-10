@@ -6,14 +6,24 @@
 //!
 //! - `wanted` : langue demandée par le dernier `Core::sync_search` ; `applied` : langue de
 //!   l'index en base (création, puis dernière reconstruction réussie).
-//! - Au plus **une** tâche `SearchRebuild` par session (`worker`) et au plus **un** fil
-//!   `ma-search` (`rebuilding`). Une demande pendant qu'une tâche vit ne soumet rien : la tâche
-//!   reconstruit tant que `applied != wanted`, toujours vers la dernière langue demandée. Au plus
-//!   une reconstruction tourne, une autre attend ; la dernière langue gagne.
+//! - Au plus **une** tâche `SearchRebuild` en vie par session, vue par `jobs()` comme par le
+//!   moteur (`worker`), et au plus **un** fil `ma-search` (`thread`). Une demande pendant qu'une
+//!   tâche vit ne soumet rien : la tâche reconstruit tant que `applied != wanted`, toujours vers
+//!   la dernière langue demandée. Au plus une reconstruction tourne, une autre attend ; la
+//!   dernière langue gagne.
+//! - La tâche relâche `worker` dès qu'elle décide de finir (sous le verrou de la session, pour
+//!   qu'aucune demande ne se perde), avant que l'ordonnanceur la marque finie : la tâche suivante
+//!   est donc soumise **à la suite** de la précédente (`Scheduler::submit_after`), invisible
+//!   jusqu'à sa fin et listée sous le même verrou que celle-ci.
+//! - `thread` est levé avant le lancement du fil et baissé par le fil lui-même à sa toute fin
+//!   (après l'envoi de son issue et le réaccord d'un orphelin) : un nouveau fil n'est lancé
+//!   qu'une fois l'ancien sorti. La tâche joint son fil après en avoir reçu l'issue.
 //! - Une tâche annulée (en cours ou en attente, jamais exécutée) ou en échec remet `wanted` à
 //!   `applied` : la demande suivante relance. Son fil `ma-search` encore en cours finit seul (la
 //!   reconstruction ne s'arrête pas) : réussie, elle met `applied` à jour ; en échec, l'erreur va
 //!   au journal (personne n'attend plus son résultat), sauf la base supprimée par la fermeture.
+//!   Un fil fini pendant que sa tâche vivait encore, mais dont la tâche est sortie sans prendre
+//!   l'issue, est traité comme un orphelin : l'index est réaccordé aux réglages.
 
 use std::sync::{Arc, Weak, mpsc};
 use std::thread;
@@ -21,7 +31,7 @@ use std::time::Duration;
 
 use ma_store::{Store, StoreError};
 
-use crate::api::{ApiError, JobResult, Locale, SessionState};
+use crate::api::{ApiError, JobId, JobResult, Locale, SessionState};
 use crate::convert;
 use crate::engine::Core;
 use crate::fluent::Renderer;
@@ -43,8 +53,12 @@ pub(crate) struct Search {
     /// Jeton de la tâche `SearchRebuild` en vie.
     worker: Option<u64>,
     last_token: u64,
-    /// Un fil `ma-search` tourne.
+    /// Dernière tâche soumise : la suivante la suit (`Scheduler::submit_after`).
+    last_job: Option<JobId>,
+    /// Une reconstruction est en cours (de son lancement à son issue publiée).
     rebuilding: bool,
+    /// Un fil `ma-search` existe (de son lancement à sa toute fin).
+    thread: bool,
 }
 
 impl Search {
@@ -69,21 +83,37 @@ impl Search {
         self.worker
     }
 
-    /// Tâche `token` sortie autrement que finie (annulée, en échec, paniquée).
-    fn abandoned(&mut self, token: u64) {
-        if self.worker == Some(token) {
-            self.worker = None;
-            self.wanted = self.applied;
-        }
+    /// Tâche à suivre par la prochaine soumise.
+    pub fn last_job(&self) -> Option<JobId> {
+        self.last_job
     }
 
-    /// Prochaine étape de la tâche `token` ; `Started` marque le fil `ma-search` lancé.
+    /// Tâche `job` soumise pour le jeton rendu par [`Search::request`].
+    pub fn submitted(&mut self, job: JobId) {
+        self.last_job = Some(job);
+    }
+
+    /// Tâche `token` sortie autrement que finie (annulée, en échec, paniquée) ; `unreceived` :
+    /// elle avait lancé un fil dont elle n'a pas pris l'issue. Rend `true` si ce fil a déjà
+    /// publié son issue sans être orphelin : l'appelant réaccorde alors l'index aux réglages,
+    /// comme l'aurait fait l'orphelin.
+    fn abandoned(&mut self, token: u64, unreceived: bool) -> bool {
+        if self.worker != Some(token) {
+            return false;
+        }
+        self.worker = None;
+        self.wanted = self.applied;
+        unreceived && !self.rebuilding
+    }
+
+    /// Prochaine étape de la tâche en vie ; `Rebuild` marque le fil `ma-search` lancé.
     fn next(&mut self) -> Next {
-        if self.rebuilding {
+        if self.thread {
             return Next::Busy;
         }
         if let Some(locale) = self.wanted.filter(|w| self.applied != Some(*w)) {
             self.rebuilding = true;
+            self.thread = true;
             Next::Rebuild(locale)
         } else {
             // Sous le même verrou que la relève : une demande qui suit soumet une tâche.
@@ -105,6 +135,12 @@ impl Search {
         }
         orphan
     }
+
+    /// Toute fin d'un fil `ma-search` (paniqué compris : sa reconstruction n'est plus en cours).
+    fn ended(&mut self) {
+        self.rebuilding = false;
+        self.thread = false;
+    }
 }
 
 /// Décision de [`Search::next`].
@@ -121,8 +157,11 @@ enum Step {
     Done,
     /// Le fil `ma-search` d'une tâche annulée tourne encore.
     Busy,
-    /// Reconstruction lancée vers cette langue.
-    Started(mpsc::Receiver<Result<(), StoreError>>),
+    /// Reconstruction lancée vers cette langue : son issue, et son fil à joindre.
+    Started(
+        mpsc::Receiver<Result<(), StoreError>>,
+        thread::JoinHandle<()>,
+    ),
 }
 
 /// Garde de la tâche : à sa sortie autrement que finie (annulée en attente ou en cours, en
@@ -133,11 +172,29 @@ struct Worker {
     session: Arc<Session>,
     store: Arc<Store>,
     token: u64,
+    /// Fil lancé dont l'issue n'a pas été prise.
+    unreceived: bool,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.session.lock().search.abandoned(self.token);
+        let resync = self
+            .session
+            .lock()
+            .search
+            .abandoned(self.token, self.unreceived);
+        if resync && let Some(core) = self.core.upgrade() {
+            core.language_changed(&self.session);
+        }
+    }
+}
+
+/// Fin du fil `ma-search`, quelle qu'elle soit : baisse `thread` en dernier.
+struct ThreadEnd<'a>(&'a Session);
+
+impl Drop for ThreadEnd<'_> {
+    fn drop(&mut self) {
+        self.0.lock().search.ended();
     }
 }
 
@@ -163,11 +220,12 @@ impl Worker {
             .name("ma-search".into())
             .spawn(move || rebuild(&core, &session, &store, locale, &tx));
         // Fil non lancé : rien ne reconstruit, l'index garde sa langue.
-        if spawned.is_err() {
-            self.session.lock().search.rebuilding = false;
-            return Err(convert::internal());
+        if let Ok(handle) = spawned {
+            Ok(Step::Started(rx, handle))
+        } else {
+            self.session.lock().search.ended();
+            Err(convert::internal())
         }
-        Ok(Step::Started(rx))
     }
 }
 
@@ -183,6 +241,7 @@ fn rebuild(
     locale: Locale,
     tx: &mpsc::Sender<Result<(), StoreError>>,
 ) {
+    let _end = ThreadEnd(session);
     if let Some(hook) = core.upgrade().and_then(|c| c.search_rebuild.clone()) {
         hook();
     }
@@ -206,11 +265,12 @@ pub(crate) fn worker(
     store: Arc<Store>,
     token: u64,
 ) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
-    let worker = Worker {
+    let mut worker = Worker {
         core,
         session,
         store,
         token,
+        unreceived: false,
     };
     move |ctx| {
         loop {
@@ -220,19 +280,29 @@ pub(crate) fn worker(
             match worker.step()? {
                 Step::Done => return Ok(JobResult::Unit),
                 Step::Busy => thread::sleep(REBUILD_POLL),
-                Step::Started(rx) => loop {
-                    match rx.recv_timeout(REBUILD_POLL) {
-                        Ok(Ok(())) => break,
-                        Ok(Err(e)) => return Err(convert::store_error(&e)),
-                        Err(mpsc::RecvTimeoutError::Timeout) if ctx.cancel.is_cancelled() => {
-                            return Err(ApiError::Cancelled);
+                Step::Started(rx, handle) => {
+                    worker.unreceived = true;
+                    let issue = loop {
+                        match rx.recv_timeout(REBUILD_POLL) {
+                            Ok(r) => break Some(r),
+                            Err(mpsc::RecvTimeoutError::Timeout) if ctx.cancel.is_cancelled() => {
+                                return Err(ApiError::Cancelled);
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            // Fil paniqué avant l'envoi.
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            return Err(convert::internal());
-                        }
+                    };
+                    worker.unreceived = false;
+                    // Jointure bornée : il ne reste au fil que le test d'orphelin (faux : la
+                    // tâche vit) et `ThreadEnd`.
+                    let _ = handle.join();
+                    match issue {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => return Err(convert::store_error(&e)),
+                        None => return Err(convert::internal()),
                     }
-                },
+                }
             }
         }
     }
@@ -256,12 +326,15 @@ mod tests {
         assert_eq!(s.next(), Next::Rebuild(Locale::En));
         assert_eq!(s.next(), Next::Busy);
         assert!(!s.finished(Locale::En, true), "pas orphelin");
+        // Issue publiée, fil pas encore sorti : pas de nouveau fil.
+        assert_eq!(s.next(), Next::Busy);
+        s.ended();
         assert_eq!(s.next(), Next::Done);
         assert_eq!(s.worker, None);
         // Tâche sortie en échec : la même demande relance.
         let u = s.request(Locale::Fr).expect("tâche");
         assert!(u > t);
-        s.abandoned(u);
+        assert!(!s.abandoned(u, false));
         assert!(s.request(Locale::Fr).is_some());
     }
 
@@ -272,14 +345,20 @@ mod tests {
         s.created(Locale::Fr);
         let t = s.request(Locale::En).expect("tâche");
         assert_eq!(s.next(), Next::Rebuild(Locale::En));
-        s.abandoned(t);
+        assert!(
+            !s.abandoned(t, true),
+            "fil en cours : il réaccordera lui-même"
+        );
         // L'orphelin réussit : En en base.
         assert!(s.finished(Locale::En, true), "orphelin");
         assert_eq!(s.applied, Some(Locale::En));
-        // Fr redemandé : reconstruit.
+        // Fr redemandé : la tâche attend la sortie de l'orphelin, puis reconstruit.
         let u = s.request(Locale::Fr).expect("reconstruction vers fr");
+        assert_eq!(s.next(), Next::Busy);
+        s.ended();
         assert_eq!(s.next(), Next::Rebuild(Locale::Fr));
         assert!(!s.finished(Locale::Fr, true));
+        s.ended();
         assert_eq!(s.next(), Next::Done);
         assert!(u > t);
         assert_eq!(s.applied, Some(Locale::Fr));
@@ -291,16 +370,29 @@ mod tests {
         s.created(Locale::Fr);
         let t = s.request(Locale::En).expect("tâche");
         assert_eq!(s.next(), Next::Rebuild(Locale::En));
-        s.abandoned(t);
+        s.abandoned(t, true);
         // Fr redemandé pendant l'orphelin (Fr encore en base) : une tâche attend l'orphelin.
         let u = s.request(Locale::Fr).expect("tâche derrière l'orphelin");
         assert_eq!(s.next(), Next::Busy);
         // Annulée pendant l'attente, puis l'orphelin réussit : réaccord demandé.
-        s.abandoned(u);
+        assert!(!s.abandoned(u, false));
         assert!(s.finished(Locale::En, true));
         assert!(
             s.request(Locale::Fr).is_some(),
             "fr réclamé par le réaccord"
         );
+    }
+
+    /// Fil fini (issue publiée, sans être orphelin) pendant que sa tâche sortait sans la prendre
+    /// (annulée) : la garde de la tâche demande le réaccord, comme l'orphelin l'aurait fait.
+    #[test]
+    fn a_task_that_leaves_without_its_finished_issue_resyncs() {
+        let mut s = Search::default();
+        s.created(Locale::Fr);
+        let t = s.request(Locale::En).expect("tâche");
+        assert_eq!(s.next(), Next::Rebuild(Locale::En));
+        assert!(!s.finished(Locale::En, true), "tâche en vie : pas orphelin");
+        assert!(s.abandoned(t, true), "réaccord demandé");
+        assert_eq!(s.wanted, s.applied);
     }
 }
