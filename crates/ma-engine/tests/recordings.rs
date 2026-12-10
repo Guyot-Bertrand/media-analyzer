@@ -1,7 +1,7 @@
 //! Enregistrements du mock de M6 (`contract/recordings/`, D8) : forme dans les types du contrat,
 //! réponses prêtes et normalisées, fichiers du corpus généré seulement, taille bornée, et
 //! fraîcheur (le scénario de `record_mock` rejoué redonne chaque fichier commité au calme, et
-//! celui de `ts_ref` aussi sous charge avec des réponses différées).
+//! ceux de `ts_ref` et `es_h264` aussi sous charge avec des réponses différées).
 
 #[path = "../examples/record_mock.rs"]
 #[allow(dead_code, reason = "exemple inclus : `main` n'y sert pas")]
@@ -358,8 +358,8 @@ fn first_difference(committed: &str, fresh: &str) -> String {
     )
 }
 
-/// Le scénario rejoué redonne chaque fichier commité, au calme ; celui de `ts_ref` aussi sous
-/// charge (un cœur occupé) avec les réponses bornées forcées en différé (`stall`). Corpus absent :
+/// Le scénario rejoué redonne chaque fichier commité, au calme ; ceux de `ts_ref` et `es_h264`
+/// aussi sous charge (un cœur occupé) avec les réponses bornées forcées en différé (`stall`). Corpus absent :
 /// échec (`cargo xtask corpus gen`), comme tout test du corpus généré.
 #[test]
 fn recordings_are_fresh() {
@@ -372,15 +372,20 @@ fn recordings_are_fresh() {
             first_difference(&committed[name], &calm)
         );
     }
-    let burner = Burner::start();
-    let (loaded, deferred) = record_mock::record(&ma_testkit::corpus_file("ts_ref"), true);
-    drop(burner);
-    assert!(
-        deferred > 0,
-        "aucune réponse différée sous blocage de la voie"
-    );
-    assert!(
-        loaded == committed["ts_ref"],
-        "ts_ref rejoué sous charge et en différé : autre fichier"
-    );
+    // Sous charge, réponses différées : `ts_ref` (scénario principal) et `es_h264` (suite à la
+    // demande : fermeture, réouverture, `start_analysis`).
+    for name in ["ts_ref", record_mock::ON_DEMAND] {
+        let burner = Burner::start();
+        let (loaded, deferred) = record_mock::record(&ma_testkit::corpus_file(name), true);
+        drop(burner);
+        assert!(
+            deferred > 0,
+            "{name} : aucune réponse différée sous blocage de la voie"
+        );
+        assert!(
+            loaded == committed[name],
+            "{name} rejoué sous charge et en différé : autre fichier\n{}",
+            first_difference(&committed[name], &loaded)
+        );
+    }
 }

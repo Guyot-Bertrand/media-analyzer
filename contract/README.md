@@ -32,16 +32,19 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   première apparition dans le document trié ; chemin du fichier réduit à son nom ; JSON indenté
   de 2 espaces, un tableau ou un objet de scalaires sur une seule ligne (écart assumé à une
   indentation complète : 2,19 Mo sinon, au-delà du budget de 2 Mo), fin de ligne finale.
-- Ordre du rapport : `seq` suit l'ordre de génération des messages de chaque analyse (file
-  d'écriture de l'observateur TR 101 290), jamais la cadence des lots : il est le même en
-  débogage, en optimisé et sous charge.
+- Ordre du rapport : **au sein d'une analyse**, `seq` suit l'ordre de génération de ses messages
+  (file d'écriture de l'observateur TR 101 290, résolue à chaque point de contrôle de la
+  réanalyse), jamais la cadence des lots ni la charge. Entre deux analyses qui tournent en même
+  temps (par exemple l'indexation et une analyse), les lots s'entrelacent selon le minutage :
+  aucun ordre n'est garanti entre leurs messages. Le scénario n'en a pas (les passes de fichier
+  se suivent).
 - Sources : le corpus **généré** seulement (`corpus/manifest.toml`), jamais le corpus privé.
   Moins de 2 Mo au total.
 
 Vérifié par `crates/ma-engine/tests/recordings.rs`, donc par `cargo xtask ci` (types du contrat,
 réponses prêtes, sessions et tâches renumérotées, corpus généré, taille, exemple
-`analysis_available` ; `recordings_are_fresh` rejoue les quatre fichiers au calme, et `ts_ref`
-sous charge avec des réponses différées, et compare aux fichiers commités) ; à la main par
+`analysis_available` ; `recordings_are_fresh` rejoue les quatre fichiers au calme, et `ts_ref` et
+`es_h264` sous charge avec des réponses différées, et compare aux fichiers commités) ; à la main par
 `cargo xtask mock record --check`.
 
 ## Commandes

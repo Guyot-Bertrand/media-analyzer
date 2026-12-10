@@ -525,7 +525,7 @@ fn guard_refuses_changes_and_new_required_request_fields() {
         .find(|l| l.starts_with("const MAX_PAGE = "))
         .expect("borne MAX_PAGE")
         .clone();
-    let refused: [(&str, Vec<String>); 5] = [
+    let refused: [(&str, Vec<String>); 9] = [
         (
             "type d'un champ",
             edited(|l| {
@@ -558,6 +558,22 @@ fn guard_refuses_changes_and_new_required_request_fields() {
             "champ obligatoire ajouté à une requête gelée",
             edited(|l| l.push("OpenRequest.extra: number".into())),
         ),
+        (
+            "champ obligatoire ajouté à un type d'un champ de requête",
+            edited(|l| l.push("ViewRect.extra: number".into())),
+        ),
+        (
+            "champ obligatoire ajouté à une variante d'un type de requête",
+            edited(|l| l.push("ReportFrom::after.extra: number".into())),
+        ),
+        (
+            "champ obligatoire ajouté à un type atteint de proche en proche (réglages)",
+            edited(|l| l.push("VideoSettings.extra: number".into())),
+        ),
+        (
+            "paramètre générique",
+            edited(|l| replace(l, "Reply<T>", "Reply<T, U>")),
+        ),
     ];
     for (what, current) in refused {
         let broken = ts::breaks(&base, &current);
@@ -581,6 +597,8 @@ fn names_cover_types_fields_variants_methods_and_bounds() {
         "Session",
         "Session.file: FileInfo | null",
         "SessionId = number",
+        "Reply<T>",
+        "Answer<T>",
         "Severity::error",
         "Event::session",
         "Event::session.state: SessionState",
