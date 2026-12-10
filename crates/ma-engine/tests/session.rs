@@ -553,6 +553,53 @@ fn set_settings_returns_at_once_and_the_write_lands() {
     );
 }
 
+/// Écriture des réglages retenue sur le fil `ma-settings` : `set_settings` rend la main quand
+/// même (en moins de 100 ms) ; libérée après le début du `Drop` du moteur, la dernière valeur est
+/// écrite avant que le `Drop` ne rende.
+#[test]
+fn set_settings_returns_while_the_write_is_held_and_drop_waits_for_it() {
+    let (entered, entered_rx) = std::sync::mpsc::channel::<()>();
+    let entered = std::sync::Mutex::new(entered);
+    let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let held = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        settings_write: Some(Arc::new(move || {
+            let _ = entered.lock().unwrap().send(());
+            let (open, wake) = &*held;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    });
+    let set = |mute| {
+        let mut s = t.settings();
+        s.report.mute_after = mute;
+        timed(|| t.set_settings(s).expect("réglages"))
+    };
+    let (_, first) = set(77);
+    entered_rx.recv_timeout(WAIT).expect("écriture commencée");
+    // Écriture de 77 retenue : 78 attend derrière elle, rendu tout de suite.
+    let (kept, second) = set(78);
+    assert_eq!(kept.report.mute_after, 78);
+    let limit = Duration::from_millis(100);
+    assert!(first < limit && second < limit, "{first:?}, {second:?}");
+    let file = t.config.path().join("settings.toml");
+    let on_disk = || std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(!on_disk().contains("mute_after = 78"), "{}", on_disk());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    });
+    let TestEngine { engine, config, .. } = t;
+    drop(engine);
+    release.join().expect("libération");
+    let written = std::fs::read_to_string(config.path().join("settings.toml")).unwrap();
+    assert!(written.contains("mute_after = 78"), "{written}");
+}
+
 #[test]
 fn a_path_that_is_not_utf8_is_refused_not_mangled() {
     use std::os::unix::ffi::OsStrExt as _;

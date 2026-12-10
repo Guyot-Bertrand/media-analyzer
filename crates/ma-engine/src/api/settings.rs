@@ -2,6 +2,7 @@
 //! dans `settings.toml` ([`crate::settings`]) et échangés en JSON avec l'interface.
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 
 use ma_core::Indicator;
 use ma_tr101290::TrConfig;
@@ -31,14 +32,15 @@ pub enum Language {
 
 impl Language {
     /// Langue des rendus Fluent du moteur : `System` ⇒ la langue des messages du système
-    /// (`LC_ALL`, puis `LC_MESSAGES`, puis `LANG`, comme POSIX ; préfixe `en` ⇒ `En`), à défaut
-    /// `Fr`.
+    /// (la première non vide de `LC_ALL`, `LC_MESSAGES`, `LANG`, comme POSIX ; préfixe `en`, ou
+    /// langue `C` / `POSIX` ⇒ `En`), à défaut `Fr`. Une valeur non Unicode arrête la recherche,
+    /// comme POSIX (les variables suivantes ne sont pas lues) : valeur par défaut, `Fr`.
     pub(crate) fn locale(self) -> super::Locale {
         match self {
             Language::Fr => super::Locale::Fr,
             Language::En => super::Locale::En,
             Language::System => {
-                let var = |name| std::env::var(name).ok();
+                let var = std::env::var_os;
                 system_locale(
                     messages_locale(var("LC_ALL"), var("LC_MESSAGES"), var("LANG")).as_deref(),
                 )
@@ -48,23 +50,29 @@ impl Language {
 }
 
 /// Variable qui fixe la langue des messages (POSIX) : la première non vide de `LC_ALL`,
-/// `LC_MESSAGES`, `LANG`.
+/// `LC_MESSAGES`, `LANG`, telle quelle (Unicode ou non).
 fn messages_locale(
-    lc_all: Option<String>,
-    lc_messages: Option<String>,
-    lang: Option<String>,
-) -> Option<String> {
+    lc_all: Option<OsString>,
+    lc_messages: Option<OsString>,
+    lang: Option<OsString>,
+) -> Option<OsString> {
     [lc_all, lc_messages, lang]
         .into_iter()
         .flatten()
         .find(|v| !v.is_empty())
 }
 
-/// Langue du système d'après sa valeur (`en_US.UTF-8` ⇒ `En`) ; `Fr` à défaut.
-fn system_locale(lang: Option<&str>) -> super::Locale {
-    match lang {
-        Some(l) if l.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("en")) => super::Locale::En,
-        _ => super::Locale::Fr,
+/// Langue du système d'après sa valeur : `en_US.UTF-8`, `C`, `C.UTF-8`, `POSIX` ⇒ `En` ; `Fr`
+/// à défaut, et pour une valeur non Unicode.
+fn system_locale(lang: Option<&OsStr>) -> super::Locale {
+    let Some(l) = lang.and_then(OsStr::to_str) else {
+        return super::Locale::Fr;
+    };
+    let posix = l == "C" || l == "POSIX" || l.starts_with("C.") || l.starts_with("C@");
+    if posix || l.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("en")) {
+        super::Locale::En
+    } else {
+        super::Locale::Fr
     }
 }
 
@@ -180,7 +188,8 @@ impl Default for ReportSettings {
 #[serde(default)]
 pub struct TrSettings {
     /// Indicateurs actifs. Dans `settings.toml`, un code inconnu (fichier d'une autre version)
-    /// est ignoré à la lecture, il n'invalide pas les réglages.
+    /// est ignoré à la lecture, il n'invalide pas les réglages (`settings-unknown-codes`) ; une
+    /// liste non vide sans aucun code connu donne la valeur par défaut.
     pub enabled: Vec<TrIndicatorCode>,
     pub pat_interval_ms: u32,
     pub pmt_interval_ms: u32,
@@ -292,18 +301,31 @@ impl Default for Settings {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStringExt as _;
+
     use super::*;
     use crate::api::Locale;
 
     #[test]
     fn system_language_follows_lang() {
-        assert_eq!(system_locale(Some("en_US.UTF-8")), Locale::En);
-        assert_eq!(system_locale(Some("EN")), Locale::En);
-        assert_eq!(system_locale(Some("fr_FR.UTF-8")), Locale::Fr);
-        assert_eq!(system_locale(Some("C")), Locale::Fr);
-        assert_eq!(system_locale(Some("e")), Locale::Fr);
+        let os = |v: &str| Some(OsString::from(v));
+        let of = |v: &str| system_locale(os(v).as_deref());
+        assert_eq!(of("en_US.UTF-8"), Locale::En);
+        assert_eq!(of("EN"), Locale::En);
+        assert_eq!(of("fr_FR.UTF-8"), Locale::Fr);
+        assert_eq!(of("e"), Locale::Fr);
         assert_eq!(system_locale(None), Locale::Fr);
-        let s = |v: &str| Some(v.to_owned());
+        // Langue C ou POSIX (messages non traduits, en anglais) : anglais.
+        for c in ["C", "POSIX", "C.UTF-8", "C.utf8"] {
+            assert_eq!(of(c), Locale::En, "{c}");
+        }
+        assert_eq!(of("Ca_ES"), Locale::Fr);
+        // Valeur non Unicode : la recherche s'arrête à elle (POSIX), valeur par défaut, même si
+        // une variable suivante dit « en ».
+        let bad = Some(OsString::from_vec(b"en_\xFF".to_vec()));
+        let first = messages_locale(bad, None, os("en_US"));
+        assert_eq!(system_locale(first.as_deref()), Locale::Fr);
+        let s = |v: &str| Some(OsString::from(v));
         let pick = |a, m, l| messages_locale(a, m, l);
         assert_eq!(
             pick(s("en_GB"), s("fr_FR"), s("fr_FR")),

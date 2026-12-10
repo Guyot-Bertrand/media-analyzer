@@ -229,7 +229,15 @@ decode-fallback = Décodage matériel en échec : passage au décodage logiciel 
 settings-invalid = Le fichier de réglages { $file } est illisible : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
 settings-newer-version = Le fichier de réglages vient d'une version plus récente (version { $version }) : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
 settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la limite.
-settings-write-failed = Impossible d'écrire le fichier de réglages { $file } : les changements sont gardés jusqu'à la fermeture de l'application.
+settings-write-failed = Impossible d'écrire le fichier de réglages { $file } ({ $kind ->
+    [access_denied] accès refusé
+    [not_found] dossier introuvable
+   *[other] erreur d'entrée-sortie
+}) : les changements sont gardés jusqu'à la fermeture de l'application.
+settings-unknown-codes = { $kept ->
+    [0] Réglage { $key } : { $count } code(s) inconnu(s) et aucun code connu ; valeur par défaut utilisée.
+   *[other] Réglage { $key } : { $count } code(s) inconnu(s) ignoré(s).
+}
 
 # Cycle de vie (ma-engine)
 lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).

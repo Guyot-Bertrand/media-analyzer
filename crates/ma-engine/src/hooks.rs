@@ -32,6 +32,11 @@ pub type TrackHook = Arc<dyn Fn() + Send + Sync>;
 #[doc(hidden)]
 pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Appelé sur le fil `ma-settings` juste avant chaque écriture du fichier de réglages (tenir une
+/// écriture en cours).
+#[doc(hidden)]
+pub type SettingsWriteHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
 #[doc(hidden)]
 #[derive(Default)]
@@ -53,6 +58,8 @@ pub struct TestHooks {
     pub tracking_stopped: Option<TrackHook>,
     /// Voir [`RebuildHook`].
     pub search_rebuild: Option<RebuildHook>,
+    /// Voir [`SettingsWriteHook`].
+    pub settings_write: Option<SettingsWriteHook>,
 }
 
 impl std::fmt::Debug for TestHooks {
@@ -69,6 +76,10 @@ impl std::fmt::Debug for TestHooks {
             .field(
                 "search_rebuild",
                 &self.search_rebuild.as_ref().map(|_| ".."),
+            )
+            .field(
+                "settings_write",
+                &self.settings_write.as_ref().map(|_| ".."),
             )
             .finish()
     }

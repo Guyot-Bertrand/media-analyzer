@@ -17,8 +17,11 @@ use std::time::Duration;
 
 use crate::api::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
 use crate::api::{
-    LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity, TrIndicatorCode,
+    IoKind, LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity,
+    TrIndicatorCode,
 };
+use crate::convert;
+use crate::hooks::SettingsWriteHook;
 use crate::messages;
 
 /// Nom du fichier de réglages.
@@ -103,22 +106,43 @@ fn clamp_table(table: &mut toml::Table) -> Vec<(String, i64)> {
             }
         }
     }
-    forget_unknown_codes(table);
     out
 }
 
 /// Retire de `tr101290.enabled` les codes d'indicateur inconnus (fichier d'une autre version) :
-/// ignorés, ils n'invalident pas le fichier.
-fn forget_unknown_codes(table: &mut toml::Table) {
+/// ignorés, ils n'invalident pas le fichier ; rend alors `settings-unknown-codes` (nombre de
+/// codes ignorés, nombre de codes gardés). Une liste non vide dont aucun code n'est connu est
+/// retirée : la valeur par défaut s'applique (une liste vidée désactiverait tous les
+/// indicateurs, ce que le fichier ne demandait pas).
+fn forget_unknown_codes(table: &mut toml::Table) -> Option<LifecycleMessage> {
     let Some(toml::Value::Table(sec)) = table.get_mut("tr101290") else {
-        return;
+        return None;
     };
-    if let Some(toml::Value::Array(codes)) = sec.get_mut("enabled") {
-        codes.retain(|c| {
-            c.as_str()
-                .is_some_and(|c| TrIndicatorCode::ALL.iter().any(|k| k.code() == c))
-        });
+    let Some(toml::Value::Array(codes)) = sec.get_mut("enabled") else {
+        return None;
+    };
+    let before = codes.len();
+    codes.retain(|c| {
+        c.as_str()
+            .is_some_and(|c| TrIndicatorCode::ALL.iter().any(|k| k.code() == c))
+    });
+    let kept = codes.len();
+    if kept == before {
+        return None;
     }
+    if kept == 0 {
+        sec.remove("enabled");
+    }
+    let count = |n: usize| ParamValue::UInt(u64::try_from(n).unwrap_or(u64::MAX));
+    Some(lifecycle(
+        Severity::Warning,
+        messages::SETTINGS_UNKNOWN_CODES,
+        vec![
+            ("key", text("tr101290.enabled")),
+            ("count", count(before - kept)),
+            ("kept", count(kept)),
+        ],
+    ))
 }
 
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
@@ -216,6 +240,9 @@ pub(crate) struct SettingsStore {
 struct Writer {
     state: Mutex<WriteState>,
     wake: Condvar,
+    /// Puits des échecs ; coupé par un arrêt hors délai : le fil, détaché, ne tient plus le
+    /// journal du moteur.
+    sink: Mutex<Option<WriteSink>>,
 }
 
 #[derive(Default)]
@@ -240,17 +267,19 @@ impl SettingsStore {
     pub fn load(
         dir: &Path,
         sink: WriteSink,
+        before_write: Option<SettingsWriteHook>,
     ) -> std::io::Result<(SettingsStore, Vec<LifecycleMessage>)> {
         let (settings, messages, pending) = read(dir);
         let writer = Arc::new(Writer {
             state: Mutex::new(WriteState::default()),
             wake: Condvar::new(),
+            sink: Mutex::new(Some(sink)),
         });
         let w = Arc::clone(&writer);
         let dir = dir.to_owned();
         std::thread::Builder::new()
             .name("ma-settings".into())
-            .spawn(move || w.run(&dir, pending, &*sink))?;
+            .spawn(move || w.run(&dir, pending, before_write.as_deref()))?;
         let store = SettingsStore {
             current: Mutex::new(settings),
             writer,
@@ -303,16 +332,24 @@ impl SettingsStore {
     }
 
     /// Arrête le fil `ma-settings` après l'écriture de ce qui attend, au plus `timeout` ; un fil
-    /// encore bloqué sur le disque reste détaché.
+    /// encore bloqué sur le disque reste détaché, son puits coupé (un échec qu'il verrait
+    /// ensuite n'est plus rendu, et il ne retient plus le journal du moteur).
     pub fn stop(&self, timeout: Duration) {
         self.writer.lock().stop = true;
         self.writer.wake.notify_all();
         let state = self.writer.lock();
-        let _ = self
+        let (_state, waited) = self
             .writer
             .wake
             .wait_timeout_while(state, timeout, |s| !s.done)
             .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() {
+            self.writer
+                .sink
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+        }
     }
 }
 
@@ -321,9 +358,29 @@ impl Writer {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Rend `messages` au puits, s'il n'est pas coupé (appel hors du verrou du puits).
+    fn report(&self, messages: Vec<LifecycleMessage>) {
+        let sink = self
+            .sink
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(sink) = sink {
+            sink(messages);
+        }
+    }
+
     /// Boucle du fil `ma-settings` : écrit la dernière valeur demandée, une à la fois. `pending` :
-    /// destination d'une mise de côté qui a échoué au chargement.
-    fn run(&self, dir: &Path, mut pending: Option<String>, sink: &dyn Fn(Vec<LifecycleMessage>)) {
+    /// destination d'une mise de côté qui a échoué au chargement. Un échec est rendu au puits
+    /// avec son genre, une fois : le même genre, essai après essai, ne se répète pas ; une
+    /// réussite ou un autre genre le rend de nouveau.
+    fn run(
+        &self,
+        dir: &Path,
+        mut pending: Option<String>,
+        before_write: Option<&(dyn Fn() + Send + Sync)>,
+    ) {
+        let mut last_failure: Option<IoKind> = None;
         loop {
             let s = {
                 let mut state = self.lock();
@@ -342,6 +399,9 @@ impl Writer {
                 }
             };
             let Some(s) = s else { break };
+            if let Some(hook) = before_write {
+                hook();
+            }
             let written = match pending.as_deref() {
                 Some(to) => set_aside(dir, to).and_then(|()| {
                     pending = None;
@@ -349,12 +409,19 @@ impl Writer {
                 }),
                 None => write_atomic(dir, &s),
             };
-            if written.is_err() {
-                sink(vec![lifecycle(
-                    Severity::Error,
-                    messages::SETTINGS_WRITE_FAILED,
-                    vec![("file", text(SETTINGS_FILE))],
-                )]);
+            match written {
+                Ok(()) => last_failure = None,
+                Err(e) => {
+                    let kind = convert::io_kind(e.kind());
+                    if last_failure != Some(kind) {
+                        last_failure = Some(kind);
+                        self.report(vec![lifecycle(
+                            Severity::Error,
+                            messages::SETTINGS_WRITE_FAILED,
+                            vec![("file", text(SETTINGS_FILE)), ("kind", text(kind.name()))],
+                        )]);
+                    }
+                }
             }
             self.lock().busy = false;
             self.wake.notify_all();
@@ -459,10 +526,13 @@ fn read(dir: &Path) -> Read {
     }
     // Un entier hors bornes (ou hors d'un type Rust) est ramené, il n'invalide pas le fichier.
     let mut moved = clamp_table(&mut table);
+    let unknown = forget_unknown_codes(&mut table);
     match table.try_into::<Settings>() {
         Ok(mut s) => {
             moved.extend(clamp(&mut s));
-            (s, clamped_messages(moved), None)
+            let mut messages = clamped_messages(moved);
+            messages.extend(unknown);
+            (s, messages, None)
         }
         Err(_) => invalid(dir),
     }
@@ -493,7 +563,7 @@ mod tests {
         let failed: Failed = Arc::default();
         let f = Arc::clone(&failed);
         let (store, messages) =
-            SettingsStore::load(dir, Arc::new(move |m| f.lock().unwrap().extend(m))).unwrap();
+            SettingsStore::load(dir, Arc::new(move |m| f.lock().unwrap().extend(m)), None).unwrap();
         (store, messages, failed)
     }
 
@@ -823,8 +893,101 @@ mod tests {
             load_str("[ui]\ntheme = \"light\"\n[tr101290]\nenabled = [\"1.4\", \"9.9\", 3]\n");
         assert_eq!(s.tr101290.enabled, [TrIndicatorCode::Continuity]);
         assert_eq!(s.ui.theme, Theme::Light);
-        assert_eq!(ids(&m), Vec::<&str>::new());
+        assert_eq!(ids(&m), ["settings-unknown-codes"]);
+        assert_eq!(m[0].severity, Severity::Warning);
+        assert_eq!(
+            param(&m[0], "key"),
+            &ParamValue::Text("tr101290.enabled".into())
+        );
+        assert_eq!(param(&m[0], "count"), &ParamValue::UInt(2));
+        assert_eq!(param(&m[0], "kept"), &ParamValue::UInt(1));
         assert!(!dir.path().join(INVALID_FILE).exists());
+        // Rien de connu dans une liste non vide : valeur par défaut, pas « aucun indicateur ».
+        let (_d, s, m) = load_str("[tr101290]\nenabled = [\"9.9\"]\n");
+        assert_eq!(s.tr101290.enabled, TrSettings::default().enabled);
+        assert_eq!(ids(&m), ["settings-unknown-codes"]);
+        assert_eq!(param(&m[0], "kept"), &ParamValue::UInt(0));
+        // Liste vide (tout désactivé) : gardée, sans message.
+        let (_d, s, m) = load_str("[tr101290]\nenabled = []\n");
+        assert_eq!(s.tr101290.enabled, []);
+        assert_eq!(ids(&m), Vec::<&str>::new());
+    }
+
+    /// Un échec d'écriture porte son genre (`kind`) ; le même échec, essai après essai, n'est
+    /// rendu qu'une fois ; un autre genre, ou un échec après une réussite, l'est de nouveau.
+    #[test]
+    fn write_failures_carry_their_kind_and_are_not_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _, failed) = load_with(dir.path());
+        let mode = |m| fs::set_permissions(dir.path(), fs::Permissions::from_mode(m)).unwrap();
+        // Dossier en lecture seule : toute écriture échoue de même.
+        mode(0o555);
+        if fs::File::create(dir.path().join("probe")).is_ok() {
+            mode(0o755);
+            eprintln!("dossier inscriptible malgré 0o555 (processus privilégié) : cas non vérifié");
+            return;
+        }
+        let set = |gops| {
+            let mut s = store.get();
+            s.video.jump_gops = gops;
+            store.set(s);
+            flushed(&store);
+        };
+        for gops in [2, 3, 4] {
+            set(gops);
+        }
+        {
+            let failed = failed.lock().unwrap();
+            assert_eq!(ids(&failed), ["settings-write-failed"]);
+            assert_eq!(
+                param(&failed[0], "kind"),
+                &ParamValue::Text("access_denied".into())
+            );
+            assert_eq!(
+                param(&failed[0], "file"),
+                &ParamValue::Text(SETTINGS_FILE.into())
+            );
+        }
+        // Obstacle levé : l'écriture réussit ; un nouvel échec est de nouveau rendu.
+        mode(0o755);
+        set(1);
+        assert_eq!(load(dir.path()).0.get().video.jump_gops, 1);
+        mode(0o555);
+        set(2);
+        mode(0o755);
+        assert_eq!(
+            ids(&failed.lock().unwrap()),
+            ["settings-write-failed", "settings-write-failed"]
+        );
+    }
+
+    /// Arrêt hors délai (écriture bloquée) : le fil reste détaché, son puits est coupé ; il ne
+    /// retient plus ce que le puits tient (le journal du moteur).
+    #[test]
+    fn stop_past_its_delay_cuts_the_sink() {
+        let dir = tempfile::tempdir().unwrap();
+        let failed: Failed = Arc::default();
+        let f = Arc::clone(&failed);
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let held = Arc::clone(&release);
+        let (store, _) = SettingsStore::load(
+            dir.path(),
+            Arc::new(move |m| f.lock().unwrap().extend(m)),
+            Some(Arc::new(move || {
+                let (open, wake) = &*held;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = wake.wait(open).unwrap();
+                }
+            })),
+        )
+        .unwrap();
+        store.set(Settings::default());
+        assert_eq!(Arc::strong_count(&failed), 2, "puits tenu par l'écrivain");
+        store.stop(Duration::from_millis(20));
+        assert_eq!(Arc::strong_count(&failed), 1, "puits coupé");
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
     }
 
     #[test]

@@ -18,6 +18,21 @@ pub enum IoKind {
     Other,
 }
 
+impl IoKind {
+    /// Nom du genre, celui du JSON (« `access_denied` »).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Truncated => "truncated",
+            Self::Modified => "modified",
+            Self::Discarded => "discarded",
+            Self::NotFound => "not_found",
+            Self::AccessDenied => "access_denied",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// Raison pour laquelle une donnée n'est pas encore disponible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

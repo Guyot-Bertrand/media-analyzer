@@ -160,7 +160,8 @@ mute_after: number, };
 export type TrSettings = {
 /**
  * Indicateurs actifs. Dans `settings.toml`, un code inconnu (fichier d'une autre version)
- * est ignoré à la lecture, il n'invalide pas les réglages.
+ * est ignoré à la lecture, il n'invalide pas les réglages (`settings-unknown-codes`) ; une
+ * liste non vide sans aucun code connu donne la valeur par défaut.
  */
 enabled: Array<TrIndicatorCode>, pat_interval_ms: number, pmt_interval_ms: number, pid_missing_ms: number, pid_missing_all_streams: boolean, pcr_interval_ms: number, pcr_discontinuity_ms: number, pcr_accuracy_ns: number, pts_interval_ms: number, ignore_tei: boolean,
 /**
