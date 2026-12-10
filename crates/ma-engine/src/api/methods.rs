@@ -156,7 +156,11 @@ pub struct FramesWindowRequest {
     pub pres_idx: u32,
     pub count: u32,
 }
-request!(FramesWindowRequest, frames_window -> Reply<FramesWindow>, |r| (r.session, r.video, r.mode, r.pres_idx, r.count));
+request!(
+    FramesWindowRequest,
+    frames_window -> Reply<FramesWindow>,
+    |r| (r.session, r.video, r.mode, r.pres_idx, r.count)
+);
 
 /// `nav_targets` : cibles des boutons depuis l'image `pres_idx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -166,7 +170,11 @@ pub struct NavTargetsRequest {
     pub mode: NavMode,
     pub pres_idx: u32,
 }
-request!(NavTargetsRequest, nav_targets -> Answer<NavTargets>, |r| (r.session, r.video, r.mode, r.pres_idx));
+request!(
+    NavTargetsRequest,
+    nav_targets -> Answer<NavTargets>,
+    |r| (r.session, r.video, r.mode, r.pres_idx)
+);
 
 /// `goto_frame` : « aller à l'image `pres_idx` ».
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -196,7 +204,11 @@ pub struct RequestThumbnailsRequest {
     pub out_width: u32,
     pub out_height: u32,
 }
-request!(RequestThumbnailsRequest, request_thumbnails -> Answer<Thumbnails>, |r| (r.session, r.video, r.pres_idx, r.out_width, r.out_height));
+request!(
+    RequestThumbnailsRequest,
+    request_thumbnails -> Answer<Thumbnails>,
+    |r| (r.session, r.video, r.pres_idx, r.out_width, r.out_height)
+);
 
 /// `wait_frame` : issue du ticket, attendue au plus `timeout_ms` (ramené à `QUERY_BUDGET_MS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -207,7 +219,11 @@ pub struct WaitFrameRequest {
     #[ts(optional = nullable)]
     pub timeout_ms: u32,
 }
-request!(WaitFrameRequest, wait_frame -> Answer<Option<FrameDescriptor>>, |r| (r.session, r.ticket, Duration::from_millis(u64::from(r.timeout_ms))));
+request!(
+    WaitFrameRequest,
+    wait_frame -> Answer<Option<FrameDescriptor>>,
+    |r| (r.session, r.ticket, Duration::from_millis(u64::from(r.timeout_ms)))
+);
 
 /// `frame_pixels` : octets de l'image d'un ticket, hors JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -231,7 +247,11 @@ pub struct SyntaxFrameRequest {
     pub video: u32,
     pub decode_idx: u32,
 }
-request!(SyntaxFrameRequest, syntax_frame -> Reply<SyntaxFrame>, |r| (r.session, r.video, r.decode_idx));
+request!(
+    SyntaxFrameRequest,
+    syntax_frame -> Reply<SyntaxFrame>,
+    |r| (r.session, r.video, r.decode_idx)
+);
 
 /// `frame_data` : données Séquence et Image de l'image `decode_idx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -293,7 +313,11 @@ pub struct ReportPageRequest {
     pub from: ReportFrom,
     pub limit: u32,
 }
-request!(ReportPageRequest, report_page -> Reply<ReportPage>, |r| (r.session, r.filter, r.from, r.limit));
+request!(
+    ReportPageRequest,
+    report_page -> Reply<ReportPage>,
+    |r| (r.session, r.filter, r.from, r.limit)
+);
 
 /// `report_counts` : compteurs du rapport sous `filter`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -323,7 +347,11 @@ pub struct ReportOfFrameRequest {
     pub decode_idx: u32,
     pub limit: u32,
 }
-request!(ReportOfFrameRequest, report_of_frame -> Reply<ReportOfFrame>, |r| (r.session, r.video, r.decode_idx, r.limit));
+request!(
+    ReportOfFrameRequest,
+    report_of_frame -> Reply<ReportOfFrame>,
+    |r| (r.session, r.video, r.decode_idx, r.limit)
+);
 
 /// `report_target` : image à rendre courante pour le message `seq`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -355,7 +383,11 @@ pub struct TrHistogramRequest {
     pub pid: Option<u16>,
     pub points: u32,
 }
-request!(TrHistogramRequest, tr_histogram -> Reply<TrHistogram>, |r| (r.session, r.indicator, r.pid, r.points));
+request!(
+    TrHistogramRequest,
+    tr_histogram -> Reply<TrHistogram>,
+    |r| (r.session, r.indicator, r.pid, r.points)
+);
 
 /// `pcr_info` : informations PCR du PID `pid`, en `points` groupes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -383,4 +415,8 @@ pub struct BitrateSeriesRequest {
     pub pids: Vec<u16>,
     pub points: u32,
 }
-request!(BitrateSeriesRequest, bitrate_series -> Reply<BitrateSeries>, |r| (r.session, r.pids, r.points));
+request!(
+    BitrateSeriesRequest,
+    bitrate_series -> Reply<BitrateSeries>,
+    |r| (r.session, r.pids, r.points)
+);

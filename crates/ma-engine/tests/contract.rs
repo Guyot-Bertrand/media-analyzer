@@ -586,8 +586,34 @@ fn guard_refuses_changes_and_new_required_request_fields() {
         l.push("NewRequest.session: SessionId".into());
         l.push("EngineMethods.new(NewRequest): Answer<null>".into());
         l.push("const NEW_BOUND = 3".into());
+        // Variante nouvelle d'un type envoyé, avec un champ obligatoire : un ajout.
+        l.push("ReportFrom::around".into());
+        l.push("ReportFrom::around.frame: number".into());
     });
     assert_eq!(ts::breaks(&base, &accepted), Vec::<String>::new());
+}
+
+/// Les types envoyés se suivent aussi par le corps d'un alias (`Target = Leaf | null`) : un
+/// champ obligatoire ajouté à `Leaf` est refusé (contrat simulé, aucun alias de ce genre dans le
+/// contrat courant).
+#[test]
+fn guard_follows_alias_bodies() {
+    let frozen: Vec<String> = [
+        "EngineMethods.m(MRequest): Answer<null>",
+        "MRequest",
+        "MRequest.target: Target",
+        "Target = Leaf | null",
+        "Leaf",
+        "Leaf.a: number",
+    ]
+    .map(str::to_owned)
+    .into();
+    let mut current = frozen.clone();
+    current.push("Leaf.b: number".into());
+    assert_eq!(ts::breaks(&frozen, &current).len(), 1);
+    current.pop();
+    current.push("Leaf.b?: number".into());
+    assert_eq!(ts::breaks(&frozen, &current), Vec::<String>::new());
 }
 
 #[test]

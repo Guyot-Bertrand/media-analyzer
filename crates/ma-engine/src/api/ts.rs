@@ -382,7 +382,8 @@ pub const BOUNDS: &[Bound] = &[
     Bound {
         name: "MAX_DETAILED_UNITS",
         value: ma_es::MAX_DETAILED_UNITS as u64,
-        doc: "Unités détaillées au plus par image dans `syntax_frame` et `frame_data` (les premières).",
+        doc: "Unités détaillées au plus par image dans `syntax_frame` et `frame_data` \
+              (les premières).",
     },
     Bound {
         name: "HIST_BUCKETS",
@@ -408,7 +409,8 @@ pub const BOUNDS: &[Bound] = &[
         name: "QUERY_BUDGET_MS",
         value: crate::query::QUERY_BUDGET.as_secs() * 1000
             + crate::query::QUERY_BUDGET.subsec_millis() as u64,
-        doc: "Budget d'une réponse bornée (ms) : au-delà, `Reply` différée ; plafond du `timeout_ms` de\n`wait_frame`.",
+        doc: "Budget d'une réponse bornée (ms) : au-delà, `Reply` différée ; plafond du \
+              `timeout_ms` de\n`wait_frame`.",
     },
     Bound {
         name: "JUMP_GOPS_MIN",
@@ -624,10 +626,10 @@ fn type_end(toks: &[Token]) -> usize {
 }
 
 /// Lignes d'une déclaration `type Nom = …` : le type avec ses paramètres génériques (`Nom`,
-/// `Reply<T>`, ou `Nom = corps` pour un alias sans objet ni chaîne, `SessionId = number`), ses champs typés (`Nom.champ: type`,
-/// `Nom.champ?: type` s'il est facultatif), ses variantes (`Nom::variante`, membre d'une union de
-/// chaînes ou étiquette `type` / `order`) et les champs typés d'une variante étiquetée
-/// (`Nom::variante.champ: type`).
+/// `Reply<T>`, ou `Nom = corps` pour un alias sans objet ni chaîne, `SessionId = number`), ses
+/// champs typés (`Nom.champ: type`, `Nom.champ?: type` s'il est facultatif), ses variantes
+/// (`Nom::variante`, membre d'une union de chaînes ou étiquette `type` / `order`) et les champs
+/// typés d'une variante étiquetée (`Nom::variante.champ: type`).
 fn decl_names(name: &str, decl: &str, out: &mut BTreeSet<String>) {
     let toks = tokens(decl);
     let Some(body) = toks.iter().position(|t| *t == Token::Punct('=')) else {
@@ -740,8 +742,8 @@ fn owner(field: &str) -> &str {
 }
 
 /// Types qu'un client **envoie** : les requêtes des méthodes et, de proche en proche, tout type
-/// nommé dans le type d'un de leurs champs ou champs de variante (`FrameRequest`, `ViewRect`,
-/// `ReportFrom`, `Settings`…).
+/// nommé dans le type d'un de leurs champs, champs de variante ou corps d'alias (`FrameRequest`,
+/// `ViewRect`, `ReportFrom`, `Settings`…).
 fn sent_types<'a>(lines: &BTreeSet<&'a str>) -> BTreeSet<&'a str> {
     let mut sent: BTreeSet<&str> = lines
         .iter()
@@ -751,10 +753,16 @@ fn sent_types<'a>(lines: &BTreeSet<&'a str>) -> BTreeSet<&'a str> {
     loop {
         let before = sent.len();
         for line in lines {
-            let Some((field, ty)) = line.split_once(": ") else {
-                continue;
+            // Champ (`Type.champ: T`, `Type::variante.champ: T`) ou corps d'un alias
+            // (`Type = A | B`) d'un type envoyé.
+            let (from, ty) = match (line.split_once(": "), line.split_once(" = ")) {
+                (Some((field, ty)), _) if field.contains('.') => (owner(field), ty),
+                (None, Some((alias, body))) if !alias.starts_with("const ") => {
+                    (line_key(alias), body)
+                }
+                _ => continue,
             };
-            if !field.contains('.') || !sent.contains(owner(field)) {
+            if !sent.contains(from) {
                 continue;
             }
             for name in ty.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
@@ -776,7 +784,8 @@ fn sent_types<'a>(lines: &BTreeSet<&'a str>) -> BTreeSet<&'a str> {
 /// clé, une autre ligne), champ obligatoire (sans `?`) ajouté à un type **envoyé** qui existait
 /// au gel : une requête ou, de proche en proche, un type nommé dans ses champs (`ViewRect`,
 /// variantes de `ReportFrom`, `Settings`) ; un client du contrat gelé ne l'envoie pas. Une
-/// requête nouvelle (méthode ajoutée) peut avoir des champs obligatoires.
+/// variante nouvelle d'un type envoyé, comme une requête nouvelle (méthode ajoutée), peut avoir
+/// des champs obligatoires : le client gelé ne l'envoie pas.
 #[must_use]
 pub fn breaks(frozen: &[String], current: &[String]) -> Vec<String> {
     let was: BTreeSet<&str> = frozen.iter().map(String::as_str).collect();
@@ -798,8 +807,12 @@ pub fn breaks(frozen: &[String], current: &[String]) -> Vec<String> {
         if !field.contains('.') || field.ends_with('?') {
             continue;
         }
-        let ty = owner(field);
-        if !was_keys.contains(line_key(new)) && sent.contains(ty) {
+        // Le type, ou la variante pour un champ de variante (`ReportFrom::after`) : seul un
+        // champ ajouté à ce qui existait au gel est refusé ; une variante nouvelle, avec ses
+        // champs, est un ajout.
+        let base = field.split('.').next().unwrap_or(field);
+        let existed = !base.contains("::") || was.contains(base);
+        if !was_keys.contains(line_key(new)) && existed && sent.contains(owner(field)) {
             out.push(format!(
                 "champ obligatoire ajouté à un type envoyé par le client (requête ou type de ses \
                  champs) : « {new} » (le rendre facultatif : #[serde(default)] et \
