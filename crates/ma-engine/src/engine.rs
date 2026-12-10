@@ -460,7 +460,9 @@ impl Core {
             Arc::clone(media.store()),
             token,
         );
-        self.sched.submit(spec, work);
+        // À la suite de la précédente : `jobs()` n'en voit jamais deux en vie (`search.rs`).
+        let job = self.sched.submit_after(spec, d.search.last_job(), work);
+        d.search.submitted(job);
     }
 
     /// Message du journal.
