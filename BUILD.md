@@ -136,6 +136,21 @@ périphérique existe, et `MA_REQUIRE_VPP=1` seulement si `vainfo` annonce `VAEn
 (`vainfo` absent : VPP non détectée) ; il affiche le mode retenu. Sans VPP, la couverture de
 `ma-ffmpeg` n'est pas bloquante (avertissement).
 
+### Contrat de l'interface et enregistrements du mock
+
+Le contrat du moteur (`contract/engine-api.ts`, `contract/v1-names.txt`) et les enregistrements
+du mock de l'interface (`contract/recordings/`) sont décrits dans `contract/README.md` :
+
+```bash
+MA_BLESS=1 cargo nextest run -p ma-engine contract   # régénère contract/engine-api.ts
+cargo xtask mock record                              # réenregistre contract/recordings/
+cargo xtask mock record --check                      # compare sans écrire (échoue sur un écart)
+```
+
+`cargo xtask mock record [--check] [--only <nom>] [--out <dossier>]` lance l'exemple
+`record_mock` de `ma-engine` en `--release` avec la feature de `ma-ffmpeg` qui correspond à la
+libavcodec du système, sur le corpus généré (`cargo xtask corpus gen`).
+
 ## 4. Outils de test uniquement (non requis pour construire)
 
 - **TSDuck** (oracle TS ; version de référence 3.45) : paquet `.deb` / `.rpm` des releases https://github.com/tsduck/tsduck/releases. Outils et plugins utilisés : `tsanalyze --json` (débits par PID, débit du multiplex) ; `tsp` avec les plugins `continuity` (discontinuités de compteur), `pcrverify` (gigue des PCR), `pcrextract` (PCR et PTS), `filter` et `count` (paquets TEI par PID) ; chaque chaîne `tsp` commence par `count --total --tag lus` : un oracle échoue si TSDuck n'a pas lu tout le fichier (il s'arrête au premier octet de synchro faux et ne lit pas les paquets de 208 octets) ou si sa sortie n'a pas la ligne attendue ; la génération du corpus (`ts_cbr25`) appelle aussi `tsanalyze`. **Requis par `cargo xtask ci`** : les tests qui l'utilisent échouent s'il est absent (« TSDuck absent : voir BUILD.md §4 »).

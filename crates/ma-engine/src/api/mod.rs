@@ -26,6 +26,7 @@ mod ids;
 mod image;
 mod job;
 mod message;
+pub mod methods;
 mod report;
 mod session;
 pub(crate) mod settings;
@@ -52,6 +53,17 @@ pub use job::{
     AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Jobs, Priority, RunRef,
 };
 pub use message::{MsgRef, ParamValue, Severity};
+pub use methods::{
+    AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, FrameDataRequest, FramePixelsRequest,
+    FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest, LifecycleRequest,
+    NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest, ReportGroupsRequest,
+    ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest, RequestFrameRequest,
+    RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest, SessionRequest,
+    SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
+    SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest,
+    WaitFrameRequest,
+};
 pub use report::{
     CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,
     ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,

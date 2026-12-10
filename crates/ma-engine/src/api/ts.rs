@@ -1,10 +1,27 @@
 //! TypeScript du contrat, assemblé à partir de `TS::decl` de chaque type, dans l'ordre d'une
-//! liste unique ([`TYPES`]) ; vérifié contre `contract/engine-api.ts` par un test de fraîcheur.
+//! liste unique ([`TYPES`]), suivi des tables de méthodes ([`JSON_METHODS`] : `EngineMethods`,
+//! [`BYTE_METHODS`] : `EngineByteMethods`) et des bornes ([`BOUNDS`]) ; vérifié contre
+//! `contract/engine-api.ts` par un test de fraîcheur. [`names`] en tire les noms (types, champs, variantes, méthodes, bornes)
+//! que la garde « ajouts seulement » compare à `contract/v<API_VERSION>-names.txt`.
 
 use std::fmt::Write as _;
 
+use std::collections::BTreeSet;
+
 use ts_rs::{Config, Dummy, TS};
 
+use super::methods::{
+    AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, FrameDataRequest, FramePixelsRequest,
+    FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest, LifecycleRequest,
+    NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest, ReportGroupsRequest,
+    ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest, RequestFrameRequest,
+    RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest, SessionRequest,
+    SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
+    SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest,
+    WaitFrameRequest,
+};
+use super::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
 use super::{
     API_VERSION, ActiveParamView, AlignRuleName, AlignStatusName, Alignment, Analyses,
     AnalysisKind, AnalysisRef, AnalysisSettings, AnalysisStatus, Answer, ApiError, AuUnitView,
@@ -39,6 +56,11 @@ pub struct TypeEntry {
 
 fn name<T: TS + 'static>() -> String {
     T::ident(&Config::default())
+}
+
+/// Nom complet, arguments génériques compris (`Reply<Structure>`, `FrameRef | null`).
+fn full_name<T: TS + 'static>() -> String {
+    T::name(&Config::default())
 }
 
 fn decl<T: TS + 'static>() -> String {
@@ -208,7 +230,242 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ReportGroups,
     ReportOfFrame,
     Locale,
+    // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
+    OpenRequest,
+    CloseRequest,
+    SessionRequest,
+    LifecycleRequest,
+    JobsRequest,
+    CancelJobRequest,
+    JobResultRequest,
+    SettingsRequest,
+    SetSettingsRequest,
+    StructureRequest,
+    SelectVideoRequest,
+    FramesWindowRequest,
+    NavTargetsRequest,
+    GotoFrameRequest,
+    RequestFrameRequest,
+    RequestThumbnailsRequest,
+    WaitFrameRequest,
+    DecodeModeRequest,
+    SyntaxFrameRequest,
+    FrameDataRequest,
+    SeqStatsRequest,
+    AlignmentRequest,
+    StartAnalysisRequest,
+    AnalysesRequest,
+    ReportPageRequest,
+    ReportCountsRequest,
+    ReportGroupsRequest,
+    ReportOfFrameRequest,
+    ReportTargetRequest,
+    TrDashboardRequest,
+    TrHistogramRequest,
+    PcrInfoRequest,
+    BitrateStatsRequest,
+    BitrateSeriesRequest,
+    FramePixelsRequest,
+    SyntaxBytesRequest,
 ];
+
+/// Méthode du moteur : nom, type de sa requête, type de sa réponse JSON (`None` : octets hors
+/// JSON), tirés de [`EngineRequest`].
+pub struct MethodEntry {
+    pub method: &'static str,
+    pub request: fn() -> String,
+    pub response: Option<fn() -> String>,
+}
+
+/// Entrées de méthodes à réponse JSON.
+macro_rules! json_methods {
+    ($($r:ty),* $(,)?) => {
+        [$(MethodEntry {
+            method: <$r as EngineRequest>::METHOD,
+            request: name::<$r>,
+            response: Some(full_name::<<$r as EngineRequest>::Response>),
+        }),*]
+    };
+}
+
+/// Entrées de méthodes à octets hors JSON.
+macro_rules! byte_methods {
+    ($($r:ty),* $(,)?) => {
+        [$(MethodEntry {
+            method: <$r as EngineRequest>::METHOD,
+            request: name::<$r>,
+            response: None,
+        }),*]
+    };
+}
+
+/// Méthodes du moteur à réponse JSON, dans l'ordre de `EngineMethods`.
+pub const JSON_METHODS: &[MethodEntry] = &json_methods![
+    OpenRequest,
+    CloseRequest,
+    SessionRequest,
+    LifecycleRequest,
+    JobsRequest,
+    CancelJobRequest,
+    JobResultRequest,
+    SettingsRequest,
+    SetSettingsRequest,
+    StructureRequest,
+    SelectVideoRequest,
+    FramesWindowRequest,
+    NavTargetsRequest,
+    GotoFrameRequest,
+    RequestFrameRequest,
+    RequestThumbnailsRequest,
+    WaitFrameRequest,
+    DecodeModeRequest,
+    SyntaxFrameRequest,
+    FrameDataRequest,
+    SeqStatsRequest,
+    AlignmentRequest,
+    StartAnalysisRequest,
+    AnalysesRequest,
+    ReportPageRequest,
+    ReportCountsRequest,
+    ReportGroupsRequest,
+    ReportOfFrameRequest,
+    ReportTargetRequest,
+    TrDashboardRequest,
+    TrHistogramRequest,
+    PcrInfoRequest,
+    BitrateStatsRequest,
+    BitrateSeriesRequest,
+];
+
+/// Méthodes du moteur qui rendent des octets hors JSON, dans l'ordre de `EngineByteMethods`.
+pub const BYTE_METHODS: &[MethodEntry] = &byte_methods![FramePixelsRequest, SyntaxBytesRequest];
+
+/// Toutes les méthodes : à réponse JSON, puis à octets.
+pub fn methods() -> impl Iterator<Item = &'static MethodEntry> {
+    JSON_METHODS.iter().chain(BYTE_METHODS)
+}
+
+/// Borne du contrat exportée en TypeScript (`export const NAME = valeur;`).
+pub struct Bound {
+    pub name: &'static str,
+    pub value: u64,
+    pub doc: &'static str,
+}
+
+/// Bornes du contrat, tirées des constantes du moteur et des crates qu'il pilote.
+pub const BOUNDS: &[Bound] = &[
+    Bound {
+        name: "SETTINGS_VERSION",
+        value: super::SETTINGS_VERSION as u64,
+        doc: "Version du schéma des réglages (`Settings.version`).",
+    },
+    Bound {
+        name: "MAX_PAGE",
+        value: super::MAX_PAGE as u64,
+        doc: "`limit` maximal de `report_page` et `report_of_frame`.",
+    },
+    Bound {
+        name: "MAX_GROUPS",
+        value: super::MAX_GROUPS as u64,
+        doc: "Groupes rendus au plus par `report_groups` (`truncated` au-delà).",
+    },
+    Bound {
+        name: "MAX_WINDOW",
+        value: crate::frames::MAX_WINDOW as u64,
+        doc: "`count` maximal de `frames_window`.",
+    },
+    Bound {
+        name: "MAX_THUMBNAILS",
+        value: crate::image::MAX_THUMBNAILS as u64,
+        doc: "Longueur maximale de `pres_idx` dans `request_thumbnails`.",
+    },
+    Bound {
+        name: "MAX_DETAILED_UNITS",
+        value: ma_es::MAX_DETAILED_UNITS as u64,
+        doc: "Unités détaillées au plus par image dans `syntax_frame` et `frame_data` (les premières).",
+    },
+    Bound {
+        name: "HIST_BUCKETS",
+        value: ma_store::HIST_BUCKETS as u64,
+        doc: "`points` maximal de `tr_histogram`.",
+    },
+    Bound {
+        name: "MAX_PCR_POINTS",
+        value: ma_store::MAX_PCR_POINTS as u64,
+        doc: "`points` maximal de `pcr_info`.",
+    },
+    Bound {
+        name: "MAX_SERIES_POINTS",
+        value: ma_store::MAX_SERIES_POINTS as u64,
+        doc: "`points` maximal de `bitrate_series`.",
+    },
+    Bound {
+        name: "JUMP_GOPS_MIN",
+        value: *JUMP_GOPS.start() as u64,
+        doc: "Valeur minimale de `video.jump_gops` (ramenée à la borne).",
+    },
+    Bound {
+        name: "JUMP_GOPS_MAX",
+        value: *JUMP_GOPS.end() as u64,
+        doc: "Valeur maximale de `video.jump_gops` (ramenée à la borne).",
+    },
+    Bound {
+        name: "MEAN_RATE_WINDOW_S_MIN",
+        value: *MEAN_RATE_WINDOW_S.start() as u64,
+        doc: "Valeur minimale de `tr101290.mean_rate_window_s` (ramenée à la borne).",
+    },
+    Bound {
+        name: "MEAN_RATE_WINDOW_S_MAX",
+        value: *MEAN_RATE_WINDOW_S.end() as u64,
+        doc: "Valeur maximale de `tr101290.mean_rate_window_s` (ramenée à la borne).",
+    },
+];
+
+/// Commentaire `JSDoc` d'une ligne ou de plusieurs.
+fn jsdoc(text: &str) -> String {
+    let mut out = String::from("/**\n");
+    for line in text.lines() {
+        let _ = writeln!(out, " * {line}");
+    }
+    out.push_str(" */\n");
+    out
+}
+
+/// Déclaration de `EngineMethods` : méthode → requête et réponse.
+fn engine_methods() -> String {
+    let mut out = jsdoc(
+        "Méthodes du moteur à réponse JSON : pour chacune, sa requête (paramètres nommés) et sa\n\
+         réponse. Toute méthode peut échouer en `ApiError`, sauf `open`, `session`, `lifecycle`\n\
+         et `settings`.",
+    );
+    out.push_str("export type EngineMethods = {\n");
+    for m in JSON_METHODS {
+        let response = m.response.map_or_else(String::new, |r| r());
+        let _ = writeln!(
+            out,
+            "  {}: {{ request: {}, response: {} }},",
+            m.method,
+            (m.request)(),
+            response
+        );
+    }
+    out.push_str("};\n");
+    out
+}
+
+/// Déclaration de `EngineByteMethods` : méthode → requête (réponse : octets hors JSON).
+fn engine_byte_methods() -> String {
+    let mut out = jsdoc(
+        "Méthodes du moteur qui rendent des octets hors JSON (pixels d'une image, octets d'une\n\
+         AU) : leur requête seule. Échec en `ApiError`.",
+    );
+    out.push_str("export type EngineByteMethods = {\n");
+    for m in BYTE_METHODS {
+        let _ = writeln!(out, "  {}: {{ request: {} }},", m.method, (m.request)());
+    }
+    out.push_str("};\n");
+    out
+}
 
 /// Contenu de `contract/engine-api.ts`.
 #[must_use]
@@ -217,6 +474,11 @@ pub fn declarations() -> String {
         "// Généré par ma-engine (cargo nextest run -p ma-engine contract). Ne pas modifier.\n\n",
     );
     let _ = writeln!(out, "export const API_VERSION = {API_VERSION};");
+    for bound in BOUNDS {
+        out.push('\n');
+        out.push_str(&jsdoc(bound.doc));
+        let _ = writeln!(out, "export const {} = {};", bound.name, bound.value);
+    }
     for entry in TYPES {
         out.push('\n');
         let docs = (entry.docs)().unwrap_or_default();
@@ -227,5 +489,139 @@ pub fn declarations() -> String {
             out.push('\n');
         }
     }
+    out.push('\n');
+    out.push_str(&engine_methods());
+    out.push('\n');
+    out.push_str(&engine_byte_methods());
     out
+}
+
+/// Jeton d'une déclaration TypeScript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    Ident(String),
+    Str(String),
+    Punct(char),
+}
+
+/// Découpe une déclaration en jetons, commentaires retirés.
+fn tokens(decl: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut chars = decl.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' if chars.peek() == Some(&'*') => {
+                let mut prev = ' ';
+                for c in chars.by_ref() {
+                    if prev == '*' && c == '/' {
+                        break;
+                    }
+                    prev = c;
+                }
+            }
+            '"' => {
+                let mut s = String::new();
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                    s.push(c);
+                }
+                out.push(Token::Str(s));
+            }
+            c if c.is_alphanumeric() || c == '_' => {
+                let mut s = String::from(c);
+                while let Some(&n) = chars.peek() {
+                    if !(n.is_alphanumeric() || n == '_') {
+                        break;
+                    }
+                    s.push(n);
+                    chars.next();
+                }
+                out.push(Token::Ident(s));
+            }
+            c if c.is_whitespace() => {}
+            c => out.push(Token::Punct(c)),
+        }
+    }
+    out
+}
+
+/// Noms d'une déclaration `type Nom = …` : le type, ses champs (`Nom.champ`), ses variantes
+/// (`Nom::variante`, membre d'une union de chaînes ou étiquette `type` / `order`) et les champs
+/// d'une variante étiquetée (`Nom::variante.champ`).
+fn decl_names(name: &str, decl: &str, out: &mut BTreeSet<String>) {
+    out.insert(name.to_owned());
+    let toks = tokens(decl);
+    let Some(body) = toks.iter().position(|t| *t == Token::Punct('=')) else {
+        return;
+    };
+    let toks = &toks[body + 1..];
+    let mut depth = 0_u32;
+    let mut variant: Option<String> = None;
+    let qualified = |variant: &Option<String>, field: &str| match variant {
+        Some(v) => format!("{name}::{v}.{field}"),
+        None => format!("{name}.{field}"),
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let next = |k: usize| toks.get(i + k);
+        match t {
+            Token::Punct('{') => depth += 1,
+            Token::Punct('}') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    variant = None;
+                }
+            }
+            // Étiquette d'une variante : `"type": "valeur"`.
+            Token::Str(key) if next(1) == Some(&Token::Punct(':')) => {
+                if let (true, Some(Token::Str(v))) = (key == "type" || key == "order", next(2)) {
+                    out.insert(format!("{name}::{v}"));
+                    variant = Some(v.clone());
+                }
+            }
+            // Membre d'une union de chaînes.
+            Token::Str(v) if depth == 0 => {
+                out.insert(format!("{name}::{v}"));
+            }
+            Token::Ident(field) if depth == 1 => {
+                let colon = match next(1) {
+                    Some(Token::Punct(':')) => true,
+                    Some(Token::Punct('?')) => next(2) == Some(&Token::Punct(':')),
+                    _ => false,
+                };
+                if colon {
+                    out.insert(qualified(&variant, field));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Noms du contrat, un par ligne de `contract/v<API_VERSION>-names.txt` : types, champs et
+/// variantes (`Type::variante`, `Type::variante.champ`), méthodes avec leur requête et leur réponse
+/// (`EngineMethods.open(OpenRequest): SessionId`, `EngineByteMethods.frame_pixels(…)`), bornes
+/// (`const MAX_PAGE`). Triés.
+#[must_use]
+pub fn names() -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for entry in TYPES {
+        decl_names(&(entry.name)(), &(entry.decl)(), &mut out);
+    }
+    for m in JSON_METHODS {
+        let response = m.response.map_or_else(String::new, |r| r());
+        out.insert(format!(
+            "EngineMethods.{}({}): {response}",
+            m.method,
+            (m.request)()
+        ));
+    }
+    for m in BYTE_METHODS {
+        out.insert(format!("EngineByteMethods.{}({})", m.method, (m.request)()));
+    }
+    for b in BOUNDS {
+        out.insert(format!("const {}", b.name));
+    }
+    out.into_iter().collect()
 }

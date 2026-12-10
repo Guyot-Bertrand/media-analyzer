@@ -3,6 +3,71 @@
 export const API_VERSION = 1;
 
 /**
+ * Version du schéma des réglages (`Settings.version`).
+ */
+export const SETTINGS_VERSION = 1;
+
+/**
+ * `limit` maximal de `report_page` et `report_of_frame`.
+ */
+export const MAX_PAGE = 500;
+
+/**
+ * Groupes rendus au plus par `report_groups` (`truncated` au-delà).
+ */
+export const MAX_GROUPS = 1000;
+
+/**
+ * `count` maximal de `frames_window`.
+ */
+export const MAX_WINDOW = 512;
+
+/**
+ * Longueur maximale de `pres_idx` dans `request_thumbnails`.
+ */
+export const MAX_THUMBNAILS = 512;
+
+/**
+ * Unités détaillées au plus par image dans `syntax_frame` et `frame_data` (les premières).
+ */
+export const MAX_DETAILED_UNITS = 8192;
+
+/**
+ * `points` maximal de `tr_histogram`.
+ */
+export const HIST_BUCKETS = 1024;
+
+/**
+ * `points` maximal de `pcr_info`.
+ */
+export const MAX_PCR_POINTS = 4096;
+
+/**
+ * `points` maximal de `bitrate_series`.
+ */
+export const MAX_SERIES_POINTS = 4096;
+
+/**
+ * Valeur minimale de `video.jump_gops` (ramenée à la borne).
+ */
+export const JUMP_GOPS_MIN = 1;
+
+/**
+ * Valeur maximale de `video.jump_gops` (ramenée à la borne).
+ */
+export const JUMP_GOPS_MAX = 4;
+
+/**
+ * Valeur minimale de `tr101290.mean_rate_window_s` (ramenée à la borne).
+ */
+export const MEAN_RATE_WINDOW_S_MIN = 1;
+
+/**
+ * Valeur maximale de `tr101290.mean_rate_window_s` (ramenée à la borne).
+ */
+export const MEAN_RATE_WINDOW_S_MAX = 600;
+
+/**
  * Session du moteur : compteur du processus à partir de 1, jamais réutilisé.
  */
 export type SessionId = number;
@@ -119,7 +184,9 @@ export type RunRef = { kind: AnalysisKind, run: number, };
  */
 export type JobInfo = { job: JobId, session: SessionId, kind: JobKind, priority: Priority, state: JobState,
 /**
- * De 0 à 1 ; `None` si la tâche n'a pas de mesure d'avancement.
+ * De 0 à 1 ; `None` si le genre de tâche n'a pas de mesure d'avancement (requête,
+ * reconstruction de la recherche) ; présent dès la soumission sinon (0 en attente, 1 à la
+ * fin réussie).
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
@@ -476,10 +543,10 @@ export type NavAction = "first" | "prev_intra" | "prev" | "next" | "next_intra" 
 export type NavTarget = { "type": "frame", pres_idx: number, } | { "type": "none" } | { "type": "unknown" };
 
 /**
- * Cibles des six boutons depuis l'image `from` (ordre de présentation) de la piste `video`, dans
- * le mode `mode`.
+ * Cibles des six boutons depuis l'image `pres_idx` (ordre de présentation) de la piste `video`,
+ * dans le mode `mode`.
  */
-export type NavTargets = { video: number, from: number, mode: NavMode,
+export type NavTargets = { video: number, pres_idx: number, mode: NavMode,
 /**
  * Première image décodable.
  */
@@ -1408,3 +1475,235 @@ more: boolean, };
  * Langue d'un rendu Fluent côté moteur (recherche, exports texte).
  */
 export type Locale = "fr" | "en";
+
+/**
+ * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
+ */
+export type OpenRequest = { path: string, format: FormatChoice | null, };
+
+/**
+ * `close` : ferme la session.
+ */
+export type CloseRequest = { session: SessionId, };
+
+/**
+ * `session` : session courante (méthode globale, sans paramètre).
+ */
+export type SessionRequest = Record<symbol, never>;
+
+/**
+ * `lifecycle` : journal du cycle de vie (méthode globale, sans paramètre).
+ */
+export type LifecycleRequest = Record<symbol, never>;
+
+/**
+ * `jobs` : tâches de la session.
+ */
+export type JobsRequest = { session: SessionId, };
+
+/**
+ * `cancel_job` : annule la tâche `job`.
+ */
+export type CancelJobRequest = { session: SessionId, job: JobId, };
+
+/**
+ * `job_result` : résultat d'une tâche finie ou d'une requête différée.
+ */
+export type JobResultRequest = { session: SessionId, job: JobId, };
+
+/**
+ * `settings` : réglages courants (méthode globale, sans paramètre).
+ */
+export type SettingsRequest = Record<symbol, never>;
+
+/**
+ * `set_settings` : applique `settings` (méthode globale).
+ */
+export type SetSettingsRequest = { settings: Settings, };
+
+/**
+ * `structure` : arbre de structure du fichier.
+ */
+export type StructureRequest = { session: SessionId, };
+
+/**
+ * `select_video` : piste montrée.
+ */
+export type SelectVideoRequest = { session: SessionId, video: number, };
+
+/**
+ * `frames_window` : `count` images du mode `mode` à partir de l'image `pres_idx`.
+ */
+export type FramesWindowRequest = { session: SessionId, video: number, mode: NavMode, pres_idx: number, count: number, };
+
+/**
+ * `nav_targets` : cibles des boutons depuis l'image `pres_idx`.
+ */
+export type NavTargetsRequest = { session: SessionId, video: number, mode: NavMode, pres_idx: number, };
+
+/**
+ * `goto_frame` : « aller à l'image `pres_idx` ».
+ */
+export type GotoFrameRequest = { session: SessionId, video: number, pres_idx: number, };
+
+/**
+ * `request_frame` : demande l'image `request` de la vue.
+ */
+export type RequestFrameRequest = { session: SessionId, request: FrameRequest, };
+
+/**
+ * `request_thumbnails` : vignettes des images `pres_idx` à la taille `out_width × out_height`.
+ */
+export type RequestThumbnailsRequest = { session: SessionId, video: number, pres_idx: Array<number>, out_width: number, out_height: number, };
+
+/**
+ * `wait_frame` : issue du ticket, attendue au plus `timeout_ms` (ramené à `QUERY_BUDGET`).
+ */
+export type WaitFrameRequest = { session: SessionId, ticket: FrameTicket, timeout_ms: number, };
+
+/**
+ * `decode_mode` : mode de décodage effectif.
+ */
+export type DecodeModeRequest = { session: SessionId, };
+
+/**
+ * `syntax_frame` : syntaxe de l'image `decode_idx`.
+ */
+export type SyntaxFrameRequest = { session: SessionId, video: number, decode_idx: number, };
+
+/**
+ * `frame_data` : données Séquence et Image de l'image `decode_idx`.
+ */
+export type FrameDataRequest = { session: SessionId, video: number, decode_idx: number, };
+
+/**
+ * `seq_stats` : nombre d'images, durée et débit moyen de la piste.
+ */
+export type SeqStatsRequest = { session: SessionId, video: number, };
+
+/**
+ * `alignment` : unités des autres pistes rattachées à l'image `pres_idx`.
+ */
+export type AlignmentRequest = { session: SessionId, video: number, pres_idx: number, };
+
+/**
+ * `start_analysis` : lance les analyses `kinds`.
+ */
+export type StartAnalysisRequest = { session: SessionId, kinds: Array<AnalysisKind>, };
+
+/**
+ * `analyses` : état de chaque genre d'analyse.
+ */
+export type AnalysesRequest = { session: SessionId, };
+
+/**
+ * `report_page` : page du rapport sous `filter`, à partir de `from`, `limit` lignes au plus.
+ */
+export type ReportPageRequest = { session: SessionId, filter: ReportFilter, from: ReportFrom, limit: number, };
+
+/**
+ * `report_counts` : compteurs du rapport sous `filter`.
+ */
+export type ReportCountsRequest = { session: SessionId, filter: ReportFilter, };
+
+/**
+ * `report_groups` : groupes `(id, pid)` du rapport sous `filter`.
+ */
+export type ReportGroupsRequest = { session: SessionId, filter: ReportFilter, };
+
+/**
+ * `report_of_frame` : messages de l'image `decode_idx`, `limit` au plus.
+ */
+export type ReportOfFrameRequest = { session: SessionId, video: number, decode_idx: number, limit: number, };
+
+/**
+ * `report_target` : image à rendre courante pour le message `seq`.
+ */
+export type ReportTargetRequest = { session: SessionId, seq: number, };
+
+/**
+ * `tr_dashboard` : tableau de bord TR 101 290 pour les PID `pids` (vide : tous).
+ */
+export type TrDashboardRequest = { session: SessionId, pids: Array<number>, };
+
+/**
+ * `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` (absent : tous), en
+ * `points` sommes.
+ */
+export type TrHistogramRequest = { session: SessionId, indicator: TrIndicatorCode, pid: number | null, points: number, };
+
+/**
+ * `pcr_info` : informations PCR du PID `pid`, en `points` groupes.
+ */
+export type PcrInfoRequest = { session: SessionId, pid: number, points: number, };
+
+/**
+ * `bitrate_stats` : débits, extrêmes sur une fenêtre glissante de `window_ms`.
+ */
+export type BitrateStatsRequest = { session: SessionId, window_ms: number, };
+
+/**
+ * `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points.
+ */
+export type BitrateSeriesRequest = { session: SessionId, pids: Array<number>, points: number, };
+
+/**
+ * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
+ */
+export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
+
+/**
+ * `syntax_bytes` : octets de l'entrée `decode_idx`, hors JSON.
+ */
+export type SyntaxBytesRequest = { session: SessionId, video: number, decode_idx: number, };
+
+/**
+ * Méthodes du moteur à réponse JSON : pour chacune, sa requête (paramètres nommés) et sa
+ * réponse. Toute méthode peut échouer en `ApiError`, sauf `open`, `session`, `lifecycle`
+ * et `settings`.
+ */
+export type EngineMethods = {
+  open: { request: OpenRequest, response: SessionId },
+  close: { request: CloseRequest, response: null },
+  session: { request: SessionRequest, response: Session },
+  lifecycle: { request: LifecycleRequest, response: Lifecycle },
+  jobs: { request: JobsRequest, response: Answer<Jobs> },
+  cancel_job: { request: CancelJobRequest, response: null },
+  job_result: { request: JobResultRequest, response: Answer<JobResult> },
+  settings: { request: SettingsRequest, response: Settings },
+  set_settings: { request: SetSettingsRequest, response: Settings },
+  structure: { request: StructureRequest, response: Reply<Structure> },
+  select_video: { request: SelectVideoRequest, response: Answer<null> },
+  frames_window: { request: FramesWindowRequest, response: Reply<FramesWindow> },
+  nav_targets: { request: NavTargetsRequest, response: Answer<NavTargets> },
+  goto_frame: { request: GotoFrameRequest, response: Answer<GotoFrame> },
+  request_frame: { request: RequestFrameRequest, response: Answer<FrameTicket> },
+  request_thumbnails: { request: RequestThumbnailsRequest, response: Answer<Thumbnails> },
+  wait_frame: { request: WaitFrameRequest, response: Answer<FrameDescriptor | null> },
+  decode_mode: { request: DecodeModeRequest, response: Answer<DecodeModeName> },
+  syntax_frame: { request: SyntaxFrameRequest, response: Reply<SyntaxFrame> },
+  frame_data: { request: FrameDataRequest, response: Reply<FrameData> },
+  seq_stats: { request: SeqStatsRequest, response: Reply<SeqStats> },
+  alignment: { request: AlignmentRequest, response: Reply<Alignment> },
+  start_analysis: { request: StartAnalysisRequest, response: Answer<StartedAnalyses> },
+  analyses: { request: AnalysesRequest, response: Answer<Analyses> },
+  report_page: { request: ReportPageRequest, response: Reply<ReportPage> },
+  report_counts: { request: ReportCountsRequest, response: Reply<ReportCounts> },
+  report_groups: { request: ReportGroupsRequest, response: Reply<ReportGroups> },
+  report_of_frame: { request: ReportOfFrameRequest, response: Reply<ReportOfFrame> },
+  report_target: { request: ReportTargetRequest, response: Reply<FrameRef | null> },
+  tr_dashboard: { request: TrDashboardRequest, response: Reply<TrDashboard> },
+  tr_histogram: { request: TrHistogramRequest, response: Reply<TrHistogram> },
+  pcr_info: { request: PcrInfoRequest, response: Reply<PcrInfo> },
+  bitrate_stats: { request: BitrateStatsRequest, response: Reply<BitrateStats> },
+  bitrate_series: { request: BitrateSeriesRequest, response: Reply<BitrateSeries> },
+};
+
+/**
+ * Méthodes du moteur qui rendent des octets hors JSON (pixels d'une image, octets d'une
+ * AU) : leur requête seule. Échec en `ApiError`.
+ */
+export type EngineByteMethods = {
+  frame_pixels: { request: FramePixelsRequest },
+  syntax_bytes: { request: SyntaxBytesRequest },
+};

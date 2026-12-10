@@ -96,7 +96,8 @@ pub fn split_gpu_exempt(
     (failing, !warned.is_empty())
 }
 
-fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
+/// Version de libavcodec du système et feature de `ma-ffmpeg` qui lui correspond.
+pub fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
     let out = Command::new("pkg-config")
         .args(["--modversion", "libavcodec"])
         .output()
