@@ -170,6 +170,10 @@ impl PacketObserver for Counted {
         self.inner.reference_time(time);
     }
 
+    fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.inner.checkpoint(index, done)
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         let r = self.inner.publish(index, done);
         self.copy();
