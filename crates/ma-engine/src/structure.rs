@@ -22,8 +22,8 @@ use ma_store::{MessageFilter, NodeCounts, RunKind, TrStateRow};
 use ma_ts::{AudioKind, EsInfo, Program, StreamKind, TsStructure};
 
 use crate::api::{
-    ApiError, AudioCodecName, NodeKind, NodeState, RootInfo, StreamKindName, StructureNode,
-    StructureTree,
+    ApiError, AudioCodecName, NodeKind, NodeState, RootInfo, StreamKindName, Structure,
+    StructureNode,
 };
 use crate::convert;
 
@@ -287,7 +287,7 @@ impl TsTree<'_> {
 ///
 /// # Errors
 /// Celles de la base (`convert::store_error`).
-pub(crate) fn read(media: &dyn MediaFile) -> Result<StructureTree, ApiError> {
+pub(crate) fn read(media: &dyn MediaFile) -> Result<Structure, ApiError> {
     // Avancement lu avant la structure et la base : un index complet a tout publié.
     let indexed = media.progress().complete;
     let ts = media.ts_structure();
@@ -310,7 +310,7 @@ pub(crate) fn read(media: &dyn MediaFile) -> Result<StructureTree, ApiError> {
 }
 
 /// Assemble l'arbre (voir la documentation du module).
-pub(crate) fn build(inputs: &Inputs) -> StructureTree {
+pub(crate) fn build(inputs: &Inputs) -> Structure {
     if let Some((s, generation)) = &inputs.ts {
         let programs: Vec<(u16, BTreeSet<u16>)> =
             s.programs.iter().map(|p| (p.number, members(p))).collect();
@@ -322,7 +322,7 @@ pub(crate) fn build(inputs: &Inputs) -> StructureTree {
                 .filter(|r| is_current(r, &programs))
                 .collect(),
         };
-        return StructureTree {
+        return Structure {
             generation: *generation,
             root: tree.root(s),
         };
@@ -364,7 +364,7 @@ pub(crate) fn build(inputs: &Inputs) -> StructureTree {
             inputs.indexed,
         ),
     };
-    StructureTree {
+    Structure {
         generation: 0,
         root,
     }

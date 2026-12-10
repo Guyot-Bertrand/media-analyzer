@@ -82,8 +82,8 @@ pub enum RequestField {
     Kinds,
     /// Taille de page.
     Limit,
-    /// Liste des vignettes trop longue.
-    Pres,
+    /// Liste des vignettes (`pres_idx` de `request_thumbnails`) trop longue.
+    PresIdx,
     /// Partie d'image vide ou hors de l'image.
     Region,
     /// Ticket inconnu ou oublié.
@@ -104,7 +104,7 @@ impl RequestField {
             Self::Count => "count",
             Self::Kinds => "kinds",
             Self::Limit => "limit",
-            Self::Pres => "pres",
+            Self::PresIdx => "pres_idx",
             Self::Region => "region",
             Self::Ticket => "ticket",
             Self::Tr101290 => "tr101290",
@@ -112,6 +112,14 @@ impl RequestField {
             Self::OutHeight => "out_height",
         }
     }
+}
+
+/// Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "order", rename_all = "snake_case")]
+pub enum FrameIndex {
+    Pres { pres_idx: u32 },
+    Decode { decode_idx: u32 },
 }
 
 /// Erreur d'une méthode du moteur.
@@ -128,12 +136,12 @@ pub enum ApiError {
     UnknownVideo {
         video: u32,
     },
-    /// Image inconnue dans la piste `video` : un seul des deux numéros est rempli, celui de la
-    /// requête (`pres_idx` pour une image à rendre, `decode_idx` pour la syntaxe d'une image).
+    /// Image inconnue dans la piste `video`, numérotée comme dans la requête
+    /// ([`FrameIndex::Pres`] pour une image à rendre, [`FrameIndex::Decode`] pour la syntaxe
+    /// d'une image).
     UnknownFrame {
         video: u32,
-        pres_idx: Option<u32>,
-        decode_idx: Option<u32>,
+        frame: FrameIndex,
     },
     UnknownJob {
         job: JobId,
@@ -182,17 +190,10 @@ impl ApiError {
                 messages::API_UNKNOWN_VIDEO,
                 vec![("video", ParamValue::UInt(u64::from(*video)))],
             ),
-            Self::UnknownFrame {
-                video,
-                pres_idx,
-                decode_idx,
-            } => {
-                // `order` : ordre du numéro rendu (`pres`, `decode`) ; `none` si aucun (jamais
-                // produit par le moteur).
-                let (order, index) = match (pres_idx, decode_idx) {
-                    (Some(p), _) => ("pres", *p),
-                    (None, Some(d)) => ("decode", *d),
-                    (None, None) => ("none", 0),
+            Self::UnknownFrame { video, frame } => {
+                let (order, index) = match *frame {
+                    FrameIndex::Pres { pres_idx } => ("pres", pres_idx),
+                    FrameIndex::Decode { decode_idx } => ("decode", decode_idx),
                 };
                 MsgRef::with(
                     messages::API_UNKNOWN_FRAME,

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use ma_open::{MediaFile, SyntaxAccess};
 
 use crate::api::{
-    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, SessionId, SessionInfo,
+    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, Session as ApiSession, SessionId,
     SessionState, VideoFrames, VideoInfo,
 };
 use crate::convert;
@@ -171,10 +171,10 @@ impl Session {
     }
 
     /// Description de la session.
-    pub fn info(&self) -> SessionInfo {
+    pub fn info(&self) -> ApiSession {
         let d = self.lock();
         let file = d.media.as_ref().map(|m| self.file_info(&d, m.as_ref()));
-        SessionInfo {
+        ApiSession {
             session: Some(self.id),
             state: d.state,
             file,
@@ -238,8 +238,8 @@ pub(crate) fn video_frames(media: &dyn MediaFile) -> Vec<VideoFrames> {
 }
 
 /// Session d'un moteur sans fichier ouvert.
-pub(crate) fn idle() -> SessionInfo {
-    SessionInfo {
+pub(crate) fn idle() -> ApiSession {
+    ApiSession {
         session: None,
         state: SessionState::Idle,
         file: None,

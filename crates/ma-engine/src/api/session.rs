@@ -104,7 +104,7 @@ pub struct FileInfo {
 /// Session courante, ou la dernière (fermée ou en échec, avec son erreur) jusqu'à l'ouverture
 /// suivante.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct SessionInfo {
+pub struct Session {
     /// `None` : aucune session n'a encore été ouverte (`Idle`).
     pub session: Option<SessionId>,
     pub state: SessionState,

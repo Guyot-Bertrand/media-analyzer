@@ -10,7 +10,7 @@ use ma_core::{Indicator, IndicatorState};
 use ma_engine::TestHooks;
 use ma_engine::api::{
     ApiError, CodecName, Event, JobResult, NodeKind, NodeState, NotReadyReason, Reply, SessionId,
-    SessionState, StructureNode, StructureTree,
+    SessionState, Structure, StructureNode,
 };
 use ma_store::{ReadLane, RunKind, TrBatch, TrStateRow};
 use ma_testkit::{corpus_file, manifest};
@@ -24,7 +24,7 @@ fn open(t: &TestEngine, path: &Path) -> SessionId {
 }
 
 /// Arbre de `s`, en prenant le résultat d'une réponse différée.
-fn structure(t: &TestEngine, s: SessionId) -> StructureTree {
+fn structure(t: &TestEngine, s: SessionId) -> Structure {
     match t.structure(s).expect("structure") {
         Reply::Ready { session, value } => {
             assert_eq!(session, s);
@@ -59,7 +59,7 @@ fn nodes(n: &StructureNode) -> Vec<&StructureNode> {
     out
 }
 
-fn find<'a>(tree: &'a StructureTree, id: &str) -> &'a StructureNode {
+fn find<'a>(tree: &'a Structure, id: &str) -> &'a StructureNode {
     nodes(&tree.root)
         .into_iter()
         .find(|n| n.id == id)
@@ -67,7 +67,7 @@ fn find<'a>(tree: &'a StructureTree, id: &str) -> &'a StructureNode {
 }
 
 /// Programme qui porte le nœud `id`.
-fn program_of<'a>(tree: &'a StructureTree, id: &str) -> &'a StructureNode {
+fn program_of<'a>(tree: &'a Structure, id: &str) -> &'a StructureNode {
     tree.root
         .children
         .iter()
@@ -75,7 +75,7 @@ fn program_of<'a>(tree: &'a StructureTree, id: &str) -> &'a StructureNode {
         .unwrap_or_else(|| panic!("aucun programme ne porte {id}"))
 }
 
-fn programs(tree: &StructureTree) -> Vec<&StructureNode> {
+fn programs(tree: &Structure) -> Vec<&StructureNode> {
     tree.root
         .children
         .iter()
@@ -276,7 +276,7 @@ fn index_with_structure_events(t: &TestEngine, s: SessionId) -> Vec<u32> {
     }
 }
 
-fn service(tree: &StructureTree) -> Option<String> {
+fn service(tree: &Structure) -> Option<String> {
     match &programs(tree)[0].kind {
         NodeKind::Program { service_name, .. } => service_name.clone(),
         _ => unreachable!(),

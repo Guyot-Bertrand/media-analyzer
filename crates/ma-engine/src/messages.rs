@@ -29,8 +29,8 @@ pub(crate) const API_UNKNOWN_VIDEO: MsgDef = MsgDef {
     id: "api-unknown-video",
     params: &["video"],
 };
-/// Image inconnue dans une piste vidéo ; `order` : `pres` (ordre de présentation), `decode`
-/// (ordre de décodage) ou `none`.
+/// Image inconnue dans une piste vidéo ; `order` : `pres` (ordre de présentation) ou `decode`
+/// (ordre de décodage).
 pub(crate) const API_UNKNOWN_FRAME: MsgDef = MsgDef {
     id: "api-unknown-frame",
     params: &["video", "index", "order"],

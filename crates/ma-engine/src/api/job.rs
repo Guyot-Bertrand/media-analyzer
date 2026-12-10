@@ -5,8 +5,8 @@ use ts_rs::TS;
 
 use super::{
     Alignment, ApiError, BitrateSeries, BitrateStats, FrameData, FrameRef, FramesWindow, JobId,
-    PcrInfo, ReportCounts, ReportGroups, ReportOfFrame, ReportPage, SeqStats, SessionId,
-    StructureTree, SyntaxFrame, TrDashboard, TrHistogram,
+    PcrInfo, ReportCounts, ReportGroups, ReportOfFrame, ReportPage, SeqStats, SessionId, Structure,
+    SyntaxFrame, TrDashboard, TrHistogram,
 };
 
 /// Priorité d'une tâche.
@@ -102,7 +102,7 @@ pub enum JobResult {
     /// Tâche finie sans valeur (indexation, analyse, export, reconstruction de la recherche).
     Unit,
     /// Réponse différée de `Engine::structure`.
-    Structure { value: StructureTree },
+    Structure { value: Structure },
     /// Réponse différée de `Engine::frames_window`.
     FramesWindow { value: FramesWindow },
     /// Réponse différée de `Engine::syntax_frame`.
