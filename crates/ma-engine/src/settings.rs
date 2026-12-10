@@ -333,7 +333,8 @@ impl SettingsStore {
 
     /// Arrête le fil `ma-settings` après l'écriture de ce qui attend, au plus `timeout` ; un fil
     /// encore bloqué sur le disque reste détaché, son puits coupé (un échec qu'il verrait
-    /// ensuite n'est plus rendu, et il ne retient plus le journal du moteur).
+    /// ensuite n'est plus rendu, et il ne retient plus le journal du moteur). La coupure attend
+    /// un rendu en cours (même verrou) : au retour, plus aucun message n'est rendu.
     pub fn stop(&self, timeout: Duration) {
         self.writer.lock().stop = true;
         self.writer.wake.notify_all();
@@ -358,14 +359,12 @@ impl Writer {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Rend `messages` au puits, s'il n'est pas coupé (appel hors du verrou du puits).
+    /// Rend `messages` au puits, s'il n'est pas coupé. Appel **sous** le verrou du puits (qui ne
+    /// prend que le journal, puis le canal) : une fois `stop` revenu après avoir coupé le puits,
+    /// plus rien n'est rendu.
     fn report(&self, messages: Vec<LifecycleMessage>) {
-        let sink = self
-            .sink
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(sink) = sink {
+        let sink = self.sink.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sink) = sink.as_ref() {
             sink(messages);
         }
     }
@@ -402,12 +401,14 @@ impl Writer {
             if let Some(hook) = before_write {
                 hook();
             }
-            let written = match pending.as_deref() {
-                Some(to) => set_aside(dir, to).and_then(|()| {
+            let written = match pending.as_deref().map(|to| set_aside(dir, to)) {
+                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                // Rien à mettre de côté, mis de côté, ou disparu depuis (plus rien à garder) : on
+                // écrit.
+                _ => {
                     pending = None;
                     write_atomic(dir, &s)
-                }),
-                None => write_atomic(dir, &s),
+                }
             };
             match written {
                 Ok(()) => last_failure = None,
@@ -800,6 +801,28 @@ mod tests {
         flushed(&store);
         assert_eq!(fs::read(&blocker).unwrap(), raw.as_bytes());
         assert_eq!(load(dir.path()).0.get(), s);
+    }
+
+    /// Mise de côté en échec au chargement, puis fichier d'origine disparu : plus rien à mettre de
+    /// côté, l'écriture suivante se fait (au lieu d'échouer en `not_found` à chaque fois).
+    #[test]
+    fn a_vanished_original_is_no_longer_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE), "pas du toml [").unwrap();
+        let blocker = dir.path().join("settings.invalid.toml");
+        fs::create_dir(&blocker).unwrap();
+        fs::write(blocker.join("x"), b"x").unwrap();
+        let (store, m, failed) = load_with(dir.path());
+        assert_eq!(ids(&m), ["settings-invalid"]);
+        fs::remove_file(dir.path().join(SETTINGS_FILE)).unwrap();
+        let mut s = Settings::default();
+        s.video.jump_gops = 3;
+        store.set(s.clone());
+        flushed(&store);
+        assert_eq!(ids(&failed.lock().unwrap()), Vec::<&str>::new());
+        assert_eq!(load(dir.path()).0.get(), s);
+        // L'obstacle n'a pas été touché.
+        assert!(blocker.join("x").exists());
     }
 
     #[test]

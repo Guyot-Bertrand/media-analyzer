@@ -31,8 +31,8 @@
 //! Verrous, dans cet ordre : moteur (session courante), session, ordonnanceur, canal ; le journal
 //! du cycle de vie ne prend que le canal. Réglages : la valeur courante
 //! (`SettingsStore::current`) se prend sous la session (langue lue par `Core::sync_search`), et
-//! prend la file de l'écrivain (`Writer::state`) ; le puits du fil `ma-settings` prend le journal,
-//! puis le canal.
+//! prend la file de l'écrivain (`Writer::state`) ; le puits du fil `ma-settings` est appelé sous
+//! son verrou (`Writer::sink`), puis prend le journal, puis le canal.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};

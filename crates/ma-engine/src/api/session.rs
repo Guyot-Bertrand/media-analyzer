@@ -101,8 +101,8 @@ pub struct FileInfo {
     pub video: Option<u32>,
 }
 
-/// Session courante, ou la dernière (fermée ou en échec, avec son erreur) jusqu'à l'ouverture
-/// suivante.
+/// Réponse de `session()` : session courante, ou la dernière (fermée ou en échec, avec son
+/// erreur) jusqu'à l'ouverture suivante.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Session {
     /// `None` : aucune session n'a encore été ouverte (`Idle`).

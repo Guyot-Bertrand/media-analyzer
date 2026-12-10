@@ -231,7 +231,7 @@ settings-newer-version = The settings file comes from a newer version (version {
 settings-clamped = Setting { $key } is out of range ({ $value }): brought back to the limit.
 settings-write-failed = Cannot write the settings file { $file } ({ $kind ->
     [access_denied] access denied
-    [not_found] folder not found
+    [not_found] file or folder not found
    *[other] input/output error
 }): changes are kept until the application is closed.
 settings-unknown-codes = { $kept ->

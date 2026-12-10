@@ -28,10 +28,12 @@ use super::{
     VideoFrames, VideoInfo, VideoSettings, ViewRect,
 };
 
-/// Type du contrat : nom TypeScript, déclaration, dépendances (noms TypeScript).
+/// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
+/// (noms TypeScript).
 pub struct TypeEntry {
     pub name: fn() -> String,
     pub decl: fn() -> String,
+    pub docs: fn() -> Option<String>,
     pub dependencies: fn() -> Vec<String>,
 }
 
@@ -41,6 +43,10 @@ fn name<T: TS + 'static>() -> String {
 
 fn decl<T: TS + 'static>() -> String {
     T::decl(&Config::default())
+}
+
+fn docs<T: TS + 'static>() -> Option<String> {
+    T::docs()
 }
 
 fn dependencies<T: TS + 'static>() -> Vec<String> {
@@ -55,6 +61,7 @@ macro_rules! contract_types {
         &[$(TypeEntry {
             name: name::<$t>,
             decl: decl::<$t>,
+            docs: docs::<$t>,
             dependencies: dependencies::<$t>,
         }),*]
     };
@@ -211,9 +218,11 @@ pub fn declarations() -> String {
     );
     let _ = writeln!(out, "export const API_VERSION = {API_VERSION};");
     for entry in TYPES {
-        out.push_str("\nexport ");
+        out.push('\n');
+        let docs = (entry.docs)().unwrap_or_default();
+        let decl = format!("{docs}export {}", (entry.decl)());
         // `ts-rs` laisse une espace avant le commentaire d'un champ documenté.
-        for line in (entry.decl)().lines() {
+        for line in decl.lines() {
             out.push_str(line.trim_end());
             out.push('\n');
         }
