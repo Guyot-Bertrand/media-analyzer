@@ -86,7 +86,7 @@ fn targets(t: &TestEngine, s: SessionId, video: u32, mode: NavMode, from: u32) -
     let a = t.nav_targets(s, video, mode, from).expect("cibles");
     assert_eq!(a.session, s);
     assert_eq!(
-        (a.value.video, a.value.from, a.value.mode),
+        (a.value.video, a.value.pres_idx, a.value.mode),
         (video, from, mode)
     );
     a.value
@@ -135,7 +135,7 @@ fn intra_buttons_follow_presentation_order() {
     let (s, video) = open_indexed(&t, &path);
     assert_eq!(video, FAKE_TRACK);
     let n = targets(&t, s, video, NavMode::All, 12_452);
-    assert_eq!(n.from, 12_452);
+    assert_eq!(n.pres_idx, 12_452);
     assert_eq!(n.next_intra, frame(12_475));
     assert_eq!(n.prev_intra, frame(12_450));
     let p = p_mid_gop(&src);

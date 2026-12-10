@@ -1,5 +1,7 @@
 //! Socle du contrat : TypeScript généré à jour, forme JSON des types, messages catalogués.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -13,6 +15,7 @@ use ma_engine::api::{
 use ma_engine::messages::MESSAGES;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use ts_rs::{Config, TS};
 
 fn contract_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contract/engine-api.ts")
@@ -448,4 +451,165 @@ fn names_are_the_serde_names() {
         let json = serde_json::to_string(&field).unwrap();
         assert_eq!(json, format!("\"{}\"", field.name()), "{field:?}");
     }
+}
+
+/// Instantané des noms du contrat à sa version courante.
+fn names_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../contract/v{}-names.txt",
+        ma_engine::api::API_VERSION
+    ))
+}
+
+/// Garde « ajouts seulement » : chaque nom de l'instantané de la version (créé au gel, ou à la
+/// version suivante par `MA_BLESS=1` s'il n'existe pas) existe encore dans le contrat courant.
+#[test]
+fn contract_only_grows() {
+    let path = names_path();
+    let current = ts::names();
+    if !path.exists() && std::env::var_os("MA_BLESS").is_some_and(|v| v == "1") {
+        let mut text = current.join("\n");
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+    }
+    let frozen = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "{} absent : MA_BLESS=1 cargo nextest run -p ma-engine contract_only_grows",
+            path.display()
+        )
+    });
+    let current: BTreeSet<&str> = current.iter().map(String::as_str).collect();
+    let gone: Vec<&str> = frozen
+        .lines()
+        .filter(|l| !l.is_empty() && !current.contains(l))
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "rupture du contrat : voir contract/README.md (noms retirés ou renommés : {gone:?})"
+    );
+}
+
+#[test]
+fn names_cover_types_fields_variants_methods_and_bounds() {
+    let names = ts::names();
+    for expected in [
+        "Session",
+        "Session.file",
+        "Severity::error",
+        "Event::session",
+        "Event::session.state",
+        "FrameIndex::pres.pres_idx",
+        "FramesWindowRequest.pres_idx",
+        "EngineMethods.frames_window(FramesWindowRequest): Reply<FramesWindow>",
+        "EngineByteMethods.frame_pixels(FramePixelsRequest)",
+        "const MAX_PAGE",
+    ] {
+        assert!(names.iter().any(|n| n == expected), "{expected} absent");
+    }
+    // Aucun nom de champ ne vient d'un commentaire ni d'un objet imbriqué.
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.contains(' ') && !n.starts_with("const ") && !n.starts_with("Engine"))
+    );
+}
+
+/// Requêtes du contrat et leur réponse, vues du côté Rust : nom de la méthode, type TypeScript de
+/// la requête et de la réponse (`None` : octets).
+macro_rules! requests {
+    (json: $($j:ty),*; bytes: $($b:ty),* $(,)?) => {
+        vec![
+            $((
+                <$j as EngineRequest>::METHOD,
+                <$j as TS>::ident(&Config::default()),
+                Some(<<$j as EngineRequest>::Response as TS>::name(&Config::default())),
+            ),)*
+            $((
+                <$b as EngineRequest>::METHOD,
+                <$b as TS>::ident(&Config::default()),
+                None,
+            ),)*
+        ]
+    };
+}
+
+/// La table des méthodes est exacte : chaque entrée est une méthode publique d'`Engine` (et
+/// chacune de ces méthodes a son entrée), avec la requête et la réponse que la requête appelle.
+#[test]
+fn method_table_is_exact() {
+    use ma_engine::api::*;
+    let rust: Vec<(&str, String, Option<String>)> = requests!(
+        json: OpenRequest, CloseRequest, SessionRequest, LifecycleRequest, JobsRequest,
+        CancelJobRequest, JobResultRequest, SettingsRequest, SetSettingsRequest, StructureRequest,
+        SelectVideoRequest, FramesWindowRequest, NavTargetsRequest, GotoFrameRequest,
+        RequestFrameRequest, RequestThumbnailsRequest, WaitFrameRequest, DecodeModeRequest,
+        SyntaxFrameRequest, FrameDataRequest, SeqStatsRequest, AlignmentRequest,
+        StartAnalysisRequest, AnalysesRequest, ReportPageRequest, ReportCountsRequest,
+        ReportGroupsRequest, ReportOfFrameRequest, ReportTargetRequest, TrDashboardRequest,
+        TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest;
+        bytes: FramePixelsRequest, SyntaxBytesRequest,
+    );
+    let table: Vec<(&str, String, Option<String>)> = ts::methods()
+        .map(|m| (m.method, (m.request)(), m.response.map(|r| r())))
+        .collect();
+    assert_eq!(table, rust);
+    // Méthodes publiques d'`Engine` (hors démarrage et crochets de test).
+    let source = include_str!("../src/engine.rs");
+    let engine: BTreeSet<&str> = source
+        .lines()
+        .filter_map(|l| l.strip_prefix("    pub fn "))
+        .filter_map(|l| l.split(['(', '<']).next())
+        .filter(|n| *n != "start" && !n.starts_with("test_"))
+        .collect();
+    let listed: BTreeSet<&str> = table.iter().map(|(m, _, _)| *m).collect();
+    assert_eq!(listed.len(), table.len(), "méthode listée deux fois");
+    assert_eq!(listed, engine);
+    // Chaque requête est déclarée dans le TypeScript.
+    let decls = ts::declarations();
+    for (_, request, _) in &table {
+        assert!(
+            decls.contains(&format!("export type {request} = ")),
+            "{request}"
+        );
+    }
+}
+
+/// Bornes exportées : présentes dans le TypeScript avec la valeur des constantes du moteur.
+#[test]
+fn bounds_are_exported_with_their_values() {
+    let expected: [(&str, u64); 13] = [
+        (
+            "SETTINGS_VERSION",
+            u64::from(ma_engine::api::SETTINGS_VERSION),
+        ),
+        ("MAX_PAGE", u64::from(ma_engine::api::MAX_PAGE)),
+        ("MAX_GROUPS", u64::from(ma_engine::api::MAX_GROUPS)),
+        ("MAX_WINDOW", u64::from(ma_engine::MAX_WINDOW)),
+        ("MAX_THUMBNAILS", ma_engine::MAX_THUMBNAILS as u64),
+        ("MAX_DETAILED_UNITS", ma_es::MAX_DETAILED_UNITS as u64),
+        ("HIST_BUCKETS", u64::from(ma_store::HIST_BUCKETS)),
+        ("MAX_PCR_POINTS", u64::from(ma_store::MAX_PCR_POINTS)),
+        ("MAX_SERIES_POINTS", u64::from(ma_store::MAX_SERIES_POINTS)),
+        ("JUMP_GOPS_MIN", 1),
+        ("JUMP_GOPS_MAX", 4),
+        ("MEAN_RATE_WINDOW_S_MIN", 1),
+        ("MEAN_RATE_WINDOW_S_MAX", 600),
+    ];
+    let names: Vec<&str> = ts::BOUNDS.iter().map(|b| b.name).collect();
+    assert_eq!(names, expected.map(|(n, _)| n));
+    let decls = ts::declarations();
+    for (name, value) in expected {
+        assert!(
+            decls.contains(&format!("export const {name} = {value};")),
+            "{name} = {value} absent du TypeScript"
+        );
+    }
+    // Les bornes des réglages sont celles que le moteur applique (`settings-clamped`).
+    let mut s = ma_engine::api::Settings::default();
+    s.video.jump_gops = 9;
+    s.tr101290.mean_rate_window_s = 0;
+    let t = common::engine_with_ffmpeg();
+    let kept = t.set_settings(s).unwrap();
+    assert_eq!(u64::from(kept.video.jump_gops), 4);
+    assert_eq!(u64::from(kept.tr101290.mean_rate_window_s), 1);
 }

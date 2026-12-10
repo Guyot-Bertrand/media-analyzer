@@ -1086,7 +1086,7 @@ impl Engine {
         Ok(Answer { session, value: () })
     }
 
-    /// `count` images du mode à partir de `from` (`pres_idx`), `count` ≤ `MAX_WINDOW`, en ordre de
+    /// `count` images du mode à partir de l'image `pres_idx`, `count` ≤ `MAX_WINDOW`, en ordre de
     /// présentation (vignettes, voir `frames.rs`) ; lit le détail des images en base, donc
     /// différable.
     ///
@@ -1098,7 +1098,7 @@ impl Engine {
         session: SessionId,
         video: u32,
         mode: NavMode,
-        from: u32,
+        pres_idx: u32,
         count: u32,
     ) -> Result<Reply<FramesWindow>, ApiError> {
         let (_, media, src) = self.video_source(session, video)?;
@@ -1136,7 +1136,7 @@ impl Engine {
                     src.as_ref(),
                     video,
                     mode,
-                    from,
+                    pres_idx,
                     count,
                     &ctx.cancel,
                 )
@@ -1146,7 +1146,7 @@ impl Engine {
         reply
     }
 
-    /// Cibles des six boutons depuis l'image `from` dans le mode `mode` (NAV.BTN.01, voir
+    /// Cibles des six boutons depuis l'image `pres_idx` dans le mode `mode` (NAV.BTN.01, voir
     /// `frames.rs`) ; ne lit que la table d'images en mémoire, sur le fil appelant, chaque marche
     /// et chaque recherche bornée à `MAX_NAV_SCAN` entrées ; les bouts décodables sont gardés
     /// dans la session.
@@ -1158,14 +1158,14 @@ impl Engine {
         session: SessionId,
         video: u32,
         mode: NavMode,
-        from: u32,
+        pres_idx: u32,
     ) -> Result<Answer<NavTargets>, ApiError> {
         let (s, media, src) = self.video_source(session, video)?;
         // Lu avant la table : un index complet a déjà publié toutes ses images.
         let complete = media.progress().complete;
         let cached = s.lock().nav_ends;
         // Calculé hors du verrou de la session (table de `ma-open`).
-        let (value, ends) = frames::targets(src.as_ref(), video, complete, cached, mode, from);
+        let (value, ends) = frames::targets(src.as_ref(), video, complete, cached, mode, pres_idx);
         s.lock().nav_ends = Some(ends);
         self.still_open(session)?;
         Ok(Answer { session, value })

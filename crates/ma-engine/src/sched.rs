@@ -219,6 +219,15 @@ struct State {
     alive: usize,
 }
 
+/// Genre de tâche qui relève son avancement (`JobInfo::progress` toujours présent) : passes de
+/// fichier et export ; les requêtes et la reconstruction de la recherche n'en ont pas.
+fn measured(kind: JobKind) -> bool {
+    match kind {
+        JobKind::Index | JobKind::Transport | JobKind::SyntaxCheck | JobKind::Export => true,
+        JobKind::SearchRebuild | JobKind::Query => false,
+    }
+}
+
 fn queue_of(priority: Priority) -> usize {
     match priority {
         Priority::Interactive => 0,
@@ -501,7 +510,9 @@ impl Inner {
                 kind: spec.kind,
                 priority: spec.priority,
                 state: JobState::Pending,
-                progress: None,
+                // Mesurée dès sa soumission : finie avant tout relevé, elle finit à 1 comme les
+                // autres (la réponse ne dépend pas du minutage).
+                progress: measured(spec.kind).then_some(0.0),
                 step: None,
                 runs: Vec::new(),
                 error: None,
@@ -1637,6 +1648,43 @@ mod tests {
         );
         assert_eq!(info(&sched, S, follower), None);
         assert_eq!(sched.unfinished(), 0);
+    }
+
+    /// Une tâche d'un genre mesuré finie avant tout relevé d'avancement finit à 1 (jamais `None`
+    /// selon le minutage) ; une requête n'a pas de mesure.
+    #[test]
+    fn measured_jobs_end_at_one_even_without_a_report() {
+        let (sched, rx) = setup();
+        let ids: Vec<JobId> = [JobKind::Index, JobKind::Transport, JobKind::SyntaxCheck]
+            .into_iter()
+            .map(|kind| sched.submit(JobSpec { kind, ..bg() }, |_| Ok(())))
+            .collect();
+        let rebuild = sched.submit(
+            JobSpec {
+                kind: JobKind::SearchRebuild,
+                ..bg()
+            },
+            |_| Ok(()),
+        );
+        let got = finals(
+            &rx,
+            &[&ids[..], &[rebuild]].concat(),
+            Duration::from_secs(2),
+        );
+        for id in &ids {
+            assert_eq!(got[id].progress, Some(1.0), "{:?}", got[id].kind);
+        }
+        assert_eq!(got[&rebuild].progress, None);
+        let held = sched.submit(
+            JobSpec {
+                kind: JobKind::Index,
+                waits_for_index: true,
+                ..bg()
+            },
+            |_| Ok(()),
+        );
+        assert_eq!(info(&sched, S, held).and_then(|j| j.progress), Some(0.0));
+        sched.cancel_held(S);
     }
 
     /// Toute tâche `Event::Job` du canal, lue sans attendre.

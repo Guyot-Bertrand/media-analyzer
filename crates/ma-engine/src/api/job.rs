@@ -77,7 +77,9 @@ pub struct JobInfo {
     pub kind: JobKind,
     pub priority: Priority,
     pub state: JobState,
-    /// De 0 à 1 ; `None` si la tâche n'a pas de mesure d'avancement.
+    /// De 0 à 1 ; `None` si le genre de tâche n'a pas de mesure d'avancement (requête,
+    /// reconstruction de la recherche) ; présent dès la soumission sinon (0 en attente, 1 à la
+    /// fin réussie).
     pub progress: Option<f32>,
     pub step: Option<JobStep>,
     pub runs: Vec<RunRef>,
