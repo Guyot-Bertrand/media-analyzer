@@ -1,7 +1,7 @@
 //! Enregistrements du mock de M6 (`contract/recordings/`, D8) : forme dans les types du contrat,
 //! réponses prêtes et normalisées, fichiers du corpus généré seulement, taille bornée, et
-//! fraîcheur (le scénario de `record_mock` rejoué sur `ts_ref` redonne le fichier commité, au
-//! calme comme sous charge avec des réponses différées).
+//! fraîcheur (le scénario de `record_mock` rejoué redonne chaque fichier commité au calme, et
+//! celui de `ts_ref` aussi sous charge avec des réponses différées).
 
 #[path = "../examples/record_mock.rs"]
 #[allow(dead_code, reason = "exemple inclus : `main` n'y sert pas")]
@@ -119,7 +119,7 @@ fn recordings_deserialize_into_contract_types() {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, ["api_version", "file", "calls", "events"], "{name}");
+        assert_eq!(keys, ["api_version", "calls", "events", "file"], "{name}");
         assert_eq!(doc["api_version"], Value::from(API_VERSION), "{name}");
         for (i, call) in doc["calls"].as_array().unwrap().iter().enumerate() {
             let call = call.as_object().unwrap();
@@ -181,6 +181,8 @@ fn recordings_deserialize_into_contract_types() {
     let expected: BTreeSet<String> = [
         "set_settings",
         "open",
+        "close",
+        "start_analysis",
         "session",
         "settings",
         "jobs",
@@ -206,6 +208,35 @@ fn recordings_deserialize_into_contract_types() {
     assert_eq!(called, expected);
 }
 
+/// Le lancement à la demande a son exemple : `AnalysisAvailable` dans l'enregistrement de
+/// `ON_DEMAND`, dans lui seul (`Always` ne l'émet pas).
+#[test]
+fn analysis_available_is_recorded_on_demand_only() {
+    for (name, text) in recordings() {
+        let doc = parse(&text);
+        let available = doc["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "analysis_available")
+            .count();
+        let expected = usize::from(name == record_mock::ON_DEMAND);
+        assert_eq!(available, expected, "{name}");
+    }
+}
+
+/// Les numéros de `ids` apparaissent dans l'ordre 1, 2, 3… sans trou ; rend combien.
+fn in_order(name: &str, what: &str, ids: &[&Value]) -> usize {
+    let mut seen: Vec<u64> = Vec::new();
+    for id in ids.iter().filter_map(|j| j.as_u64()) {
+        if !seen.contains(&id) {
+            assert_eq!(id, seen.len() as u64 + 1, "{name} : {what} {id} hors ordre");
+            seen.push(id);
+        }
+    }
+    seen.len()
+}
+
 /// Toutes les valeurs de la clé `key` dans `v`.
 fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
     match v {
@@ -222,8 +253,10 @@ fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
     }
 }
 
+/// Réponses prêtes ; sessions et tâches renumérotées 1, 2, 3… sans trou, dans l'ordre de
+/// première apparition (une seule session, sauf la réouverture de `ON_DEMAND`).
 #[test]
-fn recorded_replies_are_ready_and_name_session_1() {
+fn recorded_replies_are_ready_and_renumbered() {
     for (name, text) in recordings() {
         let doc = parse(&text);
         for call in doc["calls"].as_array().unwrap() {
@@ -235,21 +268,20 @@ fn recorded_replies_are_ready_and_name_session_1() {
         }
         let mut sessions = Vec::new();
         values_of(&doc, "session", &mut sessions);
-        assert!(!sessions.is_empty(), "{name}");
-        for s in sessions {
-            assert_eq!(s, &Value::from(1), "{name} : session ≠ 1");
-        }
-        // Tâches renumérotées 1, 2, 3… sans trou, dans l'ordre de première apparition.
+        let sessions = in_order(&name, "session", &sessions);
+        let expected = if name == record_mock::ON_DEMAND { 2 } else { 1 };
+        assert_eq!(sessions, expected, "{name} : sessions");
+        let opened: Vec<&Value> = doc["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["method"] == "open")
+            .map(|c| &c["response"])
+            .collect();
+        assert_eq!(in_order(&name, "open", &opened), expected, "{name} : open");
         let mut jobs = Vec::new();
         values_of(&doc, "job", &mut jobs);
-        let mut seen: Vec<u64> = Vec::new();
-        for j in jobs.iter().filter_map(|j| j.as_u64()) {
-            if !seen.contains(&j) {
-                assert_eq!(j, seen.len() as u64 + 1, "{name} : tâche {j} hors ordre");
-                seen.push(j);
-            }
-        }
-        assert!(!seen.is_empty(), "{name} : aucune tâche");
+        assert!(in_order(&name, "tâche", &jobs) > 0, "{name} : aucune tâche");
         // Aucun chemin absolu (dossiers de la machine).
         assert!(!text.contains("\"/"), "{name} : chemin absolu");
     }
@@ -309,32 +341,28 @@ impl Drop for Burner {
     }
 }
 
-/// Le scénario rejoué sur `ts_ref` redonne le fichier commité : une fois au calme, une fois
-/// sous charge (un cœur occupé) avec les réponses bornées forcées en différé (`stall`).
+/// Le scénario rejoué redonne chaque fichier commité, au calme ; celui de `ts_ref` aussi sous
+/// charge (un cœur occupé) avec les réponses bornées forcées en différé (`stall`). Corpus absent :
+/// échec (`cargo xtask corpus gen`), comme tout test du corpus généré.
 #[test]
-fn recording_of_the_reference_ts_is_fresh() {
-    let entry = ma_testkit::manifest("ts_ref");
-    let path = ma_testkit::corpus_dir().join(&entry.file);
-    if !path.is_file() {
-        eprintln!("corpus absent : lancer cargo xtask corpus gen (ts_ref) : test non exécuté");
-        return;
+fn recordings_are_fresh() {
+    let committed: std::collections::HashMap<String, String> = recordings().into_iter().collect();
+    for name in record_mock::RECORDED {
+        let (calm, _) = record_mock::record(&ma_testkit::corpus_file(name), false);
+        assert!(
+            calm == committed[name],
+            "{name} : enregistrement périmé : cargo xtask mock record (ou --check pour l'écart)"
+        );
     }
-    let committed = std::fs::read_to_string(recordings_dir().join("ts_ref.json"))
-        .expect("contract/recordings/ts_ref.json : cargo xtask mock record");
-    let (calm, _) = record_mock::record(&path, false);
-    assert!(
-        calm == committed,
-        "enregistrement périmé : cargo xtask mock record (ou --check pour l'écart)"
-    );
     let burner = Burner::start();
-    let (loaded, deferred) = record_mock::record(&path, true);
+    let (loaded, deferred) = record_mock::record(&ma_testkit::corpus_file("ts_ref"), true);
     drop(burner);
     assert!(
         deferred > 0,
         "aucune réponse différée sous blocage de la voie"
     );
     assert!(
-        loaded == committed,
-        "rejoué sous charge et en différé : autre fichier"
+        loaded == committed["ts_ref"],
+        "ts_ref rejoué sous charge et en différé : autre fichier"
     );
 }

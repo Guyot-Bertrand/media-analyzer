@@ -349,7 +349,7 @@ pub struct SeriesPointView {
     pub total_bps: f64,
 }
 
-/// Série du graphe des débits (au plus `ma_store::MAX_SERIES_POINTS` points).
+/// Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct BitrateSeries {
     /// `None` : aucune analyse de débits lancée pour ce fichier (`points` vide).

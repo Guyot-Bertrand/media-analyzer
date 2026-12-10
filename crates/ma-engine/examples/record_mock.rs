@@ -1,7 +1,7 @@
 //! Enregistreur du mock de M6 (D8) : rejoue le scénario du contrat sur des fichiers du corpus
 //! **généré** et écrit `contract/recordings/<nom>.json`. Lancé par `cargo xtask mock record`
-//! (`--check` compare aux fichiers commités) ; le test `recordings` rejoue `ts_ref` par ce même
-//! code.
+//! (`--check` compare aux fichiers commités) ; le test `recordings_are_fresh` rejoue les quatre
+//! fichiers par ce même code (et `ts_ref` sous charge, en différé).
 //!
 //! Scénario (identique pour chaque fichier) : réglages (décodage logiciel, analyses lancées
 //! toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; puis
@@ -10,13 +10,17 @@
 //! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,
 //! `report_page`, `report_counts`, `report_groups` et une requête en erreur (vidéo inconnue).
+//! Sur [`ON_DEMAND`] seulement, une suite : `close`, réglages `OnDemand`, réouverture, attente de
+//! `Event::AnalysisAvailable` (décodage logiciel : les analyses restent à la demande),
+//! `analyses`, `start_analysis` (syntaxe), fin de l'analyse, `analyses` et `jobs`.
 //!
 //! Déterminisme : une réponse `Deferred` est résolue (`job_result`, après la fin de sa tâche) et
 //! enregistrée `Ready` ; seuls les états finaux des événements sont gardés (sessions dans l'ordre,
-//! indexation complète, fins des tâches hors requêtes par tâche, analyses disponibles, images par
-//! ticket), regroupés dans cet ordre. Normalisation : session ⇒ 1, tâches renumérotées 1, 2, 3…
-//! dans l'ordre de première apparition, chemin du fichier réduit à son nom ; texte par
-//! [`to_text`].
+//! indexations complètes, fins des tâches hors requêtes par tâche, analyses disponibles, images
+//! par ticket), regroupés dans cet ordre. Normalisation : clés des objets triées (l'ordre ne
+//! dépend ni des champs Rust ni de la fonction `preserve_order` de `serde_json`), sessions et
+//! tâches renumérotées 1, 2, 3… dans l'ordre de première apparition dans le document trié,
+//! chemin du fichier réduit à son nom ; texte par [`to_text`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -26,14 +30,14 @@ use std::time::{Duration, Instant};
 use ma_core::Codec;
 use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::api::{
-    API_VERSION, AlignmentRequest, AnalysesRequest, ApiError, BitrateSeriesRequest,
-    BitrateStatsRequest, EngineRequest, Event, FrameDataRequest, FrameOutcome, FrameRequest,
-    FramesWindowRequest, HwDecode, JobId, JobInfo, JobKind, JobState, JobsRequest, Language,
-    LaunchPolicy, NavMode, NavTargetsRequest, OpenRequest, Reply, ReportCountsRequest,
+    API_VERSION, AlignmentRequest, AnalysesRequest, AnalysisKind, ApiError, BitrateSeriesRequest,
+    BitrateStatsRequest, CloseRequest, EngineRequest, Event, FrameDataRequest, FrameOutcome,
+    FrameRequest, FramesWindowRequest, HwDecode, JobId, JobInfo, JobKind, JobState, JobsRequest,
+    Language, LaunchPolicy, NavMode, NavTargetsRequest, OpenRequest, Reply, ReportCountsRequest,
     ReportFilter, ReportFrom, ReportGroupsRequest, ReportPageRequest, RequestFrameRequest,
     RunState, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest, Settings,
-    SettingsRequest, StructureRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest,
-    TrIndicatorCode,
+    SettingsRequest, StartAnalysisRequest, StructureRequest, SyntaxFrameRequest,
+    TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, TestHooks};
@@ -45,6 +49,9 @@ use serde_json::Value;
 
 /// Fichiers enregistrés (noms du manifeste du corpus généré).
 pub const RECORDED: [&str; 4] = ["ts_ref", "tr_cc", "mpts_3prog", "es_h264"];
+
+/// Fichier dont l'enregistrement montre aussi le lancement à la demande (`AnalysisAvailable`).
+pub const ON_DEMAND: &str = "es_h264";
 
 /// Attente maximale d'une étape du scénario (indexation, analyses, image).
 const STEP_WAIT: Duration = Duration::from_secs(600);
@@ -88,7 +95,8 @@ pub struct Recorder {
     file: String,
     calls: Vec<Value>,
     sessions: Vec<Event>,
-    index: Option<Event>,
+    /// Indexations complètes, par session.
+    index: Vec<Event>,
     /// Fins des tâches vues (toutes, requêtes différées comprises).
     finals: HashMap<JobId, JobInfo>,
     available: Vec<Event>,
@@ -132,7 +140,7 @@ impl Recorder {
             file,
             calls: Vec::new(),
             sessions: Vec::new(),
-            index: None,
+            index: Vec::new(),
             finals: HashMap::new(),
             available: Vec::new(),
             frames: BTreeMap::new(),
@@ -148,7 +156,7 @@ impl Recorder {
         };
         match &e {
             Event::Session { .. } => self.sessions.push(e),
-            Event::IndexProgress { index, .. } if index.complete => self.index = Some(e),
+            Event::IndexProgress { index, .. } if index.complete => self.index.push(e),
             Event::Job { job } if is_final(job.state) => {
                 self.finals.insert(job.job, job.clone());
             }
@@ -247,10 +255,25 @@ impl Recorder {
         out
     }
 
+    /// Indexation complète de la session courante reçue.
+    fn indexed(&self) -> bool {
+        let s = self.session;
+        self.index
+            .iter()
+            .any(|e| matches!(e, Event::IndexProgress { session, .. } if *session == s))
+    }
+
+    /// Tâches de la session courante toutes finies.
+    fn jobs_done(&self) -> bool {
+        self.engine
+            .jobs(self.session)
+            .is_ok_and(|j| j.value.jobs.iter().all(|j| is_final(j.state)))
+    }
+
     /// Indexation finie, analyses lancées et finies, leurs fins reçues.
     fn settled(&mut self) -> bool {
         let s = self.session;
-        if !self.engine.session().file.is_some_and(|f| f.index.complete) || self.index.is_none() {
+        if !self.engine.session().file.is_some_and(|f| f.index.complete) || !self.indexed() {
             return false;
         }
         let Ok(jobs) = self.engine.jobs(s) else {
@@ -355,6 +378,37 @@ impl Recorder {
         assert!(unknown.is_err(), "vidéo inconnue acceptée");
     }
 
+    /// Suite de [`ON_DEMAND`] : réouverture en `OnDemand`, analyses disponibles, lancées à la
+    /// demande.
+    fn on_demand(&mut self) {
+        let session = self.session;
+        self.call(CloseRequest { session }).expect("fermeture");
+        let mut settings = self.engine.settings();
+        settings.analysis.launch = LaunchPolicy::OnDemand;
+        self.call(SetSettingsRequest { settings })
+            .expect("réglages");
+        let path = self.path.clone();
+        self.session = self
+            .call(OpenRequest { path, format: None })
+            .expect("réouverture");
+        let session = self.session;
+        self.until("analyses disponibles", |r| {
+            r.available
+                .iter()
+                .any(|e| matches!(e, Event::AnalysisAvailable { session: s, .. } if *s == session))
+        });
+        self.until("indexation", |r| r.indexed() && r.jobs_done());
+        self.call(AnalysesRequest { session }).expect("analyses");
+        self.call(StartAnalysisRequest {
+            session,
+            kinds: vec![AnalysisKind::Syntax],
+        })
+        .expect("analyse à la demande");
+        self.until("analyse à la demande", Recorder::settled);
+        self.call(AnalysesRequest { session }).expect("analyses");
+        self.call(JobsRequest { session }).expect("tâches");
+    }
+
     /// Requêtes d'une piste vidéo.
     fn video(&mut self, video: u32) {
         let session = self.session;
@@ -428,7 +482,7 @@ impl Recorder {
         self.sessions
             .iter()
             .cloned()
-            .chain(self.index.clone())
+            .chain(self.index.iter().cloned())
             .chain(jobs)
             .chain(self.available.iter().cloned())
             .chain(self.frames.values().cloned())
@@ -443,9 +497,8 @@ impl Recorder {
         doc.insert("file".into(), Value::String(self.file.clone()));
         doc.insert("calls".into(), Value::Array(self.calls.clone()));
         doc.insert("events".into(), Value::Array(self.events()));
-        let mut doc = Value::Object(doc);
-        let mut jobs = HashMap::new();
-        normalize(&mut doc, &self.path, &self.file, &mut jobs);
+        let mut doc = canonical(Value::Object(doc));
+        normalize(&mut doc, &self.path, &self.file, &mut Ids::default());
         to_text(&doc)
     }
 }
@@ -519,46 +572,67 @@ fn write_value(out: &mut String, v: &Value, depth: usize) {
     }
 }
 
-/// Texte d'un enregistrement : JSON indenté de 2 espaces, clés dans l'ordre du document (celui
-/// des champs Rust), un tableau ou un objet de scalaires sur une seule ligne (les arbres de
-/// syntaxe restent lisibles et les enregistrements sous 2 Mo), fin de ligne finale.
+/// `v`, clés de chaque objet triées (ordre canonique, quelle que soit la `Map` de `serde_json`).
+fn canonical(v: Value) -> Value {
+    match v {
+        Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),
+        Value::Object(map) => {
+            let sorted: BTreeMap<String, Value> = map.into_iter().collect();
+            Value::Object(sorted.into_iter().map(|(k, x)| (k, canonical(x))).collect())
+        }
+        other => other,
+    }
+}
+
+/// Texte d'un enregistrement : JSON indenté de 2 espaces, clés triées, un tableau ou un objet de
+/// scalaires sur une seule ligne (les arbres de syntaxe restent lisibles et les enregistrements
+/// sous 2 Mo), fin de ligne finale.
 #[must_use]
 pub fn to_text(doc: &Value) -> String {
     let mut out = String::new();
-    write_value(&mut out, doc, 0);
+    write_value(&mut out, &canonical(doc.clone()), 0);
     out.push('\n');
     out
 }
 
-/// Renumérote la tâche `id` (première apparition ⇒ numéro suivant).
-fn renumber(id: &mut Value, jobs: &mut HashMap<u64, u64>) {
+/// Numéros donnés aux sessions et aux tâches, par première apparition.
+#[derive(Default)]
+struct Ids {
+    sessions: HashMap<u64, u64>,
+    jobs: HashMap<u64, u64>,
+}
+
+/// Renumérote `id` (première apparition ⇒ numéro suivant).
+fn renumber(id: &mut Value, seen: &mut HashMap<u64, u64>) {
     if let Some(n) = id.as_u64() {
-        let next = jobs.len() as u64 + 1;
-        *id = Value::from(*jobs.entry(n).or_insert(next));
+        let next = seen.len() as u64 + 1;
+        *id = Value::from(*seen.entry(n).or_insert(next));
     }
 }
 
-/// Normalise en place, dans l'ordre du document : chemin absolu ⇒ nom du fichier, `session` ⇒ 1,
-/// `job` et les listes `jobs` d'identifiants renumérotés.
-fn normalize(v: &mut Value, path: &str, file: &str, jobs: &mut HashMap<u64, u64>) {
+/// Normalise en place, dans l'ordre du document trié : chemin absolu ⇒ nom du fichier,
+/// `session` (et la réponse d'`open`), `job` et les listes `jobs` d'identifiants renumérotés.
+fn normalize(v: &mut Value, path: &str, file: &str, ids: &mut Ids) {
     match v {
         Value::String(s) if s == path => file.clone_into(s),
         Value::Array(items) => {
             for item in items {
-                normalize(item, path, file, jobs);
+                normalize(item, path, file, ids);
             }
         }
         Value::Object(map) => {
+            let open = map.get("method").and_then(Value::as_str) == Some(OpenRequest::METHOD);
             for (key, value) in map.iter_mut() {
                 match (key.as_str(), &mut *value) {
-                    ("session", Value::Number(_)) => *value = Value::from(1),
-                    ("job", Value::Number(_)) => renumber(value, jobs),
-                    ("jobs", Value::Array(ids)) if ids.iter().all(Value::is_u64) => {
-                        for id in ids {
-                            renumber(id, jobs);
+                    ("session", Value::Number(_)) => renumber(value, &mut ids.sessions),
+                    ("response", Value::Number(_)) if open => renumber(value, &mut ids.sessions),
+                    ("job", Value::Number(_)) => renumber(value, &mut ids.jobs),
+                    ("jobs", Value::Array(list)) if list.iter().all(Value::is_u64) => {
+                        for id in list {
+                            renumber(id, &mut ids.jobs);
                         }
                     }
-                    _ => normalize(value, path, file, jobs),
+                    _ => normalize(value, path, file, ids),
                 }
             }
         }
@@ -573,6 +647,9 @@ fn normalize(v: &mut Value, path: &str, file: &str, jobs: &mut HashMap<u64, u64>
 pub fn record(path: &Path, stall: bool) -> (String, usize) {
     let mut r = Recorder::start(path, stall);
     r.scenario();
+    if r.file == ma_testkit::manifest(ON_DEMAND).file {
+        r.on_demand();
+    }
     let deferred = r.deferred;
     (r.finish(), deferred)
 }

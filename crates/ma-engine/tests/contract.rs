@@ -461,8 +461,24 @@ fn names_path() -> PathBuf {
     ))
 }
 
-/// Garde « ajouts seulement » : chaque nom de l'instantané de la version (créé au gel, ou à la
-/// version suivante par `MA_BLESS=1` s'il n'existe pas) existe encore dans le contrat courant.
+/// Lignes du contrat gelé (instantané de la version courante).
+fn frozen() -> Vec<String> {
+    let path = names_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "{} absent : MA_BLESS=1 cargo nextest run -p ma-engine contract_only_grows",
+            path.display()
+        )
+    });
+    text.lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Garde « ajouts seulement » : chaque ligne typée de l'instantané de la version (créé au gel,
+/// ou à la version suivante par `MA_BLESS=1` s'il n'existe pas) existe encore telle quelle dans
+/// le contrat courant, et tout champ ajouté à une requête gelée est facultatif.
 #[test]
 fn contract_only_grows() {
     let path = names_path();
@@ -472,21 +488,90 @@ fn contract_only_grows() {
         text.push('\n');
         std::fs::write(&path, text).unwrap();
     }
-    let frozen = std::fs::read_to_string(&path).unwrap_or_else(|_| {
-        panic!(
-            "{} absent : MA_BLESS=1 cargo nextest run -p ma-engine contract_only_grows",
-            path.display()
-        )
-    });
-    let current: BTreeSet<&str> = current.iter().map(String::as_str).collect();
-    let gone: Vec<&str> = frozen
-        .lines()
-        .filter(|l| !l.is_empty() && !current.contains(l))
-        .collect();
+    let broken = ts::breaks(&frozen(), &current);
     assert!(
-        gone.is_empty(),
-        "rupture du contrat : voir contract/README.md (noms retirés ou renommés : {gone:?})"
+        broken.is_empty(),
+        "rupture du contrat v{} (voir contract/README.md : ajouts seulement, sinon version \
+         suivante) :\n{}",
+        ma_engine::api::API_VERSION,
+        broken.join("\n")
     );
+}
+
+/// Contrat courant modifié par `edit` (remplacement d'une ligne, ajout ou retrait).
+fn edited(edit: impl FnOnce(&mut Vec<String>)) -> Vec<String> {
+    let mut lines = ts::names();
+    edit(&mut lines);
+    lines
+}
+
+fn replace(lines: &mut [String], old: &str, new: &str) {
+    let line = lines
+        .iter_mut()
+        .find(|l| *l == old)
+        .unwrap_or_else(|| panic!("{old} absent du contrat"));
+    new.clone_into(line);
+}
+
+/// La garde refuse un type changé, une borne changée, un nom retiré et un champ obligatoire
+/// ajouté à une requête gelée ; elle accepte un champ facultatif, un type et une méthode
+/// nouveaux (contrats simulés, le vrai n'est pas touché).
+#[test]
+fn guard_refuses_changes_and_new_required_request_fields() {
+    let base = ts::names();
+    assert_eq!(ts::breaks(&base, &base), Vec::<String>::new());
+    let page = base
+        .iter()
+        .find(|l| l.starts_with("const MAX_PAGE = "))
+        .expect("borne MAX_PAGE")
+        .clone();
+    let refused: [(&str, Vec<String>); 5] = [
+        (
+            "type d'un champ",
+            edited(|l| {
+                replace(
+                    l,
+                    "FramesWindowRequest.count: number",
+                    "FramesWindowRequest.count: string",
+                );
+            }),
+        ),
+        (
+            "champ rendu facultatif dans une réponse",
+            edited(|l| {
+                replace(
+                    l,
+                    "Session.state: SessionState",
+                    "Session.state?: SessionState",
+                );
+            }),
+        ),
+        (
+            "valeur d'une borne",
+            edited(|l| replace(l, &page, "const MAX_PAGE = 1")),
+        ),
+        (
+            "nom retiré",
+            edited(|l| l.retain(|x| x != "Severity::error")),
+        ),
+        (
+            "champ obligatoire ajouté à une requête gelée",
+            edited(|l| l.push("OpenRequest.extra: number".into())),
+        ),
+    ];
+    for (what, current) in refused {
+        let broken = ts::breaks(&base, &current);
+        assert_eq!(broken.len(), 1, "{what} : {broken:?}");
+    }
+    let accepted = edited(|l| {
+        l.push("OpenRequest.extra?: number | null".into());
+        l.push("Session.extra: number".into());
+        l.push("NewRequest".into());
+        l.push("NewRequest.session: SessionId".into());
+        l.push("EngineMethods.new(NewRequest): Answer<null>".into());
+        l.push("const NEW_BOUND = 3".into());
+    });
+    assert_eq!(ts::breaks(&base, &accepted), Vec::<String>::new());
 }
 
 #[test]
@@ -494,23 +579,140 @@ fn names_cover_types_fields_variants_methods_and_bounds() {
     let names = ts::names();
     for expected in [
         "Session",
-        "Session.file",
+        "Session.file: FileInfo | null",
+        "SessionId = number",
         "Severity::error",
         "Event::session",
-        "Event::session.state",
-        "FrameIndex::pres.pres_idx",
-        "FramesWindowRequest.pres_idx",
+        "Event::session.state: SessionState",
+        "FrameIndex::pres.pres_idx: number",
+        "FramesWindowRequest.pres_idx: number",
+        "OpenRequest.format?: FormatChoice | null",
+        "TrDashboardRequest.pids?: Array<number>",
         "EngineMethods.frames_window(FramesWindowRequest): Reply<FramesWindow>",
         "EngineByteMethods.frame_pixels(FramePixelsRequest)",
-        "const MAX_PAGE",
+        "const QUERY_BUDGET_MS = 80",
     ] {
         assert!(names.iter().any(|n| n == expected), "{expected} absent");
     }
     // Aucun nom de champ ne vient d'un commentaire ni d'un objet imbriqué.
+    assert!(!names.iter().any(|n| n.contains("/*") || n.contains("//")));
+}
+
+/// Valeur d'exemple d'un champ obligatoire de requête, par son nom.
+fn example(field: &str) -> serde_json::Value {
+    use ma_engine::api::{FrameRequest, NavMode, ReportFrom, Settings};
+    fn v<T: Serialize>(x: &T) -> serde_json::Value {
+        serde_json::to_value(x).unwrap()
+    }
+    match field {
+        "session" | "job" | "ticket" | "seq" => serde_json::json!(1),
+        "video" | "pres_idx" | "decode_idx" | "pid" => serde_json::json!(0),
+        "count" | "limit" | "points" | "window_ms" | "out_width" | "out_height" => {
+            serde_json::json!(16)
+        }
+        "path" => serde_json::json!("ts_ref.ts"),
+        "kinds" => serde_json::json!([]),
+        "mode" => v(&NavMode::All),
+        "from" => v(&ReportFrom::Start),
+        "indicator" => v(&TrIndicatorCode::Continuity),
+        "settings" => v(&Settings::default()),
+        "request" => v(&FrameRequest {
+            video: 0,
+            pres_idx: 0,
+            region: None,
+            out_width: 16,
+            out_height: 16,
+        }),
+        other => panic!("valeur d'exemple à ajouter pour le champ « {other} »"),
+    }
+}
+
+/// Lecteur d'une requête depuis son JSON.
+type Parser = fn(serde_json::Value) -> Result<(), String>;
+
+fn parses<T: DeserializeOwned>(v: serde_json::Value) -> Result<(), String> {
+    serde_json::from_value::<T>(v)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+macro_rules! request_parsers {
+    ($($t:ty),* $(,)?) => {
+        vec![$((<$t as TS>::ident(&Config::default()), parses::<$t> as Parser)),*]
+    };
+}
+
+/// Chaque requête se lit d'un JSON qui ne porte que ses champs obligatoires du TypeScript
+/// (`champ:` sans `?`) : un champ facultatif du TypeScript l'est aussi pour serde.
+#[test]
+fn every_request_parses_from_its_required_fields_only() {
+    use ma_engine::api::*;
+    let parsers: Vec<(String, Parser)> = request_parsers!(
+        OpenRequest,
+        CloseRequest,
+        SessionRequest,
+        LifecycleRequest,
+        JobsRequest,
+        CancelJobRequest,
+        JobResultRequest,
+        SettingsRequest,
+        SetSettingsRequest,
+        StructureRequest,
+        SelectVideoRequest,
+        FramesWindowRequest,
+        NavTargetsRequest,
+        GotoFrameRequest,
+        RequestFrameRequest,
+        RequestThumbnailsRequest,
+        WaitFrameRequest,
+        DecodeModeRequest,
+        SyntaxFrameRequest,
+        FrameDataRequest,
+        SeqStatsRequest,
+        AlignmentRequest,
+        StartAnalysisRequest,
+        AnalysesRequest,
+        ReportPageRequest,
+        ReportCountsRequest,
+        ReportGroupsRequest,
+        ReportOfFrameRequest,
+        ReportTargetRequest,
+        TrDashboardRequest,
+        TrHistogramRequest,
+        PcrInfoRequest,
+        BitrateStatsRequest,
+        BitrateSeriesRequest,
+        FramePixelsRequest,
+        SyntaxBytesRequest,
+    );
+    assert_eq!(parsers.len(), ts::methods().count());
+    let names = ts::names();
+    let mut optional = 0;
+    for (name, parse) in parsers {
+        let mut json = serde_json::Map::new();
+        let prefix = format!("{name}.");
+        for line in names.iter().filter_map(|l| l.strip_prefix(&prefix)) {
+            let (field, _) = line.split_once(": ").expect("champ typé");
+            if field.ends_with('?') {
+                optional += 1;
+            } else {
+                json.insert(field.to_owned(), example(field));
+            }
+        }
+        let json = serde_json::Value::Object(json);
+        parse(json.clone()).unwrap_or_else(|e| panic!("{name} depuis {json} : {e}"));
+    }
+    assert_eq!(optional, 9, "champs facultatifs des requêtes");
+    // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
-        !names
+        names
             .iter()
-            .any(|n| n.contains(' ') && !n.starts_with("const ") && !n.starts_with("Engine"))
+            .filter(|l| l.starts_with("ReportFilter."))
+            .all(|l| l.contains("?: "))
+    );
+    assert_eq!(
+        serde_json::from_str::<ReportFilter>("{}").unwrap(),
+        ReportFilter::default()
     );
 }
 
@@ -577,7 +779,7 @@ fn method_table_is_exact() {
 /// Bornes exportées : présentes dans le TypeScript avec la valeur des constantes du moteur.
 #[test]
 fn bounds_are_exported_with_their_values() {
-    let expected: [(&str, u64); 13] = [
+    let expected: [(&str, u64); 15] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
@@ -590,6 +792,11 @@ fn bounds_are_exported_with_their_values() {
         ("HIST_BUCKETS", u64::from(ma_store::HIST_BUCKETS)),
         ("MAX_PCR_POINTS", u64::from(ma_store::MAX_PCR_POINTS)),
         ("MAX_SERIES_POINTS", u64::from(ma_store::MAX_SERIES_POINTS)),
+        ("LIFECYCLE_CAP", ma_engine::lifecycle::LIFECYCLE_CAP as u64),
+        (
+            "QUERY_BUDGET_MS",
+            u64::try_from(ma_engine::QUERY_BUDGET.as_millis()).unwrap(),
+        ),
         ("JUMP_GOPS_MIN", 1),
         ("JUMP_GOPS_MAX", 4),
         ("MEAN_RATE_WINDOW_S_MIN", 1),
