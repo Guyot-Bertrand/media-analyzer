@@ -293,6 +293,91 @@ fn occurrence_carries_packet_offset_pid_program_arrival_and_frame() {
     }
 }
 
+/// `mpts_3prog` privé, pour chaque PID de `pids`, d'un paquet sans champ d'adaptation (et sans
+/// début d'unité hors PSI) pris au milieu des paquets de ce PID : une rupture 1.4 sur le paquet
+/// suivant du même PID. Rend le fichier et, par PID, l'offset de la rupture.
+fn mpts_with_gaps(pids: &[u16]) -> (Vec<u8>, Vec<u64>) {
+    let data = std::fs::read(corpus_file("mpts_3prog")).unwrap();
+    let pid_of = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let mut gone = Vec::new();
+    for &pid in pids {
+        let plain: Vec<usize> = data
+            .as_chunks::<188>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                pid_of(*p) == pid && p[3] & 0x30 == 0x10 && (pid < 0x20 || p[1] & 0x40 == 0)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert!(plain.len() >= 3, "{pid:#x} : {plain:?}");
+        gone.push(plain[plain.len() / 2]);
+    }
+    let kept: Vec<u8> = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !gone.contains(i))
+        .flat_map(|(_, p)| p.iter().copied())
+        .collect();
+    let breaks = pids
+        .iter()
+        .zip(&gone)
+        .map(|(&pid, &k)| {
+            // Paquet suivant du même PID, compté dans le fichier modifié.
+            let next = (k + 1..data.len() / 188)
+                .find(|&i| pid_of(&data[i * 188..]) == pid)
+                .unwrap();
+            (next - gone.iter().filter(|&&g| g < next).count()) as u64 * 188
+        })
+        .collect();
+    (kept, breaks)
+}
+
+/// MPTS : l'image d'une occurrence est cherchée dans le programme de son message (celui du PID,
+/// 2 pour la vidéo du programme 2), à défaut dans le programme de repli (le 1er de la PAT, pour
+/// la SDT hors programme). Le résumé enregistre ce programme à côté de l'image, pour qu'elle
+/// soit relue sur la bonne vidéo.
+#[test]
+fn summary_records_the_program_its_frame_was_searched_in() {
+    let (data, breaks) = mpts_with_gaps(&[0x101, 0x11]);
+    let len = data.len() as u64;
+    let store = temp_store(StoreOptions::default());
+    let run = begin(&store, len);
+    let (index, handle) = spawn(
+        Arc::new(MemSource::new(data)),
+        &store,
+        IndexOptions::default(),
+        vec![Box::new(observer(&store, run, PacketFormat::Ts188, len))],
+    );
+    handle.join().unwrap();
+    for ((pid, program), at) in [(0x101, 2), (0x11, 1)].into_iter().zip(breaks) {
+        let s = store.tr_summary(run, &[pid]).unwrap();
+        let cc = s
+            .iter()
+            .find(|r| r.indicator == Indicator::Continuity)
+            .unwrap_or_else(|| panic!("1.4 de {pid:#x} absent : {s:?}"));
+        assert_eq!((cc.total, cc.first.offset), (1, at), "{cc:?}");
+        let want = image(index.frame_at(ReadLane::Query, program, at, true).unwrap());
+        assert!(want.is_some(), "{pid:#x}");
+        assert_eq!(
+            (cc.first.program, cc.first.decode_idx),
+            (Some(program), want),
+            "{cc:?}"
+        );
+    }
+    // Sans image, pas de programme.
+    let all = store.tr_summary(run, &[]).unwrap();
+    assert!(
+        all.iter()
+            .flat_map(|r| [r.first, r.last])
+            .all(|o| o.decode_idx.is_some() || o.program.is_none()),
+        "{all:?}"
+    );
+}
+
 /// Toute occurrence a l'image de sa position sur l'index complet, quel que soit l'ordre de
 /// sortie : `tr_pcr` (2.4 donnés huit PCR après leur PCR, à la position de ce PCR) et
 /// `tr_sync` (perte de synchro).

@@ -28,7 +28,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "9";
+pub(crate) const SCHEMA_VERSION: &str = "10";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -107,9 +107,9 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
              run INTEGER NOT NULL, indicator TEXT NOT NULL, pid INTEGER NOT NULL,
              total INTEGER NOT NULL,
              first_packet INTEGER NOT NULL, first_offset INTEGER NOT NULL, first_arrival INTEGER,
-             first_decode INTEGER,
+             first_decode INTEGER, first_program INTEGER NOT NULL,
              last_packet INTEGER NOT NULL, last_offset INTEGER NOT NULL, last_arrival INTEGER,
-             last_decode INTEGER,
+             last_decode INTEGER, last_program INTEGER NOT NULL,
              PRIMARY KEY(run, indicator, pid)) WITHOUT ROWID;
          CREATE TABLE tr_hist(
              run INTEGER NOT NULL, indicator TEXT NOT NULL, pid INTEGER NOT NULL,

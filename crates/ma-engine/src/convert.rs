@@ -742,8 +742,8 @@ fn occurrence(o: OccurrencePos, frame: Option<FrameRef>) -> OccurrenceRef {
     }
 }
 
-/// Résumé d'un (indicateur, PID) ; `frame` situe l'image (`decode_idx` de la base) d'une
-/// occurrence du PID (`report::Locator::occurrence`).
+/// Résumé d'un (indicateur, PID) ; `frame` situe l'image d'une occurrence, `decode_idx` de la
+/// vidéo de référence du programme où l'analyse l'a cherchée (`report::Locator::occurrence`).
 pub(crate) fn summary_row(
     r: &TrSummaryRow,
     frame: &mut dyn FnMut(Option<u16>, Option<u32>) -> Option<FrameRef>,
@@ -752,8 +752,8 @@ pub(crate) fn summary_row(
         indicator: TrIndicatorCode::of(r.indicator),
         pid: r.pid,
         total: r.total,
-        first: occurrence(r.first, frame(r.pid, r.first.decode_idx)),
-        last: occurrence(r.last, frame(r.pid, r.last.decode_idx)),
+        first: occurrence(r.first, frame(r.first.program, r.first.decode_idx)),
+        last: occurrence(r.last, frame(r.last.program, r.last.decode_idx)),
     }
 }
 

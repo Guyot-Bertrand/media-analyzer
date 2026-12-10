@@ -38,6 +38,7 @@ fn pos(packet: u64) -> OccurrencePos {
         } else {
             None
         },
+        program: packet.is_multiple_of(2).then_some(7),
     }
 }
 

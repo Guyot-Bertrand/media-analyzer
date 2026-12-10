@@ -301,19 +301,18 @@ impl<'a> Locator<'a> {
         }))
     }
 
-    /// Image `decode_idx` d'une occurrence TR 101 290 du PID `pid` : celle de la vidéo de
-    /// référence du programme du PID (à défaut, sans PID ou PID hors programme, du premier
-    /// programme de la PAT, celui que l'analyse prend alors pour situer l'occurrence).
+    /// Image `decode_idx` d'une occurrence TR 101 290, cherchée par l'analyse dans le programme
+    /// `program` (`OccurrencePos::program`) : celle de la vidéo de référence de ce programme.
+    /// Le programme n'est pas redéduit ici : celui du PID dans la structure finale, ou le
+    /// premier de sa PAT, peut ne pas être celui de l'analyse à l'instant de l'occurrence (PAT
+    /// ou PMT changée en cours de fichier).
     pub(crate) fn occurrence(
         &mut self,
-        pid: Option<u16>,
+        program: Option<u16>,
         decode_idx: Option<u32>,
     ) -> Option<FrameRef> {
         let decode_idx = decode_idx?;
-        let program = pid
-            .and_then(|p| self.program_of(p))
-            .or_else(|| self.ts.as_ref()?.programs.first().map(|p| p.number))?;
-        let video = self.media.reference_video(program)?;
+        let video = self.media.reference_video(program?)?;
         Some(FrameRef {
             video,
             decode_idx,

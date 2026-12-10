@@ -236,7 +236,7 @@ pub(crate) fn dashboard(
                 .tr_summary(run, pids)
                 .map_err(|e| convert::store_error(&e))?
                 .iter()
-                .map(|r| convert::summary_row(r, &mut |pid, d| locator.occurrence(pid, d)))
+                .map(|r| convert::summary_row(r, &mut |program, d| locator.occurrence(program, d)))
                 .collect();
             (states, summary)
         }

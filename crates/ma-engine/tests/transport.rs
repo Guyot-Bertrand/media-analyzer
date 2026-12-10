@@ -615,6 +615,101 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     assert_eq!(p.pid, 0x100);
 }
 
+/// `mpts_3prog` modifié : un paquet de la SDT (PID 0x11, hors programme) retiré au milieu
+/// (rupture 1.4 sur le paquet SDT suivant), puis une PAT de version 1 en fin de fichier qui
+/// range les mêmes programmes dans l'ordre 3, 1, 2. Rend le chemin et l'offset de la rupture.
+fn mpts_reordered_with_an_sdt_gap(dir: &Path) -> (std::path::PathBuf, u64) {
+    let data = std::fs::read(corpus_file("mpts_3prog")).expect("mpts_3prog");
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let sdt: Vec<usize> = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| pid(*p) == 0x11)
+        .map(|(i, _)| i)
+        .collect();
+    assert!(sdt.len() >= 3, "{sdt:?}");
+    let (gone, next) = (sdt[sdt.len() / 2], sdt[sdt.len() / 2 + 1]);
+    let mut out = data[..gone * 188].to_vec();
+    out.extend_from_slice(&data[(gone + 1) * 188..]);
+    // Même identifiant de flux, compteur de continuité de la PAT poursuivi.
+    let first_pat = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .find(|p| pid(*p) == 0)
+        .expect("PAT");
+    let ts_id = u16::from(first_pat[8]) << 8 | u16::from(first_pat[9]);
+    let cc = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .rev()
+        .find(|p| pid(*p) == 0)
+        .map_or(0, |p| (p[3] + 1) & 0x0F);
+    let pat = ma_ts::testutil::pat(ts_id, 1, &[(3, 0x1002), (1, 0x1000), (2, 0x1001)]);
+    for p in ma_ts::testutil::psi_packets(0, &pat, cc) {
+        out.extend_from_slice(&p);
+    }
+    let path = dir.join("mpts_reordered.ts");
+    std::fs::write(&path, out).expect("écriture");
+    (path, (next as u64 - 1) * 188)
+}
+
+/// MPTS : l'image d'une occurrence est relue dans le programme où l'analyse l'a cherchée. Une
+/// rupture 1.4 sur la SDT (hors programme) est située par l'analyse sur le premier programme de
+/// la PAT **à cet instant** (1) ; la PAT finale range le programme 3 en tête. Le tableau de bord
+/// situe l'occurrence sur la vidéo du programme 1, comme la ligne du rapport du même message.
+#[test]
+fn occurrence_frames_follow_the_program_the_analysis_searched() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let (path, gap) = mpts_reordered_with_an_sdt_gap(dir.path());
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open(&t, &path);
+    wait_index(&t, &t.rx);
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let reference = |program: u16| {
+        let file = t.session().file.expect("fichier");
+        file.videos
+            .iter()
+            .find(|v| v.program == Some(program))
+            .map(|v| v.video)
+    };
+    let (v1, v3) = (reference(1).expect("vidéo du programme 1"), reference(3));
+    assert_ne!(Some(v1), v3);
+    let row = dashboard(&t, s)
+        .summary
+        .into_iter()
+        .find(|r| r.indicator == TrIndicatorCode::Continuity && r.pid == Some(0x11))
+        .expect("résumé 1.4 de la SDT");
+    assert_eq!((row.total, row.first.offset), (1, gap), "{row:?}");
+    let frame = row.first.frame.expect("image de l'occurrence");
+    assert_eq!(frame.video, v1, "{frame:?}");
+    assert!(frame.pres_idx.is_some(), "{frame:?}");
+    let filter = ReportFilter {
+        ids: vec!["tr-cc-error".to_owned()],
+        ..ReportFilter::default()
+    };
+    let page = value(
+        &t,
+        s,
+        t.report_page(s, filter, ReportFrom::Start, MAX_PAGE),
+        |r| match r {
+            JobResult::ReportPage { value } => Some(value),
+            _ => None,
+        },
+    );
+    let line = page
+        .rows
+        .iter()
+        .find(|r| r.pid == Some(0x11))
+        .expect("ligne 1.4 de la SDT");
+    assert_eq!(line.program, Some(1), "{line:?}");
+    assert_eq!(line.frame, Some(frame), "{line:?}");
+}
+
 #[test]
 fn progress_is_reported_at_least_once_per_second() {
     let t = engine_with_hooks(five_seconds());
