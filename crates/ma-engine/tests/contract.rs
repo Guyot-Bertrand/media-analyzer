@@ -384,3 +384,68 @@ fn errors_have_a_catalogued_message() {
         assert_eq!(error.message(), carried);
     }
 }
+
+/// Tous les genres d'E/S ; la correspondance exhaustive casse la compilation à tout ajout.
+fn every_io_kind() -> [IoKind; 6] {
+    let all = [
+        IoKind::Truncated,
+        IoKind::Modified,
+        IoKind::Discarded,
+        IoKind::NotFound,
+        IoKind::AccessDenied,
+        IoKind::Other,
+    ];
+    for kind in all {
+        match kind {
+            IoKind::Truncated
+            | IoKind::Modified
+            | IoKind::Discarded
+            | IoKind::NotFound
+            | IoKind::AccessDenied
+            | IoKind::Other => {}
+        }
+    }
+    all
+}
+
+/// Tous les paramètres refusables ; même garde.
+fn every_request_field() -> [RequestField; 9] {
+    let all = [
+        RequestField::Count,
+        RequestField::Kinds,
+        RequestField::Limit,
+        RequestField::PresIdx,
+        RequestField::Region,
+        RequestField::Ticket,
+        RequestField::Tr101290,
+        RequestField::OutWidth,
+        RequestField::OutHeight,
+    ];
+    for field in all {
+        match field {
+            RequestField::Count
+            | RequestField::Kinds
+            | RequestField::Limit
+            | RequestField::PresIdx
+            | RequestField::Region
+            | RequestField::Ticket
+            | RequestField::Tr101290
+            | RequestField::OutWidth
+            | RequestField::OutHeight => {}
+        }
+    }
+    all
+}
+
+/// `name()` (paramètre des messages Fluent) est le nom serde de chaque variante.
+#[test]
+fn names_are_the_serde_names() {
+    for kind in every_io_kind() {
+        let json = serde_json::to_string(&kind).unwrap();
+        assert_eq!(json, format!("\"{}\"", kind.name()), "{kind:?}");
+    }
+    for field in every_request_field() {
+        let json = serde_json::to_string(&field).unwrap();
+        assert_eq!(json, format!("\"{}\"", field.name()), "{field:?}");
+    }
+}

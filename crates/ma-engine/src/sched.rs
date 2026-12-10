@@ -378,18 +378,20 @@ impl Inner {
             }
         }
         job.finish = Some(seq);
-        // Annulée avant la fin de celle qu'elle suit : jamais listée, retirée comme une requête.
-        let unlisted = job.after.is_some();
+        // Annulée avant la fin de celle qu'elle suit : jamais listée, retirée comme une requête ;
+        // ses suivantes suivent alors ce qu'elle suivait.
+        let inherited = job.after;
         // La fin d'une tâche d'une session fermée est encore émise (exactement une fin par tâche
         // rendue visible).
         if job.visible {
             self.emit(job);
         }
-        if job.forget || unlisted {
+        if job.forget || inherited.is_some() {
             st.remove(id, trash);
         }
         // Les tâches qui la suivent sont listées sous le même verrou que sa fin : `jobs()` ne
-        // les voit jamais en vie ensemble.
+        // les voit jamais en vie ensemble. Celles d'une session fermée ne le sont jamais (elles
+        // sont annulées sous le même verrou, `close_session`).
         let next: Vec<JobId> = st
             .active
             .iter()
@@ -398,9 +400,11 @@ impl Inner {
             .collect();
         for n in next {
             let job = st.jobs.get_mut(&n).expect("tâche active connue");
-            job.after = None;
-            job.visible = true;
-            self.report(job);
+            job.after = inherited;
+            if inherited.is_none() && !job.forget {
+                job.visible = true;
+                self.report(job);
+            }
         }
         let excess = st.finished.len().saturating_sub(MAX_FINISHED_JOBS);
         if excess > 0 {
@@ -462,8 +466,19 @@ impl Inner {
         work: Work,
         trash: &mut Trash,
     ) -> JobId {
+        debug_assert!(
+            after.is_none() || (slot.is_none() && !spec.file_pass && !spec.waits_for_index),
+            "tâche qui suit une autre : ni requête, ni passe de fichier, ni retenue par l'index \
+             (une tâche invisible compterait dans le créneau ou attendrait deux fois)"
+        );
         let mut st = self.lock();
-        let after = after.filter(|a| st.active.contains(a));
+        // Ce que suit `after`, de proche en proche : si le remplacement ci-dessous annule `after`
+        // (pas encore listée, elle est retirée), la nouvelle tâche suit ce qu'elle suivait.
+        let chain: Vec<JobId> =
+            std::iter::successors(after.filter(|a| st.active.contains(a)), |a| {
+                st.jobs[a].after.filter(|p| st.active.contains(p))
+            })
+            .collect();
         st.next_id += 1;
         let id = JobId(st.next_id);
         if let Some(key) = &spec.replaces {
@@ -477,6 +492,8 @@ impl Inner {
                 self.cancel(&mut st, other, trash);
             }
         }
+        // Filtrée après les remplacements, qui ont pu finir `after`.
+        let after = chain.into_iter().find(|a| st.active.contains(a));
         let mut job = Job {
             info: JobInfo {
                 job: id,
@@ -734,8 +751,11 @@ impl Scheduler {
 
     /// Soumet une tâche qui suit `after` : tant que `after` n'a pas fini, elle n'est ni listée
     /// (ni `jobs()`, ni événement), ni admise ; elle l'est sous le même verrou que la fin de
-    /// `after`. Annulée d'ici là, elle est retirée sans avoir été listée. `after` inconnue ou
-    /// finie : comme [`Scheduler::submit`].
+    /// `after`. Annulée d'ici là, elle est retirée sans avoir été listée, et ses propres
+    /// suivantes suivent alors ce qu'elle suivait ; `after` annulée par le remplacement de la
+    /// nouvelle tâche (`JobSpec::replaces`) : de même. `after` inconnue ou finie : comme
+    /// [`Scheduler::submit`]. Réservée aux tâches qui ne sont ni des passes de fichier ni
+    /// retenues par l'index (vérifié en débogage).
     pub fn submit_after<T: Send + 'static>(
         &self,
         spec: JobSpec,
@@ -869,8 +889,13 @@ impl Scheduler {
     pub fn close_session(&self, session: SessionId) {
         let mut trash = Trash::new();
         let mut st = self.inner.lock();
-        for id in st.of_session(session, false) {
-            st.jobs.get_mut(&id).expect("tâche listée").forget = true;
+        let ids = st.of_session(session, false);
+        // Toutes oubliées avant d'en annuler aucune : la fin de l'une ne liste ni n'émet celles
+        // qui la suivent.
+        for id in &ids {
+            st.jobs.get_mut(id).expect("tâche listée").forget = true;
+        }
+        for id in ids {
             if st.active.contains(&id) {
                 self.inner.cancel(&mut st, id, &mut trash);
             } else {
@@ -1612,6 +1637,105 @@ mod tests {
         );
         assert_eq!(info(&sched, S, follower), None);
         assert_eq!(sched.unfinished(), 0);
+    }
+
+    /// Toute tâche `Event::Job` du canal, lue sans attendre.
+    fn job_events(rx: &EventReceiver) -> Vec<JobInfo> {
+        std::iter::from_fn(|| rx.try_recv())
+            .filter_map(|e| match e {
+                Event::Job { job } => Some(job),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Prédécesseur en attente (`Pending`, retenu) annulé par le remplacement de la tâche qui le
+    /// suit : elle ne l'attend pas pour toujours, elle est listée et lancée.
+    #[test]
+    fn a_follower_that_replaces_its_pending_predecessor_runs() {
+        let (sched, rx) = setup();
+        let keyed = |waits_for_index| JobSpec {
+            replaces: Some("k".into()),
+            waits_for_index,
+            ..bg()
+        };
+        let pending = sched.submit(keyed(true), |_| Ok(()));
+        assert_eq!(state(&sched, pending), Some(JobState::Pending));
+        let next = sched.submit_after(keyed(false), Some(pending), |_| Ok(()));
+        let got = finals(&rx, &[pending, next], Duration::from_secs(2));
+        assert_eq!(got[&pending].state, JobState::Cancelled);
+        assert_eq!(got[&next].state, JobState::Done);
+        assert_eq!(sched.unfinished(), 0);
+    }
+
+    /// Chaîne `first` ← `second` ← `third` : `second`, pas encore listée, est annulée (par
+    /// remplacement) ; `third` hérite de ce qu'elle suivait et reste invisible jusqu'à la fin de
+    /// `first`.
+    #[test]
+    fn a_cancelled_follower_hands_its_predecessor_on() {
+        let (sched, rx) = setup();
+        let release = Arc::new(AtomicBool::new(false));
+        let first = {
+            let release = Arc::clone(&release);
+            sched.submit(bg(), move |ctx| hold(ctx, &release))
+        };
+        assert!(wait_until(Duration::from_secs(2), || state(&sched, first)
+            == Some(JobState::Running)));
+        let keyed = JobSpec {
+            replaces: Some("k".into()),
+            ..bg()
+        };
+        let second = sched.submit_after(keyed, Some(first), |_| Ok(()));
+        let third = sched.submit_after(bg(), Some(second), |_| Ok(()));
+        // Remplace `second` : la seule façon d'annuler une tâche pas encore listée sans annuler
+        // `first`.
+        let replacer = sched.submit(
+            JobSpec {
+                replaces: Some("k".into()),
+                waits_for_index: true,
+                ..bg()
+            },
+            |_| Ok(()),
+        );
+        sleep(Duration::from_millis(30));
+        assert_eq!(info(&sched, S, third), None, "listée avant la fin de first");
+        assert_eq!(info(&sched, S, second), None);
+        release.store(true, Ordering::Release);
+        let got = finals(&rx, &[first, third], Duration::from_secs(2));
+        assert_eq!(
+            (got[&first].state, got[&third].state),
+            (JobState::Done, JobState::Done)
+        );
+        sched.cancel_held(S);
+        finals(&rx, &[replacer], Duration::from_secs(2));
+        assert!(
+            job_events(&rx).iter().all(|j| j.job != second),
+            "second émise"
+        );
+    }
+
+    /// Fermeture : une tâche qui suit une autre n'est jamais émise, quel que soit l'ordre dans
+    /// lequel la fermeture annule les deux (table sans ordre : seize essais).
+    #[test]
+    fn closing_a_session_never_lists_a_follower() {
+        let (sched, rx) = setup();
+        for i in 0..16 {
+            let session = SessionId(10 + i);
+            let held = JobSpec {
+                waits_for_index: true,
+                ..spec(session, Priority::Background)
+            };
+            let first = sched.submit(held, |_| Ok(()));
+            let next =
+                sched.submit_after(spec(session, Priority::Background), Some(first), |_| Ok(()));
+            sched.close_session(session);
+            assert!(wait_until(Duration::from_secs(2), || sched.unfinished() == 0));
+            let events = job_events(&rx);
+            assert!(
+                events.iter().all(|j| j.job != next),
+                "essai {i} : tâche suivante émise : {events:?}"
+            );
+        }
     }
 
     #[test]

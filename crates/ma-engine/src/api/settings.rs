@@ -23,7 +23,9 @@ pub(crate) const MEAN_RATE_WINDOW_S: std::ops::RangeInclusive<u32> = 1..=600;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
-    /// Celle du système.
+    /// Celle du système : la première non vide de `LC_ALL`, `LC_MESSAGES`, `LANG` ; anglais pour
+    /// une langue `en…` et pour la locale `C` / `POSIX` ; français pour toute autre langue et,
+    /// défaut voulu du produit, sans aucune de ces variables ou pour une valeur non Unicode.
     #[default]
     System,
     Fr,
@@ -33,8 +35,10 @@ pub enum Language {
 impl Language {
     /// Langue des rendus Fluent du moteur : `System` ⇒ la langue des messages du système
     /// (la première non vide de `LC_ALL`, `LC_MESSAGES`, `LANG`, comme POSIX ; préfixe `en`, ou
-    /// langue `C` / `POSIX` ⇒ `En`), à défaut `Fr`. Une valeur non Unicode arrête la recherche,
-    /// comme POSIX (les variables suivantes ne sont pas lues) : valeur par défaut, `Fr`.
+    /// locale `C` / `POSIX` ⇒ `En`), à défaut `Fr`. Une valeur non Unicode arrête la recherche,
+    /// comme POSIX (les variables suivantes ne sont pas lues). Sans variable, ou sur une valeur
+    /// non Unicode, `Fr` : défaut du produit, voulu (application d'abord française), et non la
+    /// locale POSIX que la norme supposerait.
     pub(crate) fn locale(self) -> super::Locale {
         match self {
             Language::Fr => super::Locale::Fr,

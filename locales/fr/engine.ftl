@@ -231,7 +231,7 @@ settings-newer-version = Le fichier de réglages vient d'une version plus récen
 settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la limite.
 settings-write-failed = Impossible d'écrire le fichier de réglages { $file } ({ $kind ->
     [access_denied] accès refusé
-    [not_found] dossier introuvable
+    [not_found] fichier ou dossier introuvable
    *[other] erreur d'entrée-sortie
 }) : les changements sont gardés jusqu'à la fermeture de l'application.
 settings-unknown-codes = { $kept ->

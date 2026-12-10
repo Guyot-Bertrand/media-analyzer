@@ -2,74 +2,176 @@
 
 export const API_VERSION = 1;
 
+/**
+ * Session du moteur : compteur du processus à partir de 1, jamais réutilisé.
+ */
 export type SessionId = number;
 
+/**
+ * Tâche de l'ordonnanceur ; ordonnée par ordre de soumission.
+ */
 export type JobId = number;
 
+/**
+ * Valeur d'un paramètre de message.
+ *
+ * Étiquette et contenu séparés (`{"type":"int","value":3}`) : serde refuse une variante tuple
+ * d'entier ou de chaîne sous une étiquette interne. `Int` et `UInt` portent 64 bits côté Rust
+ * mais sont des `number` en TypeScript (règle du module) : exacts sous 2^53, ce que respectent
+ * les valeurs du moteur (offsets, compteurs, numéros) ; une valeur lue d'un flux hostile au-delà
+ * (champ de syntaxe de 64 bits, rendu `UInt`) y perd sa précision, comme `NodeValue::U`.
+ */
 export type ParamValue = { "type": "int", "value": number } | { "type": "uint", "value": number } | { "type": "pid", "value": number } | { "type": "text", "value": string };
 
+/**
+ * Message à traduire par l'appelant : identifiant Fluent et paramètres nommés.
+ */
 export type MsgRef = { id: string, params: Array<[string, ParamValue]>, };
 
+/**
+ * Gravité d'un message.
+ */
 export type Severity = "error" | "warning" | "info";
 
+/**
+ * Genre d'erreur d'entrée/sortie.
+ */
 export type IoKind = "truncated" | "modified" | "discarded" | "not_found" | "access_denied" | "other";
 
+/**
+ * Raison pour laquelle une donnée n'est pas encore disponible.
+ */
 export type NotReadyReason = "opening" | "not_published" | "not_committed" | "index_incomplete" | "job_running" | "au_not_loaded";
 
+/**
+ * Raison d'un `ApiError::Unsupported` : ce que le fichier n'a pas pour l'opération demandée.
+ */
 export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no_transport" | "not_reference_video" | "codec" | "no_syntax" | "path_not_utf8";
 
+/**
+ * Raison d'un `ApiError::NotDecodable`.
+ */
 export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range";
 
+/**
+ * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
+ * TypeScript).
+ */
 export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height";
 
+/**
+ * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
+ */
 export type FrameIndex = { "order": "pres", pres_idx: number, } | { "order": "decode", decode_idx: number, };
 
+/**
+ * Erreur d'une méthode du moteur.
+ */
 export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
 
+/**
+ * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
+ */
 export type Reply<T> = { "type": "ready", session: SessionId, value: T, } | { "type": "deferred", session: SessionId, job: JobId, };
 
+/**
+ * Réponse d'une méthode qui rend sa donnée directement (sans différé) ; cite la session.
+ */
 export type Answer<T> = { session: SessionId, value: T, };
 
+/**
+ * État de la session.
+ */
 export type SessionState = "idle" | "opening" | "needs_format" | "ready" | "failed" | "closed";
 
+/**
+ * Priorité d'une tâche.
+ */
 export type Priority = "interactive" | "near" | "background";
 
+/**
+ * Genre de tâche.
+ */
 export type JobKind = "index" | "transport" | "syntax_check" | "export" | "search_rebuild" | "query";
 
+/**
+ * État d'une tâche.
+ */
 export type JobState = "pending" | "running" | "done" | "cancelled" | "failed";
 
+/**
+ * Étape d'une tâche en cours.
+ */
 export type JobStep = "waiting_for_index" | "waiting_for_slot" | "reading" | "writing" | "finishing";
 
+/**
+ * Genre d'analyse enregistrée.
+ */
 export type AnalysisKind = "tr101290" | "bitrate" | "syntax";
 
+/**
+ * Analyse enregistrée produite par une tâche.
+ */
 export type RunRef = { kind: AnalysisKind, run: number, };
 
+/**
+ * Description d'une tâche.
+ */
 export type JobInfo = { job: JobId, session: SessionId, kind: JobKind, priority: Priority, state: JobState,
 /**
  * De 0 à 1 ; `None` si la tâche n'a pas de mesure d'avancement.
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
+/**
+ * Tâches de la session (`Engine::jobs`).
+ */
 export type Jobs = { jobs: Array<JobInfo>, };
 
+/**
+ * Résultat d'une tâche finie, pris par `Engine::job_result`. Chaque requête différable y ajoute
+ * sa variante (portant `value`), nommée comme sa méthode (`frames_window` ⇒ `FramesWindow`).
+ */
 export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, };
 
+/**
+ * Message du cycle de vie (ouverture, réglages…), numéroté.
+ */
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
+/**
+ * Journal du cycle de vie (`Engine::lifecycle`).
+ */
 export type Lifecycle = {
 /**
  * Les `LIFECYCLE_CAP` derniers messages, par numéro croissant.
  */
 messages: Array<LifecycleMessage>, };
 
+/**
+ * Images publiées d'une piste vidéo.
+ */
 export type VideoFrames = { video: number, published: number, };
 
+/**
+ * Ticket d'une demande d'image (vue ou vignette) : compteur du moteur, jamais réutilisé.
+ */
 export type FrameTicket = number;
 
+/**
+ * Tickets des vignettes demandées (`Engine::request_thumbnails`), un par entrée de `pres`, dans
+ * l'ordre de la demande.
+ */
 export type Thumbnails = { tickets: Array<FrameTicket>, };
 
+/**
+ * Rectangle en pixels de l'image d'affichage, origine en haut à gauche.
+ */
 export type ViewRect = { x: number, y: number, width: number, height: number, };
 
+/**
+ * Demande d'une image de la vue.
+ */
 export type FrameRequest = { video: number, pres_idx: number,
 /**
  * Partie de l'image à rendre. `None` : toute l'image.
@@ -80,10 +182,19 @@ region: ViewRect | null,
  */
 out_width: number, out_height: number, };
 
+/**
+ * Disposition des plans d'une image rendue.
+ */
 export type PixelLayoutName = "planar8" | "planar10" | "semi_planar8" | "semi_planar10";
 
+/**
+ * Mode de décodage effectif.
+ */
 export type DecodeModeName = "unknown" | "hardware" | "software" | "unavailable";
 
+/**
+ * Plan d'une image rendue, dans la suite des plans mis bout à bout.
+ */
 export type PlaneDesc = {
 /**
  * Largeur en échantillons ; plan Cb/Cr entrelacé (NV12, P010) : en couples Cb/Cr.
@@ -98,6 +209,9 @@ stride: number,
  */
 offset: number, len: number, };
 
+/**
+ * Description d'une image rendue (ses octets : `Engine::frame_pixels`).
+ */
 export type FrameDescriptor = { ticket: FrameTicket, video: number, pres_idx: number, decode_idx: number,
 /**
  * Taille d'affichage de l'image décodée.
@@ -120,36 +234,73 @@ corrupt: boolean,
  */
 mode: DecodeModeName, };
 
+/**
+ * Issue d'une demande d'image.
+ */
 export type FrameOutcome = { "type": "ready", descriptor: FrameDescriptor, } | { "type": "failed", error: ApiError, };
 
+/**
+ * Événement notable du décodage.
+ */
 export type DecodeNotice = { "type": "fell_back_to_software", pres_idx: number | null, reason: MsgRef, } | { "type": "corrupt_frames", count: number, first_decode_idx: number | null, };
 
+/**
+ * Événement du canal unique du moteur.
+ */
 export type Event = { "type": "session", session: SessionId | null, state: SessionState, error: ApiError | null, } | { "type": "index_progress", session: SessionId, index: IndexInfo, frames: Array<VideoFrames>, } | { "type": "job", job: JobInfo, } | { "type": "lifecycle", message: LifecycleMessage, } | { "type": "structure_changed", session: SessionId, generation: number, } | { "type": "frame", session: SessionId, ticket: FrameTicket, outcome: FrameOutcome, } | { "type": "decode_mode", session: SessionId, video: number, mode: DecodeModeName, } | { "type": "decode", session: SessionId, video: number, notice: DecodeNotice, } | { "type": "analysis_available", session: SessionId, kinds: Array<AnalysisKind>, } | { "type": "report_counts", session: SessionId, counts: ReportCounts, } | { "type": "resync" };
 
+/**
+ * Langue de l'interface.
+ */
 export type Language = "system" | "fr" | "en";
 
+/**
+ * Thème de l'interface.
+ */
 export type Theme = "dark" | "light";
 
+/**
+ * Décodage matériel des images.
+ */
 export type HwDecode = "auto" | "off";
 
+/**
+ * Quand lancer les analyses à la fin de l'indexation (décision prise une fois par session, à la
+ * fin de l'indexation, voir `Event::AnalysisAvailable`).
+ */
 export type LaunchPolicy = "auto" | "on_demand" | "always";
 
+/**
+ * Format imposé à une extension (distinct de `ma_open::ForcedFormat`, type interne).
+ */
 export type FormatChoice = "ts" | "h264" | "hevc" | "mpeg2";
 
+/**
+ * Réglages de l'interface.
+ */
 export type UiSettings = { language: Language, theme: Theme,
 /**
  * Hexadécimal en majuscules.
  */
 hex_uppercase: boolean, };
 
+/**
+ * Réglages de la vidéo (SET.VIDEO.01).
+ */
 export type VideoSettings = { hw_decode: HwDecode,
 /**
  * Nombre de GOP décodés lors d'un saut, de 1 à 4 (décision D14).
  */
 jump_gops: number, };
 
+/**
+ * Réglages du lancement des analyses.
+ */
 export type AnalysisSettings = { launch: LaunchPolicy, };
 
+/**
+ * Réglages du rapport de messages.
+ */
 export type ReportSettings = {
 /**
  * Nombre de messages par code au-delà duquel les suivants sont mis en sourdine ; 0 : pas de
@@ -157,6 +308,9 @@ export type ReportSettings = {
  */
 mute_after: number, };
 
+/**
+ * Réglages de l'analyse TR 101 290.
+ */
 export type TrSettings = {
 /**
  * Indicateurs actifs. Dans `settings.toml`, un code inconnu (fichier d'une autre version)
@@ -169,18 +323,33 @@ enabled: Array<TrIndicatorCode>, pat_interval_ms: number, pmt_interval_ms: numbe
  */
 mean_rate_window_s: number, };
 
+/**
+ * Formats imposés par extension.
+ */
 export type FormatSettings = {
 /**
  * Extension en minuscules, sans point → format.
  */
 extensions: { [key in string]: FormatChoice }, };
 
+/**
+ * Tous les réglages.
+ */
 export type Settings = { version: number, ui: UiSettings, video: VideoSettings, analysis: AnalysisSettings, report: ReportSettings, tr101290: TrSettings, formats: FormatSettings, };
 
+/**
+ * Codec d'une piste vidéo.
+ */
 export type CodecName = "h264" | "hevc" | "mpeg2";
 
+/**
+ * Nature de la racine de l'arbre du fichier (le libellé est rendu par l'interface).
+ */
 export type RootInfo = { "type": "transport_stream", packet_size: number, } | { "type": "raw_es", codec: CodecName, } | { "type": "other", name: string, };
 
+/**
+ * Avancement de l'indexation du fichier.
+ */
 export type IndexInfo = { bytes_done: number, bytes_total: number,
 /**
  * Indexation allée jusqu'à la fin du fichier.
@@ -192,6 +361,9 @@ complete: boolean,
  */
 cancelled: boolean, };
 
+/**
+ * Piste vidéo du fichier.
+ */
 export type VideoInfo = {
 /**
  * Piste vidéo (identifiant des requêtes d'images) : PID d'un TS ; identifiant interne de la
@@ -207,6 +379,9 @@ program: number | null,
  */
 published: number, };
 
+/**
+ * Fichier ouvert par la session.
+ */
 export type FileInfo = { path: string,
 /**
  * Nom du fichier, sans dossier.
@@ -221,6 +396,10 @@ size: number, root: RootInfo, index: IndexInfo, videos: Array<VideoInfo>,
  */
 video: number | null, };
 
+/**
+ * Réponse de `session()` : session courante, ou la dernière (fermée ou en échec, avec son
+ * erreur) jusqu'à l'ouverture suivante.
+ */
 export type Session = {
 /**
  * `None` : aucune session n'a encore été ouverte (`Idle`).
@@ -239,10 +418,25 @@ error: ApiError | null,
  */
 suggested: FormatChoice | null, };
 
+/**
+ * État agrégé d'un nœud (« Choix de conception ») : `Error` si un message d'erreur ou un
+ * indicateur en erreur concerne le nœud ou un descendant ; sinon `Warning` de même ; sinon
+ * `Pending` tant que l'indexation n'est pas finie ; sinon `Ok`.
+ *
+ * Une indexation annulée n'est jamais complète : les nœuds sans erreur ni avertissement restent
+ * alors `Pending` (le fichier n'a pas été parcouru en entier).
+ */
 export type NodeState = "error" | "warning" | "ok" | "pending";
 
+/**
+ * Nature d'un flux élémentaire (le libellé est rendu par l'interface) ; l'audio a la forme de
+ * `TrackKindName::Audio`.
+ */
 export type StreamKindName = { "type": "video" } | { "type": "audio", codec: AudioCodecName | null, } | { "type": "subtitles" } | { "type": "teletext" } | { "type": "scte35" } | { "type": "data" };
 
+/**
+ * Nature d'un nœud de l'arbre.
+ */
 export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program",
 /**
  * `program_number` de la PAT.
@@ -253,16 +447,38 @@ program: number, pmt_pid: number, pcr_pid: number | null, service_name: string |
  */
 analyzed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
 
+/**
+ * Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
+ * `video:0`, `file`), nature, état agrégé et compteurs des messages enregistrés des analyses
+ * courantes qui le concernent, lui ou un descendant.
+ */
 export type StructureNode = { id: string, kind: NodeKind, state: NodeState, errors: number, warnings: number, children: Array<StructureNode>, };
 
+/**
+ * Arbre de structure du fichier ; `generation` avance à chaque changement de la structure
+ * (`Event::StructureChanged`).
+ */
 export type Structure = { generation: number, root: StructureNode, };
 
+/**
+ * Images que montrent les vignettes et que parcourent « précédente » et « suivante ».
+ */
 export type NavMode = "all" | "rap" | "intra";
 
+/**
+ * Bouton de navigation.
+ */
 export type NavAction = "first" | "prev_intra" | "prev" | "next" | "next_intra" | "last";
 
+/**
+ * Cible d'un bouton, ou d'« aller à l'image N ».
+ */
 export type NavTarget = { "type": "frame", pres_idx: number, } | { "type": "none" } | { "type": "unknown" };
 
+/**
+ * Cibles des six boutons depuis l'image `from` (ordre de présentation) de la piste `video`, dans
+ * le mode `mode`.
+ */
 export type NavTargets = { video: number, from: number, mode: NavMode,
 /**
  * Première image décodable.
@@ -289,16 +505,34 @@ next_intra: NavTarget,
  */
 last: NavTarget, };
 
+/**
+ * Cible d'« aller à l'image `pres_idx` » (ordre de présentation) de la piste `video`.
+ */
 export type GotoFrame = { video: number, pres_idx: number, target: NavTarget, };
 
+/**
+ * Type d'image ; écrit en capitales (`"I"`), exception à la règle des énumérations.
+ */
 export type PictureKind = "I" | "P" | "B";
 
+/**
+ * Point d'accès aléatoire d'une image.
+ */
 export type RapName = { "type": "none" } | { "type": "idr" } | { "type": "cra" } | { "type": "bla" } | { "type": "recovery" } | { "type": "intra", closed_gop: boolean, };
 
+/**
+ * Image de tête : elle précède son RAP en présentation.
+ */
 export type LeadingName = "none" | "skippable" | "decodable";
 
+/**
+ * Unité de paramètres ou d'en-tête portée par une image.
+ */
 export type ParamSetName = "vps" | "sps" | "pps" | "sei" | "aud" | "seq_header" | "seq_ext" | "gop_header";
 
+/**
+ * Image d'une fenêtre (vignette).
+ */
 export type FrameItem = { pres_idx: number, decode_idx: number, picture: PictureKind, rap: RapName, leading: LeadingName, param_sets: Array<ParamSetName>,
 /**
  * Octet du fichier (TS : paquet du début du PES ; ES brut : début de l'entrée).
@@ -333,16 +567,30 @@ fields: number,
  */
 decodable: boolean, };
 
+/**
+ * Images du mode `mode` de la piste `video`, en ordre de présentation croissant.
+ */
 export type FramesWindow = { video: number, mode: NavMode,
 /**
  * Images publiées de la piste.
  */
 published: number, items: Array<FrameItem>, };
 
+/**
+ * Interprétation d'une valeur lue : nom normatif non traduit (« High »), ou message.
+ */
 export type InterpView = { "type": "name", name: string, } | { "type": "msg", message: MsgRef, };
 
+/**
+ * Valeur d'un champ. `U` est un `number` en TypeScript : une valeur au-delà de 2^53 (champ
+ * de 64 bits lu d'un flux hostile) y perd sa précision.
+ */
 export type NodeValue = { "type": "u", value: number, } | { "type": "s", value: number, } | { "type": "flag", value: boolean, } | { "type": "opaque" };
 
+/**
+ * Nœud d'un arbre aplati (ordre de lecture, parent avant enfants). Offsets en bits depuis le
+ * début de l'unité désemballée (sans ses octets d'émulation).
+ */
 export type SyntaxNodeView = {
 /**
  * Nom de l'élément de syntaxe de la norme.
@@ -370,8 +618,14 @@ fault: MsgRef | null,
  */
 children: [number, number], };
 
+/**
+ * Fin de la lecture d'une unité.
+ */
 export type TreeEnd = "complete" | "cut" | "truncated" | "unreadable";
 
+/**
+ * Arbre d'une unité.
+ */
 export type UnitTreeView = { nodes: Array<SyntaxNodeView>, end: TreeEnd,
 /**
  * Octets de l'unité dans le flux, octets d'émulation compris.
@@ -391,6 +645,9 @@ capped: boolean,
  */
 emulation: Array<number>, };
 
+/**
+ * Unité d'un jeu de paramètres en vigueur.
+ */
 export type ParamUnitView = {
 /**
  * 1er octet de l'unité (après le code de début) dans l'AU de l'image qui porte le jeu
@@ -400,6 +657,9 @@ export type ParamUnitView = {
  */
 offset: number | null, tree: UnitTreeView, };
 
+/**
+ * Jeu de paramètres en vigueur à la fin de l'entrée (arbre de gauche).
+ */
 export type ActiveParamView = {
 /**
  * `SeqHeader` : bloc de séquence MPEG-2 (en-tête et extensions qui le suivent) ;
@@ -420,6 +680,9 @@ offset: number,
  */
 trees: Array<ParamUnitView>, };
 
+/**
+ * Unité de l'image (arbre de droite).
+ */
 export type AuUnitView = {
 /**
  * 1er octet de l'unité dans l'AU (après le code de début).
@@ -430,6 +693,10 @@ offset: number,
  */
 unit_type: number, tree: UnitTreeView, };
 
+/**
+ * Syntaxe d'une image (`Engine::syntax_frame`) ; ses octets se lisent par
+ * `Engine::syntax_bytes`.
+ */
 export type SyntaxFrame = { video: number, decode_idx: number, pres_idx: number,
 /**
  * Des octets de l'entrée ont été perdus (TS : rupture de continuité, TEI, brouillage).
@@ -456,6 +723,9 @@ omitted: number,
  */
 size: number, };
 
+/**
+ * Entrée d'index d'une image.
+ */
 export type FrameEntryView = { decode_idx: number, pres_idx: number,
 /**
  * Instant de l'index (90 kHz, PTS), clé de l'image ; ES brut : clé interne, jamais un
@@ -463,20 +733,38 @@ export type FrameEntryView = { decode_idx: number, pres_idx: number,
  */
 time: number, picture: PictureKind, rap: RapName, leading: LeadingName, };
 
+/**
+ * Rapport `num:den` (rapport d'aspect, fréquence d'images).
+ */
 export type RatioView = { num: number, den: number, };
 
+/**
+ * Balayage.
+ */
 export type ScanName = "progressive" | "interlaced" | "unknown";
 
+/**
+ * Format de chrominance.
+ */
 export type ChromaName = "monochrome" | "c420" | "c422" | "c444";
 
+/**
+ * Structure d'une entrée d'index.
+ */
 export type PicStructureName = "frame" | "top_field" | "bottom_field" | "field_pair" | "mbaff";
 
+/**
+ * Code temporel d'une image.
+ */
 export type TimecodeView = { hours: number, minutes: number, seconds: number, frames: number,
 /**
  * Images sautées pour compenser une cadence NTSC.
  */
 drop_frame: boolean, };
 
+/**
+ * Données de séquence (DATA.SEQ.01), tirées des jeux de paramètres actifs.
+ */
 export type SeqInfoView = { codec: CodecName, profile: InterpView,
 /**
  * `None` en MPEG-1.
@@ -503,6 +791,9 @@ frame_rate: RatioView | null, scan: ScanName, sar: RatioView | null, dar: RatioV
  */
 ctb_size: number | null, };
 
+/**
+ * Données de l'image (DATA.PIC.01).
+ */
 export type PicInfoView = {
 /**
  * Type de la 1re tranche.
@@ -537,10 +828,19 @@ param_sets: Array<ParamSetName>, timecode: TimecodeView | null,
  */
 afd: number | null, };
 
+/**
+ * Suite de blocs d'une même ligne : colonnes `x0..x1` de la ligne `y`.
+ */
 export type BlockRunView = { y: number, x0: number, x1: number, };
 
+/**
+ * Forme des tranches d'une grille.
+ */
 export type SliceShapeName = "runs" | "fmo" | "rows";
 
+/**
+ * Tranche d'une image.
+ */
 export type SliceAreaView = {
 /**
  * Rang dans l'ordre des adresses : S0, S1…
@@ -559,6 +859,9 @@ dependent_segments: number,
  */
 slice_group: number | null, runs: Array<BlockRunView>, };
 
+/**
+ * Grille des tranches d'une image codée (image ou champ).
+ */
 export type SliceGridView = {
 /**
  * 16, ou la taille du CTB.
@@ -569,6 +872,9 @@ block: number, width_blocks: number, height_blocks: number,
  */
 structure: PicStructureName, shape: SliceShapeName, slices: Array<SliceAreaView>, };
 
+/**
+ * Découpage d'une image HEVC en tiles.
+ */
 export type TileGridView = {
 /**
  * Taille d'un CTB en échantillons de luminance.
@@ -583,6 +889,9 @@ col_bd: Array<number>, row_bd: Array<number>,
  */
 width: number, height: number, };
 
+/**
+ * Données d'une image (`Engine::frame_data`, DATA.PIC.01) et de sa séquence.
+ */
 export type FrameData = { video: number, entry: FrameEntryView,
 /**
  * Octets de l'entrée.
@@ -606,6 +915,9 @@ grids: Array<SliceGridView>,
  */
 tiles: TileGridView | null, };
 
+/**
+ * Données de séquence de la piste `video` (`Engine::seq_stats`, DATA.SEQ.01).
+ */
 export type SeqStats = { video: number,
 /**
  * Entrées publiées.
@@ -620,20 +932,45 @@ duration: number | null,
  */
 mean_bps: number | null, };
 
+/**
+ * Ordre des instants des images.
+ */
 export type PtsOrderName = "presentation" | "decode";
 
+/**
+ * Codec audio reconnu (`StreamKindName::Audio`, `TrackKindName::Audio`). `Ac4` n'est reconnu
+ * que dans la PMT (aucune trame AC-4 n'est découpée : une piste AC-4 a `codec` absent).
+ */
 export type AudioCodecName = "aac_adts" | "aac_latm" | "ac3" | "eac3" | "ac4" | "mpeg_audio";
 
+/**
+ * Nature d'une piste.
+ */
 export type TrackKindName = { "type": "audio", codec: AudioCodecName | null, } | { "type": "subtitles" } | { "type": "teletext" } | { "type": "scte35" } | { "type": "video_other" } | { "type": "data" };
 
+/**
+ * Unité d'une piste.
+ */
 export type UnitKindName = "audio_frame" | "pes" | "section";
 
+/**
+ * Origine de l'instant d'une unité.
+ */
 export type TimeKindName = "pts" | "derived" | "arrival" | "none";
 
+/**
+ * Règle de rattachement des unités d'une piste à une image.
+ */
 export type AlignRuleName = "overlap" | "last_at_or_before" | "starts_in";
 
+/**
+ * État de l'alignement d'une piste sur une image.
+ */
 export type AlignStatusName = { "type": "complete" } | { "type": "partial" } | { "type": "near_discontinuity", unaligned: number, };
 
+/**
+ * Unité horodatée d'une piste.
+ */
 export type UnitView = { pid: number,
 /**
  * Rang de l'unité dans sa piste. `unit_idx` et `offset` sont des `number` en TypeScript :
@@ -665,12 +1002,19 @@ seg: number | null,
  */
 seg_hint: number, damaged: boolean, };
 
+/**
+ * Unités d'une piste rattachées à une image.
+ */
 export type TrackUnitsView = { pid: number, kind: TrackKindName, rule: AlignRuleName, status: AlignStatusName, units: Array<UnitView>,
 /**
  * Unités sans instant qui peuvent tomber dans l'image.
  */
 unplaced: number, };
 
+/**
+ * « Une image et tout ce qui l'accompagne » (`Engine::alignment`) : unités des autres pistes
+ * du programme.
+ */
 export type Alignment = { video: number, pres_idx: number,
 /**
  * `Decode` (ES brut) : `time` et `duration` sont une clé interne et son pas, jamais un
@@ -686,14 +1030,28 @@ time: number, duration: number,
  */
 captions: boolean, tracks: Array<TrackUnitsView>, };
 
+/**
+ * État d'une analyse enregistrée.
+ */
 export type RunState = "running" | "complete" | "cancelled" | "failed";
 
+/**
+ * Analyse que la réponse reflète : la dernière lancée par la session pour ce genre.
+ *
+ * `run == 0` : analyse demandée mais pas encore commencée (tâche en attente de l'index, de la
+ * passe en cours ou de l'arrêt de l'analyse qu'elle remplace) ; les listes de la réponse sont
+ * alors vides, comme tant que la ligne de l'analyse n'est pas validée en base (`Running`,
+ * `bytes_done == 0`).
+ */
 export type AnalysisRef = { kind: AnalysisKind, run: number, state: RunState, bytes_done: number, bytes_total: number,
 /**
  * Tâche qui l'a lancée.
  */
 job: JobId | null, };
 
+/**
+ * État d'une analyse pour la session (`Engine::analyses`).
+ */
 export type AnalysisStatus = { kind: AnalysisKind,
 /**
  * Disponible pour ce format (TS : les trois ; ES brut : `Syntax` seule).
@@ -709,16 +1067,36 @@ current: AnalysisRef | null,
  */
 auto: boolean | null, };
 
+/**
+ * État de chaque genre d'analyse (`Engine::analyses`), dans l'ordre `Tr101290`, `Bitrate`,
+ * `Syntax`.
+ */
 export type Analyses = { analyses: Array<AnalysisStatus>, };
 
+/**
+ * Tâches créées par `Engine::start_analysis`, une par genre demandé, dans l'ordre de la demande.
+ */
 export type StartedAnalyses = { jobs: Array<JobId>, };
 
+/**
+ * Code normatif d'un indicateur TR 101 290 (« 1.1 » … « 2.6 », « 2.3a », « 2.3b ») : identifiant
+ * non traduit, union de chaînes en TypeScript.
+ */
 export type TrIndicatorCode = "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "2.1" | "2.2" | "2.3a" | "2.3b" | "2.4" | "2.5" | "2.6";
 
+/**
+ * Priorité TR 101 290 : sous-famille des messages de la famille `tr101290` (`p1`, `p2`).
+ */
 export type TrPriority = "p1" | "p2";
 
+/**
+ * État d'un indicateur TR 101 290.
+ */
 export type IndicatorStateName = "pending" | "correct" | "not_evaluable" | "warning" | "error" | "disabled";
 
+/**
+ * État d'un indicateur sur un PID, un programme ou le flux.
+ */
 export type IndicatorRow = { indicator: TrIndicatorCode, pid: number | null, program: number | null, state: IndicatorStateName,
 /**
  * Contrôles faits (créneaux évalués).
@@ -729,6 +1107,9 @@ checks: number,
  */
 mean_bps: number | null, };
 
+/**
+ * Position d'une occurrence.
+ */
 export type OccurrenceRef = {
 /**
  * Numéro du paquet (rang dans le fichier, à partir de 0).
@@ -749,14 +1130,28 @@ arrival: number | null,
  */
 frame: FrameRef | null, };
 
+/**
+ * Résumé d'un (indicateur, PID) : total exact (hors sourdine), première et dernière occurrence.
+ */
 export type SummaryRow = { indicator: TrIndicatorCode, pid: number | null, total: number, first: OccurrenceRef, last: OccurrenceRef, };
 
+/**
+ * Tableau de bord TR 101 290 : états des indicateurs (clés périmées filtrées, lignes sans PID
+ * gardées) et résumés.
+ */
 export type TrDashboard = {
 /**
  * `None` : aucune analyse TR lancée pour ce fichier.
  */
 analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>, };
 
+/**
+ * Histogramme des occurrences de l'indicateur `indicator` (sur `pid`, ou tous les PID) le long
+ * du fichier, en octets : les `buckets` découpent `[offset_from, offset_to)` (de la 1re synchro
+ * à la fin du fichier) en parts contiguës, par offset croissant. L'histogramme est tenu sur
+ * 1 024 tranches égales de cette étendue ; la part `i` sur `n` en somme les tranches
+ * `⌊i × 1024 / n⌋` à `⌊(i + 1) × 1024 / n⌋` exclue.
+ */
 export type TrHistogram = {
 /**
  * `None` : aucune analyse TR lancée pour ce fichier (`buckets` vide).
@@ -767,6 +1162,9 @@ analysis: AnalysisRef | null,
  */
 indicator: TrIndicatorCode, pid: number | null, offset_from: number, offset_to: number, buckets: Array<number>, };
 
+/**
+ * Informations PCR d'un PID sur un groupe de tranches de 100 ms d'arrivée.
+ */
 export type PcrInfoRowView = { pid: number,
 /**
  * Tranche (arrivée / 100 ms) du groupe.
@@ -785,12 +1183,18 @@ dev_min_ns: number, dev_max_ns: number,
  */
 pcrs: number, };
 
+/**
+ * Informations PCR d'un PID.
+ */
 export type PcrInfo = {
 /**
  * `None` : aucune analyse TR lancée pour ce fichier (`rows` vide).
  */
 analysis: AnalysisRef | null, pid: number, rows: Array<PcrInfoRowView>, };
 
+/**
+ * Débits d'un PID.
+ */
 export type PidRateView = { pid: number, packets: number,
 /**
  * Part en paquets (somme des parts = 1).
@@ -805,6 +1209,9 @@ mean_bps: number | null,
  */
 min_bps: number | null, max_bps: number | null, };
 
+/**
+ * Débits de l'analyse de débits.
+ */
 export type BitrateStats = {
 /**
  * `None` : aucune analyse de débits lancée pour ce fichier.
@@ -819,8 +1226,14 @@ mux_bps: number | null,
  */
 pids: Array<PidRateView>, };
 
+/**
+ * Débit moyen d'un PID sur un point de la série.
+ */
 export type PidBpsView = { pid: number, bps: number, };
 
+/**
+ * Point de la série des débits : tranches `[slice_from, slice_to)`.
+ */
 export type SeriesPointView = { slice_from: number, slice_to: number,
 /**
  * Premier paquet du groupe (ou, groupe vide, de la première tranche qui suit).
@@ -835,12 +1248,21 @@ bps: Array<PidBpsView>,
  */
 total_bps: number, };
 
+/**
+ * Série du graphe des débits (au plus `ma_store::MAX_SERIES_POINTS` points).
+ */
 export type BitrateSeries = {
 /**
  * `None` : aucune analyse de débits lancée pour ce fichier (`points` vide).
  */
 analysis: AnalysisRef | null, points: Array<SeriesPointView>, };
 
+/**
+ * Compteurs du rapport sous les analyses courantes (`Engine::report_counts`, sous un filtre) :
+ * messages enregistrés par gravité, occurrences en sourdine (`muted`, 0 sous une recherche plein
+ * texte). Sous le filtre vide, ceux que relève le suivi d'une analyse (`Event::ReportCounts`),
+ * relus après un `Event::Resync`.
+ */
 export type ReportCounts = { errors: number, warnings: number, infos: number, muted: number,
 /**
  * Analyses comptées : l'indexation (0) et l'analyse courante de chaque genre, par numéro
@@ -848,22 +1270,48 @@ export type ReportCounts = { errors: number, warnings: number, infos: number, mu
  */
 runs: Array<number>, };
 
+/**
+ * Famille d'un message.
+ */
 export type FamilyName = "file" | "transport" | "video" | "decode" | "tr101290" | "syntax";
 
+/**
+ * PID retenu par un filtre.
+ */
 export type PidFilter = { "type": "pid", pid: number, } | { "type": "none" };
 
+/**
+ * Filtre du rapport : chaque liste vide ne filtre pas ; les critères se combinent par ET, les
+ * valeurs d'une même liste par OU. `text` : recherche dans le texte rendu dans la langue des
+ * réglages (mots en préfixe, par ET, accents ignorés). Toujours restreint aux analyses
+ * courantes (l'indexation et la dernière analyse de chaque genre). Champ absent du JSON : sa
+ * valeur par défaut (liste vide, pas de texte).
+ */
 export type ReportFilter = { severities: Array<Severity>, families: Array<FamilyName>, sub_families: Array<string>, pids: Array<PidFilter>,
 /**
  * Identifiants Fluent.
  */
 ids: Array<string>, text: string | null, };
 
+/**
+ * Début d'une page.
+ */
 export type ReportFrom = { "type": "start" } | { "type": "end" } | { "type": "after", seq: number, } | { "type": "before", seq: number, } | { "type": "row", row: number, };
 
+/**
+ * Image d'un message : `decode_idx` dans la piste `video` (identifiant des requêtes d'image) ;
+ * `pres_idx` tant que l'image n'est pas publiée : `None`.
+ */
 export type FrameRef = { video: number, decode_idx: number, pres_idx: number | null, };
 
+/**
+ * Cause d'une occurrence TR 101 290.
+ */
 export type CauseRef = { "type": "indicator", indicator: TrIndicatorCode, packet: number, } | { "type": "transport_loss", packet: number, };
 
+/**
+ * Ligne du rapport.
+ */
 export type ReportRow = {
 /**
  * Identifiant du message (croissant dans l'ordre d'arrivée, avec des trous).
@@ -904,6 +1352,9 @@ packet: number | null, program: number | null,
  */
 arrival: number | null, cause: CauseRef | null, };
 
+/**
+ * Page du rapport.
+ */
 export type ReportPage = {
 /**
  * Par `seq` croissant.
@@ -923,8 +1374,17 @@ first_row: number | null,
  */
 runs: Array<number>, };
 
+/**
+ * Groupe de messages d'une même clé `(id, pid)` (RPT.GROUP.01) : gravité et famille de sa
+ * première occurrence ; `stored` messages enregistrés sur `total` occurrences (sourdine) ;
+ * `first_seq` : premier message enregistré (où naviguer), `None` si tous sont en sourdine.
+ */
 export type ReportGroup = { id: string, pid: number | null, severity: Severity, family: FamilyName, stored: number, total: number, first_seq: number | null, };
 
+/**
+ * Groupes du rapport (`Engine::report_groups`) : les [`MAX_GROUPS`] premiers par première
+ * occurrence.
+ */
 export type ReportGroups = { groups: Array<ReportGroup>,
 /**
  * D'autres groupes suivent, au-delà de [`MAX_GROUPS`].
@@ -935,10 +1395,16 @@ truncated: boolean,
  */
 runs: Array<number>, };
 
+/**
+ * Messages d'une image (`Engine::report_of_frame`), par `seq`.
+ */
 export type ReportOfFrame = { rows: Array<ReportRow>,
 /**
  * D'autres messages de l'image suivent, au-delà de `limit`.
  */
 more: boolean, };
 
+/**
+ * Langue d'un rendu Fluent côté moteur (recherche, exports texte).
+ */
 export type Locale = "fr" | "en";

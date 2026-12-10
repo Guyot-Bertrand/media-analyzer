@@ -15,9 +15,11 @@
 //!   qu'aucune demande ne se perde), avant que l'ordonnanceur la marque finie : la tâche suivante
 //!   est donc soumise **à la suite** de la précédente (`Scheduler::submit_after`), invisible
 //!   jusqu'à sa fin et listée sous le même verrou que celle-ci.
-//! - `thread` est levé avant le lancement du fil et baissé par le fil lui-même à sa toute fin
-//!   (après l'envoi de son issue et le réaccord d'un orphelin) : un nouveau fil n'est lancé
-//!   qu'une fois l'ancien sorti. La tâche joint son fil après en avoir reçu l'issue.
+//! - `thread` est levé avant le lancement du fil et baissé par le fil lui-même en dernier
+//!   (`ThreadEnd` : après l'envoi de son issue, le réaccord d'un orphelin et le lâcher de ses
+//!   captures ; il ne reste que la référence à la session et la sortie du fil) : un nouveau fil
+//!   n'est lancé qu'une fois l'ancien sorti du code de l'application. La tâche joint son fil
+//!   après en avoir reçu l'issue.
 //! - Une tâche annulée (en cours ou en attente, jamais exécutée) ou en échec remet `wanted` à
 //!   `applied` : la demande suivante relance. Son fil `ma-search` encore en cours finit seul (la
 //!   reconstruction ne s'arrête pas) : réussie, elle met `applied` à jour ; en échec, l'erreur va
@@ -57,7 +59,7 @@ pub(crate) struct Search {
     last_job: Option<JobId>,
     /// Une reconstruction est en cours (de son lancement à son issue publiée).
     rebuilding: bool,
-    /// Un fil `ma-search` existe (de son lancement à sa toute fin).
+    /// Un fil `ma-search` existe (de son lancement à `ThreadEnd`).
     thread: bool,
 }
 
@@ -189,10 +191,13 @@ impl Drop for Worker {
     }
 }
 
-/// Fin du fil `ma-search`, quelle qu'elle soit : baisse `thread` en dernier.
-struct ThreadEnd<'a>(&'a Session);
+/// Fin du fil `ma-search`, quelle qu'elle soit (panique comprise) : baisse `thread`. Créée la
+/// première dans le corps du fil, lâchée la dernière : après que `rebuild` a rendu et que les
+/// captures du fil (moteur, base, canal de l'issue) sont lâchées ; il ne reste ensuite que la
+/// référence à la session qu'elle tient.
+struct ThreadEnd(Arc<Session>);
 
-impl Drop for ThreadEnd<'_> {
+impl Drop for ThreadEnd {
     fn drop(&mut self) {
         self.0.lock().search.ended();
     }
@@ -218,7 +223,12 @@ impl Worker {
         );
         let spawned = thread::Builder::new()
             .name("ma-search".into())
-            .spawn(move || rebuild(&core, &session, &store, locale, &tx));
+            .spawn(move || {
+                let _end = ThreadEnd(Arc::clone(&session));
+                // Déclarées après `_end` : lâchées avant elle, en sortie normale comme en panique.
+                let (core, session, store, tx) = (core, session, store, tx);
+                rebuild(&core, &session, &store, locale, &tx);
+            });
         // Fil non lancé : rien ne reconstruit, l'index garde sa langue.
         if let Ok(handle) = spawned {
             Ok(Step::Started(rx, handle))
@@ -241,7 +251,6 @@ fn rebuild(
     locale: Locale,
     tx: &mpsc::Sender<Result<(), StoreError>>,
 ) {
-    let _end = ThreadEnd(session);
     if let Some(hook) = core.upgrade().and_then(|c| c.search_rebuild.clone()) {
         hook();
     }
