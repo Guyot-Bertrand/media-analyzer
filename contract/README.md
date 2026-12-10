@@ -26,11 +26,15 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   ordre : changements de session (dans l'ordre), indexation complète, fins des tâches (hors
   requêtes, par tâche), analyses disponibles, issues des images (par ticket). Aucune progression,
   aucun compteur intermédiaire, aucune durée, aucun pixel (le descripteur d'image seul).
-- Normalisé : clés de chaque objet triées (ordre canonique, indépendant de l'ordre des champs Rust
-  et des fonctions de `serde_json`) ; sessions et tâches renumérotées 1, 2, 3… dans l'ordre de
+- Normalisé : clés de chaque objet triées par ordre alphabétique (ordre canonique, indépendant de
+  l'ordre des champs Rust et des fonctions de `serde_json` : un enregistrement ne suit donc pas
+  l'ordre des champs de `engine-api.ts`, ce qui ne change rien au JSON) ; sessions et tâches renumérotées 1, 2, 3… dans l'ordre de
   première apparition dans le document trié ; chemin du fichier réduit à son nom ; JSON indenté
   de 2 espaces, un tableau ou un objet de scalaires sur une seule ligne (écart assumé à une
   indentation complète : 2,19 Mo sinon, au-delà du budget de 2 Mo), fin de ligne finale.
+- Ordre du rapport : `seq` suit l'ordre de génération des messages de chaque analyse (file
+  d'écriture de l'observateur TR 101 290), jamais la cadence des lots : il est le même en
+  débogage, en optimisé et sous charge.
 - Sources : le corpus **généré** seulement (`corpus/manifest.toml`), jamais le corpus privé.
   Moins de 2 Mo au total.
 
@@ -66,6 +70,12 @@ compare le contrat courant à `v1-names.txt` (`ma_engine::api::ts::breaks`) et �
   `?`) : un client du contrat gelé ne l'envoie pas. Un champ ajouté à une requête porte
   `#[serde(default)]` et `#[ts(optional = nullable)]` (`champ?: T`). Une requête nouvelle (méthode
   ajoutée) peut avoir des champs obligatoires.
+
+Un changement **compatible** que la garde refuse quand même (champ de requête rendu facultatif,
+borne relevée, par exemple `MAX_PAGE`) ne change pas `API_VERSION` : il demande une régénération
+explicite et motivée de `v1-names.txt` (le supprimer puis
+`MA_BLESS=1 cargo nextest run -p ma-engine contract_only_grows`, dans un commit qui le dit), et une
+note dans `docs/05-feuille-de-route-mvp.md` qui en donne la raison.
 
 Une rupture nécessaire (retrait, renommage, changement de type, de valeur ou de sens) :
 
