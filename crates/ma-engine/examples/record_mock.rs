@@ -1,7 +1,7 @@
 //! Enregistreur du mock de M6 (D8) : rejoue le scénario du contrat sur des fichiers du corpus
 //! **généré** et écrit `contract/recordings/<nom>.json`. Lancé par `cargo xtask mock record`
 //! (`--check` compare aux fichiers commités) ; le test `recordings_are_fresh` rejoue les quatre
-//! fichiers par ce même code (et `ts_ref` sous charge, en différé).
+//! fichiers par ce même code (et `ts_ref`, `es_h264` sous charge, en différé).
 //!
 //! Scénario (identique pour chaque fichier) : réglages (décodage logiciel, analyses lancées
 //! toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; puis

@@ -47,9 +47,9 @@ AnalysisStatus.auto: boolean | null
 AnalysisStatus.available: boolean
 AnalysisStatus.current: AnalysisRef | null
 AnalysisStatus.kind: AnalysisKind
-Answer
 Answer.session: SessionId
 Answer.value: T
+Answer<T>
 ApiError
 ApiError::cancelled
 ApiError::decode
@@ -646,13 +646,13 @@ RapName::recovery
 RatioView
 RatioView.den: number
 RatioView.num: number
-Reply
 Reply::deferred
 Reply::deferred.job: JobId
 Reply::deferred.session: SessionId
 Reply::ready
 Reply::ready.session: SessionId
 Reply::ready.value: T
+Reply<T>
 ReportCounts
 ReportCounts.errors: number
 ReportCounts.infos: number

@@ -623,8 +623,8 @@ fn type_end(toks: &[Token]) -> usize {
     toks.len()
 }
 
-/// Lignes d'une déclaration `type Nom = …` : le type (`Nom`, ou `Nom = corps` pour un alias
-/// sans objet ni chaîne, `SessionId = number`), ses champs typés (`Nom.champ: type`,
+/// Lignes d'une déclaration `type Nom = …` : le type avec ses paramètres génériques (`Nom`,
+/// `Reply<T>`, ou `Nom = corps` pour un alias sans objet ni chaîne, `SessionId = number`), ses champs typés (`Nom.champ: type`,
 /// `Nom.champ?: type` s'il est facultatif), ses variantes (`Nom::variante`, membre d'une union de
 /// chaînes ou étiquette `type` / `order`) et les champs typés d'une variante étiquetée
 /// (`Nom::variante.champ: type`).
@@ -634,6 +634,12 @@ fn decl_names(name: &str, decl: &str, out: &mut BTreeSet<String>) {
         out.insert(name.to_owned());
         return;
     };
+    // Nom déclaré, paramètres génériques compris (`Reply<T>`) : ajouter, retirer ou renommer un
+    // paramètre change la ligne du type.
+    let declared = toks[..body]
+        .iter()
+        .position(|t| *t == Token::Ident(name.to_owned()))
+        .map_or_else(|| name.to_owned(), |at| render(&toks[at..body]));
     let toks = &toks[body + 1..];
     let alias = toks
         .iter()
@@ -642,10 +648,10 @@ fn decl_names(name: &str, decl: &str, out: &mut BTreeSet<String>) {
     // facultatif puisse s'y ajouter.
     let body = render(&toks[..type_end(toks)]);
     if alias && body != "Record<symbol, never>" {
-        out.insert(format!("{name} = {body}"));
+        out.insert(format!("{declared} = {body}"));
         return;
     }
-    out.insert(name.to_owned());
+    out.insert(declared);
     let mut depth = 0_u32;
     let mut variant: Option<String> = None;
     let qualified = |variant: &Option<String>, field: &str| match variant {
@@ -723,19 +729,60 @@ fn line_key(line: &str) -> &str {
     let key = line.split(": ").next().unwrap_or(line);
     let key = key.split(" = ").next().unwrap_or(key);
     let key = key.split('(').next().unwrap_or(key);
+    let key = key.split('<').next().unwrap_or(key);
     key.trim_end_matches('?')
+}
+
+/// Type d'une ligne de champ (`Type.champ: …`, `Type::variante.champ: …`) : `Type`.
+fn owner(field: &str) -> &str {
+    let base = field.split('.').next().unwrap_or(field);
+    base.split("::").next().unwrap_or(base)
+}
+
+/// Types qu'un client **envoie** : les requêtes des méthodes et, de proche en proche, tout type
+/// nommé dans le type d'un de leurs champs ou champs de variante (`FrameRequest`, `ViewRect`,
+/// `ReportFrom`, `Settings`…).
+fn sent_types<'a>(lines: &BTreeSet<&'a str>) -> BTreeSet<&'a str> {
+    let mut sent: BTreeSet<&str> = lines
+        .iter()
+        .filter(|l| l.starts_with("EngineMethods.") || l.starts_with("EngineByteMethods."))
+        .filter_map(|l| l.split_once('(')?.1.split_once(')').map(|(r, _)| r))
+        .collect();
+    loop {
+        let before = sent.len();
+        for line in lines {
+            let Some((field, ty)) = line.split_once(": ") else {
+                continue;
+            };
+            if !field.contains('.') || !sent.contains(owner(field)) {
+                continue;
+            }
+            for name in ty.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                if name.starts_with(|c: char| c.is_ascii_uppercase())
+                    && let Some(&known) = lines.iter().find(|l| line_key(l) == name)
+                {
+                    sent.insert(line_key(known));
+                }
+            }
+        }
+        if sent.len() == before {
+            return sent;
+        }
+    }
 }
 
 /// Ruptures de `current` par rapport au contrat gelé `frozen` (lignes de [`names`]), vide si
 /// `current` n'y fait qu'ajouter : ligne retirée ou renommée, type ou valeur changés (la même
-/// clé, une autre ligne), champ obligatoire ajouté à une requête qui existait (`XRequest.champ:`
-/// sans `?` : un client du contrat gelé ne l'envoie pas). Une requête nouvelle (méthode ajoutée)
-/// peut avoir des champs obligatoires.
+/// clé, une autre ligne), champ obligatoire (sans `?`) ajouté à un type **envoyé** qui existait
+/// au gel : une requête ou, de proche en proche, un type nommé dans ses champs (`ViewRect`,
+/// variantes de `ReportFrom`, `Settings`) ; un client du contrat gelé ne l'envoie pas. Une
+/// requête nouvelle (méthode ajoutée) peut avoir des champs obligatoires.
 #[must_use]
 pub fn breaks(frozen: &[String], current: &[String]) -> Vec<String> {
     let was: BTreeSet<&str> = frozen.iter().map(String::as_str).collect();
     let now: BTreeSet<&str> = current.iter().map(String::as_str).collect();
     let was_keys: BTreeSet<&str> = was.iter().map(|l| line_key(l)).collect();
+    let sent = sent_types(&was);
     let mut out = Vec::new();
     for old in was.difference(&now) {
         let key = line_key(old);
@@ -748,15 +795,15 @@ pub fn breaks(frozen: &[String], current: &[String]) -> Vec<String> {
         let Some((field, _)) = new.split_once(": ") else {
             continue;
         };
-        let Some((ty, _)) = field.split_once('.') else {
+        if !field.contains('.') || field.ends_with('?') {
             continue;
-        };
-        let required = !field.ends_with('?') && !ty.contains("::");
-        let added = !was_keys.contains(line_key(new));
-        if added && required && ty.ends_with("Request") && was.contains(ty) {
+        }
+        let ty = owner(field);
+        if !was_keys.contains(line_key(new)) && sent.contains(ty) {
             out.push(format!(
-                "champ obligatoire ajouté à une requête gelée : « {new} » (le rendre facultatif : \
-                 #[serde(default)] et #[ts(optional = nullable)])"
+                "champ obligatoire ajouté à un type envoyé par le client (requête ou type de ses \
+                 champs) : « {new} » (le rendre facultatif : #[serde(default)] et \
+                 #[ts(optional = nullable)])"
             ));
         }
     }
