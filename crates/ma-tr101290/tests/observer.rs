@@ -23,8 +23,8 @@ use ma_tr101290::{
 };
 use ma_ts::testutil::{packet, pat, pmt, psi_packets};
 use ma_ts::{
-    FrameLookup, IndexError, IndexHandle, IndexOptions, PacketFormat, PacketObserver, ScanEvent,
-    TsFile, TsIndex, observe, probe, spawn_index_observed,
+    FrameLookup, IndexError, IndexHandle, IndexOptions, PUBLISH_CHECK_PACKETS, PacketFormat,
+    PacketObserver, ScanEvent, TsFile, TsIndex, observe, probe, spawn_index_observed,
 };
 
 // ------------------------------------------------------------------ outils
@@ -583,6 +583,55 @@ fn pending_queue_is_bounded() {
     assert_eq!(s[0].total, PACKETS - 1);
 }
 
+/// Plafond mémoire de la file d'écriture pendant l'indexation (`WithIndex`, que le produit
+/// n'utilise pas) : vidéo déclarée sans aucune image publiée et déluge de plus de
+/// `MAX_HELD_OUTPUTS` occurrences ⇒ la file d'écriture ne dépasse le plafond que d'un intervalle
+/// de points de contrôle au plus, les plus anciennes partent sans image (`unresolved`), et
+/// chaque occurrence est écrite une fois, dans l'ordre des paquets.
+#[test]
+fn held_outputs_are_capped_during_indexing() {
+    const PACKETS: u64 = MAX_HELD_OUTPUTS as u64 + 20_000;
+    let mut head = Vec::new();
+    for p in psi_packets(0, &pat(1, 0, &[(1, 0x1000)]), 0) {
+        head.extend_from_slice(&p);
+    }
+    let streams: [(u8, u16, &[u8]); 2] = [(0x1B, 0x100, &[]), (0x0F, 0x101, &[])];
+    for p in psi_packets(0x1000, &pmt(1, 0, 0x100, &[], &streams), 0) {
+        head.extend_from_slice(&p);
+    }
+    let src: Arc<dyn ReadAt> = Arc::new(Flood {
+        head,
+        pid: 0x101,
+        packets: PACKETS,
+    });
+    let len = src.len();
+    let store = temp_store(StoreOptions {
+        mute_after: None,
+        ..StoreOptions::default()
+    });
+    let run = begin(&store, len);
+    let (probe, end) = Probe::new(observer(&store, run, PacketFormat::Ts188, len));
+    let (_index, handle) = spawn(src, &store, IndexOptions::default(), vec![Box::new(probe)]);
+    handle.join().unwrap();
+    let (stats, aborted) = lock(&end).unwrap();
+    assert_eq!(aborted, None);
+    let interval = usize::try_from(PUBLISH_CHECK_PACKETS).unwrap();
+    assert!(
+        stats.held_peak > MAX_HELD_OUTPUTS,
+        "plafond jamais atteint : {stats:?}"
+    );
+    assert!(stats.held_peak <= MAX_HELD_OUTPUTS + interval, "{stats:?}");
+    assert!(stats.unresolved > 0, "{stats:?}");
+    assert_eq!(stats.occurrences, PACKETS - 1, "{stats:?}");
+    let packets: Vec<u64> = tr_messages(&store, run)
+        .into_iter()
+        .filter(|m| m.id == "tr-cc-error")
+        .map(|m| m.packet.unwrap())
+        .collect();
+    assert_eq!(packets.len() as u64, PACKETS - 1);
+    assert!(packets.is_sorted_by(|a, b| a < b), "ordre ou doublon");
+}
+
 /// Copie de `tr_cc` suivie de `flood` paquets de 0x101 à compteur cassé, indexée puis observée
 /// en réanalyse (passe `observe`, index complet) sans aucune publication pendant la passe.
 fn observe_flood(flood: u64) -> (TrObserverStats, Arc<Store>, RunId) {
@@ -634,16 +683,21 @@ fn observe_flood(flood: u64) -> (TrObserverStats, Arc<Store>, RunId) {
 /// Revue finale (I4), puis gel du contrat (ronde 2) : en réanalyse (index complet), un déluge
 /// de plus de `MAX_HELD_OUTPUTS` occurrences sans aucune publication ne prive pas les premières
 /// de leur image : la file est résolue, définitivement, à chaque point de contrôle (cadence de
-/// données), si bien que rien n'attend, que la file d'écriture reste petite et qu'aucune
-/// occurrence ne part sans image. Toutes sont écrites une fois, dans l'ordre de génération.
+/// données), si bien que rien n'attend, que la file d'écriture ne garde qu'un intervalle de
+/// points de contrôle et qu'aucune occurrence ne part sans image. Toutes sont écrites une fois,
+/// dans l'ordre de génération.
 #[test]
 fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
     const PID: u16 = 0x101;
     const FLOOD: u64 = MAX_HELD_OUTPUTS as u64 + 9_000;
     let (stats, store, run) = observe_flood(FLOOD);
     assert_eq!(stats.unresolved, 0, "{stats:?}");
-    assert!(stats.held_peak <= MAX_HELD_OUTPUTS, "{stats:?}");
-    assert!(stats.pending_peak < MAX_PENDING_OCCURRENCES, "{stats:?}");
+    // La file d'écriture, vidée à chaque point de contrôle, ne garde que ce qu'un intervalle
+    // de points de contrôle a produit (à quelques occurrences de `tr_cc` près) : loin du
+    // plafond mémoire `MAX_HELD_OUTPUTS`, que ce test n'atteint pas.
+    let interval = usize::try_from(PUBLISH_CHECK_PACKETS).unwrap();
+    assert!(stats.held_peak <= interval + 64, "{stats:?}");
+    assert!(stats.pending_peak <= interval + 64, "{stats:?}");
     let summary = store.tr_summary(run, &[PID]).unwrap();
     let cc = summary
         .iter()

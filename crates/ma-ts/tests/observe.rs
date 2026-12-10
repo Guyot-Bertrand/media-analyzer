@@ -63,6 +63,10 @@ fn seen(ev: &ScanEvent<'_>, arrival: Option<i64>) -> Seen {
 struct Log {
     events: Vec<Seen>,
     publishes: Vec<(Instant, u64)>,
+    /// `done` de chaque `checkpoint`.
+    checkpoints: Vec<u64>,
+    /// `checkpoint` (`'c'`) et `publish` (`'p'`) dans l'ordre des appels, avec leur `done`.
+    calls: Vec<(char, u64)>,
     finish: Option<(Instant, u64)>,
     abort: Option<RunStatus>,
     /// Résultats de `on_publish`.
@@ -105,6 +109,13 @@ impl PacketObserver for Recorder {
         }
     }
 
+    fn checkpoint(&mut self, _index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        let mut log = lock(&self.log);
+        log.checkpoints.push(done);
+        log.calls.push(('c', done));
+        Ok(())
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         let mut notes = Vec::new();
         if let Some(h) = &mut self.on_publish {
@@ -112,6 +123,7 @@ impl PacketObserver for Recorder {
         }
         let mut log = lock(&self.log);
         log.publishes.push((Instant::now(), done));
+        log.calls.push(('p', done));
         log.notes.extend(notes);
         Ok(())
     }
@@ -420,6 +432,65 @@ fn publish_is_checked_every_publish_check_packets() {
     assert!(n >= slots / PUBLISH_CHECK_PACKETS, "{n} publications");
 }
 
+/// Points de contrôle (`checkpoint`) : à cadence de données, au plus tous les
+/// `PUBLISH_CHECK_PACKETS` créneaux, les mêmes dans les deux passes et quelle que soit l'horloge
+/// des publications ; chaque publication suit un point de contrôle au même avancement.
+#[test]
+fn checkpoints_follow_the_data_before_each_publish() {
+    let (data, format, start) = load("h264_720p_closed");
+    let len = data.len() as u64;
+    let src = mem(data);
+    let mut seen = Vec::new();
+    for publish_every in [Duration::ZERO, Duration::from_secs(3_600)] {
+        let opts = IndexOptions {
+            publish_every,
+            ..IndexOptions::default()
+        };
+        let (rec, during) = Recorder::new();
+        let (index, r, _) = index_observed(
+            Arc::clone(&src),
+            format,
+            start,
+            opts.clone(),
+            vec![Box::new(rec)],
+        );
+        r.unwrap();
+        let (rec, after) = Recorder::new();
+        let mut observers: Vec<Box<dyn PacketObserver>> = vec![Box::new(rec)];
+        observe(
+            &*src,
+            start,
+            &index,
+            &mut observers,
+            &opts,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        for log in [lock(&during), lock(&after)] {
+            let c = &log.checkpoints;
+            assert!(
+                c.len() as u64 >= (len - start) / 188 / PUBLISH_CHECK_PACKETS,
+                "{c:?}"
+            );
+            assert!(c.is_sorted(), "{c:?}");
+            for w in c.windows(2) {
+                assert!(w[1] - w[0] <= PUBLISH_CHECK_PACKETS * 188, "{w:?}");
+            }
+            for (i, &(call, done)) in log.calls.iter().enumerate() {
+                if call == 'p' {
+                    assert_eq!(log.calls[..i].last(), Some(&('c', done)), "publication {i}");
+                }
+            }
+            seen.push(c.clone());
+        }
+    }
+    assert!(
+        seen.windows(2).all(|w| w[0] == w[1]),
+        "points de contrôle différents"
+    );
+}
+
 /// Une passe d'indexation interrompue prévient les observateurs (C10) : `Failed` sur une erreur
 /// de lecture, `Cancelled` sur une annulation ; jamais `finish`.
 #[test]
@@ -485,14 +556,24 @@ fn indexing_error_fails_the_run() {
     assert!(log.finish.is_none());
 }
 
-/// Observateur qui échoue à sa 1re publication.
+/// Observateur qui échoue à sa 1re publication ou, `at_checkpoint`, à son 1er point de contrôle.
 struct Failing {
     log: Shared,
+    at_checkpoint: bool,
 }
 
 impl PacketObserver for Failing {
     fn event(&mut self, ev: &ScanEvent<'_>, arrival: Option<i64>) {
         lock(&self.log).events.push(seen(ev, arrival));
+    }
+
+    fn checkpoint(&mut self, _: &TsIndex, done: u64) -> Result<(), StoreError> {
+        lock(&self.log).checkpoints.push(done);
+        if self.at_checkpoint {
+            Err(StoreError::Discarded)
+        } else {
+            Ok(())
+        }
     }
 
     fn publish(&mut self, _: &TsIndex, done: u64) -> Result<(), StoreError> {
@@ -510,39 +591,46 @@ impl PacketObserver for Failing {
     }
 }
 
-/// L'échec d'un observateur l'isole (`abort(Failed)`, plus aucun appel) sans arrêter
-/// l'indexation : l'index est complet et les autres observateurs vont jusqu'à `finish`.
+/// L'échec d'un observateur, à une publication ou à un point de contrôle, l'isole
+/// (`abort(Failed)`, plus aucun appel) sans arrêter l'indexation : l'index est complet et les
+/// autres observateurs vont jusqu'à `finish`.
 #[test]
 fn failing_observer_is_isolated() {
-    let (data, format, start) = load("h264_720p_closed");
-    let failing = Shared::default();
-    let (rec, log) = Recorder::new();
-    let opts = IndexOptions {
-        publish_every: Duration::ZERO,
-        ..IndexOptions::default()
-    };
-    let (index, r, _) = index_observed(
-        mem(data),
-        format,
-        start,
-        opts,
-        vec![
-            Box::new(Failing {
-                log: Arc::clone(&failing),
-            }),
-            Box::new(rec),
-        ],
-    );
-    r.unwrap();
-    assert!(index.progress().complete);
-    let (failing, log) = (lock(&failing), lock(&log));
-    assert_eq!(failing.abort, Some(RunStatus::Failed));
-    assert!(failing.finish.is_none());
-    assert_eq!(failing.publishes.len(), 1, "plus rien après l'échec");
-    assert!(failing.events.len() < log.events.len());
-    assert!(log.finish.is_some());
-    assert_eq!(log.abort, None);
-    assert!(log.publishes.len() > 1);
+    for at_checkpoint in [false, true] {
+        let (data, format, start) = load("h264_720p_closed");
+        let failing = Shared::default();
+        let (rec, log) = Recorder::new();
+        let opts = IndexOptions {
+            publish_every: Duration::ZERO,
+            ..IndexOptions::default()
+        };
+        let (index, r, _) = index_observed(
+            mem(data),
+            format,
+            start,
+            opts,
+            vec![
+                Box::new(Failing {
+                    log: Arc::clone(&failing),
+                    at_checkpoint,
+                }),
+                Box::new(rec),
+            ],
+        );
+        r.unwrap();
+        assert!(index.progress().complete);
+        let (failing, log) = (lock(&failing), lock(&log));
+        assert_eq!(failing.abort, Some(RunStatus::Failed));
+        assert!(failing.finish.is_none());
+        // Le 1er point de contrôle précède la 1re publication.
+        assert_eq!(failing.checkpoints.len(), 1, "plus rien après l'échec");
+        assert_eq!(failing.publishes.len(), usize::from(!at_checkpoint));
+        assert!(failing.events.len() < log.events.len());
+        assert!(log.finish.is_some());
+        assert_eq!(log.abort, None);
+        assert!(log.publishes.len() > 1);
+        assert!(log.checkpoints.len() > 1);
+    }
 }
 
 /// Observateur qui panique au 100e créneau.
