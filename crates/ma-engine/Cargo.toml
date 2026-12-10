@@ -32,6 +32,7 @@ ma-decode = { path = "../ma-decode", features = ["fake"] }
 ma-ffmpeg = { path = "../ma-ffmpeg" }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
+ma-ts = { path = "../ma-ts", features = ["testutil"] }
 proptest = "1"
 serde_json = "1"
 tempfile = "3"

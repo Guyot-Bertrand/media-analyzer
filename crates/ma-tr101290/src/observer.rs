@@ -284,6 +284,9 @@ impl TrObserver {
             offset: m.offset.unwrap_or(self.span.start),
             arrival: m.arrival,
             decode_idx: m.decode_idx,
+            // Programme de la recherche d'image (C25) : celui du message, à défaut le programme
+            // de repli ; seulement avec une image, que lui seul permet de relire.
+            program: m.decode_idx.and(m.program),
         };
         let key = (indicator, m.pid);
         let s = self.summaries.entry(key).or_insert(Summary {

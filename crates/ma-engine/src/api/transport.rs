@@ -221,7 +221,8 @@ pub struct OccurrenceRef {
     /// Instant d'arrivée, en ticks de 27 MHz.
     #[ts(type = "number | null")]
     pub arrival: Option<i64>,
-    /// Image de la vidéo de référence du programme de l'occurrence qui contient sa position
+    /// Image de la vidéo de référence du programme où l'analyse a situé l'occurrence (celui de
+    /// son PID, à défaut le premier de la PAT en vigueur à cet instant) qui contient sa position
     /// (comme `ReportRow::frame`) ; `None` sans image situable.
     pub frame: Option<FrameRef>,
 }
