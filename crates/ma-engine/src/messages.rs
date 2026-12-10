@@ -177,10 +177,17 @@ pub(crate) const SETTINGS_CLAMPED: MsgDef = MsgDef {
     id: "settings-clamped",
     params: &["key", "value"],
 };
-/// Écriture du fichier de réglages impossible (la valeur reste en mémoire).
+/// Écriture du fichier de réglages impossible (la valeur reste en mémoire) ; `kind` : genre
+/// d'erreur (`IoKind`, en `snake_case`).
 pub(crate) const SETTINGS_WRITE_FAILED: MsgDef = MsgDef {
     id: "settings-write-failed",
-    params: &["file"],
+    params: &["file", "kind"],
+};
+/// Codes inconnus ignorés dans une liste des réglages (`count`) ; `kept` : codes connus gardés
+/// (0 : valeur par défaut).
+pub(crate) const SETTINGS_UNKNOWN_CODES: MsgDef = MsgDef {
+    id: "settings-unknown-codes",
+    params: &["key", "count", "kept"],
 };
 
 /// Fichiers du dossier de travail que le nettoyage au démarrage n'a pas pu supprimer (retentés
@@ -242,6 +249,7 @@ pub const MESSAGES: &[MsgDef] = &[
     SETTINGS_NEWER_VERSION,
     SETTINGS_CLAMPED,
     SETTINGS_WRITE_FAILED,
+    SETTINGS_UNKNOWN_CODES,
     LIFECYCLE_CLEANUP_FAILED,
     LIFECYCLE_CLEANUP_REMOVED,
     LIFECYCLE_REMOVE_FAILED,

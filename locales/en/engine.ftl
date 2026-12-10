@@ -29,7 +29,7 @@ ts-index-forced-publish = Too many pictures pending on PID { $pid }: { $count } 
 syn-events-lost = Incomplete syntax report: { $count } events (faults or parameter sets) lost, framer queue full.
 
 # Tracks other than video (ma-ts)
-ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any frame skipped (resynchronisation).
+ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any frame skipped (resynchronization).
 
 # Work space (ma-store)
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
@@ -37,10 +37,10 @@ store-workdir-unsafe = Work directory refused: { $dir } is not safe (reason: { $
 store-workdir-fallback-remote = The work directory is on a network file system, and so is the fallback directory { $dir }: no local directory to hold the working database.
 
 # Opening a file (ma-open)
-open-empty = The file is empty: nothing to analyse.
+open-empty = The file is empty: nothing to analyze.
 open-access-denied = Access denied: the file cannot be read (insufficient permissions).
 open-not-found = File not found: it may have been moved or deleted.
-open-unrecognized = Unrecognised or unsupported format.
+open-unrecognized = Unrecognized or unsupported format.
 open-no-video = No video stream in this file.
 open-io = The file could not be read (read error, file truncated or modified while reading).
 open-workspace = The work database could not be created in the work directory.
@@ -51,7 +51,7 @@ open-analysis-settings = Analysis settings refused: a duration is zero or the me
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
 
 # TR 101 290 checks (ma-tr101290)
-tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronisation off the packet grid.
+tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.
 tr-sync-byte = Sync byte error (1.2): { $value } instead of 71 (decimal values; 71 = 0x47).
 tr-sync-offgrid = Sync byte error (1.2): { $skipped } stray bytes in place of the expected packet.
 tr-sync-regained = Sync regained: five consecutive correct sync bytes.
@@ -206,7 +206,7 @@ api-io-discarded = The file's working data has been deleted (file closed).
 api-io-not-found = File not found.
 api-io-access-denied = Access denied: the file cannot be read (insufficient permissions).
 api-io-other = Error reading the file.
-api-unsupported-empty-file = The file is empty: nothing to analyse.
+api-unsupported-empty-file = The file is empty: nothing to analyze.
 api-unsupported-unrecognized = Unrecognized or unsupported format.
 api-unsupported-no-video = No video stream in this file.
 api-unsupported-no-transport = Analysis not possible: this file is not a transport stream (raw elementary stream).
@@ -229,7 +229,15 @@ decode-fallback = Hardware decoding failed: switched to software decoding ({ $de
 settings-invalid = The settings file { $file } is unreadable: defaults are used, the file was kept as { $kept_as }.
 settings-newer-version = The settings file comes from a newer version (version { $version }): defaults are used, the file was kept as { $kept_as }.
 settings-clamped = Setting { $key } is out of range ({ $value }): brought back to the limit.
-settings-write-failed = Cannot write the settings file { $file }: changes are kept until the application is closed.
+settings-write-failed = Cannot write the settings file { $file } ({ $kind ->
+    [access_denied] access denied
+    [not_found] folder not found
+   *[other] input/output error
+}): changes are kept until the application is closed.
+settings-unknown-codes = { $kept ->
+    [0] Setting { $key }: { $count } unknown code(s) and no known code; the default value is used.
+   *[other] Setting { $key }: { $count } unknown code(s) ignored.
+}
 
 # Lifecycle (ma-engine)
 lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).

@@ -673,9 +673,11 @@ impl Scheduler {
         }
     }
 
-    /// Annule toutes les tâches, arrête les fils et les joint, en attendant au plus `timeout`.
-    /// Rend les noms des fils qui ne se sont pas arrêtés à temps (un travail qui ignore son
-    /// jeton) ; ils sont laissés détachés. Un second appel ne fait rien.
+    /// Annule toutes les tâches, arrête les fils et les joint. Attend au plus `timeout` que les
+    /// fils se comptent sortis, plus la fin de la sortie des fils déjà comptés sortis (leur
+    /// jonction, bornée : ils n'ont plus qu'à rendre la main). Rend les noms des fils qui ne se
+    /// sont pas arrêtés à temps (un travail qui ignore son jeton) ; ils sont laissés détachés. Un
+    /// second appel ne fait rien.
     pub fn shutdown(&self, timeout: Duration) -> Result<(), Vec<String>> {
         let deadline = Instant::now() + timeout;
         let mut trash = Trash::new();

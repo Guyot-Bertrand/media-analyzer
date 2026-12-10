@@ -157,7 +157,7 @@ pub(crate) fn param_sets(p: ParamSet) -> Vec<ParamSetName> {
     .collect()
 }
 
-fn io_kind(kind: std::io::ErrorKind) -> IoKind {
+pub(crate) fn io_kind(kind: std::io::ErrorKind) -> IoKind {
     match kind {
         std::io::ErrorKind::NotFound => IoKind::NotFound,
         std::io::ErrorKind::PermissionDenied => IoKind::AccessDenied,

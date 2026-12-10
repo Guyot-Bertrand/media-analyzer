@@ -29,7 +29,10 @@
 //!   fichier est remplacée par `SessionClosed`, jamais rendue pour un autre fichier.
 //!
 //! Verrous, dans cet ordre : moteur (session courante), session, ordonnanceur, canal ; le journal
-//! du cycle de vie ne prend que le canal.
+//! du cycle de vie ne prend que le canal. Réglages : la valeur courante
+//! (`SettingsStore::current`) se prend sous la session (langue lue par `Core::sync_search`), et
+//! prend la file de l'écrivain (`Writer::state`) ; le puits du fil `ma-settings` prend le journal,
+//! puis le canal.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -790,8 +793,12 @@ impl Engine {
         let reaper = Reaper::start().map_err(thread_error)?;
         let journal = Arc::new(Journal::new(Arc::clone(&hub)));
         let sink = Arc::clone(&journal);
-        let (settings, settings_messages) =
-            SettingsStore::load(&dir, Arc::new(move |m| sink.push_all(m))).map_err(thread_error)?;
+        let (settings, settings_messages) = SettingsStore::load(
+            &dir,
+            Arc::new(move |m| sink.push_all(m)),
+            test.settings_write,
+        )
+        .map_err(thread_error)?;
         journal.push_all(lifecycle::startup(&workspace, report.as_ref()));
         journal.push_all(settings_messages);
         let core = Arc::new(Core {
@@ -2187,9 +2194,11 @@ impl Engine {
 }
 
 impl Drop for Engine {
-    /// Ferme la session courante, arrête l'ordonnanceur (au plus `SHUTDOWN_TIMEOUT`) puis le fil
-    /// `ma-reaper` (au plus `REAPER_STOP`), et enfin le fil `ma-settings` après sa dernière
-    /// écriture (au plus `SETTINGS_STOP`) ; un fil qui ne s'arrête pas à temps reste détaché.
+    /// Ferme la session courante, arrête l'ordonnanceur (au plus `SHUTDOWN_TIMEOUT`, plus la
+    /// sortie des fils déjà comptés sortis) puis le fil `ma-reaper` (au plus `REAPER_STOP`), et
+    /// enfin le fil `ma-settings` après sa dernière écriture (au plus `SETTINGS_STOP`) ; un fil
+    /// qui ne s'arrête pas à temps reste détaché (celui de `ma-settings`, puits coupé : il ne
+    /// tient plus le journal).
     fn drop(&mut self) {
         let cur = self.lock();
         self.close_current(&cur);
