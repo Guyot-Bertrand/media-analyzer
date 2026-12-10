@@ -20,9 +20,11 @@ export type UnsupportedReason = "empty_file" | "unrecognized" | "no_video" | "no
 
 export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "broken_link" | "out_of_range";
 
-export type RequestField = "count" | "kinds" | "limit" | "pres" | "region" | "ticket" | "tr101290" | "out_width" | "out_height";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height";
 
-export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, pres_idx: number | null, decode_idx: number | null, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
+export type FrameIndex = { "order": "pres", pres_idx: number, } | { "order": "decode", decode_idx: number, };
+
+export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
 
 export type Reply<T> = { "type": "ready", session: SessionId, value: T, } | { "type": "deferred", session: SessionId, job: JobId, };
 
@@ -50,7 +52,7 @@ progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiEr
 
 export type Jobs = { jobs: Array<JobInfo>, };
 
-export type JobResult = { "type": "unit" } | { "type": "structure", value: StructureTree, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, };
+export type JobResult = { "type": "unit" } | { "type": "structure", value: Structure, } | { "type": "frames_window", value: FramesWindow, } | { "type": "syntax_frame", value: SyntaxFrame, } | { "type": "frame_data", value: FrameData, } | { "type": "alignment", value: Alignment, } | { "type": "seq_stats", value: SeqStats, } | { "type": "tr_dashboard", value: TrDashboard, } | { "type": "tr_histogram", value: TrHistogram, } | { "type": "pcr_info", value: PcrInfo, } | { "type": "bitrate_stats", value: BitrateStats, } | { "type": "bitrate_series", value: BitrateSeries, } | { "type": "report_page", value: ReportPage, } | { "type": "report_counts", value: ReportCounts, } | { "type": "report_groups", value: ReportGroups, } | { "type": "report_of_frame", value: ReportOfFrame, } | { "type": "report_target", value: FrameRef | null, };
 
 export type LifecycleMessage = { seq: number, severity: Severity, message: MsgRef, };
 
@@ -218,7 +220,7 @@ size: number, root: RootInfo, index: IndexInfo, videos: Array<VideoInfo>,
  */
 video: number | null, };
 
-export type SessionInfo = {
+export type Session = {
 /**
  * `None` : aucune session n'a encore été ouverte (`Idle`).
  */
@@ -252,7 +254,7 @@ analyzed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecNam
 
 export type StructureNode = { id: string, kind: NodeKind, state: NodeState, errors: number, warnings: number, children: Array<StructureNode>, };
 
-export type StructureTree = { generation: number, root: StructureNode, };
+export type Structure = { generation: number, root: StructureNode, };
 
 export type NavMode = "all" | "rap" | "intra";
 
@@ -285,6 +287,8 @@ next_intra: NavTarget,
  * Dernière image décodable de la partie publiée.
  */
 last: NavTarget, };
+
+export type GotoFrame = { video: number, pres_idx: number, target: NavTarget, };
 
 export type PictureKind = "I" | "P" | "B";
 

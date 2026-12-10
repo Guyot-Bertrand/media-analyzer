@@ -5,7 +5,19 @@
 //! étiquetée (`#[serde(tag = "type")]`, variantes struct ou unitaires) ; une énumération toute
 //! unitaire s'écrit comme une chaîne (`"error"`) et devient une union de chaînes en TypeScript.
 //! Les chaînes sont en `snake_case`, sauf `PictureKind` (`"I" | "P" | "B"`, en capitales).
-//! Les entiers de 64 bits sont déclarés `number` : les valeurs du moteur restent sous 2^53.
+//! Exception d'étiquette : `FrameIndex` est étiquetée par `order` (`"pres"`, `"decode"`), l'ordre
+//! du numéro qu'elle porte. Les entiers de 64 bits sont déclarés `number` : les valeurs du moteur
+//! restent sous 2^53.
+//!
+//! Règle des noms : le type de la réponse d'une méthode porte le nom de la méthode
+//! (`structure` → `Structure`, `goto_frame` → `GotoFrame`, `session` → `Session`), et la
+//! variante de `JobResult` de même. Les types imbriqués gardent leur nom (`…View`, `NavTarget`,
+//! `FrameRef`). Exceptions, qui ne rendent pas une structure propre à la méthode : un
+//! identifiant (`open` → `SessionId`, `request_frame` → `FrameTicket`), un ensemble fermé
+//! (`decode_mode` → `DecodeModeName`, aussi porté par `Event::DecodeMode`), une valeur partagée
+//! ou absente (`wait_frame` → `Option<FrameDescriptor>`, celui de `Event::Frame` ;
+//! `report_target` → `Option<FrameRef>` ; `set_settings` → `Settings`, comme `settings` ;
+//! `select_video`, `close`, `cancel_job` → `()`), et les octets hors JSON (`frame_pixels`, `syntax_bytes`).
 
 mod error;
 mod event;
@@ -23,12 +35,13 @@ mod transport;
 pub mod ts;
 
 pub use error::{
-    ApiError, IoKind, NotDecodableReason, NotReadyReason, RequestField, UnsupportedReason,
+    ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
+    UnsupportedReason,
 };
 pub use event::{Event, Lifecycle, LifecycleMessage, VideoFrames};
 pub use frames::{
-    FrameItem, FramesWindow, LeadingName, NavAction, NavMode, NavTarget, NavTargets, ParamSetName,
-    PictureKind, RapName,
+    FrameItem, FramesWindow, GotoFrame, LeadingName, NavAction, NavMode, NavTarget, NavTargets,
+    ParamSetName, PictureKind, RapName,
 };
 pub use ids::{JobId, SessionId};
 pub use image::{
@@ -44,13 +57,13 @@ pub use report::{
     ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
 };
 pub use session::{
-    Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, SessionInfo, SessionState, VideoInfo,
+    Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState, VideoInfo,
 };
 pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy,
     ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
 };
-pub use structure::{NodeKind, NodeState, StreamKindName, StructureNode, StructureTree};
+pub use structure::{NodeKind, NodeState, StreamKindName, Structure, StructureNode};
 pub use syntax::{
     ActiveParamView, AlignRuleName, AlignStatusName, Alignment, AuUnitView, AudioCodecName,
     BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, NodeValue, ParamUnitView,

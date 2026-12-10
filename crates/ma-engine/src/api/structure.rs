@@ -99,7 +99,7 @@ pub struct StructureNode {
 /// Arbre de structure du fichier ; `generation` avance à chaque changement de la structure
 /// (`Event::StructureChanged`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-pub struct StructureTree {
+pub struct Structure {
     pub generation: u32,
     pub root: StructureNode,
 }

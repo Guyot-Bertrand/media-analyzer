@@ -50,12 +50,12 @@ use ma_tr101290::AnalysisOptions;
 use crate::api::{
     Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
     BitrateStats, DecodeModeName, Event, FormatChoice, FrameData, FrameDescriptor, FramePixels,
-    FrameRef, FrameRequest, FrameTicket, FramesWindow, IndexInfo, JobId, JobKind, JobResult,
-    JobStep, Jobs, Lifecycle, Locale, MsgRef, NavMode, NavTarget, NavTargets, NotReadyReason,
+    FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame, IndexInfo, JobId, JobKind,
+    JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef, NavMode, NavTargets, NotReadyReason,
     PcrInfo, Priority, Reply, ReportCounts, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame,
-    ReportPage, RequestField, SeqStats, SessionId, SessionInfo, SessionState, Settings,
-    StartedAnalyses, StructureTree, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram,
-    TrIndicatorCode, UnsupportedReason,
+    ReportPage, RequestField, SeqStats, Session as ApiSession, SessionId, SessionState, Settings,
+    StartedAnalyses, Structure, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
+    UnsupportedReason,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
@@ -896,9 +896,9 @@ impl Engine {
 
     /// Session courante, ou la dernière (fermée, ou en échec avec son erreur) jusqu'à
     /// l'ouverture suivante ; `Idle` avant la première. Méthode globale du moteur : la session
-    /// est dans la réponse (`SessionInfo::session`).
+    /// est dans la réponse (`api::Session::session`).
     #[must_use]
-    pub fn session(&self) -> SessionInfo {
+    pub fn session(&self) -> ApiSession {
         // Verrou du moteur rendu avant de lire le média (`ma-open`).
         let current = self.lock().session.clone();
         current.map_or_else(session::idle, |s| s.info())
@@ -1010,7 +1010,7 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }` (fichier pas encore ouvert), erreurs
     /// de la base.
-    pub fn structure(&self, session: SessionId) -> Result<Reply<StructureTree>, ApiError> {
+    pub fn structure(&self, session: SessionId) -> Result<Reply<Structure>, ApiError> {
         let s = self.open_session(session)?;
         let media = s.media().ok_or(ApiError::NotReady {
             reason: NotReadyReason::Opening,
@@ -1179,10 +1179,14 @@ impl Engine {
         session: SessionId,
         video: u32,
         pres_idx: u32,
-    ) -> Result<Answer<NavTarget>, ApiError> {
+    ) -> Result<Answer<GotoFrame>, ApiError> {
         let (_, media, src) = self.video_source(session, video)?;
         let complete = media.progress().complete;
-        let value = frames::goto(src.as_ref(), complete, pres_idx);
+        let value = GotoFrame {
+            video,
+            pres_idx,
+            target: frames::goto(src.as_ref(), complete, pres_idx),
+        };
         self.still_open(session)?;
         Ok(Answer { session, value })
     }
@@ -1242,31 +1246,31 @@ impl Engine {
         Ok(Answer { session, value })
     }
 
-    /// Vignettes : demandes « proches » de l'image entière de chaque `pres` (au plus
+    /// Vignettes : demandes « proches » de l'image entière de chaque `pres_idx` (au plus
     /// [`MAX_THUMBNAILS`]) à la taille `out_width × out_height`, servies quand la vue n'attend
     /// rien. Remplace l'ensemble demandé : les demandes hors du nouvel ensemble finissent
     /// `Cancelled`. Une vignette déjà demandée garde son ticket (voir `image.rs`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
-    /// `InvalidRequest { field }` (`pres` trop long, `out_width` ou `out_height` nuls).
+    /// `InvalidRequest { field }` (`pres_idx` trop long, `out_width` ou `out_height` nuls).
     pub fn request_thumbnails(
         &self,
         session: SessionId,
         video: u32,
-        pres: Vec<u32>,
+        pres_idx: Vec<u32>,
         out_width: u32,
         out_height: u32,
     ) -> Result<Answer<Thumbnails>, ApiError> {
         let (s, media, _) = self.video_source(session, video)?;
-        if pres.len() > MAX_THUMBNAILS {
+        if pres_idx.len() > MAX_THUMBNAILS {
             return Err(ApiError::InvalidRequest {
-                field: RequestField::Pres,
+                field: RequestField::PresIdx,
             });
         }
         check_out(out_width, out_height)?;
         let frames = self.frames_of(&s, media)?;
-        let (tickets, alive) = frames.request_thumbnails(video, pres, (out_width, out_height));
+        let (tickets, alive) = frames.request_thumbnails(video, pres_idx, (out_width, out_height));
         let value = Thumbnails { tickets };
         if !alive {
             forget_frames(&s, &frames);
@@ -1287,7 +1291,7 @@ impl Engine {
     /// # Errors
     /// `SessionClosed`, `NoSession`, `InvalidRequest { field: "ticket" }` (ticket inconnu ou
     /// oublié), ou l'erreur de la demande (`Cancelled`, `Io`, `NotDecodable`, `Decode`,
-    /// `UnknownFrame` avec `pres_idx`, `Unsupported { Codec }`,
+    /// `UnknownFrame` (`FrameIndex::Pres`), `Unsupported { Codec }`,
     /// `InvalidRequest { field: "region" }`…).
     pub fn wait_frame(
         &self,
@@ -1353,7 +1357,7 @@ impl Engine {
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotCommitted }` (lignes
-    /// de l'entrée pas encore validées), `UnknownVideo`, `UnknownFrame` (avec `decode_idx`),
+    /// de l'entrée pas encore validées), `UnknownVideo`, `UnknownFrame` (`FrameIndex::Decode`),
     /// `Unsupported { NoSyntax }` (format sans arbres), `Cancelled`, `Io`.
     pub fn syntax_frame(
         &self,

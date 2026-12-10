@@ -195,8 +195,7 @@ api-not-ready-au-not-loaded = Octets de l'image pas encore chargés : demander d
 api-unknown-video = Piste vidéo { $video } inconnue.
 api-unknown-frame = { $order ->
     [pres] Image { $index } (ordre de présentation) inconnue dans la piste vidéo { $video }.
-    [decode] Image { $index } (ordre de décodage) inconnue dans la piste vidéo { $video }.
-   *[other] Image inconnue dans la piste vidéo { $video }.
+   *[decode] Image { $index } (ordre de décodage) inconnue dans la piste vidéo { $video }.
 }
 api-unknown-job = Tâche inconnue ou déjà oubliée.
 api-invalid-request = Requête invalide : champ « { $field } » incorrect.

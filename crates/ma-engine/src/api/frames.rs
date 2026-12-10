@@ -65,6 +65,14 @@ pub struct NavTargets {
     pub last: NavTarget,
 }
 
+/// Cible d'« aller à l'image `pres_idx` » (ordre de présentation) de la piste `video`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct GotoFrame {
+    pub video: u32,
+    pub pres_idx: u32,
+    pub target: NavTarget,
+}
+
 impl NavTargets {
     /// Cible du bouton `action`.
     #[must_use]

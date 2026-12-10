@@ -195,8 +195,7 @@ api-not-ready-au-not-loaded = Picture bytes not loaded yet: request its syntax f
 api-unknown-video = Unknown video track { $video }.
 api-unknown-frame = { $order ->
     [pres] Unknown frame { $index } (presentation order) in video track { $video }.
-    [decode] Unknown frame { $index } (decoding order) in video track { $video }.
-   *[other] Unknown frame in video track { $video }.
+   *[decode] Unknown frame { $index } (decoding order) in video track { $video }.
 }
 api-unknown-job = Unknown or already forgotten job.
 api-invalid-request = Invalid request: field “{ $field }” is incorrect.

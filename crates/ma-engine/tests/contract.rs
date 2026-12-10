@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 use ma_core::Indicator;
 use ma_engine::api::{
-    AnalysisKind, Answer, ApiError, AudioCodecName, Event, IoKind, JobId, JobInfo, JobKind,
-    JobState, JobStep, MsgRef, NotDecodableReason, NotReadyReason, ParamValue, Priority, Reply,
-    ReportFilter, RequestField, RunRef, SessionId, Severity, StreamKindName, TrIndicatorCode,
-    TrackKindName, UnsupportedReason, ts,
+    AnalysisKind, Answer, ApiError, AudioCodecName, Event, FrameIndex, IoKind, JobId, JobInfo,
+    JobKind, JobState, JobStep, MsgRef, NotDecodableReason, NotReadyReason, ParamValue, Priority,
+    Reply, ReportFilter, RequestField, RunRef, SessionId, Severity, StreamKindName,
+    TrIndicatorCode, TrackKindName, UnsupportedReason, ts,
 };
 use ma_engine::messages::MESSAGES;
 use serde::Serialize;
@@ -69,10 +69,16 @@ fn json_round_trip_of_each_base_type() {
     round_trip(
         &ApiError::UnknownFrame {
             video: 256,
-            pres_idx: None,
-            decode_idx: Some(7),
+            frame: FrameIndex::Decode { decode_idx: 7 },
         },
-        r#"{"type":"unknown_frame","video":256,"pres_idx":null,"decode_idx":7}"#,
+        r#"{"type":"unknown_frame","video":256,"frame":{"order":"decode","decode_idx":7}}"#,
+    );
+    round_trip(
+        &ApiError::UnknownFrame {
+            video: 256,
+            frame: FrameIndex::Pres { pres_idx: 3 },
+        },
+        r#"{"type":"unknown_frame","video":256,"frame":{"order":"pres","pres_idx":3}}"#,
     );
     round_trip(
         &ApiError::Unsupported {
@@ -244,7 +250,7 @@ fn closed_sets_are_string_unions() {
         RequestField::Count,
         RequestField::Kinds,
         RequestField::Limit,
-        RequestField::Pres,
+        RequestField::PresIdx,
         RequestField::Region,
         RequestField::Ticket,
         RequestField::Tr101290,
@@ -311,8 +317,7 @@ fn errors_have_a_catalogued_message() {
         ApiError::UnknownVideo { video: 2 },
         ApiError::UnknownFrame {
             video: 2,
-            pres_idx: Some(9),
-            decode_idx: None,
+            frame: FrameIndex::Pres { pres_idx: 9 },
         },
         ApiError::UnknownJob { job: JobId(5) },
         ApiError::InvalidRequest {
@@ -350,15 +355,7 @@ fn errors_have_a_catalogued_message() {
         );
     }
     // Paramètres nommés comme dans le catalogue.
-    let frame = |pres_idx, decode_idx| {
-        ApiError::UnknownFrame {
-            video: 2,
-            pres_idx,
-            decode_idx,
-        }
-        .message()
-        .params
-    };
+    let frame = |frame| ApiError::UnknownFrame { video: 2, frame }.message().params;
     let params = |index, order: &str| {
         vec![
             ("video".to_owned(), ParamValue::UInt(2)),
@@ -366,8 +363,11 @@ fn errors_have_a_catalogued_message() {
             ("order".to_owned(), ParamValue::Text(order.to_owned())),
         ]
     };
-    assert_eq!(frame(Some(9), None), params(9, "pres"));
-    assert_eq!(frame(None, Some(4)), params(4, "decode"));
+    assert_eq!(frame(FrameIndex::Pres { pres_idx: 9 }), params(9, "pres"));
+    assert_eq!(
+        frame(FrameIndex::Decode { decode_idx: 4 }),
+        params(4, "decode")
+    );
     // Les variantes qui portent le message d'une crate du dessous le rendent tel quel.
     let carried = MsgRef {
         id: "open-workspace".to_owned(),

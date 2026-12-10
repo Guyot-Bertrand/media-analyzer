@@ -25,13 +25,13 @@ use ma_tr101290::{AnalyzeError, TransportFailure};
 use crate::api::{
     AlignRuleName, AlignStatusName, Alignment, AnalysisKind, ApiError, AudioCodecName,
     BlockRunView, ChromaName, CodecName, DecodeModeName, DecodeNotice, FormatChoice,
-    FrameEntryView, FrameRef, IndicatorRow, IndicatorStateName, InterpView, IoKind, LeadingName,
-    MsgRef, NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName, ParamValue,
-    PcrInfoRowView, PicInfoView, PicStructureName, PictureKind, PidBpsView, PidRateView,
-    PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField, RootInfo, RunState, ScanName,
-    SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView, SliceGridView, SliceShapeName,
-    SummaryRow, TileGridView, TimeKindName, TimecodeView, TrIndicatorCode, TrackKindName,
-    TrackUnitsView, UnitKindName, UnitView, UnsupportedReason,
+    FrameEntryView, FrameIndex, FrameRef, IndicatorRow, IndicatorStateName, InterpView, IoKind,
+    LeadingName, MsgRef, NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName,
+    ParamValue, PcrInfoRowView, PicInfoView, PicStructureName, PictureKind, PidBpsView,
+    PidRateView, PixelLayoutName, PtsOrderName, RapName, RatioView, RequestField, RootInfo,
+    RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView, Severity, SliceAreaView,
+    SliceGridView, SliceShapeName, SummaryRow, TileGridView, TimeKindName, TimecodeView,
+    TrIndicatorCode, TrackKindName, TrackUnitsView, UnitKindName, UnitView, UnsupportedReason,
 };
 use crate::messages;
 
@@ -192,8 +192,7 @@ pub(crate) fn syntax_error(e: &SyntaxError, video: u32, decode_idx: u32) -> ApiE
     match e {
         SyntaxError::UnknownFrame => ApiError::UnknownFrame {
             video,
-            pres_idx: None,
-            decode_idx: Some(decode_idx),
+            frame: FrameIndex::Decode { decode_idx },
         },
         SyntaxError::NotCommitted => ApiError::NotReady {
             reason: NotReadyReason::NotCommitted,
@@ -560,8 +559,9 @@ pub(crate) fn frame_error(e: &FrameError, video: u32) -> ApiError {
         FrameError::Io(e) => au_read_error(e),
         FrameError::OutOfRange { pres_idx, .. } => ApiError::UnknownFrame {
             video,
-            pres_idx: Some(*pres_idx),
-            decode_idx: None,
+            frame: FrameIndex::Pres {
+                pres_idx: *pres_idx,
+            },
         },
         FrameError::Preempted => ApiError::Cancelled,
         FrameError::Viewport(_) => ApiError::InvalidRequest {
@@ -957,8 +957,7 @@ mod tests {
                 },
                 ApiError::UnknownFrame {
                     video: 0x100,
-                    pres_idx: Some(9),
-                    decode_idx: None,
+                    frame: FrameIndex::Pres { pres_idx: 9 },
                 },
             ),
             (FrameError::Preempted, ApiError::Cancelled),
@@ -1086,8 +1085,7 @@ mod tests {
                 SyntaxError::UnknownFrame,
                 ApiError::UnknownFrame {
                     video: 0x100,
-                    pres_idx: None,
-                    decode_idx: Some(7),
+                    frame: FrameIndex::Decode { decode_idx: 7 },
                 },
             ),
             (

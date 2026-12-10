@@ -15,9 +15,9 @@ use ma_core::{AuSource, Codec, FrameEntry, Leading, PictureType, RapKind};
 use ma_decode::fake::FakeSource;
 use ma_decode::start_for;
 use ma_engine::api::{
-    Answer, ApiError, Event, FrameItem, FramesWindow, JobResult, LeadingName, NavMode, NavTarget,
-    NavTargets, NotReadyReason, PictureKind, RapName, Reply, RequestField, SessionId, SessionState,
-    VideoFrames,
+    Answer, ApiError, Event, FrameItem, FramesWindow, GotoFrame, JobResult, LeadingName, NavMode,
+    NavTarget, NavTargets, NotReadyReason, PictureKind, RapName, Reply, RequestField, SessionId,
+    SessionState, VideoFrames,
 };
 use ma_engine::{MAX_NAV_SCAN, MAX_WINDOW, last_nav_scan};
 use ma_open::MediaFile;
@@ -180,7 +180,14 @@ fn first_and_last_are_decodable_ends() {
         assert_eq!((n.first, n.last), (frame(first), frame(last)), "{mode:?}");
     }
     // Une RASL publiée est une cible d'« aller à », même non décodable.
-    assert_eq!(t.goto_frame(s, video, 0).unwrap().value, frame(0));
+    assert_eq!(
+        t.goto_frame(s, video, 0).unwrap().value,
+        GotoFrame {
+            video,
+            pres_idx: 0,
+            target: frame(0)
+        }
+    );
     // La fenêtre dit la même chose que `start_for`, image par image.
     let w = window(&t, s, video, NavMode::All, 0, MAX_WINDOW);
     assert_eq!(w.items.len(), src.len() as usize);
@@ -344,7 +351,7 @@ fn goto_frame_distinguishes_beyond_end_from_not_yet_indexed() {
     let src = FakeSource::closed_gops(4, 25, 2);
     let t = engine_with_fake(&src, false);
     let (s, video) = open_indexed(&t, &fake_file(t.files.path(), &src));
-    let goto = |p| t.goto_frame(s, video, p).expect("aller à").value;
+    let goto = |p| t.goto_frame(s, video, p).expect("aller à").value.target;
     assert_eq!(goto(50), frame(50));
     assert_eq!(goto(99), frame(99));
     assert_eq!(goto(100), NavTarget::None);
@@ -365,7 +372,7 @@ fn goto_frame_distinguishes_beyond_end_from_not_yet_indexed() {
     );
     let s = t.open(&path, None);
     assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
-    let goto = |p| t.goto_frame(s, video, p).expect("aller à").value;
+    let goto = |p| t.goto_frame(s, video, p).expect("aller à").value.target;
     assert_eq!(goto(5), frame(5));
     assert_eq!(goto(99), NavTarget::Unknown);
     assert_eq!(goto(100), NavTarget::Unknown);

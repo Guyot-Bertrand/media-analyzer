@@ -22,9 +22,9 @@ use ma_decode::{
     Received, Rect, Size, Viewport,
 };
 use ma_engine::api::{
-    ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameOutcome, FramePixels,
-    FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply, ReportFilter,
-    ReportFrom, RequestField, SessionId, SessionState, UnsupportedReason, ViewRect,
+    ApiError, DecodeModeName, DecodeNotice, Event, FrameDescriptor, FrameIndex, FrameOutcome,
+    FramePixels, FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply,
+    ReportFilter, ReportFrom, RequestField, SessionId, SessionState, UnsupportedReason, ViewRect,
 };
 use ma_engine::{QUERY_BUDGET, THUMB_KEEP};
 use ma_open::FsResolver;
@@ -843,7 +843,7 @@ fn requests_check_their_arguments() {
     );
     assert_eq!(
         t.request_thumbnails(s, FAKE_TRACK, vec![0; 513], 8, 8),
-        Err(field(RequestField::Pres))
+        Err(field(RequestField::PresIdx))
     );
     // Image hors du fichier : erreur typée de l'issue.
     let far = request(&t, s, req(FAKE_TRACK, 10_000, OUT));
@@ -851,8 +851,7 @@ fn requests_check_their_arguments() {
         failed(outcome_of(&t, far, &mut HashMap::new())),
         ApiError::UnknownFrame {
             video: FAKE_TRACK,
-            pres_idx: Some(10_000),
-            decode_idx: None,
+            frame: FrameIndex::Pres { pres_idx: 10_000 },
         }
     );
     // Session fermée : rien n'est rendu pour elle.
