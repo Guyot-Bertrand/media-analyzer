@@ -79,6 +79,7 @@ test(=five_million_messages_page_fast)
 | test(=report_counts_event_follows_the_analysis)
 | test(=report_replies_name_their_session)
 | test(=report_counts_follow_the_indexing)
+| (binary(=recordings) & test(=recordings_are_fresh))
 """
 test-group = "serial-timing"
 

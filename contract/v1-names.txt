@@ -1,9 +1,9 @@
 ActiveParamView
-ActiveParamView.decode_idx
-ActiveParamView.id
-ActiveParamView.kind
-ActiveParamView.offset
-ActiveParamView.trees
+ActiveParamView.decode_idx: number
+ActiveParamView.id: number
+ActiveParamView.kind: ParamSetName
+ActiveParamView.offset: number
+ActiveParamView.trees: Array<ParamUnitView>
 AlignRuleName
 AlignRuleName::last_at_or_before
 AlignRuleName::overlap
@@ -11,77 +11,77 @@ AlignRuleName::starts_in
 AlignStatusName
 AlignStatusName::complete
 AlignStatusName::near_discontinuity
-AlignStatusName::near_discontinuity.unaligned
+AlignStatusName::near_discontinuity.unaligned: number
 AlignStatusName::partial
 Alignment
-Alignment.captions
-Alignment.duration
-Alignment.order
-Alignment.pres_idx
-Alignment.time
-Alignment.tracks
-Alignment.video
+Alignment.captions: boolean
+Alignment.duration: number
+Alignment.order: PtsOrderName
+Alignment.pres_idx: number
+Alignment.time: number
+Alignment.tracks: Array<TrackUnitsView>
+Alignment.video: number
 AlignmentRequest
-AlignmentRequest.pres_idx
-AlignmentRequest.session
-AlignmentRequest.video
+AlignmentRequest.pres_idx: number
+AlignmentRequest.session: SessionId
+AlignmentRequest.video: number
 Analyses
-Analyses.analyses
+Analyses.analyses: Array<AnalysisStatus>
 AnalysesRequest
-AnalysesRequest.session
+AnalysesRequest.session: SessionId
 AnalysisKind
 AnalysisKind::bitrate
 AnalysisKind::syntax
 AnalysisKind::tr101290
 AnalysisRef
-AnalysisRef.bytes_done
-AnalysisRef.bytes_total
-AnalysisRef.job
-AnalysisRef.kind
-AnalysisRef.run
-AnalysisRef.state
+AnalysisRef.bytes_done: number
+AnalysisRef.bytes_total: number
+AnalysisRef.job: JobId | null
+AnalysisRef.kind: AnalysisKind
+AnalysisRef.run: number
+AnalysisRef.state: RunState
 AnalysisSettings
-AnalysisSettings.launch
+AnalysisSettings.launch: LaunchPolicy
 AnalysisStatus
-AnalysisStatus.auto
-AnalysisStatus.available
-AnalysisStatus.current
-AnalysisStatus.kind
+AnalysisStatus.auto: boolean | null
+AnalysisStatus.available: boolean
+AnalysisStatus.current: AnalysisRef | null
+AnalysisStatus.kind: AnalysisKind
 Answer
-Answer.session
-Answer.value
+Answer.session: SessionId
+Answer.value: T
 ApiError
 ApiError::cancelled
 ApiError::decode
-ApiError::decode.message
+ApiError::decode.message: MsgRef
 ApiError::internal
-ApiError::internal.message
+ApiError::internal.message: MsgRef
 ApiError::invalid_request
-ApiError::invalid_request.field
+ApiError::invalid_request.field: RequestField
 ApiError::io
-ApiError::io.kind
+ApiError::io.kind: IoKind
 ApiError::no_session
 ApiError::not_decodable
-ApiError::not_decodable.reason
+ApiError::not_decodable.reason: NotDecodableReason
 ApiError::not_ready
-ApiError::not_ready.reason
+ApiError::not_ready.reason: NotReadyReason
 ApiError::session_closed
-ApiError::session_closed.session
+ApiError::session_closed.session: SessionId
 ApiError::unknown_frame
-ApiError::unknown_frame.frame
-ApiError::unknown_frame.video
+ApiError::unknown_frame.frame: FrameIndex
+ApiError::unknown_frame.video: number
 ApiError::unknown_job
-ApiError::unknown_job.job
+ApiError::unknown_job.job: JobId
 ApiError::unknown_video
-ApiError::unknown_video.video
+ApiError::unknown_video.video: number
 ApiError::unsupported
-ApiError::unsupported.reason
+ApiError::unsupported.reason: UnsupportedReason
 ApiError::workspace
-ApiError::workspace.message
+ApiError::workspace.message: MsgRef
 AuUnitView
-AuUnitView.offset
-AuUnitView.tree
-AuUnitView.unit_type
+AuUnitView.offset: number
+AuUnitView.tree: UnitTreeView
+AuUnitView.unit_type: number
 AudioCodecName
 AudioCodecName::aac_adts
 AudioCodecName::aac_latm
@@ -90,40 +90,40 @@ AudioCodecName::ac4
 AudioCodecName::eac3
 AudioCodecName::mpeg_audio
 BitrateSeries
-BitrateSeries.analysis
-BitrateSeries.points
+BitrateSeries.analysis: AnalysisRef | null
+BitrateSeries.points: Array<SeriesPointView>
 BitrateSeriesRequest
-BitrateSeriesRequest.pids
-BitrateSeriesRequest.points
-BitrateSeriesRequest.session
+BitrateSeriesRequest.pids?: Array<number>
+BitrateSeriesRequest.points: number
+BitrateSeriesRequest.session: SessionId
 BitrateStats
-BitrateStats.analysis
-BitrateStats.mux_bps
-BitrateStats.pids
-BitrateStats.total_packets
+BitrateStats.analysis: AnalysisRef | null
+BitrateStats.mux_bps: number | null
+BitrateStats.pids: Array<PidRateView>
+BitrateStats.total_packets: number
 BitrateStatsRequest
-BitrateStatsRequest.session
-BitrateStatsRequest.window_ms
+BitrateStatsRequest.session: SessionId
+BitrateStatsRequest.window_ms: number
 BlockRunView
-BlockRunView.x0
-BlockRunView.x1
-BlockRunView.y
+BlockRunView.x0: number
+BlockRunView.x1: number
+BlockRunView.y: number
 CancelJobRequest
-CancelJobRequest.job
-CancelJobRequest.session
+CancelJobRequest.job: JobId
+CancelJobRequest.session: SessionId
 CauseRef
 CauseRef::indicator
-CauseRef::indicator.indicator
-CauseRef::indicator.packet
+CauseRef::indicator.indicator: TrIndicatorCode
+CauseRef::indicator.packet: number
 CauseRef::transport_loss
-CauseRef::transport_loss.packet
+CauseRef::transport_loss.packet: number
 ChromaName
 ChromaName::c420
 ChromaName::c422
 ChromaName::c444
 ChromaName::monochrome
 CloseRequest
-CloseRequest.session
+CloseRequest.session: SessionId
 CodecName
 CodecName::h264
 CodecName::hevc
@@ -134,14 +134,14 @@ DecodeModeName::software
 DecodeModeName::unavailable
 DecodeModeName::unknown
 DecodeModeRequest
-DecodeModeRequest.session
+DecodeModeRequest.session: SessionId
 DecodeNotice
 DecodeNotice::corrupt_frames
-DecodeNotice::corrupt_frames.count
-DecodeNotice::corrupt_frames.first_decode_idx
+DecodeNotice::corrupt_frames.count: number
+DecodeNotice::corrupt_frames.first_decode_idx: number | null
 DecodeNotice::fell_back_to_software
-DecodeNotice::fell_back_to_software.pres_idx
-DecodeNotice::fell_back_to_software.reason
+DecodeNotice::fell_back_to_software.pres_idx: number | null
+DecodeNotice::fell_back_to_software.reason: MsgRef
 EngineByteMethods.frame_pixels(FramePixelsRequest)
 EngineByteMethods.syntax_bytes(SyntaxBytesRequest)
 EngineMethods.alignment(AlignmentRequest): Reply<Alignment>
@@ -180,39 +180,39 @@ EngineMethods.tr_histogram(TrHistogramRequest): Reply<TrHistogram>
 EngineMethods.wait_frame(WaitFrameRequest): Answer<FrameDescriptor | null>
 Event
 Event::analysis_available
-Event::analysis_available.kinds
-Event::analysis_available.session
+Event::analysis_available.kinds: Array<AnalysisKind>
+Event::analysis_available.session: SessionId
 Event::decode
-Event::decode.notice
-Event::decode.session
-Event::decode.video
+Event::decode.notice: DecodeNotice
+Event::decode.session: SessionId
+Event::decode.video: number
 Event::decode_mode
-Event::decode_mode.mode
-Event::decode_mode.session
-Event::decode_mode.video
+Event::decode_mode.mode: DecodeModeName
+Event::decode_mode.session: SessionId
+Event::decode_mode.video: number
 Event::frame
-Event::frame.outcome
-Event::frame.session
-Event::frame.ticket
+Event::frame.outcome: FrameOutcome
+Event::frame.session: SessionId
+Event::frame.ticket: FrameTicket
 Event::index_progress
-Event::index_progress.frames
-Event::index_progress.index
-Event::index_progress.session
+Event::index_progress.frames: Array<VideoFrames>
+Event::index_progress.index: IndexInfo
+Event::index_progress.session: SessionId
 Event::job
-Event::job.job
+Event::job.job: JobInfo
 Event::lifecycle
-Event::lifecycle.message
+Event::lifecycle.message: LifecycleMessage
 Event::report_counts
-Event::report_counts.counts
-Event::report_counts.session
+Event::report_counts.counts: ReportCounts
+Event::report_counts.session: SessionId
 Event::resync
 Event::session
-Event::session.error
-Event::session.session
-Event::session.state
+Event::session.error: ApiError | null
+Event::session.session: SessionId | null
+Event::session.state: SessionState
 Event::structure_changed
-Event::structure_changed.generation
-Event::structure_changed.session
+Event::structure_changed.generation: number
+Event::structure_changed.session: SessionId
 FamilyName
 FamilyName::decode
 FamilyName::file
@@ -221,129 +221,129 @@ FamilyName::tr101290
 FamilyName::transport
 FamilyName::video
 FileInfo
-FileInfo.index
-FileInfo.name
-FileInfo.path
-FileInfo.root
-FileInfo.size
-FileInfo.video
-FileInfo.videos
+FileInfo.index: IndexInfo
+FileInfo.name: string
+FileInfo.path: string
+FileInfo.root: RootInfo
+FileInfo.size: number
+FileInfo.video: number | null
+FileInfo.videos: Array<VideoInfo>
 FormatChoice
 FormatChoice::h264
 FormatChoice::hevc
 FormatChoice::mpeg2
 FormatChoice::ts
 FormatSettings
-FormatSettings.extensions
+FormatSettings.extensions: {[key in string]: FormatChoice}
 FrameData
-FrameData.entry
-FrameData.grids
-FrameData.pic
-FrameData.poc
-FrameData.sequence
-FrameData.size
-FrameData.tiles
-FrameData.video
+FrameData.entry: FrameEntryView
+FrameData.grids: Array<SliceGridView>
+FrameData.pic: PicInfoView
+FrameData.poc: number | null
+FrameData.sequence: SeqInfoView | null
+FrameData.size: number
+FrameData.tiles: TileGridView | null
+FrameData.video: number
 FrameDataRequest
-FrameDataRequest.decode_idx
-FrameDataRequest.session
-FrameDataRequest.video
+FrameDataRequest.decode_idx: number
+FrameDataRequest.session: SessionId
+FrameDataRequest.video: number
 FrameDescriptor
-FrameDescriptor.byte_len
-FrameDescriptor.corrupt
-FrameDescriptor.decode_idx
-FrameDescriptor.full_height
-FrameDescriptor.full_width
-FrameDescriptor.layout
-FrameDescriptor.mode
-FrameDescriptor.out_height
-FrameDescriptor.out_width
-FrameDescriptor.planes
-FrameDescriptor.pres_idx
-FrameDescriptor.region
-FrameDescriptor.ticket
-FrameDescriptor.video
+FrameDescriptor.byte_len: number
+FrameDescriptor.corrupt: boolean
+FrameDescriptor.decode_idx: number
+FrameDescriptor.full_height: number
+FrameDescriptor.full_width: number
+FrameDescriptor.layout: PixelLayoutName
+FrameDescriptor.mode: DecodeModeName
+FrameDescriptor.out_height: number
+FrameDescriptor.out_width: number
+FrameDescriptor.planes: Array<PlaneDesc>
+FrameDescriptor.pres_idx: number
+FrameDescriptor.region: ViewRect
+FrameDescriptor.ticket: FrameTicket
+FrameDescriptor.video: number
 FrameEntryView
-FrameEntryView.decode_idx
-FrameEntryView.leading
-FrameEntryView.picture
-FrameEntryView.pres_idx
-FrameEntryView.rap
-FrameEntryView.time
+FrameEntryView.decode_idx: number
+FrameEntryView.leading: LeadingName
+FrameEntryView.picture: PictureKind
+FrameEntryView.pres_idx: number
+FrameEntryView.rap: RapName
+FrameEntryView.time: number
 FrameIndex
 FrameIndex::decode
-FrameIndex::decode.decode_idx
+FrameIndex::decode.decode_idx: number
 FrameIndex::pres
-FrameIndex::pres.pres_idx
+FrameIndex::pres.pres_idx: number
 FrameItem
-FrameItem.damaged
-FrameItem.decodable
-FrameItem.decode_idx
-FrameItem.dts
-FrameItem.fields
-FrameItem.leading
-FrameItem.offset
-FrameItem.packet
-FrameItem.param_sets
-FrameItem.picture
-FrameItem.pres_idx
-FrameItem.pts
-FrameItem.pts_estimated
-FrameItem.rap
-FrameItem.size
+FrameItem.damaged: boolean
+FrameItem.decodable: boolean
+FrameItem.decode_idx: number
+FrameItem.dts: number | null
+FrameItem.fields: number
+FrameItem.leading: LeadingName
+FrameItem.offset: number
+FrameItem.packet: number | null
+FrameItem.param_sets: Array<ParamSetName>
+FrameItem.picture: PictureKind
+FrameItem.pres_idx: number
+FrameItem.pts: number | null
+FrameItem.pts_estimated: boolean
+FrameItem.rap: RapName
+FrameItem.size: number
 FrameOutcome
 FrameOutcome::failed
-FrameOutcome::failed.error
+FrameOutcome::failed.error: ApiError
 FrameOutcome::ready
-FrameOutcome::ready.descriptor
+FrameOutcome::ready.descriptor: FrameDescriptor
 FramePixelsRequest
-FramePixelsRequest.session
-FramePixelsRequest.ticket
+FramePixelsRequest.session: SessionId
+FramePixelsRequest.ticket: FrameTicket
 FrameRef
-FrameRef.decode_idx
-FrameRef.pres_idx
-FrameRef.video
+FrameRef.decode_idx: number
+FrameRef.pres_idx: number | null
+FrameRef.video: number
 FrameRequest
-FrameRequest.out_height
-FrameRequest.out_width
-FrameRequest.pres_idx
-FrameRequest.region
-FrameRequest.video
-FrameTicket
+FrameRequest.out_height: number
+FrameRequest.out_width: number
+FrameRequest.pres_idx: number
+FrameRequest.region: ViewRect | null
+FrameRequest.video: number
+FrameTicket = number
 FramesWindow
-FramesWindow.items
-FramesWindow.mode
-FramesWindow.published
-FramesWindow.video
+FramesWindow.items: Array<FrameItem>
+FramesWindow.mode: NavMode
+FramesWindow.published: number
+FramesWindow.video: number
 FramesWindowRequest
-FramesWindowRequest.count
-FramesWindowRequest.mode
-FramesWindowRequest.pres_idx
-FramesWindowRequest.session
-FramesWindowRequest.video
+FramesWindowRequest.count: number
+FramesWindowRequest.mode: NavMode
+FramesWindowRequest.pres_idx: number
+FramesWindowRequest.session: SessionId
+FramesWindowRequest.video: number
 GotoFrame
-GotoFrame.pres_idx
-GotoFrame.target
-GotoFrame.video
+GotoFrame.pres_idx: number
+GotoFrame.target: NavTarget
+GotoFrame.video: number
 GotoFrameRequest
-GotoFrameRequest.pres_idx
-GotoFrameRequest.session
-GotoFrameRequest.video
+GotoFrameRequest.pres_idx: number
+GotoFrameRequest.session: SessionId
+GotoFrameRequest.video: number
 HwDecode
 HwDecode::auto
 HwDecode::off
 IndexInfo
-IndexInfo.bytes_done
-IndexInfo.bytes_total
-IndexInfo.cancelled
-IndexInfo.complete
+IndexInfo.bytes_done: number
+IndexInfo.bytes_total: number
+IndexInfo.cancelled: boolean
+IndexInfo.complete: boolean
 IndicatorRow
-IndicatorRow.checks
-IndicatorRow.indicator
-IndicatorRow.mean_bps
-IndicatorRow.pid
-IndicatorRow.program
-IndicatorRow.state
+IndicatorRow.checks: number
+IndicatorRow.indicator: TrIndicatorCode
+IndicatorRow.mean_bps: number | null
+IndicatorRow.pid: number | null
+IndicatorRow.program: number | null
+IndicatorRow.state: IndicatorStateName
 IndicatorStateName
 IndicatorStateName::correct
 IndicatorStateName::disabled
@@ -353,9 +353,9 @@ IndicatorStateName::pending
 IndicatorStateName::warning
 InterpView
 InterpView::msg
-InterpView::msg.message
+InterpView::msg.message: MsgRef
 InterpView::name
-InterpView::name.name
+InterpView::name.name: string
 IoKind
 IoKind::access_denied
 IoKind::discarded
@@ -363,17 +363,17 @@ IoKind::modified
 IoKind::not_found
 IoKind::other
 IoKind::truncated
-JobId
+JobId = number
 JobInfo
-JobInfo.error
-JobInfo.job
-JobInfo.kind
-JobInfo.priority
-JobInfo.progress
-JobInfo.runs
-JobInfo.session
-JobInfo.state
-JobInfo.step
+JobInfo.error: ApiError | null
+JobInfo.job: JobId
+JobInfo.kind: JobKind
+JobInfo.priority: Priority
+JobInfo.progress: number | null
+JobInfo.runs: Array<RunRef>
+JobInfo.session: SessionId
+JobInfo.state: JobState
+JobInfo.step: JobStep | null
 JobKind
 JobKind::export
 JobKind::index
@@ -383,41 +383,41 @@ JobKind::syntax_check
 JobKind::transport
 JobResult
 JobResult::alignment
-JobResult::alignment.value
+JobResult::alignment.value: Alignment
 JobResult::bitrate_series
-JobResult::bitrate_series.value
+JobResult::bitrate_series.value: BitrateSeries
 JobResult::bitrate_stats
-JobResult::bitrate_stats.value
+JobResult::bitrate_stats.value: BitrateStats
 JobResult::frame_data
-JobResult::frame_data.value
+JobResult::frame_data.value: FrameData
 JobResult::frames_window
-JobResult::frames_window.value
+JobResult::frames_window.value: FramesWindow
 JobResult::pcr_info
-JobResult::pcr_info.value
+JobResult::pcr_info.value: PcrInfo
 JobResult::report_counts
-JobResult::report_counts.value
+JobResult::report_counts.value: ReportCounts
 JobResult::report_groups
-JobResult::report_groups.value
+JobResult::report_groups.value: ReportGroups
 JobResult::report_of_frame
-JobResult::report_of_frame.value
+JobResult::report_of_frame.value: ReportOfFrame
 JobResult::report_page
-JobResult::report_page.value
+JobResult::report_page.value: ReportPage
 JobResult::report_target
-JobResult::report_target.value
+JobResult::report_target.value: FrameRef | null
 JobResult::seq_stats
-JobResult::seq_stats.value
+JobResult::seq_stats.value: SeqStats
 JobResult::structure
-JobResult::structure.value
+JobResult::structure.value: Structure
 JobResult::syntax_frame
-JobResult::syntax_frame.value
+JobResult::syntax_frame.value: SyntaxFrame
 JobResult::tr_dashboard
-JobResult::tr_dashboard.value
+JobResult::tr_dashboard.value: TrDashboard
 JobResult::tr_histogram
-JobResult::tr_histogram.value
+JobResult::tr_histogram.value: TrHistogram
 JobResult::unit
 JobResultRequest
-JobResultRequest.job
-JobResultRequest.session
+JobResultRequest.job: JobId
+JobResultRequest.session: SessionId
 JobState
 JobState::cancelled
 JobState::done
@@ -431,9 +431,9 @@ JobStep::waiting_for_index
 JobStep::waiting_for_slot
 JobStep::writing
 Jobs
-Jobs.jobs
+Jobs.jobs: Array<JobInfo>
 JobsRequest
-JobsRequest.session
+JobsRequest.session: SessionId
 Language
 Language::en
 Language::fr
@@ -447,18 +447,18 @@ LeadingName::decodable
 LeadingName::none
 LeadingName::skippable
 Lifecycle
-Lifecycle.messages
+Lifecycle.messages: Array<LifecycleMessage>
 LifecycleMessage
-LifecycleMessage.message
-LifecycleMessage.seq
-LifecycleMessage.severity
+LifecycleMessage.message: MsgRef
+LifecycleMessage.seq: number
+LifecycleMessage.severity: Severity
 LifecycleRequest
 Locale
 Locale::en
 Locale::fr
 MsgRef
-MsgRef.id
-MsgRef.params
+MsgRef.id: string
+MsgRef.params: Array<[string, ParamValue]>
 NavAction
 NavAction::first
 NavAction::last
@@ -472,50 +472,50 @@ NavMode::intra
 NavMode::rap
 NavTarget
 NavTarget::frame
-NavTarget::frame.pres_idx
+NavTarget::frame.pres_idx: number
 NavTarget::none
 NavTarget::unknown
 NavTargets
-NavTargets.first
-NavTargets.last
-NavTargets.mode
-NavTargets.next
-NavTargets.next_intra
-NavTargets.pres_idx
-NavTargets.prev
-NavTargets.prev_intra
-NavTargets.video
+NavTargets.first: NavTarget
+NavTargets.last: NavTarget
+NavTargets.mode: NavMode
+NavTargets.next: NavTarget
+NavTargets.next_intra: NavTarget
+NavTargets.pres_idx: number
+NavTargets.prev: NavTarget
+NavTargets.prev_intra: NavTarget
+NavTargets.video: number
 NavTargetsRequest
-NavTargetsRequest.mode
-NavTargetsRequest.pres_idx
-NavTargetsRequest.session
-NavTargetsRequest.video
+NavTargetsRequest.mode: NavMode
+NavTargetsRequest.pres_idx: number
+NavTargetsRequest.session: SessionId
+NavTargetsRequest.video: number
 NodeKind
 NodeKind::cat
 NodeKind::other
-NodeKind::other.name
+NodeKind::other.name: string
 NodeKind::pat
 NodeKind::program
-NodeKind::program.pcr_pid
-NodeKind::program.pmt_pid
-NodeKind::program.program
-NodeKind::program.provider
-NodeKind::program.service_name
+NodeKind::program.pcr_pid: number | null
+NodeKind::program.pmt_pid: number
+NodeKind::program.program: number
+NodeKind::program.provider: string | null
+NodeKind::program.service_name: string | null
 NodeKind::raw_es
-NodeKind::raw_es.codec
-NodeKind::raw_es.video
+NodeKind::raw_es.codec: CodecName
+NodeKind::raw_es.video: number
 NodeKind::sdt
 NodeKind::stream
-NodeKind::stream.analyzed
-NodeKind::stream.carries_pcr
-NodeKind::stream.codec
-NodeKind::stream.kind
-NodeKind::stream.pid
-NodeKind::stream.stream_type
-NodeKind::stream.video
+NodeKind::stream.analyzed: boolean
+NodeKind::stream.carries_pcr: boolean
+NodeKind::stream.codec: CodecName | null
+NodeKind::stream.kind: StreamKindName
+NodeKind::stream.pid: number
+NodeKind::stream.stream_type: number
+NodeKind::stream.video: number | null
 NodeKind::transport_stream
-NodeKind::transport_stream.packet_size
-NodeKind::transport_stream.ts_id
+NodeKind::transport_stream.packet_size: number
+NodeKind::transport_stream.ts_id: number | null
 NodeState
 NodeState::error
 NodeState::ok
@@ -523,12 +523,12 @@ NodeState::pending
 NodeState::warning
 NodeValue
 NodeValue::flag
-NodeValue::flag.value
+NodeValue::flag.value: boolean
 NodeValue::opaque
 NodeValue::s
-NodeValue::s.value
+NodeValue::s.value: number
 NodeValue::u
-NodeValue::u.value
+NodeValue::u.value: number
 NotDecodableReason
 NotDecodableReason::before_first_rap
 NotDecodableReason::broken_link
@@ -542,13 +542,13 @@ NotReadyReason::not_committed
 NotReadyReason::not_published
 NotReadyReason::opening
 OccurrenceRef
-OccurrenceRef.arrival
-OccurrenceRef.frame
-OccurrenceRef.offset
-OccurrenceRef.packet
+OccurrenceRef.arrival: number | null
+OccurrenceRef.frame: FrameRef | null
+OccurrenceRef.offset: number
+OccurrenceRef.packet: number
 OpenRequest
-OpenRequest.format
-OpenRequest.path
+OpenRequest.format?: FormatChoice | null
+OpenRequest.path: string
 ParamSetName
 ParamSetName::aud
 ParamSetName::gop_header
@@ -559,40 +559,40 @@ ParamSetName::seq_header
 ParamSetName::sps
 ParamSetName::vps
 ParamUnitView
-ParamUnitView.offset
-ParamUnitView.tree
+ParamUnitView.offset: number | null
+ParamUnitView.tree: UnitTreeView
 ParamValue
 ParamValue::int
 ParamValue::pid
 ParamValue::text
 ParamValue::uint
 PcrInfo
-PcrInfo.analysis
-PcrInfo.pid
-PcrInfo.rows
+PcrInfo.analysis: AnalysisRef | null
+PcrInfo.pid: number
+PcrInfo.rows: Array<PcrInfoRowView>
 PcrInfoRequest
-PcrInfoRequest.pid
-PcrInfoRequest.points
-PcrInfoRequest.session
+PcrInfoRequest.pid: number
+PcrInfoRequest.points: number
+PcrInfoRequest.session: SessionId
 PcrInfoRowView
-PcrInfoRowView.dev_max_ns
-PcrInfoRowView.dev_min_ns
-PcrInfoRowView.mean_bps
-PcrInfoRowView.pcrs
-PcrInfoRowView.pid
-PcrInfoRowView.slice
+PcrInfoRowView.dev_max_ns: number
+PcrInfoRowView.dev_min_ns: number
+PcrInfoRowView.mean_bps: number
+PcrInfoRowView.pcrs: number
+PcrInfoRowView.pid: number
+PcrInfoRowView.slice: number
 PicInfoView
-PicInfoView.afd
-PicInfoView.nal_unit_name
-PicInfoView.nal_unit_type
-PicInfoView.param_sets
-PicInfoView.picture
-PicInfoView.scan
-PicInfoView.slices
-PicInfoView.structure
-PicInfoView.temporal_reference
-PicInfoView.tiles
-PicInfoView.timecode
+PicInfoView.afd: number | null
+PicInfoView.nal_unit_name: string | null
+PicInfoView.nal_unit_type: number | null
+PicInfoView.param_sets: Array<ParamSetName>
+PicInfoView.picture: PictureKind
+PicInfoView.scan: ScanName
+PicInfoView.slices: number
+PicInfoView.structure: PicStructureName
+PicInfoView.temporal_reference: number | null
+PicInfoView.tiles: number | null
+PicInfoView.timecode: TimecodeView | null
 PicStructureName
 PicStructureName::bottom_field
 PicStructureName::field_pair
@@ -604,30 +604,30 @@ PictureKind::B
 PictureKind::I
 PictureKind::P
 PidBpsView
-PidBpsView.bps
-PidBpsView.pid
+PidBpsView.bps: number
+PidBpsView.pid: number
 PidFilter
 PidFilter::none
 PidFilter::pid
-PidFilter::pid.pid
+PidFilter::pid.pid: number
 PidRateView
-PidRateView.max_bps
-PidRateView.mean_bps
-PidRateView.min_bps
-PidRateView.packets
-PidRateView.pid
-PidRateView.share
+PidRateView.max_bps: number | null
+PidRateView.mean_bps: number | null
+PidRateView.min_bps: number | null
+PidRateView.packets: number
+PidRateView.pid: number
+PidRateView.share: number
 PixelLayoutName
 PixelLayoutName::planar10
 PixelLayoutName::planar8
 PixelLayoutName::semi_planar10
 PixelLayoutName::semi_planar8
 PlaneDesc
-PlaneDesc.height
-PlaneDesc.len
-PlaneDesc.offset
-PlaneDesc.stride
-PlaneDesc.width
+PlaneDesc.height: number
+PlaneDesc.len: number
+PlaneDesc.offset: number
+PlaneDesc.stride: number
+PlaneDesc.width: number
 Priority
 Priority::background
 Priority::interactive
@@ -640,98 +640,100 @@ RapName::bla
 RapName::cra
 RapName::idr
 RapName::intra
-RapName::intra.closed_gop
+RapName::intra.closed_gop: boolean
 RapName::none
 RapName::recovery
 RatioView
-RatioView.den
-RatioView.num
+RatioView.den: number
+RatioView.num: number
 Reply
 Reply::deferred
-Reply::deferred.job
-Reply::deferred.session
+Reply::deferred.job: JobId
+Reply::deferred.session: SessionId
 Reply::ready
-Reply::ready.session
-Reply::ready.value
+Reply::ready.session: SessionId
+Reply::ready.value: T
 ReportCounts
-ReportCounts.errors
-ReportCounts.infos
-ReportCounts.muted
-ReportCounts.runs
-ReportCounts.warnings
+ReportCounts.errors: number
+ReportCounts.infos: number
+ReportCounts.muted: number
+ReportCounts.runs: Array<number>
+ReportCounts.warnings: number
 ReportCountsRequest
-ReportCountsRequest.filter
-ReportCountsRequest.session
+ReportCountsRequest.filter?: ReportFilter
+ReportCountsRequest.session: SessionId
 ReportFilter
-ReportFilter.families
-ReportFilter.ids
-ReportFilter.pids
-ReportFilter.severities
-ReportFilter.sub_families
-ReportFilter.text
+ReportFilter.families?: Array<FamilyName>
+ReportFilter.ids?: Array<string>
+ReportFilter.pids?: Array<PidFilter>
+ReportFilter.severities?: Array<Severity>
+ReportFilter.sub_families?: Array<string>
+ReportFilter.text?: string | null
 ReportFrom
 ReportFrom::after
-ReportFrom::after.seq
+ReportFrom::after.seq: number
 ReportFrom::before
-ReportFrom::before.seq
+ReportFrom::before.seq: number
 ReportFrom::end
 ReportFrom::row
-ReportFrom::row.row
+ReportFrom::row.row: number
 ReportFrom::start
 ReportGroup
-ReportGroup.family
-ReportGroup.first_seq
-ReportGroup.id
-ReportGroup.pid
-ReportGroup.severity
-ReportGroup.stored
-ReportGroup.total
+ReportGroup.family: FamilyName
+ReportGroup.first_seq: number | null
+ReportGroup.id: string
+ReportGroup.pid: number | null
+ReportGroup.severity: Severity
+ReportGroup.stored: number
+ReportGroup.total: number
 ReportGroups
-ReportGroups.groups
-ReportGroups.runs
-ReportGroups.truncated
+ReportGroups.groups: Array<ReportGroup>
+ReportGroups.runs: Array<number>
+ReportGroups.truncated: boolean
 ReportGroupsRequest
-ReportGroupsRequest.filter
-ReportGroupsRequest.session
+ReportGroupsRequest.filter?: ReportFilter
+ReportGroupsRequest.session: SessionId
 ReportOfFrame
-ReportOfFrame.more
-ReportOfFrame.rows
+ReportOfFrame.decode_idx: number
+ReportOfFrame.more: boolean
+ReportOfFrame.rows: Array<ReportRow>
+ReportOfFrame.video: number
 ReportOfFrameRequest
-ReportOfFrameRequest.decode_idx
-ReportOfFrameRequest.limit
-ReportOfFrameRequest.session
-ReportOfFrameRequest.video
+ReportOfFrameRequest.decode_idx: number
+ReportOfFrameRequest.limit: number
+ReportOfFrameRequest.session: SessionId
+ReportOfFrameRequest.video: number
 ReportPage
-ReportPage.first_row
-ReportPage.rows
-ReportPage.runs
-ReportPage.total
+ReportPage.first_row: number | null
+ReportPage.rows: Array<ReportRow>
+ReportPage.runs: Array<number>
+ReportPage.total: number
 ReportPageRequest
-ReportPageRequest.filter
-ReportPageRequest.from
-ReportPageRequest.limit
-ReportPageRequest.session
+ReportPageRequest.filter?: ReportFilter
+ReportPageRequest.from: ReportFrom
+ReportPageRequest.limit: number
+ReportPageRequest.session: SessionId
 ReportRow
-ReportRow.arrival
-ReportRow.cause
-ReportRow.description
-ReportRow.family
-ReportRow.frame
-ReportRow.indicator
-ReportRow.offset
-ReportRow.packet
-ReportRow.pid
-ReportRow.program
-ReportRow.run
-ReportRow.seq
-ReportRow.severity
-ReportRow.sub_family
-ReportRow.tr_priority
+ReportRow.arrival: number | null
+ReportRow.cause: CauseRef | null
+ReportRow.description: MsgRef
+ReportRow.family: FamilyName
+ReportRow.frame: FrameRef | null
+ReportRow.indicator: TrIndicatorCode | null
+ReportRow.offset: number | null
+ReportRow.packet: number | null
+ReportRow.pid: number | null
+ReportRow.program: number | null
+ReportRow.run: number
+ReportRow.seq: number
+ReportRow.severity: Severity
+ReportRow.sub_family: string
+ReportRow.tr_priority: TrPriority | null
 ReportSettings
-ReportSettings.mute_after
+ReportSettings.mute_after: number
 ReportTargetRequest
-ReportTargetRequest.seq
-ReportTargetRequest.session
+ReportTargetRequest.seq: number
+ReportTargetRequest.session: SessionId
 RequestField
 RequestField::count
 RequestField::kinds
@@ -743,24 +745,24 @@ RequestField::region
 RequestField::ticket
 RequestField::tr101290
 RequestFrameRequest
-RequestFrameRequest.request
-RequestFrameRequest.session
+RequestFrameRequest.request: FrameRequest
+RequestFrameRequest.session: SessionId
 RequestThumbnailsRequest
-RequestThumbnailsRequest.out_height
-RequestThumbnailsRequest.out_width
-RequestThumbnailsRequest.pres_idx
-RequestThumbnailsRequest.session
-RequestThumbnailsRequest.video
+RequestThumbnailsRequest.out_height: number
+RequestThumbnailsRequest.out_width: number
+RequestThumbnailsRequest.pres_idx?: Array<number>
+RequestThumbnailsRequest.session: SessionId
+RequestThumbnailsRequest.video: number
 RootInfo
 RootInfo::other
-RootInfo::other.name
+RootInfo::other.name: string
 RootInfo::raw_es
-RootInfo::raw_es.codec
+RootInfo::raw_es.codec: CodecName
 RootInfo::transport_stream
-RootInfo::transport_stream.packet_size
+RootInfo::transport_stream.packet_size: number
 RunRef
-RunRef.kind
-RunRef.run
+RunRef.kind: AnalysisKind
+RunRef.run: number
 RunState
 RunState::cancelled
 RunState::complete
@@ -771,47 +773,47 @@ ScanName::interlaced
 ScanName::progressive
 ScanName::unknown
 SelectVideoRequest
-SelectVideoRequest.session
-SelectVideoRequest.video
+SelectVideoRequest.session: SessionId
+SelectVideoRequest.video: number
 SeqInfoView
-SeqInfoView.bit_depth_chroma
-SeqInfoView.bit_depth_luma
-SeqInfoView.chroma
-SeqInfoView.codec
-SeqInfoView.coded_height
-SeqInfoView.coded_width
-SeqInfoView.ctb_size
-SeqInfoView.dar
-SeqInfoView.frame_rate
-SeqInfoView.height
-SeqInfoView.level
-SeqInfoView.profile
-SeqInfoView.sar
-SeqInfoView.scan
-SeqInfoView.tier
-SeqInfoView.width
+SeqInfoView.bit_depth_chroma: number
+SeqInfoView.bit_depth_luma: number
+SeqInfoView.chroma: ChromaName
+SeqInfoView.codec: CodecName
+SeqInfoView.coded_height: number
+SeqInfoView.coded_width: number
+SeqInfoView.ctb_size: number | null
+SeqInfoView.dar: RatioView | null
+SeqInfoView.frame_rate: RatioView | null
+SeqInfoView.height: number
+SeqInfoView.level: InterpView | null
+SeqInfoView.profile: InterpView
+SeqInfoView.sar: RatioView | null
+SeqInfoView.scan: ScanName
+SeqInfoView.tier: InterpView | null
+SeqInfoView.width: number
 SeqStats
-SeqStats.duration
-SeqStats.mean_bps
-SeqStats.published
-SeqStats.video
+SeqStats.duration: number | null
+SeqStats.mean_bps: number | null
+SeqStats.published: number
+SeqStats.video: number
 SeqStatsRequest
-SeqStatsRequest.session
-SeqStatsRequest.video
+SeqStatsRequest.session: SessionId
+SeqStatsRequest.video: number
 SeriesPointView
-SeriesPointView.bps
-SeriesPointView.offset
-SeriesPointView.packet
-SeriesPointView.slice_from
-SeriesPointView.slice_to
-SeriesPointView.total_bps
+SeriesPointView.bps: Array<PidBpsView>
+SeriesPointView.offset: number
+SeriesPointView.packet: number
+SeriesPointView.slice_from: number
+SeriesPointView.slice_to: number
+SeriesPointView.total_bps: number
 Session
-Session.error
-Session.file
-Session.session
-Session.state
-Session.suggested
-SessionId
+Session.error: ApiError | null
+Session.file: FileInfo | null
+Session.session: SessionId | null
+Session.state: SessionState
+Session.suggested: FormatChoice | null
+SessionId = number
 SessionRequest
 SessionState
 SessionState::closed
@@ -821,137 +823,137 @@ SessionState::needs_format
 SessionState::opening
 SessionState::ready
 SetSettingsRequest
-SetSettingsRequest.settings
+SetSettingsRequest.settings: Settings
 Settings
-Settings.analysis
-Settings.formats
-Settings.report
-Settings.tr101290
-Settings.ui
-Settings.version
-Settings.video
+Settings.analysis: AnalysisSettings
+Settings.formats: FormatSettings
+Settings.report: ReportSettings
+Settings.tr101290: TrSettings
+Settings.ui: UiSettings
+Settings.version: number
+Settings.video: VideoSettings
 SettingsRequest
 Severity
 Severity::error
 Severity::info
 Severity::warning
 SliceAreaView
-SliceAreaView.dependent_segments
-SliceAreaView.first_block
-SliceAreaView.index
-SliceAreaView.picture
-SliceAreaView.runs
-SliceAreaView.slice_group
+SliceAreaView.dependent_segments: number
+SliceAreaView.first_block: number
+SliceAreaView.index: number
+SliceAreaView.picture: PictureKind
+SliceAreaView.runs: Array<BlockRunView>
+SliceAreaView.slice_group: number | null
 SliceGridView
-SliceGridView.block
-SliceGridView.height_blocks
-SliceGridView.shape
-SliceGridView.slices
-SliceGridView.structure
-SliceGridView.width_blocks
+SliceGridView.block: number
+SliceGridView.height_blocks: number
+SliceGridView.shape: SliceShapeName
+SliceGridView.slices: Array<SliceAreaView>
+SliceGridView.structure: PicStructureName
+SliceGridView.width_blocks: number
 SliceShapeName
 SliceShapeName::fmo
 SliceShapeName::rows
 SliceShapeName::runs
 StartAnalysisRequest
-StartAnalysisRequest.kinds
-StartAnalysisRequest.session
+StartAnalysisRequest.kinds: Array<AnalysisKind>
+StartAnalysisRequest.session: SessionId
 StartedAnalyses
-StartedAnalyses.jobs
+StartedAnalyses.jobs: Array<JobId>
 StreamKindName
 StreamKindName::audio
-StreamKindName::audio.codec
+StreamKindName::audio.codec: AudioCodecName | null
 StreamKindName::data
 StreamKindName::scte35
 StreamKindName::subtitles
 StreamKindName::teletext
 StreamKindName::video
 Structure
-Structure.generation
-Structure.root
+Structure.generation: number
+Structure.root: StructureNode
 StructureNode
-StructureNode.children
-StructureNode.errors
-StructureNode.id
-StructureNode.kind
-StructureNode.state
-StructureNode.warnings
+StructureNode.children: Array<StructureNode>
+StructureNode.errors: number
+StructureNode.id: string
+StructureNode.kind: NodeKind
+StructureNode.state: NodeState
+StructureNode.warnings: number
 StructureRequest
-StructureRequest.session
+StructureRequest.session: SessionId
 SummaryRow
-SummaryRow.first
-SummaryRow.indicator
-SummaryRow.last
-SummaryRow.pid
-SummaryRow.total
+SummaryRow.first: OccurrenceRef
+SummaryRow.indicator: TrIndicatorCode
+SummaryRow.last: OccurrenceRef
+SummaryRow.pid: number | null
+SummaryRow.total: number
 SyntaxBytesRequest
-SyntaxBytesRequest.decode_idx
-SyntaxBytesRequest.session
-SyntaxBytesRequest.video
+SyntaxBytesRequest.decode_idx: number
+SyntaxBytesRequest.session: SessionId
+SyntaxBytesRequest.video: number
 SyntaxFrame
-SyntaxFrame.active
-SyntaxFrame.damaged
-SyntaxFrame.decode_idx
-SyntaxFrame.interpretable
-SyntaxFrame.omitted
-SyntaxFrame.pres_idx
-SyntaxFrame.size
-SyntaxFrame.units
-SyntaxFrame.video
+SyntaxFrame.active: Array<ActiveParamView>
+SyntaxFrame.damaged: boolean
+SyntaxFrame.decode_idx: number
+SyntaxFrame.interpretable: boolean
+SyntaxFrame.omitted: number
+SyntaxFrame.pres_idx: number
+SyntaxFrame.size: number
+SyntaxFrame.units: Array<AuUnitView>
+SyntaxFrame.video: number
 SyntaxFrameRequest
-SyntaxFrameRequest.decode_idx
-SyntaxFrameRequest.session
-SyntaxFrameRequest.video
+SyntaxFrameRequest.decode_idx: number
+SyntaxFrameRequest.session: SessionId
+SyntaxFrameRequest.video: number
 SyntaxNodeView
-SyntaxNodeView.bit_len
-SyntaxNodeView.bit_offset
-SyntaxNodeView.children
-SyntaxNodeView.fault
-SyntaxNodeView.idx
-SyntaxNodeView.interp
-SyntaxNodeView.name
-SyntaxNodeView.value
+SyntaxNodeView.bit_len: number
+SyntaxNodeView.bit_offset: number
+SyntaxNodeView.children: [number, number]
+SyntaxNodeView.fault: MsgRef | null
+SyntaxNodeView.idx: Array<number>
+SyntaxNodeView.interp: InterpView | null
+SyntaxNodeView.name: string
+SyntaxNodeView.value: NodeValue | null
 Theme
 Theme::dark
 Theme::light
 Thumbnails
-Thumbnails.tickets
+Thumbnails.tickets: Array<FrameTicket>
 TileGridView
-TileGridView.col_bd
-TileGridView.ctb_size
-TileGridView.height
-TileGridView.row_bd
-TileGridView.width
+TileGridView.col_bd: Array<number>
+TileGridView.ctb_size: number
+TileGridView.height: number
+TileGridView.row_bd: Array<number>
+TileGridView.width: number
 TimeKindName
 TimeKindName::arrival
 TimeKindName::derived
 TimeKindName::none
 TimeKindName::pts
 TimecodeView
-TimecodeView.drop_frame
-TimecodeView.frames
-TimecodeView.hours
-TimecodeView.minutes
-TimecodeView.seconds
+TimecodeView.drop_frame: boolean
+TimecodeView.frames: number
+TimecodeView.hours: number
+TimecodeView.minutes: number
+TimecodeView.seconds: number
 TrDashboard
-TrDashboard.analysis
-TrDashboard.states
-TrDashboard.summary
+TrDashboard.analysis: AnalysisRef | null
+TrDashboard.states: Array<IndicatorRow>
+TrDashboard.summary: Array<SummaryRow>
 TrDashboardRequest
-TrDashboardRequest.pids
-TrDashboardRequest.session
+TrDashboardRequest.pids?: Array<number>
+TrDashboardRequest.session: SessionId
 TrHistogram
-TrHistogram.analysis
-TrHistogram.buckets
-TrHistogram.indicator
-TrHistogram.offset_from
-TrHistogram.offset_to
-TrHistogram.pid
+TrHistogram.analysis: AnalysisRef | null
+TrHistogram.buckets: Array<number>
+TrHistogram.indicator: TrIndicatorCode
+TrHistogram.offset_from: number
+TrHistogram.offset_to: number
+TrHistogram.pid: number | null
 TrHistogramRequest
-TrHistogramRequest.indicator
-TrHistogramRequest.pid
-TrHistogramRequest.points
-TrHistogramRequest.session
+TrHistogramRequest.indicator: TrIndicatorCode
+TrHistogramRequest.pid?: number | null
+TrHistogramRequest.points: number
+TrHistogramRequest.session: SessionId
 TrIndicatorCode
 TrIndicatorCode::1.1
 TrIndicatorCode::1.2
@@ -970,64 +972,64 @@ TrPriority
 TrPriority::p1
 TrPriority::p2
 TrSettings
-TrSettings.enabled
-TrSettings.ignore_tei
-TrSettings.mean_rate_window_s
-TrSettings.pat_interval_ms
-TrSettings.pcr_accuracy_ns
-TrSettings.pcr_discontinuity_ms
-TrSettings.pcr_interval_ms
-TrSettings.pid_missing_all_streams
-TrSettings.pid_missing_ms
-TrSettings.pmt_interval_ms
-TrSettings.pts_interval_ms
+TrSettings.enabled: Array<TrIndicatorCode>
+TrSettings.ignore_tei: boolean
+TrSettings.mean_rate_window_s: number
+TrSettings.pat_interval_ms: number
+TrSettings.pcr_accuracy_ns: number
+TrSettings.pcr_discontinuity_ms: number
+TrSettings.pcr_interval_ms: number
+TrSettings.pid_missing_all_streams: boolean
+TrSettings.pid_missing_ms: number
+TrSettings.pmt_interval_ms: number
+TrSettings.pts_interval_ms: number
 TrackKindName
 TrackKindName::audio
-TrackKindName::audio.codec
+TrackKindName::audio.codec: AudioCodecName | null
 TrackKindName::data
 TrackKindName::scte35
 TrackKindName::subtitles
 TrackKindName::teletext
 TrackKindName::video_other
 TrackUnitsView
-TrackUnitsView.kind
-TrackUnitsView.pid
-TrackUnitsView.rule
-TrackUnitsView.status
-TrackUnitsView.units
-TrackUnitsView.unplaced
+TrackUnitsView.kind: TrackKindName
+TrackUnitsView.pid: number
+TrackUnitsView.rule: AlignRuleName
+TrackUnitsView.status: AlignStatusName
+TrackUnitsView.units: Array<UnitView>
+TrackUnitsView.unplaced: number
 TreeEnd
 TreeEnd::complete
 TreeEnd::cut
 TreeEnd::truncated
 TreeEnd::unreadable
 UiSettings
-UiSettings.hex_uppercase
-UiSettings.language
-UiSettings.theme
+UiSettings.hex_uppercase: boolean
+UiSettings.language: Language
+UiSettings.theme: Theme
 UnitKindName
 UnitKindName::audio_frame
 UnitKindName::pes
 UnitKindName::section
 UnitTreeView
-UnitTreeView.capped
-UnitTreeView.emulation
-UnitTreeView.end
-UnitTreeView.nodes
-UnitTreeView.stream_len
+UnitTreeView.capped: boolean
+UnitTreeView.emulation: Array<number>
+UnitTreeView.end: TreeEnd
+UnitTreeView.nodes: Array<SyntaxNodeView>
+UnitTreeView.stream_len: number
 UnitView
-UnitView.damaged
-UnitView.duration
-UnitView.kind
-UnitView.offset
-UnitView.pid
-UnitView.pts33
-UnitView.seg
-UnitView.seg_hint
-UnitView.size
-UnitView.time
-UnitView.time_kind
-UnitView.unit_idx
+UnitView.damaged: boolean
+UnitView.duration: number | null
+UnitView.kind: UnitKindName
+UnitView.offset: number
+UnitView.pid: number
+UnitView.pts33: number | null
+UnitView.seg: number | null
+UnitView.seg_hint: number
+UnitView.size: number
+UnitView.time: number | null
+UnitView.time_kind: TimeKindName
+UnitView.unit_idx: number
 UnsupportedReason
 UnsupportedReason::codec
 UnsupportedReason::empty_file
@@ -1038,35 +1040,37 @@ UnsupportedReason::not_reference_video
 UnsupportedReason::path_not_utf8
 UnsupportedReason::unrecognized
 VideoFrames
-VideoFrames.published
-VideoFrames.video
+VideoFrames.published: number
+VideoFrames.video: number
 VideoInfo
-VideoInfo.codec
-VideoInfo.program
-VideoInfo.published
-VideoInfo.video
+VideoInfo.codec: CodecName
+VideoInfo.program: number | null
+VideoInfo.published: number
+VideoInfo.video: number
 VideoSettings
-VideoSettings.hw_decode
-VideoSettings.jump_gops
+VideoSettings.hw_decode: HwDecode
+VideoSettings.jump_gops: number
 ViewRect
-ViewRect.height
-ViewRect.width
-ViewRect.x
-ViewRect.y
+ViewRect.height: number
+ViewRect.width: number
+ViewRect.x: number
+ViewRect.y: number
 WaitFrameRequest
-WaitFrameRequest.session
-WaitFrameRequest.ticket
-WaitFrameRequest.timeout_ms
-const HIST_BUCKETS
-const JUMP_GOPS_MAX
-const JUMP_GOPS_MIN
-const MAX_DETAILED_UNITS
-const MAX_GROUPS
-const MAX_PAGE
-const MAX_PCR_POINTS
-const MAX_SERIES_POINTS
-const MAX_THUMBNAILS
-const MAX_WINDOW
-const MEAN_RATE_WINDOW_S_MAX
-const MEAN_RATE_WINDOW_S_MIN
-const SETTINGS_VERSION
+WaitFrameRequest.session: SessionId
+WaitFrameRequest.ticket: FrameTicket
+WaitFrameRequest.timeout_ms?: number
+const HIST_BUCKETS = 1024
+const JUMP_GOPS_MAX = 4
+const JUMP_GOPS_MIN = 1
+const LIFECYCLE_CAP = 256
+const MAX_DETAILED_UNITS = 8192
+const MAX_GROUPS = 1000
+const MAX_PAGE = 500
+const MAX_PCR_POINTS = 4096
+const MAX_SERIES_POINTS = 4096
+const MAX_THUMBNAILS = 512
+const MAX_WINDOW = 512
+const MEAN_RATE_WINDOW_S_MAX = 600
+const MEAN_RATE_WINDOW_S_MIN = 1
+const QUERY_BUDGET_MS = 80
+const SETTINGS_VERSION = 1

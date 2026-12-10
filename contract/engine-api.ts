@@ -1,4 +1,15 @@
 // Généré par ma-engine (cargo nextest run -p ma-engine contract). Ne pas modifier.
+//
+// Nombres : tout `number` est un double IEEE 754 (JSON lu par JavaScript). Un entier Rust de
+// 64 bits (`seq`, `row`, compteurs d'octets et de paquets, horodatages) y est exact au-dessous
+// de 2^53 (`Number.MAX_SAFE_INTEGER`), arrondi au-delà ; les autres entiers (32 bits au plus)
+// sont toujours exacts.
+//
+// Suffixes : `…View` : projection, pour l'interface, d'un type interne du moteur (champs
+// choisis, noms du contrat) ; `…Name` : énumération en chaînes (`snake_case`) des valeurs d'une
+// énumération interne. Les autres types sont propres au contrat.
+//
+// Évolution : voir contract/README.md (ajouts seulement ; champ de requête ajouté facultatif).
 
 export const API_VERSION = 1;
 
@@ -46,6 +57,17 @@ export const MAX_PCR_POINTS = 4096;
  * `points` maximal de `bitrate_series`.
  */
 export const MAX_SERIES_POINTS = 4096;
+
+/**
+ * Messages gardés au plus par le journal du cycle de vie (`lifecycle`, les derniers).
+ */
+export const LIFECYCLE_CAP = 256;
+
+/**
+ * Budget d'une réponse bornée (ms) : au-delà, `Reply` différée ; plafond du `timeout_ms` de
+ * `wait_frame`.
+ */
+export const QUERY_BUDGET_MS = 80;
 
 /**
  * Valeur minimale de `video.jump_gops` (ramenée à la borne).
@@ -186,7 +208,7 @@ export type JobInfo = { job: JobId, session: SessionId, kind: JobKind, priority:
 /**
  * De 0 à 1 ; `None` si le genre de tâche n'a pas de mesure d'avancement (requête,
  * reconstruction de la recherche) ; présent dès la soumission sinon (0 en attente, 1 à la
- * fin réussie).
+ * fin réussie ; une tâche annulée ou en échec garde sa dernière valeur).
  */
 progress: number | null, step: JobStep | null, runs: Array<RunRef>, error: ApiError | null, };
 
@@ -226,7 +248,7 @@ export type VideoFrames = { video: number, published: number, };
 export type FrameTicket = number;
 
 /**
- * Tickets des vignettes demandées (`Engine::request_thumbnails`), un par entrée de `pres`, dans
+ * Tickets des vignettes demandées (`Engine::request_thumbnails`), un par entrée de `pres_idx`, dans
  * l'ordre de la demande.
  */
 export type Thumbnails = { tickets: Array<FrameTicket>, };
@@ -1316,7 +1338,7 @@ bps: Array<PidBpsView>,
 total_bps: number, };
 
 /**
- * Série du graphe des débits (au plus `ma_store::MAX_SERIES_POINTS` points).
+ * Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).
  */
 export type BitrateSeries = {
 /**
@@ -1354,11 +1376,11 @@ export type PidFilter = { "type": "pid", pid: number, } | { "type": "none" };
  * courantes (l'indexation et la dernière analyse de chaque genre). Champ absent du JSON : sa
  * valeur par défaut (liste vide, pas de texte).
  */
-export type ReportFilter = { severities: Array<Severity>, families: Array<FamilyName>, sub_families: Array<string>, pids: Array<PidFilter>,
+export type ReportFilter = { severities?: Array<Severity>, families?: Array<FamilyName>, sub_families?: Array<string>, pids?: Array<PidFilter>,
 /**
  * Identifiants Fluent.
  */
-ids: Array<string>, text: string | null, };
+ids?: Array<string>, text?: string | null, };
 
 /**
  * Début d'une page.
@@ -1449,12 +1471,12 @@ runs: Array<number>, };
 export type ReportGroup = { id: string, pid: number | null, severity: Severity, family: FamilyName, stored: number, total: number, first_seq: number | null, };
 
 /**
- * Groupes du rapport (`Engine::report_groups`) : les [`MAX_GROUPS`] premiers par première
+ * Groupes du rapport (`Engine::report_groups`) : les `MAX_GROUPS` premiers par première
  * occurrence.
  */
 export type ReportGroups = { groups: Array<ReportGroup>,
 /**
- * D'autres groupes suivent, au-delà de [`MAX_GROUPS`].
+ * D'autres groupes suivent, au-delà de `MAX_GROUPS`.
  */
 truncated: boolean,
 /**
@@ -1463,9 +1485,10 @@ truncated: boolean,
 runs: Array<number>, };
 
 /**
- * Messages d'une image (`Engine::report_of_frame`), par `seq`.
+ * Messages de l'image `decode_idx` de la piste `video` (`Engine::report_of_frame`, rappelées
+ * comme dans les autres réponses par image), par `seq`.
  */
-export type ReportOfFrame = { rows: Array<ReportRow>,
+export type ReportOfFrame = { video: number, decode_idx: number, rows: Array<ReportRow>,
 /**
  * D'autres messages de l'image suivent, au-delà de `limit`.
  */
@@ -1479,7 +1502,7 @@ export type Locale = "fr" | "en";
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
-export type OpenRequest = { path: string, format: FormatChoice | null, };
+export type OpenRequest = { path: string, format?: FormatChoice | null, };
 
 /**
  * `close` : ferme la session.
@@ -1554,12 +1577,12 @@ export type RequestFrameRequest = { session: SessionId, request: FrameRequest, }
 /**
  * `request_thumbnails` : vignettes des images `pres_idx` à la taille `out_width × out_height`.
  */
-export type RequestThumbnailsRequest = { session: SessionId, video: number, pres_idx: Array<number>, out_width: number, out_height: number, };
+export type RequestThumbnailsRequest = { session: SessionId, video: number, pres_idx?: Array<number>, out_width: number, out_height: number, };
 
 /**
- * `wait_frame` : issue du ticket, attendue au plus `timeout_ms` (ramené à `QUERY_BUDGET`).
+ * `wait_frame` : issue du ticket, attendue au plus `timeout_ms` (ramené à `QUERY_BUDGET_MS`).
  */
-export type WaitFrameRequest = { session: SessionId, ticket: FrameTicket, timeout_ms: number, };
+export type WaitFrameRequest = { session: SessionId, ticket: FrameTicket, timeout_ms?: number, };
 
 /**
  * `decode_mode` : mode de décodage effectif.
@@ -1599,17 +1622,17 @@ export type AnalysesRequest = { session: SessionId, };
 /**
  * `report_page` : page du rapport sous `filter`, à partir de `from`, `limit` lignes au plus.
  */
-export type ReportPageRequest = { session: SessionId, filter: ReportFilter, from: ReportFrom, limit: number, };
+export type ReportPageRequest = { session: SessionId, filter?: ReportFilter, from: ReportFrom, limit: number, };
 
 /**
  * `report_counts` : compteurs du rapport sous `filter`.
  */
-export type ReportCountsRequest = { session: SessionId, filter: ReportFilter, };
+export type ReportCountsRequest = { session: SessionId, filter?: ReportFilter, };
 
 /**
  * `report_groups` : groupes `(id, pid)` du rapport sous `filter`.
  */
-export type ReportGroupsRequest = { session: SessionId, filter: ReportFilter, };
+export type ReportGroupsRequest = { session: SessionId, filter?: ReportFilter, };
 
 /**
  * `report_of_frame` : messages de l'image `decode_idx`, `limit` au plus.
@@ -1624,13 +1647,13 @@ export type ReportTargetRequest = { session: SessionId, seq: number, };
 /**
  * `tr_dashboard` : tableau de bord TR 101 290 pour les PID `pids` (vide : tous).
  */
-export type TrDashboardRequest = { session: SessionId, pids: Array<number>, };
+export type TrDashboardRequest = { session: SessionId, pids?: Array<number>, };
 
 /**
  * `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` (absent : tous), en
  * `points` sommes.
  */
-export type TrHistogramRequest = { session: SessionId, indicator: TrIndicatorCode, pid: number | null, points: number, };
+export type TrHistogramRequest = { session: SessionId, indicator: TrIndicatorCode, pid?: number | null, points: number, };
 
 /**
  * `pcr_info` : informations PCR du PID `pid`, en `points` groupes.
@@ -1645,7 +1668,7 @@ export type BitrateStatsRequest = { session: SessionId, window_ms: number, };
 /**
  * `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points.
  */
-export type BitrateSeriesRequest = { session: SessionId, pids: Array<number>, points: number, };
+export type BitrateSeriesRequest = { session: SessionId, pids?: Array<number>, points: number, };
 
 /**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.

@@ -53,12 +53,18 @@ pub enum PidFilter {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct ReportFilter {
+    #[ts(optional = nullable)]
     pub severities: Vec<Severity>,
+    #[ts(optional = nullable)]
     pub families: Vec<FamilyName>,
+    #[ts(optional = nullable)]
     pub sub_families: Vec<String>,
+    #[ts(optional = nullable)]
     pub pids: Vec<PidFilter>,
     /// Identifiants Fluent.
+    #[ts(optional = nullable)]
     pub ids: Vec<String>,
+    #[ts(optional = nullable)]
     pub text: Option<String>,
 }
 
@@ -182,20 +188,23 @@ pub struct ReportGroup {
     pub first_seq: Option<u64>,
 }
 
-/// Groupes du rapport (`Engine::report_groups`) : les [`MAX_GROUPS`] premiers par première
+/// Groupes du rapport (`Engine::report_groups`) : les `MAX_GROUPS` premiers par première
 /// occurrence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ReportGroups {
     pub groups: Vec<ReportGroup>,
-    /// D'autres groupes suivent, au-delà de [`MAX_GROUPS`].
+    /// D'autres groupes suivent, au-delà de `MAX_GROUPS`.
     pub truncated: bool,
     /// Analyses dont viennent les groupes (comme `ReportPage::runs`).
     pub runs: Vec<u32>,
 }
 
-/// Messages d'une image (`Engine::report_of_frame`), par `seq`.
+/// Messages de l'image `decode_idx` de la piste `video` (`Engine::report_of_frame`, rappelées
+/// comme dans les autres réponses par image), par `seq`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ReportOfFrame {
+    pub video: u32,
+    pub decode_idx: u32,
     pub rows: Vec<ReportRow>,
     /// D'autres messages de l'image suivent, au-delà de `limit`.
     pub more: bool,

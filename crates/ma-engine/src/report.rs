@@ -221,7 +221,12 @@ pub(crate) fn of_frame(
         .into_iter()
         .map(|m| locator.row(m))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(ReportOfFrame { rows, more })
+    Ok(ReportOfFrame {
+        video,
+        decode_idx,
+        rows,
+        more,
+    })
 }
 
 /// Image du message `seq` ; `None` pour un message global ou inconnu (analyse remplacée).

@@ -1,9 +1,9 @@
-//! TypeScript du contrat, assemblé à partir de `TS::decl` de chaque type, dans l'ordre d'une
-//! liste unique ([`TYPES`]), suivi des tables de méthodes ([`JSON_METHODS`] : `EngineMethods`,
-//! [`BYTE_METHODS`] : `EngineByteMethods`) et des bornes ([`BOUNDS`]) ; vérifié contre
-//! `contract/engine-api.ts` par un test de fraîcheur. [`names`] en tire les noms (types, champs, variantes, méthodes, bornes)
-//! que la garde « ajouts seulement » compare à `contract/v<API_VERSION>-names.txt`.
-
+//! TypeScript du contrat : en-tête, version, bornes ([`BOUNDS`]), puis `TS::decl` de chaque type
+//! dans l'ordre d'une liste unique ([`TYPES`]), puis les tables de méthodes ([`JSON_METHODS`] :
+//! `EngineMethods`, [`BYTE_METHODS`] : `EngineByteMethods`) ; vérifié contre
+//! `contract/engine-api.ts` par un test de fraîcheur. [`names`] en tire les lignes typées du
+//! contrat (types, champs, variantes, méthodes, bornes) ; [`breaks`] les compare à
+//! `contract/v<API_VERSION>-names.txt` (garde « ajouts seulement »).
 use std::fmt::Write as _;
 
 use std::collections::BTreeSet;
@@ -400,6 +400,17 @@ pub const BOUNDS: &[Bound] = &[
         doc: "`points` maximal de `bitrate_series`.",
     },
     Bound {
+        name: "LIFECYCLE_CAP",
+        value: crate::lifecycle::LIFECYCLE_CAP as u64,
+        doc: "Messages gardés au plus par le journal du cycle de vie (`lifecycle`, les derniers).",
+    },
+    Bound {
+        name: "QUERY_BUDGET_MS",
+        value: crate::query::QUERY_BUDGET.as_secs() * 1000
+            + crate::query::QUERY_BUDGET.subsec_millis() as u64,
+        doc: "Budget d'une réponse bornée (ms) : au-delà, `Reply` différée ; plafond du `timeout_ms` de\n`wait_frame`.",
+    },
+    Bound {
         name: "JUMP_GOPS_MIN",
         value: *JUMP_GOPS.start() as u64,
         doc: "Valeur minimale de `video.jump_gops` (ramenée à la borne).",
@@ -467,12 +478,27 @@ fn engine_byte_methods() -> String {
     out
 }
 
+/// En-tête de `contract/engine-api.ts` : provenance, nombres, suffixes des noms.
+const HEADER: &str = "\
+// Généré par ma-engine (cargo nextest run -p ma-engine contract). Ne pas modifier.
+//
+// Nombres : tout `number` est un double IEEE 754 (JSON lu par JavaScript). Un entier Rust de
+// 64 bits (`seq`, `row`, compteurs d'octets et de paquets, horodatages) y est exact au-dessous
+// de 2^53 (`Number.MAX_SAFE_INTEGER`), arrondi au-delà ; les autres entiers (32 bits au plus)
+// sont toujours exacts.
+//
+// Suffixes : `…View` : projection, pour l'interface, d'un type interne du moteur (champs
+// choisis, noms du contrat) ; `…Name` : énumération en chaînes (`snake_case`) des valeurs d'une
+// énumération interne. Les autres types sont propres au contrat.
+//
+// Évolution : voir contract/README.md (ajouts seulement ; champ de requête ajouté facultatif).
+
+";
+
 /// Contenu de `contract/engine-api.ts`.
 #[must_use]
 pub fn declarations() -> String {
-    let mut out = String::from(
-        "// Généré par ma-engine (cargo nextest run -p ma-engine contract). Ne pas modifier.\n\n",
-    );
+    let mut out = String::from(HEADER);
     let _ = writeln!(out, "export const API_VERSION = {API_VERSION};");
     for bound in BOUNDS {
         out.push('\n');
@@ -547,16 +573,79 @@ fn tokens(decl: &str) -> Vec<Token> {
     out
 }
 
-/// Noms d'une déclaration `type Nom = …` : le type, ses champs (`Nom.champ`), ses variantes
-/// (`Nom::variante`, membre d'une union de chaînes ou étiquette `type` / `order`) et les champs
-/// d'une variante étiquetée (`Nom::variante.champ`).
+/// Texte canonique d'une suite de jetons (type d'un champ, corps d'un alias).
+fn render(toks: &[Token]) -> String {
+    let mut out = String::new();
+    let mut prev_ident = false;
+    for t in toks {
+        match t {
+            Token::Ident(s) => {
+                if prev_ident {
+                    out.push(' ');
+                }
+                out.push_str(s);
+                prev_ident = true;
+                continue;
+            }
+            Token::Str(s) => {
+                let _ = write!(out, "\"{s}\"");
+            }
+            Token::Punct(c @ ('|' | '&')) => {
+                let _ = write!(out, " {c} ");
+            }
+            Token::Punct(c @ (',' | ':')) => {
+                out.push(*c);
+                out.push(' ');
+            }
+            Token::Punct(c) => out.push(*c),
+        }
+        prev_ident = false;
+    }
+    out.trim().to_owned()
+}
+
+/// Fin du type qui commence à `toks[0]` : premier `,`, `;` ou fermant hors de toute imbrication.
+fn type_end(toks: &[Token]) -> usize {
+    let mut nest = 0_u32;
+    for (i, t) in toks.iter().enumerate() {
+        match t {
+            Token::Punct('{' | '[' | '(' | '<') => nest += 1,
+            Token::Punct('}' | ']' | ')' | '>') => {
+                if nest == 0 {
+                    return i;
+                }
+                nest -= 1;
+            }
+            Token::Punct(',' | ';') if nest == 0 => return i,
+            _ => {}
+        }
+    }
+    toks.len()
+}
+
+/// Lignes d'une déclaration `type Nom = …` : le type (`Nom`, ou `Nom = corps` pour un alias
+/// sans objet ni chaîne, `SessionId = number`), ses champs typés (`Nom.champ: type`,
+/// `Nom.champ?: type` s'il est facultatif), ses variantes (`Nom::variante`, membre d'une union de
+/// chaînes ou étiquette `type` / `order`) et les champs typés d'une variante étiquetée
+/// (`Nom::variante.champ: type`).
 fn decl_names(name: &str, decl: &str, out: &mut BTreeSet<String>) {
-    out.insert(name.to_owned());
     let toks = tokens(decl);
     let Some(body) = toks.iter().position(|t| *t == Token::Punct('=')) else {
+        out.insert(name.to_owned());
         return;
     };
     let toks = &toks[body + 1..];
+    let alias = toks
+        .iter()
+        .all(|t| !matches!(t, Token::Str(_) | Token::Punct('{')));
+    // Requête sans paramètre (`Record<symbol, never>`) : son nom seul, pour qu'un champ
+    // facultatif puisse s'y ajouter.
+    let body = render(&toks[..type_end(toks)]);
+    if alias && body != "Record<symbol, never>" {
+        out.insert(format!("{name} = {body}"));
+        return;
+    }
+    out.insert(name.to_owned());
     let mut depth = 0_u32;
     let mut variant: Option<String> = None;
     let qualified = |variant: &Option<String>, field: &str| match variant {
@@ -585,24 +674,26 @@ fn decl_names(name: &str, decl: &str, out: &mut BTreeSet<String>) {
                 out.insert(format!("{name}::{v}"));
             }
             Token::Ident(field) if depth == 1 => {
-                let colon = match next(1) {
-                    Some(Token::Punct(':')) => true,
-                    Some(Token::Punct('?')) => next(2) == Some(&Token::Punct(':')),
-                    _ => false,
+                let (optional, start) = match (next(1), next(2)) {
+                    (Some(Token::Punct(':')), _) => (false, i + 2),
+                    (Some(Token::Punct('?')), Some(Token::Punct(':'))) => (true, i + 3),
+                    _ => continue,
                 };
-                if colon {
-                    out.insert(qualified(&variant, field));
-                }
+                let ty = &toks[start..];
+                let ty = render(&ty[..type_end(ty)]);
+                let mark = if optional { "?" } else { "" };
+                out.insert(format!("{}{mark}: {ty}", qualified(&variant, field)));
             }
             _ => {}
         }
     }
 }
 
-/// Noms du contrat, un par ligne de `contract/v<API_VERSION>-names.txt` : types, champs et
-/// variantes (`Type::variante`, `Type::variante.champ`), méthodes avec leur requête et leur réponse
-/// (`EngineMethods.open(OpenRequest): SessionId`, `EngineByteMethods.frame_pixels(…)`), bornes
-/// (`const MAX_PAGE`). Triés.
+/// Lignes du contrat, une par ligne de `contract/v<API_VERSION>-names.txt` : types (et corps
+/// des alias), champs et champs de variantes typés, variantes (`Type::variante`), méthodes avec
+/// leur requête et leur réponse (`EngineMethods.open(OpenRequest): SessionId`,
+/// `EngineByteMethods.frame_pixels(…)`), bornes avec leur valeur (`const MAX_PAGE = 1000`).
+/// Triées.
 #[must_use]
 pub fn names() -> Vec<String> {
     let mut out = BTreeSet::new();
@@ -621,7 +712,53 @@ pub fn names() -> Vec<String> {
         out.insert(format!("EngineByteMethods.{}({})", m.method, (m.request)()));
     }
     for b in BOUNDS {
-        out.insert(format!("const {}", b.name));
+        out.insert(format!("const {} = {}", b.name, b.value));
     }
     out.into_iter().collect()
+}
+
+/// Clé d'une ligne du contrat : ce qu'elle nomme, sans son type ni sa valeur (`Session.state`,
+/// `const MAX_PAGE`, `EngineMethods.open`).
+fn line_key(line: &str) -> &str {
+    let key = line.split(": ").next().unwrap_or(line);
+    let key = key.split(" = ").next().unwrap_or(key);
+    let key = key.split('(').next().unwrap_or(key);
+    key.trim_end_matches('?')
+}
+
+/// Ruptures de `current` par rapport au contrat gelé `frozen` (lignes de [`names`]), vide si
+/// `current` n'y fait qu'ajouter : ligne retirée ou renommée, type ou valeur changés (la même
+/// clé, une autre ligne), champ obligatoire ajouté à une requête qui existait (`XRequest.champ:`
+/// sans `?` : un client du contrat gelé ne l'envoie pas). Une requête nouvelle (méthode ajoutée)
+/// peut avoir des champs obligatoires.
+#[must_use]
+pub fn breaks(frozen: &[String], current: &[String]) -> Vec<String> {
+    let was: BTreeSet<&str> = frozen.iter().map(String::as_str).collect();
+    let now: BTreeSet<&str> = current.iter().map(String::as_str).collect();
+    let was_keys: BTreeSet<&str> = was.iter().map(|l| line_key(l)).collect();
+    let mut out = Vec::new();
+    for old in was.difference(&now) {
+        let key = line_key(old);
+        match now.iter().find(|l| line_key(l) == key) {
+            Some(new) => out.push(format!("changé : « {old} » devient « {new} »")),
+            None => out.push(format!("retiré ou renommé : « {old} »")),
+        }
+    }
+    for new in now.difference(&was) {
+        let Some((field, _)) = new.split_once(": ") else {
+            continue;
+        };
+        let Some((ty, _)) = field.split_once('.') else {
+            continue;
+        };
+        let required = !field.ends_with('?') && !ty.contains("::");
+        let added = !was_keys.contains(line_key(new));
+        if added && required && ty.ends_with("Request") && was.contains(ty) {
+            out.push(format!(
+                "champ obligatoire ajouté à une requête gelée : « {new} » (le rendre facultatif : \
+                 #[serde(default)] et #[ts(optional = nullable)])"
+            ));
+        }
+    }
+    out
 }

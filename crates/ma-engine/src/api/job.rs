@@ -79,7 +79,7 @@ pub struct JobInfo {
     pub state: JobState,
     /// De 0 à 1 ; `None` si le genre de tâche n'a pas de mesure d'avancement (requête,
     /// reconstruction de la recherche) ; présent dès la soumission sinon (0 en attente, 1 à la
-    /// fin réussie).
+    /// fin réussie ; une tâche annulée ou en échec garde sa dernière valeur).
     pub progress: Option<f32>,
     pub step: Option<JobStep>,
     pub runs: Vec<RunRef>,

@@ -715,6 +715,7 @@ fn report_of_frame_lists_its_messages() {
         },
     );
     assert!(!rows.more, "tous les messages de l'image");
+    assert_eq!((rows.video, rows.decode_idx), (video, 0), "image rappelée");
     let row = rows
         .rows
         .iter()
