@@ -1001,6 +1001,57 @@ mod tests {
         assert_eq!(window_slices(Duration::MAX), u32::MAX);
     }
 
+    /// Observateur qui compte ses `checkpoint` (`fail` : chacun échoue).
+    struct Checkpoints {
+        seen: Arc<Mutex<Vec<u64>>>,
+        fail: bool,
+    }
+
+    impl PacketObserver for Checkpoints {
+        fn event(&mut self, _: &ScanEvent<'_>, _: Option<i64>) {}
+
+        fn checkpoint(&mut self, _: &TsIndex, done: u64) -> Result<(), StoreError> {
+            lock(&self.seen).push(done);
+            if self.fail {
+                Err(StoreError::Discarded)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn publish(&mut self, _: &TsIndex, _: u64) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn finish(&mut self, _: &TsIndex, _: u64) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn abort(&mut self, _: RunStatus) {}
+    }
+
+    /// La barrière transmet `checkpoint` à l'observateur ouvert, rend son erreur (gardée par le
+    /// couloir, l'observateur isolé) et ne le transmet plus une fois le couloir arrêté.
+    #[test]
+    fn gate_forwards_checkpoint() {
+        let index = TsIndex::for_test(PacketFormat::Ts188, 0);
+        let busy = Arc::new(Busy::default());
+        for fail in [false, true] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let lane = Lane::new(RunKind::Tr, 1, &busy);
+            let inner = Checkpoints {
+                seen: Arc::clone(&seen),
+                fail,
+            };
+            let mut gated = Gated::boxed(Box::new(inner), Arc::clone(&lane), None);
+            assert_eq!(gated.checkpoint(&index, 188).is_err(), fail);
+            assert_eq!(lane.failure().is_some(), fail);
+            assert!(lane.stop());
+            assert!(gated.checkpoint(&index, 376).is_ok());
+            assert_eq!(*lock(&seen), [188]);
+        }
+    }
+
     #[test]
     fn busy_waits_for_every_leave() {
         let b = Busy::default();

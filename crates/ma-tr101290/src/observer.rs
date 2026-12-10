@@ -30,7 +30,10 @@
 //!   contrôle et aux lots, où l'index est accessible ; entre deux, la file croît au plus des
 //!   sorties d'un intervalle), l'occurrence en attente la plus ancienne est résolue sur l'index
 //!   tel qu'il est (définitif s'il est complet ; sinon sans image si la recherche n'est pas
-//!   décidée, `unresolved`). En réanalyse, ce filet n'est jamais atteint.
+//!   décidée, `unresolved`). En réanalyse, ce filet n'est jamais atteint. **Pendant
+//!   l'indexation** (`WithIndex`, que le produit n'utilise pas), il peut l'être : un déluge
+//!   d'occurrences en attente d'une image jamais publiée écrit alors **les premières** sans
+//!   image, celle de la première occurrence du résumé comprise.
 //! - **File d'attente d'image** : une occurrence attend que l'index ait publié une image qui
 //!   commence après elle (`Pending`). La file est bornée à [`MAX_PENDING_OCCURRENCES`] : au-delà,
 //!   l'occurrence entrante est prête sans image (à son rang) et comptée dans `unresolved` ; les
@@ -60,9 +63,9 @@
 //!   **états** sont relevés à cadence lente ([`STATES_EVERY`], 1 s d'horloge murale ; au 1er lot,
 //!   puis à `finish` et `abort`) : le relevé complet de l'analyseur (jusqu'à 13 × 8 193 lignes,
 //!   dont les `checks` changent sans cesse) n'est fait qu'une fois par seconde au plus, et seules
-//!   les lignes changées depuis le relevé précédent partent. Une clé d'état déjà émise garde sa ligne :
-//!   les états sont remplacés clé par clé, jamais supprimés ; une clé que l'analyseur ne rend
-//!   plus (PID passé dans un autre programme, PID retiré) garde son dernier état.
+//!   les lignes changées depuis le relevé précédent partent. Une clé d'état déjà émise garde sa
+//!   ligne : les états sont remplacés clé par clé, jamais supprimés ; une clé que l'analyseur ne
+//!   rend plus (PID passé dans un autre programme, PID retiré) garde son dernier état.
 //! - **Détachement** : dès qu'une autre analyse Tr est lancée, l'observateur cesse tout travail
 //!   et toute écriture (lot en cours abandonné, file vidée).
 //! - **Fin** : `finish` clôt l'analyse en `Complete` ; `abort` (passe interrompue ou observateur
