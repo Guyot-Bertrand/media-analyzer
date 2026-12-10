@@ -438,13 +438,29 @@ fn rebuilds(t: &Engine, s: SessionId) -> (usize, usize) {
     (all.len(), live)
 }
 
-/// Fils `ma-search` du processus (un processus par test sous nextest).
+/// Drapeau `PF_EXITING` du noyau (champ `flags` de `/proc/<tid>/stat`) : le fil est dans
+/// `do_exit`, il n'exécute plus de code de l'application.
+const PF_EXITING: u64 = 0x4;
+
+/// Fils `ma-search` du processus (un processus par test sous nextest), hors fils en sortie : un
+/// fil joint reste listé un instant dans `/proc` (le noyau réveille la jonction au début de
+/// `do_exit`, avant de le retirer), avec `PF_EXITING` ; sous charge, l'instant dure assez pour
+/// que le fil suivant soit déjà lancé.
 fn search_threads() -> usize {
     std::fs::read_dir("/proc/self/task").map_or(0, |d| {
         d.filter_map(Result::ok)
             .filter(|e| {
                 std::fs::read_to_string(e.path().join("comm"))
                     .is_ok_and(|c| c.trim() == "ma-search")
+            })
+            .filter(|e| {
+                // Après le nom (entre parenthèses) : état, ppid, pgrp, session, tty, tpgid, flags.
+                let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+                let flags = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().nth(6))
+                    .and_then(|f| f.parse::<u64>().ok());
+                flags.is_some_and(|f| f & PF_EXITING == 0)
             })
             .count()
     })
