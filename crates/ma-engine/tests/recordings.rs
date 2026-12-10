@@ -359,8 +359,8 @@ fn first_difference(committed: &str, fresh: &str) -> String {
 }
 
 /// Le scénario rejoué redonne chaque fichier commité, au calme ; ceux de `ts_ref` et `es_h264`
-/// aussi sous charge (un cœur occupé) avec les réponses bornées forcées en différé (`stall`). Corpus absent :
-/// échec (`cargo xtask corpus gen`), comme tout test du corpus généré.
+/// aussi sous charge (un cœur occupé) avec les réponses bornées forcées en différé (`stall`).
+/// Corpus absent : échec (`cargo xtask corpus gen`), comme tout test du corpus généré.
 #[test]
 fn recordings_are_fresh() {
     let committed: std::collections::HashMap<String, String> = recordings().into_iter().collect();
@@ -368,7 +368,7 @@ fn recordings_are_fresh() {
         let (calm, _) = record_mock::record(&ma_testkit::corpus_file(name), false);
         assert!(
             calm == committed[name],
-            "{name} : enregistrement périmé : cargo xtask mock record (ou --check pour l'écart)\n{}",
+            "{name} : enregistrement périmé : cargo xtask mock record (--check : l'écart)\n{}",
             first_difference(&committed[name], &calm)
         );
     }
