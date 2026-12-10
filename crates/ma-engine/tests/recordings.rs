@@ -341,6 +341,23 @@ impl Drop for Burner {
     }
 }
 
+/// Première ligne qui diffère, avec son contexte (diagnostic d'un enregistrement périmé).
+fn first_difference(committed: &str, fresh: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (committed.lines().collect(), fresh.lines().collect());
+    let i = a
+        .iter()
+        .zip(&b)
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    let around = |v: &[&str]| v[i.saturating_sub(12)..(i + 4).min(v.len())].join("\n");
+    format!(
+        "ligne {} :\n--- commité\n{}\n--- rejoué\n{}",
+        i + 1,
+        around(&a),
+        around(&b)
+    )
+}
+
 /// Le scénario rejoué redonne chaque fichier commité, au calme ; celui de `ts_ref` aussi sous
 /// charge (un cœur occupé) avec les réponses bornées forcées en différé (`stall`). Corpus absent :
 /// échec (`cargo xtask corpus gen`), comme tout test du corpus généré.
@@ -351,7 +368,8 @@ fn recordings_are_fresh() {
         let (calm, _) = record_mock::record(&ma_testkit::corpus_file(name), false);
         assert!(
             calm == committed[name],
-            "{name} : enregistrement périmé : cargo xtask mock record (ou --check pour l'écart)"
+            "{name} : enregistrement périmé : cargo xtask mock record (ou --check pour l'écart)\n{}",
+            first_difference(&committed[name], &calm)
         );
     }
     let burner = Burner::start();
