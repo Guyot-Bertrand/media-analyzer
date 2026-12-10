@@ -3532,6 +3532,7 @@ fn index_pass(
             if cancel.load(Ordering::Relaxed) {
                 return Err(halt(&mut ix, obs, sink, done, IndexError::Cancelled));
             }
+            obs.checkpoint(out, done);
             if checks.publish_due() {
                 ix.publish(false, done)?;
                 obs.publish(out, done);

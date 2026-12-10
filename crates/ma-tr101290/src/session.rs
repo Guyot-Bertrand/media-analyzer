@@ -374,6 +374,15 @@ impl PacketObserver for Gated {
         self.inner.reference_time(time);
     }
 
+    fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        if !self.live() {
+            return Ok(());
+        }
+        let r = self.inner.checkpoint(index, done);
+        self.isolated = r.is_err();
+        r.map_err(|e| self.lane.keep(e))
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         if !self.live() {
             return Ok(());

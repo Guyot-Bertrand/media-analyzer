@@ -11,13 +11,26 @@
 //!   image : aucune image indexée ne peut commencer avant la PMT.
 //! - **Ordre d'écriture** : toute sortie de l'analyseur (information ou occurrence) prend son rang
 //!   de génération dans une file d'écriture unique ; seul son plus long préfixe prêt est écrit
-//!   (après chaque événement et à chaque lot), si bien que l'ordre des messages en base (`seq`)
-//!   est l'ordre de génération, quels que soient la cadence des lots (horloge murale), la
-//!   machine et sa charge. Une information ou une occurrence résolue attend donc derrière une
-//!   occurrence antérieure encore en attente d'image ; à la fin, tout est écrit (les occurrences
-//!   encore en attente sans image). La file d'écriture est bornée à [`MAX_HELD_OUTPUTS`] : au-delà,
-//!   l'occurrence en attente la plus ancienne, qui retient le reste, est écrite sans image
-//!   (`unresolved`).
+//!   (après chaque événement, à chaque point de contrôle et à chaque lot). L'ordre des messages
+//!   d'une analyse en base (`seq`) est donc toujours l'ordre de génération. Une sortie attend
+//!   derrière une occurrence antérieure encore en attente d'image ; à la fin, tout est écrit.
+//! - **Garantie de la réanalyse** (passe `observe`, index complet : le seul mode du produit,
+//!   lancement `OnDemand` par défaut) : à chaque point de contrôle (`PacketObserver::checkpoint`,
+//!   cadence de données : chaque bloc de `chunk_size` octets et tous les `PUBLISH_CHECK_PACKETS`
+//!   créneaux) et à chaque lot, toute la file est résolue, définitivement (`frame_at` avec
+//!   `all_published`) : rien n'est retenu au-delà d'un intervalle de contrôle, et l'ordre, les
+//!   images et le contenu ne dépendent ni de l'horloge, ni de la compilation, ni de la charge.
+//! - **Pendant l'indexation** (`Launch::WithIndex`, hors défaut) : la résolution suit l'index
+//!   publié, donc l'horloge de sa publication. L'ordre reste celui de la génération et chaque
+//!   image est la bonne (une recherche ne répond que décidée) ; mais une occurrence qui ne peut
+//!   être résolue qu'à la fin (vidéo déclarée jamais indexée ; occurrence après le début de la
+//!   dernière image d'une vidéo qui s'arrête) retient les sorties suivantes jusqu'à la fin : leur
+//!   apparition en direct est retardée, jamais leur contenu ni leur ordre.
+//! - **Mémoire** : au-delà de [`MAX_HELD_OUTPUTS`] sorties tenues (constaté aux points de
+//!   contrôle et aux lots, où l'index est accessible ; entre deux, la file croît au plus des
+//!   sorties d'un intervalle), l'occurrence en attente la plus ancienne est résolue sur l'index
+//!   tel qu'il est (définitif s'il est complet ; sinon sans image si la recherche n'est pas
+//!   décidée, `unresolved`). En réanalyse, ce filet n'est jamais atteint.
 //! - **File d'attente d'image** : une occurrence attend que l'index ait publié une image qui
 //!   commence après elle (`Pending`). La file est bornée à [`MAX_PENDING_OCCURRENCES`] : au-delà,
 //!   l'occurrence entrante est prête sans image (à son rang) et comptée dans `unresolved` ; les
@@ -93,6 +106,11 @@ pub struct TrObserverStats {
     pub pending_peak: usize,
     /// Occurrences écrites sans image faute de place (file pleine) ou de fin de passe (`abort`).
     pub unresolved: u64,
+    /// Sorties tenues dans la file d'écriture (en attente d'image, ou prêtes derrière une
+    /// occurrence en attente), après la dernière écriture.
+    pub held: usize,
+    /// Plus longue file d'écriture constatée après une écriture.
+    pub held_peak: usize,
 }
 
 /// Occurrence en attente de son image.
@@ -293,7 +311,6 @@ impl TrObserver {
                     }
                 }
             }
-            self.bound();
         }
         self.out = out;
         self.flush_ready();
@@ -307,6 +324,12 @@ impl TrObserver {
 
     /// Écrit le plus long préfixe prêt de la file d'écriture, dans l'ordre de génération.
     fn flush_ready(&mut self) {
+        self.write_prefix();
+        self.stats.held = self.fifo.len();
+        self.stats.held_peak = self.stats.held_peak.max(self.fifo.len());
+    }
+
+    fn write_prefix(&mut self) {
         while matches!(self.fifo.front(), Some(Slot::Ready(_))) {
             let Some(Slot::Ready(r)) = self.fifo.pop_front() else {
                 unreachable!("préfixe prêt");
@@ -323,11 +346,14 @@ impl TrObserver {
         }
     }
 
-    /// File d'écriture pleine ([`MAX_HELD_OUTPUTS`]) : l'occurrence en attente la plus
-    /// ancienne, qui retient tout le reste, est écrite sans image (`unresolved`).
-    fn bound(&mut self) {
-        while self.fifo.len() >= MAX_HELD_OUTPUTS {
-            self.flush_ready();
+    /// Filet de la mémoire : au-delà de [`MAX_HELD_OUTPUTS`] sorties tenues, l'occurrence en
+    /// attente la plus ancienne (celle qui retient le reste) est résolue sur l'index tel qu'il
+    /// est (`complete` : définitif, sinon `Pending` ⇒ sans image, `unresolved`), puis le
+    /// préfixe prêt est écrit. Appelé aux points de contrôle et aux lots (où l'index est
+    /// accessible) : entre deux, la file croît au plus des sorties d'un intervalle de contrôle.
+    fn bound(&mut self, index: &TsIndex, complete: bool) -> Result<(), StoreError> {
+        self.flush_ready();
+        while self.fifo.len() > MAX_HELD_OUTPUTS {
             let Some(&Slot::Waiting(program)) = self.fifo.front() else {
                 break;
             };
@@ -344,16 +370,27 @@ impl TrObserver {
                 self.unwatch(program, q.blocked.as_ref());
                 self.fresh.remove(&program);
             }
-            self.stats.unresolved += 1;
-            self.settle(p, None);
+            self.lookups += 1;
+            let frame = match index.frame_at(ReadLane::Analysis, program, p.offset, complete)? {
+                FrameLookup::Frame(k) => Some(k),
+                FrameLookup::BeforeFirst | FrameLookup::NoVideo => None,
+                FrameLookup::Pending => {
+                    self.stats.unresolved += 1;
+                    None
+                }
+            };
+            self.settle(p, frame);
             self.flush_ready();
         }
+        Ok(())
     }
 
-    /// File bornée : quand elle est pleine, l'occurrence **entrante** est prête sans image (à
-    /// son rang). Les premières d'un déluge gardent la leur (elles sont la première occurrence
-    /// du résumé, celle que l'on ouvre) ; en réanalyse, l'index complet les résout toutes à la
-    /// publication.
+    /// Met l'occurrence en attente d'image, à son rang de la file d'écriture. File d'attente
+    /// bornée à [`MAX_PENDING_OCCURRENCES`] : pleine, l'occurrence **entrante** est prête sans
+    /// image (à son rang, `unresolved`) ; les premières d'un déluge gardent la leur (la première
+    /// du résumé, celle que l'on ouvre). En réanalyse, la file est vidée à chaque point de
+    /// contrôle et n'approche jamais de ce plafond ; pendant l'indexation, il dépend de la
+    /// publication de l'index (horloge).
     fn enqueue(&mut self, mut p: Pending) {
         if self.queued >= MAX_PENDING_OCCURRENCES {
             self.stats.unresolved += 1;
@@ -744,6 +781,25 @@ impl PacketObserver for TrObserver {
         self.take_outputs();
     }
 
+    /// Index complet (passe `observe`, réanalyse) : toute la file est résolue, définitivement,
+    /// à chaque point de contrôle (cadence de données) : rien n'attend, l'ordre et les images ne
+    /// dépendent ni de l'horloge ni de la charge. Pendant l'indexation : le filet de la mémoire
+    /// seul.
+    fn checkpoint(&mut self, index: &TsIndex, _done: u64) -> Result<(), StoreError> {
+        if self.sink.is_none() {
+            return Ok(());
+        }
+        if !self.reporter.check() {
+            self.detach();
+            return Ok(());
+        }
+        let complete = index.progress().complete;
+        if complete {
+            self.resolve_pending(index, true)?;
+        }
+        self.bound(index, complete)
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         if self.sink.is_none() {
             return Ok(());
@@ -752,7 +808,9 @@ impl PacketObserver for TrObserver {
             self.detach();
             return Ok(());
         }
-        self.resolve_pending(index, false)?;
+        let complete = index.progress().complete;
+        self.resolve_pending(index, complete)?;
+        self.bound(index, complete)?;
         let states = self
             .states_at
             .is_none_or(|t| t.elapsed() >= self.states_every);

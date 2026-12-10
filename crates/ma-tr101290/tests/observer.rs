@@ -18,7 +18,9 @@ use ma_store::{
     StoreOptions, StoredMessage, Workspace,
 };
 use ma_testkit::{corpus_file, manifest};
-use ma_tr101290::{MAX_PENDING_OCCURRENCES, TrConfig, TrObserver, TrObserverStats};
+use ma_tr101290::{
+    MAX_HELD_OUTPUTS, MAX_PENDING_OCCURRENCES, TrConfig, TrObserver, TrObserverStats,
+};
 use ma_ts::testutil::{packet, pat, pmt, psi_packets};
 use ma_ts::{
     FrameLookup, IndexError, IndexHandle, IndexOptions, PacketFormat, PacketObserver, ScanEvent,
@@ -147,6 +149,10 @@ impl PacketObserver for Probe {
 
     fn reference_time(&mut self, time: Option<(u16, i64)>) {
         self.inner.reference_time(time);
+    }
+
+    fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        self.inner.checkpoint(index, done)
     }
 
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
@@ -577,18 +583,13 @@ fn pending_queue_is_bounded() {
     assert_eq!(s[0].total, PACKETS - 1);
 }
 
-/// Revue finale (I4) : en réanalyse (passe `observe`, index complet), un déluge de plus de
-/// `MAX_PENDING_OCCURRENCES` occurrences entre deux publications ne prive pas les premières de
-/// leur image : file pleine, c'est l'occurrence entrante qui part sans image. Copie de `tr_cc`
-/// suivie de 70 000 paquets de 0x101 à compteur cassé ; aucune publication pendant la passe.
-#[test]
-fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
-    const PID: u16 = 0x101;
-    const FLOOD: u64 = 70_000;
+/// Copie de `tr_cc` suivie de `flood` paquets de 0x101 à compteur cassé, indexée puis observée
+/// en réanalyse (passe `observe`, index complet) sans aucune publication pendant la passe.
+fn observe_flood(flood: u64) -> (TrObserverStats, Arc<Store>, RunId) {
     let mut data = std::fs::read(corpus_file("tr_cc")).unwrap();
-    for i in 0..FLOOD {
+    for i in 0..flood {
         data.extend_from_slice(&packet(
-            PID,
+            0x101,
             false,
             ((i * 2) & 0x0F) as u8,
             None,
@@ -597,7 +598,10 @@ fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
     }
     let len = data.len() as u64;
     let src: Arc<dyn ReadAt> = Arc::new(MemSource::new(data));
-    let store = temp_store(StoreOptions::default());
+    let store = temp_store(StoreOptions {
+        mute_after: None,
+        ..StoreOptions::default()
+    });
     let (index, handle) = spawn(
         Arc::clone(&src),
         &store,
@@ -624,7 +628,22 @@ fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
     .unwrap();
     let (stats, aborted) = lock(&end).unwrap();
     assert_eq!(aborted, None);
-    assert!(stats.unresolved > 0, "file jamais pleine : {stats:?}");
+    (stats, store, run)
+}
+
+/// Revue finale (I4), puis gel du contrat (ronde 2) : en réanalyse (index complet), un déluge
+/// de plus de `MAX_HELD_OUTPUTS` occurrences sans aucune publication ne prive pas les premières
+/// de leur image : la file est résolue, définitivement, à chaque point de contrôle (cadence de
+/// données), si bien que rien n'attend, que la file d'écriture reste petite et qu'aucune
+/// occurrence ne part sans image. Toutes sont écrites une fois, dans l'ordre de génération.
+#[test]
+fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
+    const PID: u16 = 0x101;
+    const FLOOD: u64 = MAX_HELD_OUTPUTS as u64 + 9_000;
+    let (stats, store, run) = observe_flood(FLOOD);
+    assert_eq!(stats.unresolved, 0, "{stats:?}");
+    assert!(stats.held_peak <= MAX_HELD_OUTPUTS, "{stats:?}");
+    assert!(stats.pending_peak < MAX_PENDING_OCCURRENCES, "{stats:?}");
     let summary = store.tr_summary(run, &[PID]).unwrap();
     let cc = summary
         .iter()
@@ -640,6 +659,116 @@ fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
         .unwrap();
     assert_eq!(cc.first.packet, want);
     assert!(cc.first.decode_idx.is_some(), "{cc:?}");
+    // Chaque occurrence écrite une fois, dans l'ordre de génération (celui des paquets ici).
+    let packets: Vec<u64> = tr_messages(&store, run)
+        .into_iter()
+        .filter(|m| ids_of("1.4").contains(&m.id.as_str()) && m.pid == Some(PID))
+        .map(|m| m.packet.unwrap())
+        .collect();
+    assert_eq!(packets.len() as u64, cc.total);
+    assert!(packets.is_sorted_by(|a, b| a < b), "ordre ou doublon");
+}
+
+/// MPTS à deux programmes : le programme 1 déclare une vidéo absente du fichier et a une
+/// occurrence tôt, qui ne peut pas être résolue avant la fin de l'indexation ; le programme 2
+/// (sans vidéo) a des occurrences plus loin. En réanalyse (index complet), rien n'attend : à
+/// la publication qui suit les occurrences du programme 2, la file d'écriture est vide.
+#[test]
+fn an_unresolvable_occurrence_does_not_hold_back_the_reanalysis() {
+    const FILL: u64 = 20_000;
+    let mut data = Vec::new();
+    let mut put = |pkts: Vec<[u8; 188]>| {
+        for p in pkts {
+            data.extend_from_slice(&p);
+        }
+    };
+    put(psi_packets(0, &pat(1, 0, &[(1, 0x1000), (2, 0x1001)]), 0));
+    put(psi_packets(
+        0x1000,
+        &pmt(1, 0, 0x101, &[], &[(0x1B, 0x100, &[]), (0x06, 0x101, &[])]),
+        0,
+    ));
+    put(psi_packets(
+        0x1001,
+        &pmt(2, 0, 0x201, &[], &[(0x06, 0x201, &[])]),
+        0,
+    ));
+    // Programme 1 : une rupture 1.4 sur 0x101, tôt.
+    put(vec![
+        packet(0x101, false, 0, None, &[0xFF; 184]),
+        packet(0x101, false, 2, None, &[0xFF; 184]),
+    ]);
+    // Programme 2 : remplissage continu, des ruptures sur 0x201 au milieu.
+    let mut cc = 0_u8;
+    for i in 0..FILL {
+        cc = if (FILL / 2..FILL / 2 + 50).contains(&i) && i % 5 == 0 {
+            (cc + 2) & 0x0F
+        } else {
+            (cc + 1) & 0x0F
+        };
+        put(vec![packet(0x201, false, cc, None, &[0xFF; 184])]);
+    }
+    let len = data.len() as u64;
+    let src: Arc<dyn ReadAt> = Arc::new(MemSource::new(data));
+    let store = temp_store(StoreOptions::default());
+    let (index, handle) = spawn(
+        Arc::clone(&src),
+        &store,
+        IndexOptions::default(),
+        Vec::new(),
+    );
+    handle.join().unwrap();
+    assert!(matches!(
+        index
+            .frame_at(ReadLane::Analysis, 1, 188 * 4, false)
+            .unwrap(),
+        FrameLookup::Pending
+    ));
+    let run = begin(&store, len);
+    let (mut probe, end) = Probe::new(observer(&store, run, PacketFormat::Ts188, len));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = Arc::clone(&seen);
+    probe.on_publish = Some(Box::new(move |_, done, o: &TrObserver| {
+        lock(&s).push((done, o.stats()));
+    }));
+    let mut observers: Vec<Box<dyn PacketObserver>> = vec![Box::new(probe)];
+    let opts = IndexOptions {
+        publish_every: Duration::ZERO,
+        ..IndexOptions::default()
+    };
+    observe(
+        &*src,
+        0,
+        &index,
+        &mut observers,
+        &opts,
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let (stats, aborted) = lock(&end).unwrap();
+    assert_eq!(aborted, None);
+    let seen = lock(&seen).clone();
+    let late = seen
+        .iter()
+        .rfind(|(done, st)| *done < len && st.occurrences > 1)
+        .unwrap_or_else(|| {
+            panic!("aucune publication après les ruptures du programme 2 : {seen:?}")
+        });
+    assert_eq!(
+        late.1.held, 0,
+        "retenues derrière le programme 1 : {late:?}"
+    );
+    assert!(stats.occurrences > 1, "{stats:?}");
+    let msgs = tr_messages(&store, run);
+    assert!(
+        msgs.iter()
+            .any(|m| m.pid == Some(0x201) && m.id == "tr-cc-error")
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.pid == Some(0x101) && m.id == "tr-cc-error")
+    );
 }
 
 // ------------------------------------------------------------------ états et analyse
