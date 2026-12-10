@@ -475,11 +475,6 @@ impl Inner {
         work: Work,
         trash: &mut Trash,
     ) -> JobId {
-        debug_assert!(
-            after.is_none() || (slot.is_none() && !spec.file_pass && !spec.waits_for_index),
-            "tâche qui suit une autre : ni requête, ni passe de fichier, ni retenue par l'index \
-             (une tâche invisible compterait dans le créneau ou attendrait deux fois)"
-        );
         let mut st = self.lock();
         // Ce que suit `after`, de proche en proche : si le remplacement ci-dessous annule `after`
         // (pas encore listée, elle est retirée), la nouvelle tâche suit ce qu'elle suivait.
@@ -488,6 +483,12 @@ impl Inner {
                 st.jobs[a].after.filter(|p| st.active.contains(p))
             })
             .collect();
+        // `after` finie (ou inconnue) : la tâche est soumise comme par `submit`, sans contrainte.
+        debug_assert!(
+            chain.is_empty() || (slot.is_none() && !spec.file_pass && !spec.waits_for_index),
+            "tâche qui suit une autre : ni requête, ni passe de fichier, ni retenue par l'index \
+             (une tâche invisible compterait dans le créneau ou attendrait deux fois)"
+        );
         st.next_id += 1;
         let id = JobId(st.next_id);
         if let Some(key) = &spec.replaces {
@@ -765,8 +766,9 @@ impl Scheduler {
     /// `after`. Annulée d'ici là, elle est retirée sans avoir été listée, et ses propres
     /// suivantes suivent alors ce qu'elle suivait ; `after` annulée par le remplacement de la
     /// nouvelle tâche (`JobSpec::replaces`) : de même. `after` inconnue ou finie : comme
-    /// [`Scheduler::submit`]. Réservée aux tâches qui ne sont ni des passes de fichier ni
-    /// retenues par l'index (vérifié en débogage).
+    /// [`Scheduler::submit`]. Tant que `after` n'a pas fini, réservée aux tâches qui ne sont ni des
+    /// passes de fichier ni retenues par l'index (vérifié en débogage) ; `after` finie, toute
+    /// tâche.
     pub fn submit_after<T: Send + 'static>(
         &self,
         spec: JobSpec,
@@ -1650,15 +1652,21 @@ mod tests {
         assert_eq!(sched.unfinished(), 0);
     }
 
-    /// Une tâche d'un genre mesuré finie avant tout relevé d'avancement finit à 1 (jamais `None`
-    /// selon le minutage) ; une requête n'a pas de mesure.
+    /// Une tâche d'un genre mesuré (export compris) finie avant tout relevé d'avancement finit à 1
+    /// (jamais `None` selon le minutage), annulée elle garde sa dernière valeur ; une requête n'a
+    /// pas de mesure.
     #[test]
     fn measured_jobs_end_at_one_even_without_a_report() {
         let (sched, rx) = setup();
-        let ids: Vec<JobId> = [JobKind::Index, JobKind::Transport, JobKind::SyntaxCheck]
-            .into_iter()
-            .map(|kind| sched.submit(JobSpec { kind, ..bg() }, |_| Ok(())))
-            .collect();
+        let ids: Vec<JobId> = [
+            JobKind::Index,
+            JobKind::Transport,
+            JobKind::SyntaxCheck,
+            JobKind::Export,
+        ]
+        .into_iter()
+        .map(|kind| sched.submit(JobSpec { kind, ..bg() }, |_| Ok(())))
+        .collect();
         let rebuild = sched.submit(
             JobSpec {
                 kind: JobKind::SearchRebuild,
@@ -1675,6 +1683,22 @@ mod tests {
             assert_eq!(got[id].progress, Some(1.0), "{:?}", got[id].kind);
         }
         assert_eq!(got[&rebuild].progress, None);
+        // Annulée (ou en échec) : la dernière valeur relevée reste.
+        let stopped = sched.submit(
+            JobSpec {
+                kind: JobKind::Export,
+                ..bg()
+            },
+            |ctx| -> Result<(), ApiError> {
+                ctx.progress(0.25, None);
+                Err(ApiError::Cancelled)
+            },
+        );
+        let got = finals(&rx, &[stopped], Duration::from_secs(2));
+        assert_eq!(
+            (got[&stopped].state, got[&stopped].progress),
+            (JobState::Cancelled, Some(0.25))
+        );
         let held = sched.submit(
             JobSpec {
                 kind: JobKind::Index,
@@ -1684,6 +1708,38 @@ mod tests {
             |_| Ok(()),
         );
         assert_eq!(info(&sched, S, held).and_then(|j| j.progress), Some(0.0));
+        sched.cancel_held(S);
+    }
+
+    /// `after` déjà finie : la tâche qui la suit est soumise comme par `submit`, quelle qu'elle
+    /// soit (passe de fichier, retenue par l'index) ; la vérification de débogage ne s'applique
+    /// qu'à une tâche qui attend vraiment.
+    #[test]
+    fn following_a_finished_job_accepts_any_job() {
+        let (sched, rx) = setup();
+        let first = sched.submit(bg(), |_| Ok(()));
+        finals(&rx, &[first], Duration::from_secs(2));
+        let pass = sched.submit_after(
+            JobSpec {
+                file_pass: true,
+                ..bg()
+            },
+            Some(first),
+            |_| Ok(()),
+        );
+        assert_eq!(
+            finals(&rx, &[pass], Duration::from_secs(2))[&pass].state,
+            JobState::Done
+        );
+        let held = sched.submit_after(
+            JobSpec {
+                waits_for_index: true,
+                ..bg()
+            },
+            Some(first),
+            |_| Ok(()),
+        );
+        assert_eq!(state(&sched, held), Some(JobState::Pending));
         sched.cancel_held(S);
     }
 
