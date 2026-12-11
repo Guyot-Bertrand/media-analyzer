@@ -160,7 +160,9 @@ pub(crate) fn param_sets(p: ParamSet) -> Vec<ParamSetName> {
 pub(crate) fn io_kind(kind: std::io::ErrorKind) -> IoKind {
     match kind {
         std::io::ErrorKind::NotFound => IoKind::NotFound,
-        std::io::ErrorKind::PermissionDenied => IoKind::AccessDenied,
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
+            IoKind::AccessDenied
+        }
         _ => IoKind::Other,
     }
 }

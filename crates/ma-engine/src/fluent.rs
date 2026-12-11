@@ -1,5 +1,5 @@
 //! Rendu Fluent côté moteur : texte de la recherche plein texte du rapport (index de la base,
-//! `ma_store::TextRenderer`) et, plus tard, des exports texte (Tâche 19).
+//! `ma_store::TextRenderer`) et de l'export texte du rapport (`export/text.rs`).
 //!
 //! Les catalogues `locales/{fr,en}/engine.ftl` sont inclus à la compilation (`include_str!`).
 //! Le rendu ne panique jamais et ne rend jamais de texte vide :

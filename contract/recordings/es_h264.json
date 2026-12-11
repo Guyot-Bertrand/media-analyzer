@@ -6021,6 +6021,29 @@
       }
     },
     {
+      "method": "export_report",
+      "request": {
+        "export": {
+          "filter": {
+            "families": [],
+            "ids": [],
+            "pids": [],
+            "severities": [],
+            "sub_families": [],
+            "text": null
+          },
+          "format": "csv",
+          "lang": null,
+          "path": "rapport.csv"
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "value": {"job": 3}
+      }
+    },
+    {
       "error": {"type": "unknown_video", "video": 65535},
       "method": "frames_window",
       "request": {"count": 64, "mode": "all", "pres_idx": 0, "session": 1, "video": 65535}
@@ -6109,7 +6132,7 @@
       "response": {
         "session": 2,
         "value": {
-          "jobs": [3]
+          "jobs": [4]
         }
       }
     },
@@ -6125,7 +6148,7 @@
             {
               "auto": false,
               "available": true,
-              "current": {"bytes_done": 5080306, "bytes_total": 5080306, "job": 3, "kind": "syntax", "run": 1, "state": "complete"},
+              "current": {"bytes_done": 5080306, "bytes_total": 5080306, "job": 4, "kind": "syntax", "run": 1, "state": "complete"},
               "kind": "syntax"
             }
           ]
@@ -6141,7 +6164,7 @@
           "jobs": [
             {
               "error": null,
-              "job": 4,
+              "job": 5,
               "kind": "index",
               "priority": "background",
               "progress": 1.0,
@@ -6152,7 +6175,7 @@
             },
             {
               "error": null,
-              "job": 3,
+              "job": 4,
               "kind": "syntax_check",
               "priority": "background",
               "progress": 1.0,
@@ -6223,7 +6246,21 @@
     {
       "job": {
         "error": null,
-        "job": 4,
+        "job": 3,
+        "kind": "export",
+        "priority": "background",
+        "progress": 1.0,
+        "runs": [],
+        "session": 1,
+        "state": "done",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "job": {
+        "error": null,
+        "job": 5,
         "kind": "index",
         "priority": "background",
         "progress": 1.0,
@@ -6237,7 +6274,7 @@
     {
       "job": {
         "error": null,
-        "job": 3,
+        "job": 4,
         "kind": "syntax_check",
         "priority": "background",
         "progress": 1.0,

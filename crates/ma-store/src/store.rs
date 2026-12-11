@@ -1041,8 +1041,23 @@ impl Store {
         from: PageFrom,
         limit: u32,
     ) -> Result<Vec<StoredMessage>, StoreError> {
+        self.messages_on(ReadLane::Query, f, from, limit)
+    }
+
+    /// [`Store::messages`] sur la voie `lane` (parcours d'une tâche de fond, export du rapport :
+    /// [`ReadLane::Analysis`], pour ne pas tenir la voie des requêtes de l'écran).
+    ///
+    /// # Errors
+    /// `SearchUnavailable`, `Discarded`, `Sqlite`.
+    pub fn messages_on(
+        &self,
+        lane: ReadLane,
+        f: &MessageFilter,
+        from: PageFrom,
+        limit: u32,
+    ) -> Result<Vec<StoredMessage>, StoreError> {
         let fts = self.fts(f)?;
-        self.read(ReadLane::Query, |c| {
+        self.read(lane, |c| {
             report::messages(c, f, fts.as_deref(), from, limit)
         })
     }

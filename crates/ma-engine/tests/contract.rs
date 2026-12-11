@@ -412,7 +412,7 @@ fn every_io_kind() -> [IoKind; 6] {
 }
 
 /// Tous les paramètres refusables ; même garde.
-fn every_request_field() -> [RequestField; 9] {
+fn every_request_field() -> [RequestField; 10] {
     let all = [
         RequestField::Count,
         RequestField::Kinds,
@@ -423,6 +423,7 @@ fn every_request_field() -> [RequestField; 9] {
         RequestField::Tr101290,
         RequestField::OutWidth,
         RequestField::OutHeight,
+        RequestField::Path,
     ];
     for field in all {
         match field {
@@ -434,7 +435,8 @@ fn every_request_field() -> [RequestField; 9] {
             | RequestField::Ticket
             | RequestField::Tr101290
             | RequestField::OutWidth
-            | RequestField::OutHeight => {}
+            | RequestField::OutHeight
+            | RequestField::Path => {}
         }
     }
     all
@@ -660,6 +662,8 @@ fn example(field: &str) -> serde_json::Value {
         "from" => v(&ReportFrom::Start),
         "indicator" => v(&TrIndicatorCode::Continuity),
         "settings" => v(&Settings::default()),
+        // Champs obligatoires de `ReportExport` seuls (`filter`, `lang` facultatifs).
+        "export" => serde_json::json!({"path": "/tmp/rapport.csv", "format": "csv"}),
         "request" => v(&FrameRequest {
             video: 0,
             pres_idx: 0,
@@ -726,6 +730,7 @@ fn every_request_parses_from_its_required_fields_only() {
         PcrInfoRequest,
         BitrateStatsRequest,
         BitrateSeriesRequest,
+        ExportReportRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -792,7 +797,8 @@ fn method_table_is_exact() {
         SyntaxFrameRequest, FrameDataRequest, SeqStatsRequest, AlignmentRequest,
         StartAnalysisRequest, AnalysesRequest, ReportPageRequest, ReportCountsRequest,
         ReportGroupsRequest, ReportOfFrameRequest, ReportTargetRequest, TrDashboardRequest,
-        TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest;
+        TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,
+        ExportReportRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()
@@ -823,13 +829,14 @@ fn method_table_is_exact() {
 /// Bornes exportées : présentes dans le TypeScript avec la valeur des constantes du moteur.
 #[test]
 fn bounds_are_exported_with_their_values() {
-    let expected: [(&str, u64); 15] = [
+    let expected: [(&str, u64); 16] = [
         (
             "SETTINGS_VERSION",
             u64::from(ma_engine::api::SETTINGS_VERSION),
         ),
         ("MAX_PAGE", u64::from(ma_engine::api::MAX_PAGE)),
         ("MAX_GROUPS", u64::from(ma_engine::api::MAX_GROUPS)),
+        ("EXPORT_PAGE", u64::from(ma_engine::api::EXPORT_PAGE)),
         ("MAX_WINDOW", u64::from(ma_engine::MAX_WINDOW)),
         ("MAX_THUMBNAILS", ma_engine::MAX_THUMBNAILS as u64),
         ("MAX_DETAILED_UNITS", ma_es::MAX_DETAILED_UNITS as u64),

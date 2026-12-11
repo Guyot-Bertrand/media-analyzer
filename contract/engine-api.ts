@@ -29,6 +29,11 @@ export const MAX_PAGE = 500;
 export const MAX_GROUPS = 1000;
 
 /**
+ * Messages lus par page par `export_report` (mémoire de l'export bornée, annulation consultée à chaque page).
+ */
+export const EXPORT_PAGE = 4096;
+
+/**
  * `count` maximal de `frames_window`.
  */
 export const MAX_WINDOW = 512;
@@ -144,7 +149,7 @@ export type NotDecodableReason = "before_first_rap" | "leading_of_first_rap" | "
  * Paramètre refusé d'un `ApiError::InvalidRequest` (ensemble fermé : union de chaînes en
  * TypeScript).
  */
-export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height";
+export type RequestField = "count" | "kinds" | "limit" | "pres_idx" | "region" | "ticket" | "tr101290" | "out_width" | "out_height" | "path";
 
 /**
  * Numéro d'une image dans sa piste, dans l'ordre de présentation ou de décodage.
@@ -1500,6 +1505,35 @@ more: boolean, };
 export type Locale = "fr" | "en";
 
 /**
+ * Format d'un export.
+ */
+export type ExportFormat = "csv" | "text";
+
+/**
+ * Export du rapport demandé à `Engine::export_report`.
+ */
+export type ReportExport = {
+/**
+ * Chemin absolu du fichier à écrire (remplacé s'il existe, une fois l'export réussi).
+ */
+path: string, format: ExportFormat,
+/**
+ * Filtre du rapport (celui de l'écran) ; absent : tous les messages des analyses
+ * courantes.
+ */
+filter?: ReportFilter,
+/**
+ * Langue du texte ; absente : celle des réglages (`ui.language`). Sans effet sur le CSV.
+ */
+lang?: Locale | null, };
+
+/**
+ * Réponse de `Engine::export_report` : la tâche de fond qui écrit le fichier (`JobKind::Export`,
+ * progression, annulation ; `job_result` de la tâche finie : `JobResult::Unit`).
+ */
+export type ExportReport = { job: JobId, };
+
+/**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
 export type OpenRequest = { path: string, format?: FormatChoice | null, };
@@ -1671,6 +1705,11 @@ export type BitrateStatsRequest = { session: SessionId, window_ms: number, };
 export type BitrateSeriesRequest = { session: SessionId, pids?: Array<number>, points: number, };
 
 /**
+ * `export_report` : exporte le rapport filtré dans `export.path` (tâche de fond).
+ */
+export type ExportReportRequest = { session: SessionId, export: ReportExport, };
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -1720,6 +1759,7 @@ export type EngineMethods = {
   pcr_info: { request: PcrInfoRequest, response: Reply<PcrInfo> },
   bitrate_stats: { request: BitrateStatsRequest, response: Reply<BitrateStats> },
   bitrate_series: { request: BitrateSeriesRequest, response: Reply<BitrateSeries> },
+  export_report: { request: ExportReportRequest, response: Answer<ExportReport> },
 };
 
 /**

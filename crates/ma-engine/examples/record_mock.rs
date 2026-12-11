@@ -9,7 +9,9 @@
 //! (toutes, RAP), `nav_targets` (images 0 et 10), `request_frame` (image 0, 640 × 360) et son
 //! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,
-//! `report_page`, `report_counts`, `report_groups` et une requête en erreur (vidéo inconnue).
+//! `report_page`, `report_counts`, `report_groups`, `export_report` (CSV du rapport entier, dans
+//! un dossier temporaire ; le fichier produit n'est pas enregistré) et sa fin, et une requête en
+//! erreur (vidéo inconnue).
 //! Sur [`ON_DEMAND`] seulement, une suite : `close`, réglages `OnDemand`, réouverture, attente de
 //! `Event::AnalysisAvailable` (décodage logiciel : les analyses restent à la demande),
 //! `analyses`, `start_analysis` (syntaxe), fin de l'analyse, `analyses` et `jobs`.
@@ -20,7 +22,7 @@
 //! par ticket), regroupés dans cet ordre. Normalisation : clés des objets triées (l'ordre ne
 //! dépend ni des champs Rust ni de la fonction `preserve_order` de `serde_json`), sessions et
 //! tâches renumérotées 1, 2, 3… dans l'ordre de première apparition dans le document trié,
-//! chemin du fichier réduit à son nom ; texte par [`to_text`].
+//! chemins du fichier et de l'export réduits à leur nom ; texte par [`to_text`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -31,13 +33,13 @@ use ma_core::Codec;
 use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::api::{
     API_VERSION, AlignmentRequest, AnalysesRequest, AnalysisKind, ApiError, BitrateSeriesRequest,
-    BitrateStatsRequest, CloseRequest, EngineRequest, Event, FrameDataRequest, FrameOutcome,
-    FrameRequest, FramesWindowRequest, HwDecode, JobId, JobInfo, JobKind, JobState, JobsRequest,
-    Language, LaunchPolicy, NavMode, NavTargetsRequest, OpenRequest, Reply, ReportCountsRequest,
-    ReportFilter, ReportFrom, ReportGroupsRequest, ReportPageRequest, RequestFrameRequest,
-    RunState, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest, Settings,
-    SettingsRequest, StartAnalysisRequest, StructureRequest, SyntaxFrameRequest,
-    TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
+    BitrateStatsRequest, CloseRequest, EngineRequest, Event, ExportFormat, ExportReportRequest,
+    FrameDataRequest, FrameOutcome, FrameRequest, FramesWindowRequest, HwDecode, JobId, JobInfo,
+    JobKind, JobState, JobsRequest, Language, LaunchPolicy, NavMode, NavTargetsRequest,
+    OpenRequest, Reply, ReportCountsRequest, ReportExport, ReportFilter, ReportFrom,
+    ReportGroupsRequest, ReportPageRequest, RequestFrameRequest, RunState, SeqStatsRequest,
+    SessionId, SessionRequest, SetSettingsRequest, Settings, SettingsRequest, StartAnalysisRequest,
+    StructureRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, TestHooks};
@@ -93,6 +95,10 @@ pub struct Recorder {
     /// Chemin absolu ouvert et son nom enregistré.
     path: String,
     file: String,
+    /// Dossier de l'export du scénario et chemin absolu de l'export (enregistré par son nom,
+    /// [`EXPORT_FILE`]).
+    _exports: tempfile::TempDir,
+    export: String,
     calls: Vec<Value>,
     sessions: Vec<Event>,
     /// Indexations complètes, par session.
@@ -107,6 +113,9 @@ pub struct Recorder {
     /// [`STALL_MS`] (crochet `test_query`), si bien que la réponse est différée.
     stall: bool,
 }
+
+/// Nom du fichier de l'export du scénario.
+const EXPORT_FILE: &str = "rapport.csv";
 
 /// Durée pendant laquelle le mode de preuve tient la voie « requêtes » de la base.
 const STALL_MS: u32 = 200;
@@ -131,6 +140,13 @@ impl Recorder {
             .and_then(|n| n.to_str())
             .expect("nom de fichier UTF-8")
             .to_owned();
+        let exports = tempfile::tempdir().expect("dossier des exports");
+        let export = exports
+            .path()
+            .join(EXPORT_FILE)
+            .to_str()
+            .expect("chemin UTF-8")
+            .to_owned();
         Recorder {
             engine,
             rx,
@@ -138,6 +154,8 @@ impl Recorder {
             session: SessionId(0),
             path: path.to_str().expect("chemin UTF-8").to_owned(),
             file,
+            _exports: exports,
+            export,
             calls: Vec::new(),
             sessions: Vec::new(),
             index: Vec::new(),
@@ -368,6 +386,19 @@ impl Recorder {
             session,
             filter: ReportFilter::default(),
         });
+        let export = ReportExport {
+            path: self.export.clone(),
+            format: ExportFormat::Csv,
+            filter: ReportFilter::default(),
+            lang: None,
+        };
+        let job = self
+            .call(ExportReportRequest { session, export })
+            .expect("export")
+            .value
+            .job;
+        self.until("export", |r| r.finals.contains_key(&job));
+        assert_eq!(self.finals[&job].state, JobState::Done, "export");
         let unknown = self.reply(FramesWindowRequest {
             session,
             video: 0xFFFF,
@@ -498,7 +529,11 @@ impl Recorder {
         doc.insert("calls".into(), Value::Array(self.calls.clone()));
         doc.insert("events".into(), Value::Array(self.events()));
         let mut doc = canonical(Value::Object(doc));
-        normalize(&mut doc, &self.path, &self.file, &mut Ids::default());
+        let paths = [
+            (self.path.as_str(), self.file.as_str()),
+            (self.export.as_str(), EXPORT_FILE),
+        ];
+        normalize(&mut doc, &paths, &mut Ids::default());
         to_text(&doc)
     }
 }
@@ -610,14 +645,19 @@ fn renumber(id: &mut Value, seen: &mut HashMap<u64, u64>) {
     }
 }
 
-/// Normalise en place, dans l'ordre du document trié : chemin absolu ⇒ nom du fichier,
-/// `session` (et la réponse d'`open`), `job` et les listes `jobs` d'identifiants renumérotés.
-fn normalize(v: &mut Value, path: &str, file: &str, ids: &mut Ids) {
+/// Normalise en place, dans l'ordre du document trié : chemins absolus ⇒ noms (`paths` :
+/// chemin, nom), `session` (et la réponse d'`open`), `job` et les listes `jobs` d'identifiants
+/// renumérotés.
+fn normalize(v: &mut Value, paths: &[(&str, &str)], ids: &mut Ids) {
     match v {
-        Value::String(s) if s == path => file.clone_into(s),
+        Value::String(s) => {
+            if let Some((_, name)) = paths.iter().find(|(p, _)| s == p) {
+                (*name).clone_into(s);
+            }
+        }
         Value::Array(items) => {
             for item in items {
-                normalize(item, path, file, ids);
+                normalize(item, paths, ids);
             }
         }
         Value::Object(map) => {
@@ -632,7 +672,7 @@ fn normalize(v: &mut Value, path: &str, file: &str, ids: &mut Ids) {
                             renumber(id, &mut ids.jobs);
                         }
                     }
-                    _ => normalize(value, path, file, ids),
+                    _ => normalize(value, paths, ids),
                 }
             }
         }

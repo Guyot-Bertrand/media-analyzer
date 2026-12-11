@@ -1,6 +1,6 @@
 //! Messages de `ma-engine` (identifiants Fluent, jamais de phrase) : erreurs de l'API
-//! ([`crate::api::ApiError::message`]), décodage des images, réglages ([`crate::settings`]) et cycle de vie (journal
-//! du moteur, `Engine::lifecycle`).
+//! ([`crate::api::ApiError::message`]), décodage des images, réglages ([`crate::settings`]),
+//! cycle de vie (journal du moteur, `Engine::lifecycle`) et textes de l'export texte du rapport.
 
 use ma_core::MsgDef;
 
@@ -212,6 +212,144 @@ pub(crate) const SEARCH_REBUILD_FAILED: MsgDef = MsgDef {
     params: &[],
 };
 
+// Export texte du rapport (`export/text.rs`) : en-tête, titres des colonnes, gravités et
+// familles rendues.
+/// Export texte, 1re ligne d'en-tête : fichier analysé.
+pub(crate) const EXPORT_REPORT_TITLE: MsgDef = MsgDef {
+    id: "export-report-title",
+    params: &["file"],
+};
+/// Export texte, 2e ligne : date de l'export (ISO 8601, UTC).
+pub(crate) const EXPORT_REPORT_DATE: MsgDef = MsgDef {
+    id: "export-report-date",
+    params: &["date"],
+};
+/// Export texte, 3e ligne : filtre appliqué (critères rendus, séparés par « ; »).
+pub(crate) const EXPORT_REPORT_FILTER: MsgDef = MsgDef {
+    id: "export-report-filter",
+    params: &["filter"],
+};
+/// Export texte, 3e ligne : aucun filtre.
+pub(crate) const EXPORT_REPORT_FILTER_NONE: MsgDef = MsgDef {
+    id: "export-report-filter-none",
+    params: &[],
+};
+/// Export texte, 4e ligne : messages exportés par gravité.
+pub(crate) const EXPORT_REPORT_COUNTS: MsgDef = MsgDef {
+    id: "export-report-counts",
+    params: &["errors", "warnings", "infos"],
+};
+/// Critère du filtre : gravités.
+pub(crate) const EXPORT_FILTER_SEVERITIES: MsgDef = MsgDef {
+    id: "export-filter-severities",
+    params: &["values"],
+};
+/// Critère du filtre : familles.
+pub(crate) const EXPORT_FILTER_FAMILIES: MsgDef = MsgDef {
+    id: "export-filter-families",
+    params: &["values"],
+};
+/// Critère du filtre : sous-familles.
+pub(crate) const EXPORT_FILTER_SUB_FAMILIES: MsgDef = MsgDef {
+    id: "export-filter-sub-families",
+    params: &["values"],
+};
+/// Critère du filtre : PID.
+pub(crate) const EXPORT_FILTER_PIDS: MsgDef = MsgDef {
+    id: "export-filter-pids",
+    params: &["values"],
+};
+/// Valeur du critère PID : messages sans PID.
+pub(crate) const EXPORT_FILTER_NO_PID: MsgDef = MsgDef {
+    id: "export-filter-no-pid",
+    params: &[],
+};
+/// Critère du filtre : identifiants de message.
+pub(crate) const EXPORT_FILTER_IDS: MsgDef = MsgDef {
+    id: "export-filter-ids",
+    params: &["values"],
+};
+/// Critère du filtre : texte cherché.
+pub(crate) const EXPORT_FILTER_TEXT: MsgDef = MsgDef {
+    id: "export-filter-text",
+    params: &["text"],
+};
+/// Titre de colonne : Type.
+pub(crate) const EXPORT_COL_TYPE: MsgDef = MsgDef {
+    id: "export-col-type",
+    params: &[],
+};
+/// Titre de colonne : Famille.
+pub(crate) const EXPORT_COL_FAMILY: MsgDef = MsgDef {
+    id: "export-col-family",
+    params: &[],
+};
+/// Titre de colonne : Sous-famille.
+pub(crate) const EXPORT_COL_SUB_FAMILY: MsgDef = MsgDef {
+    id: "export-col-sub-family",
+    params: &[],
+};
+/// Titre de colonne : Image.
+pub(crate) const EXPORT_COL_FRAME: MsgDef = MsgDef {
+    id: "export-col-frame",
+    params: &[],
+};
+/// Titre de colonne : Position.
+pub(crate) const EXPORT_COL_OFFSET: MsgDef = MsgDef {
+    id: "export-col-offset",
+    params: &[],
+};
+/// Titre de colonne : Description.
+pub(crate) const EXPORT_COL_DESCRIPTION: MsgDef = MsgDef {
+    id: "export-col-description",
+    params: &[],
+};
+/// Type : erreur.
+pub(crate) const EXPORT_SEVERITY_ERROR: MsgDef = MsgDef {
+    id: "export-severity-error",
+    params: &[],
+};
+/// Type : avertissement.
+pub(crate) const EXPORT_SEVERITY_WARNING: MsgDef = MsgDef {
+    id: "export-severity-warning",
+    params: &[],
+};
+/// Type : information.
+pub(crate) const EXPORT_SEVERITY_INFO: MsgDef = MsgDef {
+    id: "export-severity-info",
+    params: &[],
+};
+/// Famille : fichier.
+pub(crate) const EXPORT_FAMILY_FILE: MsgDef = MsgDef {
+    id: "export-family-file",
+    params: &[],
+};
+/// Famille : transport.
+pub(crate) const EXPORT_FAMILY_TRANSPORT: MsgDef = MsgDef {
+    id: "export-family-transport",
+    params: &[],
+};
+/// Famille : vidéo.
+pub(crate) const EXPORT_FAMILY_VIDEO: MsgDef = MsgDef {
+    id: "export-family-video",
+    params: &[],
+};
+/// Famille : décodage.
+pub(crate) const EXPORT_FAMILY_DECODE: MsgDef = MsgDef {
+    id: "export-family-decode",
+    params: &[],
+};
+/// Famille : TR 101 290.
+pub(crate) const EXPORT_FAMILY_TR101290: MsgDef = MsgDef {
+    id: "export-family-tr101290",
+    params: &[],
+};
+/// Famille : syntaxe.
+pub(crate) const EXPORT_FAMILY_SYNTAX: MsgDef = MsgDef {
+    id: "export-family-syntax",
+    params: &[],
+};
+
 /// Tous les messages de la crate (vérifiés contre `locales/{fr,en}/engine.ftl`).
 pub const MESSAGES: &[MsgDef] = &[
     API_NO_SESSION,
@@ -254,6 +392,33 @@ pub const MESSAGES: &[MsgDef] = &[
     LIFECYCLE_CLEANUP_REMOVED,
     LIFECYCLE_REMOVE_FAILED,
     SEARCH_REBUILD_FAILED,
+    EXPORT_REPORT_TITLE,
+    EXPORT_REPORT_DATE,
+    EXPORT_REPORT_FILTER,
+    EXPORT_REPORT_FILTER_NONE,
+    EXPORT_REPORT_COUNTS,
+    EXPORT_FILTER_SEVERITIES,
+    EXPORT_FILTER_FAMILIES,
+    EXPORT_FILTER_SUB_FAMILIES,
+    EXPORT_FILTER_PIDS,
+    EXPORT_FILTER_NO_PID,
+    EXPORT_FILTER_IDS,
+    EXPORT_FILTER_TEXT,
+    EXPORT_COL_TYPE,
+    EXPORT_COL_FAMILY,
+    EXPORT_COL_SUB_FAMILY,
+    EXPORT_COL_FRAME,
+    EXPORT_COL_OFFSET,
+    EXPORT_COL_DESCRIPTION,
+    EXPORT_SEVERITY_ERROR,
+    EXPORT_SEVERITY_WARNING,
+    EXPORT_SEVERITY_INFO,
+    EXPORT_FAMILY_FILE,
+    EXPORT_FAMILY_TRANSPORT,
+    EXPORT_FAMILY_VIDEO,
+    EXPORT_FAMILY_DECODE,
+    EXPORT_FAMILY_TR101290,
+    EXPORT_FAMILY_SYNTAX,
 ];
 
 #[cfg(test)]

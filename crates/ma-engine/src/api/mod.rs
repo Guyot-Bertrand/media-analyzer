@@ -21,6 +21,7 @@
 
 mod error;
 mod event;
+mod export;
 mod frames;
 mod ids;
 mod image;
@@ -40,6 +41,7 @@ pub use error::{
     UnsupportedReason,
 };
 pub use event::{Event, Lifecycle, LifecycleMessage, VideoFrames};
+pub use export::{EXPORT_PAGE, ExportFormat, ExportReport, ReportExport};
 pub use frames::{
     FrameItem, FramesWindow, GotoFrame, LeadingName, NavAction, NavMode, NavTarget, NavTargets,
     ParamSetName, PictureKind, RapName,
@@ -55,12 +57,12 @@ pub use job::{
 pub use message::{MsgRef, ParamValue, Severity};
 pub use methods::{
     AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
-    CloseRequest, DecodeModeRequest, EngineRequest, FrameDataRequest, FramePixelsRequest,
-    FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest, LifecycleRequest,
-    NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest, ReportGroupsRequest,
-    ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest, RequestFrameRequest,
-    RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest, SessionRequest,
-    SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, ExportReportRequest, FrameDataRequest,
+    FramePixelsRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest,
+    LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest,
+    ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest,
+    RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest,
+    SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
     SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest,
     WaitFrameRequest,
 };

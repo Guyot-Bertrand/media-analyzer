@@ -52,16 +52,17 @@ use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
     Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
-    BitrateStats, DecodeModeName, Event, FormatChoice, FrameData, FrameDescriptor, FramePixels,
-    FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame, IndexInfo, JobId, JobKind,
-    JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef, NavMode, NavTargets, NotReadyReason,
-    PcrInfo, Priority, Reply, ReportCounts, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame,
-    ReportPage, RequestField, SeqStats, Session as ApiSession, SessionId, SessionState, Settings,
-    StartedAnalyses, Structure, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
-    UnsupportedReason,
+    BitrateStats, DecodeModeName, Event, ExportReport, FormatChoice, FrameData, FrameDescriptor,
+    FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame, IndexInfo, JobId,
+    JobKind, JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef, NavMode, NavTargets,
+    NotReadyReason, PcrInfo, Priority, Reply, ReportCounts, ReportExport, ReportFilter, ReportFrom,
+    ReportGroups, ReportOfFrame, ReportPage, RequestField, SeqStats, Session as ApiSession,
+    SessionId, SessionState, Settings, StartedAnalyses, Structure, SyntaxFrame, Thumbnails,
+    TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
+use crate::export;
 use crate::fluent::Renderer;
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
@@ -1639,6 +1640,61 @@ impl Engine {
         value.map(|analyses| Answer {
             session,
             value: Analyses { analyses },
+        })
+    }
+
+    /// Exporte le rapport sous `req.filter` (analyses courantes) dans `req.path`, en CSV machine
+    /// ou en texte lisible dans la langue `req.lang` (absente : celle des réglages), en tâche de
+    /// fond (`JobKind::Export`, file de fond, hors des passes de fichier) : rend sans attendre la
+    /// tâche, suivie par `Event::Job` (progression : lignes écrites sur le total relevé au début)
+    /// et annulable par `cancel_job`. Le fichier est écrit à côté puis renommé : annulé ou en
+    /// échec, l'export ne laisse rien à ce chemin ; réussi, il le remplace (voir `export/mod.rs`).
+    /// `job_result` de la tâche finie : `JobResult::Unit`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "path" }`
+    /// (chemin qui n'est pas absolu). La tâche, elle, finit `Failed` avec `Io { NotFound }`
+    /// (dossier absent), `Io { AccessDenied }` (droits), `Io { Other }`, ou une erreur de la base.
+    pub fn export_report(
+        &self,
+        session: SessionId,
+        req: ReportExport,
+    ) -> Result<Answer<ExportReport>, ApiError> {
+        let job = self.open_session(session).and_then(|s| {
+            if !Path::new(&req.path).is_absolute() {
+                return Err(ApiError::InvalidRequest {
+                    field: RequestField::Path,
+                });
+            }
+            let media = s.media().ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+            let locale = req
+                .lang
+                .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+            let job = export::ExportJob {
+                media,
+                file: s.path.to_string_lossy().into_owned(),
+                export: req,
+                locale,
+            };
+            let spec = JobSpec {
+                session,
+                kind: JobKind::Export,
+                priority: Priority::Background,
+                file_pass: false,
+                replaces: None,
+                waits_for_index: false,
+            };
+            Ok(self
+                .core
+                .sched
+                .submit(spec, move |ctx| export::run(ctx, &job)))
+        });
+        self.still_open(session)?;
+        job.map(|job| Answer {
+            session,
+            value: ExportReport { job },
         })
     }
 

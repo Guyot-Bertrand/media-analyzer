@@ -18,7 +18,9 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
 - Le scénario (identique pour chaque fichier) est décrit en tête de
   `crates/ma-engine/examples/record_mock.rs` : réglages (décodage logiciel, analyses lancées
   toujours, langue `fr`), ouverture, fin de l'indexation et des analyses, puis les requêtes de
-  lecture de chaque vue et une requête en erreur. `es_h264` y ajoute le lancement à la demande :
+  lecture de chaque vue, un export CSV du rapport (`export_report` et la fin de sa tâche ; le
+  fichier produit n'est pas enregistré, son chemin est réduit à `rapport.csv`) et une requête
+  en erreur. `es_h264` y ajoute le lancement à la demande :
   `close`, réglages `on_demand`, réouverture (session 2), `analysis_available`, `analyses`,
   `start_analysis`, fin de l'analyse, `analyses`, `jobs`.
 - Déterministe : une réponse différée (`Reply::Deferred`) est résolue par `job_result` et
@@ -28,10 +30,11 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   aucun compteur intermédiaire, aucune durée, aucun pixel (le descripteur d'image seul).
 - Normalisé : clés de chaque objet triées par ordre alphabétique (ordre canonique, indépendant de
   l'ordre des champs Rust et des fonctions de `serde_json` : un enregistrement ne suit donc pas
-  l'ordre des champs de `engine-api.ts`, ce qui ne change rien au JSON) ; sessions et tâches renumérotées 1, 2, 3… dans l'ordre de
-  première apparition dans le document trié ; chemin du fichier réduit à son nom ; JSON indenté
-  de 2 espaces, un tableau ou un objet de scalaires sur une seule ligne (écart assumé à une
-  indentation complète : 2,19 Mo sinon, au-delà du budget de 2 Mo), fin de ligne finale.
+  l'ordre des champs de `engine-api.ts`, ce qui ne change rien au JSON) ; sessions et tâches
+  renumérotées 1, 2, 3… dans l'ordre de première apparition dans le document trié ; chemins du
+  fichier et de l'export réduits à leur nom ; JSON indenté de 2 espaces, un tableau ou un objet
+  de scalaires sur une seule ligne (écart assumé à une indentation complète : 2,19 Mo sinon,
+  au-delà du budget de 2 Mo), fin de ligne finale.
 - Ordre du rapport : **au sein d'une analyse**, `seq` suit l'ordre de génération de ses messages
   (file d'écriture de l'observateur TR 101 290, résolue à chaque point de contrôle de la
   réanalyse), jamais la cadence des lots ni la charge. Entre deux analyses qui tournent en même
