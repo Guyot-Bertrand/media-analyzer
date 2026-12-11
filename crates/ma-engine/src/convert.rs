@@ -163,6 +163,7 @@ pub(crate) fn io_kind(kind: std::io::ErrorKind) -> IoKind {
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => {
             IoKind::AccessDenied
         }
+        std::io::ErrorKind::IsADirectory => IoKind::IsDirectory,
         _ => IoKind::Other,
     }
 }

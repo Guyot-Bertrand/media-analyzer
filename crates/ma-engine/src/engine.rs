@@ -67,7 +67,8 @@ use crate::fluent::Renderer;
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
 use crate::hooks::{
-    DecodeModeHook, RebuildHook, RegistryFactory, StoreOptionsHook, TestHooks, TrackHook,
+    DecodeModeHook, ExportHook, RebuildHook, RegistryFactory, StoreOptionsHook, TestHooks,
+    TrackHook,
 };
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
@@ -224,6 +225,8 @@ pub(crate) struct Core {
     pub(crate) tracking_stopped: Option<TrackHook>,
     /// Crochet de test : avant chaque reconstruction de la recherche (`TestHooks::search_rebuild`).
     pub(crate) search_rebuild: Option<RebuildHook>,
+    /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
+    pub(crate) export_point: Option<ExportHook>,
     reaper: Reaper,
 }
 
@@ -817,6 +820,7 @@ impl Engine {
             decode_mode: test.decode_mode,
             tracking_stopped: test.tracking_stopped,
             search_rebuild: test.search_rebuild,
+            export_point: test.export_point,
             reaper,
         });
         let engine = Engine {
@@ -1660,37 +1664,31 @@ impl Engine {
         session: SessionId,
         req: ReportExport,
     ) -> Result<Answer<ExportReport>, ApiError> {
-        let job = self.open_session(session).and_then(|s| {
-            if !Path::new(&req.path).is_absolute() {
-                return Err(ApiError::InvalidRequest {
-                    field: RequestField::Path,
-                });
-            }
-            let media = s.media().ok_or(ApiError::NotReady {
-                reason: NotReadyReason::Opening,
-            })?;
-            let locale = req
-                .lang
-                .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
-            let job = export::ExportJob {
-                media,
-                file: s.path.to_string_lossy().into_owned(),
-                export: req,
-                locale,
-            };
-            let spec = JobSpec {
-                session,
-                kind: JobKind::Export,
-                priority: Priority::Background,
-                file_pass: false,
-                replaces: None,
-                waits_for_index: false,
-            };
-            Ok(self
-                .core
-                .sched
-                .submit(spec, move |ctx| export::run(ctx, &job)))
-        });
+        let job = Self::export_path(&req.path)
+            .and_then(|()| self.session_and_media(session))
+            .map(|(s, media)| {
+                let locale = req
+                    .lang
+                    .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+                let job = export::ExportJob {
+                    media,
+                    file: s.path.to_string_lossy().into_owned(),
+                    export: req,
+                    locale,
+                };
+                let spec = JobSpec {
+                    session,
+                    kind: JobKind::Export,
+                    priority: Priority::Background,
+                    file_pass: false,
+                    replaces: None,
+                    waits_for_index: false,
+                };
+                let hook = self.core.export_point.clone();
+                self.core
+                    .sched
+                    .submit(spec, move |ctx| export::run(ctx, &job, hook.as_ref()))
+            });
         self.still_open(session)?;
         job.map(|job| Answer {
             session,
@@ -1701,11 +1699,30 @@ impl Engine {
     /// Média de la session ouverte `session` (`NotReady { Opening }` avant qu'il le soit) ;
     /// verrous du moteur et de la session rendus.
     fn session_media(&self, session: SessionId) -> Result<Arc<dyn MediaFile>, ApiError> {
-        self.open_session(session)?
-            .media()
-            .ok_or(ApiError::NotReady {
-                reason: NotReadyReason::Opening,
+        self.session_and_media(session).map(|(_, media)| media)
+    }
+
+    /// [`Engine::session_media`] et la session elle-même.
+    fn session_and_media(
+        &self,
+        session: SessionId,
+    ) -> Result<(Arc<Session>, Arc<dyn MediaFile>), ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        Ok((s, media))
+    }
+
+    /// Chemin d'un export : absolu (`InvalidRequest { field: "path" }` sinon).
+    fn export_path(path: &str) -> Result<(), ApiError> {
+        if Path::new(path).is_absolute() {
+            Ok(())
+        } else {
+            Err(ApiError::InvalidRequest {
+                field: RequestField::Path,
             })
+        }
     }
 
     /// Page du rapport sous `filter` (analyses courantes), à partir de `from`, `limit` lignes au

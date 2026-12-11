@@ -308,13 +308,14 @@ impl MediaFile for TsMedia {
         self.file.index().reference_video(program).map(u32::from)
     }
 
-    fn frame_at(&self, program: u16, offset: u64) -> Result<Option<u32>, StoreError> {
+    fn frame_at_on(
+        &self,
+        lane: ReadLane,
+        program: u16,
+        offset: u64,
+    ) -> Result<Option<u32>, StoreError> {
         Ok(
-            match self
-                .file
-                .index()
-                .frame_at(ReadLane::Query, program, offset, false)?
-            {
+            match self.file.index().frame_at(lane, program, offset, false)? {
                 FrameLookup::Frame(k) => Some(k),
                 FrameLookup::BeforeFirst | FrameLookup::NoVideo | FrameLookup::Pending => None,
             },

@@ -6,7 +6,7 @@
 //! `sub_family`, `video` et `decode_idx` (image du message, `ReportRow::frame`), `offset`
 //! (octet), `pid`, `packet`, `program`, `arrival_s` (ticks de 27 MHz en secondes, 9 décimales),
 //! `id` (identifiant Fluent) et `params` (`nom=valeur` séparés par `;`, noms triés ; PID en
-//! décimal). Un champ absent est vide ; un champ qui contient `,`, `"`, `\n` ou `\r` est mis
+//! décimal ; dans une valeur, `%`, `;` et `=` encodés en `%25`, `%3B`, `%3D`). Un champ absent est vide ; un champ qui contient `,`, `"`, `\n` ou `\r` est mis
 //! entre guillemets (guillemet doublé).
 
 use std::fmt::Write as _;
@@ -54,22 +54,48 @@ pub(crate) fn seconds(ticks: i64) -> String {
     )
 }
 
+/// Valeur d'un paramètre, `%`, `;` et `=` encodés (`%25`, `%3B`, `%3D`) : la liste `params`
+/// se découpe sans ambiguïté (sur `;` puis sur le premier `=`), puis chaque valeur se décode.
+pub(crate) fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            ';' => out.push_str("%3B"),
+            '=' => out.push_str("%3D"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn param_text(v: &ParamValue) -> String {
     match v {
         ParamValue::Int(i) => i.to_string(),
         ParamValue::UInt(u) => u.to_string(),
         ParamValue::Pid(p) => p.to_string(),
-        ParamValue::Text(t) => t.clone(),
+        ParamValue::Text(t) => encode(t),
     }
 }
 
-/// `nom=valeur` séparés par `;`, noms triés.
+/// Nom de paramètre d'un catalogue (`[a-z0-9_-]`) : ni `;` ni `=` ni `%` à encoder.
+pub(crate) fn is_param_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// `nom=valeur` séparés par `;`, noms triés, valeurs encodées ([`encode`]).
 pub(crate) fn params(m: &MsgRef) -> String {
     let mut sorted: Vec<&(String, ParamValue)> = m.params.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     sorted
         .iter()
-        .map(|(k, v)| format!("{k}={}", param_text(v)))
+        .map(|(k, v)| {
+            debug_assert!(is_param_name(k), "nom de paramètre hors catalogue : {k}");
+            format!("{k}={}", param_text(v))
+        })
         .collect::<Vec<_>>()
         .join(";")
 }
@@ -193,6 +219,101 @@ mod tests {
         assert_eq!(seconds(-13_500_000), "-0.500000000");
         assert!(seconds(i64::MAX).contains('.'));
         assert!(seconds(i64::MIN).starts_with('-'));
+    }
+
+    /// Découpe `params` comme un lecteur : sur `;`, puis sur le premier `=`, valeur décodée.
+    fn decode_params(text: &str) -> Vec<(String, String)> {
+        text.split(';')
+            .map(|p| {
+                let (k, v) = p.split_once('=').expect("nom=valeur");
+                let v = v
+                    .replace("%3B", ";")
+                    .replace("%3D", "=")
+                    .replace("%25", "%");
+                (k.to_owned(), v)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn param_values_are_percent_encoded() {
+        assert_eq!(encode("a;b=c%"), "a%3Bb%3Dc%25");
+        assert_eq!(encode("%3B"), "%253B");
+        let m = MsgRef {
+            id: "x".to_owned(),
+            params: vec![
+                ("v".to_owned(), ParamValue::Text("a;b=c%".to_owned())),
+                ("w".to_owned(), ParamValue::Text("%3D".to_owned())),
+                ("n".to_owned(), ParamValue::Int(-1)),
+            ],
+        };
+        let text = params(&m);
+        assert_eq!(text, "n=-1;v=a%3Bb%3Dc%25;w=%253D");
+        assert_eq!(
+            decode_params(&text),
+            [
+                ("n".to_owned(), "-1".to_owned()),
+                ("v".to_owned(), "a;b=c%".to_owned()),
+                ("w".to_owned(), "%3D".to_owned()),
+            ]
+        );
+    }
+
+    /// Les noms de variables des catalogues (ceux des paramètres) n'ont rien à encoder.
+    #[test]
+    fn catalog_variable_names_are_plain() {
+        assert!(is_param_name("expected_pid-2"));
+        assert!(!is_param_name("a=b") && !is_param_name("A") && !is_param_name(""));
+        let locales = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+        let mut seen = 0;
+        for lang in ["fr", "en"] {
+            let text = std::fs::read_to_string(locales.join(lang).join("engine.ftl")).unwrap();
+            for (i, _) in text.match_indices('$') {
+                let name: String = text[i + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                assert!(is_param_name(&name), "{lang} : variable « {name} »");
+                seen += 1;
+            }
+        }
+        assert!(seen > 100, "{seen} variables lues");
+        for def in crate::messages::MESSAGES {
+            assert!(def.params.iter().all(|p| is_param_name(p)), "{}", def.id);
+        }
+    }
+
+    /// Les noms écrits sont les noms serde du contrat, pour chaque variante.
+    #[test]
+    fn names_are_the_serde_names() {
+        let serde_name = |v: serde_json::Value| v.as_str().unwrap().to_owned();
+        for s in [Severity::Error, Severity::Warning, Severity::Info] {
+            match s {
+                Severity::Error | Severity::Warning | Severity::Info => {}
+            }
+            assert_eq!(
+                severity_name(s),
+                serde_name(serde_json::to_value(s).unwrap())
+            );
+        }
+        for f in [
+            FamilyName::File,
+            FamilyName::Transport,
+            FamilyName::Video,
+            FamilyName::Decode,
+            FamilyName::Tr101290,
+            FamilyName::Syntax,
+        ] {
+            match f {
+                FamilyName::File
+                | FamilyName::Transport
+                | FamilyName::Video
+                | FamilyName::Decode
+                | FamilyName::Tr101290
+                | FamilyName::Syntax => {}
+            }
+            assert_eq!(family_name(f), serde_name(serde_json::to_value(f).unwrap()));
+        }
     }
 
     #[test]

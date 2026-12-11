@@ -206,6 +206,7 @@ api-io-discarded = Les données de travail du fichier ont été supprimées (fic
 api-io-not-found = Fichier ou dossier introuvable.
 api-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
 api-io-other = Erreur d'entrée/sortie sur le fichier.
+api-io-is-directory = Le chemin désigne un dossier : choisissez un nom de fichier.
 api-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.
 api-unsupported-unrecognized = Format non reconnu ou non pris en charge.
 api-unsupported-no-video = Aucun flux vidéo dans ce fichier.
@@ -250,13 +251,23 @@ export-report-title = Rapport d'analyse : { $file }
 export-report-date = Date de l'export (UTC) : { $date }
 export-report-filter = Filtre : { $filter }
 export-report-filter-none = Filtre : aucun (tous les messages)
-export-report-counts = Messages : { $errors } erreur(s), { $warnings } avertissement(s), { $infos } information(s)
+export-report-counts = Messages : { $errors ->
+        [one] { $errors } erreur
+       *[other] { $errors } erreurs
+    }, { $warnings ->
+        [one] { $warnings } avertissement
+       *[other] { $warnings } avertissements
+    }, { $infos ->
+        [one] { $infos } information
+       *[other] { $infos } informations
+    }
 export-filter-severities = types { $values }
 export-filter-families = familles { $values }
 export-filter-sub-families = sous-familles { $values }
 export-filter-pids = PID { $values }
 export-filter-no-pid = sans PID
 export-filter-ids = identifiants { $values }
+export-filter-separator = { " ; " }
 export-filter-text = texte « { $text } »
 export-col-type = Type
 export-col-family = Famille

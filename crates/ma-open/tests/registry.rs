@@ -286,6 +286,19 @@ fn ts_media_file_locates_positions_in_frames() {
         assert_eq!(f.frame_at(program, at).unwrap(), Some(k), "image {k}");
     }
     assert_eq!(f.frame_at(program.wrapping_add(1), 0).unwrap(), None);
+    // `frame_at_on` : même réponse, lue sur la voie demandée seulement.
+    let at = f.frame_info(track.id, 5).unwrap().expect("image").offset;
+    let (query, analysis) = (
+        f.store().lane_reads(ma_store::ReadLane::Query),
+        f.store().lane_reads(ma_store::ReadLane::Analysis),
+    );
+    assert_eq!(
+        f.frame_at_on(ma_store::ReadLane::Analysis, program, at)
+            .unwrap(),
+        Some(5)
+    );
+    assert_eq!(f.store().lane_reads(ma_store::ReadLane::Query), query);
+    assert!(f.store().lane_reads(ma_store::ReadLane::Analysis) > analysis);
     f.close();
     let es = open(&reg, &corpus_file("es_h264"), &ws).unwrap();
     assert_eq!(es.reference_video(1), None);

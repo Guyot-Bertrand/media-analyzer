@@ -206,6 +206,7 @@ api-io-discarded = The file's working data has been deleted (file closed).
 api-io-not-found = File or folder not found.
 api-io-access-denied = Access denied: insufficient permissions on the file or its folder.
 api-io-other = Input/output error on the file.
+api-io-is-directory = The path is a folder: choose a file name.
 api-unsupported-empty-file = The file is empty: nothing to analyze.
 api-unsupported-unrecognized = Unrecognized or unsupported format.
 api-unsupported-no-video = No video stream in this file.
@@ -250,13 +251,23 @@ export-report-title = Analysis report: { $file }
 export-report-date = Export date (UTC): { $date }
 export-report-filter = Filter: { $filter }
 export-report-filter-none = Filter: none (all messages)
-export-report-counts = Messages: { $errors } error(s), { $warnings } warning(s), { $infos } info message(s)
+export-report-counts = Messages: { $errors ->
+        [one] { $errors } error
+       *[other] { $errors } errors
+    }, { $warnings ->
+        [one] { $warnings } warning
+       *[other] { $warnings } warnings
+    }, { $infos ->
+        [one] { $infos } info message
+       *[other] { $infos } info messages
+    }
 export-filter-severities = types { $values }
 export-filter-families = families { $values }
 export-filter-sub-families = subfamilies { $values }
 export-filter-pids = PIDs { $values }
 export-filter-no-pid = no PID
 export-filter-ids = identifiers { $values }
+export-filter-separator = { "; " }
 export-filter-text = text “{ $text }”
 export-col-type = Type
 export-col-family = Family

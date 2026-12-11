@@ -23,8 +23,8 @@ use std::sync::Arc;
 use ma_core::{AuSource, CauseKind, Family};
 use ma_open::MediaFile;
 use ma_store::{
-    MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, RunKind, RunScope, Store,
-    StoredMessage,
+    MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, ReadLane, RunKind,
+    RunScope, Store, StoredMessage,
 };
 use ma_tr101290::indicator_of;
 use ma_ts::TsStructure;
@@ -246,15 +246,25 @@ pub(crate) fn target(media: &dyn MediaFile, seq: u64) -> Result<Option<FrameRef>
 /// ([`Locator::occurrence`]).
 pub(crate) struct Locator<'a> {
     media: &'a dyn MediaFile,
+    /// Voie de la base des images situées par leur position (`MediaFile::frame_at_on`).
+    lane: ReadLane,
     ts: Option<TsStructure>,
     videos: Vec<u32>,
     sources: HashMap<u32, Option<Arc<dyn AuSource>>>,
 }
 
 impl<'a> Locator<'a> {
+    /// Locateur des réponses aux requêtes de l'écran (voie [`ReadLane::Query`]).
     pub(crate) fn new(media: &'a dyn MediaFile) -> Self {
+        Self::on(media, ReadLane::Query)
+    }
+
+    /// Locateur qui lit la base sur la voie `lane` (export du rapport :
+    /// [`ReadLane::Analysis`]).
+    pub(crate) fn on(media: &'a dyn MediaFile, lane: ReadLane) -> Self {
         Locator {
             media,
+            lane,
             ts: media.ts_structure().map(|(s, _)| s),
             videos: media.videos().into_iter().map(|t| t.id).collect(),
             sources: HashMap::new(),
@@ -293,7 +303,7 @@ impl<'a> Locator<'a> {
                 }
                 (None, Some(offset), Some(p), Some(v)) => self
                     .media
-                    .frame_at(p, offset)
+                    .frame_at_on(self.lane, p, offset)
                     .map_err(|e| convert::store_error(&e))?
                     .map(|d| (v, d)),
                 _ => None,

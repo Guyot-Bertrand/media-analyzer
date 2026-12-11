@@ -432,12 +432,25 @@ pub trait MediaFile: Send + Sync {
     /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
     /// `offset` (`TsIndex::frame_at` sur la voie [`ma_store::ReadLane::Query`], index peut-être
     /// en cours) : son `decode_idx`, `None` si la position n'a pas (encore) d'image ou pour un
-    /// autre format.
+    /// autre format. [`MediaFile::frame_at_on`] sur la voie des requêtes.
     ///
     /// # Errors
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
     fn frame_at(&self, program: u16, offset: u64) -> Result<Option<u32>, StoreError> {
-        let _ = (program, offset);
+        self.frame_at_on(ma_store::ReadLane::Query, program, offset)
+    }
+    /// [`MediaFile::frame_at`] sur la voie `lane` de la base (tâche de fond, export du rapport :
+    /// [`ma_store::ReadLane::Analysis`]).
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn frame_at_on(
+        &self,
+        lane: ma_store::ReadLane,
+        program: u16,
+        offset: u64,
+    ) -> Result<Option<u32>, StoreError> {
+        let _ = (lane, program, offset);
         Ok(None)
     }
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour
