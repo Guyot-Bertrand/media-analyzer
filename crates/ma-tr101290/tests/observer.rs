@@ -621,7 +621,11 @@ fn held_outputs_are_capped_during_indexing() {
         "plafond jamais atteint : {stats:?}"
     );
     assert!(stats.held_peak <= MAX_HELD_OUTPUTS + interval, "{stats:?}");
-    assert!(stats.unresolved > 0, "{stats:?}");
+    assert!(
+        stats.evicted > 0,
+        "filet de la mémoire jamais exercé : {stats:?}"
+    );
+    assert!(stats.unresolved >= stats.evicted, "{stats:?}");
     assert_eq!(stats.occurrences, PACKETS - 1, "{stats:?}");
     let packets: Vec<u64> = tr_messages(&store, run)
         .into_iter()
@@ -692,6 +696,7 @@ fn flood_in_observe_pass_keeps_frames_of_first_occurrences() {
     const FLOOD: u64 = MAX_HELD_OUTPUTS as u64 + 9_000;
     let (stats, store, run) = observe_flood(FLOOD);
     assert_eq!(stats.unresolved, 0, "{stats:?}");
+    assert_eq!(stats.evicted, 0, "{stats:?}");
     // La file d'écriture, vidée à chaque point de contrôle, ne garde que ce qu'un intervalle
     // de points de contrôle a produit (à quelques occurrences de `tr_cc` près) : loin du
     // plafond mémoire `MAX_HELD_OUTPUTS`, que ce test n'atteint pas.

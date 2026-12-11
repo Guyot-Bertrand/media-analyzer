@@ -1031,7 +1031,8 @@ mod tests {
     }
 
     /// La barrière transmet `checkpoint` à l'observateur ouvert, rend son erreur (gardée par le
-    /// couloir, l'observateur isolé) et ne le transmet plus une fois le couloir arrêté.
+    /// couloir, l'observateur isolé par l'`abort` qui suit, et le suivant ne lui est plus transmis)
+    /// et ne le transmet plus une fois le couloir arrêté.
     #[test]
     fn gate_forwards_checkpoint() {
         let index = TsIndex::for_test(PacketFormat::Ts188, 0);
@@ -1046,6 +1047,13 @@ mod tests {
             let mut gated = Gated::boxed(Box::new(inner), Arc::clone(&lane), None);
             assert_eq!(gated.checkpoint(&index, 188).is_err(), fail);
             assert_eq!(lane.failure().is_some(), fail);
+            if fail {
+                // Isolé après son échec (`abort` de la liste des observateurs, comme
+                // `Observers::checkpoint`) : le couloir encore ouvert ne le transmet plus.
+                gated.abort(RunStatus::Failed);
+                assert!(gated.checkpoint(&index, 282).is_ok());
+                assert_eq!(*lock(&seen), [188]);
+            }
             assert!(lane.stop());
             assert!(gated.checkpoint(&index, 376).is_ok());
             assert_eq!(*lock(&seen), [188]);
