@@ -233,6 +233,7 @@ settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la l
 settings-write-failed = Impossible d'écrire le fichier de réglages { $file } ({ $kind ->
     [access_denied] accès refusé
     [not_found] fichier ou dossier introuvable
+    [is_directory] le chemin désigne un dossier
    *[other] erreur d'entrée-sortie
 }) : les changements sont gardés jusqu'à la fermeture de l'application.
 settings-unknown-codes = { $kept ->

@@ -6,24 +6,32 @@
 //! - **Destination** : un dossier est refusé d'emblée (`Io { IsDirectory }`). Un lien
 //!   symbolique est remplacé par le fichier (sa cible n'est pas touchée), un fichier en lecture
 //!   seule aussi (le `rename` ne demande que le droit d'écrire dans le dossier).
-//! - **Temporaires orphelins** (processus tué pendant un export) : à la création, les
-//!   `.<nom>.<pid>.<n>.part` du même nom dont le processus `pid` n'existe plus (`/proc/<pid>`
-//!   absent), ou d'un autre processus et plus vieux que [`ORPHAN_AGE`] (numéro de processus
-//!   réutilisé), sont supprimés. Ceux du processus courant ne le sont jamais (export en cours).
+//! - **Vie du temporaire** : un verrou exclusif `flock` est tenu sur le temporaire de sa
+//!   création jusqu'à la publication ou l'abandon (fermeture du fichier). Il est pris sur la
+//!   description de fichier ouverte : deux exports du même processus s'excluent aussi.
+//! - **Temporaires orphelins** (processus tué pendant un export : le noyau a rendu son verrou) :
+//!   à la création, chaque `.<nom>.<pid>.<n>.part` du même nom est ouvert et verrouillé sans
+//!   attendre ; s'il est libre, il est supprimé verrou tenu, après avoir vérifié que le nom
+//!   désigne toujours le fichier verrouillé (même périphérique, même inœud). Un temporaire
+//!   verrouillé (export en cours, de ce processus ou d'un autre) n'est jamais touché ; le
+//!   numéro de processus du nom ne sert qu'à l'unicité.
+//! - **Course à la création** : le temporaire est créé (`create_new`) puis verrouillé ; si un
+//!   balayage l'a pris entre les deux (verrou occupé, ou nom qui ne désigne plus le fichier), ou
+//!   si le nom existe déjà, le numéro suivant est essayé ([`CREATE_ATTEMPTS`] essais au plus).
 
 use std::fs::{self, File, OpenOptions};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write as _};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
 
 use crate::api::{ApiError, IoKind};
 use crate::convert;
 
 /// Tampon d'écriture.
 const BUFFER: usize = 64 * 1024;
-/// Âge au-delà duquel le temporaire d'un autre processus vivant est tenu pour orphelin.
-pub(crate) const ORPHAN_AGE: Duration = Duration::from_hours(24);
+/// Essais de création d'un temporaire (nom déjà pris, temporaire balayé avant d'être verrouillé).
+pub(crate) const CREATE_ATTEMPTS: u32 = 64;
 
 /// Erreur d'entrée/sortie du contrat.
 pub(crate) fn io(e: &std::io::Error) -> ApiError {
@@ -32,7 +40,8 @@ pub(crate) fn io(e: &std::io::Error) -> ApiError {
     }
 }
 
-/// Fichier en cours d'écriture, publié par [`AtomicFile::commit`].
+/// Fichier en cours d'écriture, publié par [`AtomicFile::commit`]. Le fichier ouvert tient le
+/// verrou du temporaire.
 pub(crate) struct AtomicFile {
     path: PathBuf,
     temp: PathBuf,
@@ -40,9 +49,11 @@ pub(crate) struct AtomicFile {
     out: Option<BufWriter<File>>,
 }
 
+/// Compteur des noms de temporaires du processus.
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// Nom du temporaire de `name` (unique dans le processus).
 fn temp_name(name: &str) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
     format!(
         ".{name}.{}.{}.part",
         std::process::id(),
@@ -50,60 +61,81 @@ fn temp_name(name: &str) -> String {
     )
 }
 
-/// Processus `pid` vivant (`/proc/<pid>` présent).
-fn alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+/// `file` est un temporaire `.<name>.<pid>.<n>.part`.
+fn is_temp(file: &str, name: &str) -> bool {
+    let Some(rest) = file
+        .strip_prefix('.')
+        .and_then(|r| r.strip_prefix(name))
+        .and_then(|r| r.strip_prefix('.'))
+        .and_then(|r| r.strip_suffix(".part"))
+    else {
+        return false;
+    };
+    rest.split_once('.')
+        .is_some_and(|(pid, n)| pid.parse::<u32>().is_ok() && n.parse::<u64>().is_ok())
 }
 
-/// `pid` d'un temporaire `.<name>.<pid>.<n>.part`, `None` pour un autre fichier.
-fn temp_pid(file: &str, name: &str) -> Option<u32> {
-    let rest = file
-        .strip_prefix('.')?
-        .strip_prefix(name)?
-        .strip_prefix('.')?;
-    let rest = rest.strip_suffix(".part")?;
-    let (pid, n) = rest.split_once('.')?;
-    n.parse::<u64>().ok()?;
-    pid.parse().ok()
+/// `path` désigne encore le fichier ouvert `file` (même périphérique, même inœud).
+fn same_file(path: &Path, file: &File) -> bool {
+    match (fs::symlink_metadata(path), file.metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
 }
 
-/// Supprime les temporaires orphelins de `name` dans `dir` (voir la documentation du module) ;
-/// rend leur nombre. Un échec de lecture ou de suppression est ignoré.
-fn sweep(dir: &Path, name: &str, now: SystemTime) -> usize {
+/// Supprime les temporaires orphelins (non verrouillés) de `name` dans `dir` (voir la
+/// documentation du module) ; rend leur nombre. Un échec d'ouverture, de verrou ou de
+/// suppression laisse le fichier.
+fn sweep(dir: &Path, name: &str) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
-    let own = std::process::id();
     let mut removed = 0;
     for entry in entries.flatten() {
-        let file = entry.file_name();
-        let Some(pid) = file.to_str().and_then(|f| temp_pid(f, name)) else {
-            continue;
-        };
-        if pid == own {
+        if !entry.file_name().to_str().is_some_and(|f| is_temp(f, name)) {
             continue;
         }
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .is_some_and(|age| age > ORPHAN_AGE);
-        if (!alive(pid) || old) && fs::remove_file(entry.path()).is_ok() {
+        let path = entry.path();
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        // Libre : orphelin. Supprimé verrou tenu, s'il porte encore ce nom.
+        if file.try_lock().is_ok() && same_file(&path, &file) && fs::remove_file(&path).is_ok() {
             removed += 1;
         }
     }
     removed
 }
 
+/// Crée et verrouille un temporaire de `name` dans `dir` ; essaie le numéro suivant si le nom
+/// existe ou si le temporaire a été balayé avant d'être verrouillé.
+fn create_temp(dir: &Path, name: &str) -> Result<(PathBuf, File), ApiError> {
+    for _ in 0..CREATE_ATTEMPTS {
+        let temp = dir.join(temp_name(name));
+        let file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io(&e)),
+        };
+        // Verrou occupé ou nom qui ne désigne plus le fichier : pris par un balayage entre la
+        // création et le verrou, qui le supprime.
+        if file.try_lock().is_ok() && same_file(&temp, &file) {
+            return Ok((temp, file));
+        }
+    }
+    Err(ApiError::Io {
+        kind: IoKind::Other,
+    })
+}
+
 impl AtomicFile {
-    /// Crée le temporaire dans le dossier de `path` (qui doit exister), après avoir supprimé
-    /// les temporaires orphelins du même nom.
+    /// Crée le temporaire verrouillé dans le dossier de `path` (qui doit exister), après avoir
+    /// supprimé les temporaires orphelins du même nom.
     ///
     /// # Errors
     /// `Io { NotFound }` (dossier absent), `Io { AccessDenied }` (droits, système en lecture
     /// seule), `Io { IsDirectory }` (la destination est un dossier), `Io { Other }` (chemin sans
-    /// nom de fichier, autre erreur).
+    /// nom de fichier, noms de temporaires épuisés, autre erreur).
     pub fn create(path: &Path) -> Result<AtomicFile, ApiError> {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
         else {
@@ -121,13 +153,8 @@ impl AtomicFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(&e)),
         }
-        sweep(dir, name, SystemTime::now());
-        let temp = dir.join(temp_name(name));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| io(&e))?;
+        sweep(dir, name);
+        let (temp, file) = create_temp(dir, name)?;
         Ok(AtomicFile {
             path: path.to_owned(),
             temp,
@@ -141,22 +168,25 @@ impl AtomicFile {
     }
 
     /// Vide le tampon, `fsync`, puis `rename` sur le chemin demandé (remplacé en entier s'il
-    /// existe) ; enfin `fsync` du dossier, dont l'échec ne défait pas l'écriture.
+    /// existe), verrou tenu jusqu'après le `rename` ; enfin `fsync` du dossier, dont l'échec ne
+    /// défait pas l'écriture.
     ///
     /// # Errors
     /// Celles de l'écriture, du `fsync` ou du `rename` (`Io`) ; le temporaire est alors
     /// supprimé.
     pub fn commit(mut self) -> Result<(), ApiError> {
-        let out = self.out.take().expect("fichier pas encore publié");
+        let mut out = self.out.take().expect("fichier pas encore publié");
         let published = out
-            .into_inner()
-            .map_err(|e| io(e.error()))
-            .and_then(|f| f.sync_all().map_err(|e| io(&e)))
-            .and_then(|()| fs::rename(&self.temp, &self.path).map_err(|e| io(&e)));
+            .flush()
+            .and_then(|()| out.get_ref().sync_all())
+            .and_then(|()| fs::rename(&self.temp, &self.path))
+            .map_err(|e| io(&e));
         if published.is_err() {
             let _ = fs::remove_file(&self.temp);
-            return published;
         }
+        // Fermé (verrou rendu) une fois le temporaire renommé ou supprimé.
+        drop(out);
+        published?;
         if let Some(d) = self.path.parent().and_then(|d| File::open(d).ok()) {
             let _ = d.sync_all();
         }
@@ -167,8 +197,10 @@ impl AtomicFile {
 impl Drop for AtomicFile {
     /// Lâché sans être publié : temporaire supprimé.
     fn drop(&mut self) {
-        if self.out.take().is_some() {
+        // Supprimé verrou tenu, puis fermé (le verrou est rendu avec le fichier).
+        if let Some(out) = self.out.take() {
             let _ = fs::remove_file(&self.temp);
+            drop(out);
         }
     }
 }
@@ -264,49 +296,112 @@ mod tests {
         assert_eq!(fs::read_to_string(&ro).unwrap(), "nouveau");
     }
 
-    /// Un numéro de processus libre (processus mort).
-    fn dead_pid() -> u32 {
-        (4_000_000..4_100_000).find(|p| !alive(*p)).unwrap()
+    #[test]
+    fn temp_names_are_recognised() {
+        assert!(is_temp(".rapport.csv.12.3.part", "rapport.csv"));
+        assert!(!is_temp(".rapport.csv.x.0.part", "rapport.csv"));
+        assert!(!is_temp(".autre.csv.12.0.part", "rapport.csv"));
+        assert!(!is_temp("rapport.csv.12.0.part", "rapport.csv"));
+        assert!(!is_temp(".rapport.csv.12.0", "rapport.csv"));
     }
 
+    /// Un temporaire libre (processus tué : verrou rendu) est balayé, quel que soit le
+    /// processus de son nom, y compris le courant ; un autre nom, ou un nom hors motif, non.
     #[test]
-    fn orphan_temporaries_are_swept() {
+    fn unlocked_orphans_are_swept_whatever_their_pid() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rapport.csv");
-        let dead = format!(".rapport.csv.{}.3.part", dead_pid());
-        let own = format!(".rapport.csv.{}.9.part", std::process::id());
-        // Processus vivant (pid 1) : gardé tant qu'il est récent.
-        let live = ".rapport.csv.1.0.part";
-        let other = format!(".autre.csv.{}.0.part", dead_pid());
-        for n in [
-            dead.as_str(),
-            own.as_str(),
-            live,
-            other.as_str(),
-            ".rapport.csv.x.0.part",
-        ] {
+        let own = format!(".rapport.csv.{}.900000.part", std::process::id());
+        let kept = [".autre.csv.7.0.part", ".rapport.csv.x.0.part"];
+        for n in [own.as_str(), ".rapport.csv.7.3.part"].iter().chain(&kept) {
             fs::write(dir.path().join(n), "").unwrap();
         }
-        assert_eq!(temp_pid(&dead, "rapport.csv"), Some(dead_pid()));
-        assert_eq!(temp_pid(".rapport.csv.x.0.part", "rapport.csv"), None);
-        assert_eq!(temp_pid(&other, "rapport.csv"), None);
         let f = AtomicFile::create(&path).unwrap();
         let mut left = parts(dir.path());
         left.sort();
-        let mut want = vec![
-            own.clone(),
-            live.to_owned(),
-            other.clone(),
-            ".rapport.csv.x.0.part".to_owned(),
-        ];
+        let mut want: Vec<String> = kept.iter().map(|n| (*n).to_owned()).collect();
         want.push(f.temp.file_name().unwrap().to_str().unwrap().to_owned());
         want.sort();
         assert_eq!(left, want);
-        drop(f);
-        // Vivant mais plus vieux que `ORPHAN_AGE` : supprimé ; celui du processus courant, jamais.
-        let later = SystemTime::now() + ORPHAN_AGE + Duration::from_secs(60);
-        assert_eq!(sweep(dir.path(), "rapport.csv", later), 1);
-        assert!(!dir.path().join(live).exists());
-        assert!(dir.path().join(&own).exists());
+    }
+
+    /// Le temporaire d'un export en cours (verrou tenu par un autre `AtomicFile`, ici sur un
+    /// autre fil : le verrou est celui de la description ouverte) n'est jamais balayé.
+    #[test]
+    fn live_temporary_is_never_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rapport.csv");
+        let (made, publish) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let p = path.clone();
+        let live = std::thread::spawn(move || {
+            let mut f = AtomicFile::create(&p).unwrap();
+            f.writer().write_all(b"premier").unwrap();
+            made.send(f.temp.clone()).unwrap();
+            wait.recv().unwrap();
+            f.commit()
+        });
+        let temp = publish.recv().unwrap();
+        let second = AtomicFile::create(&path).unwrap();
+        assert!(temp.exists(), "temporaire vivant balayé");
+        assert_eq!(sweep(dir.path(), "rapport.csv"), 0);
+        go.send(()).unwrap();
+        live.join().unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "premier");
+        drop(second);
+        assert_eq!(parts(dir.path()), Vec::<String>::new());
+    }
+
+    /// Nom de temporaire déjà pris (par un export vivant : verrouillé, donc pas balayé) : le
+    /// numéro suivant est essayé.
+    #[test]
+    fn taken_temp_name_is_retried_with_the_next_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rapport.csv");
+        let next = COUNTER.load(Ordering::Relaxed);
+        let held: Vec<File> = (next..next + 3)
+            .map(|n| {
+                let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
+                let f = File::create(dir.path().join(name)).unwrap();
+                f.lock().unwrap();
+                f
+            })
+            .collect();
+        let f = AtomicFile::create(&path).unwrap();
+        let n: u64 = f
+            .temp
+            .extension()
+            .and_then(|_| f.temp.file_stem())
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.rsplit('.').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap();
+        assert!(n >= next + 3, "numéro {n} déjà pris");
+        assert_eq!(parts(dir.path()).len(), 4);
+        drop(held);
+        f.commit().unwrap();
+    }
+
+    /// Plus de numéro libre : `Io { Other }`, rien de créé.
+    #[test]
+    fn exhausted_temp_names_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rapport.csv");
+        let next = COUNTER.load(Ordering::Relaxed);
+        let held: Vec<File> = (next..next + u64::from(CREATE_ATTEMPTS))
+            .map(|n| {
+                let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
+                let f = File::create(dir.path().join(name)).unwrap();
+                f.lock().unwrap();
+                f
+            })
+            .collect();
+        assert_eq!(
+            AtomicFile::create(&path).err(),
+            Some(ApiError::Io {
+                kind: IoKind::Other
+            })
+        );
+        assert_eq!(parts(dir.path()).len(), held.len());
     }
 }

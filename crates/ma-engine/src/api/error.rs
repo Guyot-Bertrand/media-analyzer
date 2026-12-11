@@ -16,7 +16,8 @@ pub enum IoKind {
     NotFound,
     AccessDenied,
     Other,
-    /// Le chemin à écrire est un dossier (export du rapport).
+    /// Le chemin désigne un dossier là où un fichier est attendu (toute entrée/sortie du
+    /// moteur : export du rapport, ouverture d'un média, écriture des réglages).
     IsDirectory,
 }
 

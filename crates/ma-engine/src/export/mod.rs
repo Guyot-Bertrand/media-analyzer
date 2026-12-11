@@ -5,7 +5,8 @@
 //!   de l'écran. La mémoire ne dépend pas du nombre de messages : une page, un tampon d'écriture.
 //!   Chaque page lit la base telle qu'elle est : des messages écrits pendant l'export (analyse en
 //!   cours) peuvent y entrer, ceux d'une analyse remplacée pendant l'export en sortent.
-//! - **Annulation** : consultée avant chaque page ; une tâche annulée finit `Cancelled`.
+//! - **Annulation** : consultée après le compte, avant chaque page et à la fin (avant la
+//!   publication) ; une tâche annulée finit `Cancelled`.
 //! - **Progression** : lignes écrites / total sous le filtre relevé au début (ramenée à 1).
 //! - **Écriture** : [`atomic::AtomicFile`] (temporaire du dossier cible, `fsync`, `rename`) :
 //!   annulé ou en échec, l'export ne laisse rien au chemin demandé (ni fichier partiel, ni

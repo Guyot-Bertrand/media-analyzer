@@ -6,8 +6,9 @@
 //! `sub_family`, `video` et `decode_idx` (image du message, `ReportRow::frame`), `offset`
 //! (octet), `pid`, `packet`, `program`, `arrival_s` (ticks de 27 MHz en secondes, 9 décimales),
 //! `id` (identifiant Fluent) et `params` (`nom=valeur` séparés par `;`, noms triés ; PID en
-//! décimal ; dans une valeur, `%`, `;` et `=` encodés en `%25`, `%3B`, `%3D`). Un champ absent est vide ; un champ qui contient `,`, `"`, `\n` ou `\r` est mis
-//! entre guillemets (guillemet doublé).
+//! décimal ; dans une valeur, `%`, `;` et `=` encodés en `%25`, `%3B`, `%3D`). Un champ absent
+//! est vide ; un champ qui contient `,`, `"`, `\n` ou `\r` est mis entre guillemets (guillemet
+//! doublé).
 
 use std::fmt::Write as _;
 

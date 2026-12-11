@@ -233,6 +233,7 @@ settings-clamped = Setting { $key } is out of range ({ $value }): brought back t
 settings-write-failed = Cannot write the settings file { $file } ({ $kind ->
     [access_denied] access denied
     [not_found] file or folder not found
+    [is_directory] the path is a folder
    *[other] input/output error
 }): changes are kept until the application is closed.
 settings-unknown-codes = { $kept ->

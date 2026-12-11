@@ -79,7 +79,7 @@ test(=five_million_messages_page_fast)
 | test(=report_counts_event_follows_the_analysis)
 | test(=report_replies_name_their_session)
 | test(=report_counts_follow_the_indexing)
-| (binary(=export) & (test(=export_is_cancellable_under_500ms) | test(=export_memory_is_bounded) | test(=failed_or_cancelled_export_leaves_the_path_untouched) | test(=export_progress_reaches_one)))
+| (binary(=export) & (test(=export_is_cancellable_under_500ms) | test(=export_memory_is_bounded) | test(=export_progress_reaches_one)))
 | (binary(=recordings) & test(=recordings_are_fresh))
 """
 test-group = "serial-timing"
