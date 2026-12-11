@@ -1,6 +1,8 @@
 //! Export du rapport (RPT.EXPORT.01) : CSV machine identique en toute langue, texte lisible qui
 //! suit la langue, échappement CSV, aucun fichier partiel laissé (dossier absent, droits,
-//! annulation), annulation sous 500 ms, mémoire bornée à 5 M de messages, progression.
+//! annulation), annulation sous 500 ms, mémoire bornée à 5 M de messages, progression. Export du
+//! contenu d'une vue (structure, arbre syntaxique, données Séquence et Image, résumé TR 101 290,
+//! débits) : CSV identique en toute langue, texte rendu, voie des analyses, annulation, refus.
 
 mod common;
 
@@ -16,9 +18,10 @@ use common::{
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
-    AnalysisKind, ApiError, Event, ExportFormat, IoKind, JobInfo, JobKind, JobResult, JobState,
-    LaunchPolicy, Locale, NotReadyReason, Reply, ReportCounts, ReportExport, ReportFilter,
-    RequestField, SessionId, SessionState, Severity,
+    AnalysisKind, ApiError, Event, ExportFormat, ExportedView, IoKind, JobInfo, JobKind, JobResult,
+    JobState, LaunchPolicy, Locale, NotReadyReason, Reply, ReportCounts, ReportExport,
+    ReportFilter, RequestField, SessionId, SessionState, Severity, StructureNode, TrIndicatorCode,
+    UnsupportedReason, ViewExport,
 };
 use ma_engine::{ExportHook, ExportPoint, TestHooks};
 use ma_testkit::corpus_file;
@@ -776,4 +779,696 @@ fn filtered_export_cancelled_after_the_count_creates_nothing() {
     let rows = parse_csv(&std::fs::read_to_string(&path).unwrap());
     assert_eq!(rows.len(), 1 + 1_000);
     assert!(rows[1..].iter().all(|r| r[2] == "warning"));
+}
+
+// ------------------------------------------------------------------------------ vues
+
+/// En-têtes fixes du CSV de chaque vue.
+const STRUCTURE_HEADER: &str = "depth,id,kind,pid,program,stream_type,codec,state,errors,warnings";
+const SYNTAX_HEADER: &str =
+    "tree,unit,depth,name,idx,bit_offset,bit_len,value,interp,fault_id,fault_clause";
+const FRAME_DATA_HEADER: &str = "scope,key,value";
+const TR_SUMMARY_HEADER: &str = concat!(
+    "indicator,pid,program,state,checks,total,",
+    "first_packet,first_offset,last_packet,last_offset"
+);
+const BITRATES_HEADER: &str = "pid,packets,share,mean_bps,min_bps,max_bps";
+
+/// `tr_cc` indexé, TR 101 290 et débits finis.
+fn tr_cc_full() -> (TestEngine, SessionId) {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "tr_cc");
+    let jobs = t
+        .start_analysis(s, vec![AnalysisKind::Tr101290, AnalysisKind::Bitrate])
+        .expect("lancement")
+        .value
+        .jobs;
+    for job in jobs {
+        assert_eq!(wait_job(&t.rx, job, WAIT * 2).state, JobState::Done);
+    }
+    (t, s)
+}
+
+fn shown(t: &TestEngine) -> u32 {
+    t.session()
+        .file
+        .and_then(|f| f.video)
+        .expect("piste montrée")
+}
+
+/// Valeur d'une réponse, prise par `job_result` si elle est différée.
+fn ready<T>(t: &TestEngine, s: SessionId, reply: Reply<T>, take: fn(JobResult) -> Option<T>) -> T {
+    match reply {
+        Reply::Ready { value, .. } => value,
+        Reply::Deferred { job, .. } => {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match t.job_result(s, job) {
+                    Ok(a) => return take(a.value).expect("résultat d'une autre requête"),
+                    Err(ApiError::NotReady {
+                        reason: NotReadyReason::JobRunning,
+                    }) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("réponse différée : {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+fn view_request(
+    path: &Path,
+    format: ExportFormat,
+    view: ExportedView,
+    lang: Option<Locale>,
+) -> ViewExport {
+    ViewExport {
+        path: path.to_str().expect("chemin UTF-8").to_owned(),
+        format,
+        view,
+        lang,
+    }
+}
+
+/// Lance l'export de la vue et attend sa fin ; rend son dernier état.
+fn export_view(t: &TestEngine, s: SessionId, req: ViewExport) -> JobInfo {
+    let a = t.export_view(s, req).expect("export de la vue");
+    assert_eq!(a.session, s);
+    let end = wait_job(&t.rx, a.value.job, WAIT * 2);
+    assert_eq!(end.kind, JobKind::Export);
+    end
+}
+
+/// Exporte la vue et rend le fichier produit.
+fn view_file(
+    t: &TestEngine,
+    s: SessionId,
+    name: &str,
+    format: ExportFormat,
+    view: ExportedView,
+    lang: Option<Locale>,
+) -> String {
+    let path = t.files.path().join(name);
+    let end = export_view(t, s, view_request(&path, format, view, lang));
+    assert_eq!(end.state, JobState::Done, "{name} : {end:?}");
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// Les cinq vues de `tr_cc` (arbre syntaxique et données sur l'image 0) et leur en-tête CSV.
+fn five_views(video: u32) -> [(ExportedView, &'static str); 5] {
+    [
+        (ExportedView::Structure, STRUCTURE_HEADER),
+        (
+            ExportedView::SyntaxTree {
+                video,
+                decode_idx: 0,
+            },
+            SYNTAX_HEADER,
+        ),
+        (
+            ExportedView::FrameData {
+                video,
+                decode_idx: 0,
+            },
+            FRAME_DATA_HEADER,
+        ),
+        (
+            ExportedView::TrSummary { pids: Vec::new() },
+            TR_SUMMARY_HEADER,
+        ),
+        (ExportedView::Bitrates { window_ms: 1_000 }, BITRATES_HEADER),
+    ]
+}
+
+/// Colonne `name` de la ligne `row` d'un CSV d'en-tête `rows[0]`.
+fn col<'a>(rows: &'a [Vec<String>], row: &'a [String], name: &str) -> &'a str {
+    let i = rows[0]
+        .iter()
+        .position(|h| h == name)
+        .unwrap_or_else(|| panic!("colonne {name} absente"));
+    &row[i]
+}
+
+#[test]
+#[ma_trace::covers("RPT.EXPORT.01")]
+fn view_exports_are_language_independent_in_csv() {
+    let (t, s) = tr_cc_full();
+    let video = shown(&t);
+    for (i, (view, header)) in five_views(video).into_iter().enumerate() {
+        let fr = view_file(
+            &t,
+            s,
+            &format!("vue-{i}-fr.csv"),
+            ExportFormat::Csv,
+            view.clone(),
+            Some(Locale::Fr),
+        );
+        let en = view_file(
+            &t,
+            s,
+            &format!("vue-{i}-en.csv"),
+            ExportFormat::Csv,
+            view.clone(),
+            Some(Locale::En),
+        );
+        assert_eq!(fr, en, "{view:?} : CSV différent selon la langue");
+        assert!(
+            !fr.starts_with('\u{feff}') && !fr.contains('\r'),
+            "{view:?}"
+        );
+        let rows = parse_csv(&fr);
+        assert_eq!(rows[0].join(","), header, "{view:?}");
+        assert!(rows.len() > 1, "{view:?} : aucune ligne");
+        assert!(
+            rows.iter().all(|r| r.len() == rows[0].len()),
+            "{view:?} : nombre de colonnes"
+        );
+    }
+}
+
+/// Nœuds de l'arbre en préordre : identifiant, profondeur, erreurs, avertissements.
+fn walk(n: &StructureNode, depth: usize, out: &mut Vec<(String, usize, u64, u64)>) {
+    out.push((n.id.clone(), depth, n.errors, n.warnings));
+    for c in &n.children {
+        walk(c, depth + 1, out);
+    }
+}
+
+#[test]
+fn structure_export_matches_the_tree() {
+    let (t, s) = tr_cc_full();
+    let tree = ready(&t, s, t.structure(s).expect("structure"), |r| match r {
+        JobResult::Structure { value } => Some(value),
+        _ => None,
+    });
+    let mut nodes = Vec::new();
+    walk(&tree.root, 0, &mut nodes);
+    let csv = view_file(
+        &t,
+        s,
+        "structure.csv",
+        ExportFormat::Csv,
+        ExportedView::Structure,
+        None,
+    );
+    let rows = parse_csv(&csv);
+    assert_eq!(rows.len() - 1, nodes.len());
+    for (r, (id, depth, errors, warnings)) in rows[1..].iter().zip(&nodes) {
+        assert_eq!(col(&rows, r, "id"), id);
+        assert_eq!(col(&rows, r, "depth"), depth.to_string(), "{r:?}");
+        assert_eq!(col(&rows, r, "errors"), errors.to_string(), "{r:?}");
+        assert_eq!(col(&rows, r, "warnings"), warnings.to_string(), "{r:?}");
+        assert!(
+            ["error", "warning", "ok", "pending"].contains(&col(&rows, r, "state")),
+            "{r:?}"
+        );
+    }
+    // Un flux porte son PID, son programme et la nature de son flux.
+    let video = rows[1..]
+        .iter()
+        .find(|r| col(&rows, r, "kind") == "video")
+        .expect("flux vidéo");
+    assert_eq!(
+        col(&rows, video, "id"),
+        format!("pid:{}", col(&rows, video, "pid"))
+    );
+    assert!(!col(&rows, video, "program").is_empty(), "{video:?}");
+    assert_eq!(col(&rows, video, "codec"), "h264", "{video:?}");
+}
+
+#[test]
+fn syntax_export_lists_every_node_with_its_fault() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "syn_sps_reserved");
+    let video = shown(&t);
+    let frame = ready(
+        &t,
+        s,
+        t.syntax_frame(s, video, 0).expect("syntaxe"),
+        |r| match r {
+            JobResult::SyntaxFrame { value } => Some(value),
+            _ => None,
+        },
+    );
+    let nodes: usize = frame
+        .active
+        .iter()
+        .flat_map(|a| a.trees.iter().map(|u| u.tree.nodes.len()))
+        .chain(frame.units.iter().map(|u| u.tree.nodes.len()))
+        .sum();
+    let csv = view_file(
+        &t,
+        s,
+        "syntaxe.csv",
+        ExportFormat::Csv,
+        ExportedView::SyntaxTree {
+            video,
+            decode_idx: 0,
+        },
+        None,
+    );
+    let rows = parse_csv(&csv);
+    assert_eq!(rows.len() - 1, nodes);
+    let leaf = rows[1..]
+        .iter()
+        .find(|r| {
+            col(&rows, r, "name") == "reserved_zero_2bits" && !col(&rows, r, "fault_id").is_empty()
+        })
+        .expect("ligne de reserved_zero_2bits fautive");
+    assert_eq!(col(&rows, leaf, "fault_id"), "syn-h264-sps-reserved-zero");
+    assert_eq!(col(&rows, leaf, "fault_clause"), "H.264 §7.4.2.1.1");
+    assert_eq!(col(&rows, leaf, "tree"), "active");
+    assert_eq!(col(&rows, leaf, "value"), "3");
+    // Profondeur : la racine d'une unité à 0, un enfant un niveau sous son parent.
+    for r in &rows[1..] {
+        let depth: usize = col(&rows, r, "depth").parse().unwrap();
+        assert!(depth < 16, "{r:?}");
+    }
+    assert!(rows[1..].iter().any(|r| col(&rows, r, "depth") == "0"));
+    assert!(rows[1..].iter().any(|r| col(&rows, r, "depth") != "0"));
+    assert!(rows[1..].iter().any(|r| col(&rows, r, "tree") == "picture"));
+}
+
+#[test]
+fn tr_summary_export_matches_the_dashboard() {
+    let (t, s) = tr_cc_full();
+    let dash = ready(
+        &t,
+        s,
+        t.tr_dashboard(s, Vec::new()).expect("tableau de bord"),
+        |r| match r {
+            JobResult::TrDashboard { value } => Some(value),
+            _ => None,
+        },
+    );
+    let cc: Vec<_> = dash
+        .summary
+        .iter()
+        .filter(|r| r.indicator == TrIndicatorCode::Continuity)
+        .collect();
+    assert!(!cc.is_empty(), "tr_cc sans résumé 1.4");
+    let csv = view_file(
+        &t,
+        s,
+        "tr.csv",
+        ExportFormat::Csv,
+        ExportedView::TrSummary { pids: Vec::new() },
+        None,
+    );
+    let rows = parse_csv(&csv);
+    for summary in cc {
+        let pid = summary.pid.map(|p| p.to_string()).unwrap_or_default();
+        let lines: Vec<_> = rows[1..]
+            .iter()
+            .filter(|r| col(&rows, r, "indicator") == "1.4" && col(&rows, r, "pid") == pid)
+            .collect();
+        assert!(!lines.is_empty(), "1.4 sur le PID {pid} absent");
+        for r in lines {
+            assert_eq!(col(&rows, r, "total"), summary.total.to_string(), "{r:?}");
+            assert_eq!(
+                col(&rows, r, "first_offset"),
+                summary.first.offset.to_string()
+            );
+        }
+    }
+    // Une ligne par état d'indicateur au moins.
+    assert!(rows.len() > dash.states.len());
+}
+
+#[test]
+fn bitrate_export_uses_a_decimal_point() {
+    let (t, s) = tr_cc_full();
+    let view = ExportedView::Bitrates { window_ms: 1_000 };
+    let csv = view_file(&t, s, "debits.csv", ExportFormat::Csv, view.clone(), None);
+    let rows = parse_csv(&csv);
+    assert_eq!(col(&rows, &rows[1], "pid"), "", "1re ligne : le multiplex");
+    assert!(rows.len() > 2, "aucun PID");
+    for r in &rows[2..] {
+        let share = col(&rows, r, "share");
+        let (int, frac) = share.split_once('.').unwrap_or_else(|| panic!("{share}"));
+        assert_eq!(int, "0", "{share}");
+        assert!(
+            !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()),
+            "{share}"
+        );
+        let mean = col(&rows, r, "mean_bps");
+        assert!(mean.contains('.') && !mean.contains(','), "{mean}");
+    }
+    let fr = view_file(
+        &t,
+        s,
+        "debits-fr.txt",
+        ExportFormat::Text,
+        view.clone(),
+        Some(Locale::Fr),
+    );
+    let en = view_file(
+        &t,
+        s,
+        "debits-en.txt",
+        ExportFormat::Text,
+        view,
+        Some(Locale::En),
+    );
+    // En-tête : titre, date, ligne vide, titres ; puis le multiplex et les PID.
+    let shares = |text: &str| -> Vec<String> {
+        text.lines()
+            .skip(5)
+            .map(|l| l.split('\t').nth(2).expect("colonne Part").to_owned())
+            .collect()
+    };
+    assert!(
+        shares(&fr)
+            .iter()
+            .all(|v| v.starts_with("0,") && !v.contains('.')),
+        "{fr}"
+    );
+    assert!(
+        shares(&en)
+            .iter()
+            .all(|v| v.starts_with("0.") && !v.contains(',')),
+        "{en}"
+    );
+    assert!(
+        fr.lines().nth(4).unwrap().starts_with("Multiplex\t"),
+        "{fr}"
+    );
+}
+
+#[test]
+fn view_export_of_an_uncommitted_frame_fails_typed() {
+    let t = common::engine_with_hooks(TestHooks {
+        store_options: Some(Arc::new(|o: &mut ma_store::StoreOptions| {
+            o.commit_delay = Duration::from_secs(2);
+        })),
+        ..TestHooks::default()
+    });
+    let s = t.open(&corpus_file("es_h264"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let video = shown(&t);
+    let last = t.test_media(s).unwrap().source(video).unwrap().len() - 1;
+    for view in [
+        ExportedView::SyntaxTree {
+            video,
+            decode_idx: last,
+        },
+        ExportedView::FrameData {
+            video,
+            decode_idx: last,
+        },
+    ] {
+        let path = t.files.path().join("non-valide.csv");
+        let end = export_view(
+            &t,
+            s,
+            view_request(&path, ExportFormat::Csv, view.clone(), None),
+        );
+        assert_eq!(end.state, JobState::Failed, "{view:?} : {end:?}");
+        assert_eq!(
+            end.error,
+            Some(ApiError::NotReady {
+                reason: NotReadyReason::NotCommitted
+            }),
+            "{view:?}"
+        );
+        assert!(!path.exists());
+        assert_eq!(parts(t.files.path()), Vec::<String>::new());
+    }
+}
+
+#[test]
+#[ma_trace::covers("RPT.EXPORT.01")]
+fn text_view_export_is_readable_in_both_languages() {
+    let (t, s) = tr_cc_full();
+    let video = shown(&t);
+    for (i, (view, csv_header)) in five_views(video).into_iter().enumerate() {
+        let fr = view_file(
+            &t,
+            s,
+            &format!("vue-{i}-fr.txt"),
+            ExportFormat::Text,
+            view.clone(),
+            Some(Locale::Fr),
+        );
+        let en = view_file(
+            &t,
+            s,
+            &format!("vue-{i}-en.txt"),
+            ExportFormat::Text,
+            view.clone(),
+            Some(Locale::En),
+        );
+        let csv = view_file(
+            &t,
+            s,
+            &format!("vue-{i}.csv"),
+            ExportFormat::Csv,
+            view.clone(),
+            None,
+        );
+        for text in [&fr, &en] {
+            assert_eq!(text.lines().nth(2), Some(""), "{view:?} : {text}");
+            // Une ligne par ligne du CSV (en-tête compris), après le titre, la date et la ligne
+            // vide.
+            assert_eq!(text.lines().count() - 3, csv.lines().count(), "{view:?}");
+        }
+        let (h_fr, h_en) = (fr.lines().nth(3).unwrap(), en.lines().nth(3).unwrap());
+        assert_ne!(h_fr, h_en, "{view:?} : titres identiques");
+        assert_ne!(
+            h_fr.replace('\t', ","),
+            csv_header,
+            "{view:?} : titres non rendus"
+        );
+        assert!(!h_fr.contains("export-view-") && !h_en.contains("export-view-"));
+        assert!(
+            !fr.contains("export-view-") && !en.contains("export-view-"),
+            "{fr}{en}"
+        );
+    }
+    // Structure : arbre indenté de deux espaces par niveau, valeurs rendues.
+    let fr = view_file(
+        &t,
+        s,
+        "structure-fr.txt",
+        ExportFormat::Text,
+        ExportedView::Structure,
+        Some(Locale::Fr),
+    );
+    let en = view_file(
+        &t,
+        s,
+        "structure-en.txt",
+        ExportFormat::Text,
+        ExportedView::Structure,
+        Some(Locale::En),
+    );
+    assert!(
+        fr.lines()
+            .nth(4)
+            .unwrap()
+            .starts_with("ts\tFlux de transport\t"),
+        "{fr}"
+    );
+    assert!(
+        en.lines()
+            .nth(4)
+            .unwrap()
+            .starts_with("ts\tTransport stream\t"),
+        "{en}"
+    );
+    assert!(fr.lines().any(|l| l.starts_with("  pat\tPAT\t")), "{fr}");
+    assert!(
+        fr.lines()
+            .any(|l| l.starts_with("    pid:") && l.contains("\tVidéo\t")),
+        "{fr}"
+    );
+    assert!(
+        fr.lines()
+            .nth(3)
+            .unwrap()
+            .starts_with("Identifiant\tNature\tPID\t"),
+        "{fr}"
+    );
+    assert!(
+        en.lines()
+            .nth(3)
+            .unwrap()
+            .starts_with("Identifier\tKind\tPID\t"),
+        "{en}"
+    );
+    assert!(fr.starts_with("Structure : "), "{fr}");
+    assert!(en.starts_with("Structure: "), "{en}");
+}
+
+/// L'export d'une vue ne lit jamais la voie des requêtes de l'écran : base sur la voie des
+/// analyses pour les cinq vues.
+#[test]
+fn view_export_never_reads_the_query_lane() {
+    let (t, s) = tr_cc_full();
+    let video = shown(&t);
+    let media = t.test_media(s).expect("média");
+    let store = Arc::clone(media.store());
+    for (i, (view, _)) in five_views(video).into_iter().enumerate() {
+        for format in [ExportFormat::Csv, ExportFormat::Text] {
+            let path = t.files.path().join(format!("voie-{i}-{format:?}"));
+            let query = store.lane_reads(ma_store::ReadLane::Query);
+            let analysis = store.lane_reads(ma_store::ReadLane::Analysis);
+            let end = export_view(
+                &t,
+                s,
+                view_request(&path, format, view.clone(), Some(Locale::Fr)),
+            );
+            assert_eq!(end.state, JobState::Done, "{end:?}");
+            assert_eq!(
+                store.lane_reads(ma_store::ReadLane::Query),
+                query,
+                "{view:?} {format:?} : lecture sur la voie des requêtes"
+            );
+            assert!(
+                store.lane_reads(ma_store::ReadLane::Analysis) > analysis,
+                "{view:?} {format:?}"
+            );
+        }
+    }
+}
+
+/// Annulation déterministe : tenue après la lecture des données (rien n'est créé) ou après le
+/// premier bloc écrit (le chemin occupé reste intact) ; aucun temporaire laissé.
+#[test]
+fn cancelled_view_export_leaves_the_path_untouched() {
+    for at in [ExportPoint::Counted, ExportPoint::PageWritten] {
+        let (hold, hook) = Hold::new(at);
+        let t = common::engine_with_hooks(TestHooks {
+            export_point: Some(hook),
+            ..TestHooks::default()
+        });
+        let s = open_indexed(&t, "syn_sps_reserved");
+        let video = shown(&t);
+        let path = t.files.path().join("occupe.csv");
+        std::fs::write(&path, "ancien").unwrap();
+        hold.arm();
+        let job = t
+            .export_view(
+                s,
+                view_request(
+                    &path,
+                    ExportFormat::Text,
+                    ExportedView::SyntaxTree {
+                        video,
+                        decode_idx: 0,
+                    },
+                    Some(Locale::Fr),
+                ),
+            )
+            .expect("export")
+            .value
+            .job;
+        hold.wait();
+        t.cancel_job(s, job).expect("annulation");
+        hold.release();
+        let end = wait_job(&t.rx, job, WAIT);
+        assert_eq!(end.state, JobState::Cancelled, "{at:?} : {end:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ancien", "{at:?}");
+        assert_eq!(parts(t.files.path()), Vec::<String>::new(), "{at:?}");
+    }
+}
+
+/// Refus sur le fil appelant, sans tâche : chemin relatif, piste inconnue, vue de transport sur
+/// un ES brut, session inconnue ; dossier absent : tâche `Failed(Io NotFound)`.
+#[test]
+fn view_export_requests_are_checked() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "es_h264");
+    let dir = t.files.path();
+    let abs = |n: &str| dir.join(n);
+    let req = |p: &Path, view| view_request(p, ExportFormat::Csv, view, None);
+    assert_eq!(
+        t.export_view(s, req(Path::new("vue.csv"), ExportedView::Structure)),
+        Err(ApiError::InvalidRequest {
+            field: RequestField::Path
+        })
+    );
+    assert_eq!(
+        t.export_view(
+            s,
+            req(
+                &abs("x.csv"),
+                ExportedView::SyntaxTree {
+                    video: 0xFFFF,
+                    decode_idx: 0
+                }
+            )
+        ),
+        Err(ApiError::UnknownVideo { video: 0xFFFF })
+    );
+    for view in [
+        ExportedView::TrSummary { pids: Vec::new() },
+        ExportedView::Bitrates { window_ms: 1_000 },
+    ] {
+        assert_eq!(
+            t.export_view(s, req(&abs("x.csv"), view)),
+            Err(ApiError::Unsupported {
+                reason: UnsupportedReason::NoTransport
+            })
+        );
+    }
+    assert!(matches!(
+        t.export_view(
+            SessionId(s.0 + 1),
+            req(&abs("x.csv"), ExportedView::Structure)
+        ),
+        Err(ApiError::SessionClosed { .. })
+    ));
+    assert!(
+        t.jobs(s)
+            .unwrap()
+            .value
+            .jobs
+            .iter()
+            .all(|j| j.kind != JobKind::Export)
+    );
+    let missing = dir.join("absent").join("vue.csv");
+    let end = export_view(&t, s, req(&missing, ExportedView::Structure));
+    assert_eq!(end.state, JobState::Failed);
+    assert_eq!(
+        end.error,
+        Some(ApiError::Io {
+            kind: IoKind::NotFound
+        })
+    );
+    // ES brut : structure (une racine) et données d'image.
+    let video = shown(&t);
+    let csv = view_file(
+        &t,
+        s,
+        "es.csv",
+        ExportFormat::Csv,
+        ExportedView::Structure,
+        None,
+    );
+    let rows = parse_csv(&csv);
+    assert_eq!(rows.len(), 2, "{csv}");
+    assert_eq!(col(&rows, &rows[1], "kind"), "raw_es");
+    let csv = view_file(
+        &t,
+        s,
+        "es-data.csv",
+        ExportFormat::Csv,
+        ExportedView::FrameData {
+            video,
+            decode_idx: 0,
+        },
+        None,
+    );
+    let rows = parse_csv(&csv);
+    let get = |key: &str| {
+        rows[1..]
+            .iter()
+            .find(|r| r[1] == key)
+            .map_or_else(|| panic!("clé {key} absente"), |r| r[2].clone())
+    };
+    assert_eq!(get("entry.decode_idx"), "0");
+    assert_eq!(get("codec"), "h264");
+    assert!(get("width").parse::<u32>().unwrap() > 0);
 }

@@ -809,3 +809,33 @@ fn pcr_info_is_capped_and_run_info_reads_on_the_given_lane() {
     assert_eq!(s.lane_reads(ReadLane::Analysis), analysis + 2);
     assert_eq!(s.lane_reads(ReadLane::Query), query + 1);
 }
+
+/// Variantes `_on` (export d'une vue, voie des analyses) : mêmes lignes que les lectures de
+/// l'écran, sans toucher à la voie des requêtes.
+#[test]
+fn view_reads_on_the_given_lane_match_the_screen_reads() {
+    let (_w, s) = store();
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    s.put_tr(tr, some_tr()).unwrap();
+    let br = s.begin_run(RunKind::Bitrate, String::new(), 0).unwrap();
+    s.put_bitrate(br, some_br()).unwrap();
+    s.flush().unwrap();
+    let f = ma_store::MessageFilter::default();
+    let (query, analysis) = (
+        s.lane_reads(ReadLane::Query),
+        s.lane_reads(ReadLane::Analysis),
+    );
+    let states = s.tr_states_on(ReadLane::Analysis, tr).unwrap();
+    let summary = s.tr_summary_on(ReadLane::Analysis, tr, &[]).unwrap();
+    let rates = s.bitrate_stats_on(ReadLane::Analysis, br, 10).unwrap();
+    let nodes = s.message_counts_by_node_on(ReadLane::Analysis, &f).unwrap();
+    assert_eq!(s.lane_reads(ReadLane::Query), query);
+    assert_eq!(s.lane_reads(ReadLane::Analysis), analysis + 4);
+    assert_eq!(states.len(), 1);
+    assert_eq!(states, s.tr_states(tr).unwrap());
+    assert_eq!(summary.len(), 1);
+    assert_eq!(summary, s.tr_summary(tr, &[]).unwrap());
+    assert_eq!(rates.total_packets, 1);
+    assert_eq!(rates, s.bitrate_stats(br, 10).unwrap());
+    assert_eq!(nodes, s.message_counts_by_node(&f).unwrap());
+}

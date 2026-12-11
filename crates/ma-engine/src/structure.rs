@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 
 use ma_core::IndicatorState;
 use ma_open::{FormatKind, MediaFile, VideoTrack};
-use ma_store::{MessageFilter, NodeCounts, RunKind, TrStateRow};
+use ma_store::{MessageFilter, NodeCounts, ReadLane, RunKind, TrStateRow};
 use ma_ts::{AudioKind, EsInfo, Program, StreamKind, TsStructure};
 
 use crate::api::{
@@ -283,20 +283,31 @@ impl TsTree<'_> {
     }
 }
 
-/// Lit la structure, les compteurs et les états TR du média, puis assemble l'arbre.
+/// Lit la structure, les compteurs et les états TR du média (voie des requêtes de l'écran), puis
+/// assemble l'arbre.
 ///
 /// # Errors
 /// Celles de la base (`convert::store_error`).
 pub(crate) fn read(media: &dyn MediaFile) -> Result<Structure, ApiError> {
+    read_on(media, ReadLane::Query)
+}
+
+/// [`read`], la base lue sur la voie `lane` (export d'une vue : `ReadLane::Analysis`).
+///
+/// # Errors
+/// Celles de la base (`convert::store_error`).
+pub(crate) fn read_on(media: &dyn MediaFile, lane: ReadLane) -> Result<Structure, ApiError> {
     // Avancement lu avant la structure et la base : un index complet a tout publié.
     let indexed = media.progress().complete;
     let ts = media.ts_structure();
     let store = media.store();
     let counts = store
-        .message_counts_by_node(&MessageFilter::default())
+        .message_counts_by_node_on(lane, &MessageFilter::default())
         .map_err(|e| convert::store_error(&e))?;
     let tr = match store.current_run(RunKind::Tr) {
-        Some(run) => store.tr_states(run).map_err(|e| convert::store_error(&e))?,
+        Some(run) => store
+            .tr_states_on(lane, run)
+            .map_err(|e| convert::store_error(&e))?,
         None => Vec::new(),
     };
     Ok(build(&Inputs {

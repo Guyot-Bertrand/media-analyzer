@@ -41,7 +41,9 @@ pub use error::{
     UnsupportedReason,
 };
 pub use event::{Event, Lifecycle, LifecycleMessage, VideoFrames};
-pub use export::{EXPORT_PAGE, ExportFormat, ExportReport, ReportExport};
+pub use export::{
+    EXPORT_PAGE, ExportFormat, ExportReport, ExportView, ExportedView, ReportExport, ViewExport,
+};
 pub use frames::{
     FrameItem, FramesWindow, GotoFrame, LeadingName, NavAction, NavMode, NavTarget, NavTargets,
     ParamSetName, PictureKind, RapName,
@@ -57,14 +59,14 @@ pub use job::{
 pub use message::{MsgRef, ParamValue, Severity};
 pub use methods::{
     AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
-    CloseRequest, DecodeModeRequest, EngineRequest, ExportReportRequest, FrameDataRequest,
-    FramePixelsRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest,
-    LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest,
-    ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest,
-    RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest,
-    SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
-    SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest,
-    WaitFrameRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, ExportReportRequest, ExportViewRequest,
+    FrameDataRequest, FramePixelsRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest,
+    JobsRequest, LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest,
+    ReportCountsRequest, ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest,
+    ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
+    SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
+    StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
+    TrHistogramRequest, WaitFrameRequest,
 };
 pub use report::{
     CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,

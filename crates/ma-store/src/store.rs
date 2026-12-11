@@ -949,7 +949,15 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn tr_states(&self, run: RunId) -> Result<Vec<TrStateRow>, StoreError> {
-        self.read(ReadLane::Query, |c| tr::states(c, run))
+        self.tr_states_on(ReadLane::Query, run)
+    }
+
+    /// [`Store::tr_states`] sur la voie `lane` (export d'une vue : [`ReadLane::Analysis`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tr_states_on(&self, lane: ReadLane, run: RunId) -> Result<Vec<TrStateRow>, StoreError> {
+        self.read(lane, |c| tr::states(c, run))
     }
 
     /// Résumés validés de l'analyse `run` pour les PID `pids` (vide : tous, « aucun PID »
@@ -958,7 +966,20 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn tr_summary(&self, run: RunId, pids: &[u16]) -> Result<Vec<TrSummaryRow>, StoreError> {
-        self.read(ReadLane::Query, |c| tr::summary(c, run, pids))
+        self.tr_summary_on(ReadLane::Query, run, pids)
+    }
+
+    /// [`Store::tr_summary`] sur la voie `lane` (export d'une vue : [`ReadLane::Analysis`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tr_summary_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        pids: &[u16],
+    ) -> Result<Vec<TrSummaryRow>, StoreError> {
+        self.read(lane, |c| tr::summary(c, run, pids))
     }
 
     /// Histogramme des occurrences de `ind` sur le PID `pid` (`None` : tous les PID), ramené à
@@ -1002,7 +1023,20 @@ impl Store {
         run: RunId,
         window_slices: u32,
     ) -> Result<BitrateStats, StoreError> {
-        self.read(ReadLane::Query, |c| bitrate::stats(c, run, window_slices))
+        self.bitrate_stats_on(ReadLane::Query, run, window_slices)
+    }
+
+    /// [`Store::bitrate_stats`] sur la voie `lane` (export d'une vue : [`ReadLane::Analysis`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn bitrate_stats_on(
+        &self,
+        lane: ReadLane,
+        run: RunId,
+        window_slices: u32,
+    ) -> Result<BitrateStats, StoreError> {
+        self.read(lane, |c| bitrate::stats(c, run, window_slices))
     }
 
     /// Série du graphe de l'analyse `run` pour les PID `pids` (vide : tous), ramenée à `points`
@@ -1148,7 +1182,20 @@ impl Store {
     /// # Errors
     /// `Discarded`, `Sqlite`.
     pub fn message_counts_by_node(&self, f: &MessageFilter) -> Result<Vec<NodeCounts>, StoreError> {
-        self.read(ReadLane::Query, |c| report::counts_by_node(c, f))
+        self.message_counts_by_node_on(ReadLane::Query, f)
+    }
+
+    /// [`Store::message_counts_by_node`] sur la voie `lane` (export d'une vue :
+    /// [`ReadLane::Analysis`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn message_counts_by_node_on(
+        &self,
+        lane: ReadLane,
+        f: &MessageFilter,
+    ) -> Result<Vec<NodeCounts>, StoreError> {
+        self.read(lane, |c| report::counts_by_node(c, f))
     }
 
     /// Compteurs du rapport sous le filtre (voir [`MessageCounts`]).

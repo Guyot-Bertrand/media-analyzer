@@ -646,8 +646,8 @@ fn names_cover_types_fields_variants_methods_and_bounds() {
     assert!(!names.iter().any(|n| n.contains("/*") || n.contains("//")));
 }
 
-/// Valeur d'exemple d'un champ obligatoire de requête, par son nom.
-fn example(field: &str) -> serde_json::Value {
+/// Valeur d'exemple d'un champ obligatoire de la requête `request`, par son nom.
+fn example(request: &str, field: &str) -> serde_json::Value {
     use ma_engine::api::{FrameRequest, NavMode, ReportFrom, Settings};
     fn v<T: Serialize>(x: &T) -> serde_json::Value {
         serde_json::to_value(x).unwrap()
@@ -664,6 +664,13 @@ fn example(field: &str) -> serde_json::Value {
         "from" => v(&ReportFrom::Start),
         "indicator" => v(&TrIndicatorCode::Continuity),
         "settings" => v(&Settings::default()),
+        // Champs obligatoires de `ViewExport` seuls (`lang` facultatif ; `pids` de `tr_summary`
+        // facultatif).
+        "export" if request == "ExportViewRequest" => serde_json::json!({
+            "path": "/tmp/vue.csv",
+            "format": "csv",
+            "view": {"type": "tr_summary"},
+        }),
         // Champs obligatoires de `ReportExport` seuls (`filter`, `lang` facultatifs).
         "export" => serde_json::json!({"path": "/tmp/rapport.csv", "format": "csv"}),
         "request" => v(&FrameRequest {
@@ -733,6 +740,7 @@ fn every_request_parses_from_its_required_fields_only() {
         BitrateStatsRequest,
         BitrateSeriesRequest,
         ExportReportRequest,
+        ExportViewRequest,
         FramePixelsRequest,
         SyntaxBytesRequest,
     );
@@ -747,7 +755,7 @@ fn every_request_parses_from_its_required_fields_only() {
             if field.ends_with('?') {
                 optional += 1;
             } else {
-                json.insert(field.to_owned(), example(field));
+                json.insert(field.to_owned(), example(&name, field));
             }
         }
         let json = serde_json::Value::Object(json);
@@ -800,7 +808,7 @@ fn method_table_is_exact() {
         StartAnalysisRequest, AnalysesRequest, ReportPageRequest, ReportCountsRequest,
         ReportGroupsRequest, ReportOfFrameRequest, ReportTargetRequest, TrDashboardRequest,
         TrHistogramRequest, PcrInfoRequest, BitrateStatsRequest, BitrateSeriesRequest,
-        ExportReportRequest;
+        ExportReportRequest, ExportViewRequest;
         bytes: FramePixelsRequest, SyntaxBytesRequest,
     );
     let table: Vec<(&str, String, Option<String>)> = ts::methods()

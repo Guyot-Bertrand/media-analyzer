@@ -20,7 +20,7 @@ use crate::fluent::Renderer;
 use crate::messages;
 
 /// Valeur absente (image, position).
-const ABSENT: &str = "—";
+pub(crate) const ABSENT: &str = "—";
 
 /// Rendu du texte d'un export.
 pub(crate) struct TextExport {
@@ -82,7 +82,7 @@ fn family_def(f: FamilyName) -> MsgDef {
 }
 
 /// Une ligne : tabulations et sauts de ligne remplacés par des espaces.
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
     s.replace(['\t', '\n', '\r'], " ")
 }
 
