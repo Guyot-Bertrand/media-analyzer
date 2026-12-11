@@ -1563,9 +1563,11 @@ export type ExportReport = { job: JobId, };
  * entiers en décimal ; énumérations par leur nom du contrat ; champ absent : vide. Colonnes :
  * - `structure` : `depth`, `id`, `kind`, `pid`, `program`, `stream_type`, `codec`, `state`,
  *   `errors`, `warnings` ; un nœud par ligne, parent avant enfants (`depth` 0 : racine).
- *   `kind` : nature du nœud (`NodeKind`), pour un flux sa nature (`StreamKindName` : `video`,
- *   `audio`…) ; `program` : programme du nœud ou du flux ; `codec` : `CodecName`, ou
- *   `AudioCodecName` d'un flux audio.
+ *   `kind` : nature du nœud (`NodeKind` : `transport_stream`, `pat`, `program`…), pour un
+ *   flux sa nature (`StreamKindName` : `video`, `audio`…) ; les deux ensembles de noms sont
+ *   disjoints, `kind` dit donc à lui seul de quelle sorte est la ligne. `pid` : PID du flux,
+ *   PID de la PMT d'un programme ; `program` : numéro du programme, hérité par ses flux ;
+ *   `codec` : `CodecName`, ou `AudioCodecName` d'un flux audio.
  * - `syntax_tree` : `tree`, `unit`, `depth`, `name`, `idx`, `bit_offset`, `bit_len`, `value`,
  *   `interp`, `fault_id`, `fault_clause` ; un nœud par ligne, arbre de gauche puis arbre de
  *   droite. `tree` : `active` (jeux en vigueur) ou `picture` (unités de l'image) ; `unit` : rang
@@ -1573,15 +1575,17 @@ export type ExportReport = { job: JobId, };
  *   (drapeau `0` ou `1`), `opaque`, vide pour un groupe ; `interp` : nom normatif, ou identifiant
  *   du message suivi de `;nom=valeur` (valeurs encodées comme `params`) ; `fault_id`,
  *   `fault_clause` : identifiant et clause de la règle violée.
- * - `frame_data` : `scope`, `key`, `value`. `scope` : `picture` (clés `video`, `entry.*`,
- *   `size`, `poc`, `pic.*`) ou `sequence` (clés de `SeqInfoView`, si la séquence est connue) ;
- *   `key` : chemin du champ dans `FrameData`. Rapports `num:den` ; code temporel
- *   `HH:MM:SS:FF` (`;` avant les images en sautant des images) ; listes séparées par `;` ;
- *   `rap` : `none`, `idr`, `cra`, `bla`, `recovery`, `intra_open_gop`, `intra_closed_gop`.
- *   Grilles des tranches et tiles non exportées.
+ * - `frame_data` : `scope`, `key`, `value`. `key` : chemin du champ dans `FrameData`, `.`
+ *   entre deux noms ; `scope` : `picture` (clés `video`, `entry.*`, `size`, `poc`, `pic.*`) ou
+ *   `sequence` (clés `sequence.*`, si la séquence est connue). Rapports `num:den` ; code
+ *   temporel `HH:MM:SS:FF` (`;` avant les images en sautant des images) ; listes séparées par
+ *   `;` ; `entry.rap` : étiquette de `RapName` (`none`, `idr`, `cra`, `bla`, `recovery`,
+ *   `intra`), suivie pour `intra` de la ligne `entry.rap.closed_gop` (`0` ou `1`). Grilles des
+ *   tranches et tiles non exportées.
  * - `tr_summary` : `indicator`, `pid`, `program`, `state`, `checks`, `total`, `first_packet`,
  *   `first_offset`, `last_packet`, `last_offset` ; une ligne par état d'indicateur, avec le
- *   résumé de son couple (indicateur, PID), puis les résumés sans état.
+ *   résumé de son couple (indicateur, PID), puis les résumés sans état (`program` : celui
+ *   d'un état du même PID, vide s'il n'y en a pas).
  * - `bitrates` : `pid`, `packets`, `share`, `mean_bps`, `min_bps`, `max_bps` ; 1re ligne : le
  *   multiplex (`pid` vide, `share` 1, débit du multiplex), puis un PID par ligne. `share` :
  *   6 décimales ; débits : 3 décimales ; point décimal.

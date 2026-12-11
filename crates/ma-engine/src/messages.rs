@@ -854,14 +854,9 @@ pub(crate) const EXPORT_VIEW_RAP_RECOVERY: MsgDef = MsgDef {
     id: "export-view-rap-recovery",
     params: &[],
 };
-/// Export d'une vue : `export-view-rap-intra-open-gop`.
-pub(crate) const EXPORT_VIEW_RAP_INTRA_OPEN_GOP: MsgDef = MsgDef {
-    id: "export-view-rap-intra-open-gop",
-    params: &[],
-};
-/// Export d'une vue : `export-view-rap-intra-closed-gop`.
-pub(crate) const EXPORT_VIEW_RAP_INTRA_CLOSED_GOP: MsgDef = MsgDef {
-    id: "export-view-rap-intra-closed-gop",
+/// Export d'une vue : `export-view-rap-intra`.
+pub(crate) const EXPORT_VIEW_RAP_INTRA: MsgDef = MsgDef {
+    id: "export-view-rap-intra",
     params: &[],
 };
 /// Export d'une vue : `export-view-leading-none`.
@@ -1089,8 +1084,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_VIEW_MULTIPLEX,
     EXPORT_VIEW_RAP_NONE,
     EXPORT_VIEW_RAP_RECOVERY,
-    EXPORT_VIEW_RAP_INTRA_OPEN_GOP,
-    EXPORT_VIEW_RAP_INTRA_CLOSED_GOP,
+    EXPORT_VIEW_RAP_INTRA,
     EXPORT_VIEW_LEADING_NONE,
     EXPORT_VIEW_LEADING_SKIPPABLE,
     EXPORT_VIEW_LEADING_DECODABLE,

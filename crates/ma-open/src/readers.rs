@@ -164,7 +164,7 @@ impl FormatReader for TsReader {
         let syntax = Arc::new(SyntaxAnalysis::ts(
             self.syntax,
             Arc::clone(file.index()),
-            reader,
+            Arc::clone(&reader),
             Arc::clone(file.index().store()),
         ));
         Ok(Box::new(TsMedia {
@@ -172,6 +172,7 @@ impl FormatReader for TsReader {
             kind,
             transport,
             syntax,
+            background: reader,
             closed: AtomicBool::new(false),
         }))
     }
@@ -183,6 +184,8 @@ struct TsMedia {
     kind: FormatKind,
     transport: Arc<TransportAnalysis>,
     syntax: Arc<SyntaxAnalysis>,
+    /// Lecteur des passes de fond (accès de fond à la syntaxe).
+    background: Arc<dyn ReadAt>,
     closed: AtomicBool,
 }
 
@@ -331,6 +334,12 @@ impl MediaFile for TsMedia {
         Some(Arc::new(SyntaxAccess::ts(source, Arc::clone(self.store()))))
     }
 
+    fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        let source = self.file.source(u16::try_from(video).ok()?)?;
+        let acc = SyntaxAccess::ts(source, Arc::clone(self.store()));
+        Some(Arc::new(acc.background(Arc::clone(&self.background))))
+    }
+
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
         Some(Arc::clone(&self.syntax))
     }
@@ -406,20 +415,24 @@ impl FormatReader for EsReader {
 struct EsMedia {
     file: EsFile,
     syntax: Arc<SyntaxAnalysis>,
+    /// Lecteur des passes de fond (accès de fond à la syntaxe).
+    background: Arc<dyn ReadAt>,
     closed: AtomicBool,
 }
 
 impl EsMedia {
     fn new(file: EsFile, launch: Launch, wrap: Option<&BackgroundReader>) -> EsMedia {
+        let reader = background(wrap, file.reader());
         let syntax = Arc::new(SyntaxAnalysis::es(
             launch,
             Arc::clone(file.index()),
-            background(wrap, file.reader()),
+            Arc::clone(&reader),
             Arc::clone(file.store()),
         ));
         EsMedia {
             file,
             syntax,
+            background: reader,
             closed: AtomicBool::new(false),
         }
     }
@@ -531,6 +544,11 @@ impl MediaFile for EsMedia {
 
     fn syntax(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
         (video == u32::from(ES_TRACK)).then(|| Arc::new(self.file.syntax()))
+    }
+
+    fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        (video == u32::from(ES_TRACK))
+            .then(|| Arc::new(self.file.syntax().background(Arc::clone(&self.background))))
     }
 
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {
@@ -696,6 +714,7 @@ mod tests {
             kind: FormatKind::Ts { format, start },
             transport: Arc::clone(&transport),
             syntax,
+            background: Arc::clone(&slow) as Arc<dyn ReadAt>,
             closed: AtomicBool::new(false),
         };
         transport

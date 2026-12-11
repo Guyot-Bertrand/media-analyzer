@@ -158,6 +158,24 @@ pub(crate) fn access(
     Ok(made)
 }
 
+/// Accès de fond à la syntaxe de la piste `video` (export d'une vue) : neuf, jamais gardé
+/// (`MediaFile::syntax_background`).
+///
+/// # Errors
+/// `UnknownVideo`, `Unsupported { NoSyntax }`, comme [`access`].
+pub(crate) fn background_access(
+    media: &dyn MediaFile,
+    video: u32,
+) -> Result<Arc<SyntaxAccess>, ApiError> {
+    media.syntax_background(video).ok_or_else(|| {
+        if media.source(video).is_none() {
+            ApiError::UnknownVideo { video }
+        } else {
+            convert::unsupported(UnsupportedReason::NoSyntax)
+        }
+    })
+}
+
 fn kept(s: &Session, video: u32) -> Option<Arc<SyntaxAccess>> {
     s.lock()
         .syntax
@@ -297,7 +315,10 @@ fn au_unit(u: &AuUnit) -> AuUnitView {
 pub(crate) struct FrameJob {
     pub acc: Arc<SyntaxAccess>,
     pub media: Arc<dyn MediaFile>,
-    pub aus: Arc<AuCache>,
+    /// AU gardées de la session (écran) ; `None` pour l'export d'une vue : rien n'est gardé, les
+    /// AU qui portent les jeux sont relues par l'accès de fond `acc` (jamais par la source de
+    /// la navigation).
+    pub aus: Option<Arc<AuCache>>,
     pub video: u32,
     pub decode_idx: u32,
     /// Voie de la base des jeux de paramètres : `Query` pour l'écran, `Analysis` pour l'export.
@@ -307,17 +328,19 @@ pub(crate) struct FrameJob {
 impl FrameJob {
     /// Syntaxe de l'image ; ses octets et ceux des AU qui portent ses jeux en vigueur sont
     /// gardés dans `aus` (voir la documentation du module).
-    pub fn run(&self, cancel: &CancelToken) -> Result<SyntaxFrame, ApiError> {
+    /// `cancelled` est consulté avant la lecture, après celle des jeux et avant chaque jeu actif
+    /// (tâche de l'écran : son jeton ; export : le jeton et le crochet de test).
+    pub fn run(&self, cancelled: &dyn Fn() -> bool) -> Result<SyntaxFrame, ApiError> {
         let (video, decode_idx) = (self.video, self.decode_idx);
         let f = self
             .acc
-            .frame_on(self.lane, decode_idx, &|| cancel.is_cancelled())
+            .frame_on(self.lane, decode_idx, cancelled)
             .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
         let au: Arc<[u8]> = Arc::from(f.au);
         let mut carriers: Vec<(u32, Arc<[u8]>)> = vec![(decode_idx, Arc::clone(&au))];
         let mut views = Vec::with_capacity(f.syntax.active.len());
         for a in &f.syntax.active {
-            if cancel.is_cancelled() {
+            if cancelled() {
                 return Err(ApiError::Cancelled);
             }
             let carrier = if let Some((_, b)) = carriers.iter().find(|(d, _)| *d == a.decode_idx) {
@@ -331,8 +354,10 @@ impl FrameJob {
             views.push(active(a, &offsets));
         }
         // L'image en dernier : la plus récente du cache.
-        for (d, b) in carriers.into_iter().rev() {
-            self.aus.put(video, d, b);
+        if let Some(aus) = &self.aus {
+            for (d, b) in carriers.into_iter().rev() {
+                aus.put(video, d, b);
+            }
         }
         Ok(SyntaxFrame {
             video,
@@ -347,9 +372,17 @@ impl FrameJob {
         })
     }
 
-    /// Octets de l'AU `decode_idx` (gardée, sinon lue).
+    /// Octets de l'AU `decode_idx` : gardée, sinon lue par la source de la piste (écran) ; par
+    /// l'accès de fond pour l'export (`aus` absent).
     fn carrier(&self, decode_idx: u32) -> Result<Arc<[u8]>, ApiError> {
-        if let Some(b) = self.aus.get(self.video, decode_idx) {
+        let Some(aus) = &self.aus else {
+            let mut buf = Vec::new();
+            self.acc
+                .au(decode_idx, &mut buf)
+                .map_err(|e| convert::au_read_error(&e))?;
+            return Ok(Arc::from(buf));
+        };
+        if let Some(b) = aus.get(self.video, decode_idx) {
             return Ok(b);
         }
         let src = self
@@ -387,10 +420,10 @@ pub(crate) fn data(
     video: u32,
     decode_idx: u32,
     lane: ReadLane,
-    cancel: &CancelToken,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<FrameData, ApiError> {
     let d = acc
-        .data_on(lane, decode_idx, &|| cancel.is_cancelled())
+        .data_on(lane, decode_idx, cancelled)
         .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
     Ok(FrameData {
         video,

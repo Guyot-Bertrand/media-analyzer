@@ -29,6 +29,13 @@
 //! [`SyntaxError::NotCommitted`] (jamais un arbre fait de jeux incomplets), et aucun parcours de
 //! POC n'est construit ni gardé sur elle.
 //!
+//! **Accès de fond** ([`crate::MediaFile::syntax_background`], export d'une vue) : les octets
+//! des AU sont relus par le lecteur des passes de fond (lecteur direct du fichier enveloppé par
+//! `background_reader`, barrière de navigation de `ma-engine`), jamais par le cache de blocs de
+//! la navigation ; la position des entrées est lue sur la voie des analyses de la base
+//! ([`ReadLane::Analysis`]). Chaque accès de fond a son propre parcours de POC : il ne prend
+//! jamais le verrou du parcours de l'écran et ne remplace jamais le parcours gardé par l'écran.
+//!
 //! **Entrée aux lignes coupées** (plus de `ma_store::MAX_OWN_SETS` jeux portés, flux hostile) :
 //! les jeux en vigueur à sa fin ne peuvent pas être dits. Elle est rendue non interprétable,
 //! sans jeux actifs, sans séquence, grilles ni POC, et sa taille est inconnue.
@@ -38,12 +45,13 @@ use ma_core::{
     SeqInfo, SliceGrid, TileGrid,
 };
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
+use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
-use ma_ts::TsAuSource;
+use ma_ts::{EsMap, MAX_AU_BYTES, TsAuSource, io_read_error, store_read_error};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::es_file::EsAuSource;
+use crate::es_file::{AU_TOO_LARGE, EsAuSource, read_full};
 
 /// Échec d'une requête de [`SyntaxAccess`].
 #[derive(Debug, thiserror::Error)]
@@ -228,11 +236,27 @@ impl Source {
     }
 }
 
+/// Lecture des octets des AU et de la position des entrées.
+enum Bytes {
+    /// Par la source de la piste (cache de blocs de la navigation, voie `Nav` de la base).
+    Nav,
+    /// Par le lecteur des passes de fond (voie `Analysis` de la base), voir le module.
+    Background(Arc<dyn ReadAt>),
+}
+
+fn out_of_index() -> AuReadError {
+    AuReadError::Other {
+        kind: std::io::ErrorKind::InvalidInput,
+        detail: "au-out-of-index".into(),
+    }
+}
+
 /// Accès à la syntaxe d'une piste vidéo : codec, piste de la base, source d'AU, base.
 pub struct SyntaxAccess {
     codec: Codec,
     track: u16,
     source: Source,
+    bytes: Bytes,
     store: Arc<Store>,
     /// AU lues par cet accès.
     reads: AtomicU64,
@@ -250,6 +274,7 @@ impl SyntaxAccess {
             codec,
             track,
             source,
+            bytes: Bytes::Nav,
             store,
             reads: AtomicU64::new(0),
             walk: Mutex::new(None),
@@ -270,9 +295,34 @@ impl SyntaxAccess {
         SyntaxAccess::new(codec, track, Source::Es(source), store)
     }
 
+    /// Le même accès, ses AU relues par `reader` (lecteur des passes de fond) : voir le module.
+    pub(crate) fn background(mut self, reader: Arc<dyn ReadAt>) -> SyntaxAccess {
+        self.bytes = Bytes::Background(reader);
+        self
+    }
+
     #[must_use]
     pub fn codec(&self) -> Codec {
         self.codec
+    }
+
+    /// Voie de la base où se lit la position des entrées.
+    fn info_lane(&self) -> ReadLane {
+        match self.bytes {
+            Bytes::Nav => ReadLane::Nav,
+            Bytes::Background(_) => ReadLane::Analysis,
+        }
+    }
+
+    /// Lectures du cache de blocs de la navigation du fichier (partagé par toutes ses sources) ;
+    /// sert aux tests (un accès de fond n'y lit jamais).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn nav_io_stats(&self) -> IoStats {
+        match &self.source {
+            Source::Ts(s) => s.io_stats(),
+            Source::Es(s) => s.io_stats(),
+        }
     }
 
     /// Entrée `decode_idx`, publiée et dont les lignes sont validées.
@@ -296,9 +346,13 @@ impl SyntaxAccess {
     /// d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant la 1re
     /// unité, puis relue à sa place.
     fn entry_start(&self, decode_idx: u32) -> Result<Option<u64>, StoreError> {
+        let lane = self.info_lane();
         Ok(match &self.source {
-            Source::Ts(s) => s.au_info(decode_idx)?.map(|a| a.start.packet_offset),
-            Source::Es(s) => s.au_info(decode_idx)?.map(|a| a.start),
+            Source::Ts(s) => s
+                .index()
+                .au_on(lane, s.pid(), decode_idx)?
+                .map(|a| a.start.packet_offset),
+            Source::Es(s) => s.index().au_on(lane, decode_idx)?.map(|a| a.start),
         })
     }
 
@@ -351,7 +405,10 @@ impl SyntaxAccess {
             return Err(SyntaxError::Cancelled);
         }
         let damaged = match &self.source {
-            Source::Ts(s) => s.au_info(decode_idx)?.is_some_and(|a| a.damaged),
+            Source::Ts(s) => s
+                .index()
+                .au_on(self.info_lane(), s.pid(), decode_idx)?
+                .is_some_and(|a| a.damaged),
             Source::Es(_) => false,
         };
         let mut au = Vec::new();
@@ -380,9 +437,62 @@ impl SyntaxAccess {
         self.reads.load(Ordering::Relaxed)
     }
 
+    /// Octets de l'entrée `decode_idx`, lus comme ceux des arbres de cet accès (source de la
+    /// piste, ou lecteur des passes de fond pour un accès de fond) : AU qui porte un jeu actif.
+    ///
+    /// # Errors
+    /// Celles de la lecture de l'AU.
+    pub fn au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read_au(decode_idx, buf)
+    }
+
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        self.source.au().read_au(decode_idx, buf)
+        match &self.bytes {
+            Bytes::Nav => self.source.au().read_au(decode_idx, buf),
+            Bytes::Background(reader) => self.read_background(&**reader, decode_idx, buf),
+        }
+    }
+
+    /// Lecture d'un accès de fond : position de l'entrée sur la voie des analyses, octets par
+    /// `reader` (TS : `ma_ts::read_entry`, comme le contrôle de syntaxe ; ES brut : l'entrée
+    /// entière, bornée à `MAX_AU_BYTES` comme la source).
+    fn read_background(
+        &self,
+        reader: &dyn ReadAt,
+        decode_idx: u32,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), AuReadError> {
+        let lane = ReadLane::Analysis;
+        match &self.source {
+            Source::Ts(s) => {
+                let au = s
+                    .index()
+                    .au_on(lane, s.pid(), decode_idx)
+                    .map_err(|e| store_read_error(&e))?
+                    .ok_or_else(out_of_index)?;
+                let format = s.index().format();
+                ma_ts::read_entry(reader, format, s.pid(), &au, buf, &mut EsMap::default())
+                    .map_err(io_read_error)
+            }
+            Source::Es(s) => {
+                let au = s
+                    .index()
+                    .au_on(lane, decode_idx)
+                    .map_err(|e| store_read_error(&e))?
+                    .ok_or_else(out_of_index)?;
+                let size = usize::try_from(au.end.saturating_sub(au.start)).unwrap_or(usize::MAX);
+                if size > MAX_AU_BYTES {
+                    return Err(io_read_error(IoError::InvalidData(AU_TOO_LARGE)));
+                }
+                buf.clear();
+                buf.resize(size, 0);
+                read_full(reader, au.start, buf).map_err(|e| {
+                    buf.clear();
+                    io_read_error(e)
+                })
+            }
+        }
     }
 
     /// Données de l'image `decode_idx` : [`ma_es::au_data`] sous les jeux de l'entrée, POC

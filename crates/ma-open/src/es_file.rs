@@ -1206,6 +1206,12 @@ impl EsAuSource {
         self.index.au(decode_idx)
     }
 
+    /// Lectures du cache de blocs de la navigation (partagé avec le fichier).
+    #[must_use]
+    pub fn io_stats(&self) -> ma_io::IoStats {
+        self.io.stats()
+    }
+
     fn revalidate(&self) -> Result<(), IoError> {
         match self.io.source().check_unchanged() {
             Err(IoError::Modified) => {
