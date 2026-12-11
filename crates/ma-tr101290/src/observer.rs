@@ -114,6 +114,9 @@ pub struct TrObserverStats {
     pub held: usize,
     /// Plus longue file d'écriture constatée après une écriture.
     pub held_peak: usize,
+    /// Occurrences résolues par le filet de la mémoire (file d'écriture au-delà de
+    /// [`MAX_HELD_OUTPUTS`]) : seul ce filet les compte.
+    pub evicted: u64,
 }
 
 /// Occurrence en attente de son image.
@@ -374,6 +377,7 @@ impl TrObserver {
                 self.fresh.remove(&program);
             }
             self.lookups += 1;
+            self.stats.evicted += 1;
             let frame = match index.frame_at(ReadLane::Analysis, program, p.offset, complete)? {
                 FrameLookup::Frame(k) => Some(k),
                 FrameLookup::BeforeFirst | FrameLookup::NoVideo => None,
@@ -391,7 +395,7 @@ impl TrObserver {
     /// Met l'occurrence en attente d'image, à son rang de la file d'écriture. File d'attente
     /// bornée à [`MAX_PENDING_OCCURRENCES`] : pleine, l'occurrence **entrante** est prête sans
     /// image (à son rang, `unresolved`) ; les premières d'un déluge gardent la leur (la première
-    /// du résumé, celle que l'on ouvre). En réanalyse, la file est vidée à chaque point de
+    /// du résumé, celle que l'on ouvre), sauf filet de la mémoire sous `WithIndex`. En réanalyse, la file est vidée à chaque point de
     /// contrôle et n'approche jamais de ce plafond ; pendant l'indexation, il dépend de la
     /// publication de l'index (horloge).
     fn enqueue(&mut self, mut p: Pending) {
