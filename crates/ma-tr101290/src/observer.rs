@@ -395,9 +395,9 @@ impl TrObserver {
     /// Met l'occurrence en attente d'image, à son rang de la file d'écriture. File d'attente
     /// bornée à [`MAX_PENDING_OCCURRENCES`] : pleine, l'occurrence **entrante** est prête sans
     /// image (à son rang, `unresolved`) ; les premières d'un déluge gardent la leur (la première
-    /// du résumé, celle que l'on ouvre), sauf filet de la mémoire sous `WithIndex`. En réanalyse, la file est vidée à chaque point de
-    /// contrôle et n'approche jamais de ce plafond ; pendant l'indexation, il dépend de la
-    /// publication de l'index (horloge).
+    /// du résumé, celle que l'on ouvre), sauf filet de la mémoire sous `WithIndex`. En
+    /// réanalyse, la file est vidée à chaque point de contrôle et n'approche jamais de ce
+    /// plafond ; pendant l'indexation, il dépend de la publication de l'index (horloge).
     fn enqueue(&mut self, mut p: Pending) {
         if self.queued >= MAX_PENDING_OCCURRENCES {
             self.stats.unresolved += 1;
