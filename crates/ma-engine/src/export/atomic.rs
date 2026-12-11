@@ -10,8 +10,9 @@
 //!   création jusqu'à la publication ou l'abandon (fermeture du fichier). Il est pris sur la
 //!   description de fichier ouverte : deux exports du même processus s'excluent aussi.
 //! - **Temporaires orphelins** (processus tué pendant un export : le noyau a rendu son verrou) :
-//!   à la création, chaque `.<nom>.<pid>.<n>.part` du même nom est ouvert et verrouillé sans
-//!   attendre ; s'il est libre, il est supprimé verrou tenu, après avoir vérifié que le nom
+//!   à la création, chaque `.<nom>.<pid>.<n>.part` du même nom qui est un fichier ordinaire
+//!   (ni tube nommé, ni lien symbolique suivi, ni dossier) est ouvert (`O_NOFOLLOW`,
+//!   `O_NONBLOCK`) et verrouillé sans attendre ; s'il est libre, il est supprimé verrou tenu, après avoir vérifié que le nom
 //!   désigne toujours le fichier verrouillé (même périphérique, même inœud). Un temporaire
 //!   verrouillé (export en cours, de ce processus ou d'un autre) n'est jamais touché ; le
 //!   numéro de processus du nom ne sert qu'à l'unicité.
@@ -21,7 +22,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write as _};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -83,6 +84,15 @@ fn same_file(path: &Path, file: &File) -> bool {
     }
 }
 
+/// Ouvre un temporaire candidat au balayage sans suivre de lien symbolique ni attendre (un
+/// tube nommé remplacé entre `lstat` et l'ouverture ne bloque pas), fermé à l'`exec`.
+fn open_candidate(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+}
+
 /// Supprime les temporaires orphelins (non verrouillés) de `name` dans `dir` (voir la
 /// documentation du module) ; rend leur nombre. Un échec d'ouverture, de verrou ou de
 /// suppression laisse le fichier.
@@ -95,12 +105,21 @@ fn sweep(dir: &Path, name: &str) -> usize {
         if !entry.file_name().to_str().is_some_and(|f| is_temp(f, name)) {
             continue;
         }
+        // Fichier ordinaire seulement (`lstat`) : ni tube nommé (ouverture bloquante), ni lien
+        // symbolique (verrou sur la cible), ni dossier.
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
         let path = entry.path();
-        let Ok(file) = File::open(&path) else {
+        let Ok(file) = open_candidate(&path) else {
             continue;
         };
         // Libre : orphelin. Supprimé verrou tenu, s'il porte encore ce nom.
-        if file.try_lock().is_ok() && same_file(&path, &file) && fs::remove_file(&path).is_ok() {
+        if file.metadata().is_ok_and(|m| m.is_file())
+            && file.try_lock().is_ok()
+            && same_file(&path, &file)
+            && fs::remove_file(&path).is_ok()
+        {
             removed += 1;
         }
     }
@@ -209,6 +228,7 @@ impl Drop for AtomicFile {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::os::unix::fs::FileTypeExt;
 
     fn parts(dir: &Path) -> Vec<String> {
         fs::read_dir(dir)
@@ -403,5 +423,49 @@ mod tests {
             })
         );
         assert_eq!(parts(dir.path()).len(), held.len());
+    }
+
+    /// Tube nommé au nom d'un temporaire : ignoré, le balayage ne bloque pas.
+    #[test]
+    fn fifo_is_skipped_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join(".rapport.csv.7.0.part");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (done, finished) = std::sync::mpsc::channel();
+        let d = dir.path().to_owned();
+        std::thread::spawn(move || done.send(sweep(&d, "rapport.csv")).unwrap());
+        let removed = finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("balayage bloqué sur un tube nommé");
+        assert_eq!(removed, 0);
+        assert!(fs::symlink_metadata(&fifo).unwrap().file_type().is_fifo());
+    }
+
+    /// Lien symbolique au nom d'un temporaire : non suivi, ni lui ni sa cible ne sont touchés.
+    #[test]
+    fn symlink_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cible.txt");
+        fs::write(&target, "cible").unwrap();
+        let link = dir.path().join(".rapport.csv.7.0.part");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let other = dir.path().join(".rapport.csv.7.1.part");
+        std::os::unix::fs::symlink(&link, &other).unwrap();
+        assert_eq!(sweep(dir.path(), "rapport.csv"), 0);
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "cible");
+        assert_eq!(
+            open_candidate(&link).err().and_then(|e| e.raw_os_error()),
+            Some(libc::ELOOP)
+        );
     }
 }

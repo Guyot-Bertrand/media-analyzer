@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 crossbeam-channel = "0.5"
 fluent-bundle = "0.16"
+libc = "0.2"
 ma-bits = { path = "../ma-bits" }
 ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
