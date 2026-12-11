@@ -101,9 +101,23 @@ fn request(
 
 /// Lance l'export et attend sa fin ; rend son dernier état.
 fn export(t: &TestEngine, s: SessionId, req: ReportExport) -> JobInfo {
+    export_within(t, s, req, EXPORT_WAIT)
+}
+
+/// Attente de la fin d'un export ordinaire.
+const EXPORT_WAIT: Duration = Duration::from_secs(4 * WAIT.as_secs());
+
+/// Attente de la fin de l'export de 5 M de messages (`export_memory_is_bounded`) : ~55 s en
+/// build de développement seul, ~110 à 120 s dans la build instrumentée de la couverture
+/// (`cargo xtask ci`) chargée par les autres tests ; large marge pour ne pas dépendre de ce
+/// ralentissement (le test mesure la mémoire, pas la durée).
+const MILLIONS_EXPORT_WAIT: Duration = Duration::from_secs(16 * WAIT.as_secs());
+
+/// Lance l'export `req` et attend sa fin au plus `wait`.
+fn export_within(t: &TestEngine, s: SessionId, req: ReportExport, wait: Duration) -> JobInfo {
     let a = t.export_report(s, req).expect("export");
     assert_eq!(a.session, s);
-    let end = wait_job(&t.rx, a.value.job, WAIT * 4);
+    let end = wait_job(&t.rx, a.value.job, wait);
     assert_eq!(end.kind, JobKind::Export);
     end
 }
@@ -640,10 +654,11 @@ fn export_memory_is_bounded() {
     let before = ma_testkit::vm_hwm();
     let path: PathBuf = t.files.path().join("cinq-millions.csv");
     let started = Instant::now();
-    let end = export(
+    let end = export_within(
         &t,
         s,
         request(&path, ExportFormat::Csv, ReportFilter::default(), None),
+        MILLIONS_EXPORT_WAIT,
     );
     let took = started.elapsed();
     assert_eq!(end.state, JobState::Done, "{end:?}");
