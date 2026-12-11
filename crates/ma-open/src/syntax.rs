@@ -3,7 +3,8 @@
 //! [`SyntaxAccess::seq_size`]).
 //!
 //! [`SyntaxAccess::frame`] relit l'entrée d'index (`AuSource::read_au`), les jeux de paramètres
-//! de l'entrée (`Store::param_sets_for`, voie des requêtes : ceux en vigueur à l'entrée
+//! de l'entrée (`Store::param_sets_for`, voie des requêtes ; voie donnée par
+//! [`SyntaxAccess::frame_on`] et [`SyntaxAccess::data_on`] : ceux en vigueur à l'entrée
 //! précédente et ceux qu'elle porte, D10 de M5) et rend [`ma_es::au_syntax`]. Rien n'est gardé
 //! entre deux appels : un saut avant ou arrière donne les jeux de l'image demandée, jamais « le
 //! dernier lu ».
@@ -301,16 +302,15 @@ impl SyntaxAccess {
         })
     }
 
-    /// Jeux de l'entrée `decode_idx` (voie des requêtes), séparés par position ([`split_own`]) ;
-    /// `cancel` est consulté après la lecture en base.
+    /// Jeux de l'entrée `decode_idx` (lus sur la voie `lane`), séparés par position
+    /// ([`split_own`]) ; `cancel` est consulté après la lecture en base.
     fn sets(
         &self,
+        lane: ReadLane,
         decode_idx: u32,
         cancel: &dyn Fn() -> bool,
     ) -> Result<ParamSetsFor, SyntaxError> {
-        let sets = self
-            .store
-            .param_sets_for(ReadLane::Query, self.track, decode_idx)?;
+        let sets = self.store.param_sets_for(lane, self.track, decode_idx)?;
         if cancel() {
             return Err(SyntaxError::Cancelled);
         }
@@ -331,6 +331,21 @@ impl SyntaxAccess {
         decode_idx: u32,
         cancel: &dyn Fn() -> bool,
     ) -> Result<FrameSyntax, SyntaxError> {
+        self.frame_on(ReadLane::Query, decode_idx, cancel)
+    }
+
+    /// [`SyntaxAccess::frame`], les jeux de paramètres lus sur la voie `lane` de la base (export
+    /// d'une vue : [`ReadLane::Analysis`], jamais derrière une requête de l'écran). L'entrée et
+    /// ses octets se lisent comme pour `frame` (source de la piste).
+    ///
+    /// # Errors
+    /// Celles de [`SyntaxAccess::frame`].
+    pub fn frame_on(
+        &self,
+        lane: ReadLane,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<FrameSyntax, SyntaxError> {
         let entry = self.committed_entry(decode_idx)?;
         if cancel() {
             return Err(SyntaxError::Cancelled);
@@ -341,7 +356,7 @@ impl SyntaxAccess {
         };
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(decode_idx, cancel)?;
+        let sets = self.sets(lane, decode_idx, cancel)?;
         let mut syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
         if sets.truncated {
             // Jeux en vigueur à la fin de l'entrée inconnus : aucun montré, entrée non
@@ -383,10 +398,24 @@ impl SyntaxAccess {
         decode_idx: u32,
         cancel: &dyn Fn() -> bool,
     ) -> Result<FrameData, SyntaxError> {
+        self.data_on(ReadLane::Query, decode_idx, cancel)
+    }
+
+    /// [`SyntaxAccess::data`], les jeux de paramètres (de l'entrée et du parcours de POC) lus sur
+    /// la voie `lane` de la base (export d'une vue : [`ReadLane::Analysis`]).
+    ///
+    /// # Errors
+    /// Celles de [`SyntaxAccess::data`].
+    pub fn data_on(
+        &self,
+        lane: ReadLane,
+        decode_idx: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<FrameData, SyntaxError> {
         let entry = self.committed_entry(decode_idx)?;
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(decode_idx, cancel)?;
+        let sets = self.sets(lane, decode_idx, cancel)?;
         let AuData {
             mut seq,
             pic,
@@ -399,7 +428,7 @@ impl SyntaxAccess {
             grids.clear();
             None
         } else {
-            self.poc(decode_idx, &au, cancel)?
+            self.poc(lane, decode_idx, &au, cancel)?
         };
         Ok(FrameData {
             entry,
@@ -415,6 +444,7 @@ impl SyntaxAccess {
     /// POC de l'entrée `decode_idx` (validée), dont `au` sont les octets.
     fn poc(
         &self,
+        lane: ReadLane,
         decode_idx: u32,
         au: &[u8],
         cancel: &dyn Fn() -> bool,
@@ -484,7 +514,7 @@ impl SyntaxAccess {
             };
             if cur.is_none() {
                 // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5).
-                let sets = self.sets(i, cancel)?;
+                let sets = self.sets(lane, i, cancel)?;
                 if sets.truncated {
                     // Jeux du point de reprise incomplets : pas de parcours (le gardé reste).
                     return Ok(None);
@@ -520,7 +550,7 @@ impl SyntaxAccess {
         let mut au = Vec::new();
         for i in 0..probe {
             self.read_au(i, &mut au)?;
-            let sets = self.sets(i, &|| false)?;
+            let sets = self.sets(ReadLane::Query, i, &|| false)?;
             if sets.truncated {
                 continue;
             }
@@ -605,7 +635,7 @@ impl SyntaxAccess {
     /// (lecture de l'AU), `Store`.
     pub fn seq_size(&self, decode_idx: u32) -> Result<Option<(u32, u32)>, SyntaxError> {
         self.committed_entry(decode_idx)?;
-        let sets = self.sets(decode_idx, &|| false)?;
+        let sets = self.sets(ReadLane::Query, decode_idx, &|| false)?;
         if sets.truncated {
             return Ok(None);
         }

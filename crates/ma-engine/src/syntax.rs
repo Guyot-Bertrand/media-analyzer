@@ -293,13 +293,15 @@ fn au_unit(u: &AuUnit) -> AuUnitView {
     }
 }
 
-/// Tâche de `Engine::syntax_frame`.
+/// Tâche de `Engine::syntax_frame` (et de l'export de l'arbre syntaxique d'une image).
 pub(crate) struct FrameJob {
     pub acc: Arc<SyntaxAccess>,
     pub media: Arc<dyn MediaFile>,
     pub aus: Arc<AuCache>,
     pub video: u32,
     pub decode_idx: u32,
+    /// Voie de la base des jeux de paramètres : `Query` pour l'écran, `Analysis` pour l'export.
+    pub lane: ReadLane,
 }
 
 impl FrameJob {
@@ -309,7 +311,7 @@ impl FrameJob {
         let (video, decode_idx) = (self.video, self.decode_idx);
         let f = self
             .acc
-            .frame(decode_idx, &|| cancel.is_cancelled())
+            .frame_on(self.lane, decode_idx, &|| cancel.is_cancelled())
             .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
         let au: Arc<[u8]> = Arc::from(f.au);
         let mut carriers: Vec<(u32, Arc<[u8]>)> = vec![(decode_idx, Arc::clone(&au))];
@@ -369,7 +371,7 @@ impl FrameJob {
         let sets = self
             .media
             .store()
-            .param_sets_for(ReadLane::Query, track, a.decode_idx)
+            .param_sets_for(self.lane, track, a.decode_idx)
             .map_err(|e| convert::store_error(&e))?;
         Ok(sets.own.iter().find(|r| r.serial == a.serial).map_or_else(
             || vec![None; a.trees.len()],
@@ -378,15 +380,17 @@ impl FrameJob {
     }
 }
 
-/// Données de l'image `decode_idx` de la piste `video` et de sa séquence.
+/// Données de l'image `decode_idx` de la piste `video` et de sa séquence ; jeux de paramètres
+/// lus sur la voie `lane` (`Query` pour l'écran, `Analysis` pour l'export d'une vue).
 pub(crate) fn data(
     acc: &SyntaxAccess,
     video: u32,
     decode_idx: u32,
+    lane: ReadLane,
     cancel: &CancelToken,
 ) -> Result<FrameData, ApiError> {
     let d = acc
-        .data(decode_idx, &|| cancel.is_cancelled())
+        .data_on(lane, decode_idx, &|| cancel.is_cancelled())
         .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
     Ok(FrameData {
         video,

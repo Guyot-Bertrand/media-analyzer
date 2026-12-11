@@ -1555,6 +1555,65 @@ lang?: Locale | null, };
 export type ExportReport = { job: JobId, };
 
 /**
+ * Vue dont le contenu est exporté par `Engine::export_view` : les données de la requête de la
+ * vue (`structure`, `syntax_frame`, `frame_data`, `tr_dashboard`, `bitrate_stats`), mêmes
+ * paramètres, mêmes erreurs.
+ *
+ * `csv` : mêmes règles d'écriture que l'export du rapport (voir `ExportFormat`) ; nombres
+ * entiers en décimal ; énumérations par leur nom du contrat ; champ absent : vide. Colonnes :
+ * - `structure` : `depth`, `id`, `kind`, `pid`, `program`, `stream_type`, `codec`, `state`,
+ *   `errors`, `warnings` ; un nœud par ligne, parent avant enfants (`depth` 0 : racine).
+ *   `kind` : nature du nœud (`NodeKind`), pour un flux sa nature (`StreamKindName` : `video`,
+ *   `audio`…) ; `program` : programme du nœud ou du flux ; `codec` : `CodecName`, ou
+ *   `AudioCodecName` d'un flux audio.
+ * - `syntax_tree` : `tree`, `unit`, `depth`, `name`, `idx`, `bit_offset`, `bit_len`, `value`,
+ *   `interp`, `fault_id`, `fault_clause` ; un nœud par ligne, arbre de gauche puis arbre de
+ *   droite. `tree` : `active` (jeux en vigueur) ou `picture` (unités de l'image) ; `unit` : rang
+ *   de l'unité dans son arbre ; `idx` : indices de l'élément (`[2][0]`) ; `value` : entier
+ *   (drapeau `0` ou `1`), `opaque`, vide pour un groupe ; `interp` : nom normatif, ou identifiant
+ *   du message suivi de `;nom=valeur` (valeurs encodées comme `params`) ; `fault_id`,
+ *   `fault_clause` : identifiant et clause de la règle violée.
+ * - `frame_data` : `scope`, `key`, `value`. `scope` : `picture` (clés `video`, `entry.*`,
+ *   `size`, `poc`, `pic.*`) ou `sequence` (clés de `SeqInfoView`, si la séquence est connue) ;
+ *   `key` : chemin du champ dans `FrameData`. Rapports `num:den` ; code temporel
+ *   `HH:MM:SS:FF` (`;` avant les images en sautant des images) ; listes séparées par `;` ;
+ *   `rap` : `none`, `idr`, `cra`, `bla`, `recovery`, `intra_open_gop`, `intra_closed_gop`.
+ *   Grilles des tranches et tiles non exportées.
+ * - `tr_summary` : `indicator`, `pid`, `program`, `state`, `checks`, `total`, `first_packet`,
+ *   `first_offset`, `last_packet`, `last_offset` ; une ligne par état d'indicateur, avec le
+ *   résumé de son couple (indicateur, PID), puis les résumés sans état.
+ * - `bitrates` : `pid`, `packets`, `share`, `mean_bps`, `min_bps`, `max_bps` ; 1re ligne : le
+ *   multiplex (`pid` vide, `share` 1, débit du multiplex), puis un PID par ligne. `share` :
+ *   6 décimales ; débits : 3 décimales ; point décimal.
+ *
+ * `text` : les mêmes lignes dans la langue `lang` : deux lignes d'en-tête (vue et fichier, date
+ * UTC), une ligne vide, les titres des colonnes, puis une ligne par ligne du CSV, colonnes
+ * séparées par une tabulation ; titres et valeurs d'énumération rendus par Fluent, noms
+ * d'éléments de norme non traduits, arbres indentés de deux espaces par niveau (sans colonne
+ * `depth`), nombres décimaux avec le séparateur de la langue, valeur absente « — ».
+ */
+export type ExportedView = { "type": "structure" } | { "type": "syntax_tree", video: number, decode_idx: number, } | { "type": "frame_data", video: number, decode_idx: number, } | { "type": "tr_summary", pids?: Array<number>, } | { "type": "bitrates", window_ms: number, };
+
+/**
+ * Export du contenu d'une vue demandé à `Engine::export_view`.
+ */
+export type ViewExport = {
+/**
+ * Chemin absolu du fichier à écrire, aux mêmes règles que `ReportExport::path`.
+ */
+path: string, format: ExportFormat, view: ExportedView,
+/**
+ * Langue du texte ; absente : celle des réglages (`ui.language`). Sans effet sur le CSV.
+ */
+lang?: Locale | null, };
+
+/**
+ * Réponse de `Engine::export_view` : la tâche de fond qui écrit le fichier (`JobKind::Export`,
+ * progression, annulation ; `job_result` de la tâche finie : `JobResult::Unit`).
+ */
+export type ExportView = { job: JobId, };
+
+/**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
 export type OpenRequest = { path: string, format?: FormatChoice | null, };
@@ -1731,6 +1790,11 @@ export type BitrateSeriesRequest = { session: SessionId, pids?: Array<number>, p
 export type ExportReportRequest = { session: SessionId, export: ReportExport, };
 
 /**
+ * `export_view` : exporte le contenu d'une vue dans `export.path` (tâche de fond).
+ */
+export type ExportViewRequest = { session: SessionId, export: ViewExport, };
+
+/**
  * `frame_pixels` : octets de l'image d'un ticket, hors JSON.
  */
 export type FramePixelsRequest = { session: SessionId, ticket: FrameTicket, };
@@ -1781,6 +1845,7 @@ export type EngineMethods = {
   bitrate_stats: { request: BitrateStatsRequest, response: Reply<BitrateStats> },
   bitrate_series: { request: BitrateSeriesRequest, response: Reply<BitrateSeries> },
   export_report: { request: ExportReportRequest, response: Answer<ExportReport> },
+  export_view: { request: ExportViewRequest, response: Answer<ExportView> },
 };
 
 /**

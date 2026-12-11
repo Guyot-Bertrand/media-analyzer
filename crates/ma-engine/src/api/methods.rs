@@ -23,11 +23,12 @@ use ts_rs::TS;
 
 use super::{
     Alignment, Analyses, AnalysisKind, Answer, ApiError, BitrateSeries, BitrateStats,
-    DecodeModeName, ExportReport, FormatChoice, FrameData, FrameDescriptor, FramePixels, FrameRef,
-    FrameRequest, FrameTicket, FramesWindow, GotoFrame, JobId, JobResult, Jobs, Lifecycle, NavMode,
-    NavTargets, PcrInfo, Reply, ReportCounts, ReportExport, ReportFilter, ReportFrom, ReportGroups,
-    ReportOfFrame, ReportPage, SeqStats, Session, SessionId, Settings, StartedAnalyses, Structure,
-    SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
+    DecodeModeName, ExportReport, ExportView, FormatChoice, FrameData, FrameDescriptor,
+    FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame, JobId, JobResult,
+    Jobs, Lifecycle, NavMode, NavTargets, PcrInfo, Reply, ReportCounts, ReportExport, ReportFilter,
+    ReportFrom, ReportGroups, ReportOfFrame, ReportPage, SeqStats, Session, SessionId, Settings,
+    StartedAnalyses, Structure, SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
+    ViewExport,
 };
 use crate::Engine;
 
@@ -430,5 +431,17 @@ pub struct ExportReportRequest {
 request!(
     ExportReportRequest,
     export_report -> Answer<ExportReport>,
+    |r| (r.session, r.export)
+);
+
+/// `export_view` : exporte le contenu d'une vue dans `export.path` (tâche de fond).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExportViewRequest {
+    pub session: SessionId,
+    pub export: ViewExport,
+}
+request!(
+    ExportViewRequest,
+    export_view -> Answer<ExportView>,
     |r| (r.session, r.export)
 );

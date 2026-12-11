@@ -19,8 +19,9 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   `crates/ma-engine/examples/record_mock.rs` : réglages (décodage logiciel, analyses lancées
   toujours, langue `fr`), ouverture, fin de l'indexation et des analyses, puis les requêtes de
   lecture de chaque vue, un export CSV du rapport (`export_report` et la fin de sa tâche ; le
-  fichier produit n'est pas enregistré, son chemin est réduit à `rapport.csv`) et une requête
-  en erreur. `es_h264` y ajoute le lancement à la demande :
+  fichier produit n'est pas enregistré, son chemin est réduit à `rapport.csv`), un export CSV
+  de la structure (`export_view` et la fin de sa tâche ; chemin réduit à `structure.csv`) et
+  une requête en erreur. `es_h264` y ajoute le lancement à la demande :
   `close`, réglages `on_demand`, réouverture (session 2), `analysis_available`, `analyses`,
   `start_analysis`, fin de l'analyse, `analyses`, `jobs`.
 - Déterministe : une réponse différée (`Reply::Deferred`) est résolue par `job_result` et
@@ -32,7 +33,7 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   l'ordre des champs Rust et des fonctions de `serde_json` : un enregistrement ne suit donc pas
   l'ordre des champs de `engine-api.ts`, ce qui ne change rien au JSON) ; sessions et tâches
   renumérotées 1, 2, 3… dans l'ordre de première apparition dans le document trié ; chemins du
-  fichier et de l'export réduits à leur nom ; JSON indenté de 2 espaces, un tableau ou un objet
+  fichier et des exports réduits à leur nom ; JSON indenté de 2 espaces, un tableau ou un objet
   de scalaires sur une seule ligne (écart assumé à une indentation complète : 2,19 Mo sinon,
   au-delà du budget de 2 Mo), fin de ligne finale.
 - Ordre du rapport : **au sein d'une analyse**, `seq` suit l'ordre de génération de ses messages

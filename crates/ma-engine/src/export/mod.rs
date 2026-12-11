@@ -1,4 +1,5 @@
-//! Export du rapport filtré (RPT.EXPORT.01) : tâche de fond `JobKind::Export`.
+//! Export du rapport filtré (RPT.EXPORT.01) : tâche de fond `JobKind::Export`. L'export du
+//! contenu d'une vue ([`views`]) en reprend l'écriture, les formats et le parcours.
 //!
 //! - **Lecture** : pages de [`EXPORT_PAGE`] messages par curseur sur `seq` (`After`), sur la voie
 //!   des analyses de la base (`ReadLane::Analysis`) : l'export ne tient pas la voie des requêtes
@@ -16,6 +17,7 @@
 mod atomic;
 mod csv;
 mod text;
+pub(crate) mod views;
 
 use std::io::Write;
 use std::sync::Arc;

@@ -10,8 +10,9 @@
 //! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,
 //! `report_page`, `report_counts`, `report_groups`, `export_report` (CSV du rapport entier, dans
-//! un dossier temporaire ; le fichier produit n'est pas enregistré) et sa fin, et une requête en
-//! erreur (vidéo inconnue).
+//! un dossier temporaire ; le fichier produit n'est pas enregistré) et sa fin, `export_view` (CSV
+//! de la structure, même dossier, fichier non enregistré) et sa fin, et une requête en erreur
+//! (vidéo inconnue).
 //! Sur [`ON_DEMAND`] seulement, une suite : `close`, réglages `OnDemand`, réouverture, attente de
 //! `Event::AnalysisAvailable` (décodage logiciel : les analyses restent à la demande),
 //! `analyses`, `start_analysis` (syntaxe), fin de l'analyse, `analyses` et `jobs`.
@@ -22,7 +23,7 @@
 //! par ticket), regroupés dans cet ordre. Normalisation : clés des objets triées (l'ordre ne
 //! dépend ni des champs Rust ni de la fonction `preserve_order` de `serde_json`), sessions et
 //! tâches renumérotées 1, 2, 3… dans l'ordre de première apparition dans le document trié,
-//! chemins du fichier et de l'export réduits à leur nom ; texte par [`to_text`].
+//! chemins du fichier et des exports réduits à leur nom ; texte par [`to_text`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -34,12 +35,13 @@ use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::api::{
     API_VERSION, AlignmentRequest, AnalysesRequest, AnalysisKind, ApiError, BitrateSeriesRequest,
     BitrateStatsRequest, CloseRequest, EngineRequest, Event, ExportFormat, ExportReportRequest,
-    FrameDataRequest, FrameOutcome, FrameRequest, FramesWindowRequest, HwDecode, JobId, JobInfo,
-    JobKind, JobState, JobsRequest, Language, LaunchPolicy, NavMode, NavTargetsRequest,
-    OpenRequest, Reply, ReportCountsRequest, ReportExport, ReportFilter, ReportFrom,
-    ReportGroupsRequest, ReportPageRequest, RequestFrameRequest, RunState, SeqStatsRequest,
-    SessionId, SessionRequest, SetSettingsRequest, Settings, SettingsRequest, StartAnalysisRequest,
-    StructureRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode,
+    ExportViewRequest, ExportedView, FrameDataRequest, FrameOutcome, FrameRequest,
+    FramesWindowRequest, HwDecode, JobId, JobInfo, JobKind, JobState, JobsRequest, Language,
+    LaunchPolicy, NavMode, NavTargetsRequest, OpenRequest, Reply, ReportCountsRequest,
+    ReportExport, ReportFilter, ReportFrom, ReportGroupsRequest, ReportPageRequest,
+    RequestFrameRequest, RunState, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest,
+    Settings, SettingsRequest, StartAnalysisRequest, StructureRequest, SyntaxFrameRequest,
+    TrDashboardRequest, TrHistogramRequest, TrIndicatorCode, ViewExport,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::{Engine, EngineOptions, TestHooks};
@@ -95,10 +97,11 @@ pub struct Recorder {
     /// Chemin absolu ouvert et son nom enregistré.
     path: String,
     file: String,
-    /// Dossier de l'export du scénario et chemin absolu de l'export (enregistré par son nom,
-    /// [`EXPORT_FILE`]).
+    /// Dossier des exports du scénario et chemins absolus de l'export du rapport et de celui de
+    /// la vue (enregistrés par leur nom, [`EXPORT_FILE`], [`VIEW_FILE`]).
     _exports: tempfile::TempDir,
     export: String,
+    view: String,
     calls: Vec<Value>,
     sessions: Vec<Event>,
     /// Indexations complètes, par session.
@@ -114,8 +117,10 @@ pub struct Recorder {
     stall: bool,
 }
 
-/// Nom du fichier de l'export du scénario.
+/// Nom du fichier de l'export du rapport du scénario.
 const EXPORT_FILE: &str = "rapport.csv";
+/// Nom du fichier de l'export de la vue du scénario.
+const VIEW_FILE: &str = "structure.csv";
 
 /// Durée pendant laquelle le mode de preuve tient la voie « requêtes » de la base.
 const STALL_MS: u32 = 200;
@@ -141,12 +146,15 @@ impl Recorder {
             .expect("nom de fichier UTF-8")
             .to_owned();
         let exports = tempfile::tempdir().expect("dossier des exports");
-        let export = exports
-            .path()
-            .join(EXPORT_FILE)
-            .to_str()
-            .expect("chemin UTF-8")
-            .to_owned();
+        let in_exports = |name: &str| {
+            exports
+                .path()
+                .join(name)
+                .to_str()
+                .expect("chemin UTF-8")
+                .to_owned()
+        };
+        let (export, view) = (in_exports(EXPORT_FILE), in_exports(VIEW_FILE));
         Recorder {
             engine,
             rx,
@@ -156,6 +164,7 @@ impl Recorder {
             file,
             _exports: exports,
             export,
+            view,
             calls: Vec::new(),
             sessions: Vec::new(),
             index: Vec::new(),
@@ -386,6 +395,21 @@ impl Recorder {
             session,
             filter: ReportFilter::default(),
         });
+        self.exports();
+        let unknown = self.reply(FramesWindowRequest {
+            session,
+            video: 0xFFFF,
+            mode: NavMode::All,
+            pres_idx: 0,
+            count: 64,
+        });
+        assert!(unknown.is_err(), "vidéo inconnue acceptée");
+    }
+
+    /// Exports du scénario : rapport entier, puis structure, en CSV ; chacun attendu jusqu'à sa
+    /// fin `Done`.
+    fn exports(&mut self) {
+        let session = self.session;
         let export = ReportExport {
             path: self.export.clone(),
             format: ExportFormat::Csv,
@@ -399,14 +423,19 @@ impl Recorder {
             .job;
         self.until("export", |r| r.finals.contains_key(&job));
         assert_eq!(self.finals[&job].state, JobState::Done, "export");
-        let unknown = self.reply(FramesWindowRequest {
-            session,
-            video: 0xFFFF,
-            mode: NavMode::All,
-            pres_idx: 0,
-            count: 64,
-        });
-        assert!(unknown.is_err(), "vidéo inconnue acceptée");
+        let export = ViewExport {
+            path: self.view.clone(),
+            format: ExportFormat::Csv,
+            view: ExportedView::Structure,
+            lang: None,
+        };
+        let job = self
+            .call(ExportViewRequest { session, export })
+            .expect("export de la vue")
+            .value
+            .job;
+        self.until("export de la vue", |r| r.finals.contains_key(&job));
+        assert_eq!(self.finals[&job].state, JobState::Done, "export de la vue");
     }
 
     /// Suite de [`ON_DEMAND`] : réouverture en `OnDemand`, analyses disponibles, lancées à la
@@ -532,6 +561,7 @@ impl Recorder {
         let paths = [
             (self.path.as_str(), self.file.as_str()),
             (self.export.as_str(), EXPORT_FILE),
+            (self.view.as_str(), VIEW_FILE),
         ];
         normalize(&mut doc, &paths, &mut Ids::default());
         to_text(&doc)

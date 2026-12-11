@@ -52,13 +52,14 @@ use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
     Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
-    BitrateStats, DecodeModeName, Event, ExportReport, FormatChoice, FrameData, FrameDescriptor,
-    FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame, IndexInfo, JobId,
-    JobKind, JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef, NavMode, NavTargets,
-    NotReadyReason, PcrInfo, Priority, Reply, ReportCounts, ReportExport, ReportFilter, ReportFrom,
-    ReportGroups, ReportOfFrame, ReportPage, RequestField, SeqStats, Session as ApiSession,
-    SessionId, SessionState, Settings, StartedAnalyses, Structure, SyntaxFrame, Thumbnails,
-    TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
+    BitrateStats, DecodeModeName, Event, ExportReport, ExportView, ExportedView, FormatChoice,
+    FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow,
+    GotoFrame, IndexInfo, JobId, JobKind, JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef,
+    NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts, ReportExport,
+    ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField, SeqStats,
+    Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
+    SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
+    ViewExport,
 };
 use crate::convert;
 use crate::events::{EventHub, EventReceiver};
@@ -1386,6 +1387,7 @@ impl Engine {
                     aus: Arc::clone(&s.aus),
                     video,
                     decode_idx,
+                    lane: ReadLane::Query,
                 };
                 drop(s);
                 self.core.sched.query_api(
@@ -1456,7 +1458,7 @@ impl Engine {
                     | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
-                move |ctx| syntax::data(&acc, video, decode_idx, &ctx.cancel),
+                move |ctx| syntax::data(&acc, video, decode_idx, ReadLane::Query, &ctx.cancel),
             )
         });
         self.still_open(session)?;
@@ -1693,6 +1695,108 @@ impl Engine {
         job.map(|job| Answer {
             session,
             value: ExportReport { job },
+        })
+    }
+
+    /// Exporte le contenu de la vue `req.view` (structure, arbre syntaxique d'une image, données
+    /// Séquence et Image, résumé TR 101 290, débits) dans `req.path`, en CSV machine ou en texte
+    /// lisible dans la langue `req.lang` (absente : celle des réglages), en tâche de fond comme
+    /// [`Engine::export_report`] (`JobKind::Export`, progression, annulation, aucun fichier
+    /// partiel). Les données sont celles de la requête de la vue, lues sur la voie des analyses
+    /// de la base (voir `export/views.rs`). `job_result` de la tâche finie : `JobResult::Unit`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "path" }`
+    /// (chemin qui n'est pas absolu) ; arbre syntaxique et données d'image : `UnknownVideo`,
+    /// `Unsupported { NoSyntax }` ; résumé TR 101 290 et débits : `Unsupported { NoTransport }`
+    /// (ES brut). La tâche, elle, finit `Failed` avec les erreurs de la lecture de la vue
+    /// (`NotReady { NotCommitted }`, `UnknownFrame`, erreurs de la base, `Io`) ou de
+    /// l'écriture (`Io { NotFound | AccessDenied | IsDirectory | Other }`).
+    pub fn export_view(
+        &self,
+        session: SessionId,
+        req: ViewExport,
+    ) -> Result<Answer<ExportView>, ApiError> {
+        let job = Self::export_path(&req.path)
+            .and_then(|()| self.session_and_media(session))
+            .and_then(|(s, media)| {
+                let file = s.path.to_string_lossy().into_owned();
+                drop(s);
+                let source = self.view_source(session, &req.view)?;
+                Ok((media, file, source))
+            })
+            .map(|(media, file, source)| {
+                let locale = req
+                    .lang
+                    .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+                let job = export::views::ViewJob {
+                    media,
+                    file,
+                    export: req,
+                    locale,
+                    source,
+                };
+                let spec = JobSpec {
+                    session,
+                    kind: JobKind::Export,
+                    priority: Priority::Background,
+                    file_pass: false,
+                    replaces: None,
+                    waits_for_index: false,
+                };
+                let hook = self.core.export_point.clone();
+                self.core.sched.submit(spec, move |ctx| {
+                    export::views::run(ctx, &job, hook.as_ref())
+                })
+            });
+        self.still_open(session)?;
+        job.map(|job| Answer {
+            session,
+            value: ExportView { job },
+        })
+    }
+
+    /// Source des données de la vue `view` (mêmes contrôles, en mémoire, que sa requête) ;
+    /// verrous du moteur et de la session rendus.
+    fn view_source(
+        &self,
+        session: SessionId,
+        view: &ExportedView,
+    ) -> Result<export::views::ViewSource, ApiError> {
+        use export::views::ViewSource;
+        Ok(match *view {
+            ExportedView::Structure => ViewSource::Structure,
+            ExportedView::SyntaxTree { video, decode_idx } => {
+                let (_, media, acc) = self.syntax_access(session, video)?;
+                // AU lues gardées à part : l'export ne chasse pas celles de l'écran.
+                ViewSource::SyntaxTree(syntax::FrameJob {
+                    acc,
+                    media,
+                    aus: Arc::new(syntax::AuCache::default()),
+                    video,
+                    decode_idx,
+                    lane: ReadLane::Analysis,
+                })
+            }
+            ExportedView::FrameData { video, decode_idx } => {
+                let (_, _, acc) = self.syntax_access(session, video)?;
+                ViewSource::FrameData {
+                    acc,
+                    video,
+                    decode_idx,
+                }
+            }
+            ExportedView::TrSummary { ref pids } => {
+                let (_, snap) = self.transport_source(session, AnalysisKind::Tr101290)?;
+                ViewSource::TrSummary {
+                    snap,
+                    pids: pids.clone(),
+                }
+            }
+            ExportedView::Bitrates { window_ms } => {
+                let (_, snap) = self.transport_source(session, AnalysisKind::Bitrate)?;
+                ViewSource::Bitrates { snap, window_ms }
+            }
         })
     }
 
@@ -2008,7 +2112,7 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |_ctx| transport::dashboard(media.as_ref(), snap, &pids),
+                    move |_ctx| transport::dashboard(media.as_ref(), snap, &pids, ReadLane::Query),
                 )
             });
         self.still_open(session)?;
@@ -2148,7 +2252,9 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |_ctx| transport::bitrate_stats(media.store(), snap, window_ms),
+                    move |_ctx| {
+                        transport::bitrate_stats(media.store(), snap, window_ms, ReadLane::Query)
+                    },
                 )
             });
         self.still_open(session)?;

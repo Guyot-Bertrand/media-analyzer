@@ -179,14 +179,15 @@ impl Snapshot {
         }
     }
 
-    /// Analyse lue en base : la ligne `runs` du genre n'est retenue que si c'est celle du `RunId`
-    /// gardé. Rend aussi ce `RunId` si elle l'est (les résultats sont alors à lire).
-    fn read(&self, store: &Store) -> Result<(AnalysisRef, Option<u32>), ApiError> {
+    /// Analyse lue en base (voie `lane`) : la ligne `runs` du genre n'est retenue que si c'est
+    /// celle du `RunId` gardé. Rend aussi ce `RunId` si elle l'est (les résultats sont alors à
+    /// lire).
+    fn read(&self, store: &Store, lane: ReadLane) -> Result<(AnalysisRef, Option<u32>), ApiError> {
         let Some(run) = self.r.run else {
             return Ok((self.not_in_base(), None));
         };
         let info = store
-            .run_info(convert::run_kind(self.kind))
+            .run_info_on(lane, convert::run_kind(self.kind))
             .map_err(|e| convert::store_error(&e))?;
         Ok(match info {
             Some(info) if info.run == run => (
@@ -207,11 +208,13 @@ impl Snapshot {
 
 /// Tableau de bord TR 101 290 de l'analyse reflétée : états (clés périmées filtrées, lignes sans
 /// PID gardées) et résumés, des PID `pids` seulement s'il n'est pas vide (lignes sans PID alors
-/// exclues, comme `Store::tr_summary`).
+/// exclues, comme `Store::tr_summary`). Base et images des occurrences lues sur la voie `lane`
+/// (`Query` pour l'écran, `Analysis` pour l'export d'une vue).
 pub(crate) fn dashboard(
     media: &dyn MediaFile,
     snap: Option<Snapshot>,
     pids: &[u16],
+    lane: ReadLane,
 ) -> Result<TrDashboard, ApiError> {
     let Some(snap) = snap else {
         return Ok(TrDashboard {
@@ -221,19 +224,21 @@ pub(crate) fn dashboard(
         });
     };
     let store = media.store();
-    let (analysis, run) = snap.read(store)?;
+    let (analysis, run) = snap.read(store, lane)?;
     let (states, summary) = match run {
         Some(run) => {
-            let rows = store.tr_states(run).map_err(|e| convert::store_error(&e))?;
+            let rows = store
+                .tr_states_on(lane, run)
+                .map_err(|e| convert::store_error(&e))?;
             let ts = media.ts_structure().map(|(s, _)| s);
-            let mut locator = report::Locator::new(media);
+            let mut locator = report::Locator::on(media, lane);
             let states = structure::current_states(rows, ts.as_ref())
                 .iter()
                 .filter(|r| pids.is_empty() || r.pid.is_some_and(|p| pids.contains(&p)))
                 .map(convert::indicator_row)
                 .collect();
             let summary = store
-                .tr_summary(run, pids)
+                .tr_summary_on(lane, run, pids)
                 .map_err(|e| convert::store_error(&e))?
                 .iter()
                 .map(|r| convert::summary_row(r, &mut |program, d| locator.occurrence(program, d)))
@@ -256,7 +261,9 @@ fn reflected(
     snap: Option<Snapshot>,
 ) -> Result<(Option<AnalysisRef>, Option<u32>), ApiError> {
     match snap {
-        Some(snap) => snap.read(store).map(|(a, run)| (Some(a), run)),
+        Some(snap) => snap
+            .read(store, ReadLane::Query)
+            .map(|(a, run)| (Some(a), run)),
         None => Ok((None, None)),
     }
 }
@@ -323,10 +330,12 @@ pub(crate) fn window_slices(window_ms: u32) -> u32 {
 }
 
 /// Débits de l'analyse de débits reflétée ; extrêmes sur une fenêtre glissante de `window_ms`.
+/// Base lue sur la voie `lane` (`Query` pour l'écran, `Analysis` pour l'export d'une vue).
 pub(crate) fn bitrate_stats(
     store: &Store,
     snap: Option<Snapshot>,
     window_ms: u32,
+    lane: ReadLane,
 ) -> Result<BitrateStats, ApiError> {
     let empty = |analysis| BitrateStats {
         analysis,
@@ -337,12 +346,12 @@ pub(crate) fn bitrate_stats(
     let Some(snap) = snap else {
         return Ok(empty(None));
     };
-    let (analysis, run) = snap.read(store)?;
+    let (analysis, run) = snap.read(store, lane)?;
     let Some(run) = run else {
         return Ok(empty(Some(analysis)));
     };
     let stats = store
-        .bitrate_stats(run, window_slices(window_ms))
+        .bitrate_stats_on(lane, run, window_slices(window_ms))
         .map_err(|e| convert::store_error(&e))?;
     Ok(BitrateStats {
         analysis: Some(analysis),

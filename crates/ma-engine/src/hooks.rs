@@ -41,11 +41,11 @@ pub type SettingsWriteHook = Arc<dyn Fn() + Send + Sync>;
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportPoint {
-    /// Total relevé, avant la consultation de l'annulation qui le suit et la création du
-    /// fichier.
+    /// Total relevé (rapport) ou données de la vue lues (contenu d'une vue), avant la
+    /// consultation de l'annulation qui le suit et la création du fichier.
     Counted,
-    /// Une page écrite et sa progression rendue, avant l'annulation consultée à la page
-    /// suivante.
+    /// Une page (rapport) ou un bloc de lignes (contenu d'une vue) écrit et sa progression
+    /// rendue, avant l'annulation consultée à la page suivante.
     PageWritten,
 }
 

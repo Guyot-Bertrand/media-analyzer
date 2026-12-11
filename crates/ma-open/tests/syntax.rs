@@ -2588,3 +2588,23 @@ fn low_level_defaults_index_only() {
     f.join().unwrap();
     assert_eq!(s.run_info(RunKind::Syntax).unwrap(), None);
 }
+
+/// `frame_on` et `data_on` (export d'une vue) : mêmes réponses que `frame` et `data`, jeux de
+/// paramètres lus sur la voie donnée, jamais sur la voie des requêtes.
+#[test]
+fn frame_and_data_on_read_their_sets_on_the_given_lane() {
+    let (media, syn) = opened("es_h264");
+    let store = media.store();
+    let n = 3;
+    let screen = (
+        format!("{:?}", frame(&syn, n)),
+        format!("{:?}", data(&syn, n)),
+    );
+    let query = store.lane_reads(ReadLane::Query);
+    let analysis = store.lane_reads(ReadLane::Analysis);
+    let f = syn.frame_on(ReadLane::Analysis, n, &|| false).unwrap();
+    let d = syn.data_on(ReadLane::Analysis, n, &|| false).unwrap();
+    assert_eq!(store.lane_reads(ReadLane::Query), query);
+    assert!(store.lane_reads(ReadLane::Analysis) >= analysis + 2);
+    assert_eq!((format!("{f:?}"), format!("{d:?}")), screen);
+}
