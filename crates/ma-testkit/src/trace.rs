@@ -1,7 +1,8 @@
 //! Oracle `trace_headers` de `FFmpeg` : lecture de sa sortie, découpage d'un flux en unités et
 //! comparaison avec les arbres de `ma-bits`.
 //!
-//! Format réel (`FFmpeg` 6.1, `-v debug`, stderr) :
+//! Format réel (`FFmpeg` 6.1, `-loglevel repeat+debug`, stderr ; `repeat` : aucune ligne repliée
+//! en « Last message repeated N times ») :
 //! - `[trace_headers @ 0x…] Extradata` ouvre les unités du `extradata`, `… Packet: …` les termine ;
 //! - `… <titre>` ouvre une unité (`Sequence Parameter Set`, `Slice Header`…) ; en MPEG-2, une
 //!   unité `Extension Data` est suivie d'un sous-titre (`Sequence Extension`…) dont les positions
@@ -9,6 +10,15 @@
 //! - `… <pos> <nom> <bits> = <valeur>` est un champ ; la position compte l'en-tête de NAL ;
 //! - les lignes `… nal_unit_type: 7(SPS), …` et celles des autres modules sont ignorées ; la
 //!   balise peut suivre une ligne de progression (`size=… [trace_headers @ …] Packet: …`).
+//!
+//! **Trace coupée par un autre fil** : `FFmpeg` 6.1 lit le flux dans un fil (démultiplexeur et
+//! analyseur) et applique `trace_headers` dans un autre ; l'état « préfixe à écrire » de
+//! `av_log` est commun aux fils. Un message en deux appels de l'analyseur (fonction manquante :
+//! `FMO` puis ` is not implemented…`, flux FMO de la conformité) laisse une ligne ouverte : la
+//! ligne de trace écrite entre les deux s'y colle sans sa balise (`[NULL @ …] FMO1   nal_ref_idc
+//! …`) et se perd, puis la suite du message s'écrit avec son propre préfixe
+//! (`[NULL @ …]  is not implemented…`, deux espaces). Cette suite signale à coup sûr la coupure :
+//! la trace est alors relue ([`TRACE_ATTEMPTS`] fois au plus), jamais analysée amputée.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -107,8 +117,8 @@ fn parse_field(text: &str) -> Option<TraceField> {
     })
 }
 
-/// `ffmpeg -v debug -i <path> -map 0:v:0 -c copy -bsf:v trace_headers -f null -`, sortie d'erreur
-/// analysée.
+/// `ffmpeg -loglevel repeat+debug -i <path> -map 0:v:0 -c copy -bsf:v trace_headers -f null -`,
+/// sortie d'erreur analysée ; relancé si un autre fil a coupé la trace (voir le module).
 ///
 /// # Panics
 /// Si `ffmpeg` est absent, ne peut pas être lancé ou se termine en échec (code de sortie non
@@ -116,38 +126,61 @@ fn parse_field(text: &str) -> Option<TraceField> {
 #[must_use]
 pub fn trace_headers(path: &Path) -> Vec<TraceUnit> {
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-v", "debug", "-i"]).arg(path).args([
-        "-map",
-        "0:v:0",
-        "-c",
-        "copy",
-        "-bsf:v",
-        "trace_headers",
-        "-f",
-        "null",
-        "-",
-    ]);
+    cmd.args(["-nostdin", "-loglevel", "repeat+debug", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-bsf:v",
+            "trace_headers",
+            "-f",
+            "null",
+            "-",
+        ]);
     run_trace(cmd)
 }
 
 /// Lignes de la sortie d'erreur citées quand `ffmpeg` échoue.
 const STDERR_TAIL: usize = 20;
 
+/// Lancements au plus d'une trace coupée par un autre fil (voir le module) ; sur `FM1_FT_E`, une
+/// trace sur vingt environ est coupée.
+pub const TRACE_ATTEMPTS: usize = 8;
+
+/// Vrai si un message d'un autre fil a été coupé en deux par une ligne de la trace : sa suite
+/// (` is not implemented…` d'une fonction manquante) porte son propre préfixe, suivi d'un
+/// espace (voir le module).
+fn split_by_another_thread(stderr: &str) -> bool {
+    stderr.lines().any(|l| {
+        l.starts_with('[')
+            && l.find("] ")
+                .is_some_and(|c| l[c + 2..].starts_with(" is not implemented"))
+    })
+}
+
 /// Lance `cmd` et analyse sa sortie d'erreur. Un `ffmpeg` en échec (tué, flux refusé) donnerait
 /// une trace tronquée, lue ensuite comme un écart de champ : il fait échouer le test, avec la fin
-/// de sa sortie d'erreur.
+/// de sa sortie d'erreur. Une trace coupée par un autre fil est relue, [`TRACE_ATTEMPTS`] fois
+/// au plus ; coupée à chaque fois, elle fait échouer le test.
 fn run_trace(mut cmd: Command) -> Vec<TraceUnit> {
-    let out = cmd.output().expect("ffmpeg introuvable");
-    let err = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
-        let lines: Vec<&str> = err.lines().collect();
-        let tail = lines[lines.len().saturating_sub(STDERR_TAIL)..].join("\n");
-        panic!(
-            "{cmd:?} en échec ({}) : trace inutilisable ; fin de la sortie d'erreur :\n{tail}",
-            out.status
-        );
+    for _ in 0..TRACE_ATTEMPTS {
+        let out = cmd.output().expect("ffmpeg introuvable");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() {
+            let lines: Vec<&str> = err.lines().collect();
+            let tail = lines[lines.len().saturating_sub(STDERR_TAIL)..].join("\n");
+            panic!(
+                "{cmd:?} en échec ({}) : trace inutilisable ; fin de la sortie d'erreur :\n{tail}",
+                out.status
+            );
+        }
+        if !split_by_another_thread(&err) {
+            return parse_trace(&err);
+        }
     }
-    parse_trace(&err)
+    panic!("{cmd:?} : trace coupée par un autre fil à chacun des {TRACE_ATTEMPTS} lancements");
 }
 
 /// Unités d'un flux Annex B (`true`) ou MPEG-2 (`false`) : (offset du 1er octet après
@@ -393,6 +426,47 @@ size=       0kB time=-00:00:00.08 bitrate=  -0.0kbits/s speed=N/A    [trace_head
         // Revue finale de M4, mineur 2 : une trace tronquée par un `ffmpeg` en échec ne doit
         // pas se lire comme un écart de champ.
         let _ = run_trace(failing());
+    }
+
+    /// Une trace coupée par un autre fil est relue ; l'essai suivant, entier, est analysé.
+    #[test]
+    fn split_trace_is_read_again() {
+        let mark = std::env::temp_dir().join(format!(
+            "ma-testkit-trace-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(format!(
+            "if [ -e {m} ]; then echo '[trace_headers @ 0x1] Slice Header' >&2; \
+             echo '[trace_headers @ 0x1] 1           nal_ref_idc       01 = 1' >&2; \
+             else touch {m}; echo '[trace_headers @ 0x1] Slice Header' >&2; \
+             echo '[NULL @ 0x2] FMO1           nal_ref_idc       01 = 1' >&2; \
+             echo '[NULL @ 0x2]  is not implemented. Update your FFmpeg version.' >&2; fi",
+            m = mark.display()
+        ));
+        let units = run_trace(c);
+        let _ = std::fs::remove_file(&mark);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].fields.len(), 1, "trace coupée analysée");
+        // Message entier (non coupé) : pas une coupure.
+        assert!(!split_by_another_thread(
+            "[NULL @ 0x2] FMO is not implemented. Update your FFmpeg version."
+        ));
+        assert!(split_by_another_thread(
+            "[NULL @ 0x2]  is not implemented. Update your FFmpeg version."
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "trace coupée par un autre fil")]
+    fn always_split_trace_fails() {
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo '[NULL @ 0x2]  is not implemented.' >&2"]);
+        let _ = run_trace(c);
     }
 
     #[test]
