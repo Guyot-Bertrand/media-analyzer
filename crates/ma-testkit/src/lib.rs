@@ -8,6 +8,7 @@
 //!   communs ([`for_each_public_stream`], [`stream_gaps`], [`judge`], [`compare_trace_file`]).
 //! - [`check_catalog`] : cohérence des catalogues Fluent avec les messages déclarés.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
+//! - [`vm_hwm`], [`reset_vm_hwm`] : pic de mémoire résidente (tests de mémoire bornée).
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
 //!   [`tsduck_pcrverify`], [`tsduck_pcrextract`], [`tsduck_pid_stats`]…).
 //!
@@ -22,6 +23,7 @@ mod conformance;
 mod corpus;
 mod corrupt;
 mod frame_code;
+mod memory;
 mod oracle;
 mod trace;
 
@@ -35,6 +37,7 @@ pub use corpus::{
 };
 pub use corrupt::CorruptingSource;
 pub use frame_code::{read_frame_code, read_frame_code_bits};
+pub use memory::{reset_vm_hwm, vm_hwm};
 pub use oracle::{
     ProbeFrame, ProbePacket, ProbeStreamPacket, ProbeVideoStream, TsduckEvent, TsduckPcr,
     ffmpeg_es, ffmpeg_framemd5, ffprobe_frames, ffprobe_packets, ffprobe_stream_packets,

@@ -303,6 +303,27 @@ impl TsAuSource {
         Ok(())
     }
 
+    /// État constaté du fichier pour l'AU `au`, partagé par les sources du fichier : `Modified`
+    /// s'il a été vu modifié, `Truncated` si `au` dépasse la troncature connue. Atomiques
+    /// seulement (ni lecture, ni cache, ni E/S) : contrôle d'une lecture faite hors de la source
+    /// (lecture de fond de `ma-open`).
+    ///
+    /// # Errors
+    /// `Modified`, `Truncated`.
+    pub fn check_au(&self, au: &AuInfo) -> Result<(), IoError> {
+        self.gate(au)
+    }
+
+    /// Revalide l'identité du fichier (un `stat`, sans lecture) et retient le constat dans l'état
+    /// partagé (`Modified` définitif, taille tronquée en borne) : après l'échec d'une lecture
+    /// faite hors de la source.
+    ///
+    /// # Errors
+    /// `Modified`, ou l'erreur du système (métadonnées illisibles).
+    pub fn check_file(&self) -> Result<(), IoError> {
+        self.revalidate()
+    }
+
     fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         let au = self
             .au_info(decode_idx)

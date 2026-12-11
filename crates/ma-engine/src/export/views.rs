@@ -16,6 +16,10 @@
 //!   `ExportPoint::Reading` à chaque consultation de l'arbre syntaxique et des données d'image,
 //!   parcours de POC compris), après la lecture, avant chaque bloc de [`VIEW_CHUNK`] lignes et à
 //!   la fin ; une tâche annulée finit `Cancelled`.
+//! - **Barrière de navigation** : en décodage logiciel, sous une navigation continue, chaque
+//!   lecture d'AU de l'arbre syntaxique ou des données d'image peut céder jusqu'à
+//!   `gate::MAX_YIELD` (attente bornée, D5) : l'export ralentit mais avance, et son annulation,
+//!   consultée entre deux lectures, reste prompte.
 //! - **Progression** : lignes écrites / lignes de la vue (comptées sur l'objet lu).
 //! - **Écriture** : [`super::atomic::AtomicFile`], comme l'export du rapport : annulé ou en
 //!   échec, rien au chemin demandé. Parcours des blocs : `super::blocks`, celui du rapport.
@@ -601,11 +605,15 @@ fn rap(r: RapName) -> Cell {
     }
 }
 
-/// `closed_gop` d'un point de reprise `intra` (0 ou 1) ; absent pour un autre.
-fn closed_gop(r: RapName) -> Cell {
+/// Ligne `entry.rap.closed_gop` (0 ou 1) : seulement pour `intra`, seul point de reprise qui a
+/// ce champ (`RapName::Intra`).
+fn closed_gop_row(r: RapName) -> Option<(Cell, Cell)> {
     match r {
-        RapName::Intra { closed_gop } => num(u8::from(closed_gop)),
-        _ => Cell::Absent,
+        RapName::Intra { closed_gop } => Some((
+            Cell::Name("entry.rap.closed_gop", "closed_gop"),
+            num(u8::from(closed_gop)),
+        )),
+        _ => None,
     }
 }
 
@@ -692,7 +700,7 @@ fn picture_rows(d: &FrameData) -> impl Iterator<Item = Row> {
     } else {
         Cell::Names(p.param_sets.iter().map(|s| param_set(*s)).collect())
     };
-    [
+    let head = [
         (key("video", msg::EXPORT_VIEW_KEY_VIDEO), num(d.video)),
         (
             key("entry.decode_idx", msg::EXPORT_VIEW_KEY_DECODE_IDX),
@@ -708,10 +716,8 @@ fn picture_rows(d: &FrameData) -> impl Iterator<Item = Row> {
             picture_kind(e.picture),
         ),
         (key("entry.rap", msg::EXPORT_VIEW_KEY_RAP), rap(e.rap)),
-        (
-            Cell::Name("entry.rap.closed_gop", "closed_gop"),
-            closed_gop(e.rap),
-        ),
+    ];
+    let tail = [
         (
             key("entry.leading", msg::EXPORT_VIEW_KEY_LEADING),
             leading(e.leading),
@@ -750,10 +756,11 @@ fn picture_rows(d: &FrameData) -> impl Iterator<Item = Row> {
         ),
         (key("pic.timecode", msg::EXPORT_VIEW_KEY_TIMECODE), timecode),
         (Cell::Name("pic.afd", "active_format"), opt(p.afd)),
-    ]
-    .into_iter()
-    .filter(|(k, v)| k.csv() != "entry.rap.closed_gop" || *v != Cell::Absent)
-    .map(move |(k, v)| vec![picture(), k, v])
+    ];
+    head.into_iter()
+        .chain(closed_gop_row(e.rap))
+        .chain(tail)
+        .map(move |(k, v)| vec![picture(), k, v])
 }
 
 /// Lignes des données Séquence et Image : `picture`, puis `sequence` s'il y en a une.
@@ -864,7 +871,20 @@ fn indicator_state(s: IndicatorStateName) -> Cell {
 
 /// Lignes du résumé : chaque état prend le résumé de son (indicateur, PID) ; un résumé sans état
 /// suit les états, son programme pris d'un état du même PID s'il y en a un.
+///
+/// Un résumé est unique par (indicateur, PID) : clé primaire `(run, indicator, pid)` de la table
+/// `tr_summary` (ma-store), lue pour une seule analyse ; un état ne prend donc qu'un résumé et
+/// un résumé sans état n'est écrit qu'une fois.
 fn tr_rows(d: &TrDashboard) -> impl Iterator<Item = Row> + '_ {
+    debug_assert!(
+        d.summary
+            .iter()
+            .enumerate()
+            .all(|(i, a)| d.summary[i + 1..]
+                .iter()
+                .all(|b| (a.indicator, a.pid) != (b.indicator, b.pid))),
+        "résumés TR 101 290 en double pour un (indicateur, PID)"
+    );
     let summary_cells = |s: Option<&SummaryRow>| -> [Cell; 5] {
         match s {
             None => [
@@ -1604,7 +1624,8 @@ mod tests {
         assert_eq!(sink.steps.into_inner(), [(1.0, JobStep::Finishing)]);
     }
 
-    /// `entry.rap.closed_gop` : le champ serde de `RapName::Intra`, 0 ou 1, absent ailleurs.
+    /// Ligne `entry.rap.closed_gop` : le champ serde de `RapName::Intra`, 0 ou 1 ; pas de ligne
+    /// pour un autre point de reprise.
     #[test]
     fn closed_gop_is_the_serde_field() {
         for v in [
@@ -1614,10 +1635,14 @@ mod tests {
             RapName::Intra { closed_gop: true },
         ] {
             let json = serde_json::to_value(v).unwrap();
-            let expected = json
-                .get("closed_gop")
-                .map_or_else(String::new, |b| u8::from(b.as_bool().unwrap()).to_string());
-            assert_eq!(closed_gop(v).csv(), expected, "{v:?}");
+            let expected = json.get("closed_gop").map(|b| {
+                (
+                    "entry.rap.closed_gop".to_owned(),
+                    u8::from(b.as_bool().unwrap()).to_string(),
+                )
+            });
+            let got = closed_gop_row(v).map(|(k, v)| (k.csv(), v.csv()));
+            assert_eq!(got, expected, "{v:?}");
         }
     }
 
@@ -1700,17 +1725,6 @@ mod tests {
         }
     }
 
-    /// `VmHWM` du processus (pic de mémoire résidente), en octets.
-    fn vm_hwm() -> u64 {
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let kb: u64 = status
-            .lines()
-            .find_map(|l| l.strip_prefix("VmHWM:"))
-            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
-            .unwrap();
-        kb * 1024
-    }
-
     /// Arbre de 2^19 nœuds exporté en CSV et en texte : les lignes sont faites bloc par bloc,
     /// le pic de mémoire ne croît pas avec l'arbre (rassemblées, elles prenaient ~0,5 Gio).
     #[test]
@@ -1718,9 +1732,8 @@ mod tests {
         let data = ViewData::SyntaxTree(Box::new(big_frame(1 << 19)));
         assert_eq!(data.total(), 1 << 19);
         for format in [Format::Csv, Format::Text(Box::new(Text::new(Locale::Fr)))] {
-            std::fs::write("/proc/self/clear_refs", "5")
-                .expect("remise à zéro de VmHWM impossible (/proc/self/clear_refs)");
-            let before = vm_hwm();
+            ma_testkit::reset_vm_hwm();
+            let before = ma_testkit::vm_hwm();
             let sink = Recorded::default();
             let mut out = std::io::sink();
             let written = write_rows(
@@ -1732,7 +1745,7 @@ mod tests {
                 &mut out,
             );
             assert_eq!(written, Ok(1 << 19));
-            let grown = vm_hwm().saturating_sub(before);
+            let grown = ma_testkit::vm_hwm().saturating_sub(before);
             assert!(grown < 16 << 20, "VmHWM +{} Mio", grown >> 20);
         }
     }

@@ -1212,6 +1212,25 @@ impl EsAuSource {
         self.io.stats()
     }
 
+    /// État constaté du fichier pour l'entrée `au` (celui de cette source) : `Modified`,
+    /// `Truncated`. Atomiques seulement : contrôle d'une lecture faite hors de la source
+    /// (lecture de fond).
+    ///
+    /// # Errors
+    /// `Modified`, `Truncated`.
+    pub fn check_au(&self, au: &EsAuInfo) -> Result<(), IoError> {
+        self.gate(au)
+    }
+
+    /// Revalide l'identité du fichier (un `stat`) et retient le constat : après l'échec d'une
+    /// lecture faite hors de la source.
+    ///
+    /// # Errors
+    /// `Modified`, ou l'erreur du système.
+    pub fn check_file(&self) -> Result<(), IoError> {
+        self.revalidate()
+    }
+
     fn revalidate(&self) -> Result<(), IoError> {
         match self.io.source().check_unchanged() {
             Err(IoError::Modified) => {
