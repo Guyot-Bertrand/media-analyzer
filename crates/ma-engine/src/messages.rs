@@ -80,6 +80,11 @@ pub(crate) const API_IO_OTHER: MsgDef = MsgDef {
     id: "api-io-other",
     params: &[],
 };
+/// Chemin à écrire qui est un dossier.
+pub(crate) const API_IO_IS_DIRECTORY: MsgDef = MsgDef {
+    id: "api-io-is-directory",
+    params: &[],
+};
 /// Ouverture : fichier vide.
 pub(crate) const API_UNSUPPORTED_EMPTY_FILE: MsgDef = MsgDef {
     id: "api-unsupported-empty-file",
@@ -224,7 +229,8 @@ pub(crate) const EXPORT_REPORT_DATE: MsgDef = MsgDef {
     id: "export-report-date",
     params: &["date"],
 };
-/// Export texte, 3e ligne : filtre appliqué (critères rendus, séparés par « ; »).
+/// Export texte, 3e ligne : filtre appliqué (critères rendus, séparés par
+/// `export-filter-separator`).
 pub(crate) const EXPORT_REPORT_FILTER: MsgDef = MsgDef {
     id: "export-report-filter",
     params: &["filter"],
@@ -268,6 +274,11 @@ pub(crate) const EXPORT_FILTER_NO_PID: MsgDef = MsgDef {
 pub(crate) const EXPORT_FILTER_IDS: MsgDef = MsgDef {
     id: "export-filter-ids",
     params: &["values"],
+};
+/// Séparateur des critères du filtre, espaces compris.
+pub(crate) const EXPORT_FILTER_SEPARATOR: MsgDef = MsgDef {
+    id: "export-filter-separator",
+    params: &[],
 };
 /// Critère du filtre : texte cherché.
 pub(crate) const EXPORT_FILTER_TEXT: MsgDef = MsgDef {
@@ -367,6 +378,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_IO_NOT_FOUND,
     API_IO_ACCESS_DENIED,
     API_IO_OTHER,
+    API_IO_IS_DIRECTORY,
     API_UNSUPPORTED_EMPTY_FILE,
     API_UNSUPPORTED_UNRECOGNIZED,
     API_UNSUPPORTED_NO_VIDEO,
@@ -403,6 +415,7 @@ pub const MESSAGES: &[MsgDef] = &[
     EXPORT_FILTER_PIDS,
     EXPORT_FILTER_NO_PID,
     EXPORT_FILTER_IDS,
+    EXPORT_FILTER_SEPARATOR,
     EXPORT_FILTER_TEXT,
     EXPORT_COL_TYPE,
     EXPORT_COL_FAMILY,

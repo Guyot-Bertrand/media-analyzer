@@ -16,17 +16,18 @@ mod atomic;
 mod csv;
 mod text;
 
-use std::io::Write as _;
+use std::io::Write;
 use std::sync::Arc;
 
 use ma_open::MediaFile;
-use ma_store::{PageFrom, ReadLane};
+use ma_store::{PageFrom, ReadLane, RunScope, StoredMessage};
 
 use crate::api::{
     ApiError, EXPORT_PAGE, ExportFormat, JobResult, JobStep, Locale, ReportExport, ReportRow,
 };
 use crate::convert;
 use crate::fluent::Renderer;
+use crate::hooks::{ExportHook, ExportPoint};
 use crate::report::{self, Locator};
 use crate::sched::JobCtx;
 
@@ -74,21 +75,112 @@ impl Format {
     }
 }
 
+/// Ce que voit le parcours des pages de sa tâche : annulation et avancement. `JobCtx` en
+/// production ; un relevé dans les tests (avancement rendu par le parcours lui-même, avant que
+/// l'ordonnanceur ne porte la tâche finie à 1).
+pub(crate) trait Sink {
+    fn cancelled(&self) -> bool;
+    fn progress(&self, fraction: f32, step: JobStep);
+    /// Crochet de test (`TestHooks::export_point`) ; rien en production.
+    fn point(&self, _at: ExportPoint) {}
+}
+
+/// Tâche d'export vue par son parcours : contexte de l'ordonnanceur et crochet de test.
+struct JobSink<'a> {
+    ctx: &'a JobCtx,
+    hook: Option<&'a ExportHook>,
+}
+
+impl Sink for JobSink<'_> {
+    fn cancelled(&self) -> bool {
+        self.ctx.cancel.is_cancelled()
+    }
+
+    fn progress(&self, fraction: f32, step: JobStep) {
+        self.ctx.progress(fraction, Some(step));
+    }
+
+    fn point(&self, at: ExportPoint) {
+        if let Some(hook) = self.hook {
+            hook(at);
+        }
+    }
+}
+
+/// Parcourt les pages lues par `read` (curseur sur `seq`, [`EXPORT_PAGE`] au plus), écrit leurs
+/// lignes (`line`) dans `out` et rend le nombre de lignes écrites. Annulation consultée avant
+/// chaque page et à la fin ; avancement `Writing` après chaque page (lignes écrites sur
+/// `total`), puis `Finishing` à 1.
+fn pages(
+    sink: &dyn Sink,
+    total: u64,
+    mut read: impl FnMut(PageFrom) -> Result<Vec<StoredMessage>, ApiError>,
+    mut line: impl FnMut(&mut String, StoredMessage) -> Result<(), ApiError>,
+    out: &mut dyn Write,
+) -> Result<u64, ApiError> {
+    let mut from = PageFrom::Start;
+    let mut written = 0u64;
+    let mut text = String::new();
+    loop {
+        if sink.cancelled() {
+            return Err(ApiError::Cancelled);
+        }
+        let page = read(from)?;
+        let Some(last) = page.last().map(|m| m.seq) else {
+            break;
+        };
+        let full = page.len() >= EXPORT_PAGE as usize;
+        text.clear();
+        for m in page {
+            line(&mut text, m)?;
+            written += 1;
+        }
+        out.write_all(text.as_bytes()).map_err(|e| atomic::io(&e))?;
+        sink.progress(progress(written, total), JobStep::Writing);
+        sink.point(ExportPoint::PageWritten);
+        if !full {
+            break;
+        }
+        from = PageFrom::After(last);
+    }
+    if sink.cancelled() {
+        return Err(ApiError::Cancelled);
+    }
+    sink.progress(1.0, JobStep::Finishing);
+    Ok(written)
+}
+
 /// Travail de la tâche : écrit l'export, rend `JobResult::Unit`.
 ///
+/// Les analyses lues sont figées au début (`RunScope::Only` des analyses courantes) : compteurs
+/// de l'en-tête, total et pages portent sur les mêmes analyses, même si une analyse est relancée
+/// pendant l'export (ses nouveaux messages n'y entrent pas ; ceux de l'analyse remplacée en
+/// sortent quand l'écrivain les supprime).
+///
 /// # Errors
-/// `Cancelled` (annulée entre deux pages), `Io` (dossier absent, droits, écriture), erreurs de
-/// la base (`Io { Discarded }` si la session est fermée pendant l'export).
-pub(crate) fn run(ctx: &JobCtx, job: &ExportJob) -> Result<JobResult, ApiError> {
+/// `Cancelled` (annulée après le comptage ou entre deux pages), `Io` (dossier absent, droits,
+/// destination qui est un dossier, écriture), erreurs de la base (`Io { Discarded }` si la
+/// session est fermée pendant l'export).
+pub(crate) fn run(
+    ctx: &JobCtx,
+    job: &ExportJob,
+    hook: Option<&ExportHook>,
+) -> Result<JobResult, ApiError> {
+    let sink = JobSink { ctx, hook };
     let store = job.media.store();
-    let filter = report::message_filter(&job.export.filter);
     let runs = report::current_runs(store);
+    let mut filter = report::message_filter(&job.export.filter);
+    filter.runs = RunScope::Only(runs.clone());
     let counts = store
         .message_counts_on(ReadLane::Analysis, &filter)
         .map_err(|e| convert::store_error(&e))?;
     let total = counts.errors + counts.warnings + counts.infos;
     let counts = report::counts_view(counts, runs);
-    ctx.progress(0.0, Some(JobStep::Writing));
+    sink.point(ExportPoint::Counted);
+    if sink.cancelled() {
+        return Err(ApiError::Cancelled);
+    }
+    sink.progress(0.0, JobStep::Writing);
     let mut file = AtomicFile::create(std::path::Path::new(&job.export.path))?;
     let format = match job.export.format {
         ExportFormat::Csv => {
@@ -106,39 +198,21 @@ pub(crate) fn run(ctx: &JobCtx, job: &ExportJob) -> Result<JobResult, ApiError> 
             Format::Text(t)
         }
     };
-    let mut locator = Locator::new(job.media.as_ref());
-    let mut from = PageFrom::Start;
-    let mut written = 0u64;
-    let mut out = String::new();
-    loop {
-        if ctx.cancel.is_cancelled() {
-            return Err(ApiError::Cancelled);
-        }
-        let page = store
-            .messages_on(ReadLane::Analysis, &filter, from, EXPORT_PAGE)
-            .map_err(|e| convert::store_error(&e))?;
-        let Some(last) = page.last().map(|m| m.seq) else {
-            break;
-        };
-        let full = page.len() == EXPORT_PAGE as usize;
-        out.clear();
-        for m in page {
-            format.row(&mut out, &locator.row(m)?);
-            written += 1;
-        }
-        file.writer()
-            .write_all(out.as_bytes())
-            .map_err(|e| atomic::io(&e))?;
-        ctx.progress(progress(written, total), Some(JobStep::Writing));
-        if !full {
-            break;
-        }
-        from = PageFrom::After(last);
-    }
-    if ctx.cancel.is_cancelled() {
-        return Err(ApiError::Cancelled);
-    }
-    ctx.progress(1.0, Some(JobStep::Finishing));
+    let mut locator = Locator::on(job.media.as_ref(), ReadLane::Analysis);
+    pages(
+        &sink,
+        total,
+        |from| {
+            store
+                .messages_on(ReadLane::Analysis, &filter, from, EXPORT_PAGE)
+                .map_err(|e| convert::store_error(&e))
+        },
+        |out, m| {
+            format.row(out, &locator.row(m)?);
+            Ok(())
+        },
+        file.writer(),
+    )?;
     file.commit()?;
     Ok(JobResult::Unit)
 }
@@ -146,6 +220,145 @@ pub(crate) fn run(ctx: &JobCtx, job: &ExportJob) -> Result<JobResult, ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+
+    use ma_core::{Family, Severity};
+
+    /// Relevé de l'avancement rendu par le parcours ; annulé après `cancel_after` pages.
+    #[derive(Default)]
+    struct Recorded {
+        steps: RefCell<Vec<(f32, JobStep)>>,
+        pages: Cell<usize>,
+        cancel_after: Option<usize>,
+    }
+
+    impl Sink for Recorded {
+        fn cancelled(&self) -> bool {
+            self.cancel_after.is_some_and(|n| self.pages.get() >= n)
+        }
+
+        fn progress(&self, fraction: f32, step: JobStep) {
+            self.steps.borrow_mut().push((fraction, step));
+        }
+
+        fn point(&self, at: ExportPoint) {
+            if at == ExportPoint::PageWritten {
+                self.pages.set(self.pages.get() + 1);
+            }
+        }
+    }
+
+    fn message(seq: u64) -> StoredMessage {
+        StoredMessage {
+            seq,
+            run: 0,
+            id: "test".to_owned(),
+            severity: Severity::Info,
+            family: Family::File,
+            sub_family: String::new(),
+            offset: None,
+            pid: None,
+            decode_idx: None,
+            params: Vec::new(),
+            packet: None,
+            program: None,
+            arrival: None,
+            cause: None,
+        }
+    }
+
+    /// Base simulée : `n` messages de `seq` pairs, pages par curseur comme `messages_on`.
+    fn reader(n: u64) -> impl FnMut(PageFrom) -> Result<Vec<StoredMessage>, ApiError> {
+        move |from| {
+            let first = match from {
+                PageFrom::Start => 0,
+                PageFrom::After(seq) => seq / 2 + 1,
+                other => panic!("curseur inattendu : {other:?}"),
+            };
+            Ok((first..n.min(first + u64::from(EXPORT_PAGE)))
+                .map(|i| message(i * 2))
+                .collect())
+        }
+    }
+
+    /// Lignes écrites (fins de ligne).
+    fn lines(out: &[u8]) -> u64 {
+        out.split(|b| *b == b'\n').count() as u64 - 1
+    }
+
+    fn walk(sink: &Recorded, n: u64, total: u64) -> (Result<u64, ApiError>, Vec<u8>) {
+        let mut out = Vec::new();
+        let r = pages(
+            sink,
+            total,
+            reader(n),
+            |text, m| {
+                text.push_str(&m.seq.to_string());
+                text.push('\n');
+                Ok(())
+            },
+            &mut out,
+        );
+        (r, out)
+    }
+
+    /// L'avancement que rend le parcours lui-même (avant que l'ordonnanceur ne porte la tâche
+    /// finie à 1) : croissant, la dernière page à `progress(written, total) == 1`, puis
+    /// `Finishing` à 1.
+    #[test]
+    fn pages_report_monotonic_progress_ending_at_one_before_finishing() {
+        let n = u64::from(EXPORT_PAGE) * 2 + 10;
+        let sink = Recorded::default();
+        let (r, out) = walk(&sink, n, n);
+        assert_eq!(r, Ok(n));
+        assert_eq!(lines(&out), n);
+        let steps = sink.steps.into_inner();
+        assert_eq!(steps.len(), 4, "{steps:?}");
+        let (last, finishing) = (steps[steps.len() - 2], steps[steps.len() - 1]);
+        assert_eq!(last.1, JobStep::Writing);
+        assert!((last.0 - progress(n, n)).abs() < f32::EPSILON, "{steps:?}");
+        assert!((last.0 - 1.0).abs() < f32::EPSILON, "{steps:?}");
+        assert_eq!(finishing, (1.0, JobStep::Finishing));
+        assert!(steps.is_sorted_by(|a, b| a.0 <= b.0), "{steps:?}");
+        assert!(steps[0].0 > 0.0 && steps[0].0 < 1.0, "{steps:?}");
+    }
+
+    /// Une page pleine exacte suivie d'une page vide ; un rapport vide.
+    #[test]
+    fn pages_end_on_an_empty_page() {
+        let n = u64::from(EXPORT_PAGE);
+        let sink = Recorded::default();
+        assert_eq!(walk(&sink, n, n).0, Ok(n));
+        let steps = sink.steps.into_inner();
+        assert_eq!(steps, [(1.0, JobStep::Writing), (1.0, JobStep::Finishing)]);
+        let sink = Recorded::default();
+        assert_eq!(walk(&sink, 0, 0).0, Ok(0));
+        assert_eq!(sink.steps.into_inner(), [(1.0, JobStep::Finishing)]);
+    }
+
+    /// Annulation consultée avant chaque page et à la fin.
+    #[test]
+    fn pages_stop_when_cancelled() {
+        let n = u64::from(EXPORT_PAGE) * 3;
+        let sink = Recorded {
+            cancel_after: Some(1),
+            ..Recorded::default()
+        };
+        let (r, out) = walk(&sink, n, n);
+        assert_eq!(r, Err(ApiError::Cancelled));
+        assert_eq!(lines(&out), u64::from(EXPORT_PAGE));
+        let sink = Recorded {
+            cancel_after: Some(1),
+            ..Recorded::default()
+        };
+        assert_eq!(walk(&sink, 10, 10).0, Err(ApiError::Cancelled));
+        assert!(
+            sink.steps
+                .into_inner()
+                .iter()
+                .all(|s| s.1 != JobStep::Finishing)
+        );
+    }
 
     #[test]
     fn progress_is_bounded() {

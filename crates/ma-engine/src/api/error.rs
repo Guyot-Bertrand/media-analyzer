@@ -16,6 +16,8 @@ pub enum IoKind {
     NotFound,
     AccessDenied,
     Other,
+    /// Le chemin à écrire est un dossier (export du rapport).
+    IsDirectory,
 }
 
 impl IoKind {
@@ -29,6 +31,7 @@ impl IoKind {
             Self::NotFound => "not_found",
             Self::AccessDenied => "access_denied",
             Self::Other => "other",
+            Self::IsDirectory => "is_directory",
         }
     }
 }
@@ -235,6 +238,7 @@ impl ApiError {
                 IoKind::NotFound => messages::API_IO_NOT_FOUND,
                 IoKind::AccessDenied => messages::API_IO_ACCESS_DENIED,
                 IoKind::Other => messages::API_IO_OTHER,
+                IoKind::IsDirectory => messages::API_IO_IS_DIRECTORY,
             }),
             Self::NotDecodable { reason } => MsgRef::plain(match reason {
                 NotDecodableReason::BeforeFirstRap => messages::API_NOT_DECODABLE_BEFORE_FIRST_RAP,

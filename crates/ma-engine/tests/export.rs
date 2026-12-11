@@ -5,7 +5,8 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use common::{
@@ -14,12 +15,12 @@ use common::{
 };
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
-use ma_engine::TestHooks;
 use ma_engine::api::{
     AnalysisKind, ApiError, Event, ExportFormat, IoKind, JobInfo, JobKind, JobResult, JobState,
     LaunchPolicy, Locale, NotReadyReason, Reply, ReportCounts, ReportExport, ReportFilter,
     RequestField, SessionId, SessionState, Severity,
 };
+use ma_engine::{ExportHook, ExportPoint, TestHooks};
 use ma_testkit::corpus_file;
 
 /// En-tête fixe du CSV.
@@ -152,6 +153,11 @@ fn parts(dir: &Path) -> Vec<String> {
 /// Moteur factice dont la base n'a ni sourdine (`report.mute_after = 0`) ni index de recherche
 /// (écriture plus rapide), analyses à la demande ; session indexée.
 fn synthetic_engine() -> (TestEngine, SessionId) {
+    synthetic_engine_with(None)
+}
+
+/// [`synthetic_engine`] avec le crochet des exports `hook`.
+fn synthetic_engine_with(hook: Option<ExportHook>) -> (TestEngine, SessionId) {
     let src = FakeSource::closed_gops(1, 5, 0);
     let t = engine_with_fake_hooks(
         &src,
@@ -160,6 +166,7 @@ fn synthetic_engine() -> (TestEngine, SessionId) {
             store_options: Some(Arc::new(|o: &mut ma_store::StoreOptions| {
                 o.renderer = None;
             })),
+            export_point: hook,
             ..TestHooks::default()
         },
     );
@@ -172,6 +179,51 @@ fn synthetic_engine() -> (TestEngine, SessionId) {
     assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
     wait_index(&t, &t.rx);
     (t, s)
+}
+
+/// Retenue d'un export au point `at` : armée (`arm`), elle tient le premier export qui y passe
+/// jusqu'à `release`, après avoir signalé `reached` ; désarmée, elle laisse tout passer.
+struct Hold {
+    armed: Arc<AtomicBool>,
+    reached: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+impl Hold {
+    fn new(at: ExportPoint) -> (Hold, ExportHook) {
+        let armed = Arc::new(AtomicBool::new(false));
+        let (reached_tx, reached) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let flag = Arc::clone(&armed);
+        let hook: ExportHook = Arc::new(move |point| {
+            if point == at && flag.swap(false, Ordering::SeqCst) {
+                let _ = reached_tx.send(());
+                let _ = release_rx.lock().unwrap().recv_timeout(WAIT);
+            }
+        });
+        (
+            Hold {
+                armed,
+                reached,
+                release,
+            },
+            hook,
+        )
+    }
+
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Attend que l'export soit tenu.
+    fn wait(&self) {
+        self.reached.recv_timeout(WAIT).expect("export jamais tenu");
+    }
+
+    fn release(&self) {
+        self.release.send(()).unwrap();
+    }
 }
 
 /// Écrit `n` messages synthétiques dans la base de la session (`test_media`), puis les valide.
@@ -347,14 +399,15 @@ fn text_export_follows_the_language() {
 fn csv_escapes_special_characters() {
     const SPECIAL: MsgDef = MsgDef {
         id: "test-special",
-        params: &["v"],
+        params: &["v", "w"],
     };
     let (t, s) = synthetic_engine();
     let media = t.test_media(s).expect("média");
     let mut sink = media.store().message_sink();
     sink.push(
         Message::new(&SPECIAL, CoreSeverity::Warning, Family::File, "a,b")
-            .param("v", Param::Text("a,\"b\"\nc".to_owned())),
+            .param("v", Param::Text("a,\"b\"\nc".to_owned()))
+            .param("w", Param::Text("a;b=c%".to_owned())),
     );
     sink.flush().unwrap();
     media.store().flush().unwrap();
@@ -366,12 +419,32 @@ fn csv_escapes_special_characters() {
     let end = export(&t, s, request(&path, ExportFormat::Csv, filter, None));
     assert_eq!(end.state, JobState::Done, "{end:?}");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains(",\"v=a,\"\"b\"\"\nc\"\n"), "{text}");
+    assert!(
+        text.contains(",\"v=a,\"\"b\"\"\nc;w=a%3Bb%3Dc%25\"\n"),
+        "{text}"
+    );
     assert!(text.contains(",\"a,b\","), "{text}");
     let rows = parse_csv(&text);
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[1][4], "a,b");
-    assert_eq!(rows[1].last().unwrap(), "v=a,\"b\"\nc");
+    let params = rows[1].last().unwrap();
+    assert_eq!(params, "v=a,\"b\"\nc;w=a%3Bb%3Dc%25");
+    // Relu comme un lecteur : `;`, premier `=`, valeur décodée ⇒ deux paramètres.
+    let decoded: Vec<(&str, String)> = params
+        .split(';')
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap();
+            let v = v
+                .replace("%3B", ";")
+                .replace("%3D", "=")
+                .replace("%25", "%");
+            (k, v)
+        })
+        .collect();
+    assert_eq!(
+        decoded,
+        [("v", "a,\"b\"\nc".to_owned()), ("w", "a;b=c%".to_owned())]
+    );
     assert_eq!(rows[1].len(), CSV_HEADER.split(',').count());
 }
 
@@ -421,8 +494,9 @@ fn relative_path_is_refused() {
 /// le remplace en entier.
 #[test]
 fn failed_or_cancelled_export_leaves_the_path_untouched() {
-    let (t, s) = synthetic_engine();
-    synthesize(&t, s, 200_000);
+    let (hold, hook) = Hold::new(ExportPoint::PageWritten);
+    let (t, s) = synthetic_engine_with(Some(hook));
+    synthesize(&t, s, 10_000);
     let dir = t.files.path().join("sortie");
     std::fs::create_dir(&dir).unwrap();
     // Dossier absent.
@@ -440,6 +514,20 @@ fn failed_or_cancelled_export_leaves_the_path_untouched() {
         })
     );
     assert!(!t.files.path().join("absent").exists());
+    // Destination qui est un dossier : refusée, le dossier reste tel quel.
+    let end = export(
+        &t,
+        s,
+        request(&dir, ExportFormat::Csv, ReportFilter::default(), None),
+    );
+    assert_eq!(end.state, JobState::Failed, "{end:?}");
+    assert_eq!(
+        end.error,
+        Some(ApiError::Io {
+            kind: IoKind::IsDirectory
+        })
+    );
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     // Dossier en lecture seule.
     let locked = t.files.path().join("verrou");
     std::fs::create_dir(&locked).unwrap();
@@ -470,9 +558,10 @@ fn failed_or_cancelled_export_leaves_the_path_untouched() {
     }
     std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
     std::fs::set_permissions(&locked, perm).unwrap();
-    // Chemin occupé, export annulé à mi-course.
+    // Chemin occupé, export annulé à mi-course : tenu après sa première page, annulé, relâché.
     let path = dir.join("rapport.csv");
     std::fs::write(&path, "ancien").unwrap();
+    hold.arm();
     let job = t
         .export_report(
             s,
@@ -481,8 +570,10 @@ fn failed_or_cancelled_export_leaves_the_path_untouched() {
         .expect("export")
         .value
         .job;
-    wait_running(&t, job);
+    hold.wait();
+    assert_eq!(parts(&dir).len(), 1, "temporaire en cours d'écriture");
     t.cancel_job(s, job).expect("annulation");
+    hold.release();
     let end = wait_job(&t.rx, job, WAIT);
     assert_eq!(end.state, JobState::Cancelled, "{end:?}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "ancien");
@@ -496,7 +587,7 @@ fn failed_or_cancelled_export_leaves_the_path_untouched() {
     assert_eq!(end.state, JobState::Done, "{end:?}");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.starts_with(CSV_HEADER), "{}", &text[..64]);
-    assert_eq!(text.lines().count(), 200_001);
+    assert_eq!(text.lines().count(), 10_001);
     assert_eq!(parts(&dir), Vec::<String>::new());
 }
 
@@ -564,10 +655,12 @@ fn export_memory_is_bounded() {
     assert_eq!(lines as u64, MESSAGES + 1);
 }
 
-/// La progression suit les lignes écrites et la tâche finie est à 1. Le dernier `Event::Job` en
-/// cours peut précéder la fin de plus d'une page (au plus 10 rendus par seconde et par tâche,
-/// la fin remplace une progression en attente, `events.rs`) : la progression rendue croît, et la
-/// fin la porte à 1.
+/// Progression vue de bout en bout, par les événements : elle croît, passe par des valeurs
+/// intermédiaires, et la tâche finie est à 1 (portée par l'ordonnanceur). Le dernier
+/// `Event::Job` en cours peut précéder la fin de plus d'une page (au plus 10 rendus par seconde
+/// et par tâche, la fin remplace une progression en attente, `events.rs`) : l'avancement rendu
+/// par l'export lui-même (dernière page à 1, puis `Finishing`) est vérifié dans la crate
+/// (`export::tests::pages_report_monotonic_progress_ending_at_one_before_finishing`).
 #[test]
 fn export_progress_reaches_one() {
     let (t, s) = synthetic_engine();
@@ -606,4 +699,81 @@ fn export_progress_reaches_one() {
     );
     let a = t.job_result(s, job).expect("résultat");
     assert_eq!(a.value, JobResult::Unit);
+}
+
+/// L'export ne lit jamais la voie des requêtes de l'écran : pages, compteurs et images des
+/// messages (`frame_at` des messages situés par leur position) passent par la voie des
+/// analyses.
+#[test]
+fn export_never_reads_the_query_lane() {
+    let (t, s) = tr_cc();
+    let media = t.test_media(s).expect("média");
+    let store = Arc::clone(media.store());
+    for format in [ExportFormat::Csv, ExportFormat::Text] {
+        let path = t.files.path().join(format!("voie-{format:?}"));
+        let query = store.lane_reads(ma_store::ReadLane::Query);
+        let analysis = store.lane_reads(ma_store::ReadLane::Analysis);
+        let end = export(
+            &t,
+            s,
+            request(&path, format, ReportFilter::default(), Some(Locale::Fr)),
+        );
+        assert_eq!(end.state, JobState::Done, "{end:?}");
+        assert_eq!(
+            store.lane_reads(ma_store::ReadLane::Query),
+            query,
+            "{format:?} : lecture sur la voie des requêtes"
+        );
+        assert!(store.lane_reads(ma_store::ReadLane::Analysis) > analysis);
+    }
+}
+
+/// L'annulation est consultée juste après le comptage : un export filtré annulé pendant qu'il
+/// compte finit `Cancelled` sans rien créer.
+#[test]
+fn filtered_export_cancelled_after_the_count_creates_nothing() {
+    let (hold, hook) = Hold::new(ExportPoint::Counted);
+    let (t, s) = synthetic_engine_with(Some(hook));
+    synthesize(&t, s, 3_000);
+    let filter = ReportFilter {
+        severities: vec![Severity::Warning],
+        ..ReportFilter::default()
+    };
+    let path = t.files.path().join("filtre.csv");
+    hold.arm();
+    let job = t
+        .export_report(s, request(&path, ExportFormat::Csv, filter.clone(), None))
+        .expect("export")
+        .value
+        .job;
+    hold.wait();
+    t.cancel_job(s, job).expect("annulation");
+    hold.release();
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Cancelled, "{end:?}");
+    assert!(!path.exists());
+    assert_eq!(parts(t.files.path()), Vec::<String>::new());
+    // Annulé après le comptage, l'export ne va pas jusqu'à créer le fichier : vers un dossier
+    // absent, il finit `Cancelled`, pas `Failed(NotFound)`.
+    let missing = t.files.path().join("absent").join("filtre.csv");
+    hold.arm();
+    let job = t
+        .export_report(
+            s,
+            request(&missing, ExportFormat::Csv, filter.clone(), None),
+        )
+        .expect("export")
+        .value
+        .job;
+    hold.wait();
+    t.cancel_job(s, job).expect("annulation");
+    hold.release();
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Cancelled, "{end:?}");
+    // Sans annulation, le même export filtré : un message sur trois.
+    let end = export(&t, s, request(&path, ExportFormat::Csv, filter, None));
+    assert_eq!(end.state, JobState::Done, "{end:?}");
+    let rows = parse_csv(&std::fs::read_to_string(&path).unwrap());
+    assert_eq!(rows.len(), 1 + 1_000);
+    assert!(rows[1..].iter().all(|r| r[2] == "warning"));
 }

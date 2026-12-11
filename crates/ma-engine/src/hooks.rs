@@ -37,6 +37,23 @@ pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
 #[doc(hidden)]
 pub type SettingsWriteHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Point du parcours d'un export où passe le crochet [`ExportHook`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportPoint {
+    /// Total relevé, avant la consultation de l'annulation qui le suit et la création du
+    /// fichier.
+    Counted,
+    /// Une page écrite et sa progression rendue, avant l'annulation consultée à la page
+    /// suivante.
+    PageWritten,
+}
+
+/// Appelé sur le fil d'une tâche d'export à chaque [`ExportPoint`] (tenir un export en cours,
+/// annulation déterministe).
+#[doc(hidden)]
+pub type ExportHook = Arc<dyn Fn(ExportPoint) + Send + Sync>;
+
 /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
 #[doc(hidden)]
 #[derive(Default)]
@@ -60,6 +77,8 @@ pub struct TestHooks {
     pub search_rebuild: Option<RebuildHook>,
     /// Voir [`SettingsWriteHook`].
     pub settings_write: Option<SettingsWriteHook>,
+    /// Voir [`ExportHook`].
+    pub export_point: Option<ExportHook>,
 }
 
 impl std::fmt::Debug for TestHooks {
@@ -81,6 +100,7 @@ impl std::fmt::Debug for TestHooks {
                 "settings_write",
                 &self.settings_write.as_ref().map(|_| ".."),
             )
+            .field("export_point", &self.export_point.as_ref().map(|_| ".."))
             .finish()
     }
 }

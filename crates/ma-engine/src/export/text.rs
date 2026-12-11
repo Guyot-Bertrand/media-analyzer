@@ -99,7 +99,8 @@ impl TextExport {
         self.renderer.render(&MsgRef::with(def, params))
     }
 
-    /// Critères du filtre rendus, séparés par « ; » ; `None` : aucun critère.
+    /// Critères du filtre rendus, séparés par `export-filter-separator` ; `None` : aucun
+    /// critère.
     fn filter(&self, f: &ReportFilter) -> Option<String> {
         let join = |v: Vec<String>| v.join(", ");
         let mut parts = Vec::new();
@@ -142,7 +143,7 @@ impl TextExport {
         if let Some(t) = f.text.as_deref().filter(|t| !t.trim().is_empty()) {
             parts.push(self.with(messages::EXPORT_FILTER_TEXT, vec![("text", text(t))]));
         }
-        (!parts.is_empty()).then(|| parts.join(" ; "))
+        (!parts.is_empty()).then(|| parts.join(&self.plain(messages::EXPORT_FILTER_SEPARATOR)))
     }
 
     /// En-tête : quatre lignes, une ligne vide, titres des colonnes.
@@ -304,7 +305,10 @@ mod tests {
         assert_eq!(lines[0], "Rapport d'analyse : /x/tr_cc.ts");
         assert!(lines[1].ends_with("2026-12-11T10:00:00Z"), "{h}");
         assert_eq!(lines[2], "Filtre : aucun (tous les messages)");
-        assert!(lines[3].contains('2') && lines[3].contains('1'), "{h}");
+        assert_eq!(
+            lines[3],
+            "Messages : 2 erreurs, 1 avertissement, 0 information"
+        );
         assert_eq!(lines[4], "");
         assert_eq!(
             lines[5],
@@ -323,8 +327,32 @@ mod tests {
         let line = h.lines().nth(2).unwrap();
         assert_eq!(
             line,
-            "Filter: types Error, Warning ; families TR 101 290 ; subfamilies p1 ; \
-             PIDs 0x0101, no PID ; identifiers ts-cc-gap ; text “continuité”"
+            "Filter: types Error, Warning; families TR 101 290; subfamilies p1; \
+             PIDs 0x0101, no PID; identifiers ts-cc-gap; text “continuité”"
+        );
+        assert_eq!(
+            h.lines().nth(3).unwrap(),
+            "Messages: 2 errors, 1 warning, 0 info messages"
+        );
+        let one = ReportCounts {
+            errors: 1,
+            warnings: 0,
+            infos: 1,
+            ..counts.clone()
+        };
+        let h = en.header("f.ts", "d", &ReportFilter::default(), &one);
+        assert_eq!(
+            h.lines().nth(3).unwrap(),
+            "Messages: 1 error, 0 warnings, 1 info message"
+        );
+        let fr_filter = fr.header("f.ts", "d", &filter, &counts);
+        assert!(
+            fr_filter
+                .lines()
+                .nth(2)
+                .unwrap()
+                .contains("Erreur, Avertissement ; familles"),
+            "{fr_filter}"
         );
     }
 }
