@@ -41,6 +41,9 @@ pub type SettingsWriteHook = Arc<dyn Fn() + Send + Sync>;
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportPoint {
+    /// Contenu d'une vue : consultation de l'annulation pendant la lecture de l'arbre syntaxique
+    /// ou des données d'image (parcours de POC compris), avant le jeton.
+    Reading,
     /// Total relevé (rapport) ou données de la vue lues (contenu d'une vue), avant la
     /// consultation de l'annulation qui le suit et la création du fichier.
     Counted,

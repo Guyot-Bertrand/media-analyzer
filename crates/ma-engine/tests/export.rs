@@ -7,7 +7,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -184,23 +184,36 @@ fn synthetic_engine_with(hook: Option<ExportHook>) -> (TestEngine, SessionId) {
     (t, s)
 }
 
-/// Retenue d'un export au point `at` : armée (`arm`), elle tient le premier export qui y passe
-/// jusqu'à `release`, après avoir signalé `reached` ; désarmée, elle laisse tout passer.
+/// Retenue d'un export au point `at` : armée (`arm`), elle tient l'export au `n`-ième passage
+/// (le premier pour `Hold::new`) jusqu'à `release`, après avoir signalé `reached` ; désarmée, elle laisse tout passer.
 struct Hold {
     armed: Arc<AtomicBool>,
+    /// Passages par le point depuis le dernier `arm`.
+    seen: Arc<AtomicUsize>,
     reached: mpsc::Receiver<()>,
     release: mpsc::Sender<()>,
 }
 
 impl Hold {
     fn new(at: ExportPoint) -> (Hold, ExportHook) {
+        Hold::nth(at, 1)
+    }
+
+    /// Tient l'export au `n`-ième passage par `at` après `arm`.
+    fn nth(at: ExportPoint, n: usize) -> (Hold, ExportHook) {
         let armed = Arc::new(AtomicBool::new(false));
         let (reached_tx, reached) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let release_rx = Mutex::new(release_rx);
         let flag = Arc::clone(&armed);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&seen);
         let hook: ExportHook = Arc::new(move |point| {
-            if point == at && flag.swap(false, Ordering::SeqCst) {
+            if point != at || !flag.load(Ordering::SeqCst) {
+                return;
+            }
+            if counted.fetch_add(1, Ordering::SeqCst) + 1 == n && flag.swap(false, Ordering::SeqCst)
+            {
                 let _ = reached_tx.send(());
                 let _ = release_rx.lock().unwrap().recv_timeout(WAIT);
             }
@@ -208,6 +221,7 @@ impl Hold {
         (
             Hold {
                 armed,
+                seen,
                 reached,
                 release,
             },
@@ -216,6 +230,7 @@ impl Hold {
     }
 
     fn arm(&self) {
+        self.seen.store(0, Ordering::SeqCst);
         self.armed.store(true, Ordering::SeqCst);
     }
 
@@ -995,6 +1010,26 @@ fn structure_export_matches_the_tree() {
     );
     assert!(!col(&rows, video, "program").is_empty(), "{video:?}");
     assert_eq!(col(&rows, video, "codec"), "h264", "{video:?}");
+    // Un programme porte son numéro et le PID de sa PMT.
+    let program = rows[1..]
+        .iter()
+        .find(|r| col(&rows, r, "kind") == "program")
+        .expect("programme");
+    let pmt_pid = tree_pmt_pid(&tree.root).expect("PMT de l'arbre");
+    assert_eq!(
+        col(&rows, program, "pid"),
+        pmt_pid.to_string(),
+        "{program:?}"
+    );
+    assert!(!col(&rows, program, "program").is_empty(), "{program:?}");
+}
+
+/// PID de la PMT du 1er programme de l'arbre.
+fn tree_pmt_pid(n: &StructureNode) -> Option<u16> {
+    if let ma_engine::api::NodeKind::Program { pmt_pid, .. } = n.kind {
+        return Some(pmt_pid);
+    }
+    n.children.iter().find_map(tree_pmt_pid)
 }
 
 #[test]
@@ -1040,14 +1075,53 @@ fn syntax_export_lists_every_node_with_its_fault() {
     assert_eq!(col(&rows, leaf, "fault_clause"), "H.264 §7.4.2.1.1");
     assert_eq!(col(&rows, leaf, "tree"), "active");
     assert_eq!(col(&rows, leaf, "value"), "3");
-    // Profondeur : la racine d'une unité à 0, un enfant un niveau sous son parent.
-    for r in &rows[1..] {
-        let depth: usize = col(&rows, r, "depth").parse().unwrap();
-        assert!(depth < 16, "{r:?}");
+    // Ligne par ligne, dans l'ordre de `syntax_frame` (jeux actifs, puis unités de l'image) :
+    // arbre, rang, nom, et profondeur exacte = nombre de nœuds dont le sous-arbre (`children`)
+    // contient le nœud.
+    let trees = frame
+        .active
+        .iter()
+        .flat_map(|a| a.trees.iter().map(|u| &u.tree))
+        .enumerate()
+        .map(|(k, t)| ("active", k, t))
+        .chain(
+            frame
+                .units
+                .iter()
+                .enumerate()
+                .map(|(k, u)| ("picture", k, &u.tree)),
+        );
+    let mut expected = Vec::new();
+    for (tree, unit, t) in trees {
+        for (j, n) in t.nodes.iter().enumerate() {
+            let j = u32::try_from(j).unwrap();
+            let depth = t
+                .nodes
+                .iter()
+                .filter(|p| p.children.0 <= j && j < p.children.1)
+                .count();
+            expected.push((
+                tree.to_owned(),
+                unit.to_string(),
+                n.name.clone(),
+                depth.to_string(),
+            ));
+        }
     }
-    assert!(rows[1..].iter().any(|r| col(&rows, r, "depth") == "0"));
-    assert!(rows[1..].iter().any(|r| col(&rows, r, "depth") != "0"));
-    assert!(rows[1..].iter().any(|r| col(&rows, r, "tree") == "picture"));
+    let got: Vec<_> = rows[1..]
+        .iter()
+        .map(|r| {
+            (
+                col(&rows, r, "tree").to_owned(),
+                col(&rows, r, "unit").to_owned(),
+                col(&rows, r, "name").to_owned(),
+                col(&rows, r, "depth").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(got, expected);
+    assert!(got.iter().any(|r| r.3 != "0"));
+    assert!(got.iter().any(|r| r.0 == "picture"));
 }
 
 #[test]
@@ -1158,9 +1232,12 @@ fn bitrate_export_uses_a_decimal_point() {
 
 #[test]
 fn view_export_of_an_uncommitted_frame_fails_typed() {
+    // L'écrivain ne publie aucune validation pendant le test (attente d'une heure, interrompue
+    // par la fermeture de la base) : la dernière entrée publiée n'est jamais validée, quel que
+    // soit le temps que prend le test.
     let t = common::engine_with_hooks(TestHooks {
         store_options: Some(Arc::new(|o: &mut ma_store::StoreOptions| {
-            o.commit_delay = Duration::from_secs(2);
+            o.commit_delay = Duration::from_secs(3_600);
         })),
         ..TestHooks::default()
     });
@@ -1374,6 +1451,66 @@ fn cancelled_view_export_leaves_the_path_untouched() {
     }
 }
 
+/// Export des données d'une image tenu en plein parcours de POC (crochet `Reading`, dans le
+/// verrou du parcours de son accès) : une demande `frame_data` de l'écran répond pendant qu'il
+/// est tenu (l'export a son propre accès de fond, jamais celui de l'écran).
+#[test]
+fn screen_frame_data_is_not_blocked_by_a_held_export_walk() {
+    let (hold, hook) = Hold::nth(ExportPoint::Reading, 2);
+    let t = common::engine_with_hooks(TestHooks {
+        export_point: Some(hook),
+        ..TestHooks::default()
+    });
+    let s = open_indexed(&t, "es_h264");
+    let video = shown(&t);
+    let data = |n| {
+        ready(
+            &t,
+            s,
+            t.frame_data(s, video, n).expect("données"),
+            |r| match r {
+                JobResult::FrameData { value } => Some(value),
+                _ => None,
+            },
+        )
+    };
+    let expected = data(4);
+    hold.arm();
+    let path = t.files.path().join("image.csv");
+    let job = t
+        .export_view(
+            s,
+            view_request(
+                &path,
+                ExportFormat::Csv,
+                ExportedView::FrameData {
+                    video,
+                    decode_idx: 6,
+                },
+                None,
+            ),
+        )
+        .expect("export")
+        .value
+        .job;
+    hold.wait();
+    let started = Instant::now();
+    assert_eq!(data(4), expected);
+    let took = started.elapsed();
+    let running = t
+        .jobs(s)
+        .unwrap()
+        .value
+        .jobs
+        .iter()
+        .any(|j| j.job == job && j.state == JobState::Running);
+    assert!(running, "export plus tenu quand l'écran a répondu");
+    assert!(took < WAIT / 3, "écran retenu {took:?}");
+    hold.release();
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    assert!(path.exists());
+}
+
 /// Refus sur le fil appelant, sans tâche : chemin relatif, piste inconnue, vue de transport sur
 /// un ES brut, session inconnue ; dossier absent : tâche `Failed(Io NotFound)`.
 #[test]
@@ -1437,7 +1574,14 @@ fn view_export_requests_are_checked() {
             kind: IoKind::NotFound
         })
     );
-    // ES brut : structure (une racine) et données d'image.
+}
+
+/// ES brut : structure (une racine) ; données d'image dont chaque clé est un chemin de
+/// `FrameData`.
+#[test]
+fn raw_es_view_exports_follow_their_queries() {
+    let t = engine_with_ffmpeg();
+    let s = open_indexed(&t, "es_h264");
     let video = shown(&t);
     let csv = view_file(
         &t,
@@ -1469,6 +1613,26 @@ fn view_export_requests_are_checked() {
             .map_or_else(|| panic!("clé {key} absente"), |r| r[2].clone())
     };
     assert_eq!(get("entry.decode_idx"), "0");
-    assert_eq!(get("codec"), "h264");
-    assert!(get("width").parse::<u32>().unwrap() > 0);
+    assert_eq!(get("sequence.codec"), "h264");
+    assert!(get("sequence.width").parse::<u32>().unwrap() > 0);
+    // Chaque clé est le chemin d'un champ de `FrameData` (serde) ; un nombre a la même valeur.
+    let data = ready(
+        &t,
+        s,
+        t.frame_data(s, video, 0).expect("données"),
+        |r| match r {
+            JobResult::FrameData { value } => Some(value),
+            _ => None,
+        },
+    );
+    let json = serde_json::to_value(&data).unwrap();
+    for r in &rows[1..] {
+        let pointer = format!("/{}", r[1].replace('.', "/"));
+        let v = json
+            .pointer(&pointer)
+            .unwrap_or_else(|| panic!("clé {} hors de FrameData", r[1]));
+        if v.is_number() {
+            assert_eq!(v.to_string(), r[2], "{}", r[1]);
+        }
+    }
 }

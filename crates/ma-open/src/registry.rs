@@ -464,6 +464,15 @@ pub trait MediaFile: Send + Sync {
         let _ = video;
         None
     }
+    /// Accès **de fond** aux arbres syntaxiques et aux données de la piste `video` (export d'une
+    /// vue) : neuf à chaque appel, AU relues par le lecteur des passes de fond
+    /// (`background_reader`), jamais par le cache de navigation, positions des entrées sur la
+    /// voie des analyses, parcours de POC propre (voir `syntax.rs`). `None` comme
+    /// [`MediaFile::syntax`].
+    fn syntax_background(&self, video: u32) -> Option<Arc<SyntaxAccess>> {
+        let _ = video;
+        None
+    }
     /// Contrôle de syntaxe vidéo du média (toutes ses pistes vidéo) ; `None` pour un format qui
     /// ne le fait pas.
     fn syntax_analysis(&self) -> Option<Arc<SyntaxAnalysis>> {

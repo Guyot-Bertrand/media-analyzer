@@ -110,10 +110,46 @@ impl Sink for JobSink<'_> {
     }
 }
 
+/// Parcours commun des exports (rapport, contenu d'une vue) : avant chaque bloc, l'annulation ;
+/// `block` remplit le tampon d'un bloc et rend ses lignes et s'il peut en suivre un autre (0
+/// ligne : fin, rien d'écrit) ; le bloc écrit dans `out`, l'avancement `Writing` (lignes écrites
+/// sur `total`) puis le crochet `PageWritten`. À la fin : l'annulation, puis `Finishing` à 1.
+/// Rend le nombre de lignes écrites.
+pub(crate) fn blocks(
+    sink: &dyn Sink,
+    total: u64,
+    mut block: impl FnMut(&mut String) -> Result<(u64, bool), ApiError>,
+    out: &mut dyn Write,
+) -> Result<u64, ApiError> {
+    let mut written = 0u64;
+    let mut text = String::new();
+    loop {
+        if sink.cancelled() {
+            return Err(ApiError::Cancelled);
+        }
+        text.clear();
+        let (rows, more) = block(&mut text)?;
+        if rows == 0 {
+            break;
+        }
+        written += rows;
+        out.write_all(text.as_bytes()).map_err(|e| atomic::io(&e))?;
+        sink.progress(progress(written, total), JobStep::Writing);
+        sink.point(ExportPoint::PageWritten);
+        if !more {
+            break;
+        }
+    }
+    if sink.cancelled() {
+        return Err(ApiError::Cancelled);
+    }
+    sink.progress(1.0, JobStep::Finishing);
+    Ok(written)
+}
+
 /// Parcourt les pages lues par `read` (curseur sur `seq`, [`EXPORT_PAGE`] au plus), écrit leurs
-/// lignes (`line`) dans `out` et rend le nombre de lignes écrites. Annulation consultée avant
-/// chaque page et à la fin ; avancement `Writing` après chaque page (lignes écrites sur
-/// `total`), puis `Finishing` à 1.
+/// lignes (`line`) dans `out` et rend le nombre de lignes écrites ([`blocks`] : une page par
+/// bloc).
 fn pages(
     sink: &dyn Sink,
     total: u64,
@@ -122,35 +158,24 @@ fn pages(
     out: &mut dyn Write,
 ) -> Result<u64, ApiError> {
     let mut from = PageFrom::Start;
-    let mut written = 0u64;
-    let mut text = String::new();
-    loop {
-        if sink.cancelled() {
-            return Err(ApiError::Cancelled);
-        }
-        let page = read(from)?;
-        let Some(last) = page.last().map(|m| m.seq) else {
-            break;
-        };
-        let full = page.len() >= EXPORT_PAGE as usize;
-        text.clear();
-        for m in page {
-            line(&mut text, m)?;
-            written += 1;
-        }
-        out.write_all(text.as_bytes()).map_err(|e| atomic::io(&e))?;
-        sink.progress(progress(written, total), JobStep::Writing);
-        sink.point(ExportPoint::PageWritten);
-        if !full {
-            break;
-        }
-        from = PageFrom::After(last);
-    }
-    if sink.cancelled() {
-        return Err(ApiError::Cancelled);
-    }
-    sink.progress(1.0, JobStep::Finishing);
-    Ok(written)
+    blocks(
+        sink,
+        total,
+        |text| {
+            let page = read(from)?;
+            let Some(last) = page.last().map(|m| m.seq) else {
+                return Ok((0, false));
+            };
+            let full = page.len() >= EXPORT_PAGE as usize;
+            let rows = page.len() as u64;
+            for m in page {
+                line(text, m)?;
+            }
+            from = PageFrom::After(last);
+            Ok((rows, full))
+        },
+        out,
+    )
 }
 
 /// Travail de la tâche : écrit l'export, rend `JobResult::Unit`.

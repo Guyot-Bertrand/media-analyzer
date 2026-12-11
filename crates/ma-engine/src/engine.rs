@@ -1384,7 +1384,7 @@ impl Engine {
                 let job = syntax::FrameJob {
                     acc,
                     media,
-                    aus: Arc::clone(&s.aus),
+                    aus: Some(Arc::clone(&s.aus)),
                     video,
                     decode_idx,
                     lane: ReadLane::Query,
@@ -1413,7 +1413,7 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |ctx| job.run(&ctx.cancel),
+                    move |ctx| job.run(&|| ctx.cancel.is_cancelled()),
                 )
             });
         // Toute issue, erreur comprise, est vérifiée après coup (une lecture qui échoue sous un
@@ -1458,7 +1458,11 @@ impl Engine {
                     | JobResult::ReportOfFrame { .. }
                     | JobResult::ReportTarget { .. } => None,
                 },
-                move |ctx| syntax::data(&acc, video, decode_idx, ReadLane::Query, &ctx.cancel),
+                move |ctx| {
+                    syntax::data(&acc, video, decode_idx, ReadLane::Query, &|| {
+                        ctx.cancel.is_cancelled()
+                    })
+                },
             )
         });
         self.still_open(session)?;
@@ -1767,19 +1771,19 @@ impl Engine {
         Ok(match *view {
             ExportedView::Structure => ViewSource::Structure,
             ExportedView::SyntaxTree { video, decode_idx } => {
-                let (_, media, acc) = self.syntax_access(session, video)?;
-                // AU lues gardées à part : l'export ne chasse pas celles de l'écran.
+                let (media, acc) = self.background_syntax(session, video)?;
+                // Rien de gardé : l'export ne chasse pas les AU de l'écran.
                 ViewSource::SyntaxTree(syntax::FrameJob {
                     acc,
                     media,
-                    aus: Arc::new(syntax::AuCache::default()),
+                    aus: None,
                     video,
                     decode_idx,
                     lane: ReadLane::Analysis,
                 })
             }
             ExportedView::FrameData { video, decode_idx } => {
-                let (_, _, acc) = self.syntax_access(session, video)?;
+                let (_, acc) = self.background_syntax(session, video)?;
                 ViewSource::FrameData {
                     acc,
                     video,
@@ -1798,6 +1802,20 @@ impl Engine {
                 ViewSource::Bitrates { snap, window_ms }
             }
         })
+    }
+
+    /// Accès **de fond** à la syntaxe de la piste `video` (export d'une vue, neuf, jamais gardé
+    /// dans la session) : AU relues par le lecteur des passes de fond, parcours de POC propre
+    /// (`MediaFile::syntax_background`) ; mêmes refus que [`Engine::syntax_frame`].
+    fn background_syntax(
+        &self,
+        session: SessionId,
+        video: u32,
+    ) -> Result<(Arc<dyn MediaFile>, Arc<ma_open::SyntaxAccess>), ApiError> {
+        let (s, media) = self.session_and_media(session)?;
+        drop(s);
+        let acc = syntax::background_access(media.as_ref(), video)?;
+        Ok((media, acc))
     }
 
     /// Média de la session ouverte `session` (`NotReady { Opening }` avant qu'il le soit) ;

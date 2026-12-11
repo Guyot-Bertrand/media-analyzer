@@ -5,15 +5,20 @@
 //! - **Lecture** : les données de la vue sont lues par les fonctions internes des requêtes de
 //!   l'écran (`structure::read_on`, `syntax::FrameJob`, `syntax::data`, `transport::dashboard`,
 //!   `transport::bitrate_stats` : une seule source de vérité), la base sur la voie des analyses
-//!   (`ReadLane::Analysis`), jamais sur la voie des requêtes de l'écran. Les octets d'une AU se
-//!   lisent par la source de la piste, comme pour `syntax_frame`. La vue tient en mémoire (un
-//!   arbre, une image, un tableau de bord), comme la réponse de sa requête.
-//! - **Annulation** : consultée après la lecture des données (et pendant le parcours de POC des
-//!   données d'image), avant chaque bloc de [`VIEW_CHUNK`] lignes et à la fin ; une tâche
-//!   annulée finit `Cancelled`.
-//! - **Progression** : lignes écrites / lignes de la vue.
+//!   (`ReadLane::Analysis`), jamais sur la voie des requêtes de l'écran. Arbre syntaxique et
+//!   données d'image : accès **de fond** à la syntaxe (`MediaFile::syntax_background`), AU
+//!   relues par le lecteur des passes de fond (barrière de navigation), jamais par le cache de
+//!   navigation, parcours de POC propre ; rien n'est gardé dans les AU de la session.
+//! - **Lignes** : tirées une à une de l'objet lu (l'arbre, la structure, le tableau de bord),
+//!   jamais rassemblées : la mémoire de l'export est celle de la réponse de la requête, plus un
+//!   bloc de [`VIEW_CHUNK`] lignes.
+//! - **Annulation** : consultée pendant la lecture (le crochet de test passe par
+//!   `ExportPoint::Reading` à chaque consultation de l'arbre syntaxique et des données d'image,
+//!   parcours de POC compris), après la lecture, avant chaque bloc de [`VIEW_CHUNK`] lignes et à
+//!   la fin ; une tâche annulée finit `Cancelled`.
+//! - **Progression** : lignes écrites / lignes de la vue (comptées sur l'objet lu).
 //! - **Écriture** : [`super::atomic::AtomicFile`], comme l'export du rapport : annulé ou en
-//!   échec, rien au chemin demandé.
+//!   échec, rien au chemin demandé. Parcours des blocs : `super::blocks`, celui du rapport.
 //! - **Formats** : voir `ExportedView` (contrat). CSV : mêmes règles que le rapport
 //!   (`csv::field`, `csv::params`) ; texte : titres et valeurs d'énumération rendus par Fluent,
 //!   noms d'éléments de norme non traduits, nombres décimaux avec le séparateur de la langue
@@ -29,18 +34,18 @@ use ma_open::{MediaFile, SyntaxAccess};
 use ma_store::ReadLane;
 
 use super::atomic::{self, AtomicFile};
-use super::{JobSink, Sink, csv, progress, text};
+use super::{JobSink, Sink, blocks, csv, text};
 use crate::api::{
     ApiError, AudioCodecName, BitrateStats, ChromaName, CodecName, ExportFormat, ExportedView,
     FrameData, IndicatorStateName, InterpView, JobResult, JobStep, LeadingName, Locale, MsgRef,
     NodeKind, NodeState, NodeValue, ParamSetName, ParamValue, PicStructureName, PictureKind,
-    RapName, RatioView, ScanName, SeqInfoView, StreamKindName, StructureNode, SyntaxFrame,
-    TrDashboard, UnitTreeView, ViewExport,
+    RapName, RatioView, ScanName, SeqInfoView, StreamKindName, StructureNode, SummaryRow,
+    SyntaxFrame, SyntaxNodeView, TrDashboard, UnitTreeView, ViewExport,
 };
 use crate::fluent::Renderer;
 use crate::hooks::{ExportHook, ExportPoint};
 use crate::messages as msg;
-use crate::sched::{CancelToken, JobCtx};
+use crate::sched::JobCtx;
 use crate::syntax::FrameJob;
 use crate::transport::Snapshot;
 use crate::{structure, syntax, transport};
@@ -82,53 +87,82 @@ pub(crate) struct ViewJob {
     pub source: ViewSource,
 }
 
+/// Données lues d'une vue : l'objet que rend sa requête, d'où les lignes sont tirées à la
+/// demande ([`ViewData::rows`]).
+enum ViewData {
+    Structure(StructureNode),
+    SyntaxTree(Box<SyntaxFrame>),
+    FrameData(Box<FrameData>),
+    TrSummary(TrDashboard),
+    Bitrates(BitrateStats),
+}
+
 impl ViewSource {
-    /// Lit les données de la vue sur la voie des analyses et en tire les lignes.
-    fn table(&self, media: &dyn MediaFile, cancel: &CancelToken) -> Result<Table, ApiError> {
+    /// Lit les données de la vue sur la voie des analyses ; `cancelled` est consulté pendant la
+    /// lecture de l'arbre syntaxique et des données d'image.
+    fn read(
+        &self,
+        media: &dyn MediaFile,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<ViewData, ApiError> {
         let lane = ReadLane::Analysis;
         Ok(match self {
-            ViewSource::Structure => {
-                let s = structure::read_on(media, lane)?;
-                let mut rows = Vec::new();
-                structure_rows(&s.root, 0, None, &mut rows);
-                Table {
-                    columns: STRUCTURE,
-                    rows,
-                }
-            }
-            ViewSource::SyntaxTree(job) => Table {
-                columns: SYNTAX_TREE,
-                rows: syntax_rows(&job.run(cancel)?),
-            },
+            ViewSource::Structure => ViewData::Structure(structure::read_on(media, lane)?.root),
+            ViewSource::SyntaxTree(job) => ViewData::SyntaxTree(Box::new(job.run(cancelled)?)),
             ViewSource::FrameData {
                 acc,
                 video,
                 decode_idx,
-            } => {
-                let d = syntax::data(acc, *video, *decode_idx, lane, cancel)?;
-                let mut rows = picture_rows(&d);
-                if let Some(s) = &d.sequence {
-                    rows.extend(sequence_rows(s));
-                }
-                Table {
-                    columns: FRAME_DATA,
-                    rows,
-                }
+            } => ViewData::FrameData(Box::new(syntax::data(
+                acc,
+                *video,
+                *decode_idx,
+                lane,
+                cancelled,
+            )?)),
+            ViewSource::TrSummary { snap, pids } => {
+                ViewData::TrSummary(transport::dashboard(media, *snap, pids, lane)?)
             }
-            ViewSource::TrSummary { snap, pids } => Table {
-                columns: TR_SUMMARY,
-                rows: tr_rows(&transport::dashboard(media, *snap, pids, lane)?),
-            },
-            ViewSource::Bitrates { snap, window_ms } => Table {
-                columns: BITRATES,
-                rows: bitrate_rows(&transport::bitrate_stats(
-                    media.store(),
-                    *snap,
-                    *window_ms,
-                    lane,
-                )?),
-            },
+            ViewSource::Bitrates { snap, window_ms } => ViewData::Bitrates(
+                transport::bitrate_stats(media.store(), *snap, *window_ms, lane)?,
+            ),
         })
+    }
+}
+
+impl ViewData {
+    fn columns(&self) -> &'static [Column] {
+        match self {
+            ViewData::Structure(_) => STRUCTURE,
+            ViewData::SyntaxTree(_) => SYNTAX_TREE,
+            ViewData::FrameData(_) => FRAME_DATA,
+            ViewData::TrSummary(_) => TR_SUMMARY,
+            ViewData::Bitrates(_) => BITRATES,
+        }
+    }
+
+    /// Lignes de la vue, comptées sans être faites.
+    fn total(&self) -> u64 {
+        match self {
+            ViewData::Structure(root) => structure_len(root),
+            ViewData::SyntaxTree(f) => syntax_trees(f).map(|(_, _, t)| t.nodes.len() as u64).sum(),
+            ViewData::FrameData(d) => frame_data_rows(d).count() as u64,
+            ViewData::TrSummary(d) => tr_rows(d).count() as u64,
+            ViewData::Bitrates(b) => 1 + b.pids.len() as u64,
+        }
+    }
+
+    /// Lignes de la vue, faites une à une à la demande.
+    fn rows(&self) -> Box<dyn Iterator<Item = Row> + '_> {
+        match self {
+            ViewData::Structure(root) => Box::new(StructureRows {
+                stack: vec![(root, 0, None)],
+            }),
+            ViewData::SyntaxTree(f) => Box::new(syntax_rows(f)),
+            ViewData::FrameData(d) => Box::new(frame_data_rows(d)),
+            ViewData::TrSummary(d) => Box::new(tr_rows(d)),
+            ViewData::Bitrates(b) => Box::new(bitrate_rows(b)),
+        }
     }
 }
 
@@ -219,12 +253,6 @@ type Row = Vec<Cell>;
 
 /// Colonne : nom CSV, titre du texte (`None` : colonne du CSV seul, `depth`).
 struct Column(&'static str, Option<MsgDef>);
-
-/// Lignes d'une vue et leurs colonnes.
-struct Table {
-    columns: &'static [Column],
-    rows: Vec<Row>,
-}
 
 /// Rendu du texte dans une langue.
 struct Text {
@@ -327,9 +355,11 @@ fn node_cells(kind: &NodeKind, program: Option<u16>) -> [Cell; 5] {
             };
             [name, Cell::Absent, Cell::Absent, Cell::Absent, Cell::Absent]
         }
-        NodeKind::Program { program, .. } => [
+        NodeKind::Program {
+            program, pmt_pid, ..
+        } => [
             Cell::Enum("program", msg::EXPORT_VIEW_KIND_PROGRAM),
-            Cell::Absent,
+            num(pmt_pid),
             num(program),
             Cell::Absent,
             Cell::Absent,
@@ -371,26 +401,41 @@ fn node_cells(kind: &NodeKind, program: Option<u16>) -> [Cell; 5] {
     }
 }
 
-fn structure_rows(n: &StructureNode, depth: usize, program: Option<u16>, rows: &mut Vec<Row>) {
-    let [kind, pid, prog, stream_type, codec] = node_cells(&n.kind, program);
-    let program = match n.kind {
-        NodeKind::Program { program, .. } => Some(program),
-        _ => program,
-    };
-    rows.push(vec![
-        num(depth),
-        Cell::Tree(depth, n.id.clone()),
-        kind,
-        pid,
-        prog,
-        stream_type,
-        codec,
-        node_state(n.state),
-        num(n.errors),
-        num(n.warnings),
-    ]);
-    for c in &n.children {
-        structure_rows(c, depth + 1, program, rows);
+/// Nœuds de l'arbre de `root`.
+fn structure_len(root: &StructureNode) -> u64 {
+    1 + root.children.iter().map(structure_len).sum::<u64>()
+}
+
+/// Lignes de la structure en préordre : pile des nœuds à écrire (nœud, profondeur, programme
+/// hérité), bornée par la profondeur de l'arbre fois sa largeur.
+struct StructureRows<'a> {
+    stack: Vec<(&'a StructureNode, usize, Option<u16>)>,
+}
+
+impl Iterator for StructureRows<'_> {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        let (n, depth, program) = self.stack.pop()?;
+        let [kind, pid, prog, stream_type, codec] = node_cells(&n.kind, program);
+        let program = match n.kind {
+            NodeKind::Program { program, .. } => Some(program),
+            _ => program,
+        };
+        self.stack
+            .extend(n.children.iter().rev().map(|c| (c, depth + 1, program)));
+        Some(vec![
+            num(depth),
+            Cell::Tree(depth, n.id.clone()),
+            kind,
+            pid,
+            prog,
+            stream_type,
+            codec,
+            node_state(n.state),
+            num(n.errors),
+            num(n.warnings),
+        ])
     }
 }
 
@@ -432,17 +477,38 @@ fn node_value(v: Option<NodeValue>) -> Cell {
 }
 
 /// Lignes des nœuds de l'arbre `t`, `unit`-ième de l'arbre `tree` ; profondeur tirée des
-/// sous-arbres (`children`, contigus, parent avant enfants).
-fn tree_rows(tree: &Cell, unit: usize, t: &UnitTreeView, rows: &mut Vec<Row>) {
-    let mut open: Vec<u32> = Vec::new();
-    for (i, n) in t.nodes.iter().enumerate() {
-        let i = u32::try_from(i).unwrap_or(u32::MAX);
-        while open.last().is_some_and(|&end| end <= i) {
-            open.pop();
+/// sous-arbres (`children`, contigus, parent avant enfants) : pile des fins des sous-arbres
+/// ouverts, bornée par la profondeur.
+struct TreeRows<'a> {
+    tree: Cell,
+    unit: usize,
+    nodes: std::iter::Enumerate<std::slice::Iter<'a, SyntaxNodeView>>,
+    open: Vec<u32>,
+}
+
+impl<'a> TreeRows<'a> {
+    fn new(tree: Cell, unit: usize, t: &'a UnitTreeView) -> TreeRows<'a> {
+        TreeRows {
+            tree,
+            unit,
+            nodes: t.nodes.iter().enumerate(),
+            open: Vec::new(),
         }
-        let depth = open.len();
+    }
+}
+
+impl Iterator for TreeRows<'_> {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        let (i, n) = self.nodes.next()?;
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        while self.open.last().is_some_and(|&end| end <= i) {
+            self.open.pop();
+        }
+        let depth = self.open.len();
         if n.children.0 < n.children.1 {
-            open.push(n.children.1);
+            self.open.push(n.children.1);
         }
         let idx = if n.idx.is_empty() {
             Cell::Absent
@@ -469,9 +535,9 @@ fn tree_rows(tree: &Cell, unit: usize, t: &UnitTreeView, rows: &mut Vec<Row>) {
                 )
             }
         };
-        rows.push(vec![
-            tree.clone(),
-            num(unit),
+        Some(vec![
+            self.tree.clone(),
+            num(self.unit),
             num(depth),
             Cell::Tree(depth, n.name.clone()),
             idx,
@@ -481,25 +547,31 @@ fn tree_rows(tree: &Cell, unit: usize, t: &UnitTreeView, rows: &mut Vec<Row>) {
             interp(n.interp.as_ref()),
             fault,
             clause,
-        ]);
+        ])
     }
 }
 
-fn syntax_rows(f: &SyntaxFrame) -> Vec<Row> {
-    let mut rows = Vec::new();
+/// Arbres de l'image dans l'ordre de l'export : jeux actifs (arbre de gauche), puis unités de
+/// l'image (arbre de droite) ; chacun avec son rang dans son arbre.
+fn syntax_trees(f: &SyntaxFrame) -> impl Iterator<Item = (Cell, usize, &UnitTreeView)> {
     let active = f
         .active
         .iter()
-        .flat_map(|a| a.trees.iter().map(|u| &u.tree));
-    for (k, t) in active.enumerate() {
-        let tree = Cell::Enum("active", msg::EXPORT_VIEW_TREE_ACTIVE);
-        tree_rows(&tree, k, t, &mut rows);
-    }
-    for (k, u) in f.units.iter().enumerate() {
-        let tree = Cell::Enum("picture", msg::EXPORT_VIEW_TREE_PICTURE);
-        tree_rows(&tree, k, &u.tree, &mut rows);
-    }
-    rows
+        .flat_map(|a| a.trees.iter().map(|u| &u.tree))
+        .enumerate()
+        .map(|(k, t)| (Cell::Enum("active", msg::EXPORT_VIEW_TREE_ACTIVE), k, t));
+    let picture = f.units.iter().enumerate().map(|(k, u)| {
+        (
+            Cell::Enum("picture", msg::EXPORT_VIEW_TREE_PICTURE),
+            k,
+            &u.tree,
+        )
+    });
+    active.chain(picture)
+}
+
+fn syntax_rows(f: &SyntaxFrame) -> impl Iterator<Item = Row> + '_ {
+    syntax_trees(f).flat_map(|(tree, unit, t)| TreeRows::new(tree, unit, t))
 }
 
 // ------------------------------------------------------------------------------ Séquence, Image
@@ -525,12 +597,15 @@ fn rap(r: RapName) -> Cell {
         RapName::Cra => Cell::Name("cra", "CRA"),
         RapName::Bla => Cell::Name("bla", "BLA"),
         RapName::Recovery => Cell::Enum("recovery", msg::EXPORT_VIEW_RAP_RECOVERY),
-        RapName::Intra { closed_gop: false } => {
-            Cell::Enum("intra_open_gop", msg::EXPORT_VIEW_RAP_INTRA_OPEN_GOP)
-        }
-        RapName::Intra { closed_gop: true } => {
-            Cell::Enum("intra_closed_gop", msg::EXPORT_VIEW_RAP_INTRA_CLOSED_GOP)
-        }
+        RapName::Intra { .. } => Cell::Enum("intra", msg::EXPORT_VIEW_RAP_INTRA),
+    }
+}
+
+/// `closed_gop` d'un point de reprise `intra` (0 ou 1) ; absent pour un autre.
+fn closed_gop(r: RapName) -> Cell {
+    match r {
+        RapName::Intra { closed_gop } => num(u8::from(closed_gop)),
+        _ => Cell::Absent,
     }
 }
 
@@ -592,13 +667,16 @@ fn ratio(r: Option<RatioView>) -> Cell {
     })
 }
 
-/// Clé : traduite (`Enum`) ou nom de norme (`Name`).
+/// Clé traduite : en CSV, chemin du champ dans `FrameData` (`entry.rap`, `sequence.width`…) ;
+/// dans le texte, son libellé Fluent `def`. Les clés qui sont des noms d'éléments de norme
+/// (`nal_unit_type`…) s'écrivent `Cell::Name`, non traduites.
 fn key(csv: &'static str, def: MsgDef) -> Cell {
     Cell::Enum(csv, def)
 }
 
-/// Lignes `picture` : entrée d'index, taille, POC, données de l'image.
-fn picture_rows(d: &FrameData) -> Vec<Row> {
+/// Lignes `picture` : entrée d'index, taille, POC, données de l'image ; `entry.rap.closed_gop`
+/// (0 ou 1) suit `entry.rap` pour un point de reprise `intra` (MPEG-2), comme son champ serde.
+fn picture_rows(d: &FrameData) -> impl Iterator<Item = Row> {
     let picture = || Cell::Enum("picture", msg::EXPORT_VIEW_SCOPE_PICTURE);
     let e = &d.entry;
     let p = &d.pic;
@@ -630,6 +708,10 @@ fn picture_rows(d: &FrameData) -> Vec<Row> {
             picture_kind(e.picture),
         ),
         (key("entry.rap", msg::EXPORT_VIEW_KEY_RAP), rap(e.rap)),
+        (
+            Cell::Name("entry.rap.closed_gop", "closed_gop"),
+            closed_gop(e.rap),
+        ),
         (
             key("entry.leading", msg::EXPORT_VIEW_KEY_LEADING),
             leading(e.leading),
@@ -670,55 +752,81 @@ fn picture_rows(d: &FrameData) -> Vec<Row> {
         (Cell::Name("pic.afd", "active_format"), opt(p.afd)),
     ]
     .into_iter()
-    .map(|(k, v)| vec![picture(), k, v])
-    .collect()
+    .filter(|(k, v)| k.csv() != "entry.rap.closed_gop" || *v != Cell::Absent)
+    .map(move |(k, v)| vec![picture(), k, v])
+}
+
+/// Lignes des données Séquence et Image : `picture`, puis `sequence` s'il y en a une.
+fn frame_data_rows(d: &FrameData) -> impl Iterator<Item = Row> + '_ {
+    picture_rows(d).chain(d.sequence.iter().flat_map(sequence_rows))
 }
 
 /// Lignes `sequence` : séquence active de l'image.
 fn sequence_rows(s: &SeqInfoView) -> impl Iterator<Item = Row> {
     let sequence = || Cell::Enum("sequence", msg::EXPORT_VIEW_SCOPE_SEQUENCE);
     [
-        (key("codec", msg::EXPORT_VIEW_COL_CODEC), codec(s.codec)),
         (
-            key("profile", msg::EXPORT_VIEW_KEY_PROFILE),
+            key("sequence.codec", msg::EXPORT_VIEW_COL_CODEC),
+            codec(s.codec),
+        ),
+        (
+            key("sequence.profile", msg::EXPORT_VIEW_KEY_PROFILE),
             interp(Some(&s.profile)),
         ),
         (
-            key("level", msg::EXPORT_VIEW_KEY_LEVEL),
+            key("sequence.level", msg::EXPORT_VIEW_KEY_LEVEL),
             interp(s.level.as_ref()),
         ),
         (
-            key("tier", msg::EXPORT_VIEW_KEY_TIER),
+            key("sequence.tier", msg::EXPORT_VIEW_KEY_TIER),
             interp(s.tier.as_ref()),
         ),
-        (key("width", msg::EXPORT_VIEW_KEY_WIDTH), num(s.width)),
-        (key("height", msg::EXPORT_VIEW_KEY_HEIGHT), num(s.height)),
         (
-            key("coded_width", msg::EXPORT_VIEW_KEY_CODED_WIDTH),
+            key("sequence.width", msg::EXPORT_VIEW_KEY_WIDTH),
+            num(s.width),
+        ),
+        (
+            key("sequence.height", msg::EXPORT_VIEW_KEY_HEIGHT),
+            num(s.height),
+        ),
+        (
+            key("sequence.coded_width", msg::EXPORT_VIEW_KEY_CODED_WIDTH),
             num(s.coded_width),
         ),
         (
-            key("coded_height", msg::EXPORT_VIEW_KEY_CODED_HEIGHT),
+            key("sequence.coded_height", msg::EXPORT_VIEW_KEY_CODED_HEIGHT),
             num(s.coded_height),
         ),
         (
-            key("frame_rate", msg::EXPORT_VIEW_KEY_FRAME_RATE),
+            key("sequence.frame_rate", msg::EXPORT_VIEW_KEY_FRAME_RATE),
             ratio(s.frame_rate),
         ),
-        (key("scan", msg::EXPORT_VIEW_KEY_SCAN), scan(s.scan)),
-        (key("sar", msg::EXPORT_VIEW_KEY_SAR), ratio(s.sar)),
-        (key("dar", msg::EXPORT_VIEW_KEY_DAR), ratio(s.dar)),
-        (key("chroma", msg::EXPORT_VIEW_KEY_CHROMA), chroma(s.chroma)),
         (
-            key("bit_depth_luma", msg::EXPORT_VIEW_KEY_BIT_DEPTH_LUMA),
+            key("sequence.scan", msg::EXPORT_VIEW_KEY_SCAN),
+            scan(s.scan),
+        ),
+        (key("sequence.sar", msg::EXPORT_VIEW_KEY_SAR), ratio(s.sar)),
+        (key("sequence.dar", msg::EXPORT_VIEW_KEY_DAR), ratio(s.dar)),
+        (
+            key("sequence.chroma", msg::EXPORT_VIEW_KEY_CHROMA),
+            chroma(s.chroma),
+        ),
+        (
+            key(
+                "sequence.bit_depth_luma",
+                msg::EXPORT_VIEW_KEY_BIT_DEPTH_LUMA,
+            ),
             num(s.bit_depth_luma),
         ),
         (
-            key("bit_depth_chroma", msg::EXPORT_VIEW_KEY_BIT_DEPTH_CHROMA),
+            key(
+                "sequence.bit_depth_chroma",
+                msg::EXPORT_VIEW_KEY_BIT_DEPTH_CHROMA,
+            ),
             num(s.bit_depth_chroma),
         ),
         (
-            key("ctb_size", msg::EXPORT_VIEW_KEY_CTB_SIZE),
+            key("sequence.ctb_size", msg::EXPORT_VIEW_KEY_CTB_SIZE),
             opt(s.ctb_size),
         ),
     ]
@@ -754,9 +862,11 @@ fn indicator_state(s: IndicatorStateName) -> Cell {
     }
 }
 
-fn tr_rows(d: &TrDashboard) -> Vec<Row> {
-    let summary_cells = |i: Option<usize>| -> [Cell; 5] {
-        match i.map(|i| &d.summary[i]) {
+/// Lignes du résumé : chaque état prend le résumé de son (indicateur, PID) ; un résumé sans état
+/// suit les états, son programme pris d'un état du même PID s'il y en a un.
+fn tr_rows(d: &TrDashboard) -> impl Iterator<Item = Row> + '_ {
+    let summary_cells = |s: Option<&SummaryRow>| -> [Cell; 5] {
+        match s {
             None => [
                 Cell::Absent,
                 Cell::Absent,
@@ -773,16 +883,11 @@ fn tr_rows(d: &TrDashboard) -> Vec<Row> {
             ],
         }
     };
-    let mut used = vec![false; d.summary.len()];
-    let mut rows = Vec::with_capacity(d.states.len() + d.summary.len());
-    for r in &d.states {
-        let i = d
+    let states = d.states.iter().map(move |r| {
+        let s = d
             .summary
             .iter()
-            .position(|s| s.indicator == r.indicator && s.pid == r.pid);
-        if let Some(i) = i {
-            used[i] = true;
-        }
+            .find(|s| s.indicator == r.indicator && s.pid == r.pid);
         let mut row = vec![
             Cell::Name(r.indicator.code(), r.indicator.code()),
             opt(r.pid),
@@ -790,21 +895,34 @@ fn tr_rows(d: &TrDashboard) -> Vec<Row> {
             indicator_state(r.state),
             num(r.checks),
         ];
-        row.extend(summary_cells(i));
-        rows.push(row);
-    }
-    for (i, s) in d.summary.iter().enumerate().filter(|(i, _)| !used[*i]) {
-        let mut row = vec![
-            Cell::Name(s.indicator.code(), s.indicator.code()),
-            opt(s.pid),
-            Cell::Absent,
-            Cell::Absent,
-            Cell::Absent,
-        ];
-        row.extend(summary_cells(Some(i)));
-        rows.push(row);
-    }
-    rows
+        row.extend(summary_cells(s));
+        row
+    });
+    let alone = d
+        .summary
+        .iter()
+        .filter(|s| {
+            !d.states
+                .iter()
+                .any(|r| r.indicator == s.indicator && r.pid == s.pid)
+        })
+        .map(move |s| {
+            let program = s.pid.and_then(|pid| {
+                d.states
+                    .iter()
+                    .find_map(|r| (r.pid == Some(pid)).then_some(r.program).flatten())
+            });
+            let mut row = vec![
+                Cell::Name(s.indicator.code(), s.indicator.code()),
+                opt(s.pid),
+                opt(program),
+                Cell::Absent,
+                Cell::Absent,
+            ];
+            row.extend(summary_cells(Some(s)));
+            row
+        });
+    states.chain(alone)
 }
 
 // ------------------------------------------------------------------------------ débits
@@ -818,16 +936,17 @@ const BITRATES: &[Column] = &[
     Column("max_bps", Some(msg::EXPORT_VIEW_COL_MAX_BPS)),
 ];
 
-fn bitrate_rows(b: &BitrateStats) -> Vec<Row> {
-    let mut rows = vec![vec![
+/// Lignes des débits : multiplex en tête (PID vide), puis un PID par ligne.
+fn bitrate_rows(b: &BitrateStats) -> impl Iterator<Item = Row> + '_ {
+    let mux = vec![
         Cell::Enum("", msg::EXPORT_VIEW_MULTIPLEX),
         num(b.total_packets),
         decimal((b.total_packets > 0).then_some(1.0), SHARE_PLACES),
         decimal(b.mux_bps, BPS_PLACES),
         Cell::Absent,
         Cell::Absent,
-    ]];
-    rows.extend(b.pids.iter().map(|p| {
+    ];
+    std::iter::once(mux).chain(b.pids.iter().map(|p| {
         vec![
             num(p.pid),
             num(p.packets),
@@ -836,8 +955,7 @@ fn bitrate_rows(b: &BitrateStats) -> Vec<Row> {
             decimal(p.min_bps, BPS_PLACES),
             decimal(p.max_bps, BPS_PLACES),
         ]
-    }));
-    rows
+    }))
 }
 
 // ------------------------------------------------------------------------------ écriture
@@ -888,15 +1006,14 @@ enum Format {
 
 impl Format {
     /// Ligne d'en-tête (CSV) ou en-tête du texte (titre, date, ligne vide, titres des colonnes).
-    fn header(&self, table: &Table, view: &ExportedView, file: &str, date: &str) -> String {
+    fn header(&self, columns: &[Column], view: &ExportedView, file: &str, date: &str) -> String {
         match self {
             Format::Csv => {
-                let names: Vec<&str> = table.columns.iter().map(|c| c.0).collect();
+                let names: Vec<&str> = columns.iter().map(|c| c.0).collect();
                 format!("{}\n", names.join(","))
             }
             Format::Text(t) => {
-                let titles: Vec<String> = table
-                    .columns
+                let titles: Vec<String> = columns
                     .iter()
                     .filter_map(|c| c.1.map(|d| t.plain(d)))
                     .collect();
@@ -943,35 +1060,30 @@ impl Format {
     }
 }
 
-/// Écrit les lignes de `table` dans `out` par blocs de [`VIEW_CHUNK`] ; annulation consultée
-/// avant chaque bloc et à la fin ; avancement `Writing` après chaque bloc, puis `Finishing` à 1.
+/// Écrit les lignes `rows` (`total` lignes, colonnes `columns`) dans `out` par blocs de
+/// [`VIEW_CHUNK`], faites bloc par bloc ([`super::blocks`] : annulation et crochet par bloc,
+/// avancement `Writing` après chaque bloc, puis `Finishing` à 1).
 fn write_rows(
     sink: &dyn Sink,
     format: &Format,
-    table: &Table,
+    columns: &[Column],
+    total: u64,
+    rows: &mut dyn Iterator<Item = Row>,
     out: &mut dyn Write,
 ) -> Result<u64, ApiError> {
-    let total = table.rows.len() as u64;
-    let mut written = 0u64;
-    let mut text = String::new();
-    for chunk in table.rows.chunks(VIEW_CHUNK) {
-        if sink.cancelled() {
-            return Err(ApiError::Cancelled);
-        }
-        text.clear();
-        for row in chunk {
-            format.row(&mut text, table.columns, row);
-        }
-        out.write_all(text.as_bytes()).map_err(|e| atomic::io(&e))?;
-        written += chunk.len() as u64;
-        sink.progress(progress(written, total), JobStep::Writing);
-        sink.point(ExportPoint::PageWritten);
-    }
-    if sink.cancelled() {
-        return Err(ApiError::Cancelled);
-    }
-    sink.progress(1.0, JobStep::Finishing);
-    Ok(written)
+    blocks(
+        sink,
+        total,
+        |text| {
+            let mut n = 0u64;
+            for row in (&mut *rows).take(VIEW_CHUNK) {
+                format.row(text, columns, &row);
+                n += 1;
+            }
+            Ok((n, n == VIEW_CHUNK as u64))
+        },
+        out,
+    )
 }
 
 /// Travail de la tâche : lit les données de la vue, écrit l'export, rend `JobResult::Unit`.
@@ -989,7 +1101,11 @@ pub(crate) fn run(
     if sink.cancelled() {
         return Err(ApiError::Cancelled);
     }
-    let table = job.source.table(job.media.as_ref(), &ctx.cancel)?;
+    let data = job.source.read(job.media.as_ref(), &|| {
+        sink.point(ExportPoint::Reading);
+        sink.cancelled()
+    })?;
+    let total = data.total();
     sink.point(ExportPoint::Counted);
     if sink.cancelled() {
         return Err(ApiError::Cancelled);
@@ -1000,11 +1116,23 @@ pub(crate) fn run(
         ExportFormat::Text => Format::Text(Box::new(Text::new(job.locale))),
     };
     let mut file = AtomicFile::create(Path::new(&job.export.path))?;
-    let header = format.header(&table, &job.export.view, &job.file, &text::now_utc());
+    let header = format.header(
+        data.columns(),
+        &job.export.view,
+        &job.file,
+        &text::now_utc(),
+    );
     file.writer()
         .write_all(header.as_bytes())
         .map_err(|e| atomic::io(&e))?;
-    write_rows(&sink, &format, &table, file.writer())?;
+    write_rows(
+        &sink,
+        &format,
+        data.columns(),
+        total,
+        &mut data.rows(),
+        file.writer(),
+    )?;
     file.commit()?;
     Ok(JobResult::Unit)
 }
@@ -1146,13 +1274,11 @@ mod tests {
                 RapName::Cra,
                 RapName::Bla,
                 RapName::Recovery,
+                RapName::Intra { closed_gop: false },
+                RapName::Intra { closed_gop: true },
             ],
             |v| rap(*v),
         );
-        for closed_gop in [false, true] {
-            let v = RapName::Intra { closed_gop };
-            assert!(rap(v).csv().starts_with(&serde_name(&v)), "{v:?}");
-        }
         same(
             &[
                 LeadingName::None,
@@ -1270,13 +1396,8 @@ mod tests {
             capped: false,
             emulation: Vec::new(),
         };
-        let mut rows = Vec::new();
-        tree_rows(
-            &Cell::Enum("picture", msg::EXPORT_VIEW_TREE_PICTURE),
-            2,
-            &t,
-            &mut rows,
-        );
+        let rows: Vec<Row> =
+            TreeRows::new(Cell::Enum("picture", msg::EXPORT_VIEW_TREE_PICTURE), 2, &t).collect();
         let csv: Vec<String> = rows
             .iter()
             .map(|r| {
@@ -1334,10 +1455,11 @@ mod tests {
             summary: vec![
                 summary(TrIndicatorCode::Continuity, Some(256), 4),
                 summary(TrIndicatorCode::Pat, None, 2),
+                summary(TrIndicatorCode::PidMissing, Some(257), 3),
+                summary(TrIndicatorCode::PidMissing, Some(300), 1),
             ],
         };
         let csv: Vec<String> = tr_rows(&d)
-            .iter()
             .map(|r| r.iter().map(Cell::csv).collect::<Vec<_>>().join(","))
             .collect();
         assert_eq!(
@@ -1346,8 +1468,12 @@ mod tests {
                 "1.4,256,1,error,9,4,1,188,4,752",
                 "1.4,257,1,error,9,,,,,",
                 "1.3,,,,,2,1,188,2,376",
+                "1.6,257,1,,,3,1,188,3,564",
+                "1.6,300,,,,1,1,188,1,188",
             ]
         );
+        let total = ViewData::TrSummary(d).total();
+        assert_eq!(total, 5);
     }
 
     /// Multiplex en tête ; décimales fixes, point en CSV, séparateur de la langue en texte ;
@@ -1367,7 +1493,7 @@ mod tests {
                 max_bps: None,
             }],
         };
-        let rows = bitrate_rows(&b);
+        let rows: Vec<Row> = bitrate_rows(&b).collect();
         let csv = |r: &Row| r.iter().map(Cell::csv).collect::<Vec<_>>().join(",");
         assert_eq!(csv(&rows[0]), ",4,1.000000,1000.000,,");
         assert_eq!(csv(&rows[1]), "256,1,0.250000,250.000,,");
@@ -1381,7 +1507,7 @@ mod tests {
             mux_bps: None,
             pids: Vec::new(),
         };
-        assert_eq!(csv(&bitrate_rows(&empty)[0]), ",0,,,,");
+        assert_eq!(csv(&bitrate_rows(&empty).next().unwrap()), ",0,,,,");
     }
 
     /// Relevé d'un parcours : avancement, blocs écrits ; annulé après `cancel_after` blocs.
@@ -1408,22 +1534,35 @@ mod tests {
         }
     }
 
-    fn table(n: usize) -> Table {
-        Table {
-            columns: BITRATES,
-            rows: (0..n)
-                .map(|i| {
-                    vec![
-                        num(i),
-                        num(1),
-                        Cell::Absent,
-                        Cell::Absent,
-                        Cell::Absent,
-                        Cell::Absent,
-                    ]
-                })
-                .collect(),
-        }
+    /// `n` lignes de débits faites à la demande ; `made` compte les lignes faites.
+    fn rows(n: usize, made: &StdCell<usize>) -> impl Iterator<Item = Row> + '_ {
+        (0..n).map(move |i| {
+            made.set(made.get() + 1);
+            vec![
+                num(i),
+                num(1),
+                Cell::Absent,
+                Cell::Absent,
+                Cell::Absent,
+                Cell::Absent,
+            ]
+        })
+    }
+
+    fn write(
+        sink: &Recorded,
+        n: usize,
+        made: &StdCell<usize>,
+        out: &mut Vec<u8>,
+    ) -> Result<u64, ApiError> {
+        write_rows(
+            sink,
+            &Format::Csv,
+            BITRATES,
+            n as u64,
+            &mut rows(n, made),
+            out,
+        )
     }
 
     /// Blocs de `VIEW_CHUNK` lignes, avancement croissant jusqu'à 1 puis `Finishing` ;
@@ -1431,34 +1570,197 @@ mod tests {
     #[test]
     fn rows_are_written_by_chunks_and_cancellable() {
         let n = VIEW_CHUNK * 2 + 3;
+        let made = StdCell::new(0);
         let sink = Recorded::default();
         let mut out = Vec::new();
-        assert_eq!(
-            write_rows(&sink, &Format::Csv, &table(n), &mut out),
-            Ok(n as u64)
-        );
+        assert_eq!(write(&sink, n, &made, &mut out), Ok(n as u64));
         assert_eq!(out.split(|b| *b == b'\n').count() - 1, n);
         let steps = sink.steps.into_inner();
         assert_eq!(steps.len(), 4, "{steps:?}");
         assert!(steps.is_sorted_by(|a, b| a.0 <= b.0), "{steps:?}");
         assert_eq!(steps[2], (1.0, JobStep::Writing));
         assert_eq!(steps[3], (1.0, JobStep::Finishing));
+        // Annulée après le 1er bloc d'une grande vue : les lignes suivantes ne sont jamais
+        // faites (lignes tirées bloc par bloc, pas rassemblées d'avance).
         let sink = Recorded {
             cancel_after: Some(1),
             ..Recorded::default()
         };
+        let made = StdCell::new(0);
         let mut out = Vec::new();
         assert_eq!(
-            write_rows(&sink, &Format::Csv, &table(n), &mut out),
+            write(&sink, 1 << 20, &made, &mut out),
             Err(ApiError::Cancelled)
         );
         assert_eq!(out.split(|b| *b == b'\n').count() - 1, VIEW_CHUNK);
+        assert_eq!(
+            made.get(),
+            VIEW_CHUNK,
+            "lignes faites au-delà du bloc écrit"
+        );
         // Vue vide : rien d'écrit, fin consultée.
         let sink = Recorded::default();
-        assert_eq!(
-            write_rows(&sink, &Format::Csv, &table(0), &mut Vec::new()),
-            Ok(0)
-        );
+        assert_eq!(write(&sink, 0, &StdCell::new(0), &mut Vec::new()), Ok(0));
         assert_eq!(sink.steps.into_inner(), [(1.0, JobStep::Finishing)]);
+    }
+
+    /// `entry.rap.closed_gop` : le champ serde de `RapName::Intra`, 0 ou 1, absent ailleurs.
+    #[test]
+    fn closed_gop_is_the_serde_field() {
+        for v in [
+            RapName::None,
+            RapName::Idr,
+            RapName::Intra { closed_gop: false },
+            RapName::Intra { closed_gop: true },
+        ] {
+            let json = serde_json::to_value(v).unwrap();
+            let expected = json
+                .get("closed_gop")
+                .map_or_else(String::new, |b| u8::from(b.as_bool().unwrap()).to_string());
+            assert_eq!(closed_gop(v).csv(), expected, "{v:?}");
+        }
+    }
+
+    /// La colonne `kind` de la structure mêle `NodeKind` (nœuds) et `StreamKindName` (flux) :
+    /// leurs noms ne se recouvrent pas.
+    #[test]
+    fn node_and_stream_kind_names_are_disjoint() {
+        let nodes = [
+            NodeKind::TransportStream {
+                ts_id: None,
+                packet_size: 188,
+            },
+            NodeKind::Pat,
+            NodeKind::Cat,
+            NodeKind::Sdt,
+            NodeKind::Program {
+                program: 1,
+                pmt_pid: 0x1000,
+                pcr_pid: None,
+                service_name: None,
+                provider: None,
+            },
+            NodeKind::RawEs {
+                codec: CodecName::H264,
+                video: 0,
+            },
+            NodeKind::Other { name: "x".into() },
+        ];
+        let streams = [
+            StreamKindName::Video,
+            StreamKindName::Audio { codec: None },
+            StreamKindName::Subtitles,
+            StreamKindName::Teletext,
+            StreamKindName::Scte35,
+            StreamKindName::Data,
+        ];
+        let nodes: Vec<String> = nodes.iter().map(serde_name).collect();
+        for k in streams.iter().map(serde_name) {
+            assert!(!nodes.contains(&k), "{k} : nom de nœud et de flux");
+        }
+        assert_eq!(nodes.len(), 7);
+    }
+
+    /// Image synthétique : une unité de `n` nœuds (une racine, `n − 1` feuilles).
+    fn big_frame(n: u32) -> SyntaxFrame {
+        let nodes = (0..n)
+            .map(|i| SyntaxNodeView {
+                name: "coeff_abs_level_minus1".into(),
+                idx: vec![i],
+                bit_offset: u64::from(i),
+                bit_len: 1,
+                value: Some(NodeValue::U {
+                    value: u64::from(i),
+                }),
+                interp: None,
+                fault: None,
+                children: if i == 0 { (1, n) } else { (i + 1, i + 1) },
+            })
+            .collect();
+        SyntaxFrame {
+            video: 0,
+            decode_idx: 0,
+            pres_idx: 0,
+            damaged: false,
+            interpretable: true,
+            active: Vec::new(),
+            units: vec![crate::api::AuUnitView {
+                offset: 0,
+                unit_type: 1,
+                tree: UnitTreeView {
+                    nodes,
+                    end: TreeEnd::Complete,
+                    stream_len: n,
+                    capped: false,
+                    emulation: Vec::new(),
+                },
+            }],
+            omitted: 0,
+            size: 0,
+        }
+    }
+
+    /// `VmHWM` du processus (pic de mémoire résidente), en octets.
+    fn vm_hwm() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let kb: u64 = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmHWM:"))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+            .unwrap();
+        kb * 1024
+    }
+
+    /// Arbre de 2^19 nœuds exporté en CSV et en texte : les lignes sont faites bloc par bloc,
+    /// le pic de mémoire ne croît pas avec l'arbre (rassemblées, elles prenaient ~0,5 Gio).
+    #[test]
+    fn big_syntax_tree_export_memory_stays_bounded() {
+        let data = ViewData::SyntaxTree(Box::new(big_frame(1 << 19)));
+        assert_eq!(data.total(), 1 << 19);
+        for format in [Format::Csv, Format::Text(Box::new(Text::new(Locale::Fr)))] {
+            std::fs::write("/proc/self/clear_refs", "5")
+                .expect("remise à zéro de VmHWM impossible (/proc/self/clear_refs)");
+            let before = vm_hwm();
+            let sink = Recorded::default();
+            let mut out = std::io::sink();
+            let written = write_rows(
+                &sink,
+                &format,
+                data.columns(),
+                data.total(),
+                &mut data.rows(),
+                &mut out,
+            );
+            assert_eq!(written, Ok(1 << 19));
+            let grown = vm_hwm().saturating_sub(before);
+            assert!(grown < 16 << 20, "VmHWM +{} Mio", grown >> 20);
+        }
+    }
+
+    /// Grande vue annulée au 1er bloc (crochet `PageWritten` : annulation déterministe) : les
+    /// lignes suivantes ne sont jamais faites.
+    #[test]
+    fn big_view_is_cancelled_during_row_generation() {
+        let data = ViewData::SyntaxTree(Box::new(big_frame(1 << 16)));
+        let sink = Recorded {
+            cancel_after: Some(1),
+            ..Recorded::default()
+        };
+        let made = StdCell::new(0usize);
+        let mut rows = data.rows().inspect(|_| made.set(made.get() + 1));
+        let mut out = Vec::new();
+        assert_eq!(
+            write_rows(
+                &sink,
+                &Format::Csv,
+                data.columns(),
+                data.total(),
+                &mut rows,
+                &mut out
+            ),
+            Err(ApiError::Cancelled)
+        );
+        assert_eq!(made.get(), VIEW_CHUNK);
+        assert_eq!(sink.chunks.get(), 1);
     }
 }

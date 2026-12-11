@@ -2608,3 +2608,170 @@ fn frame_and_data_on_read_their_sets_on_the_given_lane() {
     assert!(store.lane_reads(ReadLane::Analysis) >= analysis + 2);
     assert_eq!((format!("{f:?}"), format!("{d:?}")), screen);
 }
+
+/// Lecteur des passes de fond compté (enveloppe de `OpenOptions::background_reader`).
+struct CountedReader {
+    inner: Arc<dyn ma_io::ReadAt>,
+    reads: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ma_io::ReadAt for CountedReader {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ma_io::IoError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.read_at(offset, buf)
+    }
+}
+
+/// Média `path` ouvert par un registre dont le lecteur des passes de fond est compté ; indexé
+/// entièrement.
+fn opened_counted(path: &Path) -> (Box<dyn MediaFile>, Arc<std::sync::atomic::AtomicU64>) {
+    let reads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let r = Arc::clone(&reads);
+    let reg = Registry::mvp_opts(OpenOptions {
+        background_reader: Some(Arc::new(move |inner: Arc<dyn ma_io::ReadAt>| {
+            Arc::new(CountedReader {
+                inner,
+                reads: Arc::clone(&r),
+            }) as Arc<dyn ma_io::ReadAt>
+        })),
+        ..OpenOptions::default()
+    });
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let media = reg
+        .open(
+            Location::File(path.to_path_buf()),
+            Arc::new(FsResolver),
+            &ws,
+            StoreOptions::default(),
+        )
+        .unwrap();
+    let t0 = Instant::now();
+    while !media.progress().complete {
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "indexation trop longue"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (media, reads)
+}
+
+/// Accès de fond (export d'une vue) : mêmes arbres et données que l'accès de l'écran, octets lus
+/// par le lecteur des passes de fond, jamais par le cache de navigation, positions des entrées
+/// jamais sur la voie de navigation de la base ; TS et ES brut.
+#[test]
+fn background_access_never_reads_through_the_navigation_cache() {
+    for name in ["ts_ref", "es_h264"] {
+        let (media, reads) = opened_counted(&corpus_file(name));
+        let video = media.videos()[0].id;
+        let screen = media.syntax(video).unwrap();
+        let bg = media.syntax_background(video).expect("accès de fond");
+        assert!(media.syntax_background(video + 1_000).is_none());
+        let n = 3;
+        let expected = (
+            format!("{:?}", frame(&screen, n)),
+            format!("{:?}", data(&screen, n)),
+        );
+        let mut au = Vec::new();
+        screen.au(n, &mut au).unwrap();
+        let store = media.store();
+        let nav = screen.nav_io_stats();
+        let nav_lane = store.lane_reads(ReadLane::Nav);
+        let wrapped = reads.load(std::sync::atomic::Ordering::SeqCst);
+        let got = (
+            format!(
+                "{:?}",
+                bg.frame_on(ReadLane::Analysis, n, &|| false).unwrap()
+            ),
+            format!(
+                "{:?}",
+                bg.data_on(ReadLane::Analysis, n, &|| false).unwrap()
+            ),
+        );
+        let mut bg_au = Vec::new();
+        bg.au(n, &mut bg_au).unwrap();
+        assert_eq!(got, expected, "{name}");
+        assert_eq!(bg_au, au, "{name}");
+        assert_eq!(
+            screen.nav_io_stats(),
+            nav,
+            "{name} : cache de navigation lu"
+        );
+        assert_eq!(bg.nav_io_stats(), nav, "{name} : cache partagé");
+        assert_eq!(
+            store.lane_reads(ReadLane::Nav),
+            nav_lane,
+            "{name} : voie de navigation lue"
+        );
+        assert!(
+            reads.load(std::sync::atomic::Ordering::SeqCst) > wrapped,
+            "{name} : lecteur des passes de fond jamais lu"
+        );
+    }
+}
+
+/// Le parcours de POC d'un accès de fond est le sien : tenu au milieu de son parcours, il ne
+/// retient pas une demande de l'écran ; fini, il ne remplace pas le parcours gardé par l'écran.
+#[test]
+fn background_walk_neither_blocks_nor_replaces_the_screen_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_stream = avc::stream(6_000, |i| {
+        if i == 0 {
+            vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let (media, _) = opened_counted(&write_temp(&dir, "long.h264", &data_stream));
+    let video = media.videos()[0].id;
+    let screen = media.syntax(video).unwrap();
+    let bg = media.syntax_background(video).unwrap();
+    assert_eq!(data(&screen, 100).poc, Some(200));
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let bg = &bg;
+        let walking = scope.spawn(move || {
+            // Tenu à la 100e consultation de l'annulation : en plein balayage des points de
+            // reprise, sous le verrou du parcours de l'accès de fond.
+            let calls = std::cell::Cell::new(0u32);
+            let cancel = || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 100 {
+                    held_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                }
+                false
+            };
+            bg.data_on(ReadLane::Analysis, 4_000, &cancel)
+                .map(|d| d.poc)
+        });
+        held.recv_timeout(Duration::from_secs(30))
+            .expect("parcours de fond jamais tenu");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let screen2 = Arc::clone(&screen);
+        let asked = scope.spawn(move || {
+            let before = screen2.au_reads();
+            let poc = data(&screen2, 101).poc;
+            tx.send((poc, screen2.au_reads() - before)).unwrap();
+        });
+        let (poc, reads) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("demande de l'écran retenue par le parcours de fond");
+        assert_eq!((poc, reads), (Some(202), 1), "parcours de l'écran repris");
+        asked.join().unwrap();
+        release.send(()).unwrap();
+        assert_eq!(walking.join().unwrap().unwrap(), Some(8_000));
+    });
+    let before = screen.au_reads();
+    assert_eq!(data(&screen, 102).poc, Some(204));
+    assert_eq!(
+        screen.au_reads() - before,
+        1,
+        "parcours gardé par l'écran remplacé"
+    );
+}
