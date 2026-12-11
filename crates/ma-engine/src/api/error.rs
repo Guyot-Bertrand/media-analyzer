@@ -109,6 +109,8 @@ pub enum RequestField {
     OutWidth,
     /// Hauteur de sortie nulle.
     OutHeight,
+    /// Chemin d'export qui n'est pas absolu.
+    Path,
 }
 
 impl RequestField {
@@ -125,6 +127,7 @@ impl RequestField {
             Self::Tr101290 => "tr101290",
             Self::OutWidth => "out_width",
             Self::OutHeight => "out_height",
+            Self::Path => "path",
         }
     }
 }

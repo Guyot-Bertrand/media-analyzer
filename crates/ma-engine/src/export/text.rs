@@ -1,0 +1,330 @@
+//! Texte lisible du rapport, rendu par Fluent dans la langue demandée.
+//!
+//! En-tête de quatre lignes (`export-report-title`, `export-report-date` en ISO 8601 UTC,
+//! `export-report-filter` ou `export-report-filter-none`, `export-report-counts`), une ligne
+//! vide, la ligne des titres des six colonnes du rapport (`export-col-*`), puis une ligne par
+//! message : `Type⇥Famille⇥Sous-famille⇥Image⇥Position⇥Description`, `—` pour une image ou une
+//! position absente. L'image est son numéro dans l'ordre de présentation (celui de la
+//! navigation), `—` tant qu'elle n'est pas publiée. Une ligne par message : les tabulations et
+//! sauts de ligne d'une description rendue (paramètre texte) deviennent des espaces.
+
+use std::fmt::Write as _;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use ma_core::MsgDef;
+
+use crate::api::{
+    FamilyName, MsgRef, ParamValue, PidFilter, ReportCounts, ReportFilter, ReportRow, Severity,
+};
+use crate::fluent::Renderer;
+use crate::messages;
+
+/// Valeur absente (image, position).
+const ABSENT: &str = "—";
+
+/// Rendu du texte d'un export.
+pub(crate) struct TextExport {
+    renderer: Renderer,
+}
+
+fn text(v: &str) -> ParamValue {
+    ParamValue::Text(v.to_owned())
+}
+
+/// Date `secs` secondes après l'époque Unix, en ISO 8601 UTC (`AAAA-MM-JJTHH:MM:SSZ`).
+pub(crate) fn iso8601_utc(secs: u64) -> String {
+    let days = secs / 86_400;
+    let rest = secs % 86_400;
+    // Jours depuis le 1970-01-01 ⇒ date civile (algorithme de H. Hinnant, calendrier grégorien
+    // proleptique, ères de 400 ans).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// Date courante en ISO 8601 UTC.
+pub(crate) fn now_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    iso8601_utc(secs)
+}
+
+fn severity_def(s: Severity) -> MsgDef {
+    match s {
+        Severity::Error => messages::EXPORT_SEVERITY_ERROR,
+        Severity::Warning => messages::EXPORT_SEVERITY_WARNING,
+        Severity::Info => messages::EXPORT_SEVERITY_INFO,
+    }
+}
+
+fn family_def(f: FamilyName) -> MsgDef {
+    match f {
+        FamilyName::File => messages::EXPORT_FAMILY_FILE,
+        FamilyName::Transport => messages::EXPORT_FAMILY_TRANSPORT,
+        FamilyName::Video => messages::EXPORT_FAMILY_VIDEO,
+        FamilyName::Decode => messages::EXPORT_FAMILY_DECODE,
+        FamilyName::Tr101290 => messages::EXPORT_FAMILY_TR101290,
+        FamilyName::Syntax => messages::EXPORT_FAMILY_SYNTAX,
+    }
+}
+
+/// Une ligne : tabulations et sauts de ligne remplacés par des espaces.
+fn one_line(s: &str) -> String {
+    s.replace(['\t', '\n', '\r'], " ")
+}
+
+impl TextExport {
+    pub fn new(renderer: Renderer) -> TextExport {
+        TextExport { renderer }
+    }
+
+    fn plain(&self, def: MsgDef) -> String {
+        self.renderer.render(&MsgRef::plain(def))
+    }
+
+    fn with(&self, def: MsgDef, params: Vec<(&str, ParamValue)>) -> String {
+        self.renderer.render(&MsgRef::with(def, params))
+    }
+
+    /// Critères du filtre rendus, séparés par « ; » ; `None` : aucun critère.
+    fn filter(&self, f: &ReportFilter) -> Option<String> {
+        let join = |v: Vec<String>| v.join(", ");
+        let mut parts = Vec::new();
+        if !f.severities.is_empty() {
+            let v = f.severities.iter().map(|s| self.plain(severity_def(*s)));
+            parts.push(self.with(
+                messages::EXPORT_FILTER_SEVERITIES,
+                vec![("values", text(&join(v.collect())))],
+            ));
+        }
+        if !f.families.is_empty() {
+            let v = f.families.iter().map(|x| self.plain(family_def(*x)));
+            parts.push(self.with(
+                messages::EXPORT_FILTER_FAMILIES,
+                vec![("values", text(&join(v.collect())))],
+            ));
+        }
+        if !f.sub_families.is_empty() {
+            parts.push(self.with(
+                messages::EXPORT_FILTER_SUB_FAMILIES,
+                vec![("values", text(&join(f.sub_families.clone())))],
+            ));
+        }
+        if !f.pids.is_empty() {
+            let v = f.pids.iter().map(|p| match p {
+                PidFilter::Pid { pid } => format!("0x{pid:04X}"),
+                PidFilter::None => self.plain(messages::EXPORT_FILTER_NO_PID),
+            });
+            parts.push(self.with(
+                messages::EXPORT_FILTER_PIDS,
+                vec![("values", text(&join(v.collect())))],
+            ));
+        }
+        if !f.ids.is_empty() {
+            parts.push(self.with(
+                messages::EXPORT_FILTER_IDS,
+                vec![("values", text(&join(f.ids.clone())))],
+            ));
+        }
+        if let Some(t) = f.text.as_deref().filter(|t| !t.trim().is_empty()) {
+            parts.push(self.with(messages::EXPORT_FILTER_TEXT, vec![("text", text(t))]));
+        }
+        (!parts.is_empty()).then(|| parts.join(" ; "))
+    }
+
+    /// En-tête : quatre lignes, une ligne vide, titres des colonnes.
+    pub fn header(
+        &self,
+        file: &str,
+        date: &str,
+        filter: &ReportFilter,
+        c: &ReportCounts,
+    ) -> String {
+        let filter = match self.filter(filter) {
+            Some(f) => self.with(messages::EXPORT_REPORT_FILTER, vec![("filter", text(&f))]),
+            None => self.plain(messages::EXPORT_REPORT_FILTER_NONE),
+        };
+        let lines = [
+            self.with(messages::EXPORT_REPORT_TITLE, vec![("file", text(file))]),
+            self.with(messages::EXPORT_REPORT_DATE, vec![("date", text(date))]),
+            filter,
+            self.with(
+                messages::EXPORT_REPORT_COUNTS,
+                vec![
+                    ("errors", ParamValue::UInt(c.errors)),
+                    ("warnings", ParamValue::UInt(c.warnings)),
+                    ("infos", ParamValue::UInt(c.infos)),
+                ],
+            ),
+        ];
+        let columns = [
+            messages::EXPORT_COL_TYPE,
+            messages::EXPORT_COL_FAMILY,
+            messages::EXPORT_COL_SUB_FAMILY,
+            messages::EXPORT_COL_FRAME,
+            messages::EXPORT_COL_OFFSET,
+            messages::EXPORT_COL_DESCRIPTION,
+        ]
+        .map(|d| self.plain(d));
+        let mut out = String::new();
+        for l in lines {
+            out.push_str(&one_line(&l));
+            out.push('\n');
+        }
+        out.push('\n');
+        out.push_str(&columns.join("\t"));
+        out.push('\n');
+        out
+    }
+
+    /// Ligne du message `r`, fin de ligne comprise.
+    pub fn row(&self, out: &mut String, r: &ReportRow) {
+        let frame = r
+            .frame
+            .and_then(|f| f.pres_idx)
+            .map_or_else(|| ABSENT.to_owned(), |p| p.to_string());
+        let offset = r
+            .offset
+            .map_or_else(|| ABSENT.to_owned(), |o| o.to_string());
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{frame}\t{offset}\t{}",
+            self.plain(severity_def(r.severity)),
+            self.plain(family_def(r.family)),
+            one_line(&r.sub_family),
+            one_line(&self.renderer.render(&r.description)),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{FrameRef, Locale};
+
+    #[test]
+    fn dates_are_iso8601_utc() {
+        assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso8601_utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(iso8601_utc(1_798_761_599), "2026-12-31T23:59:59Z");
+        assert_eq!(iso8601_utc(4_107_542_400), "2100-03-01T00:00:00Z");
+        let now = now_utc();
+        assert_eq!(now.len(), "AAAA-MM-JJTHH:MM:SSZ".len(), "{now}");
+    }
+
+    fn row() -> ReportRow {
+        ReportRow {
+            seq: 1,
+            run: 0,
+            severity: Severity::Error,
+            family: FamilyName::Transport,
+            sub_family: "cc".to_owned(),
+            indicator: None,
+            tr_priority: None,
+            frame: Some(FrameRef {
+                video: 256,
+                decode_idx: 4,
+                pres_idx: Some(3),
+            }),
+            offset: Some(376),
+            description: MsgRef {
+                id: "ts-cc-gap".to_owned(),
+                params: vec![
+                    ("pid".to_owned(), ParamValue::Pid(257)),
+                    ("expected".to_owned(), ParamValue::UInt(3)),
+                    ("got".to_owned(), ParamValue::Int(5)),
+                ],
+            },
+            pid: Some(257),
+            packet: None,
+            program: None,
+            arrival: None,
+            cause: None,
+        }
+    }
+
+    #[test]
+    fn rows_follow_the_language() {
+        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let mut out = String::new();
+        fr.row(&mut out, &row());
+        assert_eq!(
+            out,
+            "Erreur\tTransport\tcc\t3\t376\tRupture du compteur de continuité sur le PID 257 : \
+             attendu 3, reçu 5.\n"
+        );
+        let en = TextExport::new(Renderer::new(Locale::En));
+        let global = ReportRow {
+            frame: None,
+            offset: None,
+            severity: Severity::Info,
+            family: FamilyName::File,
+            description: MsgRef {
+                id: "absent-du-catalogue".to_owned(),
+                params: vec![("x".to_owned(), ParamValue::Text("a\tb\nc".to_owned()))],
+            },
+            ..row()
+        };
+        let mut out = String::new();
+        en.row(&mut out, &global);
+        assert_eq!(out, "Information\tFile\tcc\t—\t—\tabsent-du-catalogue\n");
+    }
+
+    #[test]
+    fn header_names_the_filter_and_the_counts() {
+        let counts = ReportCounts {
+            errors: 2,
+            warnings: 1,
+            infos: 0,
+            muted: 0,
+            runs: vec![0],
+        };
+        let fr = TextExport::new(Renderer::new(Locale::Fr));
+        let h = fr.header(
+            "/x/tr_cc.ts",
+            "2026-12-11T10:00:00Z",
+            &ReportFilter::default(),
+            &counts,
+        );
+        let lines: Vec<&str> = h.lines().collect();
+        assert_eq!(lines.len(), 6, "{h}");
+        assert_eq!(lines[0], "Rapport d'analyse : /x/tr_cc.ts");
+        assert!(lines[1].ends_with("2026-12-11T10:00:00Z"), "{h}");
+        assert_eq!(lines[2], "Filtre : aucun (tous les messages)");
+        assert!(lines[3].contains('2') && lines[3].contains('1'), "{h}");
+        assert_eq!(lines[4], "");
+        assert_eq!(
+            lines[5],
+            "Type\tFamille\tSous-famille\tImage\tPosition\tDescription"
+        );
+        let filter = ReportFilter {
+            severities: vec![Severity::Error, Severity::Warning],
+            families: vec![FamilyName::Tr101290],
+            sub_families: vec!["p1".to_owned()],
+            pids: vec![PidFilter::Pid { pid: 0x101 }, PidFilter::None],
+            ids: vec!["ts-cc-gap".to_owned()],
+            text: Some("continuité".to_owned()),
+        };
+        let en = TextExport::new(Renderer::new(Locale::En));
+        let h = en.header("f.ts", "d", &filter, &counts);
+        let line = h.lines().nth(2).unwrap();
+        assert_eq!(
+            line,
+            "Filter: types Error, Warning ; families TR 101 290 ; subfamilies p1 ; \
+             PIDs 0x0101, no PID ; identifiers ts-cc-gap ; text “continuité”"
+        );
+    }
+}

@@ -335,7 +335,7 @@ impl<'a> Locator<'a> {
             .map(|e| e.pres_idx)
     }
 
-    fn row(&mut self, m: StoredMessage) -> Result<ReportRow, ApiError> {
+    pub(crate) fn row(&mut self, m: StoredMessage) -> Result<ReportRow, ApiError> {
         let frame = self.frame(&m)?;
         let indicator = (m.family == Family::Tr101290)
             .then(|| indicator_of(&m.id))

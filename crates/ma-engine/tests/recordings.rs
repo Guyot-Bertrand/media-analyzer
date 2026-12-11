@@ -15,12 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ma_engine::api::{
     API_VERSION, AlignmentRequest, AnalysesRequest, ApiError, BitrateSeriesRequest,
     BitrateStatsRequest, CancelJobRequest, CloseRequest, DecodeModeRequest, EngineRequest, Event,
-    FrameDataRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest,
-    LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest,
-    ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest,
-    RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest,
-    SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
-    SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, WaitFrameRequest, ts,
+    ExportReportRequest, FrameDataRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest,
+    JobsRequest, LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest,
+    ReportCountsRequest, ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest,
+    ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
+    SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
+    StructureRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, WaitFrameRequest,
+    ts,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -168,6 +169,7 @@ fn recordings_deserialize_into_contract_types() {
                 PcrInfoRequest,
                 BitrateStatsRequest,
                 BitrateSeriesRequest,
+                ExportReportRequest,
             );
             assert!(known, "{what} : aucune requête Rust de ce nom");
         }
@@ -202,6 +204,7 @@ fn recordings_deserialize_into_contract_types() {
         "report_page",
         "report_counts",
         "report_groups",
+        "export_report",
     ]
     .map(str::to_owned)
     .into();

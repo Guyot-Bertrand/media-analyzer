@@ -23,11 +23,11 @@ use ts_rs::TS;
 
 use super::{
     Alignment, Analyses, AnalysisKind, Answer, ApiError, BitrateSeries, BitrateStats,
-    DecodeModeName, FormatChoice, FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest,
-    FrameTicket, FramesWindow, GotoFrame, JobId, JobResult, Jobs, Lifecycle, NavMode, NavTargets,
-    PcrInfo, Reply, ReportCounts, ReportFilter, ReportFrom, ReportGroups, ReportOfFrame,
-    ReportPage, SeqStats, Session, SessionId, Settings, StartedAnalyses, Structure, SyntaxFrame,
-    Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
+    DecodeModeName, ExportReport, FormatChoice, FrameData, FrameDescriptor, FramePixels, FrameRef,
+    FrameRequest, FrameTicket, FramesWindow, GotoFrame, JobId, JobResult, Jobs, Lifecycle, NavMode,
+    NavTargets, PcrInfo, Reply, ReportCounts, ReportExport, ReportFilter, ReportFrom, ReportGroups,
+    ReportOfFrame, ReportPage, SeqStats, Session, SessionId, Settings, StartedAnalyses, Structure,
+    SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode,
 };
 use crate::Engine;
 
@@ -419,4 +419,16 @@ request!(
     BitrateSeriesRequest,
     bitrate_series -> Reply<BitrateSeries>,
     |r| (r.session, r.pids, r.points)
+);
+
+/// `export_report` : exporte le rapport filtré dans `export.path` (tâche de fond).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExportReportRequest {
+    pub session: SessionId,
+    pub export: ReportExport,
+}
+request!(
+    ExportReportRequest,
+    export_report -> Answer<ExportReport>,
+    |r| (r.session, r.export)
 );

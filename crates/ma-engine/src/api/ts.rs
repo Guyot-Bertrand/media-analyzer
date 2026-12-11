@@ -12,12 +12,12 @@ use ts_rs::{Config, Dummy, TS};
 
 use super::methods::{
     AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
-    CloseRequest, DecodeModeRequest, EngineRequest, FrameDataRequest, FramePixelsRequest,
-    FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest, LifecycleRequest,
-    NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest, ReportGroupsRequest,
-    ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest, RequestFrameRequest,
-    RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest, SessionRequest,
-    SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, ExportReportRequest, FrameDataRequest,
+    FramePixelsRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest, JobsRequest,
+    LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest, ReportCountsRequest,
+    ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest, ReportTargetRequest,
+    RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest, SeqStatsRequest,
+    SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest, StructureRequest,
     SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest,
     WaitFrameRequest,
 };
@@ -26,23 +26,24 @@ use super::{
     API_VERSION, ActiveParamView, AlignRuleName, AlignStatusName, Alignment, Analyses,
     AnalysisKind, AnalysisRef, AnalysisSettings, AnalysisStatus, Answer, ApiError, AuUnitView,
     AudioCodecName, BitrateSeries, BitrateStats, BlockRunView, CauseRef, ChromaName, CodecName,
-    DecodeModeName, DecodeNotice, Event, FamilyName, FileInfo, FormatChoice, FormatSettings,
-    FrameData, FrameDescriptor, FrameEntryView, FrameIndex, FrameItem, FrameOutcome, FrameRef,
-    FrameRequest, FrameTicket, FramesWindow, GotoFrame, HwDecode, IndexInfo, IndicatorRow,
-    IndicatorStateName, InterpView, IoKind, JobId, JobInfo, JobKind, JobResult, JobState, JobStep,
-    Jobs, Language, LaunchPolicy, LeadingName, Lifecycle, LifecycleMessage, Locale, MsgRef,
-    NavAction, NavMode, NavTarget, NavTargets, NodeKind, NodeState, NodeValue, NotDecodableReason,
-    NotReadyReason, OccurrenceRef, ParamSetName, ParamUnitView, ParamValue, PcrInfo,
-    PcrInfoRowView, PicInfoView, PicStructureName, PictureKind, PidBpsView, PidFilter, PidRateView,
-    PixelLayoutName, PlaneDesc, Priority, PtsOrderName, RapName, RatioView, Reply, ReportCounts,
-    ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
-    ReportSettings, RequestField, RootInfo, RunRef, RunState, ScanName, SeqInfoView, SeqStats,
-    SeriesPointView, Session, SessionId, SessionState, Settings, Severity, SliceAreaView,
-    SliceGridView, SliceShapeName, StartedAnalyses, StreamKindName, Structure, StructureNode,
-    SummaryRow, SyntaxFrame, SyntaxNodeView, Theme, Thumbnails, TileGridView, TimeKindName,
-    TimecodeView, TrDashboard, TrHistogram, TrIndicatorCode, TrPriority, TrSettings, TrackKindName,
-    TrackUnitsView, TreeEnd, UiSettings, UnitKindName, UnitTreeView, UnitView, UnsupportedReason,
-    VideoFrames, VideoInfo, VideoSettings, ViewRect,
+    DecodeModeName, DecodeNotice, Event, ExportFormat, ExportReport, FamilyName, FileInfo,
+    FormatChoice, FormatSettings, FrameData, FrameDescriptor, FrameEntryView, FrameIndex,
+    FrameItem, FrameOutcome, FrameRef, FrameRequest, FrameTicket, FramesWindow, GotoFrame,
+    HwDecode, IndexInfo, IndicatorRow, IndicatorStateName, InterpView, IoKind, JobId, JobInfo,
+    JobKind, JobResult, JobState, JobStep, Jobs, Language, LaunchPolicy, LeadingName, Lifecycle,
+    LifecycleMessage, Locale, MsgRef, NavAction, NavMode, NavTarget, NavTargets, NodeKind,
+    NodeState, NodeValue, NotDecodableReason, NotReadyReason, OccurrenceRef, ParamSetName,
+    ParamUnitView, ParamValue, PcrInfo, PcrInfoRowView, PicInfoView, PicStructureName, PictureKind,
+    PidBpsView, PidFilter, PidRateView, PixelLayoutName, PlaneDesc, Priority, PtsOrderName,
+    RapName, RatioView, Reply, ReportCounts, ReportExport, ReportFilter, ReportFrom, ReportGroup,
+    ReportGroups, ReportOfFrame, ReportPage, ReportRow, ReportSettings, RequestField, RootInfo,
+    RunRef, RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView, Session, SessionId,
+    SessionState, Settings, Severity, SliceAreaView, SliceGridView, SliceShapeName,
+    StartedAnalyses, StreamKindName, Structure, StructureNode, SummaryRow, SyntaxFrame,
+    SyntaxNodeView, Theme, Thumbnails, TileGridView, TimeKindName, TimecodeView, TrDashboard,
+    TrHistogram, TrIndicatorCode, TrPriority, TrSettings, TrackKindName, TrackUnitsView, TreeEnd,
+    UiSettings, UnitKindName, UnitTreeView, UnitView, UnsupportedReason, VideoFrames, VideoInfo,
+    VideoSettings, ViewRect,
 };
 
 /// Type du contrat : nom TypeScript, déclaration, commentaire du type (`JSDoc`), dépendances
@@ -230,6 +231,9 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ReportGroups,
     ReportOfFrame,
     Locale,
+    ExportFormat,
+    ReportExport,
+    ExportReport,
     // Requêtes des méthodes (`methods.rs`), dans l'ordre des tables de méthodes.
     OpenRequest,
     CloseRequest,
@@ -265,6 +269,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     PcrInfoRequest,
     BitrateStatsRequest,
     BitrateSeriesRequest,
+    ExportReportRequest,
     FramePixelsRequest,
     SyntaxBytesRequest,
 ];
@@ -335,6 +340,7 @@ pub const JSON_METHODS: &[MethodEntry] = &json_methods![
     PcrInfoRequest,
     BitrateStatsRequest,
     BitrateSeriesRequest,
+    ExportReportRequest,
 ];
 
 /// Méthodes du moteur qui rendent des octets hors JSON, dans l'ordre de `EngineByteMethods`.
@@ -368,6 +374,12 @@ pub const BOUNDS: &[Bound] = &[
         name: "MAX_GROUPS",
         value: super::MAX_GROUPS as u64,
         doc: "Groupes rendus au plus par `report_groups` (`truncated` au-delà).",
+    },
+    Bound {
+        name: "EXPORT_PAGE",
+        value: super::EXPORT_PAGE as u64,
+        doc: "Messages lus par page par `export_report` (mémoire de l'export bornée, \
+              annulation consultée à chaque page).",
     },
     Bound {
         name: "MAX_WINDOW",

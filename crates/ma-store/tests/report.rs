@@ -929,3 +929,22 @@ fn counts_by_node_split_pid_and_program() {
     };
     assert_eq!(s.message_counts_by_node(&only_errors).unwrap().len(), 3);
 }
+
+/// `messages_on` : la page de `messages` lue sur la voie donnée (export du rapport, voie des
+/// analyses), sans toucher à la voie des requêtes.
+#[test]
+fn messages_on_reads_the_same_page_on_the_given_lane() {
+    let (_w, s) = store();
+    push_all(&s, (0..10).map(|i| cc(0x100, i * 188)));
+    let f = MessageFilter::default();
+    let query = s.lane_reads(ma_store::ReadLane::Query);
+    let analysis = s.lane_reads(ma_store::ReadLane::Analysis);
+    let on = s
+        .messages_on(ma_store::ReadLane::Analysis, &f, PageFrom::After(2), 4)
+        .unwrap();
+    assert_eq!(s.lane_reads(ma_store::ReadLane::Query), query);
+    assert_eq!(s.lane_reads(ma_store::ReadLane::Analysis), analysis + 1);
+    assert_eq!(on, s.messages(&f, PageFrom::After(2), 4).unwrap());
+    assert_eq!(on.len(), 4);
+    assert!(on.iter().all(|m| m.seq > 2));
+}

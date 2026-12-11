@@ -23,6 +23,8 @@
 //!   l'analyse reflétée, résultats partiels ;
 //! - `report` : pages du rapport (par rang ou par curseur), compteurs et groupes des analyses
 //!   courantes, image d'un message, recherche dans la langue des réglages ;
+//! - `export` : export du rapport filtré en CSV machine ou en texte lisible (tâche de fond
+//!   annulable, mémoire bornée, aucun fichier partiel laissé) ;
 //! - `fluent` : rendu Fluent côté moteur (recherche, exports) ;
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
@@ -30,6 +32,7 @@ pub mod api;
 mod convert;
 mod engine;
 pub mod events;
+mod export;
 mod fluent;
 mod frames;
 mod gate;
