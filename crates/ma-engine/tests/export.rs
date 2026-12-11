@@ -285,17 +285,6 @@ fn wait_running(t: &TestEngine, job: ma_engine::api::JobId) {
     }
 }
 
-/// `VmHWM` du processus (pic de mémoire résidente), en octets.
-fn vm_hwm() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let kb: u64 = status
-        .lines()
-        .find_map(|l| l.strip_prefix("VmHWM:"))
-        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
-        .unwrap();
-    kb * 1024
-}
-
 // ------------------------------------------------------------------------------ tests
 
 #[test]
@@ -647,9 +636,8 @@ fn export_memory_is_bounded() {
     synthesize(&t, s, MESSAGES);
     eprintln!("écriture de {MESSAGES} messages : {:?}", filled.elapsed());
     // Le pic de mémoire résidente est remis au niveau courant : seul l'export le relève.
-    std::fs::write("/proc/self/clear_refs", "5")
-        .expect("remise à zéro de VmHWM impossible (/proc/self/clear_refs)");
-    let before = vm_hwm();
+    ma_testkit::reset_vm_hwm();
+    let before = ma_testkit::vm_hwm();
     let path: PathBuf = t.files.path().join("cinq-millions.csv");
     let started = Instant::now();
     let end = export(
@@ -659,7 +647,7 @@ fn export_memory_is_bounded() {
     );
     let took = started.elapsed();
     assert_eq!(end.state, JobState::Done, "{end:?}");
-    let grown = vm_hwm().saturating_sub(before);
+    let grown = ma_testkit::vm_hwm().saturating_sub(before);
     eprintln!(
         "export CSV de {MESSAGES} messages : {took:?}, VmHWM +{} Mio ({} → {} Mio)",
         grown >> 20,
@@ -1509,6 +1497,62 @@ fn screen_frame_data_is_not_blocked_by_a_held_export_walk() {
     hold.release();
     assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
     assert!(path.exists());
+}
+
+/// Fichier vu modifié (état partagé par les sources du fichier, constaté par la navigation) :
+/// l'export de l'arbre syntaxique et des données d'image, lus par l'accès de fond, finit
+/// `Failed(Io { Modified })` sans rien créer, même si ses propres lectures réussiraient.
+#[test]
+fn view_export_of_a_modified_file_fails_typed() {
+    let t = engine_with_ffmpeg();
+    let path = t.files.path().join("modifie.ts");
+    std::fs::copy(corpus_file("ts_ref"), &path).unwrap();
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let video = shown(&t);
+    // Contenu remplacé par un autre de même taille, date changée : les octets restent lisibles.
+    let mut other = std::fs::read(&path).unwrap();
+    other.reverse();
+    std::fs::write(&path, &other).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    // La navigation revalide le fichier toutes les `REVALIDATE_EVERY` lectures : la première
+    // en échec le marque modifié.
+    let src = t.test_media(s).unwrap().source(video).unwrap();
+    let mut buf = Vec::new();
+    let marked = (0..=2 * ma_ts::REVALIDATE_EVERY).any(|_| src.read_au(0, &mut buf).is_err());
+    assert!(marked, "modification jamais constatée");
+    for view in [
+        ExportedView::SyntaxTree {
+            video,
+            decode_idx: 0,
+        },
+        ExportedView::FrameData {
+            video,
+            decode_idx: 0,
+        },
+    ] {
+        let out = t.files.path().join("modifie.csv");
+        let end = export_view(
+            &t,
+            s,
+            view_request(&out, ExportFormat::Csv, view.clone(), None),
+        );
+        assert_eq!(end.state, JobState::Failed, "{view:?} : {end:?}");
+        assert_eq!(
+            end.error,
+            Some(ApiError::Io {
+                kind: IoKind::Modified
+            }),
+            "{view:?}"
+        );
+        assert!(!out.exists());
+    }
 }
 
 /// Refus sur le fil appelant, sans tâche : chemin relatif, piste inconnue, vue de transport sur

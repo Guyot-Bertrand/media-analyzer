@@ -47,7 +47,7 @@ use ma_core::{
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
-use ma_ts::{EsMap, MAX_AU_BYTES, TsAuSource, io_read_error, store_read_error};
+use ma_ts::{MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -455,8 +455,10 @@ impl SyntaxAccess {
     }
 
     /// Lecture d'un accès de fond : position de l'entrée sur la voie des analyses, octets par
-    /// `reader` (TS : `ma_ts::read_entry`, comme le contrôle de syntaxe ; ES brut : l'entrée
-    /// entière, bornée à `MAX_AU_BYTES` comme la source).
+    /// `reader` comme la source les lit (TS : `ma_ts::read_es` ; ES brut : l'entrée entière,
+    /// bornée à `MAX_AU_BYTES`). Comme la source, l'état constaté du fichier (modifié, tronqué)
+    /// refuse l'entrée sans lecture, et une lecture en échec revalide le fichier (un `stat`) :
+    /// un fichier modifié rend `Modified`, jamais l'erreur de lecture qu'il a causée.
     fn read_background(
         &self,
         reader: &dyn ReadAt,
@@ -471,8 +473,15 @@ impl SyntaxAccess {
                     .au_on(lane, s.pid(), decode_idx)
                     .map_err(|e| store_read_error(&e))?
                     .ok_or_else(out_of_index)?;
+                s.check_au(&au).map_err(io_read_error)?;
                 let format = s.index().format();
-                ma_ts::read_entry(reader, format, s.pid(), &au, buf, &mut EsMap::default())
+                read_es(reader, format, s.pid(), au.start, au.end, buf)
+                    .or_else(|e| {
+                        buf.clear();
+                        s.check_file()?;
+                        s.check_au(&au)?;
+                        Err(e)
+                    })
                     .map_err(io_read_error)
             }
             Source::Es(s) => {
@@ -481,16 +490,21 @@ impl SyntaxAccess {
                     .au_on(lane, decode_idx)
                     .map_err(|e| store_read_error(&e))?
                     .ok_or_else(out_of_index)?;
+                s.check_au(&au).map_err(io_read_error)?;
                 let size = usize::try_from(au.end.saturating_sub(au.start)).unwrap_or(usize::MAX);
                 if size > MAX_AU_BYTES {
                     return Err(io_read_error(IoError::InvalidData(AU_TOO_LARGE)));
                 }
                 buf.clear();
                 buf.resize(size, 0);
-                read_full(reader, au.start, buf).map_err(|e| {
-                    buf.clear();
-                    io_read_error(e)
-                })
+                read_full(reader, au.start, buf)
+                    .or_else(|e| {
+                        buf.clear();
+                        s.check_file()?;
+                        s.check_au(&au)?;
+                        Err(e)
+                    })
+                    .map_err(io_read_error)
             }
         }
     }

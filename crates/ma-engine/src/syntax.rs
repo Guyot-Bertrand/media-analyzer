@@ -140,11 +140,7 @@ pub(crate) fn access(
         return Ok(a);
     }
     let Some(made) = media.syntax(video) else {
-        return Err(if media.source(video).is_none() {
-            ApiError::UnknownVideo { video }
-        } else {
-            convert::unsupported(UnsupportedReason::NoSyntax)
-        });
+        return Err(no_syntax(media, video));
     };
     let mut d = s.lock();
     if d.state == crate::api::SessionState::Closed {
@@ -167,13 +163,19 @@ pub(crate) fn background_access(
     media: &dyn MediaFile,
     video: u32,
 ) -> Result<Arc<SyntaxAccess>, ApiError> {
-    media.syntax_background(video).ok_or_else(|| {
-        if media.source(video).is_none() {
-            ApiError::UnknownVideo { video }
-        } else {
-            convert::unsupported(UnsupportedReason::NoSyntax)
-        }
-    })
+    media
+        .syntax_background(video)
+        .ok_or_else(|| no_syntax(media, video))
+}
+
+/// Refus d'un accès à la syntaxe absent : `UnknownVideo` si `video` n'est pas une piste vidéo,
+/// sinon `Unsupported { NoSyntax }` (format sans arbres).
+fn no_syntax(media: &dyn MediaFile, video: u32) -> ApiError {
+    if media.source(video).is_none() {
+        ApiError::UnknownVideo { video }
+    } else {
+        convert::unsupported(UnsupportedReason::NoSyntax)
+    }
 }
 
 fn kept(s: &Session, video: u32) -> Option<Arc<SyntaxAccess>> {
