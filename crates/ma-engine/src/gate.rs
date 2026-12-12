@@ -30,10 +30,12 @@ use ma_io::{IoError, ReadAt};
 pub const NAV_HOLD: Duration = Duration::from_millis(150);
 /// Attente maximale d'une lecture de fond à la barrière.
 pub const MAX_YIELD: Duration = Duration::from_millis(100);
-/// Fenêtre libre d'un lecteur après une attente : volume lu sans attendre de nouveau.
-pub const FREE_BYTES: u64 = 8 << 20;
+/// Fenêtre libre d'un lecteur après une attente : volume lu sans attendre de nouveau. Avec
+/// [`FREE_TIME`], réglé par la mesure (`docs/11-mesures-m5.md` §1.7) : sous navigation continue,
+/// les passes de `uhd_big` gardent environ le quart de leur débit au repos.
+pub const FREE_BYTES: u64 = 32 << 20;
 /// Fenêtre libre d'un lecteur après une attente : durée sans attendre de nouveau.
-pub const FREE_TIME: Duration = Duration::from_millis(50);
+pub const FREE_TIME: Duration = Duration::from_millis(100);
 
 /// Demandes d'image en cours et fin de la dernière.
 #[derive(Default)]
