@@ -530,7 +530,6 @@ impl Core {
         let launcher = (Arc::downgrade(self), Arc::downgrade(session));
         image::Env {
             hub: Arc::clone(&self.hub),
-            gate: Arc::clone(&self.gate),
             decoders: Arc::clone(&self.decoders),
             tickets: Arc::clone(&self.frame_tickets),
             video: Box::new(move || {

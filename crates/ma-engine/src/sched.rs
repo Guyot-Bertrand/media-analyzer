@@ -24,8 +24,8 @@
 //!   aussi quand son travail rend une erreur que l'annulation explique (base supprimée
 //!   `Io{Discarded}`, index arrêté `NotReady{IndexIncomplete}`) : une annulation n'est jamais vue
 //!   comme un échec. Les autres erreurs, dont une panique (`Internal`), restent `Failed`.
-//! - **Navigation** (D5) : en décodage logiciel et pendant une navigation, un fil de fond qui
-//!   vient de prendre une tâche attend à la barrière ([`NavGate::yield_point`], au plus
+//! - **Navigation** (D5) : pendant une navigation (décodage logiciel ou matériel), un fil de fond
+//!   qui vient de prendre une tâche attend à la barrière ([`NavGate::yield_point`], au plus
 //!   `MAX_YIELD`, hors du verrou) avant de lancer son travail ; une tâche annulée pendant cette
 //!   attente n'est pas lancée. Les lectures des passes elles-mêmes y attendent par le lecteur que
 //!   [`NavGate::wrap`] leur donne.
@@ -571,7 +571,7 @@ impl Inner {
             drop(st);
             self.tick.notify_one();
             if priority == Priority::Background {
-                // En logiciel, pendant une navigation, le travail de fond attend avant de démarrer.
+                // Pendant une navigation, le travail de fond attend avant de démarrer (D5).
                 self.gate.yield_point();
             }
             let outcome = if ctx.cancel.is_cancelled() {
@@ -2064,7 +2064,6 @@ mod tests {
         // Les fils de fond sont au repos, en attente de travail.
         let warm = sched.submit(bg(), |_| Ok(()));
         finals(&rx, &[warm], Duration::from_secs(2));
-        gate.set_software(true);
         let nav = gate.nav_begin();
         let submitted = Instant::now();
         let id = sched.submit(bg(), move |_| Ok(submitted.elapsed()));
