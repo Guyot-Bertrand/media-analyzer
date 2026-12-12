@@ -32,11 +32,10 @@
 //!   donnée au service est celle de la séquence de l'image (`SyntaxAccess::seq_size`), sinon
 //!   aucune : le décodeur borne la région à la taille réelle de l'image.
 //! - **Mode et notifications.** Après chaque issue, et au plus tard toutes les [`POLL`] :
-//!   `Event::DecodeMode` quand le mode effectif change (et la barrière passe en logiciel ou en
-//!   matériel), `Event::Decode` pour le repli logiciel et les images corrompues regroupées. Un
-//!   service construit en `ModePref::SoftwareOnly` passe la barrière en logiciel dès sa
-//!   construction : la première navigation est déjà protégée. Un mode qui change tente aussi la
-//!   décision de lancement des analyses (`launch.rs`).
+//!   `Event::DecodeMode` quand le mode effectif change, `Event::Decode` pour le repli logiciel et
+//!   les images corrompues regroupées. La barrière de navigation ne dépend pas du mode : elle
+//!   retient les lectures de fond pendant toute navigation (D5). Un mode qui change tente aussi
+//!   la décision de lancement des analyses (`launch.rs`).
 //! - **Pannes.** Un service d'images mort (canal de réponse fermé : son fil a paniqué) finit
 //!   d'un coup toutes les demandes qui l'attendaient (la vue et les vignettes) en `Internal`,
 //!   sans les renvoyer, et est lâché : la demande suivante en construit un neuf. Chaque service
@@ -72,7 +71,7 @@ use crate::api::{
 };
 use crate::convert;
 use crate::events::EventHub;
-use crate::gate::{NavGate, NavGuard};
+use crate::gate::NavGuard;
 use crate::messages;
 
 /// Images de la vue dont les pixels sont gardés.
@@ -94,7 +93,6 @@ pub(crate) type Chore = Box<dyn FnOnce() + Send>;
 /// Ce que le fil `ma-frames` reçoit du moteur.
 pub(crate) struct Env {
     pub hub: Arc<EventHub>,
-    pub gate: Arc<NavGate>,
     pub decoders: Arc<dyn DecoderFactory>,
     /// Compteur des tickets du moteur.
     pub tickets: Arc<AtomicU64>,
@@ -776,14 +774,6 @@ fn descriptor(
     }
 }
 
-/// Barrière en logiciel dès la construction quand le matériel est exclu (D5) : la 1re navigation
-/// est protégée avant que le service n'émette son mode.
-fn pref_gate(pref: ModePref, gate: &NavGate) {
-    if pref == ModePref::SoftwareOnly {
-        gate.set_software(true);
-    }
-}
-
 /// Préchargement et cache du navigateur selon `jump_gops` (D14).
 fn configs(v: &VideoSettings) -> (PrefetchConfig, NavConfig) {
     let jg = u32::from(v.jump_gops.max(1));
@@ -920,7 +910,6 @@ impl Worker {
             FrameService::start(navigator, prefetch)
         }))
         .map_err(|_| internal())?;
-        pref_gate(pref, &self.env.gate);
         self.generation += 1;
         Ok(Svc {
             generation: self.generation,
@@ -934,8 +923,7 @@ impl Worker {
     }
 
     /// Ouverture du décodeur de la piste `video` refusée : mode `Unavailable` publié (événement à
-    /// chaque changement), la barrière de navigation ne retient rien (aucune navigation à
-    /// protéger). Une demande suivante retente l'ouverture ; réussie, `publish` publie le mode du
+    /// chaque changement). Une demande suivante retente l'ouverture ; réussie, `publish` publie le mode du
     /// nouveau service.
     fn no_decoder(&mut self, video: u32) {
         let mode = DecodeModeName::Unavailable;
@@ -946,7 +934,6 @@ impl Worker {
             changed
         };
         if changed {
-            self.env.gate.set_software(false);
             self.env.hub.emit(Event::DecodeMode {
                 session: self.session,
                 video,
@@ -1178,7 +1165,7 @@ impl Worker {
         self.finish(sent.ticket, outcome);
     }
 
-    /// Mode effectif (événement et barrière à chaque changement), notifications du décodage,
+    /// Mode effectif (événement à chaque changement), notifications du décodage,
     /// compteurs.
     fn publish(&mut self) {
         let Some(svc) = &mut self.svc else {
@@ -1196,7 +1183,6 @@ impl Worker {
             book.stats = Some(stats);
         }
         if changed {
-            self.env.gate.set_software(mode == DecodeModeName::Software);
             self.env.hub.emit(Event::DecodeMode {
                 session: self.session,
                 video,
@@ -1220,15 +1206,6 @@ impl Worker {
 mod tests {
     use super::*;
     use ma_decode::{PixelLayout, Planes};
-
-    #[test]
-    fn software_only_sets_the_gate_at_construction() {
-        let gate = NavGate::default();
-        pref_gate(ModePref::Auto, &gate);
-        assert!(!gate.is_software());
-        pref_gate(ModePref::SoftwareOnly, &gate);
-        assert!(gate.is_software());
-    }
 
     #[test]
     fn jump_gops_sets_prefetch_and_cache() {

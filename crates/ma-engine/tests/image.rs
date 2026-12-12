@@ -7,8 +7,8 @@ mod common;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
@@ -26,8 +26,9 @@ use ma_engine::api::{
     FramePixels, FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply,
     ReportFilter, ReportFrom, RequestField, SessionId, SessionState, UnsupportedReason, ViewRect,
 };
-use ma_engine::{QUERY_BUDGET, THUMB_KEEP};
-use ma_open::FsResolver;
+use ma_engine::{QUERY_BUDGET, THUMB_KEEP, TestHooks};
+use ma_io::{IoError, ReadAt};
+use ma_open::{BackgroundReader, FsResolver, OpenOptions};
 use ma_testkit::{corpus_file, read_frame_code};
 
 /// Ouvre `path`, attend `Ready` puis la fin de l'indexation ; rend la session et la piste montrée.
@@ -419,6 +420,81 @@ fn jump_gops_extends_the_prefetched_window() {
     let (after, _) = t.test_frame_stats(s).expect("compteurs");
     assert_eq!(after.cache_hits - before.cache_hits, 24);
     assert_eq!(after.aus_sent, before.aus_sent, "AU décodées");
+}
+
+/// Lecteur en mémoire, pour passer une lecture par la barrière du moteur.
+struct Bytes(Vec<u8>);
+
+impl ReadAt for Bytes {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        let start = usize::try_from(offset).expect("décalage").min(self.0.len());
+        let n = buf.len().min(self.0.len() - start);
+        buf[..n].copy_from_slice(&self.0[start..start + n]);
+        Ok(n)
+    }
+}
+
+/// D5 en décodage matériel aussi (mesure de D8, Tâche 21 de M5) : pendant une navigation, une
+/// lecture de fond attend à la barrière du moteur (au plus `MAX_YIELD`) ; hors navigation, elle
+/// passe sans attendre.
+#[test]
+fn background_reads_yield_to_navigation_in_hardware_too() {
+    let src = FakeSource::closed_gops(60, 25, 2);
+    let factory = FakeFactory {
+        hw_available: true,
+        au_delay: Duration::from_millis(2),
+        ..FakeFactory::new(&src)
+    };
+    let gate: Arc<Mutex<Option<BackgroundReader>>> = Arc::default();
+    let registry = fake_registry(&src);
+    let seen = Arc::clone(&gate);
+    let t = engine_custom(
+        Arc::new(factory),
+        Arc::new(FsResolver),
+        TestHooks {
+            registry: Some(Arc::new(move |o: OpenOptions| {
+                *seen.lock().expect("barrière") = o.background_reader.clone();
+                registry(o)
+            })),
+            ..TestHooks::default()
+        },
+    );
+    let s = open_fake(&t, &src);
+    let (_, d) = frame(&t, s, req(FAKE_TRACK, 0, OUT));
+    assert_eq!(d.mode, DecodeModeName::Hardware);
+    let wrap = gate
+        .lock()
+        .expect("barrière")
+        .clone()
+        .expect("lecteur de fond");
+    let reader = wrap(Arc::new(Bytes((0..10).collect())));
+    let mut buf = [0_u8; 4];
+    let timed_read = |buf: &mut [u8]| {
+        let start = Instant::now();
+        assert_eq!(reader.read_at(3, buf).expect("lecture"), 4);
+        start.elapsed()
+    };
+    // Hors navigation (au-delà de `NAV_HOLD` après la dernière image servie) : rien n'attend.
+    std::thread::sleep(Duration::from_millis(300));
+    let idle = timed_read(&mut buf);
+    assert!(
+        idle < Duration::from_millis(20),
+        "hors navigation : {idle:?}"
+    );
+    // Une demande d'image en attente : la lecture attend à la barrière, bornée.
+    let ticket = request(&t, s, req(FAKE_TRACK, 1_212, OUT));
+    let held = timed_read(&mut buf);
+    assert_eq!(buf, [3, 4, 5, 6]);
+    assert!(
+        (Duration::from_millis(90)..Duration::from_millis(250)).contains(&held),
+        "matériel en navigation : {held:?}"
+    );
+    let d = ready(outcome_of(&t, ticket, &mut HashMap::new()));
+    assert_eq!((d.pres_idx, d.mode), (1_212, DecodeModeName::Hardware));
 }
 
 #[test]

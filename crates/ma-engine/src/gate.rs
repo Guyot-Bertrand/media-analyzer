@@ -1,17 +1,20 @@
-//! Barrière de navigation (décision D5) : en décodage logiciel, les lectures de fichier des passes
-//! de fond cèdent à la navigation.
+//! Barrière de navigation (décision D5) : les lectures de fichier des passes de fond cèdent à la
+//! navigation, en décodage logiciel comme matériel.
 //!
 //! Une navigation est active tant qu'une demande d'image est en attente (une [`NavGuard`] rendue
-//! par [`NavGate::nav_begin`] est tenue), puis pendant [`NAV_HOLD`] après la dernière servie. En
-//! décodage logiciel et pendant une navigation active, chaque lecture d'une passe de fond attend
-//! à la barrière, au plus [`MAX_YIELD`] : la passe ralentit mais avance, et son annulation reste
-//! sous 500 ms. En décodage matériel, la barrière ne retient rien (une lecture atomique, sans
-//! verrou).
+//! par [`NavGate::nav_begin`] est tenue), puis pendant [`NAV_HOLD`] après la dernière servie.
+//! Pendant une navigation active, chaque lecture d'une passe de fond attend à la barrière, au plus
+//! [`MAX_YIELD`] : la passe ralentit mais avance, et son annulation reste sous 500 ms. Hors
+//! navigation, la barrière ne retient rien.
+//!
+//! Retenue d'abord au seul décodage logiciel, la barrière vaut aussi en matériel depuis la mesure
+//! de D8 (Tâche 21 de M5, `docs/11-mesures-m5.md` §1) : en VA-API, les passes de fond relisant le
+//! fichier pendant un parcours image par image ralentissaient les pas avant (p90 × 1,18), le
+//! processeur et le GPU intégré se partageant la mémoire.
 //!
 //! La barrière enveloppe le lecteur ([`NavGate::wrap`]) donné aux analyses : aucun code d'analyse
 //! ne change.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -45,7 +48,6 @@ impl Nav {
 /// passes de fond (qui y attendent).
 #[derive(Default)]
 pub(crate) struct NavGate {
-    software: AtomicBool,
     nav: Mutex<Nav>,
     changed: Condvar,
 }
@@ -54,21 +56,6 @@ impl NavGate {
     fn lock(&self) -> MutexGuard<'_, Nav> {
         // Aucun invariant ne reste rompu au milieu d'une section : un verrou empoisonné se relit.
         self.nav.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Mode de décodage effectif du service d'images : logiciel (`true`) ou matériel.
-    pub fn set_software(&self, on: bool) {
-        // Sous le verrou : un lecteur qui vient de lire `true` attend déjà quand on le réveille.
-        let nav = self.lock();
-        self.software.store(on, Ordering::Release);
-        drop(nav);
-        self.changed.notify_all();
-    }
-
-    /// Mode logiciel en vigueur (crochet de test).
-    #[cfg(test)]
-    pub(crate) fn is_software(&self) -> bool {
-        self.software.load(Ordering::Acquire)
     }
 
     /// Une demande d'image commence ; elle finit quand la garde rendue est lâchée (même par une
@@ -89,17 +76,14 @@ impl NavGate {
         self.changed.notify_all();
     }
 
-    /// Appelé avant chaque lecture d'une passe de fond : en logiciel et navigation active, attend
-    /// au plus [`MAX_YIELD`].
+    /// Appelé avant chaque lecture d'une passe de fond : en navigation active, attend au plus
+    /// [`MAX_YIELD`].
     pub fn yield_point(&self) {
-        if !self.software.load(Ordering::Acquire) {
-            return;
-        }
         let deadline = Instant::now() + MAX_YIELD;
         let mut nav = self.lock();
         loop {
             let now = Instant::now();
-            if !self.software.load(Ordering::Acquire) || now >= deadline {
+            if now >= deadline {
                 return;
             }
             let Some(until) = nav.held_until(now, deadline) else {
@@ -163,17 +147,16 @@ mod sched_gate {
     }
 
     #[test]
-    fn gate_holds_background_reads_only_in_software_during_navigation() {
+    fn gate_holds_background_reads_during_navigation() {
         let gate = Arc::new(NavGate::default());
-        let nav = gate.nav_begin();
-        // Matériel : rien n'est retenu, même en pleine navigation.
+        // Hors navigation : rien n'est retenu.
         let t = timed(|| gate.yield_point());
-        assert!(t < Duration::from_millis(5), "matériel : {t:?}");
-        gate.set_software(true);
+        assert!(t < Duration::from_millis(5), "hors navigation : {t:?}");
+        let nav = gate.nav_begin();
         let t = timed(|| gate.yield_point());
         assert!(
             (Duration::from_millis(90)..Duration::from_millis(250)).contains(&t),
-            "logiciel en navigation : {t:?}"
+            "en navigation : {t:?}"
         );
         drop(nav);
         // Encore active pendant `NAV_HOLD` après la dernière image servie.
@@ -182,25 +165,19 @@ mod sched_gate {
         std::thread::sleep(NAV_HOLD);
         let t = timed(|| gate.yield_point());
         assert!(t < Duration::from_millis(5), "navigation finie : {t:?}");
-        let _nav = gate.nav_begin();
-        gate.set_software(false);
-        let t = timed(|| gate.yield_point());
-        assert!(t < Duration::from_millis(5), "retour au matériel : {t:?}");
     }
 
     #[test]
-    fn switching_to_hardware_releases_a_waiting_read() {
+    fn end_of_navigation_releases_a_waiting_read_after_nav_hold() {
         let gate = Arc::new(NavGate::default());
-        gate.set_software(true);
-        let _nav = gate.nav_begin();
-        let waiter = {
-            let gate = Arc::clone(&gate);
-            std::thread::spawn(move || timed(|| gate.yield_point()))
-        };
-        std::thread::sleep(Duration::from_millis(20));
-        gate.set_software(false);
-        let t = waiter.join().expect("lecteur");
-        assert!(t < Duration::from_millis(90), "relâché à {t:?}");
+        // Une demande servie il y a un moment : la navigation finit avant `MAX_YIELD`.
+        drop(gate.nav_begin());
+        std::thread::sleep(Duration::from_millis(70));
+        let t = timed(|| gate.yield_point());
+        assert!(
+            (Duration::from_millis(40)..Duration::from_millis(95)).contains(&t),
+            "relâché à {t:?}"
+        );
     }
 
     struct Bytes(Vec<u8>);
@@ -226,21 +203,16 @@ mod sched_gate {
         let mut buf = [0_u8; 4];
         let t = timed(|| assert_eq!(reader.read_at(3, &mut buf).expect("lecture"), 4));
         assert_eq!(buf, [3, 4, 5, 6]);
-        assert!(t < Duration::from_millis(5), "matériel : {t:?}");
-        gate.set_software(true);
+        assert!(t < Duration::from_millis(5), "hors navigation : {t:?}");
         let _nav = gate.nav_begin();
         let t = timed(|| assert_eq!(reader.read_at(8, &mut buf).expect("lecture"), 2));
         assert_eq!(buf[..2], [8, 9]);
-        assert!(
-            t >= Duration::from_millis(90),
-            "logiciel en navigation : {t:?}"
-        );
+        assert!(t >= Duration::from_millis(90), "en navigation : {t:?}");
     }
 
     #[test]
     fn panic_while_navigating_still_releases_the_gate() {
         let gate = Arc::new(NavGate::default());
-        gate.set_software(true);
         let navigator = {
             let gate = Arc::clone(&gate);
             std::thread::spawn(move || {
