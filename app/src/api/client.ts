@@ -61,8 +61,24 @@ interface InFlight {
   detach(): void;
 }
 
-function sessionOf(request: unknown): SessionId {
-  return (request as { session: SessionId }).session;
+/** Toutes les requêtes à `Reply` ou à `Answer` citent leur session (vérifié à la compilation). */
+function sessionOf(request: { session: SessionId }): SessionId {
+  return request.session;
+}
+
+function disposed(): TransportFailure {
+  return new TransportFailure("disconnected", "client disposed");
+}
+
+/** Un auditeur qui lève n'interrompt ni le client ni les auditeurs suivants. */
+function notify<T>(listeners: Iterable<(v: T) => void>, v: T): void {
+  for (const l of [...listeners]) {
+    try {
+      l(v);
+    } catch (e) {
+      console.error("engine client listener failed", e);
+    }
+  }
 }
 
 function sessionClosed(session: SessionId): EngineFailure {
@@ -78,6 +94,11 @@ export class EngineClient {
   private readonly snapshotListeners = new Set<(s: Snapshot) => void>();
   private readonly unsubscribe: (() => void)[];
   private down = false;
+  private disposed = false;
+  /** Plus grand numéro de session vu par un événement `session`. */
+  private latestSession: SessionId | null = null;
+  /** Plus grand numéro de session vu fermé (`closed`) ou en échec (`failed`). */
+  private closedUpTo: SessionId | null = null;
 
   constructor(private readonly transport: Transport) {
     this.unsubscribe = [
@@ -88,11 +109,13 @@ export class EngineClient {
 
   /** Appel brut d'une méthode. */
   call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>> {
+    if (this.disposed) return Promise.reject(disposed());
     return this.transport.call(method, request);
   }
 
   /** Appel d'une méthode à `Answer` ; une réponse d'une autre session rejette `session_closed`. */
   async answer<M extends AnswerMethod>(method: M, request: Req<M>): Promise<AnswerValue<M>> {
+    if (this.disposed) throw disposed();
     const session = sessionOf(request);
     const answer = (await this.transport.call(method, request)) as Answer<AnswerValue<M>>;
     if (answer.session !== session) {
@@ -112,6 +135,9 @@ export class EngineClient {
     opts: QueryOptions = {},
   ): Promise<ReplyValue<M>> {
     const { signal } = opts;
+    if (this.disposed) {
+      return Promise.reject(disposed());
+    }
     if (signal?.aborted === true) {
       return Promise.reject(abortError());
     }
@@ -138,11 +164,13 @@ export class EngineClient {
   }
 
   bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null> {
+    if (this.disposed) return Promise.reject(disposed());
     return this.transport.bytes(method, request);
   }
 
   /** Relit l'état : session, tâches de la session courante (s'il y en a une), journal. */
   async snapshot(): Promise<Snapshot> {
+    if (this.disposed) throw disposed();
     const [session, lifecycle] = await Promise.all([
       this.transport.call("session", {}),
       this.transport.call("lifecycle", {}),
@@ -172,9 +200,11 @@ export class EngineClient {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     for (const off of this.unsubscribe) off();
     for (const q of [...this.inflight]) {
-      this.settle(q, { error: new TransportFailure("disconnected", "client disposed") });
+      this.settle(q, { error: disposed() });
     }
     this.eventListeners.clear();
     this.snapshotListeners.clear();
@@ -187,7 +217,13 @@ export class EngineClient {
         this.cancel(reply.session, reply.job);
         return;
       }
-      if (q.settled) return;
+      if (q.settled) {
+        // Requête déjà réglée (session remplacée, client fermé…) : la tâche ne sert plus.
+        if (!this.disposed && !this.sessionGone(reply.session)) {
+          this.cancel(reply.session, reply.job);
+        }
+        return;
+      }
       if (reply.session !== q.session) {
         this.settle(q, { error: sessionClosed(q.session) });
         return;
@@ -293,19 +329,42 @@ export class EngineClient {
         }
         break;
       case "session":
+        // Les événements et les réponses n'ont pas d'ordre garanti entre eux (pont) : un
+        // événement tardif d'une session déjà remplacée ne touche pas aux sessions suivantes.
+        // Les numéros de session croissent : une session plus récente clôt les précédentes.
+        if (e.session !== null) {
+          this.latestSession = Math.max(this.latestSession ?? e.session, e.session);
+          if (e.state === "closed" || e.state === "failed") {
+            this.closedUpTo = Math.max(this.closedUpTo ?? e.session, e.session);
+          }
+        }
         for (const q of [...this.inflight]) {
-          if (e.state === "closed" || e.session !== q.session) {
+          if (this.sessionGone(q.session)) {
             this.settle(q, { error: sessionClosed(q.session) });
           }
         }
         break;
       case "resync":
-        void this.resync();
+        this.startResync();
         break;
       default:
         break;
     }
-    for (const l of [...this.eventListeners]) l(e);
+    notify(this.eventListeners, e);
+  }
+
+  /** Session close ou en échec, ou remplacée par une plus récente. */
+  private sessionGone(session: SessionId): boolean {
+    return (
+      (this.closedUpTo !== null && session <= this.closedUpTo) ||
+      (this.latestSession !== null && session < this.latestSession)
+    );
+  }
+
+  private startResync(): void {
+    this.resync().catch((e: unknown) => {
+      console.error("engine client resync failed", e);
+    });
   }
 
   private handleConnection(up: boolean): void {
@@ -313,7 +372,7 @@ export class EngineClient {
       this.down = true;
     } else if (this.down) {
       this.down = false;
-      void this.resync();
+      this.startResync();
     }
   }
 
@@ -322,9 +381,10 @@ export class EngineClient {
     let snap: Snapshot;
     try {
       snap = await this.snapshot();
-    } catch {
+    } catch (e) {
       // Connexion perdue pendant la relecture : la reconnexion relira.
-      return;
+      if (e instanceof TransportFailure) return;
+      throw e;
     }
     const current = snap.session;
     for (const info of snap.jobs?.jobs ?? []) {
@@ -345,6 +405,6 @@ export class EngineClient {
         this.finish(q, info);
       }
     }
-    for (const l of [...this.snapshotListeners]) l(snap);
+    notify(this.snapshotListeners, snap);
   }
 }

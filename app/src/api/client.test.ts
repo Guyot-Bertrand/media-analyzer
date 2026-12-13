@@ -1,5 +1,5 @@
-import type { JobInfo, JobState, ReportPage, ReportPageRequest } from "@contract";
-import { describe, expect, expectTypeOf, test } from "vitest";
+import type { JobInfo, JobResult, JobState, ReportPage, ReportPageRequest } from "@contract";
+import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { FakeTransport } from "../test/fakeTransport";
 import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure, isAbort } from "./errors";
@@ -55,6 +55,8 @@ describe("EngineClient", () => {
     expectTypeOf<"open">().not.toExtend<AnswerMethod>();
     expectTypeOf<ReplyValue<"report_page">>().toEqualTypeOf<ReportPage>();
     expectTypeOf<AnswerValue<"select_video">>().toEqualTypeOf<null>();
+    // Chaque méthode à `Reply` a sa variante de `JobResult`, nommée comme elle.
+    expectTypeOf<Exclude<ReplyMethod, JobResult["type"]>>().toEqualTypeOf<never>();
   });
 
   test("ready reply resolves its value", async () => {
@@ -195,6 +197,47 @@ describe("EngineClient", () => {
     expect(t.calls.map((c) => c.method)).not.toContain("job_result");
   });
 
+  test("late close event of the previous session leaves the new session's queries alone", async () => {
+    const t = deferredTransport(4);
+    const client = new EngineClient(t);
+    t.emit({ type: "session", session: 2, state: "opening", error: null });
+    const p = client.query("report_page", request(2));
+    const seen = observe(p);
+    await settle();
+    // Fin de la session 1 livrée en retard par le fil des événements, puis retour à l'état vide.
+    t.emit({ type: "session", session: 1, state: "closed", error: null });
+    t.emit({ type: "session", session: null, state: "idle", error: null });
+    await settle();
+    expect(seen.state()).toBe("pending");
+    t.emit({ type: "job", job: job(4, "done", 2) });
+    await expect(p).resolves.toEqual(page);
+    // Une session plus ancienne qui échoue ne touche pas non plus à la session 2.
+    const q = client.query("report_page", request(1));
+    t.emit({ type: "session", session: 1, state: "failed", error: null });
+    await expect(q).rejects.toMatchObject({ error: { type: "session_closed", session: 1 } });
+  });
+
+  test("deferred reply after its session failed sends no cancel_job", async () => {
+    let release: () => void = () => undefined;
+    const t = new FakeTransport().on(
+      "report_page",
+      (r) =>
+        new Promise((resolve) => {
+          release = () => resolve({ type: "deferred", session: r.session, job: 12 });
+        }),
+    );
+    const client = new EngineClient(t);
+    t.emit({ type: "session", session: 2, state: "ready", error: null });
+    const p = client.query("report_page", request(3));
+    await settle();
+    // La session 3 échoue avant la réponse différée : sa tâche n'est plus à annuler.
+    t.emit({ type: "session", session: 3, state: "failed", error: null });
+    await expect(p).rejects.toMatchObject({ error: { type: "session_closed" } });
+    release();
+    await settle();
+    expect(t.calls.map((c) => c.method)).not.toContain("cancel_job");
+  });
+
   test("closed session rejects queries whose reply is still in flight", async () => {
     let release: () => void = () => undefined;
     const t = new FakeTransport().on(
@@ -315,6 +358,21 @@ describe("EngineClient", () => {
     expect(askedWhenHeard).toEqual(["report_page", "job_result"]);
   });
 
+  test("a throwing listener does not stop the others", () => {
+    const t = new FakeTransport();
+    const client = new EngineClient(t);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const heard: string[] = [];
+    client.onEvent(() => {
+      throw new Error("listener bug");
+    });
+    client.onEvent((e) => heard.push(e.type));
+    t.emit({ type: "resync" });
+    expect(heard).toEqual(["resync"]);
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
   test("dispose rejects queries in flight", async () => {
     const t = deferredTransport(4);
     const client = new EngineClient(t);
@@ -323,5 +381,10 @@ describe("EngineClient", () => {
     client.dispose();
     await expect(p).rejects.toMatchObject({ kind: "disconnected" });
     expect(t.disposed).toBe(true);
+    const before = t.calls.length;
+    await expect(client.query("report_page", request())).rejects.toMatchObject({ kind: "disconnected" });
+    await expect(client.call("session", {})).rejects.toMatchObject({ kind: "disconnected" });
+    await expect(client.answer("analyses", { session: 1 })).rejects.toMatchObject({ kind: "disconnected" });
+    expect(t.calls.length).toBe(before);
   });
 });

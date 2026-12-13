@@ -1,5 +1,8 @@
 import { API_VERSION, type Event } from "@contract";
+import { readdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
+import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure } from "./errors";
 import { MockTransport, canonicalJson, loadRecordings, mockHost, type Recording } from "./mock";
 
@@ -19,7 +22,14 @@ function recording(name: string): Recording {
 
 describe("MockTransport", () => {
   test("recordings match the contract version", () => {
-    expect([...recordings.keys()].sort()).toEqual(["es_h264", "mpts_3prog", "tr_cc", "ts_ref"]);
+    // Vitest tourne depuis `app/` (racine de Vite).
+    const dir = resolve(process.cwd(), "../contract/recordings");
+    const names = readdirSync(dir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => f.slice(0, -".json".length))
+      .sort();
+    expect(names.length).toBeGreaterThan(0);
+    expect([...recordings.keys()]).toEqual(names);
     for (const r of recordings.values()) expect(r.api_version).toBe(API_VERSION);
   });
 
@@ -85,6 +95,34 @@ describe("MockTransport", () => {
     await all;
     expect(heard).toEqual(forFirst);
     expect(heard[0]).toEqual({ type: "session", session: 1, state: "opening", error: null });
+  });
+
+  test("mock completes a recorded deferred query through EngineClient", async () => {
+    for (const [name, rec] of recordings) {
+      const deferred = rec.calls.find(
+        (c) => (c.response as { type?: string } | undefined)?.type === "deferred",
+      );
+      expect(deferred, name).toBeDefined();
+      if (deferred === undefined) continue;
+      const { job, session } = deferred.response as { job: number; session: number };
+      const result = rec.calls.find(
+        (c) => c.method === "job_result" && canonicalJson(c.request) === canonicalJson({ job, session }),
+      );
+      const client = new EngineClient(new MockTransport(rec));
+      const value = await client.query("report_page", deferred.request as never);
+      expect(value, name).toEqual((result?.response as { value: { value: unknown } }).value.value);
+      client.dispose();
+    }
+  });
+
+  test("recorded call without response or error is a miss", async () => {
+    const t = new MockTransport({
+      api_version: API_VERSION,
+      file: "synthetic.ts",
+      calls: [{ method: "close", request: { session: 1 } }],
+      events: [],
+    });
+    await expect(t.call("close", { session: 1 })).rejects.toMatchObject({ kind: "mock_miss" });
   });
 
   test("mock never invents bytes", async () => {
