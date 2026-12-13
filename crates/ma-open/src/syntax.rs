@@ -285,6 +285,34 @@ fn out_of_index() -> AuReadError {
     }
 }
 
+/// Échec de la lecture du détail d'une entrée ([`SyntaxAccess::place`]) : rendu en
+/// [`SyntaxError::Store`] pour l'arbre, les jeux et la taille de séquence (une erreur de la base
+/// n'est pas une erreur d'E/S du fichier), en [`AuReadError`] pour la lecture des octets seule
+/// (comme la source de la piste, `store_read_error`).
+enum PlaceError {
+    Store(StoreError),
+    /// Entrée absente de l'index en base.
+    OutOfIndex,
+}
+
+impl From<PlaceError> for AuReadError {
+    fn from(e: PlaceError) -> Self {
+        match e {
+            PlaceError::Store(e) => store_read_error(&e),
+            PlaceError::OutOfIndex => out_of_index(),
+        }
+    }
+}
+
+impl From<PlaceError> for SyntaxError {
+    fn from(e: PlaceError) -> Self {
+        match e {
+            PlaceError::Store(e) => SyntaxError::Store(e),
+            PlaceError::OutOfIndex => SyntaxError::Read(out_of_index()),
+        }
+    }
+}
+
 /// Détail d'une entrée dans l'index (position dans le fichier, état endommagé), lu en base une
 /// fois par requête ([`Place`]) : pour ses octets, son état endommagé et le partage de ses jeux.
 enum Placed {
@@ -421,7 +449,7 @@ impl SyntaxAccess {
 
     /// Détail de l'entrée `at` : lu en base (voie de la navigation, voie des analyses pour un
     /// accès de fond) à la 1re demande de la requête, ensuite gardé dans `at`.
-    fn place<'p>(&self, at: &'p mut Place) -> Result<&'p Placed, AuReadError> {
+    fn place<'p>(&self, at: &'p mut Place) -> Result<&'p Placed, PlaceError> {
         if let Some(placed) = at.placed.take() {
             return Ok(at.placed.insert(placed));
         }
@@ -436,8 +464,8 @@ impl SyntaxAccess {
                 .au_on(lane, at.decode_idx)
                 .map(|a| a.map(Placed::Es)),
         }
-        .map_err(|e| store_read_error(&e))?
-        .ok_or_else(out_of_index)?;
+        .map_err(PlaceError::Store)?
+        .ok_or(PlaceError::OutOfIndex)?;
         Ok(at.placed.insert(placed))
     }
 

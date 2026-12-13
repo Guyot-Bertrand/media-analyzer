@@ -19,8 +19,8 @@ use ma_open::{
     Location, MAX_POC_WALK, MediaFile, OpenOptions, Registry, SyntaxAccess, SyntaxError, TsReader,
 };
 use ma_store::{
-    MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreOptions, Workspace,
-    WriterHold,
+    MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreError, StoreOptions,
+    Workspace, WriterHold,
 };
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
@@ -2836,4 +2836,25 @@ fn a_request_reads_its_entry_position_once() {
             assert_eq!(reads() - before, 1, "{name}, {lane:?} : data");
         }
     }
+}
+
+/// Revue finale du lot fix/dette-post-m5 : une erreur de la base sur la lecture du détail de
+/// l'entrée reste `SyntaxError::Store` pour l'arbre et la taille de séquence (une erreur de la
+/// base n'est pas une erreur d'E/S du fichier) ; la lecture des octets seule la rend en
+/// `Read`, comme la source.
+#[test]
+fn store_error_on_the_entry_detail_stays_a_store_error() {
+    let (file, syn) = es_file(&corpus_file("es_h264"), Codec::H264);
+    file.store().discard();
+    let got = syn.frame(0, &|| false);
+    assert!(
+        matches!(got, Err(SyntaxError::Store(StoreError::Discarded))),
+        "{got:?}"
+    );
+    let mut au = Vec::new();
+    let read = syn.au(0, &mut au);
+    assert!(
+        matches!(read, Err(ma_core::AuReadError::Discarded)),
+        "{read:?}"
+    );
 }
