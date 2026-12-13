@@ -41,7 +41,9 @@ pub enum Event {
         state: SessionState,
         error: Option<ApiError>,
     },
-    /// Avancement de l'indexation (fusionné par session), de même forme que `FileInfo::index` ;
+    /// Avancement de l'indexation (fusionné par session ; la fin, `index.complete`, n'est pas
+    /// fusionnée et n'est jamais retirée par la fermeture de la session qui la suit), de même
+    /// forme que `FileInfo::index` ;
     /// `frames` : images publiées de chaque piste vidéo (partie indexée, NAV.BAR.02). Accesseur :
     /// `session()`.
     IndexProgress {
