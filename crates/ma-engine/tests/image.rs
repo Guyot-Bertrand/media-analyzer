@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    FAKE_TRACK, TestEngine, WAIT, engine_custom, engine_with_fake, engine_with_fake_factory,
-    engine_with_ffmpeg, fake_file, fake_registry, wait_index, wait_state,
+    FAKE_TRACK, Lookups, TestEngine, WAIT, engine_custom, engine_with_fake,
+    engine_with_fake_factory, engine_with_ffmpeg, fake_file, fake_registry, fake_registry_watching,
+    wait_index, wait_state,
 };
 use ma_core::{AuSource, Codec};
 use ma_decode::fake::{FakeFactory, FakeSource};
@@ -956,9 +957,10 @@ fn no_more_frames(t: &TestEngine) {
 }
 
 /// Fabrique factice qui panique sur commande : à l'ouverture d'un décodeur (fil `ma-frames`) ou
-/// à l'envoi d'une AU (fil `ma-decode` du service d'images) ; `once` : une seule fois, après
-/// [`ONCE_DELAY`] (le temps d'envoyer d'autres demandes au service condamné). `refuse` : refuse
-/// l'ouverture d'un décodeur (codec non pris en charge), sans paniquer.
+/// à l'envoi d'une AU (fil `ma-decode` du service d'images) ; `once` : une seule fois, à l'envoi
+/// suivant, retenu jusqu'à [`Knobs::release`] (le temps d'envoyer d'autres demandes au service
+/// condamné). `refuse` : refuse l'ouverture d'un décodeur (codec non pris en charge), sans
+/// paniquer.
 struct Panicky {
     inner: FakeFactory,
     knobs: Knobs,
@@ -971,9 +973,17 @@ struct Knobs {
     on_send: Arc<AtomicBool>,
     once: Arc<AtomicBool>,
     refuse: Arc<AtomicBool>,
+    /// Envoi de `once` libéré (il panique alors).
+    released: Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
 
-const ONCE_DELAY: Duration = Duration::from_millis(600);
+impl Knobs {
+    /// Libère l'envoi retenu par `once`, qui panique.
+    fn release(&self) {
+        *self.released.0.lock().unwrap() = true;
+        self.released.1.notify_all();
+    }
+}
 
 impl DecoderFactory for Panicky {
     fn open(&self, codec: Codec, pref: ModePref) -> Result<Box<dyn Decoder>, DecodeError> {
@@ -1008,7 +1018,8 @@ impl Decoder for PanickyDecoder {
     }
     fn send(&mut self, pts: i64, au: &[u8]) -> Result<(), DecodeError> {
         if self.knobs.once.swap(false, Ordering::SeqCst) {
-            std::thread::sleep(ONCE_DELAY);
+            let (lock, cv) = &*self.knobs.released;
+            drop(cv.wait_while(lock.lock().unwrap(), |r| !*r).unwrap());
             panic!("panique simulée du service, une fois");
         }
         assert!(
@@ -1033,6 +1044,11 @@ impl Decoder for PanickyDecoder {
 
 /// Moteur sur `src` avec la fabrique [`Panicky`] ; rend ses commandes.
 fn panicky_engine(src: &FakeSource) -> (TestEngine, Knobs) {
+    panicky_engine_watching(src, None)
+}
+
+/// [`panicky_engine`], les demandes à `decode_idx_of` de la piste notées dans `lookups`.
+fn panicky_engine_watching(src: &FakeSource, lookups: Option<Lookups>) -> (TestEngine, Knobs) {
     let knobs = Knobs::default();
     let t = engine_custom(
         Arc::new(Panicky {
@@ -1041,7 +1057,7 @@ fn panicky_engine(src: &FakeSource) -> (TestEngine, Knobs) {
         }),
         Arc::new(FsResolver),
         ma_engine::TestHooks {
-            registry: Some(fake_registry(src)),
+            registry: Some(fake_registry_watching(src, lookups)),
             ..ma_engine::TestHooks::default()
         },
     );
@@ -1180,25 +1196,39 @@ fn a_panic_of_the_frames_thread_fails_pending_requests_and_restarts() {
     assert_eq!(t.session().state, SessionState::Ready);
 }
 
+/// Attend que le fil `ma-frames` ait cherché l'image `pres` (juste avant de la transmettre au
+/// service d'images).
+fn wait_lookup(lookups: &Lookups, pres: u32) {
+    let deadline = Instant::now() + WAIT;
+    while !lookups.lock().unwrap().contains(&pres) {
+        assert!(Instant::now() < deadline, "image {pres} jamais transmise");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Mineur de revue de M5 (N1 de la Tâche 14) : sans minutage. Les vignettes et la 1re vue sont
+/// transmises au service (vu par `decode_idx_of`) pendant que son fil est retenu dans un envoi ;
+/// la 2e vue est demandée ensuite (elle annule la 1re), puis le service panique.
 #[test]
 fn a_late_close_of_the_dead_service_spares_the_rebuilt_one() {
     let src = FakeSource::closed_gops(16, 25, 2);
-    let (t, knobs) = panicky_engine(&src);
+    let lookups = Lookups::default();
+    let (t, knobs) = panicky_engine_watching(&src, Some(Arc::clone(&lookups)));
     let s = open_fake(&t, &src);
     frame(&t, s, req(FAKE_TRACK, 10, OUT));
-    // Le service panique une fois, après avoir reçu les vignettes et la vue ; une 2e demande de
-    // la vue attend la fin de la 1re (elle l'annule) dans le fil `ma-frames`. Test de temps
-    // (groupe `serial-timing`).
+    // Le service panique une fois, à son envoi suivant, retenu jusqu'à `release`.
     knobs.once.store(true, Ordering::SeqCst);
     let thumbs = t
         .request_thumbnails(s, FAKE_TRACK, vec![200, 250, 300], 32, 18)
         .expect("vignettes")
         .value
         .tickets;
+    wait_lookup(&lookups, 300);
     let first = request(&t, s, req(FAKE_TRACK, 350, OUT));
-    // Le temps que le fil `ma-frames` envoie la 1re au service (bien avant sa panique).
-    std::thread::sleep(Duration::from_millis(150));
+    // La 1re vue est transmise au service condamné avant que la 2e n'arrive.
+    wait_lookup(&lookups, 350);
     let second = request(&t, s, req(FAKE_TRACK, 360, OUT));
+    knobs.release();
     let mut seen = HashMap::new();
     assert_eq!(
         failed(outcome_of(&t, first, &mut seen)),
