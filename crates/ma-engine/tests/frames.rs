@@ -411,6 +411,16 @@ fn open_fake(src: FakeSource) -> (TestEngine, SessionId, u32) {
     (t, s, video)
 }
 
+/// Pire cas d'un `nav_targets` : quatre recherches au plafond. Mesuré à 36 ns par entrée lue
+/// (`docs/11-mesures-m5.md` §9) : 4 × 2^20 lectures prenaient 151 ms, au-delà des 50 ms visés ;
+/// 4 × 2^18 en prennent environ 38.
+#[test]
+fn scan_cap_bounds_the_worst_case_under_50ms() {
+    const NS_PER_READ: u64 = 36;
+    let worst_ms = 4 * u64::from(std::hint::black_box(MAX_NAV_SCAN)) * NS_PER_READ / 1_000_000;
+    assert!(worst_ms < 50, "pire cas estimé : {worst_ms} ms");
+}
+
 #[test]
 fn scan_is_bounded() {
     // 3 000 000 images, une seule I (la première) : la marche de `last` vers son RAP et la
@@ -429,9 +439,9 @@ fn scan_is_bounded() {
     assert_eq!(n.prev_intra, NavTarget::Unknown);
     assert_eq!((n.prev, n.next), (frame(2_499_999), frame(2_500_001)));
     assert_eq!(last_nav_scan(), MAX_NAV_SCAN);
-    // Mode I : en arrière, plus de `MAX_NAV_SCAN` images sans I ; en avant, les 499 999
-    // dernières images d'un index fini, sans I.
-    let n = targets(&t, s, video, NavMode::Intra, 2_500_000);
+    // Mode I : en arrière, plus de `MAX_NAV_SCAN` images sans I ; en avant, les 99 999
+    // dernières images d'un index fini (moins de `MAX_NAV_SCAN`), sans I.
+    let n = targets(&t, s, video, NavMode::Intra, 2_900_000);
     assert_eq!((n.prev, n.next), (NavTarget::Unknown, NavTarget::None));
     assert_eq!(last_nav_scan(), MAX_NAV_SCAN);
     drop(t);

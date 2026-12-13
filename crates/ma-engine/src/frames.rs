@@ -37,8 +37,10 @@ use crate::sched::CancelToken;
 
 /// Images au plus d'une fenêtre (`Engine::frames_window`).
 pub const MAX_WINDOW: u32 = 512;
-/// Entrées lues au plus par une recherche de cible ou une marche vers un RAP.
-pub const MAX_NAV_SCAN: u32 = 1 << 20;
+/// Entrées lues au plus par une recherche de cible ou une marche vers un RAP : 2^18, pour qu'un
+/// `nav_targets` dont les quatre recherches atteignent le plafond reste sous 50 ms (environ 38 ms
+/// à 36 ns par entrée, `docs/11-mesures-m5.md` §9 ; 2^20 jusqu'à la Tâche 21).
+pub const MAX_NAV_SCAN: u32 = 1 << 18;
 
 thread_local! {
     /// Entrées lues par la plus longue marche ou recherche du dernier calcul de cibles de ce fil.
