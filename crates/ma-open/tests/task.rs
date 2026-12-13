@@ -5,7 +5,7 @@
 //!
 //! Bornes de temps : un appel qui ne doit pas attendre est comparé à un blocage d'au moins
 //! 2 s et doit rendre la main en moins de 1 s (borne large, insensible à la charge) ;
-//! `take_ready` en moins de 10 ms (groupe `serial-timing`).
+//! `take_ready` est vérifié sans minutage (il rend la main pendant un blocage du résolveur).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -489,37 +489,28 @@ fn dropping_a_ready_task_closes_its_file() {
 
 // ------------------------------------------------------------------ tâches
 
-/// Résolveur dont `open` dure [`SLOW_OPEN`] (sans signal), puis ouvre le fichier.
-struct Slow;
-
-const SLOW_OPEN: Duration = Duration::from_secs(2);
-
-impl Resolver for Slow {
-    fn open(&self, loc: &Location) -> Result<Source, IoError> {
-        std::thread::sleep(SLOW_OPEN);
-        FsResolver.open(loc)
-    }
-}
-
-/// `take_ready` n'attend jamais : `None` pendant l'ouverture (résolveur bloqué 2 s) en moins de
-/// 10 ms ; une fois prête, le fichier une seule fois.
+/// `take_ready` n'attend jamais l'ouverture : `None` pendant que le résolveur est bloqué, et ce
+/// résolveur n'a pas encore rendu la main quand les appels sont faits (un appel qui attendrait
+/// l'ouverture ne rendrait la main qu'après lui, au déblocage ou au bout de [`BLOCK`]) ; sans
+/// minutage. Une fois prête, le fichier une seule fois.
 #[ma_trace::covers("PERF.JOB.01")]
 #[test]
 fn take_ready_never_waits() {
     let ws = workspace();
-    let op = opener(&ws, Arc::new(Slow), StoreOptions::default());
+    let (resolver, release, returned) = Blocked::new();
+    let op = opener(&ws, resolver, StoreOptions::default());
     let task = op.start(loc("ts_ref"));
     for _ in 0..10 {
-        let t0 = Instant::now();
-        let r = task.take_ready();
-        let took = t0.elapsed();
-        assert!(r.is_none(), "rien de prêt pendant l'ouverture");
         assert!(
-            took < Duration::from_millis(10),
-            "take_ready a attendu : {took:?}"
+            task.take_ready().is_none(),
+            "rien de prêt pendant l'ouverture"
         );
-        std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(
+        returned.try_recv().is_err(),
+        "résolveur revenu avant le déblocage : take_ready a attendu l'ouverture"
+    );
+    release.send(()).unwrap();
     assert_eq!(task.wait(PATIENCE), OpenStatus::Ready);
     let f = task.take_ready().expect("prête").unwrap();
     assert!(matches!(f.format(), FormatKind::Ts { .. }));
