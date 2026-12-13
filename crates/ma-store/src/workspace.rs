@@ -1578,6 +1578,15 @@ mod tests {
         fs::remove_dir(&d).unwrap();
     }
 
+    /// Dossier de test supprimé (avec son contenu) à la sortie du test, échec compris.
+    struct RemovedOnDrop(PathBuf);
+
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     /// ACL d'accès qui donne `rwx` à un autre utilisateur (`id`), au format du noyau
     /// (`posix_acl_xattr` version 2 : en-tête, puis `(tag, perm, id)` triés par `tag`).
     fn acl_with_user(id: u32) -> Vec<u8> {
@@ -1607,17 +1616,29 @@ mod tests {
     fn open_dir_check_reads_the_acl_of_the_descriptor() {
         let uid = rustix::process::getuid().as_raw();
         let gid = rustix::process::getegid().as_raw();
-        let base = tempdir();
+        let base = RemovedOnDrop(tempdir());
+        let base = &base.0;
         let d = base.join("work");
         DirBuilder::new().mode(0o770).create(&d).unwrap();
         fs::set_permissions(&d, fs::Permissions::from_mode(0o770)).unwrap();
-        rustix::fs::setxattr(
+        match rustix::fs::setxattr(
             &d,
             "system.posix_acl_access",
             &acl_with_user(uid.wrapping_add(1)),
             rustix::fs::XattrFlags::empty(),
-        )
-        .expect("ACL posée (système de fichiers avec ACL POSIX)");
+        ) {
+            Ok(()) => {}
+            // Dossier temporaire sans ACL POSIX (tmpfs sans ACL, montage `noacl`) : le cas ne se
+            // pose pas ; sauté avec un message visible, comme les tests VA-API sans GPU.
+            Err(e) if e == rustix::io::Errno::NOTSUP => {
+                eprintln!(
+                    "ACL POSIX non prises en charge dans {} (TMPDIR) : test sauté",
+                    std::env::temp_dir().display()
+                );
+                return;
+            }
+            Err(e) => panic!("ACL non posée : {e}"),
+        }
         assert_eq!(AclState::read(&d), AclState::Present);
         let handle = open_dir(&d).unwrap();
         fs::rename(&d, base.join("old")).unwrap();
@@ -1638,7 +1659,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     /// Mineur de revue de M5 (test d'intégration d'un parent en 0775, absent : la CI met son
@@ -1648,7 +1668,8 @@ mod tests {
     /// la dernière exécution ; le cas refusé est couvert par `ancestor_rule`).
     #[test]
     fn group_writable_parent_follows_the_pure_ancestor_rule() {
-        let base = tempdir();
+        let base = RemovedOnDrop(tempdir());
+        let base = &base.0;
         let parent = base.join("parent");
         DirBuilder::new().mode(0o775).create(&parent).unwrap();
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o775)).unwrap();
@@ -1672,7 +1693,6 @@ mod tests {
             }
             (e, r) => panic!("règle pure : {e}, ouverture : {r:?}"),
         }
-        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
