@@ -1,0 +1,93 @@
+// Transport factice des tests de la couche `api` : chaque méthode répond par le gestionnaire
+// donné (valeur ou `ApiError`), les événements et la connexion sont émis par le test.
+import type { ApiError, Event } from "@contract";
+import { EngineFailure, TransportFailure } from "../api/errors";
+import type { ByteMethod, ByteReq, Method, Req, Res, Transport } from "../api/types";
+
+type Handler<M extends Method> = (r: Req<M>) => Res<M> | Promise<Res<M>> | ApiError;
+
+/** Genres d'`ApiError` (variantes du contrat), pour reconnaître une erreur rendue par un gestionnaire. */
+const API_ERROR_TYPES: ReadonlySet<string> = new Set<ApiError["type"]>([
+  "no_session",
+  "session_closed",
+  "not_ready",
+  "unknown_video",
+  "unknown_frame",
+  "unknown_job",
+  "invalid_request",
+  "cancelled",
+  "io",
+  "not_decodable",
+  "decode",
+  "unsupported",
+  "workspace",
+  "internal",
+]);
+
+function isApiError(v: unknown): v is ApiError {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    "type" in v &&
+    typeof v.type === "string" &&
+    API_ERROR_TYPES.has(v.type)
+  );
+}
+
+export class FakeTransport implements Transport {
+  /** Appels reçus, dans l'ordre, notés au moment de l'appel. */
+  readonly calls: { method: Method; request: unknown }[] = [];
+  disposed = false;
+  private readonly handlers = new Map<Method, (r: unknown) => unknown>();
+  private readonly events = new Set<(e: Event) => void>();
+  private readonly connection = new Set<(up: boolean) => void>();
+
+  on<M extends Method>(m: M, h: Handler<M>): this {
+    this.handlers.set(m, h as (r: unknown) => unknown);
+    return this;
+  }
+
+  emit(e: Event): void {
+    for (const l of [...this.events]) l(e);
+  }
+
+  /** Émet un changement d'état de la connexion. */
+  connect(up: boolean): void {
+    for (const l of [...this.connection]) l(up);
+  }
+
+  async call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>> {
+    this.calls.push({ method, request });
+    const handler = this.handlers.get(method);
+    if (handler === undefined) {
+      throw new TransportFailure("unknown_method", method);
+    }
+    const out = await handler(request);
+    if (isApiError(out)) {
+      throw new EngineFailure(out);
+    }
+    return out as Res<M>;
+  }
+
+  bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null> {
+    void method;
+    void request;
+    return Promise.resolve(null);
+  }
+
+  onEvent(listener: (e: Event) => void): () => void {
+    this.events.add(listener);
+    return () => this.events.delete(listener);
+  }
+
+  onConnection(listener: (up: boolean) => void): () => void {
+    this.connection.add(listener);
+    return () => this.connection.delete(listener);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.events.clear();
+    this.connection.clear();
+  }
+}
