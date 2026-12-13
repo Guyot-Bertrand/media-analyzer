@@ -207,6 +207,12 @@ pub fn absorb_line(stats: &mut Stats, line: &str) {
     }
 }
 
+/// 1er octet des amorces des cibles `es_h264`, `es_hevc`, `es_mpeg2` et `es_audio`, qui le
+/// prennent pour la taille des blocs (`sel % 251 + 1`) : blocs de 187 octets ; bit 0 nul, sans
+/// trous pour `es_audio`. Sans lui, l'ES commençait l'amorce et son `00` donnait des blocs d'un
+/// octet (environ 200 exécutions par seconde).
+const ES_CHUNK_SELECTOR: u8 = 186;
+
 /// Format `ffmpeg` (`-f`) de l'ES brut d'une cible `es_*`, et préfixe des fichiers du corpus.
 fn es_source(target: &str) -> Option<(&'static str, &'static str)> {
     match target {
@@ -349,11 +355,20 @@ fn seed_audio(corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     for (name, map, fmt) in AUDIO_SEEDS {
         let path = corpus.join(format!("{name}.ts"));
         if let Some(es) = ffmpeg_extract(&path, map, fmt, &[]) {
-            write_seed(dest, &format!("{name}_{fmt}"), &es)?;
+            write_seed(dest, &format!("{name}_{fmt}"), &es_seed(&es))?;
             n += 1;
         }
     }
     Ok(n)
+}
+
+/// Amorce d'une cible à taille de blocs choisie par le 1er octet : [`ES_CHUNK_SELECTOR`], puis
+/// l'ES (borné à `SEED_BYTES` octets en tout par [`write_seed`]).
+fn es_seed(es: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(es.len().min(SEED_BYTES - 1) + 1);
+    v.push(ES_CHUNK_SELECTOR);
+    v.extend_from_slice(&es[..es.len().min(SEED_BYTES - 1)]);
+    v
 }
 
 fn write_seed(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
@@ -417,7 +432,7 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
                     continue;
                 }
                 if let Some(es) = ffmpeg_extract(&p, "0:v:0", fmt, &["-frames:v", "40"]) {
-                    write_seed(dest, &name, &es)?;
+                    write_seed(dest, &name, &es_seed(&es))?;
                     n += 1;
                 }
             }
@@ -831,6 +846,38 @@ mod tests {
                 "--locked"
             ]
         );
+    }
+
+    /// Les cibles `es_h264`, `es_hevc`, `es_mpeg2` et `es_audio` prennent le 1er octet pour la
+    /// taille des blocs : chaque amorce commence par [`ES_CHUNK_SELECTOR`], pas par l'ES (dont le
+    /// `00` d'un code de début donnait des blocs d'un octet).
+    #[test]
+    fn es_seeds_start_with_the_chunk_selector() {
+        assert_eq!(usize::from(ES_CHUNK_SELECTOR) % 251 + 1, 187);
+        assert_eq!(ES_CHUNK_SELECTOR & 1, 0, "sans trous pour es_audio");
+        let corpus = crate::corpus::corpus_dir(None).unwrap();
+        if !corpus.join("h264_720p_closed.ts").exists() {
+            eprintln!("corpus absent : lancer cargo xtask corpus gen (amorces non vérifiées)");
+            return;
+        }
+        for target in ["es_h264", "es_hevc", "es_mpeg2", "es_audio"] {
+            let dest =
+                std::env::temp_dir().join(format!("ma-xtask-es-{target}-{}", std::process::id()));
+            let n = seed(target, &corpus, &dest).unwrap();
+            let firsts: Vec<(String, u8)> = std::fs::read_dir(&dest)
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    let bytes = std::fs::read(e.path()).unwrap();
+                    (e.file_name().to_string_lossy().into_owned(), bytes[0])
+                })
+                .collect();
+            std::fs::remove_dir_all(&dest).unwrap();
+            assert!(n > 0, "{target}");
+            for (name, first) in firsts {
+                assert_eq!(first, ES_CHUNK_SELECTOR, "{target} : {name}");
+            }
+        }
     }
 
     #[test]
