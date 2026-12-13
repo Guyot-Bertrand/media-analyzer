@@ -15,7 +15,7 @@ import { useApp } from "../../store/context";
 import { EmptyState, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { CopyContext, KeyValue, type CopyOutcome } from "./KeyValue";
+import { CopyContext, KeyValue, useCopyState } from "./KeyValue";
 import {
   AUDIO_CODEC_NAMES,
   CODEC_NAMES,
@@ -125,7 +125,8 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   const presIdx = current?.presIdx ?? null;
   const [tab, setTab] = useState<TabId>("seq");
   const tabRefs = useRef(new Map<TabId, HTMLButtonElement>());
-  const [copyStatus, setCopyStatus] = useState<CopyOutcome | null>(null);
+  const copyState = useCopyState();
+  const copyStatus = copyState.outcome;
 
   // Image courante : rang de décodage, PTS, DTS et position (`frames_window`, une image).
   const base = session !== null && video !== null ? { session, video } : null;
@@ -141,9 +142,22 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
     "frame_data",
     seqTab && base !== null && item !== null ? { ...base, decode_idx: item.decode_idx } : null,
   );
+  // Nombre d'images, durée et débit grandissent pendant l'indexation : relus à la fin, et entre-temps
+  // chaque fois que les images publiées de la piste ont doublé depuis la dernière lecture (un nombre
+  // de relectures logarithmique, jamais une par événement).
+  const statsSeen = useRef<number | null>(null);
   const statsQ = useEngineQuery("seq_stats", seqTab ? base : null, {
-    // Nombre d'images, durée et débit grandissent pendant l'indexation.
-    refreshOn: (e) => e.type === "index_progress",
+    refreshOn: (e) => {
+      if (e.type !== "index_progress") return false;
+      if (e.index.complete) return true;
+      const seen = statsSeen.current;
+      const now = e.frames.find((f) => f.video === video)?.published ?? 0;
+      return seen !== null && now >= 2 * Math.max(seen, 1);
+    },
+  });
+  const statsPublished = valueOf(statsQ)?.published ?? null;
+  useEffect(() => {
+    statsSeen.current = statsPublished;
   });
 
   // Rubrique « Transport » : PTS de la première image (PTS0) et autres pistes.
@@ -192,11 +206,19 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
       </>
     );
   } else {
-    const pts0 = valueOf(firstQ)?.items[0]?.pts ?? null;
+    const first = valueOf(firstQ)?.items[0] ?? null;
+    const pts0 = first?.pts ?? null;
     const stamp = (v: number): string => `${n(v)} · ${seconds(v)}`;
     const pts =
       item.pts === null ? "—" : item.pts_estimated ? t("data-pts-estimated", { value: stamp(item.pts) }) : stamp(item.pts);
-    const delta = item.pts === null || pts0 === null ? "—" : stamp(ptsDelta(item.pts, pts0));
+    // Écart estimé si l'un des deux PTS l'est ; « — » à travers une discontinuité.
+    const d = item.pts === null || pts0 === null ? null : ptsDelta(item.pts, pts0);
+    const delta =
+      d === null
+        ? "—"
+        : item.pts_estimated || first?.pts_estimated === true
+          ? t("data-pts-estimated", { value: stamp(d) })
+          : stamp(d);
     body = (
       <>
         <Group id="ts" titleId="data-group-ts" error={errorOf(itemQ) ?? errorOf(firstQ)}>
@@ -254,7 +276,7 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
         ))}
       </div>
       <div className="dp-body" role="tabpanel" id="data-tabpanel" aria-labelledby={`data-tab-${tab}`}>
-        <CopyContext.Provider value={setCopyStatus}>{body}</CopyContext.Provider>
+        <CopyContext.Provider value={copyState}>{body}</CopyContext.Provider>
       </div>
       <p className={`dp-copy-status${copyStatus?.ok === false ? " dp-error" : ""}`} role="status" data-testid="data-copy-status">
         {copyStatus === null
@@ -294,8 +316,10 @@ function SequenceGroup({
   if (s !== null) {
     level = `${interp(s.level)} · ${s.codec === "hevc" && s.tier !== null ? `${interp(s.tier)} tier` : dash}`;
     const r = s.frame_rate;
-    const rate = r === null ? dash : r.den === 1 ? String(r.num) : formatDecimal(r.num / r.den, 2, l);
-    fps = t("data-fps-value", { fps: rate, scan: s.scan });
+    fps =
+      r === null
+        ? dash
+        : t("data-fps-value", { fps: r.den === 1 ? String(r.num) : formatDecimal(r.num / r.den, 2, l), scan: s.scan });
     depth =
       s.bit_depth_luma === s.bit_depth_chroma
         ? t("data-depth-same", { bits: s.bit_depth_luma })

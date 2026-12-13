@@ -2,7 +2,7 @@
 // quand le focus est dans un champ de saisie. Notation des touches : « Ctrl+Shift+O », « Alt+2 »,
 // « F8 », « Ctrl+, » ; un chiffre se reconnaît à sa touche physique (rangée du haut ou pavé
 // numérique), pour les claviers AZERTY où il demande Maj.
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 export interface Shortcut {
   keys: string;
@@ -62,7 +62,9 @@ function blockedByModal(target: EventTarget | null): boolean {
  */
 export function useShortcuts(list: Shortcut[]): void {
   const current = useRef(list);
-  useEffect(() => {
+  // Mise à jour synchrone après le rendu (avant toute touche suivante) : un effet passif pouvait
+  // laisser une touche exécuter le gestionnaire du rendu précédent sous charge.
+  useLayoutEffect(() => {
     current.current = list;
   });
   useEffect(() => {

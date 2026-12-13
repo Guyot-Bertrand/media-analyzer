@@ -154,8 +154,8 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **Copie** : clic sur la valeur (icône de copie visible au survol, au focus et sur la ligne
   copiée, fond `bg-selected`) ; pas de raccourci Ctrl+C (l'infobulle ne le cite pas). L'issue de la
   copie s'affiche en pied de panneau (« Copié : … », ou refus du navigateur), absent de la maquette.
-  Les clés ont leur infobulle au survol ; au clavier, l'explication de la clé est la description
-  de la valeur focalisée (une seule tabulation par ligne).
+  L'infobulle de la valeur (survol et focus) reprend l'explication de la clé puis « Cliquer pour
+  copier la valeur ».
 - **Séquence** : « Niveau / tier » vaut « 4.0 · Main tier » en HEVC et « 3.1 · — » hors HEVC (le
   tier n'existe pas : « — » du critère de DATA.SEQ.01) ; MPEG-2 donne le nom du niveau (« Main ·
   — »). Codec : « AVC / H.264 », « MPEG-2 Video ». Durée au format « 00:00:02.000 » dans les deux

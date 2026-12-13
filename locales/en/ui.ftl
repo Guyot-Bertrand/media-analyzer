@@ -303,7 +303,6 @@ data-empty = No current picture
 data-empty-body = Open a file: the current picture’s data is shown here.
 data-soon = coming soon
 data-copy-tip = Click to copy the value
-data-copy = Copy the value
 data-copied = Copied: { $value }
 data-copy-failed = Copy refused by the browser: { $reason }
 data-group-seq = Sequence

@@ -1,7 +1,8 @@
 // Ligne clé / valeur (DataPanel.dc.html), reprise par les vues Syntaxe et Transport : clé traduite
 // avec son infobulle explicative, valeur en police à chasse fixe (ou d'interface), copiable par un
-// clic (icône de copie) dans le presse-papiers (DATA.UI.01). L'issue de la copie est remontée au
-// conteneur (`CopyContext`), qui l'annonce.
+// clic (icône de copie) dans le presse-papiers (DATA.UI.01). L'infobulle de la valeur (survol et
+// focus clavier) reprend l'explication de la clé, puis « cliquer pour copier ». Un conteneur
+// (`CopyContext`) garde une seule ligne copiée à la fois et annonce l'issue de la copie.
 import { createContext, useContext, useId, useState, type JSX, type ReactNode } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -10,8 +11,28 @@ import "./KeyValue.css";
 /** Issue d'une copie, annoncée par le conteneur des lignes. */
 export type CopyOutcome = { ok: true; value: string } | { ok: false; reason: string };
 
-/** Reçoit l'issue de chaque copie ; sans fournisseur, la copie n'est pas annoncée. */
-export const CopyContext = createContext<(o: CopyOutcome) => void>(() => undefined);
+/** Ligne copiée (identifiant de ligne et valeur copiée) et réception de l'issue de chaque copie. */
+export interface CopyState {
+  copied: { row: string; value: string } | null;
+  report(row: string, o: CopyOutcome): void;
+}
+
+/** Sans fournisseur (`null`), chaque ligne garde sa propre marque et la copie n'est pas annoncée. */
+export const CopyContext = createContext<CopyState | null>(null);
+
+/** État d'un conteneur de lignes : une seule ligne copiée, dernière issue. */
+export function useCopyState(): CopyState & { outcome: CopyOutcome | null } {
+  const [copied, setCopied] = useState<CopyState["copied"]>(null);
+  const [outcome, setOutcome] = useState<CopyOutcome | null>(null);
+  return {
+    copied,
+    outcome,
+    report: (row, o) => {
+      setCopied(o.ok ? { row, value: o.value } : null);
+      setOutcome(o);
+    },
+  };
+}
 
 /** Copie dans le presse-papiers ; rejet ⇒ raison lisible. */
 async function copyText(value: string): Promise<CopyOutcome> {
@@ -38,14 +59,15 @@ export function KeyValue(p: {
   lead?: ReactNode;
 }): JSX.Element {
   const t = useT();
-  const report = useContext(CopyContext);
+  const shared = useContext(CopyContext);
+  const local = useCopyState();
+  const copyState = shared ?? local;
   const domId = useId();
-  const tipDomId = `${domId}-tip`;
-  const [copied, setCopied] = useState<string | null>(null);
   const mono = p.mono ?? true;
   const copyable = p.copyable ?? true;
   const keyText = t(p.keyId);
   const tip = t(p.tipId);
+  const copied = copyState.copied?.row === domId && copyState.copied.value === p.value;
   const valueClass = `kv-value${mono ? " mono" : ""}${p.dim === true ? " kv-dim" : ""}`;
   const body = (
     <>
@@ -56,30 +78,22 @@ export function KeyValue(p: {
     </>
   );
   const copy = (): void => {
-    const value = p.value;
-    void copyText(value).then((o) => {
-      setCopied(o.ok ? value : null);
-      report(o);
-    });
+    void copyText(p.value).then((o) => copyState.report(domId, o));
   };
   return (
-    <div className="kv" data-testid="kv" data-key={p.keyId} data-copied={copied !== null && copied === p.value}>
+    <div className="kv" data-testid="kv" data-key={p.keyId} data-copied={copied}>
       <Tooltip content={tip}>
         <span className="kv-key" id={`${domId}-key`} data-testid="kv-key">
           {keyText}
         </span>
       </Tooltip>
-      <span id={tipDomId} hidden>
-        {tip}
-      </span>
       {copyable ? (
-        <Tooltip content={t("data-copy-tip")}>
+        <Tooltip content={`${tip}\n${t("data-copy-tip")}`}>
           <button
             type="button"
             className={valueClass}
             data-testid="kv-value"
             aria-labelledby={`${domId}-key ${domId}-text`}
-            aria-describedby={tipDomId}
             onClick={copy}
           >
             {body}
@@ -101,9 +115,11 @@ export function KeyValue(p: {
           </button>
         </Tooltip>
       ) : (
-        <span className={valueClass} data-testid="kv-value" aria-describedby={tipDomId}>
-          {body}
-        </span>
+        <Tooltip content={tip}>
+          <span className={valueClass} data-testid="kv-value" tabIndex={0}>
+            {body}
+          </span>
+        </Tooltip>
       )}
     </div>
   );

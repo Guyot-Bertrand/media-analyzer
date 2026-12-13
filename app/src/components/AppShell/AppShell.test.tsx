@@ -123,7 +123,7 @@ describe("app shell", () => {
     expect(viewTabs().getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
     expect(viewTabs().getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("view")).toHaveAttribute("data-tab", "syntax");
+    expect(screen.getByRole("tabpanel", { name: "Syntaxe" })).toHaveAttribute("data-tab", "syntax");
     // Flux audio sélectionné : Vidéo et Syntaxe masqués, l'onglet actif retombe sur Transport.
     act(() => store.setState({ selection: { video: null, pid: 0x0101 } }));
     await waitFor(() => expect(names()).toEqual(["Transport", "Débits"]));

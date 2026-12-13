@@ -117,6 +117,10 @@ test("sequence data of h264 and mpeg2 mark fields that do not apply", async ({ a
   await expectValue(page, "data-fps", "25 i/s · entrelacé");
   await expectValue(page, "data-ctb", "—");
   await expectValue(page, "data-frames", "125");
+  await expectValue(page, "data-aspect", "SAR 1:1 / DAR 5:4");
+  await expectValue(page, "data-chroma", "4:2:0");
+  await expectValue(page, "data-depth", "8 bits luma / chroma");
+  await expectValue(page, "data-duration", "00:00:05.000");
   // MPEG-2 : référence temporelle à la place du POC.
   await expect(row(page, "data-tref")).toBeVisible();
   await expect(panel(page).locator('[data-key="data-poc"]')).toHaveCount(0);
@@ -134,15 +138,19 @@ test("picture data changes with the current frame", async ({ app, engine }) => {
   // Taille affichée = taille de l'AU (index) = celle du parseur.
   expect(data.size).toBe(item.size);
   await expectValue(page, "data-size", `${fr(item.size)} octets`);
-  await expectValue(page, "data-decode", fr(item.decode_idx));
+  // Valeurs relevées sur le moteur (GOP fermé de 50, 3 B) : B non référence, décodée en 27e
+  // position, POC = rang de présentation depuis l'IDR, une tranche, pas de tiles (grille 1 × 1).
+  expect(item.decode_idx).toBe(27);
+  await expectValue(page, "data-decode", "27");
   await expectValue(page, "data-pres", "25");
-  await expectValue(page, "data-poc", String(data.poc));
-  await expectValue(page, "data-type", `${data.pic.nal_unit_name} (${data.pic.nal_unit_type})`);
-  await expect(row(page, "data-type").locator(".dp-badge")).toHaveText(data.pic.picture);
+  await expectValue(page, "data-poc", "25");
+  await expectValue(page, "data-type", "TRAIL_N (0)");
+  await expect(row(page, "data-type").locator(".dp-badge")).toHaveText("B");
   await expectValue(page, "data-structure", "Image (frame)");
   await expectValue(page, "data-scan", "Progressif");
-  const grid = data.tiles === null ? String(data.pic.tiles) : `${data.tiles.col_bd.length - 1} × ${data.tiles.row_bd.length - 1}`;
-  await expectValue(page, "data-slices", `${data.pic.slices} · ${grid}`);
+  await expectValue(page, "data-slices", "1 · 1 × 1");
+  // Champs égaux à ceux du parseur (frame_data).
+  expect([data.poc, data.pic.nal_unit_name, data.pic.nal_unit_type, data.pic.slices]).toEqual([25, "TRAIL_N", 0, 1]);
 
   // Image voisine : les données suivent l'image courante.
   await goto(page, 26);
