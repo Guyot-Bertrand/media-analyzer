@@ -121,6 +121,24 @@ pub(crate) fn remove_failed(count: usize) -> LifecycleMessage {
     counted(Severity::Warning, messages::LIFECYCLE_REMOVE_FAILED, count)
 }
 
+/// Fils de l'ordonnanceur restés en vie à l'arrêt du moteur (`Scheduler::shutdown`).
+pub(crate) fn threads_stuck(threads: &[String]) -> LifecycleMessage {
+    LifecycleMessage {
+        seq: 0,
+        severity: Severity::Warning,
+        message: MsgRef::with(
+            messages::LIFECYCLE_THREADS_STUCK,
+            vec![
+                (
+                    "count",
+                    ParamValue::UInt(u64::try_from(threads.len()).unwrap_or(u64::MAX)),
+                ),
+                ("threads", ParamValue::Text(threads.join(", "))),
+            ],
+        ),
+    }
+}
+
 /// Reconstruction de l'index de recherche d'une tâche `SearchRebuild` annulée, finie en échec
 /// (la recherche reste dans l'ancienne langue ; le prochain changement de langue relance).
 pub(crate) fn search_rebuild_failed() -> LifecycleMessage {

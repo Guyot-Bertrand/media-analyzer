@@ -212,6 +212,12 @@ pub(crate) const LIFECYCLE_REMOVE_FAILED: MsgDef = MsgDef {
     id: "lifecycle-remove-failed",
     params: &["count"],
 };
+/// Fils de l'ordonnanceur qui ne se sont pas arrêtés à l'arrêt du moteur (laissés détachés) :
+/// leur nombre et leurs noms (`ma-bg-0, ma-int-1`), identifiants et non du texte.
+pub(crate) const LIFECYCLE_THREADS_STUCK: MsgDef = MsgDef {
+    id: "lifecycle-threads-stuck",
+    params: &["count", "threads"],
+};
 /// Reconstruction de l'index de recherche du rapport en échec, après l'annulation de sa tâche.
 pub(crate) const SEARCH_REBUILD_FAILED: MsgDef = MsgDef {
     id: "lifecycle-search-rebuild-failed",
@@ -957,6 +963,7 @@ pub const MESSAGES: &[MsgDef] = &[
     LIFECYCLE_CLEANUP_FAILED,
     LIFECYCLE_CLEANUP_REMOVED,
     LIFECYCLE_REMOVE_FAILED,
+    LIFECYCLE_THREADS_STUCK,
     SEARCH_REBUILD_FAILED,
     EXPORT_REPORT_TITLE,
     EXPORT_REPORT_DATE,

@@ -1162,3 +1162,35 @@ fn slow_media_in_session_info_never_holds_close() {
         let _ = info.join().unwrap();
     });
 }
+
+/// Revue finale de M5 (B9) : l'arrêt du moteur consigne au journal du cycle de vie
+/// (`lifecycle-threads-stuck`, `Event::Lifecycle`, lisible par le récepteur qui survit au
+/// moteur) les fils de l'ordonnanceur qui ne se sont pas arrêtés à temps.
+#[test]
+fn engine_drop_reports_stuck_threads() {
+    let t = engine_with_ffmpeg();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    t.test_occupy_background(held);
+    let common::TestEngine { engine, rx, .. } = t;
+    drop(engine);
+    drop(release);
+    let mut stuck = None;
+    while let Some(e) = rx.try_recv() {
+        if let Event::Lifecycle { message } = e
+            && message.message.id == "lifecycle-threads-stuck"
+        {
+            stuck = Some(message);
+        }
+    }
+    let m = stuck.expect("fils bloqués non consignés");
+    let threads = m
+        .message
+        .params
+        .iter()
+        .find(|(k, _)| k == "threads")
+        .map(|(_, v)| v.clone());
+    assert!(
+        matches!(&threads, Some(ma_engine::api::ParamValue::Text(t)) if t.contains("ma-bg")),
+        "{threads:?}"
+    );
+}
