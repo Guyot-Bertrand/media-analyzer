@@ -26,6 +26,8 @@ const TS_PACKET: usize = 188;
 const VIDEO_PID: u16 = 0x100;
 /// Taille minimale de `uhd_big`.
 const BIG_TARGET_BYTES: u64 = 4_000_000_000;
+/// Taille maximale de `tr_flood` (fichier ouvert par les tests de l'interface sur le pont).
+const FLOOD_MAX_BYTES: usize = 200_000_000;
 
 #[derive(Debug, Deserialize)]
 struct Manifest {
@@ -70,6 +72,10 @@ pub struct Entry {
     /// Occurrences TR 101 290 attendues (liste exhaustive, conséquences comprises).
     #[serde(default)]
     pub expect: Vec<Expect>,
+    /// `tr_flood` : nombre d'occurrences attendues par indicateur (liste exhaustive des
+    /// indicateurs, hors 2.4), trop nombreuses pour `[[file.expect]]`.
+    #[serde(default)]
+    pub expect_count: BTreeMap<String, u64>,
 }
 
 /// Occurrence attendue (`[[file.expect]]`), lue aussi par `ma-testkit`.
@@ -219,15 +225,22 @@ fn encoder_args(entry: &Entry) -> anyhow::Result<Vec<String>> {
                 "-pix_fmt",
                 pix_fmt,
             ]);
+            // GOP fermé (`+cgop`) : l'encodeur MPEG-2 produit des GOP de (bframes + 1) × k + 1
+            // images (le manifeste doit donner une telle valeur, 13 avec 2 B ; 12 donnerait 10).
+            // GOP ouvert (`open_gop`, sans `+cgop`) : GOP de `gop` images, `closed_gop = 0` sauf
+            // sur le premier ; les B qui précèdent une I en présentation la suivent en décodage.
+            let flags = if open == 1 {
+                "+ildct+ilme"
+            } else {
+                "+ildct+ilme+cgop"
+            };
             args.extend(strs(&[
-                // GOP fermé : l'encodeur MPEG-2 produit des GOP de (bframes + 1) × k + 1 images
-                // (le manifeste doit donner une telle valeur, 13 avec 2 B ; 12 donnerait 10).
                 "-g",
                 &gop.to_string(),
                 "-bf",
                 &bframes.to_string(),
                 "-flags",
-                "+ildct+ilme+cgop",
+                flags,
                 "-sc_threshold",
                 "1000000000",
                 "-top",
@@ -1226,6 +1239,9 @@ fn verify_injected(e: &Entry, src_e: &Entry, path: &Path, source: &Path) -> anyh
 
 /// Attendus d'un fichier injecté : positions, PID, causes, et accord avec la prévision.
 fn check_expectations(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
+    if e.has("tr_flood") {
+        return check_flood(e, data);
+    }
     let slot = |i: u64| {
         let i = usize::try_from(i).unwrap_or(usize::MAX);
         data.get(i * TS_PACKET..(i + 1) * TS_PACKET)
@@ -1276,6 +1292,73 @@ fn check_expectations(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
             "{} : attendus en désaccord avec la prévision ; manquants : {missing:?} ; en trop : {extra:?}",
             e.name
         );
+    }
+    Ok(())
+}
+
+/// `tr_flood` : taille bornée, attendus donnés en nombre (`expect_count`) égaux, indicateur par
+/// indicateur, aux occurrences de [`inject::forecast`] (2.4 à part, comme pour les `tr_*`).
+fn check_flood(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
+    if data.len() >= FLOOD_MAX_BYTES {
+        bail!(
+            "{} : {} octets (au plus {FLOOD_MAX_BYTES})",
+            e.name,
+            data.len()
+        );
+    }
+    if !e.expect.is_empty() {
+        bail!("{} : attendus en nombre seulement (`expect_count`)", e.name);
+    }
+    let mut got: BTreeMap<String, u64> = BTreeMap::new();
+    for o in inject::forecast(data) {
+        *got.entry(o.ind.to_owned()).or_default() += 1;
+    }
+    let want: BTreeMap<String, u64> = e
+        .expect_count
+        .iter()
+        .filter(|(k, _)| k.as_str() != "2.4")
+        .map(|(k, &v)| (k.clone(), v))
+        .collect();
+    if got != want {
+        bail!(
+            "{} : nombres attendus {want:?}, prévus {got:?} : mettre à jour le manifeste",
+            e.name
+        );
+    }
+    Ok(())
+}
+
+/// `closed_gop` de chaque en-tête de GOP (00 00 01 B8, ISO/CEI 13818-2 §6.2.2.6) de la vidéo
+/// d'un TS, dans l'ordre du flux : charges des paquets de 0x100 mises bout à bout, en-têtes PES
+/// retirés.
+fn gop_closed_flags(ts: &[u8]) -> Vec<bool> {
+    let mut es = Vec::new();
+    for raw in ts.as_chunks::<TS_PACKET>().0 {
+        let Ok(p) = ma_ts::parse_packet(raw) else {
+            continue;
+        };
+        if p.header.pid != VIDEO_PID {
+            continue;
+        }
+        if p.header.pusi {
+            if let Ok(h) = ma_ts::parse_pes_header(p.payload) {
+                es.extend_from_slice(p.payload.get(h.header_len..).unwrap_or_default());
+            }
+        } else {
+            es.extend_from_slice(p.payload);
+        }
+    }
+    es.windows(8)
+        .filter(|w| w[..4] == [0, 0, 1, 0xB8])
+        .map(|w| w[7] & 0x40 != 0)
+        .collect()
+}
+
+/// MPEG-2 à GOP ouvert : au moins un en-tête de GOP à `closed_gop = 0`.
+fn verify_open_gop_mpeg2(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    let flags = gop_closed_flags(&std::fs::read(path)?);
+    if !flags.contains(&false) {
+        bail!("{} : aucun GOP ouvert ({flags:?})", e.name);
     }
     Ok(())
 }
@@ -2030,7 +2113,7 @@ enum Recipe {
 /// Recette d'une entrée : dérivée (`derived_from`) ou générée.
 fn recipe(e: &Entry) -> Recipe {
     if e.derived_from.is_some() {
-        return if e.has("tr_injected") {
+        return if e.has("tr_injected") || e.has("tr_flood") {
             Recipe::Inject
         } else if e.has("syntax_error") {
             Recipe::SyntaxError
@@ -2083,6 +2166,9 @@ fn check(e: &Entry, path: &Path, entries: &[Entry], dir: &Path) -> anyhow::Resul
         (Recipe::Inject, Some(src_e), Some(src)) => verify_injected(e, src_e, path, src),
         (Recipe::Pes, _, Some(src)) => verify_pes(e, path, src),
         (Recipe::SyntaxError, _, Some(src)) => verify_syntax_error(e, path, src),
+        (Recipe::Encode, ..) if e.codec == "mpeg2video" && e.has("open_gop") => {
+            verify_open_gop_mpeg2(e, path)
+        }
         _ => Ok(()),
     }
 }
@@ -2183,7 +2269,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 45);
+        assert_eq!(entries.len(), 47);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
         for e in &entries {
             let kinds = [
@@ -2638,5 +2724,117 @@ mod tests {
         let checked = verify_long(&e, &part);
         std::fs::remove_dir_all(&dir).unwrap();
         checked.unwrap();
+    }
+
+    #[test]
+    fn tr_flood_is_in_the_manifest_with_expected_counts() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let e = entries
+            .iter()
+            .find(|e| e.name == "tr_flood")
+            .expect("tr_flood absent du manifeste");
+        let src = source_of(e, &entries).unwrap().expect("tr_flood : source");
+        assert_eq!(src.name, "ts_cbr25");
+        assert!(src.fingerprint.is_some(), "source sans empreinte");
+        assert_eq!(e.muxrate, src.muxrate);
+        assert_eq!(recipe(e), Recipe::Inject);
+        assert!(e.has("tr_flood") && !e.has("tr_injected"));
+        // Un défaut de continuité tous les k paquets sur chaque PID d'ES (la vidéo seule).
+        let pids: Vec<u16> = e
+            .inject
+            .iter()
+            .map(|op| match *op {
+                Inject::CcEvery {
+                    pid,
+                    every,
+                    cc_shift,
+                    ..
+                } => {
+                    assert!(every >= 2 && (2..=14).contains(&cc_shift), "{op:?}");
+                    pid
+                }
+                ref other => panic!("tr_flood : opération inattendue {other:?}"),
+            })
+            .collect();
+        assert_eq!(pids, [VIDEO_PID]);
+        // Attendus en nombre (trop nombreux pour `[[file.expect]]`).
+        assert_eq!(e.expect, []);
+        let counts: Vec<(&str, u64)> = e
+            .expect_count
+            .iter()
+            .map(|(k, &v)| (k.as_str(), v))
+            .collect();
+        assert_eq!(counts.len(), 1, "{counts:?}");
+        assert_eq!(counts[0].0, "1.4");
+        assert!(counts[0].1 >= 100_000, "{counts:?}");
+    }
+
+    #[test]
+    fn flood_counts_are_compared_to_the_forecast() {
+        let mut e = parse_manifest(include_str!("../../corpus/manifest.toml"))
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "tr_flood")
+            .unwrap();
+        // Un TS sans défaut : aucune occurrence prévue, le nombre du manifeste est refusé.
+        let clean: Vec<u8> = (0u8..4)
+            .flat_map(|cc| ma_ts::testutil::packet(VIDEO_PID, false, cc, None, &[0; 184]))
+            .collect();
+        assert!(check_expectations(&e, &clean).is_err());
+        e.expect_count.clear();
+        check_expectations(&e, &clean).unwrap();
+    }
+
+    #[test]
+    fn gop_flags_are_read_from_the_video_pes() {
+        // En-tête de GOP (00 00 01 B8) coupé entre deux paquets : time_code nul, closed_gop puis
+        // broken_link dans le 4e octet.
+        let pes = ma_ts::testutil::pes_bytes_with_id(
+            0xE0,
+            Some(90_000),
+            None,
+            &[
+                0, 0, 1, 0xB3, 0, 0, 1, 0xB8, 0, 0, 0, 0x40, 0, 0, 1, 0xB8, 0, 0, 0, 0,
+            ],
+            0,
+        );
+        let cut = pes.len() - 14;
+        let af = || Some(ma_ts::testutil::AfSpec::default());
+        let mut ts = ma_ts::testutil::packet(VIDEO_PID, true, 0, af(), &pes[..cut]).to_vec();
+        ts.extend(ma_ts::testutil::packet(
+            VIDEO_PID,
+            false,
+            1,
+            af(),
+            &pes[cut..],
+        ));
+        assert_eq!(gop_closed_flags(&ts), [true, false]);
+    }
+
+    #[test]
+    fn mpeg2_open_gop_file_has_open_gops() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let entries = load_manifest(root).unwrap();
+        let e = entries
+            .iter()
+            .find(|e| e.name == "mpeg2_576i_open")
+            .expect("mpeg2_576i_open absent du manifeste");
+        assert_eq!((e.codec.as_str(), e.bframes), ("mpeg2video", 2));
+        assert!(e.has("open_gop") && !e.has("closed_gop"));
+        assert!(!encoder_args(e).unwrap().join(" ").contains("cgop"));
+        let closed = entries
+            .iter()
+            .find(|e| e.name == "mpeg2_576i_closed")
+            .unwrap();
+        assert!(encoder_args(closed).unwrap().join(" ").contains("+cgop"));
+        // Le fichier généré : relit les en-têtes de GOP (au moins un `closed_gop = 0`).
+        let path = corpus_dir(None).unwrap().join(&e.file);
+        let ts = std::fs::read(&path).unwrap_or_else(|err| {
+            panic!("{} : {err} (lancer cargo xtask corpus gen)", path.display())
+        });
+        let flags = gop_closed_flags(&ts);
+        assert!(flags.len() > 1, "{flags:?}");
+        assert!(flags.contains(&false), "aucun GOP ouvert : {flags:?}");
     }
 }

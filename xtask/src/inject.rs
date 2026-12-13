@@ -89,6 +89,17 @@ pub enum Inject {
     PtsGap { pid: u16, at: f64, ms: u32 },
     /// Tous les paquets du PID retirés.
     RemoveAll { pid: u16 },
+    /// Un paquet à charge utile du PID sur `every`, à partir du premier à `at` ou après : son seul
+    /// compteur avancé de `cc_shift` (charge intacte, compteur non renuméroté). Vise 1.4 en masse
+    /// (`tr_flood`) : chaque défaut donne une occurrence sur le paquet décalé et une sur le
+    /// suivant du PID. `every` ≥ 2 et `cc_shift` dans 2..=14 (ni doublon du précédent, ni doublon
+    /// pris pour le suivant) ; le paquet de départ n'est pas le premier du PID.
+    CcEvery {
+        pid: u16,
+        at: f64,
+        every: u32,
+        cc_shift: u8,
+    },
 }
 
 /// Paquet visé par `Drop`.
@@ -342,6 +353,45 @@ pub fn apply(ts: &mut [u8], muxrate: u64, ops: &[Inject]) -> anyhow::Result<Vec<
         .collect()
 }
 
+/// [`Inject::CcEvery`] : paquets décalés, un sur `every` parmi ceux à charge utile du PID.
+fn cc_every(t: &mut Ts<'_>, op: &Inject) -> anyhow::Result<Vec<usize>> {
+    let Inject::CcEvery {
+        pid: pid_,
+        at,
+        every,
+        cc_shift,
+    } = *op
+    else {
+        bail!("{op:?} : CcEvery attendu");
+    };
+    if every < 2 || !(2..=14).contains(&cc_shift) {
+        bail!("every ≥ 2 et cc_shift dans 2..=14 attendus (every {every}, cc_shift {cc_shift})");
+    }
+    let payload: Vec<usize> = t
+        .of_pid(pid_, 0, t.count)
+        .into_iter()
+        .filter(|&i| has_payload(t.slot(i)))
+        .collect();
+    let start = t.start(at);
+    let first = payload
+        .iter()
+        .position(|&i| i >= start)
+        .ok_or_else(|| none_found(pid_, at, "charge utile"))?;
+    if first == 0 {
+        bail!(
+            "premier paquet du PID {} : aucun compteur attendu avant lui",
+            hex(pid_)
+        );
+    }
+    let step = usize::try_from(every)?;
+    let hit: Vec<usize> = payload[first..].iter().step_by(step).copied().collect();
+    for &i in &hit {
+        let cc = t.cc(i).wrapping_add(cc_shift);
+        t.set_cc(i, cc);
+    }
+    Ok(hit)
+}
+
 fn matches(p: &[u8], select: Select) -> bool {
     let plain = has_payload(p) && pcr_of(p).is_none();
     match select {
@@ -372,6 +422,7 @@ fn op_pid(op: &Inject) -> Option<u16> {
         | Inject::PcrShift { pid, .. }
         | Inject::PcrJump { pid, .. }
         | Inject::PtsGap { pid, .. }
+        | Inject::CcEvery { pid, .. }
         | Inject::RemoveAll { pid } => Some(pid),
     }
 }
@@ -421,6 +472,7 @@ fn apply_one(t: &mut Ts<'_>, op: &Inject) -> anyhow::Result<Vec<usize>> {
             Ok(vec![i])
         }
         Inject::Crc { pid, table_id, at } => crc(t, pid, table_id, at),
+        Inject::CcEvery { .. } => cc_every(t, op),
         Inject::PcrRemove { pid, at } => {
             let i = t
                 .find(pid, t.start(at), |p| pcr_of(p).is_some())
@@ -1771,6 +1823,60 @@ mod tests {
             "{pat:?}"
         );
         assert_eq!(pat.len(), 1, "{pat:?}");
+    }
+
+    /// `tr_flood` : un paquet à charge utile sur `every` a son seul compteur décalé ; chaque
+    /// défaut donne deux 1.4 (le paquet décalé, puis le suivant du PID), rien d'autre.
+    #[test]
+    fn cc_every_shifts_one_payload_packet_in_k() {
+        let mut ts = synth();
+        let before = ts.clone();
+        let ops = [Inject::CcEvery {
+            pid: 0x100,
+            at: 0.5,
+            every: 3,
+            cc_shift: 8,
+        }];
+        let applied = apply(&mut ts, RATE, &ops).unwrap();
+        let hit: Vec<usize> = applied[0].packets.iter().map(|&i| i as usize).collect();
+        let video: Vec<usize> = packets_of(&before, 0x100)
+            .into_iter()
+            .filter(|&i| i >= 500)
+            .collect();
+        let want: Vec<usize> = video.iter().step_by(3).copied().collect();
+        assert_eq!(hit, want);
+        for &i in &hit {
+            assert_eq!(cc_at(&ts, i), (cc_at(&before, i) + 8) & 0x0F);
+        }
+        // Le multiplex synthétique a ses propres occurrences (2.5 : vidéo sans PTS) : seules
+        // s'ajoutent les 1.4 de 0x100, deux par défaut (une si le dernier paquet est touché).
+        let (cc, other): (Vec<_>, Vec<_>) = forecast(&ts).into_iter().partition(|o| o.ind == "1.4");
+        assert_eq!(other, forecast(&before));
+        assert!(cc.iter().all(|o| o.pid == Some(0x100)), "{cc:?}");
+        let last = *video.last().unwrap();
+        let defects = hit.len() * 2 - usize::from(hit.last() == Some(&last));
+        assert_eq!(cc.len(), defects);
+        // Garde-fous : un défaut par paquet, décalage qui n'imite ni un doublon ni la suite.
+        for (every, cc_shift) in [(1, 8), (3, 1), (3, 15), (3, 0)] {
+            let op = Inject::CcEvery {
+                pid: 0x100,
+                at: 0.5,
+                every,
+                cc_shift,
+            };
+            assert!(
+                apply(&mut synth(), RATE, &[op]).is_err(),
+                "{every} {cc_shift}"
+            );
+        }
+        // Le premier paquet du PID n'a pas de compteur attendu : refusé.
+        let op = Inject::CcEvery {
+            pid: 0x100,
+            at: 0.0,
+            every: 3,
+            cc_shift: 8,
+        };
+        assert!(apply(&mut synth(), RATE, &[op]).is_err());
     }
 
     #[test]

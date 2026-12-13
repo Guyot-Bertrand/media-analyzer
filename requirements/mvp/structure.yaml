@@ -65,8 +65,12 @@
   description: L'arbre de structure d'un TS montre le Transport Stream, la PAT (TS ID), la CAT, chaque PMT (numéro de programme) et ses flux élémentaires, avec le PID en hexadécimal et décimal et une colonne d'informations.
   domain: F1
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Sur le TS de référence (1 programme, vidéo HEVC 0x0100, AAC 0x0101, E-AC-3 0x0102, sous-titres 0x0103, SCTE-35 0x01F4), l'arbre contient exactement ces nœuds avec ces PID.
+  #   - Chaque ES indique son type (codec ou nature) ; la vidéo indique sa résolution et sa fréquence d'images.
   acceptance:
-    - Sur le TS de référence (1 programme, vidéo HEVC 0x0100, AAC 0x0101, E-AC-3 0x0102, sous-titres 0x0103, SCTE-35 0x01F4), l'arbre contient exactement ces nœuds avec ces PID.
+    - Sur `ts_ref` (PAT de TS ID 1, SDT, programme 1 de PMT 0x1000 ; vidéo HEVC 0x0100, AAC 0x0101, E-AC-3 0x0102, sous-titres 0x0103, SCTE-35 0x01F4 ; pas de CAT), l'arbre contient exactement ces nœuds avec ces PID, relevés par `structure`.
     - Chaque ES indique son type (codec ou nature) ; la vidéo indique sa résolution et sa fréquence d'images.
   levels: [unit, ui]
   source: 01 §F1 ; 03 §4.2 ; maquette StructureTree.dc.html
@@ -135,9 +139,13 @@
   description: Chaque nœud porte une LED d'état qui agrège les erreurs et avertissements de ses descendants.
   domain: F1
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Avec 3 erreurs de continuity counter sur 0x0101, le nœud AAC, le programme et le Transport Stream affichent la LED erreur.
+  #   - Un flux sans message affiche la LED OK.
   acceptance:
-    - Avec 3 erreurs de continuity counter sur 0x0101, le nœud AAC, le programme et le Transport Stream affichent la LED erreur.
-    - Un flux sans message affiche la LED OK.
+    - Avec les 5 erreurs 1.4 de `tr_cc` sur 0x0101 (attendus du manifeste), le nœud audio MPEG 0x0101, le programme 1 et le Transport Stream affichent la LED erreur.
+    - Un flux sans message (0x0201, programme 2 de `tr_cc`) affiche la LED OK.
   levels: [unit, ui]
   source: 03 §4.2 ; maquette StructureTree.dc.html
   status: validated
