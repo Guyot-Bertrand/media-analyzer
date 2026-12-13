@@ -592,7 +592,6 @@ fn read(dir: &Path) -> Read {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
 
     use ma_tr101290::TrConfig;
     use proptest::prelude::*;
@@ -812,19 +811,16 @@ mod tests {
         assert_eq!(ids(&m), ["settings-invalid"]);
         assert!(d.path().join("settings.invalid.toml").exists());
 
-        // Dossier illisible (sans effet pour un processus privilégié).
+        // Fichier illisible : un dossier porte son nom (lecture en échec pour tout processus,
+        // privilégié compris, au contraire de droits retirés). Mis de côté comme un fichier
+        // invalide.
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(SETTINGS_FILE), "[ui]\ntheme = \"light\"\n").unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o000)).unwrap();
-        let readable = fs::read(dir.path().join(SETTINGS_FILE)).is_ok();
+        fs::create_dir(dir.path().join(SETTINGS_FILE)).unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE).join("x"), "x").unwrap();
         let (store, m) = load(dir.path());
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        if readable {
-            eprintln!("dossier lisible malgré 0o000 (processus privilégié) : cas non vérifié");
-        } else {
-            assert_eq!(store.get(), Settings::default());
-            assert_eq!(ids(&m), ["settings-invalid"]);
-        }
+        assert_eq!(store.get(), Settings::default());
+        assert_eq!(ids(&m), ["settings-invalid"]);
+        assert!(dir.path().join(INVALID_FILE).join("x").exists());
     }
 
     #[test]
@@ -841,26 +837,25 @@ mod tests {
             .collect();
         assert_eq!(names, [OsString::from(SETTINGS_FILE)]);
 
-        // Dossier en lecture seule.
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-        let writable = fs::File::create(dir.path().join("probe")).is_ok();
+        // Écriture impossible pour tout processus, privilégié compris : un dossier non vide a
+        // pris le nom du fichier.
+        fs::remove_file(dir.path().join(SETTINGS_FILE)).unwrap();
+        let blocker = dir.path().join(SETTINGS_FILE);
+        fs::create_dir(&blocker).unwrap();
+        fs::write(blocker.join("x"), "x").unwrap();
         let mut s = store.get();
         s.video.jump_gops = 4;
         let (_, messages) = store.set(s.clone());
         assert_eq!(store.get(), s, "en mémoire dès le retour");
         flushed(&store);
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             ids(&messages),
             Vec::<&str>::new(),
             "pas d'erreur d'E/S rendue"
         );
-        if writable {
-            eprintln!("dossier inscriptible malgré 0o555 (processus privilégié) : cas non vérifié");
-            return;
-        }
         assert_eq!(ids(&failed.lock().unwrap()), ["settings-write-failed"]);
         assert_eq!(store.get(), s);
+        assert_eq!(fs::read(blocker.join("x")).unwrap(), b"x");
     }
 
     /// Un entier hors bornes ou hors du type Rust est ramené sans perdre le reste du fichier.
@@ -1093,18 +1088,19 @@ mod tests {
 
     /// Un échec d'écriture porte son genre (`kind`) ; le même échec, essai après essai, n'est
     /// rendu qu'une fois ; un autre genre, ou un échec après une réussite, l'est de nouveau.
+    /// Obstacle sans effet des droits (un processus privilégié le voit aussi) : un dossier non
+    /// vide au nom du fichier (`is_directory`).
     #[test]
     fn write_failures_carry_their_kind_and_are_not_repeated() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _, failed) = load_with(dir.path());
-        let mode = |m| fs::set_permissions(dir.path(), fs::Permissions::from_mode(m)).unwrap();
-        // Dossier en lecture seule : toute écriture échoue de même.
-        mode(0o555);
-        if fs::File::create(dir.path().join("probe")).is_ok() {
-            mode(0o755);
-            eprintln!("dossier inscriptible malgré 0o555 (processus privilégié) : cas non vérifié");
-            return;
-        }
+        let blocker = dir.path().join(SETTINGS_FILE);
+        let block = || {
+            fs::create_dir(&blocker).unwrap();
+            fs::write(blocker.join("x"), "x").unwrap();
+        };
+        let unblock = || fs::remove_dir_all(&blocker).unwrap();
+        block();
         let set = |gops| {
             let mut s = store.get();
             s.video.jump_gops = gops;
@@ -1119,7 +1115,7 @@ mod tests {
             assert_eq!(ids(&failed), ["settings-write-failed"]);
             assert_eq!(
                 param(&failed[0], "kind"),
-                &ParamValue::Text("access_denied".into())
+                &ParamValue::Text("is_directory".into())
             );
             assert_eq!(
                 param(&failed[0], "file"),
@@ -1127,12 +1123,13 @@ mod tests {
             );
         }
         // Obstacle levé : l'écriture réussit ; un nouvel échec est de nouveau rendu.
-        mode(0o755);
+        unblock();
         set(1);
         assert_eq!(load(dir.path()).0.get().video.jump_gops, 1);
-        mode(0o555);
+        fs::remove_file(&blocker).unwrap();
+        block();
         set(2);
-        mode(0o755);
+        unblock();
         assert_eq!(
             ids(&failed.lock().unwrap()),
             ["settings-write-failed", "settings-write-failed"]
