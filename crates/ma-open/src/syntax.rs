@@ -827,6 +827,44 @@ mod tests {
         rows.iter().map(|r| r.serial).collect()
     }
 
+    /// Un parcours de POC dont le verrou est empoisonné (panique d'un appelant qui le tenait)
+    /// n'est pas repris : il est oublié et refait. Ici, le parcours laissé par la panique porte
+    /// un faux POC pour l'image demandée ; il ne doit pas être rendu.
+    #[test]
+    fn poisoned_poc_walk_is_forgotten() {
+        let path = ma_testkit::corpus_file("es_h264");
+        let store = Arc::new(ma_store::Workspace::temporary().unwrap())
+            .create_store(ma_store::StoreOptions::default())
+            .unwrap();
+        let mut f = crate::EsFile::start_with_syntax(
+            ma_io::FileSource::open(&path).unwrap(),
+            Codec::H264,
+            store,
+            ma_es::SyntaxLevel::Full,
+        );
+        f.join().unwrap();
+        let syn = Arc::new(f.syntax());
+        let n = 5;
+        let want = syn.data(n, &|| false).unwrap().poc;
+        assert!(want.is_some());
+        let start = syn.walk.lock().unwrap().as_ref().map(|w| w.start).unwrap();
+        let poisoner = Arc::clone(&syn);
+        let r = std::thread::spawn(move || {
+            let mut g = poisoner.walk.lock().unwrap();
+            *g = Some(Walk {
+                start,
+                pos: Some(n),
+                poc: Some(12_345),
+                walker: PocWalker::new(Codec::H264, &[]),
+            });
+            panic!("parcours interrompu");
+        })
+        .join();
+        assert!(r.is_err());
+        assert!(syn.walk.is_poisoned());
+        assert_eq!(syn.data(n, &|| false).unwrap().poc, want);
+    }
+
     #[test]
     fn own_rows_are_split_by_position_never_by_bytes() {
         // Entrée commençant à l'octet 1 000. (a) PPS avant l'entrée, aux mêmes octets que celui
