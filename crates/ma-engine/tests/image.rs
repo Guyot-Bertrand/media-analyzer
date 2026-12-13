@@ -1197,7 +1197,9 @@ fn a_panic_of_the_frames_thread_fails_pending_requests_and_restarts() {
 }
 
 /// Attend que le fil `ma-frames` ait cherché l'image `pres` (juste avant de la transmettre au
-/// service d'images).
+/// service d'images). Signal valable tant que `Worker::send` (`src/image.rs`) est le seul
+/// appelant de `decode_idx_of` pour cette image pendant le test : un autre appelant (navigateur,
+/// issue d'une demande) qui la chercherait plus tôt le rendrait faux.
 fn wait_lookup(lookups: &Lookups, pres: u32) {
     let deadline = Instant::now() + WAIT;
     while !lookups.lock().unwrap().contains(&pres) {

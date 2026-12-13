@@ -102,7 +102,8 @@ pub struct FakeReader {
 
 /// Rangs de présentation demandés à `decode_idx_of` de la piste d'un média factice : le fil
 /// `ma-frames` le demande juste avant de transmettre une demande au service d'images (tests :
-/// demande transmise, sans minutage).
+/// demande transmise, sans minutage ; valable tant que ce `send` est le seul appelant de
+/// `decode_idx_of` pour l'image attendue).
 pub type Lookups = Arc<Mutex<std::collections::HashSet<u32>>>;
 
 fn field(text: &str, key: &str) -> Option<u64> {
