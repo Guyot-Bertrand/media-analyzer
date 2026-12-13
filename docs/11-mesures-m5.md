@@ -331,6 +331,8 @@ Demandé par le contrôleur à la revue de la Tâche 21 : en §1.8, la boucle ne
 
 Les gravités tournent sur quatre valeurs (E, W, I, I) : le filtre Info garde la moitié des lignes.
 
+**2026-12-13 (lot `fix/dette-post-m5`, recherche de marque par l'index `(run, seq)`)** : la recherche de marque ne sert qu'à plusieurs analyses (dichotomie sur le rang) ; `report_bench`, à une analyse, ne l'exerce pas. Test d'échelle `five_million_messages_middle_page_over_three_runs` (5 M de messages sur 3 analyses, profil release, 5 appels, charge 0,56 puis 0,89) : page du milieu en médiane 4,90 ms avec l'index, contre 5,36 ms à aff31c3 (`ORDER BY k DESC`). Le reste du coût est celui de la dichotomie (comptes entre marques).
+
 Les groupes passent de 0,18–0,22 ms (09) à 0,48–0,49 ms, environ ×2,4 : les données ont changé (gravité `i % 4` ici, `i % 3` en 09), la comparaison n'est donc pas à données égales.
 
 **Export par le moteur** (`session_bench --export 5000000`, `uhd_big`, 2 exécutions, sourdine coupée) :
