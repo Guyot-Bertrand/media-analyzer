@@ -7145,4 +7145,48 @@ mod tests {
         let (n, _) = sync_pictures(|p| p[first][0] = 0);
         assert!(n < 40, "{n}");
     }
+
+    /// Relecture sans historique du PID (`read_es` d'une plage qui commence au créneau faux) :
+    /// le créneau n'est lu que s'il est lisible en soi. Lisible, la plage rend les octets de
+    /// l'image ; TEI ou `afc` 0, il est sauté et la relecture reprend au paquet suivant du PID
+    /// (ES en cours) : la fin de l'image seule.
+    #[test]
+    fn bad_sync_slot_without_history_is_read_only_if_readable() {
+        let (ts, starts) = sync_stream();
+        let at = starts[20];
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        let e = all(&idx, 0x100);
+        let (start, end) = (e[20].1.start, e[20].1.end);
+        assert_eq!(start.packet_offset, at as u64 * 188);
+        let read = |edit: &dyn Fn(&mut [u8; 188])| {
+            let (mut ts, _) = sync_stream();
+            ts.packets[at][0] = 0;
+            edit(&mut ts.packets[at]);
+            let src = MemSource::new(ts.bytes());
+            let mut buf = Vec::new();
+            crate::read_es(&src, PacketFormat::Ts188, 0x100, start, end, &mut buf).unwrap();
+            buf
+        };
+        let clean = {
+            let src = MemSource::new(ts.bytes());
+            let mut buf = Vec::new();
+            crate::read_es(&src, PacketFormat::Ts188, 0x100, start, end, &mut buf).unwrap();
+            buf
+        };
+        assert!(clean.starts_with(&[0, 0, 1]), "{:?}", &clean[..8]);
+        assert_eq!(read(&|_| {}), clean, "lisible");
+        let tei = |p: &mut [u8; 188]| p[1] |= 0x80;
+        let afc0 = |p: &mut [u8; 188]| p[3] &= 0xCF;
+        for (name, edit) in [("TEI", &tei as &dyn Fn(&mut [u8; 188])), ("afc 0", &afc0)] {
+            // Sauté : la suite de l'image, depuis le 2e paquet (lu, il ne rendrait rien).
+            let got = read(edit);
+            assert!(
+                !got.is_empty() && got.len() < clean.len(),
+                "{name} : {} octets",
+                got.len()
+            );
+            assert!(clean.ends_with(&got), "{name}");
+        }
+    }
 }
