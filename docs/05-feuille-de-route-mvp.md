@@ -243,7 +243,7 @@ Constats mineurs des revues des tâches de M5, ni corrigés pendant l'exécution
 - Coût de l'agrégat de l'arbre sur `mpts_long` non mesuré. **M6.**
 - `syntax_frame` échoue entièrement si la lecture des offsets d'un jeu échoue (à dégrader en « offset inconnu »). **M6.**
 - Page du rapport : `frame_at` relu pour chaque ligne sans position d'image (`report.rs`, `Locator::frame`), sans cache par page. **M6**, si la page du rapport le demande.
-- Annulation d'une tâche bloquée sur la voie « requêtes » : elle n'est vue qu'après la lecture en cours (le jeton est consulté avant et après chaque lecture ; une requête SQL en cours n'est interrompue que par la fermeture de la base). **M7** (à mesurer en e2e).
+- Annulation d'une tâche bloquée sur la voie « requêtes » : elle n'est vue qu'après la lecture en cours. Pendant la lecture, le jeton n'est consulté que par `frames_window`, `syntax_frame` et `frame_data` (`alignment` le consulte après son calcul) ; toute autre requête différée annulée est relabellisée `Cancelled` après sa lecture (`Scheduler::query`), sans rendre sa valeur. Une requête SQL en cours n'est interrompue que par la fermeture de la base. **M7** (à mesurer en e2e).
 - `alignment` sans jeton d'annulation : une tâche annulée pendant son calcul finit `Cancelled` après coup, sans rendre sa valeur (documenté dans `syntax.rs`). **Après le MVP.**
 - `shutdown` appelé depuis un fil de l'ordonnanceur attend 500 ms et se déclare bloqué (exclure le fil courant). **Après le MVP.**
 - Second `shutdown` muet. **Après le MVP.**

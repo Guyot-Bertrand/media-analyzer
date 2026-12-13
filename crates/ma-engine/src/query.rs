@@ -18,6 +18,10 @@ impl Scheduler {
     ///
     /// `slot` identifie la méthode : une requête différée encore en cours du même
     /// `(session, slot)` est annulée, et celles qui sont finies sont retirées.
+    ///
+    /// Une requête annulée pendant `run` finit `Cancelled` (`job_result` rend `Cancelled`), même
+    /// si `run` a fini sa lecture : la plupart des requêtes ne consultent pas le jeton pendant
+    /// la lecture, leur résultat est relabellisé après elle.
     pub fn query<T: Send + 'static>(
         &self,
         session: SessionId,
@@ -25,7 +29,13 @@ impl Scheduler {
         run: impl FnOnce(&JobCtx) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<Reply<T>, ApiError> {
         let deadline = Instant::now() + QUERY_BUDGET;
-        let job = self.enqueue_query(session, slot, run);
+        let job = self.enqueue_query(session, slot, move |ctx: &JobCtx| {
+            let out = run(ctx);
+            if ctx.cancel.is_cancelled() {
+                return Err(ApiError::Cancelled);
+            }
+            out
+        });
         match self.await_query(session, job, deadline) {
             Awaited::Finished(outcome) => {
                 downcast(outcome).map(|value| Reply::Ready { session, value })
