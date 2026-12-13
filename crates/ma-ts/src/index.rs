@@ -48,7 +48,12 @@
 //!   nouveau segment (`ts-pts-discontinuity`) ; le déroulement 33 bits du PTS repart alors de
 //!   zéro (un saut de discontinuité n'est pas pris pour un bouclage). Les segments se suivent en
 //!   ordre de décodage ; `pres_idx` est le rang dans (segment, PTS). Un PID qui revient repart
-//!   dans un nouveau segment.
+//!   dans un nouveau segment. Limite acceptée : un multiplexeur non conforme qui fait commencer
+//!   l'AU du RAP de la nouvelle base avant le paquet marqué laisse ce RAP dans l'ancien segment
+//!   (le segment s'ouvre au RAP suivant) ; seule la règle du recul de plus d'1 s le rattrape.
+//!   Avancer la règle au paquet de début de l'AU qui contient le paquet marqué rendrait le cas
+//!   inverse (RAP de l'ancienne base encore en cours) : les deux ne se distinguent pas sans lire
+//!   les PTS, ce que fait déjà la règle du recul.
 //! - **PTS de l'index** (R20) : [`FrameEntry::pts`] est unique dans l'index d'un PID et
 //!   strictement croissant avec `pres_idx`. À la publication, chaque segment est décalé pour que
 //!   sa 1re image (en présentation) suive d'une durée d'image le dernier PTS publié. Cette durée
