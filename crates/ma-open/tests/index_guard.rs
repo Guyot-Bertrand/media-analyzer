@@ -68,6 +68,13 @@ const TR_SYNC_SLOTS: &str =
 /// baisse de 3 600 et égale le PTS du flux, comme ffprobe.
 const TR_PCR_SEGMENT: &str = "durée d'image d'un segment ouvert par discontinuité (R20)";
 
+/// Fichiers ajoutés au corpus après c988648, sans index de référence (la fixture n'est produite
+/// que sur le code de c988648) : (fichier, raison).
+const ADDED_AFTER: &[(&str, &str)] = &[(
+    "h264_size_change",
+    "changement de taille dans le flux (lot fix/dette-post-m5, test d'image de ma-engine)",
+)];
+
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Track {
@@ -357,12 +364,20 @@ fn index_is_identical_to_c988648() {
     let text = std::fs::read_to_string(fixture_path()).expect("fixture de la garde absente");
     let old = parse(&text);
     // Un fichier du manifeste absent de la fixture n'est admis que s'il est fautif par
-    // construction (`syntax_error`, ajoutés après c988648) ou `big` non généré à l'époque.
+    // construction (`syntax_error`, ajoutés après c988648), `big` non généré à l'époque, ou
+    // inscrit dans `ADDED_AFTER` (qui ne nomme que des fichiers absents de la fixture).
+    let added = |name: &str| ADDED_AFTER.iter().any(|(f, _)| *f == name);
     for e in ma_testkit::all() {
         assert!(
-            old.contains_key(&e.name) || e.has("syntax_error") || e.big,
+            old.contains_key(&e.name) || e.has("syntax_error") || e.big || added(&e.name),
             "{} absent de la fixture : la régénérer sur c988648",
             e.name
+        );
+    }
+    for (f, why) in ADDED_AFTER {
+        assert!(
+            !old.contains_key(*f) && ma_testkit::all().iter().any(|e| e.name == *f),
+            "ADDED_AFTER : {f} ({why}) présent dans la fixture ou absent du manifeste"
         );
     }
     let entries: Vec<&CorpusEntry> = ma_testkit::all()

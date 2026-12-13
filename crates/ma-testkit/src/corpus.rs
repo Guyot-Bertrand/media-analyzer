@@ -450,8 +450,8 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 44);
-        assert_eq!(all().len(), 44);
+        assert_eq!(entries().len(), 45);
+        assert_eq!(all().len(), 45);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 3);
         let e = manifest("hevc_720p_main10");
