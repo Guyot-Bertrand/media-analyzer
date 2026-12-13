@@ -1,0 +1,313 @@
+// Store de l'application (Zustand) : état de la connexion, session courante et ce que les
+// événements du moteur en disent (index, tâches, génération de la structure, modes de décodage,
+// compteurs du rapport), sélection dans l'arbre, image courante globale (UI.SYNC.01), réglages du
+// moteur et préférences de l'interface. Toutes les vues le lisent (`useApp`) ; les données des vues
+// se demandent par `useEngineQuery`.
+import type {
+  AnalysisKind,
+  DecodeModeName,
+  Event,
+  IndexInfo,
+  JobId,
+  JobInfo,
+  LifecycleMessage,
+  ReportCounts,
+  Session,
+  SessionId,
+  Settings,
+  StructureNode,
+  VideoFrames,
+} from "@contract";
+import { createStore, type StoreApi } from "zustand/vanilla";
+import type { EngineClient, Snapshot } from "../api/client";
+import { MAX_RECENT, type PrefsStorage, type UiPrefs } from "./prefs";
+
+/** Image courante : piste vidéo et rang de présentation. */
+export interface Current {
+  video: number;
+  presIdx: number;
+}
+
+export interface AppState {
+  /** `connecting` jusqu'au premier état appris du transport. */
+  connection: "connecting" | "up" | "down";
+  session: Session | null;
+  sessionId: SessionId | null;
+  index: IndexInfo | null;
+  published: VideoFrames[];
+  /** Génération de la structure ; comparée en égalité seulement (elle boucle modulo 2^32). */
+  generation: number | null;
+  selection: { video: number | null; pid: number | null };
+  /** Image courante globale (présentation), suivie par toutes les vues. */
+  current: Current | null;
+  jobs: Record<JobId, JobInfo>;
+  decodeMode: Record<number, DecodeModeName>;
+  reportCounts: ReportCounts | null;
+  analysisAvailable: AnalysisKind[] | null;
+  /** Journal du cycle de vie (toutes sessions), par numéro croissant. */
+  lifecycle: LifecycleMessage[];
+  settings: Settings | null;
+  prefs: UiPrefs;
+  /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
+  setCurrent(presIdx: number, video?: number): void;
+  /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
+  selectStream(pid: number | null, video: number | null): void;
+  applyEvent(e: Event): void;
+  applySnapshot(s: Snapshot): void;
+  /** Rejette l'échec du moteur ou du transport : la vue des réglages l'affiche. */
+  saveSettings(s: Settings): Promise<void>;
+  updatePrefs(p: Partial<UiPrefs>): void;
+  /**
+   * Retente la connexion (bouton de la barre d'état) : y compris le choix du transport s'il a
+   * échoué au démarrage. L'issue se lit dans `connection`.
+   */
+  reconnect(): void;
+}
+
+/** Nombre de messages du journal gardés (`LIFECYCLE_CAP` du moteur). */
+const LIFECYCLE_CAP = 256;
+
+/** État propre à une session, remis à zéro par une nouvelle session. */
+const SESSION_RESET = {
+  index: null,
+  published: [],
+  generation: null,
+  selection: { video: null, pid: null },
+  current: null,
+  jobs: {},
+  decodeMode: {},
+  reportCounts: null,
+  analysisAvailable: null,
+} as const satisfies Partial<AppState>;
+
+/** Première piste vidéo analysable de l'arbre (parcours en profondeur, ordre de l'arbre). */
+export function firstVideo(node: StructureNode): { pid: number | null; video: number } | null {
+  const k = node.kind;
+  if (k.type === "stream" && k.kind.type === "video" && k.video !== null) {
+    return { pid: k.pid, video: k.video };
+  }
+  if (k.type === "raw_es") return { pid: null, video: k.video };
+  for (const child of node.children) {
+    const found = firstVideo(child);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** Index et images publiées tirés du fichier de la session. */
+function fileProgress(session: Session): Pick<AppState, "index" | "published"> | null {
+  const file = session.file;
+  if (file === null) return null;
+  return {
+    index: file.index,
+    published: file.videos.map((v) => ({ video: v.video, published: v.published })),
+  };
+}
+
+function logFailure(what: string): (e: unknown) => void {
+  return (e) => console.error(what, e);
+}
+
+export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage): StoreApi<AppState> {
+  /** Session dont la première vidéo a été demandée (une fois par session). */
+  let firstVideoAsked: SessionId | null = null;
+
+  const store = createStore<AppState>()((set, get) => ({
+    connection: "connecting",
+    session: null,
+    sessionId: null,
+    ...SESSION_RESET,
+    lifecycle: [],
+    settings: null,
+    prefs: prefsStorage.load(),
+
+    setCurrent(presIdx, video) {
+      const s = get();
+      const v = video ?? s.current?.video ?? s.selection.video;
+      if (v === null) return;
+      set({ current: { video: v, presIdx } });
+    },
+
+    selectStream(pid, video) {
+      const s = get();
+      if (video === null || video === s.current?.video) {
+        set({ selection: { pid, video } });
+        return;
+      }
+      set({ selection: { pid, video }, current: { video, presIdx: 0 } });
+      if (s.sessionId !== null) {
+        client
+          .answer("select_video", { session: s.sessionId, video })
+          .catch(logFailure("select_video failed"));
+      }
+    },
+
+    applyEvent(e) {
+      const s = get();
+      switch (e.type) {
+        case "session": {
+          // Les numéros de session croissent : l'événement tardif d'une session remplacée est ignoré.
+          if (e.session === null || (s.sessionId !== null && e.session < s.sessionId)) return;
+          const fresh = e.session !== s.sessionId;
+          const prev = fresh ? null : s.session;
+          set({
+            ...(fresh ? SESSION_RESET : {}),
+            sessionId: e.session,
+            session: {
+              session: e.session,
+              state: e.state,
+              error: e.error,
+              file: prev?.file ?? null,
+              suggested: prev?.suggested ?? null,
+            },
+          });
+          refreshSession(e.session);
+          return;
+        }
+        case "lifecycle": {
+          const last = s.lifecycle.at(-1);
+          if (last !== undefined && e.message.seq <= last.seq) return;
+          set({ lifecycle: [...s.lifecycle, e.message].slice(-LIFECYCLE_CAP) });
+          return;
+        }
+        case "resync":
+          // Le client relit l'état et le publie (`applySnapshot`).
+          return;
+        default:
+          break;
+      }
+      const session = e.type === "job" ? e.job.session : e.session;
+      if (session !== s.sessionId) return;
+      switch (e.type) {
+        case "job":
+          set({ jobs: { ...s.jobs, [e.job.job]: e.job } });
+          return;
+        case "index_progress":
+          set({ index: e.index, published: e.frames });
+          return;
+        case "structure_changed":
+          if (e.generation !== s.generation) set({ generation: e.generation });
+          return;
+        case "decode_mode":
+          set({ decodeMode: { ...s.decodeMode, [e.video]: e.mode } });
+          return;
+        case "analysis_available":
+          set({ analysisAvailable: e.kinds });
+          return;
+        case "report_counts":
+          set({ reportCounts: e.counts });
+          return;
+        case "frame":
+        case "decode":
+          // Suivis par les vues de l'image (tickets, avis de décodage).
+          return;
+      }
+    },
+
+    applySnapshot(snap) {
+      const s = get();
+      const id = snap.session.session;
+      // Relecture antérieure à une session déjà vue par ses événements : ignorée.
+      if (s.sessionId !== null && (id === null || id < s.sessionId)) return;
+      const fresh = id !== s.sessionId;
+      const jobs: Record<JobId, JobInfo> = {};
+      for (const j of snap.jobs?.jobs ?? []) {
+        if (j.session === id) jobs[j.job] = j;
+      }
+      set({
+        ...(fresh ? SESSION_RESET : {}),
+        sessionId: id,
+        session: snap.session,
+        jobs,
+        lifecycle: snap.lifecycle.messages.slice(-LIFECYCLE_CAP),
+        ...fileProgress(snap.session),
+      });
+      if (id !== null && snap.session.state === "ready") ensureFirstVideo(id);
+    },
+
+    async saveSettings(settings) {
+      const applied = await client.call("set_settings", { settings });
+      set({ settings: applied });
+    },
+
+    updatePrefs(p) {
+      const merged = { ...get().prefs, ...p };
+      const prefs = { ...merged, recent: merged.recent.slice(0, MAX_RECENT) };
+      prefsStorage.save(prefs);
+      set({ prefs });
+    },
+
+    reconnect() {
+      client.reconnect();
+    },
+  }));
+
+  /** Relit la session (fichier, format suggéré) ; son état reste celui des événements. */
+  function refreshSession(id: SessionId): void {
+    client.call("session", {}).then((session) => {
+      const s = store.getState();
+      if (session.session !== id || s.sessionId !== id || s.session === null) return;
+      const progress = s.index === null ? fileProgress(session) : null;
+      store.setState({
+        session: { ...session, state: s.session.state, error: s.session.error },
+        ...progress,
+      });
+      if (s.session.state === "ready") ensureFirstVideo(id);
+    }, logFailure("session refresh failed"));
+  }
+
+  /**
+   * Session prête : première piste vidéo sélectionnée et son image 0 courante (STRUCT.TREE.06),
+   * sauf si l'utilisateur a déjà choisi ; génération de la structure connue.
+   */
+  function ensureFirstVideo(id: SessionId): void {
+    if (firstVideoAsked === id) return;
+    firstVideoAsked = id;
+    client.query("structure", { session: id }).then(
+      (structure) => {
+        const s = store.getState();
+        if (s.sessionId !== id) return;
+        const patch: Partial<AppState> = {};
+        if (s.generation === null) patch.generation = structure.generation;
+        const first = s.selection.pid === null && s.selection.video === null
+          ? firstVideo(structure.root)
+          : null;
+        if (first !== null) {
+          patch.selection = first;
+          patch.current = s.current ?? { video: first.video, presIdx: 0 };
+          if (first.video !== s.session?.file?.video) {
+            client
+              .answer("select_video", { session: id, video: first.video })
+              .catch(logFailure("select_video failed"));
+          }
+        }
+        store.setState(patch);
+      },
+      (e: unknown) => {
+        if (firstVideoAsked === id) firstVideoAsked = null;
+        logFailure("first video selection failed")(e);
+      },
+    );
+  }
+
+  /** Dernière connexion vue montée : la première relit l'état ; le client relit aux suivantes. */
+  let everUp = false;
+  client.onConnection((up) => {
+    store.setState({ connection: up ? "up" : "down" });
+    if (!up) return;
+    client.call("settings", {}).then(
+      (settings) => store.setState({ settings }),
+      logFailure("settings load failed"),
+    );
+    if (!everUp) {
+      everUp = true;
+      client.snapshot().then(
+        (snap) => store.getState().applySnapshot(snap),
+        logFailure("initial snapshot failed"),
+      );
+    }
+  });
+  client.onEvent((e) => store.getState().applyEvent(e));
+  client.onSnapshot((snap) => store.getState().applySnapshot(snap));
+  return store;
+}

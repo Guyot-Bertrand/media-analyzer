@@ -141,6 +141,11 @@ export class MockTransport implements Transport {
     return () => undefined;
   }
 
+  /** Toujours connecté : rien à retenter. */
+  reconnect(): void {
+    // Rien à faire.
+  }
+
   dispose(): void {
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();

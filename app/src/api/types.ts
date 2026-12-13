@@ -33,6 +33,11 @@ export interface Transport {
   onEvent(listener: (e: Event) => void): () => void;
   /** `true` à chaque (re)connexion, `false` à la perte. Rend la fonction de désabonnement. */
   onConnection(listener: (up: boolean) => void): () => void;
+  /**
+   * Retente la connexion si elle est perdue (sans effet si elle est ouverte ou en cours) ; le
+   * résultat s'apprend par `onConnection`.
+   */
+  reconnect(): void;
   dispose(): void;
 }
 

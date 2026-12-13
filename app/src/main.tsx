@@ -1,20 +1,33 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { bootBackend } from "./api/boot";
+import { EngineClient } from "./api/client";
 import { selectBackend } from "./api/select";
+import { pseudoRequested } from "./i18n/locale";
+import { createAppStore } from "./store/app";
+import { AppProvider } from "./store/context";
+import { localPrefs } from "./store/prefs";
 import "./styles/global.css";
 
 const root = document.getElementById("root");
 if (root === null) {
   throw new Error("élément #root absent de index.html");
 }
-const backend = selectBackend(window.location, import.meta.env);
-// Journal unique de l'échec (pas de rejet non géré) ; `App` laisse alors le témoin à `down`.
-backend.catch((e: unknown) => {
-  console.error("engine backend unavailable", e);
-});
+// Transport choisi en arrière-plan ; un échec (journalisé une fois) laisse la connexion `down` et
+// `reconnect()` du store relance le choix, sans recharger la page.
+const backend = bootBackend(() => selectBackend(window.location, import.meta.env));
+const client = new EngineClient(backend.transport);
+const store = createAppStore(client, localPrefs(window.localStorage));
+// Constantes remplacées à la construction : dans `dist/` (servie par le pont), la condition est
+// fausse et le test de `?pseudo=1` disparaît.
+const pseudo =
+  (import.meta.env.DEV || import.meta.env.MODE === "mock") &&
+  pseudoRequested(window.location.search, import.meta.env);
 createRoot(root).render(
   <StrictMode>
-    <App backend={backend} />
+    <AppProvider client={client} host={backend.host} store={store}>
+      <App pseudo={pseudo} />
+    </AppProvider>
   </StrictMode>,
 );

@@ -38,6 +38,8 @@ export class FakeTransport implements Transport {
   /** Appels reçus, dans l'ordre, notés au moment de l'appel. */
   readonly calls: { method: Method; request: unknown }[] = [];
   disposed = false;
+  /** Nombre d'appels de `reconnect()`. */
+  reconnects = 0;
   private readonly handlers = new Map<Method, (r: unknown) => unknown>();
   private readonly events = new Set<(e: Event) => void>();
   private readonly connection = new Set<(up: boolean) => void>();
@@ -83,6 +85,10 @@ export class FakeTransport implements Transport {
   onConnection(listener: (up: boolean) => void): () => void {
     this.connection.add(listener);
     return () => this.connection.delete(listener);
+  }
+
+  reconnect(): void {
+    this.reconnects += 1;
   }
 
   dispose(): void {
