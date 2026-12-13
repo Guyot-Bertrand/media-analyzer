@@ -166,10 +166,13 @@ fn step(
 /// depuis une doc publique, lien cassé) fait échouer la CI.
 const RUSTDOC_DENY: (&str, &str) = ("RUSTDOCFLAGS", "-D warnings");
 
+/// Nom de l'étape rustdoc (liste des étapes et environnement propre).
+const RUSTDOC_STEP: &str = "documentation (rustdoc)";
+
 /// Variables d'environnement propres à une étape de [`steps`], en plus de celles de la machine.
 fn step_env(name: &str) -> &'static [(&'static str, &'static str)] {
     match name {
-        "documentation (rustdoc)" => &[RUSTDOC_DENY],
+        RUSTDOC_STEP => &[RUSTDOC_DENY],
         _ => &[],
     }
 }
@@ -213,7 +216,7 @@ fn steps<'a>(
         ),
         // Sans `--document-private-items` : la doc publique ne doit lier aucun élément privé.
         (
-            "documentation (rustdoc)",
+            RUSTDOC_STEP,
             vec!["doc", "--workspace", "--no-deps", "--features", features],
         ),
     ];
@@ -375,7 +378,7 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
                 "formatage",
                 "clippy",
                 "clippy des bancs (feature bench de ma-engine)",
-                "documentation (rustdoc)",
+                RUSTDOC_STEP,
                 "formatage des cibles de fuzzing",
                 "compilation des cibles de fuzzing",
                 "clippy des cibles de fuzzing",
@@ -402,10 +405,10 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
             ]
         );
         assert_eq!(
-            args("documentation (rustdoc)"),
+            args(RUSTDOC_STEP),
             ["doc", "--workspace", "--no-deps", "--features", "f"]
         );
-        assert_eq!(step_env("documentation (rustdoc)"), [RUSTDOC_DENY]);
+        assert_eq!(step_env(RUSTDOC_STEP), [RUSTDOC_DENY]);
         assert_eq!(step_env("clippy"), []);
         assert_eq!(
             args("formatage des cibles de fuzzing"),

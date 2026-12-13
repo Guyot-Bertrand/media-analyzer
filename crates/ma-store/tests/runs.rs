@@ -158,7 +158,7 @@ fn stored_message_keeps_positions_and_cause() {
     let (_w, s) = store_with(None);
     let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
     let cause = Cause::indicator(Indicator::PcrDiscontinuity, u64::from(u32::MAX) + 7);
-    let full = Message::new(&OCC, Severity::Warning, Family::Tr101290, "2.3a")
+    let full = Message::new(&OCC, Severity::Warning, Family::Tr101290, "p2")
         .param("n", Param::UInt(1))
         .at(188 * 1_234)
         .pid(0x1FFF)
@@ -176,7 +176,7 @@ fn stored_message_keeps_positions_and_cause() {
     let a = &got[0];
     assert_eq!(
         (a.run, a.family, a.sub_family.as_str()),
-        (tr, Family::Tr101290, "2.3a")
+        (tr, Family::Tr101290, "p2")
     );
     assert_eq!(
         (a.offset, a.pid, a.packet, a.program, a.arrival, a.cause),
