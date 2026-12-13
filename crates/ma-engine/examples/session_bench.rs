@@ -5,7 +5,7 @@
 //! ```text
 //! cargo build --release -p ma-engine --example session_bench --features ma-ffmpeg/ffmpeg6
 //! MA_WORK_DIR=target/work target/release/examples/session_bench --file <ts> \
-//!     [--mode auto|sw] [--view fit:1920x1080] [--analysis auto|never|loop] \
+//!     [--mode auto|sw] [--view fit:1920x1080] [--analysis auto|never|loop|loop-syntax] \
 //!     [--jump-gops <1..4>] [--nav-cache-frames <n>] [--gate-free <Mio>:<ms>] \
 //!     [--cancel index|transport|syntax|export:<ms>] [--export <n>] [--overhead] \
 //!     [--events 10hz|none] [--nav-worst] [--thumbs] [--index-only] [--passes nav|idle] \
@@ -31,6 +31,8 @@
 //! - `--analysis loop` : les analyses (TR 101 290 et débits, puis syntaxe) sont relancées par
 //!   `start_analysis` dès que la dernière a fini, de la fin de l'indexation à la fin des
 //!   scénarios (en VA-API, la 1re vient du lancement automatique). `never` : jamais lancées.
+//!   `loop-syntax` : contrôle syntaxique seul (`start_analysis([Syntax])`, politique `OnDemand`,
+//!   aucune passe transport), relancé dès qu'il finit.
 //! - Pour chaque pas, `decoded` dit si la demande n'a pas été servie par le cache du navigateur
 //!   (compteur `cache_hits` inchangé, lu par le crochet `Engine::test_frame_stats` hors de la
 //!   durée mesurée) : D14 au pas à pas.
@@ -122,6 +124,10 @@ const STEPS: u32 = 200;
 const FIRST: Size = Size { w: 320, h: 180 };
 /// Attente au plus d'une étape (ouverture, indexation, analyse, export, image).
 const LONG_WAIT: Duration = Duration::from_secs(3_600);
+/// Attente bornée d'un export (5 M de messages : une dizaine de secondes mesurées).
+const EXPORT_WAIT: Duration = Duration::from_secs(600);
+/// Plafond de `--gate-free` (Mio) : au-delà, la fenêtre libre ne borne plus rien.
+const GATE_FREE_MAX_MIB: u64 = 1 << 20;
 /// Attente au plus d'une image.
 const FRAME_WAIT: Duration = Duration::from_secs(120);
 /// Messages écrits avant l'export annulé (`--cancel export`) : l'export dure plus d'1 s.
@@ -145,6 +151,8 @@ enum Analysis {
     Auto,
     Never,
     Loop,
+    /// Contrôle syntaxique seul, relancé dès qu'il finit (`OnDemand` : pas de passe transport).
+    LoopSyntax,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,10 +213,14 @@ fn parse_cancel(v: &str) -> Result<Task, String> {
 
 fn parse_gate_free(v: &str) -> Result<(u64, Duration), String> {
     let (mib, ms) = v.split_once(':').ok_or("--gate-free <Mio>:<ms>")?;
+    let mib = mib
+        .parse::<u64>()
+        .map_err(|_| "--gate-free : Mio invalide")?;
+    if mib > GATE_FREE_MAX_MIB {
+        return Err(format!("--gate-free : au plus {GATE_FREE_MAX_MIB} Mio"));
+    }
     Ok((
-        mib.parse::<u64>()
-            .map_err(|_| "--gate-free : Mio invalide")?
-            << 20,
+        mib << 20,
         Duration::from_millis(ms.parse().map_err(|_| "--gate-free : ms invalide")?),
     ))
 }
@@ -250,7 +262,12 @@ fn parse_args() -> Result<Args, String> {
                     "auto" => Analysis::Auto,
                     "never" => Analysis::Never,
                     "loop" => Analysis::Loop,
-                    other => return Err(format!("--analysis auto|never|loop, pas {other}")),
+                    "loop-syntax" => Analysis::LoopSyntax,
+                    other => {
+                        return Err(format!(
+                            "--analysis auto|never|loop|loop-syntax, pas {other}"
+                        ));
+                    }
                 };
             }
             "--jump-gops" => {
@@ -440,13 +457,21 @@ impl Reader {
         }
     }
 
-    /// Fin de `job` (état, instant de réception), attendue au plus `timeout`.
+    /// Fin de `job` (état, instant de réception), attendue au plus `timeout`. Un `Resync` reçu
+    /// pendant l'attente peut avoir emporté l'événement de fin, et l'instant de fin n'est plus
+    /// mesurable : erreur aussitôt, plutôt qu'attendre `timeout` pour rien.
     fn wait_final(&self, job: JobId, timeout: Duration) -> Result<(JobState, Instant), String> {
         let deadline = Instant::now() + timeout;
         let mut g = self.seen.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let resyncs = g.resyncs;
         loop {
             if let Some(f) = g.finals.get(&job) {
                 return Ok(*f);
+            }
+            if g.resyncs != resyncs {
+                return Err(format!(
+                    "tâche {job:?} : Resync pendant l'attente, fin perdue"
+                ));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -698,9 +723,30 @@ struct Looping {
 }
 
 impl Looping {
+    /// Relance propre à `--analysis` : tout ce qui est disponible après la décision de lancement
+    /// (`loop`), ou le contrôle syntaxique seul, aussitôt (`loop-syntax`).
+    fn for_analysis(e: &Arc<Engine>, sid: SessionId, a: Analysis) -> Option<Looping> {
+        match a {
+            Analysis::Loop => Some(Looping::start(Arc::clone(e), sid, true, None)),
+            Analysis::LoopSyntax => Some(Looping::start(
+                Arc::clone(e),
+                sid,
+                false,
+                Some(AnalysisKind::Syntax),
+            )),
+            Analysis::Auto | Analysis::Never => None,
+        }
+    }
+
     /// Avec `wait_decision`, la 1re relance attend la décision de lancement (politique `Auto` :
     /// le lancement automatique vient d'abord) ; sans, elle part aussitôt (`OnDemand`).
-    fn start(e: Arc<Engine>, sid: SessionId, wait_decision: bool) -> Looping {
+    /// `only` : ne relance que ce genre (sinon tous les genres disponibles).
+    fn start(
+        e: Arc<Engine>,
+        sid: SessionId,
+        wait_decision: bool,
+        only: Option<AnalysisKind>,
+    ) -> Looping {
         let stop = Arc::new(AtomicBool::new(false));
         let launched = Arc::new(AtomicU32::new(0));
         let (st, l) = (Arc::clone(&stop), Arc::clone(&launched));
@@ -714,7 +760,11 @@ impl Looping {
                         .iter()
                         .all(|a| a.auto.is_some());
                 if decided && !analysis_active(&e, sid)? {
-                    e.start_analysis(sid, available(&e, sid)?)
+                    let kinds = match only {
+                        Some(k) => vec![k],
+                        None => available(&e, sid)?,
+                    };
+                    e.start_analysis(sid, kinds)
                         .map_err(api("start_analysis"))?;
                     l.fetch_add(1, Ordering::SeqCst);
                 }
@@ -902,7 +952,7 @@ fn nav_for<'a>(b: &'a Bench, o: &Opened, area: Size, file: &Path) -> Result<Nav<
 fn launch_for(a: Analysis) -> LaunchPolicy {
     match a {
         Analysis::Auto | Analysis::Loop => LaunchPolicy::Auto,
-        Analysis::Never => LaunchPolicy::OnDemand,
+        Analysis::Never | Analysis::LoopSyntax => LaunchPolicy::OnDemand,
     }
 }
 
@@ -938,8 +988,7 @@ fn task_nav(args: &Args) -> Result<Value, String> {
     }
     // Chauffe hors mesure (image 0 dans la vue).
     nav.fetch(0)?;
-    let looping = (args.analysis == Analysis::Loop)
-        .then(|| Looping::start(Arc::clone(&b.engine), o.sid, true));
+    let looping = Looping::for_analysis(&b.engine, o.sid, args.analysis);
     let mut rng = Rng(SEED);
     let jumps: Vec<u32> = (0..JUMPS).map(|_| rng.below(total)).collect();
     let steps = STEPS.min(total.saturating_sub(1) / 2);
@@ -962,7 +1011,11 @@ fn task_nav(args: &Args) -> Result<Value, String> {
     j["analysis"] = json!({
         "launched_by_loop": launched,
         "finals": finals,
-        "auto": b.engine.analyses(o.sid).ok().map(|a| a.value.analyses.first().and_then(|x| x.auto)),
+        "auto": b
+            .engine
+            .analyses(o.sid)
+            .ok()
+            .map(|a| a.value.analyses.first().and_then(|x| x.auto)),
     });
     j["fell_back"] = json!(reader.with(|s| s.fell_back));
     j["rss_max_kib"] = json!(vm_hwm_kb());
@@ -1047,8 +1100,7 @@ fn task_thumbs(args: &Args) -> Result<Value, String> {
     let nav = nav_for(&b, &o, args.area, &args.file)?;
     let total = o.total;
     nav.fetch(0)?;
-    let looping = (args.analysis == Analysis::Loop)
-        .then(|| Looping::start(Arc::clone(&b.engine), o.sid, true));
+    let looping = Looping::for_analysis(&b.engine, o.sid, args.analysis);
     let steps = STEPS.min(total / 8);
     let mut out = Vec::new();
     let mut extra = serde_json::Map::new();
@@ -1326,7 +1378,7 @@ fn task_export(args: &Args, n: u64) -> Result<Value, String> {
             .map_err(api("export_report"))?
             .value
             .job;
-        let (state, at) = reader.wait_final(job, LONG_WAIT)?;
+        let (state, at) = reader.wait_final(job, EXPORT_WAIT)?;
         let export_ms = ms(at.duration_since(t));
         let grown = vm_hwm_kb().saturating_sub(before);
         if state != JobState::Done {
@@ -1384,7 +1436,7 @@ fn task_overhead(args: &Args) -> Result<Value, String> {
     let e = &*b.engine;
     let o = open(&b, args, false)?;
     let idle = overhead_phase(e, &o)?;
-    let looping = Looping::start(Arc::clone(&b.engine), o.sid, false);
+    let looping = Looping::start(Arc::clone(&b.engine), o.sid, false, None);
     let t = Instant::now();
     while !analysis_active(e, o.sid)? {
         if t.elapsed() > Duration::from_secs(60) {

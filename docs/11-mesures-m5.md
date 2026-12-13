@@ -12,16 +12,17 @@
 
 - **D8 en VA-API** (§1, `uhd_big`, 6 + 6 exécutions appariées) :
   - **avant** : pas avant p90 **×1,18** (critère non atteint) ;
-  - **après** : tous les rapports entre **0,942 et 1,017**, pas avant lents 10 contre 11.
+  - **après**, face à la passe de transport : tous les rapports entre **0,942 et 1,017**, pas avant lents 10 contre 11 ;
+  - **après**, face à la passe de syntaxe seule (§1.9, demandé à la revue) : rapports entre **1,007 et 1,064**, pas avant lents 3 contre 0 (tous dans une exécution).
   - **Cause** (profil borné) : les passes de fond relisaient le fichier à ≈ 600 Mio/s sur la mémoire que partagent le processeur et le GPU intégré.
 - **Plancher des passes de fond** (§1.6, §1.7) : avec la seule barrière en matériel, la passe de syntaxe **gelait** sous navigation continue (0,6 Mio/s). Le même défaut existait en logiciel depuis la barrière de M5 (Tâche 10). Avec le plancher (32 Mio ou 100 ms de lecture libre après chaque attente), sous navigation continue :
   - VA-API : transport 106 Mio/s, syntaxe 173 à 179 Mio/s ;
-  - logiciel : 146 à 147 Mio/s et 189 à 198 Mio/s ;
+  - logiciel : transport 146 à 147 Mio/s, syntaxe 194 à 198 Mio/s ;
   - soit environ le quart du débit au repos.
   - Annulation en pleine navigation : **26 à 100 ms**.
 - **Logiciel** (§2, publié, non bloquant) : pas avant p90 **×1,139**, p99 ×1,124, pas arrière p90 ×1,143, 48 pas avant lents contre 25. C'est mieux que 09 sans barrière (×1,24, ×1,26, pas lents ×10), mais moins bien que la barrière sans plancher (≤ 1,022, au prix du gel des passes). **Compromis voulu** (contrôleur), inscrit dans 05 pour M6 (e2e).
 - **Régression des bancs passés par le moteur** (§3) :
-  - face à `engine_bench`, navigation et 1re image ≤ ×1,10 (`mpts_long` : deux rapports au-dessus, de moins d'une demi-milliseconde) ;
+  - face à `engine_bench`, navigation et 1re image ≤ ×1,10 sur `uhd_big` ; sur `mpts_long`, deux rapports au-dessus (pas arrière p90 ×3,95, 0,36 contre 0,09 ms ; pas avant p99 ×1,101), de moins d'une demi-milliseconde : **négligeables** (décision du contrôleur, §10), inscrits dans 05 pour information ;
   - **indexation ×1,108 face à `index_bench`** sur `uhd_big` (fin vue par l'événement), au-dessus de 1,10 : **écart accepté** (contrôleur), +11 % de CPU dans le fil d'indexation sans cause localisée, inscrit dans 05 (M6) ;
   - `session()` coûte environ 3 ms de CPU par appel pendant l'indexation ;
   - VmHWM 64 Mio sans décodeur, 130 Mio avec : sous 200 Mo.
@@ -94,7 +95,7 @@ MA_WORK_DIR=target/work session_bench --file uhd_big.ts --mode auto --view fit:1
 ### 1.4 Corrections du moteur
 
 1. **9d1e48b** : la barrière de D5 retient les lectures de fond pendant une navigation **en décodage matériel comme logiciel**. `NavGate` ne connaît plus le mode de décodage. Test du moteur : en matériel, une lecture de fond attend pendant une demande d'image.
-2. **b8ea889** : **plancher de progression** par lecteur (raison : §1.6).
+2. **b8ea889** : **plancher de progression** par lecteur partagé du média (raison : §1.6). Un même lecteur enveloppé sert les passes transport, syntaxe et syntaxe de fond du média : le plancher vaut par média, pas par passe, et ces passes se partagent sa fenêtre libre.
    - Règle : après chaque attente à la barrière, une fenêtre libre jusqu'à `FREE_BYTES` lus ou `FREE_TIME` écoulé (le premier des deux atteint).
    - Le compte se fait au volume lu, pas au nombre d'appels : des lectures de 64 Kio et de 1 Mio sont traitées de même.
    - Tests :
@@ -185,7 +186,28 @@ Sources : `passes/summary.txt` (9d1e48b, charge 0,92 à 0,99) et `passesf/summar
 | RSS max (pour mémoire) | 403 Mio | 398 Mio | — |
 
 - **D8 en VA-API atteint** (critère de fin de M5) : les cinq rapports sont entre 0,942 et 1,017, et il y a moins de pas lents avec analyses que sans.
-- Tous les pas `loop` tombent dans la passe de transport. Lancée à la fin de l'indexation, celle-ci progresse à environ 106 Mio/s sous navigation et ne finit pas pendant les 30 s de scénarios (`launched_by_loop` 0).
+- Tous les pas `loop` tombent dans la passe de transport. Lancée à la fin de l'indexation, celle-ci progresse à environ 106 Mio/s sous navigation et ne finit pas pendant les 30 s de scénarios (`launched_by_loop` 0). Aucun pas n'est donc apparié face à la passe de syntaxe : c'est l'objet de §1.9.
+- Aucun repli logiciel ; mode réel VA-API dans les 12 exécutions.
+
+### 1.9 D8 en VA-API face à la passe de syntaxe seule
+
+Demandé par le contrôleur à la revue de la Tâche 21 : en §1.8, la boucle ne passe jamais la passe de transport. Ici, `--analysis loop-syntax` (ajout de banc) : politique `OnDemand`, `start_analysis([Syntax])` dès l'ouverture, relancé dès qu'il finit ; aucune passe de transport. Code du moteur : celui de b00ec4e et 0c08ad5 (barrière et plancher inchangés ; binaire `bin/session_bench_ls`). `d8s/auto-*`, `uhd_big`, 6 + 6 dans l'ordre du plan, garde < 1,5, le 13/12 de 2 h 30 à 2 h 35, charge au lancement **0,31 à 1,15**, aucune attente (`d8s/summary-auto.txt`) :
+
+| Mesure | `loop-syntax` | `never` | Rapport |
+|---|---|---|---|
+| Saut p95 | 251,9 | 250,1 | **1,007** |
+| Pas avant p90 | 10,10 | 9,97 | **1,013** |
+| Pas avant p99 | 11,29 | 10,60 | **1,064** |
+| Pas arrière p90 | 9,49 | 9,34 | **1,016** |
+| Pas arrière p99 | 314,4 | 309,9 | **1,015** |
+| Pas avant > 15 ms | 3 (3, 0, 0, 0, 0, 0) | 0 | +3 |
+| Pas arrière > 15 ms | 61 | 63 | −2 |
+| 1re image (pour mémoire) | 174,0 | 172,4 | 1,009 |
+| Indexation (pour mémoire) | 4 318 | 4 199 | 1,028 |
+
+- **D8 en VA-API atteint aussi face à la syntaxe** : les cinq rapports sont entre 1,007 et 1,064, sous 1,10.
+- **Phase des pas** : 2 998 des 3 000 demandes mesurées (sauts et pas) des exécutions `loop-syntax` tombent pendant la passe de syntaxe (les deux autres entre deux relances). Le contrôle finit une fois par exécution et il est relancé (`launched_by_loop` 2, `SyntaxCheck:Done` 1 dans chacune).
+- Les trois pas avant lents sont tous dans l'exécution 1, lancée à la charge la plus haute (1,15) ; leur pire valeur est 15,1 ms (p99 de l'exécution), loin des 100 ms de PERF.STEP.
 - Aucun repli logiciel ; mode réel VA-API dans les 12 exécutions.
 
 ## 2. Logiciel et barrière
@@ -230,7 +252,7 @@ Sources : `passes/summary.txt` (9d1e48b, charge 0,92 à 0,99) et `passesf/summar
 | Indexation, face à `engine_bench` | 4 625 | 4 407 | 1,049 | 4 383 | 4 313 | 1,016 |
 | Indexation, face à `index_bench` (relecture de `session()` toutes les 1 ms) | 4 625 | 3 823 | 1,210 | 4 383 | 4 160 | 1,054 |
 
-- **Navigation et 1re image** : tous les rapports sont ≤ 1,10 sur `uhd_big`. Sur `mpts_long`, deux rapports dépassent : pas arrière p90 ×3,95 (0,36 contre 0,09 ms) et pas avant p99 ×1,101 (0,37 contre 0,34 ms). C'est **négligeable en absolu** (moins d'une demi-milliseconde) : aucune action.
+- **Navigation et 1re image** : tous les rapports sont ≤ 1,10 sur `uhd_big`. Sur `mpts_long`, deux rapports dépassent : pas arrière p90 ×3,95 (0,36 contre 0,09 ms) et pas avant p99 ×1,101 (0,37 contre 0,34 ms). C'est **négligeable en absolu** (moins d'une demi-milliseconde) : aucune action, **décision du contrôleur** (§10), écart inscrit dans 05 pour information (Tâche 22).
 - **Indexation face à `index_bench`.** Diagnostic `idx/` (b00ec4e, `uhd_big`, 5 exécutions alternées par configuration, de 1 h 39 à 1 h 41, charge 0,77 à 1,38 ; `idx/summary.txt`) :
 
 | Configuration | `index_ms` (médiane, exécutions) | Rapport à `index_bench` |
@@ -309,6 +331,8 @@ Sources : `passes/summary.txt` (9d1e48b, charge 0,92 à 0,99) et `passesf/summar
 
 Les gravités tournent sur quatre valeurs (E, W, I, I) : le filtre Info garde la moitié des lignes.
 
+Les groupes passent de 0,18–0,22 ms (09) à 0,48–0,49 ms, environ ×2,4 : les données ont changé (gravité `i % 4` ici, `i % 3` en 09), la comparaison n'est donc pas à données égales.
+
 **Export par le moteur** (`session_bench --export 5000000`, `uhd_big`, 2 exécutions, sourdine coupée) :
 
 | | Exéc. 1 | Exéc. 2 |
@@ -355,6 +379,8 @@ Les gravités tournent sur quatre valeurs (E, W, I, I) : le filtre Info garde la
 - **Pire cas de `nav_targets`** (`extra/*navworst*`, `navscan/`) : majorant mesuré par 4 × `MAX_NAV_SCAN` lectures d'entrée sur la source de la piste, à 36 ns par lecture.
   - `MAX_NAV_SCAN` = 2^20 : **151 ms** sur les deux fichiers, au-delà des 50 ms visés.
   - Après **0c08ad5** (`MAX_NAV_SCAN` = 2^18) : **37,8 à 37,9 ms**.
+  - Le coût de 36 ns par entrée est mesuré sur une table de 62 000 entrées tenue en cache : sur une table plus grande que le cache, ce majorant peut être **optimiste**.
+  - La borne est gardée à la compilation (`tests/frames.rs`, assertion constante sur `MAX_NAV_SCAN`, source : ce paragraphe).
   - Sur les fichiers du corpus, `nav_targets` sur toutes les images dans les trois modes : 52 entrées lues au plus, 40 µs au plus.
 - **Vignettes** (`extra/thumbs-*`, b00ec4e, `uhd_big` VA-API, 2 exécutions, charge 0,35 à 0,48). Scénario : tous les 10 pas, 8 vignettes de 160 × 90 à 2 000 images de la vue, attendues avant le pas suivant.
 
@@ -381,16 +407,18 @@ Les gravités tournent sur quatre valeurs (E, W, I, I) : le filtre Info garde la
 5. **`MAX_NAV_SCAN` = 2^18** : **0c08ad5**. Constante hors du contrat figé (ni `v1-names.txt` ni `engine-api.ts`).
 6. **Vignettes** : un pas avant d'environ 210 ms après chaque lot de vignettes lointaines. La correction locale (réarmer le plan) existe déjà et ne suffit pas ; la vraie correction (2e décodeur) est reportée en M6 (05).
 7. **D14 inchangé** : le candidat n'apporte rien (§4). Le contrôleur clôt la note de D14.
-8. **Garde de charge** : correction de `wait_calm` (§11). Une garde plus stricte a été essayée, puis le contrôleur a rétabli celle du plan : la robustesse vient de l'appariement, pas d'une machine calme.
-9. **Bancs** : sans changer le contrat, j'ai ajouté au plan :
-   - `session_bench` : `--passes nav|idle`, `--pass-window`, `--poll-ms`, `index_job_ms`, `--gate-free` ;
-   - les crochets de banc `TestHooks::nav_cache_frames` et `TestHooks::gate_free` (feature `bench` de `ma-engine`, jamais activée par défaut) ;
-   - `tr_bench` : sonde sur la voie `Query` et `lane_reads` ;
-   - `report_bench` : pages par rang et sous filtre ;
-   - `syntax_bench` : `--cold`.
-10. **Écarts pour la Tâche 22 (05)** :
+8. **`mpts_long`, rapports de navigation sous la milliseconde** (§3) : pas arrière p90 ×3,95 (0,36 contre 0,09 ms) et pas avant p99 ×1,101. Négligeables en absolu (contrôleur, revue de la Tâche 21) : écart inscrit dans 05 pour information.
+9. **Garde de charge** : correction de `wait_calm` (§11). Une garde plus stricte a été essayée, puis le contrôleur a rétabli celle du plan : la robustesse vient de l'appariement, pas d'une machine calme.
+10. **Bancs** : sans changer le contrat, j'ai ajouté au plan :
+    - `session_bench` : `--passes nav|idle`, `--pass-window`, `--poll-ms`, `index_job_ms`, `--gate-free`, `--analysis loop-syntax` ;
+    - les crochets de banc `TestHooks::nav_cache_frames` et `TestHooks::gate_free` (feature `bench` de `ma-engine`, jamais activée par défaut) ;
+    - `tr_bench` : sonde sur la voie `Query` et `lane_reads` ;
+    - `report_bench` : pages par rang et sous filtre ;
+    - `syntax_bench` : `--cold`.
+11. **Écarts pour la Tâche 22 (05)** :
     - logiciel ×1,14 (M6, e2e) ;
     - indexation ×1,108 et coût de `session()` (M6) ;
+    - `mpts_long`, rapports de navigation sous la milliseconde (pour information) ;
     - pas après les vignettes (M6) ;
     - NFS (M7) ;
     - D9 sous filtre (après le MVP).
@@ -427,6 +455,7 @@ Les gravités tournent sur quatre valeurs (E, W, I, I) : le filtre Info garde la
 | Ajouts (§4, §9) | b00ec4e | `extra` 14 | 1 h 51–1 h 56 | 0,33–1,11 |
 | Annulation en navigation (§1.6) | b00ec4e | `cancelnav` 4 | 1 h 58 | 0,38–1,34 |
 | Pire cas de `nav_targets` à 2^18 (§9) | 0c08ad5 | `navscan` 2 | 2 h 01 | 1,38–1,41 |
+| D8 VA-API face à la syntaxe seule (§1.9) | 2082554 + bancs de la revue | `d8s/auto` 12 | 2 h 30–2 h 35 | 0,31–1,15 |
 
 Les mesures `reg`, `sched` et `cancel` (c6c1e87) ne font intervenir aucune navigation pendant une passe de fond. Les corrections de la barrière ne les touchent pas, et elles n'ont pas été refaites.
 
@@ -434,7 +463,7 @@ Les mesures `reg`, `sched` et `cancel` (c6c1e87) ne font intervenir aucune navig
 
 | Mesure | Fichiers |
 |---|---|
-| D8 VA-API (§1) | `d8/`, `d8b/`, `d8c/`, `d8f/` (`{auto,sw}-{loop,never}-{1..6}.json`, `warm-*.json`, `summary-{auto,sw}.txt`) ; `step2.sh`, `step2b.sh`, `step2c.sh`, `step2c-resume.sh`, `stepfinal_d8.sh`, `analyze_nav.py` |
+| D8 VA-API (§1) | `d8/`, `d8b/`, `d8c/`, `d8f/`, `d8s/` (`auto-loop-syntax-*`, `stepd8s.sh`) (`{auto,sw}-{loop,never}-{1..6}.json`, `warm-*.json`, `summary-{auto,sw}.txt`) ; `step2.sh`, `step2b.sh`, `step2c.sh`, `step2c-resume.sh`, `stepfinal_d8.sh`, `analyze_nav.py` |
 | Profil (§1.3, §3) | `prof/` (`{loop,never}.{toph,vmstat,pressure}`), `prof-idx/`, `prof.sh` |
 | Passes, plancher, annulation en navigation (§1.6, §1.7) | `passes/`, `passesf/`, `floor/`, `cancelnav/` (avec `summary.txt`) ; `steppass.sh`, `stepfinal_passes.sh`, `stepfloor.sh`, `stepcancelnav.sh` |
 | Régression et indexation (§3) | `reg/` (`summary.txt`, `analyze_reg.py`, `step4.sh`), `idx/` (`stepidx.sh`) |
@@ -442,7 +471,7 @@ Les mesures `reg`, `sched` et `cancel` (c6c1e87) ne font intervenir aucune navig
 | Rapport, sonde, froid, ajouts (§6 à §9) | `report/`, `probe/`, `cold/`, `extra/`, `navscan/` (avec `summary.txt`) ; `step7.sh` à `step9.sh`, `stepx.sh` |
 | Écartées (machine chargée, non interprétées) | `idx-busy/`, `report-busy/`, `probe-busy/`, `cold-busy/`, `extra-busy/`, `d8c/sw-*` |
 | Charge | `launch.csv`, `machine.log`, `waits.log`, `series.uptime`, `lib.sh`, `chain*.sh`, `chain*.log` |
-| Binaires | `bin/` (b00ec4e ; `session_bench_pre` : c6c1e87 avec les ajouts de banc ; `session_bench_pw` : `--pass-window`), `bin-pre-9d1e48b/`, `bin-9d1e48b/`, `bin-b8ea889/` |
+| Binaires | `bin/` (b00ec4e ; `session_bench_pre` : c6c1e87 avec les ajouts de banc ; `session_bench_pw` : `--pass-window` ; `session_bench_ls` : `--analysis loop-syntax`), `bin-pre-9d1e48b/`, `bin-9d1e48b/`, `bin-b8ea889/` |
 
 **CI** (`cargo xtask ci`, code 0c08ad5 plus les bancs non encore commités, de 2 h 02 à 2 h 20 ; `ci.log`) : **verte** au 1er passage.
 - Formatage, clippy (`-D warnings`), cibles de fuzzing, `cargo deny`, génération du corpus.
@@ -451,4 +480,5 @@ Les mesures `reg`, `sched` et `cancel` (c6c1e87) ne font intervenir aucune navig
 - Traçabilité : 115 exigences, 167 liens de test.
 - Couverture : `ma-engine` **96,6 %**, `ma-decode` 98,2 %, `ma-open` 94,4 %, `ma-store` 97,5 %, `ma-tr101290` 98,0 %, toutes les crates au-dessus de 90 % sauf `ma-trace` (89,4 %, inchangé depuis M2a).
 - Rustdoc (`-D warnings`) propre pour `ma-engine` (avec ou sans la feature `bench`), `ma-store` et `ma-tr101290`.
+- **Après la revue (1er tour)** (`cargo xtask ci` de 2 h 36 à 2 h 53 le 13/12, `ci-r1.log`) : **verte**. Nouvelle étape « clippy des bancs » (`-p ma-engine --all-targets --features <ffmpeg>,ma-engine/bench -D warnings`). **1 990 tests passent** (l'ancien test du plafond de parcours est devenu une assertion constante), 5 ignorés ; `ma-engine` 96,5 %, `ma-trace` 89,4 % ; traçabilité 115 exigences, 167 liens.
 - Deux liens vers des éléments privés, antérieurs à la Tâche 21, restent dans `ma-open` (`check.rs`, `STATUS_SLICE` et `SyntaxAnalysis::stop`). Ils sont hors du périmètre de la CI, et non corrigés ici.
