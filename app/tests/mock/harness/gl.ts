@@ -18,7 +18,7 @@ import { DEFAULT_PREFS, memoryPrefs } from "../../../src/store/prefs";
 import "../../../src/styles/global.css";
 import { FakeTransport } from "../../../src/test/fakeTransport";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../../src/test/fixtures/syntheticEngine";
-import { syntheticPlanes } from "../../../src/test/fixtures/syntheticFrames";
+import { syntheticNormalized, syntheticPlanes } from "../../../src/test/fixtures/syntheticFrames";
 import {
   createGlRenderer,
   createSharedRenderer,
@@ -51,13 +51,13 @@ const bytes = new Map<number, ArrayBuffer>();
 let ticket = 0;
 transport.on("request_frame", (r) => {
   const t = ++ticket;
-  const region = r.request.region ?? { x: 0, y: 0, ...full };
-  const planes = syntheticPlanes(
-    layout,
-    Math.min(r.request.out_width, region.width),
-    Math.min(r.request.out_height, region.height),
-    { region, full, pres_idx: r.request.pres_idx },
-  );
+  // Normalisée comme le moteur : région alignée sur le pair, sortie bornée à la région.
+  const n = syntheticNormalized(r.request.region, r.request.out_width, r.request.out_height, full);
+  const planes = syntheticPlanes(layout, n.out_width, n.out_height, {
+    region: n.region,
+    full,
+    pres_idx: r.request.pres_idx,
+  });
   bytes.set(t, planes.bytes);
   void Promise.resolve().then(() =>
     transport.emit({
