@@ -732,13 +732,15 @@ fn cleanup_covers_main_and_fallback() {
     fs::write(&orphan, b"").unwrap();
     let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
     assert!(orphan.exists(), "dossier refusé : jamais touché");
-    assert_eq!(report.refused, vec![fb.clone()]);
+    assert_eq!(report.unsafe_dirs, vec![fb.clone()]);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     // Absent : rien à signaler.
     let absent = fb_root.path().join("absent");
     let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &absent).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(report.unsafe_dirs.is_empty(), "{:?}", report.unsafe_dirs);
 }
 
 /// Un ancêtre inscriptible par les autres sans bit sticky : refus (`ancestor`) ; avec le bit
@@ -832,6 +834,7 @@ fn cleanup_report_distinguishes_refused_unreadable_and_failed() {
     fs::set_permissions(&main, fs::Permissions::from_mode(0o700)).unwrap();
     fs::create_dir(&fb).unwrap();
     fs::set_permissions(&fb, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore0700(fb.clone());
     let lock = main.join("ma-1-ab.lock");
     fs::create_dir(&lock).unwrap();
     let base = main.join("ma-2-cd-0.sqlite");
@@ -840,10 +843,22 @@ fn cleanup_report_distinguishes_refused_unreadable_and_failed() {
     let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
     fs::set_permissions(&fb, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(report.refused, vec![fb.clone()], "accès refusé");
+    assert!(report.unsafe_dirs.is_empty(), "{:?}", report.unsafe_dirs);
     assert_eq!(report.unreadable, vec![lock], "verrou illisible");
     assert_eq!(report.failed, vec![base], "suppression en échec");
-    // L'autre dossier existe mais n'est pas sûr (0755) : refusé aussi, jamais touché.
+    // L'autre dossier existe mais n'est pas sûr (0755) : catégorie à part, jamais touché.
     fs::set_permissions(&fb, fs::Permissions::from_mode(0o755)).unwrap();
     let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
-    assert_eq!(report.refused, vec![fb.clone()]);
+    assert_eq!(report.unsafe_dirs, vec![fb.clone()]);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+}
+
+/// Remet un dossier en 0700 à la sortie du test, même en échec (le dossier temporaire se
+/// supprime alors).
+struct Restore0700(PathBuf);
+
+impl Drop for Restore0700 {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
 }

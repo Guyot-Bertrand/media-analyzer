@@ -196,9 +196,14 @@ pub(crate) const SETTINGS_UNKNOWN_CODES: MsgDef = MsgDef {
     params: &["key", "count", "kept"],
 };
 
-/// Dossiers ou fichiers de travail que le nettoyage n'a pas pu lire, accès refusé ou dossier
-/// refusé par les vérifications de sûreté (`CleanupReport::refused`, retentés au prochain
-/// nettoyage).
+/// Autre dossier de travail (principal ou repli) `dir` refusé par les vérifications de sûreté
+/// (`CleanupReport::unsafe_dirs`) : jamais nettoyé tant que ses droits ne sont pas corrigés.
+pub(crate) const LIFECYCLE_CLEANUP_UNSAFE: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-unsafe",
+    params: &["dir"],
+};
+/// Dossiers ou fichiers de travail que le nettoyage n'a pas pu lire, accès refusé
+/// (`CleanupReport::refused`, retentés au prochain nettoyage).
 pub(crate) const LIFECYCLE_CLEANUP_REFUSED: MsgDef = MsgDef {
     id: "lifecycle-cleanup-refused",
     params: &["count"],
@@ -210,12 +215,13 @@ pub(crate) const LIFECYCLE_CLEANUP_UNREADABLE: MsgDef = MsgDef {
     params: &["count"],
 };
 /// Fichiers du dossier de travail que le nettoyage n'a pas pu supprimer
-/// (`CleanupReport::failed`, retentés au prochain démarrage).
+/// (`CleanupReport::failed`, retentés au prochain nettoyage).
 pub(crate) const LIFECYCLE_CLEANUP_FAILED: MsgDef = MsgDef {
     id: "lifecycle-cleanup-failed",
     params: &["count"],
 };
-/// Fichiers d'instances arrêtées supprimés par le nettoyage au démarrage.
+/// Fichiers d'instances arrêtées supprimés par le nettoyage (démarrage, ou dossier ouvert par
+/// `logs.work_dir`).
 pub(crate) const LIFECYCLE_CLEANUP_REMOVED: MsgDef = MsgDef {
     id: "lifecycle-cleanup-removed",
     params: &["count"],
@@ -982,6 +988,7 @@ pub const MESSAGES: &[MsgDef] = &[
     SETTINGS_CLAMPED,
     SETTINGS_WRITE_FAILED,
     SETTINGS_UNKNOWN_CODES,
+    LIFECYCLE_CLEANUP_UNSAFE,
     LIFECYCLE_CLEANUP_REFUSED,
     LIFECYCLE_CLEANUP_UNREADABLE,
     LIFECYCLE_CLEANUP_FAILED,

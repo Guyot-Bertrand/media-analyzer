@@ -98,6 +98,9 @@ pub struct TestHooks {
     pub settings_write: Option<SettingsWriteHook>,
     /// Voir [`ExportHook`].
     pub export_point: Option<ExportHook>,
+    /// Dossier de repli des espaces ouverts par `logs.work_dir` (`Workspace::open_with_fs`) à la
+    /// place de `/var/tmp/media-analyzer-<uid>/work` : les tests ne touchent jamais au vrai.
+    pub fallback_dir: Option<std::path::PathBuf>,
     /// Banc seulement (feature `bench`) : capacité du cache du navigateur à la place de celle de
     /// D14 (`48 + 8 × (jump_gops − 1)`), pour mesurer un candidat sans changer le défaut
     /// (`session_bench --nav-cache-frames`, Tâche 21).
@@ -130,7 +133,8 @@ impl std::fmt::Debug for TestHooks {
                 "settings_write",
                 &self.settings_write.as_ref().map(|_| ".."),
             )
-            .field("export_point", &self.export_point.as_ref().map(|_| ".."));
+            .field("export_point", &self.export_point.as_ref().map(|_| ".."))
+            .field("fallback_dir", &self.fallback_dir);
         #[cfg(feature = "bench")]
         d.field("nav_cache_frames", &self.nav_cache_frames)
             .field("gate_free", &self.gate_free);

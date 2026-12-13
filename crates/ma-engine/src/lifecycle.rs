@@ -86,8 +86,9 @@ fn counted(severity: Severity, def: ma_core::MsgDef, count: usize) -> LifecycleM
 
 /// Messages de l'ouverture d'un espace (démarrage, ou dossier de `logs.work_dir`), pris d'une
 /// seule source : le rapport de nettoyage quand il existe (ses `messages` sont ceux de
-/// `Workspace::startup_messages`), sinon l'espace. Puis un message par cause d'échec du
-/// nettoyage (accès refusé, illisible, suppression en échec), et les fichiers supprimés.
+/// `Workspace::startup_messages`), sinon l'espace. Puis un message par dossier non sûr, un par
+/// cause d'échec du nettoyage (accès refusé, illisible, suppression en échec), et les fichiers
+/// supprimés.
 pub(crate) fn startup(ws: &Workspace, report: Option<&CleanupReport>) -> Vec<LifecycleMessage> {
     let from = report.map_or(ws.startup_messages(), |r| &r.messages[..]);
     let mut out: Vec<LifecycleMessage> = from
@@ -99,6 +100,14 @@ pub(crate) fn startup(ws: &Workspace, report: Option<&CleanupReport>) -> Vec<Lif
         })
         .collect();
     if let Some(r) = report {
+        out.extend(r.unsafe_dirs.iter().map(|d| LifecycleMessage {
+            seq: 0,
+            severity: Severity::Warning,
+            message: MsgRef::with(
+                messages::LIFECYCLE_CLEANUP_UNSAFE,
+                vec![("dir", ParamValue::Text(d.to_string_lossy().into_owned()))],
+            ),
+        }));
         for (def, paths) in [
             (messages::LIFECYCLE_CLEANUP_REFUSED, &r.refused),
             (messages::LIFECYCLE_CLEANUP_UNREADABLE, &r.unreadable),
@@ -245,9 +254,18 @@ mod tests {
             refused: vec!["a".into()],
             unreadable: vec!["b".into(), "c".into()],
             failed: vec!["d".into(), "e".into(), "f".into()],
+            unsafe_dirs: vec!["/w".into()],
             ..CleanupReport::default()
         };
         let got: Vec<LifecycleMessage> = startup(&ws, Some(&report));
+        let unsafe_dir = LifecycleMessage {
+            seq: 0,
+            severity: Severity::Warning,
+            message: MsgRef::with(
+                messages::LIFECYCLE_CLEANUP_UNSAFE,
+                vec![("dir", ParamValue::Text("/w".to_owned()))],
+            ),
+        };
         let counted = |id: &'static str, n| LifecycleMessage {
             seq: 0,
             severity: Severity::Warning,
@@ -262,6 +280,7 @@ mod tests {
         assert_eq!(
             got,
             vec![
+                unsafe_dir,
                 counted("lifecycle-cleanup-refused", 1),
                 counted("lifecycle-cleanup-unreadable", 2),
                 counted("lifecycle-cleanup-failed", 3),
