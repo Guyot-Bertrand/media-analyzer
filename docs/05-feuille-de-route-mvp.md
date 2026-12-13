@@ -175,24 +175,36 @@ Décidés pendant l'exécution de M5 (`11-mesures-m5.md`, registre d'exécution 
   - Tâche 7 : D13 lit une suite bornée de créneaux à synchro faux (`MAX_BAD_SYNC_RUN = 4`), et non un créneau isolé (note datée dans le plan).
   - Tâche 12 : les indicateurs TR allument l'état d'un nœud sans s'ajouter à ses compteurs (note datée dans le plan).
   - Tâche 21 : D5 amendée (barrière en décodage matériel, plancher de progression de 32 Mio ou 100 ms) ; note de D14 close, défaut gardé ; `MAX_NAV_SCAN` abaissé à 2^18 (0c08ad5).
+  - Tâche 10 : D4 amendée : un 6ᵉ fil `ma-sched-tick` émet la progression des tâches au moins une fois par seconde ; `MAX_FILE_PASSES` est compté sur toute la machine, toutes sessions confondues.
+  - Tâches 9 à 11 : D6 amendée : un débordement vide aussi les derniers états fusionnés ; les fins de tâche restent dans `jobs()` tant qu'elles ne sont pas lues ; `session()` garde la dernière session, échouée comprise, jusqu'à l'ouverture suivante ; `lifecycle()` garde 256 messages.
+  - Tâche 16 : option C amendée : `Always` lance sans attendre le mode de décodage ; une session sans piste vidéo, ou avec `hw_decode = off`, est traitée en `Software`.
+  - Tâche 17 : la sous-famille d'un message TR 101 290 est sa priorité (« p1 », « p2 ») ; le code de l'indicateur est porté à part (`ReportRow.indicator`).
+  - Tâche 18 : méthodes globales sans `SessionId` (`open`, `session`, `lifecycle`, `settings`, `set_settings`) ; `set_settings` applique la valeur en mémoire et écrit le fichier sur le fil `ma-settings` (règle des 100 ms).
+  - Tâche 18 : enregistrements du mock au format compact, accepté par le porteur le 2026-12-11 (au lieu du JSON indenté de 2 espaces).
+  - Toutes ces décisions ont une note datée dans le plan de M5.
 
 ### Mineurs de revue
 
-Constats mineurs des revues des tâches de M5, ni corrigés pendant l'exécution ni par la Tâche 22 (tableau complet : registre d'exécution, `task-22-report.md`). Chacun avec son jalon.
+Constats mineurs des revues des tâches de M5, ni corrigés pendant l'exécution ni par la Tâche 22 (tableau complet dans le registre d'exécution, non versionné). Un constat par ligne, avec sa raison et son jalon.
 
 **`ma-store`**
 - Recherche de marque en `ORDER BY k DESC LIMIT 1` sur la clé `(run, k)` : coût en nombre de marques au-delà de `seq`, mesuré à 0,22–0,31 ms la page à 5 M de messages. **Après le MVP** (index sur `(run, seq)` si un fichier plus grand le demande).
 - `AccountSources::read` lit par chemin et non par descripteur (exposition limitée). **Après le MVP.**
-- `CleanupReport::failed` confond dossier refusé, illisible et échec de nettoyage. **M6** (si l'interface doit les distinguer).
-- Test d'intégration d'un parent en 0775 (groupe privé) absent ; couvert par les tests unitaires de `ma-store`, la CI met son dossier en 0700. **Outillage.**
+- `CleanupReport::failed` confond dossier refusé, illisible et échec de nettoyage : l'interface ne peut pas les distinguer. **M6.**
+- Voie `Lane::close` (fermeture d'une connexion de lecture) : boucle sans borne sur le fil `ma-reaper` tant qu'une lecture tient la connexion (la voie de navigation n'est pas interruptible ; ses lectures sont ponctuelles). **Après le MVP.**
+- Test d'intégration d'un parent en 0775 (groupe privé) absent : couvert par les tests unitaires de `ma-store`, la CI met son dossier en 0700. **Outillage.**
 - Proptest `row_lookup_matches_offset_on_random_runs` : lots tirés dès 1 message (la revue demandait au moins 64). **Outillage.**
 - Test de minutage de 20 ms (groupe `serial-timing`) possiblement instable sous charge. **Outillage.**
 - Filtres `serial-timing` de `.config/nextest.toml` en nom nu : un test interne (`module::tests::nom`) n'y correspondrait pas. Vérifié en Tâche 22 : les 83 filtres désignent un test existant. Garde automatique à ajouter. **Outillage.**
 
 **`ma-decode`**
 - Le réarmement du plan relance aussi des sens `OutOfRange` (inoffensif). **Après le MVP.**
-- Tests dépendants du minutage ou faibles : `far_backward_jump_prefetches_forward` ; `near_requests_do_not_undo_the_prefetch`, qui passerait sans réarmement (couvert au niveau `Plan` seulement) ; course improbable dans `near_requests_yield_to_explicit_ones` ; test N1 du service (Tâche 14). **Outillage.**
-- « Erreur, jamais une autre image » sur un changement de taille hors RAP : affirmation non testée côté décodeur ; fichier de corpus `h264_size_change` au lieu d'un appel à `ffmpeg` dans le test. **Outillage.**
+- `far_backward_jump_prefetches_forward` dépend du minutage. **Outillage.**
+- `near_requests_do_not_undo_the_prefetch` passerait sans réarmement (couvert au niveau `Plan` seulement). **Outillage.**
+- Course improbable dans `near_requests_yield_to_explicit_ones`. **Outillage.**
+- Test N1 du service (Tâche 14) dépendant du minutage. **Outillage.**
+- « Erreur, jamais une autre image » sur un changement de taille hors RAP : affirmation non testée côté décodeur. **Outillage.**
+- Test de changement de taille : fichier de corpus `h264_size_change` à ajouter au lieu d'un appel à `ffmpeg` dans le test. **Outillage.**
 
 **`ma-open`**
 - `EsFile::source()` : santé non partagée entre les sources d'un même fichier. **M8** (avec la factorisation de `TsFile` et `EsFile`).
@@ -200,30 +212,56 @@ Constats mineurs des revues des tâches de M5, ni corrigés pendant l'exécution
 - Parcours de POC : jeux hors AU au milieu d'un parcours ignorés, lignes hors AU des entrées parcourues absentes (préexistant). **Après le MVP.**
 - Position des octets d'une unité dans les paquets TS : repli « paquet inconnu », ligne placée avant le 1er octet dans le paquet de début, `span` absent. **Après le MVP** (M10, vue hexadécimale d'un TS).
 - Entrée tronquée traitée trop prudemment (POC du GOP perdu, séquence et grilles masquées), flux hostiles seulement. **Après le MVP.**
-- `SyntaxEvents` : éviction sur flux hostile ; même motif non relu dans `check.rs`. Verrou `rate` tenu pendant la sonde. `au_info` lu deux fois. **Après le MVP.**
-- `SyntaxAnalysis::wait(t)` interroge `info()` toutes les 5 ms jusqu'à l'échéance si l'écrivain est bloqué ; génération saturée à `u32::MAX` (inatteignable). **Après le MVP.**
+- `SyntaxEvents` : éviction possible sur flux hostile. **Après le MVP.**
+- `check.rs` : même motif `SyntaxEvents`, non relu. **Après le MVP.**
+- Verrou `rate` tenu pendant la sonde de la fréquence d'images. **Après le MVP.**
+- `au_info` lu deux fois par requête (coût seul). **Après le MVP.**
+- `SyntaxAnalysis::wait(t)` interroge `info()` toutes les 5 ms jusqu'à l'échéance si l'écrivain est bloqué. **Après le MVP.**
+- Génération saturée à `u32::MAX` (inatteignable). **Après le MVP.**
 - `SyntaxAnalysis::cancel` valide en base avant `STOP_BUDGET` : la borne de 500 ms n'est pas garantie si l'écrivain est lent (mesuré : 14 à 36 ms, `11-mesures-m5.md` §5). **M7** (à remesurer en e2e sur E/S lente).
-- Tests : `uncommitted_entry_is_not_answered` dure 10 s ; le test « < 100 ms » des parcours ne parcourt plus ; `cancel_index_keeps_the_published_index` dépend de la taille de `ts_cbr25` ; `take_ready_never_waits` bornée à 10 ms ; test de file d'attente d'environ 5 s. **Outillage.**
+- `uncommitted_entry_is_not_answered` dure 10 s. **Outillage.**
+- Le test « < 100 ms » des parcours ne parcourt plus. **Outillage.**
+- `cancel_index_keeps_the_published_index` dépend de la taille de `ts_cbr25`. **Outillage.**
+- `take_ready_never_waits` bornée à 10 ms. **Outillage.**
+- Test de file d'attente d'environ 5 s. **Outillage.**
 
 **`ma-ts` et `ma-es`**
 - Indexeurs : événements datés avant les frontières du même `push` (éviction, préexistant). **Après le MVP.**
 - Point de reprise HEVC (SEI « recovery point ») non relevé comme RAP : seul H.264 donne `RapKind::Recovery` (la doc de `NavMode::Rap`, qui dit « H.264 », est exacte). **Après le MVP.**
-- Tests : branche « lisible » de la relecture sans historique (TEI, `afc` 0) sans `read_es` ; `self.last` sans test ; bits 4 à 7 du sélecteur de la cible de fuzzing réutilisés. **Outillage.**
+- Branche « lisible » de la relecture sans historique (TEI, `afc` 0) testée sans `read_es`. **Outillage.**
+- `self.last` de l'indexeur sans test. **Outillage.**
+- Bits 4 à 7 du sélecteur de la cible de fuzzing réutilisés. **Outillage.**
 
 **`ma-engine`**
 - Réglages : collision d'extensions normalisées silencieuse, extension vide gardée. **M6** (saisie des formats dans `Settings`).
-- Réglages : clés inconnues perdues à l'écriture (D7) ; fichiers temporaires orphelins après un arrêt brutal. **Après le MVP.**
+- Réglages : clés inconnues perdues à l'écriture (D7). **Après le MVP.**
+- Réglages : fichiers temporaires orphelins après un arrêt brutal. **Après le MVP.**
 - `lifecycle-search-rebuild-failed` ne porte pas la cause de l'échec. **M6.**
 - Erreurs de lecture `Truncated` ou `Modified` après une annulation : la tâche finit `Failed`, non `Cancelled` (règle de la Tâche 11). **M6** (affichage à confirmer).
 - `index_complete` exécuté sur le fil appelant quand `cancel_job` lâche une garde d'index déjà complet. **M6** (à mesurer face à la règle des 100 ms).
-- Clone de `TsStructure` toutes les 50 ms dans `index_work` ; coût de l'agrégat de l'arbre sur `mpts_long` non mesuré. **M6** (avec le profil `perf` de l'indexation).
+- Clone de `TsStructure` toutes les 50 ms dans `index_work`. **M6** (avec le profil `perf` de l'indexation).
+- Coût de l'agrégat de l'arbre sur `mpts_long` non mesuré. **M6.**
 - `syntax_frame` échoue entièrement si la lecture des offsets d'un jeu échoue (à dégrader en « offset inconnu »). **M6.**
-- `shutdown` appelé depuis un fil de l'ordonnanceur attend 500 ms et se déclare bloqué (exclure le fil courant) ; second `shutdown` muet. **Après le MVP.**
-- `Raps.known` non borné sur un flux presque tout en points de reprise (environ 30 Mo, pathologique) ; cache des bouts de navigation à une place. **Après le MVP.**
-- Copie `Vec` → `Arc` d'une AU (double allocation passagère) ; AU seule de plus de 64 Mio gardée dans le cache d'octets (inatteignable). **Après le MVP.**
-- Panique d'un indexeur vue comme `Io { Other }` (existant) ; progression `complete = true` de l'indexation retirée avec la session close. **Après le MVP.**
-- Macro `into_<variant>` pour les variantes de `JobResult`. **Après le MVP.**
-- Tests : borne basse du test de cadence des événements dépendante du temps ; deux tests d'environ 1,2 s hors `serial-timing` ; test de mises à jour concurrentes probabiliste ; propriété `clamped_tr_settings_always_validate` peu discriminante ; tests de droits muets sous root ; course des compteurs du rapport sans test ; test de course de `syntax_frame` strict (image 10 publiée). **Outillage.**
+- Page du rapport : `frame_at` relu pour chaque ligne sans position d'image (`report.rs`, `Locator::frame`), sans cache par page. **M6**, si la page du rapport le demande.
+- Annulation d'une tâche bloquée sur la voie « requêtes » : elle n'est vue qu'après la lecture en cours (le jeton est consulté avant et après chaque lecture ; une requête SQL en cours n'est interrompue que par la fermeture de la base). **M7** (à mesurer en e2e).
+- `alignment` sans jeton d'annulation : une tâche annulée pendant son calcul finit `Cancelled` après coup, sans rendre sa valeur (documenté dans `syntax.rs`). **Après le MVP.**
+- `shutdown` appelé depuis un fil de l'ordonnanceur attend 500 ms et se déclare bloqué (exclure le fil courant). **Après le MVP.**
+- Second `shutdown` muet. **Après le MVP.**
+- `Raps.known` non borné sur un flux presque tout en points de reprise (environ 30 Mo, pathologique). **Après le MVP.**
+- Cache des bouts de navigation à une place. **Après le MVP.**
+- Copie `Vec` → `Arc` d'une AU (double allocation passagère). **Après le MVP.**
+- AU seule de plus de 64 Mio gardée dans le cache d'octets (inatteignable). **Après le MVP.**
+- Panique d'un indexeur vue comme `Io { Other }` (existant). **Après le MVP.**
+- Progression `complete = true` de l'indexation retirée avec la session close. **Après le MVP.**
+- Macro d'extraction des variantes de `JobResult` (`into_<variant>`). **Après le MVP.**
+- Borne basse du test de cadence des événements dépendante du temps. **Outillage.**
+- Deux tests d'environ 1,2 s hors `serial-timing`. **Outillage.**
+- Test de mises à jour concurrentes probabiliste. **Outillage.**
+- Propriété `clamped_tr_settings_always_validate` peu discriminante. **Outillage.**
+- Tests de droits muets sous root. **Outillage.**
+- Course des compteurs du rapport sans test. **Outillage.**
+- Test de course de `syntax_frame` strict (suppose l'image 10 publiée). **Outillage.**
+- `FakeMedia` (tests) ne décrit pas `au_delay` : la source est celle passée au moteur. **Outillage.**
 
 ## Reports de M2b vers M8
 
