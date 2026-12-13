@@ -302,10 +302,116 @@ fn dev_urls(bridge_url: &str) -> Option<(String, String)> {
     Some((base.to_owned(), format!("{VITE_ORIGIN}/?{query}")))
 }
 
+/// Port du serveur Vite de `--dev` (celui de [`VITE_ORIGIN`]).
+const VITE_PORT: u16 = 5173;
+
+/// Attente maximale du démarrage de Vite.
+const VITE_START: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Processus lancés par `serve`, arrêtés sur SIGINT ou SIGTERM de xtask et en fin de `serve`.
+#[derive(Default)]
+struct Children {
+    bridge: Option<u32>,
+    /// Groupe de processus de Vite (npm et ses descendants).
+    vite_group: Option<u32>,
+}
+
+impl Children {
+    /// Envoie SIGTERM au pont et au groupe de Vite (`kill`, sans dépendance à libc).
+    fn stop(&self) {
+        if let Some(group) = self.vite_group {
+            let _ = Command::new("kill")
+                .args(["-TERM", "--", &format!("-{group}")])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        if let Some(pid) = self.bridge {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// Attend qu'un serveur écoute sur `addr` tant que `alive()` est vrai, au plus `timeout`.
+fn wait_listening(
+    addr: std::net::SocketAddr,
+    mut alive: impl FnMut() -> bool,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if std::net::TcpStream::connect(addr).is_ok() {
+            return Ok(());
+        }
+        if !alive() {
+            return Err(format!(
+                "le serveur s'est arrêté avant d'écouter sur {addr}"
+            ));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("personne n'écoute sur {addr} après {timeout:?}"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Lance Vite dans son propre groupe de processus (relais vers le pont `base`) et attend qu'il
+/// écoute sur `addr` ; rend l'enfant s'il a été lancé et le résultat de l'attente.
+fn start_vite(
+    root: &Path,
+    base: &str,
+    children: &std::sync::Mutex<Children>,
+    addr: std::net::SocketAddr,
+) -> (Option<std::process::Child>, Result<(), String>) {
+    use std::os::unix::process::CommandExt;
+    let spawned = Command::new("npm")
+        .args(["run", "dev", "--", "--host", "127.0.0.1", "--port"])
+        .arg(VITE_PORT.to_string())
+        .arg("--strictPort")
+        .env("MA_BRIDGE_URL", base)
+        .current_dir(root.join("app"))
+        .process_group(0)
+        .spawn();
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => return (None, Err(format!("lancement de Vite : {e}"))),
+    };
+    children
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .vite_group = Some(child.id());
+    let ready = wait_listening(addr, || matches!(child.try_wait(), Ok(None)), VITE_START)
+        .map_err(|e| format!("Vite : {e}"));
+    (Some(child), ready)
+}
+
 /// `cargo xtask ui serve` : construit le pont et l'application, lance le pont (et Vite avec
-/// `--dev`), imprime l'URL à ouvrir ; rend la main quand le pont s'arrête (Ctrl-C).
+/// `--dev`, dans son propre groupe de processus), imprime l'URL à ouvrir ; rend la main quand le
+/// pont s'arrête. SIGINT ou SIGTERM de xtask arrêtent le pont et le groupe de Vite. L'URL (qui
+/// porte le jeton) n'est imprimée que si tout a démarré.
 pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
     use std::io::BufRead;
+    let children = std::sync::Arc::new(std::sync::Mutex::new(Children::default()));
+    let stop_all = |c: &std::sync::Mutex<Children>| {
+        c.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stop();
+    };
+    {
+        let children = std::sync::Arc::clone(&children);
+        ctrlc::set_handler(move || {
+            let c = children
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if c.bridge.is_none() {
+                // Rien de lancé (construction en cours) : xtask s'arrête.
+                std::process::exit(130);
+            }
+            c.stop();
+        })?;
+    }
     let (version, feature) = crate::ci::libavcodec_feature()?;
     println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
     let installed = root.join("app/node_modules").is_dir();
@@ -314,11 +420,19 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
             return Ok(false);
         }
     }
+    let vite_addr = std::net::SocketAddr::from(([127, 0, 0, 1], VITE_PORT));
+    if args.dev && std::net::TcpStream::connect(vite_addr).is_ok() {
+        anyhow::bail!("port {VITE_PORT} déjà pris : arrêter le serveur qui l'occupe");
+    }
     let mut bridge = Command::new(bridge_bin(root, args.release))
         .args(bridge_args(root, args))
         .stdout(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| anyhow::anyhow!("lancement de ma-bridge : {e}"))?;
+    children
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .bridge = Some(bridge.id());
     let mut lines = std::io::BufReader::new(bridge.stdout.take().expect("sortie du pont")).lines();
     let url = lines
         .by_ref()
@@ -336,37 +450,31 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
     });
     let mut vite = None;
     let open = if args.dev {
-        let (base, open) =
-            dev_urls(&url).ok_or_else(|| anyhow::anyhow!("URL du pont illisible : {url}"))?;
-        let child = Command::new("npm")
-            .args([
-                "run",
-                "dev",
-                "--",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "5173",
-                "--strictPort",
-            ])
-            .env("MA_BRIDGE_URL", base)
-            .current_dir(root.join("app"))
-            .spawn();
-        match child {
-            Ok(c) => vite = Some(c),
+        let started = dev_urls(&url)
+            .ok_or_else(|| format!("URL du pont illisible : {url}"))
+            .and_then(|(base, open)| {
+                let (child, ready) = start_vite(root, &base, &children, vite_addr);
+                vite = child;
+                ready.map(|()| open)
+            });
+        match started {
+            Ok(open) => open,
             Err(e) => {
-                let _ = bridge.kill();
-                anyhow::bail!("lancement de Vite : {e}");
+                stop_all(&children);
+                let _ = bridge.wait();
+                if let Some(mut v) = vite {
+                    let _ = v.wait();
+                }
+                anyhow::bail!("{e}");
             }
         }
-        open
     } else {
         url
     };
     println!("URL: {open}");
     let status = bridge.wait()?;
+    stop_all(&children);
     if let Some(mut v) = vite {
-        let _ = v.kill();
         let _ = v.wait();
     }
     Ok(status.success())
@@ -687,6 +795,22 @@ mod tests {
             ))
         );
         assert_eq!(dev_urls("http://127.0.0.1:8123/"), None);
+    }
+
+    #[test]
+    fn vite_readiness_is_awaited_and_its_death_reported() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert_eq!(
+            wait_listening(addr, || true, std::time::Duration::from_secs(5)),
+            Ok(())
+        );
+        drop(listener);
+        // Serveur mort avant d'écouter : échec immédiat, sans attendre l'échéance.
+        let err = wait_listening(addr, || false, std::time::Duration::from_secs(3600)).unwrap_err();
+        assert!(err.contains("s'est arrêté avant d'écouter"), "{err}");
+        let err = wait_listening(addr, || true, std::time::Duration::ZERO).unwrap_err();
+        assert!(err.starts_with("personne n'écoute"), "{err}");
     }
 
     #[test]
