@@ -38,7 +38,8 @@ export function withExtension(path: string, format: ExportFormat): string {
 
 type Phase =
   | { kind: "idle" }
-  | { kind: "starting" }
+  /** `cancel` : annulation demandée avant que la tâche soit connue (annulée dès son arrivée). */
+  | { kind: "starting"; cancel: boolean }
   | { kind: "running"; job: JobId; path: string }
   | { kind: "refused"; error: Failure };
 
@@ -50,6 +51,7 @@ export function ExportDialog({
   session,
   filter,
   count,
+  running = false,
   onClose,
 }: {
   session: SessionId;
@@ -57,6 +59,8 @@ export function ExportDialog({
   filter: ReportFilter;
   /** Messages sous ce filtre. */
   count: number;
+  /** Une analyse tourne : l'export ne contiendra que les messages déjà enregistrés. */
+  running?: boolean;
   onClose: () => void;
 }): JSX.Element {
   const t = useT();
@@ -139,6 +143,12 @@ export function ExportDialog({
     failure = new EngineFailure({ type: "session_closed", session });
   }
   const busy = state === "running" || state === "starting";
+  // Autre fichier ouvert pendant que le dialogue attend : il se ferme (un export en cours, lui,
+  // finit sur « fichier fermé »).
+  const idleElsewhere = !current && phase.kind === "idle";
+  useEffect(() => {
+    if (idleElsewhere) onClose();
+  }, [idleElsewhere, onClose]);
 
   const start = (): void => {
     const p = path.trim();
@@ -150,14 +160,23 @@ export function ExportDialog({
       setInvalid(t("export-dlg-path-relative"));
       return;
     }
+    if (count === 0) return;
     setInvalid(null);
-    setPhase({ kind: "starting" });
+    setPhase({ kind: "starting", cancel: false });
     client.answer("export_report", { session, export: { path: p, format, filter, lang } }).then(
-      ({ job: j }) => setPhase({ kind: "running", job: j, path: p }),
+      ({ job: j }) =>
+        setPhase((cur) => {
+          // Annulé pendant le lancement : la tâche est annulée dès qu'elle est connue.
+          if (cur.kind === "starting" && cur.cancel) {
+            client.call("cancel_job", { session, job: j }).catch(() => undefined);
+          }
+          return { kind: "running", job: j, path: p };
+        }),
       (e: unknown) => setPhase({ kind: "refused", error: asFailure(e) }),
     );
   };
   const cancel = (): void => {
+    if (phase.kind === "starting") setPhase({ kind: "starting", cancel: true });
     if (phase.kind !== "running") return;
     client.call("cancel_job", { session, job: phase.job }).catch(() => undefined);
   };
@@ -206,7 +225,15 @@ export function ExportDialog({
         <span id={`${id}-title`} className="export-title">
           {t("export-dlg-title")}
         </span>
-        <span className="export-scope">{t("export-dlg-scope", { n: count, count: formatInt(count, lang) })}</span>
+        <span className="export-scope" data-testid="export-scope">
+          {count === 0 ? t("export-dlg-nothing") : t("export-dlg-scope", { n: count, count: formatInt(count, lang) })}
+        </span>
+        {running && count > 0 && (
+          <span className="export-partial" role="status" data-testid="export-partial">
+            <Led state="run" size={12} label={t(LED_LABEL_IDS.run)} />
+            {t("export-dlg-partial")}
+          </span>
+        )}
         <label className="export-label" htmlFor={`${id}-path`}>
           {t("export-dlg-path")}
         </label>
@@ -292,13 +319,14 @@ export function ExportDialog({
               </button>
             </Tooltip>
           )}
-          <Tooltip content={t("export-dlg-start-tip")}>
+          <Tooltip content={t(count === 0 ? "export-dlg-nothing" : "export-dlg-start-tip")}>
             <button
               ref={startButton}
               type="button"
               className="button button-primary"
               data-testid="export-start"
               disabled={busy}
+              aria-disabled={count === 0}
               onClick={start}
             >
               {t("export-dlg-start")}

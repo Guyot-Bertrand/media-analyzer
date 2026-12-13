@@ -503,6 +503,8 @@ export-dlg-scope = { $n ->
     [one] { $count } message, filtres du rapport appliqués
    *[other] { $count } messages, filtres du rapport appliqués
 }
+export-dlg-nothing = Aucun message à exporter avec les filtres du rapport.
+export-dlg-partial = Analyse en cours : l’export ne contiendra que les messages déjà enregistrés.
 export-dlg-path = Fichier
 export-dlg-path-tip = Chemin absolu du fichier à écrire ; les entrées du dossier sont proposées pendant la saisie
 export-dlg-default-name = { $stem }-rapport

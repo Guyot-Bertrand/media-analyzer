@@ -360,3 +360,13 @@
   color: var(--text);
   font-size: var(--fs-small);
 }
+
+/* Messages de l'image courante (le rapport suit l'image courante, UI.SYNC.01). */
+.rp-row.rp-current {
+  border-left-color: var(--text-3);
+}
+
+.rp-row.rp-current .rp-c-img {
+  color: var(--text);
+  font-weight: 600;
+}

@@ -9,8 +9,18 @@
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
-import type { Event, FamilyName, ReportCounts, ReportFilter, ReportGroup, ReportRow, Severity } from "@contract";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { MAX_PAGE, type Event, type FamilyName, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type JSX,
+  type KeyboardEvent,
+} from "react";
 import { EngineFailure, TransportFailure } from "../../api/errors";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
 import { useShortcuts } from "../../hooks/useShortcuts";
@@ -96,7 +106,8 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   const [text, setText] = useState("");
   const [grouped, setGrouped] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [exporting, setExporting] = useState(false);
+  /** Session dont le dialogue d'export est ouvert (gardée s'il reste ouvert après un changement). */
+  const [exporting, setExporting] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ session: number; text: string } | null>(null);
 
   /** Filtre sans les gravités : celui des compteurs des puces. */
@@ -128,6 +139,26 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   const shown = severities.length === 0 ? SEVERITIES : severities;
   const total = counts === null ? 0 : shown.reduce((sum, s) => sum + counts[COUNT_OF[s]], 0);
   const runs = counts === null ? "" : counts.runs.join(",");
+
+  // Messages de l'image courante (UI.SYNC.01 : le rapport suit l'image courante) : rang de décodage
+  // par `frames_window`, puis `report_of_frame` ; leurs lignes sont marquées dans la liste.
+  const current = useApp((s) => s.current);
+  const itemQ = useEngineQuery(
+    "frames_window",
+    session !== null && current !== null
+      ? { session, video: current.video, mode: "all", pres_idx: current.presIdx, count: 1 }
+      : null,
+  );
+  const item = valueOf(itemQ)?.items[0] ?? null;
+  const ofFrameQ = useEngineQuery(
+    "report_of_frame",
+    session !== null && current !== null && item !== null && item.pres_idx === current.presIdx
+      ? { session, video: current.video, decode_idx: item.decode_idx, limit: MAX_PAGE }
+      : null,
+    { refreshOn: live },
+  );
+  const ofFrame = ofFrameQ.status === "ready" ? ofFrameQ.value : null;
+  const onFrame = useMemo(() => new Set(ofFrame?.rows.map((r) => r.seq) ?? []), [ofFrame]);
 
   // Groupes dépliés et ligne active : propres à la session et au filtre.
   const listOwner = JSON.stringify([session, filter, grouped]);
@@ -176,10 +207,15 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   const scrollTop = scroll.owner === listOwner ? scroll.top : 0;
   const setScrollTop = (top: number): void => setScroll({ owner: listOwner, top });
   const [viewport, setViewport] = useState(0);
+  const keepActive = useRef<(vh: number) => void>(() => undefined);
   const rowH = useMemo(() => rowHeightOf(scroller), [scroller]);
   useEffect(() => {
     if (scroller === null) return;
-    const measure = (): void => setViewport(scroller.clientHeight);
+    const measure = (): void => {
+      const vh = scroller.clientHeight;
+      setViewport(vh);
+      keepActive.current(vh);
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(scroller);
@@ -210,6 +246,19 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
 
   const active = activeState !== null && activeState.owner === listOwner && activeState.index < count ? activeState.index : null;
   const rowId = (i: number): string => `${baseId}-row-${i}`;
+  // Vue redimensionnée : la ligne active y est ramenée (arrondi vers la ligne, jamais coupée).
+  const keepActiveNow = (vh: number): void => {
+    const el = scrollerRef.current;
+    if (el === null || active === null) return;
+    const raw = scrollTopFor(active, count, rowH, el.scrollTop, vh);
+    if (raw === el.scrollTop) return;
+    const st = raw > el.scrollTop ? Math.ceil(raw) : Math.floor(raw);
+    el.scrollTop = st;
+    setScrollTop(st);
+  };
+  useLayoutEffect(() => {
+    keepActive.current = keepActiveNow;
+  });
 
   /** Ligne `i` rendue visible et active. */
   const focusRow = (i: number): void => {
@@ -218,7 +267,10 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     setActiveState({ owner: listOwner, index: to });
     const el = scrollerRef.current;
     if (el === null) return;
-    const st = Math.round(scrollTopFor(to, count, rowH, el.scrollTop, viewport));
+    // Arrondi vers la ligne : vers le bas quand la vue descend, vers le haut quand elle monte
+    // (jamais une ligne active coupée par l'arrondi).
+    const raw = scrollTopFor(to, count, rowH, el.scrollTop, viewport);
+    const st = raw > el.scrollTop ? Math.ceil(raw) : Math.floor(raw);
     if (el.scrollTop !== st) el.scrollTop = st;
     setScrollTop(st);
   };
@@ -304,7 +356,10 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   };
 
   const canExport = session !== null;
-  useShortcuts([{ keys: EXPORT_SHORTCUT, run: () => setExporting(true), enabled: () => canExport }]);
+  const openExport = (): void => {
+    if (session !== null) setExporting(session);
+  };
+  useShortcuts([{ keys: EXPORT_SHORTCUT, run: openExport, enabled: () => canExport }]);
 
   const toggleSeverity = (s: Severity): void => {
     setSeverities((cur) => {
@@ -333,6 +388,8 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     const canOpen = it.kind === "head" && g !== null && expandable(g);
     const classes = ["rp-row", `rp-${severity}`];
     if (i === active) classes.push("rp-active");
+    const onCurrent = r !== undefined && onFrame.has(r.seq);
+    if (onCurrent) classes.push("rp-current");
     if (it.kind === "member") classes.push("rp-member");
     if (it.kind === "head") classes.push("rp-head-row");
     return (
@@ -351,6 +408,7 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
         data-kind={it.kind}
         data-seq={r?.seq}
         data-severity={severity}
+        data-current={onCurrent ? true : undefined}
         onClick={() => setActiveState({ owner: listOwner, index: i })}
         onDoubleClick={() => openItem(i)}
       >
@@ -593,9 +651,7 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
             className="rp-button"
             data-testid="report-export"
             aria-disabled={!canExport}
-            onClick={() => {
-              if (canExport) setExporting(true);
-            }}
+            onClick={openExport}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
@@ -637,8 +693,14 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
         ))}
       </datalist>
       {body}
-      {exporting && session !== null && (
-        <ExportDialog session={session} filter={filter} count={total} onClose={() => setExporting(false)} />
+      {exporting !== null && (
+        <ExportDialog
+          session={exporting}
+          filter={filter}
+          count={total}
+          running={running}
+          onClose={() => setExporting(null)}
+        />
       )}
     </div>
   );

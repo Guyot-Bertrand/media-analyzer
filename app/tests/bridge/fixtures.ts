@@ -188,10 +188,16 @@ function listenReplies(page: Page): EngineReplies {
       if (m.id !== undefined && m.method !== undefined) sent.set(m.id, { method: m.method, request: m.request });
     });
     ws.on("framereceived", (f) => {
-      const m = JSON.parse(String(f.payload)) as { id?: number; ok?: { type?: string; value?: unknown; job?: number } };
+      const m = JSON.parse(String(f.payload)) as { id?: number; ok?: { type?: string; value?: unknown; job?: number } | number };
       if (m.id === undefined || m.ok === undefined || m.ok === null) return;
       const call = sent.get(m.id);
       if (call === undefined) return;
+      // `open` rend le numéro de la session ouverte (ni `Reply` ni `Answer`).
+      if (call.method === "open") {
+        got.push({ ...call, value: m.ok });
+        return;
+      }
+      if (typeof m.ok === "number") return;
       const ok = m.ok;
       if (call.method === "job_result") {
         const job = (call.request as { job: number }).job;
@@ -220,14 +226,20 @@ export const test = base.extend<{ bridge: BridgeInfo; app: AppPage; engine: Engi
   },
   // `engine` écoute avant l'ouverture de la page.
   app: async ({ page, bridge, engine }, provide) => {
-    void engine;
     await page.goto(bridge.url);
     await expect(page.getByTestId("connection")).toHaveAttribute("data-state", "up");
     const openPath = async (path: string): Promise<void> => {
-      // Champ de saisie du chemin et état de session : posés par l'écran d'ouverture.
+      // Champ de saisie du chemin et état de session : posés par l'écran d'ouverture. Une page
+      // neuve peut reprendre la session ouverte par le test précédent (même pont) : on attend la
+      // session dont `open` a rendu le numéro, puis son état prêt.
+      const marker = page.getByTestId("session");
+      const opened = engine.of("open").length;
       await page.getByTestId("open-path").fill(path);
       await page.getByTestId("open-path").press("Enter");
-      await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+      await expect.poll(() => engine.of("open").length).toBeGreaterThan(opened);
+      const id = engine.of("open")[opened]?.value;
+      await expect(marker).toHaveAttribute("data-session", String(id));
+      await expect(marker).toHaveAttribute("data-state", "ready");
     };
     await provide({
       page,
