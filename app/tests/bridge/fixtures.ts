@@ -45,6 +45,11 @@ interface Running {
 
 let running: Running | null = null;
 
+/** Attente bornée de la ligne `URL:` du pont (garde, pas un minutage de test). */
+const URL_TIMEOUT_MS = 30_000;
+/** Attente bornée de l'arrêt propre après SIGTERM, avant SIGKILL. */
+const STOP_TIMEOUT_MS = 10_000;
+
 /** Lance `$MA_BRIDGE_BIN --port 0 --static dist` et lit sa ligne `URL:`. */
 async function launch(): Promise<Running> {
   const bin = process.env["MA_BRIDGE_BIN"];
@@ -57,35 +62,61 @@ async function launch(): Promise<Running> {
   const root = mkdtempSync(join(tmpdir(), "ma-bridge-e2e-"));
   const configDir = join(root, "config");
   const workDir = join(root, "work");
-  mkdirSync(configDir);
-  mkdirSync(workDir);
-  const child = spawn(bin, ["--port", "0", "--static", DIST], {
-    env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  const url = await new Promise<string>((resolve, reject) => {
-    const lines = createInterface({ input: child.stdout });
-    lines.on("line", (line) => {
-      if (line.startsWith("URL: ")) {
-        resolve(line.slice("URL: ".length).trim());
-      } else {
-        console.log(`[ma-bridge] ${line}`);
-      }
+  let child: ChildProcess | null = null;
+  try {
+    mkdirSync(configDir);
+    mkdirSync(workDir);
+    const proc = spawn(bin, ["--port", "0", "--static", DIST], {
+      env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir },
+      stdio: ["ignore", "pipe", "inherit"],
     });
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      reject(new Error(`ma-bridge arrêté avant son URL (code ${code}, signal ${signal})`));
+    child = proc;
+    const url = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`ma-bridge n'a pas imprimé son URL en ${URL_TIMEOUT_MS / 1000} s`));
+      }, URL_TIMEOUT_MS);
+      const lines = createInterface({ input: proc.stdout });
+      lines.on("line", (line) => {
+        if (line.startsWith("URL: ")) {
+          clearTimeout(timer);
+          resolve(line.slice("URL: ".length).trim());
+        } else {
+          console.log(`[ma-bridge] ${line}`);
+        }
+      });
+      proc.once("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      proc.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        reject(new Error(`ma-bridge arrêté avant son URL (code ${code}, signal ${signal})`));
+      });
     });
-  });
-  return { info: { url, configDir, workDir }, root, child };
+    return { info: { url, configDir, workDir }, root, child: proc };
+  } catch (e) {
+    // Lancement raté : pont arrêté (s'il vit encore) et dossier temporaire retiré.
+    await stop({ root, child });
+    throw e;
+  }
 }
 
-/** Arrête le pont (SIGTERM, arrêt propre) et retire ses dossiers. */
-async function stop(r: Running): Promise<void> {
-  if (r.child.exitCode === null && r.child.signalCode === null) {
-    const exited = new Promise((resolve) => r.child.once("exit", resolve));
-    r.child.kill("SIGTERM");
-    await exited;
+/** Arrête le pont (SIGTERM, puis SIGKILL après une attente bornée) et retire ses dossiers. */
+async function stop(r: { root: string; child: ChildProcess | null }): Promise<void> {
+  const child = r.child;
+  if (child !== null && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.kill("SIGTERM");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => resolve("late"), STOP_TIMEOUT_MS);
+    });
+    if ((await Promise.race([exited, late])) === "late") {
+      console.error(`ma-bridge sourd à SIGTERM après ${STOP_TIMEOUT_MS / 1000} s : SIGKILL`);
+      child.kill("SIGKILL");
+      await exited;
+    }
+    clearTimeout(timer);
   }
   rmSync(r.root, { recursive: true, force: true });
 }

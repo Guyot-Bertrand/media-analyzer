@@ -65,19 +65,24 @@ function disconnected(detail: string): TransportFailure {
 
 /** Lève l'échec rendu par une route HTTP du pont (409 : `ApiError`, 400 : `BridgeError`). */
 async function httpFailure(res: Response): Promise<never> {
-  if (res.status === 409) {
-    throw new EngineFailure((await res.json()) as ApiError);
-  }
-  if (res.status === 400) {
-    const body = (await res.json().catch(() => null)) as {
-      kind?: TransportFailureKind;
-      detail?: string;
-    } | null;
-    if (body?.kind !== undefined) {
-      throw new TransportFailure(body.kind, body.detail ?? "");
+  if (res.status === 409 || res.status === 400) {
+    const body: unknown = await res.json().catch(() => null);
+    if (isObject(body)) {
+      if (res.status === 409 && typeof body["type"] === "string") {
+        throw new EngineFailure(body as unknown as ApiError);
+      }
+      if (res.status === 400 && typeof body["kind"] === "string") {
+        const detail = typeof body["detail"] === "string" ? body["detail"] : "";
+        throw new TransportFailure(body["kind"] as TransportFailureKind, detail);
+      }
     }
   }
+  // Corps absent ou illisible : échec HTTP brut.
   throw new TransportFailure("http", `${res.status} ${res.statusText}`);
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 /** GET sur une route du pont avec le jeton ; une erreur réseau rejette `disconnected`. */
@@ -288,13 +293,19 @@ export class BridgeTransport implements Transport {
 
   private handleMessage(m: MessageEvent): void {
     if (typeof m.data !== "string") return;
-    let msg: ServerMsg;
+    let parsed: unknown;
     try {
-      msg = JSON.parse(m.data) as ServerMsg;
+      parsed = JSON.parse(m.data);
     } catch (e) {
       console.error("bridge message is not JSON", e);
       return;
     }
+    // `null`, nombre, tableau… : pas un message du pont, ignoré.
+    if (!isObject(parsed) || !("event" in parsed || typeof parsed["id"] === "number")) {
+      console.error("bridge message ignored", parsed);
+      return;
+    }
+    const msg = parsed as unknown as ServerMsg;
     if ("event" in msg) {
       for (const l of [...this.events]) {
         try {
@@ -312,8 +323,10 @@ export class BridgeTransport implements Transport {
       p.resolve(msg.ok);
     } else if ("error" in msg) {
       p.reject(new EngineFailure(msg.error));
-    } else {
+    } else if ("bridge_error" in msg && isObject(msg.bridge_error)) {
       p.reject(new TransportFailure(msg.bridge_error.kind, msg.bridge_error.detail));
+    } else {
+      p.reject(new TransportFailure("bad_request", "réponse du pont illisible"));
     }
   }
 }

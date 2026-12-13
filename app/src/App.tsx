@@ -23,8 +23,8 @@ export function App({ backend }: { backend?: Promise<Backend> }): React.JSX.Elem
       ({ transport }) => {
         if (live) unsubscribe = transport.onConnection(setUp);
       },
-      (e: unknown) => {
-        console.error("engine backend unavailable", e);
+      () => {
+        // Échec journalisé une fois par `main.tsx` (l'effet tourne deux fois en StrictMode).
       },
     );
     return () => {

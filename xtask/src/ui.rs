@@ -101,8 +101,10 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
     ]
 }
 
-/// Ce qui, dans `dist` (construction servie par le pont), trahit le mock : `mock_miss` ou le nom
-/// d'un enregistrement de `recordings` (`<nom>.json`). Rend `fichier : motif` pour chaque fuite.
+/// Ce qui, dans `dist` (construction servie par le pont), trahit le mock : `mock_miss` (genre
+/// d'échec propre au mock) ou le chemin d'un enregistrement, `recordings/<nom>.json` (clé de
+/// l'`import.meta.glob` de `mock.ts`) ; un nom de fichier du corpus seul (`ts_ref`) n'en est pas
+/// un. Rend `fichier : motif` pour chaque fuite.
 pub fn dist_leaks(dist: &Path, recordings: &Path) -> anyhow::Result<Vec<String>> {
     let mut needles = vec!["mock_miss".to_owned()];
     for entry in std::fs::read_dir(recordings)? {
@@ -110,7 +112,7 @@ pub fn dist_leaks(dist: &Path, recordings: &Path) -> anyhow::Result<Vec<String>>
         if path.extension().is_some_and(|e| e == "json")
             && let Some(stem) = path.file_stem()
         {
-            needles.push(stem.to_string_lossy().into_owned());
+            needles.push(format!("recordings/{}.json", stem.to_string_lossy()));
         }
     }
     let mut leaks = Vec::new();
@@ -845,13 +847,15 @@ mod tests {
     #[test]
     fn mock_in_the_bridge_build_fails_after_build_app() {
         let root = fake_root("leak", true);
+        // Un nom du corpus seul (texte d'aide, chemin d'exemple) n'est pas une fuite.
+        std::fs::write(root.join("app/dist/assets/help.js"), "\"ts_ref.ts\"").unwrap();
         assert_eq!(
             dist_leaks(&root.join("app/dist"), &root.join("contract/recordings")).unwrap(),
             Vec::<String>::new()
         );
         std::fs::write(
             root.join("app/dist/assets/mock.js"),
-            "const r = \"ts_ref\"; throw \"mock_miss\";",
+            "const r = {\"../../../contract/recordings/ts_ref.json\": 1}; throw \"mock_miss\";",
         )
         .unwrap();
         let leaks = dist_leaks(&root.join("app/dist"), &root.join("contract/recordings")).unwrap();
@@ -860,7 +864,7 @@ mod tests {
             leaks,
             [
                 format!("{mock_js} : mock_miss"),
-                format!("{mock_js} : ts_ref")
+                format!("{mock_js} : recordings/ts_ref.json")
             ]
         );
         let ran = std::cell::RefCell::new(Vec::new());
