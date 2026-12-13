@@ -14,7 +14,7 @@ ts-pmt-changed = PMT of program { $program } changed (version { $version }).
 ts-psi-too-long = PSI/SI section dropped: section_length { $length } too large.
 ts-psi-invalid = Invalid PSI/SI section ignored (table_id { $table_id }).
 ts-psi-pointer = PSI/SI section ignored: pointer_field { $pointer } beyond the packet payload ({ $available } bytes after it).
-ts-psi-section-missing = Incomplete PSI/SI table ignored (table_id { $table_id }): section { $section } of 0 to { $last } missing for a whole cycle.
+ts-psi-section-missing = Incomplete table (table_id { $table_id }): section { $section } not received (sections 0 to { $last }).
 
 # Continuity and PES (ma-ts)
 ts-cc-gap = Continuity counter break on PID { $pid }: expected { $expected }, got { $got }.
