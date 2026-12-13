@@ -183,6 +183,13 @@ impl Shared {
         self.commit_cv.notify_all();
     }
 
+    /// L'écrivain s'est arrêté sur erreur (`failure` posée) : réveille les attentes de
+    /// [`Shared::wait_commit`], sous le verrou du compteur comme [`Shared::stop`].
+    fn failed(&self) {
+        let _g = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+        self.commit_cv.notify_all();
+    }
+
     /// Une transaction de plus est validée : compte, et réveille les attentes.
     fn validated(&self) {
         *self.commits.lock().unwrap_or_else(PoisonError::into_inner) += 1;
@@ -194,13 +201,15 @@ impl Shared {
         *self.commits.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Attend au plus `timeout` qu'une transaction soit validée après les `seen` premières, ou
-    /// l'arrêt ; rend le nombre de transactions validées.
+    /// Attend au plus `timeout` qu'une transaction soit validée après les `seen` premières,
+    /// l'arrêt, ou l'arrêt de l'écrivain sur erreur ; rend le nombre de transactions validées.
     pub(crate) fn wait_commit(&self, seen: u64, timeout: Duration) -> u64 {
         let g = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
         let (g, _) = self
             .commit_cv
-            .wait_timeout_while(g, timeout, |n| *n == seen && !self.stopped())
+            .wait_timeout_while(g, timeout, |n| {
+                *n == seen && !self.stopped() && self.failure().is_none()
+            })
             .unwrap_or_else(PoisonError::into_inner);
         *g
     }
@@ -318,6 +327,7 @@ pub(crate) fn run(
                     .failure
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(e));
+                shared.failed();
                 return;
             }
         }
