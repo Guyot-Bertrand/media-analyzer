@@ -50,7 +50,7 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   (moins de 1600 px), où les boutons Ajusté / 50 / 100 / 200 / 400 % sont masqués comme dans la
   variante compacte. Les raccourcis (Ctrl++ / Ctrl+- / Ctrl+0, Maj+Y/U/V, G / Maj+G, T / Maj+T)
   s'affichent dans la partie « touches » des infobulles, pas dans leur texte. Ctrl+→ (image I
-  suivante) n'est pas posé : il vient avec la navigation (Tâche 12).
+  suivante) est posé avec la navigation (Tâche 12).
 - **Pixels** : 100 % = un pixel source par pixel CSS (le facteur d'échelle de l'écran n'est pas
   appliqué ; le canvas est agrandi par le navigateur en `image-rendering: pixelated`).
 - **Bandeau de l'image** (bas gauche) : type d'image, « Déc. · Prés. », puis le **mode de
@@ -88,3 +88,44 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   bloc, slice et tile restent affichés (ils ne dépendent pas des échantillons).
 - **Perte du contexte WebGL** : message dans la vue (« Affichage graphique interrompu »), image
   redessinée à la restauration (absent des maquettes).
+
+## Navigation : vignettes, barre de position, « Aller à » (Tâche 12)
+
+- **Nombre de vignettes** : d'après la largeur de la barre (vignette de 128 px au moins, écart de
+  6 px, boutons, colonne « Aller à ») : 11 en 1920 px, 7 en 1366 px, jamais plus de 11 ; moins de
+  7 seulement si la fenêtre est plus étroite que la maquette Portable.
+- **Badge** : « IDR » pour une image IDR (au lieu de « I » de la maquette), « I » pour les autres
+  images I. **Étiquettes** : VPS, SPS, PPS, SEI ; SH et GH en MPEG-2 ; l'AUD et l'extension de
+  séquence ne sont pas affichés (ce ne sont pas des unités de paramètres au sens de NAV.THUMB.02).
+- **Infobulle de vignette** : index de décodage et de présentation, puis position, paquet et PTS
+  du flux (« estimé » s'il manque au flux) ; « clic droit : début / fin de sélection » n'est pas
+  posé (découpe : V1). Image non décodable : case hachurée « non décodable » et ligne dans
+  l'infobulle ; aucune vignette demandée au moteur pour elle. LED d'erreur ou d'avertissement sur
+  les vignettes des images qui portent un message (maquette : LED « msg »).
+- **Taille des vignettes** : demandées au rapport largeur / hauteur de la première rendue (16/9
+  supposé avant), image entière centrée dans la case.
+- **Modes** : RAP retient aussi les points de reprise H.264 et les images I MPEG-2 (GOP ouvert
+  compris, décision du porteur du 2026-12-08), infobulle complétée en conséquence. Dans les modes
+  RAP et I, la fenêtre recule de la moitié des vignettes par `nav_targets` (cible `prev`).
+- **« Aller à »** : index de présentation seulement ; l'instant « hh:mm:ss.ms » de l'infobulle de la
+  maquette n'est pas pris (à décider : PTS du flux ou instant de l'index). Message de refus sous
+  les modes (valeur non numérique, au-delà de la fin, pas encore indexée), l'image ne change pas.
+  Ctrl+G et le bouton « Aller à l'image… » de la barre d'outils mettent le focus dans le champ.
+- **Barre de position** : la partie indexée porte les images publiées réparties régulièrement
+  (clic : image la plus proche ; curseur de l'image courante à la même échelle) ; les repères sont
+  placés à l'octet de leur message dans le fichier. Sur un multiplex à débit variable, le curseur
+  et les repères peuvent donc ne pas coïncider exactement. Les codes temporels aux deux bouts de la
+  barre ne sont pas affichés (durée : panneau Données). La **zone corrompue** hachurée en rouge
+  (Etats.dc.html) n'est pas posée : le contrat ne décrit pas de zone illisible (les messages 1.1 en
+  donnent le début) ; à reprendre avec le rapport.
+- **Repères** : un repère par 1/2000 de la barre (les messages tombés au même endroit sont
+  regroupés, infobulle « (+n au même endroit) ») ; erreur l'emporte sur avertissement. Messages lus
+  par pages de 500, 40 pages au plus (20 000 erreurs et avertissements) : au-delà, ni repère ni F8
+  (cas d'un fichier saturé comme `tr_flood`).
+- **F8 / Maj+F8** : image suivante (précédente) en ordre de présentation qui porte une erreur ou un
+  avertissement de la piste montrée, atteinte par `report_target` ; message « Aucune erreur ni
+  avertissement après cette image » au bout. Boutons « Erreur préc. / suiv. » de la barre d'outils
+  actifs.
+- **Raccourcis** : ← / → (précédente / suivante du mode), Ctrl+← / Ctrl+→ (I), Début / Fin, Ctrl+G,
+  F8 / Maj+F8, inactifs dans un champ de saisie ; les flèches restent au curseur de transparence
+  de la vue et au groupe des modes quand ils ont le focus.

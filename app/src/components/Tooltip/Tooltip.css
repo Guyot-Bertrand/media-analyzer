@@ -18,6 +18,8 @@
 
 .tooltip-text {
   display: block;
+  /* Lignes d'un texte composé (vignette, barre de position) gardées. */
+  white-space: pre-line;
 }
 
 .tooltip-keys {

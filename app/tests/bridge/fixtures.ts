@@ -5,7 +5,7 @@
 // `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`) ; corpus public (flux de conformité,
 // IMG.GRID.01 seulement) : `$MA_CORPUS_PUBLIC` (défaut `~/media-analyzer-corpus/public`).
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -67,8 +67,17 @@ const URL_TIMEOUT_MS = 30_000;
 /** Attente bornée de l'arrêt propre après SIGTERM, avant SIGKILL. */
 const STOP_TIMEOUT_MS = 10_000;
 
+/** Options du pont d'un fichier de test. */
+export interface BridgeOptions {
+  /**
+   * Contenu de `settings.toml` posé dans le dossier de configuration avant le lancement (le moteur
+   * lit ses réglages au démarrage), par exemple `analysis.launch = "always"`.
+   */
+  settings?: string;
+}
+
 /** Lance `$MA_BRIDGE_BIN --port 0 --static dist` et lit sa ligne `URL:`. */
-async function launch(): Promise<Running> {
+async function launch(o: BridgeOptions): Promise<Running> {
   const bin = process.env["MA_BRIDGE_BIN"];
   if (bin === undefined || bin === "") {
     throw new Error("MA_BRIDGE_BIN non défini (cargo build -p ma-bridge, puis son chemin)");
@@ -83,6 +92,10 @@ async function launch(): Promise<Running> {
   try {
     mkdirSync(configDir);
     mkdirSync(workDir);
+    if (o.settings !== undefined) {
+      mkdirSync(join(configDir, "media-analyzer"));
+      writeFileSync(join(configDir, "media-analyzer", "settings.toml"), o.settings);
+    }
     const proc = spawn(bin, ["--port", "0", "--static", DIST], {
       env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir },
       stdio: ["ignore", "pipe", "inherit"],
@@ -140,11 +153,11 @@ async function stop(r: { root: string; child: ChildProcess | null }): Promise<vo
 
 /**
  * À appeler en tête de chaque fichier de `tests/bridge/` : un pont pour le fichier, lancé avant
- * son premier test et tué après le dernier.
+ * son premier test et tué après le dernier (réglages du moteur : `o.settings`).
  */
-export function bridgePerFile(): void {
+export function bridgePerFile(o: BridgeOptions = {}): void {
   test.beforeAll(async () => {
-    running = await launch();
+    running = await launch(o);
   });
   test.afterAll(async () => {
     const r = running;
