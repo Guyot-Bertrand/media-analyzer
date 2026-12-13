@@ -265,6 +265,14 @@ pub(crate) fn goto(src: &dyn AuSource, complete: bool, pres_idx: u32) -> NavTarg
     }
 }
 
+/// Octets d'environ `2 × MAX_NAV_SCAN` entrées de `FrameEntry` (32 octets l'entrée), ordre de
+/// grandeur de [`Raps::known`] : 16 Mio. Borne approchée : les entrées relevées en avant peuvent
+/// la dépasser du réordonnancement d'un GOP (quelques entrées), sans marge comptée ici. La
+/// relation est vérifiée à la compilation (pour qu'un `MAX_NAV_SCAN` ou un `FrameEntry` plus
+/// grands se voient).
+const RAPS_BOUND_BYTES: usize = 16 << 20;
+const _: () = assert!(2 * MAX_NAV_SCAN as usize * size_of::<FrameEntry>() <= RAPS_BOUND_BYTES);
+
 /// RAP relevés autour d'une fenêtre, pour dire si une image est décodable comme `start_for`
 /// sans remonter à chaque image.
 ///
@@ -273,18 +281,13 @@ pub(crate) fn goto(src: &dyn AuSource, complete: bool, pres_idx: u32) -> NavTarg
 /// pas un point de reprise, au-delà du plus proche), jusqu'à l'entrée 0, ou jusqu'à épuisement
 /// du budget. Les entrées suivantes sont relevées en avant à la demande. `known` couvre donc
 /// tous les RAP de `[low, frontier)`.
-/// Octets au plus de [`Raps::known`] (hors réordonnancement) : 2 × 2^18 entrées de
-/// `FrameEntry`, 16 Mio (32 octets l'entrée). Vérifié à la compilation.
-const RAPS_BOUND_BYTES: usize = 16 << 20;
-const _: () = assert!(2 * MAX_NAV_SCAN as usize * size_of::<FrameEntry>() <= RAPS_BOUND_BYTES);
-
 struct Raps<'a> {
     src: &'a dyn AuSource,
     /// RAP relevés, par `decode_idx` croissant. Borné par requête : la marche arrière en relève
     /// au plus [`MAX_NAV_SCAN`], et la fenêtre parcourt au plus `MAX_NAV_SCAN` images (les
     /// entrées relevées en avant ne dépassent la dernière que de son réordonnancement), soit
-    /// environ `2 × MAX_NAV_SCAN` entrées sur un flux tout en points de reprise
-    /// ([`RAPS_BOUND_BYTES`]), lâchées à la fin de la requête.
+    /// environ `2 × MAX_NAV_SCAN` entrées sur un flux tout en points de reprise (environ
+    /// [`RAPS_BOUND_BYTES`]), lâchées à la fin de la requête.
     known: Vec<FrameEntry>,
     /// Plus petite entrée relevée par la marche arrière.
     low: u32,
