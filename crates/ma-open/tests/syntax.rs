@@ -1831,9 +1831,15 @@ fn entry_with_too_many_sets_is_not_interpretable() {
     let s = frame(&syn, 0);
     assert!(!s.syntax.interpretable);
     assert_eq!(s.syntax.active, []);
+    // Données : elles ne dépendent que des jeux en vigueur avant la 1re unité (aucun ici, et
+    // aucune ligne coupée n'est située avant l'entrée) et des octets de l'entrée, qui portent
+    // tous les PPS : séquence, grille, POC et taille sont rendus (POC du GOP gardé).
     let d = data(&syn, 0);
-    assert_eq!((d.seq, d.grids.len(), d.poc), (None, 0, None));
-    assert_eq!(syn.seq_size(0).unwrap(), None);
+    let seq = d.seq.expect("séquence");
+    assert_eq!((seq.width, seq.height), (320, 240));
+    assert_eq!((d.grids.len(), d.poc), (1, Some(0)));
+    assert_eq!(syn.seq_size(0).unwrap(), Some((320, 240)));
+    assert_eq!(data(&syn, 3).poc, Some(6));
     // L'entrée suivante connaît le dernier PPS (en vigueur à l'entrée 0).
     let next = frame(&syn, 1);
     assert!(next.syntax.interpretable);

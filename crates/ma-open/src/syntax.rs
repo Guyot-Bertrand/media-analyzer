@@ -37,8 +37,12 @@
 //! jamais le verrou du parcours de l'écran et ne remplace jamais le parcours gardé par l'écran.
 //!
 //! **Entrée aux lignes coupées** (plus de `ma_store::MAX_OWN_SETS` jeux portés, flux hostile) :
-//! les jeux en vigueur à sa fin ne peuvent pas être dits. Elle est rendue non interprétable,
-//! sans jeux actifs, sans séquence, grilles ni POC, et sa taille est inconnue.
+//! les jeux en vigueur à sa fin ne peuvent pas être dits ; son arbre est rendu non
+//! interprétable, sans jeux actifs. Ses données (séquence, grilles, POC, taille) ne dépendent
+//! que des jeux en vigueur avant sa 1re unité et de ses octets, qui portent ses propres jeux :
+//! elles sont rendues, et un parcours de POC peut partir d'elle, si ces jeux sont connus (une
+//! ligne gardée est située dans l'entrée : voir `split_own`) ; sinon elles sont absentes et
+//! aucun parcours ne part d'elle.
 
 use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
@@ -179,26 +183,49 @@ fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
 /// un jeu du dernier PES de l'entrée dont l'en-tête couvre plusieurs paquets : la fin de
 /// l'entrée est ancrée au paquet du PUSI, la ligne au paquet qui porte le jeu. Sans position
 /// connue (`start` absent), toutes restent dans `own`.
-fn split_own(sets: ParamSetsFor, start: Option<u64>) -> ParamSetsFor {
+///
+/// Lignes coupées (`truncated`, plus de `ma_store::MAX_OWN_SETS`) : les lignes sont gardées par
+/// `serial`, dans l'ordre du flux, et celles situées avant l'entrée la précèdent dans le flux.
+/// Si une ligne gardée est située dans l'entrée, aucune ligne coupée n'est donc située avant
+/// elle : `before` est complet ([`EntrySets::before_known`]). Seule exception, une ligne TS
+/// dont l'indexeur n'a pas retrouvé le paquet (voir `SyntaxAccess::entry_start`) : coupée, elle
+/// n'est pas appliquée avant la 1re unité, mais reste lue à sa place dans les octets de
+/// l'entrée.
+fn split_own(sets: ParamSetsFor, start: Option<u64>) -> EntrySets {
     let ParamSetsFor {
         mut before,
         own,
         truncated,
     } = sets;
     let Some(start) = start else {
-        return ParamSetsFor {
-            before,
-            own,
-            truncated,
+        return EntrySets {
+            sets: ParamSetsFor {
+                before,
+                own,
+                truncated,
+            },
+            before_known: !truncated,
         };
     };
     let (own, outside): (Vec<_>, Vec<_>) = own.into_iter().partition(|r| r.offset >= start);
     before.extend(outside);
-    ParamSetsFor {
-        before,
-        own,
-        truncated,
+    EntrySets {
+        before_known: !truncated || !own.is_empty(),
+        sets: ParamSetsFor {
+            before,
+            own,
+            truncated,
+        },
     }
+}
+
+/// Jeux d'une entrée séparés par position ([`split_own`]).
+struct EntrySets {
+    sets: ParamSetsFor,
+    /// Les jeux en vigueur avant la 1re unité de l'entrée (`sets.before`) sont tous connus :
+    /// faux seulement si les lignes de l'entrée sont coupées et qu'aucune ligne gardée n'est
+    /// située dans l'entrée (ou que sa position est inconnue).
+    before_known: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -368,13 +395,16 @@ impl SyntaxAccess {
         lane: ReadLane,
         decode_idx: u32,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<ParamSetsFor, SyntaxError> {
+    ) -> Result<EntrySets, SyntaxError> {
         let sets = self.store.param_sets_for(lane, self.track, decode_idx)?;
         if cancel() {
             return Err(SyntaxError::Cancelled);
         }
         if sets.own.is_empty() {
-            return Ok(sets);
+            return Ok(EntrySets {
+                before_known: !sets.truncated,
+                sets,
+            });
         }
         Ok(split_own(sets, self.entry_start(decode_idx)?))
     }
@@ -418,7 +448,7 @@ impl SyntaxAccess {
         };
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(lane, decode_idx, cancel)?;
+        let sets = self.sets(lane, decode_idx, cancel)?.sets;
         let mut syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
         if sets.truncated {
             // Jeux en vigueur à la fin de l'entrée inconnus : aucun montré, entrée non
@@ -564,20 +594,21 @@ impl SyntaxAccess {
         let entry = self.committed_entry(decode_idx)?;
         let mut au = Vec::new();
         self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(lane, decode_idx, cancel)?;
+        let EntrySets { sets, before_known } = self.sets(lane, decode_idx, cancel)?;
         let AuData {
             mut seq,
             pic,
             mut grids,
             mut tiles,
         } = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
-        let poc = if sets.truncated {
-            // Entrée non interprétable (voir `frame`) : ni séquence, ni grilles, ni POC.
+        let poc = if before_known {
+            self.poc(lane, decode_idx, &au, cancel)?
+        } else {
+            // Jeux d'avant la 1re unité inconnus (voir le module) : ni séquence, ni grilles, ni
+            // POC.
             (seq, tiles) = (None, None);
             grids.clear();
             None
-        } else {
-            self.poc(lane, decode_idx, &au, cancel)?
         };
         Ok(FrameData {
             entry,
@@ -681,9 +712,10 @@ impl SyntaxAccess {
             };
             if cur.is_none() {
                 // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5).
-                let sets = self.sets(lane, i, cancel)?;
-                if sets.truncated {
-                    // Jeux du point de reprise incomplets : pas de parcours (le gardé reste).
+                let EntrySets { sets, before_known } = self.sets(lane, i, cancel)?;
+                if !before_known {
+                    // Jeux d'avant le point de reprise incomplets : pas de parcours (le gardé
+                    // reste).
                     return Ok(None);
                 }
                 cur = Some(Walk {
@@ -717,8 +749,8 @@ impl SyntaxAccess {
         let mut au = Vec::new();
         for i in 0..probe {
             self.read_au(i, &mut au)?;
-            let sets = self.sets(ReadLane::Query, i, &|| false)?;
-            if sets.truncated {
+            let EntrySets { sets, before_known } = self.sets(ReadLane::Query, i, &|| false)?;
+            if !before_known {
                 continue;
             }
             let data = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
@@ -813,11 +845,13 @@ impl SyntaxAccess {
     /// (lecture de l'AU), `Store`.
     pub fn seq_size(&self, decode_idx: u32) -> Result<Option<(u32, u32)>, SyntaxError> {
         self.committed_entry(decode_idx)?;
-        let sets = self.sets(ReadLane::Query, decode_idx, &|| false)?;
-        if sets.truncated {
+        let EntrySets { sets, before_known } = self.sets(ReadLane::Query, decode_idx, &|| false)?;
+        if !before_known {
             return Ok(None);
         }
-        let key = seq_key(self.codec, &sets);
+        // Lignes coupées : le dernier jeu de séquence de l'entrée n'est pas connu, la taille
+        // n'est pas gardée (elle se lit dans les octets de l'entrée).
+        let key = seq_key(self.codec, &sets).filter(|_| !sets.truncated);
         if let Some(k) = key
             && let Some((kept, size)) = *lock(&self.size)
             && kept == k
@@ -855,6 +889,27 @@ mod tests {
 
     fn serials(rows: &[ParamSetRow]) -> Vec<u32> {
         rows.iter().map(|r| r.serial).collect()
+    }
+
+    /// Lignes coupées : les jeux d'avant la 1re unité sont connus si une ligne gardée est située
+    /// dans l'entrée (les lignes coupées la suivent dans le flux), inconnus si toutes les lignes
+    /// gardées la précèdent ou si la position de l'entrée est inconnue.
+    #[test]
+    fn cut_rows_hide_the_sets_before_the_entry_only_without_a_kept_row_inside() {
+        let pps = [0x68, 0xCE, 0x3C, 0x80];
+        let cut = |own: Vec<ParamSetRow>, truncated| ParamSetsFor {
+            before: vec![row(0, 10, &pps)],
+            own,
+            truncated,
+        };
+        let inside = vec![row(1, 600, &pps), row(2, 1_000, &pps)];
+        let outside = vec![row(1, 600, &pps), row(2, 900, &pps)];
+        let known = |sets, start| split_own(sets, start).before_known;
+        assert!(known(cut(inside.clone(), true), Some(1_000)));
+        assert!(!known(cut(outside.clone(), true), Some(1_000)));
+        assert!(!known(cut(inside.clone(), true), None));
+        assert!(known(cut(outside, false), Some(1_000)));
+        assert!(known(cut(inside, false), None));
     }
 
     /// `es_h264` indexé et l'accès à sa syntaxe (le fichier garde l'index).
@@ -1000,11 +1055,11 @@ mod tests {
             ],
             truncated: false,
         };
-        let got = split_own(sets.clone(), Some(1_000));
+        let got = split_own(sets.clone(), Some(1_000)).sets;
         assert_eq!(serials(&got.before), [0, 1]);
         assert_eq!(serials(&got.own), [2, 3, 4]);
         // Sans position connue : toutes lues dans l'ordre du flux.
-        let got = split_own(sets, None);
+        let got = split_own(sets, None).sets;
         assert_eq!(
             (serials(&got.before), serials(&got.own)),
             (vec![0], vec![1, 2, 3, 4])
