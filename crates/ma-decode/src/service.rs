@@ -256,30 +256,8 @@ impl FrameService {
     #[must_use]
     pub fn start(nav: Navigator, cfg: PrefetchConfig) -> FrameService {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let shared = Arc::new(Shared {
-            pending: AtomicUsize::new(0),
-            near_pending: AtomicUsize::new(0),
-            outstanding: AtomicUsize::new(0),
-            near_epoch: AtomicU64::new(0),
-            stop: AtomicBool::new(false),
-            published: Mutex::new(Published {
-                readiness: Readiness::default(),
-                mode: nav.mode(),
-                stats: nav.stats(),
-                events: EventQueue::default(),
-            }),
-        });
-        let worker = Worker {
-            nav,
-            cfg,
-            rx,
-            shared: Arc::clone(&shared),
-            queue: VecDeque::new(),
-            near: VecDeque::new(),
-            near_served: false,
-            plan: None,
-            last: None,
-        };
+        let worker = Worker::new(nav, cfg, rx);
+        let shared = Arc::clone(&worker.shared);
         let handle = std::thread::Builder::new()
             .name("ma-decode".into())
             .spawn(move || worker.run())
@@ -450,6 +428,33 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(nav: Navigator, cfg: PrefetchConfig, rx: Receiver<Msg>) -> Worker {
+        let shared = Arc::new(Shared {
+            pending: AtomicUsize::new(0),
+            near_pending: AtomicUsize::new(0),
+            outstanding: AtomicUsize::new(0),
+            near_epoch: AtomicU64::new(0),
+            stop: AtomicBool::new(false),
+            published: Mutex::new(Published {
+                readiness: Readiness::default(),
+                mode: nav.mode(),
+                stats: nav.stats(),
+                events: EventQueue::default(),
+            }),
+        });
+        Worker {
+            nav,
+            cfg,
+            rx,
+            shared,
+            queue: VecDeque::new(),
+            near: VecDeque::new(),
+            near_served: false,
+            plan: None,
+            last: None,
+        }
+    }
+
     fn run(mut self) {
         while !self.shared.stopping() {
             if let Some(msg) = self.queue.pop_front() {
@@ -980,38 +985,77 @@ mod tests {
         assert_eq!(end, [u32::MAX, u32::MAX - 2, u32::MAX - 3]);
     }
 
-    /// Premier état prêt observé : celui où un sens est complet.
-    fn first_complete(svc: &FrameService) -> Readiness {
-        let seen = std::cell::Cell::new(Readiness::default());
-        assert!(
-            wait_until(Duration::from_secs(10), || {
-                seen.set(svc.readiness());
-                seen.get().ahead_ready == 8 || seen.get().behind_ready == 8
-            }),
-            "{:?}",
-            seen.get()
-        );
-        seen.get()
+    /// Fil de travail sans fil : ses demandes sont servies par `handle`, sans minutage.
+    fn bare_worker(src: &FakeSource) -> Worker {
+        let nav = Navigator::new(
+            Arc::new(src.clone()),
+            Arc::new(FakeFactory::new(src)),
+            ModePref::Auto,
+            NavConfig::default(),
+        )
+        .unwrap();
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        Worker::new(nav, PrefetchConfig::default(), rx)
+    }
+
+    /// Sert la demande explicite `pres` sur `w`, puis rend la 1re image de son préchargement.
+    fn first_prefetch_after(w: &mut Worker, pres: u32) -> Option<(u32, Direction)> {
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        w.shared.outstanding.fetch_add(1, SeqCst);
+        w.handle(Explicit::Frame(FrameReq {
+            pres_idx: pres,
+            vp: small(),
+            full: None,
+            reply,
+        }));
+        let f = rx.recv().unwrap().unwrap();
+        assert_eq!(oracle(&f.image), Some(pres));
+        w.plan.as_ref().and_then(Plan::peek)
     }
 
     /// M5 (report M2a) : un saut arrière lointain précharge vers l'avant ; seul un pas arrière
-    /// court (au plus `behind` images) précharge d'abord en arrière.
+    /// court (au plus `behind` images) précharge d'abord en arrière. Le plan est lu sur le fil de
+    /// travail lui-même, sans fil ni minutage (l'ancien test lisait `readiness` au vol : les
+    /// voisines déjà en cache, ou un sondage en retard, le faisaient dépendre de la charge).
     #[test]
     fn far_backward_jump_prefetches_forward() {
         let src = FakeSource::closed_gops(30, 24, 2);
-        let svc = service(delayed(&src, 20));
-        get(&svc, 500, small());
-        get(&svc, 100, small());
-        let r = first_complete(&svc);
-        assert_eq!((r.center, r.ahead_ready, r.behind_ready), (100, 8, 0));
-
-        let svc = service(delayed(&src, 20));
-        get(&svc, 100, small());
-        get(&svc, 99, small());
-        let r = first_complete(&svc);
-        assert_eq!(r.center, 99);
-        assert_eq!(r.behind_ready, 8, "{r:?}");
-        assert!(r.ahead_ready < 8, "{r:?}");
+        let mut w = bare_worker(&src);
+        assert_eq!(
+            first_prefetch_after(&mut w, 500),
+            Some((501, Direction::Forward))
+        );
+        assert_eq!(
+            first_prefetch_after(&mut w, 100),
+            Some((101, Direction::Forward))
+        );
+        assert_eq!(
+            first_prefetch_after(&mut w, 99),
+            Some((98, Direction::Backward))
+        );
+        // Pas arrière de `behind` images : encore en arrière ; d'une de plus : vers l'avant.
+        assert_eq!(
+            first_prefetch_after(&mut w, 91),
+            Some((90, Direction::Backward))
+        );
+        assert_eq!(
+            first_prefetch_after(&mut w, 82),
+            Some((83, Direction::Forward))
+        );
+        // Une demande en erreur ne déplace ni le plan ni la dernière demande servie.
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        w.shared.outstanding.fetch_add(1, SeqCst);
+        w.handle(Explicit::Frame(FrameReq {
+            pres_idx: 10_000,
+            vp: small(),
+            full: None,
+            reply,
+        }));
+        assert!(rx.recv().unwrap().is_err());
+        assert_eq!(
+            first_prefetch_after(&mut w, 81),
+            Some((80, Direction::Backward))
+        );
     }
 
     #[test]
