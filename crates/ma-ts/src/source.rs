@@ -324,6 +324,16 @@ impl TsAuSource {
         self.revalidate()
     }
 
+    /// Octets de l'entrée dont `au` est le détail (lu par l'appelant, [`TsAuSource::au_info`]),
+    /// lus comme par `read_au` (même contrôle du fichier) : une requête qui a déjà le détail ne
+    /// le relit pas en base.
+    ///
+    /// # Errors
+    /// Celles de `read_au`, hors lecture du détail.
+    pub fn read_au_at(&self, au: &AuInfo, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read_at(au, buf).map_err(io_read_error)
+    }
+
     fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         let au = self
             .au_info(decode_idx)
