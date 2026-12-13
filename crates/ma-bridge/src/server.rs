@@ -13,11 +13,11 @@ use ma_engine::Engine;
 use ma_engine::api::dispatch::event_json;
 use ma_engine::events::EventReceiver;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tower_http::services::ServeDir;
 
 use crate::protocol::ServerMsg;
-use crate::security::{Access, random_token};
+use crate::security::{Access, guard_header_token, guard_query_token, guard_site, random_token};
 use crate::{bytes, host, ws};
 
 /// Attente d'un événement par le fil `ma-bridge-events` avant de relire le signal d'arrêt.
@@ -36,10 +36,29 @@ pub struct BridgeConfig {
     pub token: Option<String>,
 }
 
-/// Client WebSocket courant : file de ses messages sortants.
+/// Client WebSocket courant : file bornée de ses messages sortants et signal de fermeture.
 pub(crate) struct ClientSlot {
     pub conn: u64,
-    pub tx: mpsc::UnboundedSender<String>,
+    pub tx: mpsc::Sender<String>,
+    /// Ferme la connexion (file pleine, appel en panique).
+    pub kill: Arc<Notify>,
+}
+
+impl ClientSlot {
+    /// Pousse un événement sans attendre. File pleine (client qui ne lit plus) : la connexion
+    /// est fermée plutôt que l'événement perdu en silence ; le client relit l'état à sa
+    /// reconnexion.
+    pub fn deliver(&self, text: String) {
+        deliver(&self.tx, &self.kill, text);
+    }
+}
+
+/// Met `text` dans la file `tx` sans attendre ; file pleine : `kill` est signalé (la connexion
+/// se ferme). File fermée (connexion finie) : le message est abandonné.
+pub(crate) fn deliver(tx: &mpsc::Sender<String>, kill: &Notify, text: String) {
+    if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(text) {
+        kill.notify_one();
+    }
 }
 
 /// État partagé des routes.
@@ -94,8 +113,11 @@ impl Bridge {
             stop: stop_rx.clone(),
         });
 
-        let mut router = Router::new()
+        // Routes protégées : le jeton est exigé par construction (couche de chaque sous-routeur).
+        let ws_routes = Router::new()
             .route("/ws", get(ws::upgrade))
+            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_query_token));
+        let http_routes = Router::new()
             .route(
                 "/bytes/frame_pixels/{session}/{ticket}",
                 get(bytes::frame_pixels),
@@ -105,15 +127,15 @@ impl Bridge {
                 get(bytes::syntax_bytes),
             )
             .route("/host/stat", get(host::stat))
-            .route("/host/complete", get(host::complete));
+            .route("/host/complete", get(host::complete))
+            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_header_token));
+        let mut router = ws_routes.merge(http_routes);
         if let Some(dir) = cfg.static_dir {
             router = router.fallback_service(ServeDir::new(dir));
         }
+        // `Host` et `Origin` : toutes les routes, fichiers statiques compris.
         let app = router
-            .layer(from_fn_with_state(
-                Arc::clone(&shared),
-                crate::security::guard,
-            ))
+            .layer(from_fn_with_state(Arc::clone(&shared), guard_site))
             .with_state(Arc::clone(&shared));
 
         let events_stop = Arc::new(AtomicBool::new(false));
@@ -196,8 +218,33 @@ fn spawn_events(
                 }
                 .to_text();
                 if let Some(client) = shared.slot().as_ref() {
-                    let _ = client.tx.send(text);
+                    client.deliver(text);
                 }
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_client_queue_closes_the_connection() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let kill = Arc::new(Notify::new());
+        let client = ClientSlot {
+            conn: 1,
+            tx,
+            kill: Arc::clone(&kill),
+        };
+        client.deliver("a".into());
+        client.deliver("b".into());
+        assert_eq!(rx.try_recv().unwrap(), "a");
+        assert!(rx.try_recv().is_err(), "« b » ne doit pas être gardé");
+        // Le signal est mémorisé : la connexion le verra à sa prochaine attente.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(kill.notified());
+    }
 }

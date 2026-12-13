@@ -1,6 +1,10 @@
 //! Route `/ws` : appels et événements. Un seul client à la fois (409 pour le suivant tant que le
-//! premier est ouvert) ; chaque appel s'exécute sur `spawn_blocking` et sa réponse rejoint la file
-//! du client quand il finit ; un message de plus de [`MAX_MESSAGE`] ferme la connexion.
+//! premier est ouvert). Chaque appel s'exécute sur `spawn_blocking` et sa réponse rejoint la file
+//! du client quand il finit. Bornes : [`MAX_MESSAGE`] par message reçu (au-delà, la connexion se
+//! ferme), [`MAX_CALLS`] appels en cours (au-delà, le pont cesse de lire le client jusqu'à ce
+//! qu'un appel finisse), [`OUT_QUEUE`] messages en attente d'envoi (au-delà, pour un événement,
+//! la connexion se ferme ; une réponse attend sa place). Un appel qui panique ferme la connexion :
+//! le client rejette ses appels en cours.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -9,15 +13,21 @@ use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use ma_engine::api::dispatch::call_json;
+use ma_engine::api::dispatch::{DispatchError, call_json};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use crate::protocol::{BridgeError, ClientMsg, ServerMsg};
-use crate::server::{ClientSlot, Shared};
+use crate::server::{ClientSlot, Shared, deliver};
 
 /// Taille maximale d'un message (et d'une trame) du client.
 pub const MAX_MESSAGE: usize = 1 << 20;
+
+/// Appels d'un client exécutés en même temps, au plus.
+pub const MAX_CALLS: usize = 32;
+
+/// Messages (réponses et événements) en attente d'envoi au client, au plus.
+pub const OUT_QUEUE: usize = 1024;
 
 /// Créneau du client, libéré à sa destruction (fin de la connexion ou mise à niveau ratée).
 struct Claim {
@@ -34,70 +44,94 @@ impl Drop for Claim {
     }
 }
 
+/// Connexion réservée : créneau, file sortante, signal de fermeture.
+struct Conn {
+    claim: Claim,
+    tx: mpsc::Sender<String>,
+    rx: mpsc::Receiver<String>,
+    kill: Arc<Notify>,
+}
+
 /// Réserve le créneau du client ; `None` s'il est pris.
-fn claim(
-    shared: &Arc<Shared>,
-) -> Option<(
-    Claim,
-    mpsc::UnboundedSender<String>,
-    mpsc::UnboundedReceiver<String>,
-)> {
+fn claim(shared: &Arc<Shared>) -> Option<Conn> {
     let mut slot = shared.slot();
     if slot.is_some() {
         return None;
     }
     let conn = shared.next_conn.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(OUT_QUEUE);
+    let kill = Arc::new(Notify::new());
     *slot = Some(ClientSlot {
         conn,
         tx: tx.clone(),
+        kill: Arc::clone(&kill),
     });
     let claim = Claim {
         shared: Arc::clone(shared),
         conn,
     };
-    Some((claim, tx, rx))
+    Some(Conn {
+        claim,
+        tx,
+        rx,
+        kill,
+    })
 }
 
 /// `GET /ws?token=` : mise à niveau en WebSocket si aucun client n'est connecté.
 pub async fn upgrade(State(shared): State<Arc<Shared>>, ws: WebSocketUpgrade) -> Response {
-    let Some((claim, tx, rx)) = claim(&shared) else {
+    let Some(conn) = claim(&shared) else {
         return (StatusCode::CONFLICT, "un client est déjà connecté au pont").into_response();
     };
     ws.max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| serve(shared, claim, tx, rx, socket))
+        .on_upgrade(move |socket| serve(shared, conn, socket))
+}
+
+/// Attend l'arrêt du pont.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|s| *s).await;
 }
 
 /// Connexion du client : lit ses appels, écrit réponses et événements, jusqu'à sa fermeture, une
-/// erreur (message trop grand compris) ou l'arrêt du pont.
-async fn serve(
-    shared: Arc<Shared>,
-    claim: Claim,
-    tx: mpsc::UnboundedSender<String>,
-    mut rx: mpsc::UnboundedReceiver<String>,
-    mut socket: WebSocket,
-) {
+/// erreur (message trop grand compris), un signal de fermeture ou l'arrêt du pont.
+async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
+    let Conn {
+        claim,
+        tx,
+        mut rx,
+        kill,
+    } = conn;
+    let calls = Arc::new(Semaphore::new(MAX_CALLS));
+    let mut permit: Option<OwnedSemaphorePermit> = None;
     let mut stop = shared.stop.clone();
     loop {
         tokio::select! {
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => call(&shared, &tx, text.as_str()),
+            p = Arc::clone(&calls).acquire_owned(), if permit.is_none() => permit = p.ok(),
+            incoming = socket.recv(), if permit.is_some() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    let p = permit.take().expect("lecture seulement avec une place");
+                    call(&shared, &tx, &kill, p, text.as_str());
+                }
                 Some(Ok(Message::Binary(_))) => {
                     let msg = ServerMsg::Bridge {
                         id: 0,
                         bridge_error: BridgeError::bad_message("message binaire"),
                     };
-                    let _ = tx.send(msg.to_text());
+                    deliver(&tx, &kill, msg.to_text());
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Close(_)) | Err(_)) | None => break,
             },
             Some(out) = rx.recv() => {
-                if socket.send(Message::Text(out.into())).await.is_err() {
-                    break;
+                // L'envoi reste interruptible : un client qui ne lit plus ne retient pas l'arrêt.
+                tokio::select! {
+                    sent = socket.send(Message::Text(out.into())) => if sent.is_err() { break },
+                    () = kill.notified() => break,
+                    () = stopped(&mut stop) => break,
                 }
             }
+            () = kill.notified() => break,
             () = stopped(&mut stop) => break,
         }
     }
@@ -107,13 +141,14 @@ async fn serve(
     drop(socket);
 }
 
-/// Attend l'arrêt du pont.
-async fn stopped(stop: &mut tokio::sync::watch::Receiver<bool>) {
-    let _ = stop.wait_for(|s| *s).await;
-}
-
-/// Lance l'appel `text` sur `spawn_blocking` ; sa réponse rejoint la file du client.
-fn call(shared: &Arc<Shared>, tx: &mpsc::UnboundedSender<String>, text: &str) {
+/// Lance l'appel `text` ; sa réponse rejoint la file du client.
+fn call(
+    shared: &Arc<Shared>,
+    tx: &mpsc::Sender<String>,
+    kill: &Arc<Notify>,
+    permit: OwnedSemaphorePermit,
+    text: &str,
+) {
     let msg = match serde_json::from_str::<ClientMsg>(text) {
         Ok(msg) => msg,
         Err(e) => {
@@ -126,14 +161,59 @@ fn call(shared: &Arc<Shared>, tx: &mpsc::UnboundedSender<String>, text: &str) {
                 id,
                 bridge_error: BridgeError::bad_message(e),
             };
-            let _ = tx.send(reply.to_text());
+            deliver(tx, kill, reply.to_text());
             return;
         }
     };
     let engine = Arc::clone(&shared.engine);
-    let tx = tx.clone();
-    tokio::task::spawn_blocking(move || {
-        let result = call_json(&engine, &msg.method, msg.request);
-        let _ = tx.send(ServerMsg::reply(msg.id, result).to_text());
+    spawn_call(tx.clone(), Arc::clone(kill), permit, msg.id, move || {
+        call_json(&engine, &msg.method, msg.request)
     });
+}
+
+/// Exécute `f` sur `spawn_blocking` et met sa réponse dans la file (en attendant sa place) ;
+/// rend la place `permit` ensuite. Si `f` panique, `kill` ferme la connexion.
+fn spawn_call<F>(
+    tx: mpsc::Sender<String>,
+    kill: Arc<Notify>,
+    permit: OwnedSemaphorePermit,
+    id: u64,
+    f: F,
+) where
+    F: FnOnce() -> Result<Value, DispatchError> + Send + 'static,
+{
+    tokio::spawn(async move {
+        match tokio::task::spawn_blocking(f).await {
+            Ok(result) => {
+                let _ = tx.send(ServerMsg::reply(id, result).to_text()).await;
+            }
+            Err(_) => kill.notify_one(),
+        }
+        drop(permit);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_panicking_call_closes_the_connection() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let kill = Arc::new(Notify::new());
+        let calls = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&calls).acquire_owned().await.unwrap();
+        spawn_call(tx.clone(), Arc::clone(&kill), permit, 1, || {
+            panic!("méthode en panique (test)")
+        });
+        kill.notified().await;
+        // Aucune réponse ; la place est rendue.
+        let _ = calls.acquire().await.unwrap();
+        assert!(rx.try_recv().is_err());
+
+        let permit = Arc::clone(&calls).acquire_owned().await.unwrap();
+        spawn_call(tx, Arc::clone(&kill), permit, 2, || Ok(json!(5)));
+        assert_eq!(rx.recv().await.unwrap(), r#"{"id":2,"ok":5}"#);
+    }
 }

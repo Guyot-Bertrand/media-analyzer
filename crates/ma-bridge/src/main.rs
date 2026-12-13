@@ -39,11 +39,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Signaux installés avant l'impression de l'URL : un SIGTERM reçu dès qu'elle est lue
+    // arrête le pont proprement.
+    let mut term = signal(SignalKind::terminate()).expect("signal SIGTERM");
+    let mut int = signal(SignalKind::interrupt()).expect("signal SIGINT");
     println!("URL: {}", bridge.url());
     let _ = std::io::stdout().flush();
-    let mut term = signal(SignalKind::terminate()).expect("signal SIGTERM");
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
+        _ = int.recv() => {}
         _ = term.recv() => {}
     }
     bridge.shutdown().await;

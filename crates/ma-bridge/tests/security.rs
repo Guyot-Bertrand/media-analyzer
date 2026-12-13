@@ -80,16 +80,34 @@ async fn refuses_foreign_origin() {
     let before = serde_json::to_value(h.engine.session()).unwrap();
     let evil = [("origin", "http://evil.example")];
     assert_eq!(refused(connect(b, &token(), &evil).await), 403);
-    let r = get(b, "/host/stat?path=/")
-        .header("x-ma-token", token())
-        .header("origin", "http://evil.example")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status().as_u16(), 403);
-    assert_eq!(serde_json::to_value(h.engine.session()).unwrap(), before);
-    // L'origine du pont lui-même est acceptée.
+    // Même requête d'octets, même jeton : avec l'origine du pont, le moteur répond (409, pas de
+    // session) ; avec une origine étrangère, le pont refuse avant tout appel (403, corps vide).
     let own = format!("http://127.0.0.1:{}", b.addr().port());
+    let bytes = |origin: String| {
+        get(b, "/bytes/frame_pixels/1/1")
+            .header("x-ma-token", token())
+            .header("origin", origin)
+            .send()
+    };
+    let r = bytes(own.clone()).await.unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    assert_eq!(r.text().await.unwrap(), r#"{"type":"no_session"}"#);
+    let r = bytes("http://evil.example".into()).await.unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    assert!(r.bytes().await.unwrap().is_empty());
+    let stat = |origin: &str| {
+        get(b, "/host/stat?path=/")
+            .header("x-ma-token", token())
+            .header("origin", origin)
+            .send()
+    };
+    let r = stat(&own).await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let r = stat("http://evil.example").await.unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    assert!(r.bytes().await.unwrap().is_empty());
+    assert_eq!(serde_json::to_value(h.engine.session()).unwrap(), before);
+    // L'origine du pont est acceptée sur le WebSocket.
     let ws = connect(b, &token(), &[("origin", own.as_str())])
         .await
         .unwrap();

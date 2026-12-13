@@ -61,8 +61,8 @@ impl Access {
         })
     }
 
-    /// Statut de refus de la requête, `None` si elle passe.
-    fn refusal(&self, path: &str, query: Option<&str>, headers: &HeaderMap) -> Option<StatusCode> {
+    /// Refus selon `Host` et `Origin` (toutes les routes), `None` si la requête passe.
+    fn site_refusal(&self, headers: &HeaderMap) -> Option<StatusCode> {
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
         if !host.is_some_and(|h| self.hosts.iter().any(|a| a == h)) {
             return Some(StatusCode::FORBIDDEN);
@@ -75,16 +75,11 @@ impl Access {
                 return Some(StatusCode::FORBIDDEN);
             }
         }
-        let given = if path == "/ws" {
-            query_token(query)
-        } else if path.starts_with("/bytes/") || path.starts_with("/host/") {
-            headers
-                .get(TOKEN_HEADER)
-                .and_then(|t| t.to_str().ok())
-                .map(str::to_owned)
-        } else {
-            return None;
-        };
+        None
+    }
+
+    /// Refus selon le jeton donné (401 s'il manque ou diffère).
+    fn token_refusal(&self, given: Option<&str>) -> Option<StatusCode> {
         if given.is_some_and(|t| same_secret(t.as_bytes(), self.token.as_bytes())) {
             None
         } else {
@@ -95,11 +90,8 @@ impl Access {
 
 /// Valeur du paramètre `token` d'une chaîne de requête (le jeton est hexadécimal : aucun
 /// décodage d'URL n'est nécessaire ; un jeton encodé ne correspond simplement pas).
-fn query_token(query: Option<&str>) -> Option<String> {
-    query?
-        .split('&')
-        .find_map(|kv| kv.strip_prefix("token="))
-        .map(str::to_owned)
+fn query_token(query: Option<&str>) -> Option<&str> {
+    query?.split('&').find_map(|kv| kv.strip_prefix("token="))
 }
 
 /// Égalité de deux secrets en temps constant (pour une longueur donnée : la longueur du jeton
@@ -121,15 +113,46 @@ pub fn random_token() -> std::io::Result<String> {
         }))
 }
 
-/// Couche de contrôle de toutes les routes.
-pub(crate) async fn guard(State(shared): State<Arc<Shared>>, req: Request, next: Next) -> Response {
-    let refusal = shared
-        .access
-        .refusal(req.uri().path(), req.uri().query(), req.headers());
+/// Rend `next` sauf refus.
+async fn pass(refusal: Option<StatusCode>, req: Request, next: Next) -> Response {
     match refusal {
         Some(status) => status.into_response(),
         None => next.run(req).await,
     }
+}
+
+/// Couche de toutes les routes (statiques comprises) : `Host` et `Origin`.
+pub(crate) async fn guard_site(
+    State(shared): State<Arc<Shared>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let refusal = shared.access.site_refusal(req.headers());
+    pass(refusal, req, next).await
+}
+
+/// Couche de `/ws` : jeton en paramètre `token`.
+pub(crate) async fn guard_query_token(
+    State(shared): State<Arc<Shared>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let refusal = shared.access.token_refusal(query_token(req.uri().query()));
+    pass(refusal, req, next).await
+}
+
+/// Couche de `/bytes/…` et `/host/…` : jeton en en-tête `x-ma-token`.
+pub(crate) async fn guard_header_token(
+    State(shared): State<Arc<Shared>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let given = req
+        .headers()
+        .get(TOKEN_HEADER)
+        .and_then(|t| t.to_str().ok());
+    let refusal = shared.access.token_refusal(given);
+    pass(refusal, req, next).await
 }
 
 #[cfg(test)]
@@ -156,40 +179,25 @@ mod tests {
             ["http://127.0.0.1:8000", "http://127.0.0.1:5173"]
         );
         let ok = Some("127.0.0.1:8000");
-        // Fichiers statiques : ni jeton ni origine exigés, mais l'hôte l'est.
-        assert_eq!(a.refusal("/", None, &headers(ok, None, None)), None);
+        let site = |host, origin| a.site_refusal(&headers(host, origin, None));
+        assert_eq!(site(ok, None), None);
+        assert_eq!(site(ok, Some("http://127.0.0.1:5173")), None);
         assert_eq!(
-            a.refusal("/", None, &headers(None, None, None)),
-            Some(StatusCode::FORBIDDEN)
-        );
-        assert_eq!(
-            a.refusal(
-                "/ws",
-                Some("x=1&token=ab"),
-                &headers(ok, Some("http://127.0.0.1:5173"), None)
-            ),
+            site(Some("127.0.0.1:5173"), Some("http://127.0.0.1:8000")),
             None
         );
+        assert_eq!(site(None, None), Some(StatusCode::FORBIDDEN));
         assert_eq!(
-            a.refusal("/ws", Some("token=ac"), &headers(ok, None, None)),
-            Some(StatusCode::UNAUTHORIZED)
-        );
-        assert_eq!(
-            a.refusal("/ws", None, &headers(ok, None, None)),
-            Some(StatusCode::UNAUTHORIZED)
-        );
-        assert_eq!(
-            a.refusal("/host/stat", None, &headers(ok, None, Some("ab"))),
-            None
-        );
-        assert_eq!(
-            a.refusal("/bytes/x", Some("token=ab"), &headers(ok, None, None)),
-            Some(StatusCode::UNAUTHORIZED)
-        );
-        assert_eq!(
-            a.refusal("/", None, &headers(ok, Some("null"), None)),
+            site(Some("localhost:8000"), None),
             Some(StatusCode::FORBIDDEN)
         );
+        assert_eq!(site(ok, Some("null")), Some(StatusCode::FORBIDDEN));
+        assert_eq!(a.token_refusal(Some("ab")), None);
+        assert_eq!(a.token_refusal(Some("ac")), Some(StatusCode::UNAUTHORIZED));
+        assert_eq!(a.token_refusal(None), Some(StatusCode::UNAUTHORIZED));
+        assert_eq!(query_token(Some("x=1&token=ab")), Some("ab"));
+        assert_eq!(query_token(Some("x=1")), None);
+        assert_eq!(query_token(None), None);
         for bad in [
             "127.0.0.1:5173",
             "https://127.0.0.1:5173",
