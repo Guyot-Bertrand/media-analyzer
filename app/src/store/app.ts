@@ -48,6 +48,11 @@ export interface AppState {
   lifecycle: LifecycleMessage[];
   settings: Settings | null;
   prefs: UiPrefs;
+  /**
+   * Recherche plein texte active dans le rapport : l'état agrégé des nœuds de l'arbre ne la suit
+   * pas (le moteur compte les messages sans elle), l'arbre le dit.
+   */
+  reportSearch: boolean;
   /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
   setCurrent(presIdx: number, video?: number): void;
   /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
@@ -137,6 +142,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     lifecycle: [],
     settings: null,
     prefs: prefsStorage.load(),
+    reportSearch: false,
 
     setCurrent(presIdx, video) {
       const s = get();

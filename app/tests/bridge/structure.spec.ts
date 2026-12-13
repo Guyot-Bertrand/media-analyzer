@@ -1,0 +1,154 @@
+// Arbre de structure sur le pont (vrai moteur, corpus généré). Valeurs attendues en dur, tirées des
+// critères (`requirements/mvp/structure.yaml`) et du manifeste du corpus, jamais de la réponse du
+// moteur : nœuds et PID de `ts_ref` (STRUCT.TREE.01), porteur du PCR sur la vidéo (`ts_ref`) et sur
+// un PID dédié (`ts_pcr_pid`, STRUCT.TREE.02), flux VC-1 et AC-4 non analysés de `ts_unsupported`
+// (STRUCT.TREE.04), première vidéo choisie à l'ouverture (STRUCT.TREE.06), LED agrégées des
+// erreurs de continuité de `tr_cc` (STRUCT.TREE.07).
+import type { Locator, Page } from "@playwright/test";
+import { covers } from "../../src/test/covers";
+import { bridgePerFile, expect, test } from "./fixtures";
+
+// Analyse lancée à l'ouverture : les erreurs de continuité de tr_cc viennent de l'analyse transport.
+bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "always"\n' });
+
+// Fenêtre large : arbre affiché par défaut.
+test.use({ viewport: { width: 1920, height: 1080 } });
+
+/** Attente bornée de la fin de l'analyse transport (garde, pas un minutage de test). */
+const ANALYSIS_TIMEOUT_MS = 60_000;
+
+const row = (page: Page, node: string): Locator => page.locator(`[data-testid="tree-row"][data-node="${node}"]`);
+const label = (page: Page, node: string): Locator => row(page, node).getByTestId("tree-label");
+
+/** Identifiants des lignes de l'arbre, dans l'ordre affiché. */
+function nodes(page: Page): Promise<(string | null)[]> {
+  return page.getByTestId("tree-row").evaluateAll((els) => els.map((e) => e.getAttribute("data-node")));
+}
+
+/** PID hexadécimal et décimal affichés d'une ligne. */
+async function pidOf(page: Page, node: string): Promise<[string, string]> {
+  return [
+    (await row(page, node).getByTestId("tree-pid-hex").textContent()) ?? "",
+    (await row(page, node).getByTestId("tree-pid-dec").textContent()) ?? "",
+  ];
+}
+
+test("ts_ref tree has exactly its nodes and pids", async ({ app }) => {
+  covers("STRUCT.TREE.01");
+  await app.openFile("ts_ref.ts");
+  const { page } = app;
+  await expect(page.getByTestId("tree-row")).toHaveCount(9);
+  // PAT, SDT, programme 1 (PMT 0x1000) et ses cinq flux ; pas de CAT.
+  expect(await nodes(page)).toEqual(["ts", "pat", "sdt", "prog:1", "pid:256", "pid:257", "pid:258", "pid:259", "pid:500"]);
+  await expect(row(page, "ts").getByTestId("tree-info")).toHaveText("TSID 1 · paquets de 188\u00a0o");
+  await expect(label(page, "prog:1")).toHaveText(/^Programme 1/);
+  expect(await pidOf(page, "pat")).toEqual(["0x0000", "0"]);
+  expect(await pidOf(page, "sdt")).toEqual(["0x0011", "17"]);
+  expect(await pidOf(page, "prog:1")).toEqual(["0x1000", "4096"]);
+  expect(await pidOf(page, "pid:256")).toEqual(["0x0100", "256"]);
+  expect(await pidOf(page, "pid:257")).toEqual(["0x0101", "257"]);
+  expect(await pidOf(page, "pid:258")).toEqual(["0x0102", "258"]);
+  expect(await pidOf(page, "pid:259")).toEqual(["0x0103", "259"]);
+  expect(await pidOf(page, "pid:500")).toEqual(["0x01F4", "500"]);
+  // Type de chaque flux ; la vidéo dit sa définition et sa fréquence d'images (1280 × 720, 50 i/s).
+  await expect(label(page, "pid:256")).toHaveText("Vidéo HEVC");
+  await expect(label(page, "pid:257")).toHaveText("Audio AAC (ADTS)");
+  await expect(label(page, "pid:258")).toHaveText("Audio E-AC-3");
+  await expect(label(page, "pid:259")).toHaveText("Sous-titres — non analysé");
+  await expect(label(page, "pid:500")).toHaveText("SCTE-35 — non analysé");
+  await expect(row(page, "pid:256").getByTestId("tree-video-info")).toHaveText(/^1280\u00a0×\u00a0720 · 50\u00a0im\/s · /);
+});
+
+test("pcr carrier is badged on video and on a dedicated pid", async ({ app }) => {
+  covers("STRUCT.TREE.02");
+  const { page } = app;
+  // ts_ref : PCR porté par la vidéo 0x0100.
+  await app.openFile("ts_ref.ts");
+  await expect(page.getByTestId("tree-row")).toHaveCount(9);
+  await expect(row(page, "pid:256").getByTestId("tree-pcr")).toHaveText("PCR");
+  await expect(page.getByTestId("tree-pcr")).toHaveCount(1);
+  // ts_pcr_pid : PCR_PID = 0x01FF, sans flux élémentaire ; la vidéo ne le porte plus.
+  await app.openFile("ts_pcr_pid.ts");
+  const pcr = row(page, "prog:1/pcr");
+  await expect(pcr).toBeVisible();
+  expect(await pidOf(page, "prog:1/pcr")).toEqual(["0x01FF", "511"]);
+  await expect(pcr.getByTestId("tree-pcr")).toHaveText("PCR");
+  await expect(page.getByTestId("tree-pcr")).toHaveCount(1);
+  await expect(row(page, "prog:1").getByTestId("tree-info")).toContainText("PCR_PID 0x01FF");
+  // Rangée sous le programme 1, après ses flux.
+  expect((await nodes(page)).slice(3)).toEqual(["prog:1", "pid:256", "pid:257", "pid:258", "pid:259", "pid:500", "prog:1/pcr"]);
+});
+
+test("unsupported streams are greyed as not analysed", async ({ app }) => {
+  covers("STRUCT.TREE.04");
+  await app.openFile("ts_unsupported.ts");
+  const { page } = app;
+  const vc1 = row(page, "pid:260");
+  const ac4 = row(page, "pid:261");
+  await expect(label(page, "pid:260")).toHaveText("Vidéo — non analysé");
+  await expect(label(page, "pid:261")).toHaveText("Audio — non analysé");
+  expect(await pidOf(page, "pid:260")).toEqual(["0x0104", "260"]);
+  expect(await pidOf(page, "pid:261")).toEqual(["0x0105", "261"]);
+  // Style grisé : italique, couleur `--text-3` (celle d'une ligne analysée est `--text`).
+  const colours = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    document.body.append(probe);
+    probe.style.color = "var(--text-3)";
+    const grey = getComputedStyle(probe).color;
+    probe.style.color = "var(--text)";
+    const text = getComputedStyle(probe).color;
+    probe.remove();
+    return { grey, text };
+  });
+  for (const r of [vc1, ac4]) {
+    await expect(r).toHaveAttribute("data-analysed", "false");
+    await expect(r.getByTestId("tree-label")).toHaveCSS("font-style", "italic");
+    await expect(r).toHaveCSS("color", colours.grey);
+  }
+  // La vidéo HEVC du même programme est analysée, ni grisée ni en italique.
+  await expect(row(page, "pid:256")).toHaveAttribute("data-analysed", "true");
+  await expect(label(page, "pid:256")).toHaveCSS("font-style", "normal");
+});
+
+test("first video is selected and frame 0 shown on open", async ({ app }) => {
+  covers("STRUCT.TREE.06");
+  await app.openFile("ts_ref.ts");
+  const { page } = app;
+  // Flux 0x0100 sélectionné sans action de l'utilisateur, image 0 courante et dessinée.
+  await expect(row(page, "pid:256")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-testid="tree-row"][aria-selected="true"]')).toHaveCount(1);
+  await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", "0");
+  await expect(page.getByTestId("video-info")).toContainText("Prés. 0");
+  await expect(page.locator('[data-testid="thumb"][data-pres="0"]')).toBeVisible();
+});
+
+test("continuity errors light the stream programme and ts leds", async ({ app }) => {
+  covers("STRUCT.TREE.07");
+  await app.openFile("tr_cc.ts");
+  const { page } = app;
+  // Cinq erreurs 1.4 sur 0x0101 (manifeste) : audio, programme 1 et Transport Stream en erreur.
+  await expect(row(page, "pid:257")).toHaveAttribute("data-led", "err", { timeout: ANALYSIS_TIMEOUT_MS });
+  await expect(row(page, "pid:257")).toHaveAttribute("data-tip", /^5 erreurs( · |$)/, { timeout: ANALYSIS_TIMEOUT_MS });
+  await expect(row(page, "prog:1")).toHaveAttribute("data-led", "err");
+  await expect(row(page, "ts")).toHaveAttribute("data-led", "err");
+  // 0x0201, programme 2, sans message : LED OK.
+  await expect(row(page, "pid:513")).toHaveAttribute("data-led", "ok");
+  expect(await pidOf(page, "pid:513")).toEqual(["0x0201", "513"]);
+  await expect(row(page, "pid:513")).toHaveAttribute("data-tip", "Aucun message");
+});
+
+test("collapsed tree rail selects a stream on the real engine", async ({ app }) => {
+  await app.openFile("ts_ref.ts");
+  const { page } = app;
+  await expect(row(page, "pid:256")).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("tree-hide").click();
+  const rail = page.getByTestId("rail-structure");
+  const icons = rail.getByTestId("rail-stream");
+  await expect(icons).toHaveCount(5);
+  await rail.locator('[data-pid="257"]').click();
+  await expect(rail.locator('[data-pid="257"]')).toHaveAttribute("aria-pressed", "true");
+  // Flux audio sélectionné : onglets du transport, PID affiché en tête de la vue.
+  await expect(page.locator(".center-stream")).toContainText("0x0101");
+  await rail.getByRole("button", { name: "Afficher le panneau Structure" }).click();
+  await expect(row(page, "pid:257")).toHaveAttribute("aria-selected", "true");
+});

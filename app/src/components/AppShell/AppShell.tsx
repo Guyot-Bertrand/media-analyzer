@@ -16,7 +16,6 @@ import {
   type LayoutChangedMeta,
 } from "react-resizable-panels";
 import { EngineFailure, TransportFailure } from "../../api/errors";
-import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
@@ -28,6 +27,9 @@ import { tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { OPEN_SHORTCUT, PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
 import { ReportTable } from "../ReportTable/ReportTable";
+import { StructureRail, StructureTree } from "../StructureTree/StructureTree";
+import { useStructure } from "../StructureTree/useStructure";
+import { formatPid } from "../../format/pid";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
@@ -162,14 +164,13 @@ export function AppShell(): JSX.Element {
     updatePrefs(afterUserResize(p.layout, p.hidden ?? hidden, sizes));
   };
 
-  // Onglets : d'après le genre du flux sélectionné (l'arbre est lu pour un flux non vidéo).
+  // Arbre de structure : une lecture pour l'arbre, son rail et le genre du flux sélectionné.
   const ready = session?.state === "ready" && sessionId !== null;
-  const needsTree = ready && selection.pid !== null && selection.video === null;
-  const tree = useEngineQuery("structure", needsTree ? { session: sessionId } : null, {
-    refreshOn: (e) => e.type === "structure_changed",
-  });
+  const structure = useStructure();
+  const tree = structure.state;
   const root =
     tree.status === "ready" ? tree.value.root : tree.status === "idle" ? null : (tree.previous?.root ?? null);
+  const hexUpper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
   let kind: SelectionKind = null;
   if (ready) {
     if (selection.video !== null) kind = "video";
@@ -268,7 +269,7 @@ export function AppShell(): JSX.Element {
         >
           <Panel id="main" className="shell-main">
             <div className="shell-row">
-              {hidden.structure && <Rail id="structure" onShow={() => togglePanel("structure")} />}
+              {hidden.structure && <StructureRail query={structure} onShow={() => togglePanel("structure")} />}
               <Group
                 orientation="horizontal"
                 groupRef={hGroup}
@@ -277,7 +278,11 @@ export function AppShell(): JSX.Element {
                 className="shell-group"
               >
                 <Panel id="structure" className="shell-panel">
-                  {!hidden.structure && <Region id="panel-structure" labelId="region-structure" />}
+                  {!hidden.structure && (
+                    <Region id="panel-structure" labelId="region-structure">
+                      <StructureTree query={structure} onHide={() => togglePanel("structure")} />
+                    </Region>
+                  )}
                 </Panel>
                 <PanelSeparator />
                 <Panel id="center" className="shell-panel">
@@ -289,7 +294,7 @@ export function AppShell(): JSX.Element {
                         <Tooltip content={t("stream-selected-tip")}>
                           <div className="center-stream" tabIndex={0}>
                             <span>{t("stream-selected")}</span>
-                            <span className="mono">{`0x${selection.pid.toString(16).toUpperCase().padStart(4, "0")}`}</span>
+                            <span className="mono">{formatPid(selection.pid, hexUpper)}</span>
                           </div>
                         </Tooltip>
                       )}

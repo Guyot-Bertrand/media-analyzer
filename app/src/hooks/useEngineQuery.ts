@@ -40,6 +40,11 @@ export function useEngineQuery<M extends ReplyMethod>(
     refreshOn?: (e: Event) => boolean;
     /** Essai : le changer relance la requête (bouton « Réessayer » après un échec). */
     attempt?: number;
+    /**
+     * Version des données attendue : la changer relance la requête (par exemple la génération de
+     * la structure et les compteurs du rapport). Comparée en égalité seulement.
+     */
+    version?: string;
   } = {},
 ): QueryState<ReplyValue<M>> {
   const client = useClient();
@@ -47,7 +52,8 @@ export function useEngineQuery<M extends ReplyMethod>(
   const [settled, setSettled] = useState<Settled<ReplyValue<M>> | null>(null);
   // Requêtes égales (même JSON) : même clé, pas de nouvel appel.
   const requestKey = request === null ? null : JSON.stringify(request);
-  const key = requestKey === null ? null : `${method} ${requestKey} #${tick}:${opts.attempt ?? 0}`;
+  const key =
+    requestKey === null ? null : `${method} ${requestKey} #${tick}:${opts.attempt ?? 0}:${opts.version ?? ""}`;
 
   const refreshOn = useRef(opts.refreshOn);
   useEffect(() => {

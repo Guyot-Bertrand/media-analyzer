@@ -2,6 +2,7 @@
 // dépendent que de la traduction donnée : rapports d'aspect, état d'alignement d'une piste, durée
 // et écart de PTS (horloge de 90 kHz, PTS sur 33 bits).
 import type { AlignStatusName, CodecName, AudioCodecName, ParamSetName, RatioView } from "@contract";
+import { formatPid } from "../../format/pid";
 
 /** « SAR 1:1 », « DAR 16:9 » ; « SAR — » sans valeur. */
 export function aspectLabel(kind: "sar" | "dar", r: RatioView | null): string {
@@ -48,12 +49,12 @@ export function ptsDelta(pts: number, pts0: number): number | null {
 
 /** PID en hexadécimal sur quatre chiffres, puis en décimal : « 0x0100 (256) ». */
 export function pidLabel(pid: number): string {
-  return `0x${pid.toString(16).toUpperCase().padStart(4, "0")} (${pid})`;
+  return `${formatPid(pid, true)} (${pid})`;
 }
 
 /** PID en hexadécimal sur quatre chiffres : « 0x0101 ». */
 export function pidHex(pid: number): string {
-  return `0x${pid.toString(16).toUpperCase().padStart(4, "0")}`;
+  return formatPid(pid, true);
 }
 
 /** Noms normatifs des codecs vidéo (jamais traduits). */
