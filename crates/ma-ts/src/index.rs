@@ -44,10 +44,11 @@
 //!   d'autre du trou peuvent former un faux `00 00 01` (une AU de trop, `damaged`).
 //! - **Segments de PTS** (R14) : un RAP dont le PTS recule de plus d'1 s sous le maximum du
 //!   segment, ou le 1er RAP commencé à partir du paquet d'un `discontinuity_indicator` sur le
-//!   PID de PCR du programme (un RAP de l'ancienne base encore en cours n'en est pas), ouvre un nouveau segment (`ts-pts-discontinuity`) ; le déroulement 33 bits du PTS repart
-//!   alors de zéro (un saut de discontinuité n'est pas pris pour un bouclage). Les segments se
-//!   suivent en ordre de décodage ; `pres_idx` est le rang dans (segment, PTS). Un PID qui
-//!   revient repart dans un nouveau segment.
+//!   PID de PCR du programme (un RAP de l'ancienne base encore en cours n'en est pas), ouvre un
+//!   nouveau segment (`ts-pts-discontinuity`) ; le déroulement 33 bits du PTS repart alors de
+//!   zéro (un saut de discontinuité n'est pas pris pour un bouclage). Les segments se suivent en
+//!   ordre de décodage ; `pres_idx` est le rang dans (segment, PTS). Un PID qui revient repart
+//!   dans un nouveau segment.
 //! - **PTS de l'index** (R20) : [`FrameEntry::pts`] est unique dans l'index d'un PID et
 //!   strictement croissant avec `pres_idx`. À la publication, chaque segment est décalé pour que
 //!   sa 1re image (en présentation) suive d'une durée d'image le dernier PTS publié. Cette durée
@@ -2387,7 +2388,10 @@ impl Track {
             self.framer.push(c.data, &mut self.out);
             self.es_total += len;
             // Événements avant les frontières : ceux d'une AU rendue par ce `push` lui sont
-            // rattachés à son ajout ; la borne de la file ne s'applique qu'ensuite.
+            // rattachés à son ajout (`drain`) ; la borne de la file ne s'applique qu'ensuite.
+            // Les messages chassés par la borne partent avec ceux du même paquet
+            // (`take_syntax`, juste après ce `push`), après les messages rattachés : même ordre
+            // que l'ES brut (`add_aus`, `bound`, puis `drain_syntax`).
             self.take_events();
             self.drain(sink);
             let added = self.builder.added();
