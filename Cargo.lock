@@ -716,6 +716,7 @@ dependencies = [
  "ma-bits",
  "ma-core",
  "ma-decode",
+ "ma-engine",
  "ma-es",
  "ma-ffmpeg",
  "ma-io",
