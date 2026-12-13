@@ -83,13 +83,14 @@ export interface SyntheticNav {
 /**
  * Moteur factice : `frames_window`, `nav_targets`, `goto_frame`, `request_thumbnails` (tickets
  * 1000 + image, sans issue émise), `report_page` (`rows`), `report_target` (image du message).
- * `items` modifie une image de la fenêtre.
+ * `items` modifie une image de la fenêtre ; `framesError`, `thumbnailsError` : refus du moteur.
  */
 export function syntheticNavEngine(
   o: {
     rows?: ReportRow[];
     items?: (item: FrameItem) => FrameItem;
     framesError?: ApiError;
+    thumbnailsError?: ApiError;
   } = {},
 ): SyntheticNav {
   const transport = new FakeTransport();
@@ -140,6 +141,7 @@ export function syntheticNavEngine(
   });
   transport.on("request_thumbnails", (r) => {
     thumbnailRequests.push([...(r.pres_idx ?? [])]);
+    if (o.thumbnailsError !== undefined) return o.thumbnailsError;
     return { session: r.session, value: { tickets: (r.pres_idx ?? []).map((p) => 1000 + p) } };
   });
   transport.on("report_page", (r) => {

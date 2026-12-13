@@ -283,4 +283,7 @@ bar-label = Barre de position
 bar-tip = Position dans le fichier : cliquer pour y aller. Repères : erreurs (rouge), avertissements (orange)
 bar-not-indexed = Partie hachurée : fichier pas encore indexé
 bar-markers-failed = Repères incomplets : { $reason }
+thumb-render-unavailable = Vignette non dessinée : WebGL2 indisponible dans ce navigateur
+nav-issues-truncated = Rien d’autre parmi les { $n } premiers messages lus ; les suivants ne sont pas parcourus.
+bar-markers-truncated = Repères des { $n } premiers messages seulement
 bar-marker-more = { $message } (+{ $more } au même endroit)

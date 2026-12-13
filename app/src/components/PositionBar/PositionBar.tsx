@@ -17,7 +17,8 @@ export function PositionBar({
   presIdx,
   markers,
   markerTip,
-  markersError,
+  markersNote,
+  cursorFraction = null,
   onFrame,
   onMarker,
 }: {
@@ -30,8 +31,13 @@ export function PositionBar({
   presIdx: number | null;
   markers: readonly MarkerBucket[];
   markerTip: (seq: number, count: number) => string;
-  /** Échec de la lecture des messages (repères incomplets). */
-  markersError: string | null;
+  /** Repères incomplets (lecture en échec, messages au-delà de ceux lus), dit dans l'infobulle. */
+  markersNote: string | null;
+  /**
+   * Position de l'image courante dans le fichier (octet de l'image / taille), à l'échelle des
+   * repères ; `null` : à l'échelle des images (comme le clic).
+   */
+  cursorFraction?: number | null;
   onFrame: (presIdx: number) => void;
   onMarker: (seq: number) => void;
 }): JSX.Element {
@@ -46,8 +52,15 @@ export function PositionBar({
   const tip = [
     t("bar-tip"),
     ...(indexing ? [t("bar-not-indexed")] : []),
-    ...(markersError === null ? [] : [t("bar-markers-failed", { reason: markersError })]),
+    ...(markersNote === null ? [] : [markersNote]),
   ].join("\n");
+  const cursorAt = presIdx === null || total <= 0 ? null : (cursorFraction ?? frameToPosition(presIdx, indexedFraction, total));
+  // Un seul arrêt de tabulation parmi les repères : le plus proche du curseur (F8 parcourt les autres).
+  let stop = -1;
+  markers.forEach((m, i) => {
+    const best = markers[stop];
+    if (best === undefined || Math.abs(m.fraction - (cursorAt ?? 0)) < Math.abs(best.fraction - (cursorAt ?? 0))) stop = i;
+  });
   return (
     <div className="posbar-row">
       <Tooltip content={tip}>
@@ -70,7 +83,7 @@ export function PositionBar({
               <div className="posbar-front" style={{ left: pct(indexedFraction) }} />
             </>
           )}
-          {markers.map((m) => (
+          {markers.map((m, i) => (
             <Tooltip key={`${m.fraction}`} content={markerTip(m.seq, m.count)}>
               <button
                 type="button"
@@ -78,6 +91,8 @@ export function PositionBar({
                 data-testid="posbar-marker"
                 data-severity={m.severity}
                 data-count={m.count}
+                data-errors={m.errors}
+                tabIndex={i === stop ? 0 : -1}
                 data-fraction={m.fraction}
                 aria-label={markerTip(m.seq, m.count)}
                 style={{ left: pct(m.fraction) }}
@@ -87,13 +102,13 @@ export function PositionBar({
               </button>
             </Tooltip>
           ))}
-          {presIdx !== null && total > 0 && (
+          {presIdx !== null && cursorAt !== null && (
             <div
               className="posbar-cursor"
               data-testid="posbar-cursor"
               data-pres={presIdx}
               aria-hidden="true"
-              style={{ left: pct(frameToPosition(presIdx, indexedFraction, total)) }}
+              style={{ left: pct(cursorAt) }}
             />
           )}
         </div>

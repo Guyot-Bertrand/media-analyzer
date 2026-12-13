@@ -102,6 +102,10 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   posé (découpe : V1). Image non décodable : case hachurée « non décodable » et ligne dans
   l'infobulle ; aucune vignette demandée au moteur pour elle. LED d'erreur ou d'avertissement sur
   les vignettes des images qui portent un message (maquette : LED « msg »).
+- **Vignette impossible** : demande refusée par le moteur ou rendu WebGL2 indisponible : la case
+  reste sans image (index et type affichés) et l'infobulle en dit la raison ; jamais « en cours »
+  sans fin. Un seul arrêt de tabulation dans la liste (la vignette courante), le focus y suit
+  l'image courante.
 - **Taille des vignettes** : demandées au rapport largeur / hauteur de la première rendue (16/9
   supposé avant), image entière centrée dans la case.
 - **Modes** : RAP retient aussi les points de reprise H.264 et les images I MPEG-2 (GOP ouvert
@@ -111,21 +115,29 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   maquette n'est pas pris (à décider : PTS du flux ou instant de l'index). Message de refus sous
   les modes (valeur non numérique, au-delà de la fin, pas encore indexée), l'image ne change pas.
   Ctrl+G et le bouton « Aller à l'image… » de la barre d'outils mettent le focus dans le champ.
-- **Barre de position** : la partie indexée porte les images publiées réparties régulièrement
-  (clic : image la plus proche ; curseur de l'image courante à la même échelle) ; les repères sont
-  placés à l'octet de leur message dans le fichier. Sur un multiplex à débit variable, le curseur
-  et les repères peuvent donc ne pas coïncider exactement. Les codes temporels aux deux bouts de la
+- **Barre de position** : la partie indexée porte les images publiées réparties régulièrement ;
+  un clic ailleurs que sur un repère mène à l'image la plus proche à cette échelle (voie clavier :
+  Ctrl+G, « Aller à »). Les repères sont placés à l'octet de leur message dans le fichier, et le
+  curseur à l'octet de l'image courante quand elle est dans la fenêtre des vignettes (même échelle
+  que les repères ; sinon à l'échelle des images). Sur un multiplex à débit variable, le point
+  cliqué et le curseur qui en résulte peuvent donc ne pas coïncider exactement. Les codes temporels aux deux bouts de la
   barre ne sont pas affichés (durée : panneau Données). La **zone corrompue** hachurée en rouge
   (Etats.dc.html) n'est pas posée : le contrat ne décrit pas de zone illisible (les messages 1.1 en
   donnent le début) ; à reprendre avec le rapport.
 - **Repères** : un repère par 1/2000 de la barre (les messages tombés au même endroit sont
-  regroupés, infobulle « (+n au même endroit) ») ; erreur l'emporte sur avertissement. Messages lus
-  par pages de 500, 40 pages au plus (20 000 erreurs et avertissements) : au-delà, ni repère ni F8
-  (cas d'un fichier saturé comme `tr_flood`).
+  regroupés, infobulle « (+n au même endroit) ») ; erreur l'emporte sur avertissement. Sur
+  `tr_cc`, les 6 erreurs 1.4 et les 8 avertissements sont tous marqués (les 1.4 en 4 repères
+  rouges). Un seul arrêt de tabulation parmi les repères (le plus proche du curseur) ; F8 / Maj+F8
+  est la voie clavier vers les autres. Messages lus par pages de 500, la lecture reprenant après le
+  dernier lu quand les compteurs du rapport changent ; 20 000 erreurs et avertissements au plus :
+  au-delà (fichier saturé comme `tr_flood`), ni repère ni F8, et l'infobulle de la barre le dit
+  (« Repères des 20 000 premiers messages seulement ») ; F8 au bout de la liste lue dit « Rien
+  d'autre parmi les 20 000 premiers messages lus », jamais « aucune erreur ».
 - **F8 / Maj+F8** : image suivante (précédente) en ordre de présentation qui porte une erreur ou un
   avertissement de la piste montrée, atteinte par `report_target` ; message « Aucune erreur ni
   avertissement après cette image » au bout. Boutons « Erreur préc. / suiv. » de la barre d'outils
   actifs.
 - **Raccourcis** : ← / → (précédente / suivante du mode), Ctrl+← / Ctrl+→ (I), Début / Fin, Ctrl+G,
-  F8 / Maj+F8, inactifs dans un champ de saisie ; les flèches restent au curseur de transparence
+  F8 / Maj+F8, inactifs dans un champ de saisie et tant qu'un dialogue modal est ouvert (pour tous
+  les raccourcis de l'application) ; les flèches restent au curseur de transparence
   de la vue et au groupe des modes quand ils ont le focus.

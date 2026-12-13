@@ -35,7 +35,7 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { PositionBar } from "../PositionBar/PositionBar";
 import { markerBuckets } from "../PositionBar/position";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { issuesByFrame, nextIssue, useIssues } from "./issues";
+import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
 import { imageHeight, paramTags, thumbnailCount, thumbnailOut, windowStart } from "./thumbnails";
 import "./ThumbnailBar.css";
 
@@ -174,10 +174,13 @@ function useWindowStart(
 /** Image d'une vignette : canevas 2D recopié du rendu partagé. */
 function ThumbImage({
   result,
+  failed,
   draw,
   restorations,
 }: {
   result: ThumbResult | undefined;
+  /** Vignette impossible (demande refusée, rendu indisponible) : jamais « en cours ». */
+  failed: boolean;
   draw: (canvas: HTMLCanvasElement, r: Extract<FrameResult, { type: "ready" }>) => boolean;
   restorations: number;
 }): JSX.Element {
@@ -185,12 +188,14 @@ function ThumbImage({
   const [drawn, setDrawn] = useState<ThumbResult | null>(null);
   useLayoutEffect(() => {
     const canvas = ref.current;
-    if (canvas === null || result?.type !== "ready") return;
+    if (canvas === null || failed || result?.type !== "ready") return;
     const ok = draw(canvas, result);
     // Contexte perdu : rien de dessiné, à refaire à sa restauration.
     queueMicrotask(() => setDrawn(ok ? result : null));
-  }, [result, draw, restorations]);
-  const state = result === undefined ? "loading" : result.type !== "ready" ? "failed" : drawn === result ? "ready" : "loading";
+  }, [result, failed, draw, restorations]);
+  const state = failed
+    ? "failed"
+    : result === undefined ? "loading" : result.type !== "ready" ? "failed" : drawn === result ? "ready" : "loading";
   return (
     <canvas
       ref={ref}
@@ -281,6 +286,7 @@ export function ThumbnailBar({
       ? null
       : JSON.stringify({ session, video, wanted, out });
   const [tickets, setTickets] = useState<{ key: string; byPres: Map<number, number> } | null>(null);
+  const [thumbsFailed, setThumbsFailed] = useState<{ key: string; error: EngineFailure | TransportFailure } | null>(null);
   useEffect(() => {
     if (thumbsKey === null || session === null || video === null) return;
     let live = true;
@@ -297,8 +303,12 @@ export function ThumbnailBar({
           });
           setTickets({ key: thumbsKey, byPres });
         },
-        () => {
-          // Vignettes refusées : les cartes restent sans image (index et type toujours affichés).
+        (e: unknown) => {
+          // Vignettes refusées : chaque carte voulue dit la raison (index et type restent affichés).
+          if (!live) return;
+          const error =
+            e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
+          setThumbsFailed({ key: thumbsKey, error });
         },
       );
     return () => {
@@ -401,7 +411,8 @@ export function ThumbnailBar({
   const stepIssue = (dir: 1 | -1): void => {
     if (video === null || presIdx === null) return;
     const row = nextIssue(issues.rows, video, presIdx, dir);
-    if (row === null) setNotice(t(dir === 1 ? "nav-no-next-issue" : "nav-no-prev-issue"));
+    if (row === null && issues.truncated) setNotice(t("nav-issues-truncated", { n: n(MAX_ISSUES) }));
+    else if (row === null) setNotice(t(dir === 1 ? "nav-no-next-issue" : "nav-no-prev-issue"));
     else goToMessage(row.seq);
   };
   const focusGoto = (): void => {
@@ -475,16 +486,22 @@ export function ThumbnailBar({
     return tip;
   };
 
+  // Un seul arrêt de tabulation dans la liste : la vignette courante (sinon la première).
+  const tabStop = items.some((i) => i.pres_idx === presIdx) ? presIdx : (items[0]?.pres_idx ?? null);
   const card = (i: FrameItem): JSX.Element => {
     const isCur = i.pres_idx === presIdx;
     const ticket = currentTickets?.get(i.pres_idx);
     const result = ticket === undefined || session === null ? undefined : results.get(`${session}:${ticket}`);
-    const imageError =
-      result?.type === "failed"
-        ? failureText(new EngineFailure(result.error)).message
-        : result?.type === "transport"
-          ? failureText(result.failure).message
-          : null;
+    const refused = thumbsFailed !== null && thumbsFailed.key === thumbsKey ? thumbsFailed.error : null;
+    const imageError = rendererFailed
+      ? t("thumb-render-unavailable")
+      : refused !== null && ticket === undefined
+        ? failureText(refused).message
+        : result?.type === "failed"
+          ? failureText(new EngineFailure(result.error)).message
+          : result?.type === "transport"
+            ? failureText(result.failure).message
+            : null;
     const issue = onFrame.get(i.pres_idx);
     const typeText = i.rap.type === "idr" ? "IDR" : i.picture;
     return (
@@ -493,6 +510,7 @@ export function ThumbnailBar({
           type="button"
           role="option"
           aria-selected={isCur}
+          tabIndex={i.pres_idx === tabStop ? 0 : -1}
           aria-label={t("thumb-label", { pres: n(i.pres_idx), type: typeText })}
           className={isCur ? "thumb current" : "thumb"}
           data-testid="thumb"
@@ -506,7 +524,7 @@ export function ThumbnailBar({
         >
           <span className="thumb-image" style={{ height: imgH }}>
             {i.decodable ? (
-              <ThumbImage result={result} draw={draw} restorations={restorations} />
+              <ThumbImage result={result} failed={imageError !== null} draw={draw} restorations={restorations} />
             ) : (
               <span className="thumb-bad" data-testid="thumb-undecodable">
                 {t("thumb-undecodable")}
@@ -541,6 +559,15 @@ export function ThumbnailBar({
     );
   };
 
+  // Focus dans la liste : il suit la vignette courante (flèches, Début, Fin).
+  const listRef = useRef<HTMLDivElement>(null);
+  const shownKey = items.map((i) => i.pres_idx).join(",");
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null || presIdx === null || !list.contains(document.activeElement)) return;
+    list.querySelector<HTMLElement>(`[data-pres="${presIdx}"]`)?.focus();
+  }, [presIdx, shownKey]);
+
   const onModeKey = (e: KeyboardEvent<HTMLDivElement>): void => {
     const dir = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
     if (dir === 0) return;
@@ -560,6 +587,15 @@ export function ThumbnailBar({
     const text = row === undefined ? "" : msg(row.description);
     return count > 1 ? t("bar-marker-more", { message: text, more: count - 1 }) : text;
   };
+  const markersNote =
+    issues.error !== null
+      ? t("bar-markers-failed", { reason: failureText(issues.error).message })
+      : issues.truncated
+        ? t("bar-markers-truncated", { n: n(MAX_ISSUES) })
+        : null;
+  // Curseur à l'octet de l'image courante quand elle est dans la fenêtre (échelle des repères).
+  const curItem = items.find((i) => i.pres_idx === presIdx);
+  const cursorFraction = curItem !== undefined && size > 0 ? Math.min(1, curItem.offset / size) : null;
   const winError = win.status === "error" ? failureText(win.error).message : null;
 
   return (
@@ -570,7 +606,7 @@ export function ThumbnailBar({
           {navButton("prev_intra")}
           {navButton("prev")}
         </div>
-        <div role="listbox" aria-label={t("thumbs-label")} className="thumbs" data-testid="thumbs">
+        <div role="listbox" aria-label={t("thumbs-label")} className="thumbs" data-testid="thumbs" ref={listRef}>
           {items.map(card)}
           {winError !== null && items.length === 0 && (
             <div className="thumbs-error" role="alert">
@@ -626,7 +662,8 @@ export function ThumbnailBar({
         presIdx={presIdx}
         markers={markers}
         markerTip={markerTip}
-        markersError={issues.error === null ? null : failureText(issues.error).message}
+        markersNote={markersNote}
+        cursorFraction={cursorFraction}
         onFrame={(p) => go(p)}
         onMarker={goToMessage}
       />

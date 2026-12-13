@@ -2,12 +2,12 @@
 // et la navigation d'erreur en erreur (F8 / Maj+F8, NAV.ERR.01). Lus par pages (`report_page`,
 // filtre de gravité) et relus quand les compteurs du rapport changent (`report_counts`).
 import { MAX_PAGE, type ReportCounts, type ReportPage, type ReportRow, type SessionId } from "@contract";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { EngineFailure, TransportFailure, isAbort } from "../../api/errors";
 import { useClient } from "../../store/context";
 
-/** Pages lues au plus (repères et F8 au-delà : non vus ; noté dans docs/12). */
-const MAX_PAGES = 40;
+/** Messages lus au plus (au-delà : ni repère ni F8, et la barre le dit ; noté dans docs/12). */
+export const MAX_ISSUES = 20_000;
 
 /**
  * Message à atteindre depuis l'image `presIdx` de la piste `video` : celui de l'image suivante
@@ -43,41 +43,66 @@ export function issuesByFrame(rows: readonly ReportRow[], video: number): Map<nu
   return out;
 }
 
-/** Clé des compteurs : les messages se relisent quand elle change. */
-function countsKey(c: ReportCounts | null): string {
-  return c === null ? "none" : `${c.errors}:${c.warnings}:${c.runs.join(",")}`;
-}
-
-/** Messages lus, et l'échec de la dernière lecture (les derniers messages lus restent). */
+/** Messages lus, l'échec de la dernière lecture (les derniers messages lus restent) et la coupe. */
 export interface Issues {
   rows: ReportRow[];
   error: EngineFailure | TransportFailure | null;
+  /** Plus de messages que `MAX_ISSUES` : ceux d'au-delà ne sont pas lus (ni repère, ni F8). */
+  truncated: boolean;
 }
 
-/** Erreurs et avertissements de la session (aucun sans session, ou tant que rien n'est lu). */
+/** Messages lus d'une session, pour les analyses `runs`. */
+interface Loaded {
+  session: SessionId;
+  runs: string;
+  rows: ReportRow[];
+  truncated: boolean;
+}
+
+/**
+ * Erreurs et avertissements de la session (aucun sans session, ou tant que rien n'est lu). Quand
+ * les compteurs du rapport changent, la lecture reprend après le dernier message lu (les messages
+ * arrivent par `seq` croissant) ; elle repart du début si les analyses comptées changent.
+ */
 export function useIssues(session: SessionId | null, counts: ReportCounts | null): Issues {
   const client = useClient();
-  const [loaded, setLoaded] = useState<{ session: SessionId; rows: ReportRow[] } | null>(null);
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState<{ session: SessionId; key: string; error: EngineFailure | TransportFailure } | null>(
     null,
   );
-  const key = countsKey(counts);
+  // Dernière lecture complète, relue par l'effet suivant (reprise après son dernier message).
+  const acc = useRef<Loaded | null>(null);
+  const runs = counts === null ? "none" : counts.runs.join(",");
+  const key = counts === null ? "none" : `${counts.errors}:${counts.warnings}:${runs}`;
   useEffect(() => {
     if (session === null) return;
     const ctrl = new AbortController();
     const filter = { severities: ["error" as const, "warning" as const] };
+    const prev = acc.current;
+    const base = prev !== null && prev.session === session && prev.runs === runs ? prev : null;
+    if (base?.truncated === true) return;
     void (async () => {
-      const rows: ReportRow[] = [];
-      let from: { type: "start" } | { type: "after"; seq: number } = { type: "start" };
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const p: ReportPage = await client.query("report_page", { session, filter, from, limit: MAX_PAGE }, { signal: ctrl.signal });
+      const rows: ReportRow[] = [...(base?.rows ?? [])];
+      const lastSeq = rows.at(-1)?.seq;
+      let from: { type: "start" } | { type: "after"; seq: number } =
+        lastSeq === undefined ? { type: "start" } : { type: "after", seq: lastSeq };
+      let truncated = false;
+      for (;;) {
+        const limit = Math.min(MAX_PAGE, MAX_ISSUES - rows.length);
+        const p: ReportPage = await client.query("report_page", { session, filter, from, limit }, { signal: ctrl.signal });
         rows.push(...p.rows);
         const last = p.rows.at(-1);
-        if (last === undefined || p.rows.length < MAX_PAGE) break;
+        if (last === undefined || p.rows.length < limit) break;
+        if (rows.length >= MAX_ISSUES) {
+          truncated = p.total > rows.length;
+          break;
+        }
         from = { type: "after", seq: last.seq };
       }
       if (ctrl.signal.aborted) return;
-      setLoaded({ session, rows });
+      const next: Loaded = { session, runs, rows, truncated };
+      acc.current = next;
+      setLoaded(next);
       setFailed(null);
     })().catch((e: unknown) => {
       // Lecture abandonnée (nouveaux compteurs) : rien à dire ; impossible : signalée par la barre.
@@ -87,9 +112,11 @@ export function useIssues(session: SessionId | null, counts: ReportCounts | null
       setFailed({ session, key, error });
     });
     return () => ctrl.abort();
-  }, [client, session, key]);
+  }, [client, session, key, runs]);
+  const mine = loaded !== null && loaded.session === session ? loaded : null;
   return {
-    rows: loaded !== null && loaded.session === session ? loaded.rows : [],
+    rows: mine?.rows ?? [],
     error: failed !== null && failed.session === session && failed.key === key ? failed.error : null,
+    truncated: mine?.truncated ?? false,
   };
 }

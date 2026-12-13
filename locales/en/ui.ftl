@@ -283,4 +283,7 @@ bar-label = Position bar
 bar-tip = Position in file: click to jump. Markers: errors (red), warnings (orange)
 bar-not-indexed = Hatched part: file not indexed yet
 bar-markers-failed = Markers incomplete: { $reason }
+thumb-render-unavailable = Thumbnail not drawn: WebGL2 unavailable in this browser
+nav-issues-truncated = Nothing else among the first { $n } messages read; later ones are not searched.
+bar-markers-truncated = Markers of the first { $n } messages only
 bar-marker-more = { $message } (+{ $more } at the same place)
