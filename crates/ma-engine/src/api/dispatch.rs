@@ -35,6 +35,24 @@ pub enum DispatchError {
     Api(ApiError),
 }
 
+impl std::fmt::Display for DispatchError {
+    /// Phrase courte, en français, reprise telle quelle dans les erreurs du pont.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownMethod(m) => write!(f, "méthode inconnue : « {m} »"),
+            Self::BytesMethod(m) => {
+                write!(f, "« {m} » rend des octets : elle ne s'appelle pas en JSON")
+            }
+            Self::BadRequest { method, detail } => {
+                write!(f, "requête de « {method} » mal formée : {detail}")
+            }
+            Self::Api(e) => write!(f, "erreur du moteur : {e:?}"),
+        }
+    }
+}
+
+impl std::error::Error for DispatchError {}
+
 /// Corps d'une méthode d'octets, sans copie.
 #[derive(Debug, Clone)]
 pub enum ByteBody {
@@ -181,17 +199,4 @@ pub fn call_bytes(
 #[must_use]
 pub fn event_json(event: &Event) -> Value {
     to_json(event)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BYTE_NAMES, JSON_NAMES};
-
-    #[test]
-    fn byte_names_cover_the_byte_paths() {
-        // `call_bytes` aiguille chaque méthode de la liste unique : une méthode d'octets ajoutée
-        // à la liste sans branche dans `call_bytes` fait échouer ce test.
-        assert_eq!(BYTE_NAMES, ["frame_pixels", "syntax_bytes"]);
-        assert!(BYTE_NAMES.iter().all(|b| !JSON_NAMES.contains(b)));
-    }
 }

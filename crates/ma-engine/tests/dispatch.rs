@@ -134,6 +134,51 @@ fn byte_methods_are_refused_on_the_json_path() {
 }
 
 #[test]
+fn every_byte_method_has_a_byte_path() {
+    // Une méthode d'octets ajoutée à la liste unique sans branche dans `call_bytes` rendrait
+    // `UnknownMethod` : chaque nom doit atteindre la relecture de sa requête.
+    let e = engine_with_ffmpeg();
+    for m in byte_methods() {
+        assert!(
+            matches!(
+                call_bytes(&e, m, json!({})),
+                Err(DispatchError::BadRequest { method, .. }) if method == m
+            ),
+            "{m}"
+        );
+        assert!(json_methods().all(|j| j != m), "{m} sur les deux voies");
+    }
+}
+
+#[test]
+fn dispatch_errors_read_as_sentences() {
+    let e = engine_with_ffmpeg();
+    let bad = call_json(
+        &e,
+        "report_page",
+        json!({ "session": 1, "from": { "type": "start" }, "limit": "x" }),
+    )
+    .unwrap_err();
+    let text = bad.to_string();
+    assert!(
+        text.starts_with("requête de « report_page » mal formée : limit"),
+        "{text}"
+    );
+    assert_eq!(
+        DispatchError::UnknownMethod("nope".into()).to_string(),
+        "méthode inconnue : « nope »"
+    );
+    assert_eq!(
+        DispatchError::BytesMethod("frame_pixels").to_string(),
+        "« frame_pixels » rend des octets : elle ne s'appelle pas en JSON"
+    );
+    let api = call_json(&e, "structure", json!({ "session": 7 })).unwrap_err();
+    assert!(matches!(api, DispatchError::Api(_)));
+    assert!(api.to_string().starts_with("erreur du moteur : "), "{api}");
+    let _: &dyn std::error::Error = &api;
+}
+
+#[test]
 fn open_session_and_frame_bytes_round_trip() {
     let src = FakeSource::closed_gops(2, 10, 2);
     let t = engine_with_fake(&src, false);
