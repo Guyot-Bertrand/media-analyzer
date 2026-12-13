@@ -709,6 +709,24 @@ mod tests {
             self.state.lock().unwrap().get_mut(&at).unwrap().1 = true;
             self.changed.notify_all();
         }
+
+        /// Garde qui ouvre toutes les barrières à sa destruction : à déclarer après le service,
+        /// pour qu'une assertion en échec ouvre les barrières avant que `Drop for FrameService`
+        /// joigne le fil arrêté à l'une d'elles (sans elle, le test se bloque au lieu d'échouer).
+        fn release_on_drop(self: &Arc<Self>) -> OpenAllOnDrop {
+            OpenAllOnDrop(Arc::clone(self))
+        }
+    }
+
+    struct OpenAllOnDrop(Arc<GatedSource>);
+
+    impl Drop for OpenAllOnDrop {
+        fn drop(&mut self) {
+            // `into_inner` : un verrou empoisonné (panique d'un fil de lecture) ouvre aussi.
+            let mut g = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            g.values_mut().for_each(|gate| gate.1 = true);
+            self.0.changed.notify_all();
+        }
     }
 
     impl AuSource for GatedSource {
@@ -1093,6 +1111,8 @@ mod tests {
         // toutes les proches finies).
         let gated = Arc::new(GatedSource::new(src.clone(), &[25, 49]));
         let svc = service_on(Arc::clone(&gated) as Arc<dyn AuSource>, delayed(&src, 5));
+        // Détruite avant `svc` : ouvre les barrières si une assertion échoue.
+        let _open_all = gated.release_on_drop();
         assert!(!svc.busy());
         let near: Vec<_> = (0..20)
             .map(|i| svc.request_near(i * 24 + 12, small(), None))
