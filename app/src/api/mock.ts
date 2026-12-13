@@ -142,8 +142,8 @@ export class MockTransport implements Transport {
   }
 
   /** Toujours connecté : rien à retenter. */
-  reconnect(): void {
-    // Rien à faire.
+  reconnect(): Promise<boolean> {
+    return Promise.resolve(true);
   }
 
   dispose(): void {

@@ -120,7 +120,8 @@ function bytesPath<B extends ByteMethod>(method: B, request: ByteReq<B>): string
 export class BridgeTransport implements Transport {
   private socket: WebSocket | null = null;
   private up = false;
-  private connecting = false;
+  /** Ouverture en cours (connexion ou reconnexion), partagée par les appels de `reconnect`. */
+  private opening: Promise<boolean> | null = null;
   private disposed = false;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
@@ -161,18 +162,23 @@ export class BridgeTransport implements Transport {
   }
 
   /**
-   * Retente la connexion si elle est perdue (sans effet si elle est ouverte ou en cours) ; à
-   * appeler par l'interface (bouton) ou sur `online` et `visibilitychange`.
+   * Retente la connexion si elle est perdue (une tentative en cours est partagée) ; à appeler par
+   * l'interface (bouton) ou sur `online` et `visibilitychange`. Rend vrai si la connexion est
+   * ouverte au bout des tentatives.
    */
-  reconnect(): void {
-    if (this.disposed || this.up || this.connecting) return;
-    void this.open();
+  reconnect(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    if (this.up) return Promise.resolve(true);
+    this.opening ??= this.open().finally(() => {
+      this.opening = null;
+    });
+    return this.opening;
   }
 
   /** Retente la connexion sur `online` et quand la page redevient visible. */
   watchWake(win: Window, doc: Document): void {
     const wake = (): void => {
-      if (doc.visibilityState === "visible") this.reconnect();
+      if (doc.visibilityState === "visible") void this.reconnect();
     };
     win.addEventListener("online", wake);
     doc.addEventListener("visibilitychange", wake);
@@ -227,19 +233,14 @@ export class BridgeTransport implements Transport {
 
   /** Tentatives d'ouverture, chacune après la fermeture de la précédente ; vrai si ouvert. */
   private async open(): Promise<boolean> {
-    this.connecting = true;
-    try {
-      let wait = FIRST_RETRY_MS;
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS && !this.disposed; attempt++) {
-        if (await this.attempt()) return true;
-        if (attempt === MAX_ATTEMPTS || this.disposed) break;
-        await new Promise((r) => setTimeout(r, wait));
-        wait = Math.min(wait * 2, MAX_RETRY_MS);
-      }
-      return false;
-    } finally {
-      this.connecting = false;
+    let wait = FIRST_RETRY_MS;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS && !this.disposed; attempt++) {
+      if (await this.attempt()) return true;
+      if (attempt === MAX_ATTEMPTS || this.disposed) break;
+      await new Promise((r) => setTimeout(r, wait));
+      wait = Math.min(wait * 2, MAX_RETRY_MS);
     }
+    return false;
   }
 
   /** Une tentative : vrai à l'ouverture, faux à la fermeture (refus, 409, pont absent). */

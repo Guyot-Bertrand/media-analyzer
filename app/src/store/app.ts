@@ -20,7 +20,7 @@ import type {
 } from "@contract";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { EngineClient, Snapshot } from "../api/client";
-import { MAX_RECENT, type PrefsStorage, type UiPrefs } from "./prefs";
+import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
 export interface Current {
@@ -58,27 +58,44 @@ export interface AppState {
   saveSettings(s: Settings): Promise<void>;
   updatePrefs(p: Partial<UiPrefs>): void;
   /**
-   * Retente la connexion (bouton de la barre d'état) : y compris le choix du transport s'il a
-   * échoué au démarrage. L'issue se lit dans `connection`.
+   * Retente la connexion (bouton de la barre d'état), y compris le choix du transport s'il a
+   * échoué au démarrage : `connection` passe à `connecting` pendant la tentative, puis `up` ou
+   * `down`. Rend vrai si la connexion est ouverte.
    */
-  reconnect(): void;
+  reconnect(): Promise<boolean>;
 }
 
 /** Nombre de messages du journal gardés (`LIFECYCLE_CAP` du moteur). */
 const LIFECYCLE_CAP = 256;
 
-/** État propre à une session, remis à zéro par une nouvelle session. */
-const SESSION_RESET = {
-  index: null,
-  published: [],
-  generation: null,
-  selection: { video: null, pid: null },
-  current: null,
-  jobs: {},
-  decodeMode: {},
-  reportCounts: null,
-  analysisAvailable: null,
-} as const satisfies Partial<AppState>;
+/** État propre à une session, remis à zéro par une nouvelle session (objets neufs à chaque fois). */
+function sessionReset(): Pick<
+  AppState,
+  | "index"
+  | "published"
+  | "generation"
+  | "selection"
+  | "current"
+  | "jobs"
+  | "decodeMode"
+  | "reportCounts"
+  | "analysisAvailable"
+> {
+  return {
+    index: null,
+    published: [],
+    generation: null,
+    selection: { video: null, pid: null },
+    current: null,
+    jobs: {},
+    decodeMode: {},
+    reportCounts: null,
+    analysisAvailable: null,
+  };
+}
+
+/** Store de l'application ; `dispose` retire ses abonnements au client. */
+export type AppStore = StoreApi<AppState> & { dispose(): void };
 
 /** Première piste vidéo analysable de l'arbre (parcours en profondeur, ordre de l'arbre). */
 export function firstVideo(node: StructureNode): { pid: number | null; video: number } | null {
@@ -108,7 +125,7 @@ function logFailure(what: string): (e: unknown) => void {
   return (e) => console.error(what, e);
 }
 
-export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage): StoreApi<AppState> {
+export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage): AppStore {
   /** Session dont la première vidéo a été demandée (une fois par session). */
   let firstVideoAsked: SessionId | null = null;
 
@@ -116,7 +133,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     connection: "connecting",
     session: null,
     sessionId: null,
-    ...SESSION_RESET,
+    ...sessionReset(),
     lifecycle: [],
     settings: null,
     prefs: prefsStorage.load(),
@@ -151,7 +168,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           const fresh = e.session !== s.sessionId;
           const prev = fresh ? null : s.session;
           set({
-            ...(fresh ? SESSION_RESET : {}),
+            ...(fresh ? sessionReset() : {}),
             sessionId: e.session,
             session: {
               session: e.session,
@@ -215,7 +232,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         if (j.session === id) jobs[j.job] = j;
       }
       set({
-        ...(fresh ? SESSION_RESET : {}),
+        ...(fresh ? sessionReset() : {}),
         sessionId: id,
         session: snap.session,
         jobs,
@@ -232,13 +249,16 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
     updatePrefs(p) {
       const merged = { ...get().prefs, ...p };
-      const prefs = { ...merged, recent: merged.recent.slice(0, MAX_RECENT) };
+      const prefs = { ...merged, recent: capRecent(merged.recent) };
       prefsStorage.save(prefs);
       set({ prefs });
     },
 
-    reconnect() {
-      client.reconnect();
+    async reconnect() {
+      if (get().connection !== "up") set({ connection: "connecting" });
+      const ok = await client.reconnect();
+      if (get().connection === "connecting") set({ connection: ok ? "up" : "down" });
+      return ok;
     },
   }));
 
@@ -274,7 +294,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           : null;
         if (first !== null) {
           patch.selection = first;
-          patch.current = s.current ?? { video: first.video, presIdx: 0 };
+          // L'image courante suit la piste choisie (gardée si elle y est déjà).
+          if (s.current?.video !== first.video) patch.current = { video: first.video, presIdx: 0 };
           if (first.video !== s.session?.file?.video) {
             client
               .answer("select_video", { session: id, video: first.video })
@@ -292,7 +313,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
   /** Dernière connexion vue montée : la première relit l'état ; le client relit aux suivantes. */
   let everUp = false;
-  client.onConnection((up) => {
+  const offConnection = client.onConnection((up) => {
     store.setState({ connection: up ? "up" : "down" });
     if (!up) return;
     client.call("settings", {}).then(
@@ -307,7 +328,14 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       );
     }
   });
-  client.onEvent((e) => store.getState().applyEvent(e));
-  client.onSnapshot((snap) => store.getState().applySnapshot(snap));
-  return store;
+  const offEvent = client.onEvent((e) => store.getState().applyEvent(e));
+  const offSnapshot = client.onSnapshot((snap) => store.getState().applySnapshot(snap));
+  return {
+    ...store,
+    dispose() {
+      offConnection();
+      offEvent();
+      offSnapshot();
+    },
+  };
 }

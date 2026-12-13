@@ -193,8 +193,49 @@ describe("app store", () => {
 
     t.connect(false);
     expect(store.getState().connection).toBe("down");
-    store.getState().reconnect();
-    expect(t.reconnects).toBe(1);
+  });
+
+  test("reconnect shows connecting until the attempt ends", async () => {
+    const { t } = engine();
+    const store = makeStore(t);
+    t.connect(false);
+    t.reconnectResult = null;
+    const failed = store.getState().reconnect();
+    expect(store.getState().connection).toBe("connecting");
+    t.settleReconnect(false);
+    await expect(failed).resolves.toBe(false);
+    expect(store.getState().connection).toBe("down");
+
+    const succeeded = store.getState().reconnect();
+    expect(store.getState().connection).toBe("connecting");
+    t.connect(true);
+    expect(store.getState().connection).toBe("up");
+    t.settleReconnect(true);
+    await expect(succeeded).resolves.toBe(true);
+    expect(store.getState().connection).toBe("up");
+    expect(t.reconnects).toBe(2);
+    await settle();
+  });
+
+  test("automatic first video also moves the current frame to it", async () => {
+    const { t } = engine();
+    const store = makeStore(t);
+    store.setState({ current: { video: 0x0300, presIdx: 5 } });
+    t.emit({ type: "session", session: 1, state: "ready", error: null });
+    await settle();
+    expect(store.getState().selection.video).toBe(SYNTHETIC_VIDEO);
+    expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 0 });
+  });
+
+  test("a disposed store no longer follows the engine", () => {
+    const { t } = engine();
+    const store = makeStore(t);
+    store.setState({ sessionId: 1 });
+    store.dispose();
+    t.emit({ type: "structure_changed", session: 1, generation: 9 });
+    t.connect(true);
+    expect(store.getState().generation).toBeNull();
+    expect(store.getState().connection).toBe("connecting");
   });
 
   test("selecting another stream moves the current frame to its first image", async () => {
@@ -250,6 +291,22 @@ describe("app store", () => {
     const partial: UiPrefs = localPrefs(storage).load();
     expect(partial.density).toBe(DEFAULT_PREFS.density);
     expect(partial.layout).toEqual({ structure: 30, data: 20, report: 25 });
+    storage.setItem(
+      "ma.prefs.v1",
+      JSON.stringify({
+        layout: { structure: 40, data: 40, report: 30 },
+        recent: [
+          { path: "/a.ts", size: 1, openedAt: 3 },
+          { path: "/b.ts", size: 2, openedAt: 2 },
+          { path: "/a.ts", size: 1, openedAt: 1 },
+        ],
+      }),
+    );
+    const odd = localPrefs(storage).load();
+    expect(odd.layout).toEqual(DEFAULT_PREFS.layout);
+    expect(odd.recent.map((r) => r.openedAt)).toEqual([3, 2]);
+    expect(Object.isFrozen(DEFAULT_PREFS.layout)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_PREFS.recent)).toBe(true);
     const throwing = { ...memoryStorage(), getItem: () => { throw new Error("denied"); } } as Storage;
     expect(localPrefs(throwing).load()).toEqual(DEFAULT_PREFS);
   });

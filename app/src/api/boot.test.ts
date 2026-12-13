@@ -49,8 +49,7 @@ describe("bootBackend", () => {
     expect(boot.host.kind).toBe("bridge");
     await expect(boot.host.stat("/x")).rejects.toMatchObject({ kind: "disconnected" });
 
-    boot.transport.reconnect();
-    await settle();
+    await expect(boot.transport.reconnect()).resolves.toBe(true);
     expect(select).toHaveBeenCalledTimes(2);
     inner.connect(true);
     expect(states).toEqual([false, true]);
@@ -59,7 +58,8 @@ describe("bootBackend", () => {
     expect(boot.host.canDropFiles).toBe(true);
     await expect(boot.host.complete("/")).resolves.toEqual([{ name: "a.ts", isDir: false }]);
 
-    boot.transport.reconnect();
+    inner.reconnectResult = false;
+    await expect(boot.transport.reconnect()).resolves.toBe(false);
     expect(select).toHaveBeenCalledTimes(2);
     expect(inner.reconnects).toBe(1);
   });
@@ -73,9 +73,11 @@ describe("bootBackend", () => {
     const off = boot.transport.onEvent(() => events.push("removed"));
     off();
     const call = boot.transport.call("lifecycle", {});
-    boot.transport.reconnect();
+    // Choix en cours : partagé, pas relancé.
+    const retried = boot.transport.reconnect();
     pending.resolve({ transport: inner, host });
     await expect(call).resolves.toEqual({ messages: [] });
+    await expect(retried).resolves.toBe(true);
     inner.emit({ type: "resync" });
     expect(events).toEqual(["resync"]);
     expect(inner.reconnects).toBe(0);
@@ -95,5 +97,53 @@ describe("bootBackend", () => {
     await expect(
       boot.transport.bytes("syntax_bytes", { session: 1, video: 256, decode_idx: 0 }),
     ).rejects.toMatchObject({ kind: "disconnected" });
+  });
+
+  test("online or a visible page retries a failed selection until one succeeds", async () => {
+    const inner = new FakeTransport();
+    const select = vi
+      .fn<() => Promise<{ transport: FakeTransport; host: Host }>>()
+      .mockRejectedValueOnce(new TransportFailure("disconnected", "pont absent"))
+      .mockRejectedValueOnce(new TransportFailure("disconnected", "pont absent"))
+      .mockResolvedValueOnce({ transport: inner, host });
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const win = new EventTarget() as unknown as Window;
+    const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+    bootBackend(select, { win, doc: doc as unknown as Document });
+    await settle();
+    expect(select).toHaveBeenCalledTimes(1);
+    // Page cachée : pas de tentative.
+    doc.dispatchEvent(new Event("visibilitychange"));
+    expect(select).toHaveBeenCalledTimes(1);
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(select).toHaveBeenCalledTimes(2);
+    win.dispatchEvent(new Event("online"));
+    await settle();
+    expect(select).toHaveBeenCalledTimes(3);
+    // Choisi : les auditeurs de réveil sont retirés.
+    win.dispatchEvent(new Event("online"));
+    await settle();
+    expect(select).toHaveBeenCalledTimes(3);
+    expect(inner.reconnects).toBe(0);
+    error.mockRestore();
+  });
+
+  test("dispose removes the wake listeners", async () => {
+    const select = vi
+      .fn<() => Promise<{ transport: FakeTransport; host: Host }>>()
+      .mockRejectedValue(new TransportFailure("disconnected", "pont absent"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const win = new EventTarget() as unknown as Window;
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const boot = bootBackend(select, { win, doc: doc as unknown as Document });
+    await settle();
+    boot.transport.dispose();
+    win.dispatchEvent(new Event("online"));
+    await settle();
+    expect(select).toHaveBeenCalledTimes(1);
+    await expect(boot.transport.reconnect()).resolves.toBe(false);
+    error.mockRestore();
   });
 });
