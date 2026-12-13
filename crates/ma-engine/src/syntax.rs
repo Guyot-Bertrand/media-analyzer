@@ -43,6 +43,7 @@ use crate::api::{
     ParamValue, SeqStats, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView, UnsupportedReason,
 };
 use crate::convert;
+use crate::hooks::ParamSetsReadHook;
 use crate::sched::CancelToken;
 use crate::session::Session;
 
@@ -266,19 +267,21 @@ pub(crate) fn unit_tree(t: &UnitTree) -> UnitTreeView {
     }
 }
 
-/// Jeu en vigueur `a` ; `offsets` : 1er octet de chacune de ses unités dans l'AU qui le porte.
-fn active(a: &ActiveParam, offsets: &[Option<u32>]) -> ActiveParamView {
+/// Jeu en vigueur `a` ; `offsets` : 1er octet de chacune de ses unités dans l'AU qui le porte,
+/// `None` si sa place n'a pas pu être lue (offset inconnu : `offset_known` faux, `offset` 0).
+fn active(a: &ActiveParam, offsets: Option<&[Option<u32>]>) -> ActiveParamView {
     ActiveParamView {
         kind: convert::param_kind(a.kind),
         id: a.id,
         decode_idx: a.decode_idx,
-        offset: a.offset,
+        offset: if offsets.is_some() { a.offset } else { 0 },
+        offset_known: offsets.is_some(),
         trees: a
             .trees
             .iter()
             .enumerate()
             .map(|(k, t)| ParamUnitView {
-                offset: offsets.get(k).copied().flatten(),
+                offset: offsets.and_then(|o| o.get(k).copied().flatten()),
                 tree: unit_tree(t),
             })
             .collect(),
@@ -332,6 +335,8 @@ pub(crate) struct FrameJob {
     pub decode_idx: u32,
     /// Voie de la base des jeux de paramètres : `Query` pour l'écran, `Analysis` pour l'export.
     pub lane: ReadLane,
+    /// Crochet de test : lecture des jeux de la base en échec (`TestHooks::param_sets_read`).
+    pub param_sets_read: Option<ParamSetsReadHook>,
 }
 
 impl FrameJob {
@@ -352,15 +357,13 @@ impl FrameJob {
             if cancelled() {
                 return Err(ApiError::Cancelled);
             }
-            let carrier = if let Some((_, b)) = carriers.iter().find(|(d, _)| *d == a.decode_idx) {
-                Arc::clone(b)
-            } else {
-                let b = self.carrier(a.decode_idx)?;
-                carriers.push((a.decode_idx, Arc::clone(&b)));
-                b
-            };
-            let offsets = self.offsets(a, &carrier)?;
-            views.push(active(a, &offsets));
+            // Place du jeu illisible (AU qui le porte ou base des jeux) : offset inconnu, l'image
+            // est rendue quand même.
+            let offsets = self
+                .carrier_of(a.decode_idx, &mut carriers)
+                .ok()
+                .and_then(|carrier| self.offsets(a, &carrier).ok());
+            views.push(active(a, offsets.as_deref()));
         }
         // L'image en dernier : la plus récente du cache.
         if let Some(aus) = &self.aus {
@@ -379,6 +382,21 @@ impl FrameJob {
             omitted: f.syntax.omitted,
             size: u32::try_from(au.len()).unwrap_or(u32::MAX),
         })
+    }
+
+    /// Octets de l'AU `decode_idx` déjà lus par cette tâche (`carriers`), sinon par [`Self::carrier`]
+    /// et ajoutés à `carriers`.
+    fn carrier_of(
+        &self,
+        decode_idx: u32,
+        carriers: &mut Vec<(u32, Arc<[u8]>)>,
+    ) -> Result<Arc<[u8]>, ApiError> {
+        if let Some((_, b)) = carriers.iter().find(|(d, _)| *d == decode_idx) {
+            return Ok(Arc::clone(b));
+        }
+        let b = self.carrier(decode_idx)?;
+        carriers.push((decode_idx, Arc::clone(&b)));
+        Ok(b)
     }
 
     /// Octets de l'AU `decode_idx` : gardée, sinon lue par la source de la piste (écran) ; par
@@ -405,11 +423,17 @@ impl FrameJob {
     }
 
     /// Place des unités du jeu `a` dans l'AU `carrier` qui le porte, d'après sa ligne
-    /// `param_sets` ; `None` si la ligne n'est pas trouvée ou pas dans l'AU.
+    /// `param_sets` ; `None` si la ligne n'est pas trouvée ou pas dans l'AU ; erreur si la base
+    /// des jeux n'a pas pu être lue (ou crochet `param_sets_read`).
     fn offsets(&self, a: &ActiveParam, carrier: &[u8]) -> Result<Vec<Option<u32>>, ApiError> {
         let Ok(track) = u16::try_from(self.video) else {
             return Ok(vec![None; a.trees.len()]);
         };
+        if self.param_sets_read.as_ref().is_some_and(|fail| fail()) {
+            return Err(ApiError::Internal {
+                message: MsgRef::plain(crate::messages::API_INTERNAL),
+            });
+        }
         let sets = self
             .media
             .store()

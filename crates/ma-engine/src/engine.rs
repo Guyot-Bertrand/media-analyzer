@@ -73,8 +73,8 @@ use crate::fluent::Renderer;
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
 use crate::hooks::{
-    DecodeModeHook, ExportHook, RebuildHook, RegistryFactory, StoreOptionsHook, TestHooks,
-    TrackHook,
+    DecodeModeHook, ExportHook, ParamSetsReadHook, RebuildHook, RegistryFactory, StoreOptionsHook,
+    TestHooks, TrackHook,
 };
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
 use crate::lifecycle::{self, Journal};
@@ -250,7 +250,13 @@ pub(crate) struct Core {
     journal: Arc<Journal>,
     pub(crate) settings: SettingsStore,
     gate: Arc<NavGate>,
+    /// Espace de travail du démarrage (dossier par défaut), gardé toute la vie du moteur.
     workspace: Arc<Workspace>,
+    /// Espace ouvert pour `logs.work_dir` (dossier demandé, espace) quand il diffère du dossier
+    /// par défaut : ouvert à la première ouverture de fichier qui le demande, réutilisé tant que
+    /// le réglage ne change pas, lâché (verrou d'instance rendu quand ses bases sont fermées)
+    /// quand il change. Tenu seulement par les fils `ma-session`.
+    custom_workspace: Mutex<Option<(PathBuf, Arc<Workspace>)>>,
     resolver: Arc<dyn Resolver>,
     decoders: Arc<dyn DecoderFactory>,
     /// Compteur des tickets d'image, jamais réutilisés.
@@ -265,6 +271,8 @@ pub(crate) struct Core {
     pub(crate) search_rebuild: Option<RebuildHook>,
     /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
     pub(crate) export_point: Option<ExportHook>,
+    /// Crochet de test : lecture des jeux de `syntax_frame` (`TestHooks::param_sets_read`).
+    param_sets_read: Option<ParamSetsReadHook>,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
@@ -342,6 +350,54 @@ impl Core {
         o
     }
 
+    /// Espace de travail d'une ouverture (SET.LOG.01), lu sur le fil `ma-session`, jamais par
+    /// `set_settings` : `logs.work_dir` absent, vide ou égal au dossier de l'espace du démarrage
+    /// ⇒ celui-ci (jamais un second verrou d'instance sur le même dossier) ; sinon l'espace de ce
+    /// dossier, ouvert à la première demande (nettoyage des instances mortes, messages au
+    /// journal du cycle de vie) puis réutilisé. Un nouveau dossier remplace le précédent : celui-ci
+    /// ne reçoit plus aucune base, celles déjà ouvertes y restent jusqu'à leur fermeture.
+    ///
+    /// # Errors
+    /// `ApiError::Workspace` : dossier relatif ou inutilisable (voir `Workspace::open`).
+    fn session_workspace(&self) -> Result<Arc<Workspace>, ApiError> {
+        let wanted = self
+            .settings
+            .get()
+            .logs
+            .and_then(|l| l.work_dir)
+            .filter(|d| !d.is_empty());
+        let Some(dir) = wanted.map(PathBuf::from) else {
+            return Ok(Arc::clone(&self.workspace));
+        };
+        // `Path` compare par composants : `/a/b/` vaut `/a/b`.
+        if dir == self.workspace.dir() {
+            return Ok(Arc::clone(&self.workspace));
+        }
+        let mut custom = self
+            .custom_workspace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((d, ws)) = &*custom
+            && *d == dir
+        {
+            return Ok(Arc::clone(ws));
+        }
+        if !dir.is_absolute() {
+            let e = std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "dossier de travail relatif",
+            );
+            return Err(convert::workspace_error(&ma_store::StoreError::Io(e)));
+        }
+        let (ws, report) = Workspace::open(&dir).map_err(|e| convert::workspace_error(&e))?;
+        let ws = Arc::new(ws);
+        *custom = Some((dir, Arc::clone(&ws)));
+        drop(custom);
+        self.journal
+            .push_all(lifecycle::startup(&ws, Some(&report)));
+        Ok(ws)
+    }
+
     /// Fil `ma-session` : suit l'ouverture de `session` jusqu'à `NeedsFormat`, `Ready` ou
     /// `Failed`, ou jusqu'à sa fermeture.
     fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
@@ -351,11 +407,15 @@ impl Core {
             Plan::Open { forced, remember } => {
                 // Langue notée avant la création de la base : un changement de langue pendant
                 // l'ouverture est rattrapé une fois le fichier ouvert (`sync_search`).
+                let workspace = match self.session_workspace() {
+                    Ok(ws) => ws,
+                    Err(e) => return self.fail(session, e),
+                };
                 let locale = self.settings.get().ui.language.locale();
                 session.lock().search.created(locale);
                 let opener = Opener::new(
                     registry,
-                    Arc::clone(&self.workspace),
+                    workspace,
                     Arc::clone(&self.resolver),
                     self.store_options(locale),
                 );
@@ -859,6 +919,7 @@ impl Engine {
             settings,
             gate,
             workspace,
+            custom_workspace: Mutex::new(None),
             resolver,
             decoders,
             frame_tickets: Arc::new(AtomicU64::new(0)),
@@ -868,6 +929,7 @@ impl Engine {
             tracking_stopped: test.tracking_stopped,
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
+            param_sets_read: test.param_sets_read,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
             reaper,
@@ -1436,6 +1498,7 @@ impl Engine {
                     video,
                     decode_idx,
                     lane: ReadLane::Query,
+                    param_sets_read: self.core.param_sets_read.clone(),
                 };
                 drop(s);
                 self.core.sched.query_api(
@@ -1828,6 +1891,7 @@ impl Engine {
                     video,
                     decode_idx,
                     lane: ReadLane::Analysis,
+                    param_sets_read: self.core.param_sets_read.clone(),
                 })
             }
             ExportedView::FrameData { video, decode_idx } => {

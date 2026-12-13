@@ -427,9 +427,30 @@ export type FormatSettings = {
 extensions: { [key in string]: FormatChoice }, };
 
 /**
+ * Réglages des journaux (SET.LOG.01).
+ */
+export type LogSettings = {
+/**
+ * Dossier de travail (bases des fichiers ouverts) ; `None` (ou vide) : dossier par défaut
+ * (`MA_WORK_DIR`, sinon `$XDG_CACHE_HOME/media-analyzer/work`…). Pris en compte à la
+ * **prochaine** ouverture : la base du fichier ouvert reste où elle est ; l'ancien dossier
+ * ne reçoit plus rien. Dossier inutilisable : cette ouverture échoue
+ * (`ApiError::Workspace`).
+ */
+work_dir: string | null,
+/**
+ * Format proposé par défaut à l'export du rapport.
+ */
+export_format: ExportFormat, };
+
+/**
  * Tous les réglages.
  */
-export type Settings = { version: number, ui: UiSettings, video: VideoSettings, analysis: AnalysisSettings, report: ReportSettings, tr101290: TrSettings, formats: FormatSettings, };
+export type Settings = { version: number, ui: UiSettings, video: VideoSettings, analysis: AnalysisSettings, report: ReportSettings, tr101290: TrSettings, formats: FormatSettings,
+/**
+ * Réglages des journaux ; `None` : valeurs par défaut (section `[logs]` absente du fichier).
+ */
+logs?: LogSettings | null, };
 
 /**
  * Codec d'une piste vidéo.
@@ -770,9 +791,15 @@ kind: ParamSetName, id: number,
  */
 decode_idx: number,
 /**
- * Octet du fichier (TS : octet 0x47 du paquet).
+ * Octet du fichier (TS : octet 0x47 du paquet) ; 0 si `offset_known` est faux.
  */
 offset: number,
+/**
+ * Faux : la place du jeu n'a pas pu être lue (lecture de la base des jeux ou de l'AU qui
+ * le porte en échec) ; `offset` vaut alors 0 et aucune unité n'est située
+ * (`ParamUnitView::offset` à `None`), les arbres restent rendus.
+ */
+offset_known: boolean,
 /**
  * Un arbre par unité, avec sa place dans l'AU qui porte le jeu : un, sauf `SeqHeader`
  * (en-tête et extensions).

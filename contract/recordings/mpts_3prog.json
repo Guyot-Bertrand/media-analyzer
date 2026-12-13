@@ -9,6 +9,7 @@
           "formats": {
             "extensions": {}
           },
+          "logs": null,
           "report": {"mute_after": 1000},
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -33,6 +34,7 @@
         "formats": {
           "extensions": {}
         },
+        "logs": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -88,6 +90,7 @@
         "formats": {
           "extensions": {}
         },
+        "logs": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -1270,6 +1273,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -1924,6 +1928,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -4050,6 +4055,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -4704,6 +4710,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -6593,6 +6600,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 15792,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -7247,6 +7255,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 15792,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -9373,6 +9382,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 15792,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -10027,6 +10037,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 15792,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -11916,6 +11927,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 30644,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -12570,6 +12582,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 30644,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -14696,6 +14709,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 30644,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -15350,6 +15364,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 30644,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -19353,6 +19368,7 @@
           "formats": {
             "extensions": {}
           },
+          "logs": null,
           "report": {"mute_after": 1000},
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -19377,6 +19393,7 @@
         "formats": {
           "extensions": {}
         },
+        "logs": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
