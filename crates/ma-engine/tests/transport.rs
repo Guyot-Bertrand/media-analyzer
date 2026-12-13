@@ -1072,6 +1072,33 @@ fn close_during_the_final_reads_finishes_cancelled() {
 }
 
 #[test]
+fn read_error_after_cancel_ends_cancelled() {
+    // Copie tronquée après l'indexation : la passe s'arrête sur une lecture en échec
+    // (`truncated`). Suivi retenu (fils arrêtés, avant ses dernières lectures), tâche annulée,
+    // puis suivi relâché : il rend l'échec de lecture, mais l'annulation a été demandée avant ⇒
+    // `Cancelled`.
+    let (hooks, reached, go) = paused_tracking();
+    let t = engine_with_hooks(hooks);
+    let path = t.files.path().join("copie.ts");
+    std::fs::copy(corpus_file("ts_ref"), &path).expect("copie");
+    let s = open(&t, &path);
+    wait_index(&t, &t.rx);
+    let size = std::fs::metadata(&path).expect("taille").len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("ouverture")
+        .set_len(size / 2)
+        .expect("troncature");
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert!(reached.wait(), "suivi jamais arrêté");
+    t.cancel_job(s, job).expect("annulation");
+    go.open();
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!((end.state, end.error), (JobState::Cancelled, None));
+}
+
+#[test]
 fn read_discarded_under_the_tracker_finishes_cancelled() {
     // Le suivi est dans sa lecture (voie « analyses » tenue au-delà de `RETIRE_WAIT`) quand la
     // fermeture supprime la base : `Discarded` relabellisé `Cancelled` (jeton levé).

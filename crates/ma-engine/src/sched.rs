@@ -23,7 +23,8 @@
 //!   cours voit son jeton levé et finit quand son travail rend. `cancel` ne fait qu'en prendre
 //!   note : il rend la main tout de suite. Une tâche dont le jeton est levé finit `Cancelled`
 //!   aussi quand son travail rend une erreur que l'annulation explique (base supprimée
-//!   `Io{Discarded}`, index arrêté `NotReady{IndexIncomplete}`) : une annulation n'est jamais vue
+//!   `Io{Discarded}`, index arrêté `NotReady{IndexIncomplete}`) ou une erreur de lecture du
+//!   fichier qui la suit (`Io{Truncated}`, `Io{Modified}`) : une annulation n'est jamais vue
 //!   comme un échec. Les autres erreurs, dont une panique (`Internal`), restent `Failed`.
 //! - **Navigation** (D5) : pendant une navigation (décodage logiciel ou matériel), un fil de fond
 //!   qui vient de prendre une tâche attend à la barrière ([`NavGate::yield_point`], au plus
@@ -376,8 +377,9 @@ impl Inner {
                 job.result = Some(value);
             }
             // Une tâche annulée qui échoue ensuite à cause de l'annulation (base supprimée, index
-            // arrêté sous elle par la fermeture) finit `Cancelled`, jamais `Failed`. Toute autre
-            // erreur, et d'abord une panique (`Internal`), reste un échec.
+            // arrêté sous elle par la fermeture) ou sur une lecture du fichier (tronqué, modifié)
+            // finit `Cancelled`, jamais `Failed`. Toute autre erreur, et d'abord une panique
+            // (`Internal`), reste un échec.
             Err(e) if cancelled && cancel_aftermath(&e) => info.state = JobState::Cancelled,
             Err(ApiError::Cancelled) => info.state = JobState::Cancelled,
             Err(e) => {
@@ -1105,13 +1107,14 @@ pub(crate) fn downcast<T: 'static>(outcome: Outcome) -> Result<T, ApiError> {
 }
 
 /// Erreur qu'une annulation suffit à expliquer : la fermeture de la session supprime la base
-/// (`Io{Discarded}`) ou arrête l'indexation (`NotReady{IndexIncomplete}`) sous la tâche.
+/// (`Io{Discarded}`) ou arrête l'indexation (`NotReady{IndexIncomplete}`) sous la tâche ; une
+/// lecture du fichier en échec (`Io{Truncated}`, `Io{Modified}`) après l'annulation demandée.
 fn cancel_aftermath(e: &ApiError) -> bool {
     matches!(
         e,
         ApiError::Cancelled
             | ApiError::Io {
-                kind: IoKind::Discarded
+                kind: IoKind::Discarded | IoKind::Truncated | IoKind::Modified
             }
             | ApiError::NotReady {
                 reason: NotReadyReason::IndexIncomplete
@@ -1360,6 +1363,30 @@ mod tests {
     }
 
     #[test]
+    fn read_error_after_cancel_finishes_cancelled() {
+        // Lecture du fichier en échec (tronqué, modifié) après l'annulation : `Cancelled`.
+        let (sched, rx) = setup();
+        for kind in [crate::api::IoKind::Truncated, crate::api::IoKind::Modified] {
+            let id = sched.submit(bg(), move |ctx| {
+                while !ctx.cancel.is_cancelled() {
+                    sleep(Duration::from_millis(2));
+                }
+                Err::<(), _>(ApiError::Io { kind })
+            });
+            assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
+                == Some(JobState::Running)));
+            sched.cancel(id).expect("annulation");
+            let got = finals(&rx, &[id], Duration::from_secs(2));
+            assert_eq!(got[&id].state, JobState::Cancelled, "{kind:?}");
+            assert_eq!(got[&id].error, None);
+            // Sans annulation, la même erreur est un échec.
+            let failed = sched.submit(bg(), move |_| Err::<(), _>(ApiError::Io { kind }));
+            let got = finals(&rx, &[failed], Duration::from_secs(2));
+            assert_eq!(got[&failed].state, JobState::Failed);
+        }
+    }
+
+    #[test]
     fn cancelled_job_that_panics_or_fails_otherwise_finishes_failed() {
         let (sched, rx) = setup();
         let until_cancelled = |ctx: &JobCtx| {
@@ -1374,7 +1401,7 @@ mod tests {
         let fails = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
             until_cancelled(ctx);
             Err(ApiError::Io {
-                kind: crate::api::IoKind::Modified,
+                kind: crate::api::IoKind::AccessDenied,
             })
         });
         for id in [panics, fails] {
@@ -1393,7 +1420,7 @@ mod tests {
         assert_eq!(
             got[&fails].error,
             Some(ApiError::Io {
-                kind: crate::api::IoKind::Modified
+                kind: crate::api::IoKind::AccessDenied
             })
         );
     }

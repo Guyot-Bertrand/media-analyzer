@@ -114,8 +114,16 @@ pub struct CleanupReport {
     /// leurs fichiers sont conservés. Une base dont le verrou n'apparaît qu'après la lecture du
     /// dossier est conservée aussi si ce verrou est tenu, sans être comptée ici.
     pub kept_live: usize,
-    /// Suppressions ou verrous en échec (jamais avalés) : ces fichiers seront retentés au
-    /// prochain démarrage.
+    /// Accès refusé (jamais avalé) : dossier ou verrou que l'on n'a pas le droit de lire
+    /// (`PermissionDenied`), ou autre dossier (principal ou repli) existant mais refusé par les
+    /// vérifications de sûreté, jamais touché. Retentés au prochain nettoyage.
+    pub refused: Vec<PathBuf>,
+    /// Dossier ou entrée illisible pour une autre cause (jamais avalé) : liste du dossier en
+    /// échec, entrée de la liste illisible (le dossier est noté), verrou qui ne s'ouvre ou ne se
+    /// sonde pas (ex. un dossier porte son nom). Retentés au prochain nettoyage.
+    pub unreadable: Vec<PathBuf>,
+    /// Suppressions en échec (jamais avalées) : ces fichiers seront retentés au prochain
+    /// nettoyage.
     pub failed: Vec<PathBuf>,
     /// Messages du moteur produits à l'ouverture (ex. `store-workdir-remote`).
     pub messages: Vec<Message>,
@@ -237,30 +245,50 @@ enum Probe {
     Dead(File),
     /// Verrou tenu par une instance vivante.
     Live,
-    /// Verrou illisible.
-    Failed,
+    /// Verrou qui ne s'ouvre ou ne se sonde pas : cause de l'échec.
+    Failed(std::io::ErrorKind),
 }
 
 fn probe_lock(lock_path: &Path) -> Probe {
     match File::options().read(true).write(true).open(lock_path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Probe::Gone,
-        Err(_) => Probe::Failed,
+        Err(e) => Probe::Failed(e.kind()),
         Ok(file) => match file.try_lock() {
             Ok(()) => Probe::Dead(file),
             Err(TryLockError::WouldBlock) => Probe::Live,
-            Err(TryLockError::Error(_)) => Probe::Failed,
+            Err(TryLockError::Error(e)) => Probe::Failed(e.kind()),
         },
+    }
+}
+
+/// Note `path`, illisible pour la cause `kind` : accès refusé (`refused`) ou autre
+/// (`unreadable`).
+fn unreadable_logged(path: PathBuf, kind: std::io::ErrorKind, report: &mut CleanupReport) {
+    if kind == std::io::ErrorKind::PermissionDenied {
+        report.refused.push(path);
+    } else {
+        report.unreadable.push(path);
     }
 }
 
 /// Fichiers d'un `.lock.new` plus anciens que ce délai et déverrouillés : laissés par un arrêt brutal.
 const STALE_LOCK_NEW: Duration = Duration::from_secs(60);
 
+/// Nettoie `dir` ; la liste du dossier en échec est rendue (l'appelant décide), une entrée
+/// illisible de la liste note le dossier dans `unreadable` (une fois). Les noms qui ne sont pas
+/// de l'UTF-8 ne sont jamais les nôtres : ignorés.
 fn cleanup(dir: &Path, own_instance: &str, report: &mut CleanupReport) -> std::io::Result<()> {
+    let mut entry_failed = false;
     let names: Vec<String> = fs::read_dir(dir)?
-        .filter_map(Result::ok)
+        .filter_map(|e| {
+            entry_failed |= e.is_err();
+            e.ok()
+        })
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
+    if entry_failed {
+        report.unreadable.push(dir.to_owned());
+    }
     cleanup_listing(dir, own_instance, &names, STALE_LOCK_NEW, report);
     Ok(())
 }
@@ -298,7 +326,7 @@ fn cleanup_listing(
                 remove_logged(lock_path, report);
             }
             Probe::Live => report.kept_live += 1,
-            Probe::Failed => report.failed.push(lock_path),
+            Probe::Failed(kind) => unreadable_logged(lock_path, kind, report),
             Probe::Gone => {} // supprimé entre-temps par une autre instance
         }
     }
@@ -319,7 +347,7 @@ fn cleanup_listing(
                 remove_logged(lock_path, report);
             }
             Probe::Live => {}
-            Probe::Failed => report.failed.push(lock_path),
+            Probe::Failed(kind) => unreadable_logged(lock_path, kind, report),
         }
     }
     // Verrous de création abandonnés (arrêt entre la création et le renommage).
@@ -896,8 +924,9 @@ fn usable_main(dir: &Path, uid: u32) -> bool {
 }
 
 /// Nettoie aussi `dir`, l'autre dossier (principal ou repli), s'il existe. Existant mais refusé
-/// par `usable` (ses bases orphelines ne seraient jamais supprimées), ou illisible : `dir` est
-/// compté dans `failed`, jamais avalé. Absent : rien.
+/// par `usable` (ses bases orphelines ne seraient jamais supprimées), ou d'accès refusé : `dir`
+/// est compté dans `refused` ; illisible pour une autre cause : dans `unreadable` ; jamais avalé.
+/// Absent : rien.
 fn cleanup_other(
     dir: &Path,
     usable: impl FnOnce() -> bool,
@@ -907,11 +936,12 @@ fn cleanup_other(
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Ok(_) if usable() => {
-            if cleanup(dir, own_instance, report).is_err() {
-                report.failed.push(dir.to_owned());
+            if let Err(e) = cleanup(dir, own_instance, report) {
+                unreadable_logged(dir.to_owned(), e.kind(), report);
             }
         }
-        _ => report.failed.push(dir.to_owned()),
+        Ok(_) => report.refused.push(dir.to_owned()),
+        Err(e) => unreadable_logged(dir.to_owned(), e.kind(), report),
     }
 }
 
@@ -920,7 +950,7 @@ impl Workspace {
     /// les fichiers des instances mortes, dans le dossier effectif **et** dans l'autre (le repli
     /// quand l'espace s'ouvre sur le principal, le principal quand il s'ouvre sur le repli), si
     /// celui-ci existe et passe les mêmes vérifications ; existant mais refusé, il n'est pas
-    /// touché et figure dans [`CleanupReport::failed`]. Un dossier
+    /// touché et figure dans [`CleanupReport::refused`]. Un dossier
     /// sur système de fichiers réseau est remplacé par `/var/tmp/media-analyzer-<uid>/work`
     /// (message `store-workdir-remote` dans le rapport), lui-même vérifié local
     /// ([`path_is_on_remote_fs`]) : distant aussi, l'ouverture est refusée
@@ -1752,11 +1782,12 @@ mod tests {
         fs::create_dir(&lock).unwrap();
         let mut r = CleanupReport::default();
         cleanup_listing(&d, "ma-9-cd", &listing(&d), Duration::ZERO, &mut r);
-        assert_eq!(r.failed, vec![lock.clone()]);
+        assert_eq!(r.unreadable, vec![lock.clone()]);
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
         let mut r = CleanupReport::default();
         let names = vec!["ma-1-ab-0.sqlite".to_owned()];
         cleanup_listing(&d, "ma-9-cd", &names, Duration::ZERO, &mut r);
-        assert_eq!(r.failed, vec![lock.clone()]);
+        assert_eq!(r.unreadable, vec![lock.clone()]);
         fs::remove_dir(&lock).unwrap();
         fs::remove_dir(&d).unwrap();
     }

@@ -732,11 +732,13 @@ fn cleanup_covers_main_and_fallback() {
     fs::write(&orphan, b"").unwrap();
     let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
     assert!(orphan.exists(), "dossier refusé : jamais touché");
-    assert_eq!(report.failed, vec![fb.clone()]);
+    assert_eq!(report.refused, vec![fb.clone()]);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
     // Absent : rien à signaler.
     let absent = fb_root.path().join("absent");
     let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &absent).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
 }
 
 /// Un ancêtre inscriptible par les autres sans bit sticky : refus (`ancestor`) ; avec le bit
@@ -812,4 +814,36 @@ fn child_shared_report() {
     drop(w3);
     ma_store::release_shared_workspace();
     println!("REPORT-OK");
+}
+
+/// Causes distinctes du nettoyage : l'autre dossier en 0000 (accès refusé) ou non sûr
+/// (refusé), un verrou illisible (un dossier porte son nom), une base non supprimable (un
+/// dossier non vide porte son nom). Sauté sous root, qui lit un dossier en 0000.
+#[test]
+fn cleanup_report_distinguishes_refused_unreadable_and_failed() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("sauté : root lit un dossier en 0000 (accès jamais refusé)");
+        return;
+    }
+    let (main_root, fb_root) = (private_tempdir(), private_tempdir());
+    let main = main_root.path().join("work");
+    let fb = fb_root.path().join("work");
+    fs::create_dir(&main).unwrap();
+    fs::set_permissions(&main, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(&fb).unwrap();
+    fs::set_permissions(&fb, fs::Permissions::from_mode(0o000)).unwrap();
+    let lock = main.join("ma-1-ab.lock");
+    fs::create_dir(&lock).unwrap();
+    let base = main.join("ma-2-cd-0.sqlite");
+    fs::create_dir(&base).unwrap();
+    fs::write(base.join("x"), b"").unwrap();
+    let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
+    fs::set_permissions(&fb, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(report.refused, vec![fb.clone()], "accès refusé");
+    assert_eq!(report.unreadable, vec![lock], "verrou illisible");
+    assert_eq!(report.failed, vec![base], "suppression en échec");
+    // L'autre dossier existe mais n'est pas sûr (0755) : refusé aussi, jamais touché.
+    fs::set_permissions(&fb, fs::Permissions::from_mode(0o755)).unwrap();
+    let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
+    assert_eq!(report.refused, vec![fb.clone()]);
 }

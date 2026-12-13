@@ -83,7 +83,7 @@ tr-pts-absent = PTS error (2.5): no PTS for more than { $limit_ms } ms since the
 syn-unit-truncated = Truncated unit: { $value } bits requested past the end of the data ({ $clause }).
 syn-exp-golomb-too-long = Exp-Golomb code with more than 31 leading zeros ({ $clause }): at least { $value } zeros.
 syn-unreadable-beyond = Cannot read past this field: its faulty value drives the rest of the syntax ({ $clause }; value { $value }).
-syn-trailing-bits = Incorrect RBSP trailing bits ({ $clause }): stop bit is zero, alignment bit is not zero, or extra bytes (value { $value }).
+syn-trailing-bits = Incorrect RBSP trailing bits ({ $clause }): stop bit is zero, alignment bit is not zero, or extra bytes (value read or bytes left: { $value }).
 syn-unit-too-long = Unit of { $value } bytes, reaching the read limit: read up to the limit as cut ({ $clause }).
 syn-not-interpretable = Slice cannot be interpreted: parameter set { $value } missing or unreadable ({ $clause }).
 
@@ -243,12 +243,19 @@ settings-unknown-codes = { $kept ->
 }
 
 # Lifecycle (ma-engine)
+lifecycle-cleanup-refused = Working folders or files not cleaned up, access denied or folder not safe: { $count } (retried at the next cleanup).
+lifecycle-cleanup-unreadable = Working folders or files unreadable, not cleaned up: { $count } (retried at the next cleanup).
 lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).
 lifecycle-cleanup-removed = Files left by a previous session deleted from the working folder: { $count }.
 lifecycle-remove-failed = Working files of the closed file not deleted: { $count } (deleted at the next startup).
 lifecycle-threads-stuck = Engine shutdown: { $count } worker thread(s) still busy, left running in the background: { $threads }.
 lifecycle-param-units-unknown = Units of the parameter set in frame { $carrier } (track { $video }) not located in their frame: read failed ({ $cause }).
-lifecycle-search-rebuild-failed = The report search could not be rebuilt in the chosen language: it stays in the previous language (retried at the next language change).
+lifecycle-search-rebuild-failed = The report search could not be rebuilt in the chosen language ({ $cause ->
+    [io] input/output error
+    [store] database error
+    [cancelled] database stopped during the rebuild
+   *[internal] internal error
+}): it stays in the previous language (retried at the next language change).
 
 # Report text export (ma-engine)
 export-report-title = Analysis report: { $file }

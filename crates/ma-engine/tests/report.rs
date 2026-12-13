@@ -573,6 +573,7 @@ fn orphan_rebuild_then_language_back_ends_in_the_settings_language() {
             while !held.1 {
                 held = cv.wait(held).unwrap();
             }
+            None
         })),
         ..TestHooks::default()
     });
@@ -619,6 +620,71 @@ fn orphan_rebuild_then_language_back_ends_in_the_settings_language() {
     assert!(
         search(&t, s, "continuity").is_empty(),
         "index encore en anglais"
+    );
+}
+
+#[test]
+fn search_rebuild_failure_carries_its_cause() {
+    // Première reconstruction tenue jusqu'à `go`, puis en échec d'entrée-sortie ; les suivantes
+    // passent. Sa tâche annulée pendant l'attente : l'échec de l'orphelin va au journal, avec sa
+    // cause.
+    let gate = Arc::new((Mutex::new((0_u32, false)), Condvar::new()));
+    let hook = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        search_rebuild: Some(Arc::new(move || {
+            let (lock, cv) = &*hook;
+            let mut held = lock.lock().unwrap();
+            held.0 += 1;
+            if held.0 > 1 {
+                return None;
+            }
+            cv.notify_all();
+            while !held.1 {
+                held = cv.wait(held).unwrap();
+            }
+            Some(ma_store::StoreError::Io(std::io::ErrorKind::Other.into()))
+        })),
+        ..TestHooks::default()
+    });
+    set_language(&t, Language::Fr);
+    let s = open_indexed(&t, "tr_cc");
+    set_language(&t, Language::En);
+    {
+        let (lock, cv) = &*gate;
+        let held = lock.lock().unwrap();
+        let (held, timeout) = cv.wait_timeout_while(held, WAIT, |h| h.0 == 0).unwrap();
+        assert!(!timeout.timed_out(), "reconstruction jamais commencée");
+        drop(held);
+    }
+    let job = t
+        .jobs(s)
+        .expect("tâches")
+        .value
+        .jobs
+        .into_iter()
+        .find(|j| j.kind == JobKind::SearchRebuild)
+        .expect("reconstruction lancée");
+    t.cancel_job(s, job.job).expect("annulation");
+    assert_eq!(wait_job(&t.rx, job.job, WAIT).state, JobState::Cancelled);
+    {
+        let (lock, cv) = &*gate;
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+    }
+    settle_rebuilds(&t, s);
+    let failed: Vec<_> = t
+        .lifecycle()
+        .messages
+        .into_iter()
+        .filter(|m| m.message.id == "lifecycle-search-rebuild-failed")
+        .map(|m| m.message.params)
+        .collect();
+    assert_eq!(
+        failed,
+        vec![vec![(
+            "cause".to_owned(),
+            ma_engine::api::ParamValue::Text("io".to_owned())
+        )]]
     );
 }
 
