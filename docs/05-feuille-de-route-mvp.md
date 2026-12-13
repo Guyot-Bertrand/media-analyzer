@@ -262,6 +262,8 @@ Constats mineurs des revues des tâches de M5, ni corrigés pendant l'exécution
 - Course des compteurs du rapport sans test. **Outillage.**
 - Test de course de `syntax_frame` strict (suppose l'image 10 publiée). **Outillage.**
 - `FakeMedia` (tests) ne décrit pas `au_delay` : la source est celle passée au moteur. **Outillage.**
+- Test `exhausted_temp_names_fail` (`export/atomic.rs`) : partage le compteur global `COUNTER` avec les autres tests du même processus ; instable sous `cargo test`, stable sous nextest (un processus par test, ce que la CI utilise). Correction : verrou de test ou compteur injectable. **Outillage.**
+- Décodeur réellement bloqué (pilote VA-API pendu) : l'arrêt du fil d'images (`ma-frames-stop`) ou l'abandon d'un service remplacé (`ma-svc-drop`) laisse un fil détaché par blocage, pour que la fermeture du média ne fasse pas la queue derrière lui ; chaque reconstruction du service (réglage, changement de piste) crée aussi un fil court au lieu de passer par `ma-reaper`. **Après le MVP.**
 
 ## Reports de M2b vers M8
 
