@@ -226,18 +226,20 @@ fn top_level_terms(filter: &str) -> Vec<&str> {
 }
 
 /// Vrai si le `classname` `JUnit` `class` est celui du binaire nextest `bin` : `<crate>::<bin>`
-/// pour un binaire d'intégration, `<crate>` seul pour les tests de la bibliothèque (nommée par le
-/// paquet ou par sa cible, `-` devenu `_`).
+/// pour un test d'intégration, `<crate>::<genre>/<bin>` pour une autre cible (`bin/` d'une cible
+/// `[[bin]]`, `example/`, `bench/`), `<crate>` seul pour les tests de la bibliothèque (nommée par
+/// le paquet ou par sa cible, `-` devenu `_`).
 fn class_is_binary(class: &str, bin: &str) -> bool {
     match class.split_once("::") {
-        Some((_, b)) => b == bin,
+        Some((_, b)) => b.rsplit_once('/').map_or(b, |(_, name)| name) == bin,
         None => class == bin || class.replace('-', "_") == bin,
     }
 }
 
-/// Noms des fonctions marquées `#[ignore…]` dans les sources Rust de `root` (`crates/`, `xtask/`) :
-/// absentes du rapport `JUnit` (non exécutées par la CI), elles restent désignables par un filtre.
-/// Recherche textuelle : l'attribut, puis la 1re ligne `fn` dans les 4 lignes suivantes.
+/// Noms des fonctions marquées `#[ignore…]` ou `#[cfg_attr(…, ignore…)]` dans les sources Rust
+/// de `root` (`crates/`, `xtask/`) : absentes du rapport `JUnit` (non exécutées par la CI, ou
+/// pas sous toutes les configurations), elles restent désignables par un filtre. Recherche
+/// textuelle : l'attribut sur une ligne, puis la 1re ligne `fn` dans les 4 lignes suivantes.
 fn ignored_test_names(root: &Path) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     for dir in ["crates", "xtask"] {
@@ -260,7 +262,7 @@ fn ignored_in(text: &str) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
-        if !l.trim_start().starts_with("#[ignore") {
+        if !is_ignore_attr(l.trim_start()) {
             continue;
         }
         let name = lines[i + 1..lines.len().min(i + 5)].iter().find_map(|l| {
@@ -278,6 +280,42 @@ fn ignored_in(text: &str) -> Vec<String> {
         out.extend(name);
     }
     out
+}
+
+/// Vrai si la ligne `l` (sans son retrait) est un attribut `#[ignore…]`, ou un
+/// `#[cfg_attr(condition, …)]` dont un des attributs est `ignore` (seul ou `ignore = "…"`).
+fn is_ignore_attr(l: &str) -> bool {
+    let is_ignore = |a: &str| {
+        a.strip_prefix("ignore")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    if l.strip_prefix("#[").is_some_and(is_ignore) {
+        return true;
+    }
+    let Some(inner) = l.strip_prefix("#[cfg_attr(") else {
+        return false;
+    };
+    // Éléments séparés par les virgules hors parenthèses et hors chaînes ; le 1er est la
+    // condition.
+    let (mut depth, mut quoted, mut start) = (0i32, false, 0);
+    let mut items = Vec::new();
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted && depth == 0 => {
+                items.push(&inner[start..i]);
+                break;
+            }
+            ')' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                items.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.iter().skip(1).any(|a| is_ignore(a.trim()))
 }
 
 /// Prédicats `test(=…)` et `binary(=…)` des surcharges de la configuration de nextest (tous les
@@ -604,6 +642,41 @@ filter = "test(=only_in_ci) | test(=export_fast)"
                 "#[test]\n#[ignore = \"lent\"]\nfn regen() {}\n#[ignore]\npub fn other_one() {}\n"
             ),
             ["regen", "other_one"]
+        );
+    }
+
+    /// Revue finale du lot fix/dette-post-m5 : formats réels du `classname` `JUnit` de nextest
+    /// (cible `[[bin]]` : `<crate>::bin/<nom>` ; test d'intégration : `<crate>::<nom>`, sans
+    /// préfixe), et `#[cfg_attr(…, ignore)]`.
+    #[test]
+    fn binary_classnames_and_conditional_ignores_are_recognised() {
+        assert!(class_is_binary("xtask::bin/xtask", "xtask"));
+        assert!(class_is_binary("ma-cli::bin/ma", "ma"));
+        assert!(!class_is_binary("xtask::bin/xtask", "bin"));
+        assert!(class_is_binary("ma-open::syntax", "syntax"));
+        assert!(class_is_binary("ma-open", "ma_open"));
+        assert!(!class_is_binary("ma-open::syntax", "ma-open"));
+        let config = r#"
+[[profile.default.overrides]]
+filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other)"
+"#;
+        let junit = r#"<testsuites><testsuite name="x">
+<testcase name="ci::tests::slow" classname="xtask::bin/xtask" time="1"/>
+</testsuite></testsuites>"#;
+        let ignored: std::collections::HashSet<String> = ignored_in(
+            "#[test]\n#[cfg_attr(not(feature = \"ffmpeg6\"), ignore = \"sans FFmpeg\")]\n\
+             fn gated() {}\n#[cfg_attr(miri, ignore)]\nfn other() {}\n\
+             #[cfg_attr(test, ignore_me)]\nfn not_ignored() {}\n#[cfg_attr(feature = \"ignore\", allow(dead_code))]\nfn neither() {}\n",
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(
+            ignored,
+            std::collections::HashSet::from(["gated".to_owned(), "other".to_owned()])
+        );
+        assert_eq!(
+            stale_filters(config, junit, &ignored).unwrap(),
+            Vec::<String>::new()
         );
     }
 
