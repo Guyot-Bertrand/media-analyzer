@@ -1493,6 +1493,56 @@ mod tests {
         assert_eq!(nav.frame_size(), Some(HD));
     }
 
+    /// Mineur de revue de M5 : hors de l'hypothèse de [`Navigator::frame`] (la taille change dans
+    /// un GOP, pas à un point de reprise), l'image dont le viewport ne tient pas dans sa taille
+    /// réelle rend une erreur du décodeur, jamais une autre image ; la navigation continue.
+    #[test]
+    fn size_change_inside_a_gop_gives_an_error_never_another_frame() {
+        const HD: Size = Size { w: 1920, h: 1080 };
+        const SMALL: Size = Size { w: 1280, h: 720 };
+        // RAP 20, nouvelle taille à partir de l'image 25 (pas un RAP).
+        let src = FakeSource::closed_gops(4, 10, 0).with_size_change(25, SMALL);
+        let rap_of = |p: u32| src.entry(src.decode_idx_of(p).unwrap()).unwrap().rap;
+        assert_ne!(rap_of(20), RapKind::None);
+        assert_eq!(rap_of(25), RapKind::None);
+        let mut nav = nav_with(FakeFactory {
+            size: HD,
+            ..FakeFactory::new(&src)
+        });
+        // Coin de l'image HD : hors d'une image 1280 × 720.
+        let corner = Viewport::region_1to1(
+            HD,
+            Rect {
+                x: 1600,
+                y: 800,
+                w: 64,
+                h: 64,
+            },
+        );
+        let f = nav.frame(22, corner, Some(HD), &never).unwrap();
+        assert_eq!((f.pres_idx, oracle(&f.image), f.full), (22, Some(22), HD));
+        // 27 : taille de la séquence donnée (HD) fausse pour elle. Depuis la session en cours
+        // (après 22), puis depuis le RAP.
+        for _ in 0..2 {
+            let err = nav.frame(27, corner, Some(HD), &never).unwrap_err();
+            assert!(
+                matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::Unsupported),
+                "{err:?}"
+            );
+            assert!(!nav.is_cached(27, &corner));
+        }
+        // Aucune image servie à sa place, et la navigation continue.
+        let f = nav
+            .frame(27, Viewport::fit(SMALL, SMALL), Some(SMALL), &never)
+            .unwrap();
+        assert_eq!(
+            (f.pres_idx, oracle(&f.image), f.full),
+            (27, Some(27), SMALL)
+        );
+        let f = nav.frame(23, corner, Some(HD), &never).unwrap();
+        assert_eq!((f.pres_idx, oracle(&f.image)), (23, Some(23)));
+    }
+
     /// Revue de la Tâche 4 : une demande proche ne convertit que sa cible et n'entre pas dans le
     /// cache (aucune éviction des images de la vue).
     #[test]
