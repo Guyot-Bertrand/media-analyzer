@@ -22,3 +22,6 @@ sha2 = "0.11"
 syn = { version = "2", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 toml = "1"
+
+[dev-dependencies]
+ma-trace = { path = "../crates/ma-trace" }

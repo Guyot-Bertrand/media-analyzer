@@ -1,0 +1,5 @@
+/* #abcdef dans un commentaire : ignoré */
+.a {
+  color: #fff;
+  background: var(--err);
+}

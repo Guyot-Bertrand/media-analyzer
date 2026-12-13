@@ -1626,6 +1626,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ma-core",
+ "ma-trace",
  "ma-ts",
  "proc-macro2",
  "quick-xml",

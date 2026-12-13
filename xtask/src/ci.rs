@@ -1,8 +1,9 @@
 //! Pipeline de vérification locale (`cargo xtask ci`), identique à celui de la CI.
 
+use crate::requirements::Level;
 use std::collections::BTreeMap;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Seuil de couverture des lignes pour les crates du moteur (`crates/ma-*`, hors `ma-trace`).
@@ -569,13 +570,28 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         return Ok(false);
     }
 
-    let junit = root.join("target/nextest/ci/junit.xml");
-    let junit_arg = format!("unit={}", junit.to_string_lossy());
-    let mut trace = vec!["xtask", "trace", "--results", &junit_arg];
-    if release {
-        trace.push("--release");
-    }
+    let Some(ui) = crate::ui::run_ci(root, &features)? else {
+        return Ok(false);
+    };
+
+    let trace = trace_args(root, &ui, release);
+    let trace: Vec<&str> = trace.iter().map(String::as_str).collect();
     step("traçabilité", &cargo, &trace, root, &[])
+}
+
+/// Arguments de `cargo xtask trace` : le `JUnit` des tests Rust, puis les résultats de l'interface
+/// réellement produits (`ui`).
+fn trace_args(root: &Path, ui: &[(Level, PathBuf)], release: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec!["xtask".into(), "trace".into()];
+    let junit = (Level::Unit, root.join(CI_JUNIT));
+    for (level, path) in std::iter::once(&junit).chain(ui) {
+        args.push("--results".into());
+        args.push(format!("{level}={}", path.to_string_lossy()));
+    }
+    if release {
+        args.push("--release".into());
+    }
+    args
 }
 
 #[cfg(test)]
@@ -696,6 +712,36 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
                 ("MA_REQUIRE_GPU", "1"),
                 ("MA_WORK_DIR", "/w"),
                 ("MA_REQUIRE_ACL", "1")
+            ]
+        );
+    }
+
+    #[test]
+    fn trace_receives_ui_results() {
+        let root = Path::new("/repo");
+        // Étapes du pont sans objet (Tâches 1 à 4) : pas de JSON du pont.
+        let ui = crate::ui::produced_results(root, false);
+        assert_eq!(
+            trace_args(root, &ui, false),
+            [
+                "xtask",
+                "trace",
+                "--results",
+                "unit=/repo/target/nextest/ci/junit.xml",
+                "--results",
+                "ui=/repo/target/ui/vitest.json",
+                "--results",
+                "ui=/repo/target/ui/playwright-mock.json",
+            ]
+        );
+        let ui = crate::ui::produced_results(root, true);
+        let args = trace_args(root, &ui, true);
+        assert_eq!(
+            &args[args.len() - 3..],
+            [
+                "--results",
+                "ui=/repo/target/ui/playwright-bridge.json",
+                "--release"
             ]
         );
     }
