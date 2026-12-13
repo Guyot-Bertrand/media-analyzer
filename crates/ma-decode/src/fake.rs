@@ -17,9 +17,9 @@ use std::io;
 use std::time::Duration;
 
 use crate::{
-    AuSource, Codec, DecodeError, DecodeErrorKind, DecodeMode, Decoder, DecoderFactory,
-    DecoderStats, FrameEntry, Leading, ModePref, PictureType, PixelLayout, Planes, PtsOrder,
-    RapKind, Received, Rect, Size, Viewport,
+    AuReadError, AuSource, Codec, DecodeError, DecodeErrorKind, DecodeMode, Decoder,
+    DecoderFactory, DecoderStats, FrameEntry, Leading, ModePref, PictureType, PixelLayout, Planes,
+    PtsOrder, RapKind, Received, Rect, Size, Viewport,
 };
 
 /// Durée d'une image en unités de `pts`.
@@ -35,6 +35,8 @@ pub struct FakeSource {
     by_pres: Vec<u32>,
     corrupt: HashSet<u32>,
     order: PtsOrder,
+    /// Changement de séquence : à partir de cette image (présentation), taille d'affichage.
+    size_change: Option<(u32, Size)>,
 }
 
 /// Images d'une suite `count` images après `start` (en présentation), `bframes` B par ancre P.
@@ -85,6 +87,7 @@ impl FakeSource {
             by_pres,
             corrupt: HashSet::new(),
             order: PtsOrder::Presentation,
+            size_change: None,
         }
     }
 
@@ -214,6 +217,22 @@ impl FakeSource {
         FakeSource::from_raw(Codec::H264, raw)
     }
 
+    /// Nouvelle séquence à partir de l'image `at_pres` (ordre de présentation) : le décodeur
+    /// factice sort ces images à la taille `size` (avant : celle de la fabrique).
+    #[must_use]
+    pub fn with_size_change(mut self, at_pres: u32, size: Size) -> FakeSource {
+        self.size_change = Some((at_pres, size));
+        self
+    }
+
+    /// Taille d'affichage de l'image `pres_idx`, `default` avant tout changement de séquence.
+    fn size_of(&self, pres_idx: u32, default: Size) -> Size {
+        match self.size_change {
+            Some((at, size)) if pres_idx >= at => size,
+            _ => default,
+        }
+    }
+
     /// Marque ces AU (par `decode_idx`) comme corrompues.
     #[must_use]
     pub fn with_corrupt(mut self, set: HashSet<u32>) -> FakeSource {
@@ -253,12 +272,12 @@ impl AuSource for FakeSource {
         self.order
     }
 
-    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
+    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         if decode_idx >= self.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "AU hors limites",
-            ));
+            return Err(AuReadError::Other {
+                kind: io::ErrorKind::InvalidInput,
+                detail: "AU hors limites".into(),
+            });
         }
         buf.clear();
         buf.extend_from_slice(&decode_idx.to_le_bytes());
@@ -697,15 +716,16 @@ impl Decoder for FakeDecoder {
         let Some(vp) = want(pts) else {
             return Ok(Received::Discarded { pts });
         };
+        let size = self.src.size_of(p.pres_idx, self.size);
         let vp = vp
-            .normalized(self.size)
+            .normalized(size)
             .map_err(|e| error(DecodeErrorKind::Unsupported, &format!("viewport : {e}")))?;
         self.stats.converted += 1;
         let full = Rect {
             x: 0,
             y: 0,
-            w: self.size.w,
-            h: self.size.h,
+            w: size.w,
+            h: size.h,
         };
         if self.hw && vp.region == full && !vp.is_reduced() {
             self.stats.full_res_transfers += 1;
@@ -714,7 +734,7 @@ impl Decoder for FakeDecoder {
             pts,
             image: FakeDecoder::render(p.pres_idx, vp.out),
             corrupt: p.corrupt,
-            full: self.size,
+            full: size,
         })
     }
 

@@ -1,0 +1,273 @@
+//! Session du moteur (spec §3.1) : le fichier courant, son identifiant, son état et ses objets.
+//!
+//! Une session est créée à chaque `Engine::open` (`Opening`) et suivie par un fil `ma-session`
+//! (voir `engine.rs`) qui la fait passer à `NeedsFormat`, `Ready` ou `Failed`. La fermeture la
+//! passe à `Closed` et lui retire son média. Chaque transition est émise en `Event::Session` sous
+//! le verrou de la session : l'ordre des événements est celui des états, et une session fermée
+//! ne change plus. Le suivi de l'indexation (`engine.rs`) émet `Event::IndexProgress` avec les
+//! images publiées de chaque piste ([`video_frames`]).
+//!
+//! Verrous : moteur, puis session, puis ordonnanceur, puis canal (et journal, puis canal).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ma_open::{MediaFile, SyntaxAccess};
+
+use crate::api::{
+    ApiError, Event, FileInfo, FormatChoice, IndexInfo, JobId, Session as ApiSession, SessionId,
+    SessionState, VideoFrames, VideoInfo,
+};
+use crate::convert;
+use crate::events::EventHub;
+use crate::frames::Ends;
+use crate::image::Frames;
+use crate::search::Search;
+use crate::syntax::AuCache;
+use crate::transport::Reflected;
+use ma_tr101290::TrConfig;
+
+/// Ce qu'une session fermée laisse à fermer.
+pub(crate) struct Retired {
+    /// Média ouvert (aucun si la session n'était pas `Ready`).
+    pub media: Option<Arc<dyn MediaFile>>,
+    /// Images de la session (fil `ma-frames`), si une image a été demandée.
+    pub frames: Option<Arc<Frames>>,
+}
+
+/// Ce qui change dans une session.
+pub(crate) struct Data {
+    pub state: SessionState,
+    pub error: Option<ApiError>,
+    pub suggested: Option<FormatChoice>,
+    /// Média ouvert, de `Ready` à la fermeture.
+    pub media: Option<Arc<dyn MediaFile>>,
+    /// Piste montrée.
+    pub video: Option<u32>,
+    pub index_job: Option<JobId>,
+    /// Indexation arrêtée par l'annulation de sa tâche.
+    pub index_cancelled: bool,
+    /// Indexation arrêtée sur une erreur (sans index complet).
+    pub index_failed: bool,
+    /// Index complet : les analyses demandées avant ont été admises (`launch.rs`).
+    pub index_done: bool,
+    /// Décision de lancement des analyses (option C, `launch.rs`) : `Some(true)` lancées,
+    /// `Some(false)` laissées à la demande ; `None` tant qu'elle n'est pas prise.
+    pub auto: Option<bool>,
+    /// Dernière analyse lancée de chaque genre (`Tr101290`, `Bitrate`, `Syntax`), que les réponses
+    /// reflètent (`transport.rs`).
+    pub analyses: [Option<Reflected>; 3],
+    /// Index de recherche du rapport : langue voulue, langue en base, reconstruction en cours
+    /// (`search.rs`).
+    pub search: Search,
+    /// Réglages de la dernière analyse TR soumise (`launch.rs`).
+    pub tr_config: Option<TrConfig>,
+    /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
+    pub nav_ends: Option<Ends>,
+    /// Images décodées et vignettes (`image.rs`), créées à la première demande.
+    pub frames: Option<Arc<Frames>>,
+    /// Accès à la syntaxe de chaque piste déjà demandée (`syntax.rs`), un par piste.
+    pub syntax: Vec<(u32, Arc<SyntaxAccess>)>,
+}
+
+pub(crate) struct Session {
+    pub id: SessionId,
+    pub path: PathBuf,
+    /// AU gardées pour `Engine::syntax_bytes` (`syntax.rs`), vidées à la fermeture ; à part du
+    /// verrou de la session (remplies par les tâches de `syntax_frame`).
+    pub aus: Arc<AuCache>,
+    /// Relevé des compteurs du rapport (`Tracker::report_counts`) : lecture en base puis
+    /// émission sous le verrou de la session, en une section. Vient avant le verrou de la
+    /// session dans l'ordre des verrous.
+    report_read: Mutex<()>,
+    data: Mutex<Data>,
+}
+
+impl Session {
+    pub fn new(id: SessionId, path: &Path) -> Session {
+        Session {
+            id,
+            path: path.to_owned(),
+            aus: Arc::new(AuCache::default()),
+            report_read: Mutex::new(()),
+            data: Mutex::new(Data {
+                state: SessionState::Opening,
+                error: None,
+                suggested: None,
+                media: None,
+                video: None,
+                index_job: None,
+                index_cancelled: false,
+                index_failed: false,
+                index_done: false,
+                auto: None,
+                analyses: [None; 3],
+                search: Search::default(),
+                tr_config: None,
+                nav_ends: None,
+                frames: None,
+                syntax: Vec::new(),
+            }),
+        }
+    }
+
+    /// Section du relevé des compteurs du rapport (voir `report_read`).
+    pub fn report_read(&self) -> MutexGuard<'_, ()> {
+        self.report_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Data> {
+        // Aucune section ne laisse d'invariant rompu : un verrou empoisonné se relit.
+        self.data.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.lock().state == SessionState::Closed
+    }
+
+    pub fn media(&self) -> Option<Arc<dyn MediaFile>> {
+        self.lock().media.clone()
+    }
+
+    /// Passe à `state` (avec `error`) et l'émet, sauf si la session est déjà fermée ; rend
+    /// `false` dans ce cas.
+    pub fn set_state(
+        &self,
+        d: &mut Data,
+        hub: &EventHub,
+        state: SessionState,
+        error: Option<ApiError>,
+    ) -> bool {
+        if d.state == SessionState::Closed {
+            return false;
+        }
+        d.state = state;
+        d.error.clone_from(&error);
+        hub.emit(Event::Session {
+            session: Some(self.id),
+            state,
+            error,
+        });
+        true
+    }
+
+    /// Fermeture : `Closed` émis ; rend ce qu'il reste à fermer. `None` si la session était déjà
+    /// fermée.
+    pub fn close(&self, hub: &EventHub) -> Option<Retired> {
+        let mut d = self.lock();
+        // Avant `Closed` : `ma-frames` n'émet plus rien pour la session.
+        if let Some(f) = &d.frames {
+            f.close_events();
+        }
+        if !self.set_state(&mut d, hub, SessionState::Closed, None) {
+            return None;
+        }
+        d.suggested = None;
+        // Ses lectures passent par le média, fermé ensuite : rien à attendre en le lâchant.
+        d.syntax.clear();
+        self.aus.close();
+        Some(Retired {
+            media: d.media.take(),
+            frames: d.frames.take(),
+        })
+    }
+
+    /// Description de la session. Les champs sont copiés sous le verrou de la session ; le média
+    /// (`ma-open`) est interrogé après, hors du verrou.
+    pub fn info(&self) -> ApiSession {
+        let (state, error, suggested, media, kept) = {
+            let d = self.lock();
+            (
+                d.state,
+                d.error.clone(),
+                d.suggested,
+                d.media.clone(),
+                Kept {
+                    index_cancelled: d.index_cancelled,
+                    video: d.video,
+                },
+            )
+        };
+        let file = media.map(|m| self.file_info(kept, m.as_ref()));
+        ApiSession {
+            session: Some(self.id),
+            state,
+            file,
+            error,
+            suggested,
+        }
+    }
+
+    fn file_info(&self, kept: Kept, media: &dyn MediaFile) -> FileInfo {
+        let p = media.progress();
+        let videos = media
+            .videos()
+            .into_iter()
+            .map(|t| VideoInfo {
+                video: t.id,
+                codec: convert::codec(t.codec),
+                program: t.program,
+                published: published(media, t.id),
+            })
+            .collect();
+        FileInfo {
+            // UTF-8 : `Engine::open` refuse les autres chemins.
+            path: self.path.to_str().unwrap_or_default().to_owned(),
+            name: self
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned(),
+            size: p.bytes_total,
+            root: convert::root(media.format()),
+            index: IndexInfo {
+                bytes_done: p.bytes_done,
+                bytes_total: p.bytes_total,
+                complete: p.complete,
+                cancelled: kept.index_cancelled,
+            },
+            videos,
+            video: kept.video,
+        }
+    }
+}
+
+/// Champs de la session copiés sous son verrou pour [`Session::info`].
+#[derive(Clone, Copy)]
+struct Kept {
+    index_cancelled: bool,
+    video: Option<u32>,
+}
+
+/// Images publiées de la piste `video` de `media` (0 si ce n'est pas, ou pas encore, une piste
+/// vidéo).
+fn published(media: &dyn MediaFile, video: u32) -> u32 {
+    media.source(video).map_or(0, |s| s.len())
+}
+
+/// Images publiées de chaque piste vidéo de `media` (`Event::IndexProgress`, relevé par le
+/// suivi de l'indexation ; à lire hors du verrou de la session).
+pub(crate) fn video_frames(media: &dyn MediaFile) -> Vec<VideoFrames> {
+    media
+        .videos()
+        .into_iter()
+        .map(|t| VideoFrames {
+            video: t.id,
+            published: published(media, t.id),
+        })
+        .collect()
+}
+
+/// Session d'un moteur sans fichier ouvert.
+pub(crate) fn idle() -> ApiSession {
+    ApiSession {
+        session: None,
+        state: SessionState::Idle,
+        file: None,
+        error: None,
+        suggested: None,
+    }
+}

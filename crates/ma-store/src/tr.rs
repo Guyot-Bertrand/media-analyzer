@@ -7,6 +7,7 @@
 //! - `tr_states(run, indicator, pid, program, state, checks, mean_bps)` : une ligne par clé,
 //!   remplacée par chaque lot qui la porte ;
 //! - `tr_summary(run, indicator, pid, total, first_*, last_*)` : remplacée par chaque lot ;
+//!   `*_program` est le programme de la recherche d'image de l'occurrence (−1 : aucun) ;
 //! - `tr_hist(run, indicator, pid, bucket, count)` : les deltas s'ajoutent
 //!   (`count = count + excluded.count`) ;
 //! - `tr_pcr_info(run, pid, slice, …)` : une ligne par tranche ; une tranche qui revient (même
@@ -23,6 +24,9 @@ use rusqlite::{Connection, Row, Transaction, params};
 
 /// Tranches de l'histogramme d'un (indicateur, PID) sur la durée du fichier.
 pub const HIST_BUCKETS: u32 = 1_024;
+
+/// Groupes rendus au plus par `Store::pcr_info` (comme `MAX_SERIES_POINTS` pour les débits).
+pub const MAX_PCR_POINTS: u32 = 4_096;
 
 /// État d'un indicateur sur un PID, un programme ou le flux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +52,9 @@ pub struct OccurrencePos {
     pub arrival: Option<i64>,
     /// Image d'affichage la plus proche.
     pub decode_idx: Option<u32>,
+    /// Programme dont la vidéo de référence porte `decode_idx` (celui de la recherche d'image,
+    /// qui n'est pas toujours le programme du PID) ; `None` sans image.
+    pub program: Option<u16>,
 }
 
 /// Résumé d'un (indicateur, PID) : total exact, première et dernière occurrence.
@@ -179,9 +186,9 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: u32, b: &TrBatch) -> rusqlite::R
     }
     let mut st = tx.prepare_cached(
         "INSERT OR REPLACE INTO tr_summary(run, indicator, pid, total,
-             first_packet, first_offset, first_arrival, first_decode,
-             last_packet, last_offset, last_arrival, last_decode)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             first_packet, first_offset, first_arrival, first_decode, first_program,
+             last_packet, last_offset, last_arrival, last_decode, last_program)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     for r in &b.summary {
         st.execute(params![
@@ -193,10 +200,12 @@ pub(crate) fn insert(tx: &Transaction<'_>, run: u32, b: &TrBatch) -> rusqlite::R
             r.first.offset,
             r.first.arrival,
             r.first.decode_idx,
+            opt_id(r.first.program),
             r.last.packet,
             r.last.offset,
             r.last.arrival,
-            r.last.decode_idx
+            r.last.decode_idx,
+            opt_id(r.last.program)
         ])?;
     }
     let mut st = tx.prepare_cached(
@@ -263,6 +272,7 @@ fn occurrence(r: &Row<'_>, col: usize) -> rusqlite::Result<OccurrencePos> {
         offset: r.get(col + 1)?,
         arrival: r.get(col + 2)?,
         decode_idx: r.get(col + 3)?,
+        program: id_of(r.get(col + 4)?, col + 4)?,
     })
 }
 
@@ -274,8 +284,9 @@ pub(crate) fn summary(
 ) -> rusqlite::Result<Vec<TrSummaryRow>> {
     let mut rows = c
         .prepare_cached(
-            "SELECT indicator, pid, total, first_packet, first_offset, first_arrival, first_decode,
-                    last_packet, last_offset, last_arrival, last_decode
+            "SELECT indicator, pid, total,
+                    first_packet, first_offset, first_arrival, first_decode, first_program,
+                    last_packet, last_offset, last_arrival, last_decode, last_program
              FROM tr_summary WHERE run = ?1",
         )?
         .query_map([run], |r| {
@@ -284,7 +295,7 @@ pub(crate) fn summary(
                 pid: id_of(r.get(1)?, 1)?,
                 total: r.get(2)?,
                 first: occurrence(r, 3)?,
-                last: occurrence(r, 7)?,
+                last: occurrence(r, 8)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -327,10 +338,10 @@ pub(crate) fn histogram(
     Ok(out)
 }
 
-/// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à `points` groupes
-/// contigus au plus (`points` nul : vide) ; un groupe sans tranche n'a pas de ligne. Ligne d'un
-/// groupe : `slice` de sa première tranche, écarts extrêmes, PCR sommés, `mean_bps` moyen
-/// pondéré par les PCR (moyenne simple si aucun PCR).
+/// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à
+/// `min(points, MAX_PCR_POINTS)` groupes contigus au plus (`points` nul : vide) ; un groupe sans
+/// tranche n'a pas de ligne. Ligne d'un groupe : `slice` de sa première tranche, écarts
+/// extrêmes, PCR sommés, `mean_bps` moyen pondéré par les PCR (moyenne simple si aucun PCR).
 pub(crate) fn pcr_info(
     c: &Connection,
     run: u32,
@@ -356,7 +367,7 @@ pub(crate) fn pcr_info(
         return Ok(Vec::new());
     };
     let n = last.abs_diff(first) + 1;
-    let points = u64::from(points).min(n);
+    let points = u64::from(points.min(MAX_PCR_POINTS)).min(n);
     let mut st = c.prepare_cached(
         "SELECT slice, mean_bps, dev_min_ns, dev_max_ns, pcrs FROM tr_pcr_info
          WHERE run = ?1 AND pid = ?2 ORDER BY slice",

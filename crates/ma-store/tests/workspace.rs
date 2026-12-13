@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ma_core::Param;
-use ma_store::{StoreError, StoreOptions, Workspace, work_dir_from};
+use ma_store::{ReadLane, StoreError, StoreOptions, Workspace, work_dir_from};
 
 fn names(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(dir)
@@ -382,15 +382,15 @@ fn shared_workspace_lock_is_removed_on_release() {
 #[test]
 #[ignore = "lancé par shared_workspace_lock_is_removed_on_release"]
 fn child_shared() {
-    let w = ma_store::shared_workspace().unwrap();
-    assert!(Arc::ptr_eq(&w, &ma_store::shared_workspace().unwrap()));
+    let (w, _) = ma_store::shared_workspace().unwrap();
+    assert!(Arc::ptr_eq(&w, &ma_store::shared_workspace().unwrap().0));
     let s = w.create_store(StoreOptions::default()).unwrap();
     drop(s);
     let first = w.instance().to_owned();
     drop(w);
     ma_store::release_shared_workspace();
     // Après la libération : une nouvelle instance, un nouveau verrou, des bases utilisables.
-    let w2 = ma_store::shared_workspace().unwrap();
+    let (w2, _) = ma_store::shared_workspace().unwrap();
     assert_ne!(w2.instance(), first);
     let s2 = w2.create_store(StoreOptions::default()).unwrap();
     write_one(&s2);
@@ -425,20 +425,25 @@ fn locks_and_bases_are_private() {
 
 fn fallback_result(fallback: &Path) -> Result<(), StoreError> {
     let remote = private_tempdir();
-    Workspace::open_with_fs(remote.path(), &|_: &Path| true, fallback).map(|_| ())
+    let probe = remote.path().to_owned();
+    Workspace::open_with_fs(remote.path(), &|p: &Path| p.starts_with(&probe), fallback).map(|_| ())
+}
+
+fn reason_of(m: &ma_core::Message) -> String {
+    m.params
+        .iter()
+        .find_map(|(k, v)| match (*k, v) {
+            ("reason", Param::Text(t)) => Some(t.clone()),
+            _ => None,
+        })
+        .unwrap()
 }
 
 fn unsafe_reason(r: Result<(), StoreError>) -> String {
     match r {
         Err(StoreError::UnsafeWorkDir(m)) => {
             assert_eq!(m.id, "store-workdir-unsafe");
-            m.params
-                .iter()
-                .find_map(|(k, v)| match (*k, v) {
-                    ("reason", Param::Text(t)) => Some(t.clone()),
-                    _ => None,
-                })
-                .unwrap()
+            reason_of(&m)
         }
         other => panic!("refus attendu : {other:?}"),
     }
@@ -549,7 +554,9 @@ fn local_work_dir_that_is_a_symlink_is_refused() {
 #[test]
 fn remote_work_dir_is_not_created_when_remote() {
     let t = private_tempdir();
-    let fb = t.path().join("fb/work");
+    // Repli hors de `t` : seul le dossier principal est « distant ».
+    let fb_root = private_tempdir();
+    let fb = fb_root.path().join("fb/work");
     let target = t.path().join("net/a/b");
     let probe_root = t.path().to_owned();
     let (_w, rep) =
@@ -621,4 +628,181 @@ fn child_shared_no_env() {
         ma_store::shared_workspace(),
         Err(StoreError::Io(_))
     ));
+}
+
+/// Une requête de 5 s sur la voie des requêtes : `discard` l'interrompt (pré-vol F4).
+#[test]
+fn discard_interrupts_a_long_query() {
+    let w = Arc::new(Workspace::temporary().unwrap());
+    let s = w.create_store(StoreOptions::default()).unwrap();
+    let before = s.lane_reads(ReadLane::Query);
+    let q = {
+        let s = Arc::clone(&s);
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            (s.sleep_on(ReadLane::Query, 5_000), t0.elapsed())
+        })
+    };
+    // La requête est commencée (lecture comptée), puis 50 ms passent.
+    let t0 = Instant::now();
+    while s.lane_reads(ReadLane::Query) == before {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "requête jamais lancée"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let t0 = Instant::now();
+    s.discard();
+    let took = t0.elapsed();
+    let (r, ran) = q.join().unwrap();
+    assert!(took < Duration::from_millis(100), "discard : {took:?}");
+    assert!(matches!(r, Err(StoreError::Discarded)), "{r:?}");
+    assert!(
+        ran < Duration::from_secs(1),
+        "requête non interrompue : {ran:?}"
+    );
+}
+
+/// Dossier principal et repli tous deux « distants » : refus, sans rien créer.
+#[test]
+fn remote_fallback_is_refused() {
+    let t = private_tempdir();
+    let fb = t.path().join("fb/work");
+    let r = Workspace::open_with_fs(&t.path().join("work"), &|_: &Path| true, &fb);
+    match r {
+        Err(StoreError::UnsafeWorkDir(m)) => {
+            assert_eq!(m.id, "store-workdir-fallback-remote");
+            assert_eq!(
+                m.params,
+                vec![("dir", Param::Text(fb.to_string_lossy().into_owned()))]
+            );
+        }
+        other => panic!("refus attendu : {other:?}"),
+    }
+    assert!(
+        names(t.path()).is_empty(),
+        "rien créé : {:?}",
+        names(t.path())
+    );
+}
+
+/// Une base orpheline dans chacun des deux dossiers : toutes deux supprimées, que l'espace
+/// s'ouvre sur le dossier principal ou sur le repli.
+#[test]
+fn cleanup_covers_main_and_fallback() {
+    let (main_root, fb_root) = (private_tempdir(), private_tempdir());
+    let main = main_root.path().join("work");
+    let fb = fb_root.path().join("work");
+    for d in [&main, &fb] {
+        fs::create_dir(d).unwrap();
+        fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for remote_main in [false, true] {
+        let orphans = [main.join("ma-1-ab-0.sqlite"), fb.join("ma-2-cd-0.sqlite")];
+        for o in &orphans {
+            fs::write(o, b"").unwrap();
+        }
+        let probe = main.clone();
+        let (w, report) =
+            Workspace::open_with_fs(&main, &|p: &Path| remote_main && p.starts_with(&probe), &fb)
+                .unwrap();
+        assert_eq!(w.dir(), if remote_main { &fb } else { &main });
+        for o in &orphans {
+            assert!(
+                report.removed.contains(o),
+                "{remote_main} : {:?}",
+                report.removed
+            );
+            assert!(!o.exists());
+        }
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    }
+    // L'autre dossier existe mais n'est pas sûr (repli en 0755) : non nettoyé, et signalé.
+    fs::set_permissions(&fb, fs::Permissions::from_mode(0o755)).unwrap();
+    let orphan = fb.join("ma-3-ef-0.sqlite");
+    fs::write(&orphan, b"").unwrap();
+    let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &fb).unwrap();
+    assert!(orphan.exists(), "dossier refusé : jamais touché");
+    assert_eq!(report.failed, vec![fb.clone()]);
+    // Absent : rien à signaler.
+    let absent = fb_root.path().join("absent");
+    let (_w, report) = Workspace::open_with_fs(&main, &|_: &Path| false, &absent).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+}
+
+/// Un ancêtre inscriptible par les autres sans bit sticky : refus (`ancestor`) ; avec le bit
+/// sticky (comme `/tmp`) : accepté.
+#[test]
+fn ancestor_writable_by_others_is_refused() {
+    let t = private_tempdir();
+    let par = t.path().join("par");
+    fs::create_dir(&par).unwrap();
+    fs::set_permissions(&par, fs::Permissions::from_mode(0o777)).unwrap();
+    let work = par.join("work");
+    match local_result(&work) {
+        Err(StoreError::UnsafeWorkDir(m)) => {
+            assert_eq!(m.id, "store-workdir-unsafe");
+            assert_eq!(reason_of(&m), "ancestor");
+            assert!(
+                m.params
+                    .contains(&("dir", Param::Text(par.to_string_lossy().into_owned())))
+            );
+        }
+        other => panic!("refus attendu : {other:?}"),
+    }
+    fs::set_permissions(&par, fs::Permissions::from_mode(0o1777)).unwrap();
+    local_result(&work).unwrap();
+    fs::set_permissions(&par, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Dossier renommé puis recréé après l'ouverture : `create_store` refuse (`replaced`).
+#[test]
+fn replaced_directory_is_detected() {
+    let t = private_tempdir();
+    let work = t.path().join("work");
+    let (w, _) = Workspace::open_with_fs(&work, &|_: &Path| false, &t.path().join("fb")).unwrap();
+    let w = Arc::new(w);
+    drop(w.create_store(StoreOptions::default()).unwrap());
+    fs::rename(&work, t.path().join("old")).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+    let r = w.create_store(StoreOptions::default()).map(|_| ());
+    assert_eq!(unsafe_reason(r), "replaced");
+    assert!(names(&work).is_empty(), "rien créé : {:?}", names(&work));
+}
+
+#[test]
+fn shared_workspace_returns_the_report_once() {
+    let d = private_tempdir();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["child_shared_report", "--ignored", "--exact", "--nocapture"])
+        .env("MA_WORK_DIR", d.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("REPORT-OK"));
+}
+
+#[test]
+#[ignore = "lancé par shared_workspace_returns_the_report_once"]
+fn child_shared_report() {
+    let (w, report) = ma_store::shared_workspace().unwrap();
+    assert!(report.is_some(), "rapport à la 1re ouverture");
+    let (w2, again) = ma_store::shared_workspace().unwrap();
+    assert!(Arc::ptr_eq(&w, &w2));
+    assert!(again.is_none(), "rapport rendu une seule fois");
+    drop((w, w2));
+    ma_store::release_shared_workspace();
+    // Nouvelle ouverture après la libération : nouveau rapport.
+    let (w3, report) = ma_store::shared_workspace().unwrap();
+    assert!(report.is_some());
+    drop(w3);
+    ma_store::release_shared_workspace();
+    println!("REPORT-OK");
 }

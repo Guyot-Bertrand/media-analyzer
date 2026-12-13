@@ -2,7 +2,8 @@
 //! (`Launch::WithIndex`, messages de l'indexation dans l'analyse `RunKind::Syntax` ouverte au
 //! lancement, F8) ou à la demande ([`SyntaxAnalysis::check`]).
 //!
-//! Le contrôle (fil `ma-syntax`) attend la fin de l'indexation (attente annulable), puis, pour
+//! Le contrôle (fil `ma-syntax`) attend la fin de l'indexation (attente annulable, sans sondage :
+//! fin de passe notifiée par l'indexeur, tranches de [`WAIT_SLICE`]), puis, pour
 //! chaque piste vidéo, relit les entrées de l'index dans l'ordre de décodage et pousse leurs
 //! octets dans un découpeur neuf `framer_with(codec, Full)`, par morceaux de 512 octets comme
 //! l'indexation d'un ES brut. Une entrée d'ES brut est relue par blocs de 1 Mio : sa taille
@@ -21,7 +22,9 @@
 //! pistes, la piste `k` couvre `[k × len / n, (k + 1) × len / n)`, parcourue selon la position
 //! dans le fichier de la fin de chaque entrée. Fin : `Complete` (avancement = taille),
 //! `Cancelled` ([`SyntaxAnalysis::cancel`], `MediaFile::close`) ou `Failed` (lecture, base,
-//! indexation en échec), dont la cause est gardée ([`SyntaxAnalysis::failure`]). Une annulation
+//! indexation en échec), dont la cause est gardée ([`SyntaxAnalysis::failure`]). Un contrôle
+//! annulé finit `Cancelled` même si une erreur l'arrête ensuite (index annulé, base supprimée
+//! par la suite de `close`). Une annulation
 //! qui arrive quand le fil a déjà commencé à clore l'analyse `Complete` est sans effet : la base
 //! et [`SyntaxAnalysis::wait`] disent alors tous deux `Complete`.
 
@@ -32,8 +35,10 @@ use std::time::{Duration, Instant};
 
 use ma_core::{Cause, Codec, MessageSink};
 use ma_es::{AuFramer, EsEvent, FramerOptions, SyntaxLevel};
-use ma_io::{BlockCache, FileSource, IoError, ReadAt};
-use ma_store::{RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink};
+use ma_io::{IoError, ReadAt};
+use ma_store::{
+    ReadLane, RunId, RunInfo, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink,
+};
 use ma_tr101290::Launch;
 use ma_ts::{BytePos, EsMap, PacketFormat, SyntaxEvents, TsIndex, VideoIndex};
 
@@ -45,8 +50,12 @@ const PUSH_BLOCK: usize = 512;
 /// Octets d'une entrée d'ES brut lus au plus d'un coup : une entrée de plus de
 /// `MAX_AU_BYTES` (zéros de fin d'un ES) est relue par blocs, comme à l'indexation.
 const READ_BLOCK: usize = 1 << 20;
-/// Attente entre deux consultations de l'index (fin de l'indexation) ou de la base.
-const POLL: Duration = Duration::from_millis(2);
+/// Tranche de l'attente de la fin de l'indexation (notifiée) : l'annulation et la base sont
+/// consultées entre deux tranches.
+const WAIT_SLICE: Duration = Duration::from_millis(100);
+/// Tranche de relecture de l'analyse de l'indexation après la fin de passe (sa fin, écrite
+/// avant la fin de passe, attend sa validation par l'écrivain, qui n'est jamais attendu).
+const STATUS_SLICE: Duration = Duration::from_millis(5);
 /// Entrées déjà rattachées gardées pour situer un événement tardif.
 const KEEP_ATTACHED: usize = 8;
 /// Fraction de la taille du fichier entre deux envois d'avancement.
@@ -66,7 +75,7 @@ enum Target {
     },
     Es {
         index: Arc<EsIndex>,
-        io: Arc<BlockCache<FileSource>>,
+        reader: Arc<dyn ReadAt>,
     },
 }
 
@@ -120,25 +129,30 @@ impl CheckError {
                 track: *track,
                 decode_idx: *decode_idx,
             },
-            CheckError::Io(e) => CheckError::Io(match e {
-                IoError::Truncated {
-                    expected_len,
-                    actual_len,
-                } => IoError::Truncated {
-                    expected_len: *expected_len,
-                    actual_len: *actual_len,
-                },
-                IoError::Modified => IoError::Modified,
-                IoError::InvalidData(s) => IoError::InvalidData(s),
-                IoError::Os(e) => IoError::Os(std::io::Error::new(e.kind(), e.to_string())),
-            }),
+            CheckError::Io(e) => CheckError::Io(copy_io(e)),
             CheckError::Store(e) => CheckError::Store(copy_store(e)),
         }
     }
 }
 
+/// Copie d'une erreur d'E/S : genre et texte d'une erreur du système gardés.
+pub(crate) fn copy_io(e: &IoError) -> IoError {
+    match e {
+        IoError::Truncated {
+            expected_len,
+            actual_len,
+        } => IoError::Truncated {
+            expected_len: *expected_len,
+            actual_len: *actual_len,
+        },
+        IoError::Modified => IoError::Modified,
+        IoError::InvalidData(s) => IoError::InvalidData(s),
+        IoError::Os(e) => IoError::Os(std::io::Error::new(e.kind(), e.to_string())),
+    }
+}
+
 /// Copie d'une erreur de base (voir `IndexError::reissue`, dont c'est la règle).
-fn copy_store(e: &StoreError) -> StoreError {
+pub(crate) fn copy_store(e: &StoreError) -> StoreError {
     match e {
         StoreError::Sqlite(e) => StoreError::Io(std::io::Error::other(e.to_string())),
         StoreError::Io(e) => StoreError::Io(std::io::Error::new(e.kind(), e.to_string())),
@@ -182,6 +196,21 @@ impl Target {
         match self {
             Target::Ts { index, .. } => index.progress().bytes_total,
             Target::Es { index, .. } => index.progress().bytes_total,
+        }
+    }
+
+    /// Fin de la passe d'indexation, attendue au plus `timeout` (notifiée par l'indexeur).
+    fn wait_pass_end(&self, timeout: Duration) -> bool {
+        match self {
+            Target::Ts { index, .. } => index.wait_pass_end(timeout),
+            Target::Es { index, .. } => index.wait_pass_end(timeout),
+        }
+    }
+
+    fn pass_ended(&self) -> bool {
+        match self {
+            Target::Ts { index, .. } => index.pass_ended(),
+            Target::Es { index, .. } => index.pass_ended(),
         }
     }
 
@@ -238,7 +267,9 @@ impl Target {
                 reader,
                 format,
             } => {
-                let au = index.au(track, i)?.ok_or(missing(track, i))?;
+                let au = index
+                    .au_on(ReadLane::Analysis, track, i)?
+                    .ok_or(missing(track, i))?;
                 let mut map = EsMap::default();
                 ma_ts::read_entry(&**reader, *format, track, &au, buf, &mut map)?;
                 let cause = au
@@ -254,8 +285,10 @@ impl Target {
                 check.feed(buf);
                 Ok(au.end.packet_offset)
             }
-            Target::Es { index, io } => {
-                let au = index.au(i)?.ok_or(missing(track, i))?;
+            Target::Es { index, reader } => {
+                let au = index
+                    .au_on(ReadLane::Analysis, i)?
+                    .ok_or(missing(track, i))?;
                 let size = au.end.saturating_sub(au.start);
                 let entry = Entry {
                     located: Located::Es { start: au.start },
@@ -272,7 +305,7 @@ impl Target {
                         .min(READ_BLOCK);
                     buf.clear();
                     buf.resize(n, 0);
-                    read_full(io.source(), at, buf)?;
+                    read_full(&**reader, at, buf)?;
                     check.feed(buf);
                     at += n as u64;
                 }
@@ -514,16 +547,16 @@ impl SyntaxAnalysis {
         }
     }
 
-    /// Contrôle d'un ES brut indexé dans `index`, relu par la source de `io`.
+    /// Contrôle d'un ES brut indexé dans `index`, relu par `reader` (lecture directe).
     pub(crate) fn es(
         launch: Launch,
         index: Arc<EsIndex>,
-        io: Arc<BlockCache<FileSource>>,
+        reader: Arc<dyn ReadAt>,
         store: Arc<Store>,
     ) -> SyntaxAnalysis {
         SyntaxAnalysis {
             launch,
-            target: Target::Es { index, io },
+            target: Target::Es { index, reader },
             store,
             job: Mutex::new(None),
         }
@@ -575,6 +608,16 @@ impl SyntaxAnalysis {
         Ok(run)
     }
 
+    /// Demande l'arrêt du contrôle en cours sans rien écrire ni attendre : le fil s'arrête à
+    /// l'entrée suivante et clôt son analyse `Cancelled` ([`SyntaxAnalysis::wait`] le rend).
+    /// Pour une fermeture (`MediaFile::close`, base supprimée ensuite) :
+    /// [`SyntaxAnalysis::cancel`] attend l'écrivain, ce qu'une fermeture ne doit jamais faire.
+    pub(crate) fn stop(&self) {
+        if let Some(job) = lock(&self.job).as_ref() {
+            job.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Annule le contrôle en cours : son analyse passe à `Cancelled` (validation attendue :
     /// lisible au retour), ses messages partiels restent. Le fil s'arrête à l'entrée suivante,
     /// sans être attendu ([`SyntaxAnalysis::wait`]). Sans effet sur l'analyse de l'indexation.
@@ -612,8 +655,10 @@ impl SyntaxAnalysis {
     }
 
     /// Attend au plus `timeout` la fin du dernier contrôle lancé et rend son issue ; sans
-    /// contrôle lancé, celle de l'analyse de l'indexation (`WithIndex`). `None` : pas finie à
-    /// temps, ou aucune analyse.
+    /// contrôle lancé, celle de l'analyse de l'indexation (`WithIndex`), close avec la passe
+    /// d'indexation : attente de la fin de passe (notifiée), puis relecture de l'analyse en base
+    /// par tranches de `STATUS_SLICE` (privé) jusqu'à l'échéance (sa fin peut n'être pas encore
+    /// validée : l'écrivain n'est jamais attendu). `None` : pas finie à temps, ou aucune analyse.
     #[must_use]
     pub fn wait(&self, timeout: Duration) -> Option<RunStatus> {
         let job = lock(&self.job).clone();
@@ -622,6 +667,7 @@ impl SyntaxAnalysis {
         }
         let t0 = Instant::now();
         loop {
+            let ended = self.target.pass_ended();
             let run = self.store.current_run(RunKind::Syntax)?;
             if let Ok(Some(info)) = self.info()
                 && info.run == run
@@ -629,23 +675,26 @@ impl SyntaxAnalysis {
             {
                 return Some(info.status);
             }
-            if t0.elapsed() >= timeout || self.store.is_discarded() {
+            let left = timeout.saturating_sub(t0.elapsed());
+            if left.is_zero() || self.store.is_discarded() {
                 return None;
             }
-            std::thread::sleep(POLL);
+            if ended {
+                std::thread::sleep(left.min(STATUS_SLICE));
+            } else {
+                let _ = self.target.wait_pass_end(left.min(WAIT_SLICE));
+            }
         }
     }
 }
 
 impl Drop for SyntaxAnalysis {
-    /// Demande l'arrêt du contrôle en cours sans attendre son fil : il s'arrête à l'entrée
-    /// suivante (ou à la prochaine consultation de l'index) et clôt son analyse `Cancelled`. Il
-    /// garde jusque-là ses propres `Arc` (index, lecteur, base) : la base vit donc au plus
-    /// jusqu'à cet arrêt.
+    /// Demande l'arrêt du contrôle en cours sans attendre son fil (`SyntaxAnalysis::stop`, privé) :
+    /// il s'arrête à l'entrée suivante (ou à la prochaine consultation de l'index) et clôt son
+    /// analyse `Cancelled`. Il garde jusque-là ses propres `Arc` (index, lecteur, base) : la base
+    /// vit donc au plus jusqu'à cet arrêt.
     fn drop(&mut self) {
-        if let Some(job) = lock(&self.job).as_ref() {
-            job.cancel.store(true, Ordering::SeqCst);
-        }
+        self.stop();
     }
 }
 
@@ -665,6 +714,14 @@ fn run_check(target: &Target, store: &Arc<Store>, job: &Job) -> RunStatus {
         reporter.complete(target.len())?;
         Ok(())
     });
+    // Annulé, ou base supprimée (`close`), puis arrêté par une erreur qui en découle (index
+    // annulé, base supprimée sous une lecture) : `Cancelled`, jamais `Failed`.
+    let r = match r {
+        Err(Stop::Failed(_)) if job.cancel.load(Ordering::SeqCst) || store.is_discarded() => {
+            Err(Stop::Cancelled)
+        }
+        other => other,
+    };
     match r {
         Ok(()) => RunStatus::Complete,
         Err(Stop::Cancelled) => {
@@ -691,7 +748,8 @@ fn pass(
         if job.cancel.load(Ordering::SeqCst) {
             Err(Stop::Cancelled)
         } else if store.is_discarded() {
-            Err(StoreError::Discarded.into())
+            // Base supprimée : fermeture, jamais un échec.
+            Err(Stop::Cancelled)
         } else {
             Ok(())
         }
@@ -700,7 +758,9 @@ fn pass(
         stopped()?;
         match target.indexed() {
             Some(true) => break,
-            Some(false) => std::thread::sleep(POLL),
+            Some(false) => {
+                let _ = target.wait_pass_end(WAIT_SLICE);
+            }
             None => return Err(Stop::Failed(CheckError::Unindexed)),
         }
     }
@@ -736,6 +796,7 @@ fn pass(
 mod tests {
     use super::*;
     use crate::es_file::EsFile;
+    use ma_io::FileSource;
     use ma_ts::IndexError;
 
     fn store() -> Arc<Store> {
@@ -757,7 +818,7 @@ mod tests {
         let sa = SyntaxAnalysis::es(
             Launch::OnDemand,
             Arc::clone(file.index()),
-            Arc::clone(file.io()),
+            file.reader(),
             Arc::clone(file.store()),
         );
         (file, sa)
@@ -777,12 +838,13 @@ mod tests {
     }
 
     #[test]
-    fn discarded_store_fails_the_check() {
+    fn discarded_store_cancels_the_check() {
         let (file, sa) = es_check();
         sa.check().unwrap();
         file.store().discard();
-        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Failed));
-        assert!(sa.failure().is_some());
+        // Base supprimée (fermeture) : jamais un échec.
+        assert_eq!(sa.wait(Duration::from_secs(10)), Some(RunStatus::Cancelled));
+        assert!(sa.failure().is_none());
         // Plus de nouveau contrôle.
         assert!(matches!(sa.check(), Err(StoreError::Discarded)));
     }
@@ -810,6 +872,97 @@ mod tests {
         *lock(&sa.job) = None;
     }
 
+    /// Lecteur qui demande l'annulation du contrôle, puis échoue (comme une base supprimée ou un
+    /// index annulé par la suite de `close` sous une lecture en cours).
+    struct CancelThenFail(Arc<Job>);
+
+    impl ReadAt for CancelThenFail {
+        fn len(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, IoError> {
+            self.0.cancel.store(true, Ordering::SeqCst);
+            Err(IoError::Modified)
+        }
+    }
+
+    /// Un contrôle annulé finit `Cancelled` même si une erreur l'arrête ensuite : jamais
+    /// `Failed`, aucune cause d'échec gardée.
+    #[test]
+    fn error_after_cancel_ends_cancelled() {
+        let (mut file, _) = es_check();
+        file.join().unwrap();
+        let store = Arc::clone(file.store());
+        let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
+        let job = Arc::new(Job::new(run));
+        let target = Target::Es {
+            index: Arc::clone(file.index()),
+            reader: Arc::new(CancelThenFail(Arc::clone(&job))),
+        };
+        assert_eq!(run_check(&target, &store, &job), RunStatus::Cancelled);
+        assert!(lock(&job.failure).is_none());
+        store.flush().unwrap();
+        let info = store.run_info(RunKind::Syntax).unwrap().unwrap();
+        assert_eq!((info.run, info.status), (run, RunStatus::Cancelled));
+        // Sans annulation, la même erreur est un échec.
+        let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
+        let job = Arc::new(Job::new(run));
+        let target = Target::Es {
+            index: Arc::clone(file.index()),
+            reader: Arc::new(MemFail),
+        };
+        assert_eq!(run_check(&target, &store, &job), RunStatus::Failed);
+        assert!(matches!(
+            *lock(&job.failure),
+            Some(CheckError::Io(IoError::Modified))
+        ));
+    }
+
+    /// Lecteur qui supprime la base, puis échoue (fermeture sous une lecture en cours).
+    struct DiscardThenFail(Arc<Store>);
+
+    impl ReadAt for DiscardThenFail {
+        fn len(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, IoError> {
+            self.0.discard();
+            Err(IoError::Modified)
+        }
+    }
+
+    /// Base supprimée sous une lecture, sans annulation demandée : `Cancelled`, jamais `Failed`.
+    #[test]
+    fn error_after_discard_ends_cancelled() {
+        let (mut file, _) = es_check();
+        file.join().unwrap();
+        let store = Arc::clone(file.store());
+        let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
+        let job = Arc::new(Job::new(run));
+        let target = Target::Es {
+            index: Arc::clone(file.index()),
+            reader: Arc::new(DiscardThenFail(Arc::clone(&store))),
+        };
+        assert_eq!(run_check(&target, &store, &job), RunStatus::Cancelled);
+        assert!(lock(&job.failure).is_none());
+        assert!(!job.cancel.load(Ordering::SeqCst));
+    }
+
+    /// Lecteur qui échoue toujours.
+    struct MemFail;
+
+    impl ReadAt for MemFail {
+        fn len(&self) -> u64 {
+            u64::MAX
+        }
+
+        fn read_at(&self, _: u64, _: &mut [u8]) -> Result<usize, IoError> {
+            Err(IoError::Modified)
+        }
+    }
+
     #[test]
     fn check_errors_are_reissued() {
         let all = [
@@ -835,6 +988,24 @@ mod tests {
         ];
         for e in &all {
             assert_eq!(e.reissue().to_string(), e.to_string());
+        }
+        let open = [
+            crate::OpenError::Empty,
+            crate::OpenError::AccessDenied,
+            crate::OpenError::NotFound,
+            crate::OpenError::Unrecognized,
+            crate::OpenError::NoVideo,
+            crate::OpenError::Io(IoError::Os(std::io::Error::other("os"))),
+            crate::OpenError::Workspace(StoreError::WriterStopped),
+            crate::OpenError::Abandoned,
+            crate::OpenError::AnalysisSettings(ma_tr101290::TrConfigError::ZeroDuration {
+                field: "pat_interval",
+            }),
+        ];
+        for e in &open {
+            let copy = e.reissue();
+            assert_eq!(copy.to_string(), e.to_string());
+            assert_eq!(copy.message_id(), e.message_id());
         }
         assert!(matches!(
             missing(3, 4),

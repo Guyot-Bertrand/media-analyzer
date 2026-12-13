@@ -1,0 +1,1196 @@
+//! Session du moteur : identifiant, états (`Idle`, `Opening`, `NeedsFormat`, `Ready`, `Failed`,
+//! `Closed`), ouverture et fermeture qui ne bloquent pas, erreurs du cycle de vie remontées,
+//! association d'extension mémorisée.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::{
+    FakeIndexing, TestEngine, WAIT, engine_custom, engine_with_fake, engine_with_fake_hooks,
+    engine_with_ffmpeg, engine_with_hooks, fake_file, fake_file_with, wait_index, wait_job,
+    wait_state,
+};
+use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
+use ma_decode::fake::FakeSource;
+use ma_engine::api::{
+    AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
+    JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportFilter, ReportFrom,
+    RootInfo, SessionId, SessionState, UnsupportedReason,
+};
+use ma_engine::events::EventReceiver;
+use ma_engine::messages::MESSAGES;
+use ma_engine::{Engine, MAX_WINDOW, TestHooks};
+use ma_io::{IoError, Source};
+use ma_open::{FsResolver, Location, Resolver};
+use ma_store::{MessageFilter, ReadLane, StoreError, Workspace};
+use ma_testkit::{corpus_file, corpus_file_if_present};
+
+const FAST: Duration = Duration::from_millis(100);
+
+fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
+    let start = Instant::now();
+    let v = f();
+    (v, start.elapsed())
+}
+
+/// États de session reçus jusqu'à `target` compris (échoue au-delà de [`WAIT`]).
+fn states_until(
+    rx: &EventReceiver,
+    target: SessionState,
+) -> Vec<(Option<SessionId>, SessionState)> {
+    let deadline = Instant::now() + WAIT;
+    let mut out = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let e = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|| panic!("pas d'état {target:?} ; reçus : {out:?}"));
+        if let Event::Session { session, state, .. } = e {
+            out.push((session, state));
+            if state == target {
+                return out;
+            }
+        }
+    }
+}
+
+/// Copie `src` dans `dir` sous `name`.
+fn copy_as(dir: &Path, src: &Path, name: &str) -> PathBuf {
+    let to = dir.join(name);
+    std::fs::copy(src, &to).expect("copie du fichier de corpus");
+    to
+}
+
+fn index_job(engine: &Engine, s: SessionId) -> JobId {
+    let jobs = engine.jobs(s).expect("tâches de la session").value.jobs;
+    jobs.iter()
+        .find(|j| j.kind == JobKind::Index)
+        .unwrap_or_else(|| panic!("pas de tâche Index : {jobs:?}"))
+        .job
+}
+
+fn catalogued(e: &ApiError) -> bool {
+    MESSAGES.iter().any(|d| d.id == e.message().id)
+}
+
+#[test]
+fn starts_idle() {
+    let t = engine_with_ffmpeg();
+    let info = t.session();
+    assert_eq!(info.state, SessionState::Idle);
+    assert_eq!(info.session, None);
+    assert_eq!(info.file, None);
+    assert_eq!(t.jobs(SessionId(1)), Err(ApiError::NoSession));
+}
+
+#[test]
+fn open_goes_opening_then_ready_and_reports_the_file() {
+    let t = engine_with_ffmpeg();
+    let (s, took) = timed(|| t.open(&corpus_file("ts_ref"), None));
+    assert!(took < FAST, "open a pris {took:?}");
+    let states = states_until(&t.rx, SessionState::Ready);
+    assert_eq!(
+        states,
+        vec![
+            (Some(s), SessionState::Opening),
+            (Some(s), SessionState::Ready)
+        ]
+    );
+    let info = t.session();
+    assert_eq!(info.session, Some(s));
+    assert_eq!(info.state, SessionState::Ready);
+    let file = info.file.expect("fichier décrit");
+    assert_eq!(file.name, "ts_ref.ts");
+    assert_eq!(file.root, RootInfo::TransportStream { packet_size: 188 });
+    assert_eq!(file.videos.len(), 1, "{:?}", file.videos);
+    assert_eq!(file.videos[0].codec, CodecName::Hevc);
+    assert_eq!(file.video, Some(file.videos[0].video));
+    wait_index(&t, &t.rx);
+    let file = t.session().file.expect("fichier décrit");
+    assert_eq!(file.videos[0].published, 100);
+    assert!(file.index.complete);
+    assert!(!file.index.cancelled);
+    assert_eq!(file.index.bytes_done, file.index.bytes_total);
+    assert_eq!(
+        file.size,
+        std::fs::metadata(corpus_file("ts_ref")).unwrap().len()
+    );
+}
+
+#[test]
+fn session_ids_are_never_reused() {
+    let t = engine_with_ffmpeg();
+    let path = corpus_file("ts_ref");
+    let a = t.open(&path, None);
+    let b = t.open(&path, None);
+    assert_eq!(
+        t.close(SessionId(1)),
+        Err(ApiError::SessionClosed {
+            session: SessionId(1)
+        })
+    );
+    let c = t.open(&path, None);
+    assert_eq!((a, b, c), (SessionId(1), SessionId(2), SessionId(3)));
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(c));
+    assert_eq!(t.close(c), Ok(()));
+    assert_eq!(t.close(c), Err(ApiError::SessionClosed { session: c }));
+    let info = t.session();
+    assert_eq!((info.session, info.state), (Some(c), SessionState::Closed));
+}
+
+/// Requête tournante : rend la session citée par une réponse `Ok`, ou l'erreur. Chaque tâche de
+/// 12 à 17 ajoute ses méthodes à [`racing_requests`].
+type Racing = fn(&Engine, SessionId) -> Result<SessionId, ApiError>;
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "liste des requêtes, une entrée par méthode"
+)]
+fn racing_requests() -> Vec<(&'static str, Racing)> {
+    vec![
+        ("test_query", |e, s| {
+            e.test_query(s, 300).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(value, 300, "contenu d'une autre requête");
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("jobs", |e, s| {
+            e.jobs(s).map(|a| {
+                assert!(a.value.jobs.iter().all(|j| j.session == s), "{:?}", a.value);
+                a.session
+            })
+        }),
+        ("job_result", |e, s| {
+            // Identifiant de la tâche d'indexation de `s` (connue ou non selon le moment).
+            let job = e
+                .jobs(s)
+                .ok()
+                .and_then(|a| a.value.jobs.first().map(|j| j.job))
+                .unwrap_or(JobId(u64::MAX));
+            e.job_result(s, job).map(|a| a.session)
+        }),
+        ("structure", |e, s| {
+            e.structure(s).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("frames_window", |e, s| {
+            e.frames_window(s, shown_video(e), NavMode::All, 0, MAX_WINDOW)
+                .map(|r| match r {
+                    Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+                })
+        }),
+        ("nav_targets", |e, s| {
+            e.nav_targets(s, shown_video(e), NavMode::Intra, 10)
+                .map(|a| a.session)
+        }),
+        ("goto_frame", |e, s| {
+            e.goto_frame(s, shown_video(e), 10).map(|a| a.session)
+        }),
+        ("decode_mode", |e, s| e.decode_mode(s).map(|a| a.session)),
+        ("request_frame", |e, s| {
+            let req = FrameRequest {
+                video: shown_video(e),
+                pres_idx: 10,
+                region: None,
+                out_width: 64,
+                out_height: 36,
+            };
+            let ticket = e.request_frame(s, req)?;
+            // L'issue, attendue dans le budget, cite aussi la session.
+            e.wait_frame(s, ticket.value, Duration::from_millis(80))
+                .map(|a| {
+                    assert_eq!(a.session, ticket.session);
+                    a.session
+                })
+        }),
+        ("syntax_frame", |e, s| {
+            e.syntax_frame(s, shown_video(e), 10).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(value.decode_idx, 10, "contenu d'une autre requête");
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("frame_data", |e, s| {
+            e.frame_data(s, shown_video(e), 10).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(value.entry.decode_idx, 10, "contenu d'une autre requête");
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("seq_stats", |e, s| {
+            e.seq_stats(s, shown_video(e)).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("syntax_bytes", |e, s| {
+            let video = shown_video(e);
+            // Octets gardés par une réponse de `syntax_frame` dans le budget, sinon absents.
+            e.syntax_frame(s, video, 10)?;
+            e.syntax_bytes(s, video, 10).map(|_| s)
+        }),
+        ("alignment", |e, s| {
+            e.alignment(s, shown_video(e), 10).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(value.pres_idx, 10, "contenu d'une autre requête");
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("analyses", |e, s| e.analyses(s).map(|a| a.session)),
+        ("tr_dashboard", |e, s| {
+            // Une analyse lancée sur `s` : la réponse la reflète, jamais celle d'un autre fichier.
+            let job = e
+                .start_analysis(s, vec![AnalysisKind::Tr101290])?
+                .value
+                .jobs[0];
+            e.tr_dashboard(s, Vec::new()).map(|r| match r {
+                Reply::Ready { session, value } => {
+                    assert_eq!(
+                        value.analysis.and_then(|a| a.job),
+                        Some(job),
+                        "contenu d'une autre requête"
+                    );
+                    session
+                }
+                Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("bitrate_stats", |e, s| {
+            e.bitrate_stats(s, 1_000).map(|r| match r {
+                Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+            })
+        }),
+        ("report_page", |e, s| {
+            e.report_page(s, ReportFilter::default(), ReportFrom::Start, MAX_PAGE)
+                .map(|r| match r {
+                    Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+                })
+        }),
+        ("report_counts", |e, s| {
+            e.report_counts(s, ReportFilter::default())
+                .map(|r| match r {
+                    Reply::Ready { session, .. } | Reply::Deferred { session, .. } => session,
+                })
+        }),
+    ]
+}
+
+/// Requêtes dont toute erreur causée par la fermeture doit être `SessionClosed`.
+const STRICT: &[&str] = &[
+    "syntax_frame",
+    "frame_data",
+    "seq_stats",
+    "alignment",
+    "syntax_bytes",
+    "analyses",
+    "tr_dashboard",
+    "bitrate_stats",
+    "report_page",
+    "report_counts",
+];
+
+/// Piste montrée de la session courante (peut-être déjà celle du fichier suivant : la requête
+/// rend alors `SessionClosed` ou `UnknownVideo`, jamais une réponse pour l'autre fichier).
+fn shown_video(e: &Engine) -> u32 {
+    e.session().file.and_then(|f| f.video).unwrap_or(u32::MAX)
+}
+
+/// Review Focus 1 : une requête en cours pendant un changement de fichier ne répond jamais pour
+/// un autre fichier.
+#[test]
+fn request_racing_a_switch_never_answers_for_another_file() {
+    let t = Arc::new(engine_with_ffmpeg());
+    let (a_path, b_path) = (corpus_file("mpts_3prog"), corpus_file("ts_ref"));
+    let requests = racing_requests();
+    let mut closed_slow = 0;
+    for i in 0..200 {
+        let (name, request) = requests[i % requests.len()];
+        let a = t.open(&a_path, None);
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(a));
+        let t2 = Arc::clone(&t);
+        let started = Instant::now();
+        let racer = std::thread::spawn(move || request(&t2, a));
+        std::thread::sleep(Duration::from_millis(20));
+        let b = t.open(&b_path, None);
+        let switched_after = started.elapsed();
+        let got = racer.join().expect("requête");
+        match &got {
+            Ok(session) => assert_eq!(*session, a, "{name} : réponse d'une autre session"),
+            Err(ApiError::SessionClosed { session }) => {
+                assert_eq!(*session, a, "{name} : session citée");
+                if name == "test_query" {
+                    closed_slow += 1;
+                }
+            }
+            Err(e) => {
+                assert!(name != "test_query", "{name} : {e:?}");
+                // Requêtes de syntaxe : une erreur due au changement de fichier (base supprimée,
+                // tâche annulée, lecture interrompue) est toujours rendue `SessionClosed` ; seule
+                // une donnée pas encore prête du fichier encore ouvert reste possible.
+                if STRICT.contains(&name) {
+                    assert!(
+                        matches!(
+                            e,
+                            ApiError::NotReady {
+                                reason: NotReadyReason::NotCommitted
+                                    | NotReadyReason::NotPublished
+                                    | NotReadyReason::AuNotLoaded
+                            }
+                        ),
+                        "{name} : erreur qui n'est pas SessionClosed : {e:?}"
+                    );
+                }
+            }
+        }
+        if name == "test_query" && switched_after < Duration::from_millis(60) {
+            assert_eq!(
+                got,
+                Err(ApiError::SessionClosed { session: a }),
+                "requête ralentie dépassée par le changement de fichier"
+            );
+        }
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(b));
+    }
+    assert!(
+        closed_slow > 0,
+        "aucune requête ralentie n'a croisé de changement"
+    );
+}
+
+#[test]
+fn answers_name_their_session() {
+    let t = engine_with_ffmpeg();
+    let path = corpus_file("ts_ref");
+    let s = t.open(&path, None);
+    assert_eq!(t.jobs(s).expect("tâches").session, s);
+    let u = t.open(&path, None);
+    assert_eq!(t.jobs(u).expect("tâches").session, u);
+    assert_eq!(t.jobs(s), Err(ApiError::SessionClosed { session: s }));
+    assert_eq!(
+        t.job_result(s, JobId(1)),
+        Err(ApiError::SessionClosed { session: s })
+    );
+    assert_eq!(
+        t.cancel_job(s, JobId(1)),
+        Err(ApiError::SessionClosed { session: s })
+    );
+    assert_eq!(
+        t.test_query(s, 1),
+        Err(ApiError::SessionClosed { session: s })
+    );
+    assert!(t.test_media(s).is_none());
+}
+
+/// Résout normalement, sauf `blocked.ts` : bloqué 5 s.
+struct BlockingResolver;
+
+impl Resolver for BlockingResolver {
+    fn open(&self, loc: &Location) -> Result<Source, IoError> {
+        let Location::File(p) = loc else {
+            unreachable!()
+        };
+        if p.file_name().is_some_and(|n| n == "blocked.ts") {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        FsResolver.open(loc)
+    }
+}
+
+#[test]
+fn open_and_close_never_block() {
+    let t = engine_custom(
+        Arc::new(ma_decode::fake::FakeFactory::new(&FakeSource::closed_gops(
+            1, 1, 0,
+        ))),
+        Arc::new(BlockingResolver),
+        TestHooks::default(),
+    );
+    let blocked = copy_as(t.files.path(), &corpus_file("ts_ref"), "blocked.ts");
+    let (s, took) = timed(|| t.open(&blocked, None));
+    assert!(took < FAST, "open a pris {took:?}");
+    std::thread::sleep(Duration::from_millis(50));
+    let (r, took) = timed(|| t.close(s));
+    assert_eq!(r, Ok(()));
+    assert!(took < FAST, "close a pris {took:?}");
+    let (s, took) = timed(|| t.open(&corpus_file("ts_ref"), None));
+    assert!(took < FAST, "open a pris {took:?}");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+
+    // Fermeture pendant une requête de 5 s sur la base : rendue sans l'attendre, la requête
+    // interrompue.
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    let query = std::thread::spawn(move || timed(|| store.sleep_on(ReadLane::Query, 5_000)));
+    std::thread::sleep(Duration::from_millis(50));
+    let (r, took) = timed(|| t.close(s));
+    assert_eq!(r, Ok(()));
+    assert!(took < FAST, "close a pris {took:?}");
+    let (r, took) = query.join().expect("requête");
+    assert!(matches!(r, Err(StoreError::Discarded)), "{r:?}");
+    assert!(took < Duration::from_secs(2), "requête rendue en {took:?}");
+}
+
+#[test]
+fn failed_open_carries_a_typed_error() {
+    let t = engine_with_ffmpeg();
+    let missing = t.files.path().join("absent.ts");
+    let s = t.open(&missing, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Failed, WAIT), Some(s));
+    let info = t.session();
+    assert_eq!((info.session, info.state), (Some(s), SessionState::Failed));
+    let e = info.error.expect("erreur");
+    assert_eq!(
+        e,
+        ApiError::Io {
+            kind: IoKind::NotFound
+        }
+    );
+    assert!(catalogued(&e), "{:?}", e.message());
+
+    let zeros = t.files.path().join("zeros.ts");
+    std::fs::write(&zeros, vec![0_u8; 64 * 1024]).unwrap();
+    let s = t.open(&zeros, None);
+    let deadline = Instant::now() + WAIT;
+    let error = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Event::Session {
+            session,
+            state: SessionState::Failed,
+            error,
+        } = t.rx.recv_timeout(left).expect("événement Failed")
+        {
+            assert_eq!(session, Some(s));
+            break error;
+        }
+    };
+    let unrecognized = ApiError::Unsupported {
+        reason: UnsupportedReason::Unrecognized,
+    };
+    assert_eq!(error, Some(unrecognized.clone()));
+    assert!(catalogued(&unrecognized));
+    // Gardée jusqu'à l'ouverture suivante.
+    assert_eq!(t.session().error, Some(unrecognized));
+    assert_eq!(t.jobs(s).map(|a| a.value.jobs), Ok(Vec::new()));
+}
+
+fn settings_on_disk(t: &TestEngine) -> String {
+    std::fs::read_to_string(t.config.path().join("settings.toml")).unwrap_or_default()
+}
+
+/// Attend que le fichier de réglages contienne `needle` (écriture du fil `ma-settings`).
+fn wait_settings_on_disk(t: &TestEngine, needle: &str) -> bool {
+    let end = std::time::Instant::now() + WAIT;
+    while std::time::Instant::now() < end {
+        if settings_on_disk(t).contains(needle) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+#[test]
+#[ma_trace::covers("STRUCT.OPEN.05")]
+fn unknown_extension_asks_then_remembers() {
+    let t = engine_with_ffmpeg();
+    let a = copy_as(t.files.path(), &corpus_file("ts_ref"), "a.xyz");
+    let s = t.open(&a, None);
+    assert_eq!(wait_state(&t.rx, SessionState::NeedsFormat, WAIT), Some(s));
+    let info = t.session();
+    assert_eq!(info.state, SessionState::NeedsFormat);
+    assert_eq!(info.suggested, Some(FormatChoice::Ts));
+    assert_eq!(info.file, None, "rien n'est ouvert");
+    assert!(!t.settings().formats.extensions.contains_key("xyz"));
+
+    let s = t.open(&a, Some(FormatChoice::Ts));
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert_eq!(
+        t.settings().formats.extensions.get("xyz"),
+        Some(&FormatChoice::Ts)
+    );
+
+    let b = copy_as(t.files.path(), &corpus_file("ts_ref"), "b.xyz");
+    let s = t.open(&b, None);
+    let states = states_until(&t.rx, SessionState::Ready);
+    assert!(
+        !states.contains(&(Some(s), SessionState::NeedsFormat)),
+        "{states:?}"
+    );
+    assert!(
+        wait_settings_on_disk(&t, "xyz = \"ts\""),
+        "{}",
+        settings_on_disk(&t)
+    );
+}
+
+#[test]
+fn set_settings_returns_at_once_and_the_write_lands() {
+    let t = engine_with_ffmpeg();
+    let mut s = t.settings();
+    s.report.mute_after = 77;
+    let kept = t.set_settings(s).expect("réglages");
+    assert_eq!(kept.report.mute_after, 77);
+    assert_eq!(
+        t.settings().report.mute_after,
+        77,
+        "en mémoire dès le retour"
+    );
+    assert!(
+        wait_settings_on_disk(&t, "mute_after = 77"),
+        "{}",
+        settings_on_disk(&t)
+    );
+}
+
+/// Écriture des réglages retenue sur le fil `ma-settings` : `set_settings` rend la main quand
+/// même (en moins de 100 ms) ; libérée après le début du `Drop` du moteur, la dernière valeur est
+/// écrite avant que le `Drop` ne rende.
+#[test]
+fn set_settings_returns_while_the_write_is_held_and_drop_waits_for_it() {
+    let (entered, entered_rx) = std::sync::mpsc::channel::<()>();
+    let entered = std::sync::Mutex::new(entered);
+    let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let held = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        settings_write: Some(Arc::new(move || {
+            let _ = entered.lock().unwrap().send(());
+            let (open, wake) = &*held;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = wake.wait(open).unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    });
+    let set = |mute| {
+        let mut s = t.settings();
+        s.report.mute_after = mute;
+        timed(|| t.set_settings(s).expect("réglages"))
+    };
+    let (_, first) = set(77);
+    entered_rx.recv_timeout(WAIT).expect("écriture commencée");
+    // Écriture de 77 retenue : 78 attend derrière elle, rendu tout de suite.
+    let (kept, second) = set(78);
+    assert_eq!(kept.report.mute_after, 78);
+    let limit = Duration::from_millis(100);
+    assert!(first < limit && second < limit, "{first:?}, {second:?}");
+    let file = t.config.path().join("settings.toml");
+    let on_disk = || std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(!on_disk().contains("mute_after = 78"), "{}", on_disk());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    });
+    let TestEngine { engine, config, .. } = t;
+    drop(engine);
+    release.join().expect("libération");
+    let written = std::fs::read_to_string(config.path().join("settings.toml")).unwrap();
+    assert!(written.contains("mute_after = 78"), "{written}");
+}
+
+#[test]
+fn a_path_that_is_not_utf8_is_refused_not_mangled() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let t = engine_with_ffmpeg();
+    let to = t
+        .files
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"ref-\xff.ts"));
+    std::fs::copy(corpus_file("ts_ref"), &to).expect("copie du fichier de corpus");
+    let s = t.open(&to, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Failed, WAIT), Some(s));
+    let info = t.session();
+    let refused = ApiError::Unsupported {
+        reason: UnsupportedReason::PathNotUtf8,
+    };
+    assert_eq!(info.error, Some(refused.clone()));
+    assert!(catalogued(&refused));
+    assert_eq!(info.file, None, "rien n'est ouvert");
+}
+
+#[test]
+fn forced_wrong_format_fails_and_is_not_remembered() {
+    let t = engine_with_ffmpeg();
+    let c = copy_as(t.files.path(), &corpus_file("es_h264"), "c.qqq");
+    let s = t.open(&c, Some(FormatChoice::Ts));
+    assert_eq!(wait_state(&t.rx, SessionState::Failed, WAIT), Some(s));
+    assert_eq!(
+        t.session().error,
+        Some(ApiError::Unsupported {
+            reason: UnsupportedReason::Unrecognized
+        })
+    );
+    assert!(!t.settings().formats.extensions.contains_key("qqq"));
+    assert!(!settings_on_disk(&t).contains("qqq"));
+}
+
+fn has(engine: &Engine, id: &str) -> usize {
+    engine
+        .lifecycle()
+        .messages
+        .iter()
+        .filter(|m| m.message.id == id)
+        .count()
+}
+
+fn lifecycle_events(rx: &EventReceiver) -> Vec<String> {
+    std::iter::from_fn(|| rx.try_recv())
+        .filter_map(|e| match e {
+            Event::Lifecycle { message } => Some(message.message.id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn lifecycle_messages_reach_the_caller() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (remote, fb_parent) = (tmp.path().join("remote"), tmp.path().join("fb"));
+    std::fs::create_dir(&remote).unwrap();
+    std::fs::create_dir(&fb_parent).unwrap();
+    std::fs::set_permissions(&fb_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fb = fb_parent.join("work");
+    std::fs::create_dir(&fb).unwrap();
+    std::fs::set_permissions(&fb, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Base orpheline d'une instance disparue, déposée avant l'ouverture de l'espace.
+    std::fs::write(fb.join("ma-1-ab-0.sqlite"), b"").unwrap();
+    let probe = remote.clone();
+    let (ws, report) =
+        Workspace::open_with_fs(&remote, &|p: &Path| p.starts_with(&probe), &fb).unwrap();
+    let config = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        config.path().join("settings.toml"),
+        "ceci n'est pas du toml [[",
+    )
+    .unwrap();
+    let src = FakeSource::closed_gops(1, 1, 0);
+    let (engine, rx) = Engine::start(ma_engine::EngineOptions {
+        config_dir: Some(config.path().to_owned()),
+        workspace: Some(Arc::new(ws)),
+        decoders: Arc::new(ma_decode::fake::FakeFactory::new(&src)),
+        resolver: Arc::new(FsResolver),
+        test: TestHooks {
+            cleanup: Some(report),
+            ..TestHooks::default()
+        },
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(has(&engine, "store-workdir-remote"), 1);
+    assert_eq!(has(&engine, "settings-invalid"), 1);
+    let removed: Vec<_> = engine
+        .lifecycle()
+        .messages
+        .into_iter()
+        .filter(|m| m.message.id == "lifecycle-cleanup-removed")
+        .collect();
+    assert_eq!(removed.len(), 1, "{:?}", engine.lifecycle().messages);
+    assert_eq!(
+        removed[0].message.params,
+        vec![("count".to_owned(), ma_engine::api::ParamValue::UInt(1))]
+    );
+    assert_eq!(removed[0].severity, ma_engine::api::Severity::Info);
+    // Numérotés par le journal, dans l'ordre.
+    let seqs: Vec<u64> = engine.lifecycle().messages.iter().map(|m| m.seq).collect();
+    assert!(
+        seqs.windows(2).all(|w| w[0] < w[1]) && seqs[0] > 0,
+        "{seqs:?}"
+    );
+    let events = lifecycle_events(&rx);
+    for id in [
+        "store-workdir-remote",
+        "settings-invalid",
+        "lifecycle-cleanup-removed",
+    ] {
+        assert_eq!(
+            events.iter().filter(|e| *e == id).count(),
+            1,
+            "{id} : {events:?}"
+        );
+    }
+
+    // Écriture des réglages impossible : la valeur est gardée, la réponse n'a pas d'erreur
+    // d'E/S, l'échec arrive au journal par le fil `ma-settings`.
+    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(config.path().join("probe"), b"").is_ok() {
+        eprintln!("exécuté en root : échec d'écriture des réglages non vérifiable");
+        return;
+    }
+    let mut s = engine.settings();
+    s.report.mute_after = 7;
+    let r = engine.set_settings(s);
+    assert_eq!(r.map(|s| s.report.mute_after), Ok(7));
+    assert_eq!(engine.settings().report.mute_after, 7);
+    let end = Instant::now() + WAIT;
+    let mut failed = false;
+    while !failed && Instant::now() < end {
+        failed = matches!(
+            rx.recv_timeout(Duration::from_millis(10)),
+            Some(Event::Lifecycle { message }) if message.message.id == "settings-write-failed"
+        );
+    }
+    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(failed, "settings-write-failed attendu");
+    assert_eq!(has(&engine, "settings-write-failed"), 1);
+}
+
+/// Annule la tâche d'indexation de `path` (ouvert dans `t`) et vérifie la session ensuite.
+fn cancel_index_case(t: &TestEngine, path: &Path) {
+    let s = t.open(path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = index_job(t, s);
+    let before = t.session().file.expect("fichier").index;
+    assert!(!before.complete, "indexation déjà finie : test sans objet");
+    let (r, took) = timed(|| t.cancel_job(s, job));
+    assert_eq!(r, Ok(()));
+    assert!(took < FAST, "cancel_job a pris {took:?}");
+    let start = Instant::now();
+    let info = wait_job(&t.rx, job, WAIT);
+    let took = start.elapsed();
+    assert_eq!(info.state, JobState::Cancelled);
+    assert!(took < Duration::from_millis(500), "annulée en {took:?}");
+    let session = t.session();
+    assert_eq!(session.state, SessionState::Ready);
+    let file = session.file.expect("fichier");
+    assert!(file.index.cancelled);
+    assert!(!file.index.complete);
+    let frames = file.videos.iter().map(|v| v.published).sum::<u32>();
+    assert!(frames > 0, "images publiées décrites : {file:?}");
+    // Ce qui était lu avant l'arrêt finit d'être publié (au bloc suivant), puis plus rien : les
+    // images publiées restent, l'index ne grandit plus et n'est jamais complet.
+    let published = || -> (u32, bool) {
+        let f = t.session().file.expect("fichier");
+        (f.videos.iter().map(|v| v.published).sum(), f.index.complete)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = published();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = published();
+        assert!(now.0 >= last.0 && !now.1, "{last:?} puis {now:?}");
+        if now == last {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "l'indexation annulée publie encore"
+        );
+        last = now;
+    }
+    assert_eq!(t.jobs(s).map(|a| a.session), Ok(s), "session utilisable");
+}
+
+#[test]
+fn cancelling_the_index_job_keeps_the_session_usable() {
+    let src = FakeSource::closed_gops(300, 10, 2);
+    let t = engine_with_fake(&src, true);
+    let slow = fake_file_with(
+        t.files.path(),
+        "slow.bin",
+        &src,
+        FakeIndexing {
+            step_frames: 10,
+            step_ms: 10,
+            fail_at: None,
+            // Jamais finie avant l'annulation.
+            hold_at: Some(100),
+            panic_at: None,
+            slow_progress_ms: None,
+        },
+    );
+    cancel_index_case(&t, &slow);
+    match corpus_file_if_present("mpts_long") {
+        Some(long) => cancel_index_case(&engine_with_ffmpeg(), &long),
+        None => eprintln!(
+            "mpts_long absent : variante sur fichier réel non exécutée (cargo xtask corpus gen --big)"
+        ),
+    }
+}
+
+/// État de la tâche `job` dans la liste des tâches de `s`.
+fn job_state(t: &Engine, s: SessionId, job: JobId) -> Option<JobState> {
+    t.jobs(s)
+        .expect("tâches de la session")
+        .value
+        .jobs
+        .iter()
+        .find(|j| j.job == job)
+        .map(|j| j.state)
+}
+
+#[test]
+fn cancelling_the_pending_index_job_stops_the_index() {
+    // Index de `ts_ref` retenu par des validations différées : pas fini pendant le test.
+    let t = engine_with_hooks(TestHooks {
+        store_options: Some(Arc::new(|o: &mut ma_store::StoreOptions| {
+            o.commit_delay = Duration::from_secs(60);
+        })),
+        ..TestHooks::default()
+    });
+    // Les deux fils `ma-bg` occupés : la tâche d'indexation reste en attente.
+    let (release_a, until_a) = std::sync::mpsc::channel::<()>();
+    let (release_b, until_b) = std::sync::mpsc::channel::<()>();
+    t.test_occupy_background(until_a);
+    t.test_occupy_background(until_b);
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = index_job(&t, s);
+    assert_eq!(job_state(&t, s, job), Some(JobState::Pending));
+    let held = t
+        .start_analysis(s, vec![AnalysisKind::Tr101290])
+        .expect("analyse demandée")
+        .value
+        .jobs[0];
+    assert_eq!(job_state(&t, s, held), Some(JobState::Pending));
+    assert!(
+        !t.session().file.expect("fichier").index.complete,
+        "indexation déjà finie : test sans objet"
+    );
+
+    assert_eq!(t.cancel_job(s, job), Ok(()));
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Cancelled);
+    // Sans jamais avoir tourné, la tâche a arrêté l'indexation et les analyses qui l'attendaient.
+    assert_eq!(wait_job(&t.rx, held, WAIT).state, JobState::Cancelled);
+    let file = t.session().file.expect("fichier");
+    assert!(file.index.cancelled, "{:?}", file.index);
+    assert!(!file.index.complete);
+    drop((release_a, release_b));
+    let published = || -> (u32, bool) {
+        let f = t.session().file.expect("fichier");
+        (f.videos.iter().map(|v| v.published).sum(), f.index.complete)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = published();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = published();
+        assert!(now.0 >= last.0 && !now.1, "{last:?} puis {now:?}");
+        if now == last {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "l'indexation annulée publie encore"
+        );
+        last = now;
+    }
+    assert_eq!(t.session().state, SessionState::Ready);
+}
+
+#[test]
+fn a_panicking_index_job_stops_the_index() {
+    let src = FakeSource::closed_gops(300, 10, 2);
+    let t = engine_with_fake(&src, true);
+    let path = fake_file_with(
+        t.files.path(),
+        "panics.bin",
+        &src,
+        FakeIndexing {
+            step_frames: 10,
+            step_ms: 10,
+            fail_at: None,
+            hold_at: None,
+            panic_at: Some(50),
+            slow_progress_ms: None,
+        },
+    );
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = index_job(&t, s);
+    let info = wait_job(&t.rx, job, WAIT);
+    assert_eq!(info.state, JobState::Failed);
+    assert!(
+        matches!(info.error, Some(ApiError::Internal { .. })),
+        "{info:?}"
+    );
+    // L'indexation, que plus rien ne suit, est arrêtée : l'index ne grandit plus.
+    let published = || -> (u32, bool) {
+        let f = t.session().file.expect("fichier");
+        (f.videos.iter().map(|v| v.published).sum(), f.index.complete)
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = published();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = published();
+        assert!(!now.1, "index complet malgré la panique");
+        if now == last {
+            break;
+        }
+        assert!(Instant::now() < deadline, "l'indexation publie encore");
+        last = now;
+    }
+    assert!(last.0 < 3_000, "{last:?}");
+    assert_eq!(t.session().state, SessionState::Ready);
+}
+
+#[test]
+fn index_failure_after_ready_fails_the_index_job() {
+    let src = FakeSource::closed_gops(30, 10, 2);
+    let t = engine_with_fake(&src, true);
+    // L'indexation publie 40 images puis s'arrête en erreur (fichier modifié).
+    let path = fake_file_with(
+        t.files.path(),
+        "failing.bin",
+        &src,
+        FakeIndexing {
+            step_frames: 10,
+            step_ms: 20,
+            fail_at: Some(40),
+            hold_at: None,
+            panic_at: None,
+            slow_progress_ms: None,
+        },
+    );
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let job = index_job(&t, s);
+    let info = wait_job(&t.rx, job, WAIT);
+    let modified = Some(ApiError::Io {
+        kind: IoKind::Modified,
+    });
+    assert_eq!(info.state, JobState::Failed);
+    assert_eq!(info.error, modified);
+    // Visible aussi dans la liste des tâches ; la session reste utilisable sur l'index partiel.
+    let listed = t.jobs(s).expect("tâches");
+    let listed = listed
+        .value
+        .jobs
+        .iter()
+        .find(|j| j.job == job)
+        .expect("tâche listée");
+    assert_eq!((listed.state, &listed.error), (JobState::Failed, &modified));
+    let session = t.session();
+    assert_eq!(session.state, SessionState::Ready);
+    let file = session.file.expect("fichier");
+    assert!(!file.index.complete);
+    assert_eq!(file.videos.iter().map(|v| v.published).sum::<u32>(), 40);
+}
+
+/// Écrit 20 messages identiques sur un PID dans la base de la session et rend (enregistrés,
+/// en sourdine).
+fn write_twenty(t: &TestEngine, s: SessionId) -> (u64, u64) {
+    const ID: MsgDef = MsgDef {
+        id: "api-internal",
+        params: &[],
+    };
+    let media = t.test_media(s).expect("média");
+    let store = media.store();
+    let mut sink = store.message_sink();
+    for _ in 0..20 {
+        sink.push(Message::new(&ID, CoreSeverity::Warning, Family::Transport, "test").pid(0x100));
+    }
+    drop(sink);
+    store.flush().expect("validation");
+    let c = store
+        .message_counts(&MessageFilter::default())
+        .expect("compteurs");
+    (c.errors + c.warnings + c.infos, c.muted)
+}
+
+#[test]
+fn mute_setting_is_applied_at_open() {
+    let src = FakeSource::closed_gops(1, 5, 0);
+    let t = engine_with_fake(&src, true);
+    let path = fake_file(t.files.path(), &src);
+    for (mute, expected) in [(5, (5, 15)), (0, (20, 0))] {
+        let mut s = t.settings();
+        s.report.mute_after = mute;
+        t.set_settings(s).expect("réglages");
+        let s = t.open(&path, None);
+        assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+        assert_eq!(write_twenty(&t, s), expected, "mute_after = {mute}");
+    }
+}
+
+#[test]
+fn test_hooks_reach_the_session() {
+    let src = FakeSource::closed_gops(2, 5, 0);
+    let t = engine_with_fake_hooks(
+        &src,
+        true,
+        TestHooks {
+            store_options: Some(Arc::new(|o: &mut ma_store::StoreOptions| {
+                o.commit_delay = Duration::from_secs(2);
+            })),
+            ..TestHooks::default()
+        },
+    );
+    let path = fake_file(t.files.path(), &src);
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let media = t.test_media(s).expect("média");
+    let store = Arc::clone(media.store());
+    let mut sink = store.message_sink();
+    let def = MsgDef {
+        id: "api-internal",
+        params: &[],
+    };
+    sink.push(Message::new(
+        &def,
+        CoreSeverity::Error,
+        Family::File,
+        "test",
+    ));
+    drop(sink);
+    // La validation n'est publiée (et `flush` rendu) qu'après le délai.
+    let (r, took) = timed(|| store.flush());
+    r.expect("validation");
+    assert!(
+        took >= Duration::from_millis(1_800),
+        "validation publiée en {took:?}"
+    );
+    assert_eq!(
+        store
+            .message_counts(&MessageFilter::default())
+            .unwrap()
+            .errors,
+        1
+    );
+
+    wait_index(&t, &t.rx);
+    let job = index_job(&t, s);
+    let deadline = Instant::now() + WAIT;
+    let answer = loop {
+        match t.job_result(s, job) {
+            Err(ApiError::NotReady { .. }) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => break other.expect("résultat de l'indexation"),
+        }
+    };
+    assert_eq!(answer.session, s);
+    assert_eq!(answer.value, JobResult::Unit);
+    assert_eq!(t.job_result(s, job), Err(ApiError::UnknownJob { job }));
+}
+
+#[test]
+fn closing_cancels_jobs_before_discarding() {
+    let t = engine_with_ffmpeg();
+    let path = corpus_file("ts_cbr25");
+    let mut events = Vec::new();
+    for _ in 0..100 {
+        let s = t.open(&path, None);
+        loop {
+            let e = t.rx.recv_timeout(WAIT).expect("événement");
+            let ready = matches!(
+                e,
+                Event::Session {
+                    session: Some(got),
+                    state: SessionState::Ready,
+                    ..
+                } if got == s
+            );
+            events.push(e);
+            if ready {
+                break;
+            }
+        }
+        // Indexation en cours : tâche annulée, puis base supprimée.
+        t.close(s).expect("fermeture");
+    }
+    // Les fins des dernières tâches annulées.
+    events.extend(std::iter::from_fn(|| {
+        t.rx.recv_timeout(Duration::from_millis(500))
+    }));
+    let failed: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, Event::Job { job } if job.state == JobState::Failed))
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    let cancelled = events
+        .iter()
+        .filter(|e| matches!(e, Event::Job { job } if job.state == JobState::Cancelled))
+        .count();
+    assert!(cancelled > 0, "aucune indexation annulée par la fermeture");
+}
+
+/// Revue finale de M5 (B1) : une requête différée annulée pendant sa lecture finit `Cancelled`
+/// (événement final et `job_result`), jamais `Done` avec la valeur lue malgré l'annulation.
+#[test]
+fn cancelled_deferred_query_finishes_cancelled() {
+    let t = engine_with_ffmpeg();
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let Reply::Deferred { job, .. } = t.test_query(s, 300).expect("requête") else {
+        panic!("requête de 300 ms rendue dans le budget");
+    };
+    t.cancel_job(s, job).expect("annulation");
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Cancelled, "{end:?}");
+    assert_eq!(t.job_result(s, job), Err(ApiError::Cancelled));
+}
+
+/// Revue finale de M5 (B4) : `session()` n'interroge pas le média (`ma-open`) sous le verrou de
+/// la session ; un appel lent du média ne retient pas `close`.
+#[test]
+fn slow_media_in_session_info_never_holds_close() {
+    const SLOW: Duration = Duration::from_millis(400);
+    let src = FakeSource::closed_gops(2, 4, 0);
+    let t = engine_with_fake(&src, false);
+    let path = fake_file_with(
+        t.files.path(),
+        "lent.bin",
+        &src,
+        FakeIndexing {
+            slow_progress_ms: Some(u64::try_from(SLOW.as_millis()).unwrap()),
+            ..FakeIndexing::default()
+        },
+    );
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    std::thread::scope(|scope| {
+        let info = scope.spawn(|| t.session());
+        // `session()` est dans l'appel lent du média.
+        std::thread::sleep(SLOW / 4);
+        let (closed, took) = timed(|| t.close(s));
+        assert_eq!(closed, Ok(()));
+        assert!(took < FAST, "close retenu {took:?} par session()");
+        let _ = info.join().unwrap();
+    });
+}
+
+/// Revue finale de M5 (B9) : l'arrêt du moteur consigne au journal du cycle de vie
+/// (`lifecycle-threads-stuck`, `Event::Lifecycle`, lisible par le récepteur qui survit au
+/// moteur) les fils de l'ordonnanceur qui ne se sont pas arrêtés à temps.
+#[test]
+fn engine_drop_reports_stuck_threads() {
+    let t = engine_with_ffmpeg();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    t.test_occupy_background(held);
+    let common::TestEngine { engine, rx, .. } = t;
+    drop(engine);
+    drop(release);
+    let mut stuck = None;
+    while let Some(e) = rx.try_recv() {
+        if let Event::Lifecycle { message } = e
+            && message.message.id == "lifecycle-threads-stuck"
+        {
+            stuck = Some(message);
+        }
+    }
+    let m = stuck.expect("fils bloqués non consignés");
+    let threads = m
+        .message
+        .params
+        .iter()
+        .find(|(k, _)| k == "threads")
+        .map(|(_, v)| v.clone());
+    assert!(
+        matches!(&threads, Some(ma_engine::api::ParamValue::Text(t)) if t.contains("ma-bg")),
+        "{threads:?}"
+    );
+}

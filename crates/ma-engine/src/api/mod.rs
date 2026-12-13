@@ -1,0 +1,99 @@
+//! Contrat de l'API du moteur : types `serde` distincts des types internes, dont le TypeScript est
+//! tiré par [`ts`].
+//!
+//! Règle des énumérations : une énumération dont une variante au moins porte des données est
+//! étiquetée (`#[serde(tag = "type")]`, variantes struct ou unitaires) ; une énumération toute
+//! unitaire s'écrit comme une chaîne (`"error"`) et devient une union de chaînes en TypeScript.
+//! Les chaînes sont en `snake_case`, sauf `PictureKind` (`"I" | "P" | "B"`, en capitales).
+//! Exception d'étiquette : `FrameIndex` est étiquetée par `order` (`"pres"`, `"decode"`), l'ordre
+//! du numéro qu'elle porte. Les entiers de 64 bits sont déclarés `number` : les valeurs du moteur
+//! restent sous 2^53.
+//!
+//! Règle des noms : le type de la réponse d'une méthode porte le nom de la méthode
+//! (`structure` → `Structure`, `goto_frame` → `GotoFrame`, `session` → `Session`), et la
+//! variante de `JobResult` de même. Les types imbriqués gardent leur nom (`…View`, `NavTarget`,
+//! `FrameRef`). Exceptions, qui ne rendent pas une structure propre à la méthode : un
+//! identifiant (`open` → `SessionId`, `request_frame` → `FrameTicket`), un ensemble fermé
+//! (`decode_mode` → `DecodeModeName`, aussi porté par `Event::DecodeMode`), une valeur partagée
+//! ou absente (`wait_frame` → `Option<FrameDescriptor>`, celui de `Event::Frame` ;
+//! `report_target` → `Option<FrameRef>` ; `set_settings` → `Settings`, comme `settings` ;
+//! `select_video`, `close`, `cancel_job` → `()`), et les octets hors JSON (`frame_pixels`, `syntax_bytes`).
+
+mod error;
+mod event;
+mod export;
+mod frames;
+mod ids;
+mod image;
+mod job;
+mod message;
+pub mod methods;
+mod report;
+mod session;
+pub(crate) mod settings;
+mod structure;
+mod syntax;
+mod transport;
+pub mod ts;
+
+pub use error::{
+    ApiError, FrameIndex, IoKind, NotDecodableReason, NotReadyReason, RequestField,
+    UnsupportedReason,
+};
+pub use event::{Event, Lifecycle, LifecycleMessage, VideoFrames};
+pub use export::{
+    EXPORT_PAGE, ExportFormat, ExportReport, ExportView, ExportedView, ReportExport, ViewExport,
+};
+pub use frames::{
+    FrameItem, FramesWindow, GotoFrame, LeadingName, NavAction, NavMode, NavTarget, NavTargets,
+    ParamSetName, PictureKind, RapName,
+};
+pub use ids::{JobId, SessionId};
+pub use image::{
+    DecodeModeName, DecodeNotice, FrameDescriptor, FrameOutcome, FramePixels, FrameRequest,
+    FrameTicket, PixelLayoutName, PlaneDesc, Thumbnails, ViewRect,
+};
+pub use job::{
+    AnalysisKind, JobInfo, JobKind, JobResult, JobState, JobStep, Jobs, Priority, RunRef,
+};
+pub use message::{MsgRef, ParamValue, Severity};
+pub use methods::{
+    AlignmentRequest, AnalysesRequest, BitrateSeriesRequest, BitrateStatsRequest, CancelJobRequest,
+    CloseRequest, DecodeModeRequest, EngineRequest, ExportReportRequest, ExportViewRequest,
+    FrameDataRequest, FramePixelsRequest, FramesWindowRequest, GotoFrameRequest, JobResultRequest,
+    JobsRequest, LifecycleRequest, NavTargetsRequest, OpenRequest, PcrInfoRequest,
+    ReportCountsRequest, ReportGroupsRequest, ReportOfFrameRequest, ReportPageRequest,
+    ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
+    SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
+    StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
+    TrHistogramRequest, WaitFrameRequest,
+};
+pub use report::{
+    CauseRef, FamilyName, FrameRef, Locale, MAX_GROUPS, MAX_PAGE, PidFilter, ReportFilter,
+    ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow,
+};
+pub use session::{
+    Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState, VideoInfo,
+};
+pub use settings::{
+    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy,
+    ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
+};
+pub use structure::{NodeKind, NodeState, StreamKindName, Structure, StructureNode};
+pub use syntax::{
+    ActiveParamView, AlignRuleName, AlignStatusName, Alignment, AuUnitView, AudioCodecName,
+    BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, NodeValue, ParamUnitView,
+    PicInfoView, PicStructureName, PtsOrderName, RatioView, ScanName, SeqInfoView, SeqStats,
+    SliceAreaView, SliceGridView, SliceShapeName, SyntaxFrame, SyntaxNodeView, TileGridView,
+    TimeKindName, TimecodeView, TrackKindName, TrackUnitsView, TreeEnd, UnitKindName, UnitTreeView,
+    UnitView,
+};
+pub use transport::{
+    Analyses, AnalysisRef, AnalysisStatus, BitrateSeries, BitrateStats, IndicatorRow,
+    IndicatorStateName, OccurrenceRef, PcrInfo, PcrInfoRowView, PidBpsView, PidRateView,
+    ReportCounts, RunState, SeriesPointView, StartedAnalyses, SummaryRow, TrDashboard, TrHistogram,
+    TrIndicatorCode, TrPriority,
+};
+
+/// Version du contrat ; incrémentée à toute rupture après le gel.
+pub const API_VERSION: u32 = 1;

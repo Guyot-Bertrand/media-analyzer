@@ -62,6 +62,7 @@ pub struct RunInfo {
 pub(crate) const RUN_TABLES: &[&str] = &[
     "messages",
     "message_counts",
+    "message_marks",
     "tr_states",
     "tr_summary",
     "tr_hist",

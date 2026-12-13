@@ -44,13 +44,13 @@
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ma_core::{
-    AuSource, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param, PictureType,
-    Progress, PtsOrder, Severity,
+    AuReadError, AuSource, Codec, Family, FrameEntry, Leading, Message, MessageSink, Param,
+    PictureType, Progress, PtsOrder, Severity,
 };
 use ma_es::{
     AuBoundary, AuFramer, EsEvent, Field, FramerOptions, NalLeading, ParamSet, RapClass,
@@ -58,9 +58,13 @@ use ma_es::{
 };
 use ma_io::{BlockCache, CacheConfig, FileSource, IoError, ReadAt};
 use ma_store::{
-    Detail, FrameIndex, RunId, RunKind, RunReporter, RunStatus, Store, StoreError, StoreSink,
+    Detail, FrameIndex, ReadLane, RunId, RunKind, RunReporter, RunStatus, Store, StoreError,
+    StoreSink,
 };
-use ma_ts::{BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents};
+use ma_ts::{
+    BytePos, IndexError, MAX_AU_BYTES, REVALIDATE_EVERY, SyntaxEvents, io_read_error,
+    store_read_error,
+};
 
 use crate::messages::RECOVERY_UNRESOLVED;
 use crate::syntax::SyntaxAccess;
@@ -81,7 +85,8 @@ const READ_BLOCK: usize = 1 << 20;
 /// après chaque `push` : 128 unités au plus, d'au moins 4 octets, de 16 fautes au plus chacune.
 /// Cela ne borne pas les événements qu'une AU H.264 ou HEVC retient jusqu'à sa 1re tranche
 /// (jeux distincts avant la 1re image, en nombre quelconque) : la file peut alors déborder,
-/// et le nombre d'événements perdus est signalé en fin de flux (`syn-events-lost`).
+/// et le nombre d'événements perdus est signalé en fin de flux (`syn-events-lost`, déclaré par
+/// `ma_es::MESSAGES`).
 const PUSH_BLOCK: usize = 512;
 /// Entrées en attente au plus (un `Recovery` non résolu retient les suivantes).
 const MAX_PENDING: usize = 4096;
@@ -212,6 +217,8 @@ struct Pending {
 struct Batch {
     entries: Vec<FrameEntry>,
     rows: Vec<u8>,
+    /// Octets des entrées du lot.
+    es_bytes: u64,
 }
 
 /// Construit les entrées en ordre de décodage (voir la documentation du module).
@@ -407,6 +414,7 @@ impl EsBuilder {
         let mut batch = Batch {
             entries: Vec::with_capacity(k),
             rows: Vec::with_capacity(k * ES_RECORD_BYTES),
+            es_bytes: 0,
         };
         for (d, p) in (self.base..).zip(self.pending.drain(..k)) {
             let span = p.recovery.and_then(|rc| rc.span).unwrap_or(0);
@@ -418,6 +426,7 @@ impl EsBuilder {
                 rap: rap_kind(p.rap, span),
                 leading: p.leading,
             });
+            batch.es_bytes += u64::from(p.info.size);
             p.info.to_bytes(&mut batch.rows);
         }
         self.base = self
@@ -442,6 +451,8 @@ impl EsBuilder {
 struct Shared {
     frames: FrameIndex,
     progress: Progress,
+    /// Octets des entrées publiées.
+    es_bytes: u64,
 }
 
 /// Index d'un ES brut, lisible pendant son indexation (verrou lecteurs/écrivain tenu brièvement
@@ -454,6 +465,9 @@ pub struct EsIndex {
     inner: RwLock<Shared>,
     /// Passe d'indexation terminée, quelle qu'en soit l'issue ([`EsIndex::pass_ended`]).
     ended: AtomicBool,
+    /// Fin de passe notifiée aux attentes ([`EsIndex::wait_pass_end`]) : `ended` est posé sous
+    /// ce verrou, puis la condition est notifiée.
+    pass_end: (Mutex<()>, Condvar),
 }
 
 impl EsIndex {
@@ -468,9 +482,32 @@ impl EsIndex {
                     bytes_total,
                     complete: false,
                 },
+                es_bytes: 0,
             }),
             ended: AtomicBool::new(false),
+            pass_end: (Mutex::new(()), Condvar::new()),
         }
+    }
+
+    /// Attend la fin de la passe d'indexation (allée au bout, annulée ou en échec) au plus
+    /// `timeout`, sans sondage : l'indexeur notifie la fin de passe. Vrai si la passe est finie.
+    #[must_use]
+    pub fn wait_pass_end(&self, timeout: Duration) -> bool {
+        let (lock, cv) = &self.pass_end;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = cv
+            .wait_timeout_while(guard, timeout, |()| !self.pass_ended())
+            .unwrap_or_else(PoisonError::into_inner);
+        self.pass_ended()
+    }
+
+    /// Marque la passe terminée et réveille les attentes.
+    fn end_pass(&self) {
+        let (lock, cv) = &self.pass_end;
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.ended.store(true, Ordering::SeqCst);
+        drop(guard);
+        cv.notify_all();
     }
 
     /// Vrai une fois la passe d'indexation terminée, quelle qu'en soit l'issue (allée au bout,
@@ -516,6 +553,19 @@ impl EsIndex {
         self.read().frames.entry(decode_idx)
     }
 
+    /// Octets d'ES des entrées publiées (somme de [`EsAuInfo::size`] sur `[0, published())`),
+    /// tenus à chaque publication.
+    #[must_use]
+    pub fn es_bytes(&self) -> u64 {
+        self.read().es_bytes
+    }
+
+    /// [`EsIndex::published`] et [`EsIndex::es_bytes`] lus sous le même verrou.
+    pub(crate) fn published_bytes(&self) -> (u32, u64) {
+        let sh = self.read();
+        (sh.frames.published(), sh.es_bytes)
+    }
+
     #[must_use]
     pub fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
         self.read().frames.decode_idx_of(pres_idx)
@@ -541,18 +591,26 @@ impl EsIndex {
     /// `Discarded`, `Sqlite` (lecture en base) ; `MissingFrameRow` (invariant rompu) ;
     /// `BadRowLength` pour une ligne illisible.
     pub fn au(&self, decode_idx: u32) -> Result<Option<EsAuInfo>, StoreError> {
+        self.au_on(ReadLane::Nav, decode_idx)
+    }
+
+    /// Comme [`EsIndex::au`] (voie de la navigation), la base étant lue sur la voie `lane` : le
+    /// contrôle de syntaxe lit par [`ReadLane::Analysis`].
+    ///
+    /// # Errors
+    /// Celles de [`EsIndex::au`].
+    pub fn au_on(&self, lane: ReadLane, decode_idx: u32) -> Result<Option<EsAuInfo>, StoreError> {
         let detail = self.read().frames.detail(decode_idx);
-        let row =
-            match detail {
-                Detail::Absent => return Ok(None),
-                Detail::Tail(row) => row,
-                Detail::Stored => self.store.frame_row(ES_TRACK, decode_idx)?.ok_or(
-                    StoreError::MissingFrameRow {
-                        track: ES_TRACK,
-                        idx: decode_idx,
-                    },
-                )?,
-            };
+        let row = match detail {
+            Detail::Absent => return Ok(None),
+            Detail::Tail(row) => row,
+            Detail::Stored => self.store.frame_row_on(lane, ES_TRACK, decode_idx)?.ok_or(
+                StoreError::MissingFrameRow {
+                    track: ES_TRACK,
+                    idx: decode_idx,
+                },
+            )?,
+        };
         EsAuInfo::from_bytes(&row)
             .map(Some)
             .ok_or(StoreError::BadRowLength {
@@ -571,6 +629,7 @@ impl EsIndex {
             let out = if let Some(b) = batch {
                 sh.frames
                     .push(&b.entries, &b.entries_by_pres(), &b.rows, committed)?;
+                sh.es_bytes += b.es_bytes;
                 Some((first, b.rows))
             } else {
                 sh.frames.release_committed(committed);
@@ -607,7 +666,7 @@ impl Batch {
 }
 
 /// Lit `buf.len()` octets à `offset` ; une lecture courte avant la fin est une troncature.
-pub(crate) fn read_full(src: &FileSource, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
+pub(crate) fn read_full(src: &dyn ReadAt, offset: u64, buf: &mut [u8]) -> Result<(), IoError> {
     let mut done = 0;
     while done < buf.len() {
         let at = offset + done as u64;
@@ -853,7 +912,7 @@ struct PassEnd<'a>(&'a EsIndex);
 
 impl Drop for PassEnd<'_> {
     fn drop(&mut self) {
-        self.0.ended.store(true, Ordering::SeqCst);
+        self.0.end_pass();
     }
 }
 
@@ -905,8 +964,30 @@ impl Worker {
 pub struct EsFile {
     index: Arc<EsIndex>,
     io: Arc<BlockCache<FileSource>>,
+    /// État constaté du fichier, partagé par ses sources ([`EsFile::source`]).
+    health: Arc<Health>,
     cancel: Arc<AtomicBool>,
     worker: Mutex<Worker>,
+}
+
+/// État constaté d'un fichier ES, partagé par toutes ses sources (navigation, accès de fond),
+/// comme celui d'un TS (`ma_ts`) : lectures comptées pour la revalidation, `Modified` définitif,
+/// taille après troncature.
+struct Health {
+    reads: AtomicU32,
+    modified: AtomicBool,
+    /// Taille après troncature, `NO_LIMIT` sinon.
+    limit: AtomicU64,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Health {
+            reads: AtomicU32::new(0),
+            modified: AtomicBool::new(false),
+            limit: AtomicU64::new(NO_LIMIT),
+        }
+    }
 }
 
 impl EsFile {
@@ -917,12 +998,12 @@ impl EsFile {
     /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
     /// [`EsFile::abandon`].
     ///
-    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` : défaut de bas niveau, distinct de celui du
-    /// registre ([`crate::DEFAULT_SYNTAX_LAUNCH`] : `IndexOnly`, contrôle à la demande ; voir
-    /// `SyntaxLevel`). Le niveau se choisit par [`EsFile::start_with_syntax`].
+    /// Syntaxe vidéo au niveau par défaut, `SyntaxLevel::IndexOnly` (aucune analyse `Syntax`),
+    /// comme le registre ([`crate::DEFAULT_SYNTAX_LAUNCH`] : contrôle à la demande). Le niveau se
+    /// choisit par [`EsFile::start_with_syntax`].
     #[must_use]
     pub fn start(file: FileSource, codec: Codec, store: Arc<Store>) -> EsFile {
-        Self::start_with_syntax(file, codec, store, SyntaxLevel::Full)
+        Self::start_with_syntax(file, codec, store, SyntaxLevel::default())
     }
 
     /// Comme [`EsFile::start`], au niveau de syntaxe `syntax`. En `SyntaxLevel::Full`, une
@@ -963,7 +1044,7 @@ impl EsFile {
                 outcome: None,
             },
             Err(e) => {
-                index.ended.store(true, Ordering::SeqCst);
+                index.end_pass();
                 Worker {
                     thread: None,
                     outcome: Some(Err(IndexError::Io(IoError::Os(e)))),
@@ -973,6 +1054,7 @@ impl EsFile {
         EsFile {
             index,
             io,
+            health: Arc::default(),
             cancel,
             worker: Mutex::new(worker),
         }
@@ -1000,15 +1082,20 @@ impl EsFile {
         &self.io
     }
 
-    /// Source d'AU de la piste [`ES_TRACK`] ; `len()` croît au fil des publications.
+    /// Lecture directe du fichier, hors du cache de navigation (lecteur du contrôle de syntaxe).
+    #[must_use]
+    pub fn reader(&self) -> Arc<dyn ReadAt> {
+        Arc::new(Direct(Arc::clone(&self.io)))
+    }
+
+    /// Source d'AU de la piste [`ES_TRACK`] ; `len()` croît au fil des publications. L'état
+    /// constaté du fichier (modifié, tronqué) est partagé par toutes les sources du fichier.
     #[must_use]
     pub fn source(&self) -> EsAuSource {
         EsAuSource {
             index: Arc::clone(&self.index),
             io: Arc::clone(&self.io),
-            reads: AtomicU32::new(0),
-            modified: AtomicBool::new(false),
-            limit: AtomicU64::new(NO_LIMIT),
+            health: Arc::clone(&self.health),
         }
     }
 
@@ -1050,6 +1137,17 @@ impl EsFile {
         }
     }
 
+    /// Fin de l'indexation, sans attendre : `None` tant que son fil tourne ; ensuite `Ok(())`
+    /// ou son erreur (copie : `join` la rend aussi ; `Cancelled` après [`EsFile::cancel`]).
+    #[must_use]
+    pub fn index_end(&self) -> Option<Result<(), IndexError>> {
+        let mut worker = self.worker();
+        if !worker.is_finished() {
+            return None;
+        }
+        Some(worker.settle().map_or(Ok(()), Err))
+    }
+
     /// Demande l'arrêt de l'indexation (au bloc suivant) ; l'index partiel reste valable.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -1087,20 +1185,31 @@ impl Drop for EsFile {
     }
 }
 
+/// Lecture directe de la source d'un cache de blocs ([`EsFile::reader`]).
+struct Direct(Arc<BlockCache<FileSource>>);
+
+impl ReadAt for Direct {
+    fn len(&self) -> u64 {
+        self.0.source().len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+        self.0.source().read_at(offset, buf)
+    }
+}
+
 // ------------------------------------------------------------------ source d'AU
 
 /// Source d'AU d'un ES brut (`impl AuSource`, [`PtsOrder::Decode`]) : `read_au` lit
 /// `[start, end)` par le cache de blocs. L'identité du fichier est contrôlée toutes les
 /// `REVALIDATE_EVERY` lectures et après une lecture en échec, comme pour un TS : `Modified` est
-/// définitif, une troncature borne les AU servies. Elle ne garde pas la base (voir la
-/// documentation du module).
+/// définitif, une troncature borne les AU servies ; ce constat est partagé par les sources du
+/// même fichier. Elle ne garde pas la base (voir la documentation du module).
 pub struct EsAuSource {
     index: Arc<EsIndex>,
     io: Arc<BlockCache<FileSource>>,
-    reads: AtomicU32,
-    modified: AtomicBool,
-    /// Taille après troncature, `NO_LIMIT` sinon.
-    limit: AtomicU64,
+    /// État du fichier, partagé avec les autres sources du même fichier.
+    health: Arc<Health>,
 }
 
 impl EsAuSource {
@@ -1117,14 +1226,41 @@ impl EsAuSource {
         self.index.au(decode_idx)
     }
 
+    /// Lectures du cache de blocs de la navigation (partagé avec le fichier).
+    #[must_use]
+    pub fn io_stats(&self) -> ma_io::IoStats {
+        self.io.stats()
+    }
+
+    /// État constaté du fichier pour l'entrée `au`, partagé par les sources du fichier :
+    /// `Modified` s'il a été vu modifié, `Truncated` si `au` dépasse la troncature connue.
+    /// Atomiques seulement (ni lecture, ni cache, ni E/S) : contrôle d'une lecture faite hors de
+    /// la source (lecture de fond).
+    ///
+    /// # Errors
+    /// `Modified`, `Truncated`.
+    pub fn check_au(&self, au: &EsAuInfo) -> Result<(), IoError> {
+        self.gate(au)
+    }
+
+    /// Revalide l'identité du fichier (un `stat`, sans lecture) et retient le constat dans l'état
+    /// partagé (`Modified` définitif, taille tronquée en borne) : au début d'un accès de fond et
+    /// après l'échec d'une lecture faite hors de la source.
+    ///
+    /// # Errors
+    /// `Modified`, ou l'erreur du système.
+    pub fn check_file(&self) -> Result<(), IoError> {
+        self.revalidate()
+    }
+
     fn revalidate(&self) -> Result<(), IoError> {
         match self.io.source().check_unchanged() {
             Err(IoError::Modified) => {
-                self.modified.store(true, Ordering::Relaxed);
+                self.health.modified.store(true, Ordering::Relaxed);
                 Err(IoError::Modified)
             }
             Err(IoError::Truncated { actual_len, .. }) => {
-                self.limit.fetch_min(actual_len, Ordering::Relaxed);
+                self.health.limit.fetch_min(actual_len, Ordering::Relaxed);
                 Ok(())
             }
             other => other,
@@ -1132,10 +1268,10 @@ impl EsAuSource {
     }
 
     fn gate(&self, au: &EsAuInfo) -> Result<(), IoError> {
-        if self.modified.load(Ordering::Relaxed) {
+        if self.health.modified.load(Ordering::Relaxed) {
             return Err(IoError::Modified);
         }
-        let limit = self.limit.load(Ordering::Relaxed);
+        let limit = self.health.limit.load(Ordering::Relaxed);
         if au.end > limit {
             return Err(IoError::Truncated {
                 expected_len: self.io.len(),
@@ -1145,15 +1281,24 @@ impl EsAuSource {
         Ok(())
     }
 
-    fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), IoError> {
+    fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         let au = self
             .au_info(decode_idx)
-            .map_err(|e| IoError::Os(io::Error::other(e)))?
-            .ok_or(IoError::InvalidData(OUT_OF_INDEX))?;
-        if self.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY == REVALIDATE_EVERY - 1 {
+            .map_err(|e| store_read_error(&e))?
+            .ok_or_else(|| AuReadError::Other {
+                kind: io::ErrorKind::InvalidInput,
+                detail: OUT_OF_INDEX.into(),
+            })?;
+        self.read_at(&au, buf).map_err(io_read_error)
+    }
+
+    fn read_at(&self, au: &EsAuInfo, buf: &mut Vec<u8>) -> Result<(), IoError> {
+        if self.health.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY
+            == REVALIDATE_EVERY - 1
+        {
             self.revalidate()?;
         }
-        self.gate(&au)?;
+        self.gate(au)?;
         let size = usize::try_from(au.end - au.start).unwrap_or(usize::MAX);
         if size > MAX_AU_BYTES {
             return Err(IoError::InvalidData(AU_TOO_LARGE));
@@ -1162,7 +1307,7 @@ impl EsAuSource {
         self.io.read_exact_at(au.start, buf).or_else(|e| {
             buf.clear();
             self.revalidate()?;
-            self.gate(&au)?;
+            self.gate(au)?;
             Err(e)
         })
     }
@@ -1185,11 +1330,8 @@ impl AuSource for EsAuSource {
         self.index.decode_idx_of(pres_idx)
     }
 
-    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
-        self.read(decode_idx, buf).map_err(|e| match e {
-            IoError::InvalidData(OUT_OF_INDEX) => io::Error::new(io::ErrorKind::InvalidInput, e),
-            other => other.into(),
-        })
+    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read(decode_idx, buf)
     }
 
     /// Ordre de décodage, pas d'horodatage (spec M2b §10.2).

@@ -1,11 +1,13 @@
-//! Ouverture hors du fil appelant (spec M2b §3.4, PERF.JOB.01) et fichier courant (SET.WORK.01).
+//! Ouverture hors du fil appelant (spec M2b §3.4, PERF.JOB.01).
 //!
 //! Un `open(2)` sur NFS peut rester bloqué ~100 s (période de grâce d'un serveur qui redémarre)
 //! et ne s'interrompt pas (07). [`Opener::start`] fait donc tout le travail d'ouverture sur un
-//! fil `ma-open` : [`Registry::probe`] (résolution et lecture de la tête), création de la base
+//! fil `ma-open` : [`Registry::probe`] (résolution et lecture de la tête ; [`Registry::probe_as`]
+//! pour un format imposé, [`Opener::start_as`]), création de la base
 //! ([`Workspace::create_store`]), [`Registry::open_probed`], puis attente de la 1re image
 //! ([`MediaFile::wait_first_frame`]). L'appelant observe l'état ([`OpenTask::status`],
-//! [`OpenTask::wait`]) et peut abandonner à tout moment ([`OpenTask::abandon`]) :
+//! [`OpenTask::wait`]), prend le fichier sans jamais attendre ([`OpenTask::take_ready`]) et peut
+//! abandonner à tout moment ([`OpenTask::abandon`]) :
 //!
 //! - l'abandon **ne joint jamais** le fil : un fil bloqué dans `open(2)` reste bloqué en
 //!   arrière-plan, l'appelant ne l'attend pas ;
@@ -15,20 +17,17 @@
 //! - le fil consulte l'abandon après chaque étape bloquante : abandon constaté ⇒ il ferme ce
 //!   qu'il a ouvert et s'arrête ; rien n'est jamais publié après un abandon.
 //!
-//! [`Current`] tient le fichier courant de l'application : [`Current::switch`] abandonne
-//! l'ouverture en cours ou ferme le fichier ouvert (sa base est supprimée, spec §2) avant de
-//! lancer la suivante, sans rien attendre.
+//! Le fichier courant de l'application (changement de fichier qui supprime la base précédente,
+//! SET.WORK.01) est tenu par la session de `ma-engine`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use ma_core::{Alignment, AuSource, Progress};
 use ma_io::IoError;
 use ma_store::{Store, StoreOptions, Workspace};
 
-use crate::registry::{
-    AlignError, FormatKind, Location, MediaFile, OpenError, Registry, Resolver, VideoTrack,
-};
+use crate::registry::{ForcedFormat, Location, MediaFile, OpenError, Registry, Resolver};
 
 /// État d'une ouverture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,9 +36,9 @@ pub enum OpenStatus {
     Opening,
     /// Fichier prêt : une image est publiée.
     Ready,
-    /// Ouverture en échec (erreur identifiée : [`OpenTask::error`], [`Current::error`]).
+    /// Ouverture en échec (erreur identifiée : [`OpenTask::error`]).
     Failed,
-    /// Abandonnée ou fermée : rien n'est ouvert.
+    /// Abandonnée ([`OpenTask::abandon`]) ou média fermé pendant l'ouverture.
     Abandoned,
 }
 
@@ -76,9 +75,17 @@ impl Opener {
         }
     }
 
-    /// Lance l'ouverture de `loc` sur un fil `ma-open` et rend la main aussitôt.
+    /// Lance l'ouverture de `loc` sur un fil `ma-open` et rend la main aussitôt ; format
+    /// détecté par le contenu (`start_as(loc, None)`).
     #[must_use]
     pub fn start(&self, loc: Location) -> OpenTask {
+        self.start_as(loc, None)
+    }
+
+    /// Comme [`Opener::start`], au format imposé `choice` s'il est donné
+    /// ([`Registry::probe_as`]), sinon détecté ([`Registry::probe`]).
+    #[must_use]
+    pub fn start_as(&self, loc: Location, choice: Option<ForcedFormat>) -> OpenTask {
         let shared = Arc::new(Shared::default());
         let job = Job {
             shared: Arc::clone(&shared),
@@ -90,13 +97,14 @@ impl Opener {
         // Le fil n'est jamais joint : son `JoinHandle` est lâché.
         let spawned = std::thread::Builder::new()
             .name("ma-open".into())
-            .spawn(move || job.run(loc));
+            .spawn(move || job.run(loc, choice));
         if let Err(e) = spawned {
             shared.finish(Err(OpenError::Io(IoError::Os(e))));
         }
         OpenTask {
             shared,
             error: OnceLock::new(),
+            taken: AtomicBool::new(false),
         }
     }
 }
@@ -111,7 +119,7 @@ struct State {
     abandoned: bool,
     /// Base de l'ouverture, rangée dès sa création (supprimée par l'abandon).
     store: Option<Arc<Store>>,
-    /// Média ouvert (fermé par l'abandon), rendu par [`OpenTask::take`] une fois prêt.
+    /// Média ouvert (fermé par l'abandon), rendu par [`OpenTask::take_ready`] une fois prêt.
     file: Option<Arc<dyn MediaFile>>,
     /// Erreur de l'ouverture, jusqu'à ce que la tâche la reprenne.
     error: Option<OpenError>,
@@ -215,17 +223,25 @@ struct Job {
 }
 
 impl Job {
-    fn run(self, loc: Location) {
+    fn run(self, loc: Location, choice: Option<ForcedFormat>) {
         // Un lecteur qui panique ne laisse pas la tâche « en cours » : `Failed`, base supprimée.
         let mut guard = Unwind(Some(Arc::clone(&self.shared)));
-        let outcome = self.open(loc);
+        let outcome = self.open(loc, choice);
         guard.0 = None;
         self.shared.finish(outcome);
     }
 
     /// Étapes de l'ouverture ; l'abandon est consulté après chacune (toutes peuvent bloquer).
-    fn open(&self, loc: Location) -> Result<Arc<dyn MediaFile>, OpenError> {
-        let (input, reader, kind) = self.registry.probe(loc, Arc::clone(&self.resolver))?;
+    fn open(
+        &self,
+        loc: Location,
+        choice: Option<ForcedFormat>,
+    ) -> Result<Arc<dyn MediaFile>, OpenError> {
+        let resolver = Arc::clone(&self.resolver);
+        let (input, reader, kind) = match choice {
+            Some(c) => self.registry.probe_as(loc, resolver, c)?,
+            None => self.registry.probe(loc, resolver)?,
+        };
         if self.shared.abandoned() {
             return Err(OpenError::Abandoned);
         }
@@ -262,12 +278,14 @@ impl Drop for Unwind {
 
 // ------------------------------------------------------------------ tâche
 
-/// Ouverture en cours sur le fil `ma-open`. La lâcher sans [`OpenTask::take`] l'abandonne
-/// (comme [`OpenTask::abandon`]), sans attendre le fil.
+/// Ouverture en cours sur le fil `ma-open`. La lâcher sans avoir pris le fichier
+/// ([`OpenTask::take_ready`]) l'abandonne (comme [`OpenTask::abandon`]), sans attendre le fil.
 pub struct OpenTask {
     shared: Arc<Shared>,
     /// Erreur reprise de l'état partagé (lisible par référence, [`OpenTask::error`]).
     error: OnceLock<OpenError>,
+    /// Issue déjà rendue par [`OpenTask::take_ready`].
+    taken: AtomicBool,
 }
 
 impl std::fmt::Debug for OpenTask {
@@ -316,30 +334,28 @@ impl OpenTask {
         self.error.get()
     }
 
-    /// Attend la fin de l'ouverture et rend le fichier (`Ready`) ou son erreur (`Failed` ;
-    /// `Abandoned` si le média a été fermé pendant l'ouverture).
-    ///
-    /// # Errors
-    /// Celles de l'ouverture.
-    pub fn take(mut self) -> Result<Box<dyn MediaFile>, OpenError> {
+    /// Sans attendre : `None` tant que l'ouverture est en cours ; ensuite le fichier (`Ready`)
+    /// ou l'erreur (`Failed` ; `Abandoned` si le média a été fermé pendant l'ouverture), une
+    /// seule fois (`None` aux appels suivants). Le fichier rendu garde sa base : la tâche ne la
+    /// supprime plus, même lâchée ; l'erreur reste lisible par [`OpenTask::error`].
+    #[must_use]
+    pub fn take_ready(&self) -> Option<Result<Arc<dyn MediaFile>, OpenError>> {
         let mut st = self.shared.lock();
-        while st.done.is_none() {
-            st = self
-                .shared
-                .changed
-                .wait(st)
-                .unwrap_or_else(PoisonError::into_inner);
+        let done = st.done?;
+        if self.taken.swap(true, Ordering::SeqCst) {
+            return None;
         }
-        // Le fichier rendu garde sa base : la tâche n'a plus à la supprimer.
-        st.store = None;
-        let file = st.file.take();
-        let error = st.error.take();
+        if done == OpenStatus::Ready {
+            // Le fichier rendu garde sa base : la tâche n'a plus à la supprimer.
+            st.store = None;
+            if let Some(f) = st.file.take() {
+                return Some(Ok(f));
+            }
+        }
         drop(st);
-        match (file, error.or_else(|| self.error.take())) {
-            (Some(f), _) => Ok(Box::new(Taken(f))),
-            (None, Some(e)) => Err(e),
-            (None, None) => Err(OpenError::Abandoned),
-        }
+        Some(Err(self
+            .error()
+            .map_or(OpenError::Abandoned, OpenError::reissue)))
     }
 
     /// Abandonne l'ouverture et rend la main aussitôt (voir la documentation du module).
@@ -351,127 +367,5 @@ impl OpenTask {
 impl Drop for OpenTask {
     fn drop(&mut self) {
         self.shared.abandon();
-    }
-}
-
-/// Média rendu par [`OpenTask::take`] (partagé un temps avec l'état de la tâche).
-struct Taken(Arc<dyn MediaFile>);
-
-impl MediaFile for Taken {
-    fn format(&self) -> FormatKind {
-        self.0.format()
-    }
-    fn videos(&self) -> Vec<VideoTrack> {
-        self.0.videos()
-    }
-    fn source(&self, video: u32) -> Option<Arc<dyn AuSource>> {
-        self.0.source(video)
-    }
-    fn progress(&self) -> Progress {
-        self.0.progress()
-    }
-    fn wait_first_frame(&self) -> Result<u32, OpenError> {
-        self.0.wait_first_frame()
-    }
-    fn alignment(&self, video: u32, pres_idx: u32) -> Result<Alignment, AlignError> {
-        self.0.alignment(video, pres_idx)
-    }
-    fn store(&self) -> &Arc<Store> {
-        self.0.store()
-    }
-    fn close(&self) {
-        self.0.close();
-    }
-}
-
-// ------------------------------------------------------------------ fichier courant
-
-enum Slot {
-    Empty,
-    Opening(OpenTask),
-    Open(Box<dyn MediaFile>),
-}
-
-/// Fichier courant de l'application : une ouverture en cours, ou un fichier ouvert.
-pub struct Current {
-    opener: Opener,
-    slot: Slot,
-}
-
-impl std::fmt::Debug for Current {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Current")
-            .field("opener", &self.opener)
-            .field("status", &self.status())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Current {
-    /// Aucun fichier (`Abandoned`).
-    #[must_use]
-    pub fn new(opener: Opener) -> Current {
-        Current {
-            opener,
-            slot: Slot::Empty,
-        }
-    }
-
-    /// Abandonne l'ouverture en cours ou ferme le fichier ouvert (sa base est supprimée dès le
-    /// retour), puis lance l'ouverture de `loc`. Ne joint aucun fil.
-    pub fn switch(&mut self, loc: Location) {
-        self.close();
-        self.slot = Slot::Opening(self.opener.start(loc));
-    }
-
-    /// État du fichier courant ; `Abandoned` si rien n'est ouvert ni en cours.
-    #[must_use]
-    pub fn status(&self) -> OpenStatus {
-        match &self.slot {
-            Slot::Empty => OpenStatus::Abandoned,
-            Slot::Opening(t) => t.status(),
-            Slot::Open(_) => OpenStatus::Ready,
-        }
-    }
-
-    /// Le fichier, une fois `Ready` (sans attendre).
-    pub fn file(&mut self) -> Option<&dyn MediaFile> {
-        if let Slot::Opening(t) = &self.slot
-            && t.status() == OpenStatus::Ready
-            && let Slot::Opening(t) = std::mem::replace(&mut self.slot, Slot::Empty)
-        {
-            // `Ready` est définitif : `take` rend le fichier sans attendre.
-            if let Ok(f) = t.take() {
-                self.slot = Slot::Open(f);
-            }
-        }
-        match &self.slot {
-            Slot::Open(f) => Some(&**f),
-            _ => None,
-        }
-    }
-
-    /// Erreur de la dernière ouverture, une fois `Failed`.
-    #[must_use]
-    pub fn error(&self) -> Option<&OpenError> {
-        match &self.slot {
-            Slot::Opening(t) => t.error(),
-            _ => None,
-        }
-    }
-
-    /// Ferme le fichier courant ou abandonne son ouverture (base supprimée) ; idempotent.
-    pub fn close(&mut self) {
-        match std::mem::replace(&mut self.slot, Slot::Empty) {
-            Slot::Empty => {}
-            Slot::Opening(t) => t.abandon(),
-            Slot::Open(f) => f.close(),
-        }
-    }
-}
-
-impl Drop for Current {
-    fn drop(&mut self) {
-        self.close();
     }
 }

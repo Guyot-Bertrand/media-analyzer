@@ -70,6 +70,177 @@ pub fn start_for(src: &dyn AuSource, decode_idx: u32) -> Result<u32, NotDecodabl
     }
 }
 
+/// `decode_idx` du premier RAP (ordre de décodage) ; aucune image avant lui n'est décodable.
+fn first_rap(src: &dyn AuSource) -> Option<u32> {
+    (0..src.len()).find(|&d| src.entry(d).is_some_and(|e| e.rap != RapKind::None))
+}
+
+/// Image `pres_idx` décodable ([`start_for`] l'accepte), sachant le premier RAP `rap` : une image
+/// décodée avant lui est rejetée sans recherche (pas de parcours quadratique d'une tête sans RAP).
+fn decodable(src: &dyn AuSource, rap: u32, pres_idx: u32) -> bool {
+    src.decode_idx_of(pres_idx)
+        .is_some_and(|d| d >= rap && start_for(src, d).is_ok())
+}
+
+/// Première image décodable en ordre de présentation (`pres_idx`) : celle de plus petit numéro
+/// que [`start_for`] accepte. Les images d'avant le premier RAP et ses images de tête sautables
+/// ne le sont pas. `None` si aucune ne l'est.
+#[must_use]
+pub fn first_decodable(src: &dyn AuSource) -> Option<u32> {
+    let rap = first_rap(src)?;
+    (0..src.len()).find(|&p| decodable(src, rap, p))
+}
+
+/// Dernière image décodable en ordre de présentation (`pres_idx`) ; `None` si aucune ne l'est.
+#[must_use]
+pub fn last_decodable(src: &dyn AuSource) -> Option<u32> {
+    let rap = first_rap(src)?;
+    (0..src.len()).rev().find(|&p| decodable(src, rap, p))
+}
+
+/// Budget de lecture épuisé : une variante bornée (`…_within`) a abandonné sans réponse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exhausted;
+
+/// Lit l'entrée `decode_idx` en la comptant sur `budget` (entrées qu'il reste le droit de lire).
+fn entry_within(
+    src: &dyn AuSource,
+    decode_idx: u32,
+    budget: &mut u32,
+) -> Result<Option<FrameEntry>, Exhausted> {
+    *budget = budget.checked_sub(1).ok_or(Exhausted)?;
+    Ok(src.entry(decode_idx))
+}
+
+/// [`rap_at_or_before`] bornée par `budget`.
+fn rap_at_or_before_within(
+    src: &dyn AuSource,
+    from: u32,
+    budget: &mut u32,
+) -> Result<Option<FrameEntry>, Exhausted> {
+    for i in (0..=from).rev() {
+        if let Some(e) = entry_within(src, i, budget)?
+            && e.rap != RapKind::None
+        {
+            return Ok(Some(e));
+        }
+    }
+    Ok(None)
+}
+
+fn start_for_bounded(
+    src: &dyn AuSource,
+    decode_idx: u32,
+    budget: &mut u32,
+) -> Result<Result<u32, NotDecodable>, Exhausted> {
+    let Some(target) = entry_within(src, decode_idx, budget)? else {
+        return Ok(Err(NotDecodable::OutOfRange));
+    };
+    let mut from = decode_idx;
+    let mut nearest = true;
+    loop {
+        let Some(rap) = rap_at_or_before_within(src, from, budget)? else {
+            return Ok(Err(if nearest {
+                NotDecodable::BeforeFirstRap
+            } else {
+                NotDecodable::LeadingOfFirstRap
+            }));
+        };
+        let skipped = nearest && target.leading == Leading::Skippable;
+        if skipped && rap.rap == RapKind::Bla {
+            return Ok(Err(NotDecodable::BrokenLink));
+        }
+        let recovering = matches!(
+            rap.rap,
+            RapKind::Recovery { pres_span }
+                if target.pres_idx < rap.pres_idx.saturating_add(pres_span)
+        );
+        if !skipped && !recovering {
+            return Ok(Ok(rap.decode_idx));
+        }
+        let Some(previous) = rap.decode_idx.checked_sub(1) else {
+            return Ok(Err(NotDecodable::LeadingOfFirstRap));
+        };
+        from = previous;
+        nearest = false;
+    }
+}
+
+/// [`start_for`] qui lit au plus `budget` entrées (décomptées de `budget`) : `None` si elle
+/// abandonne, budget épuisé (il vaut alors 0) ; sinon la réponse de [`start_for`].
+pub fn start_for_within(
+    src: &dyn AuSource,
+    decode_idx: u32,
+    budget: &mut u32,
+) -> Option<Result<u32, NotDecodable>> {
+    start_for_bounded(src, decode_idx, budget).ok()
+}
+
+/// `decode_idx` du premier RAP, en lisant au plus `budget` entrées ; `Ok(None)` si la source n'a
+/// aucun RAP.
+///
+/// # Errors
+/// `Exhausted` si le budget s'épuise avant la réponse.
+pub fn first_rap_within(src: &dyn AuSource, budget: &mut u32) -> Result<Option<u32>, Exhausted> {
+    for d in 0..src.len() {
+        if entry_within(src, d, budget)?.is_some_and(|e| e.rap != RapKind::None) {
+            return Ok(Some(d));
+        }
+    }
+    Ok(None)
+}
+
+/// [`decodable`] bornée : la recherche de l'entrée de `pres_idx` compte pour une lecture.
+fn decodable_within(
+    src: &dyn AuSource,
+    rap: u32,
+    pres_idx: u32,
+    budget: &mut u32,
+) -> Result<bool, Exhausted> {
+    *budget = budget.checked_sub(1).ok_or(Exhausted)?;
+    match src.decode_idx_of(pres_idx) {
+        Some(d) if d >= rap => start_for_bounded(src, d, budget).map(|r| r.is_ok()),
+        _ => Ok(false),
+    }
+}
+
+/// [`first_decodable`] qui lit au plus `budget` entrées, `rap` étant le premier RAP
+/// ([`first_rap_within`]).
+///
+/// # Errors
+/// `Exhausted` si le budget s'épuise avant la réponse.
+pub fn first_decodable_within(
+    src: &dyn AuSource,
+    rap: u32,
+    budget: &mut u32,
+) -> Result<Option<u32>, Exhausted> {
+    for p in 0..src.len() {
+        if decodable_within(src, rap, p, budget)? {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
+}
+
+/// [`last_decodable`] qui lit au plus `budget` entrées, `rap` étant le premier RAP
+/// ([`first_rap_within`]).
+///
+/// # Errors
+/// `Exhausted` si le budget s'épuise avant la réponse (une fin de fichier loin de son dernier
+/// RAP).
+pub fn last_decodable_within(
+    src: &dyn AuSource,
+    rap: u32,
+    budget: &mut u32,
+) -> Result<Option<u32>, Exhausted> {
+    for p in (0..src.len()).rev() {
+        if decodable_within(src, rap, p, budget)? {
+            return Ok(Some(p));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +389,111 @@ mod tests {
         assert_eq!(start_for(&s, 7), Ok(0));
         assert_eq!(start_for(&s, 4), Ok(0));
         assert_eq!(start_for(&s, 6), Ok(6));
+    }
+
+    /// Image décodable de plus petit (ou plus grand) `pres_idx`, par la définition : `start_for`
+    /// l'accepte.
+    fn decodable_by_definition(s: &FakeSource) -> Vec<u32> {
+        (0..s.len())
+            .filter(|&p| start_for(s, s.decode_idx_of(p).unwrap()).is_ok())
+            .collect()
+    }
+
+    #[test]
+    fn first_and_last_decodable() {
+        let s = FakeSource::starting_mid_gop(3, 10, 2, 4);
+        let ok = decodable_by_definition(&s);
+        assert_eq!(first_decodable(&s), ok.first().copied());
+        assert_eq!(first_decodable(&s), Some(4));
+        assert_eq!(last_decodable(&s), ok.last().copied());
+        assert_eq!(last_decodable(&s), Some(s.len() - 1));
+        // GOP ouverts : les images de tête (RASL) du 1er CRA précèdent le CRA en présentation
+        // mais ne sont pas décodables ; la première est le CRA.
+        let s = FakeSource::open_gops(3, 8, 2);
+        assert_eq!(s.entry(1).unwrap().leading, Leading::Skippable);
+        assert_eq!(first_decodable(&s), Some(2));
+        assert_eq!(
+            first_decodable(&s),
+            decodable_by_definition(&s).first().copied()
+        );
+        assert_eq!(last_decodable(&s), Some(s.len() - 1));
+        // Lien rompu : les dernières images en tête d'un BLA ne comptent pas.
+        let s = FakeSource::broken_link_gops(2, 8, 2);
+        assert_eq!(
+            last_decodable(&s),
+            decodable_by_definition(&s).last().copied()
+        );
+        // Rien de décodable.
+        let none = FakeSource::starting_mid_gop(0, 10, 2, 5);
+        assert_eq!(
+            (first_decodable(&none), last_decodable(&none)),
+            (None, None)
+        );
+        let empty = FakeSource::closed_gops(0, 4, 0);
+        assert_eq!(
+            (first_decodable(&empty), last_decodable(&empty)),
+            (None, None)
+        );
+    }
+
+    /// Sources de référence des variantes bornées.
+    fn sources() -> Vec<FakeSource> {
+        vec![
+            FakeSource::closed_gops(3, 10, 2),
+            FakeSource::starting_mid_gop(3, 10, 2, 4),
+            FakeSource::open_gops(3, 8, 2),
+            FakeSource::open_gops(3, 8, 2).with_radl(),
+            FakeSource::broken_link_gops(2, 8, 2),
+            FakeSource::recovery(3, 10, 4),
+            FakeSource::starting_mid_gop(0, 10, 2, 5),
+            FakeSource::closed_gops(0, 4, 0),
+        ]
+    }
+
+    #[test]
+    fn bounded_variants_agree_with_a_large_budget() {
+        for s in sources() {
+            let mut budget = u32::MAX;
+            for d in 0..=s.len() {
+                assert_eq!(start_for_within(&s, d, &mut budget), Some(start_for(&s, d)));
+            }
+            let rap = first_rap_within(&s, &mut budget).unwrap();
+            assert_eq!(rap, first_rap(&s));
+            let Some(rap) = rap else {
+                assert_eq!(first_decodable(&s), None);
+                continue;
+            };
+            assert_eq!(
+                first_decodable_within(&s, rap, &mut budget),
+                Ok(first_decodable(&s))
+            );
+            assert_eq!(
+                last_decodable_within(&s, rap, &mut budget),
+                Ok(last_decodable(&s))
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_variants_give_up_when_the_budget_runs_out() {
+        // Une seule I, au début : la dernière image remonte 40 entrées jusqu'à elle.
+        let mut s = FakeSource::closed_gops(1, 40, 0);
+        let mut budget = 10;
+        assert_eq!(start_for_within(&s, 39, &mut budget), None);
+        assert_eq!(budget, 0);
+        let mut budget = 41;
+        assert_eq!(start_for_within(&s, 39, &mut budget), Some(Ok(0)));
+        assert_eq!(budget, 0);
+        let mut budget = 30;
+        assert_eq!(last_decodable_within(&s, 0, &mut budget), Err(Exhausted));
+        let mut budget = 30;
+        assert_eq!(first_decodable_within(&s, 0, &mut budget), Ok(Some(0)));
+        // Sans RAP dans le budget : abandon, pas « aucun RAP ».
+        s = FakeSource::starting_mid_gop(1, 10, 0, 8);
+        let mut budget = 5;
+        assert_eq!(first_rap_within(&s, &mut budget), Err(Exhausted));
+        let mut budget = 9;
+        assert_eq!(first_rap_within(&s, &mut budget), Ok(Some(8)));
     }
 
     #[test]

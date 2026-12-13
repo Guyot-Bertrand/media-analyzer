@@ -6,6 +6,7 @@ mod fetch;
 mod fuzz;
 mod inject;
 mod matrix;
+mod mock;
 mod requirements;
 mod results;
 mod scan_rust;
@@ -40,12 +41,24 @@ enum Cmd {
         #[arg(long)]
         target: Option<String>,
     },
+    /// Enregistrements du mock de M6 (`contract/recordings/`), tirés du corpus généré.
+    Mock {
+        #[command(subcommand)]
+        cmd: MockCmd,
+    },
     /// Enchaîne toutes les vérifications de la CI.
     Ci {
         /// Applique aussi la garde de livraison de la traçabilité.
         #[arg(long)]
         release: bool,
     },
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum MockCmd {
+    /// Rejoue le scénario du contrat sur le corpus généré et écrit les enregistrements
+    /// (`--check` : compare aux enregistrements commités, sans écrire).
+    Record(mock::RecordArgs),
 }
 
 #[derive(Subcommand)]
@@ -199,6 +212,9 @@ fn main() -> anyhow::Result<ExitCode> {
             fetch::run(&repo_root(), only.as_deref(), out, mode)?
         }
         Cmd::Fuzz { time, target } => fuzz::run(&repo_root(), time, target.as_deref())?,
+        Cmd::Mock {
+            cmd: MockCmd::Record(args),
+        } => mock::record(&repo_root(), &args)?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
     Ok(if ok {
@@ -206,4 +222,34 @@ fn main() -> anyhow::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mock_record_command_is_parsed() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(Cmd::Mock {
+                cmd: MockCmd::Record(a),
+            }) => a,
+            _ => panic!("{args:?} non reconnue"),
+        };
+        assert_eq!(
+            parse(&["xtask", "mock", "record"]),
+            mock::RecordArgs::default()
+        );
+        assert_eq!(
+            parse(&[
+                "xtask", "mock", "record", "--check", "--only", "ts_ref", "--out", "dir"
+            ]),
+            mock::RecordArgs {
+                check: true,
+                only: Some("ts_ref".into()),
+                out: Some(PathBuf::from("dir")),
+            }
+        );
+        assert!(Cli::try_parse_from(["xtask", "mock", "record", "--bogus"]).is_err());
+    }
 }

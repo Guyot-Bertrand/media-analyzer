@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use ma_core::{Message, MessageSink, VecSink};
 use ma_io::testing::{MemSource, TruncatingSource};
 use ma_io::{IoError, ReadAt};
-use ma_store::{RunStatus, StoreError, StoreOptions, Workspace};
+use ma_store::{ReadLane, RunStatus, StoreError, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
 use ma_ts::testutil::{packet, pat, pmt, psi_packets};
 use ma_ts::{
@@ -63,6 +63,10 @@ fn seen(ev: &ScanEvent<'_>, arrival: Option<i64>) -> Seen {
 struct Log {
     events: Vec<Seen>,
     publishes: Vec<(Instant, u64)>,
+    /// `done` de chaque `checkpoint`.
+    checkpoints: Vec<u64>,
+    /// `checkpoint` (`'c'`) et `publish` (`'p'`) dans l'ordre des appels, avec leur `done`.
+    calls: Vec<(char, u64)>,
     finish: Option<(Instant, u64)>,
     abort: Option<RunStatus>,
     /// Résultats de `on_publish`.
@@ -105,6 +109,13 @@ impl PacketObserver for Recorder {
         }
     }
 
+    fn checkpoint(&mut self, _index: &TsIndex, done: u64) -> Result<(), StoreError> {
+        let mut log = lock(&self.log);
+        log.checkpoints.push(done);
+        log.calls.push(('c', done));
+        Ok(())
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         let mut notes = Vec::new();
         if let Some(h) = &mut self.on_publish {
@@ -112,6 +123,7 @@ impl PacketObserver for Recorder {
         }
         let mut log = lock(&self.log);
         log.publishes.push((Instant::now(), done));
+        log.calls.push(('p', done));
         log.notes.extend(notes);
         Ok(())
     }
@@ -366,7 +378,10 @@ fn indexing_is_unchanged_by_observers() {
         }
         for prog in plain.structure().programs {
             if let Some(pcr) = prog.pcr_pid {
-                assert_eq!(observed.pcrs(pcr).unwrap(), plain.pcrs(pcr).unwrap());
+                assert_eq!(
+                    observed.store().pcrs(pcr, 0, u64::MAX).unwrap(),
+                    plain.store().pcrs(pcr, 0, u64::MAX).unwrap()
+                );
             }
         }
         assert_eq!(sink.messages(), plain_sink.messages, "{name}");
@@ -415,6 +430,65 @@ fn publish_is_checked_every_publish_check_packets() {
     r.unwrap();
     let n = lock(&log).publishes.len() as u64;
     assert!(n >= slots / PUBLISH_CHECK_PACKETS, "{n} publications");
+}
+
+/// Points de contrôle (`checkpoint`) : à cadence de données, au plus tous les
+/// `PUBLISH_CHECK_PACKETS` créneaux, les mêmes dans les deux passes et quelle que soit l'horloge
+/// des publications ; chaque publication suit un point de contrôle au même avancement.
+#[test]
+fn checkpoints_follow_the_data_before_each_publish() {
+    let (data, format, start) = load("h264_720p_closed");
+    let len = data.len() as u64;
+    let src = mem(data);
+    let mut seen = Vec::new();
+    for publish_every in [Duration::ZERO, Duration::from_secs(3_600)] {
+        let opts = IndexOptions {
+            publish_every,
+            ..IndexOptions::default()
+        };
+        let (rec, during) = Recorder::new();
+        let (index, r, _) = index_observed(
+            Arc::clone(&src),
+            format,
+            start,
+            opts.clone(),
+            vec![Box::new(rec)],
+        );
+        r.unwrap();
+        let (rec, after) = Recorder::new();
+        let mut observers: Vec<Box<dyn PacketObserver>> = vec![Box::new(rec)];
+        observe(
+            &*src,
+            start,
+            &index,
+            &mut observers,
+            &opts,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+        for log in [lock(&during), lock(&after)] {
+            let c = &log.checkpoints;
+            assert!(
+                c.len() as u64 >= (len - start) / 188 / PUBLISH_CHECK_PACKETS,
+                "{c:?}"
+            );
+            assert!(c.is_sorted(), "{c:?}");
+            for w in c.windows(2) {
+                assert!(w[1] - w[0] <= PUBLISH_CHECK_PACKETS * 188, "{w:?}");
+            }
+            for (i, &(call, done)) in log.calls.iter().enumerate() {
+                if call == 'p' {
+                    assert_eq!(log.calls[..i].last(), Some(&('c', done)), "publication {i}");
+                }
+            }
+            seen.push(c.clone());
+        }
+    }
+    assert!(
+        seen.windows(2).all(|w| w[0] == w[1]),
+        "points de contrôle différents"
+    );
 }
 
 /// Une passe d'indexation interrompue prévient les observateurs (C10) : `Failed` sur une erreur
@@ -482,14 +556,24 @@ fn indexing_error_fails_the_run() {
     assert!(log.finish.is_none());
 }
 
-/// Observateur qui échoue à sa 1re publication.
+/// Observateur qui échoue à sa 1re publication ou, `at_checkpoint`, à son 1er point de contrôle.
 struct Failing {
     log: Shared,
+    at_checkpoint: bool,
 }
 
 impl PacketObserver for Failing {
     fn event(&mut self, ev: &ScanEvent<'_>, arrival: Option<i64>) {
         lock(&self.log).events.push(seen(ev, arrival));
+    }
+
+    fn checkpoint(&mut self, _: &TsIndex, done: u64) -> Result<(), StoreError> {
+        lock(&self.log).checkpoints.push(done);
+        if self.at_checkpoint {
+            Err(StoreError::Discarded)
+        } else {
+            Ok(())
+        }
     }
 
     fn publish(&mut self, _: &TsIndex, done: u64) -> Result<(), StoreError> {
@@ -507,39 +591,46 @@ impl PacketObserver for Failing {
     }
 }
 
-/// L'échec d'un observateur l'isole (`abort(Failed)`, plus aucun appel) sans arrêter
-/// l'indexation : l'index est complet et les autres observateurs vont jusqu'à `finish`.
+/// L'échec d'un observateur, à une publication ou à un point de contrôle, l'isole
+/// (`abort(Failed)`, plus aucun appel) sans arrêter l'indexation : l'index est complet et les
+/// autres observateurs vont jusqu'à `finish`.
 #[test]
 fn failing_observer_is_isolated() {
-    let (data, format, start) = load("h264_720p_closed");
-    let failing = Shared::default();
-    let (rec, log) = Recorder::new();
-    let opts = IndexOptions {
-        publish_every: Duration::ZERO,
-        ..IndexOptions::default()
-    };
-    let (index, r, _) = index_observed(
-        mem(data),
-        format,
-        start,
-        opts,
-        vec![
-            Box::new(Failing {
-                log: Arc::clone(&failing),
-            }),
-            Box::new(rec),
-        ],
-    );
-    r.unwrap();
-    assert!(index.progress().complete);
-    let (failing, log) = (lock(&failing), lock(&log));
-    assert_eq!(failing.abort, Some(RunStatus::Failed));
-    assert!(failing.finish.is_none());
-    assert_eq!(failing.publishes.len(), 1, "plus rien après l'échec");
-    assert!(failing.events.len() < log.events.len());
-    assert!(log.finish.is_some());
-    assert_eq!(log.abort, None);
-    assert!(log.publishes.len() > 1);
+    for at_checkpoint in [false, true] {
+        let (data, format, start) = load("h264_720p_closed");
+        let failing = Shared::default();
+        let (rec, log) = Recorder::new();
+        let opts = IndexOptions {
+            publish_every: Duration::ZERO,
+            ..IndexOptions::default()
+        };
+        let (index, r, _) = index_observed(
+            mem(data),
+            format,
+            start,
+            opts,
+            vec![
+                Box::new(Failing {
+                    log: Arc::clone(&failing),
+                    at_checkpoint,
+                }),
+                Box::new(rec),
+            ],
+        );
+        r.unwrap();
+        assert!(index.progress().complete);
+        let (failing, log) = (lock(&failing), lock(&log));
+        assert_eq!(failing.abort, Some(RunStatus::Failed));
+        assert!(failing.finish.is_none());
+        // Le 1er point de contrôle précède la 1re publication.
+        assert_eq!(failing.checkpoints.len(), 1, "plus rien après l'échec");
+        assert_eq!(failing.publishes.len(), usize::from(!at_checkpoint));
+        assert!(failing.events.len() < log.events.len());
+        assert!(log.finish.is_some());
+        assert_eq!(log.abort, None);
+        assert!(log.publishes.len() > 1);
+        assert!(log.checkpoints.len() > 1);
+    }
 }
 
 /// Observateur qui panique au 100e créneau.
@@ -701,7 +792,7 @@ fn frame_at_is_the_last_started_frame() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(ix.first_program(), Some(1));
+    assert_eq!(ix.structure().programs[0].number, 1);
     let pid = ix.reference_video(1).unwrap();
     let s = starts(&ix, pid);
     assert!(s.windows(2).all(|w| w[0] <= w[1]));
@@ -712,7 +803,7 @@ fn frame_at_is_the_last_started_frame() {
         if !shares {
             unique += 1;
             assert_eq!(
-                ix.frame_at(1, at, true).unwrap(),
+                ix.frame_at(ReadLane::Query, 1, at, true).unwrap(),
                 FrameLookup::Frame(k as u32)
             );
         }
@@ -723,7 +814,11 @@ fn frame_at_is_the_last_started_frame() {
             expected(&s, at - 1)
         };
         if at > 0 {
-            assert_eq!(ix.frame_at(1, at - 1, true).unwrap(), before, "{k}");
+            assert_eq!(
+                ix.frame_at(ReadLane::Query, 1, at - 1, true).unwrap(),
+                before,
+                "{k}"
+            );
         }
         probes.extend([at, at.saturating_sub(1), at + 100]);
     }
@@ -737,10 +832,14 @@ fn frame_at_is_the_last_started_frame() {
         probes.swap(i, (x % (i as u64 + 1)) as usize);
     }
     for &o in &probes {
-        assert_eq!(ix.frame_at(1, o, true).unwrap(), expected(&s, o), "{o}");
+        assert_eq!(
+            ix.frame_at(ReadLane::Query, 1, o, true).unwrap(),
+            expected(&s, o),
+            "{o}"
+        );
     }
     assert_eq!(
-        ix.frame_at(1, u64::MAX, true).unwrap(),
+        ix.frame_at(ReadLane::Query, 1, u64::MAX, true).unwrap(),
         FrameLookup::Frame(s.len() as u32 - 1)
     );
 }
@@ -760,7 +859,7 @@ fn frame_at_is_pending_until_published() {
         let Some(&last) = s.last() else {
             return;
         };
-        let lookup = |o| index.frame_at(1, o, false).unwrap();
+        let lookup = |o| index.frame_at(ReadLane::Query, 1, o, false).unwrap();
         if lookup(last) != FrameLookup::Pending || lookup(last + 1_000_000) != FrameLookup::Pending
         {
             notes.push(format!("pas Pending au-delà de {last}"));
@@ -791,17 +890,26 @@ fn frame_at_is_pending_until_published() {
     let s = starts(&index, pid);
     for n in checked {
         let last: u64 = n[3..].parse().unwrap();
-        assert_eq!(index.frame_at(1, last, true).unwrap(), expected(&s, last));
+        assert_eq!(
+            index.frame_at(ReadLane::Query, 1, last, true).unwrap(),
+            expected(&s, last)
+        );
         assert_ne!(
-            index.frame_at(1, last, false).unwrap(),
+            index.frame_at(ReadLane::Query, 1, last, false).unwrap(),
             FrameLookup::Pending
         );
     }
     // C11 : avant la PMT, la vidéo du programme est inconnue, pas absente.
     let empty = TsIndex::for_test(format, 0);
-    assert_eq!(empty.frame_at(1, 0, false).unwrap(), FrameLookup::Pending);
-    assert_eq!(empty.frame_at(1, 0, true).unwrap(), FrameLookup::NoVideo);
-    assert_eq!(empty.first_program(), None);
+    assert_eq!(
+        empty.frame_at(ReadLane::Query, 1, 0, false).unwrap(),
+        FrameLookup::Pending
+    );
+    assert_eq!(
+        empty.frame_at(ReadLane::Query, 1, 0, true).unwrap(),
+        FrameLookup::NoVideo
+    );
+    assert!(empty.structure().programs.is_empty());
 }
 
 /// C11 : PMT vue qui déclare une vidéo analysée, pas (encore) référencée ⇒ `Pending`, jamais
@@ -824,7 +932,10 @@ fn frame_at_is_pending_while_declared_video_is_unreferenced() {
     }
     let (mut rec, log) = Recorder::new();
     rec.on_publish = Some(Box::new(|index, notes| {
-        notes.push(format!("{:?}", index.frame_at(1, 0, false).unwrap()));
+        notes.push(format!(
+            "{:?}",
+            index.frame_at(ReadLane::Query, 1, 0, false).unwrap()
+        ));
     }));
     let opts = IndexOptions {
         publish_every: Duration::ZERO,
@@ -839,8 +950,14 @@ fn frame_at_is_pending_while_declared_video_is_unreferenced() {
     let log = lock(&log);
     assert!(log.notes.len() >= 2, "{:?}", log.notes);
     assert!(log.notes.iter().all(|n| n == "Pending"), "{:?}", log.notes);
-    assert_eq!(index.frame_at(1, 0, false).unwrap(), FrameLookup::Pending);
-    assert_eq!(index.frame_at(1, 0, true).unwrap(), FrameLookup::NoVideo);
+    assert_eq!(
+        index.frame_at(ReadLane::Query, 1, 0, false).unwrap(),
+        FrameLookup::Pending
+    );
+    assert_eq!(
+        index.frame_at(ReadLane::Query, 1, 0, true).unwrap(),
+        FrameLookup::NoVideo
+    );
 }
 
 /// Programme radio (PMT sans vidéo) : `NoVideo`, dès que la PMT est connue.
@@ -867,14 +984,26 @@ fn frame_at_without_video_is_no_video() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    assert_eq!(out.first_program(), Some(1));
+    assert_eq!(out.structure().programs[0].number, 1);
     for all in [false, true] {
-        assert_eq!(out.frame_at(1, 0, all).unwrap(), FrameLookup::NoVideo);
-        assert_eq!(out.frame_at(1, 5 * 188, all).unwrap(), FrameLookup::NoVideo);
+        assert_eq!(
+            out.frame_at(ReadLane::Query, 1, 0, all).unwrap(),
+            FrameLookup::NoVideo
+        );
+        assert_eq!(
+            out.frame_at(ReadLane::Query, 1, 5 * 188, all).unwrap(),
+            FrameLookup::NoVideo
+        );
     }
     // Programme absent de la PAT : inconnu tant que tout n'est pas publié.
-    assert_eq!(out.frame_at(7, 0, false).unwrap(), FrameLookup::Pending);
-    assert_eq!(out.frame_at(7, 0, true).unwrap(), FrameLookup::NoVideo);
+    assert_eq!(
+        out.frame_at(ReadLane::Query, 7, 0, false).unwrap(),
+        FrameLookup::Pending
+    );
+    assert_eq!(
+        out.frame_at(ReadLane::Query, 7, 0, true).unwrap(),
+        FrameLookup::NoVideo
+    );
 }
 
 // ------------------------------------------------------------------ fichier observé
@@ -905,16 +1034,18 @@ fn reader_reads_the_file_directly() {
 fn generations_and_marks_follow_publication() {
     let (data, format, start) = load("h264_720p_closed");
     let fresh = TsIndex::for_test(format, data.len() as u64);
-    assert_eq!(fresh.generations(), ma_ts::IndexGenerations::default());
+    assert_eq!(
+        fresh.marks_since(None).unwrap().generations,
+        ma_ts::IndexGenerations::default()
+    );
     let (index, r, _) = index_observed(mem(data), format, start, IndexOptions::default(), vec![]);
     r.unwrap();
-    let g = index.generations();
+    let m = index.marks_since(None).unwrap();
+    let g = m.generations;
     assert!(g.structure >= 1 && g.frames >= 1, "{g:?}");
     assert_eq!(index.marks_since(Some(g)), None);
-    let m = index.marks_since(None).unwrap();
-    assert_eq!(m.generations, g);
     let refs = m.references.unwrap();
-    let program = index.first_program().unwrap();
+    let program = index.structure().programs[0].number;
     let video = index.reference_video(program).unwrap();
     assert!(refs.contains(&(program, video)), "{refs:?}");
     let published = index
@@ -939,7 +1070,7 @@ fn generations_and_marks_follow_publication() {
         .start
         .packet_offset;
     assert!(matches!(
-        index.frame_at(program, mid, true).unwrap(),
+        index.frame_at(ReadLane::Query, program, mid, true).unwrap(),
         FrameLookup::Frame(_)
     ));
     assert!(index.frame_reads() > before);

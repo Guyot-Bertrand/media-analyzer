@@ -37,6 +37,7 @@ mod events;
 mod framer;
 mod h264;
 mod hevc;
+mod messages;
 mod mpeg2;
 mod startcode;
 mod syntax;
@@ -45,6 +46,7 @@ pub use audio::{AudioFrame, AudioFramer, MAX_AUDIO_FRAME_BYTES, audio_framer, ti
 pub use detect::{detect_es, rap_kind};
 pub use events::{EsEvent, FaultEvent, ParamSetEvent, fault_message, sub_family};
 pub use ma_core::{AudioCodec, Codec, ParamKind, PictureType};
+pub use messages::{MESSAGES, SYNTAX_EVENTS_LOST};
 pub use syntax::{
     ActiveParam, AuData, AuSyntax, AuUnit, MAX_DETAILED_NODES, MAX_DETAILED_UNITS, PocWalker,
     StoredParam, SyntaxContext, UnitRead, au_data, au_syntax, units,
@@ -71,18 +73,17 @@ pub(crate) const MAX_MPEG2_SLICE_BYTES: usize = 16;
 
 /// Ce que le découpeur lit et signale.
 ///
-/// **Deux défauts** : `SyntaxLevel::default()` est `Full`, comme `IndexOptions::default()`,
-/// `TsFile::start` et `EsFile::start` ; c'est le défaut de bas niveau, qui coûte 12 %
-/// d'indexation sur `uhd_big` (`docs/10-mesures-m4.md` §1.3). Le registre de `ma-open`
-/// (`Registry::mvp`, `OpenOptions::default`) lance le contrôle à la demande
-/// (`DEFAULT_SYNTAX_LAUNCH`) et indexe en `IndexOnly`. Un appelant qui contourne le registre
-/// choisit son niveau explicitement.
+/// **Un seul défaut** : `SyntaxLevel::default()` est `IndexOnly`, comme
+/// `IndexOptions::default()`, `TsFile::start`, `EsFile::start` et [`framer`], et comme le
+/// registre de `ma-open` (`Registry::mvp`, `OpenOptions::default`), qui lance le contrôle à la
+/// demande (`DEFAULT_SYNTAX_LAUNCH`). `Full` coûte 12 % d'indexation sur `uhd_big`
+/// (`docs/10-mesures-m4.md` §1.3) : un appelant le demande explicitement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SyntaxLevel {
     /// Jeux de paramètres et 1re tranche de chaque AU (sur 64 octets) ; aucune faute rendue.
+    #[default]
     IndexOnly,
     /// Jeux de paramètres et en-tête de chaque tranche ; fautes rendues (D4).
-    #[default]
     Full,
 }
 
@@ -260,7 +261,7 @@ pub trait AuFramer: Send {
     fn dropped_events(&self) -> u64;
 }
 
-/// Découpeur pour `codec`, niveau [`SyntaxLevel::Full`].
+/// Découpeur pour `codec`, niveau par défaut ([`SyntaxLevel::IndexOnly`]).
 #[must_use]
 pub fn framer(codec: Codec) -> Box<dyn AuFramer> {
     framer_with(codec, FramerOptions::default())

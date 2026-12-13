@@ -41,7 +41,23 @@ const EXCEPTIONS: &[(&str, u32, &str)] = &[
     ("tr_pcr", 320, TR_PCR_SEGMENT),
     ("tr_pcr", 384, TR_PCR_SEGMENT),
     ("tr_pcr", 448, TR_PCR_SEGMENT),
+    // Nombre d'entrées (signalé à l'entrée 0), puis chaque tranche à partir de l'image retrouvée.
+    ("tr_sync", 0, TR_SYNC_SLOTS),
+    ("tr_sync", 128, TR_SYNC_SLOTS),
+    ("tr_sync", 192, TR_SYNC_SLOTS),
+    ("tr_sync", 256, TR_SYNC_SLOTS),
+    ("tr_sync", 320, TR_SYNC_SLOTS),
+    ("tr_sync", 384, TR_SYNC_SLOTS),
+    ("tr_sync", 448, TR_SYNC_SLOTS),
 ];
+
+/// `tr_sync` (M5, D13 élargie par la Tâche 7) : les créneaux 20 000 et 20 001 (vidéo 0x100,
+/// début de PES au 1er) ont un octet de synchro faux (ISO/IEC 13818-1 §2.4.3.2, 0x47) mais un
+/// en-tête cohérent (PID vu, compteurs 8 et 9 dans la chaîne) ; suivis d'un paquet valide à la
+/// période, ils sont désormais lus comme des paquets. L'image qu'ils portent, perdue à
+/// c988648, est retrouvée : 500 entrées au lieu de 499, les suivantes décalées d'un rang.
+const TR_SYNC_SLOTS: &str =
+    "créneaux à octet de synchro faux lus quand leur en-tête est cohérent (D13)";
 
 /// `tr_pcr` : le segment de PTS ouvert à l'entrée 300 par le `discontinuity_indicator` du PCR
 /// (ISO/IEC 13818-1 §2.4.3.5) est décalé (R20) d'une durée d'image après le dernier PTS publié.

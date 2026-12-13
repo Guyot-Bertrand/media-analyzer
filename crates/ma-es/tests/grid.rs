@@ -92,7 +92,7 @@ fn au_data_gives_slice_and_tile_grids() {
             .map(|s| slice_bytes(&sps, &pps, s))
             .collect::<Vec<_>>(),
     );
-    let d = au_data(Codec::Hevc, &au, &params);
+    let d = au_data(Codec::Hevc, &au, &params, &[]);
     assert!(d.seq.is_some());
     let tiles = d.tiles.expect("tiles");
     assert_eq!(tiles.count(), 8);
@@ -117,7 +117,7 @@ fn au_data_gives_slice_and_tile_grids() {
     assert_eq!(g.slices.iter().map(SliceArea::blocks).sum::<u64>(), 510);
 
     // Sans jeux : image non interprétable, ni grille ni tiles.
-    let d = au_data(Codec::Hevc, &au, &[]);
+    let d = au_data(Codec::Hevc, &au, &[], &[]);
     assert_eq!(d.grids, [] as [SliceGrid; 0]);
     assert_eq!(d.tiles, None);
 }
@@ -169,7 +169,7 @@ fn slice_read_short_of_its_address_is_not_placed() {
         slice_bytes(&sps, &pps, &seg(240)),
         slice_bytes(&sps, &pps, &seg(255)),
     ]);
-    let d = au_data(Codec::Hevc, &au, &hevc_params(&sets));
+    let d = au_data(Codec::Hevc, &au, &hevc_params(&sets), &[]);
     assert_eq!(d.pic.slices, 4);
     let g = &d.grids[0];
     assert_eq!(
@@ -187,7 +187,7 @@ fn grids_per_entry_are_bounded() {
     let (sps, pps, sets) = tiled_sets();
     let one = slice_bytes(&sps, &pps, &SliceB::idr());
     let au = annexb(&vec![one; 5]);
-    let d = au_data(Codec::Hevc, &au, &hevc_params(&sets));
+    let d = au_data(Codec::Hevc, &au, &hevc_params(&sets), &[]);
     assert_eq!(d.grids.len(), 2);
     assert!(d.grids.iter().all(|g| g.slices.len() == 1));
     assert_eq!(d.tiles.map(|t| t.count()), Some(8));
@@ -282,7 +282,7 @@ fn h264_entry_is_split_by_the_new_picture_rule() {
     ];
     // ASO : une image entière dont la tranche d'adresse 160 précède celle d'adresse 0.
     let au = annexb(&[avc_slice(160, 0, None, 0), avc_slice(0, 0, None, 0)]);
-    let d = au_data(Codec::H264, &au, &params);
+    let d = au_data(Codec::H264, &au, &params, &[]);
     assert_eq!(d.grids.len(), 1);
     let g = &d.grids[0];
     assert_eq!((g.width_blocks, g.height_blocks), (20, 16));
@@ -297,7 +297,7 @@ fn h264_entry_is_split_by_the_new_picture_rule() {
         avc_slice(0, 0, Some(false), 0),
         avc_slice(0, 1, Some(true), 1),
     ]);
-    let d = au_data(Codec::H264, &au, &params);
+    let d = au_data(Codec::H264, &au, &params, &[]);
     let shapes: Vec<_> = d
         .grids
         .iter()
@@ -312,7 +312,7 @@ fn h264_entry_is_split_by_the_new_picture_rule() {
     );
     // Deux images entières qui ne diffèrent que par le PPS : deux images (§7.4.1.2.4).
     let au = annexb(&[avc_slice(0, 0, None, 0), avc_slice(160, 1, None, 0)]);
-    let d = au_data(Codec::H264, &au, &params);
+    let d = au_data(Codec::H264, &au, &params, &[]);
     assert_eq!(d.grids.len(), 2);
     assert_eq!(d.grids[1].slices[0].first_block, 160);
 }

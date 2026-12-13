@@ -18,6 +18,7 @@ ma-core = { path = "../ma-core" }
 ma-io = { path = "../ma-io" }
 ma-store = { path = "../ma-store" }
 ma-ts = { path = "../ma-ts" }
+thiserror = "2"
 
 [dev-dependencies]
 ma-io = { path = "../ma-io", features = ["testing"] }

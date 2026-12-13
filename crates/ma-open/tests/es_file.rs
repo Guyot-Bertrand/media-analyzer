@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ma_core::{AuSource, Codec, Param, PtsOrder, RapKind};
+use ma_core::{AuReadError, AuSource, Codec, Param, PtsOrder, RapKind};
 use ma_io::{FileSource, IoError, ReadAt};
 use ma_open::{ES_PTS_STEP, ES_TRACK, EsFile, IndexError};
 use ma_store::{MessageFilter, PageFrom, Store, StoreError, StoreOptions, Workspace};
@@ -28,8 +28,14 @@ fn store() -> Arc<Store> {
         .unwrap()
 }
 
+/// Indexation en `SyntaxLevel::Full` (analyse `Syntax` ouverte, fautes rendues).
 fn start(path: &Path, codec: Codec, store: Arc<Store>) -> EsFile {
-    EsFile::start(FileSource::open(path).unwrap(), codec, store)
+    EsFile::start_with_syntax(
+        FileSource::open(path).unwrap(),
+        codec,
+        store,
+        ma_es::SyntaxLevel::Full,
+    )
 }
 
 fn indexed(name: &str, codec: Codec) -> EsFile {
@@ -161,7 +167,7 @@ fn es_file_store_is_kept_on_drop_and_deleted_on_abandon() {
     assert!(s.is_discarded());
     assert!(!s.path().exists());
     assert!(matches!(src.au_info(0), Err(StoreError::Discarded)));
-    assert!(src.read_au(0, &mut Vec::new()).is_err());
+    assert_eq!(src.read_au(0, &mut Vec::new()), Err(AuReadError::Discarded));
     // La table compacte reste en mémoire : la navigation ne la perd pas, la lecture échoue.
     assert!(src.entry(0).is_some());
 }
@@ -244,6 +250,104 @@ fn modified_file_is_detected_at_the_end() {
     assert!(failed);
 }
 
+/// M5 (report M2b) : base supprimée ⇒ `Discarded`, typé.
+#[test]
+fn read_after_discard_is_typed() {
+    let s = store();
+    let mut f = start(&corpus_file("es_h264"), Codec::H264, Arc::clone(&s));
+    f.join().unwrap();
+    let src = f.source();
+    let mut buf = Vec::new();
+    src.read_au(0, &mut buf).unwrap();
+    s.discard();
+    assert_eq!(src.read_au(1, &mut buf), Err(AuReadError::Discarded));
+}
+
+/// M5 (report M2b) : fichier raccourci après l'ouverture ⇒ `Truncated` ; remplacé ⇒ `Modified`.
+#[test]
+fn read_of_a_truncated_file_is_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.h264");
+    std::fs::copy(corpus_file("es_h264"), &path).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let src = f.source();
+    let len = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(len / 2)
+        .unwrap();
+    assert_eq!(
+        src.read_au(src.len() - 1, &mut Vec::new()),
+        Err(AuReadError::Truncated {
+            expected_len: len,
+            actual_len: len / 2
+        })
+    );
+
+    let path = dir.path().join("r.h264");
+    std::fs::copy(corpus_file("es_h264"), &path).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let src = f.source();
+    let other = dir.path().join("other.h264");
+    std::fs::copy(corpus_file("es_hevc"), &other).unwrap();
+    std::fs::rename(&other, &path).unwrap();
+    let mut buf = Vec::new();
+    let err = (0..=ma_ts::REVALIDATE_EVERY)
+        .find_map(|_| src.read_au(1, &mut buf).err())
+        .expect("remplacement non détecté");
+    assert_eq!(err, AuReadError::Modified);
+}
+
+/// L'état constaté du fichier (modifié, tronqué) est partagé par les sources du même fichier,
+/// comme en TS : une source neuve (accès de fond) refuse ce qu'une autre a vu, sans lecture.
+#[test]
+fn file_state_is_shared_by_the_sources_of_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.h264");
+    std::fs::copy(corpus_file("es_h264"), &path).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let (nav, background) = (f.source(), f.source());
+    let au = background.au_info(0).unwrap().unwrap();
+    assert!(background.check_au(&au).is_ok());
+    // Date changée, contenu gardé : seul le `stat` le voit.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    assert!(background.check_au(&au).is_ok(), "rien constaté encore");
+    assert!(matches!(nav.check_file(), Err(IoError::Modified)));
+    assert!(matches!(background.check_au(&au), Err(IoError::Modified)));
+    assert!(matches!(f.source().check_au(&au), Err(IoError::Modified)));
+    // Troncature constatée par l'une : bornée pour toutes.
+    let path = dir.path().join("t.h264");
+    std::fs::copy(corpus_file("es_h264"), &path).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let (nav, background) = (f.source(), f.source());
+    let last = background.au_info(background.len() - 1).unwrap().unwrap();
+    let len = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(len / 2)
+        .unwrap();
+    assert!(nav.check_file().is_ok());
+    let truncated = background.check_au(&last);
+    assert!(
+        matches!(truncated, Err(IoError::Truncated { expected_len, actual_len })
+            if expected_len == len && actual_len == len / 2),
+        "{truncated:?}"
+    );
+}
+
 #[test]
 fn garbage_gives_an_empty_index_without_panic() {
     let dir = tempfile::tempdir().unwrap();
@@ -300,7 +404,10 @@ fn oversized_au_is_refused_without_reading() {
     assert_eq!(src.len(), 3);
     let mut buf = Vec::new();
     let err = src.read_au(0, &mut buf).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    assert!(
+        matches!(&err, AuReadError::Other { kind, .. } if *kind == std::io::ErrorKind::InvalidData),
+        "{err}"
+    );
     assert!(buf.capacity() < 1 << 20);
     src.read_au(1, &mut buf).unwrap();
     assert_eq!(buf, slice);

@@ -6,10 +6,11 @@
 use ma_core::{Message, MessageSink};
 use ma_io::{IoError, ReadAt};
 
+use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues, readable};
 use crate::index::AuInfo;
 use crate::packet::PacketFormat;
 use crate::pes::{EsChunk, EsPos, MAX_AU_BYTES, PesAssembler};
-use crate::scan::PacketScanner;
+use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::syntax::BytePos;
 
 /// Paquets **du PID** examinés au plus après le paquet de fin pour terminer un en-tête PES en
@@ -82,6 +83,10 @@ struct Replay<'b> {
     look_past_end: bool,
     /// Recherche de cette perte en cours.
     tail: bool,
+    /// Compteur de continuité du dernier paquet du PID lu (créneaux à synchro faux, D13).
+    last_cc: Option<u8>,
+    /// Paquets du PID vus dans le balayage en cours (borne `pid_budget`).
+    seen: usize,
 }
 
 impl<'b> Replay<'b> {
@@ -97,7 +102,71 @@ impl<'b> Replay<'b> {
             last: None,
             look_past_end: false,
             tail: false,
+            last_cc: None,
+            seen: 0,
         }
+    }
+
+    /// Paquet `p` du balayage : vrai si la relecture est finie.
+    fn handle(
+        &mut self,
+        p: &ScannedPacket<'_>,
+        pid: u16,
+        pid_budget: Option<usize>,
+    ) -> Result<bool, IoError> {
+        self.last = Some(p.index);
+        if p.packet.header.pid != pid {
+            return Ok(false);
+        }
+        self.last_cc = Some(p.packet.header.cc);
+        self.seen += 1;
+        if pid_budget.is_some_and(|b| self.seen > b) {
+            if self.tail {
+                self.tail = false;
+                self.done = true;
+                return Ok(true);
+            }
+            return Err(HEADER_UNFINISHED);
+        }
+        // Le premier paquet du PID décide de l'état initial : début de PES, ou ES en cours
+        // (sans historique de compteur, donc ni trou ni message à ce moment).
+        let mut sink = Discard;
+        let asm = self.asm.get_or_insert_with(|| {
+            if p.packet.header.pusi {
+                PesAssembler::new(pid)
+            } else {
+                PesAssembler::resuming(pid)
+            }
+        });
+        if let Some(chunk) = asm.push(p, &mut sink) {
+            self.take(&chunk, (p.offset, p.index))?;
+        }
+        Ok(self.done)
+    }
+
+    /// Créneau d'une suite `BadSync` lue : lu comme un paquet du PID dans les cas où
+    /// l'indexation l'a lu (même règle, voir `BadSyncRun`). Sans historique du PID, le créneau
+    /// est le 1er paquet du PID de la relecture, donc le début de la plage : l'index le désigne
+    /// parce que l'indexation l'a lu.
+    fn held_slot(
+        &mut self,
+        slot: &HeldSlot,
+        pid: u16,
+        pid_budget: Option<usize>,
+    ) -> Result<bool, IoError> {
+        let Some(p) = slot.packet() else {
+            return Ok(false);
+        };
+        let h = p.packet.header;
+        let coherent = if self.last_cc.is_some() {
+            continues(self.last_cc, h)
+        } else {
+            readable(h)
+        };
+        if h.pid != pid || !coherent {
+            return Ok(false);
+        }
+        self.handle(&p, pid, pid_budget)
     }
 
     /// Perte devant `chunk` (paquet `index` du balayage) : la 1re retenue dans la carte.
@@ -176,7 +245,10 @@ impl<'b> Replay<'b> {
 
     /// Rejoue les paquets de `[from, limit)` ; s'arrête dès que la fin de la plage est atteinte.
     /// Au-delà de `pid_budget` paquets du PID : fin de la recherche d'une perte, sinon en-tête
-    /// non terminé (erreur).
+    /// non terminé (erreur). Les créneaux à synchro faux sont lus comme l'indexation les lit
+    /// (D13) : une suite encore ouverte à `limit` est suivie au-delà jusqu'à sa fin (au plus
+    /// `MAX_BAD_SYNC_RUN` créneaux et le paquet qui la close), pour la même décision ; sans
+    /// suite ouverte, rien n'est lu au-delà de `limit`.
     fn run(
         &mut self,
         src: &dyn ReadAt,
@@ -185,40 +257,76 @@ impl<'b> Replay<'b> {
         (from, limit): (u64, u64),
         pid_budget: Option<usize>,
     ) -> Result<(), IoError> {
-        let mut seen = 0;
-        let mut scanner = PacketScanner::new(src, format, from, Some(limit));
+        self.seen = 0;
+        let period = format.size() as u64;
+        let mut held = BadSyncRun::new(period);
         let mut sink = Discard;
+        let mut scanner = PacketScanner::new(src, format, from, Some(limit));
         while !self.done {
-            let Some(p) = scanner.next(&mut sink)? else {
+            let Some(ev) = scanner.next_event(&mut sink)? else {
                 break;
             };
-            self.last = Some(p.index);
-            if p.packet.header.pid != pid {
-                continue;
+            if self.step(&ev, &mut held, limit, pid, pid_budget)? {
+                return Ok(());
             }
-            seen += 1;
-            if pid_budget.is_some_and(|b| seen > b) {
-                if self.tail {
-                    self.tail = false;
-                    self.done = true;
-                    return Ok(());
-                }
-                return Err(HEADER_UNFINISHED);
-            }
-            // Le premier paquet du PID décide de l'état initial : début de PES, ou ES en cours
-            // (sans historique de compteur, donc ni trou ni message à ce moment).
-            let asm = self.asm.get_or_insert_with(|| {
-                if p.packet.header.pusi {
-                    PesAssembler::new(pid)
-                } else {
-                    PesAssembler::resuming(pid)
-                }
-            });
-            if let Some(chunk) = asm.push(&p, &mut sink) {
-                self.take(&chunk, (p.offset, p.index))?;
+        }
+        let Some(next) = held.next_offset().filter(|_| !self.done) else {
+            return Ok(());
+        };
+        let past = (MAX_BAD_SYNC_RUN as u64 + 1) * period;
+        let mut scanner = PacketScanner::new(src, format, next, Some(limit.saturating_add(past)));
+        while let Some(ev) = scanner.next_event(&mut sink)? {
+            if self.step(&ev, &mut held, limit, pid, pid_budget)? || held.is_empty() {
+                break;
             }
         }
         Ok(())
+    }
+
+    /// Événement `ev` du balayage de `[.., limit)` : vrai si la relecture s'arrête. Au-delà de
+    /// `limit`, seuls les créneaux d'une suite commencée avant et le paquet qui la close
+    /// comptent ; seuls les créneaux d'avant `limit` sont lus.
+    fn step(
+        &mut self,
+        ev: &ScanEvent<'_>,
+        held: &mut BadSyncRun,
+        limit: u64,
+        pid: u16,
+        pid_budget: Option<usize>,
+    ) -> Result<bool, IoError> {
+        match ev {
+            ScanEvent::Packet(p) => {
+                for slot in held
+                    .end_before(p.offset)
+                    .iter()
+                    .filter(|s| s.offset < limit)
+                {
+                    if self.held_slot(slot, pid, pid_budget)? {
+                        return Ok(true);
+                    }
+                    // Créneau de la plage, lu ou non : il a son numéro (base du balayage suivant).
+                    self.last = Some(slot.index);
+                }
+                held.clear();
+                Ok(p.offset >= limit || self.handle(p, pid, pid_budget)?)
+            }
+            ScanEvent::BadSync { offset, .. } if *offset >= limit && held.is_empty() => Ok(true),
+            ScanEvent::BadSync { offset, index, raw } => {
+                if *offset < limit {
+                    self.last = Some(*index);
+                }
+                held.push(HeldSlot {
+                    offset: *offset,
+                    index: *index,
+                    raw: **raw,
+                });
+                Ok(false)
+            }
+            ScanEvent::BadAdaptation { offset, .. } | ScanEvent::Resync { lost: offset, .. } => {
+                held.clear();
+                Ok(*offset >= limit)
+            }
+        }
     }
 
     /// Rejoue `[start, end)` : paquets jusqu'à celui de fin (exclu à `skip == 0`, lu en entier

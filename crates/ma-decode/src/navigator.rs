@@ -9,10 +9,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::decoder::EventQueue;
 use crate::{
-    AuSource, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, DecodedFrame, Decoder,
-    DecoderFactory, DecoderStats, FrameEntry, ModePref, NotDecodable, PtsOrder, RapKind, Received,
-    Rect, Size, Viewport, ViewportError, start_for,
+    AuReadError, AuSource, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, DecodedFrame,
+    Decoder, DecoderFactory, DecoderStats, FrameEntry, ModePref, NotDecodable, PtsOrder, RapKind,
+    Received, Rect, Size, Viewport, ViewportError, start_for,
 };
 
 /// Côté minimal de la sortie du viewport de sondage : le traitement vidéo VA-API (VPP) refuse les
@@ -74,8 +75,9 @@ pub enum FrameError {
     NotDecodable { pres_idx: u32, reason: NotDecodable },
     #[error("demande préemptée")]
     Preempted,
+    /// Lecture de l'AU en échec : fichier tronqué ou modifié, base supprimée, autre erreur.
     #[error("lecture de la source : {0}")]
-    Io(String),
+    Io(AuReadError),
     #[error(transparent)]
     Decoder(DecodeError),
     #[error("viewport invalide : {0}")]
@@ -100,6 +102,24 @@ pub enum Direction {
     Forward,
     /// Fenêtre `[cible - keep_behind, cible]`.
     Backward,
+}
+
+/// Usage d'une demande : il décide des images converties et de leur mise en cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Image de la vue ou préchargement : fenêtre du sens donné, images converties mises en cache.
+    View(Direction),
+    /// Demande « proche » (vignette) : seule la cible est convertie, et rien n'entre dans le
+    /// cache (les vignettes ont leur propre cache chez l'appelant et ne doivent pas évincer les
+    /// images préchargées de la vue).
+    Near,
+}
+
+/// Images à convertir pendant un décodage : `pts` → image, viewport, et mise en cache.
+struct Wanted {
+    frames: HashMap<i64, u32>,
+    vp: Viewport,
+    cache: bool,
 }
 
 /// Plus grand nombre de RAP essayés par [`Navigator::probe_size`].
@@ -344,8 +364,9 @@ pub struct Navigator {
     cache: Cache,
     /// Dernière demande de premier plan ([`Navigator::frame`]).
     last_request: Option<u32>,
+    /// Taille d'affichage de la dernière image décodée.
     size: Option<Size>,
-    events: Vec<DecodeEvent>,
+    events: EventQueue,
     aus_sent: u64,
     cache_hits: u64,
     buf: Vec<u8>,
@@ -377,7 +398,7 @@ impl Navigator {
             },
             last_request: None,
             size: None,
-            events: Vec::new(),
+            events: EventQueue::default(),
             aus_sent: 0,
             cache_hits: 0,
             buf: Vec::new(),
@@ -387,15 +408,22 @@ impl Navigator {
     /// Demande de premier plan : image `pres_idx` (ordre de présentation) pour le viewport `vp`.
     ///
     /// Le sens se déduit de la demande de premier plan précédente : `pres_idx` juste avant elle est
-    /// un pas en arrière. Si la taille de l'image est connue, le viewport est validé contre elle
-    /// avant tout appel au décodeur ; sinon il est transmis tel quel (le décodeur le normalise) et
-    /// la taille est apprise sur l'image reçue. L'image rendue porte le viewport demandé.
+    /// un pas en arrière. Le viewport est validé avant tout appel au décodeur contre `full`, taille
+    /// d'affichage de la séquence de l'image si l'appelant la connaît, à défaut contre la taille de
+    /// la dernière image décodée ; si aucune n'est connue, il est transmis tel quel (le décodeur le
+    /// normalise). L'image rendue porte le viewport demandé et sa taille réelle (`full`).
+    ///
+    /// Hypothèse : un changement de taille n'arrive qu'à un point de reprise (nouvelle séquence),
+    /// donc `full` vaut pour toute la fenêtre décodée depuis le RAP de la cible. Sinon (taille qui
+    /// change dans un GOP), le décodeur rend une erreur pour l'image dont le viewport ne tient
+    /// pas dans sa taille, jamais une autre image.
     /// `cancel` est consulté entre deux AU : s'il renvoie vrai, la demande échoue en
     /// [`FrameError::Preempted`] et le décodage en cours reste réutilisable.
     pub fn frame(
         &mut self,
         pres_idx: u32,
         vp: Viewport,
+        full: Option<Size>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
         let backward = self
@@ -406,13 +434,13 @@ impl Navigator {
         } else {
             Direction::Forward
         };
-        let frame = self.request(pres_idx, vp, dir, cancel)?;
+        let frame = self.request(pres_idx, vp, full, Purpose::View(dir), cancel)?;
         self.last_request = Some(pres_idx);
         Ok(frame)
     }
 
-    /// Demande de préchargement : comme [`Self::frame`], avec la fenêtre du sens `dir`, sans
-    /// modifier la dernière demande de premier plan.
+    /// Demande de préchargement : comme [`Self::frame`] sans taille de séquence, avec la fenêtre
+    /// du sens `dir`, sans modifier la dernière demande de premier plan.
     pub fn prefetch_frame(
         &mut self,
         pres_idx: u32,
@@ -420,19 +448,26 @@ impl Navigator {
         dir: Direction,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
-        self.request(pres_idx, vp, dir, cancel)
+        self.request(pres_idx, vp, None, Purpose::View(dir), cancel)
     }
 
-    /// Taille d'affichage des images ; si elle est inconnue, décode avec un viewport minimal la
-    /// première image décodable, puis, en cas d'échec (hors préemption et erreur de lecture), les
-    /// RAP suivants, dans la limite de 8 essais.
+    /// Taille d'affichage de la **dernière image décodée** : elle suit les changements de
+    /// séquence, ce n'est pas une constante du fichier (pour la taille d'une image précise, voir
+    /// `full` de [`Self::frame`]). Si aucune image n'a encore été décodée, décode avec un viewport
+    /// minimal la première image décodable, puis, en cas d'échec (hors préemption et erreur de
+    /// lecture), les RAP suivants, dans la limite de 8 essais.
     pub fn probe_size(&mut self, cancel: &dyn Fn() -> bool) -> Result<Size, FrameError> {
         if let Some(size) = self.size {
             return Ok(size);
         }
         let mut last_err = None;
         for pres_idx in self.probe_candidates()? {
-            match self.fetch(pres_idx, PROBE_VIEWPORT, Direction::Forward, cancel) {
+            match self.fetch(
+                pres_idx,
+                PROBE_VIEWPORT,
+                Purpose::View(Direction::Forward),
+                cancel,
+            ) {
                 Ok(_) => {}
                 Err(e @ (FrameError::Preempted | FrameError::Io(_))) => return Err(e),
                 Err(e) => last_err = Some(e),
@@ -462,15 +497,17 @@ impl Navigator {
         self.decoder.mode()
     }
 
-    /// Taille d'affichage, connue après la première image reçue.
+    /// Taille d'affichage de la dernière image décodée (elle suit les changements de séquence) ;
+    /// `None` avant la première.
     #[must_use]
     pub fn frame_size(&self) -> Option<Size> {
         self.size
     }
 
-    /// Événements émis depuis le dernier appel.
+    /// Événements émis depuis le dernier appel, au plus [`crate::MAX_PENDING_EVENTS`] (plus un
+    /// [`DecodeEvent::Dropped`] en tête si des `CorruptAu` ont été jetés).
     pub fn take_events(&mut self) -> Vec<DecodeEvent> {
-        std::mem::take(&mut self.events)
+        self.events.take()
     }
 
     #[must_use]
@@ -520,12 +557,15 @@ impl Navigator {
             .collect())
     }
 
-    /// Demande validée (numéro d'image, viewport), servie par [`Self::fetch`].
-    fn request(
+    /// Demande validée (numéro d'image, viewport borné par `full` ou la dernière taille), servie
+    /// par [`Self::fetch`] selon son usage `purpose`, sans modifier la dernière demande de premier
+    /// plan.
+    pub(crate) fn request(
         &mut self,
         pres_idx: u32,
         vp: Viewport,
-        dir: Direction,
+        full: Option<Size>,
+        purpose: Purpose,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
         let len = self.src.len();
@@ -533,24 +573,29 @@ impl Navigator {
             return Err(FrameError::OutOfRange { pres_idx, len });
         }
         // Taille inconnue : seuls les viewports vides sont détectables ici.
-        let bound = self.size.unwrap_or(Size {
+        let bound = full.or(self.size).unwrap_or(Size {
             w: u32::MAX,
             h: u32::MAX,
         });
         vp.normalized(bound).map_err(FrameError::Viewport)?;
-        self.fetch(pres_idx, vp, dir, cancel)
+        self.fetch(pres_idx, vp, purpose, cancel)
     }
 
-    /// `pts` → image des images à convertir : fenêtre autour de la cible, hors images déjà en
-    /// cache (la cible y est toujours). Un `pts` porté par plusieurs images de la fenêtre (index
-    /// qui viole R20) n'y reste que pour la cible ; les autres images de ce `pts` ne sont pas
-    /// converties (une AU de même `pts` effectivement envoyée rend la cible ambiguë : voir
-    /// [`Session::sent`]).
-    fn window(&self, target: u32, vp: Viewport, dir: Direction) -> HashMap<i64, u32> {
+    /// `pts` → image des images à convertir : fenêtre autour de la cible, hors images déjà en cache
+    /// (la cible y est toujours) ; la cible seule pour une demande proche. Un `pts` porté par
+    /// plusieurs images de la fenêtre (index qui viole R20) n'y reste que pour la cible ; les
+    /// autres images de ce `pts` ne sont pas converties (une AU de même `pts` effectivement envoyée
+    /// rend la cible ambiguë : voir [`Session::sent`]).
+    fn window(&self, target: u32, vp: Viewport, purpose: Purpose) -> HashMap<i64, u32> {
         let last = self.src.len().saturating_sub(1);
-        let (lo, hi) = match dir {
-            Direction::Backward => (target.saturating_sub(self.cfg.keep_behind), target),
-            Direction::Forward => (target, target.saturating_add(self.cfg.keep_ahead).min(last)),
+        let (lo, hi) = match purpose {
+            Purpose::Near => (target, target),
+            Purpose::View(Direction::Backward) => {
+                (target.saturating_sub(self.cfg.keep_behind), target)
+            }
+            Purpose::View(Direction::Forward) => {
+                (target, target.saturating_add(self.cfg.keep_ahead).min(last))
+            }
         };
         let mut map = HashMap::new();
         let mut doubled = HashSet::new();
@@ -586,15 +631,15 @@ impl Navigator {
         &mut self,
         pres_idx: u32,
         vp: Viewport,
-        dir: Direction,
+        purpose: Purpose,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
-        match self.fetch_once(pres_idx, vp, dir, cancel) {
+        match self.fetch_once(pres_idx, vp, purpose, cancel) {
             Err(FrameError::Decoder(e)) if self.falls_back_on(&e) => {
                 if !self.fall_back(pres_idx, &e) {
                     return Err(FrameError::Decoder(e));
                 }
-                self.fetch_once(pres_idx, vp, dir, cancel)
+                self.fetch_once(pres_idx, vp, purpose, cancel)
             }
             r => r,
         }
@@ -659,7 +704,7 @@ impl Navigator {
         &mut self,
         pres_idx: u32,
         vp: Viewport,
-        dir: Direction,
+        purpose: Purpose,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Arc<DecodedFrame>, FrameError> {
         if let Some(frame) = self.cache.get(&(pres_idx, vp)) {
@@ -672,10 +717,14 @@ impl Navigator {
             .ok_or(FrameError::OutOfRange { pres_idx, len })?;
         let start = start_for(&*self.src, target.decode_idx)
             .map_err(|reason| FrameError::NotDecodable { pres_idx, reason })?;
-        let wanted = self.window(pres_idx, vp, dir);
+        let wanted = Wanted {
+            frames: self.window(pres_idx, vp, purpose),
+            vp,
+            cache: purpose != Purpose::Near,
+        };
         // Un seul nouvel essai, depuis le RAP, et seulement si le premier poursuivait un décodage.
         for restart in [false, true] {
-            match self.attempt(&target, start, vp, &wanted, restart, cancel)? {
+            match self.attempt(&target, start, &wanted, restart, cancel)? {
                 (Outcome::Found(frame), _) => return Ok(frame),
                 (Outcome::Missing { corrupt: Some(e) }, _) => return Err(FrameError::Decoder(e)),
                 (Outcome::Missing { corrupt: None }, true) => {}
@@ -695,8 +744,7 @@ impl Navigator {
         &mut self,
         target: &FrameEntry,
         start: u32,
-        vp: Viewport,
-        wanted: &HashMap<i64, u32>,
+        wanted: &Wanted,
         restart: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(Outcome, bool), FrameError> {
@@ -717,7 +765,7 @@ impl Navigator {
                 (Session::new(start, self.src.pts_order()), false)
             }
         };
-        let r = self.run(&mut session, target, limit, vp, wanted, cancel);
+        let r = self.run(&mut session, target, limit, wanted, cancel);
         if !matches!(r, Err(FrameError::Decoder(_))) {
             self.session = Some(session);
         }
@@ -747,13 +795,13 @@ impl Navigator {
     /// une AU corrompue, R18) est notée et le décodage continue.
     fn send_next(&mut self, s: &mut Session) -> Result<(), FrameError> {
         let d = s.next;
-        let entry = self
-            .src
-            .entry(d)
-            .ok_or_else(|| FrameError::Io(format!("entrée {d} absente de l'index")))?;
-        self.src
-            .read_au(d, &mut self.buf)
-            .map_err(|e| FrameError::Io(e.to_string()))?;
+        let entry = self.src.entry(d).ok_or_else(|| {
+            FrameError::Io(AuReadError::Other {
+                kind: std::io::ErrorKind::InvalidInput,
+                detail: format!("entrée {d} absente de l'index"),
+            })
+        })?;
+        self.src.read_au(d, &mut self.buf).map_err(FrameError::Io)?;
         self.aus_sent += 1;
         s.next += 1;
         if entry.rap != RapKind::None {
@@ -787,11 +835,11 @@ impl Navigator {
         s: &mut Session,
         target: &FrameEntry,
         mut limit: u32,
-        vp: Viewport,
-        wanted: &HashMap<i64, u32>,
+        wanted: &Wanted,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Outcome, FrameError> {
-        let want = |pts: i64| wanted.contains_key(&pts).then_some(vp);
+        let vp = wanted.vp;
+        let want = |pts: i64| wanted.frames.contains_key(&pts).then_some(vp);
         let len = self.src.len();
         let missing = |s: &Session| Outcome::Missing {
             corrupt: s.corrupt.get(&target.decode_idx).cloned(),
@@ -849,8 +897,10 @@ impl Navigator {
                         corrupt,
                         full,
                     } => {
-                        self.size.get_or_insert(full);
-                        if let Some(&pres_idx) = wanted.get(&pts).filter(|_| s.attributable(pts)) {
+                        self.size = Some(full);
+                        if let Some(&pres_idx) =
+                            wanted.frames.get(&pts).filter(|_| s.attributable(pts))
+                        {
                             let frame = Arc::new(DecodedFrame {
                                 pres_idx,
                                 viewport: vp,
@@ -859,7 +909,9 @@ impl Navigator {
                                 full,
                                 blocks: None,
                             });
-                            self.cache.insert((pres_idx, vp), Arc::clone(&frame));
+                            if wanted.cache {
+                                self.cache.insert((pres_idx, vp), Arc::clone(&frame));
+                            }
                             if pres_idx == target.pres_idx {
                                 s.output(pts);
                                 return Ok(Outcome::Found(frame));
@@ -898,13 +950,12 @@ impl Navigator {
 mod tests {
     use std::cell::Cell;
     use std::collections::HashSet;
-    use std::io;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering::SeqCst;
 
     use super::*;
     use crate::fake::{FAKE_SIZE, FakeFactory, FakeSource, oracle};
-    use crate::{DecodeErrorKind, FrameEntry, Rect};
+    use crate::{AuReadError, DecodeErrorKind, FrameEntry, MAX_PENDING_EVENTS, Rect};
 
     /// Petit viewport réduit : images légères, oracle lisible.
     fn small() -> Viewport {
@@ -925,7 +976,7 @@ mod tests {
     }
 
     fn get(nav: &mut Navigator, pres: u32) -> Arc<DecodedFrame> {
-        let f = nav.frame(pres, small(), &never).unwrap();
+        let f = nav.frame(pres, small(), None, &never).unwrap();
         assert_eq!(f.pres_idx, pres);
         assert_eq!(oracle(&f.image), Some(pres), "oracle de l'image {pres}");
         f
@@ -953,7 +1004,7 @@ mod tests {
                 calls.set(calls.get() + 1);
                 calls.get() > k
             };
-            match nav.frame(pres, small(), &cancel) {
+            match nav.frame(pres, small(), None, &cancel) {
                 Ok(f) => {
                     assert_eq!((f.pres_idx, oracle(&f.image)), (pres, Some(pres)));
                     return f;
@@ -1072,7 +1123,7 @@ mod tests {
             }
             // Les images voisines servies restent exactes.
             for p in [0, 2, 4, 5] {
-                let frame = nav.frame(p, small(), &never).unwrap();
+                let frame = nav.frame(p, small(), None, &never).unwrap();
                 assert_eq!(oracle(&frame.image), Some(p), "image {p}");
             }
         }
@@ -1125,7 +1176,7 @@ mod tests {
         );
         let a = get(&mut nav, 10);
         assert!(!nav.is_cached(10, &crop));
-        let b = nav.frame(10, crop, &never).unwrap();
+        let b = nav.frame(10, crop, None, &never).unwrap();
         assert_eq!(oracle(&b.image), Some(10));
         assert_eq!(b.viewport, crop);
         assert_eq!(b.image.size, Size { w: 32, h: 16 });
@@ -1167,7 +1218,7 @@ mod tests {
         for p in 24..30 {
             assert!(!get(&mut nav, p).corrupt, "image {p}");
         }
-        let err = nav.frame(30, small(), &never).unwrap_err();
+        let err = nav.frame(30, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
             "{err:?}"
@@ -1198,7 +1249,7 @@ mod tests {
             assert!(!get(&mut nav, p).corrupt, "image {p}");
         }
         let sent = nav.stats().aus_sent;
-        let err = nav.frame(30, small(), &never).unwrap_err();
+        let err = nav.frame(30, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
             "{err:?}"
@@ -1225,7 +1276,7 @@ mod tests {
             deferred_corruption: true,
             ..FakeFactory::new(&src)
         });
-        let err = nav.frame(5, small(), &never).unwrap_err();
+        let err = nav.frame(5, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
             "{err:?}"
@@ -1256,7 +1307,7 @@ mod tests {
         };
         let before = nav.stats().aus_sent;
         assert_eq!(
-            nav.frame(60, small(), &after_three),
+            nav.frame(60, small(), None, &after_three),
             Err(FrameError::Preempted)
         );
         assert_eq!(nav.stats().aus_sent, before + 3);
@@ -1287,7 +1338,7 @@ mod tests {
         let sent = nav.stats().aus_sent;
         assert_eq!(nav.probe_size(&never), Ok(Size { w: 640, h: 360 }));
         assert_eq!(nav.stats().aus_sent, sent);
-        let f = nav.frame(5, small(), &never).unwrap();
+        let f = nav.frame(5, small(), None, &never).unwrap();
         assert_eq!(f.full, Size { w: 640, h: 360 });
         assert_eq!(f.viewport, small());
 
@@ -1344,21 +1395,21 @@ mod tests {
         let src = FakeSource::open_gops(2, 24, 2);
         let mut nav = nav(&src);
         assert_eq!(
-            nav.frame(48, small(), &never),
+            nav.frame(48, small(), None, &never),
             Err(FrameError::OutOfRange {
                 pres_idx: 48,
                 len: 48
             })
         );
         assert_eq!(
-            nav.frame(u32::MAX, small(), &never),
+            nav.frame(u32::MAX, small(), None, &never),
             Err(FrameError::OutOfRange {
                 pres_idx: u32::MAX,
                 len: 48
             })
         );
         assert_eq!(
-            nav.frame(1, small(), &never),
+            nav.frame(1, small(), None, &never),
             Err(FrameError::NotDecodable {
                 pres_idx: 1,
                 reason: NotDecodable::LeadingOfFirstRap
@@ -1376,7 +1427,7 @@ mod tests {
             out: Size { w: 10, h: 10 },
         };
         assert_eq!(
-            nav.frame(10, outside, &never),
+            nav.frame(10, outside, None, &never),
             Err(FrameError::Viewport(ViewportError::Empty))
         );
         let empty_out = Viewport {
@@ -1384,12 +1435,114 @@ mod tests {
             ..small()
         };
         assert_eq!(
-            nav.frame(10, empty_out, &never),
+            nav.frame(10, empty_out, None, &never),
             Err(FrameError::Viewport(ViewportError::Empty))
         );
         assert_eq!(nav.stats().aus_sent, sent);
         // Après une erreur, la navigation continue.
         get(&mut nav, 10);
+    }
+
+    /// M5 (report M1 T4) : la taille d'image suit la séquence ; `full` (taille de la séquence,
+    /// donnée par l'appelant) borne le viewport à la place de la taille de la dernière image.
+    #[test]
+    fn viewport_is_bounded_by_the_sequence_size() {
+        const HD: Size = Size { w: 1920, h: 1080 };
+        const SMALL: Size = Size { w: 1280, h: 720 };
+        let src = FakeSource::closed_gops(4, 10, 0).with_size_change(20, SMALL);
+        let mut nav = nav_with(FakeFactory {
+            size: HD,
+            ..FakeFactory::new(&src)
+        });
+        assert_eq!(nav.probe_size(&never), Ok(HD));
+        let f = nav
+            .frame(25, Viewport::fit(SMALL, SMALL), Some(SMALL), &never)
+            .unwrap();
+        assert_eq!((f.pres_idx, oracle(&f.image)), (25, Some(25)));
+        assert_eq!(f.full, SMALL);
+        assert_eq!(
+            f.viewport.region,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 720
+            }
+        );
+        assert_eq!(nav.frame_size(), Some(SMALL));
+        // Région hors de la dernière image décodée, mais dans la séquence demandée : acceptée.
+        let corner = Viewport::region_1to1(
+            HD,
+            Rect {
+                x: 1600,
+                y: 800,
+                w: 64,
+                h: 64,
+            },
+        );
+        assert_eq!(
+            nav.frame(5, corner, None, &never),
+            Err(FrameError::Viewport(ViewportError::Empty))
+        );
+        let f = nav.frame(5, corner, Some(HD), &never).unwrap();
+        assert_eq!((f.full, f.image.size), (HD, Size { w: 64, h: 64 }));
+        let f = nav
+            .frame(5, Viewport::fit(HD, HD), Some(HD), &never)
+            .unwrap();
+        assert_eq!(f.full, HD);
+        assert_eq!(nav.frame_size(), Some(HD));
+    }
+
+    /// Revue de la Tâche 4 : une demande proche ne convertit que sa cible et n'entre pas dans le
+    /// cache (aucune éviction des images de la vue).
+    #[test]
+    fn near_request_converts_only_its_target_and_is_not_cached() {
+        let src = FakeSource::closed_gops(4, 24, 2);
+        let mut nav = nav(&src);
+        get(&mut nav, 40);
+        let converted = nav.stats().decoder.converted;
+        let f = nav
+            .request(30, small(), None, Purpose::Near, &never)
+            .unwrap();
+        assert_eq!(oracle(&f.image), Some(30));
+        assert_eq!(nav.stats().decoder.converted, converted + 1);
+        assert!(!nav.is_cached(30, &small()));
+        assert!(nav.is_cached(40, &small()), "image de la vue évincée");
+        // Servie depuis le cache si elle y est déjà (image de la vue).
+        let hits = nav.stats().cache_hits;
+        nav.request(40, small(), None, Purpose::Near, &never)
+            .unwrap();
+        assert_eq!(nav.stats().cache_hits, hits + 1);
+    }
+
+    /// Dette hors jalons : les événements non lus sont bornés ; les `CorruptAu` les plus anciens
+    /// sont retirés et comptés dans un `Dropped` rendu en tête.
+    #[test]
+    fn pending_events_are_bounded() {
+        let src = FakeSource::closed_gops(1, 1001, 0).with_corrupt((1..=1000).collect());
+        let mut nav = nav(&src);
+        assert!(matches!(
+            nav.frame(1000, small(), None, &never),
+            Err(FrameError::Decoder(_))
+        ));
+        let events = nav.take_events();
+        assert_eq!(events.len(), MAX_PENDING_EVENTS + 1);
+        assert_eq!(events[0], DecodeEvent::Dropped { count: 744 });
+        assert!(matches!(
+            events[1],
+            DecodeEvent::CorruptAu {
+                decode_idx: 745,
+                ..
+            }
+        ));
+        assert!(matches!(
+            events[MAX_PENDING_EVENTS],
+            DecodeEvent::CorruptAu {
+                decode_idx: 1000,
+                ..
+            }
+        ));
+        assert_eq!(nav.take_events(), []);
     }
 
     #[test]
@@ -1401,7 +1554,7 @@ mod tests {
             ..small()
         };
         assert_eq!(
-            nav.frame(10, empty_out, &never),
+            nav.frame(10, empty_out, None, &never),
             Err(FrameError::Viewport(ViewportError::Empty))
         );
         assert_eq!(nav.stats().aus_sent, 0);
@@ -1498,7 +1651,7 @@ mod tests {
             get(&mut nav, p);
         }
         // Image du GOP abîmé : refusée en `InvalidData` ; les envois suivants passent le RAP 24.
-        let err = nav.frame(20, small(), &never).unwrap_err();
+        let err = nav.frame(20, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
             "{err:?}"
@@ -1535,7 +1688,7 @@ mod tests {
         for p in 0..5 {
             get(&mut nav, p);
         }
-        let f = nav.frame(20, small(), &never).unwrap();
+        let f = nav.frame(20, small(), None, &never).unwrap();
         assert_eq!(oracle(&f.image), Some(20));
         assert!(f.corrupt, "image du GOP de l'AU corrompue");
         get(&mut nav, 30);
@@ -1569,7 +1722,7 @@ mod tests {
             ..FakeFactory::new(&src)
         });
         // AU 5 corrompue, images 6 et suivantes sorties, puis `Gpu` à l'envoi de l'AU 10.
-        let f = nav.frame(12, small(), &never).unwrap();
+        let f = nav.frame(12, small(), None, &never).unwrap();
         assert_eq!(oracle(&f.image), Some(12));
         assert_eq!(nav.mode(), DecodeMode::Software);
         let events = nav.take_events();
@@ -1629,7 +1782,7 @@ mod tests {
             },
             out: Size { w: 10, h: 10 },
         };
-        let err = nav.frame(2, outside, &never).unwrap_err();
+        let err = nav.frame(2, outside, None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::Unsupported),
             "{err:?}"
@@ -1640,7 +1793,7 @@ mod tests {
         // AU corrompue : `InvalidData`, signalée par `CorruptAu`, sans repli.
         let src = FakeSource::closed_gops(2, 24, 0).with_corrupt(HashSet::from([5]));
         let mut nav = nav_with(FakeFactory::new(&src));
-        let err = nav.frame(5, small(), &never).unwrap_err();
+        let err = nav.frame(5, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
             "{err:?}"
@@ -1673,7 +1826,7 @@ mod tests {
             },
             ModePref::SoftwareOnly,
         );
-        let err = nav.frame(35, small(), &never).unwrap_err();
+        let err = nav.frame(35, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::Internal),
             "{err:?}"
@@ -1695,7 +1848,7 @@ mod tests {
             },
         );
         get(&mut nav, 5); // mode matériel connu
-        let err = nav.frame(35, small(), &never).unwrap_err();
+        let err = nav.frame(35, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::Internal),
             "{err:?}"
@@ -1720,14 +1873,14 @@ mod tests {
                 ..Patched::default()
             },
         );
-        let err = nav.frame(3, small(), &never).unwrap_err();
+        let err = nav.frame(3, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::Internal),
             "{err:?}"
         );
         assert_eq!(nav.mode(), DecodeMode::Software);
         // La demande suivante échoue encore : l'erreur remonte, sans second repli.
-        assert!(nav.frame(3, small(), &never).is_err());
+        assert!(nav.frame(3, small(), None, &never).is_err());
         let events = nav.take_events();
         assert_eq!(events.len(), 1, "un seul repli : {events:?}");
     }
@@ -1773,7 +1926,7 @@ mod tests {
             },
             ModePref::SoftwareOnly,
         );
-        assert!(nav.frame(3, small(), &never).is_err());
+        assert!(nav.frame(3, small(), None, &never).is_err());
         assert_eq!(nav.take_events(), []);
     }
 
@@ -1826,7 +1979,7 @@ mod tests {
         // B précédant le BLA (décodage 9 et 10) : lien rompu, pas de repli sur le RAP précédent.
         for d in [9, 10] {
             assert_eq!(
-                nav.frame(pres_of(d), small(), &never),
+                nav.frame(pres_of(d), small(), None, &never),
                 Err(FrameError::NotDecodable {
                     pres_idx: pres_of(d),
                     reason: NotDecodable::BrokenLink,
@@ -1872,7 +2025,7 @@ mod tests {
             },
             ModePref::SoftwareOnly,
         );
-        let err = nav.frame(35, small(), &never).unwrap_err();
+        let err = nav.frame(35, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::Internal),
             "{err:?}"
@@ -1958,7 +2111,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 DecodeEvent::CorruptAu { decode_idx, .. } => Some(*decode_idx),
-                DecodeEvent::FellBackToSoftware { .. } => None,
+                DecodeEvent::FellBackToSoftware { .. } | DecodeEvent::Dropped { .. } => None,
             })
             .collect();
         assert_eq!(raps, (0..8).map(|g| g * 4).collect::<Vec<_>>());
@@ -2074,7 +2227,7 @@ mod tests {
             get(&mut nav, p);
         }
         let sent = nav.stats().aus_sent;
-        let err = nav.frame(10, small(), &never).unwrap_err();
+        let err = nav.frame(10, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e)
                 if e.kind == DecodeErrorKind::InvalidData && e.detail.contains("absente")),
@@ -2096,7 +2249,7 @@ mod tests {
     fn no_decodable_frame_reports_the_requested_one() {
         let no_rap = FakeSource::starting_mid_gop(0, 24, 2, 5);
         assert_eq!(
-            nav(&no_rap).frame(3, small(), &never),
+            nav(&no_rap).frame(3, small(), None, &never),
             Err(FrameError::NotDecodable {
                 pres_idx: 3,
                 reason: NotDecodable::BeforeFirstRap
@@ -2156,9 +2309,9 @@ mod tests {
         fn pts_order(&self) -> PtsOrder {
             self.inner().pts_order()
         }
-        fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
+        fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
             if self.fail_read == Some(decode_idx) {
-                return Err(io::Error::other("lecture impossible"));
+                return Err(AuReadError::Modified);
             }
             if self.wrong_au_always == Some(decode_idx) {
                 return self.inner().read_au(decode_idx + 1, buf);
@@ -2199,8 +2352,8 @@ mod tests {
             },
         );
         assert_eq!(
-            nav.frame(10, small(), &never),
-            Err(FrameError::Io("lecture impossible".into()))
+            nav.frame(10, small(), None, &never),
+            Err(FrameError::Io(AuReadError::Modified))
         );
         get(&mut nav, 30);
     }
@@ -2218,7 +2371,7 @@ mod tests {
         );
         nav.probe_size(&never).unwrap();
         let sent = nav.stats().aus_sent;
-        let err = nav.frame(5, small(), &never).unwrap_err();
+        let err = nav.frame(5, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
             "{err:?}"
@@ -2283,7 +2436,7 @@ mod tests {
             // Chaque image demandée seule, sur un navigateur neuf (sans cache).
             for d in 0..src.len() {
                 let mut nav = decode_nav(&src, &keys, latency);
-                match nav.frame(d, small(), &never) {
+                match nav.frame(d, small(), None, &never) {
                     Ok(f) => assert_eq!(oracle(&f.image), Some(d), "image {d}"),
                     Err(e) => panic!("image {d} (latence {latency}) : {e:?}"),
                 }
@@ -2377,7 +2530,7 @@ mod tests {
                 }
             }
             for p in [0, 2, 4, 5] {
-                let frame = nav.frame(p, small(), &never).unwrap();
+                let frame = nav.frame(p, small(), None, &never).unwrap();
                 assert_eq!(oracle(&frame.image), Some(p), "image {p}");
             }
         }
@@ -2414,7 +2567,7 @@ mod tests {
                 ..Patched::default()
             },
         );
-        let err = nav.frame(5, small(), &never).unwrap_err();
+        let err = nav.frame(5, small(), None, &never).unwrap_err();
         assert!(
             matches!(&err, FrameError::Decoder(e) if e.kind == DecodeErrorKind::InvalidData),
             "{err:?}"

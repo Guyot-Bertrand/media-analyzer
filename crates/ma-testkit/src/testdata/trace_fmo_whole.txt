@@ -1,0 +1,38 @@
+[trace_headers @ 0x558bd245a4c0] 27          disable_deblocking_filter_idc                             011 = 2
+[trace_headers @ 0x558bd245a4c0] 30          slice_alpha_c0_offset_div2                                  1 = 0
+[trace_headers @ 0x558bd245a4c0] 31          slice_beta_offset_div2                                0001100 = 6
+[NULL @ 0x558bd249cbc0] FMO is not implemented. Update your FFmpeg version to the newest one from Git. If the problem still occurs, it means that your file has a feature which has not been implemented.
+[trace_headers @ 0x558bd245a4c0] Packet: 780 bytes, no pts, dts 2400095, duration 1.
+[trace_headers @ 0x558bd245a4c0] nal_unit_type: 1(Coded slice of a non-IDR picture), nal_ref_idc: 1
+[trace_headers @ 0x558bd245a4c0] nal_unit_type: 1(Coded slice of a non-IDR picture), nal_ref_idc: 1
+[trace_headers @ 0x558bd245a4c0] Slice Header
+[trace_headers @ 0x558bd245a4c0] 0           forbidden_zero_bit                                          0 = 0
+[trace_headers @ 0x558bd245a4c0] 1           nal_ref_idc                                                01 = 1
+[trace_headers @ 0x558bd245a4c0] 3           nal_unit_type                                           00001 = 1
+[trace_headers @ 0x558bd245a4c0] 8           first_mb_in_slice                                           1 = 0
+[trace_headers @ 0x558bd245a4c0] 9           slice_type                                                  1 = 0
+[trace_headers @ 0x558bd245a4c0] 10          pic_parameter_set_id                                        1 = 0
+[trace_headers @ 0x558bd245a4c0] 11          frame_num                                            01110100 = 116
+[trace_headers @ 0x558bd245a4c0] 19          num_ref_idx_active_override_flag                            0 = 0
+[trace_headers @ 0x558bd245a4c0] 20          ref_pic_list_modification_flag_l0                           0 = 0
+[trace_headers @ 0x558bd245a4c0] 21          adaptive_ref_pic_marking_mode_flag                          0 = 0
+[trace_headers @ 0x558bd245a4c0] 22          slice_qp_delta                                            011 = -1
+[trace_headers @ 0x558bd245a4c0] 25          disable_deblocking_filter_idc                             011 = 2
+[trace_headers @ 0x558bd245a4c0] 28          slice_alpha_c0_offset_div2                                  1 = 0
+[trace_headers @ 0x558bd245a4c0] 29          slice_beta_offset_div2                                0001100 = 6
+[trace_headers @ 0x558bd245a4c0] Slice Header
+[trace_headers @ 0x558bd245a4c0] 0           forbidden_zero_bit                                          0 = 0
+[trace_headers @ 0x558bd245a4c0] 1           nal_ref_idc                                                01 = 1
+[trace_headers @ 0x558bd245a4c0] 3           nal_unit_type                                           00001 = 1
+[trace_headers @ 0x558bd245a4c0] 8           first_mb_in_slice                                         010 = 1
+[trace_headers @ 0x558bd245a4c0] 11          slice_type                                                  1 = 0
+[trace_headers @ 0x558bd245a4c0] 12          pic_parameter_set_id                                        1 = 0
+[trace_headers @ 0x558bd245a4c0] 13          frame_num                                            01110100 = 116
+[trace_headers @ 0x558bd245a4c0] 21          num_ref_idx_active_override_flag                            0 = 0
+[trace_headers @ 0x558bd245a4c0] 22          ref_pic_list_modification_flag_l0                           0 = 0
+[trace_headers @ 0x558bd245a4c0] 23          adaptive_ref_pic_marking_mode_flag                          0 = 0
+[trace_headers @ 0x558bd245a4c0] 24          slice_qp_delta                                            011 = -1
+[trace_headers @ 0x558bd245a4c0] 27          disable_deblocking_filter_idc                             011 = 2
+[trace_headers @ 0x558bd245a4c0] 30          slice_alpha_c0_offset_div2                                  1 = 0
+[trace_headers @ 0x558bd245a4c0] 31          slice_beta_offset_div2                                0001100 = 6
+[trace_headers @ 0x558bd245a4c0] Packet: 793 bytes, no pts, dts 2400096, duration 1.

@@ -26,7 +26,7 @@ use crate::index::{IndexError, IndexHandle, IndexOptions, OwnedSink, TsIndex, sp
 use crate::observe::PacketObserver;
 use crate::packet::PacketFormat;
 use crate::scan::OpenError;
-use crate::source::TsAuSource;
+use crate::source::{Health, TsAuSource};
 use crate::tables::StreamKind;
 
 /// Attente entre deux consultations de l'index pendant [`TsFile::wait_first_frame`].
@@ -124,14 +124,16 @@ impl Drop for BaseGuard {
     }
 }
 
-/// Jeton faible gardé par l'index : toute source construite sur cet index (y compris
-/// `TsAuSource::for_video`) prend le jeton tant qu'il vit.
+/// Jeton faible gardé par l'index : toute source construite sur cet index prend le jeton tant
+/// qu'il vit.
 pub(crate) type WeakGuard = Mutex<Weak<BaseGuard>>;
 
 /// Fichier TS en cours d'indexation sur sa base de travail (voir la documentation du module).
 pub struct TsFile {
     index: Arc<TsIndex>,
     io: Arc<BlockCache<FileSource>>,
+    /// État du fichier (modifié, tronqué), partagé par toutes ses sources.
+    health: Arc<Health>,
     direct: Arc<Direct>,
     cancel: Arc<AtomicBool>,
     /// Jeton de la base (voir la documentation du module).
@@ -150,9 +152,8 @@ impl TsFile {
     /// `store` appartient à l'appelant : jamais supprimée par le fichier, sauf par
     /// [`TsFile::abandon`].
     ///
-    /// Syntaxe vidéo en niveau `SyntaxLevel::Full` : défaut de bas niveau, distinct de celui du
-    /// registre de `ma-open` (`IndexOnly`, contrôle à la demande ; voir `SyntaxLevel`). Le niveau
-    /// se choisit par [`TsFile::start_with_syntax`].
+    /// Syntaxe vidéo au niveau par défaut, `SyntaxLevel::IndexOnly` (aucune analyse `Syntax`),
+    /// comme le registre de `ma-open`. Le niveau se choisit par [`TsFile::start_with_syntax`].
     #[must_use]
     pub fn start(file: FileSource, format: PacketFormat, start: u64, store: Arc<Store>) -> TsFile {
         Self::start_observed(file, format, start, store, Vec::new())
@@ -160,7 +161,7 @@ impl TsFile {
 
     /// Comme [`TsFile::start`], avec des observateurs branchés dans la passe d'indexation (voir
     /// [`crate::PacketObserver`]) : une seule lecture du fichier pour l'index et les analyses.
-    /// Syntaxe vidéo en niveau `SyntaxLevel::Full`.
+    /// Syntaxe vidéo au niveau par défaut, `SyntaxLevel::IndexOnly`.
     #[must_use]
     pub fn start_observed(
         file: FileSource,
@@ -169,7 +170,14 @@ impl TsFile {
         store: Arc<Store>,
         observers: Vec<Box<dyn PacketObserver>>,
     ) -> TsFile {
-        Self::start_with_syntax(file, format, start, store, observers, SyntaxLevel::Full)
+        Self::start_with_syntax(
+            file,
+            format,
+            start,
+            store,
+            observers,
+            SyntaxLevel::default(),
+        )
     }
 
     /// Comme [`TsFile::start_observed`], au niveau de syntaxe `syntax`. En `SyntaxLevel::Full`,
@@ -203,7 +211,7 @@ impl TsFile {
             store,
             true,
             Vec::new(),
-            SyntaxLevel::Full,
+            SyntaxLevel::default(),
         )
     }
 
@@ -249,6 +257,7 @@ impl TsFile {
         TsFile {
             index,
             io,
+            health: Arc::default(),
             direct,
             cancel: handle.cancel_flag(),
             guard,
@@ -275,12 +284,14 @@ impl TsFile {
     }
 
     /// Source d'AU du PID vidéo `pid` (lectures de l'indexeur comptées) ; `None` si `pid` n'est
-    /// pas (encore) une vidéo de l'index.
+    /// pas (encore) une vidéo de l'index. Les sources d'un même fichier partagent son cache de
+    /// blocs et l'état constaté du fichier (modifié, tronqué).
     #[must_use]
     pub fn source(&self, pid: u16) -> Option<TsAuSource> {
         TsAuSource::build(
             Arc::clone(&self.index),
             Arc::clone(&self.io),
+            Arc::clone(&self.health),
             pid,
             Some(Arc::clone(&self.direct)),
         )
@@ -327,6 +338,16 @@ impl TsFile {
             }
             std::thread::sleep(POLL);
         }
+    }
+
+    /// Fin de l'indexation, sans attendre : `None` tant que son fil tourne ; ensuite `Ok(())`
+    /// ou son erreur (copie : `join` la rend aussi ; `Cancelled` après [`TsFile::cancel`]).
+    #[must_use]
+    pub fn index_end(&self) -> Option<Result<(), IndexError>> {
+        if !self.is_finished() {
+            return None;
+        }
+        Some(self.failure().map_or(Ok(()), Err))
     }
 
     /// Demande l'arrêt de l'indexation (au bloc suivant) ; l'index partiel reste valable.

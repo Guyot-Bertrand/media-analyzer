@@ -7,9 +7,9 @@
 use ma_bits::{BitWriter, escape};
 use ma_core::{Codec, Family, Param, ParamKind, PictureType, Severity};
 use ma_es::{
-    AuBoundary, AuMeta, EsEvent, FaultEvent, Field, FramerOptions, MAX_PARAM_SET_BYTES, NalLeading,
-    ParamSet, ParamSetEvent, RapClass, SyntaxLevel, fault_message, first_slice_payload_offset,
-    framer, framer_with, sub_family,
+    AuBoundary, AuFramer, AuMeta, EsEvent, FaultEvent, Field, FramerOptions, MAX_PARAM_SET_BYTES,
+    NalLeading, ParamSet, ParamSetEvent, RapClass, SyntaxLevel, fault_message,
+    first_slice_payload_offset, framer_with, sub_family,
 };
 use proptest::prelude::*;
 
@@ -30,8 +30,18 @@ fn es_with(nals: &[Vec<u8>], sc: &[u8]) -> (Vec<u8>, Vec<u64>) {
     (v, at)
 }
 
+/// Découpeur en `SyntaxLevel::Full` (le défaut est `IndexOnly`).
+fn full_framer(codec: Codec) -> Box<dyn AuFramer> {
+    framer_with(
+        codec,
+        FramerOptions {
+            syntax: SyntaxLevel::Full,
+        },
+    )
+}
+
 fn run(codec: Codec, data: &[u8]) -> Vec<AuBoundary> {
-    let mut f = framer(codec);
+    let mut f = full_framer(codec);
     let mut out = Vec::new();
     f.push(data, &mut out);
     f.finish(&mut out);
@@ -1128,7 +1138,7 @@ proptest! {
         data in proptest::collection::vec(byte(), 0..2000),
         cuts in proptest::collection::vec(1usize..64, 1..40),
     ) {
-        let mut f = framer(codec);
+        let mut f = full_framer(codec);
         let mut out = Vec::new();
         let mut pos = 0;
         for &n in cuts.iter().cycle() {
@@ -1155,7 +1165,7 @@ proptest! {
         sizes in proptest::collection::vec(1usize..64, 1..20),
     ) {
         let whole = run(codec, &data);
-        let mut f = framer(codec);
+        let mut f = full_framer(codec);
         let mut out = Vec::new();
         let mut pos = 0;
         for &n in sizes.iter().cycle() {
@@ -1633,7 +1643,7 @@ fn dropped_param_set_is_counted_and_sent_again() {
     // les 4 096 premiers.
     let mut gops: Vec<Vec<u8>> = (0..4097).map(gop_numbered).collect();
     gops.push(gops[4096].clone());
-    let mut f = framer(Codec::Mpeg2);
+    let mut f = full_framer(Codec::Mpeg2);
     let mut out = Vec::new();
     f.push(&mpeg2(&gops).0, &mut out);
     let mut ev = Vec::new();

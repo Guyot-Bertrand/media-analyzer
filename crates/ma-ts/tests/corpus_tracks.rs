@@ -239,7 +239,8 @@ fn scte35_sections_have_arrival_time() {
     let (idx, _) = index_file("ts_tracks");
     let pcr_pid = idx.structure().programs[0].pcr_pid.unwrap();
     let pcrs: Vec<(u64, i64)> = idx
-        .pcrs(pcr_pid)
+        .store()
+        .pcrs(pcr_pid, 0, u64::MAX)
         .unwrap()
         .iter()
         .map(|p| (p.offset, p.pcr))

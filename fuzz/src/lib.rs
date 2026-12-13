@@ -276,7 +276,8 @@ impl Reader for ma_mpeg2v::Context {
 
 /// Sélecteur de la cible `es_syntax` (1er octet) : bits 0–1, la norme (0 H.264, 1 HEVC,
 /// 2 MPEG-2, 3 H.264) ; bit 2, jeux d'amorce du corpus ; bit 3, jeux tirés de l'entrée elle-même
-/// (unités de paramètres, hostiles).
+/// (unités de paramètres, hostiles) ; bits 4–7, nombre de jeux donnés comme `before` (en
+/// vigueur avant l'entrée), les suivants étant `own` (portés par ses octets, D10 de M5).
 pub const ES_SYNTAX_PRIMED: u8 = 0b0100;
 pub const ES_SYNTAX_OWN_SETS: u8 = 0b1000;
 
@@ -412,6 +413,8 @@ pub fn run_syntax(data: &[u8]) {
         sets.extend(stored_sets(codec, rest));
     }
     let params = as_stored(&sets);
+    // Deux jeux de lignes tirés de l'entrée : les premiers en vigueur avant, les autres portés.
+    let (before, own) = params.split_at(usize::from(sel >> 4).min(params.len()));
     // Découpage seul (le découpeur a ses cibles `es_*`) : le niveau de syntaxe de l'indexation.
     let mut framer = ma_es::framer_with(
         codec,
@@ -422,7 +425,7 @@ pub fn run_syntax(data: &[u8]) {
     let mut aus = Vec::new();
     framer.push(rest, &mut aus);
     framer.finish(&mut aus);
-    let mut walker = PocWalker::new(codec, &params);
+    let mut walker = None;
     let mut entries: Vec<&[u8]> = aus
         .iter()
         .take(ES_SYNTAX_AUS)
@@ -436,11 +439,13 @@ pub fn run_syntax(data: &[u8]) {
         entries.push(rest);
     }
     for au in entries {
-        let syn = ma_es::au_syntax(codec, au, &params);
+        let syn = ma_es::au_syntax(codec, au, before, own);
         assert!(syn.units.len() <= ma_es::MAX_DETAILED_UNITS);
         check_node_budget(&syn.units);
-        let _ = ma_es::au_data(codec, au, &params);
-        let _ = walker.next(au);
+        let _ = ma_es::au_data(codec, au, before, own);
+        // Parcours qui part de la 1re entrée, sous les jeux en vigueur avant sa 1re unité.
+        let w = walker.get_or_insert_with(|| PocWalker::new(codec, before));
+        let _ = w.next(au);
     }
 }
 

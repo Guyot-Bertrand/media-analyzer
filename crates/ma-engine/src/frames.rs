@@ -1,0 +1,546 @@
+//! Images d'une piste et navigation (NAV.BTN.01, NAV.MODE.01), sur la table d'images en mémoire
+//! (`AuSource`) ; seule la fenêtre lit aussi le détail des images en base (`frame_info`).
+//!
+//! - **Modes** : voir [`NavMode`] (`Rap` garde tout point où le décodeur peut démarrer, dont les
+//!   I MPEG-2 de GOP ouvert).
+//! - **Bouts** ([`Ends`]) : `first` et `last` sont la première et la dernière image décodable de
+//!   la partie publiée, calculées par les variantes bornées de `ma-decode`
+//!   (`first_rap_within`, `first_decodable_within`, `last_decodable_within`), chaque marche
+//!   lisant au plus [`MAX_NAV_SCAN`] entrées ; une marche qui abandonne donne `Unknown`. Ils sont
+//!   gardés dans la session par `(piste, images publiées, index complet)` : un index complet les
+//!   calcule une fois ; le premier RAP et `first`, une fois trouvés, ne changent plus.
+//! - **Cibles** (ordre de présentation) : `prev` et `next` cherchent l'image du mode la plus
+//!   proche, `prev_intra` et `next_intra` l'image I la plus proche quel que soit le mode, entre
+//!   `first` et `last`. Rien avant `first` : `None`. Rien jusqu'à `last` : `None` sur un index
+//!   complet, sinon `Unknown` (la suite n'est pas indexée ; un index arrêté avant la fin, annulé
+//!   ou en échec, n'est jamais complet et garde donc `Unknown`). `last` inconnu (marche
+//!   abandonnée) : la recherche en avant va jusqu'à la fin de la partie publiée. `first` qui
+//!   n'est pas une image (`None`, `Unknown`) : toutes les cibles valent `first`. Chaque recherche
+//!   lit au plus `MAX_NAV_SCAN` entrées, puis rend `Unknown`. `last_nav_scan` rend la plus
+//!   longue marche ou recherche du dernier calcul.
+//! - **Fenêtre** : au plus [`MAX_WINDOW`] images du mode à partir de `from`, au plus
+//!   `MAX_NAV_SCAN` images parcourues. `decodable` suit `start_for` sans l'appeler par image : une
+//!   seule marche arrière bornée au début de la fenêtre relève les RAP qui précèdent sa 1re image
+//!   ([`Raps`]), puis les RAP sont relevés en avant au fil des images (O(1) amorti par image). Si
+//!   cette marche épuise son budget, une image n'est décodable que si un RAP relevé dans la
+//!   fenêtre suffit à la décoder.
+
+use std::cell::Cell;
+
+use ma_core::{AuSource, FrameEntry, Leading, PictureType, RapKind};
+use ma_decode::{Exhausted, first_decodable_within, first_rap_within, last_decodable_within};
+use ma_open::MediaFile;
+
+use crate::api::{ApiError, FrameItem, FramesWindow, NavMode, NavTarget, NavTargets};
+use crate::convert;
+use crate::sched::CancelToken;
+
+/// Images au plus d'une fenêtre (`Engine::frames_window`).
+pub const MAX_WINDOW: u32 = 512;
+/// Entrées lues au plus par une recherche de cible ou une marche vers un RAP : 2^18, pour qu'un
+/// `nav_targets` dont les quatre recherches atteignent le plafond reste sous 50 ms (environ 38 ms
+/// à 36 ns par entrée, `docs/11-mesures-m5.md` §9 ; 2^20 jusqu'à la Tâche 21).
+pub const MAX_NAV_SCAN: u32 = 1 << 18;
+
+thread_local! {
+    /// Entrées lues par la plus longue marche ou recherche du dernier calcul de cibles de ce fil.
+    static SCAN_READS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Crochet de test : entrées lues par la plus longue marche (bouts) ou recherche (cibles) du
+/// dernier `nav_targets` du fil appelant (le calcul se fait sur ce fil) ; 0 pour des bouts pris
+/// dans la session.
+#[doc(hidden)]
+#[must_use]
+pub fn last_nav_scan() -> u32 {
+    SCAN_READS.with(Cell::get)
+}
+
+fn record(reads: u32) {
+    SCAN_READS.with(|c| c.set(c.get().max(reads)));
+}
+
+fn in_mode(mode: NavMode, e: &FrameEntry) -> bool {
+    match mode {
+        NavMode::All => true,
+        NavMode::Rap => !matches!(e.rap, RapKind::None),
+        NavMode::Intra => e.picture == PictureType::I,
+    }
+}
+
+fn is_intra(e: &FrameEntry) -> bool {
+    e.picture == PictureType::I
+}
+
+/// Entrée de l'image de présentation `pres_idx`, si elle est publiée.
+fn entry_at(src: &dyn AuSource, pres_idx: u32) -> Option<FrameEntry> {
+    src.decode_idx_of(pres_idx).and_then(|d| src.entry(d))
+}
+
+/// Bouts décodables d'une piste, gardés dans la session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ends {
+    pub video: u32,
+    /// Entrées publiées lors du calcul.
+    pub published: u32,
+    pub complete: bool,
+    /// `decode_idx` du premier RAP, une fois trouvé.
+    pub first_rap: Option<u32>,
+    pub first: NavTarget,
+    pub last: NavTarget,
+}
+
+/// Lance une marche bornée (`f` reçoit le budget) ; compte ses lectures.
+fn walk<T>(f: impl FnOnce(&mut u32) -> Result<T, Exhausted>) -> Result<T, Exhausted> {
+    let mut budget = MAX_NAV_SCAN;
+    let out = f(&mut budget);
+    record(MAX_NAV_SCAN - budget);
+    out
+}
+
+/// Résultat d'une marche vers une image : `Unknown` si elle abandonne, `beyond` s'il n'y en a
+/// pas.
+fn target_of(found: Result<Option<u32>, Exhausted>, beyond: NavTarget) -> NavTarget {
+    match found {
+        Err(Exhausted) => NavTarget::Unknown,
+        Ok(None) => beyond,
+        Ok(Some(pres_idx)) => NavTarget::Frame { pres_idx },
+    }
+}
+
+/// Bouts de la piste `video` (`published` entrées, `complete`) ; `cached` : ceux gardés dans la
+/// session, repris tels quels pour la même clé, et pour la même piste, le premier RAP et `first`
+/// une fois trouvés.
+fn ends(
+    src: &dyn AuSource,
+    video: u32,
+    published: u32,
+    complete: bool,
+    cached: Option<Ends>,
+) -> Ends {
+    if let Some(c) = cached
+        && (c.video, c.published, c.complete) == (video, published, complete)
+    {
+        return c;
+    }
+    let same = cached.filter(|c| c.video == video);
+    let beyond = if complete {
+        NavTarget::None
+    } else {
+        NavTarget::Unknown
+    };
+    let rap = match same.and_then(|c| c.first_rap) {
+        Some(r) => Ok(Some(r)),
+        None => walk(|b| first_rap_within(src, b)),
+    };
+    let (first, last) = match rap {
+        Err(Exhausted) => (NavTarget::Unknown, NavTarget::Unknown),
+        Ok(None) => (beyond, beyond),
+        Ok(Some(rap)) => {
+            let first = match same.map(|c| c.first) {
+                Some(f @ NavTarget::Frame { .. }) => f,
+                _ => target_of(walk(|b| first_decodable_within(src, rap, b)), beyond),
+            };
+            let last = match first {
+                NavTarget::Frame { .. } => {
+                    target_of(walk(|b| last_decodable_within(src, rap, b)), beyond)
+                }
+                other => other,
+            };
+            (first, last)
+        }
+    };
+    Ends {
+        video,
+        published,
+        complete,
+        first_rap: rap.ok().flatten(),
+        first,
+        last,
+    }
+}
+
+/// Première image de `candidates` qui satisfait `pred` ; `exhausted` si aucune ; `Unknown` au-delà
+/// de [`MAX_NAV_SCAN`] entrées lues ou sur une image non publiée.
+fn scan(
+    src: &dyn AuSource,
+    candidates: impl Iterator<Item = u32>,
+    pred: impl Fn(&FrameEntry) -> bool,
+    exhausted: NavTarget,
+) -> NavTarget {
+    let mut reads = 0u32;
+    let mut out = exhausted;
+    for p in candidates {
+        if reads == MAX_NAV_SCAN {
+            out = NavTarget::Unknown;
+            break;
+        }
+        reads += 1;
+        match entry_at(src, p) {
+            None => {
+                out = NavTarget::Unknown;
+                break;
+            }
+            Some(e) if pred(&e) => {
+                out = NavTarget::Frame { pres_idx: p };
+                break;
+            }
+            Some(_) => {}
+        }
+    }
+    record(reads);
+    out
+}
+
+/// Cibles des six boutons depuis `from` ; rend aussi les bouts, à garder dans la session.
+pub(crate) fn targets(
+    src: &dyn AuSource,
+    video: u32,
+    complete: bool,
+    cached: Option<Ends>,
+    mode: NavMode,
+    from: u32,
+) -> (NavTargets, Ends) {
+    SCAN_READS.with(|c| c.set(0));
+    // Lu avant les bouts : une table qui grandit pendant le calcul est vue à l'appel suivant.
+    let published = src.len();
+    let ends = ends(src, video, published, complete, cached);
+    let NavTarget::Frame { pres_idx: first } = ends.first else {
+        let t = NavTargets {
+            video,
+            pres_idx: from,
+            mode,
+            first: ends.first,
+            prev_intra: ends.first,
+            prev: ends.first,
+            next: ends.first,
+            next_intra: ends.first,
+            last: ends.last,
+        };
+        return (t, ends);
+    };
+    let beyond = if complete {
+        NavTarget::None
+    } else {
+        NavTarget::Unknown
+    };
+    // `last` inconnu : jusqu'à la fin de la partie publiée.
+    let hi = match ends.last {
+        NavTarget::Frame { pres_idx } => pres_idx,
+        _ => published.saturating_sub(1),
+    };
+    let back = |pred: &dyn Fn(&FrameEntry) -> bool| {
+        let end = from.min(hi.saturating_add(1));
+        scan(src, (first..end).rev(), pred, NavTarget::None)
+    };
+    let forward = |pred: &dyn Fn(&FrameEntry) -> bool| {
+        let start = from.saturating_add(1).max(first);
+        scan(src, start..=hi, pred, beyond)
+    };
+    let of_mode = |e: &FrameEntry| in_mode(mode, e);
+    let t = NavTargets {
+        video,
+        pres_idx: from,
+        mode,
+        first: ends.first,
+        prev_intra: back(&is_intra),
+        prev: back(&of_mode),
+        next: forward(&of_mode),
+        next_intra: forward(&is_intra),
+        last: ends.last,
+    };
+    (t, ends)
+}
+
+/// « Aller à l'image `pres_idx` » : `Frame` si elle est publiée (décodable ou non), `None`
+/// au-delà de la dernière d'un index fini, `Unknown` si elle n'est pas encore indexée.
+pub(crate) fn goto(src: &dyn AuSource, complete: bool, pres_idx: u32) -> NavTarget {
+    if src.decode_idx_of(pres_idx).is_some() {
+        NavTarget::Frame { pres_idx }
+    } else if complete {
+        NavTarget::None
+    } else {
+        NavTarget::Unknown
+    }
+}
+
+/// RAP relevés autour d'une fenêtre, pour dire si une image est décodable comme `start_for`
+/// sans remonter à chaque image.
+///
+/// Une marche arrière bornée part de l'entrée `d0` (celle de la 1re image de la fenêtre) et relève
+/// les RAP jusqu'au premier qui arrête à coup sûr la recherche de `start_for` (un RAP qui n'est
+/// pas un point de reprise, au-delà du plus proche), jusqu'à l'entrée 0, ou jusqu'à épuisement
+/// du budget. Les entrées suivantes sont relevées en avant à la demande. `known` couvre donc
+/// tous les RAP de `[low, frontier)`.
+struct Raps<'a> {
+    src: &'a dyn AuSource,
+    /// RAP relevés, par `decode_idx` croissant.
+    known: Vec<FrameEntry>,
+    /// Plus petite entrée relevée par la marche arrière.
+    low: u32,
+    /// Première entrée pas encore relevée en avant.
+    frontier: u32,
+}
+
+impl<'a> Raps<'a> {
+    fn new(src: &'a dyn AuSource, d0: u32) -> Raps<'a> {
+        let mut known = Vec::new();
+        let mut low = d0.saturating_add(1);
+        for d in (0..=d0).rev().take(MAX_NAV_SCAN as usize) {
+            low = d;
+            let Some(e) = src.entry(d) else { continue };
+            if e.rap != RapKind::None {
+                known.push(e);
+                if known.len() >= 2 && !matches!(e.rap, RapKind::Recovery { .. }) {
+                    break;
+                }
+            }
+        }
+        known.reverse();
+        Raps {
+            src,
+            known,
+            low,
+            frontier: d0.saturating_add(1),
+        }
+    }
+
+    /// Relève en avant les RAP jusqu'à l'entrée `d` comprise.
+    fn extend_to(&mut self, d: u32) {
+        while self.frontier <= d {
+            if let Some(e) = self.src.entry(self.frontier)
+                && e.rap != RapKind::None
+            {
+                self.known.push(e);
+            }
+            self.frontier += 1;
+        }
+    }
+
+    /// Même réponse que `start_for(src, e.decode_idx).is_ok()`, sur les RAP relevés : faux
+    /// quand ils ne suffisent pas (marche arrière arrêtée par son budget).
+    fn decodable(&mut self, e: &FrameEntry) -> bool {
+        let d = e.decode_idx;
+        // Sous `low`, les RAP ne sont pas relevés : faux. Une image de la fenêtre n'y tombe que si
+        // la marche arrière a épuisé son budget, ou si son entrée précède celle de la 1re image
+        // de la fenêtre au-delà de deux RAP : on suppose qu'aucun réordonnancement ne franchit
+        // deux RAP (il reste dans un GOP).
+        if d < self.low {
+            return false;
+        }
+        self.extend_to(d);
+        let upto = self.known.partition_point(|r| r.decode_idx <= d);
+        let mut nearest = true;
+        for r in self.known[..upto].iter().rev() {
+            let skipped = nearest && e.leading == Leading::Skippable;
+            if skipped && r.rap == RapKind::Bla {
+                return false;
+            }
+            let recovering = matches!(
+                r.rap,
+                RapKind::Recovery { pres_span } if e.pres_idx < r.pres_idx.saturating_add(pres_span)
+            );
+            if !skipped && !recovering {
+                return true;
+            }
+            nearest = false;
+        }
+        false
+    }
+}
+
+/// Au plus `count` images du mode à partir de `from` (incluse), en ordre de présentation ;
+/// s'arrête à la première image non publiée ou après [`MAX_NAV_SCAN`] images parcourues. Lit le
+/// détail de chaque image retenue (`frame_info`, en base pour une image validée).
+///
+/// # Errors
+/// `Cancelled` si la tâche est annulée ; erreurs de la base.
+pub(crate) fn window(
+    media: &dyn MediaFile,
+    src: &dyn AuSource,
+    video: u32,
+    mode: NavMode,
+    from: u32,
+    count: u32,
+    cancel: &CancelToken,
+) -> Result<FramesWindow, ApiError> {
+    let mut items = Vec::new();
+    let mut raps = src.decode_idx_of(from).map(|d0| Raps::new(src, d0));
+    let mut pres_idx = from;
+    for _ in 0..MAX_NAV_SCAN {
+        if items.len() >= count as usize {
+            break;
+        }
+        if cancel.is_cancelled() {
+            return Err(ApiError::Cancelled);
+        }
+        let (Some(e), Some(raps)) = (entry_at(src, pres_idx), raps.as_mut()) else {
+            break;
+        };
+        if in_mode(mode, &e) {
+            let Some(info) = media
+                .frame_info(video, e.decode_idx)
+                .map_err(|err| convert::store_error(&err))?
+            else {
+                break;
+            };
+            items.push(FrameItem {
+                pres_idx,
+                decode_idx: e.decode_idx,
+                picture: convert::picture(e.picture),
+                rap: convert::rap(e.rap),
+                leading: convert::leading(e.leading),
+                param_sets: convert::param_sets(info.params),
+                offset: info.offset,
+                packet: info.packet,
+                pts: info.pts,
+                dts: info.dts,
+                pts_estimated: info.pts_estimated,
+                size: info.size,
+                damaged: info.damaged,
+                fields: info.fields,
+                decodable: raps.decodable(&e),
+            });
+        }
+        let Some(next) = pres_idx.checked_add(1) else {
+            break;
+        };
+        pres_idx = next;
+    }
+    Ok(FramesWindow {
+        video,
+        mode,
+        published: src.len(),
+        items,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ma_core::Codec;
+    use ma_decode::fake::FakeSource;
+    use ma_decode::{first_decodable, start_for};
+
+    fn frame(pres_idx: u32) -> NavTarget {
+        NavTarget::Frame { pres_idx }
+    }
+
+    fn nav(s: &FakeSource, complete: bool, mode: NavMode, from: u32) -> NavTargets {
+        targets(s, 0, complete, None, mode, from).0
+    }
+
+    #[test]
+    fn targets_stay_between_the_decodable_ends() {
+        // GOP ouverts de 8 : les RASL du premier CRA ne sont pas décodables.
+        let s = FakeSource::open_gops(3, 8, 2);
+        let first = first_decodable(&s).unwrap();
+        assert!(first > 0);
+        let n = nav(&s, true, NavMode::All, 0);
+        assert_eq!(n.prev, NavTarget::None);
+        assert_eq!(n.next, frame(first));
+        let n = nav(&s, false, NavMode::All, s.len() - 1);
+        assert_eq!(
+            (n.next, n.next_intra),
+            (NavTarget::Unknown, NavTarget::Unknown)
+        );
+        let n = nav(&s, true, NavMode::All, u32::MAX);
+        assert_eq!(n.prev, n.last);
+        assert_eq!(n.next, NavTarget::None);
+        assert_eq!(n.target(crate::api::NavAction::Last), n.last);
+    }
+
+    #[test]
+    fn ends_are_kept_per_key_and_the_first_rap_once_found() {
+        let s = FakeSource::closed_gops(4, 10, 2);
+        let (_, e) = targets(&s, 7, true, None, NavMode::All, 5);
+        assert_eq!(
+            (e.first_rap, e.first, e.last),
+            (Some(0), frame(0), frame(39))
+        );
+        // Même clé : repris tels quels, aucune marche.
+        let planted = Ends {
+            last: frame(12),
+            ..e
+        };
+        let (n, again) = targets(&s, 7, true, Some(planted), NavMode::All, 5);
+        assert_eq!((again, n.last), (planted, frame(12)));
+        // Autre nombre d'images publiées : `last` recalculé, `first` repris.
+        let older = Ends {
+            published: 20,
+            first: frame(3),
+            ..e
+        };
+        let (_, e2) = targets(&s, 7, true, Some(older), NavMode::All, 5);
+        assert_eq!((e2.first, e2.last, e2.published), (frame(3), frame(39), 40));
+        // Autre piste : tout recalculé.
+        let (_, e3) = targets(&s, 8, true, Some(older), NavMode::All, 5);
+        assert_eq!(e3.first, frame(0));
+    }
+
+    #[test]
+    fn open_gop_mpeg2_intra_is_a_rap() {
+        let e = |rap| FrameEntry {
+            decode_idx: 0,
+            pres_idx: 0,
+            pts: 0,
+            picture: PictureType::I,
+            rap,
+            leading: Leading::None,
+        };
+        let open = e(RapKind::Intra { closed_gop: false });
+        let closed = e(RapKind::Intra { closed_gop: true });
+        assert!(in_mode(NavMode::Rap, &open) && in_mode(NavMode::Intra, &open));
+        assert!(in_mode(NavMode::Rap, &closed));
+        assert!(in_mode(NavMode::Rap, &e(RapKind::Cra)));
+        assert!(!in_mode(NavMode::Rap, &e(RapKind::None)));
+    }
+
+    #[test]
+    fn no_decodable_frame_gives_no_target() {
+        let s = FakeSource::from_entries(Codec::H264, Vec::new());
+        assert_eq!(nav(&s, true, NavMode::All, 0).first, NavTarget::None);
+        assert_eq!(nav(&s, false, NavMode::Rap, 0).last, NavTarget::Unknown);
+        assert_eq!(goto(&s, false, 0), NavTarget::Unknown);
+        assert_eq!(goto(&s, true, 0), NavTarget::None);
+        // Un début sans RAP : rien de décodable, ni avant ni après.
+        let s = FakeSource::starting_mid_gop(0, 10, 2, 5);
+        let n = nav(&s, true, NavMode::All, 2);
+        assert_eq!(
+            (n.first, n.prev, n.next, n.last),
+            (
+                NavTarget::None,
+                NavTarget::None,
+                NavTarget::None,
+                NavTarget::None
+            )
+        );
+    }
+
+    #[test]
+    fn window_decodability_matches_start_for() {
+        let sources = [
+            FakeSource::closed_gops(3, 10, 2),
+            FakeSource::starting_mid_gop(3, 10, 2, 4),
+            FakeSource::open_gops(4, 8, 2),
+            FakeSource::open_gops(4, 8, 2).with_radl(),
+            FakeSource::broken_link_gops(3, 8, 2),
+            FakeSource::recovery(4, 10, 4),
+            FakeSource::recovery(4, 10, 25),
+            FakeSource::starting_mid_gop(0, 10, 2, 5),
+        ];
+        for s in &sources {
+            for from in 0..s.len() {
+                let mut raps = Raps::new(s, s.decode_idx_of(from).unwrap());
+                for p in from..s.len() {
+                    let e = entry_at(s, p).unwrap();
+                    assert_eq!(
+                        raps.decodable(&e),
+                        start_for(s, e.decode_idx).is_ok(),
+                        "{s:?} depuis {from}, image {p}"
+                    );
+                }
+            }
+        }
+    }
+}

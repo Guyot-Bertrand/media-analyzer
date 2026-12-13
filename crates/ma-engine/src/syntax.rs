@@ -1,0 +1,607 @@
+//! Syntaxe d'une image, données Séquence et Image, statistiques (sur `SyntaxAccess` de
+//! `ma-open`) et alignement des autres pistes (`MediaFile::alignment`).
+//!
+//! - **Accès** : un `SyntaxAccess` par piste vidéo, gardé dans la session (au plus un par piste,
+//!   lâché à la fermeture) : son parcours de POC et sa fréquence d'images servent d'un appel à
+//!   l'autre. `MediaFile::syntax` en construit un neuf à chaque appel.
+//! - **Entrée non validée** (D10) : `SyntaxError::NotCommitted` devient
+//!   `NotReady { NotCommitted }`, jamais un arbre fait de jeux incomplets.
+//! - **Requêtes** (`syntax_frame`, `frame_data`, `seq_stats`, `alignment`) : `Scheduler::query`,
+//!   le jeton d'annulation de la tâche donné à `SyntaxAccess` (consulté avant la lecture, après
+//!   la lecture des jeux en base et entre deux entrées du parcours de POC). `seq_stats` est
+//!   presque toujours immédiat, mais la recherche de la fréquence d'images lit sur la voie
+//!   « requêtes » de la base, qui peut être occupée. L'alignement n'a pas de jeton : une tâche
+//!   annulée pendant son calcul finit `Cancelled` sans rendre sa valeur. La lecture de l'AU et
+//!   son analyse syntaxique (`au_syntax`) ne consultent pas le jeton : elles sont bornées par la
+//!   taille de l'AU, `MAX_DETAILED_UNITS` et les bornes de nœuds de l'arbre (`MAX_UNIT_NODES`,
+//!   `MAX_DETAILED_NODES`).
+//! - **Octets** ([`AuCache`]) : la tâche de `syntax_frame` garde l'AU de l'image et celles qui
+//!   portent ses jeux en vigueur (au plus [`AU_CACHE_ENTRIES`] AU et [`AU_CACHE_BYTES`] octets,
+//!   les plus récentes), que `syntax_bytes` rend en temps constant ; jamais dans `JobResult`.
+//!   Chaque unité d'un jeu en vigueur est située dans l'AU qui le porte : la ligne `param_sets`
+//!   du jeu (`serial`, voie « requêtes ») est cherchée parmi les unités de cette AU, à un début
+//!   d'unité. Convention des lecteurs : la piste du moteur est la piste de la base (PID d'un TS,
+//!   `ES_TRACK` d'un ES brut).
+//! - **Arbres** : un nœud de `ma-bits` devient un [`SyntaxNodeView`] ; sa règle violée devient
+//!   un message `{ clause, value }`. La valeur est celle de la faute relevée au début du nœud
+//!   pour cette règle ; pour une feuille opaque (suite d'un arbre borné, qui reçoit les fautes
+//!   posées après la borne), celle d'une faute de cette règle ailleurs dans l'unité ; sinon la
+//!   valeur du champ. Un groupe sans faute propre (groupe traversé par un arrêt de lecture, dont
+//!   la faute est celle de la règle qui a arrêté) porte 0, sans signification (voir le contrat).
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use ma_bits::{End, Fault, Rule, SyntaxNode, UnitTree, Value};
+use ma_core::Codec;
+use ma_es::{ActiveParam, AuUnit};
+use ma_open::{MediaFile, SyntaxAccess, SyntaxError};
+use ma_store::ReadLane;
+
+use crate::api::{
+    ActiveParamView, Alignment, ApiError, AuUnitView, FrameData, MsgRef, NodeValue, ParamUnitView,
+    ParamValue, SeqStats, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView, UnsupportedReason,
+};
+use crate::convert;
+use crate::sched::CancelToken;
+use crate::session::Session;
+
+/// Octets rendus au plus par `Engine::syntax_bytes` : la taille d'une AU de l'index
+/// (`ma_ts::MAX_AU_BYTES`, 32 Mio). Les lecteurs TS et ES l'imposent à l'indexation : aucune
+/// entrée plus grande n'est publiée.
+pub const MAX_SYNTAX_BYTES: usize = ma_ts::MAX_AU_BYTES;
+
+/// AU gardées au plus pour `Engine::syntax_bytes` (une image et les AU de ses jeux en vigueur :
+/// 4 au plus en HEVC, deux images).
+pub const AU_CACHE_ENTRIES: usize = 8;
+
+/// Octets des AU gardées au plus pour `Engine::syntax_bytes` ; une AU seule (au plus
+/// [`MAX_SYNTAX_BYTES`]) tient toujours.
+pub const AU_CACHE_BYTES: usize = 64 << 20;
+
+/// AU gardées d'une session, par `(piste, decode_idx)`, les plus récentes (LRU) ; vidées et
+/// refusées après la fermeture.
+#[derive(Default)]
+pub(crate) struct AuCache {
+    state: Mutex<CacheState>,
+}
+
+/// `(piste, decode_idx)`.
+type AuKey = (u32, u32);
+
+#[derive(Default)]
+struct CacheState {
+    closed: bool,
+    /// Du moins récent au plus récent.
+    entries: VecDeque<(AuKey, Arc<[u8]>)>,
+    bytes: usize,
+}
+
+impl AuCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CacheState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Octets gardés de l'AU `decode_idx` de `video`, rendue la plus récente.
+    pub fn get(&self, video: u32, decode_idx: u32) -> Option<Arc<[u8]>> {
+        let mut st = self.lock();
+        let i = st
+            .entries
+            .iter()
+            .position(|(k, _)| *k == (video, decode_idx))?;
+        let e = st.entries.remove(i)?;
+        let bytes = Arc::clone(&e.1);
+        st.entries.push_back(e);
+        Some(bytes)
+    }
+
+    /// Garde `bytes` comme AU la plus récente ; retire les moins récentes au-delà des bornes.
+    pub fn put(&self, video: u32, decode_idx: u32, bytes: Arc<[u8]>) {
+        let mut st = self.lock();
+        if st.closed {
+            return;
+        }
+        let key = (video, decode_idx);
+        if let Some(i) = st.entries.iter().position(|(k, _)| *k == key)
+            && let Some((_, old)) = st.entries.remove(i)
+        {
+            st.bytes -= old.len();
+        }
+        st.bytes += bytes.len();
+        st.entries.push_back((key, bytes));
+        while st.entries.len() > 1
+            && (st.entries.len() > AU_CACHE_ENTRIES || st.bytes > AU_CACHE_BYTES)
+        {
+            if let Some((_, old)) = st.entries.pop_front() {
+                st.bytes -= old.len();
+            }
+        }
+    }
+
+    /// Fermeture : tout est lâché, rien n'est plus gardé.
+    pub fn close(&self) {
+        let mut st = self.lock();
+        st.closed = true;
+        st.entries.clear();
+        st.bytes = 0;
+    }
+}
+
+/// Accès à la syntaxe de la piste `video`, gardé dans la session ; `media.syntax` est appelé
+/// hors du verrou de la session.
+///
+/// # Errors
+/// `UnknownVideo` (pas une piste vidéo), `Unsupported { NoSyntax }` (format sans arbres
+/// syntaxiques),
+/// `SessionClosed`.
+pub(crate) fn access(
+    s: &Session,
+    media: &dyn MediaFile,
+    video: u32,
+) -> Result<Arc<SyntaxAccess>, ApiError> {
+    if let Some(a) = kept(s, video) {
+        return Ok(a);
+    }
+    let Some(made) = media.syntax(video) else {
+        return Err(no_syntax(media, video));
+    };
+    let mut d = s.lock();
+    if d.state == crate::api::SessionState::Closed {
+        return Err(ApiError::SessionClosed { session: s.id });
+    }
+    // Un appel concurrent a pu en garder un : le premier gardé sert à tous.
+    if let Some((_, a)) = d.syntax.iter().find(|(v, _)| *v == video) {
+        return Ok(Arc::clone(a));
+    }
+    d.syntax.push((video, Arc::clone(&made)));
+    Ok(made)
+}
+
+/// Accès de fond à la syntaxe de la piste `video` (export d'une vue) : neuf, jamais gardé
+/// (`MediaFile::syntax_background`).
+///
+/// # Errors
+/// `UnknownVideo`, `Unsupported { NoSyntax }`, comme [`access`].
+pub(crate) fn background_access(
+    media: &dyn MediaFile,
+    video: u32,
+) -> Result<Arc<SyntaxAccess>, ApiError> {
+    media
+        .syntax_background(video)
+        .ok_or_else(|| no_syntax(media, video))
+}
+
+/// Refus d'un accès à la syntaxe absent : `UnknownVideo` si `video` n'est pas une piste vidéo,
+/// sinon `Unsupported { NoSyntax }` (format sans arbres).
+fn no_syntax(media: &dyn MediaFile, video: u32) -> ApiError {
+    if media.source(video).is_none() {
+        ApiError::UnknownVideo { video }
+    } else {
+        convert::unsupported(UnsupportedReason::NoSyntax)
+    }
+}
+
+fn kept(s: &Session, video: u32) -> Option<Arc<SyntaxAccess>> {
+    s.lock()
+        .syntax
+        .iter()
+        .find(|(v, _)| *v == video)
+        .map(|(_, a)| Arc::clone(a))
+}
+
+fn value(v: Value) -> NodeValue {
+    match v {
+        Value::U(value) => NodeValue::U { value },
+        Value::S(value) => NodeValue::S { value },
+        Value::Flag(value) => NodeValue::Flag { value },
+        Value::Opaque => NodeValue::Opaque,
+    }
+}
+
+/// Message de la règle `rule` violée par `node` (voir la documentation du module).
+fn fault(rule: &'static Rule, node: &SyntaxNode, faults: &[Fault]) -> MsgRef {
+    let same = |f: &&Fault| f.rule.def.id == rule.def.id;
+    let opaque = node.value == Some(Value::Opaque);
+    let v = faults
+        .iter()
+        .filter(same)
+        .find(|f| f.bit == node.bit_offset)
+        .or_else(|| faults.iter().find(same).filter(|_| opaque))
+        .map(|f| ParamValue::Int(f.value))
+        .or_else(|| match node.value {
+            // Au-delà de `i64::MAX`, la valeur du champ est rendue telle quelle, en `UInt`.
+            Some(Value::U(v)) => {
+                Some(i64::try_from(v).map_or(ParamValue::UInt(v), ParamValue::Int))
+            }
+            Some(Value::S(v)) => Some(ParamValue::Int(v)),
+            Some(Value::Flag(b)) => Some(ParamValue::Int(i64::from(b))),
+            Some(Value::Opaque) | None => None,
+        })
+        .unwrap_or(ParamValue::Int(0));
+    MsgRef {
+        id: rule.def.id.to_owned(),
+        params: vec![
+            (
+                "clause".to_owned(),
+                ParamValue::Text(rule.clause.to_owned()),
+            ),
+            ("value".to_owned(), v),
+        ],
+    }
+}
+
+fn node(n: &SyntaxNode, faults: &[Fault]) -> SyntaxNodeView {
+    SyntaxNodeView {
+        name: n.name.to_owned(),
+        idx: n.idx.as_slice().to_vec(),
+        bit_offset: n.bit_offset,
+        bit_len: n.bit_len,
+        value: n.value.map(value),
+        interp: n.interp.map(convert::interp),
+        fault: n.error.map(|r| fault(r, n, faults)),
+        children: (n.children.start, n.children.end),
+    }
+}
+
+fn tree_end(e: End) -> TreeEnd {
+    match e {
+        End::Complete => TreeEnd::Complete,
+        End::Cut => TreeEnd::Cut,
+        End::Truncated => TreeEnd::Truncated,
+        End::Unreadable => TreeEnd::Unreadable,
+    }
+}
+
+pub(crate) fn unit_tree(t: &UnitTree) -> UnitTreeView {
+    UnitTreeView {
+        nodes: t.nodes.iter().map(|n| node(n, &t.faults)).collect(),
+        end: tree_end(t.end),
+        stream_len: t.stream_len,
+        capped: t.capped,
+        emulation: t.emulation().to_vec(),
+    }
+}
+
+/// Jeu en vigueur `a` ; `offsets` : 1er octet de chacune de ses unités dans l'AU qui le porte.
+fn active(a: &ActiveParam, offsets: &[Option<u32>]) -> ActiveParamView {
+    ActiveParamView {
+        kind: convert::param_kind(a.kind),
+        id: a.id,
+        decode_idx: a.decode_idx,
+        offset: a.offset,
+        trees: a
+            .trees
+            .iter()
+            .enumerate()
+            .map(|(k, t)| ParamUnitView {
+                offset: offsets.get(k).copied().flatten(),
+                tree: unit_tree(t),
+            })
+            .collect(),
+    }
+}
+
+/// 1er octet (après le code de début) de chacune des `count` unités du jeu stocké `set` dans
+/// l'AU `carrier` : le jeu commence à un début d'unité de l'AU dont les octets commencent par
+/// les siens (un jeu coupé à la borne du découpeur n'en a que le début) ; ses unités sont alors
+/// celles qui commencent dans son étendue. `None` partout si le jeu n'est pas dans l'AU.
+fn set_offsets(codec: Codec, carrier: &[u8], set: &[u8], count: usize) -> Vec<Option<u32>> {
+    let starts: Vec<usize> = ma_es::units(codec, carrier).map(|(at, _)| at).collect();
+    let found = (!set.is_empty())
+        .then(|| {
+            starts
+                .iter()
+                .position(|&at| carrier.get(at..).is_some_and(|rest| rest.starts_with(set)))
+        })
+        .flatten();
+    let Some(first) = found else {
+        return vec![None; count];
+    };
+    let end = starts[first] + set.len();
+    (0..count)
+        .map(|k| {
+            starts
+                .get(first + k)
+                .filter(|&&at| at < end)
+                .and_then(|&at| u32::try_from(at).ok())
+        })
+        .collect()
+}
+
+fn au_unit(u: &AuUnit) -> AuUnitView {
+    AuUnitView {
+        offset: u.offset,
+        unit_type: u.unit_type,
+        tree: unit_tree(&u.tree),
+    }
+}
+
+/// Tâche de `Engine::syntax_frame` (et de l'export de l'arbre syntaxique d'une image).
+pub(crate) struct FrameJob {
+    pub acc: Arc<SyntaxAccess>,
+    pub media: Arc<dyn MediaFile>,
+    /// AU gardées de la session (écran) ; `None` pour l'export d'une vue : rien n'est gardé, les
+    /// AU qui portent les jeux sont relues par l'accès de fond `acc` (jamais par la source de
+    /// la navigation).
+    pub aus: Option<Arc<AuCache>>,
+    pub video: u32,
+    pub decode_idx: u32,
+    /// Voie de la base des jeux de paramètres : `Query` pour l'écran, `Analysis` pour l'export.
+    pub lane: ReadLane,
+}
+
+impl FrameJob {
+    /// Syntaxe de l'image ; ses octets et ceux des AU qui portent ses jeux en vigueur sont
+    /// gardés dans `aus` (voir la documentation du module).
+    /// `cancelled` est consulté avant la lecture, après celle des jeux et avant chaque jeu actif
+    /// (tâche de l'écran : son jeton ; export : le jeton et le crochet de test).
+    pub fn run(&self, cancelled: &dyn Fn() -> bool) -> Result<SyntaxFrame, ApiError> {
+        let (video, decode_idx) = (self.video, self.decode_idx);
+        let f = self
+            .acc
+            .frame_on(self.lane, decode_idx, cancelled)
+            .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
+        let au: Arc<[u8]> = Arc::from(f.au);
+        let mut carriers: Vec<(u32, Arc<[u8]>)> = vec![(decode_idx, Arc::clone(&au))];
+        let mut views = Vec::with_capacity(f.syntax.active.len());
+        for a in &f.syntax.active {
+            if cancelled() {
+                return Err(ApiError::Cancelled);
+            }
+            let carrier = if let Some((_, b)) = carriers.iter().find(|(d, _)| *d == a.decode_idx) {
+                Arc::clone(b)
+            } else {
+                let b = self.carrier(a.decode_idx)?;
+                carriers.push((a.decode_idx, Arc::clone(&b)));
+                b
+            };
+            let offsets = self.offsets(a, &carrier)?;
+            views.push(active(a, &offsets));
+        }
+        // L'image en dernier : la plus récente du cache.
+        if let Some(aus) = &self.aus {
+            for (d, b) in carriers.into_iter().rev() {
+                aus.put(video, d, b);
+            }
+        }
+        Ok(SyntaxFrame {
+            video,
+            decode_idx,
+            pres_idx: f.entry.pres_idx,
+            damaged: f.damaged,
+            interpretable: f.syntax.interpretable,
+            active: views,
+            units: f.syntax.units.iter().map(au_unit).collect(),
+            omitted: f.syntax.omitted,
+            size: u32::try_from(au.len()).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Octets de l'AU `decode_idx` : gardée, sinon lue par la source de la piste (écran) ; par
+    /// l'accès de fond pour l'export (`aus` absent).
+    fn carrier(&self, decode_idx: u32) -> Result<Arc<[u8]>, ApiError> {
+        let Some(aus) = &self.aus else {
+            let mut buf = Vec::new();
+            self.acc
+                .au(decode_idx, &mut buf)
+                .map_err(|e| convert::au_read_error(&e))?;
+            return Ok(Arc::from(buf));
+        };
+        if let Some(b) = aus.get(self.video, decode_idx) {
+            return Ok(b);
+        }
+        let src = self
+            .media
+            .source(self.video)
+            .ok_or(ApiError::UnknownVideo { video: self.video })?;
+        let mut buf = Vec::new();
+        src.read_au(decode_idx, &mut buf)
+            .map_err(|e| convert::au_read_error(&e))?;
+        Ok(Arc::from(buf))
+    }
+
+    /// Place des unités du jeu `a` dans l'AU `carrier` qui le porte, d'après sa ligne
+    /// `param_sets` ; `None` si la ligne n'est pas trouvée ou pas dans l'AU.
+    fn offsets(&self, a: &ActiveParam, carrier: &[u8]) -> Result<Vec<Option<u32>>, ApiError> {
+        let Ok(track) = u16::try_from(self.video) else {
+            return Ok(vec![None; a.trees.len()]);
+        };
+        let sets = self
+            .media
+            .store()
+            .param_sets_for(self.lane, track, a.decode_idx)
+            .map_err(|e| convert::store_error(&e))?;
+        Ok(sets.own.iter().find(|r| r.serial == a.serial).map_or_else(
+            || vec![None; a.trees.len()],
+            |r| set_offsets(self.acc.codec(), carrier, &r.bytes, a.trees.len()),
+        ))
+    }
+}
+
+/// Données de l'image `decode_idx` de la piste `video` et de sa séquence ; jeux de paramètres
+/// lus sur la voie `lane` (`Query` pour l'écran, `Analysis` pour l'export d'une vue).
+pub(crate) fn data(
+    acc: &SyntaxAccess,
+    video: u32,
+    decode_idx: u32,
+    lane: ReadLane,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<FrameData, ApiError> {
+    let d = acc
+        .data_on(lane, decode_idx, cancelled)
+        .map_err(|e| convert::syntax_error(&e, video, decode_idx))?;
+    Ok(FrameData {
+        video,
+        entry: convert::frame_entry(d.entry),
+        size: d.size,
+        poc: d.poc,
+        pic: convert::pic_info(&d.pic),
+        sequence: d.seq.as_ref().map(convert::seq_info),
+        grids: d.grids.iter().map(convert::slice_grid).collect(),
+        tiles: d.tiles.as_ref().map(convert::tile_grid),
+    })
+}
+
+/// Statistiques de la piste `video`, en temps constant (sauf la recherche de la fréquence
+/// d'images, au plus 16 entrées validées, jusqu'à ce qu'elle soit fixée). `SyntaxAccess::stats`
+/// ne rend que `Read` et `Store` ; toute autre variante serait une erreur interne.
+pub(crate) fn stats(acc: &SyntaxAccess, video: u32) -> Result<SeqStats, ApiError> {
+    acc.stats()
+        .map(|s| convert::seq_stats(video, s))
+        .map_err(|e| match e {
+            SyntaxError::Read(e) => convert::au_read_error(&e),
+            SyntaxError::Store(e) => convert::store_error(&e),
+            SyntaxError::UnknownFrame | SyntaxError::NotCommitted | SyntaxError::Cancelled => {
+                ApiError::Internal {
+                    message: MsgRef::plain(crate::messages::API_INTERNAL),
+                }
+            }
+        })
+}
+
+/// Unités des autres pistes rattachées à l'image `pres_idx` de la piste `video`.
+pub(crate) fn alignment(
+    media: &dyn MediaFile,
+    video: u32,
+    pres_idx: u32,
+    cancel: &CancelToken,
+) -> Result<Alignment, ApiError> {
+    let a = media
+        .alignment(video, pres_idx)
+        .map_err(|e| convert::align_error(&e, video))?;
+    if cancel.is_cancelled() {
+        return Err(ApiError::Cancelled);
+    }
+    Ok(convert::alignment(&a, video))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static RULE: Rule = Rule {
+        def: ma_core::MsgDef {
+            id: "syn-test-rule",
+            params: &["clause", "value"],
+        },
+        clause: "H.264 §0",
+        severity: ma_core::Severity::Error,
+    };
+
+    fn leaf(bit: u64, v: Option<Value>) -> SyntaxNode {
+        SyntaxNode {
+            name: "f",
+            idx: ma_bits::Idx::new(&[2]),
+            bit_offset: bit,
+            bit_len: 2,
+            value: v,
+            interp: None,
+            error: Some(&RULE),
+            children: 1..1,
+        }
+    }
+
+    fn param(m: &MsgRef, k: &str) -> ParamValue {
+        m.params.iter().find(|(n, _)| n == k).unwrap().1.clone()
+    }
+
+    #[test]
+    fn fault_value_comes_from_the_fault_at_the_node_then_the_rule_then_the_field() {
+        let at = |bit, value| Fault {
+            rule: &RULE,
+            bit,
+            value,
+        };
+        let n = leaf(8, Some(Value::U(3)));
+        let m = fault(&RULE, &n, &[at(0, 1), at(8, 5)]);
+        assert_eq!(m.id, "syn-test-rule");
+        assert_eq!(param(&m, "clause"), ParamValue::Text("H.264 §0".into()));
+        assert_eq!(param(&m, "value"), ParamValue::Int(5));
+        // Faute de la règle ailleurs : reprise seulement par une feuille opaque.
+        assert_eq!(
+            param(&fault(&RULE, &n, &[at(0, 1)]), "value"),
+            ParamValue::Int(3)
+        );
+        let opaque = leaf(8, Some(Value::Opaque));
+        assert_eq!(
+            param(&fault(&RULE, &opaque, &[at(0, 1)]), "value"),
+            ParamValue::Int(1)
+        );
+        assert_eq!(param(&fault(&RULE, &n, &[]), "value"), ParamValue::Int(3));
+        let flag = leaf(8, Some(Value::Flag(true)));
+        assert_eq!(
+            param(&fault(&RULE, &flag, &[]), "value"),
+            ParamValue::Int(1)
+        );
+        let group = leaf(8, None);
+        assert_eq!(
+            param(&fault(&RULE, &group, &[]), "value"),
+            ParamValue::Int(0)
+        );
+        // Champ non signé au-delà de `i64::MAX` : rendu tel quel, jamais ramené à 0.
+        let big = leaf(8, Some(Value::U(u64::MAX)));
+        assert_eq!(
+            param(&fault(&RULE, &big, &[]), "value"),
+            ParamValue::UInt(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn node_keeps_indices_children_and_values() {
+        let v = node(&leaf(4, Some(Value::S(-2))), &[]);
+        assert_eq!(v.idx, [2]);
+        assert_eq!(v.children, (1, 1));
+        assert_eq!(v.value, Some(NodeValue::S { value: -2 }));
+        assert!(v.fault.is_some());
+        assert_eq!(value(Value::Opaque), NodeValue::Opaque);
+        assert_eq!(tree_end(End::Cut), TreeEnd::Cut);
+        assert_eq!(tree_end(End::Unreadable), TreeEnd::Unreadable);
+    }
+
+    #[test]
+    fn au_cache_keeps_the_most_recent_within_its_bounds() {
+        let c = AuCache::default();
+        let au = |n: usize| -> Arc<[u8]> { Arc::from(vec![0_u8; n]) };
+        for d in 0..9 {
+            c.put(0, d, au(4));
+        }
+        assert!(c.get(0, 0).is_none(), "la plus ancienne est lâchée");
+        assert!(c.get(0, 1).is_some());
+        // 1 est redevenue la plus récente : 2 part la première.
+        c.put(0, 20, au(4));
+        assert!(c.get(0, 2).is_none());
+        assert!(c.get(0, 1).is_some());
+        // Bornes d'octets : une AU de 40 Mio puis une de 30 Mio n'en gardent qu'une.
+        c.put(1, 0, au(40 << 20));
+        c.put(1, 1, au(30 << 20));
+        assert!(c.get(1, 0).is_none());
+        assert_eq!(c.get(1, 1).map(|b| b.len()), Some(30 << 20));
+        // La même clé remplace ses octets.
+        c.put(1, 1, au(2));
+        assert_eq!(c.get(1, 1).map(|b| b.len()), Some(2));
+        c.close();
+        assert!(c.get(1, 1).is_none());
+        c.put(1, 2, au(2));
+        assert!(c.get(1, 2).is_none(), "rien n'est gardé après la fermeture");
+    }
+
+    #[test]
+    fn set_units_are_found_at_unit_starts_of_their_carrier() {
+        // AU H.264 : SPS, PPS, tranche ; le PPS stocké est cherché parmi les débuts d'unité.
+        let au = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 9, 0, 0, 1, 0x65, 5];
+        assert_eq!(set_offsets(Codec::H264, &au, &[0x68, 9], 1), [Some(10)]);
+        // Jeu coupé à la borne du découpeur : son début suffit.
+        assert_eq!(set_offsets(Codec::H264, &au, &[0x67, 1], 1), [Some(4)]);
+        // Jeu hors de l'AU, ou vide.
+        assert_eq!(set_offsets(Codec::H264, &au, &[0x68, 7], 1), [None]);
+        assert_eq!(set_offsets(Codec::H264, &au, &[], 1), [None]);
+        // Bloc de séquence MPEG-2 : en-tête et extension, deux unités ; le GOP qui suit n'en
+        // fait pas partie.
+        let m2 = [0, 0, 1, 0xB3, 1, 2, 0, 0, 1, 0xB5, 3, 0, 0, 1, 0xB8, 4];
+        let block = [0xB3, 1, 2, 0, 0, 1, 0xB5, 3];
+        assert_eq!(
+            set_offsets(Codec::Mpeg2, &m2, &block, 3),
+            [Some(3), Some(9), None]
+        );
+    }
+}

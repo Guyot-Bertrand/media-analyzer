@@ -9,7 +9,7 @@ use crate::packet::PacketFormat;
 use crate::psi::{Section, SectionAssembler};
 use crate::scan::ScannedPacket;
 use crate::tables::{
-    Pat, Pmt, SdtService, StreamKind, parse_pat, parse_pmt, parse_sdt, stream_kind,
+    Pat, Pmt, Sdt, SdtService, StreamKind, parse_pat, parse_pmt, parse_sdt, stream_kind,
 };
 
 const PID_PAT: u16 = 0x0000;
@@ -60,32 +60,36 @@ pub struct TsStructure {
     pub programs: Vec<Program>,
 }
 
-/// Sections d'une même version de la PAT, fusionnées quand elles sont toutes arrivées.
-#[derive(Debug, Default)]
-struct PatParts {
+/// Sections d'une même version d'une table (PAT, SDT « actual »), réunies quand elles sont
+/// toutes arrivées.
+#[derive(Debug)]
+struct Parts<T> {
     version: Option<u8>,
     last: u8,
-    parts: BTreeMap<u8, Pat>,
+    by_number: BTreeMap<u8, T>,
 }
 
-impl PatParts {
-    /// Ajoute une section ; renvoie la PAT complète (sections 0..=last dans l'ordre) quand toutes
+impl<T> Default for Parts<T> {
+    fn default() -> Self {
+        Parts {
+            version: None,
+            last: 0,
+            by_number: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> Parts<T> {
+    /// Ajoute une section ; renvoie toutes les sections (0..=last dans l'ordre) quand toutes
     /// sont présentes. Une autre version ou un autre `last_section_number` repart de zéro.
-    fn add(&mut self, s: &Section, pat: Pat) -> Option<Pat> {
+    fn add(&mut self, s: &Section, part: T) -> Option<Vec<&T>> {
         if self.version != Some(s.version) || self.last != s.last_section_number {
-            self.parts.clear();
+            self.by_number.clear();
             self.version = Some(s.version);
             self.last = s.last_section_number;
         }
-        let ts_id = pat.ts_id;
-        self.parts.insert(s.section_number, pat);
-        (0..=self.last)
-            .map(|n| self.parts.get(&n))
-            .collect::<Option<Vec<_>>>()
-            .map(|all| Pat {
-                ts_id,
-                programs: all.iter().flat_map(|p| p.programs.clone()).collect(),
-            })
+        self.by_number.insert(s.section_number, part);
+        (0..=self.last).map(|n| self.by_number.get(&n)).collect()
     }
 }
 
@@ -101,7 +105,9 @@ pub struct StructureBuilder {
     pmt_asm: BTreeMap<u16, SectionAssembler>,
     pat: Option<Pat>,
     /// Sections de la PAT en cours d'assemblage (version, dernier numéro, par numéro).
-    pat_parts: PatParts,
+    pat_parts: Parts<Pat>,
+    /// Sections de la SDT « actual » en cours d'assemblage.
+    sdt_parts: Parts<Sdt>,
     pmts: BTreeMap<u16, Pmt>,
     services: BTreeMap<u16, SdtService>,
     has_cat: bool,
@@ -119,7 +125,8 @@ impl StructureBuilder {
             sdt_asm: SectionAssembler::new(PID_SDT),
             pmt_asm: BTreeMap::new(),
             pat: None,
-            pat_parts: PatParts::default(),
+            pat_parts: Parts::default(),
+            sdt_parts: Parts::default(),
             pmts: BTreeMap::new(),
             services: BTreeMap::new(),
             has_cat: false,
@@ -177,7 +184,12 @@ impl StructureBuilder {
         match pid {
             PID_PAT if s.table_id == 0x00 => match parse_pat(s) {
                 Some(pat) if s.section_number <= s.last_section_number => {
-                    if let Some(merged) = self.pat_parts.add(s, pat) {
+                    let ts_id = pat.ts_id;
+                    if let Some(all) = self.pat_parts.add(s, pat) {
+                        let merged = Pat {
+                            ts_id,
+                            programs: all.iter().flat_map(|p| p.programs.clone()).collect(),
+                        };
                         self.set_pat(merged);
                     }
                 }
@@ -189,15 +201,23 @@ impl StructureBuilder {
                     self.generation += 1;
                 }
             }
+            // Sous-table complète (toutes les sections d'une version) : elle remplace les
+            // services, un service retiré disparaît.
             PID_SDT if s.table_id == 0x42 => match parse_sdt(s) {
-                Some(sdt) => {
-                    let mut changed = false;
-                    for svc in sdt.services {
-                        changed |= self.services.insert(svc.service_id, svc.clone()) != Some(svc);
+                Some(sdt) if s.section_number <= s.last_section_number => {
+                    if let Some(all) = self.sdt_parts.add(s, sdt) {
+                        let services: BTreeMap<u16, SdtService> = all
+                            .iter()
+                            .flat_map(|t| &t.services)
+                            .map(|svc| (svc.service_id, svc.clone()))
+                            .collect();
+                        if services != self.services {
+                            self.services = services;
+                            self.generation += 1;
+                        }
                     }
-                    self.generation += u32::from(changed);
                 }
-                None => Self::invalid(pid, s, sink),
+                _ => Self::invalid(pid, s, sink),
             },
             PID_PAT | PID_SDT => {}
             _ if s.table_id == 0x02 => match parse_pmt(s) {
@@ -315,7 +335,7 @@ mod tests {
     use crate::packet::{PacketFormat, parse_packet};
     use crate::scan::ScannedPacket;
     use crate::tables::{AudioKind, StreamKind};
-    use crate::testutil::{pat, pat_section, pmt, psi_packets, sdt, section};
+    use crate::testutil::{pat, pat_section, pmt, psi_packets, sdt, sdt_section, section};
     use ma_core::{Codec, VecSink};
 
     /// Pousse des paquets bruts (188 octets) dans le constructeur.
@@ -506,12 +526,12 @@ mod tests {
         feed(
             &mut b,
             &mut sink,
-            &psi_packets(0x11, &sdt(1, 0, &[(1, "Prov", "Nom")]), 0),
+            &psi_packets(0x11, &sdt_section(1, 0, (0, 1), &[(1, "Prov", "Nom")]), 0),
         );
         feed(
             &mut b,
             &mut sink,
-            &psi_packets(0x11, &sdt(1, 0, &[(9, "X", "Y")]), 1),
+            &psi_packets(0x11, &sdt_section(1, 0, (1, 1), &[(9, "X", "Y")]), 1),
         );
         feed(
             &mut b,
@@ -596,5 +616,94 @@ mod tests {
         );
         assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
         assert_eq!(programs(&b), vec![3]);
+    }
+
+    /// Programmes 1 et 2 annoncés, sans SDT.
+    fn two_programs() -> (StructureBuilder, VecSink) {
+        let mut b = StructureBuilder::new(PacketFormat::Ts188);
+        let mut sink = VecSink::default();
+        feed(
+            &mut b,
+            &mut sink,
+            &psi_packets(0, &pat(1, 0, &[(1, 0x1000), (2, 0x1001)]), 0),
+        );
+        (b, sink)
+    }
+
+    fn services(b: &StructureBuilder) -> Vec<(u16, Option<String>)> {
+        b.structure()
+            .programs
+            .iter()
+            .map(|p| (p.number, p.service.as_ref().map(|s| s.name.clone())))
+            .collect()
+    }
+
+    #[test]
+    fn service_removed_from_the_sdt_disappears() {
+        let (mut b, mut sink) = two_programs();
+        let v0 = sdt(1, 0, &[(1, "P", "Un"), (2, "P", "Deux")]);
+        feed(&mut b, &mut sink, &psi_packets(0x11, &v0, 0));
+        assert_eq!(
+            services(&b),
+            [(1, Some("Un".to_owned())), (2, Some("Deux".to_owned()))]
+        );
+        let g0 = b.generation();
+        // La même SDT répétée ne change rien.
+        feed(&mut b, &mut sink, &psi_packets(0x11, &v0, 1));
+        assert_eq!(b.generation(), g0);
+        // Version 1 : le service 2 est retiré.
+        feed(
+            &mut b,
+            &mut sink,
+            &psi_packets(0x11, &sdt(1, 1, &[(1, "P", "Un")]), 2),
+        );
+        assert_eq!(services(&b), [(1, Some("Un".to_owned())), (2, None)]);
+        assert!(b.generation() > g0);
+        assert!(sink.messages.is_empty());
+    }
+
+    #[test]
+    fn sdt_in_two_sections_replaces_only_when_complete() {
+        let (mut b, mut sink) = two_programs();
+        feed(
+            &mut b,
+            &mut sink,
+            &psi_packets(0x11, &sdt(1, 0, &[(1, "P", "Un"), (2, "P", "Deux")]), 0),
+        );
+        let g0 = b.generation();
+        // Version 1 en deux sections : la 1re seule ne remplace rien.
+        let s0 = sdt_section(1, 1, (0, 1), &[(1, "P", "Un bis")]);
+        let s1 = sdt_section(1, 1, (1, 1), &[(2, "P", "Deux bis")]);
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s0, 1));
+        assert_eq!(
+            services(&b),
+            [(1, Some("Un".to_owned())), (2, Some("Deux".to_owned()))]
+        );
+        assert_eq!(b.generation(), g0);
+        // La 2e complète la sous-table : les deux sections forment l'ensemble.
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s1, 2));
+        assert_eq!(
+            services(&b),
+            [
+                (1, Some("Un bis".to_owned())),
+                (2, Some("Deux bis".to_owned()))
+            ]
+        );
+        assert_eq!(b.generation(), g0 + 1);
+        // Les sections répétées (même version) ne changent rien.
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s0, 3));
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s1, 4));
+        assert_eq!(b.generation(), g0 + 1);
+        // Version 2, section 1 seule (sans service) : la sous-table n'est pas complète.
+        let s1v2 = sdt_section(1, 2, (1, 1), &[]);
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s1v2, 5));
+        assert_eq!(b.generation(), g0 + 1);
+        assert_eq!(services(&b)[1], (2, Some("Deux bis".to_owned())));
+        // Sa section 0 arrive : le service 2 disparaît.
+        let s0v2 = sdt_section(1, 2, (0, 1), &[(1, "P", "Un bis")]);
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s0v2, 6));
+        assert_eq!(services(&b), [(1, Some("Un bis".to_owned())), (2, None)]);
+        assert_eq!(b.generation(), g0 + 2);
+        assert!(sink.messages.is_empty());
     }
 }

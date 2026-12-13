@@ -26,8 +26,8 @@ use std::time::Duration;
 
 use ma_core::{Cause, CauseKind, Family, Indicator, IndicatorState, Param, Severity};
 use ma_store::{
-    BitrateStats, MessageFilter, PageFrom, RunKind, RunStatus, Store, StoreOptions, StoredMessage,
-    TrStateRow, Workspace,
+    BitrateStats, MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreOptions,
+    StoredMessage, TrStateRow, Workspace,
 };
 use ma_testkit::{
     CorpusEntry, Expected, Gap, TsduckPcr, all, corpus_file, manifest, tsduck_continuity,
@@ -1002,7 +1002,12 @@ fn first_cc_error_of_tr_cc_leads_to_its_frame() {
         .min()
         .unwrap();
     assert_eq!(first.packet, want);
-    let frame = match a.file.index().frame_at(1, first.offset, true).unwrap() {
+    let frame = match a
+        .file
+        .index()
+        .frame_at(ReadLane::Query, 1, first.offset, true)
+        .unwrap()
+    {
         FrameLookup::Frame(k) => Some(k),
         other => panic!("pas d'image à l'offset {} : {other:?}", first.offset),
     };
