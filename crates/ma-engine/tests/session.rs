@@ -721,13 +721,13 @@ fn lifecycle_messages_reach_the_caller() {
         );
     }
 
-    // Écriture des réglages impossible : la valeur est gardée, la réponse n'a pas d'erreur
-    // d'E/S, l'échec arrive au journal par le fil `ma-settings`.
-    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-    if std::fs::write(config.path().join("probe"), b"").is_ok() {
-        eprintln!("exécuté en root : échec d'écriture des réglages non vérifiable");
-        return;
-    }
+    // Écriture des réglages impossible, pour tout processus (privilégié compris) : un dossier
+    // non vide a pris le nom du fichier (l'original invalide a été mis de côté). La valeur est
+    // gardée, la réponse n'a pas d'erreur d'E/S, l'échec arrive au journal par le fil
+    // `ma-settings`.
+    let blocker = config.path().join("settings.toml");
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::write(blocker.join("x"), b"x").unwrap();
     let mut s = engine.settings();
     s.report.mute_after = 7;
     let r = engine.set_settings(s);
@@ -741,7 +741,6 @@ fn lifecycle_messages_reach_the_caller() {
             Some(Event::Lifecycle { message }) if message.message.id == "settings-write-failed"
         );
     }
-    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(failed, "settings-write-failed attendu");
     assert_eq!(has(&engine, "settings-write-failed"), 1);
 }
