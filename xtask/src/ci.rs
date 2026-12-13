@@ -162,6 +162,94 @@ fn step(
     Ok(status.success())
 }
 
+/// Configuration de nextest (groupes de tests), relative à la racine.
+const NEXTEST_CONFIG: &str = ".config/nextest.toml";
+/// Rapport `JUnit` du profil `ci`, relatif à la racine.
+const CI_JUNIT: &str = "target/nextest/ci/junit.xml";
+
+/// Arguments des prédicats exacts `pred(=…)` d'un filtre nextest, dans l'ordre.
+fn exact_args<'a>(filter: &'a str, pred: &str) -> Vec<&'a str> {
+    let open = format!("{pred}(=");
+    filter
+        .match_indices(&open)
+        .filter_map(|(at, _)| {
+            let rest = &filter[at + open.len()..];
+            rest.find(')').map(|end| rest[..end].trim())
+        })
+        .collect()
+}
+
+/// Tests (`classname`, `name`) d'un rapport `JUnit` de nextest : `classname` est `<crate>` (tests
+/// de la bibliothèque, `name` = chemin du module compris) ou `<crate>::<binaire>`.
+fn junit_cases(text: &str) -> anyhow::Result<Vec<(String, String)>> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut out = Vec::new();
+    loop {
+        match reader.read_event()? {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testcase" => {
+                let attr = |key: &[u8]| {
+                    e.attributes()
+                        .filter_map(Result::ok)
+                        .find(|a| a.key.as_ref() == key)
+                        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                        .unwrap_or_default()
+                };
+                out.push((attr(b"classname"), attr(b"name")));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Prédicats `test(=…)` et `binary(=…)` des surcharges de la configuration de nextest qui ne
+/// désignent aucun test exécuté (rapport `JUnit`) : nom nu d'un test interne
+/// (`module::tests::nom`), test renommé ou supprimé. Un tel filtre ne fait pas échouer nextest :
+/// le test sortirait du groupe `serial-timing` sans bruit.
+fn stale_filters(config: &str, junit: &str) -> anyhow::Result<Vec<String>> {
+    let config: toml::Table = toml::from_str(config)?;
+    let cases = junit_cases(junit)?;
+    let overrides = config
+        .get("profile")
+        .and_then(|p| p.get("default"))
+        .and_then(|d| d.get("overrides"))
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut stale = Vec::new();
+    for o in &overrides {
+        let Some(filter) = o.get("filter").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        for name in exact_args(filter, "test") {
+            if !cases.iter().any(|(_, n)| n == name) {
+                stale.push(format!("test(={name})"));
+            }
+        }
+        for bin in exact_args(filter, "binary") {
+            let suffix = format!("::{bin}");
+            if !cases.iter().any(|(c, _)| c.ends_with(&suffix)) {
+                stale.push(format!("binary(={bin})"));
+            }
+        }
+    }
+    Ok(stale)
+}
+
+/// Vérifie les filtres de [`NEXTEST_CONFIG`] contre le rapport `JUnit` de l'étape des tests.
+fn check_serial_filters(root: &Path) -> anyhow::Result<bool> {
+    println!("==> filtres des groupes de nextest");
+    let config = std::fs::read_to_string(root.join(NEXTEST_CONFIG))?;
+    let junit = std::fs::read_to_string(root.join(CI_JUNIT))?;
+    let stale = stale_filters(&config, &junit)?;
+    for f in &stale {
+        eprintln!("filtre de {NEXTEST_CONFIG} sans test exécuté : {f}");
+    }
+    Ok(stale.is_empty())
+}
+
 /// Variable d'environnement de l'étape rustdoc : tout avertissement (lien vers un élément privé
 /// depuis une doc publique, lien cassé) fait échouer la CI.
 const RUSTDOC_DENY: (&str, &str) = ("RUSTDOCFLAGS", "-D warnings");
@@ -313,6 +401,9 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
             return Ok(false);
         }
     }
+    if !check_serial_filters(root)? {
+        return Ok(false);
+    }
 
     println!("==> seuil de couverture ({COVERAGE_THRESHOLD} %)");
     let cov = coverage_by_crate(&std::fs::read_to_string(&lcov)?, root);
@@ -361,6 +452,35 @@ SF:/repo/crates/ma-bad/src/lib.rs\nLF:50\nLH:40\nend_of_record\n\
 SF:/repo/crates/ma-bad/src/x.rs\nLF:50\nLH:40\nend_of_record\n\
 SF:/repo/crates/ma-trace/src/lib.rs\nLF:10\nLH:0\nend_of_record\n\
 SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
+
+    #[test]
+    fn stale_filters_name_bare_internal_tests_and_missing_binaries() {
+        let config = r#"
+[[profile.default.overrides]]
+filter = """
+test(=five_million)
+| test(=far_jump)
+| test(=service::tests::near)
+| (binary(=export) & (test(=export_fast) | test(=gone)))
+| (binary(=nobin) & test(=five_million))
+"""
+test-group = "serial-timing"
+"#;
+        let junit = r#"<testsuites><testsuite name="x">
+<testcase name="five_million" classname="ma-store::report_scale" time="1"/>
+<testcase name="service::tests::far_jump" classname="ma-decode" time="1"></testcase>
+<testcase name="service::tests::near" classname="ma-decode" time="1"/>
+<testcase name="export_fast" classname="ma-engine::export" time="1"/>
+</testsuite></testsuites>"#;
+        assert_eq!(
+            stale_filters(config, junit).unwrap(),
+            ["test(=far_jump)", "test(=gone)", "binary(=nobin)"]
+        );
+        assert_eq!(
+            exact_args("test(= a ) | test(=b) & binary(=c)", "test"),
+            ["a", "b"]
+        );
+    }
 
     #[test]
     fn fuzz_crate_is_formatted_checked_and_tested() {
