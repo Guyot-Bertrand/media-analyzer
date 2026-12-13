@@ -2805,3 +2805,29 @@ fn background_walk_neither_blocks_nor_replaces_the_screen_walk() {
         "parcours gardé par l'écran remplacé"
     );
 }
+
+/// Une requête lit la position de son entrée en base une seule fois (revue de la Tâche 5 : lue
+/// pour les octets, pour l'état endommagé et pour le partage des jeux) : voie de la navigation
+/// pour l'écran, voie des analyses pour un accès de fond ; TS et ES brut. Entrée 0 : elle porte
+/// des jeux (partage par position).
+#[test]
+fn a_request_reads_its_entry_position_once() {
+    for name in ["ts_ref", "es_h264"] {
+        let (media, syn) = opened(name);
+        let video = media.videos()[0].id;
+        let store = Arc::clone(media.store());
+        let background = media.syntax_background(video).unwrap();
+        for (access, lane) in [(&syn, ReadLane::Nav), (&background, ReadLane::Analysis)] {
+            let reads = || store.lane_reads(lane);
+            let before = reads();
+            let f = frame(access, 0);
+            assert_ne!(f.au.len(), 0);
+            assert_eq!(reads() - before, 1, "{name}, {lane:?} : frame");
+            // Parcours de POC sur la seule entrée 0 (point de reprise) : sa position n'est pas
+            // relue.
+            let before = reads();
+            assert!(data(access, 0).seq.is_some());
+            assert_eq!(reads() - before, 1, "{name}, {lane:?} : data");
+        }
+    }
+}

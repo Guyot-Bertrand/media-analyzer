@@ -51,12 +51,12 @@ use ma_core::{
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
-use ma_ts::{MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
+use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
-use crate::es_file::{AU_TOO_LARGE, EsAuSource, read_full};
+use crate::es_file::{AU_TOO_LARGE, EsAuInfo, EsAuSource, read_full};
 
 /// Échec d'une requête de [`SyntaxAccess`].
 #[derive(Debug, thiserror::Error)]
@@ -283,6 +283,53 @@ fn out_of_index() -> AuReadError {
     }
 }
 
+/// Détail d'une entrée dans l'index (position dans le fichier, état endommagé), lu en base une
+/// fois par requête ([`Place`]) : pour ses octets, son état endommagé et le partage de ses jeux.
+enum Placed {
+    Ts(AuInfo),
+    Es(EsAuInfo),
+}
+
+impl Placed {
+    /// 1er octet de l'entrée dans le fichier, dans l'unité de `ParamSetRow::offset`
+    /// ([`split_own`]) : ES brut, octet ; TS, paquet (octet 0x47) où l'entrée commence. En TS,
+    /// une ligne du paquet où l'entrée commence compte comme dans l'entrée (un jeu placé avant
+    /// l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre les deux
+    /// entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet (position
+    /// d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant la 1re
+    /// unité, puis relue à sa place.
+    fn start(&self) -> u64 {
+        match self {
+            Placed::Ts(a) => a.start.packet_offset,
+            Placed::Es(a) => a.start,
+        }
+    }
+
+    /// Des octets de l'entrée ont été perdus (TS seulement).
+    fn damaged(&self) -> bool {
+        match self {
+            Placed::Ts(a) => a.damaged,
+            Placed::Es(_) => false,
+        }
+    }
+}
+
+/// Détail de l'entrée `decode_idx`, lu en base à la 1re demande puis gardé le temps d'une
+/// requête ([`SyntaxAccess::place`]).
+struct Place {
+    decode_idx: u32,
+    placed: Option<Placed>,
+}
+
+impl Place {
+    fn new(decode_idx: u32) -> Place {
+        Place {
+            decode_idx,
+            placed: None,
+        }
+    }
+}
+
 /// Accès à la syntaxe d'une piste vidéo : codec, piste de la base, source d'AU, base.
 pub struct SyntaxAccess {
     codec: Codec,
@@ -370,33 +417,38 @@ impl SyntaxAccess {
         Ok(entry)
     }
 
-    /// 1er octet de l'entrée `decode_idx` dans le fichier, dans l'unité de `ParamSetRow::offset`
-    /// ([`split_own`]) : ES brut, octet ; TS, paquet (octet 0x47) où l'entrée commence. En TS,
-    /// une ligne du paquet où l'entrée commence compte comme dans l'entrée (un jeu placé avant
-    /// l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre les deux
-    /// entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet (position
-    /// d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant la 1re
-    /// unité, puis relue à sa place.
-    fn entry_start(&self, decode_idx: u32) -> Result<Option<u64>, StoreError> {
+    /// Détail de l'entrée `at` : lu en base (voie de la navigation, voie des analyses pour un
+    /// accès de fond) à la 1re demande de la requête, ensuite gardé dans `at`.
+    fn place<'p>(&self, at: &'p mut Place) -> Result<&'p Placed, AuReadError> {
+        if let Some(placed) = at.placed.take() {
+            return Ok(at.placed.insert(placed));
+        }
         let lane = self.info_lane();
-        Ok(match &self.source {
+        let placed = match &self.source {
             Source::Ts(s) => s
                 .index()
-                .au_on(lane, s.pid(), decode_idx)?
-                .map(|a| a.start.packet_offset),
-            Source::Es(s) => s.index().au_on(lane, decode_idx)?.map(|a| a.start),
-        })
+                .au_on(lane, s.pid(), at.decode_idx)
+                .map(|a| a.map(Placed::Ts)),
+            Source::Es(s) => s
+                .index()
+                .au_on(lane, at.decode_idx)
+                .map(|a| a.map(Placed::Es)),
+        }
+        .map_err(|e| store_read_error(&e))?
+        .ok_or_else(out_of_index)?;
+        Ok(at.placed.insert(placed))
     }
 
-    /// Jeux de l'entrée `decode_idx` (lus sur la voie `lane`), séparés par position
-    /// ([`split_own`]) ; `cancel` est consulté après la lecture en base.
+    /// Jeux de l'entrée `at` (lus sur la voie `lane`), séparés par position ([`split_own`] ; le
+    /// détail de l'entrée n'est lu que si elle porte des jeux) ; `cancel` est consulté après la
+    /// lecture en base.
     fn sets(
         &self,
         lane: ReadLane,
-        decode_idx: u32,
+        at: &mut Place,
         cancel: &dyn Fn() -> bool,
     ) -> Result<EntrySets, SyntaxError> {
-        let sets = self.store.param_sets_for(lane, self.track, decode_idx)?;
+        let sets = self.store.param_sets_for(lane, self.track, at.decode_idx)?;
         if cancel() {
             return Err(SyntaxError::Cancelled);
         }
@@ -406,7 +458,8 @@ impl SyntaxAccess {
                 sets,
             });
         }
-        Ok(split_own(sets, self.entry_start(decode_idx)?))
+        let start = self.place(at)?.start();
+        Ok(split_own(sets, Some(start)))
     }
 
     /// Syntaxe de l'image `decode_idx` : octets de l'entrée, jeux en vigueur, unités. `cancel`
@@ -439,16 +492,11 @@ impl SyntaxAccess {
         if cancel() {
             return Err(SyntaxError::Cancelled);
         }
-        let damaged = match &self.source {
-            Source::Ts(s) => s
-                .index()
-                .au_on(self.info_lane(), s.pid(), decode_idx)?
-                .is_some_and(|a| a.damaged),
-            Source::Es(_) => false,
-        };
+        let mut at = Place::new(decode_idx);
+        let damaged = self.place(&mut at)?.damaged();
         let mut au = Vec::new();
-        self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(lane, decode_idx, cancel)?.sets;
+        self.read_entry(&mut at, &mut au)?;
+        let sets = self.sets(lane, &mut at, cancel)?.sets;
         let mut syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
         if sets.truncated {
             // Jeux en vigueur à la fin de l'entrée inconnus : aucun montré, entrée non
@@ -482,10 +530,19 @@ impl SyntaxAccess {
     }
 
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read_entry(&mut Place::new(decode_idx), buf)
+    }
+
+    /// Octets de l'entrée `at` (son détail lu au plus une fois pour la requête) : par la source
+    /// de la piste, ou par le lecteur des passes de fond.
+    fn read_entry(&self, at: &mut Place, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        match &self.bytes {
-            Bytes::Nav => self.source.au().read_au(decode_idx, buf),
-            Bytes::Background(reader) => self.read_background(&**reader, decode_idx, buf),
+        let placed = self.place(at)?;
+        match (&self.bytes, &self.source, placed) {
+            (Bytes::Nav, Source::Ts(s), Placed::Ts(au)) => s.read_au_at(au, buf),
+            (Bytes::Nav, Source::Es(s), Placed::Es(au)) => s.read_au_at(au, buf),
+            (Bytes::Background(reader), _, _) => self.read_background(&**reader, placed, buf),
+            _ => unreachable!("détail lu sur la source de la piste"),
         }
     }
 
@@ -504,7 +561,7 @@ impl SyntaxAccess {
         .map_err(io_read_error)
     }
 
-    /// Lecture d'un accès de fond : position de l'entrée sur la voie des analyses, octets par
+    /// Lecture d'un accès de fond : position de l'entrée (`placed`, lue sur la voie des analyses), octets par
     /// `reader` comme la source les lit (TS : `ma_ts::read_es` ; ES brut : l'entrée entière,
     /// bornée à `MAX_AU_BYTES`). L'entrée est d'abord soumise à l'état constaté du fichier,
     /// partagé par les sources du fichier (TS et ES brut) : vu modifié ⇒ `Modified`, entrée
@@ -517,35 +574,24 @@ impl SyntaxAccess {
     fn read_background(
         &self,
         reader: &dyn ReadAt,
-        decode_idx: u32,
+        placed: &Placed,
         buf: &mut Vec<u8>,
     ) -> Result<(), AuReadError> {
-        let lane = ReadLane::Analysis;
-        match &self.source {
-            Source::Ts(s) => {
-                let au = s
-                    .index()
-                    .au_on(lane, s.pid(), decode_idx)
-                    .map_err(|e| store_read_error(&e))?
-                    .ok_or_else(out_of_index)?;
-                s.check_au(&au).map_err(io_read_error)?;
+        match (&self.source, placed) {
+            (Source::Ts(s), Placed::Ts(au)) => {
+                s.check_au(au).map_err(io_read_error)?;
                 let format = s.index().format();
                 read_es(reader, format, s.pid(), au.start, au.end, buf)
                     .or_else(|e| {
                         buf.clear();
                         s.check_file()?;
-                        s.check_au(&au)?;
+                        s.check_au(au)?;
                         Err(e)
                     })
                     .map_err(io_read_error)
             }
-            Source::Es(s) => {
-                let au = s
-                    .index()
-                    .au_on(lane, decode_idx)
-                    .map_err(|e| store_read_error(&e))?
-                    .ok_or_else(out_of_index)?;
-                s.check_au(&au).map_err(io_read_error)?;
+            (Source::Es(s), Placed::Es(au)) => {
+                s.check_au(au).map_err(io_read_error)?;
                 let size = usize::try_from(au.end.saturating_sub(au.start)).unwrap_or(usize::MAX);
                 if size > MAX_AU_BYTES {
                     return Err(io_read_error(IoError::InvalidData(AU_TOO_LARGE)));
@@ -556,11 +602,12 @@ impl SyntaxAccess {
                     .or_else(|e| {
                         buf.clear();
                         s.check_file()?;
-                        s.check_au(&au)?;
+                        s.check_au(au)?;
                         Err(e)
                     })
                     .map_err(io_read_error)
             }
+            _ => unreachable!("détail lu sur la source de la piste"),
         }
     }
 
@@ -592,17 +639,19 @@ impl SyntaxAccess {
         cancel: &dyn Fn() -> bool,
     ) -> Result<FrameData, SyntaxError> {
         let entry = self.committed_entry(decode_idx)?;
+        let mut at = Place::new(decode_idx);
         let mut au = Vec::new();
-        self.read_au(decode_idx, &mut au)?;
-        let EntrySets { sets, before_known } = self.sets(lane, decode_idx, cancel)?;
+        self.read_entry(&mut at, &mut au)?;
+        let own = self.sets(lane, &mut at, cancel)?;
+        let sets = &own.sets;
         let AuData {
             mut seq,
             pic,
             mut grids,
             mut tiles,
         } = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
-        let poc = if before_known {
-            self.poc(lane, decode_idx, &au, cancel)?
+        let poc = if own.before_known {
+            self.poc(lane, decode_idx, &au, &own, cancel)?
         } else {
             // Jeux d'avant la 1re unité inconnus (voir le module) : ni séquence, ni grilles, ni
             // POC.
@@ -647,12 +696,13 @@ impl SyntaxAccess {
         }
     }
 
-    /// POC de l'entrée `decode_idx` (validée), dont `au` sont les octets.
+    /// POC de l'entrée `decode_idx` (validée), dont `au` sont les octets et `own` les jeux.
     fn poc(
         &self,
         lane: ReadLane,
         decode_idx: u32,
         au: &[u8],
+        own: &EntrySets,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<i32>, SyntaxError> {
         if self.codec == Codec::Mpeg2 {
@@ -701,19 +751,27 @@ impl SyntaxAccess {
         let from = cur.as_ref().and_then(|w| w.pos).map_or(start, |p| p + 1);
         let mut buf = Vec::new();
         for i in from..=decode_idx {
+            let mut at = Place::new(i);
             let bytes: &[u8] = if i == decode_idx {
                 au
             } else {
                 if cancel() {
                     return Err(SyntaxError::Cancelled);
                 }
-                self.read_au(i, &mut buf)?;
+                self.read_entry(&mut at, &mut buf)?;
                 &buf
             };
             if cur.is_none() {
-                // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5).
-                let EntrySets { sets, before_known } = self.sets(lane, i, cancel)?;
-                if !before_known {
+                // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5) ; ceux de
+                // l'entrée demandée sont déjà lus.
+                let read;
+                let rap = if i == decode_idx {
+                    own
+                } else {
+                    read = self.sets(lane, &mut at, cancel)?;
+                    &read
+                };
+                if !rap.before_known {
                     // Jeux d'avant le point de reprise incomplets : pas de parcours (le gardé
                     // reste).
                     return Ok(None);
@@ -722,7 +780,7 @@ impl SyntaxAccess {
                     start,
                     pos: None,
                     poc: None,
-                    walker: PocWalker::new(self.codec, &stored(&sets.before)),
+                    walker: PocWalker::new(self.codec, &stored(&rap.sets.before)),
                 });
             }
             let Some(w) = cur.as_mut() else {
@@ -748,8 +806,10 @@ impl SyntaxAccess {
             .min(self.store.committed_frames(self.track));
         let mut au = Vec::new();
         for i in 0..probe {
-            self.read_au(i, &mut au)?;
-            let EntrySets { sets, before_known } = self.sets(ReadLane::Query, i, &|| false)?;
+            let mut at = Place::new(i);
+            self.read_entry(&mut at, &mut au)?;
+            let EntrySets { sets, before_known } =
+                self.sets(ReadLane::Query, &mut at, &|| false)?;
             if !before_known {
                 continue;
             }
@@ -845,7 +905,8 @@ impl SyntaxAccess {
     /// (lecture de l'AU), `Store`.
     pub fn seq_size(&self, decode_idx: u32) -> Result<Option<(u32, u32)>, SyntaxError> {
         self.committed_entry(decode_idx)?;
-        let EntrySets { sets, before_known } = self.sets(ReadLane::Query, decode_idx, &|| false)?;
+        let mut at = Place::new(decode_idx);
+        let EntrySets { sets, before_known } = self.sets(ReadLane::Query, &mut at, &|| false)?;
         if !before_known {
             return Ok(None);
         }
@@ -859,7 +920,7 @@ impl SyntaxAccess {
             return Ok(Some(size));
         }
         let mut au = Vec::new();
-        self.read_au(decode_idx, &mut au)?;
+        self.read_entry(&mut at, &mut au)?;
         let size = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own))
             .seq
             .map(|s| (s.width, s.height));
