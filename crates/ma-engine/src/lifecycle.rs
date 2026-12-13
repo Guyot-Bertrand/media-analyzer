@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ma_store::{CleanupReport, Workspace};
 
-use crate::api::{Event, LifecycleMessage, MsgRef, ParamValue, Severity};
+use crate::api::{ApiError, Event, LifecycleMessage, MsgRef, ParamValue, Severity};
 use crate::convert;
 use crate::events::EventHub;
 use crate::messages;
@@ -119,6 +119,23 @@ pub(crate) fn startup(ws: &Workspace, report: Option<&CleanupReport>) -> Vec<Lif
 /// Fichiers de la base d'un fichier fermé que `Store::discard` n'a pas pu supprimer.
 pub(crate) fn remove_failed(count: usize) -> LifecycleMessage {
     counted(Severity::Warning, messages::LIFECYCLE_REMOVE_FAILED, count)
+}
+
+/// Place des unités du jeu de paramètres porté par l'image `carrier` de la piste `video`
+/// illisible pendant `syntax_frame` (`error` : l'échec, par son message) : unités non situées.
+pub(crate) fn param_units_unknown(video: u32, carrier: u32, error: &ApiError) -> LifecycleMessage {
+    LifecycleMessage {
+        seq: 0,
+        severity: Severity::Warning,
+        message: MsgRef::with(
+            messages::LIFECYCLE_PARAM_UNITS_UNKNOWN,
+            vec![
+                ("video", ParamValue::UInt(u64::from(video))),
+                ("carrier", ParamValue::UInt(u64::from(carrier))),
+                ("cause", ParamValue::Text(error.message().id)),
+            ],
+        ),
+    }
 }
 
 /// Fils de l'ordonnanceur restés en vie à l'arrêt du moteur (`Scheduler::shutdown`).

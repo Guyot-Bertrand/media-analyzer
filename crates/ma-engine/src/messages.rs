@@ -218,6 +218,13 @@ pub(crate) const LIFECYCLE_THREADS_STUCK: MsgDef = MsgDef {
     id: "lifecycle-threads-stuck",
     params: &["count", "threads"],
 };
+/// Place des unités d'un jeu de paramètres illisible pendant `syntax_frame` (AU qui le porte ou
+/// base des jeux) : l'image est rendue, unités non situées ; `cause` : identifiant du message
+/// de l'échec.
+pub(crate) const LIFECYCLE_PARAM_UNITS_UNKNOWN: MsgDef = MsgDef {
+    id: "lifecycle-param-units-unknown",
+    params: &["video", "carrier", "cause"],
+};
 /// Reconstruction de l'index de recherche du rapport en échec, après l'annulation de sa tâche.
 pub(crate) const SEARCH_REBUILD_FAILED: MsgDef = MsgDef {
     id: "lifecycle-search-rebuild-failed",
@@ -964,6 +971,7 @@ pub const MESSAGES: &[MsgDef] = &[
     LIFECYCLE_CLEANUP_REMOVED,
     LIFECYCLE_REMOVE_FAILED,
     LIFECYCLE_THREADS_STUCK,
+    LIFECYCLE_PARAM_UNITS_UNKNOWN,
     SEARCH_REBUILD_FAILED,
     EXPORT_REPORT_TITLE,
     EXPORT_REPORT_DATE,

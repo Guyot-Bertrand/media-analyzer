@@ -1352,3 +1352,149 @@ fn unusable_work_dir_fails_the_open_with_a_workspace_error() {
         "rien dans le dossier par défaut"
     );
 }
+
+/// Fichiers de verrou d'instance (`.lock`) du dossier `dir`.
+fn locks_in(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |it| {
+        it.filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "lock"))
+            .count()
+    })
+}
+
+fn clear_work_dir(t: &TestEngine) {
+    let mut s = t.settings();
+    s.logs = None;
+    t.set_settings(s).expect("réglages");
+}
+
+/// Ouvre `file` et attend `Ready`.
+fn open_ready(t: &TestEngine, file: &Path) -> SessionId {
+    let s = t.open(file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    s
+}
+
+/// Attend `cond` (jusqu'à `WAIT`).
+fn eventually(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !cond() {
+        assert!(Instant::now() < deadline, "{what} : pas en {WAIT:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn relative_work_dir_fails_the_open_with_a_workspace_error() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let file = fake_file(t.files.path(), &src);
+    set_work_dir(&t, Path::new("relatif/work"));
+    let s = t.open(&file, None);
+    assert_eq!(wait_state_any(&t.rx, SessionState::Failed), Some(s));
+    let e = t.session().error.expect("erreur");
+    assert!(matches!(e, ApiError::Workspace { .. }), "{e:?}");
+    assert!(
+        !Path::new("relatif").exists(),
+        "rien de créé sous le dossier courant"
+    );
+    assert_eq!(bases_in(a.dir()), Vec::<PathBuf>::new());
+}
+
+/// `Failed` attendu (au contraire de [`wait_state`]).
+fn wait_state_any(rx: &EventReceiver, state: SessionState) -> Option<SessionId> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Event::Session {
+            session,
+            state: got,
+            ..
+        } = rx.recv_timeout(left).expect("événement de session")
+            && got == state
+        {
+            return session;
+        }
+    }
+}
+
+/// Le nettoyage du dossier ouvert par `logs.work_dir` (fichiers d'une instance morte) arrive
+/// au journal du cycle de vie, comme celui du démarrage.
+#[test]
+fn new_work_dir_cleanup_reaches_the_lifecycle_journal() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    std::fs::create_dir(&b).unwrap();
+    std::fs::write(b.join("ma-1-ab-0.sqlite"), b"").unwrap();
+    assert_eq!(has(&t, "lifecycle-cleanup-removed"), 0);
+    set_work_dir(&t, &b);
+    open_ready(&t, &fake_file(t.files.path(), &src));
+    assert!(
+        !b.join("ma-1-ab-0.sqlite").exists(),
+        "base orpheline supprimée"
+    );
+    let removed: Vec<_> = t
+        .lifecycle()
+        .messages
+        .into_iter()
+        .filter(|m| m.message.id == "lifecycle-cleanup-removed")
+        .collect();
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert_eq!(
+        removed[0].message.params,
+        vec![("count".to_owned(), ma_engine::api::ParamValue::UInt(1))]
+    );
+}
+
+/// Retour au dossier par défaut : l'espace personnalisé est lâché (son verrou d'instance part
+/// une fois ses bases fermées), la base suivante revient dans A.
+#[test]
+fn back_to_the_default_work_dir_releases_the_custom_one() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    let file = fake_file(t.files.path(), &src);
+    set_work_dir(&t, &b);
+    let s = open_ready(&t, &file);
+    assert_eq!(locks_in(&b), 1);
+    t.close(s).expect("fermeture");
+    clear_work_dir(&t);
+    let before = bases_in(a.dir());
+    open_ready(&t, &file);
+    assert_eq!(
+        bases_in(a.dir()).len(),
+        before.len() + 1,
+        "base revenue dans A"
+    );
+    eventually("verrou de B rendu", || locks_in(&b) == 0);
+    eventually("bases de B supprimées", || bases_in(&b).is_empty());
+}
+
+/// Un lien vers le dossier de l'espace du démarrage (ou un chemin avec `..`) désigne ce
+/// dossier : pas de second espace, pas de second verrou d'instance.
+#[test]
+fn work_dir_naming_the_default_through_a_link_reuses_it() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let file = fake_file(t.files.path(), &src);
+    let links = tempfile::TempDir::new().unwrap();
+    let link = links.path().join("lien");
+    std::os::unix::fs::symlink(a.dir(), &link).unwrap();
+    let name = a.dir().file_name().unwrap();
+    let dotted = a.dir().join("..").join(name);
+    for dir in [link, dotted] {
+        set_work_dir(&t, &dir);
+        let s = open_ready(&t, &file);
+        assert_eq!(locks_in(a.dir()), 1, "{}", dir.display());
+        assert_eq!(bases_in(a.dir()).len(), 1, "{}", dir.display());
+        t.close(s).expect("fermeture");
+        eventually("base fermée supprimée", || bases_in(a.dir()).is_empty());
+    }
+}

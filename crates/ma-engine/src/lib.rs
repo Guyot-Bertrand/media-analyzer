@@ -60,8 +60,8 @@ pub use frames::last_nav_scan;
 pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};
 #[doc(hidden)]
 pub use hooks::{
-    DecodeModeHook, ExportHook, ExportPoint, ParamSetsReadHook, RebuildHook, RegistryFactory,
-    SettingsWriteHook, StoreOptionsHook, TestHooks, TrackHook,
+    DecodeModeHook, ExportHook, ExportPoint, OffsetRead, OffsetReadHook, RebuildHook,
+    RegistryFactory, SettingsWriteHook, StoreOptionsHook, TestHooks, TrackHook,
 };
 pub use image::{MAX_THUMBNAILS, OUTCOMES_KEEP, THUMB_KEEP, VIEW_KEEP};
 pub use launch::LAUNCH_POLL;
