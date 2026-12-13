@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
@@ -25,6 +25,9 @@ function panelSize(id: string): string {
 
 const ctrl = (digit: number) => ({ key: String(digit), code: `Digit${digit}`, ctrlKey: true });
 const alt = (digit: number) => ({ key: String(digit), code: `Digit${digit}`, altKey: true });
+
+/** Onglets de la vue centrale (le panneau Données a les siens). */
+const viewTabs = () => within(screen.getByRole("tablist", { name: "Vues d’analyse" }));
 
 describe("app shell", () => {
   let restoreGeometry: () => void = () => undefined;
@@ -115,18 +118,18 @@ describe("app shell", () => {
         selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
       },
     });
-    const names = () => screen.getAllByRole("tab").map((t) => t.textContent);
+    const names = () => viewTabs().getAllByRole("tab").map((t) => t.textContent);
     expect(names()).toEqual(["Vidéo", "Syntaxe", "Transport", "Débits"]);
-    expect(screen.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
+    expect(viewTabs().getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
-    expect(screen.getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tabpanel")).toHaveAttribute("data-tab", "syntax");
+    expect(viewTabs().getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("view")).toHaveAttribute("data-tab", "syntax");
     // Flux audio sélectionné : Vidéo et Syntaxe masqués, l'onglet actif retombe sur Transport.
     act(() => store.setState({ selection: { video: null, pid: 0x0101 } }));
     await waitFor(() => expect(names()).toEqual(["Transport", "Débits"]));
-    expect(screen.getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
+    expect(viewTabs().getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
-    expect(screen.getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
+    expect(viewTabs().getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
     expect(error).toHaveBeenCalledWith("video renderer unavailable", expect.any(Error));
     error.mockRestore();
   });
@@ -143,10 +146,10 @@ describe("app shell", () => {
         onSelect={(id) => (picked = id)}
       />,
     );
-    const tab = screen.getByRole("tab", { name: "tab-loudness" });
+    const tab = viewTabs().getByRole("tab", { name: "tab-loudness" });
     // Flèche droite : onglet suivant, activé et focalisé (tabulation itinérante).
-    act(() => screen.getByRole("tab", { name: "Transport" }).focus());
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Transport" }), { key: "ArrowRight" });
+    act(() => viewTabs().getByRole("tab", { name: "Transport" }).focus());
+    fireEvent.keyDown(viewTabs().getByRole("tab", { name: "Transport" }), { key: "ArrowRight" });
     expect(picked).toBe("loudness");
     expect(tab).toHaveFocus();
   });
@@ -154,7 +157,7 @@ describe("app shell", () => {
   test("inactive controls keep their tooltip and do nothing", () => {
     const { store } = renderWithApp(<AppShell />, { prefs: { hidden: SHOWN } });
     // Sans fichier : onglets inactifs, mais focalisables (le premier) et à infobulle.
-    const tabs = screen.getAllByRole("tab");
+    const tabs = viewTabs().getAllByRole("tab");
     for (const tab of tabs) {
       expect(tab).toHaveAttribute("aria-disabled", "true");
       expect(tab).not.toBeDisabled();

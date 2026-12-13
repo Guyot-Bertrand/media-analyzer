@@ -1,0 +1,442 @@
+// Panneau Données (DataPanel.dc.html) : données de l'image courante en clé / valeur copiables
+// (DATA.UI.01), en deux rubriques. « Séquence / Image » : séquence active et statistiques de la
+// piste (DATA.SEQ.01, `frame_data` et `seq_stats`), image courante (DATA.PIC.01, `frame_data`),
+// statistiques de prédiction annoncées pour plus tard (DATA.UI.02). « Transport » : PID, PTS et DTS
+// du flux, position du paquet de début du PES (DATA.TS.01, `frames_window`), et unités des autres
+// pistes du programme rattachées à l'image (DATA.ALIGN.01, `alignment`). L'image courante est celle
+// du store (UI.SYNC.01) : son rang de décodage vient de `frames_window`. Jamais l'instant de
+// l'index (`entry.time`) : seul le PTS du flux est affiché.
+import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
+import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
+import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
+import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
+import { useApp } from "../../store/context";
+import { EmptyState, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import { Tooltip } from "../Tooltip/Tooltip";
+import { CopyContext, KeyValue, type CopyOutcome } from "./KeyValue";
+import {
+  AUDIO_CODEC_NAMES,
+  CODEC_NAMES,
+  alignLabel,
+  aspectLabel,
+  durationLabel,
+  paramsLabel,
+  pidHex,
+  pidLabel,
+  ptsDelta,
+} from "./labels";
+import "./DataPanel.css";
+
+type TabId = "seq" | "ts";
+const TABS: readonly TabId[] = ["seq", "ts"];
+
+/** Valeur à afficher : la réponse, sinon la précédente de la même session (chargement, échec). */
+function valueOf<T>(q: QueryState<T>): T | null {
+  switch (q.status) {
+    case "idle":
+      return null;
+    case "ready":
+      return q.value;
+    default:
+      return q.previous;
+  }
+}
+
+const errorOf = <T,>(q: QueryState<T>): Failure | null => (q.status === "error" ? q.error : null);
+
+const CHROMA: Record<string, string> = { monochrome: "4:0:0", c420: "4:2:0", c422: "4:2:2", c444: "4:4:4" };
+
+/** Genre d'unité par défaut d'une piste sans unité rendue. */
+function unitKindOf(track: TrackUnitsView): UnitKindName {
+  const first = track.units[0];
+  if (first !== undefined) return first.kind;
+  switch (track.kind.type) {
+    case "audio":
+      return "audio_frame";
+    case "scte35":
+    case "data":
+      return "section";
+    default:
+      return "pes";
+  }
+}
+
+/** Rubrique : titre (et « bientôt »), échec de sa requête, lignes. */
+function Group({
+  id,
+  titleId,
+  soon = false,
+  error = null,
+  children,
+}: {
+  id: string;
+  titleId: string;
+  soon?: boolean;
+  error?: Failure | null;
+  children?: ReactNode;
+}): JSX.Element {
+  const t = useT();
+  const failureText = useFailureText();
+  const failure = error === null ? null : failureText(error);
+  return (
+    <section className="dp-group" data-testid={`data-group-${id}`} aria-label={t(titleId)}>
+      <div className="dp-group-head">
+        <span>{t(titleId)}</span>
+        {soon && (
+          <span className="dp-soon" data-testid="data-soon">
+            {t("data-soon")}
+          </span>
+        )}
+        <div className="dp-group-line" />
+      </div>
+      {failure !== null && (
+        <p className="dp-note dp-error" role="alert">
+          {failure.detail === null ? failure.message : `${failure.message} ${failure.detail}`}
+        </p>
+      )}
+      {children}
+    </section>
+  );
+}
+
+/** Ligne d'attente d'une rubrique dont la donnée n'est pas encore arrivée. */
+function Pending(): JSX.Element {
+  const t = useT();
+  return <p className="dp-note">{t("state-loading")}</p>;
+}
+
+export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
+  const t = useT();
+  const msg = useMsg();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  const n = (v: number): string => formatInt(v, l);
+  const seconds = (ticks: number): string => `${formatDecimal(ticks / 90_000, 3, l)} s`;
+  const interp = (v: InterpView | null): string => (v === null ? "—" : v.type === "name" ? v.name : msg(v.message));
+
+  const sessionId = useApp((s) => s.sessionId);
+  const ready = useApp((s) => s.session?.state === "ready");
+  const isTs = useApp((s) => s.session?.file?.root.type === "transport_stream");
+  const current = useApp((s) => s.current);
+  const session = ready ? sessionId : null;
+  const video = current?.video ?? null;
+  const presIdx = current?.presIdx ?? null;
+  const [tab, setTab] = useState<TabId>("seq");
+  const tabRefs = useRef(new Map<TabId, HTMLButtonElement>());
+  const [copyStatus, setCopyStatus] = useState<CopyOutcome | null>(null);
+
+  // Image courante : rang de décodage, PTS, DTS et position (`frames_window`, une image).
+  const base = session !== null && video !== null ? { session, video } : null;
+  const itemQ = useEngineQuery(
+    "frames_window",
+    base !== null && presIdx !== null ? { ...base, mode: "all", pres_idx: presIdx, count: 1 } : null,
+  );
+  const item: FrameItem | null = valueOf(itemQ)?.items[0] ?? null;
+
+  // Rubrique « Séquence / Image ».
+  const seqTab = tab === "seq";
+  const frameQ = useEngineQuery(
+    "frame_data",
+    seqTab && base !== null && item !== null ? { ...base, decode_idx: item.decode_idx } : null,
+  );
+  const statsQ = useEngineQuery("seq_stats", seqTab ? base : null, {
+    // Nombre d'images, durée et débit grandissent pendant l'indexation.
+    refreshOn: (e) => e.type === "index_progress",
+  });
+
+  // Rubrique « Transport » : PTS de la première image (PTS0) et autres pistes.
+  const firstQ = useEngineQuery(
+    "frames_window",
+    !seqTab && base !== null ? { ...base, mode: "all", pres_idx: 0, count: 1 } : null,
+  );
+  const partialAlign = useRef(false);
+  const alignQ = useEngineQuery(
+    "alignment",
+    !seqTab && base !== null && presIdx !== null ? { ...base, pres_idx: presIdx } : null,
+    // Liste peut-être incomplète pendant l'indexation : relue quand l'index avance.
+    { refreshOn: (e) => e.type === "index_progress" && partialAlign.current },
+  );
+  const alignment: Alignment | null = valueOf(alignQ);
+  const partial = alignment?.tracks.some((tr) => tr.status.type === "partial") ?? false;
+  useEffect(() => {
+    partialAlign.current = partial;
+  });
+
+  const onTabKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
+    const i = TABS.indexOf(tab);
+    const next = e.key === "ArrowRight" || e.key === "ArrowLeft" ? TABS[(i + 1) % TABS.length] : e.key === "Home" ? TABS[0] : e.key === "End" ? TABS[TABS.length - 1] : undefined;
+    if (next === undefined) return;
+    e.preventDefault();
+    setTab(next);
+    tabRefs.current.get(next)?.focus();
+  };
+
+  let body: ReactNode;
+  if (session === null || current === null) {
+    body = <EmptyState led="off" title={t("data-empty")} body={t("data-empty-body")} />;
+  } else if (item === null) {
+    const error = errorOf(itemQ);
+    body = error === null ? <LoadingState /> : <Group id="frame" titleId="data-group-pic" error={error} />;
+  } else if (seqTab) {
+    body = (
+      <>
+        <SequenceGroup frame={valueOf(frameQ)} stats={valueOf(statsQ)} error={errorOf(frameQ) ?? errorOf(statsQ)} interp={interp} n={n} />
+        <PictureGroup frame={valueOf(frameQ)} error={errorOf(frameQ)} n={n} />
+        <Group id="stats" titleId="data-group-stats" soon>
+          {(["intra", "inter", "skip"] as const).map((k) => (
+            <KeyValue key={k} keyId={`data-stat-${k}`} tipId="data-stat-tip" value="—" copyable={false} dim />
+          ))}
+        </Group>
+      </>
+    );
+  } else {
+    const pts0 = valueOf(firstQ)?.items[0]?.pts ?? null;
+    const stamp = (v: number): string => `${n(v)} · ${seconds(v)}`;
+    const pts =
+      item.pts === null ? "—" : item.pts_estimated ? t("data-pts-estimated", { value: stamp(item.pts) }) : stamp(item.pts);
+    const delta = item.pts === null || pts0 === null ? "—" : stamp(ptsDelta(item.pts, pts0));
+    body = (
+      <>
+        <Group id="ts" titleId="data-group-ts" error={errorOf(itemQ) ?? errorOf(firstQ)}>
+          <KeyValue keyId="data-pid" tipId="data-pid-tip" value={isTs && video !== null ? pidLabel(video) : "—"} />
+          <KeyValue keyId="data-pts" tipId="data-pts-tip" value={pts} />
+          <KeyValue keyId="data-dts" tipId="data-dts-tip" value={item.dts === null ? "—" : stamp(item.dts)} />
+          <KeyValue keyId="data-pts-delta" tipId="data-pts-delta-tip" value={delta} />
+        </Group>
+        <Group id="pos" titleId="data-group-pos">
+          <KeyValue keyId="data-packet" tipId="data-packet-tip" value={item.packet === null ? "—" : n(item.packet)} />
+          <KeyValue keyId="data-offset" tipId="data-offset-tip" value={n(item.offset)} />
+          <KeyValue keyId="data-offset-hex" tipId="data-offset-hex-tip" value={`0x${item.offset.toString(16).toUpperCase()}`} />
+        </Group>
+        <TracksGroup alignment={alignment} error={errorOf(alignQ)} n={n} />
+      </>
+    );
+  }
+
+  return (
+    <div className="dp" data-testid="data-panel">
+      <div className="dp-head">
+        <span className="dp-title">{t("data-title")}</span>
+        <div className="dp-spacer" />
+        {onHide !== undefined && (
+          <Tooltip content={t("data-hide-tip")} shortcut={PANEL_SHORTCUTS.data}>
+            <button type="button" className="dp-icon-button" aria-label={t("data-hide")} onClick={onHide}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      <div role="tablist" aria-label={t("data-tabs")} className="dp-tabs">
+        {TABS.map((id) => (
+          <Tooltip key={id} content={t(`data-tab-${id}-tip`)}>
+            <button
+              ref={(el) => {
+                if (el === null) tabRefs.current.delete(id);
+                else tabRefs.current.set(id, el);
+              }}
+              type="button"
+              role="tab"
+              id={`data-tab-${id}`}
+              aria-selected={tab === id}
+              aria-controls="data-tabpanel"
+              tabIndex={tab === id ? 0 : -1}
+              className="dp-tab"
+              onClick={() => setTab(id)}
+              onKeyDown={onTabKey}
+            >
+              {t(`data-tab-${id}`)}
+            </button>
+          </Tooltip>
+        ))}
+      </div>
+      <div className="dp-body" role="tabpanel" id="data-tabpanel" aria-labelledby={`data-tab-${tab}`}>
+        <CopyContext.Provider value={setCopyStatus}>{body}</CopyContext.Provider>
+      </div>
+      <p className={`dp-copy-status${copyStatus?.ok === false ? " dp-error" : ""}`} role="status" data-testid="data-copy-status">
+        {copyStatus === null
+          ? ""
+          : copyStatus.ok
+            ? t("data-copied", { value: copyStatus.value })
+            : t("data-copy-failed", { reason: copyStatus.reason })}
+      </p>
+    </div>
+  );
+}
+
+function SequenceGroup({
+  frame,
+  stats,
+  error,
+  interp,
+  n,
+}: {
+  frame: FrameData | null;
+  stats: SeqStats | null;
+  error: Failure | null;
+  interp: (v: InterpView | null) => string;
+  n: (v: number) => string;
+}): JSX.Element {
+  const t = useT();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  if (frame === null) {
+    return <Group id="seq" titleId="data-group-seq" error={error}>{error === null && <Pending />}</Group>;
+  }
+  const s = frame.sequence;
+  const dash = "—";
+  let level = dash;
+  let fps = dash;
+  let depth = dash;
+  if (s !== null) {
+    level = `${interp(s.level)} · ${s.codec === "hevc" && s.tier !== null ? `${interp(s.tier)} tier` : dash}`;
+    const r = s.frame_rate;
+    const rate = r === null ? dash : r.den === 1 ? String(r.num) : formatDecimal(r.num / r.den, 2, l);
+    fps = t("data-fps-value", { fps: rate, scan: s.scan });
+    depth =
+      s.bit_depth_luma === s.bit_depth_chroma
+        ? t("data-depth-same", { bits: s.bit_depth_luma })
+        : t("data-depth-split", { luma: s.bit_depth_luma, chroma: s.bit_depth_chroma });
+  }
+  return (
+    <Group id="seq" titleId="data-group-seq" error={error}>
+      <KeyValue keyId="data-codec" tipId="data-codec-tip" value={s === null ? dash : CODEC_NAMES[s.codec]} />
+      <KeyValue keyId="data-profile" tipId="data-profile-tip" value={s === null ? dash : interp(s.profile)} />
+      <KeyValue keyId="data-level" tipId="data-level-tip" value={level} />
+      <KeyValue keyId="data-resolution" tipId="data-resolution-tip" value={s === null ? dash : `${s.width} × ${s.height}`} />
+      <KeyValue keyId="data-fps" tipId="data-fps-tip" value={fps} />
+      <KeyValue
+        keyId="data-aspect"
+        tipId="data-aspect-tip"
+        value={s === null ? dash : `${aspectLabel("sar", s.sar)} / ${aspectLabel("dar", s.dar)}`}
+      />
+      <KeyValue keyId="data-chroma" tipId="data-chroma-tip" value={s === null ? dash : (CHROMA[s.chroma] ?? dash)} />
+      <KeyValue keyId="data-depth" tipId="data-depth-tip" value={depth} />
+      <KeyValue
+        keyId="data-ctb"
+        tipId="data-ctb-tip"
+        value={s?.ctb_size == null ? dash : `${s.ctb_size} × ${s.ctb_size}`}
+      />
+      <KeyValue keyId="data-frames" tipId="data-frames-tip" value={stats === null ? dash : n(stats.published)} />
+      <KeyValue
+        keyId="data-duration"
+        tipId="data-duration-tip"
+        value={stats?.duration == null ? dash : durationLabel(stats.duration)}
+      />
+      <KeyValue
+        keyId="data-bitrate"
+        tipId="data-bitrate-tip"
+        value={stats?.mean_bps == null ? dash : formatRate(stats.mean_bps, l)}
+      />
+    </Group>
+  );
+}
+
+function PictureGroup({
+  frame,
+  error,
+  n,
+}: {
+  frame: FrameData | null;
+  error: Failure | null;
+  n: (v: number) => string;
+}): JSX.Element {
+  const t = useT();
+  if (frame === null) {
+    return <Group id="pic" titleId="data-group-pic">{error === null && <Pending />}</Group>;
+  }
+  const p = frame.pic;
+  const type = p.nal_unit_name === null ? p.picture : `${p.nal_unit_name} (${p.nal_unit_type ?? "—"})`;
+  const tiles = frame.tiles;
+  const tileText =
+    tiles !== null ? `${tiles.col_bd.length - 1} × ${tiles.row_bd.length - 1}` : p.tiles === null ? "—" : String(p.tiles);
+  const tc = p.timecode;
+  const two = (v: number): string => String(v).padStart(2, "0");
+  return (
+    <Group id="pic" titleId="data-group-pic">
+      <KeyValue
+        keyId="data-type"
+        tipId="data-type-tip"
+        value={type}
+        lead={
+          <span className={`dp-badge dp-badge-${p.picture}`} aria-hidden="true">
+            {p.picture}
+          </span>
+        }
+      />
+      <KeyValue keyId="data-decode" tipId="data-decode-tip" value={n(frame.entry.decode_idx)} />
+      <KeyValue keyId="data-pres" tipId="data-pres-tip" value={n(frame.entry.pres_idx)} />
+      {frame.poc === null && p.temporal_reference !== null ? (
+        <KeyValue keyId="data-tref" tipId="data-tref-tip" value={String(p.temporal_reference)} />
+      ) : (
+        <KeyValue keyId="data-poc" tipId="data-poc-tip" value={frame.poc === null ? "—" : String(frame.poc)} />
+      )}
+      <KeyValue keyId="data-size" tipId="data-size-tip" value={t("data-size-value", { n: n(frame.size) })} />
+      <KeyValue keyId="data-structure" tipId="data-structure-tip" value={t("data-structure-value", { s: p.structure })} mono={false} />
+      <KeyValue keyId="data-scan" tipId="data-scan-tip" value={t("data-scan-value", { scan: p.scan })} mono={false} />
+      <KeyValue keyId="data-slices" tipId="data-slices-tip" value={`${p.slices} · ${tileText}`} />
+      <KeyValue keyId="data-params" tipId="data-params-tip" value={paramsLabel(p.param_sets)} />
+      {tc !== null && (
+        <KeyValue
+          keyId="data-timecode"
+          tipId="data-timecode-tip"
+          value={`${two(tc.hours)}:${two(tc.minutes)}:${two(tc.seconds)}${tc.drop_frame ? ";" : ":"}${two(tc.frames)}`}
+        />
+      )}
+      {p.afd !== null && <KeyValue keyId="data-afd" tipId="data-afd-tip" value={String(p.afd)} />}
+    </Group>
+  );
+}
+
+function TracksGroup({
+  alignment,
+  error,
+  n,
+}: {
+  alignment: Alignment | null;
+  error: Failure | null;
+  n: (v: number) => string;
+}): JSX.Element {
+  const t = useT();
+  if (alignment === null) {
+    return <Group id="tracks" titleId="data-group-tracks" error={error}>{error === null && <Pending />}</Group>;
+  }
+  const trackValue = (track: TrackUnitsView): string => {
+    const codec = track.kind.type === "audio" && track.kind.codec !== null ? ` ${AUDIO_CODEC_NAMES[track.kind.codec]}` : "";
+    const parts = [`${pidHex(track.pid)}${codec}`, t(`data-units-${unitKindOf(track)}`, { n: track.units.length })];
+    const times = new Set(track.units.map((u) => unitTime(u)));
+    if (times.size > 0) parts.push([...times].join(", "));
+    if (track.unplaced > 0) parts.push(t("data-unplaced", { n: track.unplaced }));
+    if (track.status.type !== "complete") parts.push(alignLabel(track.status, t));
+    return parts.join(" · ");
+  };
+  const ruleTip = (r: AlignRuleName): string => `data-rule-${r}-tip`;
+  /** Instant brut d'une unité : PTS du flux, PTS dérivé, ou instant d'arrivée (sections). */
+  function unitTime(u: UnitView): string {
+    if (u.pts33 === null) return "—";
+    switch (u.time_kind) {
+      case "pts":
+        return `PTS ${n(u.pts33)}`;
+      case "derived":
+        return t("data-unit-derived", { time: n(u.pts33) });
+      case "arrival":
+        return t("data-unit-arrival", { time: n(u.pts33) });
+      case "none":
+        return "—";
+    }
+  }
+  return (
+    <Group id="tracks" titleId="data-group-tracks" error={error}>
+      {alignment.tracks.length === 0 && !alignment.captions && <p className="dp-note">{t("data-no-tracks")}</p>}
+      {alignment.tracks.map((track) => (
+        <KeyValue key={track.pid} keyId={`data-track-${track.kind.type}`} tipId={ruleTip(track.rule)} value={trackValue(track)} />
+      ))}
+      {alignment.captions && (
+        <KeyValue keyId="data-captions" tipId="data-captions-tip" value={t("data-captions-value")} mono={false} />
+      )}
+    </Group>
+  );
+}

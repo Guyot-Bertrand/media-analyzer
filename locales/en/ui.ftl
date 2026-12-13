@@ -289,3 +289,141 @@ nav-issues-reading = Messages are still being read; try again in a moment.
 nav-issues-truncated = Nothing else among the first { $n } messages read; later ones are not searched.
 bar-markers-truncated = Markers of the first { $n } messages only
 bar-marker-more = { $message } (+{ $more } at the same place)
+
+## Panneau Données (DataPanel.dc.html)
+data-title = Data
+data-hide = Hide
+data-hide-tip = Collapse the Data panel
+data-tabs = Data sections
+data-tab-seq = Sequence / Picture
+data-tab-seq-tip = Sequence parameters and current picture
+data-tab-ts = Transport
+data-tab-ts-tip = Timestamps and position in the Transport Stream, other tracks aligned on the picture
+data-empty = No current picture
+data-empty-body = Open a file: the current picture’s data is shown here.
+data-soon = coming soon
+data-copy-tip = Click to copy the value
+data-copy = Copy the value
+data-copied = Copied: { $value }
+data-copy-failed = Copy refused by the browser: { $reason }
+data-group-seq = Sequence
+data-group-pic = Picture
+data-group-stats = Prediction statistics
+data-group-ts = Transport
+data-group-pos = Position
+data-group-tracks = Other tracks of the picture
+data-codec = Codec
+data-codec-tip = Coding standard of the video stream
+data-profile = Profile
+data-profile-tip = Profile of the active sequence (general_profile_idc, profile_idc or profile_and_level_indication)
+data-level = Level / tier
+data-level-tip = Level of the active sequence; tier in HEVC (general_tier_flag), “—” outside HEVC
+data-resolution = Resolution
+data-resolution-tip = Displayed width × height, cropping applied (SPS or sequence_header)
+data-fps = Frame rate
+data-fps-tip = Frames per second (VUI or frame_rate_code) and scan of the sequence
+data-fps-value = { $fps } fps · { $scan ->
+    [progressive] progressive
+    [interlaced] interlaced
+   *[other] unknown scan
+}
+data-aspect = SAR / DAR
+data-aspect-tip = Sample aspect ratio (SAR) and display aspect ratio (DAR)
+data-chroma = Chroma
+data-chroma-tip = Chroma format (chroma_format_idc or chroma_format)
+data-depth = Bit depth
+data-depth-tip = Bits per luma and chroma sample
+data-depth-same = { $bits }-bit luma / chroma
+data-depth-split = { $luma }-bit luma · { $chroma }-bit chroma
+data-ctb = CTB size
+data-ctb-tip = Size of a CTB in luma samples (HEVC), “—” outside HEVC
+data-frames = Pictures
+data-frames-tip = Number of pictures indexed in the stream
+data-duration = Duration
+data-duration-tip = Duration of the video track from the index (first to last PTS + 1 picture)
+data-bitrate = Average bitrate
+data-bitrate-tip = Average bitrate of the video track from the index
+data-type = Type
+data-type-tip = Picture type and nal_unit_type of the first slice
+data-decode = Decoding index
+data-decode-tip = Picture rank in decoding order (0 = first picture in file)
+data-pres = Presentation index
+data-pres-tip = Rank in display order — used by “Go to” (Ctrl+G)
+data-poc = POC
+data-poc-tip = PicOrderCntVal computed from the previous access point (H.264 §8.2.1, H.265 §8.3.1)
+data-tref = temporal_reference
+data-tref-tip = Temporal reference of the picture (MPEG-2, picture_header)
+data-size = Size
+data-size-tip = Access unit size, NAL headers included
+data-size-value = { $n } bytes
+data-structure = Structure
+data-structure-tip = Frame, field or field pair (pic_struct, field_seq_flag, picture_structure)
+data-structure-value = { $s ->
+    [top_field] Top field
+    [bottom_field] Bottom field
+    [field_pair] Field pair
+    [mbaff] MBAFF frame
+   *[frame] Frame
+}
+data-scan = Scan
+data-scan-tip = Picture scan: progressive or interlaced
+data-scan-value = { $scan ->
+    [progressive] Progressive
+    [interlaced] Interlaced
+   *[other] Unknown
+}
+data-slices = Slices · tiles
+data-slices-tip = Number of slices of the picture and tile grid (columns × rows, HEVC)
+data-params = Parameter sets present
+data-params-tip = Parameter set units present in this access unit
+data-timecode = Timecode
+data-timecode-tip = Timecode carried by the picture (SEI or group_of_pictures_header)
+data-afd = AFD
+data-afd-tip = active_format of the “DTG1” user data
+data-stat-intra = Intra
+data-stat-inter = Inter
+data-stat-skip = Skip / merge
+data-stat-tip = With instrumented decoders (later versions)
+data-pid = PID
+data-pid-tip = PID of the picture’s elementary stream
+data-pts = PTS
+data-pts-tip = Presentation Time Stamp of the stream, 90 kHz (ISO/IEC 13818-1 §2.4.3.7)
+data-pts-estimated = { $value } (estimated, absent from the stream)
+data-dts = DTS
+data-dts-tip = Decoding Time Stamp of the stream, 90 kHz; “—” when not transmitted
+data-pts-delta = PTS − PTS0
+data-pts-delta-tip = Presentation time relative to the PTS of the stream’s first picture
+data-packet = Packet number
+data-packet-tip = Number of the TS packet carrying the start of the picture’s PES
+data-offset = Position
+data-offset-tip = Offset of that packet’s sync byte (0x47)
+data-offset-hex = Position (hex)
+data-offset-hex-tip = Same offset in hexadecimal
+data-track-audio = Audio
+data-track-subtitles = Subtitles
+data-track-teletext = Teletext
+data-track-scte35 = SCTE-35
+data-track-video_other = Other video
+data-track-data = Data
+data-rule-overlap-tip = Frames covering part of the picture’s duration (stream PTS)
+data-rule-last_at_or_before-tip = Last unit whose PTS is before or equal to the picture’s
+data-rule-starts_in-tip = Units arriving during the picture’s duration (arrival time)
+data-units-audio_frame = { $n ->
+    [one] { $n } frame
+   *[other] { $n } frames
+}
+data-units-pes = { $n } PES
+data-units-section = { $n ->
+    [one] { $n } section
+   *[other] { $n } sections
+}
+data-unit-arrival = arrival { $time }
+data-unit-derived = PTS { $time } (derived)
+data-unplaced = { $n } without time
+data-align-complete = complete
+data-align-partial = list may be incomplete
+data-align-near = near a discontinuity, up to { $n } units not aligned
+data-captions = CEA-608/708
+data-captions-tip = Closed captions in the picture’s user data
+data-captions-value = present
+data-no-tracks = No other track in the picture’s program.

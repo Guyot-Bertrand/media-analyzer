@@ -289,3 +289,141 @@ nav-issues-reading = Lecture des messages en cours ; réessayez dans un instan
 nav-issues-truncated = Rien d’autre parmi les { $n } premiers messages lus ; les suivants ne sont pas parcourus.
 bar-markers-truncated = Repères des { $n } premiers messages seulement
 bar-marker-more = { $message } (+{ $more } au même endroit)
+
+## Panneau Données (DataPanel.dc.html)
+data-title = Données
+data-hide = Masquer
+data-hide-tip = Replier le panneau Données
+data-tabs = Rubriques des données
+data-tab-seq = Séquence / Image
+data-tab-seq-tip = Paramètres de la séquence et de l’image courante
+data-tab-ts = Transport
+data-tab-ts-tip = Horodatage et position dans le Transport Stream, autres pistes alignées sur l’image
+data-empty = Aucune image courante
+data-empty-body = Ouvrir un fichier : les données de l’image courante s’affichent ici.
+data-soon = bientôt
+data-copy-tip = Cliquer pour copier la valeur
+data-copy = Copier la valeur
+data-copied = Copié : { $value }
+data-copy-failed = Copie refusée par le navigateur : { $reason }
+data-group-seq = Séquence
+data-group-pic = Image
+data-group-stats = Statistiques de prédiction
+data-group-ts = Transport
+data-group-pos = Position
+data-group-tracks = Autres pistes de l’image
+data-codec = Codec
+data-codec-tip = Norme de codage du flux vidéo
+data-profile = Profil
+data-profile-tip = Profil de la séquence active (general_profile_idc, profile_idc ou profile_and_level_indication)
+data-level = Niveau / tier
+data-level-tip = Niveau de la séquence active ; tier en HEVC (general_tier_flag), « — » hors HEVC
+data-resolution = Résolution
+data-resolution-tip = Largeur × hauteur affichées, rognage appliqué (SPS ou sequence_header)
+data-fps = Fréquence
+data-fps-tip = Images par seconde (VUI ou frame_rate_code) et balayage de la séquence
+data-fps-value = { $fps } i/s · { $scan ->
+    [progressive] progressif
+    [interlaced] entrelacé
+   *[other] balayage inconnu
+}
+data-aspect = SAR / DAR
+data-aspect-tip = Rapport d’aspect des échantillons (SAR) et de l’image affichée (DAR)
+data-chroma = Chroma
+data-chroma-tip = Format de chrominance (chroma_format_idc ou chroma_format)
+data-depth = Profondeur
+data-depth-tip = Bits par échantillon de luminance et de chrominance
+data-depth-same = { $bits } bits luma / chroma
+data-depth-split = { $luma } bits luma · { $chroma } bits chroma
+data-ctb = Taille CTB
+data-ctb-tip = Taille d’un CTB en échantillons de luminance (HEVC), « — » hors HEVC
+data-frames = Images
+data-frames-tip = Nombre d’images indexées dans le flux
+data-duration = Durée
+data-duration-tip = Durée de la piste vidéo d’après l’index (premier au dernier PTS + 1 image)
+data-bitrate = Débit moyen
+data-bitrate-tip = Débit moyen de la piste vidéo d’après l’index
+data-type = Type
+data-type-tip = Type d’image et nal_unit_type de la première tranche
+data-decode = Index de décodage
+data-decode-tip = Rang de l’image dans l’ordre de décodage (0 = première image du fichier)
+data-pres = Index de présentation
+data-pres-tip = Rang dans l’ordre d’affichage — utilisé par « Aller à » (Ctrl+G)
+data-poc = POC
+data-poc-tip = PicOrderCntVal calculé depuis le point d’accès précédent (H.264 §8.2.1, H.265 §8.3.1)
+data-tref = temporal_reference
+data-tref-tip = Référence temporelle de l’image (MPEG-2, picture_header)
+data-size = Taille
+data-size-tip = Taille de l’access unit, en-têtes NAL compris
+data-size-value = { $n } octets
+data-structure = Structure
+data-structure-tip = Image, champ ou paire de champs (pic_struct, field_seq_flag, picture_structure)
+data-structure-value = { $s ->
+    [top_field] Champ haut
+    [bottom_field] Champ bas
+    [field_pair] Paire de champs
+    [mbaff] Image MBAFF
+   *[frame] Image (frame)
+}
+data-scan = Balayage
+data-scan-tip = Balayage de l’image : progressif ou entrelacé
+data-scan-value = { $scan ->
+    [progressive] Progressif
+    [interlaced] Entrelacé
+   *[other] Inconnu
+}
+data-slices = Slices · tiles
+data-slices-tip = Nombre de tranches de l’image et grille de tiles (colonnes × lignes, HEVC)
+data-params = Paramètres présents
+data-params-tip = Unités de paramètres présentes dans cette access unit
+data-timecode = Code temporel
+data-timecode-tip = Code temporel porté par l’image (SEI ou group_of_pictures_header)
+data-afd = AFD
+data-afd-tip = active_format des données utilisateur « DTG1 »
+data-stat-intra = Intra
+data-stat-inter = Inter
+data-stat-skip = Skip / merge
+data-stat-tip = Avec les décodeurs instrumentés (versions suivantes)
+data-pid = PID
+data-pid-tip = PID du flux élémentaire de l’image
+data-pts = PTS
+data-pts-tip = Presentation Time Stamp du flux, 90 kHz (ISO/IEC 13818-1 §2.4.3.7)
+data-pts-estimated = { $value } (estimé, absent du flux)
+data-dts = DTS
+data-dts-tip = Decoding Time Stamp du flux, 90 kHz ; « — » s’il n’est pas transmis
+data-pts-delta = PTS − PTS0
+data-pts-delta-tip = Temps de présentation relatif au PTS de la première image du flux
+data-packet = N° de paquet
+data-packet-tip = Numéro du paquet TS qui porte le début du PES de l’image
+data-offset = Position
+data-offset-tip = Offset de l’octet de synchro (0x47) de ce paquet
+data-offset-hex = Position (hex)
+data-offset-hex-tip = Même offset en hexadécimal
+data-track-audio = Audio
+data-track-subtitles = Sous-titres
+data-track-teletext = Teletext
+data-track-scte35 = SCTE-35
+data-track-video_other = Autre vidéo
+data-track-data = Données
+data-rule-overlap-tip = Trames qui couvrent une partie de la durée de l’image (PTS du flux)
+data-rule-last_at_or_before-tip = Dernière unité dont le PTS précède ou égale celui de l’image
+data-rule-starts_in-tip = Unités qui arrivent pendant la durée de l’image (instant d’arrivée)
+data-units-audio_frame = { $n ->
+    [one] { $n } trame
+   *[other] { $n } trames
+}
+data-units-pes = { $n } PES
+data-units-section = { $n ->
+    [one] { $n } section
+   *[other] { $n } sections
+}
+data-unit-arrival = arrivée { $time }
+data-unit-derived = PTS { $time } (dérivé)
+data-unplaced = { $n } sans instant
+data-align-complete = complet
+data-align-partial = liste peut-être incomplète
+data-align-near = près d’une discontinuité, jusqu’à { $n } unités non alignées
+data-captions = CEA-608/708
+data-captions-tip = Sous-titres codés dans les données utilisateur de l’image
+data-captions-value = présents
+data-no-tracks = Aucune autre piste dans le programme de l’image.

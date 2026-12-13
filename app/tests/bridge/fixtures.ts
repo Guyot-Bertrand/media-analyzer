@@ -166,7 +166,51 @@ export function bridgePerFile(o: BridgeOptions = {}): void {
   });
 }
 
-export const test = base.extend<{ bridge: BridgeInfo; app: AppPage }>({
+/**
+ * Réponses du moteur reçues par la page (WebSocket du pont), relues par les tests comme
+ * référence de ce que l'interface affiche : réponses prêtes (`{ type: "ready", value }`) et
+ * résultats des tâches différées (`job_result`, variante nommée comme la méthode).
+ */
+export interface EngineReplies {
+  /** Valeurs rendues pour `method`, dans l'ordre d'arrivée, avec leur requête. */
+  of(method: string): { request: unknown; value: unknown }[];
+}
+
+/** Écoute le WebSocket de la page ; à poser avant son ouverture (`page.goto`). */
+function listenReplies(page: Page): EngineReplies {
+  const sent = new Map<number, { method: string; request: unknown }>();
+  /** Requête d'origine des tâches différées, par numéro de tâche. */
+  const jobs = new Map<number, { method: string; request: unknown }>();
+  const got: { method: string; request: unknown; value: unknown }[] = [];
+  page.on("websocket", (ws) => {
+    ws.on("framesent", (f) => {
+      const m = JSON.parse(String(f.payload)) as { id?: number; method?: string; request?: unknown };
+      if (m.id !== undefined && m.method !== undefined) sent.set(m.id, { method: m.method, request: m.request });
+    });
+    ws.on("framereceived", (f) => {
+      const m = JSON.parse(String(f.payload)) as { id?: number; ok?: { type?: string; value?: unknown; job?: number } };
+      if (m.id === undefined || m.ok === undefined || m.ok === null) return;
+      const call = sent.get(m.id);
+      if (call === undefined) return;
+      const ok = m.ok;
+      if (call.method === "job_result") {
+        const job = (call.request as { job: number }).job;
+        const origin = jobs.get(job);
+        if (origin !== undefined && ok.type === origin.method) got.push({ ...origin, value: ok.value });
+      } else if (ok.type === "ready") {
+        got.push({ ...call, value: ok.value });
+      } else if (ok.type === "deferred" && ok.job !== undefined) {
+        jobs.set(ok.job, call);
+      }
+    });
+  });
+  return { of: (method) => got.filter((g) => g.method === method).map(({ request, value }) => ({ request, value })) };
+}
+
+export const test = base.extend<{ bridge: BridgeInfo; app: AppPage; engine: EngineReplies }>({
+  engine: async ({ page }, provide) => {
+    await provide(listenReplies(page));
+  },
   // eslint-disable-next-line no-empty-pattern -- forme imposée par Playwright (aucune dépendance)
   bridge: async ({}, provide) => {
     if (running === null) {
@@ -174,7 +218,9 @@ export const test = base.extend<{ bridge: BridgeInfo; app: AppPage }>({
     }
     await provide(running.info);
   },
-  app: async ({ page, bridge }, provide) => {
+  // `engine` écoute avant l'ouverture de la page.
+  app: async ({ page, bridge, engine }, provide) => {
+    void engine;
     await page.goto(bridge.url);
     await expect(page.getByTestId("connection")).toHaveAttribute("data-state", "up");
     const openPath = async (path: string): Promise<void> => {
