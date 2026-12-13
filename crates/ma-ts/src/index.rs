@@ -3772,7 +3772,7 @@ impl IndexHandle {
     ///
     /// # Errors
     /// Celle de [`index`] ; un fil qui n'a pas pu démarrer donne `Io(Os)`, un fil qui a paniqué
-    /// `Io(InvalidData("ma-index-panic"))`.
+    /// `Io(InvalidData(IoError::INDEX_PANIC))`.
     pub fn join(mut self) -> Result<(), IndexError> {
         self.wait()
     }
