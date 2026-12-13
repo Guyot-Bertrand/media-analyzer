@@ -96,6 +96,12 @@ impl<T> Parts<T> {
     /// section perdue ou refusée, déjà signalée par son propre message (`ts-cc-gap`,
     /// `ts-psi-crc`, `ts-psi-invalid`…). La table reste en attente : complétée plus tard, elle
     /// est prise en compte.
+    ///
+    /// Limites : sur un PID où les pertes (ou les CRC faux, même d'une autre table du PID, SDT
+    /// « other » ou BAT sur 0x11) reviennent plus souvent que tous les deux cycles environ, une
+    /// section vraiment manquante n'est jamais signalée (les pertes le sont, et la table reste
+    /// non appliquée) ; une section répétée trois fois de suite dans un cycle (0, 0, 0, 1, 2)
+    /// est signalée à tort, la table étant prise en compte dès la fin du cycle.
     fn add(
         &mut self,
         pid: u16,
