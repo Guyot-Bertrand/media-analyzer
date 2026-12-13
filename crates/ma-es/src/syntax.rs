@@ -335,11 +335,11 @@ pub struct AuSyntax {
 
 /// Appelle `f` sur chaque unité d'un jeu stocké, avec `whole`. Le découpeur garde au plus
 /// [`MAX_PARAM_SET_BYTES`] octets d'un jeu H.264 ou HEVC et [`MAX_HEADER_BYTES`] d'un GOP
-/// MPEG-2, et un bloc de séquence MPEG-2 s'arrête à sa 1re unité tronquée (au plus
-/// [`MAX_HEADER_BYTES`] octets gardés) : un jeu qui atteint sa borne, ou un bloc dont la
-/// dernière unité atteint la 2de, a pu être coupé ; sa dernière unité est lue comme un début
-/// d'unité (`End::Cut`, sans faute « tronquée »). L'indexeur lit de même coupé un jeu qui
-/// atteint sa borne, même s'il y tient exactement (`kept_whole`).
+/// MPEG-2, et un bloc de séquence MPEG-2 s'arrête à sa 1re unité tronquée ou gardée sur
+/// [`MAX_HEADER_BYTES`] octets : un jeu qui atteint sa borne, ou un bloc dont la dernière unité
+/// atteint la 2de, a pu être coupé ; sa dernière unité est lue comme un début d'unité
+/// (`End::Cut`, sans faute « tronquée »). L'indexeur lit de même coupé un jeu, ou une unité
+/// d'un bloc, qui atteint sa borne, même s'il y tient exactement (`kept_whole`).
 fn for_each_set_unit(codec: Codec, p: &StoredParam<'_>, mut f: impl FnMut(&[u8], bool)) {
     let cap = if p.kind == ParamKind::Mpeg2Gop {
         MAX_HEADER_BYTES

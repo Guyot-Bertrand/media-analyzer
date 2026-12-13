@@ -22,7 +22,8 @@
 //!   bloc identique au précédent. En contrepartie, le bloc stocké garde les `user_data` de sa 1re
 //!   réception (l'arbre de l'image montre ceux de son AU).
 //! - Les octets d'un bloc sont un préfixe contigu du flux : ils s'arrêtent à la 1re unité
-//!   tronquée (`user_data` de plus de `MAX_HEADER_BYTES` octets) ou à `MAX_PARAM_SET_BYTES` ;
+//!   tronquée ou qui atteint `MAX_HEADER_BYTES` octets (`user_data` long ; lue coupée, même si
+//!   elle y tient exactement, comme sa relecture et comme un GOP) ou à `MAX_PARAM_SET_BYTES` ;
 //!   les unités suivantes ne comptent plus que dans sa taille réelle. L'empreinte, elle, porte
 //!   sur chaque extension lue (au plus `MAX_HEADER_BYTES` octets) et sur sa taille réelle.
 
@@ -207,7 +208,9 @@ impl Mpeg2 {
                 unit_type: code,
                 fault,
             });
-        let whole = self.bytes.len() as u64 == self.len;
+        // Unité du bloc gardée sur `MAX_HEADER_BYTES` octets : a pu être coupée, le bloc
+        // s'arrête à elle (voir `read`).
+        let whole = kept_whole(self.bytes.len(), self.len, MAX_HEADER_BYTES);
         match code {
             SEQUENCE_HEADER => {
                 let mut b = Block {
@@ -276,9 +279,15 @@ impl NalParser for Mpeg2 {
         self.parsed = None;
         // Les tranches ne servent qu'aux fautes : non lues en `IndexOnly`.
         if !(is_slice(code) && self.level == SyntaxLevel::IndexOnly) {
-            // Un GOP se stocke sur `MAX_HEADER_BYTES` octets : à cette taille, la relecture le
-            // lit coupé (`for_each_set_unit`), l'indexeur de même (`kept_whole`).
-            let whole = if code == GROUP {
+            // Un GOP, et chaque unité d'un bloc de séquence, se stocke sur `MAX_HEADER_BYTES`
+            // octets : à cette taille, la relecture le lit coupé (`for_each_set_unit`, le bloc
+            // s'arrêtant à elle), l'indexeur de même (`kept_whole`).
+            let stored = match code {
+                GROUP | SEQUENCE_HEADER => true,
+                EXTENSION | USER_DATA => self.block.as_ref().is_some_and(|b| !b.cut),
+                _ => false,
+            };
+            let whole = if stored {
                 kept_whole(unit.len(), len, MAX_HEADER_BYTES)
             } else {
                 unit.len() as u64 == len
@@ -417,6 +426,48 @@ mod tests {
         assert_eq!(b.bytes.len(), 9 + 5 * 1000 + 3 + MAX_HEADER_BYTES);
         assert_eq!(b.bytes.last(), Some(&0x11));
         assert_eq!(b.len, 9 + 5 * 1000 + 5003 + 5);
+    }
+
+    #[test]
+    fn sequence_block_unit_at_the_header_cap_ends_the_block() {
+        // Revue finale du lot fix/dette-post-m5 : une unité du bloc gardée sur exactement
+        // `MAX_HEADER_BYTES` octets est relue coupée (`for_each_set_unit`, dernière unité du
+        // bloc) ; l'indexeur la lit de même coupée (`kept_whole`, comme le GOP) et le bloc
+        // s'arrête à elle, pour qu'elle reste la dernière unité stockée.
+        let mut p = Mpeg2::default();
+        let sh = [0xB3, 0x2D, 0x02, 0x40, 0x13, 0xFF, 0xFF, 0xE0, 0x18];
+        p.read(&sh, 9, 0);
+        p.add();
+        let mut ud = vec![0x11; MAX_HEADER_BYTES];
+        ud[0] = USER_DATA;
+        p.read(&ud, MAX_HEADER_BYTES as u64, 12);
+        p.add();
+        p.read(
+            &[EXTENSION, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00],
+            7,
+            12 + 3 + 4096,
+        );
+        p.add();
+        let b = p.block.as_ref().expect("bloc");
+        assert!(b.cut);
+        assert_eq!(b.bytes.len(), 9 + 3 + MAX_HEADER_BYTES);
+        assert_eq!(b.len, 9 + 3 + 4096 + 3 + 7);
+        // Une unité d'un octet de moins est entière : la suivante s'ajoute au bloc.
+        let mut p = Mpeg2::default();
+        p.read(&sh, 9, 0);
+        p.add();
+        ud.pop();
+        p.read(&ud, ud.len() as u64, 12);
+        p.add();
+        p.read(
+            &[EXTENSION, 0x14, 0x8A, 0x00, 0x01, 0x00, 0x00],
+            7,
+            12 + 3 + 4095,
+        );
+        p.add();
+        let b = p.block.as_ref().expect("bloc");
+        assert!(!b.cut);
+        assert_eq!(b.bytes.len(), 9 + 3 + (MAX_HEADER_BYTES - 1) + 3 + 7);
     }
 
     /// Règle de test, posée sur un `user_data` (aucune règle de `ma-mpeg2v` n'en fait une
