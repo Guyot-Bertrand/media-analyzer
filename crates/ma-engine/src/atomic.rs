@@ -1,7 +1,8 @@
 //! Fichier écrit d'un bloc : temporaire `.<nom>.<pid>.<n>.part` du dossier cible, `fsync`, puis
 //! `rename` sur le chemin demandé (et `fsync` du dossier). Lâché sans [`AtomicFile::commit`]
 //! (annulation, échec), le temporaire est supprimé : le chemin demandé n'est jamais touché, ni
-//! créé, ni tronqué.
+//! créé, ni tronqué. Sert aux exports ([`crate::export`]) et au fichier de réglages
+//! ([`crate::settings`]).
 //!
 //! - **Destination** : un dossier est refusé d'emblée (`Io { IsDirectory }`). Un lien
 //!   symbolique est remplacé par le fichier (sa cible n'est pas touchée), un fichier en lecture
@@ -12,8 +13,9 @@
 //! - **Temporaires orphelins** (processus tué pendant un export : le noyau a rendu son verrou) :
 //!   à la création, chaque `.<nom>.<pid>.<n>.part` du même nom qui est un fichier ordinaire
 //!   (ni tube nommé, ni lien symbolique suivi, ni dossier) est ouvert (`O_NOFOLLOW`,
-//!   `O_NONBLOCK`) et verrouillé sans attendre ; s'il est libre, il est supprimé verrou tenu, après avoir vérifié que le nom
-//!   désigne toujours le fichier verrouillé (même périphérique, même inœud). Un temporaire
+//!   `O_NONBLOCK`) et verrouillé sans attendre ; s'il est libre, il est supprimé verrou tenu,
+//!   après avoir vérifié que le nom désigne toujours le fichier verrouillé (même périphérique,
+//!   même inœud). Un temporaire
 //!   verrouillé (export en cours, de ce processus ou d'un autre) n'est jamais touché ; le
 //!   numéro de processus du nom ne sert qu'à l'unicité.
 //! - **Course à la création** : le temporaire est créé (`create_new`) puis verrouillé ; si un
@@ -98,12 +100,19 @@ fn open_candidate(path: &Path) -> std::io::Result<File> {
 /// documentation du module) ; rend leur nombre. Un échec d'ouverture, de verrou ou de
 /// suppression laisse le fichier.
 fn sweep(dir: &Path, name: &str) -> usize {
+    sweep_unlocked(dir, |f| is_temp(f, name))
+}
+
+/// Supprime de `dir` les fichiers ordinaires dont le nom satisfait `candidate` et qui ne sont
+/// pas verrouillés, comme les temporaires orphelins (voir la documentation du module) ; rend
+/// leur nombre. Sert aussi aux temporaires d'un ancien format (réglages).
+pub(crate) fn sweep_unlocked(dir: &Path, candidate: impl Fn(&str) -> bool) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
     let mut removed = 0;
     for entry in entries.flatten() {
-        if !entry.file_name().to_str().is_some_and(|f| is_temp(f, name)) {
+        if !entry.file_name().to_str().is_some_and(&candidate) {
             continue;
         }
         // Fichier ordinaire seulement (`lstat`) : ni tube nommé (ouverture bloquante), ni lien
@@ -391,8 +400,7 @@ mod tests {
         // Compteur propre au test : `COUNTER` avance aussi sous les autres tests du processus
         // (`cargo test` les fait tourner ensemble), qui sauteraient les numéros occupés ici.
         let counter = AtomicU64::new(0);
-        let next = 0;
-        let held: Vec<File> = (next..next + 3)
+        let held: Vec<File> = (0..3)
             .map(|n| {
                 let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
                 let f = File::create(dir.path().join(name)).unwrap();
@@ -409,7 +417,7 @@ mod tests {
             .and_then(|s| s.rsplit('.').next())
             .and_then(|n| n.parse().ok())
             .unwrap();
-        assert_eq!(n, next + 3, "numéros {next} à {} occupés", next + 2);
+        assert_eq!(n, 3, "numéros 0 à 2 occupés");
         assert_eq!(parts(dir.path()).len(), 4);
         drop(held);
         f.commit().unwrap();
@@ -422,8 +430,7 @@ mod tests {
         let path = dir.path().join("rapport.csv");
         // Compteur propre au test (voir `taken_temp_name_is_retried_with_the_next_number`).
         let counter = AtomicU64::new(0);
-        let next = 0;
-        let held: Vec<File> = (next..next + u64::from(CREATE_ATTEMPTS))
+        let held: Vec<File> = (0..u64::from(CREATE_ATTEMPTS))
             .map(|n| {
                 let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
                 let f = File::create(dir.path().join(name)).unwrap();

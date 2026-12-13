@@ -10,12 +10,11 @@
 //!   [`CANCEL_EVERY_ROWS`] lignes à l'intérieur d'une page et à la fin (avant la publication) ;
 //!   une tâche annulée finit `Cancelled`.
 //! - **Progression** : lignes écrites / total sous le filtre relevé au début (ramenée à 1).
-//! - **Écriture** : [`atomic::AtomicFile`] (temporaire du dossier cible, `fsync`, `rename`) :
+//! - **Écriture** : [`crate::atomic::AtomicFile`] (temporaire du dossier cible, `fsync`, `rename`) :
 //!   annulé ou en échec, l'export ne laisse rien au chemin demandé (ni fichier partiel, ni
 //!   fichier tronqué) ; réussi, il le remplace en entier.
 //! - **Formats** : CSV machine ([`csv`]) ou texte lisible rendu par Fluent ([`text`]).
 
-pub(crate) mod atomic;
 mod csv;
 mod text;
 pub(crate) mod views;
@@ -35,7 +34,7 @@ use crate::hooks::{ExportHook, ExportPoint};
 use crate::report::{self, Locator};
 use crate::sched::JobCtx;
 
-use atomic::AtomicFile;
+use crate::atomic::{self, AtomicFile};
 
 /// Lignes rendues entre deux consultations de l'annulation à l'intérieur d'une page (comme
 /// `views::VIEW_CHUNK` pour le contenu d'une vue).

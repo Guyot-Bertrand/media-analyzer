@@ -4,7 +4,8 @@
 //! demandée gagne). L'écriture passe par `AtomicFile` (comme les exports) : temporaire
 //! verrouillé du même dossier, `fsync`, `rename`, `fsync` du dossier ; le temporaire d'une
 //! écriture interrompue par un arrêt brutal (verrou rendu par le noyau) est balayé par l'écriture
-//! suivante.
+//! suivante, comme ceux de l'ancien format (`settings.toml.<pid>.<n>.tmp`, sans verrou) dont le
+//! processus n'existe plus.
 //!
 //! Les clés inconnues d'un fichier lu (D7 : ignorées) sont gardées telles quelles et réécrites
 //! avec les réglages : une clé d'une version mineure plus récente, ou d'un réglage retiré,
@@ -27,8 +28,8 @@ use crate::api::{
     IoKind, LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity,
     TrIndicatorCode,
 };
+use crate::atomic::{self, AtomicFile};
 use crate::convert;
-use crate::export::atomic::AtomicFile;
 use crate::hooks::SettingsWriteHook;
 use crate::messages;
 
@@ -494,7 +495,42 @@ impl Writer {
 /// Écrit `s` et les clés inconnues `extra` par [`AtomicFile`] (voir la doc du module) ; rend le
 /// genre de l'échec.
 fn write_atomic(dir: &Path, s: &Settings, extra: &toml::Table) -> Result<(), IoKind> {
-    write_via(dir, s, extra, AtomicFile::create)
+    write_via(dir, s, extra, |path| {
+        if let Some(dir) = path.parent() {
+            atomic::sweep_unlocked(dir, is_dead_legacy_temp);
+        }
+        AtomicFile::create(path)
+    })
+}
+
+/// `file` est un temporaire de l'ancien format (`settings.toml.<pid>.<n>.tmp`, écrit sans
+/// verrou par les versions d'avant `AtomicFile`) dont le processus n'existe plus, ou est le
+/// courant (qui n'en écrit plus). Celui d'un processus vivant, peut-être une ancienne version
+/// en train d'écrire, est laissé ; le balayage vérifie en plus qu'il n'est pas verrouillé.
+fn is_dead_legacy_temp(file: &str) -> bool {
+    let Some(rest) = file
+        .strip_prefix(SETTINGS_FILE)
+        .and_then(|r| r.strip_prefix('.'))
+        .and_then(|r| r.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    let Some((pid, n)) = rest.split_once('.') else {
+        return false;
+    };
+    let (Ok(pid), Ok(_)) = (pid.parse::<u32>(), n.parse::<u64>()) else {
+        return false;
+    };
+    if pid == std::process::id() {
+        return true;
+    }
+    // Processus absent : pas d'entrée `/proc/<pid>` (sans `/proc` monté, rien n'est dit absent).
+    let proc = Path::new("/proc");
+    proc.join("self").exists()
+        && matches!(
+            fs::symlink_metadata(proc.join(pid.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        )
 }
 
 /// [`write_atomic`], le fichier atomique créé par `create`.
@@ -752,6 +788,57 @@ mod tests {
         );
     }
 
+    /// Les temporaires de l'ancien format (`settings.toml.<pid>.<n>.tmp`, versions sans
+    /// `AtomicFile`, jamais verrouillés) sont balayés par la prochaine écriture quand leur
+    /// processus n'existe plus (ou est le courant, qui n'en écrit plus) et qu'ils sont des
+    /// fichiers ordinaires libres. Celui d'un processus vivant (une ancienne version qui écrit
+    /// peut-être), un lien symbolique, un dossier ou un nom hors motif restent.
+    #[test]
+    fn legacy_temporaries_of_dead_processes_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        // Au-delà de tout `pid_max` (2^22) : aucun processus.
+        let dead = "settings.toml.999999999.0.tmp";
+        let own = format!("settings.toml.{}.3.tmp", std::process::id());
+        let alive = "settings.toml.1.0.tmp";
+        let dead_dir = "settings.toml.999999999.1.tmp";
+        let dead_link = "settings.toml.999999999.2.tmp";
+        let other = "settings.toml.999999999.x.tmp";
+        for n in [dead, own.as_str(), alive, other] {
+            fs::write(p(n), "version = 1\n").unwrap();
+        }
+        fs::create_dir(p(dead_dir)).unwrap();
+        let target = p("cible");
+        fs::write(&target, "garde").unwrap();
+        std::os::unix::fs::symlink(&target, p(dead_link)).unwrap();
+        let (store, _) = load(dir.path());
+        store.set(Settings::default());
+        flushed(&store);
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut want = vec!["cible", alive, dead_dir, dead_link, other, SETTINGS_FILE];
+        want.sort_unstable();
+        assert_eq!(names, want);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "garde");
+    }
+
+    /// Un temporaire de l'ancien format verrouillé (en cours d'usage) n'est pas balayé, même
+    /// si son processus n'existe plus.
+    #[test]
+    fn locked_legacy_temporary_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml.999999999.0.tmp");
+        let held = fs::File::create(&path).unwrap();
+        held.lock().unwrap();
+        let (store, _) = load(dir.path());
+        store.set(Settings::default());
+        flushed(&store);
+        assert!(path.exists());
+    }
+
     #[ma_trace::covers("SET.PERSIST.01")]
     #[test]
     fn corrupt_file_warns_and_starts_with_defaults() {
@@ -974,7 +1061,7 @@ mod tests {
         // (verrouillées). Une écriture sur place réussirait et changerait le fichier ; une
         // écriture atomique échoue, et le laisse intact.
         let counter = std::sync::atomic::AtomicU64::new(0);
-        let held: Vec<fs::File> = (0..u64::from(crate::export::atomic::CREATE_ATTEMPTS))
+        let held: Vec<fs::File> = (0..u64::from(crate::atomic::CREATE_ATTEMPTS))
             .map(|n| {
                 let name = format!(".{SETTINGS_FILE}.{}.{n}.part", std::process::id());
                 let f = fs::File::create(dir.path().join(name)).unwrap();
