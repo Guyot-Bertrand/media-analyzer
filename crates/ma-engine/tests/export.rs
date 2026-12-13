@@ -1514,34 +1514,36 @@ fn screen_frame_data_is_not_blocked_by_a_held_export_walk() {
     assert!(path.exists());
 }
 
-/// Fichier vu modifié (état partagé par les sources du fichier, constaté par la navigation) :
-/// l'export de l'arbre syntaxique et des données d'image, lus par l'accès de fond, finit
-/// `Failed(Io { Modified })` sans rien créer, même si ses propres lectures réussiraient.
-#[test]
-fn view_export_of_a_modified_file_fails_typed() {
-    let t = engine_with_ffmpeg();
-    let path = t.files.path().join("modifie.ts");
-    std::fs::copy(corpus_file("ts_ref"), &path).unwrap();
+/// Copie du fichier de corpus `name` ouverte et indexée ; rend la session, la piste montrée et
+/// le chemin de la copie.
+fn open_copy(t: &TestEngine, name: &str) -> (SessionId, u32, PathBuf) {
+    let src = corpus_file(name);
+    let path = t
+        .files
+        .path()
+        .join("modifie")
+        .with_extension(src.extension().expect("extension du corpus"));
+    std::fs::copy(&src, &path).unwrap();
     let s = t.open(&path, None);
     assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
-    wait_index(&t, &t.rx);
-    let video = shown(&t);
-    // Contenu remplacé par un autre de même taille, date changée : les octets restent lisibles.
-    let mut other = std::fs::read(&path).unwrap();
-    other.reverse();
-    std::fs::write(&path, &other).unwrap();
+    wait_index(t, &t.rx);
+    (s, shown(t), path)
+}
+
+/// Date de modification de `path` changée, contenu gardé : ses octets restent lisibles et
+/// égaux, seule la vérification de l'identité du fichier (un `stat`) le voit modifié.
+fn touch(path: &Path) {
     std::fs::File::options()
         .write(true)
-        .open(&path)
+        .open(path)
         .unwrap()
         .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
         .unwrap();
-    // La navigation revalide le fichier toutes les `REVALIDATE_EVERY` lectures : la première
-    // en échec le marque modifié.
-    let src = t.test_media(s).unwrap().source(video).unwrap();
-    let mut buf = Vec::new();
-    let marked = (0..=2 * ma_ts::REVALIDATE_EVERY).any(|_| src.read_au(0, &mut buf).is_err());
-    assert!(marked, "modification jamais constatée");
+}
+
+/// Exports de l'arbre syntaxique et des données d'image de l'entrée 0 : chacun finit
+/// `Failed(Io { Modified })` sans rien créer.
+fn assert_view_exports_fail_modified(t: &TestEngine, s: SessionId, video: u32, name: &str) {
     for view in [
         ExportedView::SyntaxTree {
             video,
@@ -1554,19 +1556,52 @@ fn view_export_of_a_modified_file_fails_typed() {
     ] {
         let out = t.files.path().join("modifie.csv");
         let end = export_view(
-            &t,
+            t,
             s,
             view_request(&out, ExportFormat::Csv, view.clone(), None),
         );
-        assert_eq!(end.state, JobState::Failed, "{view:?} : {end:?}");
+        assert_eq!(end.state, JobState::Failed, "{name} {view:?} : {end:?}");
         assert_eq!(
             end.error,
             Some(ApiError::Io {
                 kind: IoKind::Modified
             }),
-            "{view:?}"
+            "{name} {view:?}"
         );
-        assert!(!out.exists());
+        assert!(!out.exists(), "{name} {view:?}");
+    }
+}
+
+/// Fichier vu modifié par la navigation (état partagé par les sources du fichier, TS et ES
+/// brut) : l'export de l'arbre syntaxique et des données d'image, lus par l'accès de fond, finit
+/// `Failed(Io { Modified })` sans rien créer, alors que ses propres lectures réussiraient
+/// (contenu inchangé, seule la date a changé).
+#[test]
+fn view_export_of_a_modified_file_fails_typed() {
+    for name in ["ts_ref", "es_h264"] {
+        let t = engine_with_ffmpeg();
+        let (s, video, path) = open_copy(&t, name);
+        touch(&path);
+        // La navigation revalide le fichier toutes les `REVALIDATE_EVERY` lectures : la
+        // vérification qui suit le changement de date le marque modifié.
+        let src = t.test_media(s).unwrap().source(video).unwrap();
+        let mut buf = Vec::new();
+        let marked = (0..=2 * ma_ts::REVALIDATE_EVERY).any(|_| src.read_au(0, &mut buf).is_err());
+        assert!(marked, "{name} : modification jamais constatée");
+        assert_view_exports_fail_modified(&t, s, video, name);
+    }
+}
+
+/// Fichier modifié que rien n'a encore vu (aucune lecture de la navigation depuis) : l'export
+/// d'une vue lue dans le fichier revalide son identité au début (un `stat`, sur son fil) et
+/// finit `Failed(Io { Modified })`, jamais un export fait d'octets d'un autre fichier.
+#[test]
+fn view_export_revalidates_the_file_first() {
+    for name in ["ts_ref", "es_h264"] {
+        let t = engine_with_ffmpeg();
+        let (s, video, path) = open_copy(&t, name);
+        touch(&path);
+        assert_view_exports_fail_modified(&t, s, video, name);
     }
 }
 

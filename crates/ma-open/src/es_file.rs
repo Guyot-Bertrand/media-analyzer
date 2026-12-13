@@ -964,8 +964,30 @@ impl Worker {
 pub struct EsFile {
     index: Arc<EsIndex>,
     io: Arc<BlockCache<FileSource>>,
+    /// État constaté du fichier, partagé par ses sources ([`EsFile::source`]).
+    health: Arc<Health>,
     cancel: Arc<AtomicBool>,
     worker: Mutex<Worker>,
+}
+
+/// État constaté d'un fichier ES, partagé par toutes ses sources (navigation, accès de fond),
+/// comme celui d'un TS (`ma_ts`) : lectures comptées pour la revalidation, `Modified` définitif,
+/// taille après troncature.
+struct Health {
+    reads: AtomicU32,
+    modified: AtomicBool,
+    /// Taille après troncature, `NO_LIMIT` sinon.
+    limit: AtomicU64,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Health {
+            reads: AtomicU32::new(0),
+            modified: AtomicBool::new(false),
+            limit: AtomicU64::new(NO_LIMIT),
+        }
+    }
 }
 
 impl EsFile {
@@ -1032,6 +1054,7 @@ impl EsFile {
         EsFile {
             index,
             io,
+            health: Arc::default(),
             cancel,
             worker: Mutex::new(worker),
         }
@@ -1065,15 +1088,14 @@ impl EsFile {
         Arc::new(Direct(Arc::clone(&self.io)))
     }
 
-    /// Source d'AU de la piste [`ES_TRACK`] ; `len()` croît au fil des publications.
+    /// Source d'AU de la piste [`ES_TRACK`] ; `len()` croît au fil des publications. L'état
+    /// constaté du fichier (modifié, tronqué) est partagé par toutes les sources du fichier.
     #[must_use]
     pub fn source(&self) -> EsAuSource {
         EsAuSource {
             index: Arc::clone(&self.index),
             io: Arc::clone(&self.io),
-            reads: AtomicU32::new(0),
-            modified: AtomicBool::new(false),
-            limit: AtomicU64::new(NO_LIMIT),
+            health: Arc::clone(&self.health),
         }
     }
 
@@ -1181,15 +1203,13 @@ impl ReadAt for Direct {
 /// Source d'AU d'un ES brut (`impl AuSource`, [`PtsOrder::Decode`]) : `read_au` lit
 /// `[start, end)` par le cache de blocs. L'identité du fichier est contrôlée toutes les
 /// `REVALIDATE_EVERY` lectures et après une lecture en échec, comme pour un TS : `Modified` est
-/// définitif, une troncature borne les AU servies. Elle ne garde pas la base (voir la
-/// documentation du module).
+/// définitif, une troncature borne les AU servies ; ce constat est partagé par les sources du
+/// même fichier. Elle ne garde pas la base (voir la documentation du module).
 pub struct EsAuSource {
     index: Arc<EsIndex>,
     io: Arc<BlockCache<FileSource>>,
-    reads: AtomicU32,
-    modified: AtomicBool,
-    /// Taille après troncature, `NO_LIMIT` sinon.
-    limit: AtomicU64,
+    /// État du fichier, partagé avec les autres sources du même fichier.
+    health: Arc<Health>,
 }
 
 impl EsAuSource {
@@ -1212,9 +1232,10 @@ impl EsAuSource {
         self.io.stats()
     }
 
-    /// État constaté du fichier pour l'entrée `au` (celui de cette source) : `Modified`,
-    /// `Truncated`. Atomiques seulement : contrôle d'une lecture faite hors de la source
-    /// (lecture de fond).
+    /// État constaté du fichier pour l'entrée `au`, partagé par les sources du fichier :
+    /// `Modified` s'il a été vu modifié, `Truncated` si `au` dépasse la troncature connue.
+    /// Atomiques seulement (ni lecture, ni cache, ni E/S) : contrôle d'une lecture faite hors de
+    /// la source (lecture de fond).
     ///
     /// # Errors
     /// `Modified`, `Truncated`.
@@ -1222,8 +1243,9 @@ impl EsAuSource {
         self.gate(au)
     }
 
-    /// Revalide l'identité du fichier (un `stat`) et retient le constat : après l'échec d'une
-    /// lecture faite hors de la source.
+    /// Revalide l'identité du fichier (un `stat`, sans lecture) et retient le constat dans l'état
+    /// partagé (`Modified` définitif, taille tronquée en borne) : au début d'un accès de fond et
+    /// après l'échec d'une lecture faite hors de la source.
     ///
     /// # Errors
     /// `Modified`, ou l'erreur du système.
@@ -1234,11 +1256,11 @@ impl EsAuSource {
     fn revalidate(&self) -> Result<(), IoError> {
         match self.io.source().check_unchanged() {
             Err(IoError::Modified) => {
-                self.modified.store(true, Ordering::Relaxed);
+                self.health.modified.store(true, Ordering::Relaxed);
                 Err(IoError::Modified)
             }
             Err(IoError::Truncated { actual_len, .. }) => {
-                self.limit.fetch_min(actual_len, Ordering::Relaxed);
+                self.health.limit.fetch_min(actual_len, Ordering::Relaxed);
                 Ok(())
             }
             other => other,
@@ -1246,10 +1268,10 @@ impl EsAuSource {
     }
 
     fn gate(&self, au: &EsAuInfo) -> Result<(), IoError> {
-        if self.modified.load(Ordering::Relaxed) {
+        if self.health.modified.load(Ordering::Relaxed) {
             return Err(IoError::Modified);
         }
-        let limit = self.limit.load(Ordering::Relaxed);
+        let limit = self.health.limit.load(Ordering::Relaxed);
         if au.end > limit {
             return Err(IoError::Truncated {
                 expected_len: self.io.len(),
@@ -1271,7 +1293,9 @@ impl EsAuSource {
     }
 
     fn read_at(&self, au: &EsAuInfo, buf: &mut Vec<u8>) -> Result<(), IoError> {
-        if self.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY == REVALIDATE_EVERY - 1 {
+        if self.health.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY
+            == REVALIDATE_EVERY - 1
+        {
             self.revalidate()?;
         }
         self.gate(au)?;
