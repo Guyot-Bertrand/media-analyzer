@@ -1639,6 +1639,40 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Mineur de revue de M5 (test d'intégration d'un parent en 0775, absent : la CI met son
+    /// dossier en 0700) : un dossier de travail sous un parent de l'utilisateur en 0775 est ouvert
+    /// ou refusé (`ancestor`) par `Workspace::open_with_fs` exactement comme la règle pure le
+    /// décide sur les sources de la machine (accepté sur le poste de dev : groupe privé, d'après
+    /// la dernière exécution ; le cas refusé est couvert par `ancestor_rule`).
+    #[test]
+    fn group_writable_parent_follows_the_pure_ancestor_rule() {
+        let base = tempdir();
+        let parent = base.join("parent");
+        DirBuilder::new().mode(0o775).create(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o775)).unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        let egid = rustix::process::getegid().as_raw();
+        let gid = fs::metadata(&parent).unwrap().gid();
+        let expected = ancestor_is_safe(uid, 0o775, false, uid, || {
+            main_dir_verdict(0o775, gid, egid, uid, || {
+                AccountSources::read(AclState::read(&parent))
+            })
+        });
+        let work = parent.join("work");
+        let r = Workspace::open_with_fs(&work, &|_: &Path| false, &base.join("fallback"));
+        match (expected, r) {
+            (true, Ok((ws, _))) => assert_eq!(ws.dir(), work),
+            (false, Err(StoreError::UnsafeWorkDir(m))) => {
+                assert!(
+                    m.params
+                        .contains(&("reason", Param::Text("ancestor".to_owned())))
+                );
+            }
+            (e, r) => panic!("règle pure : {e}, ouverture : {r:?}"),
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn private_dir_checks() {
         let d = tempdir();
