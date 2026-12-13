@@ -1665,6 +1665,72 @@ fn hevc_reserved_vcl_unit_is_not_a_slice() {
     }
 }
 
+/// HEVC, règle « perdu » du parcours de POC : une fois le calcul commencé, une image qui aurait
+/// dû faire avancer l'état (`prevTid0Pic`) et dont le POC ne peut être calculé (ici, PPS
+/// absent) perd le parcours jusqu'à une IDR ou une BLA ; une image qui ne peut être
+/// `prevTid0Pic` (sous-couche non de référence, `TemporalId` > 0) ne le perd pas, ni une image
+/// d'avant le début du calcul.
+#[test]
+fn hevc_poc_walk_is_lost_until_an_idr() {
+    let (sps, pps) = (SpsB::uhd(), PpsB::basic());
+    let sets = [
+        escape(&vps_bytes(&VpsB::basic())),
+        escape(&sps_bytes(&sps)),
+        escape(&pps_bytes(&pps)),
+    ];
+    let stored = |kind, serial: u32, bytes| ma_es::StoredParam {
+        kind,
+        id: 0,
+        serial,
+        dep: serial.checked_sub(1),
+        decode_idx: 0,
+        offset: 0,
+        bytes,
+    };
+    let params = [
+        stored(ParamKind::Vps, 0, &sets[0][..]),
+        stored(ParamKind::Sps, 1, &sets[1][..]),
+        stored(ParamKind::Pps, 2, &sets[2][..]),
+    ];
+    let pic = |b: SliceB| es(&[escape(&slice_bytes(&sps, &pps, &b))]).0;
+    let trail = |nal_type: u8, poc_lsb: u64| SliceB {
+        nal_type,
+        poc_lsb,
+        ..SliceB::trail(1)
+    };
+    // PPS 5 : jamais reçu, image non interprétable.
+    let orphan = |b: SliceB| SliceB { pps_id: 5, ..b };
+    let mut w = ma_es::PocWalker::new(Codec::Hevc, &params);
+    // Avant le début du calcul, une image non calculée ne perd rien.
+    assert_eq!(w.next(&pic(orphan(trail(1, 2)))), None);
+    assert_eq!(w.next(&pic(SliceB::idr())), Some(0));
+    assert_eq!(w.next(&pic(trail(1, 4))), Some(4));
+    // TRAIL_N (type 0) et TemporalId 1 : ne peuvent être prevTid0Pic, sans effet sur l'état.
+    assert_eq!(w.next(&pic(orphan(trail(0, 5)))), None);
+    let sub = SliceB {
+        tid_plus1: 2,
+        ..trail(1, 6)
+    };
+    assert_eq!(w.next(&pic(orphan(sub))), None);
+    assert_eq!(w.next(&pic(trail(1, 8))), Some(8));
+    // TRAIL_R non calculée : le parcours est perdu, même pour les images lisibles.
+    assert_eq!(w.next(&pic(orphan(trail(1, 10)))), None);
+    assert_eq!(w.next(&pic(trail(1, 12))), None);
+    assert_eq!(w.next(&pic(trail(0, 13))), None);
+    // L'IDR remet l'état à zéro : le parcours reprend.
+    assert_eq!(w.next(&pic(SliceB::idr())), Some(0));
+    assert_eq!(w.next(&pic(trail(1, 4))), Some(4));
+    // De même une BLA (type 16).
+    assert_eq!(w.next(&pic(orphan(trail(1, 6)))), None);
+    assert_eq!(w.next(&pic(trail(1, 8))), None);
+    let bla = SliceB {
+        nal_type: 16,
+        poc_lsb: 20,
+        ..SliceB::idr()
+    };
+    assert_eq!(w.next(&pic(bla)), Some(20));
+}
+
 #[test]
 fn redefinition_of_a_set_that_is_not_active_is_allowed() {
     // H.264 : le SPS 1 change devant une image P qui active le SPS 0 (PPS 0) : conforme.
