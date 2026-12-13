@@ -843,6 +843,10 @@ fn uncommitted_entry_is_not_answered() {
     });
     let dir = tempfile::tempdir().unwrap();
     let path = write_temp(&dir, "late.h264", &data);
+    // Écrivain retenu : l'indexation de ces 30 entrées envoie quelques lots (détail, jeux,
+    // unités, par publication), moins que `WRITE_QUEUE` : la file n'est jamais pleine (vérifié
+    // après le relâchement). Pleine, elle bloquerait l'indexeur et l'attente de la publication
+    // échouerait (jamais un passage à tort).
     let (mut f, syn, hold) = es_file_held(&path, Codec::H264);
     let t0 = Instant::now();
     while f.index().published() < 30 {
@@ -869,6 +873,8 @@ fn uncommitted_entry_is_not_answered() {
     }
     drop(hold);
     f.store().flush().unwrap();
+    let queued = f.store().writer_stats().max_queue;
+    assert!(queued < ma_store::WRITE_QUEUE, "{queued} lots en file");
     assert!(syn.frame(last, &never).unwrap().syntax.interpretable);
     assert_eq!(syn.data(last, &never).unwrap().poc, Some(2 * 9));
     assert_eq!(syn.seq_size(last).unwrap(), Some((320, 240)));

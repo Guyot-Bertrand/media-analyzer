@@ -670,7 +670,7 @@ impl SyntaxAnalysis {
         loop {
             let ended = self.target.pass_ended();
             // Lu avant l'analyse : une validation qui suit cette lecture réveille l'attente.
-            let seen = self.store.commits();
+            let seen = self.store.commit_seq();
             let run = self.store.current_run(RunKind::Syntax)?;
             if let Ok(Some(info)) = self.info()
                 && info.run == run

@@ -57,9 +57,9 @@ pub use report::{
 };
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
-pub use store::{
-    DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer, WriterHold,
-};
+#[cfg(feature = "test-hooks")]
+pub use store::WriterHold;
+pub use store::{DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer};
 pub use tr::{
     HIST_BUCKETS, HistDelta, MAX_PCR_POINTS, OccurrencePos, PcrInfoRow, TrBatch, TrStateRow,
     TrSummaryRow,

@@ -829,6 +829,7 @@ name = "ma-store"
 version = "0.1.0"
 dependencies = [
  "ma-core",
+ "ma-store",
  "ma-testkit",
  "ma-trace",
  "ma-ts",

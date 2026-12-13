@@ -88,7 +88,7 @@ impl Default for StoreOptions {
 }
 
 /// Retenue de l'écrivain ([`Store::hold_writer`], tests) : relâchée en la lâchant.
-#[doc(hidden)]
+#[cfg(feature = "test-hooks")]
 #[derive(Debug)]
 pub struct WriterHold(#[allow(dead_code)] mpsc::Sender<()>);
 
@@ -665,30 +665,35 @@ impl Store {
         done.recv().map_err(|_| self.writer_error())
     }
 
-    /// Transactions validées par l'écrivain depuis la création de la base (à passer à
-    /// [`Store::wait_commit`]).
+    /// Numéro de la dernière transaction validée par l'écrivain (nombre de transactions
+    /// validées depuis la création de la base, celui de [`WriterStats::commits`]) : à passer à
+    /// [`Store::wait_commit`].
     #[must_use]
-    pub fn commits(&self) -> u64 {
-        self.shared.commits()
+    pub fn commit_seq(&self) -> u64 {
+        self.shared.commit_seq()
     }
 
     /// Attend au plus `timeout` qu'une transaction soit validée au-delà des `seen` premières
-    /// ([`Store::commits`]), sans rien envoyer à l'écrivain (jamais derrière sa file) ; rend la
-    /// main aussitôt après [`Store::discard`] ou l'arrêt de l'écrivain. Rend le nombre de
-    /// transactions validées.
+    /// ([`Store::commit_seq`]), sans rien envoyer à l'écrivain (jamais derrière sa file) ; rend
+    /// la main aussitôt après [`Store::discard`] ou l'arrêt de l'écrivain. Rend le numéro de la
+    /// dernière transaction validée. Le réveil suit la validation en base (visible par les
+    /// lectures) : avec `commit_delay`, il précède la mise à jour de
+    /// [`Store::committed_frames`] et de [`Store::unit_horizon`], et les réponses des `flush`.
     #[must_use]
     pub fn wait_commit(&self, seen: u64, timeout: Duration) -> u64 {
         self.shared.wait_commit(seen, timeout)
     }
 
-    /// Crochet de test : retient l'écrivain jusqu'à ce que la retenue rendue soit lâchée (ou la
-    /// base supprimée). Rien de ce qui est envoyé après l'appel n'est validé avant ; les lots
-    /// déjà envoyés et non validés qui partagent sa transaction non plus. Une file pleine bloque
-    /// les envois pendant la retenue ([`WRITE_QUEUE`]).
+    /// Crochet de test (feature `test-hooks`, absente du produit) : retient l'écrivain jusqu'à
+    /// ce que la retenue rendue soit lâchée (ou la base supprimée). Rien de ce qui est envoyé
+    /// après l'appel n'est validé avant ; les lots déjà envoyés et non validés qui partagent sa
+    /// transaction non plus. **La retenue bloque aussi les envois** dès que [`WRITE_QUEUE`] lots
+    /// attendent dans la file (puis `MAX_BATCHES_PER_COMMIT` dans la transaction retenue) : un
+    /// test qui retient l'écrivain pendant une indexation doit en rester en deçà.
     ///
     /// # Errors
     /// `Discarded`, `WriterStopped`, `WriterFailed`.
-    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
     pub fn hold_writer(&self) -> Result<WriterHold, StoreError> {
         let (tx, rx) = mpsc::channel();
         self.send(Cmd::Hold(rx))?;

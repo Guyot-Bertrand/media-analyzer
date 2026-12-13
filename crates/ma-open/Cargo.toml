@@ -20,6 +20,7 @@ thiserror = "2"
 
 [dev-dependencies]
 ma-bits = { path = "../ma-bits", features = ["writer"] }
+ma-store = { path = "../ma-store", features = ["test-hooks"] }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
 ma-ts = { path = "../ma-ts", features = ["testutil"] }
