@@ -34,10 +34,11 @@ export interface Transport {
   /** `true` à chaque (re)connexion, `false` à la perte. Rend la fonction de désabonnement. */
   onConnection(listener: (up: boolean) => void): () => void;
   /**
-   * Retente la connexion si elle est perdue (sans effet si elle est ouverte ou en cours) ; le
-   * résultat s'apprend par `onConnection`.
+   * Retente la connexion si elle est perdue (une tentative en cours est partagée) ; rend vrai si
+   * la connexion est ouverte à la fin, faux sinon. Les changements s'apprennent aussi par
+   * `onConnection`.
    */
-  reconnect(): void;
+  reconnect(): Promise<boolean>;
   dispose(): void;
 }
 

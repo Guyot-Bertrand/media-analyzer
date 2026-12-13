@@ -68,29 +68,68 @@ function deferredStructure(): { t: FakeTransport; finish: (job: number, session?
 describe("useEngineQuery", () => {
   test("query keeps the previous value while the next one loads", async () => {
     const { t, finish } = deferredStructure();
-    const { rerender } = renderWithApp(<Probe request={null} />, { transport: t });
+    const refreshOn = (e: Event): boolean => e.type === "structure_changed";
+    const { rerender } = renderWithApp(<Probe request={null} refreshOn={refreshOn} />, {
+      transport: t,
+    });
     expect(screen.getByTestId("q")).toHaveTextContent("idle");
 
-    rerender(<Probe request={{ session: 1 }} />);
+    rerender(<Probe request={{ session: 1 }} refreshOn={refreshOn} />);
     expect(screen.getByTestId("q")).toHaveTextContent("loading prev=none");
     await flush();
     act(() => finish(10));
     await flush();
     expect(screen.getByTestId("q")).toHaveTextContent("ready 10");
 
-    rerender(<Probe request={{ session: 2 }} />);
+    // Même session : la valeur précédente reste montrée pendant le chargement.
+    act(() => t.emit({ type: "structure_changed", session: 1, generation: 2 }));
     expect(screen.getByTestId("q")).toHaveTextContent("loading prev=10");
     await flush();
-    act(() => finish(11, 2));
+    act(() => finish(11));
     await flush();
     expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
 
+    // Autre session (autre fichier) : rien de l'ancienne n'est montré.
+    rerender(<Probe request={{ session: 2 }} refreshOn={refreshOn} />);
+    expect(screen.getByTestId("q")).toHaveTextContent("loading prev=none");
+    await flush();
+    act(() => finish(12, 2));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 12");
+
     // Même requête, objet neuf : pas de nouvel appel.
     const before = t.calls.length;
-    rerender(<Probe request={{ session: 2 }} />);
+    rerender(<Probe request={{ session: 2 }} refreshOn={refreshOn} />);
     await flush();
     expect(t.calls.length).toBe(before);
-    expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 12");
+  });
+
+  test("unmounting a view aborts its query", async () => {
+    const { t } = deferredStructure();
+    const { unmount } = renderWithApp(<Probe request={{ session: 1 }} />, { transport: t });
+    await flush();
+    unmount();
+    await flush();
+    expect(t.calls.filter((c) => c.method === "cancel_job").map((c) => c.request)).toEqual([
+      { session: 1, job: 10 },
+    ]);
+  });
+
+  test("an error in another session shows no previous value", async () => {
+    let fail = false;
+    const t = new FakeTransport().on("structure", (r) =>
+      fail
+        ? { type: "not_ready", reason: "opening" }
+        : { type: "ready", session: r.session, value: syntheticStructure(1) },
+    );
+    const { rerender } = renderWithApp(<Probe request={{ session: 1 }} />, { transport: t });
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 1");
+    fail = true;
+    rerender(<Probe request={{ session: 2 }} />);
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("error prev=none EngineFailure");
   });
 
   test("changing the request aborts the previous query", async () => {

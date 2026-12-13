@@ -144,11 +144,16 @@ test("bridge closing the connection lets reconnect publish a snapshot", async ()
   // Le pont ferme la connexion (appel qui panique, file sortante pleine).
   FakeSocket.last().drop();
   await expect(pending).rejects.toMatchObject({ kind: "disconnected" });
-  t.reconnect();
+  const reopened = t.reconnect();
   await flush();
   const ws = FakeSocket.last();
   expect(FakeSocket.all).toHaveLength(2);
+  // Tentative en cours : un second appel la partage.
+  expect(t.reconnect()).toBe(reopened);
   ws.accept();
+  await expect(reopened).resolves.toBe(true);
+  await expect(t.reconnect()).resolves.toBe(true);
+  expect(FakeSocket.all).toHaveLength(2);
   expect(states).toEqual([true, false, true]);
   // Le client relit l'état : session, puis journal (pas de tâches sans session).
   await flush();

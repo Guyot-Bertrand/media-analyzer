@@ -1,8 +1,9 @@
 // Données d'une vue : requête à `Reply` du moteur, relancée quand la requête change (la précédente
 // est abandonnée, sa tâche annulée) ou quand `refreshOn` reconnaît un événement. La dernière valeur
-// reçue reste disponible (`previous`) pendant le chargement suivant et après un échec, que la vue
-// affiche sur place (jamais en dialogue modal).
-import type { Event } from "@contract";
+// reçue pour la même session reste disponible (`previous`) pendant le chargement suivant et après
+// un échec, que la vue affiche sur place (jamais en dialogue modal) ; jamais celle d'une autre
+// session.
+import type { Event, SessionId } from "@contract";
 import { useEffect, useRef, useState } from "react";
 import { EngineFailure, TransportFailure, isAbort } from "../api/errors";
 import type { Req, ReplyMethod, ReplyValue } from "../api/types";
@@ -18,8 +19,13 @@ export type QueryState<T> =
 interface Settled<T> {
   key: string;
   outcome: { ok: true; value: T } | { ok: false; error: EngineFailure | TransportFailure };
-  /** Dernière valeur reçue, toutes requêtes confondues. */
-  last: T | null;
+  /** Dernière valeur reçue, toutes requêtes confondues, et la session de sa requête. */
+  last: { value: T; session: SessionId } | null;
+}
+
+/** Toutes les requêtes à `Reply` citent leur session (vérifié à la compilation). */
+function sessionOf(request: { session: SessionId }): SessionId {
+  return request.session;
 }
 
 function asFailure(e: unknown): EngineFailure | TransportFailure {
@@ -54,10 +60,13 @@ export function useEngineQuery<M extends ReplyMethod>(
   useEffect(() => {
     if (key === null || requestKey === null) return;
     const req = JSON.parse(requestKey) as Req<M>;
+    const session = sessionOf(req);
     const ctrl = new AbortController();
     client.query(method, req, { signal: ctrl.signal }).then(
       (value) => {
-        if (!ctrl.signal.aborted) setSettled({ key, outcome: { ok: true, value }, last: value });
+        if (!ctrl.signal.aborted) {
+          setSettled({ key, outcome: { ok: true, value }, last: { value, session } });
+        }
       },
       (e: unknown) => {
         if (ctrl.signal.aborted || isAbort(e)) return;
@@ -71,8 +80,10 @@ export function useEngineQuery<M extends ReplyMethod>(
     return () => ctrl.abort();
   }, [client, method, key, requestKey]);
 
-  if (key === null) return { status: "idle" };
-  const previous = settled?.last ?? null;
+  if (key === null || request === null) return { status: "idle" };
+  // Une valeur d'une autre session (autre fichier) n'est jamais montrée.
+  const last = settled?.last ?? null;
+  const previous = last !== null && last.session === sessionOf(request) ? last.value : null;
   if (settled === null || settled.key !== key) return { status: "loading", previous };
   if (settled.outcome.ok) return { status: "ready", value: settled.outcome.value };
   return { status: "error", error: settled.outcome.error, previous };

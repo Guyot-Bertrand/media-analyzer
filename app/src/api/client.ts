@@ -213,10 +213,13 @@ export class EngineClient {
     return () => this.connectionListeners.delete(listener);
   }
 
-  /** Retente la connexion du transport (bouton de l'interface) ; sans effet une fois fermé. */
-  reconnect(): void {
-    if (this.disposed) return;
-    this.transport.reconnect();
+  /**
+   * Retente la connexion du transport (bouton de l'interface) ; vrai si elle est ouverte à la fin.
+   * Faux sans rien tenter une fois le client fermé.
+   */
+  reconnect(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    return this.transport.reconnect();
   }
 
   dispose(): void {

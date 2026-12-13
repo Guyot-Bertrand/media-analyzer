@@ -14,9 +14,12 @@ const root = document.getElementById("root");
 if (root === null) {
   throw new Error("élément #root absent de index.html");
 }
-// Transport choisi en arrière-plan ; un échec (journalisé une fois) laisse la connexion `down` et
-// `reconnect()` du store relance le choix, sans recharger la page.
-const backend = bootBackend(() => selectBackend(window.location, import.meta.env));
+// Transport choisi en arrière-plan ; un échec (journalisé) laisse la connexion `down`, et
+// `reconnect()` du store, `online` ou le retour de la page relancent le choix sans recharger.
+const backend = bootBackend(() => selectBackend(window.location, import.meta.env), {
+  win: window,
+  doc: document,
+});
 const client = new EngineClient(backend.transport);
 const store = createAppStore(client, localPrefs(window.localStorage));
 // Constantes remplacées à la construction : dans `dist/` (servie par le pont), la condition est

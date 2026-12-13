@@ -40,6 +40,9 @@ export class FakeTransport implements Transport {
   disposed = false;
   /** Nombre d'appels de `reconnect()`. */
   reconnects = 0;
+  /** Issue rendue par `reconnect()` ; `null` : promesse laissée en attente (`settleReconnect`). */
+  reconnectResult: boolean | null = true;
+  private pendingReconnect: ((ok: boolean) => void)[] = [];
   private readonly handlers = new Map<Method, (r: unknown) => unknown>();
   private readonly events = new Set<(e: Event) => void>();
   private readonly connection = new Set<(up: boolean) => void>();
@@ -87,8 +90,16 @@ export class FakeTransport implements Transport {
     return () => this.connection.delete(listener);
   }
 
-  reconnect(): void {
+  reconnect(): Promise<boolean> {
     this.reconnects += 1;
+    const result = this.reconnectResult;
+    if (result !== null) return Promise.resolve(result);
+    return new Promise((resolve) => this.pendingReconnect.push(resolve));
+  }
+
+  /** Règle les `reconnect()` en attente. */
+  settleReconnect(ok: boolean): void {
+    for (const r of this.pendingReconnect.splice(0)) r(ok);
   }
 
   dispose(): void {

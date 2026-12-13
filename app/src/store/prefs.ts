@@ -38,13 +38,13 @@ export const MAX_RECENT = 10;
  * Valeurs par défaut : densité compacte (premier choix de la maquette Réglages) ; panneaux aux
  * proportions de la maquette Main (1920 px : arbre 280 px, données 308 px, rapport 212 px).
  */
-export const DEFAULT_PREFS: UiPrefs = {
-  recent: [],
+export const DEFAULT_PREFS: UiPrefs = Object.freeze({
+  recent: Object.freeze([]) as unknown as RecentFile[],
   density: "compact",
   themeFollowsSystem: false,
-  layout: { structure: 15, data: 16, report: 20 },
-  hidden: { structure: false, data: false, report: false },
-};
+  layout: Object.freeze({ structure: 15, data: 16, report: 20 }),
+  hidden: Object.freeze({ structure: false, data: false, report: false }),
+});
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -52,6 +52,21 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 function isPercent(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
+}
+
+/**
+ * Fichiers récents gardés : un seul par chemin (la première entrée, la plus récente), 10 au plus.
+ */
+export function capRecent(recent: readonly RecentFile[]): RecentFile[] {
+  const seen = new Set<string>();
+  const out: RecentFile[] = [];
+  for (const r of recent) {
+    if (seen.has(r.path)) continue;
+    seen.add(r.path);
+    out.push(r);
+    if (out.length === MAX_RECENT) break;
+  }
+  return out;
 }
 
 function readRecent(v: unknown): RecentFile[] {
@@ -68,13 +83,14 @@ function readRecent(v: unknown): RecentFile[] {
       out.push({ path: r["path"], size: r["size"], openedAt: r["openedAt"] });
     }
   }
-  return out.slice(0, MAX_RECENT);
+  return capRecent(out);
 }
 
 function readLayout(v: unknown): PanelLayout {
   if (!isObject(v)) return DEFAULT_PREFS.layout;
   const { structure, data, report } = v;
-  if (isPercent(structure) && isPercent(data) && isPercent(report)) {
+  // Panneaux qui ne tiennent pas ensemble dans la fenêtre : disposition par défaut.
+  if (isPercent(structure) && isPercent(data) && isPercent(report) && structure + data + report <= 100) {
     return { structure, data, report };
   }
   return DEFAULT_PREFS.layout;
@@ -105,7 +121,7 @@ export function readPrefs(v: unknown): UiPrefs {
 
 /**
  * Préférences dans `storage` (clé « ma.prefs.v1 ») ; valeur absente ou illisible, ou stockage
- * inaccessible ⇒ `DEFAULT_PREFS` ; 10 fichiers récents au plus.
+ * inaccessible ⇒ `DEFAULT_PREFS` ; 10 fichiers récents au plus, un par chemin.
  */
 export function localPrefs(storage: Storage): PrefsStorage {
   return {
@@ -119,7 +135,7 @@ export function localPrefs(storage: Storage): PrefsStorage {
     },
     save(p: UiPrefs): void {
       try {
-        storage.setItem(PREFS_KEY, JSON.stringify({ ...p, recent: p.recent.slice(0, MAX_RECENT) }));
+        storage.setItem(PREFS_KEY, JSON.stringify({ ...p, recent: capRecent(p.recent) }));
       } catch (e) {
         // Stockage plein ou refusé : les préférences valent pour la session de l'onglet.
         console.error("ui prefs not saved", e);

@@ -403,13 +403,15 @@ describe("EngineClient", () => {
     expect(late).toEqual([true, false]);
   });
 
-  test("reconnect is handed to the transport", () => {
+  test("reconnect is handed to the transport", async () => {
     const t = new FakeTransport();
     const client = new EngineClient(t);
-    client.reconnect();
-    expect(t.reconnects).toBe(1);
+    await expect(client.reconnect()).resolves.toBe(true);
+    t.reconnectResult = false;
+    await expect(client.reconnect()).resolves.toBe(false);
+    expect(t.reconnects).toBe(2);
     client.dispose();
-    client.reconnect();
-    expect(t.reconnects).toBe(1);
+    await expect(client.reconnect()).resolves.toBe(false);
+    expect(t.reconnects).toBe(2);
   });
 });
