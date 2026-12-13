@@ -1,0 +1,35 @@
+// Choix du transport : mock d'enregistrements (construction `--mode mock`, `VITE_MOCK=1`, et
+// `?mock=<nom>` dans l'URL) ou pont local (jeton de `?token=`, voir `readToken`).
+//
+// Le mock n'est chargé que par un import dynamique sous `import.meta.env.VITE_MOCK === "1"` : la
+// construction normale (`dist/`, servie par le pont) l'élague, enregistrements compris
+// (`cargo xtask ui check` le vérifie).
+import { BridgeTransport, bridgeHost, readToken } from "./bridge";
+import { TransportFailure } from "./errors";
+import type { Host, Transport } from "./types";
+
+const loadMock = import.meta.env.VITE_MOCK === "1" ? () => import("./mock") : null;
+
+/** Transport et hôte de l'interface d'après la construction et l'URL. */
+export async function selectBackend(
+  loc: Location,
+  env: ImportMetaEnv,
+): Promise<{ transport: Transport; host: Host }> {
+  const name = new URLSearchParams(loc.search).get("mock");
+  if (env["VITE_MOCK"] === "1" && name !== null && loadMock !== null) {
+    const { MockTransport, loadRecordings, mockHost } = await loadMock();
+    const rec = (await loadRecordings()).get(name);
+    if (rec === undefined) {
+      throw new TransportFailure("mock_miss", `enregistrement inconnu : ${name}`);
+    }
+    return { transport: new MockTransport(rec), host: mockHost };
+  }
+  const token = readToken(loc, window.history, window.sessionStorage);
+  if (token === null) {
+    throw new TransportFailure("disconnected", "jeton du pont absent (URL de cargo xtask ui serve)");
+  }
+  const base = new URL("/", loc.href);
+  const transport = await BridgeTransport.connect({ base, token });
+  transport.watchWake(window, document);
+  return { transport, host: bridgeHost(base, token) };
+}

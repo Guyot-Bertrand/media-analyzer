@@ -3,8 +3,10 @@
 //!
 //! Ordre : installation, types, lint, licences npm, Vitest, construction du mock et Playwright sur
 //! le mock, puis les étapes du pont (construction de `ma-bridge` et de l'application, Playwright
-//! sur le pont), « sans objet » tant que `app/tests/bridge/` n'a aucun test. Les résultats JSON
-//! (`target/ui/*.json`) sont rendus pour la traçabilité, seulement ceux réellement produits.
+//! sur le pont), « sans objet » tant que `app/tests/bridge/` n'a aucun test. Après la
+//! construction de l'application, `dist/` (servie par le pont) est contrôlée : ni le mock ni les
+//! enregistrements n'y figurent. Les résultats JSON (`target/ui/*.json`) sont rendus pour la
+//! traçabilité, seulement ceux réellement produits.
 
 use crate::requirements::Level;
 use std::path::{Path, PathBuf};
@@ -56,8 +58,9 @@ const PLAYWRIGHT_BRIDGE_JSON: &str = "target/ui/playwright-bridge.json";
 /// Résultats rendus par les étapes : fichiers et niveau, `None` si une étape a échoué.
 pub type Produced = Option<Vec<(Level, PathBuf)>>;
 
-/// Étapes de l'interface dans l'ordre de la CI.
-pub fn ci_steps(root: &Path) -> Vec<UiStep> {
+/// Étapes de l'interface dans l'ordre de la CI ; `corpus` : dossier du corpus généré, passé à
+/// Playwright sur le pont (`MA_CORPUS_DIR`) avec le binaire du pont (`MA_BRIDGE_BIN`).
+pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
     let app = root.join("app");
     let npm = |name: &'static str, args: &[&str]| UiStep {
         name,
@@ -82,8 +85,62 @@ pub fn ci_steps(root: &Path) -> Vec<UiStep> {
             env: Vec::new(),
         },
         npm("build app", &["run", "build"]),
-        npm("playwright bridge", &["run", "e2e:bridge"]),
+        UiStep {
+            env: vec![
+                (
+                    "MA_BRIDGE_BIN".to_owned(),
+                    bridge_bin(root, false).to_string_lossy().into_owned(),
+                ),
+                (
+                    "MA_CORPUS_DIR".to_owned(),
+                    corpus.to_string_lossy().into_owned(),
+                ),
+            ],
+            ..npm("playwright bridge", &["run", "e2e:bridge"])
+        },
     ]
+}
+
+/// Ce qui, dans `dist` (construction servie par le pont), trahit le mock : `mock_miss` ou le nom
+/// d'un enregistrement de `recordings` (`<nom>.json`). Rend `fichier : motif` pour chaque fuite.
+pub fn dist_leaks(dist: &Path, recordings: &Path) -> anyhow::Result<Vec<String>> {
+    let mut needles = vec!["mock_miss".to_owned()];
+    for entry in std::fs::read_dir(recordings)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json")
+            && let Some(stem) = path.file_stem()
+        {
+            needles.push(stem.to_string_lossy().into_owned());
+        }
+    }
+    let mut leaks = Vec::new();
+    for entry in walkdir::WalkDir::new(dist).sort_by_file_name() {
+        let entry = entry?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path())?;
+        let text = String::from_utf8_lossy(&bytes);
+        for n in &needles {
+            if text.contains(n.as_str()) {
+                leaks.push(format!("{} : {n}", entry.path().display()));
+            }
+        }
+    }
+    Ok(leaks)
+}
+
+/// Contrôle de `app/dist` après sa construction ; affiche les fuites et rend faux s'il y en a.
+fn dist_has_no_mock(root: &Path) -> anyhow::Result<bool> {
+    println!("==> mock hors de dist");
+    let leaks = dist_leaks(&root.join("app/dist"), &root.join("contract/recordings"))?;
+    for l in &leaks {
+        eprintln!("mock dans la construction servie par le pont : {l}");
+    }
+    if !leaks.is_empty() {
+        eprintln!("échec de l'étape : mock hors de dist");
+    }
+    Ok(leaks.is_empty())
 }
 
 /// Vrai si `app/tests/bridge/` contient au moins un test Playwright (`*.spec.ts`).
@@ -153,13 +210,22 @@ fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
 /// Enchaîne les étapes ; `with_bridge` : inclut les étapes du pont (si `app/tests/bridge/` a des
 /// tests). Rend les résultats produits, ou `None` au premier échec.
 fn run(root: &Path, features: &str, with_bridge: bool) -> anyhow::Result<Produced> {
-    run_with(root, features, with_bridge, &playwright_browsers, &run_step)
+    let corpus = crate::corpus::corpus_dir(None)?;
+    run_with(
+        root,
+        features,
+        &corpus,
+        with_bridge,
+        &playwright_browsers,
+        &run_step,
+    )
 }
 
 /// [`run`] avec la vérification des navigateurs et l'exécution d'une étape injectées (tests).
 fn run_with(
     root: &Path,
     features: &str,
+    corpus: &Path,
     with_bridge: bool,
     browsers: &dyn Fn(&Path) -> Browsers,
     exec: &dyn Fn(&UiStep, &[&str]) -> bool,
@@ -172,7 +238,7 @@ fn run_with(
         }
     }
     let bridge = with_bridge && bridge_active(root);
-    for step in ci_steps(root) {
+    for step in ci_steps(root, corpus) {
         let is_bridge = BRIDGE_STEPS.contains(&step.name);
         if is_bridge && !with_bridge {
             continue;
@@ -199,6 +265,9 @@ fn run_with(
         if !exec(&step, extra) {
             return Ok(None);
         }
+        if step.name == "build app" && !dist_has_no_mock(root)? {
+            return Ok(None);
+        }
     }
     Ok(Some(produced_results(root, bridge)))
 }
@@ -209,9 +278,16 @@ pub fn run_ci(root: &Path, features: &str) -> anyhow::Result<Produced> {
     run(root, features, true)
 }
 
-/// `cargo xtask ui check` : les étapes de l'interface sans celles du pont.
+/// `cargo xtask ui check` : les étapes de l'interface, celles du pont comprises dès que
+/// `app/tests/bridge/` a un test (pont construit avec la feature `ma-ffmpeg/<ffmpegN>` de la
+/// libavcodec installée).
 pub fn check(root: &Path) -> anyhow::Result<bool> {
-    let produced = run(root, "", false)?;
+    let features = if bridge_active(root) {
+        format!("ma-ffmpeg/{}", crate::ci::libavcodec_feature()?.1)
+    } else {
+        String::new()
+    };
+    let produced = run(root, &features, true)?;
     if let Some(files) = &produced {
         for (_, f) in files {
             println!("    résultats : {}", f.display());
@@ -675,7 +751,7 @@ mod tests {
     #[test]
     fn ui_steps_run_in_order() {
         let root = Path::new("/repo");
-        let steps = ci_steps(root);
+        let steps = ci_steps(root, Path::new("/corpus"));
         assert_eq!(
             names(&steps),
             [
@@ -706,6 +782,103 @@ mod tests {
         assert_eq!(args("playwright mock"), ["run", "e2e:mock"]);
         assert_eq!(args("build ma-bridge"), ["build", "-p", "ma-bridge"]);
         assert!(BRIDGE_STEPS.iter().all(|b| names(&steps).contains(b)));
+        let env = |n: &str| steps.iter().find(|s| s.name == n).unwrap().env.clone();
+        assert_eq!(
+            env("playwright bridge"),
+            [
+                (
+                    "MA_BRIDGE_BIN".to_owned(),
+                    bridge_bin(root, false).to_string_lossy().into_owned()
+                ),
+                ("MA_CORPUS_DIR".to_owned(), "/corpus".to_owned()),
+            ]
+        );
+        assert_eq!(env("playwright mock"), Vec::<(String, String)>::new());
+    }
+
+    /// Racine temporaire d'un essai de `run_with` : `app/tests/bridge/` (avec un test si `bridge`),
+    /// `app/dist/` et `contract/recordings/` (un enregistrement `ts_ref`).
+    fn fake_root(tag: &str, bridge: bool) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("xtask-ui-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("app/tests/bridge")).unwrap();
+        std::fs::create_dir_all(root.join("app/dist/assets")).unwrap();
+        std::fs::create_dir_all(root.join("contract/recordings")).unwrap();
+        std::fs::write(root.join("contract/recordings/ts_ref.json"), "{}").unwrap();
+        std::fs::write(root.join("app/dist/assets/index.js"), "console.log(1)").unwrap();
+        if bridge {
+            std::fs::write(root.join("app/tests/bridge/smoke.spec.ts"), "").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn bridge_steps_run_with_the_engine_feature_once_a_bridge_test_exists() {
+        let root = fake_root("bridge", true);
+        assert!(bridge_active(&root));
+        let ran = std::cell::RefCell::new(Vec::new());
+        let out = run_with(
+            &root,
+            "ma-ffmpeg/ffmpeg7",
+            Path::new("/corpus"),
+            true,
+            &|_| Browsers::Present,
+            &|s, extra| {
+                ran.borrow_mut().push((s.name, extra.join(" ")));
+                true
+            },
+        )
+        .unwrap();
+        let ran = ran.into_inner();
+        let names: Vec<&str> = ran.iter().map(|(n, _)| *n).collect();
+        assert_eq!(&names[names.len() - 3..], BRIDGE_STEPS);
+        let extra = |n: &str| ran.iter().find(|(m, _)| *m == n).unwrap().1.clone();
+        assert_eq!(extra("build ma-bridge"), "--features ma-ffmpeg/ffmpeg7");
+        assert_eq!(extra("playwright bridge"), "");
+        assert_eq!(
+            out.unwrap().last().unwrap().1,
+            root.join("target/ui/playwright-bridge.json")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn mock_in_the_bridge_build_fails_after_build_app() {
+        let root = fake_root("leak", true);
+        assert_eq!(
+            dist_leaks(&root.join("app/dist"), &root.join("contract/recordings")).unwrap(),
+            Vec::<String>::new()
+        );
+        std::fs::write(
+            root.join("app/dist/assets/mock.js"),
+            "const r = \"ts_ref\"; throw \"mock_miss\";",
+        )
+        .unwrap();
+        let leaks = dist_leaks(&root.join("app/dist"), &root.join("contract/recordings")).unwrap();
+        let mock_js = root.join("app/dist/assets/mock.js").display().to_string();
+        assert_eq!(
+            leaks,
+            [
+                format!("{mock_js} : mock_miss"),
+                format!("{mock_js} : ts_ref")
+            ]
+        );
+        let ran = std::cell::RefCell::new(Vec::new());
+        let out = run_with(
+            &root,
+            "ma-ffmpeg/ffmpeg7",
+            Path::new("/corpus"),
+            true,
+            &|_| Browsers::Present,
+            &|s, _| {
+                ran.borrow_mut().push(s.name);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(out, None);
+        assert_eq!(ran.into_inner().last(), Some(&"build app"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -740,10 +913,17 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("xtask-ui-{}-{browsers:?}", std::process::id()));
         let ran = std::cell::RefCell::new(Vec::new());
-        let out = run_with(&root, "", false, &|_| browsers, &|s, _| {
-            ran.borrow_mut().push(s.name);
-            true
-        })
+        let out = run_with(
+            &root,
+            "",
+            Path::new("/corpus"),
+            false,
+            &|_| browsers,
+            &|s, _| {
+                ran.borrow_mut().push(s.name);
+                true
+            },
+        )
         .unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         (out, ran.into_inner())

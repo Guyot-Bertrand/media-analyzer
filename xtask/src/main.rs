@@ -69,8 +69,10 @@ enum MockCmd {
 
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 enum UiCmd {
-    /// Étapes de l'interface de la CI, sans celles du pont : installation, types, lint, licences,
-    /// Vitest, construction du mock et Playwright sur le mock (résultats dans `target/ui/`).
+    /// Étapes de l'interface de la CI : installation, types, lint, licences, Vitest, construction
+    /// du mock et Playwright sur le mock, puis (dès que `app/tests/bridge/` a un test) construction
+    /// du pont et de l'application, contrôle de `dist/` et Playwright sur le pont (résultats dans
+    /// `target/ui/`).
     Check,
     /// Pont local de développement : construit `ma-bridge` et l'application, lance le pont sur
     /// 127.0.0.1 (et Vite avec `--dev`) et imprime l'URL à ouvrir.

@@ -1,9 +1,27 @@
-// Tests fonctionnels : projet `mock` (construction `dist-mock/`, sans moteur) ; projet `bridge`
-// (pont local et corpus généré) ajouté en Tâche 5. Résultats JSON : `PLAYWRIGHT_JSON_OUTPUT_FILE`
-// (scripts `e2e:*`, `../target/ui/playwright-<projet>.json`).
+// Tests fonctionnels : projet `mock` (construction `dist-mock/`, sans moteur) et projet `bridge`
+// (pont local `$MA_BRIDGE_BIN` lancé par fichier de test sur `dist/`, corpus généré ; voir
+// `tests/bridge/fixtures.ts`). Résultats JSON : `PLAYWRIGHT_JSON_OUTPUT_FILE` (scripts `e2e:*`,
+// `../target/ui/playwright-<projet>.json`).
 import { defineConfig, devices } from "@playwright/test";
 
 const MOCK_PORT = 4173;
+
+/**
+ * Projets demandés en ligne de commande (`--project=x` ou `--project x`) ; vide : tous. Le serveur
+ * de `dist-mock/` (`webServer`, global chez Playwright) n'est lancé que si le projet `mock` en fait
+ * partie.
+ */
+function requestedProjects(argv: readonly string[]): string[] {
+  const out: string[] = [];
+  argv.forEach((a, i) => {
+    if (a.startsWith("--project=")) out.push(a.slice("--project=".length));
+    else if (a === "--project" && argv[i + 1] !== undefined) out.push(argv[i + 1] ?? "");
+  });
+  return out;
+}
+
+const requested = requestedProjects(process.argv);
+const withMock = requested.length === 0 || requested.includes("mock");
 
 export default defineConfig({
   forbidOnly: true,
@@ -19,10 +37,20 @@ export default defineConfig({
       testDir: "tests/mock",
       use: { baseURL: `http://127.0.0.1:${MOCK_PORT}` },
     },
+    {
+      name: "bridge",
+      testDir: "tests/bridge",
+      // Un seul client par pont, un pont par fichier : les fichiers s'enchaînent.
+      workers: 1,
+    },
   ],
-  webServer: {
-    command: `npx vite preview --outDir dist-mock --host 127.0.0.1 --port ${MOCK_PORT} --strictPort`,
-    url: `http://127.0.0.1:${MOCK_PORT}`,
-    reuseExistingServer: false,
-  },
+  ...(withMock
+    ? {
+        webServer: {
+          command: `npx vite preview --outDir dist-mock --host 127.0.0.1 --port ${MOCK_PORT} --strictPort`,
+          url: `http://127.0.0.1:${MOCK_PORT}`,
+          reuseExistingServer: false,
+        },
+      }
+    : {}),
 });
