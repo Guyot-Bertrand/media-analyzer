@@ -188,18 +188,98 @@ test("bridge connect retries while the previous client still holds the bridge", 
 
 test("bridge connect gives up after a bounded number of attempts", async () => {
   vi.useFakeTimers();
-  const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS });
-  const outcome = pending.catch((e: unknown) => e);
-  for (let i = 0; i < 100 && FakeSocket.all.at(-1)?.readyState !== FakeSocket.CLOSED; i++) {
+  const outcome = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS }).catch(
+    (e: unknown) => e,
+  );
+  // Attente doublée à chaque échec, plafonnée à 2 s ; 8 essais.
+  const waits = [100, 200, 400, 800, 1600, 2000, 2000];
+  for (const wait of waits) {
+    const before = FakeSocket.all.length;
     await flush();
     FakeSocket.last().drop();
-    await vi.runOnlyPendingTimersAsync();
+    await flush();
+    await vi.advanceTimersByTimeAsync(wait - 1);
+    expect(FakeSocket.all).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeSocket.all).toHaveLength(before + 1);
   }
+  FakeSocket.last().drop();
   const e = await outcome;
   expect(e).toBeInstanceOf(TransportFailure);
   expect((e as TransportFailure).kind).toBe("disconnected");
-  expect(FakeSocket.all.length).toBeGreaterThan(1);
-  expect(FakeSocket.all.length).toBeLessThan(100);
+  expect(FakeSocket.all).toHaveLength(8);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("bridge ignores messages that are not objects", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const t = await connected();
+  const ws = FakeSocket.last();
+  const seen: unknown[] = [];
+  t.onEvent((e) => seen.push(e));
+  const a = t.call("settings", {});
+  for (const junk of [null, 42, "x", [1], { id: "1" }]) ws.reply(junk);
+  const [first] = ws.sent as { id: number }[];
+  // Réponse portant un id, sans ok, error ni bridge_error : rejet propre.
+  ws.reply({ id: first?.id });
+  await expect(a).rejects.toMatchObject({ kind: "bad_request" });
+  expect(seen).toEqual([]);
+  expect(errors).toHaveBeenCalled();
+  errors.mockRestore();
+});
+
+test("bridge reconnects when the page comes back online or visible", async () => {
+  const t = await connected();
+  const win = new EventTarget() as unknown as Window;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" }) as unknown as Document;
+  t.watchWake(win, doc);
+  FakeSocket.last().drop();
+  // Page cachée : pas de tentative.
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all).toHaveLength(1);
+  (doc as unknown as { visibilityState: string }).visibilityState = "visible";
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all).toHaveLength(2);
+  // Tentative en cours : `online` n'en ouvre pas une seconde.
+  win.dispatchEvent(new Event("online"));
+  expect(FakeSocket.all).toHaveLength(2);
+  FakeSocket.last().accept();
+  await flush();
+  FakeSocket.last().drop();
+  win.dispatchEvent(new Event("online"));
+  expect(FakeSocket.all).toHaveLength(3);
+  FakeSocket.last().accept();
+  // Après dispose, les auditeurs sont retirés.
+  t.dispose();
+  win.dispatchEvent(new Event("online"));
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all).toHaveLength(3);
+});
+
+test("bridge bytes map network errors and unreadable bodies", async () => {
+  const answers: (() => Promise<Response>)[] = [
+    () => Promise.reject(new TypeError("Failed to fetch")),
+    () => Promise.resolve(new Response("pas du JSON", { status: 400, statusText: "Bad Request" })),
+    () => Promise.resolve(new Response(null, { status: 400, statusText: "Bad Request" })),
+    () => Promise.resolve(new Response("<html>", { status: 409, statusText: "Conflict" })),
+    () => Promise.resolve(new Response("null", { status: 409, statusText: "Conflict" })),
+  ];
+  const fetchImpl = vi.fn(() => {
+    const next = answers.shift();
+    if (next === undefined) throw new Error("réponse simulée absente");
+    return next();
+  }) as unknown as typeof fetch;
+  const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS, fetchImpl });
+  await flush();
+  FakeSocket.last().accept();
+  const t = await pending;
+  const req = { session: 1, ticket: 1 };
+  await expect(t.bytes("frame_pixels", req)).rejects.toMatchObject({ kind: "disconnected" });
+  for (const status of ["400 Bad Request", "400 Bad Request", "409 Conflict", "409 Conflict"]) {
+    const e: unknown = await t.bytes("frame_pixels", req).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(TransportFailure);
+    expect(e).toMatchObject({ kind: "http", detail: status });
+  }
 });
 
 test("bridge bytes sends the token header and maps 204 to null", async () => {
