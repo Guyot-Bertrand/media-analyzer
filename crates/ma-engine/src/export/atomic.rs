@@ -53,12 +53,13 @@ pub(crate) struct AtomicFile {
 /// Compteur des noms de temporaires du processus.
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Nom du temporaire de `name` (unique dans le processus).
-fn temp_name(name: &str) -> String {
+/// Nom du temporaire de `name`, numéroté par `counter` (unique dans le processus pour
+/// [`COUNTER`]).
+fn temp_name(name: &str, counter: &AtomicU64) -> String {
     format!(
         ".{name}.{}.{}.part",
         std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
+        counter.fetch_add(1, Ordering::Relaxed)
     )
 }
 
@@ -126,11 +127,11 @@ fn sweep(dir: &Path, name: &str) -> usize {
     removed
 }
 
-/// Crée et verrouille un temporaire de `name` dans `dir` ; essaie le numéro suivant si le nom
-/// existe ou si le temporaire a été balayé avant d'être verrouillé.
-fn create_temp(dir: &Path, name: &str) -> Result<(PathBuf, File), ApiError> {
+/// Crée et verrouille un temporaire de `name` dans `dir`, numéroté par `counter` ; essaie le
+/// numéro suivant si le nom existe ou si le temporaire a été balayé avant d'être verrouillé.
+fn create_temp(dir: &Path, name: &str, counter: &AtomicU64) -> Result<(PathBuf, File), ApiError> {
     for _ in 0..CREATE_ATTEMPTS {
-        let temp = dir.join(temp_name(name));
+        let temp = dir.join(temp_name(name, counter));
         let file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -156,6 +157,15 @@ impl AtomicFile {
     /// seule), `Io { IsDirectory }` (la destination est un dossier), `Io { Other }` (chemin sans
     /// nom de fichier, noms de temporaires épuisés, autre erreur).
     pub fn create(path: &Path) -> Result<AtomicFile, ApiError> {
+        Self::create_numbered(path, &COUNTER)
+    }
+
+    /// [`AtomicFile::create`], temporaires numérotés par `counter` : un test qui occupe des
+    /// numéros prend son propre compteur, que les autres tests du processus ne font pas avancer.
+    pub(crate) fn create_numbered(
+        path: &Path,
+        counter: &AtomicU64,
+    ) -> Result<AtomicFile, ApiError> {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
         else {
             return Err(ApiError::Io {
@@ -173,7 +183,7 @@ impl AtomicFile {
             Err(e) => return Err(io(&e)),
         }
         sweep(dir, name);
-        let (temp, file) = create_temp(dir, name)?;
+        let (temp, file) = create_temp(dir, name, counter)?;
         Ok(AtomicFile {
             path: path.to_owned(),
             temp,
@@ -378,7 +388,10 @@ mod tests {
     fn taken_temp_name_is_retried_with_the_next_number() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rapport.csv");
-        let next = COUNTER.load(Ordering::Relaxed);
+        // Compteur propre au test : `COUNTER` avance aussi sous les autres tests du processus
+        // (`cargo test` les fait tourner ensemble), qui sauteraient les numéros occupés ici.
+        let counter = AtomicU64::new(0);
+        let next = 0;
         let held: Vec<File> = (next..next + 3)
             .map(|n| {
                 let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
@@ -387,7 +400,7 @@ mod tests {
                 f
             })
             .collect();
-        let f = AtomicFile::create(&path).unwrap();
+        let f = AtomicFile::create_numbered(&path, &counter).unwrap();
         let n: u64 = f
             .temp
             .extension()
@@ -396,7 +409,7 @@ mod tests {
             .and_then(|s| s.rsplit('.').next())
             .and_then(|n| n.parse().ok())
             .unwrap();
-        assert!(n >= next + 3, "numéro {n} déjà pris");
+        assert_eq!(n, next + 3, "numéros {next} à {} occupés", next + 2);
         assert_eq!(parts(dir.path()).len(), 4);
         drop(held);
         f.commit().unwrap();
@@ -407,7 +420,9 @@ mod tests {
     fn exhausted_temp_names_fail() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rapport.csv");
-        let next = COUNTER.load(Ordering::Relaxed);
+        // Compteur propre au test (voir `taken_temp_name_is_retried_with_the_next_number`).
+        let counter = AtomicU64::new(0);
+        let next = 0;
         let held: Vec<File> = (next..next + u64::from(CREATE_ATTEMPTS))
             .map(|n| {
                 let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
@@ -417,7 +432,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            AtomicFile::create(&path).err(),
+            AtomicFile::create_numbered(&path, &counter).err(),
             Some(ApiError::Io {
                 kind: IoKind::Other
             })
