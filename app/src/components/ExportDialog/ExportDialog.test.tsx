@@ -1,5 +1,6 @@
 import type { ExportReportRequest, JobInfo } from "@contract";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
 import { describe, expect, test } from "vitest";
 import type { Host } from "../../api/types";
 import { FakeTransport } from "../../test/fakeTransport";
@@ -179,4 +180,41 @@ describe("export dialog", () => {
     act(() => view.store.setState({ sessionId: 2 }));
     expect(closed).toEqual([1]);
   });
+
+  test("cancel while starting asks the engine once under strict mode", async () => {
+    const transport = new FakeTransport();
+    let answer: ((job: number) => void) | null = null;
+    transport.on(
+      "export_report",
+      (r) =>
+        new Promise((resolve) => {
+          answer = (job) => resolve({ session: r.session, value: { job } });
+        }),
+    );
+    transport.on("cancel_job", () => null);
+    renderWithApp(
+      <StrictMode>
+        <ExportDialog session={1} filter={{}} count={6} onClose={() => {}} />
+      </StrictMode>,
+      { state, transport },
+    );
+    fireEvent.click(screen.getByTestId("export-start"));
+    fireEvent.click(screen.getByTestId("export-cancel"));
+    await waitFor(() => expect(answer).not.toBeNull());
+    await act(async () => {
+      answer?.(9);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
+    expect(transport.calls.filter((c) => c.method === "cancel_job")).toHaveLength(1);
+  });
+
+  test("nothing to export prevails over a bad path", () => {
+    renderWithApp(<ExportDialog session={1} filter={{}} count={0} onClose={() => {}} />, { state, locale: "en" });
+    fireEvent.change(screen.getByTestId("export-path"), { target: { value: "rapport.csv" } });
+    fireEvent.click(screen.getByTestId("export-start"));
+    expect(screen.queryByTestId("export-invalid")).toBeNull();
+    expect(screen.getByTestId("export-scope")).toHaveTextContent("No message to export");
+  });
 });
+

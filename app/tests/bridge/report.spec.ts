@@ -307,7 +307,7 @@ test("csv export keeps decimal points and text export follows the language", asy
     await open(app, "tr_cc.ts", "6", "8", "0");
     await page.getByTestId("report-group").uncheck();
     await page.getByTestId("report-chip-error").click();
-      const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
+    const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
     checkCsv(csv);
     const text = plain(await exportTo(page, join(dir, "erreurs.txt"), "text")).trimEnd().split("\n");
     // Quatre lignes d'en-tête, une ligne vide, les six colonnes, une ligne par message.
@@ -330,7 +330,7 @@ test.describe("english interface", () => {
       await open(app, "tr_cc.ts", "6", "8", "0");
       await page.getByTestId("report-group").uncheck();
       await page.getByTestId("report-chip-error").click();
-          const csv = await exportTo(page, join(dir, "errors.csv"), "csv");
+      const csv = await exportTo(page, join(dir, "errors.csv"), "csv");
       // Octet pour octet le CSV relevé (le même qu'en français).
       checkCsv(csv);
       const text = plain(await exportTo(page, join(dir, "errors.txt"), "text")).trimEnd().split("\n");

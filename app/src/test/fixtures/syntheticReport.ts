@@ -2,7 +2,7 @@
 // erreur 1.4 sur l'image r modulo 25 de la piste synthétique), compteurs, groupes donnés, pages par
 // rang, image d'un message. Une page peut être retenue (`hold`) pour régler sa réponse plus tard.
 // Pas des données du corpus ni des maquettes.
-import type { ReportCounts, ReportFilter, ReportGroup, ReportPage, ReportRow, Reply } from "@contract";
+import type { ApiError, ReportCounts, ReportFilter, ReportGroup, ReportPage, ReportRow, Reply } from "@contract";
 import { FakeTransport } from "../fakeTransport";
 import { SYNTHETIC_VIDEO } from "./syntheticEngine";
 
@@ -42,6 +42,8 @@ export interface HeldPage {
   from: number;
   limit: number;
   resolve(rows?: ReportRow[]): void;
+  /** Refus du moteur (erreur interne). */
+  fail(): void;
 }
 
 export interface SyntheticReport {
@@ -89,8 +91,15 @@ export function syntheticReportEngine(
       return { type: "ready", session: r.session, value: { rows: out, total: src.count, first_row: from, runs: [0, 1] } };
     };
     if (o.hold?.(from, r.session) !== true) return page();
-    return new Promise((resolve) => {
-      held.push({ session: r.session, filter: r.filter, from, limit: r.limit, resolve: (rows) => resolve(page(rows)) });
+    return new Promise<Reply<ReportPage> | ApiError>((resolve) => {
+      held.push({
+        session: r.session,
+        filter: r.filter,
+        from,
+        limit: r.limit,
+        resolve: (rows) => resolve(page(rows)),
+        fail: () => resolve({ type: "internal", message: { id: "err-internal-x", params: [] } }),
+      });
     });
   });
   transport.on("report_target", (r) => ({
