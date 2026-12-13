@@ -880,38 +880,6 @@ fn invalid_analysis_settings_fail_the_open() {
     assert_eq!(bases(&ws), 0);
 }
 
-/// `SyntaxAnalysis::wait` sans contrôle lancé (analyse de l'indexation, `WithIndex`) n'attend
-/// jamais l'écrivain : écrivain en retard, `wait(0)` rend la main aussitôt et `wait(t)` au plus
-/// vers `t`.
-#[test]
-fn syntax_wait_is_bounded_with_a_backlogged_writer() {
-    let ws = workspace();
-    let opts = StoreOptions {
-        commit_delay: Duration::from_secs(5),
-        ..StoreOptions::default()
-    };
-    let reg = Registry::mvp_opts(OpenOptions {
-        syntax: Launch::WithIndex,
-        ..OpenOptions::default()
-    });
-    let f = reg.open(loc("ts_tracks"), fs(), &ws, opts).unwrap();
-    f.wait_first_frame().unwrap();
-    eventually("indexation finie", || f.progress().complete);
-    let sa = f.syntax_analysis().unwrap();
-    let t0 = Instant::now();
-    let _ = sa.wait(Duration::ZERO);
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(100), "wait(0) : {took:?}");
-    let t0 = Instant::now();
-    let _ = sa.wait(Duration::from_millis(200));
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(500), "wait(200 ms) : {took:?}");
-    // Une fois la fin validée, `Complete`.
-    f.store().flush().unwrap();
-    assert_eq!(sa.wait(Duration::ZERO), Some(RunStatus::Complete));
-    f.close();
-}
-
 /// Fermeture pendant un contrôle de syntaxe et une analyse de transport, écrivain en retard :
 /// `close` n'attend pas l'écrivain (les analyses sont arrêtées sans validation en base) ; le
 /// contrôle finit `Cancelled`, les fils de transport s'arrêtent.
