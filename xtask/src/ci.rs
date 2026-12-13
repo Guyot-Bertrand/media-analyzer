@@ -204,34 +204,127 @@ fn junit_cases(text: &str) -> anyhow::Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-/// Prédicats `test(=…)` et `binary(=…)` des surcharges de la configuration de nextest qui ne
-/// désignent aucun test exécuté (rapport `JUnit`) : nom nu d'un test interne
-/// (`module::tests::nom`), test renommé ou supprimé. Un tel filtre ne fait pas échouer nextest :
-/// le test sortirait du groupe `serial-timing` sans bruit.
-fn stale_filters(config: &str, junit: &str) -> anyhow::Result<Vec<String>> {
+/// Termes d'un filtre nextest séparés par `|` hors parenthèses (chacun est une conjonction, ou
+/// un prédicat seul).
+fn top_level_terms(filter: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, ch) in filter.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '|' if depth == 0 => {
+                out.push(filter[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(filter[start..].trim());
+    out.retain(|t| !t.is_empty());
+    out
+}
+
+/// Vrai si le `classname` `JUnit` `class` est celui du binaire nextest `bin` : `<crate>::<bin>`
+/// pour un binaire d'intégration, `<crate>` seul pour les tests de la bibliothèque (nommée par le
+/// paquet ou par sa cible, `-` devenu `_`).
+fn class_is_binary(class: &str, bin: &str) -> bool {
+    match class.split_once("::") {
+        Some((_, b)) => b == bin,
+        None => class == bin || class.replace('-', "_") == bin,
+    }
+}
+
+/// Noms des fonctions marquées `#[ignore…]` dans les sources Rust de `root` (`crates/`, `xtask/`) :
+/// absentes du rapport `JUnit` (non exécutées par la CI), elles restent désignables par un filtre.
+/// Recherche textuelle : l'attribut, puis la 1re ligne `fn` dans les 4 lignes suivantes.
+fn ignored_test_names(root: &Path) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for dir in ["crates", "xtask"] {
+        for entry in walkdir::WalkDir::new(root.join(dir))
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
+        {
+            let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            out.extend(ignored_in(&text));
+        }
+    }
+    out
+}
+
+/// [`ignored_test_names`] d'un fichier.
+fn ignored_in(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if !l.trim_start().starts_with("#[ignore") {
+            continue;
+        }
+        let name = lines[i + 1..lines.len().min(i + 5)].iter().find_map(|l| {
+            let rest = l
+                .trim_start()
+                .strip_prefix("pub ")
+                .unwrap_or(l.trim_start());
+            let rest = rest.strip_prefix("fn ")?;
+            Some(
+                rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()?
+                    .to_owned(),
+            )
+        });
+        out.extend(name);
+    }
+    out
+}
+
+/// Prédicats `test(=…)` et `binary(=…)` des surcharges de la configuration de nextest (tous les
+/// profils) qui ne désignent aucun test exécuté (rapport `JUnit`) : nom nu d'un test interne
+/// (`module::tests::nom`), test renommé ou supprimé, test nommé avec un binaire qui ne le
+/// contient pas (`binary(=b) & test(=t)` : `t` cherché dans `b` seulement). Un test `#[ignore]`
+/// (`ignored`, par son dernier segment) n'est pas signalé. Un tel filtre ne fait pas échouer
+/// nextest : le test sortirait du groupe `serial-timing` sans bruit.
+fn stale_filters(
+    config: &str,
+    junit: &str,
+    ignored: &std::collections::HashSet<String>,
+) -> anyhow::Result<Vec<String>> {
     let config: toml::Table = toml::from_str(config)?;
     let cases = junit_cases(junit)?;
-    let overrides = config
+    let overrides: Vec<toml::Value> = config
         .get("profile")
-        .and_then(|p| p.get("default"))
-        .and_then(|d| d.get("overrides"))
-        .and_then(toml::Value::as_array)
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|profiles| profiles.values())
+        .filter_map(|p| p.get("overrides").and_then(toml::Value::as_array))
+        .flatten()
         .cloned()
-        .unwrap_or_default();
+        .collect();
+    let is_ignored = |name: &str| ignored.contains(name.rsplit("::").next().unwrap_or(name));
     let mut stale = Vec::new();
     for o in &overrides {
         let Some(filter) = o.get("filter").and_then(toml::Value::as_str) else {
             continue;
         };
-        for name in exact_args(filter, "test") {
-            if !cases.iter().any(|(_, n)| n == name) {
-                stale.push(format!("test(={name})"));
+        for term in top_level_terms(filter) {
+            let bins = exact_args(term, "binary");
+            for bin in &bins {
+                if !cases.iter().any(|(c, _)| class_is_binary(c, bin)) {
+                    stale.push(format!("binary(={bin})"));
+                }
             }
-        }
-        for bin in exact_args(filter, "binary") {
-            let suffix = format!("::{bin}");
-            if !cases.iter().any(|(c, _)| c.ends_with(&suffix)) {
-                stale.push(format!("binary(={bin})"));
+            for name in exact_args(term, "test") {
+                let found = cases.iter().any(|(c, n)| {
+                    n == name && (bins.is_empty() || bins.iter().any(|b| class_is_binary(c, b)))
+                });
+                if !found && !is_ignored(name) {
+                    stale.push(match bins.as_slice() {
+                        [] => format!("test(={name})"),
+                        _ => format!("{} & test(={name})", bins.join(",")),
+                    });
+                }
             }
         }
     }
@@ -243,7 +336,7 @@ fn check_serial_filters(root: &Path) -> anyhow::Result<bool> {
     println!("==> filtres des groupes de nextest");
     let config = std::fs::read_to_string(root.join(NEXTEST_CONFIG))?;
     let junit = std::fs::read_to_string(root.join(CI_JUNIT))?;
-    let stale = stale_filters(&config, &junit)?;
+    let stale = stale_filters(&config, &junit, &ignored_test_names(root))?;
     for f in &stale {
         eprintln!("filtre de {NEXTEST_CONFIG} sans test exécuté : {f}");
     }
@@ -463,8 +556,16 @@ test(=five_million)
 | test(=service::tests::near)
 | (binary(=export) & (test(=export_fast) | test(=gone)))
 | (binary(=nobin) & test(=five_million))
+| (binary(=export) & test(=five_million))
+| (binary(=ma_decode) & test(=service::tests::near))
+| binary(=ma-decode)
+| test(=regen_fixture)
+| test(=guard::regen_fixture)
 """
 test-group = "serial-timing"
+
+[[profile.ci.overrides]]
+filter = "test(=only_in_ci) | test(=export_fast)"
 "#;
         let junit = r#"<testsuites><testsuite name="x">
 <testcase name="five_million" classname="ma-store::report_scale" time="1"/>
@@ -472,13 +573,37 @@ test-group = "serial-timing"
 <testcase name="service::tests::near" classname="ma-decode" time="1"/>
 <testcase name="export_fast" classname="ma-engine::export" time="1"/>
 </testsuite></testsuites>"#;
-        assert_eq!(
-            stale_filters(config, junit).unwrap(),
-            ["test(=far_jump)", "test(=gone)", "binary(=nobin)"]
-        );
+        let ignored = std::collections::HashSet::from(["regen_fixture".to_owned()]);
+        let mut got = stale_filters(config, junit, &ignored).unwrap();
+        got.sort();
+        let mut want = [
+            // Nom nu d'un test interne.
+            "test(=far_jump)",
+            // Test absent du binaire nommé.
+            "export & test(=gone)",
+            // Binaire absent, et le test nommé n'y est pas.
+            "binary(=nobin)",
+            "nobin & test(=five_million)",
+            // Test présent ailleurs que dans le binaire de la conjonction.
+            "export & test(=five_million)",
+            // Profil autre que `default`.
+            "test(=only_in_ci)",
+        ];
+        want.sort_unstable();
+        assert_eq!(got, want);
         assert_eq!(
             exact_args("test(= a ) | test(=b) & binary(=c)", "test"),
             ["a", "b"]
+        );
+        assert_eq!(
+            top_level_terms("a | (b & (c | d)) |  "),
+            ["a", "(b & (c | d))"]
+        );
+        assert_eq!(
+            ignored_in(
+                "#[test]\n#[ignore = \"lent\"]\nfn regen() {}\n#[ignore]\npub fn other_one() {}\n"
+            ),
+            ["regen", "other_one"]
         );
     }
 
