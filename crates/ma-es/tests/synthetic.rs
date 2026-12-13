@@ -1633,6 +1633,38 @@ fn oversized_param_set_is_reported() {
     assert_eq!(sets_of(&ev).len(), 3);
 }
 
+/// HEVC : une unité VCL de type réservé (10 à 15, 22 à 31) est ignorée par le décodeur
+/// (§7.4.2.2) ; ce n'est pas une tranche. Elle n'ouvre pas d'image, ne donne pas son type à
+/// l'image et n'est pas prise pour la 1re tranche à la demande (l'image reste interprétable).
+#[test]
+fn hevc_reserved_vcl_unit_is_not_a_slice() {
+    let (sps, pps) = (SpsB::uhd(), PpsB::basic());
+    let sets = [
+        escape(&vps_bytes(&VpsB::basic())),
+        escape(&sps_bytes(&sps)),
+        escape(&pps_bytes(&pps)),
+    ];
+    let idr = escape(&slice_bytes(&sps, &pps, &SliceB::idr()));
+    for ty in [10u8, 15, 22, 23, 31] {
+        // `first_slice_segment_in_pic_flag` à 1 (1er bit de la charge), puis des octets.
+        let reserved = vec![ty << 1, 0x01, 0x80, 0x12, 0x34];
+        let mut nals = sets.to_vec();
+        nals.extend([reserved, idr.clone()]);
+        let (data, _) = es(&nals);
+        let aus = run(Codec::Hevc, &data);
+        assert_eq!(aus.len(), 1, "type {ty}");
+        assert_eq!(aus[0].meta.rap, RapClass::Idr, "type {ty}");
+        assert_eq!(aus[0].meta.first_vcl_type, 19, "type {ty}");
+        let s = ma_es::au_syntax(Codec::Hevc, &data, &[], &[]);
+        assert!(s.interpretable, "type {ty}");
+        assert_eq!(s.units.len(), 5);
+        assert!(!ma_es::is_slice(Codec::Hevc, ty), "{ty}");
+    }
+    for ty in [0u8, 9, 16, 21] {
+        assert!(ma_es::is_slice(Codec::Hevc, ty), "{ty}");
+    }
+}
+
 #[test]
 fn redefinition_of_a_set_that_is_not_active_is_allowed() {
     // H.264 : le SPS 1 change devant une image P qui active le SPS 0 (PPS 0) : conforme.

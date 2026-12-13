@@ -288,15 +288,16 @@ pub fn framer_with(codec: Codec, opts: FramerOptions) -> Box<dyn AuFramer> {
 }
 
 /// Vrai si `unit_type` (type de NAL, octet de code de début MPEG-2) est une tranche : H.264
-/// NAL 1 et 5 (les partitions 2 à 4 sont listées sans être lues), HEVC NAL < 32 (VCL), MPEG-2
-/// codes `01` à `AF`. Classification du découpeur et des arbres à la demande.
+/// NAL 1 et 5 (les partitions 2 à 4 sont listées sans être lues), HEVC NAL 0 à 9 et 16 à 21
+/// (les types VCL réservés, que le décodeur ignore, sont listés sans être lus), MPEG-2 codes
+/// `01` à `AF`. Classification du découpeur et des arbres à la demande.
 #[must_use]
 pub fn is_slice(codec: Codec, unit_type: u8) -> bool {
     startcode::is_slice(codec, unit_type)
 }
 
 /// Position du premier octet après l'en-tête de NAL de la première tranche de l'AU (NAL H.264
-/// 1 ou 5, NAL HEVC < 32, code de tranche MPEG-2 `01` à `AF`), ou `None` sans tranche.
+/// 1 ou 5, NAL HEVC 0 à 9 et 16 à 21, code de tranche MPEG-2 `01` à `AF`), ou `None` sans tranche.
 #[must_use]
 pub fn first_slice_payload_offset(codec: Codec, au: &[u8]) -> Option<usize> {
     startcode::first_slice_payload_offset(codec, au)
