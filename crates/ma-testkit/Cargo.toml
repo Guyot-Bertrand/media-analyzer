@@ -21,3 +21,4 @@ toml = "1"
 
 [dev-dependencies]
 ma-trace = { path = "../ma-trace" }
+tempfile = "3"
