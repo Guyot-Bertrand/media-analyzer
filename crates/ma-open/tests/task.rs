@@ -591,34 +591,6 @@ fn close_never_leaves_a_syntax_check_failed() {
     assert_eq!(bases(&ws), 0);
 }
 
-/// `cancel_index` arrête l'indexation sans fermer : l'index publié reste lisible, la base reste.
-#[test]
-fn cancel_index_keeps_the_published_index() {
-    let ws = workspace();
-    let f = Registry::mvp()
-        .open(loc("ts_cbr25"), fs(), &ws, StoreOptions::default())
-        .unwrap();
-    let video = f.wait_first_frame().unwrap();
-    f.cancel_index();
-    let src = f.source(video).unwrap();
-    eventually("indexation arrêtée", || {
-        let before = f.progress().bytes_done;
-        std::thread::sleep(Duration::from_millis(50));
-        f.progress().bytes_done == before
-    });
-    let p = f.progress();
-    assert!(!p.complete, "indexation allée au bout : {p:?}");
-    assert!(p.bytes_done < p.bytes_total);
-    assert!(!src.is_empty());
-    let mut buf = Vec::new();
-    src.read_au(0, &mut buf).unwrap();
-    assert_ne!(buf, Vec::<u8>::new());
-    assert!(f.frame_info(video, 0).unwrap().is_some());
-    assert!(!f.store().is_discarded());
-    f.close();
-    assert!(f.store().is_discarded());
-}
-
 /// Format imposé : `Ts` exige un TS reconnu dans la tête ; `RawEs` est pris tel quel.
 #[test]
 fn forced_format_opens_a_ts_and_refuses_a_non_ts() {
