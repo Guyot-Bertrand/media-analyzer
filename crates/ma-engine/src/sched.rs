@@ -6,8 +6,9 @@
 //!   d'arrivée.
 //! - **Admission** : une passe de fichier (`JobSpec::file_pass`) reste `Pending`
 //!   (`JobStep::WaitingForSlot`) tant que [`MAX_FILE_PASSES`] passes, en cours ou soumises avant
-//!   elle, ne sont pas finies, **toutes sessions confondues** : la machine fait une passe à la
-//!   fois (configuration mesurée de D4), et la passe d'une nouvelle session ne chevauche pas
+//!   elle, ne sont pas finies, **par moteur, toutes sessions confondues** : le moteur fait une
+//!   passe à la fois (configuration mesurée de D4 ; deux moteurs du même processus ne se
+//!   partagent pas ce créneau), et la passe d'une nouvelle session ne chevauche pas
 //!   celle d'une session fermée qui s'arrête encore. « Finie » veut dire que son travail a
 //!   rendu : une passe qui lance ses propres fils les arrête avant de rendre, si bien que les
 //!   fils de réanalyse remplacés ne s'accumulent pas. Une tâche à clé (`JobSpec::replaces`)
@@ -70,7 +71,7 @@ use crate::events::EventHub;
 use crate::gate::NavGate;
 use crate::messages;
 
-/// Passes de fichier admises en même temps, toutes sessions confondues.
+/// Passes de fichier admises en même temps, par moteur (toutes sessions confondues).
 pub const MAX_FILE_PASSES: usize = 1;
 /// Tâches finies gardées au plus (seules celles dont la fin a été lue sont retirées).
 pub const MAX_FINISHED_JOBS: usize = 1_024;
@@ -233,8 +234,8 @@ fn queue_of(priority: Priority) -> usize {
 }
 
 impl State {
-    /// Une passe de fichier n'est admise que si moins de [`MAX_FILE_PASSES`] passes, toutes
-    /// sessions confondues, sont en cours ou soumises avant elle sans être finies.
+    /// Une passe de fichier n'est admise que si moins de [`MAX_FILE_PASSES`] passes du moteur,
+    /// toutes sessions confondues, sont en cours ou soumises avant elle sans être finies.
     fn slot_free(&self, job: &Job) -> bool {
         let ahead = self
             .active

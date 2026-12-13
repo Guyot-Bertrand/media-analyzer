@@ -175,7 +175,7 @@ Décidés pendant l'exécution de M5 (`11-mesures-m5.md`, registre d'exécution 
   - Tâche 7 : D13 lit une suite bornée de créneaux à synchro faux (`MAX_BAD_SYNC_RUN = 4`), et non un créneau isolé (note datée dans le plan).
   - Tâche 12 : les indicateurs TR allument l'état d'un nœud sans s'ajouter à ses compteurs (note datée dans le plan).
   - Tâche 21 : D5 amendée (barrière en décodage matériel, plancher de progression de 32 Mio ou 100 ms) ; note de D14 close, défaut gardé ; `MAX_NAV_SCAN` abaissé à 2^18 (0c08ad5).
-  - Tâche 10 : D4 amendée : un 6ᵉ fil `ma-sched-tick` émet la progression des tâches au moins une fois par seconde ; `MAX_FILE_PASSES` est compté sur toute la machine, toutes sessions confondues.
+  - Tâche 10 : D4 amendée : un 6ᵉ fil `ma-sched-tick` émet la progression des tâches au moins une fois par seconde ; `MAX_FILE_PASSES` est compté par moteur (toutes sessions confondues).
   - Tâches 9 à 11 : D6 amendée : un débordement vide aussi les derniers états fusionnés ; les fins de tâche restent dans `jobs()` tant qu'elles ne sont pas lues ; `session()` garde la dernière session, échouée comprise, jusqu'à l'ouverture suivante ; `lifecycle()` garde 256 messages.
   - Tâche 16 : option C amendée : `Always` lance sans attendre le mode de décodage ; une session sans piste vidéo, ou avec `hw_decode = off`, est traitée en `Software`.
   - Tâche 17 : la sous-famille d'un message TR 101 290 est sa priorité (« p1 », « p2 ») ; le code de l'indicateur est porté à part (`ReportRow.indicator`).
