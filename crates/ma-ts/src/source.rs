@@ -94,11 +94,15 @@ pub fn io_read_error(e: IoError) -> AuReadError {
 }
 
 /// Erreur de la base lue pour une AU, typée : `Discarded` (base supprimée) gardé, le reste en
-/// [`AuReadError::Other`].
+/// [`AuReadError::Other`], avec le genre d'une erreur d'E/S (`StoreError::Io`).
 #[must_use]
 pub fn store_read_error(e: &StoreError) -> AuReadError {
     match e {
         StoreError::Discarded => AuReadError::Discarded,
+        StoreError::Io(io) => AuReadError::Other {
+            kind: io.kind(),
+            detail: e.to_string(),
+        },
         other => AuReadError::Other {
             kind: std::io::ErrorKind::Other,
             detail: other.to_string(),
@@ -387,6 +391,35 @@ impl AuSource for TsAuSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Erreur de base en lecture d'AU : `Discarded` gardé, genre d'une erreur d'E/S gardé
+    /// (revue du paquet C de `fix/dette-post-m5` : le détail d'une entrée relu par `ma-open`
+    /// passe par ici).
+    #[test]
+    fn store_read_error_keeps_the_io_kind() {
+        assert!(matches!(
+            store_read_error(&StoreError::Discarded),
+            AuReadError::Discarded
+        ));
+        let e = StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusé",
+        ));
+        assert!(matches!(
+            store_read_error(&e),
+            AuReadError::Other {
+                kind: std::io::ErrorKind::PermissionDenied,
+                ..
+            }
+        ));
+        assert!(matches!(
+            store_read_error(&StoreError::WriterStopped),
+            AuReadError::Other {
+                kind: std::io::ErrorKind::Other,
+                ..
+            }
+        ));
+    }
 
     /// Base interne (`open*`) : une seconde source du même fichier la garde ; supprimée à la
     /// dernière source (repris du test d'intégration, qui passait par l'ancien `for_video`).
