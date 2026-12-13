@@ -170,20 +170,33 @@ impl Session {
         })
     }
 
-    /// Description de la session.
+    /// Description de la session. Les champs sont copiés sous le verrou de la session ; le média
+    /// (`ma-open`) est interrogé après, hors du verrou.
     pub fn info(&self) -> ApiSession {
-        let d = self.lock();
-        let file = d.media.as_ref().map(|m| self.file_info(&d, m.as_ref()));
+        let (state, error, suggested, media, kept) = {
+            let d = self.lock();
+            (
+                d.state,
+                d.error.clone(),
+                d.suggested,
+                d.media.clone(),
+                Kept {
+                    index_cancelled: d.index_cancelled,
+                    video: d.video,
+                },
+            )
+        };
+        let file = media.map(|m| self.file_info(kept, m.as_ref()));
         ApiSession {
             session: Some(self.id),
-            state: d.state,
+            state,
             file,
-            error: d.error.clone(),
-            suggested: d.suggested,
+            error,
+            suggested,
         }
     }
 
-    fn file_info(&self, d: &Data, media: &dyn MediaFile) -> FileInfo {
+    fn file_info(&self, kept: Kept, media: &dyn MediaFile) -> FileInfo {
         let p = media.progress();
         let videos = media
             .videos()
@@ -210,12 +223,19 @@ impl Session {
                 bytes_done: p.bytes_done,
                 bytes_total: p.bytes_total,
                 complete: p.complete,
-                cancelled: d.index_cancelled,
+                cancelled: kept.index_cancelled,
             },
             videos,
-            video: d.video,
+            video: kept.video,
         }
     }
+}
+
+/// Champs de la session copiés sous son verrou pour [`Session::info`].
+#[derive(Clone, Copy)]
+struct Kept {
+    index_cancelled: bool,
+    video: Option<u32>,
 }
 
 /// Images publiées de la piste `video` de `media` (0 si ce n'est pas, ou pas encore, une piste

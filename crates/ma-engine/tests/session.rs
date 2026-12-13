@@ -807,6 +807,7 @@ fn cancelling_the_index_job_keeps_the_session_usable() {
             // Jamais finie avant l'annulation.
             hold_at: Some(100),
             panic_at: None,
+            slow_progress_ms: None,
         },
     );
     cancel_index_case(&t, &slow);
@@ -902,6 +903,7 @@ fn a_panicking_index_job_stops_the_index() {
             fail_at: None,
             hold_at: None,
             panic_at: Some(50),
+            slow_progress_ms: None,
         },
     );
     let s = t.open(&path, None);
@@ -949,6 +951,7 @@ fn index_failure_after_ready_fails_the_index_job() {
             fail_at: Some(40),
             hold_at: None,
             panic_at: None,
+            slow_progress_ms: None,
         },
     );
     let s = t.open(&path, None);
@@ -1128,4 +1131,34 @@ fn cancelled_deferred_query_finishes_cancelled() {
     let end = wait_job(&t.rx, job, WAIT);
     assert_eq!(end.state, JobState::Cancelled, "{end:?}");
     assert_eq!(t.job_result(s, job), Err(ApiError::Cancelled));
+}
+
+/// Revue finale de M5 (B4) : `session()` n'interroge pas le média (`ma-open`) sous le verrou de
+/// la session ; un appel lent du média ne retient pas `close`.
+#[test]
+fn slow_media_in_session_info_never_holds_close() {
+    const SLOW: Duration = Duration::from_millis(400);
+    let src = FakeSource::closed_gops(2, 4, 0);
+    let t = engine_with_fake(&src, false);
+    let path = fake_file_with(
+        t.files.path(),
+        "lent.bin",
+        &src,
+        FakeIndexing {
+            slow_progress_ms: Some(u64::try_from(SLOW.as_millis()).unwrap()),
+            ..FakeIndexing::default()
+        },
+    );
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    std::thread::scope(|scope| {
+        let info = scope.spawn(|| t.session());
+        // `session()` est dans l'appel lent du média.
+        std::thread::sleep(SLOW / 4);
+        let (closed, took) = timed(|| t.close(s));
+        assert_eq!(closed, Ok(()));
+        assert!(took < FAST, "close retenu {took:?} par session()");
+        let _ = info.join().unwrap();
+    });
 }
