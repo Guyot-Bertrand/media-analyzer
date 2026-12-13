@@ -745,14 +745,21 @@ impl SyntaxAccess {
     pub fn stats(&self) -> Result<SeqStats, SyntaxError> {
         let src = self.source.au();
         let (frames, bytes) = self.source.published_bytes();
-        let rate = {
-            let mut rate = lock(&self.rate);
-            if let Rate::Unknown = *rate {
-                *rate = self.frame_rate(frames)?;
-            }
-            match *rate {
-                Rate::Fixed(r) => r,
-                Rate::Unknown => None,
+        // Sonde hors du verrou (jusqu'à 16 AU et 16 lectures en base) : deux appels concurrents
+        // peuvent sonder tous deux, aucun n'attend l'autre ; la 1re valeur fixée reste.
+        let known = *lock(&self.rate);
+        let rate = match known {
+            Rate::Fixed(r) => r,
+            Rate::Unknown => {
+                let found = self.frame_rate(frames)?;
+                let mut rate = lock(&self.rate);
+                if let Rate::Unknown = *rate {
+                    *rate = found;
+                }
+                match *rate {
+                    Rate::Fixed(r) => r,
+                    Rate::Unknown => None,
+                }
             }
         };
         let hz = u128::from(PTS_HZ);
@@ -891,6 +898,64 @@ mod tests {
         assert_eq!(got, Ok(true), "attente du verrou du parcours non annulée");
         // Le verrou relâché, la demande aboutit.
         assert!(syn.data(5, &|| false).unwrap().poc.is_some());
+    }
+
+    /// Lecteur de fond dont la 1re lecture est retenue jusqu'à un signal (son entrée est
+    /// annoncée) ; les suivantes lisent aussitôt.
+    struct FirstReadHeld {
+        inner: Arc<dyn ReadAt>,
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl ReadAt for FirstReadHeld {
+        fn len(&self) -> u64 {
+            self.inner.len()
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+            let release = lock(&self.release).take();
+            if let Some(release) = release {
+                if let Some(entered) = lock(&self.entered).take() {
+                    let _ = entered.send(());
+                }
+                let _ = release.recv_timeout(std::time::Duration::from_secs(60));
+            }
+            self.inner.read_at(offset, buf)
+        }
+    }
+
+    /// La sonde de la fréquence d'images de `stats` ne tient pas le verrou de la fréquence : un
+    /// 2e appel pendant une sonde retenue (lecture bloquée) sonde à son tour et répond, sans
+    /// attendre la 1re.
+    #[test]
+    fn frame_rate_probe_does_not_block_other_stats() {
+        let (f, _) = es_h264();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let reader = Arc::new(FirstReadHeld {
+            inner: f.reader(),
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let syn = Arc::new(f.syntax().background(reader));
+        let first = Arc::clone(&syn);
+        let a = std::thread::spawn(move || first.stats().map(|s| s.duration));
+        entered
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("sonde jamais commencée");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let second = Arc::clone(&syn);
+        let b = std::thread::spawn(move || {
+            let _ = tx.send(second.stats().map(|s| s.duration).ok());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        release.send(()).unwrap();
+        let first = a.join().unwrap().unwrap();
+        b.join().unwrap();
+        let got = got.expect("2e appel bloqué derrière la sonde du 1er");
+        assert!(got.is_some_and(|d| d.is_some()), "{got:?}");
+        assert_eq!(got, Some(first));
     }
 
     /// Un parcours de POC dont le verrou est empoisonné (panique d'un appelant qui le tenait)
