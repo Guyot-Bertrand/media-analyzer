@@ -4,7 +4,7 @@ import { covers } from "../../test/covers";
 import { renderWithApp } from "../../test/render";
 import { PositionBar } from "./PositionBar";
 
-function renderBar(o: { indexedFraction: number; indexing: boolean }) {
+function renderBar(o: { indexedFraction: number; indexing: boolean; note?: string; cursorFraction?: number }) {
   const onFrame = vi.fn();
   const onMarker = vi.fn();
   renderWithApp(
@@ -13,9 +13,13 @@ function renderBar(o: { indexedFraction: number; indexing: boolean }) {
       indexing={o.indexing}
       total={65}
       presIdx={32}
-      markers={[{ fraction: 0.25, severity: "error", count: 2, seq: 11 }]}
+      markers={[
+        { fraction: 0.25, severity: "error", count: 2, errors: 1, seq: 11 },
+        { fraction: 0.3, severity: "warning", count: 1, errors: 0, seq: 12 },
+      ]}
       markerTip={(seq, count) => `message ${seq} (${count})`}
-      markersError={null}
+      markersNote={o.note ?? null}
+      {...(o.cursorFraction === undefined ? {} : { cursorFraction: o.cursorFraction })}
       onFrame={onFrame}
       onMarker={onMarker}
     />,
@@ -53,7 +57,7 @@ describe("position bar", () => {
   test("a complete index leaves no hatching and markers keep their own click", () => {
     const { onFrame, onMarker } = renderBar({ indexedFraction: 1, indexing: false });
     expect(screen.queryByTestId("posbar-unindexed")).toBeNull();
-    const marker = screen.getByTestId("posbar-marker");
+    const marker = screen.getAllByTestId("posbar-marker")[0] as HTMLElement;
     expect(marker.style.left).toBe("25%");
     expect(marker).toHaveAttribute("aria-label", "message 11 (2)");
     fireEvent.click(marker, { clientX: 250 });
@@ -62,4 +66,18 @@ describe("position bar", () => {
     fireEvent.click(screen.getByTestId("posbar"), { clientX: 1000 });
     expect(onFrame).toHaveBeenCalledWith(64);
   });
+});
+
+test("cursor follows the frame offset and only the nearest marker is a tab stop", () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    DOMRect.fromRect({ x: 0, y: 0, width: 1000, height: 14 }),
+  );
+  renderBar({ indexedFraction: 1, indexing: false, cursorFraction: 0.29, note: "Repères des 20 000 premiers messages" });
+  // Octet de l'image courante (échelle des repères), pas son rang.
+  expect(screen.getByTestId("posbar-cursor").style.left).toBe("29%");
+  const [first, second] = screen.getAllByTestId("posbar-marker");
+  expect(first).toHaveAttribute("tabindex", "-1");
+  expect(second).toHaveAttribute("tabindex", "0");
+  expect(screen.getByTestId("posbar").getAttribute("data-tip")).toContain("Repères des 20 000 premiers messages");
+  vi.restoreAllMocks();
 });

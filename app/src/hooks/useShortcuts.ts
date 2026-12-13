@@ -46,7 +46,16 @@ function typing(target: EventTarget | null): boolean {
 }
 
 /**
- * Raccourcis actifs tant que le composant est monté. La liste peut changer à chaque rendu (elle
+ * Vrai si un dialogue modal est ouvert (`aria-modal="true"`, `<dialog>` modal) ou si la touche vient
+ * d'un élément inerte (coque derrière le dialogue) : les raccourcis de l'écran principal se taisent.
+ */
+function blockedByModal(target: EventTarget | null): boolean {
+  if (document.querySelector('[aria-modal="true"], dialog[open]:modal') !== null) return true;
+  return target instanceof Element && target.closest("[inert]") !== null;
+}
+
+/**
+ * Raccourcis actifs tant que le composant est monté, et qu'aucun dialogue modal n'est ouvert. La liste peut changer à chaque rendu (elle
  * est relue à chaque touche) ; le premier raccourci reconnu et actif est exécuté, et l'action par
  * défaut du navigateur est empêchée.
  */
@@ -57,7 +66,7 @@ export function useShortcuts(list: Shortcut[]): void {
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || typing(e.target)) return;
+      if (e.defaultPrevented || typing(e.target) || blockedByModal(e.target)) return;
       const hit = current.current.find((s) => matchesKeys(s.keys, e) && (s.enabled?.() ?? true));
       if (hit === undefined) return;
       e.preventDefault();

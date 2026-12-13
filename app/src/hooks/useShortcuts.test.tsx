@@ -52,3 +52,28 @@ test("a handled shortcut prevents the browser default", () => {
   expect(handled).toBe(false);
   expect(ignored).toBe(true);
 });
+
+test("shortcuts are silent while a modal dialog is open", () => {
+  const ran: string[] = [];
+  const list = [{ keys: "F8", run: () => ran.push("f8") }];
+  const { rerender } = render(
+    <>
+      <Harness list={list} />
+      <div role="alertdialog" aria-modal="true" />
+    </>,
+  );
+  fireEvent.keyDown(document.body, { key: "F8" });
+  expect(ran).toEqual([]);
+  // Coque inerte derrière un dialogue : rien non plus depuis un de ses éléments.
+  rerender(
+    <div inert>
+      <Harness list={list} />
+      <button type="button">inside</button>
+    </div>,
+  );
+  fireEvent.keyDown(document.querySelector("button") as HTMLElement, { key: "F8" });
+  expect(ran).toEqual([]);
+  rerender(<Harness list={list} />);
+  fireEvent.keyDown(document.body, { key: "F8" });
+  expect(ran).toEqual(["f8"]);
+});

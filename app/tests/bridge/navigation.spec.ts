@@ -188,7 +188,7 @@ test("goto 50 moves thumbnails and position bar to frame 50", async ({ app }) =>
   await goto(page, "abc");
   await expect(page.getByTestId("nav-notice")).toContainText("n’est pas un index d’image");
   await goto(page, "1000");
-  await expect(page.getByTestId("nav-notice")).toHaveText("L’image 1 000 est au-delà de la dernière image du fichier.".replace(" 000", " 000"));
+  await expect(page.getByTestId("nav-notice")).toHaveText("L’image 1\u202f000 est au-delà de la dernière image du fichier.");
   await expect(cursor(page)).toHaveAttribute("data-pres", "50");
   await expect(page.getByTestId("video-info")).toContainText("Prés. 50");
 });
@@ -200,13 +200,16 @@ const TR_CC_PACKETS = [5403, 16060, 21361, 21362, 21378, 31922];
 async function markerAt(page: Page, packet: number, size: number): Promise<Locator> {
   const f = (packet * 188) / size;
   const markers = page.getByTestId("posbar-marker");
+  // Repères relus pendant la lecture des messages : le repère se désigne par sa fraction.
+  let found: string | undefined;
   await expect
-    .poll(async () => (await markers.evaluateAll((els) => els.map((e) => Number((e as HTMLElement).dataset["fraction"])))).some((x) => Math.abs(x - f) <= 0.0005))
+    .poll(async () => {
+      const fractions = await markers.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset["fraction"] ?? ""));
+      found = fractions.find((x) => Math.abs(Number(x) - f) <= 0.0005);
+      return found !== undefined;
+    })
     .toBe(true);
-  for (const m of await markers.all()) {
-    if (Math.abs(Number(await m.getAttribute("data-fraction")) - f) <= 0.0005) return m;
-  }
-  throw new Error(`aucun repère au paquet ${packet}`);
+  return page.locator(`[data-testid="posbar-marker"][data-fraction="${found}"]`);
 }
 
 test("error markers of tr_cc lead to their frames", async ({ app }) => {
@@ -218,21 +221,30 @@ test("error markers of tr_cc lead to their frames", async ({ app }) => {
   const bar = page.getByTestId("posbar");
   const box = await bar.boundingBox();
   if (box === null) throw new Error("barre sans boîte");
-  for (const packet of TR_CC_PACKETS) {
+  // Images des six erreurs 1.4, relevées sur l'enregistrement (paquets 21 361, 21 362 et
+  // 21 378 : même image, la 200).
+  const frames = [50, 150, 200, 200, 200, 300];
+  for (const [k, packet] of TR_CC_PACKETS.entries()) {
     const m = await markerAt(page, packet, size);
     await expect(m).toHaveAttribute("data-severity", "error");
     expect(await m.locator("span").evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(await token(page, "--err"));
-    // Clic : image du message, à la même position dans le fichier (multiplex à débit constant).
+    // Clic : image du message ; le curseur, placé à l'octet de l'image, rejoint le repère.
     await m.click();
+    const pres = String(frames[k]);
+    await expect(cursor(page)).toHaveAttribute("data-pres", pres);
+    await expect(page.getByTestId("video-info")).toContainText(`Prés. ${pres}`);
     await expect
       .poll(async () => {
         const left = await cursor(page).evaluate((el) => parseFloat((el as HTMLElement).style.left) / 100);
         return Math.abs(left - (packet * 188) / size);
       })
-      .toBeLessThan(0.02);
-    const pres = await cursor(page).getAttribute("data-pres");
-    await expect(page.getByTestId("video-info")).toContainText(`Prés. ${pres}`);
+      .toBeLessThan(0.005);
   }
+  // Six erreurs en tout parmi les repères (les avertissements y sont aussi, en orange).
+  const errors = await page
+    .getByTestId("posbar-marker")
+    .evaluateAll((els) => els.reduce((sum, e) => sum + Number((e as HTMLElement).dataset["errors"]), 0));
+  expect(errors).toBe(6);
   // Ailleurs dans la barre : l'image la plus proche (500 images, milieu ⇒ 250).
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   await expect(cursor(page)).toHaveAttribute("data-pres", "250");
@@ -315,7 +327,9 @@ test("file modified during navigation keeps the previous image and offers a retr
     readSync(fd, packet, 0, 188, at);
     writeSync(fd, packet, 0, 188, at);
     closeSync(fd);
-    // Le moteur revalide toutes les 32 lectures d'AU : des sauts lointains jusqu'au constat.
+    // Le moteur revalide le fichier toutes les 32 lectures d'AU (`REVALIDATE_EVERY`,
+    // crates/ma-ts/src/source.rs) : des sauts lointains jusqu'au constat. Si cette constante
+    // grandit au-delà de ce que huit sauts lisent, ce test échoue sans le message.
     const message = page.getByTestId("video-message");
     let shown = 0;
     for (const target of [400, 100, 300, 200, 450, 150, 350, 250]) {

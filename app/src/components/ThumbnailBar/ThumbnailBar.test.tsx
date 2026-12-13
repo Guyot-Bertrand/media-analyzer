@@ -14,10 +14,13 @@ import { ThumbnailBar } from "./ThumbnailBar";
 /** Texte rendu, espaces insécables ramenées à l'espace simple. */
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
 
-function renderBar(nav: SyntheticNav, presIdx = 12) {
+function renderBar(nav: SyntheticNav, presIdx = 12, unavailable = false) {
   const drawInto = vi.fn(() => true);
   const shared: SharedRenderer = { drawInto, dispose: vi.fn() };
-  const create = vi.fn(() => shared);
+  const create = vi.fn((): SharedRenderer => {
+    if (unavailable) throw new Error("WebGL2 indisponible : contexte refusé");
+    return shared;
+  });
   const r = renderWithApp(<ThumbnailBar createRenderer={create} />, {
     transport: nav.transport,
     state: {
@@ -30,6 +33,20 @@ function renderBar(nav: SyntheticNav, presIdx = 12) {
     },
   });
   return { ...r, create, drawInto };
+}
+
+/** Issues prêtes des vignettes de l'ensemble `pres` (tickets 1000 + image), octets compris. */
+function emitThumbs(nav: SyntheticNav, pres: readonly number[]): void {
+  const bytes = new Map<number, ArrayBuffer>();
+  nav.transport.onBytes((_m, req) => bytes.get((req as { ticket: number }).ticket) ?? null);
+  act(() => {
+    for (const p of pres) {
+      const ticket = 1000 + p;
+      const planes = syntheticPlanes("planar8", 100, 56, { full: { width: 1280, height: 720 }, pres_idx: p, decode_idx: p });
+      bytes.set(ticket, planes.bytes);
+      nav.transport.emit({ type: "frame", session: 1, ticket, outcome: { type: "ready", descriptor: { ...planes.descriptor, ticket } } });
+    }
+  });
 }
 
 const cards = (): HTMLElement[] => screen.queryAllByTestId("thumb");
@@ -267,5 +284,96 @@ describe("thumbnail bar", () => {
   test("a failed window is shown in the bar", async () => {
     renderBar(syntheticNavEngine({ framesError: { type: "io", kind: "truncated" } }), 0);
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Le fichier a été tronqué pendant la lecture."));
+  });
+
+  test("refused thumbnails are explained on each thumbnail", async () => {
+    renderBar(syntheticNavEngine({ thumbnailsError: { type: "io", kind: "truncated" } }), 12);
+    await waitFor(() => expect(document.querySelectorAll('canvas[data-state="failed"]')).toHaveLength(11));
+    expect(plain(card(12).getAttribute("data-tip"))).toContain("Le fichier a été tronqué pendant la lecture.");
+  });
+
+  test("an unavailable renderer marks the thumbnails instead of loading forever", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const nav = syntheticNavEngine();
+    renderBar(nav, 12, true);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+    await waitFor(() => expect(document.querySelectorAll('canvas[data-state="failed"]')).toHaveLength(11));
+    expect(plain(card(13).getAttribute("data-tip"))).toContain("WebGL2 indisponible");
+    expect(error).toHaveBeenCalledWith("thumbnail renderer unavailable", expect.any(Error));
+  });
+
+  test("thumbnails and markers keep a single tab stop", async () => {
+    const rows = [syntheticIssueRow(1, 2), syntheticIssueRow(2, 14), syntheticIssueRow(3, 22)];
+    renderBar(syntheticNavEngine({ rows }), 12);
+    await waitFor(() => expect(cards()).toHaveLength(11));
+    expect(cards().filter((c) => c.tabIndex === 0).map((c) => c.dataset["pres"])).toEqual(["12"]);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(3));
+    // Repère le plus proche du curseur (image 12, à l'octet de l'image).
+    expect(screen.getAllByTestId("posbar-marker").map((m) => m.tabIndex)).toEqual([-1, 0, -1]);
+    // Focus dans la liste : il suit l'image courante.
+    card(12).focus();
+    fireEvent.keyDown(card(12), { key: "ArrowRight" });
+    await waitFor(() => expect(card(13)).toHaveFocus());
+  });
+
+  test("messages are read after the last one and a cut list is never reported as empty", async () => {
+    // 20 001 erreurs, toutes avant l'image 24 : la lecture s'arrête aux 20 000 premières.
+    const rows = Array.from({ length: 20_001 }, (_, i) => syntheticIssueRow(i + 1, i % 20));
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 24);
+    const pages = (): { from: unknown }[] =>
+      nav.transport.calls.filter((c) => c.method === "report_page").map((c) => c.request as { from: unknown });
+    await waitFor(() => expect(pages()).toHaveLength(40));
+    await waitFor(() =>
+      expect(plain(screen.getByTestId("posbar").getAttribute("data-tip"))).toContain("Repères des 20 000 premiers messages seulement"),
+    );
+    fireEvent.keyDown(document.body, { key: "F8" });
+    await waitFor(() =>
+      expect(plain(screen.getByTestId("nav-notice").textContent)).toContain("Rien d’autre parmi les 20 000 premiers messages lus"),
+    );
+    // Liste coupée : de nouveaux compteurs n'entraînent aucune relecture.
+    act(() => store.setState({ reportCounts: { errors: 20_002, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    await waitFor(() => expect(pages()).toHaveLength(80));
+    act(() => store.setState({ reportCounts: { errors: 20_003, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    expect(pages()).toHaveLength(80);
+  });
+
+  test("new report counts resume reading after the last message", async () => {
+    const rows = [syntheticIssueRow(4, 4)];
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 0);
+    const froms = (): unknown[] =>
+      nav.transport.calls.filter((c) => c.method === "report_page").map((c) => (c.request as { from: unknown }).from);
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(1));
+    // Mêmes analyses, plus de messages : reprise après le dernier lu.
+    act(() => store.setState({ reportCounts: { errors: 1, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    await waitFor(() => expect(froms()).toHaveLength(2));
+    rows.push(syntheticIssueRow(9, 15));
+    act(() => store.setState({ reportCounts: { errors: 2, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    await waitFor(() => expect(froms().at(-1)).toEqual({ type: "after", seq: 4 }));
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker")).toHaveLength(2));
+  });
+
+  test("a goto reply arriving after a session change is ignored", async () => {
+    const nav = syntheticNavEngine();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    nav.transport.on("goto_frame", async (r) => {
+      await held;
+      return { session: r.session, value: { video: r.video, pres_idx: r.pres_idx, target: { type: "none" } } };
+    });
+    const { store } = renderBar(nav, 5);
+    const input = screen.getByTestId("goto-input");
+    await waitFor(() => expect(input).toHaveValue("5"));
+    fireEvent.change(input, { target: { value: "500" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    // Autre session avant la réponse : la réponse de l'ancienne ne dit rien.
+    act(() => store.setState({ sessionId: 2, session: syntheticReadySession(2) }));
+    await act(async () => {
+      release();
+      await held;
+    });
+    expect(screen.queryByTestId("nav-notice")).toBeNull();
   });
 });

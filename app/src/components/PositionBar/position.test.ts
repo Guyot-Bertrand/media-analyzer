@@ -37,8 +37,8 @@ describe("position bar geometry", () => {
       1_000_000,
     );
     expect(buckets).toEqual([
-      { fraction: 0.001, severity: "error", count: 2, seq: 1 },
-      { fraction: 0.6, severity: "error", count: 1, seq: 7 },
+      { fraction: 0.001, severity: "error", count: 2, errors: 1, seq: 1 },
+      { fraction: 0.6, severity: "error", count: 1, errors: 1, seq: 7 },
     ]);
   });
 });

@@ -40,7 +40,9 @@ export interface MarkerBucket {
   /** Position dans le fichier, de 0 à 1. */
   fraction: number;
   severity: "error" | "warning";
+  /** Messages du repère, dont les erreurs. */
   count: number;
+  errors: number;
   /** Message où mène le repère : le plus ancien de sa gravité. */
   seq: number;
 }
@@ -58,10 +60,11 @@ export function markerBuckets(rows: readonly MarkerSource[], size: number): Mark
     const key = Math.round(fraction * BUCKETS);
     const b = byKey.get(key);
     if (b === undefined) {
-      byKey.set(key, { fraction: key / BUCKETS, severity: r.severity, count: 1, seq: r.seq });
+      byKey.set(key, { fraction: key / BUCKETS, severity: r.severity, count: 1, errors: r.severity === "error" ? 1 : 0, seq: r.seq });
       continue;
     }
     b.count += 1;
+    if (r.severity === "error") b.errors += 1;
     if (r.severity === "error" && b.severity === "warning") {
       b.severity = "error";
       b.seq = r.seq;
