@@ -658,8 +658,8 @@ impl SyntaxAnalysis {
     /// d'indexation : attente de la fin de passe (notifiée), puis relecture de l'analyse en base
     /// à chaque validation de l'écrivain ([`Store::wait_commit`], sans sondage) jusqu'à
     /// l'échéance (sa fin peut n'être pas encore validée : rien n'est envoyé à l'écrivain, qui
-    /// n'est jamais attendu au-delà de l'échéance). `None` : pas finie à temps, ou aucune
-    /// analyse.
+    /// n'est jamais attendu au-delà de l'échéance). `None` : pas finie à temps, aucune
+    /// analyse, ou écrivain arrêté (sur erreur compris : plus rien ne sera validé).
     #[must_use]
     pub fn wait(&self, timeout: Duration) -> Option<RunStatus> {
         let job = lock(&self.job).clone();
@@ -683,7 +683,11 @@ impl SyntaxAnalysis {
                 return None;
             }
             if ended {
-                let _ = self.store.wait_commit(seen, left);
+                // Aucune validation : échéance, ou écrivain arrêté (`wait_commit` rend alors la
+                // main aussitôt ; boucler ferait un sondage jusqu'à l'échéance).
+                if self.store.wait_commit(seen, left) == seen {
+                    return None;
+                }
             } else {
                 let _ = self.target.wait_pass_end(left.min(WAIT_SLICE));
             }

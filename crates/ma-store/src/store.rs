@@ -675,7 +675,8 @@ impl Store {
 
     /// Attend au plus `timeout` qu'une transaction soit validée au-delà des `seen` premières
     /// ([`Store::commit_seq`]), sans rien envoyer à l'écrivain (jamais derrière sa file) ; rend
-    /// la main aussitôt après [`Store::discard`] ou l'arrêt de l'écrivain. Rend le numéro de la
+    /// la main aussitôt après [`Store::discard`] ou l'arrêt de l'écrivain (sur erreur SQLite
+    /// compris : [`Store::flush`] rend alors `WriterFailed`). Rend le numéro de la
     /// dernière transaction validée. Le réveil suit la validation en base (visible par les
     /// lectures) : avec `commit_delay`, il précède la mise à jour de
     /// [`Store::committed_frames`] et de [`Store::unit_horizon`], et les réponses des `flush`.
@@ -1639,6 +1640,34 @@ mod tests {
         assert!(again.unwrap_err().to_string().contains("UNIQUE"));
         s.discard();
         assert!(matches!(s.flush(), Err(StoreError::Discarded)));
+    }
+
+    #[test]
+    fn wait_commit_returns_when_the_writer_fails() {
+        // Revue finale du lot fix/dette-post-m5 : un arrêt de l'écrivain sur erreur SQLite
+        // réveille `wait_commit` (sa doc le dit), au lieu de le laisser attendre l'échéance.
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = Arc::new(w.create_store(StoreOptions::default()).unwrap());
+        s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
+        s.flush().unwrap();
+        let seen = s.commit_seq();
+        let waiter = {
+            let s = Arc::clone(&s);
+            std::thread::spawn(move || {
+                let t = std::time::Instant::now();
+                (s.wait_commit(seen, Duration::from_secs(20)), t.elapsed())
+            })
+        };
+        // Même ligne deux fois : clé primaire violée, l'écrivain s'arrête sans valider.
+        s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
+        assert!(matches!(s.flush(), Err(StoreError::WriterFailed(_))));
+        let (got, elapsed) = waiter.join().unwrap();
+        assert_eq!(got, seen);
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+        // Écrivain déjà en échec : rend la main aussitôt.
+        let t = std::time::Instant::now();
+        assert_eq!(s.wait_commit(seen, Duration::from_secs(20)), seen);
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
     }
 
     /// Verrou de la voie des requêtes tenu 2 s par un autre fil : la voie des analyses répond
