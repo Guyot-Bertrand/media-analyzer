@@ -45,7 +45,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ma_core::AuSource;
-use ma_decode::{DecoderFactory, NavStats, Readiness};
+use ma_decode::DecoderFactory;
+#[cfg(feature = "test-hooks")]
+use ma_decode::{NavStats, Readiness};
 use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
     Opener, Registry, Resolver,
@@ -2371,6 +2373,7 @@ impl Engine {
         reply
     }
 
+    #[cfg(feature = "test-hooks")]
     /// Crochet de test : compteurs du navigateur et images prêtes du service d'images de la
     /// session, au dernier relevé.
     #[doc(hidden)]
@@ -2379,6 +2382,7 @@ impl Engine {
         self.frames_if_any(session).ok()??.stats()
     }
 
+    #[cfg(feature = "test-hooks")]
     /// Crochet de test : média de la session (lancer une analyse, écrire des messages, ralentir
     /// une requête).
     #[doc(hidden)]
@@ -2387,6 +2391,7 @@ impl Engine {
         self.open_session(session).ok()?.media()
     }
 
+    #[cfg(feature = "test-hooks")]
     /// Crochet de test : tâche de fond (`Query`, session 0) qui occupe un fil `ma-bg` jusqu'à ce
     /// que `release` rende ou soit lâché ; rend une fois la tâche commencée (au plus 30 s).
     #[doc(hidden)]
@@ -2409,6 +2414,7 @@ impl Engine {
         job
     }
 
+    #[cfg(feature = "test-hooks")]
     /// Crochet de test : requête du chemin normal (`Scheduler::query`, créneau `"test"`) qui dort
     /// `ms` sur la voie `Query` de la base de la session.
     ///

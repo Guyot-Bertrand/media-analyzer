@@ -642,6 +642,7 @@ impl Frames {
     }
 
     /// Compteurs du navigateur et images prêtes, au dernier relevé (crochet de test).
+    #[cfg(feature = "test-hooks")]
     pub fn stats(&self) -> Option<(NavStats, Readiness)> {
         self.shared.lock().stats
     }
