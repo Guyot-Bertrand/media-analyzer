@@ -1,0 +1,77 @@
+// Raccourcis clavier globaux de l'écran principal (HANDOFF §4) : écoutés sur la fenêtre, inactifs
+// quand le focus est dans un champ de saisie. Notation des touches : « Ctrl+Shift+O », « Alt+2 »,
+// « F8 », « Ctrl+, » ; un chiffre se reconnaît à sa touche physique (rangée du haut ou pavé
+// numérique), pour les claviers AZERTY où il demande Maj.
+import { useEffect, useRef } from "react";
+
+export interface Shortcut {
+  keys: string;
+  run(): void;
+  /** Raccourci actif (vrai si absent). */
+  enabled?: () => boolean;
+}
+
+const MODIFIERS = new Set(["Ctrl", "Alt", "Shift"]);
+
+/** Vrai si l'événement correspond exactement à `keys` (modificateurs compris). */
+export function matchesKeys(keys: string, e: KeyboardEvent): boolean {
+  const parts = keys.split(/\+(?!$)/);
+  const key = parts.at(-1) ?? "";
+  const mods = new Set(parts.slice(0, -1));
+  for (const m of mods) {
+    if (!MODIFIERS.has(m)) return false;
+  }
+  if (
+    mods.has("Ctrl") !== e.ctrlKey ||
+    mods.has("Alt") !== e.altKey ||
+    mods.has("Shift") !== e.shiftKey ||
+    e.metaKey
+  ) {
+    return false;
+  }
+  if (/^[0-9]$/.test(key)) return e.code === `Digit${key}` || e.code === `Numpad${key}`;
+  if (/^[A-Z]$/.test(key)) return e.code === `Key${key}` || e.key.toUpperCase() === key;
+  return e.key === key;
+}
+
+/** Vrai si le focus est dans un champ où le clavier sert à saisir. */
+function typing(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (!(target instanceof HTMLInputElement)) return false;
+  return !["button", "checkbox", "radio", "range", "submit", "reset", "color", "file"].includes(
+    target.type,
+  );
+}
+
+/**
+ * Raccourcis actifs tant que le composant est monté. La liste peut changer à chaque rendu (elle
+ * est relue à chaque touche) ; le premier raccourci reconnu et actif est exécuté, et l'action par
+ * défaut du navigateur est empêchée.
+ */
+export function useShortcuts(list: Shortcut[]): void {
+  const current = useRef(list);
+  useEffect(() => {
+    current.current = list;
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || typing(e.target)) return;
+      const hit = current.current.find((s) => matchesKeys(s.keys, e) && (s.enabled?.() ?? true));
+      if (hit === undefined) return;
+      e.preventDefault();
+      hit.run();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+}
+
+/** Notation affichée d'un raccourci : « Shift » traduit (« Maj » en français). */
+export function shortcutLabel(keys: string, shift: string): string {
+  return keys
+    .split(/\+(?!$)/)
+    .map((k) => (k === "Shift" ? shift : k))
+    .join("+");
+}

@@ -1,0 +1,170 @@
+// Barre de titre (TitleBar.dc.html) : logo, menus, fichier ouvert ; barre d'outils : ouverture
+// (bouton et champ du chemin), actions sur le fichier, bascules des panneaux, réglages. Sur un
+// écran étroit, les boutons perdent leur libellé (maquette Portable). Les actions des tâches
+// suivantes (récents, export, navigation, réglages) sont posées inactives.
+import type { JSX, KeyboardEvent, RefObject } from "react";
+import { useT } from "../../i18n/I18nProvider";
+import type { PanelHidden } from "../../store/prefs";
+import type { PanelId } from "../AppShell/layout";
+import { Tooltip } from "../Tooltip/Tooltip";
+import { Icon, Logo, type IconName } from "./icons";
+import { Menu } from "./Menu";
+import "./TitleBar.css";
+
+/** Raccourci de chaque bascule de panneau (Ctrl+1/2/3 : structure, données, rapport). */
+export const PANEL_SHORTCUTS: Record<PanelId, string> = {
+  structure: "Ctrl+1",
+  data: "Ctrl+2",
+  report: "Ctrl+3",
+};
+
+/** Raccourci du champ d'ouverture. */
+export const OPEN_SHORTCUT = "Ctrl+O";
+
+const PANEL_ICONS: Record<PanelId, IconName> = { structure: "structure", data: "data", report: "report" };
+
+/** Bouton de la barre d'outils : icône, libellé (sauf écran étroit), infobulle. */
+function ToolButton({
+  icon,
+  labelId,
+  shortcut,
+  compact,
+  primary = false,
+  disabled = false,
+  onClick,
+}: {
+  icon: IconName;
+  labelId: string;
+  shortcut?: string;
+  compact: boolean;
+  primary?: boolean;
+  disabled?: boolean;
+  onClick?: () => void;
+}): JSX.Element {
+  const t = useT();
+  return (
+    <Tooltip content={t(`${labelId}-tip`)} {...(shortcut === undefined ? {} : { shortcut })}>
+      <button
+        type="button"
+        className={primary ? "tool-button tool-button-primary" : "tool-button"}
+        aria-label={t(labelId)}
+        disabled={disabled}
+        onClick={onClick}
+      >
+        <Icon name={icon} />
+        {!compact && <span>{t(labelId)}</span>}
+      </button>
+    </Tooltip>
+  );
+}
+
+export function TitleBar({
+  compact,
+  hidden,
+  onTogglePanel,
+  pathField,
+  onOpenPath,
+  file,
+}: {
+  compact: boolean;
+  hidden: PanelHidden;
+  onTogglePanel: (id: PanelId) => void;
+  pathField: RefObject<HTMLInputElement | null>;
+  onOpenPath: (path: string) => void;
+  /** Fichier ouvert : nom et chemin complet. */
+  file: { name: string; path: string } | null;
+}): JSX.Element {
+  const t = useT();
+  const focusPath = (): void => pathField.current?.focus();
+  const onPathKey = (e: KeyboardEvent<HTMLInputElement>): void => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    onOpenPath(e.currentTarget.value);
+  };
+  const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
+  const panels: PanelId[] = ["structure", "data", "report"];
+
+  return (
+    <header className="titlebar">
+      <div className="titlebar-top">
+        <div className="titlebar-brand">
+          <Logo />
+          <span>{t("app-name")}</span>
+        </div>
+        <nav aria-label={t("menu-label")} className="titlebar-menus">
+          <Menu
+            label={t("menu-file")}
+            tip={t("menu-file-tip")}
+            items={[
+              { id: "open", label: t("tb-open"), tip: t("tb-open-tip"), shortcut: OPEN_SHORTCUT, run: focusPath },
+            ]}
+          />
+          <Menu
+            label={t("menu-view")}
+            tip={t("menu-view-tip")}
+            items={panels.map((id) => ({
+              id,
+              label: t(`panel-${id}`),
+              tip: t(`panel-${id}-tip`),
+              shortcut: PANEL_SHORTCUTS[id],
+              checked: !hidden[id],
+              run: () => onTogglePanel(id),
+            }))}
+          />
+          <Menu label={t("menu-analysis")} tip={t("menu-analysis-tip")} items={[]} />
+          <Menu label={t("menu-tools")} tip={t("menu-tools-tip")} items={[]} />
+          <Menu label={t("menu-help")} tip={t("menu-help-tip")} items={[]} />
+        </nav>
+        <div className="titlebar-spacer" />
+        {file !== null && (
+          <Tooltip content={t("file-tip", { path: file.path })}>
+            <div className="titlebar-file" tabIndex={0}>
+              <span className="titlebar-file-name mono">{file.name}</span>
+              {dir !== "" && <span className="titlebar-file-dir">{dir}</span>}
+            </div>
+          </Tooltip>
+        )}
+      </div>
+
+      <div role="toolbar" aria-label={t("toolbar-label")} className="toolbar">
+        <ToolButton icon="open" labelId="tb-open" shortcut={OPEN_SHORTCUT} compact={compact} primary onClick={focusPath} />
+        <Tooltip content={t("open-path-tip")} shortcut={OPEN_SHORTCUT}>
+          <input
+            ref={pathField}
+            type="text"
+            className="open-path mono"
+            data-testid="open-path"
+            aria-label={t("open-path-label")}
+            placeholder={t("open-path-placeholder")}
+            spellCheck={false}
+            autoComplete="off"
+            onKeyDown={onPathKey}
+          />
+        </Tooltip>
+        <ToolButton icon="recent" labelId="tb-recent" shortcut="Ctrl+Shift+O" compact={compact} disabled />
+        <div aria-hidden="true" className="toolbar-divider" />
+        <ToolButton icon="export" labelId="tb-export" shortcut="Ctrl+E" compact={compact} disabled />
+        <ToolButton icon="goto" labelId="tb-goto" shortcut="Ctrl+G" compact={compact} disabled />
+        <ToolButton icon="prevError" labelId="tb-prev-error" shortcut="Shift+F8" compact={compact} disabled />
+        <ToolButton icon="nextError" labelId="tb-next-error" shortcut="F8" compact={compact} disabled />
+        <div className="titlebar-spacer" />
+        <div role="group" aria-label={t("panels-label")} className="panel-toggles">
+          {panels.map((id) => (
+            <Tooltip key={id} content={t(`panel-${id}-tip`)} shortcut={PANEL_SHORTCUTS[id]}>
+              <button
+                type="button"
+                className="panel-toggle"
+                aria-label={t(`panel-${id}`)}
+                aria-pressed={!hidden[id]}
+                onClick={() => onTogglePanel(id)}
+              >
+                <Icon name={PANEL_ICONS[id]} />
+              </button>
+            </Tooltip>
+          ))}
+        </div>
+        <ToolButton icon="settings" labelId="settings" shortcut="Ctrl+," compact={compact} disabled />
+      </div>
+    </header>
+  );
+}

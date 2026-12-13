@@ -1,0 +1,130 @@
+// Dialogue d'erreur (Etats.dc.html) : réservé à l'ouverture d'un fichier ; les erreurs des vues
+// s'affichent dans la vue (`ViewError`). Titre selon le genre d'échec, chemin du fichier, message
+// et précision du moteur, jamais de code système (UI.ERR.01) ; action principale focalisée,
+// Échap ferme.
+import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
+import { EngineFailure, type TransportFailure } from "../../api/errors";
+import { useT } from "../../i18n/I18nProvider";
+import { failureLed, useFailureText } from "../EmptyState/EmptyState";
+import { LED_LABEL_IDS, Led } from "../Led/Led";
+import { Tooltip } from "../Tooltip/Tooltip";
+import "./ErrorDialog.css";
+
+/** Titre du dialogue selon le genre d'échec. */
+/** Moteur injoignable (connexion perdue) : seul cas où « Réessayer » a un sens. */
+function lostEngine(error: EngineFailure | TransportFailure): boolean {
+  return !(error instanceof EngineFailure) && error.kind === "disconnected";
+}
+
+function titleId(error: EngineFailure | TransportFailure): string {
+  if (lostEngine(error)) return "dlg-engine-title";
+  if (!(error instanceof EngineFailure)) return "dlg-failed-title";
+  switch (error.error.type) {
+    case "io":
+      return "dlg-unreadable-title";
+    case "unsupported":
+      return "dlg-unsupported-title";
+    default:
+      return "dlg-failed-title";
+  }
+}
+
+export function ErrorDialog({
+  error,
+  path,
+  onClose,
+  onChooseFile,
+  onRetry,
+}: {
+  error: EngineFailure | TransportFailure;
+  /** Fichier concerné, s'il est connu. */
+  path?: string;
+  onClose: () => void;
+  /** « Choisir un autre fichier… » (tout échec, sauf moteur injoignable). */
+  onChooseFile?: () => void;
+  /** « Réessayer » (moteur injoignable). */
+  onRetry?: () => void;
+}): JSX.Element {
+  const t = useT();
+  const id = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  const primary = useRef<HTMLButtonElement>(null);
+  const { message, detail } = useFailureText()(error);
+  const led = failureLed(error);
+  const lost = lostEngine(error);
+  const retry = lost ? onRetry : undefined;
+  const choose = lost ? undefined : onChooseFile;
+
+  useEffect(() => {
+    (primary.current ?? dialog.current?.querySelector("button"))?.focus();
+  }, []);
+
+  /** Échap ferme ; la tabulation reste dans le dialogue. */
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key !== "Tab" || dialog.current === null) return;
+    const buttons = [...dialog.current.querySelectorAll<HTMLElement>("button, summary")];
+    const first = buttons[0];
+    const last = buttons.at(-1);
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last?.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first?.focus();
+    }
+  };
+
+  return (
+    <div className="dialog-backdrop">
+      <div
+        ref={dialog}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={`${id}-body`}
+        className="error-dialog"
+        onKeyDown={onKeyDown}
+      >
+        <div className="error-dialog-head">
+          <Led state={led} size={20} label={t(LED_LABEL_IDS[led])} />
+          <div className="error-dialog-text">
+            <span id={`${id}-title`} className="error-dialog-title">
+              {t(titleId(error))}
+            </span>
+            {path !== undefined && <span className="error-dialog-path mono">{path}</span>}
+            <span id={`${id}-body`} className="error-dialog-body">
+              {message}
+              {detail !== null && <span className="error-dialog-detail">{detail}</span>}
+            </span>
+          </div>
+        </div>
+        <div className="error-dialog-actions">
+          <Tooltip content={t("dlg-close-tip")}>
+            <button type="button" className="button button-secondary" onClick={onClose}>
+              {t("action-close")}
+            </button>
+          </Tooltip>
+          {retry !== undefined && (
+            <Tooltip content={t("dlg-retry-tip")}>
+              <button ref={primary} type="button" className="button button-primary" onClick={retry}>
+                {t("action-retry")}
+              </button>
+            </Tooltip>
+          )}
+          {choose !== undefined && (
+            <Tooltip content={t("dlg-choose-file-tip")}>
+              <button ref={primary} type="button" className="button button-primary" onClick={choose}>
+                {t("dlg-choose-file")}
+              </button>
+            </Tooltip>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

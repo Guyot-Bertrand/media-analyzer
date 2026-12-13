@@ -31,6 +31,8 @@ export default defineConfig(({ mode }) => ({
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test/setup.ts"],
+    // Les feuilles de style ne sont pas traitées en test, sauf les jetons, lus par les tests du thème.
+    css: { include: [/tokens\.css/] },
     reporters: ["default", "json"],
     outputFile: { json: "../target/ui/vitest.json" },
   },

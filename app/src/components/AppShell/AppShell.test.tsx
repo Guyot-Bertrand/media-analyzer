@@ -1,0 +1,211 @@
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { covers } from "../../test/covers";
+import { FakeTransport } from "../../test/fakeTransport";
+import {
+  SYNTHETIC_VIDEO,
+  syntheticReadySession,
+  syntheticStructure,
+} from "../../test/fixtures/syntheticEngine";
+import { installPanelGeometry } from "../../test/panelGeometry";
+import { renderWithApp } from "../../test/render";
+import { TabBar } from "../Tabs/Tabs";
+import { AppShell } from "./AppShell";
+import { layoutFor } from "./layout";
+
+const SHOWN = { structure: false, data: false, report: false };
+const LAYOUT = { structure: 20, data: 25, report: 30 };
+
+/** Taille (`flex-grow`) d'un panneau rendue par la bibliothèque des panneaux. */
+function panelSize(id: string): string {
+  const el = document.querySelector<HTMLElement>(`[data-panel][id="${id}"]`);
+  if (el === null) throw new Error(`panneau ${id} absent`);
+  return el.style.flexGrow;
+}
+
+const ctrl = (digit: number) => ({ key: String(digit), code: `Digit${digit}`, ctrlKey: true });
+const alt = (digit: number) => ({ key: String(digit), code: `Digit${digit}`, altKey: true });
+
+describe("app shell", () => {
+  let restoreGeometry: () => void = () => undefined;
+  beforeEach(() => {
+    restoreGeometry = installPanelGeometry();
+  });
+  afterEach(() => restoreGeometry());
+
+  test("hiding and showing a panel restores its size", () => {
+    covers("UI.LAYOUT.02");
+    const { store, unmount } = renderWithApp(<AppShell />, {
+      prefs: { layout: LAYOUT, hidden: SHOWN },
+    });
+    const before = panelSize("data");
+    expect(Number(before)).toBeGreaterThan(0);
+    expect(screen.queryByTestId("rail-data")).toBeNull();
+    // Ctrl+2 : panneau Données masqué (réduit à son rail), sa taille gardée dans les préférences.
+    fireEvent.keyDown(document.body, ctrl(2));
+    expect(Number(panelSize("data"))).toBe(0);
+    expect(screen.getByTestId("rail-data")).toBeInTheDocument();
+    expect(store.getState().prefs.hidden).toEqual({ ...SHOWN, data: true });
+    expect(store.getState().prefs.layout).toEqual(LAYOUT);
+    fireEvent.keyDown(document.body, ctrl(2));
+    expect(panelSize("data")).toBe(before);
+    expect(screen.queryByTestId("rail-data")).toBeNull();
+    // Ctrl+1 et Ctrl+3 : structure et rapport.
+    fireEvent.keyDown(document.body, ctrl(1));
+    fireEvent.keyDown(document.body, ctrl(3));
+    expect(store.getState().prefs.hidden).toEqual({ structure: true, data: false, report: true });
+    // Remontage avec les préférences gardées : même disposition.
+    const prefs = store.getState().prefs;
+    unmount();
+    renderWithApp(<AppShell />, { prefs });
+    expect(Number(panelSize("structure"))).toBe(0);
+    expect(Number(panelSize("report"))).toBe(0);
+    expect(panelSize("data")).toBe(before);
+    expect(screen.getByTestId("rail-structure")).toBeInTheDocument();
+    expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+  });
+
+  test("panel toggles and rails show the hidden panels again", () => {
+    const { store } = renderWithApp(<AppShell />, { prefs: { layout: LAYOUT, hidden: SHOWN } });
+    const toggle = screen.getByRole("button", { name: "Panneau Structure" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(store.getState().prefs.hidden?.structure).toBe(true);
+    fireEvent.click(screen.getByTestId("rail-structure").querySelector("button") as HTMLElement);
+    expect(store.getState().prefs.hidden?.structure).toBe(false);
+  });
+
+  test("panels start hidden on a narrow window until chosen", () => {
+    expect(layoutFor(LAYOUT, { structure: true, data: false, report: true })).toEqual({
+      horizontal: { structure: 0, center: 75, data: 25 },
+      vertical: { main: 100, report: 0 },
+    });
+    const width = window.innerWidth;
+    try {
+      window.innerWidth = 1366;
+      const { store } = renderWithApp(<AppShell />);
+      expect(store.getState().prefs.hidden).toBeNull();
+      expect(screen.getByTestId("rail-structure")).toBeInTheDocument();
+      expect(screen.getByTestId("rail-data")).toBeInTheDocument();
+      expect(screen.getByTestId("rail-report")).toBeInTheDocument();
+      // Un premier choix fixe les trois panneaux à partir de l'état affiché.
+      fireEvent.keyDown(document.body, ctrl(1));
+      expect(store.getState().prefs.hidden).toEqual({ structure: false, data: true, report: true });
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+
+  test("tabs follow the selected stream and alt+2 opens syntax", async () => {
+    covers("UI.TABS.01");
+    const transport = new FakeTransport().on("structure", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: syntheticStructure(),
+    }));
+    const { store } = renderWithApp(<AppShell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(1),
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+      },
+    });
+    const names = () => screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(names()).toEqual(["Vidéo", "Syntaxe", "Transport", "Débits"]);
+    expect(screen.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(document.body, alt(2));
+    expect(screen.getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("data-tab", "syntax");
+    // Flux audio sélectionné : Vidéo et Syntaxe masqués, l'onglet actif retombe sur Transport.
+    act(() => store.setState({ selection: { video: null, pid: 0x0101 } }));
+    await waitFor(() => expect(names()).toEqual(["Transport", "Débits"]));
+    expect(screen.getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(document.body, alt(2));
+    expect(screen.getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("a tab added by its spec shows in the tab bar", () => {
+    let picked = "";
+    renderWithApp(
+      <TabBar
+        tabs={[
+          { id: "transport", labelId: "tab-transport", available: true },
+          { id: "loudness", labelId: "tab-loudness", available: true },
+        ]}
+        active="transport"
+        onSelect={(id) => (picked = id)}
+      />,
+    );
+    const tab = screen.getByRole("tab", { name: "tab-loudness" });
+    // Flèche droite : onglet suivant, activé et focalisé (tabulation itinérante).
+    act(() => screen.getByRole("tab", { name: "Transport" }).focus());
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Transport" }), { key: "ArrowRight" });
+    expect(picked).toBe("loudness");
+    expect(tab).toHaveFocus();
+  });
+
+  test("tabs are unavailable without a file", () => {
+    renderWithApp(<AppShell />, { prefs: { hidden: SHOWN } });
+    for (const tab of screen.getAllByRole("tab")) expect(tab).toBeDisabled();
+    expect(screen.getByTestId("session")).toHaveAttribute("data-state", "idle");
+  });
+
+  test("path field opens the file and the session witness follows the store", async () => {
+    const transport = new FakeTransport().on("open", () => 1);
+    const { store } = renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "  /synthetic/one_program.ts " } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() =>
+      expect(transport.calls).toContainEqual({ method: "open", request: { path: "/synthetic/one_program.ts" } }),
+    );
+    act(() => store.setState({ sessionId: 1, session: syntheticReadySession(1) }));
+    expect(screen.getByTestId("session")).toHaveAttribute("data-state", "ready");
+    expect(screen.getByText("one_program.ts")).toBeInTheDocument();
+    // Ctrl+O : focus dans le champ du chemin.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    fireEvent.keyDown(document.body, { key: "o", code: "KeyO", ctrlKey: true });
+    expect(field).toHaveFocus();
+  });
+
+  test("a failed open shows the error dialog, never a system code", async () => {
+    const transport = new FakeTransport().on("open", () => ({ type: "io", kind: "not_found" }));
+    renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "/synthetic/absent.ts" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Fichier ou dossier introuvable.");
+    expect(dialog).toHaveTextContent("/synthetic/absent.ts");
+    fireEvent.click(screen.getByRole("button", { name: "Choisir un autre fichier…" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(field).toHaveFocus();
+  });
+
+  test("a session that fails after opening shows its error", async () => {
+    const transport = new FakeTransport().on("open", () => 2);
+    const { store } = renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "/synthetic/x.mxf" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "open")).toBe(true));
+    act(() =>
+      store.setState({
+        sessionId: 2,
+        session: {
+          session: 2,
+          state: "failed",
+          file: null,
+          suggested: null,
+          error: { type: "unsupported", reason: "unrecognized" },
+        },
+      }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveAccessibleName("Format non pris en charge pour l’instant");
+    expect(screen.getByTestId("session")).toHaveAttribute("data-state", "failed");
+  });
+});

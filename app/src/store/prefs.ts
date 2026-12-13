@@ -21,7 +21,18 @@ export interface UiPrefs {
   density: "compact" | "comfortable";
   themeFollowsSystem: boolean;
   layout: PanelLayout;
-  hidden: { structure: boolean; data: boolean; report: boolean };
+  /**
+   * Panneaux masqués (Ctrl+1/2/3). `null` : jamais choisi, d'après la largeur de la fenêtre
+   * (repliés sur un écran de portable, maquette Portable).
+   */
+  hidden: PanelHidden | null;
+}
+
+/** Panneaux masqués (réduits à leur rail). */
+export interface PanelHidden {
+  structure: boolean;
+  data: boolean;
+  report: boolean;
 }
 
 export interface PrefsStorage {
@@ -36,14 +47,15 @@ export const MAX_RECENT = 10;
 
 /**
  * Valeurs par défaut : densité compacte (premier choix de la maquette Réglages) ; panneaux aux
- * proportions de la maquette Main (1920 px : arbre 280 px, données 308 px, rapport 212 px).
+ * proportions de la maquette Main (1920 px : arbre 280 px, données 308 px, rapport 212 px), masqués
+ * d'après la largeur de la fenêtre tant que l'utilisateur n'a rien choisi.
  */
 export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   recent: Object.freeze([]) as unknown as RecentFile[],
   density: "compact",
   themeFollowsSystem: false,
   layout: Object.freeze({ structure: 15, data: 16, report: 20 }),
-  hidden: Object.freeze({ structure: false, data: false, report: false }),
+  hidden: null,
 });
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -96,7 +108,7 @@ function readLayout(v: unknown): PanelLayout {
   return DEFAULT_PREFS.layout;
 }
 
-function readHidden(v: unknown): UiPrefs["hidden"] {
+function readHidden(v: unknown): PanelHidden | null {
   if (!isObject(v)) return DEFAULT_PREFS.hidden;
   const { structure, data, report } = v;
   if (typeof structure === "boolean" && typeof data === "boolean" && typeof report === "boolean") {
