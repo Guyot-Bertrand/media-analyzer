@@ -283,14 +283,18 @@ fn whole_file_gap(e: &CorpusEntry) -> Option<&Gap> {
 
 // ------------------------------------------------------------------ sélection du corpus
 
-/// TS du corpus (hors ES bruts, fichiers `big` et `tr_flood`, dont les occurrences dépassent la
-/// sourdine de la base par défaut : voir [`flood_counts_equal_the_manifest_and_tsduck`]).
+/// TS du corpus (hors ES bruts et fichiers `big`).
 fn ts_corpus() -> Vec<&'static CorpusEntry> {
     all()
         .iter()
-        .filter(|e| !e.big && !e.has("tr_flood"))
-        .filter(|e| Path::new(&e.file).extension().is_some_and(|x| x == "ts"))
+        .filter(|e| !e.big && Path::new(&e.file).extension().is_some_and(|x| x == "ts"))
         .collect()
+}
+
+/// `tr_flood` : ses 1.4 dépassent la sourdine de la base par défaut (1.4 face à `TSDuck` et
+/// corpus propre faussés) ; vérifié à part par [`flood_counts_equal_the_manifest_and_tsduck`].
+fn not_flood(e: &'static CorpusEntry) -> bool {
+    !e.has("tr_flood")
 }
 
 /// TS dans le périmètre de TR 101 290 (hors TTS, dont tous les indicateurs sont « non
@@ -685,6 +689,7 @@ fn clean_corpus_has_no_occurrence() {
     let files: Vec<_> = tr_corpus()
         .into_iter()
         .filter(|e| !e.has("tr_injected"))
+        .filter(|e| not_flood(e))
         .collect();
     assert!(files.len() >= 20, "{}", files.len());
     let mut report = String::new();
@@ -740,7 +745,8 @@ fn clean_corpus_has_no_occurrence() {
 #[ma_trace::covers("TS.ORACLE.01")]
 #[test]
 fn continuity_matches_tsduck() {
-    compare_to_tsduck("1.4", &tr_corpus(), |e, path| {
+    let files: Vec<_> = tr_corpus().into_iter().filter(|e| not_flood(e)).collect();
+    compare_to_tsduck("1.4", &files, |e, path| {
         let a = analyze(&e.name);
         let theirs = tsduck_continuity(path)
             .into_iter()

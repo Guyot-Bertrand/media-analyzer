@@ -295,7 +295,10 @@ mod tests {
             [(k, ParamValue::Text(c))] if k == "cause" => c.clone(),
             other => panic!("{other:?}"),
         };
-        assert_eq!(cause(&StoreError::Io(std::io::ErrorKind::Other.into())), "io");
+        assert_eq!(
+            cause(&StoreError::Io(std::io::ErrorKind::Other.into())),
+            "io"
+        );
         assert_eq!(cause(&StoreError::SearchUnavailable), "store");
         assert_eq!(cause(&StoreError::WriterStopped), "cancelled");
         assert_eq!(cause(&StoreError::FrameIndexOverflow), "internal");

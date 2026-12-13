@@ -1616,7 +1616,8 @@ reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débi
 # Rapport de plus de 100 000 messages (RPT.SCALE.01, `report.mute_after = 0`) : dérivé de ts_cbr25 (seul PID d'ES :
 # la vidéo 0x100, 166 186 paquets dont 166 184 à charge utile), un paquet à charge utile sur 3 à partir de 0,1 s a son
 # seul compteur avancé de 8 ; chaque défaut donne deux 1.4 (le paquet décalé, puis le suivant). Chaque PES vidéo
-# touché est perdu pour l'assemblage (rupture de compteur) : passé 0,1 s, la vidéo n'a plus d'image intacte.
+# touché est perdu pour l'assemblage (rupture de compteur) : aucune image intacte après 0,1 s, fichier pour le rapport
+# seulement.
 [[file]]
 name = "tr_flood"
 file = "tr_flood.ts"
@@ -1629,7 +1630,7 @@ gop = 25
 bframes = 2
 code_bits = 16
 code_modulo = 65536
-features = ["closed_gop", "tr_flood"]
+features = ["tr_flood"]
 big = false
 derived_from = "ts_cbr25"
 muxrate = 27000000

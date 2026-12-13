@@ -6,10 +6,15 @@
   domain: F17
   lot: MVP
   # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # 2026-12-13 (M6a, ronde 1) : message global pris sur `tts_h264` (aucune des 14 lignes de `tr_cc` n'est globale ;
+  # moteur réel, `tts_h264` n'a qu'un message, `tr-format-unsupported`, sans image ni position)
   # Critère précédent :
   #   - Les 12 messages du TS de référence apparaissent avec ces six colonnes renseignées (Image et Position « — » pour les messages globaux).
+  # Critère de la Tâche 10 avant la ronde 1 :
+  #   - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`) ; Image et Position valent « — » pour un message global (sans image ni position).
   acceptance:
-    - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`) ; Image et Position valent « — » pour un message global (sans image ni position).
+    - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`).
+    - Sur `tts_h264`, le message global `tr-format-unsupported` (sans image ni position) a Image et Position à « — ».
   levels: [unit, ui]
   source: 01 §F17 ; 03 §4.9 ; maquette Report.dc.html
   status: validated
