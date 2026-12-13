@@ -228,6 +228,9 @@ pub(crate) struct Core {
     pub(crate) search_rebuild: Option<RebuildHook>,
     /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
     pub(crate) export_point: Option<ExportHook>,
+    /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
+    #[cfg(feature = "bench")]
+    nav_cache_frames: Option<usize>,
     reaper: Reaper,
 }
 
@@ -547,6 +550,8 @@ impl Core {
                     core.decide(&session);
                 }
             }),
+            #[cfg(feature = "bench")]
+            nav_cache_frames: self.nav_cache_frames,
         }
     }
 }
@@ -791,7 +796,12 @@ impl Engine {
         };
         let (hub, rx) = EventHub::new();
         let hub = Arc::new(hub);
-        let gate = Arc::new(NavGate::default());
+        let gate = NavGate::default();
+        #[cfg(feature = "bench")]
+        let gate = test
+            .gate_free
+            .map_or(gate, |(bytes, time)| NavGate::with_free(bytes, time));
+        let gate = Arc::new(gate);
         let thread_error = |_| StartError::Internal(internal());
         let sched = Scheduler::new(Arc::clone(&hub), Arc::clone(&gate)).map_err(thread_error)?;
         let reaper = Reaper::start().map_err(thread_error)?;
@@ -821,6 +831,8 @@ impl Engine {
             tracking_stopped: test.tracking_stopped,
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
+            #[cfg(feature = "bench")]
+            nav_cache_frames: test.nav_cache_frames,
             reaper,
         });
         let engine = Engine {

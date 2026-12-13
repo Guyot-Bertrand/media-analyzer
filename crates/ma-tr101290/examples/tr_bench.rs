@@ -9,7 +9,7 @@
 //! ```
 //!
 //! écrit `{bytes, index_ms, analysis_ms, reanalyze_ms, cancel_ms, cancel_idle_ms, cancel_during,
-//! nav_probe: {count, p50, p90, p99, max, over_100}, occurrences, summary_total, summary,
+//! nav_probe: {count, p50, p90, p99, max, over_100}, lane_reads, occurrences, summary_total, summary,
 //! unresolved, pending_peak, vm_hwm_kb, db_bytes, writer: {rows, commits, max_queue, busy_ms}}`
 //! (durées en ms, `null` si sans objet ; `summary` : les 20 plus gros totaux du résumé de
 //! l'analyse TR courante, par indicateur et PID) :
@@ -21,7 +21,10 @@
 //!   `flush` qui suit ;
 //! - `--nav-probe` : pendant la réanalyse, requêtes d'index en boucle, comme le test
 //!   `index_queries_stay_under_100ms_during_reanalysis` (`au`, `frame_at`, `aligned`, page de
-//!   100 messages, à tour de rôle) ; percentiles par rang le plus proche ;
+//!   100 messages, à tour de rôle) ; percentiles par rang le plus proche. `frame_at` et la page
+//!   de messages passent par la voie des requêtes de l'écran (`ReadLane::Query`), l'analyse par
+//!   la sienne (`ReadLane::Analysis`, M5) : `lane_reads` (lectures de chaque voie pendant la
+//!   réanalyse, `{nav, query, analysis}`) montre qu'elles ne se partagent pas une connexion ;
 //! - `--cancel-after-ms <n>` : `TransportAnalysis::cancel` `n` ms après le lancement de la
 //!   réanalyse (avec `--reanalyze`, `cancel_during = "reanalysis"`) ou de l'ouverture (sans,
 //!   `cancel_during = "opening"` : analyses d'ouverture greffées sur l'indexation, écrivain
@@ -304,7 +307,12 @@ impl<'a> NavProbe<'a> {
             }
             _ => {
                 self.store
-                    .messages(&MessageFilter::default(), PageFrom::Start, 100)
+                    .messages_on(
+                        ReadLane::Query,
+                        &MessageFilter::default(),
+                        PageFrom::Start,
+                        100,
+                    )
                     .map_err(|e| format!("messages : {e}"))?;
             }
         }
@@ -351,7 +359,14 @@ struct Out {
     cancel_idle_ms: Option<f64>,
     cancel_during: Option<&'static str>,
     nav_probe: String,
+    /// Lectures de chaque voie de la base pendant la réanalyse (`{nav, query, analysis}`).
+    lane_reads: String,
     reanalyses: Vec<String>,
+}
+
+/// Lectures de chaque voie de la base depuis l'ouverture (`[nav, query, analysis]`).
+fn lane_reads(store: &Store) -> [u64; 3] {
+    [ReadLane::Nav, ReadLane::Query, ReadLane::Analysis].map(|l| store.lane_reads(l))
 }
 
 /// Réanalyse des genres actifs (les deux si aucun), sonde et annulation éventuelles.
@@ -377,6 +392,7 @@ fn reanalyze(
     } else {
         None
     };
+    let lanes = lane_reads(store);
     let t = Instant::now();
     let runs = ta
         .analyze(&kinds, TrConfig::default())
@@ -401,6 +417,13 @@ fn reanalyze(
     }
     store.flush().map_err(|e| format!("validation : {e}"))?;
     out.reanalyze_ms = Some(ms(t.elapsed()));
+    let [nav, query, analysis] = lane_reads(store);
+    out.lane_reads = format!(
+        "{{\"nav\": {}, \"query\": {}, \"analysis\": {}}}",
+        nav - lanes[0],
+        query - lanes[1],
+        analysis - lanes[2]
+    );
     if let Some(p) = &probe {
         out.nav_probe = p.json();
     }
@@ -457,6 +480,7 @@ fn run(args: &Args) -> Result<String, String> {
     ta.attach(Arc::clone(ts.index()), ts.reader());
     let mut out = Out {
         nav_probe: "null".into(),
+        lane_reads: "null".into(),
         ..Out::default()
     };
     if cancel_opening && let Some(after) = args.cancel_after {
@@ -536,7 +560,7 @@ fn run(args: &Args) -> Result<String, String> {
         j,
         "{{\"file\": \"{}\", \"tr\": {}, \"bitrate\": {}, \"bytes\": {bytes}, \
          \"index_ms\": {:.1}, \"analysis_ms\": {:.1}, \"reanalyze_ms\": {}, \"cancel_ms\": {}, \
-         \"cancel_idle_ms\": {}, \"cancel_during\": {}, \"nav_probe\": {}, \
+         \"cancel_idle_ms\": {}, \"cancel_during\": {}, \"nav_probe\": {}, \"lane_reads\": {}, \
          \"occurrences\": {}, \"summary_total\": {summary_total}, \"summary\": [{by_indicator}], \"unresolved\": {}, \
          \"pending_peak\": {}, \"vm_hwm_kb\": {vm_hwm_kb}, \"db_bytes\": {db_bytes}, \
          \"writer\": {{\"rows\": {}, \"commits\": {}, \"max_queue\": {}, \"busy_ms\": {:.1}}}, \
@@ -552,6 +576,7 @@ fn run(args: &Args) -> Result<String, String> {
         out.cancel_during
             .map_or("null".into(), |s| format!("\"{s}\"")),
         out.nav_probe,
+        out.lane_reads,
         opt_u(occurrences),
         opt_u(unresolved),
         opt_u(pending_peak),

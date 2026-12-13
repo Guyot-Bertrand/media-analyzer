@@ -1,13 +1,21 @@
 //! Mesure du rapport en base (RPT.SCALE.01) : insertion de `n` messages par le puits du magasin
-//! (50 identifiants, 20 PID, rendu factice), puis pages de 100 au début, à la fin et au milieu,
-//! compteurs, groupes, une page filtrée sur un PID rare, des recherches et la reconstruction de
-//! l'index de recherche.
+//! (50 identifiants, 20 PID, rendu factice ; gravités erreur, avertissement, information,
+//! information, en boucle : la moitié des messages sont des informations), puis pages de 100 au
+//! début, à la fin et au milieu, compteurs, groupes, une page filtrée sur un PID rare, des
+//! recherches et la reconstruction de l'index de recherche.
 //!
 //! `cargo run --release -p ma-store --example report_bench -- --messages <n> --json <sortie>`
-//! écrit `{messages, insert_ms, first_page_ms, last_page_ms, middle_page_ms, count_ms, groups_ms,
+//! écrit `{messages, insert_ms, first_page_ms, last_page_ms, middle_page_ms,
+//! middle_page_with_counts_ms, severity_rows, severity_middle_page_ms, count_ms, groups_ms,
 //! search_ms, rare_pid_page_ms, search_frequent_ms, search_frequent_end_ms, search_pid_ms,
 //! search_frequent_rare_pid_ms, rebuild_ms, vm_hwm_before_rebuild_delta_kb, vm_hwm_delta_kb,
 //! db_bytes}` :
+//! - `middle_page_ms` : `messages_at` à la ligne `n / 2`, sans filtre : rang résolu par les
+//!   marques de `message_marks` (D9 de M5) ; `middle_page_with_counts_ms` : la même page et les
+//!   compteurs en une transaction (`page_with_counts`, `PageAt::Row`), chemin de
+//!   `report_page` du moteur ;
+//! - `severity_middle_page_ms` : page du milieu sous le filtre « informations » (`severity_rows`
+//!   lignes, la moitié), rang résolu par `OFFSET` sur l'ensemble filtré (limite de D9) ;
 //! - `search_ms` : « msg 07 » (un message sur 50) ;
 //! - `search_frequent_ms`, `search_frequent_end_ms` : « bench » (tous les messages), page du début
 //!   et de la fin ;
@@ -24,8 +32,8 @@ use std::time::Instant;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    MessageFilter, PageFrom, PidSel, Store, StoreError, StoreOptions, StoredMessage, TextRenderer,
-    Workspace,
+    MessageFilter, PageAt, PageFrom, PidSel, Store, StoreError, StoreOptions, StoredMessage,
+    TextRenderer, Workspace,
 };
 
 const IDS: u64 = 50;
@@ -110,6 +118,22 @@ fn combined_searches(s: &Store) -> Result<(f64, f64), StoreError> {
     Ok((search_pid_ms, ms(t)))
 }
 
+/// Page du milieu de `n` messages avec ses compteurs (chemin du moteur), puis page du milieu
+/// sous le filtre « informations » (`OFFSET`) : (ms, lignes filtrées, ms).
+fn rank_pages(s: &Store, n: u64) -> Result<(f64, u64, f64), StoreError> {
+    let t = Instant::now();
+    s.page_with_counts(&MessageFilter::default(), PageAt::Row(n / 2), PAGE)?;
+    let with_counts_ms = ms(t);
+    let infos = MessageFilter {
+        severities: vec![Severity::Info],
+        ..MessageFilter::default()
+    };
+    let rows = s.message_counts(&infos)?.infos;
+    let t = Instant::now();
+    s.messages_at(&infos, rows / 2, PAGE)?;
+    Ok((with_counts_ms, rows, ms(t)))
+}
+
 fn run(args: &Args) -> Result<String, StoreError> {
     let defs: Vec<MsgDef> = (0..IDS)
         .map(|i| MsgDef {
@@ -133,7 +157,7 @@ fn run(args: &Args) -> Result<String, StoreError> {
         } else {
             0x100 + u16::try_from(i % PIDS).unwrap_or(0)
         };
-        let severity = match i % 3 {
+        let severity = match i % 4 {
             0 => Severity::Error,
             1 => Severity::Warning,
             _ => Severity::Info,
@@ -158,6 +182,8 @@ fn run(args: &Args) -> Result<String, StoreError> {
     let t = Instant::now();
     s.messages_at(&f, args.messages / 2, PAGE)?;
     let middle_page_ms = ms(t);
+    let (middle_page_with_counts_ms, severity_rows, severity_middle_page_ms) =
+        rank_pages(&s, args.messages)?;
     let t = Instant::now();
     s.message_counts(&f)?;
     let count_ms = ms(t);
@@ -198,6 +224,8 @@ fn run(args: &Args) -> Result<String, StoreError> {
     Ok(format!(
         "{{\"messages\": {}, \"insert_ms\": {insert_ms:.1}, \"first_page_ms\": {first_page_ms:.3}, \
          \"last_page_ms\": {last_page_ms:.3}, \"middle_page_ms\": {middle_page_ms:.3}, \
+         \"middle_page_with_counts_ms\": {middle_page_with_counts_ms:.3}, \
+         \"severity_rows\": {severity_rows}, \"severity_middle_page_ms\": {severity_middle_page_ms:.3}, \
          \"count_ms\": {count_ms:.3}, \"groups_ms\": {groups_ms:.3}, \"search_ms\": {search_ms:.3}, \
          \"rare_pid_page_ms\": {rare_pid_page_ms:.3}, \"search_frequent_ms\": {search_frequent_ms:.3}, \
          \"search_frequent_end_ms\": {search_frequent_end_ms:.3}, \"search_pid_ms\": {search_pid_ms:.3}, \
