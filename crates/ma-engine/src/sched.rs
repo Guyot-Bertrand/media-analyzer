@@ -721,6 +721,12 @@ impl Scheduler {
     ///   n'est pas compté bloqué.
     /// - **Appel suivant** : rien n'est plus attendu ; les fils gardés qui sont sortis depuis
     ///   sont joints, les autres sont de nouveau nommés.
+    /// - **Appels simultanés** : non coordonnés. Le second prend la liste des fils vide (le
+    ///   premier les tient) et rend `Ok(())` sans attendre, alors que le premier attend encore ;
+    ///   seul le premier dit les fils bloqués. Le seul appelant, `Drop for Engine`, appelle une
+    ///   fois par ordonnanceur. Les faire attendre l'un l'autre (verrou d'arrêt) bloquerait un
+    ///   appel venu d'un fil de l'ordonnanceur jusqu'au délai du premier, qui le compterait
+    ///   alors bloqué : c'est le cas qu'on exclut plus haut.
     pub fn shutdown(&self, timeout: Duration) -> Result<(), Vec<String>> {
         let deadline = Instant::now() + timeout;
         let me = thread::current().id();
