@@ -84,7 +84,7 @@ syn-unit-truncated = Unité tronquée : { $value } bits demandés au-delà de la
 syn-exp-golomb-too-long = Code Exp-Golomb de plus de 31 zéros de tête ({ $clause }) : { $value } zéros au moins.
 syn-unreadable-beyond = Lecture impossible au-delà de ce champ : sa valeur fautive commande la suite de la syntaxe ({ $clause } ; valeur { $value }).
 syn-trailing-bits = Bits de fin de RBSP incorrects ({ $clause }) : bit d'arrêt nul, bit d'alignement non nul ou octets en trop (valeur { $value }).
-syn-unit-too-long = Unité de { $value } octets, plus longue que la borne de lecture : lue jusqu'à la borne ({ $clause }).
+syn-unit-too-long = Unité de { $value } octets, qui atteint la borne de lecture : lue jusqu'à la borne, comme coupée ({ $clause }).
 syn-not-interpretable = Tranche non interprétable : jeu de paramètres { $value } absent ou illisible ({ $clause }).
 
 # Syntaxe vidéo : interprétations communes (ma-bits)

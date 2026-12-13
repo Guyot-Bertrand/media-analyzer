@@ -84,7 +84,7 @@ syn-unit-truncated = Truncated unit: { $value } bits requested past the end of t
 syn-exp-golomb-too-long = Exp-Golomb code with more than 31 leading zeros ({ $clause }): at least { $value } zeros.
 syn-unreadable-beyond = Cannot read past this field: its faulty value drives the rest of the syntax ({ $clause }; value { $value }).
 syn-trailing-bits = Incorrect RBSP trailing bits ({ $clause }): stop bit is zero, alignment bit is not zero, or extra bytes (value { $value }).
-syn-unit-too-long = Unit of { $value } bytes, longer than the read limit: read up to the limit ({ $clause }).
+syn-unit-too-long = Unit of { $value } bytes, reaching the read limit: read up to the limit as cut ({ $clause }).
 syn-not-interpretable = Slice cannot be interpreted: parameter set { $value } missing or unreadable ({ $clause }).
 
 # Video syntax: common interpretations (ma-bits)
