@@ -1,8 +1,8 @@
 // Barre de titre (TitleBar.dc.html) : logo, menus, fichier ouvert ; barre d'outils : ouverture
 // (bouton et champ du chemin), actions sur le fichier, bascules des panneaux, réglages. Sur un
-// écran étroit, les boutons perdent leur libellé (maquette Portable). Les actions des tâches
-// suivantes (récents, export, navigation, réglages) sont posées inactives (`aria-disabled`,
-// focalisables, sans action).
+// écran étroit, les boutons perdent leur libellé (maquette Portable). « Aller à » et erreur
+// précédente / suivante passent par la barre de vignettes ; les actions des tâches suivantes
+// (récents, export, réglages) sont posées inactives (`aria-disabled`, focalisables, sans action).
 import type { JSX, KeyboardEvent, RefObject } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import type { PanelHidden } from "../../store/prefs";
@@ -40,7 +40,7 @@ function ToolButton({
   compact: boolean;
   primary?: boolean;
   disabled?: boolean;
-  onClick?: () => void;
+  onClick?: (() => void) | undefined;
 }): JSX.Element {
   const t = useT();
   return (
@@ -67,6 +67,7 @@ export function TitleBar({
   pathField,
   onOpenPath,
   file,
+  navigation,
 }: {
   compact: boolean;
   hidden: PanelHidden;
@@ -75,6 +76,8 @@ export function TitleBar({
   onOpenPath: (path: string) => void;
   /** Fichier ouvert : nom et chemin complet. */
   file: { name: string; path: string } | null;
+  /** Navigation (« Aller à », erreurs) ; `null` sans image courante : boutons inactifs. */
+  navigation: { goto: () => void; nextError: () => void; prevError: () => void } | null;
 }): JSX.Element {
   const t = useT();
   const focusPath = (): void => pathField.current?.focus();
@@ -147,9 +150,23 @@ export function TitleBar({
         <ToolButton icon="recent" labelId="tb-recent" shortcut="Ctrl+Shift+O" compact={compact} disabled />
         <div aria-hidden="true" className="toolbar-divider" />
         <ToolButton icon="export" labelId="tb-export" shortcut="Ctrl+E" compact={compact} disabled />
-        <ToolButton icon="goto" labelId="tb-goto" shortcut="Ctrl+G" compact={compact} disabled />
-        <ToolButton icon="prevError" labelId="tb-prev-error" shortcut="Shift+F8" compact={compact} disabled />
-        <ToolButton icon="nextError" labelId="tb-next-error" shortcut="F8" compact={compact} disabled />
+        <ToolButton icon="goto" labelId="tb-goto" shortcut="Ctrl+G" compact={compact} disabled={navigation === null} onClick={navigation?.goto} />
+        <ToolButton
+          icon="prevError"
+          labelId="tb-prev-error"
+          shortcut="Shift+F8"
+          compact={compact}
+          disabled={navigation === null}
+          onClick={navigation?.prevError}
+        />
+        <ToolButton
+          icon="nextError"
+          labelId="tb-next-error"
+          shortcut="F8"
+          compact={compact}
+          disabled={navigation === null}
+          onClick={navigation?.nextError}
+        />
         <div className="titlebar-spacer" />
         <div role="group" aria-label={t("panels-label")} className="panel-toggles">
           {panels.map((id) => (

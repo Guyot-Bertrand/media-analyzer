@@ -26,6 +26,7 @@ import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
 import { tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { OPEN_SHORTCUT, PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
+import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
 import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
@@ -129,6 +130,7 @@ export function AppShell(): JSX.Element {
   const vGroup = useGroupRef();
   const pathField = useRef<HTMLInputElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
+  const navActions = useRef<NavActions | null>(null);
 
   // Disposition appliquée aux groupes quand les préférences ou les panneaux masqués changent.
   const { horizontal, vertical } = layouts;
@@ -244,6 +246,15 @@ export function AppShell(): JSX.Element {
         pathField={pathField}
         onOpenPath={openPath}
         file={file === null ? null : { name: file.name, path: file.path }}
+        navigation={
+          ready && selection.video !== null
+            ? {
+                goto: () => navActions.current?.focusGoto(),
+                nextError: () => navActions.current?.nextIssue(),
+                prevError: () => navActions.current?.prevIssue(),
+              }
+            : null
+        }
       />
       <div className="shell-body">
         <Group
@@ -305,7 +316,9 @@ export function AppShell(): JSX.Element {
               </Group>
               {hidden.data && <Rail id="data" onShow={() => togglePanel("data")} />}
             </div>
-            <Region id="thumbnails" labelId="region-thumbnails" className="thumbnails" />
+            <Region id="thumbnails" labelId="region-thumbnails" className="thumbnails">
+              <ThumbnailBar actionsRef={navActions} />
+            </Region>
           </Panel>
           <PanelSeparator />
           <Panel id="report" className="shell-panel">
