@@ -78,7 +78,7 @@ pub use session::{
     Answer, CodecName, FileInfo, IndexInfo, Reply, RootInfo, Session, SessionState, VideoInfo,
 };
 pub use settings::{
-    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy,
+    AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
     ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
 };
 pub use structure::{NodeKind, NodeState, StreamKindName, Structure, StructureNode};

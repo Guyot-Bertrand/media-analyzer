@@ -32,6 +32,11 @@ pub type TrackHook = Arc<dyn Fn() + Send + Sync>;
 #[doc(hidden)]
 pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Consulté avant chaque lecture des jeux de paramètres de la base par `syntax_frame` (place
+/// d'un jeu en vigueur) : vrai ⇒ la lecture échoue (offset du jeu inconnu).
+#[doc(hidden)]
+pub type ParamSetsReadHook = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Appelé sur le fil `ma-settings` juste avant chaque écriture du fichier de réglages (tenir une
 /// écriture en cours).
 #[doc(hidden)]
@@ -78,6 +83,8 @@ pub struct TestHooks {
     pub tracking_stopped: Option<TrackHook>,
     /// Voir [`RebuildHook`].
     pub search_rebuild: Option<RebuildHook>,
+    /// Voir [`ParamSetsReadHook`].
+    pub param_sets_read: Option<ParamSetsReadHook>,
     /// Voir [`SettingsWriteHook`].
     pub settings_write: Option<SettingsWriteHook>,
     /// Voir [`ExportHook`].
@@ -108,6 +115,10 @@ impl std::fmt::Debug for TestHooks {
             .field(
                 "search_rebuild",
                 &self.search_rebuild.as_ref().map(|_| ".."),
+            )
+            .field(
+                "param_sets_read",
+                &self.param_sets_read.as_ref().map(|_| ".."),
             )
             .field(
                 "settings_write",

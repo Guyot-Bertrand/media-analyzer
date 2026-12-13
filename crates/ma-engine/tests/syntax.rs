@@ -159,6 +159,7 @@ fn syntax_frame_mirrors_the_engine_tree() {
             (got.id, got.decode_idx, got.offset),
             (want.id, want.decode_idx, want.offset)
         );
+        assert!(got.offset_known);
         assert_eq!(got.trees.len(), want.trees.len());
         for (g, w) in got.trees.iter().zip(&want.trees) {
             assert_eq!(view_nodes(&g.tree), engine_nodes(w));
@@ -167,6 +168,35 @@ fn syntax_frame_mirrors_the_engine_tree() {
     }
     let kinds: Vec<_> = f.active.iter().map(|a| a.kind).collect();
     assert_eq!(kinds, [ParamSetName::Sps, ParamSetName::Pps]);
+}
+
+/// Lecture des jeux de paramètres de la base en échec (crochet) : l'image est rendue quand
+/// même, offset de chaque jeu inconnu (`offset_known` faux, `offset` 0, unités non situées),
+/// arbres présents.
+#[test]
+fn unreadable_param_set_offset_degrades_to_unknown() {
+    let t = engine_with_hooks(TestHooks {
+        param_sets_read: Some(Arc::new(|| true)),
+        ..TestHooks::default()
+    });
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let reply = t.syntax_frame(s, video, 0).expect("syntaxe");
+    let f = value(&t, s, reply, JobResult::into_syntax_frame);
+    let want = access(&t, s, video).frame(0, &|| false).expect("arbre");
+    assert_eq!(f.active.len(), 2);
+    assert_eq!(f.active.len(), want.syntax.active.len());
+    for (got, want) in f.active.iter().zip(&want.syntax.active) {
+        assert!(!got.offset_known, "{:?}", got.kind);
+        assert_eq!(got.offset, 0);
+        assert_eq!((got.id, got.decode_idx), (want.id, want.decode_idx));
+        assert_eq!(got.trees.len(), want.trees.len());
+        for (g, w) in got.trees.iter().zip(&want.trees) {
+            assert_eq!(g.offset, None, "unité non située");
+            assert_ne!(g.tree.nodes.len(), 0, "arbre présent");
+            assert_eq!(view_nodes(&g.tree), engine_nodes(w));
+        }
+    }
+    assert_eq!(f.units.len(), want.syntax.units.len());
 }
 
 fn find<'a>(nodes: &'a [SyntaxNodeView], name: &str) -> Option<&'a SyntaxNodeView> {

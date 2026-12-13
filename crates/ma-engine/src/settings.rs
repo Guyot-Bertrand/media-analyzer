@@ -631,7 +631,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::api::{FormatChoice, Theme, TrSettings};
+    use crate::api::{ExportFormat, FormatChoice, LogSettings, Theme, TrSettings};
 
     fn ids(messages: &[LifecycleMessage]) -> Vec<&str> {
         messages.iter().map(|m| m.message.id.as_str()).collect()
@@ -716,6 +716,49 @@ mod tests {
         let file = fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
         assert!(file.contains("version = 1"), "{file}");
         assert!(file.contains("xyz = \"ts\""), "{file}");
+    }
+
+    /// Section `[logs]` (SET.LOG.01) : absente du fichier ⇒ `None` (et non écrite tant qu'elle
+    /// vaut `None`) ; présente ⇒ relue égale, format d'export `csv` par défaut.
+    #[test]
+    fn logs_section_round_trips_and_is_optional() {
+        let (_dir, s, messages) = load_str("version = 1\n[ui]\ntheme = \"light\"\n");
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(s.logs, None);
+        assert!(!toml::to_string(&s).unwrap().contains("logs"));
+
+        let (_dir, s, messages) = load_str("version = 1\n[logs]\nwork_dir = \"/w\"\n");
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(
+            s.logs,
+            Some(LogSettings {
+                work_dir: Some("/w".into()),
+                export_format: ExportFormat::Csv,
+            })
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let mut s = store.get();
+        s.logs = Some(LogSettings {
+            work_dir: Some("/tmp/ailleurs".into()),
+            export_format: ExportFormat::Text,
+        });
+        store.set(s.clone());
+        flushed(&store);
+        let (again, messages) = load(dir.path());
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(again.get(), s);
+        let file = fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        assert!(file.contains("[logs]"), "{file}");
+        assert!(file.contains("export_format = \"text\""), "{file}");
+
+        // Dossier par défaut (`work_dir` absent) : relu `None`, section gardée.
+        s.logs = Some(LogSettings::default());
+        store.set(s.clone());
+        flushed(&store);
+        let (again, _) = load(dir.path());
+        assert_eq!(again.get().logs, Some(LogSettings::default()));
     }
 
     /// Clés inconnues (fichier d'une version mineure plus récente, réglage retiré) : ignorées à

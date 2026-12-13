@@ -114,9 +114,13 @@ pub struct ActiveParamView {
     pub id: u8,
     /// Image qui porte le jeu.
     pub decode_idx: u32,
-    /// Octet du fichier (TS : octet 0x47 du paquet).
+    /// Octet du fichier (TS : octet 0x47 du paquet) ; 0 si `offset_known` est faux.
     #[ts(type = "number")]
     pub offset: u64,
+    /// Faux : la place du jeu n'a pas pu être lue (lecture de la base des jeux ou de l'AU qui
+    /// le porte en échec) ; `offset` vaut alors 0 et aucune unité n'est située
+    /// (`ParamUnitView::offset` à `None`), les arbres restent rendus.
+    pub offset_known: bool,
     /// Un arbre par unité, avec sa place dans l'AU qui porte le jeu : un, sauf `SeqHeader`
     /// (en-tête et extensions).
     pub trees: Vec<ParamUnitView>,

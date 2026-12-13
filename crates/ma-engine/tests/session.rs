@@ -1219,3 +1219,136 @@ fn engine_drop_reports_stuck_threads() {
         "{threads:?}"
     );
 }
+
+/// Bases (`.sqlite`) du dossier `dir`.
+fn bases_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|it| {
+            it.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "sqlite"))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Moteur sur le lecteur factice, dans l'espace `ws` (dossier par défaut de l'essai).
+fn engine_in(ws: &Arc<Workspace>, src: &FakeSource) -> TestEngine {
+    let config = tempfile::TempDir::new().unwrap();
+    let files = tempfile::TempDir::new().unwrap();
+    let (engine, rx) = Engine::start(ma_engine::EngineOptions {
+        config_dir: Some(config.path().to_owned()),
+        workspace: Some(Arc::clone(ws)),
+        decoders: Arc::new(ma_decode::fake::FakeFactory::new(src)),
+        resolver: Arc::new(FsResolver),
+        test: TestHooks {
+            registry: Some(common::fake_registry(src)),
+            ..TestHooks::default()
+        },
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    TestEngine {
+        engine,
+        rx,
+        config,
+        files,
+    }
+}
+
+fn set_work_dir(t: &TestEngine, dir: &Path) {
+    let mut s = t.settings();
+    s.logs = Some(ma_engine::api::LogSettings {
+        work_dir: Some(dir.to_str().expect("chemin UTF-8").to_owned()),
+        export_format: ma_engine::api::ExportFormat::Csv,
+    });
+    t.set_settings(s).expect("réglages");
+}
+
+#[test]
+#[ma_trace::covers("SET.LOG.01")]
+fn work_dir_setting_applies_to_the_next_open_only() {
+    let src = FakeSource::closed_gops(2, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    let file = fake_file(t.files.path(), &src);
+
+    let s = t.open(&file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let in_a = bases_in(a.dir());
+    assert_eq!(in_a.len(), 1, "base de la session dans A : {in_a:?}");
+
+    // Changé pendant la session : rien ne bouge, ni la base courante ni le dossier B.
+    set_work_dir(&t, &b);
+    assert_eq!(bases_in(a.dir()), in_a, "A garde la base courante");
+    assert!(
+        !b.exists(),
+        "set_settings ne touche pas au système de fichiers"
+    );
+    assert_eq!(t.session().state, SessionState::Ready);
+
+    t.close(s).expect("fermeture");
+    let s = t.open(&file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let in_b = bases_in(&b);
+    assert_eq!(in_b.len(), 1, "base du prochain fichier dans B : {in_b:?}");
+    let new_in_a: Vec<_> = bases_in(a.dir())
+        .into_iter()
+        .filter(|p| !in_a.contains(p))
+        .collect();
+    assert!(new_in_a.is_empty(), "A ne reçoit plus rien : {new_in_a:?}");
+
+    // Ouverture suivante dans le même dossier : même espace (une base de plus, toujours dans B).
+    t.close(s).expect("fermeture");
+    let s = t.open(&file, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert!(
+        bases_in(&b).iter().any(|p| !in_b.contains(p)),
+        "nouvelle base dans B"
+    );
+    assert!(
+        bases_in(a.dir()).iter().all(|p| in_a.contains(p)),
+        "A ne reçoit toujours rien"
+    );
+}
+
+#[test]
+fn unusable_work_dir_fails_the_open_with_a_workspace_error() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b = t.files.path().join("not-a-dir");
+    std::fs::write(&b, b"x").unwrap();
+    let file = fake_file(t.files.path(), &src);
+    set_work_dir(&t, &b);
+    let s = t.open(&file, None);
+    let deadline = Instant::now() + WAIT;
+    let error = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if let Event::Session {
+            session,
+            state: SessionState::Failed,
+            error,
+        } = t.rx.recv_timeout(left).expect("événement Failed")
+        {
+            assert_eq!(session, Some(s));
+            break error.expect("erreur");
+        }
+    };
+    assert!(matches!(error, ApiError::Workspace { .. }), "{error:?}");
+    let json = serde_json::to_value(&error).unwrap();
+    assert_eq!(json["type"], "workspace", "{json}");
+    // Message des catalogues partagés (`open-workspace` de `ma-open`, ou un refus du dossier).
+    let id = error.message().id;
+    assert!(
+        id == "open-workspace" || id.starts_with("store-workdir"),
+        "{id}"
+    );
+    assert!(
+        bases_in(a.dir()).is_empty(),
+        "rien dans le dossier par défaut"
+    );
+}
