@@ -992,6 +992,29 @@ mod tests {
         drop(held);
     }
 
+    /// Garantie déterministe de `update` : la retouche se fait sous le verrou de la valeur (un
+    /// `update` concurrent ne peut ni lire avant elle ni écrire entre sa lecture et son
+    /// écriture), et la mise en file de l'écriture aussi.
+    #[test]
+    fn update_runs_under_the_value_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let mut seen = false;
+        store.update(|s| {
+            assert!(
+                store.current.try_lock().is_err(),
+                "retouche hors du verrou de la valeur"
+            );
+            s.report.mute_after = 5;
+            seen = true;
+        });
+        assert!(seen);
+        assert_eq!(store.get().report.mute_after, 5);
+    }
+
+    /// Fumée sur fils réels (complète [`update_runs_under_the_value_lock`], qui est la garantie
+    /// déterministe) : jamais en échec à tort ; une mise à jour hors du verrou y est vue presque
+    /// toujours (20 sur 20 par mutation), pas à coup sûr.
     #[test]
     fn concurrent_updates_are_never_lost() {
         let dir = tempfile::tempdir().unwrap();
@@ -1189,29 +1212,60 @@ mod tests {
         assert_eq!(TrSettings::default().enabled.len(), 13);
     }
 
+    /// Valeurs entières à éprouver : bornes et leurs voisines (0, 1, 4, 5, 600, 601, maximum),
+    /// sinon quelconques.
+    fn edge() -> impl Strategy<Value = u32> {
+        prop_oneof![
+            prop::sample::select(vec![0, 1, 4, 5, 600, 601, u32::MAX]),
+            any::<u32>(),
+        ]
+    }
+
+    /// Entier `section.key` des réglages.
+    fn int_of(s: &Settings, section: &str, key: &str) -> i64 {
+        let t = toml::Table::try_from(s).unwrap();
+        t[section][key].as_integer().unwrap()
+    }
+
     proptest! {
+        /// `clamp` ramène chaque entier borné à sa borne la plus proche et le signale, ne touche
+        /// pas une valeur dans ses bornes, et la configuration TR qui en sort est valide.
+        /// Discriminante sans les garde-fous de `TrSettings::to_config` (qui ramène aussi les
+        /// valeurs nulles) : sans `clamp`, une valeur hors bornes resterait dans `s`.
         #[test]
         fn clamped_tr_settings_always_validate(
-            ms in proptest::array::uniform7(any::<u32>()),
-            window in any::<u32>(),
+            ms in proptest::array::uniform7(edge()),
+            window in edge(),
+            mute in edge(),
+            gops in any::<u8>(),
             tei in any::<bool>(),
         ) {
-            let mut s = Settings {
+            let before = Settings {
+                video: crate::api::VideoSettings { jump_gops: gops, ..Default::default() },
+                report: crate::api::ReportSettings { mute_after: mute },
                 tr101290: TrSettings {
-                pat_interval_ms: ms[0],
-                pmt_interval_ms: ms[1],
-                pid_missing_ms: ms[2],
-                pcr_interval_ms: ms[3],
-                pcr_discontinuity_ms: ms[4],
-                pcr_accuracy_ns: ms[5],
-                pts_interval_ms: ms[6],
-                mean_rate_window_s: window,
-                ignore_tei: tei,
-                ..TrSettings::default()
+                    pat_interval_ms: ms[0],
+                    pmt_interval_ms: ms[1],
+                    pid_missing_ms: ms[2],
+                    pcr_interval_ms: ms[3],
+                    pcr_discontinuity_ms: ms[4],
+                    pcr_accuracy_ns: ms[5],
+                    pts_interval_ms: ms[6],
+                    mean_rate_window_s: window,
+                    ignore_tei: tei,
+                    ..TrSettings::default()
                 },
                 ..Settings::default()
             };
-            clamp(&mut s);
+            let mut s = before.clone();
+            let moved = clamp(&mut s);
+            for (section, key, lo, hi) in bounds() {
+                let (was, now) = (int_of(&before, section, key), int_of(&s, section, key));
+                let name = format!("{section}.{key}");
+                let reported = moved.iter().any(|(k, v)| *k == name && *v == was);
+                prop_assert_eq!(now, was.clamp(lo, hi), "{}", name);
+                prop_assert_eq!(reported, now != was, "{} signalé", name);
+            }
             prop_assert!(s.tr101290.to_config().validate().is_ok());
         }
 
