@@ -411,7 +411,10 @@ export function ThumbnailBar({
   const stepIssue = (dir: 1 | -1): void => {
     if (video === null || presIdx === null) return;
     const row = nextIssue(issues.rows, video, presIdx, dir);
-    if (row === null && issues.truncated) setNotice(t("nav-issues-truncated", { n: n(MAX_ISSUES) }));
+    // Rien trouvé : « aucune erreur » seulement si la liste est entière et à jour.
+    if (row === null && issues.error !== null) setNotice(t("nav-issues-unavailable", { reason: failureText(issues.error).message }));
+    else if (row === null && issues.pending) setNotice(t("nav-issues-reading"));
+    else if (row === null && issues.truncated) setNotice(t("nav-issues-truncated", { n: n(MAX_ISSUES) }));
     else if (row === null) setNotice(t(dir === 1 ? "nav-no-next-issue" : "nav-no-prev-issue"));
     else goToMessage(row.seq);
   };
