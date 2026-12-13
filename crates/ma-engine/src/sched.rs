@@ -53,10 +53,6 @@
 //!   dans un délai borné, et nomme ceux qui ne se sont pas arrêtés.
 //! - Les objets lâchés (travail d'une tâche annulée avant d'être lancée, résultat d'une tâche
 //!   retirée) le sont hors du verrou : leur `Drop` peut rappeler l'ordonnanceur.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "branché par le moteur (Tâche 11)")
-)]
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -888,7 +884,9 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Annule toutes les tâches non finies de la session.
+    /// Annule toutes les tâches non finies de la session (tests : le moteur ferme une session par
+    /// [`Scheduler::close_session`]).
+    #[cfg(test)]
     pub fn cancel_session(&self, session: SessionId) {
         let mut trash = Trash::new();
         let mut st = self.inner.lock();
