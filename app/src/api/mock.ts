@@ -4,7 +4,7 @@
 //
 // Ce module n'est jamais importé statiquement par le code de l'application : seulement par un
 // import dynamique en mode mock, pour rester hors de la construction servie par le pont.
-import type { ApiError, Event, SessionId } from "@contract";
+import type { ApiError, Event, JobId, JobInfo, Reply, SessionId } from "@contract";
 import { EngineFailure, TransportFailure } from "./errors";
 import type { ByteMethod, ByteReq, Host, Method, Req, Res, Transport } from "./types";
 
@@ -73,7 +73,10 @@ function sessionOfEvent(e: Event): SessionId | null {
 }
 
 export class MockTransport implements Transport {
-  /** Réponses par requête canonique, dans l'ordre enregistré ; la dernière se répète. */
+  /**
+   * Réponses par requête canonique, dans l'ordre enregistré. Une requête répétée plus souvent
+   * qu'enregistrée reçoit à nouveau la dernière réponse enregistrée (la dernière se répète).
+   */
   private readonly replies = new Map<string, { calls: RecordedCall[]; next: number }>();
   private readonly events = new Set<(e: Event) => void>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -95,7 +98,12 @@ export class MockTransport implements Transport {
     const key = keyOf(method, request);
     const entry = this.replies.get(key);
     const recorded = entry?.calls[Math.min(entry.next, entry.calls.length - 1)];
-    if (entry === undefined || recorded === undefined) {
+    // Un appel enregistré sans réponse ni erreur ne rend rien d'inventé (pas de `null`).
+    if (
+      entry === undefined ||
+      recorded === undefined ||
+      (recorded.error === undefined && !("response" in recorded))
+    ) {
       return Promise.reject(
         new TransportFailure("mock_miss", `${key} not recorded in ${this.rec.file}`),
       );
@@ -104,9 +112,14 @@ export class MockTransport implements Transport {
     if (recorded.error !== undefined) {
       return Promise.reject(new EngineFailure(structuredClone(recorded.error)));
     }
-    const response = structuredClone(recorded.response ?? null) as Res<M>;
+    const response = structuredClone(recorded.response) as Res<M>;
     if (method === "open") {
       this.emitAfterOpen(response as SessionId);
+    }
+    const reply = response as Partial<Reply<unknown>> | null;
+    if (reply !== null && typeof reply === "object" && reply.type === "deferred") {
+      const deferred = reply as Extract<Reply<unknown>, { type: "deferred" }>;
+      this.completeDeferred(deferred.session, deferred.job);
     }
     return Promise.resolve(response);
   }
@@ -135,6 +148,48 @@ export class MockTransport implements Transport {
   }
 
   /**
+   * Une réponse différée rejouée dont le `job_result` est enregistré : le mock émet la fin de sa
+   * tâche (les enregistrements ne gardent pas l'événement des tâches de requête), à l'état tiré
+   * du résultat : `done`, `cancelled` pour une erreur `cancelled`, `failed` pour une autre erreur.
+   */
+  private completeDeferred(session: SessionId, job: JobId): void {
+    const result = this.replies.get(keyOf("job_result", { session, job }))?.calls[0];
+    if (result === undefined) return;
+    const error = result.error ?? null;
+    const state: JobInfo["state"] =
+      error === null ? "done" : error.type === "cancelled" ? "cancelled" : "failed";
+    const info: JobInfo = {
+      job,
+      session,
+      kind: "query",
+      priority: "interactive",
+      state,
+      progress: null,
+      step: null,
+      runs: [],
+      error,
+    };
+    this.emitLater([{ type: "job", job: info }]);
+  }
+
+  /** Émet après la livraison de la réponse en cours (tâche suivante de la boucle). */
+  private emitLater(events: Event[]): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      for (const e of events) {
+        for (const l of [...this.events]) {
+          try {
+            l(structuredClone(e));
+          } catch (err) {
+            console.error("mock event listener failed", err);
+          }
+        }
+      }
+    }, 0);
+    this.timers.add(timer);
+  }
+
+  /**
    * Après la réponse d'`open`, émet les événements enregistrés de la session ouverte (et, à la
    * première ouverture, ceux qui ne citent aucune session), dans l'ordre enregistré.
    */
@@ -145,13 +200,7 @@ export class MockTransport implements Transport {
       const s = sessionOfEvent(e);
       return s === session || (s === null && first);
     });
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      for (const e of events) {
-        for (const l of [...this.events]) l(structuredClone(e));
-      }
-    }, 0);
-    this.timers.add(timer);
+    this.emitLater(events);
   }
 }
 

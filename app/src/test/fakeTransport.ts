@@ -6,23 +6,23 @@ import type { ByteMethod, ByteReq, Method, Req, Res, Transport } from "../api/ty
 
 type Handler<M extends Method> = (r: Req<M>) => Res<M> | Promise<Res<M>> | ApiError;
 
-/** Genres d'`ApiError` (variantes du contrat), pour reconnaître une erreur rendue par un gestionnaire. */
-const API_ERROR_TYPES: ReadonlySet<string> = new Set<ApiError["type"]>([
-  "no_session",
-  "session_closed",
-  "not_ready",
-  "unknown_video",
-  "unknown_frame",
-  "unknown_job",
-  "invalid_request",
-  "cancelled",
-  "io",
-  "not_decodable",
-  "decode",
-  "unsupported",
-  "workspace",
-  "internal",
-]);
+/** Genres d'`ApiError` (toutes les variantes du contrat, exhaustivité vérifiée à la compilation). */
+const API_ERROR_TYPES: Record<ApiError["type"], true> = {
+  no_session: true,
+  session_closed: true,
+  not_ready: true,
+  unknown_video: true,
+  unknown_job: true,
+  unknown_frame: true,
+  invalid_request: true,
+  cancelled: true,
+  io: true,
+  not_decodable: true,
+  decode: true,
+  unsupported: true,
+  workspace: true,
+  internal: true,
+};
 
 function isApiError(v: unknown): v is ApiError {
   return (
@@ -30,7 +30,7 @@ function isApiError(v: unknown): v is ApiError {
     v !== null &&
     "type" in v &&
     typeof v.type === "string" &&
-    API_ERROR_TYPES.has(v.type)
+    Object.hasOwn(API_ERROR_TYPES, v.type)
   );
 }
 
