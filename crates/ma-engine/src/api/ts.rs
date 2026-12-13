@@ -717,7 +717,7 @@ fn decl_names(name: &str, decl: &str, out: &mut BTreeSet<String>) {
 /// Lignes du contrat, une par ligne de `contract/v<API_VERSION>-names.txt` : types (et corps
 /// des alias), champs et champs de variantes typés, variantes (`Type::variante`), méthodes avec
 /// leur requête et leur réponse (`EngineMethods.open(OpenRequest): SessionId`,
-/// `EngineByteMethods.frame_pixels(…)`), bornes avec leur valeur (`const MAX_PAGE = 1000`).
+/// `EngineByteMethods.frame_pixels(…)`), bornes avec leur valeur (`const MAX_PAGE = 500`).
 /// Triées.
 #[must_use]
 pub fn names() -> Vec<String> {
