@@ -26,7 +26,7 @@ use ma_engine::api::{
     FramePixels, FrameRequest, FrameTicket, HwDecode, IoKind, MAX_PAGE, PixelLayoutName, Reply,
     ReportFilter, ReportFrom, RequestField, SessionId, SessionState, UnsupportedReason, ViewRect,
 };
-use ma_engine::{QUERY_BUDGET, THUMB_KEEP, TestHooks};
+use ma_engine::{QUERY_BUDGET, RETIRE_WAIT, THUMB_KEEP, TestHooks};
 use ma_io::{IoError, ReadAt};
 use ma_open::{BackgroundReader, FsResolver, OpenOptions};
 use ma_testkit::{corpus_file, read_frame_code};
@@ -1281,4 +1281,39 @@ fn closed_session_gets_no_frame_event() {
         }
     }
     assert!(closed);
+}
+
+/// Revue finale de M5 (B8) : un décodeur pendu (5 s par AU) ne retient pas la fermeture du
+/// média. Ni l'arrêt du fil `ma-frames` de la session, ni le service d'images remplacé par un
+/// changement de réglages (lâché à part) ne font attendre `close_media` : la base de la session
+/// est supprimée au plus `FRAMES_STOP + RETIRE_WAIT` après la fermeture, bien avant la fin du
+/// décodage.
+#[test]
+fn hung_decoder_never_delays_closing_the_media() {
+    const HUNG: Duration = Duration::from_secs(5);
+    let src = FakeSource::closed_gops(4, 25, 2);
+    let factory = FakeFactory {
+        au_delay: HUNG,
+        ..FakeFactory::new(&src)
+    };
+    let t = engine_with_fake_factory(factory);
+    let s = open_fake(&t, &src);
+    let store = Arc::clone(t.test_media(s).expect("média").store());
+    let _ticket = request(&t, s, req(FAKE_TRACK, 20, OUT));
+    // Service reconstruit (D15) pendant que le premier décode : l'ancien est lâché.
+    let mut settings = t.settings();
+    settings.video.jump_gops = 2;
+    t.set_settings(settings).expect("réglages");
+    std::thread::sleep(Duration::from_millis(200));
+    let closed = Instant::now();
+    t.close(s).expect("fermeture");
+    let bound = ma_engine::FRAMES_STOP + RETIRE_WAIT + Duration::from_millis(500);
+    while !store.is_discarded() {
+        assert!(
+            closed.elapsed() < bound,
+            "base encore là {:?} après la fermeture",
+            closed.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }

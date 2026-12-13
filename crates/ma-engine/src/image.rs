@@ -28,7 +28,8 @@
 //!   `NavConfig.cache_frames = 48 + 8 × (jump_gops − 1)` ; `hw_decode = off` :
 //!   `ModePref::SoftwareOnly`). Il est reconstruit quand ces réglages changent (D15 : demandes en
 //!   cours renvoyées au nouveau) ou quand la piste demandée change (demandes de l'autre piste
-//!   `Cancelled`) ; l'ancien est lâché par `ma-reaper` (son `Drop` joint son fil). La taille
+//!   `Cancelled`) ; l'ancien est lâché sur un fil court dédié (son `Drop` joint son fil : un
+//!   décodeur pendu ne retient ni `ma-frames` ni `ma-reaper`). La taille
 //!   donnée au service est celle de la séquence de l'image (`SyntaxAccess::seq_size`), sinon
 //!   aucune : le décodeur borne la région à la taille réelle de l'image.
 //! - **Mode et notifications.** Après chaque issue, et au plus tard toutes les [`POLL`] :
@@ -93,7 +94,7 @@ pub const MAX_THUMBNAILS: usize = 512;
 /// Période de relevé du mode et des événements du service d'images.
 pub const POLL: Duration = Duration::from_millis(100);
 
-/// Travail confié à `ma-reaper`.
+/// Travail lâché hors du fil `ma-frames` (service d'images remplacé, arrêt du fil).
 pub(crate) type Chore = Box<dyn FnOnce() + Send>;
 
 /// Ce que le fil `ma-frames` reçoit du moteur.
@@ -104,7 +105,7 @@ pub(crate) struct Env {
     pub tickets: Arc<AtomicU64>,
     /// Réglages `video` courants (relus à chaque construction du service).
     pub video: Box<dyn Fn() -> VideoSettings + Send + Sync>,
-    /// Confie un travail à `ma-reaper`.
+    /// Fait un travail hors du fil `ma-frames`, sur un fil court dédié (jamais `ma-reaper`).
     pub retire: Box<dyn Fn(Chore) + Send + Sync>,
     /// Mode effectif changé (après son `Event::DecodeMode`, hors du registre) : décision de
     /// lancement des analyses (`launch.rs`).
@@ -1037,7 +1038,7 @@ impl Worker {
         self.fail_all(tickets, &internal());
     }
 
-    /// Confie le service courant à `ma-reaper`.
+    /// Lâche le service courant hors du fil `ma-frames` (`Env::retire`).
     fn retire_service(&mut self) {
         if let Some(old) = self.svc.take() {
             (self.env.retire)(Box::new(move || drop(old)));
