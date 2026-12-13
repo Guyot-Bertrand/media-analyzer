@@ -175,11 +175,13 @@ fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
 /// son en-tête, ne peuvent pas être pris l'un pour l'autre.
 ///
 /// Pas de borne de fin. `SyntaxEvents::attach` ne rattache une ligne à l'entrée N que si son
-/// octet d'ES précède la fin de N ; seule exception, la file d'événements pleine
-/// (`SyntaxEvents::push`) rattache le plus ancien à l'entrée à venir, et une ligne peut alors
-/// se trouver dans les octets de N + 1 tout en étant rattachée à N. Elle reste dans `own`, sans
-/// conséquence : `own` ne sert qu'à désigner les jeux actifs de la fin de l'entrée, le jeu est
-/// lu à sa place avec les unités de N + 1. Une borne de fin ne ferait que mal classer, en TS,
+/// octet d'ES précède la fin de N. La borne de la file d'événements (`SyntaxEvents::bound`,
+/// plus de 4 096 événements ou 4 Mio de jeux en attente : flux hostile) rattache les plus
+/// anciens à l'entrée à venir sans les situer, mais elle s'applique après les entrées du même
+/// `push`, et le découpeur ne rend les événements d'une AU qu'après la frontière de la
+/// précédente (`ma_es`, événements retenus jusqu'à la 1re tranche) : un jeu chassé appartient
+/// à l'AU en cours, qui sera l'entrée à venir, ou à une AU écartée avant elle, dont il précède
+/// alors le 1er octet (rangé dans `before`). Une borne de fin ne ferait que mal classer, en TS,
 /// un jeu du dernier PES de l'entrée dont l'en-tête couvre plusieurs paquets : la fin de
 /// l'entrée est ancrée au paquet du PUSI, la ligne au paquet qui porte le jeu. Sans position
 /// connue (`start` absent), toutes restent dans `own`.
