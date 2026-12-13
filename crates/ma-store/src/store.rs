@@ -4,8 +4,8 @@
 //! fond : observateurs TR, contrôle de syntaxe). En WAL, une lecture n'attend jamais l'écrivain ;
 //! chaque voie a son verrou, une voie n'attend donc jamais une autre.
 //!
-//! [`Store::discard`] interrompt (`sqlite3_interrupt`) la requête en cours sur les voies
-//! « requêtes » et « analyses » avant de prendre leurs verrous : une requête longue rend
+//! [`Store::discard`] interrompt (`sqlite3_interrupt`) la requête en cours sur chaque voie
+//! (navigation comprise) avant de prendre leurs verrous : une requête longue rend
 //! `Err(Discarded)` au lieu de retenir la fermeture.
 
 use std::ops::{Range, RangeInclusive};
@@ -118,29 +118,28 @@ impl ReadLane {
 /// Une connexion de lecture : `None` après `discard`.
 struct Lane {
     conn: Mutex<Option<Connection>>,
-    /// Interrompt la requête en cours (`discard`) ; `None` pour la navigation, faite de lectures
-    /// ponctuelles.
-    interrupt: Option<InterruptHandle>,
+    /// Interrompt la requête en cours (`discard` seulement). La navigation aussi : ses lectures
+    /// sont ponctuelles, mais `close` attendrait sinon la fin de la plus longue d'entre elles.
+    interrupt: InterruptHandle,
     /// Lectures faites sur la voie (tests : [`Store::lane_reads`]).
     reads: AtomicU64,
 }
 
 impl Lane {
-    fn new(conn: Connection, interruptible: bool) -> Lane {
+    fn new(conn: Connection) -> Lane {
         Lane {
-            interrupt: interruptible.then(|| conn.get_interrupt_handle()),
+            interrupt: conn.get_interrupt_handle(),
             conn: Mutex::new(Some(conn)),
             reads: AtomicU64::new(0),
         }
     }
 
     /// Ferme la connexion. La requête en cours est interrompue tant que le verrou est tenu (une
-    /// requête commencée juste après une interruption sans effet l'est au tour suivant).
+    /// requête commencée juste après une interruption sans effet l'est au tour suivant) : l'attente
+    /// est bornée par la partie hors SQL d'une lecture (`Store::read`), sur toutes les voies.
     fn close(&self) {
         loop {
-            if let Some(h) = &self.interrupt {
-                h.interrupt();
-            }
+            self.interrupt.interrupt();
             match self.conn.try_lock() {
                 Ok(mut g) => {
                     drop(g.take());
@@ -234,11 +233,7 @@ fn open_connections(
     let analysis = open_reader(path, open, QUERY_CACHE_MIB)?;
     Ok((
         w,
-        [
-            Lane::new(nav, false),
-            Lane::new(query, true),
-            Lane::new(analysis, true),
-        ],
+        [Lane::new(nav), Lane::new(query), Lane::new(analysis)],
     ))
 }
 
@@ -1268,7 +1263,7 @@ impl Store {
     }
 
     /// Supprime tout de suite la base, `-wal` et `-shm` ; toute opération suivante rend
-    /// `Err(Discarded)`. La requête en cours sur les voies « requêtes » et « analyses » est
+    /// `Err(Discarded)`. La requête en cours sur chaque voie de lecture (navigation comprise) est
     /// interrompue (elle rend `Err(Discarded)`) ; l'écrivain est réveillé et s'arrête sans être
     /// attendu. Idempotent.
     pub fn discard(&self) {
@@ -1283,9 +1278,7 @@ impl Store {
         // Interrompt les requêtes en cours avant de prendre le moindre verrou de lecture : une
         // requête longue rend `Discarded` et libère sa voie.
         for lane in &self.lanes {
-            if let Some(h) = &lane.interrupt {
-                h.interrupt();
-            }
+            lane.interrupt.interrupt();
         }
         // Ferme les connexions de lecture d'abord (leurs fichiers sont alors libres), puis supprime.
         for lane in &self.lanes {

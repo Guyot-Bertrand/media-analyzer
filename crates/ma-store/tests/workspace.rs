@@ -630,39 +630,43 @@ fn child_shared_no_env() {
     ));
 }
 
-/// Une requête de 5 s sur la voie des requêtes : `discard` l'interrompt (pré-vol F4).
+/// Une requête de 5 s sur chaque voie de lecture : `discard` l'interrompt (pré-vol F4). La voie
+/// de navigation aussi : sans cela, `Lane::close` attendait la fin de sa lecture (boucle sans
+/// borne sur le fil `ma-reaper`, mineur de revue de M5).
 #[test]
 fn discard_interrupts_a_long_query() {
-    let w = Arc::new(Workspace::temporary().unwrap());
-    let s = w.create_store(StoreOptions::default()).unwrap();
-    let before = s.lane_reads(ReadLane::Query);
-    let q = {
-        let s = Arc::clone(&s);
-        std::thread::spawn(move || {
-            let t0 = Instant::now();
-            (s.sleep_on(ReadLane::Query, 5_000), t0.elapsed())
-        })
-    };
-    // La requête est commencée (lecture comptée), puis 50 ms passent.
-    let t0 = Instant::now();
-    while s.lane_reads(ReadLane::Query) == before {
+    for lane in [ReadLane::Query, ReadLane::Analysis, ReadLane::Nav] {
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = w.create_store(StoreOptions::default()).unwrap();
+        let before = s.lane_reads(lane);
+        let q = {
+            let s = Arc::clone(&s);
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                (s.sleep_on(lane, 5_000), t0.elapsed())
+            })
+        };
+        // La requête est commencée (lecture comptée), puis 50 ms passent.
+        let t0 = Instant::now();
+        while s.lane_reads(lane) == before {
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "{lane:?} : requête jamais lancée"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let t0 = Instant::now();
+        s.discard();
+        let took = t0.elapsed();
+        let (r, ran) = q.join().unwrap();
+        assert!(took < Duration::from_millis(100), "{lane:?} : discard {took:?}");
+        assert!(matches!(r, Err(StoreError::Discarded)), "{lane:?} : {r:?}");
         assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "requête jamais lancée"
+            ran < Duration::from_secs(1),
+            "{lane:?} : requête non interrompue : {ran:?}"
         );
-        std::thread::sleep(Duration::from_millis(1));
     }
-    std::thread::sleep(Duration::from_millis(50));
-    let t0 = Instant::now();
-    s.discard();
-    let took = t0.elapsed();
-    let (r, ran) = q.join().unwrap();
-    assert!(took < Duration::from_millis(100), "discard : {took:?}");
-    assert!(matches!(r, Err(StoreError::Discarded)), "{r:?}");
-    assert!(
-        ran < Duration::from_secs(1),
-        "requête non interrompue : {ran:?}"
-    );
 }
 
 /// Dossier principal et repli tous deux « distants » : refus, sans rien créer.
