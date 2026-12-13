@@ -37,9 +37,13 @@ export function durationLabel(ticks: number): string {
   return `${two(h)}:${two(m)}:${two(s)}.${String(ms % 1000).padStart(3, "0")}`;
 }
 
-/** `pts − pts0` sur 33 bits (un PTS qui a franchi 2^33 reste après le premier). */
-export function ptsDelta(pts: number, pts0: number): number {
-  return (((pts - pts0) % PTS_MODULO) + PTS_MODULO) % PTS_MODULO;
+/**
+ * `pts − pts0` sur 33 bits (un PTS qui a franchi 2^33 reste après le premier) ; `null` au-delà de
+ * 2^32 (moitié du cycle) : le PTS a reculé ou sauté (discontinuité), l'écart n'a pas de sens.
+ */
+export function ptsDelta(pts: number, pts0: number): number | null {
+  const d = (((pts - pts0) % PTS_MODULO) + PTS_MODULO) % PTS_MODULO;
+  return d > PTS_MODULO / 2 ? null : d;
 }
 
 /** PID en hexadécimal sur quatre chiffres, puis en décimal : « 0x0100 (256) ». */

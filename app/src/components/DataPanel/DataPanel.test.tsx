@@ -7,7 +7,14 @@ import { syntheticFrameItem, type SyntheticNav } from "../../test/fixtures/synth
 import { renderWithApp } from "../../test/render";
 import type { RenderLocale } from "../../i18n/locale";
 import { formatInt } from "../../i18n/format";
+import type { AlignRuleName, TrackKindName, UnitKindName } from "@contract";
+import { makeBundles } from "../../i18n/bundles";
 import { DataPanel } from "./DataPanel";
+
+/** Noms du contrat qui composent des identifiants Fluent (exhaustivité vérifiée à la compilation). */
+const TRACK_KINDS: Record<TrackKindName["type"], true> = { audio: true, subtitles: true, teletext: true, scte35: true, video_other: true, data: true };
+const RULES: Record<AlignRuleName, true> = { overlap: true, last_at_or_before: true, starts_in: true };
+const UNIT_KINDS: Record<UnitKindName, true> = { audio_frame: true, pes: true, section: true };
 
 /** Texte rendu, espaces insécables ramenées à l'espace simple. */
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
@@ -85,6 +92,20 @@ describe("data panel", () => {
     });
     expect(writeText).toHaveBeenCalledWith("12");
     await waitFor(() => expect(poc.dataset["copied"]).toBe("true"));
+    // Une seule ligne copiée à la fois.
+    await act(async () => {
+      fireEvent.click(within(row("data-decode")).getByTestId("kv-copy"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(row("data-decode").dataset["copied"]).toBe("true"));
+    expect(poc.dataset["copied"]).toBe("false");
+    expect(screen.getAllByTestId("kv").filter((el) => el.dataset["copied"] === "true")).toHaveLength(1);
+    // L'infobulle de la valeur explique la clé, puis la copie ; une valeur non copiable reste focalisable.
+    const tip = within(poc).getByTestId("kv-value").getAttribute("data-tip") ?? "";
+    expect(tip).toContain("PicOrderCntVal");
+    expect(tip).toContain("copier");
+    const stat = within(screen.getByTestId("data-group-stats")).getAllByTestId("kv-value")[0];
+    expect(stat?.tabIndex).toBe(0);
     // Une valeur refusée par le presse-papiers est signalée.
     writeText.mockRejectedValueOnce(new Error("refus"));
     await act(async () => {
@@ -94,6 +115,20 @@ describe("data panel", () => {
     expect(writeText).toHaveBeenLastCalledWith(within(row("data-size")).getByTestId("kv-text").textContent);
     expect(value("data-size")).toBe("12 357 octets");
     await waitFor(() => expect(screen.getByTestId("data-copy-status").textContent).toMatch(/refus/i));
+  });
+
+  test("data panel ids built from engine names exist in both catalogs", () => {
+    const ids = [
+      ...Object.keys(TRACK_KINDS).map((k) => `data-track-${k}`),
+      ...Object.keys(RULES).map((r) => `data-rule-${r}-tip`),
+      ...Object.keys(UNIT_KINDS).map((u) => `data-units-${u}`),
+      ...["intra", "inter", "skip"].map((k) => `data-stat-${k}`),
+      ...["seq", "ts"].flatMap((tab) => [`data-tab-${tab}`, `data-tab-${tab}-tip`]),
+    ];
+    for (const l of ["fr", "en"] as const) {
+      const [ui] = makeBundles(l);
+      for (const id of ids) expect(ui?.hasMessage(id), `${l} ${id}`).toBe(true);
+    }
   });
 
   test("prediction statistics are announced as coming soon without numbers", async () => {
@@ -121,6 +156,24 @@ describe("data panel", () => {
     expect(value("data-packet")).toBe(plain(formatInt(item.packet ?? 0, "fr")));
     expect(value("data-offset")).toBe(plain(formatInt(item.offset, "fr")));
     expect(value("data-offset-hex")).toBe(`0x${item.offset.toString(16).toUpperCase()}`);
+  });
+
+  test("pts delta is marked estimated and hidden across a discontinuity", async () => {
+    const nav = syntheticDataEngine();
+    // Image 12 : PTS estimé ; image 13 : PTS revenu avant celui de l'image 0.
+    nav.transport.on("frames_window", (r) => {
+      const item = syntheticFrameItem(r.pres_idx);
+      const over =
+        r.pres_idx === 12 ? { pts_estimated: true, dts: null } : r.pres_idx === 13 ? { pts: 1_000 } : {};
+      return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: 25, items: [{ ...item, ...over }] } };
+    });
+    const r = renderPanel(nav);
+    await openTab(/Transport/);
+    await waitFor(() => expect(value("data-pts-delta")).toBe("21 600 · 0,240 s (estimé, absent du flux)"));
+    expect(value("data-dts")).toBe("—");
+    act(() => r.store.getState().setCurrent(13));
+    await waitFor(() => expect(value("data-pts")).toContain("1 000"));
+    expect(value("data-pts-delta")).toBe("—");
   });
 
   test("picture data follows the current frame through its decode index", async () => {

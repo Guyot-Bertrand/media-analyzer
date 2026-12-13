@@ -20,5 +20,7 @@ describe("data panel labels", () => {
     expect(durationLabel(90_000 * 3_723 + 45)).toBe("01:02:03.000");
     expect(ptsDelta(129_600 + 1_800, 129_600)).toBe(1_800);
     expect(ptsDelta(900, 2 ** 33 - 900)).toBe(1_800);
+    // PTS qui recule (discontinuité) : pas d'écart proche de 2^33.
+    expect(ptsDelta(0, 1_000)).toBeNull();
   });
 });
