@@ -441,12 +441,30 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
     Ok(n)
 }
 
-/// Artefacts de plantage présents pour `target`.
-fn crash_artifacts(fuzz_dir: &Path, target: &str) -> Vec<PathBuf> {
+/// Préfixes des artefacts de plantage de libFuzzer (`-artifact_prefix` : `fuzz/artifacts/<cible>/`).
+const CRASH_PREFIXES: [&str; 4] = ["crash-", "leak-", "oom-", "timeout-"];
+/// Marge sur la date de modification : le noyau date les fichiers avec une horloge grossière,
+/// qui peut retarder de quelques millisecondes sur `SystemTime::now()`.
+const MTIME_SLACK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Artefacts de plantage de `target` écrits depuis `since` (début de l'exécution). Les artefacts
+/// plus anciens (plantage d'une session passée, pas encore traité) et les autres fichiers ne
+/// sont pas comptés : ils feraient échouer chaque fuzzing court.
+fn crash_artifacts(fuzz_dir: &Path, target: &str, since: std::time::SystemTime) -> Vec<PathBuf> {
     std::fs::read_dir(fuzz_dir.join("artifacts").join(target))
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            CRASH_PREFIXES.iter().any(|p| name.starts_with(p))
+        })
+        .filter(|e| {
+            e.metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t + MTIME_SLACK >= since)
+        })
         .map(|e| e.path())
         .collect()
 }
@@ -509,6 +527,7 @@ fn run_target(
             "avertissement : aucune amorce pour {target} (corpus absent : cargo xtask corpus gen)"
         );
     }
+    let start = std::time::SystemTime::now();
     let mut child = Command::new("cargo")
         .args(["+nightly", "fuzz", "run", target])
         .arg(work.path())
@@ -528,7 +547,7 @@ fn run_target(
         absorb_line(&mut stats, &line);
     }
     let exit = child.wait()?;
-    let crashes = crash_artifacts(&fuzz_dir, target);
+    let crashes = crash_artifacts(&fuzz_dir, target, start);
     anyhow::ensure!(
         exit.success() && crashes.is_empty(),
         "{target} : plantage ({}) ; entrées dans fuzz/artifacts/{target}/ : {}",
@@ -878,6 +897,37 @@ mod tests {
                 assert_eq!(first, ES_CHUNK_SELECTOR, "{target} : {name}");
             }
         }
+    }
+
+    /// Seuls les artefacts de plantage (`crash-`, `leak-`, `oom-`, `timeout-`) écrits pendant
+    /// l'exécution la font échouer : un artefact ancien, ou un autre fichier, n'est pas compté.
+    #[test]
+    fn only_crash_artifacts_written_during_the_run_count() {
+        use std::time::{Duration, SystemTime};
+        let fuzz_dir = std::env::temp_dir().join(format!("ma-xtask-art-{}", std::process::id()));
+        let dir = fuzz_dir.join("artifacts").join("es_h264");
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = SystemTime::now();
+        let write = |name: &str, age: Option<Duration>| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            if let Some(age) = age {
+                f.set_modified(start - age).unwrap();
+            }
+        };
+        write("crash-old", Some(Duration::from_secs(3600)));
+        write("timeout-old", Some(Duration::from_secs(60)));
+        for name in ["crash-new", "leak-new", "oom-new", "timeout-new", "slow-unit-new", "notes"] {
+            write(name, None);
+        }
+        let mut got: Vec<String> = crash_artifacts(&fuzz_dir, "es_h264", start)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        got.sort();
+        let none = crash_artifacts(&fuzz_dir, "es_hevc", start);
+        std::fs::remove_dir_all(&fuzz_dir).unwrap();
+        assert_eq!(got, ["crash-new", "leak-new", "oom-new", "timeout-new"]);
+        assert!(none.is_empty());
     }
 
     #[test]

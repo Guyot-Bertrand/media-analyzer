@@ -58,7 +58,8 @@ cargo +nightly fuzz cmin <cible>    # ex. ts_index ; réécrit fuzz/corpus/<cibl
 
 Un plantage laisse l'entrée dans
 `fuzz/artifacts/<cible>/` (ignoré par git) : la corriger dans la crate, ajouter un test qui rejoue
-l'entrée.
+l'entrée. Seuls les artefacts (`crash-`, `leak-`, `oom-`, `timeout-`) écrits pendant l'exécution
+la font échouer ; ceux d'une session passée restent dans le dossier sans bloquer les suivantes.
 
 ## 3. Construire et vérifier
 
