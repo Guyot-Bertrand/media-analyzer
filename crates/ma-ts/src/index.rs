@@ -158,7 +158,7 @@ const MAX_RECOVERY_FRAMES: u32 = 256;
 const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
 const MASK_33: u64 = (1 << 33) - 1;
-const PANICKED: IoError = IoError::InvalidData("ma-index-panic");
+const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 
 /// Description d'une AU indexée (une entrée : deux AU pour une paire de champs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4603,7 +4603,7 @@ mod tests {
         );
         assert!(matches!(
             h.join(),
-            Err(IndexError::Io(IoError::InvalidData("ma-index-panic")))
+            Err(IndexError::Io(IoError::InvalidData(IoError::INDEX_PANIC)))
         ));
         assert!(IndexError::Cancelled.to_string().contains("annul"));
     }
