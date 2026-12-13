@@ -183,6 +183,12 @@ impl FakeState {
 
 /// Média factice : une piste ([`FAKE_TRACK`]) dont les images sont publiées par un fil au rythme
 /// de [`FakeIndexing`] ; base réelle de la session.
+///
+/// Sa source (`MediaFile::source`) est la `FakeSource` donnée au registre ([`fake_registry`]),
+/// vue à travers ses images publiées : ses AU se lisent **sans délai**. Les comportements de
+/// `FakeFactory` (`au_delay`, échecs du matériel…) sont ceux du **décodeur** : `au_delay` retarde
+/// chaque envoi d'AU au décodeur factice (décodage lent), jamais la lecture de l'AU par la
+/// source, ni la syntaxe ou les octets (`syntax_frame`, `syntax_bytes`), qui lisent la source.
 pub struct FakeMedia {
     source: Arc<FakeSource>,
     lookups: Option<Lookups>,
@@ -546,7 +552,8 @@ pub fn engine_with_fake_hooks(src: &FakeSource, hw: bool, test: TestHooks) -> Te
 }
 
 /// Moteur sur la source de `factory` (lecteur factice), avec cette fabrique telle quelle : délai
-/// par AU (`au_delay`), échec du matériel (`hw_fail_after_receives`)…
+/// par AU (`au_delay`, décodeur seulement : voir [`FakeMedia`]), échec du matériel
+/// (`hw_fail_after_receives`)…
 pub fn engine_with_fake_factory(factory: FakeFactory) -> TestEngine {
     let registry = fake_registry(&factory.source);
     engine_custom(
