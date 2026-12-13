@@ -62,8 +62,9 @@ pub(crate) struct Data {
     pub search: Search,
     /// Réglages de la dernière analyse TR soumise (`launch.rs`).
     pub tr_config: Option<TrConfig>,
-    /// Bouts décodables de la dernière piste naviguée (`frames.rs`).
-    pub nav_ends: Option<Ends>,
+    /// Bouts décodables de chaque piste naviguée (`frames.rs`), un par piste : passer d'une
+    /// piste à l'autre ne refait pas les marches de la précédente.
+    nav_ends: Vec<Ends>,
     /// Images décodées et vignettes (`image.rs`), créées à la première demande.
     pub frames: Option<Arc<Frames>>,
     /// Accès à la syntaxe de chaque piste déjà demandée (`syntax.rs`), un par piste.
@@ -104,7 +105,7 @@ impl Session {
                 analyses: [None; 3],
                 search: Search::default(),
                 tr_config: None,
-                nav_ends: None,
+                nav_ends: Vec::new(),
                 frames: None,
                 syntax: Vec::new(),
             }),
@@ -261,6 +262,19 @@ pub(crate) fn video_frames(media: &dyn MediaFile) -> Vec<VideoFrames> {
         .collect()
 }
 
+impl Data {
+    /// Bouts gardés de la piste `video`.
+    pub fn nav_ends(&self, video: u32) -> Option<Ends> {
+        self.nav_ends.iter().find(|e| e.video == video).copied()
+    }
+
+    /// Garde `ends` pour sa piste, à la place des précédents de la même piste.
+    pub fn keep_nav_ends(&mut self, ends: Ends) {
+        self.nav_ends.retain(|e| e.video != ends.video);
+        self.nav_ends.push(ends);
+    }
+}
+
 /// Session d'un moteur sans fichier ouvert.
 pub(crate) fn idle() -> ApiSession {
     ApiSession {
@@ -269,5 +283,38 @@ pub(crate) fn idle() -> ApiSession {
         file: None,
         error: None,
         suggested: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::NavTarget;
+
+    fn ends(video: u32, published: u32) -> Ends {
+        Ends {
+            video,
+            published,
+            complete: false,
+            first_rap: Some(0),
+            first: NavTarget::Frame { pres_idx: 0 },
+            last: NavTarget::Unknown,
+        }
+    }
+
+    /// Une piste naviguée garde ses bouts quand on navigue une autre piste (programmes
+    /// multiples) ; une piste ne garde que ses derniers.
+    #[test]
+    fn nav_ends_are_kept_per_track() {
+        let s = Session::new(SessionId(1), Path::new("/x.ts"));
+        let mut d = s.lock();
+        d.keep_nav_ends(ends(0x100, 10));
+        d.keep_nav_ends(ends(0x200, 20));
+        assert_eq!(d.nav_ends(0x100), Some(ends(0x100, 10)));
+        assert_eq!(d.nav_ends(0x200), Some(ends(0x200, 20)));
+        d.keep_nav_ends(ends(0x100, 30));
+        assert_eq!(d.nav_ends(0x100), Some(ends(0x100, 30)));
+        assert_eq!(d.nav_ends.len(), 2);
+        assert_eq!(d.nav_ends(0x300), None);
     }
 }
