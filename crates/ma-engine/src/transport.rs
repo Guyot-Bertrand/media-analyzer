@@ -652,23 +652,91 @@ pub(crate) fn syntax_work(
 /// déjà émis. Un accesseur lu entre deux tranches peut rendre des compteurs plus récents que
 /// l'événement qui arrive ensuite ; la tranche suivante (ou la fin) rétablit l'accord.
 pub(crate) fn emit_report_counts(session: &Session, store: &Store, hub: &EventHub) {
+    read_then_emit(
+        session,
+        || {
+            let runs = report::current_runs(store);
+            store
+                .message_counts_on(ReadLane::Analysis, &MessageFilter::default())
+                .ok()
+                .map(|c| report::counts_view(c, runs))
+        },
+        |counts| {
+            hub.emit(Event::ReportCounts {
+                session: session.id,
+                counts,
+            });
+        },
+    );
+}
+
+/// Lit (`read`, rien si `None`) puis émet (`emit`, sous le verrou de la session, rien si elle
+/// est fermée), le tout sous `Session::report_read` : de deux appels simultanés, le dernier à
+/// émettre a lu le dernier.
+fn read_then_emit<T>(session: &Session, read: impl FnOnce() -> Option<T>, emit: impl FnOnce(T)) {
     let _read = session.report_read();
-    let runs = report::current_runs(store);
-    let Ok(c) = store.message_counts_on(ReadLane::Analysis, &MessageFilter::default()) else {
+    let Some(value) = read() else {
         return;
     };
     let d = session.lock();
     if d.state != SessionState::Closed {
-        hub.emit(Event::ReportCounts {
-            session: session.id,
-            counts: report::counts_view(c, runs),
-        });
+        emit(value);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Course des compteurs du rapport : un relevé A lit des compteurs, puis un relevé B lit
+    /// des compteurs plus récents et voudrait émettre avant A. Sous `report_read`, B attend la
+    /// fin de A : le dernier émis est le plus récent. Sans lui, A émettrait après B ses
+    /// compteurs périmés. A attend la fin de B au plus 200 ms : jamais en échec à tort (B est
+    /// bloqué, A émet à l'échéance) ; une émission hors section est vue sauf si B est retardé de
+    /// plus de 200 ms.
+    #[test]
+    fn report_counts_reader_that_reads_last_emits_last() {
+        use std::sync::mpsc;
+        use std::sync::{Arc, Mutex};
+        let session = Arc::new(Session::new(
+            crate::api::SessionId(1),
+            std::path::Path::new("/x.ts"),
+        ));
+        let emitted = Arc::new(Mutex::new(Vec::new()));
+        let (a_read, a_has_read) = mpsc::channel::<()>();
+        let (b_done, b_emitted) = mpsc::channel::<()>();
+        let a = {
+            let (session, emitted) = (Arc::clone(&session), Arc::clone(&emitted));
+            std::thread::spawn(move || {
+                read_then_emit(
+                    &session,
+                    || {
+                        a_read.send(()).expect("A a lu");
+                        // B a lu et émis plus récent pendant ce temps (hors section) : sinon,
+                        // l'échéance.
+                        let _ = b_emitted.recv_timeout(Duration::from_millis(200));
+                        Some("ancien")
+                    },
+                    |v| emitted.lock().expect("émis").push(v),
+                );
+            })
+        };
+        a_has_read.recv().expect("A lit");
+        let b = {
+            let (session, emitted) = (Arc::clone(&session), Arc::clone(&emitted));
+            std::thread::spawn(move || {
+                read_then_emit(
+                    &session,
+                    || Some("récent"),
+                    |v| emitted.lock().expect("émis").push(v),
+                );
+                let _ = b_done.send(());
+            })
+        };
+        a.join().expect("A");
+        b.join().expect("B");
+        assert_eq!(*emitted.lock().expect("émis"), ["ancien", "récent"]);
+    }
 
     #[test]
     fn window_is_rounded_up_to_whole_slices() {
