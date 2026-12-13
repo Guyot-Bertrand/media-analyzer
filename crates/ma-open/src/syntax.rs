@@ -18,9 +18,9 @@
 //! (`rap != RapKind::None`, l'entrée 0 à défaut), avec l'état d'un décodeur qui démarre là, sur
 //! au plus [`MAX_POC_WALK`] images. Le dernier parcours est gardé (un seul, sous verrou) : une
 //! demande plus loin dans la même séquence le prolonge. Le parcours est **annulable** : le jeton
-//! est consulté entre deux entrées lues et entre deux entrées examinées à la recherche du point
-//! de reprise ; une demande annulée rend [`SyntaxError::Cancelled`] et laisse le parcours gardé
-//! tel qu'il était avant elle.
+//! est consulté pendant l'attente de son verrou (tenu par un autre appel), entre deux entrées
+//! lues et entre deux entrées examinées à la recherche du point de reprise ; une demande annulée
+//! rend [`SyntaxError::Cancelled`] et laisse le parcours gardé tel qu'il était avant elle.
 //!
 //! **Pendant l'indexation** : une entrée est lisible dès sa publication (en mémoire), une ligne
 //! `param_sets` seulement quand l'écrivain a validé son lot. Une entrée dont les lignes ne sont
@@ -49,7 +49,8 @@ use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
 use ma_ts::{MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Duration;
 
 use crate::es_file::{AU_TOO_LARGE, EsAuSource, read_full};
 
@@ -111,6 +112,10 @@ pub struct FrameData {
     /// HEVC : tiles de l'image.
     pub tiles: Option<TileGrid>,
 }
+
+/// Intervalle de consultation de l'annulation pendant l'attente du verrou du parcours de POC,
+/// tenu par un autre appel.
+const WALK_LOCK_POLL: Duration = Duration::from_millis(1);
 
 /// Entrées lues au plus par [`SyntaxAccess::stats`] pour trouver la fréquence d'images.
 const STATS_PROBE: u32 = 16;
@@ -585,6 +590,32 @@ impl SyntaxAccess {
         })
     }
 
+    /// Parcours gardé, sous son verrou. Un autre appel peut le tenir pendant la lecture de
+    /// [`MAX_POC_WALK`] entrées : l'attente consulte `cancel` toutes les [`WALK_LOCK_POLL`] et
+    /// rend `Cancelled` sans attendre la fin de ce parcours. Un parcours interrompu par une
+    /// panique (verrou empoisonné) n'est pas fiable : il est oublié.
+    fn walk_lock(
+        &self,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<MutexGuard<'_, Option<Walk>>, SyntaxError> {
+        loop {
+            match self.walk.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    let mut g = poisoned.into_inner();
+                    *g = None;
+                    return Ok(g);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    if cancel() {
+                        return Err(SyntaxError::Cancelled);
+                    }
+                    std::thread::sleep(WALK_LOCK_POLL);
+                }
+            }
+        }
+    }
+
     /// POC de l'entrée `decode_idx` (validée), dont `au` sont les octets.
     fn poc(
         &self,
@@ -609,15 +640,7 @@ impl SyntaxAccess {
             }
             Ok(None)
         };
-        let mut walk = match self.walk.lock() {
-            Ok(g) => g,
-            Err(poisoned) => {
-                // Un parcours interrompu par une panique n'est pas fiable : il est oublié.
-                let mut g = poisoned.into_inner();
-                *g = None;
-                g
-            }
-        };
+        let mut walk = self.walk_lock(cancel)?;
         // Point de reprise du parcours gardé, s'il couvre encore l'image : seules les entrées
         // qui le suivent sont à examiner (un point de reprise plus récent l'emporte).
         let kept = walk
@@ -827,11 +850,8 @@ mod tests {
         rows.iter().map(|r| r.serial).collect()
     }
 
-    /// Un parcours de POC dont le verrou est empoisonné (panique d'un appelant qui le tenait)
-    /// n'est pas repris : il est oublié et refait. Ici, le parcours laissé par la panique porte
-    /// un faux POC pour l'image demandée ; il ne doit pas être rendu.
-    #[test]
-    fn poisoned_poc_walk_is_forgotten() {
+    /// `es_h264` indexé et l'accès à sa syntaxe (le fichier garde l'index).
+    fn es_h264() -> (crate::EsFile, Arc<SyntaxAccess>) {
         let path = ma_testkit::corpus_file("es_h264");
         let store = Arc::new(ma_store::Workspace::temporary().unwrap())
             .create_store(ma_store::StoreOptions::default())
@@ -844,6 +864,41 @@ mod tests {
         );
         f.join().unwrap();
         let syn = Arc::new(f.syntax());
+        (f, syn)
+    }
+
+    /// L'attente du verrou du parcours de POC consulte l'annulation : une demande annulée
+    /// pendant qu'un autre appel tient le parcours (lecture de 4 096 entrées au plus) rend
+    /// `Cancelled` sans attendre qu'il le lâche.
+    #[test]
+    fn waiting_for_the_poc_walk_is_cancellable() {
+        let (_f, syn) = es_h264();
+        let held = syn.walk.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(&syn);
+        let t = std::thread::spawn(move || {
+            // 1er appel : après la lecture des jeux de l'entrée ; ensuite, annulée.
+            let calls = std::cell::Cell::new(0u32);
+            let r = waiter.data(5, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            });
+            let _ = tx.send(matches!(r, Err(SyntaxError::Cancelled)));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        t.join().unwrap();
+        assert_eq!(got, Ok(true), "attente du verrou du parcours non annulée");
+        // Le verrou relâché, la demande aboutit.
+        assert!(syn.data(5, &|| false).unwrap().poc.is_some());
+    }
+
+    /// Un parcours de POC dont le verrou est empoisonné (panique d'un appelant qui le tenait)
+    /// n'est pas repris : il est oublié et refait. Ici, le parcours laissé par la panique porte
+    /// un faux POC pour l'image demandée ; il ne doit pas être rendu.
+    #[test]
+    fn poisoned_poc_walk_is_forgotten() {
+        let (_f, syn) = es_h264();
         let n = 5;
         let want = syn.data(n, &|| false).unwrap().poc;
         assert!(want.is_some());
