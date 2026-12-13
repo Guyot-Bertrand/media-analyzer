@@ -1203,7 +1203,7 @@ impl Engine {
     /// Cibles des six boutons depuis l'image `pres_idx` dans le mode `mode` (NAV.BTN.01, voir
     /// `frames.rs`) ; ne lit que la table d'images en mémoire, sur le fil appelant, chaque marche
     /// et chaque recherche bornée à `MAX_NAV_SCAN` entrées ; les bouts décodables sont gardés
-    /// dans la session.
+    /// dans la session, un jeu par piste.
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
@@ -1217,10 +1217,10 @@ impl Engine {
         let (s, media, src) = self.video_source(session, video)?;
         // Lu avant la table : un index complet a déjà publié toutes ses images.
         let complete = media.progress().complete;
-        let cached = s.lock().nav_ends;
+        let cached = s.lock().nav_ends(video);
         // Calculé hors du verrou de la session (table de `ma-open`).
         let (value, ends) = frames::targets(src.as_ref(), video, complete, cached, mode, pres_idx);
-        s.lock().nav_ends = Some(ends);
+        s.lock().keep_nav_ends(ends);
         self.still_open(session)?;
         Ok(Answer { session, value })
     }
