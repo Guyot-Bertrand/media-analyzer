@@ -2387,9 +2387,11 @@ impl Track {
             self.framer.push(c.data, &mut self.out);
             self.es_total += len;
             // Événements avant les frontières : ceux d'une AU rendue par ce `push` lui sont
-            // rattachés à son ajout.
+            // rattachés à son ajout ; la borne de la file ne s'applique qu'ensuite.
             self.take_events();
             self.drain(sink);
+            let added = self.builder.added();
+            self.builder.events.bound(added);
         }
         self.prune();
     }
@@ -2427,16 +2429,15 @@ impl Track {
         // Des événements retenus avant la 1re tranche d'une AU peuvent déborder la file du
         // découpeur quel que soit le découpage des `push` : leur nombre est rendu en fin de
         // piste (`syn-events-lost`).
-        let added = self.builder.added();
         for ev in events.drain(..) {
             match ev {
                 EsEvent::Fault(f) => {
                     let at = self.byte_pos(f.es_offset + u64::from(f.stream_byte));
-                    self.builder.events.push_fault(f, at, added);
+                    self.builder.events.push_fault(f, at);
                 }
                 EsEvent::ParamSet(e) => {
                     let offset = self.set_offset(e.es_offset);
-                    self.builder.events.push_set(e, offset, added);
+                    self.builder.events.push_set(e, offset);
                 }
             }
         }

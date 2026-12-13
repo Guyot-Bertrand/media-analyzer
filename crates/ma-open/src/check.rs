@@ -407,11 +407,11 @@ impl TrackCheck {
             match e {
                 EsEvent::Fault(f) => {
                     let at = self.locate(f.es_offset + u64::from(f.stream_byte));
-                    self.events.push_fault(f, at, self.attached);
+                    self.events.push_fault(f, at);
                 }
                 EsEvent::ParamSet(e) => {
                     let offset = self.locate(e.es_offset).map_or(0, |p| p.offset);
-                    self.events.push_set(e, offset, self.attached);
+                    self.events.push_set(e, offset);
                 }
             }
         }
@@ -428,6 +428,8 @@ impl TrackCheck {
             self.attached = p.decode_idx + 1;
             self.next_attach += 1;
         }
+        // Borne de la file, une fois rattachées les entrées de ce `push`.
+        self.events.bound(self.attached);
         while self.next_attach > KEEP_ATTACHED {
             self.pushed.pop_front();
             self.next_attach -= 1;
