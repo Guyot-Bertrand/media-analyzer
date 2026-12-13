@@ -8,7 +8,9 @@
 //!   (`ReadLane::Analysis`), jamais sur la voie des requêtes de l'écran. Arbre syntaxique et
 //!   données d'image : accès **de fond** à la syntaxe (`MediaFile::syntax_background`), AU
 //!   relues par le lecteur des passes de fond (barrière de navigation), jamais par le cache de
-//!   navigation, parcours de POC propre ; rien n'est gardé dans les AU de la session.
+//!   navigation, parcours de POC propre ; rien n'est gardé dans les AU de la session. L'identité
+//!   du fichier est revalidée une fois au début de ces deux exports (un `stat`, sur le fil de la
+//!   tâche) ; l'état constaté du fichier (modifié, tronqué) est celui que partagent ses sources.
 //! - **Lignes** : tirées une à une de l'objet lu (l'arbre, la structure, le tableau de bord),
 //!   jamais rassemblées : la mémoire de l'export est celle de la réponse de la requête, plus un
 //!   bloc de [`VIEW_CHUNK`] lignes.
@@ -52,7 +54,7 @@ use crate::messages as msg;
 use crate::sched::JobCtx;
 use crate::syntax::FrameJob;
 use crate::transport::Snapshot;
-use crate::{structure, syntax, transport};
+use crate::{convert, structure, syntax, transport};
 
 /// Lignes écrites entre deux consultations de l'annulation (et deux progressions).
 pub(crate) const VIEW_CHUNK: usize = 256;
@@ -112,13 +114,16 @@ impl ViewSource {
         let lane = ReadLane::Analysis;
         Ok(match self {
             ViewSource::Structure => ViewData::Structure(structure::read_on(media, lane)?.root),
-            ViewSource::SyntaxTree(job) => ViewData::SyntaxTree(Box::new(job.run(cancelled)?)),
+            ViewSource::SyntaxTree(job) => {
+                check_file(&job.acc)?;
+                ViewData::SyntaxTree(Box::new(job.run(cancelled)?))
+            }
             ViewSource::FrameData {
                 acc,
                 video,
                 decode_idx,
             } => ViewData::FrameData(Box::new(syntax::data(
-                acc,
+                check_file(acc)?,
                 *video,
                 *decode_idx,
                 lane,
@@ -132,6 +137,14 @@ impl ViewSource {
             ),
         })
     }
+}
+
+/// Identité du fichier revalidée une fois au début d'un export lu dans le fichier (un `stat`,
+/// sur le fil de la tâche) : un fichier modifié que rien n'a encore constaté finit
+/// `Io { Modified }`, jamais un export fait d'octets d'un autre fichier ; rend `acc`.
+fn check_file(acc: &Arc<SyntaxAccess>) -> Result<&Arc<SyntaxAccess>, ApiError> {
+    acc.check_file().map_err(|e| convert::au_read_error(&e))?;
+    Ok(acc)
 }
 
 impl ViewData {

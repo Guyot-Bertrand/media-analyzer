@@ -454,11 +454,31 @@ impl SyntaxAccess {
         }
     }
 
+    /// Revalide l'identité du fichier de la piste (un `stat`, sans lecture) et retient le
+    /// constat dans l'état partagé par les sources du fichier : à appeler une fois au début d'un
+    /// accès de fond (export d'une vue), sur son fil de travail. Une troncature n'est pas une
+    /// erreur ici : elle borne les entrées servies ensuite.
+    ///
+    /// # Errors
+    /// `Modified`, ou l'erreur du système (métadonnées illisibles).
+    pub fn check_file(&self) -> Result<(), AuReadError> {
+        match &self.source {
+            Source::Ts(s) => s.check_file(),
+            Source::Es(s) => s.check_file(),
+        }
+        .map_err(io_read_error)
+    }
+
     /// Lecture d'un accès de fond : position de l'entrée sur la voie des analyses, octets par
     /// `reader` comme la source les lit (TS : `ma_ts::read_es` ; ES brut : l'entrée entière,
-    /// bornée à `MAX_AU_BYTES`). Comme la source, l'état constaté du fichier (modifié, tronqué)
-    /// refuse l'entrée sans lecture, et une lecture en échec revalide le fichier (un `stat`) :
-    /// un fichier modifié rend `Modified`, jamais l'erreur de lecture qu'il a causée.
+    /// bornée à `MAX_AU_BYTES`). L'entrée est d'abord soumise à l'état constaté du fichier,
+    /// partagé par les sources du fichier (TS et ES brut) : vu modifié ⇒ `Modified`, entrée
+    /// au-delà d'une troncature connue ⇒ `Truncated`, sans lecture. Une lecture en échec
+    /// revalide le fichier (un `stat`) puis consulte de nouveau cet état : un fichier modifié
+    /// rend `Modified`, et non l'erreur de lecture qu'il a causée. Une lecture qui réussit ne
+    /// revalide rien (pas de contrôle toutes les `REVALIDATE_EVERY` lectures comme la source) :
+    /// une modification que rien n'a constatée, sans échec de lecture, n'est vue que par
+    /// [`SyntaxAccess::check_file`] au début de l'accès.
     fn read_background(
         &self,
         reader: &dyn ReadAt,

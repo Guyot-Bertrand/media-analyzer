@@ -302,6 +302,52 @@ fn read_of_a_truncated_file_is_typed() {
     assert_eq!(err, AuReadError::Modified);
 }
 
+/// L'état constaté du fichier (modifié, tronqué) est partagé par les sources du même fichier,
+/// comme en TS : une source neuve (accès de fond) refuse ce qu'une autre a vu, sans lecture.
+#[test]
+fn file_state_is_shared_by_the_sources_of_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("m.h264");
+    std::fs::copy(corpus_file("es_h264"), &path).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let (nav, background) = (f.source(), f.source());
+    let au = background.au_info(0).unwrap().unwrap();
+    assert!(background.check_au(&au).is_ok());
+    // Date changée, contenu gardé : seul le `stat` le voit.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    assert!(background.check_au(&au).is_ok(), "rien constaté encore");
+    assert!(matches!(nav.check_file(), Err(IoError::Modified)));
+    assert!(matches!(background.check_au(&au), Err(IoError::Modified)));
+    assert!(matches!(f.source().check_au(&au), Err(IoError::Modified)));
+    // Troncature constatée par l'une : bornée pour toutes.
+    let path = dir.path().join("t.h264");
+    std::fs::copy(corpus_file("es_h264"), &path).unwrap();
+    let mut f = start(&path, Codec::H264, store());
+    f.join().unwrap();
+    let (nav, background) = (f.source(), f.source());
+    let last = background.au_info(background.len() - 1).unwrap().unwrap();
+    let len = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(len / 2)
+        .unwrap();
+    assert!(nav.check_file().is_ok());
+    let truncated = background.check_au(&last);
+    assert!(
+        matches!(truncated, Err(IoError::Truncated { expected_len, actual_len })
+            if expected_len == len && actual_len == len / 2),
+        "{truncated:?}"
+    );
+}
+
 #[test]
 fn garbage_gives_an_empty_index_without_panic() {
     let dir = tempfile::tempdir().unwrap();
