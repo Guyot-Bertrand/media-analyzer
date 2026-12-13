@@ -136,3 +136,62 @@ pub enum JobResult {
     /// Réponse différée de `Engine::report_target`.
     ReportTarget { value: Option<FrameRef> },
 }
+
+/// `JobResult::into_<variante>` pour chaque variante qui porte une valeur.
+macro_rules! into_variant {
+    ($($method:ident => $variant:ident : $ty:ty),* $(,)?) => {
+        impl JobResult {
+            $(
+                #[doc = concat!(
+                    "Valeur de `JobResult::", stringify!($variant), "` ; `None` pour une autre ",
+                    "variante."
+                )]
+                #[must_use]
+                pub fn $method(self) -> Option<$ty> {
+                    match self {
+                        JobResult::$variant { value } => Some(value),
+                        _ => None,
+                    }
+                }
+            )*
+        }
+    };
+}
+
+into_variant! {
+    into_structure => Structure: Structure,
+    into_frames_window => FramesWindow: FramesWindow,
+    into_syntax_frame => SyntaxFrame: SyntaxFrame,
+    into_frame_data => FrameData: FrameData,
+    into_alignment => Alignment: Alignment,
+    into_seq_stats => SeqStats: SeqStats,
+    into_tr_dashboard => TrDashboard: TrDashboard,
+    into_tr_histogram => TrHistogram: TrHistogram,
+    into_pcr_info => PcrInfo: PcrInfo,
+    into_bitrate_stats => BitrateStats: BitrateStats,
+    into_bitrate_series => BitrateSeries: BitrateSeries,
+    into_report_page => ReportPage: ReportPage,
+    into_report_counts => ReportCounts: ReportCounts,
+    into_report_groups => ReportGroups: ReportGroups,
+    into_report_of_frame => ReportOfFrame: ReportOfFrame,
+    into_report_target => ReportTarget: Option<FrameRef>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn into_variant_takes_only_its_own_value() {
+        let counts = ReportCounts::default();
+        let r = JobResult::ReportCounts {
+            value: counts.clone(),
+        };
+        assert_eq!(r.clone().into_report_counts(), Some(counts));
+        assert_eq!(r.clone().into_report_target(), None);
+        assert_eq!(r.into_report_page(), None);
+        let target = JobResult::ReportTarget { value: None };
+        assert_eq!(target.into_report_target(), Some(None));
+        assert_eq!(JobResult::Unit.into_structure(), None);
+    }
+}
