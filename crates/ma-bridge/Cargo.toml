@@ -1,0 +1,32 @@
+[package]
+name = "ma-bridge"
+description = "Pont local de développement (M6a) : sert l'interface et expose le moteur au navigateur (WebSocket pour les appels et les événements, HTTP pour les octets) sur 127.0.0.1, avec jeton ; jamais livré"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+ma-engine = { path = "../ma-engine", features = ["dispatch"] }
+# Dépendance directe : `cargo xtask ui serve` et la CI construisent le pont avec
+# `--features ma-ffmpeg/<ffmpegN>` (version de libavcodec du système).
+ma-ffmpeg = { path = "../ma-ffmpeg" }
+ma-open = { path = "../ma-open" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tower-http = { version = "0.6", features = ["fs"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+ma-core = { path = "../ma-core" }
+ma-decode = { path = "../ma-decode" }
+ma-store = { path = "../ma-store" }
+ma-testkit = { path = "../ma-testkit" }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tempfile = "3"
+tokio-tungstenite = "0.29"

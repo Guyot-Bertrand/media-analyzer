@@ -1,4 +1,5 @@
-//! Étapes de l'interface (`app/`) dans `cargo xtask ci` et `cargo xtask ui check`.
+//! Étapes de l'interface (`app/`) dans `cargo xtask ci` et `cargo xtask ui check` ; pont local de
+//! développement (`cargo xtask ui serve`).
 //!
 //! Ordre : installation, types, lint, licences npm, Vitest, construction du mock et Playwright sur
 //! le mock, puis les étapes du pont (construction de `ma-bridge` et de l'application, Playwright
@@ -217,6 +218,158 @@ pub fn check(root: &Path) -> anyhow::Result<bool> {
         }
     }
     Ok(produced.is_some())
+}
+
+/// Origine du serveur Vite de `cargo xtask ui serve --dev`.
+pub const VITE_ORIGIN: &str = "http://127.0.0.1:5173";
+
+/// Options de `cargo xtask ui serve`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct ServeArgs {
+    /// Construit le pont en mode release.
+    #[arg(long)]
+    pub release: bool,
+    /// Serveur Vite (rechargement à chaud, proxy de `/ws`, `/bytes`, `/host` vers le pont) au
+    /// lieu de l'application construite.
+    #[arg(long)]
+    pub dev: bool,
+    /// Port du pont sur 127.0.0.1 (0 : port libre).
+    #[arg(long, default_value_t = 0)]
+    pub port: u16,
+}
+
+/// Étapes de construction de `serve` : le pont (feature `ma-ffmpeg/<feature>`), l'installation
+/// des paquets si `app/node_modules` manque, l'application (sauf `--dev`, où Vite la sert).
+fn serve_build_steps(root: &Path, args: &ServeArgs, feature: &str, installed: bool) -> Vec<UiStep> {
+    let app = root.join("app");
+    let mut cargo_args: Vec<String> = ["build", "-p", "ma-bridge", "--features"]
+        .map(String::from)
+        .to_vec();
+    cargo_args.push(format!("ma-ffmpeg/{feature}"));
+    if args.release {
+        cargo_args.push("--release".into());
+    }
+    let mut steps = vec![UiStep {
+        name: "build ma-bridge",
+        program: "cargo",
+        args: cargo_args,
+        cwd: root.to_path_buf(),
+        env: Vec::new(),
+    }];
+    let npm = |name: &'static str, a: &[&str]| UiStep {
+        name,
+        program: "npm",
+        args: a.iter().map(|x| (*x).to_owned()).collect(),
+        cwd: app.clone(),
+        env: Vec::new(),
+    };
+    if !installed {
+        steps.push(npm("npm ci", &["ci"]));
+    }
+    if !args.dev {
+        steps.push(npm("build app", &["run", "build"]));
+    }
+    steps
+}
+
+/// Binaire du pont construit (`CARGO_TARGET_DIR` ou `target/`).
+fn bridge_bin(root: &Path, release: bool) -> PathBuf {
+    let target =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
+    target
+        .join(if release { "release" } else { "debug" })
+        .join("ma-bridge")
+}
+
+/// Arguments du pont : port, puis l'origine Vite (`--dev`) ou le dossier `app/dist`.
+fn bridge_args(root: &Path, args: &ServeArgs) -> Vec<String> {
+    let mut out = vec!["--port".to_owned(), args.port.to_string()];
+    if args.dev {
+        out.extend(["--dev-origin".to_owned(), VITE_ORIGIN.to_owned()]);
+    } else {
+        out.extend([
+            "--static".to_owned(),
+            root.join("app/dist").to_string_lossy().into_owned(),
+        ]);
+    }
+    out
+}
+
+/// Adresse du pont (`http://127.0.0.1:<port>`) et URL à ouvrir sous Vite, tirées de l'URL
+/// imprimée par le pont (`http://127.0.0.1:<port>/?token=<hex>`).
+fn dev_urls(bridge_url: &str) -> Option<(String, String)> {
+    let (base, query) = bridge_url.split_once("/?")?;
+    Some((base.to_owned(), format!("{VITE_ORIGIN}/?{query}")))
+}
+
+/// `cargo xtask ui serve` : construit le pont et l'application, lance le pont (et Vite avec
+/// `--dev`), imprime l'URL à ouvrir ; rend la main quand le pont s'arrête (Ctrl-C).
+pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
+    use std::io::BufRead;
+    let (version, feature) = crate::ci::libavcodec_feature()?;
+    println!("==> FFmpeg : libavcodec {version} ⇒ feature {feature}");
+    let installed = root.join("app/node_modules").is_dir();
+    for step in serve_build_steps(root, args, feature, installed) {
+        if !run_step(&step, &[]) {
+            return Ok(false);
+        }
+    }
+    let mut bridge = Command::new(bridge_bin(root, args.release))
+        .args(bridge_args(root, args))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("lancement de ma-bridge : {e}"))?;
+    let mut lines = std::io::BufReader::new(bridge.stdout.take().expect("sortie du pont")).lines();
+    let url = lines
+        .by_ref()
+        .map_while(Result::ok)
+        .find_map(|l| l.strip_prefix("URL: ").map(str::to_owned));
+    let Some(url) = url else {
+        let _ = bridge.wait();
+        anyhow::bail!("ma-bridge s'est arrêté sans imprimer son URL");
+    };
+    // Le reste de la sortie du pont est recopié (le tube ne doit jamais se remplir).
+    std::thread::spawn(move || {
+        for line in lines.map_while(Result::ok) {
+            println!("{line}");
+        }
+    });
+    let mut vite = None;
+    let open = if args.dev {
+        let (base, open) =
+            dev_urls(&url).ok_or_else(|| anyhow::anyhow!("URL du pont illisible : {url}"))?;
+        let child = Command::new("npm")
+            .args([
+                "run",
+                "dev",
+                "--",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "5173",
+                "--strictPort",
+            ])
+            .env("MA_BRIDGE_URL", base)
+            .current_dir(root.join("app"))
+            .spawn();
+        match child {
+            Ok(c) => vite = Some(c),
+            Err(e) => {
+                let _ = bridge.kill();
+                anyhow::bail!("lancement de Vite : {e}");
+            }
+        }
+        open
+    } else {
+        url
+    };
+    println!("URL: {open}");
+    let status = bridge.wait()?;
+    if let Some(mut v) = vite {
+        let _ = v.kill();
+        let _ = v.wait();
+    }
+    Ok(status.success())
 }
 
 // Contrôle des couleurs en dur : exécuté par le test `app_sources_have_no_hex_colors` (UI.THEME.01,
@@ -486,6 +639,54 @@ mod tests {
         .unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         (out, ran.into_inner())
+    }
+
+    #[test]
+    fn serve_builds_the_bridge_and_runs_it_on_the_app() {
+        let root = Path::new("/repo");
+        let built = ServeArgs::default();
+        let steps = serve_build_steps(root, &built, "ffmpeg7", true);
+        assert_eq!(names(&steps), ["build ma-bridge", "build app"]);
+        assert_eq!(
+            steps[0].args,
+            [
+                "build",
+                "-p",
+                "ma-bridge",
+                "--features",
+                "ma-ffmpeg/ffmpeg7"
+            ]
+        );
+        assert_eq!(steps[0].cwd, root);
+        assert_eq!(steps[1].args, ["run", "build"]);
+        assert_eq!(steps[1].cwd, root.join("app"));
+        assert_eq!(
+            bridge_args(root, &built),
+            ["--port", "0", "--static", "/repo/app/dist"]
+        );
+
+        let dev = ServeArgs {
+            release: true,
+            dev: true,
+            port: 8123,
+        };
+        let steps = serve_build_steps(root, &dev, "ffmpeg6", false);
+        assert_eq!(names(&steps), ["build ma-bridge", "npm ci"]);
+        assert_eq!(steps[0].args.last().unwrap(), "--release");
+        assert_eq!(
+            bridge_args(root, &dev),
+            ["--port", "8123", "--dev-origin", "http://127.0.0.1:5173"]
+        );
+        assert!(bridge_bin(root, true).ends_with("release/ma-bridge"));
+        assert!(bridge_bin(root, false).ends_with("debug/ma-bridge"));
+        assert_eq!(
+            dev_urls("http://127.0.0.1:8123/?token=ab12"),
+            Some((
+                "http://127.0.0.1:8123".to_owned(),
+                "http://127.0.0.1:5173/?token=ab12".to_owned()
+            ))
+        );
+        assert_eq!(dev_urls("http://127.0.0.1:8123/"), None);
     }
 
     #[test]

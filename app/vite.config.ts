@@ -7,6 +7,14 @@ import { defineConfig } from "vite";
 
 const fromApp = (p: string): string => fileURLToPath(new URL(p, import.meta.url));
 
+// `cargo xtask ui serve --dev` : adresse du pont (`http://127.0.0.1:<port>`), vers laquelle le
+// serveur Vite relaie le WebSocket et les routes HTTP du pont (hôte et origine gardés : le pont
+// accepte ceux de Vite, donnés par `--dev-origin`).
+const bridge = process.env["MA_BRIDGE_URL"];
+const proxy = bridge
+  ? { "/ws": { target: bridge, ws: true }, "/bytes": bridge, "/host": bridge }
+  : undefined;
+
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   resolve: {
@@ -17,7 +25,7 @@ export default defineConfig(({ mode }) => ({
     },
   },
   // Jetons de design, catalogues Fluent et contrat sont hors de `app/`.
-  server: { fs: { allow: [".."] } },
+  server: { fs: { allow: [".."] }, ...(proxy ? { proxy } : {}) },
   build: { outDir: mode === "mock" ? "dist-mock" : "dist", emptyOutDir: true },
   test: {
     environment: "jsdom",
