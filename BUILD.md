@@ -64,7 +64,7 @@ l'entrée.
 
 ```bash
 cargo build --workspace
-cargo xtask ci          # formatage, clippy, licences, tests + couverture, traçabilité
+cargo xtask ci          # formatage, clippy, rustdoc (-D warnings), licences, tests + couverture, traçabilité
 ```
 
 ### SQLite embarquée et dossier de travail

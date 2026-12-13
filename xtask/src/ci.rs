@@ -162,6 +162,18 @@ fn step(
     Ok(status.success())
 }
 
+/// Variable d'environnement de l'étape rustdoc : tout avertissement (lien vers un élément privé
+/// depuis une doc publique, lien cassé) fait échouer la CI.
+const RUSTDOC_DENY: (&str, &str) = ("RUSTDOCFLAGS", "-D warnings");
+
+/// Variables d'environnement propres à une étape de [`steps`], en plus de celles de la machine.
+fn step_env(name: &str) -> &'static [(&'static str, &'static str)] {
+    match name {
+        "documentation (rustdoc)" => &[RUSTDOC_DENY],
+        _ => &[],
+    }
+}
+
 /// Étapes `cargo` de la CI avant le seuil de couverture, dans l'ordre. `bench_features` :
 /// `features` plus la feature `bench` de `ma-engine` (crochets des bancs, hors produit), que
 /// l'étape `clippy` du workspace ne compile pas.
@@ -198,6 +210,11 @@ fn steps<'a>(
                 "-D",
                 "warnings",
             ],
+        ),
+        // Sans `--document-private-items` : la doc publique ne doit lier aucun élément privé.
+        (
+            "documentation (rustdoc)",
+            vec!["doc", "--workspace", "--no-deps", "--features", features],
         ),
     ];
     // Crate `fuzz/` hors workspace : sans ces étapes, une casse d'API n'y serait pas vue.
@@ -283,12 +300,13 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
     let bench_features = format!("{features},ma-engine/bench");
     let steps = steps(&features, &bench_features, &lcov_arg);
     for (name, args) in &steps {
-        let step_env = if *name == "tests + couverture" {
+        let base = if *name == "tests + couverture" {
             &test_env[..]
         } else {
             env
         };
-        if !step(name, &cargo, args, root, step_env)? {
+        let envs: Vec<(&str, &str)> = base.iter().chain(step_env(name)).copied().collect();
+        if !step(name, &cargo, args, root, &envs)? {
             return Ok(false);
         }
     }
@@ -357,6 +375,7 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
                 "formatage",
                 "clippy",
                 "clippy des bancs (feature bench de ma-engine)",
+                "documentation (rustdoc)",
                 "formatage des cibles de fuzzing",
                 "compilation des cibles de fuzzing",
                 "clippy des cibles de fuzzing",
@@ -382,6 +401,12 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
                 "warnings"
             ]
         );
+        assert_eq!(
+            args("documentation (rustdoc)"),
+            ["doc", "--workspace", "--no-deps", "--features", "f"]
+        );
+        assert_eq!(step_env("documentation (rustdoc)"), [RUSTDOC_DENY]);
+        assert_eq!(step_env("clippy"), []);
         assert_eq!(
             args("formatage des cibles de fuzzing"),
             ["fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"]

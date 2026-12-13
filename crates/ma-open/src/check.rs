@@ -657,7 +657,7 @@ impl SyntaxAnalysis {
     /// Attend au plus `timeout` la fin du dernier contrôle lancé et rend son issue ; sans
     /// contrôle lancé, celle de l'analyse de l'indexation (`WithIndex`), close avec la passe
     /// d'indexation : attente de la fin de passe (notifiée), puis relecture de l'analyse en base
-    /// par tranches de [`STATUS_SLICE`] jusqu'à l'échéance (sa fin peut n'être pas encore
+    /// par tranches de `STATUS_SLICE` (privé) jusqu'à l'échéance (sa fin peut n'être pas encore
     /// validée : l'écrivain n'est jamais attendu). `None` : pas finie à temps, ou aucune analyse.
     #[must_use]
     pub fn wait(&self, timeout: Duration) -> Option<RunStatus> {
@@ -689,7 +689,7 @@ impl SyntaxAnalysis {
 }
 
 impl Drop for SyntaxAnalysis {
-    /// Demande l'arrêt du contrôle en cours sans attendre son fil ([`SyntaxAnalysis::stop`]) :
+    /// Demande l'arrêt du contrôle en cours sans attendre son fil (`SyntaxAnalysis::stop`, privé) :
     /// il s'arrête à l'entrée suivante (ou à la prochaine consultation de l'index) et clôt son
     /// analyse `Cancelled`. Il garde jusque-là ses propres `Arc` (index, lecteur, base) : la base
     /// vit donc au plus jusqu'à cet arrêt.
