@@ -29,8 +29,11 @@
   description: L'infobulle d'une vignette donne la position en octets, le numéro de paquet et le PTS de l'image.
   domain: F2
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - L'infobulle de l'image 0 du TS de référence affiche l'offset du paquet portant son début de PES, le numéro de ce paquet et son PTS.
   acceptance:
-    - L'infobulle de l'image 0 du TS de référence affiche l'offset du paquet portant son début de PES, le numéro de ce paquet et son PTS.
+    - L'infobulle de l'image 0 de `ts_ref` affiche l'offset du paquet portant son début de PES (564), le numéro de ce paquet (3) et son PTS (129 600), valeurs relevées par le moteur le 2026-12-13.
   levels: [ui]
   source: 01 §F2
   status: validated
@@ -40,8 +43,13 @@
   description: Boutons début, image I précédente, image précédente, image suivante, image I suivante, fin.
   domain: F2
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Depuis l'image 12 452, « I suivante » mène à la prochaine image I/IDR en ordre de présentation, « I précédente » à la précédente.
+  #   - « Début » mène à la première image décodable, « Fin » à la dernière.
+  #   - Les boutons sont désactivés quand l'action est impossible (« précédente » sur la première image).
   acceptance:
-    - Depuis l'image 12 452, « I suivante » mène à la prochaine image I/IDR en ordre de présentation, « I précédente » à la précédente.
+    - Depuis l'image 25 de `ts_ref` (GOP de 50 images, I en 0 et en 50), « I suivante » mène à l'image 50, « I précédente » à l'image 0.
     - « Début » mène à la première image décodable, « Fin » à la dernière.
     - Les boutons sont désactivés quand l'action est impossible (« précédente » sur la première image).
   levels: [unit, ui]
@@ -65,9 +73,14 @@
   description: Les vignettes peuvent n'afficher que les points d'accès aléatoire (IDR, CRA, BLA, point de reprise ; toute image I en MPEG-2, GOP ouvert compris) ou que les images I.
   domain: F2
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - En mode RAP, toutes les vignettes sont des RAP et la navigation suivante/précédente saute de RAP en RAP.
+  #   - En mode I, toutes les vignettes sont des images I.
   acceptance:
     - En mode RAP, toutes les vignettes sont des RAP et la navigation suivante/précédente saute de RAP en RAP.
     - En mode I, toutes les vignettes sont des images I.
+    - Sur `mpeg2_576i_open` (MPEG-2 à GOP ouvert, `closed_gop = 0` hors du premier GOP), le mode RAP retient chaque image I, celles des GOP ouverts comprises.
   levels: [unit, ui]
   source: 01 §F2 ; maquette Thumbnails.dc.html
   status: validated
@@ -77,8 +90,13 @@
   description: Sous les vignettes, une barre représente le fichier entier ; elle porte la position courante et des repères d'erreurs (rouge) et d'avertissements (orange), cliquables.
   domain: F2
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Les 3 erreurs de continuity counter du TS de référence apparaissent comme 3 repères rouges à leur position relative.
+  #   - Cliquer un repère amène à l'image concernée.
+  #   - Cliquer ailleurs dans la barre amène à l'image la plus proche de cette position.
   acceptance:
-    - Les 3 erreurs de continuity counter du TS de référence apparaissent comme 3 repères rouges à leur position relative.
+    - Les 6 erreurs 1.4 de `tr_cc` (5 sur 0x0101, 1 sur 0x0100, paquets des attendus du manifeste) apparaissent comme repères rouges à leur position relative.
     - Cliquer un repère amène à l'image concernée.
     - Cliquer ailleurs dans la barre amène à l'image la plus proche de cette position.
   levels: [ui]
@@ -90,8 +108,11 @@
   description: Pendant l'indexation, la partie non indexée du fichier est hachurée dans la barre de position.
   domain: F2
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - À 64 % d'indexation, 36 % de la barre est hachurée et non cliquable.
   acceptance:
-    - À 64 % d'indexation, 36 % de la barre est hachurée et non cliquable.
+    - Pendant l'indexation, la part non indexée (1 − `bytes_done`/`bytes_total`) est hachurée et non cliquable.
   levels: [ui]
   source: 03 §4.11 ; maquette Indexation.dc.html
   status: validated

@@ -70,10 +70,20 @@ const TR_PCR_SEGMENT: &str = "durée d'image d'un segment ouvert par discontinui
 
 /// Fichiers ajoutés au corpus après c988648, sans index de référence (la fixture n'est produite
 /// que sur le code de c988648) : (fichier, raison).
-const ADDED_AFTER: &[(&str, &str)] = &[(
-    "h264_size_change",
-    "changement de taille dans le flux (lot fix/dette-post-m5, test d'image de ma-engine)",
-)];
+const ADDED_AFTER: &[(&str, &str)] = &[
+    (
+        "h264_size_change",
+        "changement de taille dans le flux (lot fix/dette-post-m5, test d'image de ma-engine)",
+    ),
+    (
+        "tr_flood",
+        "rapport de plus de 100 000 messages pour l'interface (M6a, Tâche 10)",
+    ),
+    (
+        "mpeg2_576i_open",
+        "MPEG-2 à GOP ouvert pour le mode RAP de l'interface (M6a, Tâche 10)",
+    ),
+];
 
 /// Index d'une piste vidéo : nombre d'entrées, empreinte de chaque tranche de [`CHUNK`].
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5,8 +5,11 @@
   description: Le rapport liste les messages avec Type (icône et couleur), Famille, Sous-famille, Image, Position (octet) et Description traduite.
   domain: F17
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Les 12 messages du TS de référence apparaissent avec ces six colonnes renseignées (Image et Position « — » pour les messages globaux).
   acceptance:
-    - Les 12 messages du TS de référence apparaissent avec ces six colonnes renseignées (Image et Position « — » pour les messages globaux).
+    - Sur `tr_cc`, le rapport liste ses messages avec ces six colonnes renseignées, dont les 6 occurrences 1.4 des attendus du manifeste (`[[file.expect]]`) ; Image et Position valent « — » pour un message global (sans image ni position).
   levels: [unit, ui]
   source: 01 §F17 ; 03 §4.9 ; maquette Report.dc.html
   status: validated
@@ -16,9 +19,13 @@
   description: Filtres par type, famille et sous-famille ; recherche dans les descriptions ; compteurs erreurs / avertissements / infos cliquables qui filtrent.
   domain: F17
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Cliquer le compteur « 3 erreurs » ne laisse que les 3 erreurs.
+  #   - Rechercher « PCR » ne laisse que les messages dont la description contient PCR.
   acceptance:
-    - Cliquer le compteur « 3 erreurs » ne laisse que les 3 erreurs.
-    - Rechercher « PCR » ne laisse que les messages dont la description contient PCR.
+    - Sur `tr_cc`, cliquer le compteur des erreurs ne laisse que ses 6 erreurs (les 6 occurrences 1.4 des attendus du manifeste).
+    - Sur `tr_pcr`, rechercher « PCR » ne laisse que les messages dont la description contient PCR.
   levels: [ui]
   source: 03 §4.9
   status: validated
@@ -28,8 +35,12 @@
   description: Les messages identiques (même règle, même PID) sont regroupés en une ligne dépliable avec leur nombre.
   domain: F17
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Les 3 erreurs de continuity counter sur 0x0101 forment un groupe « × 3 » qui se déplie en 3 lignes.
+  #   - Le regroupement peut être désactivé.
   acceptance:
-    - Les 3 erreurs de continuity counter sur 0x0101 forment un groupe « × 3 » qui se déplie en 3 lignes.
+    - Sur `tr_cc`, les erreurs de continuité (1.4) de même règle sur 0x0101 forment un groupe « × 4 » qui se déplie en 4 lignes (des 5 occurrences 1.4 du manifeste sur 0x0101, le doublon du paquet 16 060 a sa propre règle, donc son propre groupe).
     - Le regroupement peut être désactivé.
   levels: [unit, ui]
   source: 03 §4.9 ; maquette Report.dc.html

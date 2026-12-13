@@ -5,9 +5,13 @@
   description: Codec, profil, niveau (et tier HEVC), résolution, fréquence d'images et balayage, SAR/DAR, format chroma, profondeur de bits, taille de CTB (HEVC), nombre d'images, durée, débit moyen.
   domain: F4
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Sur le TS de référence, les valeurs affichées sont HEVC Main 10, niveau 5.1 Main tier, 3840×2160, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 64×64, et correspondent à ffprobe pour le nombre d'images et la durée.
+  #   - Les mêmes champs sont renseignés pour un H.264 et un MPEG-2 du corpus (champs non applicables marqués « — »).
   acceptance:
-    - Sur le TS de référence, les valeurs affichées sont HEVC Main 10, niveau 5.1 Main tier, 3840×2160, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 64×64, et correspondent à ffprobe pour le nombre d'images et la durée.
-    - Les mêmes champs sont renseignés pour un H.264 et un MPEG-2 du corpus (champs non applicables marqués « — »).
+    - Sur `ts_ref`, les valeurs affichées sont HEVC Main 10, niveau 4.0 Main tier, 1280×720, 50 i/s progressif, 1:1 / 16:9, 4:2:0, 10 bits, CTB 32×32, et correspondent à ffprobe pour le nombre d'images (100) et la durée (2 s).
+    - Les mêmes champs sont renseignés pour un H.264 (`h264_720p_closed`) et un MPEG-2 (`mpeg2_576i_closed`) du corpus (champs non applicables marqués « — »).
   levels: [unit, ui]
   source: 01 §F4 (Seq/Picture) ; maquette DataPanel.dc.html
   status: validated
@@ -17,8 +21,12 @@
   description: Type d'image (et type de NAL), index de décodage et de présentation, POC (ou référence temporelle MPEG-2), taille en octets, structure (frame/champ), balayage, nombre de slices et tiles, paramètres présents, timecode et AFD s'ils existent.
   domain: F4
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Pour l'image courante 12 450 / 12 452 du TS de référence, les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
+  #   - Les données changent quand l'image courante change.
   acceptance:
-    - Pour l'image courante 12 450 / 12 452 du TS de référence, les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
+    - Pour l'image 25 de `ts_ref` (dans le GOP de 50 images), les champs égalent ceux calculés par le parseur et la taille en octets égale celle de l'AU.
     - Les données changent quand l'image courante change.
   levels: [unit, ui]
   source: 01 §F4 ; maquette DataPanel.dc.html
@@ -29,8 +37,11 @@
   description: PID, PTS, DTS, PTS − PTS0, numéro et position du premier paquet de l'image.
   domain: F4
   lot: MVP
+  # 2026-12-13 (M6a) : critère rapporté au corpus, à valider à la revue
+  # Critère précédent :
+  #   - Pour 10 images du TS de référence, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
   acceptance:
-    - Pour 10 images du TS de référence, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
+    - Pour 10 images de `ts_ref`, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
   levels: [unit, ui]
   source: 01 §F4 (Transport) ; maquette DataPanel.dc.html
   status: validated

@@ -33,6 +33,13 @@
 # - [[file.syntax]] : liste EXHAUSTIVE des messages de famille `Syntax` attendus (id, value = paramètre `value`,
 #   frame = image en ordre de décodage, offset = octet du champ fautif en ES brut, octet 0x47 du paquet qui le porte
 #   en TS).
+#
+# Interface (M6a) :
+# - feature `tr_flood` : fichier dérivé par l'injecteur comme les `tr_*`, mais à défauts en masse (rapport de plus de
+#   100 000 messages). `expect_count = { "1.4" = n }` : nombre d'occurrences attendues par indicateur (liste exhaustive
+#   des indicateurs, 2.4 à part), égal à la prévision de `inject::forecast` ; pas de `[[file.expect]]`. Hors des
+#   contre-vérifications TSDuck et du corpus propre de `ma-tr101290` (test dédié, sans sourdine) ; absent de la
+#   fixture de la garde d'index (`ADDED_AFTER`).
 
 [[file]]
 name = "h264_720p_closed"
@@ -760,7 +767,8 @@ fingerprint = "fnv1a64:1bf2584832efc243"
 
 # CBR à 25 Mb/s (TS.BR.01) : H.264 High 1280x720 25 i/s, 250 images, x264 `nal-hrd=cbr` à 24 550 kb/s
 # (minrate = maxrate, VBV de 12 Mbit) pour un PID 0x100 voisin de 25 Mb/s, `-muxrate 27M`. `expected_bps` relevé
-# par `tsanalyze` à la génération ; la génération vérifie le multiplex et 0x100 à ±1 %.
+# par `tsanalyze` à la génération ; la génération vérifie le multiplex et 0x100 à ±1 %. Source de `tr_flood` :
+# empreinte (`fingerprint`) vérifiée à la génération de celui-ci.
 [[file]]
 name = "ts_cbr25"
 file = "ts_cbr25.ts"
@@ -777,6 +785,7 @@ features = ["closed_gop", "cbr"]
 big = false
 bitrate = "24550k"
 muxrate = 27000000
+fingerprint = "fnv1a64:05fc18156d8b1e74"
 expected_bps = { 0x100 = 25001237 }
 
 # Fichiers dérivés de ts_tr par l'injecteur (`tr_injected`). Les numéros de paquet suivent la grille de
@@ -1597,6 +1606,60 @@ id = "syn-h264-sps-reserved-zero"
 value = 3
 frame = 0
 offset = 564
+
+[[file.tr_gap]]
+ind = "2.3a"
+reason = "PCR espacés de 40 à 80 ms (FFmpeg sans -muxrate : multiplex à débit variable, période de PCR par défaut) : un intervalle de plus de 40 ms est une occurrence vraie (TR 101 290 §5.2.2, 2.3a)"
+
+# Interface (M6a, Tâche 10).
+
+# Rapport de plus de 100 000 messages (RPT.SCALE.01, `report.mute_after = 0`) : dérivé de ts_cbr25 (seul PID d'ES :
+# la vidéo 0x100, 166 186 paquets dont 166 184 à charge utile), un paquet à charge utile sur 3 à partir de 0,1 s a son
+# seul compteur avancé de 8 ; chaque défaut donne deux 1.4 (le paquet décalé, puis le suivant). Chaque PES vidéo
+# touché est perdu pour l'assemblage (rupture de compteur) : passé 0,1 s, la vidéo n'a plus d'image intacte.
+[[file]]
+name = "tr_flood"
+file = "tr_flood.ts"
+codec = "h264"
+profile = "High"
+size = "1280x720"
+fps = 25
+frames = 250
+gop = 25
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "tr_flood"]
+big = false
+derived_from = "ts_cbr25"
+muxrate = 27000000
+expect_count = { "1.4" = 110097 }
+
+[[file.inject]]
+op = "cc_every"
+pid = 0x100
+at = 0.1
+every = 3
+cc_shift = 8
+
+# MPEG-2 à GOP ouvert (NAV.MODE.01) : comme mpeg2_576i_closed, sans `+cgop` ; GOP de 12 images (I B B P…), B = 2.
+# `closed_gop = 0` sur chaque GOP sauf le premier (vérifié à la génération) : les deux B qui précèdent chaque I en
+# présentation la suivent en décodage et s'appuient sur le GOP précédent. Le mode RAP retient ces I (décision du
+# porteur, 2026-12-08), comme `RapKind::Intra { closed_gop: false }`.
+[[file]]
+name = "mpeg2_576i_open"
+file = "mpeg2_576i_open.ts"
+codec = "mpeg2video"
+profile = "Main"
+size = "720x576"
+fps = 25
+frames = 125
+gop = 12
+bframes = 2
+code_bits = 16
+code_modulo = 65536
+features = ["open_gop", "interlaced"]
+big = false
 
 [[file.tr_gap]]
 ind = "2.3a"
