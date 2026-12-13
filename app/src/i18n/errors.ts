@@ -1,0 +1,149 @@
+// Messages des échecs de la couche `api` : chaque `ApiError` du contrat et chaque genre de
+// `TransportFailure` a son identifiant `err-*` dans `ui.ftl`. Jamais de texte système : le
+// `detail` d'un échec du transport (code HTTP, errno, texte du pont) n'est pas affiché.
+import type {
+  ApiError,
+  IoKind,
+  MsgRef,
+  NotDecodableReason,
+  NotReadyReason,
+  UnsupportedReason,
+} from "@contract";
+import { TransportFailure, type TransportFailureKind } from "../api/errors";
+
+/** Identifiant Fluent et paramètres d'un message d'erreur. */
+export interface ErrorText {
+  id: string;
+  args: Record<string, string | number>;
+}
+
+// Tables exhaustives (`satisfies`) : une raison ajoutée au contrat ne compile pas sans son message.
+const NOT_READY = {
+  opening: "err-not-ready-opening",
+  not_published: "err-not-ready-not-published",
+  not_committed: "err-not-ready-not-committed",
+  index_incomplete: "err-not-ready-index-incomplete",
+  job_running: "err-not-ready-job-running",
+  au_not_loaded: "err-not-ready-au-not-loaded",
+} as const satisfies Record<NotReadyReason, string>;
+
+const IO = {
+  truncated: "err-io-truncated",
+  modified: "err-io-modified",
+  discarded: "err-io-discarded",
+  not_found: "err-io-not-found",
+  access_denied: "err-io-access-denied",
+  other: "err-io-other",
+  is_directory: "err-io-is-directory",
+} as const satisfies Record<IoKind, string>;
+
+const NOT_DECODABLE = {
+  before_first_rap: "err-not-decodable-before-first-rap",
+  leading_of_first_rap: "err-not-decodable-leading-of-first-rap",
+  broken_link: "err-not-decodable-broken-link",
+  out_of_range: "err-not-decodable-out-of-range",
+} as const satisfies Record<NotDecodableReason, string>;
+
+const UNSUPPORTED = {
+  empty_file: "err-unsupported-empty-file",
+  unrecognized: "err-unsupported-unrecognized",
+  no_video: "err-unsupported-no-video",
+  no_transport: "err-unsupported-no-transport",
+  not_reference_video: "err-unsupported-not-reference-video",
+  codec: "err-unsupported-codec",
+  no_syntax: "err-unsupported-no-syntax",
+  path_not_utf8: "err-unsupported-path-not-utf8",
+} as const satisfies Record<UnsupportedReason, string>;
+
+const TRANSPORT = {
+  disconnected: "err-transport-disconnected",
+  unknown_method: "err-transport-unknown-method",
+  bad_request: "err-transport-bad-request",
+  bytes_method: "err-transport-bytes-method",
+  mock_miss: "err-transport-mock-miss",
+  http: "err-transport-http",
+} as const satisfies Record<TransportFailureKind, string>;
+
+function keys<K extends string>(o: Record<K, string>): K[] {
+  return Object.keys(o) as K[];
+}
+
+/** Raisons connues de chaque `ApiError` qui en porte une (pour les tests d'exhaustivité). */
+export const API_ERROR_REASONS = {
+  not_ready: keys(NOT_READY),
+  io: keys(IO),
+  not_decodable: keys(NOT_DECODABLE),
+  unsupported: keys(UNSUPPORTED),
+};
+
+/** Genres connus de `TransportFailure`. */
+export const TRANSPORT_FAILURE_KINDS: readonly TransportFailureKind[] = keys(TRANSPORT);
+
+/** Entrée d'une table, ou `fallback` pour une valeur hors contrat reçue à l'exécution. */
+function lookup<K extends string>(table: Record<K, string>, key: K, fallback: string): string {
+  return Object.hasOwn(table, key) ? table[key] : fallback;
+}
+
+/** Message (`err-*` de `ui.ftl`) d'une erreur du moteur ou d'un échec du transport. */
+export function errorMessage(e: ApiError | TransportFailure): ErrorText {
+  if (e instanceof TransportFailure) {
+    return { id: lookup(TRANSPORT, e.kind, "err-transport-other"), args: {} };
+  }
+  const none = (id: string): ErrorText => ({ id, args: {} });
+  switch (e.type) {
+    case "no_session":
+      return none("err-no-session");
+    case "session_closed":
+      return none("err-session-closed");
+    case "not_ready":
+      return none(lookup(NOT_READY, e.reason, "err-not-ready-other"));
+    case "unknown_video":
+      return { id: "err-unknown-video", args: { video: e.video } };
+    case "unknown_frame": {
+      const [order, index] =
+        e.frame.order === "decode"
+          ? ["decode", e.frame.decode_idx]
+          : ["pres", e.frame.pres_idx];
+      return { id: "err-unknown-frame", args: { video: e.video, order, index } };
+    }
+    case "unknown_job":
+      return none("err-unknown-job");
+    case "invalid_request":
+      return { id: "err-invalid-request", args: { field: e.field } };
+    case "cancelled":
+      return none("err-cancelled");
+    case "io":
+      return none(lookup(IO, e.kind, "err-io-other"));
+    case "not_decodable":
+      return none(lookup(NOT_DECODABLE, e.reason, "err-not-decodable-other"));
+    case "decode":
+      return none("err-decode");
+    case "unsupported":
+      return none(lookup(UNSUPPORTED, e.reason, "err-unsupported-other"));
+    case "workspace":
+      return none("err-workspace");
+    case "internal":
+      return none("err-internal");
+    default: {
+      const unknown: never = e;
+      void unknown;
+      return none("err-internal");
+    }
+  }
+}
+
+/**
+ * Message du moteur qui précise une erreur (`decode`, `workspace`, `internal`), à rendre par
+ * `useMsg` sous le message de `errorMessage` ; `null` pour les autres erreurs.
+ */
+export function errorDetail(e: ApiError | TransportFailure): MsgRef | null {
+  if (e instanceof TransportFailure) return null;
+  switch (e.type) {
+    case "decode":
+    case "workspace":
+    case "internal":
+      return e.message;
+    default:
+      return null;
+  }
+}
