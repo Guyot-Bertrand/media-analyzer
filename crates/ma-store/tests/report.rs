@@ -883,7 +883,7 @@ fn counts_by_node_split_pid_and_program() {
     let (_w, s) = store();
     let tr_old = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
     let node = |sev, pid: Option<u16>, program: Option<u16>| {
-        let mut m = Message::new(&FILE_SHORT, sev, Family::Tr101290, "1.4");
+        let mut m = Message::new(&FILE_SHORT, sev, Family::Tr101290, "p1");
         if let Some(p) = pid {
             m = m.pid(p);
         }

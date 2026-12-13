@@ -7045,7 +7045,8 @@ mod tests {
                 same += 1;
             }
         }
-        assert!(same >= 37, "{same}");
+        // Une seule image marquée abîmée ; les 38 autres se relisent à l'identique.
+        assert_eq!((same, damaged), (38, 1));
     }
 
     /// Créneau `transport_error_indicator` ou à `adaptation_field_control` réservé (0) au milieu

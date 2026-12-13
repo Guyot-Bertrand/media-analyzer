@@ -443,13 +443,7 @@ fn unsafe_reason(r: Result<(), StoreError>) -> String {
     match r {
         Err(StoreError::UnsafeWorkDir(m)) => {
             assert_eq!(m.id, "store-workdir-unsafe");
-            m.params
-                .iter()
-                .find_map(|(k, v)| match (*k, v) {
-                    ("reason", Param::Text(t)) => Some(t.clone()),
-                    _ => None,
-                })
-                .unwrap()
+            reason_of(&m)
         }
         other => panic!("refus attendu : {other:?}"),
     }

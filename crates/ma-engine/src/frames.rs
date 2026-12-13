@@ -321,6 +321,10 @@ impl<'a> Raps<'a> {
     /// quand ils ne suffisent pas (marche arrière arrêtée par son budget).
     fn decodable(&mut self, e: &FrameEntry) -> bool {
         let d = e.decode_idx;
+        // Sous `low`, les RAP ne sont pas relevés : faux. Une image de la fenêtre n'y tombe que si
+        // la marche arrière a épuisé son budget, ou si son entrée précède celle de la 1re image
+        // de la fenêtre au-delà de deux RAP : on suppose qu'aucun réordonnancement ne franchit
+        // deux RAP (il reste dans un GOP).
         if d < self.low {
             return false;
         }

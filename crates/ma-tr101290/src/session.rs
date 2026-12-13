@@ -729,6 +729,8 @@ impl TransportAnalysis {
     /// s'arrêtent au bloc suivant, leurs observateurs ferment leurs analyses `Cancelled`. Pour une
     /// fermeture (`MediaFile::close`, base supprimée ensuite) : [`TransportAnalysis::cancel`]
     /// attend l'écrivain (validation de `Cancelled`), ce qu'une fermeture ne doit jamais faire.
+    /// Public parce que `ma-open` l'appelle à la fermeture ; `SyntaxAnalysis::stop`, de même rôle,
+    /// est `pub(crate)` parce que son seul appelant est dans `ma-open`.
     pub fn stop(&self) {
         for cur in lock(&self.ctl).current.iter().flatten() {
             cur.stop();

@@ -581,11 +581,11 @@ impl Navigator {
         self.fetch(pres_idx, vp, purpose, cancel)
     }
 
-    /// `pts` → image des images à convertir : fenêtre autour de la cible, hors images déjà en
-    /// cache (la cible y est toujours) ; la cible seule pour une demande proche. Un `pts` porté par plusieurs images de la fenêtre (index
-    /// qui viole R20) n'y reste que pour la cible ; les autres images de ce `pts` ne sont pas
-    /// converties (une AU de même `pts` effectivement envoyée rend la cible ambiguë : voir
-    /// [`Session::sent`]).
+    /// `pts` → image des images à convertir : fenêtre autour de la cible, hors images déjà en cache
+    /// (la cible y est toujours) ; la cible seule pour une demande proche. Un `pts` porté par
+    /// plusieurs images de la fenêtre (index qui viole R20) n'y reste que pour la cible ; les
+    /// autres images de ce `pts` ne sont pas converties (une AU de même `pts` effectivement envoyée
+    /// rend la cible ambiguë : voir [`Session::sent`]).
     fn window(&self, target: u32, vp: Viewport, purpose: Purpose) -> HashMap<i64, u32> {
         let last = self.src.len().saturating_sub(1);
         let (lo, hi) = match purpose {

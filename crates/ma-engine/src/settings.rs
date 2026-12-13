@@ -588,6 +588,30 @@ mod tests {
         (dir, store.get(), messages)
     }
 
+    /// Tout entier d'une section du fichier écrit a ses bornes dans `bounds()` : un champ ajouté
+    /// sans bornes y serait lu sans être ramené (valeur hors d'un type Rust ⇒ fichier invalide).
+    #[test]
+    fn every_integer_setting_has_bounds() {
+        let body = toml::to_string(&Settings::default()).unwrap();
+        let table: toml::Table = body.parse().unwrap();
+        let bounded: Vec<(&str, &str)> = bounds().iter().map(|&(s, k, _, _)| (s, k)).collect();
+        let mut integers = Vec::new();
+        for (section, value) in &table {
+            let toml::Value::Table(sec) = value else {
+                continue;
+            };
+            for (key, v) in sec {
+                if v.is_integer() {
+                    integers.push((section.as_str(), key.as_str()));
+                }
+            }
+        }
+        integers.sort_unstable();
+        let mut want = bounded.clone();
+        want.sort_unstable();
+        assert_eq!(integers, want);
+    }
+
     #[ma_trace::covers("SET.PERSIST.01")]
     #[test]
     fn modified_setting_survives_a_restart() {

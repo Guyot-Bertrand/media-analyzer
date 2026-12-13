@@ -1405,7 +1405,7 @@ mod tests {
     };
 
     fn marked() -> Message {
-        Message::new(&MARKED, Severity::Error, Family::Tr101290, "1.4")
+        Message::new(&MARKED, Severity::Error, Family::Tr101290, "p1")
     }
 
     /// Marques `(k, seq)` de `run`, lues par la connexion de lecture.
@@ -1497,7 +1497,7 @@ mod tests {
                 c.execute(
                     "INSERT INTO message_counts(run, id, pid, program, severity, family,
                      sub_family, stored, total, first_seq, first_occ)
-                     VALUES (?1, ?2, -1, -1, 0, 4, '1.4', ?3, ?3, NULL, ?1)",
+                     VALUES (?1, ?2, -1, -1, 0, 4, 'p1', ?3, ?3, NULL, ?1)",
                     rusqlite::params![run, format!("tr-run-{run}"), errors],
                 )
                 .unwrap();

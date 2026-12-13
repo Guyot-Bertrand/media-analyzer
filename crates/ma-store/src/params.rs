@@ -85,9 +85,10 @@ pub(crate) fn at(
 }
 
 /// Lignes d'une entrée rendues au plus par [`crate::Store::param_sets_for`] (les premières, par
-/// `serial` ; au-delà, [`ParamSetsFor::truncated`]). Une entrée réelle en porte quelques-unes ; une AU H.264 peut en principe redéfinir
-/// ses 32 SPS et 256 PPS. La borne garde un flux hostile (des milliers de jeux de 64 Kio dans une
-/// entrée) loin d'une lecture de plusieurs centaines de Mo : au plus 32 Mio.
+/// `serial` ; au-delà, [`ParamSetsFor::truncated`]). Une entrée réelle en porte quelques-unes ; une
+/// AU H.264 peut en principe redéfinir ses 32 SPS et 256 PPS. La borne garde un flux hostile (des
+/// milliers de jeux de 64 Kio dans une entrée) loin d'une lecture de plusieurs centaines de Mo : au
+/// plus 32 Mio.
 pub const MAX_OWN_SETS: usize = 512;
 
 /// Jeux d'une entrée, séparés (D10 de M5) : [`ParamSetsFor::before`], en vigueur à l'entrée
