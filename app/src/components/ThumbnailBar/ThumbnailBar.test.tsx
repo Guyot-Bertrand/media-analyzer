@@ -1,4 +1,4 @@
-import type { FrameItem } from "@contract";
+import type { FrameItem, ReportCounts } from "@contract";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -14,7 +14,7 @@ import { ThumbnailBar } from "./ThumbnailBar";
 /** Texte rendu, espaces insécables ramenées à l'espace simple. */
 const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
 
-function renderBar(nav: SyntheticNav, presIdx = 12, unavailable = false) {
+function renderBar(nav: SyntheticNav, presIdx = 12, unavailable = false, reportCounts: ReportCounts | null = null) {
   const drawInto = vi.fn(() => true);
   const shared: SharedRenderer = { drawInto, dispose: vi.fn() };
   const create = vi.fn((): SharedRenderer => {
@@ -30,6 +30,7 @@ function renderBar(nav: SyntheticNav, presIdx = 12, unavailable = false) {
       current: { video: SYNTHETIC_VIDEO, presIdx },
       published: [{ video: SYNTHETIC_VIDEO, published: 25 }],
       index: { bytes_done: 1_880_000, bytes_total: 1_880_000, complete: true, cancelled: false },
+      reportCounts,
     },
   });
   return { ...r, create, drawInto };
@@ -332,9 +333,10 @@ describe("thumbnail bar", () => {
     await waitFor(() =>
       expect(plain(screen.getByTestId("nav-notice").textContent)).toContain("Rien d’autre parmi les 20 000 premiers messages lus"),
     );
-    // Liste coupée : de nouveaux compteurs n'entraînent aucune relecture.
+    // Premiers compteurs : les analyses comptées changent (aucune ⇒ 0 et 1), relecture du début.
     act(() => store.setState({ reportCounts: { errors: 20_002, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
     await waitFor(() => expect(pages()).toHaveLength(80));
+    // Mêmes analyses, liste coupée : de nouveaux compteurs n'entraînent aucune relecture.
     act(() => store.setState({ reportCounts: { errors: 20_003, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
     expect(pages()).toHaveLength(80);
   });
@@ -375,5 +377,78 @@ describe("thumbnail bar", () => {
       await held;
     });
     expect(screen.queryByTestId("nav-notice")).toBeNull();
+  });
+
+  test("a list filled exactly to the cap learns it is cut from the counts without a request", async () => {
+    const rows = Array.from({ length: 20_000 }, (_, i) => syntheticIssueRow(i + 1, i % 20));
+    const nav = syntheticNavEngine({ rows });
+    const { store } = renderBar(nav, 24, false, { errors: 20_000, warnings: 0, infos: 0, muted: 0, runs: [0, 1] });
+    const limits = (): number[] =>
+      nav.transport.calls.filter((c) => c.method === "report_page").map((c) => (c.request as { limit: number }).limit);
+    await waitFor(() => expect(limits()).toHaveLength(40));
+    // Pile 20 000 : rien ne dit encore qu'il y a une suite.
+    await waitFor(() => expect(screen.getByTestId("posbar").getAttribute("data-tip")).not.toContain("premiers messages"));
+    act(() => store.setState({ reportCounts: { errors: 20_001, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    await waitFor(() =>
+      expect(plain(screen.getByTestId("posbar").getAttribute("data-tip"))).toContain("Repères des 20 000 premiers messages seulement"),
+    );
+    expect(limits()).toHaveLength(40);
+    expect(limits()).not.toContain(0);
+    fireEvent.keyDown(document.body, { key: "F8" });
+    await waitFor(() =>
+      expect(plain(screen.getByTestId("nav-notice").textContent)).toContain("Rien d’autre parmi les 20 000 premiers messages lus"),
+    );
+  });
+
+  test("f8 says the message list is unavailable or still being read, never that there is none", async () => {
+    const failing = syntheticNavEngine();
+    failing.transport.on("report_page", () => ({ type: "io", kind: "truncated" }));
+    const first = renderBar(failing, 0);
+    await waitFor(() => expect(screen.getByTestId("posbar").getAttribute("data-tip")).toContain("tronqué"));
+    fireEvent.keyDown(document.body, { key: "F8" });
+    await waitFor(() =>
+      expect(plain(screen.getByTestId("nav-notice").textContent)).toBe(
+        "Liste des messages indisponible : Le fichier a été tronqué pendant la lecture.",
+      ),
+    );
+    first.unmount();
+    // Lecture qui ne finit pas : « en cours ».
+    const slow = syntheticNavEngine();
+    slow.transport.on("report_page", () => new Promise(() => undefined));
+    renderBar(slow, 0);
+    await waitFor(() => expect(slow.transport.calls.some((c) => c.method === "report_page")).toBe(true));
+    fireEvent.keyDown(document.body, { key: "F8" });
+    await waitFor(() =>
+      expect(plain(screen.getByTestId("nav-notice").textContent)).toBe("Lecture des messages en cours ; réessayez dans un instant."),
+    );
+  });
+
+  test("a read interrupted by new counts keeps the pages already read", async () => {
+    const rows = Array.from({ length: 1_200 }, (_, i) => syntheticIssueRow(i + 1, i % 25));
+    const nav = syntheticNavEngine({ rows });
+    let held = true;
+    const answered = new Map<number, () => void>();
+    const page = (after: number, limit: number) => {
+      const out = rows.filter((r) => r.seq > after).slice(0, limit);
+      return { type: "ready" as const, session: 1, value: { rows: out, total: rows.length, first_row: null, runs: [0, 1] } };
+    };
+    nav.transport.on("report_page", (r) => {
+      const after = r.from.type === "after" ? r.from.seq : -1;
+      // Deuxième page retenue tant que les compteurs n'ont pas changé.
+      if (after === 500 && held) return new Promise((resolve) => answered.set(after, () => resolve(page(after, r.limit))));
+      return page(after, r.limit);
+    });
+    const { store } = renderBar(nav, 0, false, { errors: 1_100, warnings: 0, infos: 0, muted: 0, runs: [0, 1] });
+    const froms = (): unknown[] =>
+      nav.transport.calls.filter((c) => c.method === "report_page").map((c) => (c.request as { from: unknown }).from);
+    await waitFor(() => expect(froms()).toEqual([{ type: "start" }, { type: "after", seq: 500 }]));
+    // Première page déjà montrée.
+    await waitFor(() => expect(screen.getAllByTestId("posbar-marker").length).toBeGreaterThan(0));
+    held = false;
+    act(() => store.setState({ reportCounts: { errors: 1_200, warnings: 0, infos: 0, muted: 0, runs: [0, 1] } }));
+    // Reprise après la page déjà lue, pas du début.
+    await waitFor(() => expect(froms()[2]).toEqual({ type: "after", seq: 500 }));
+    await waitFor(() => expect(froms().at(-1)).toEqual({ type: "after", seq: 1_000 }));
+    expect(answered.size).toBe(1);
   });
 });

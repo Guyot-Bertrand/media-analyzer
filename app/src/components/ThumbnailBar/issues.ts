@@ -49,20 +49,25 @@ export interface Issues {
   error: EngineFailure | TransportFailure | null;
   /** Plus de messages que `MAX_ISSUES` : ceux d'au-delà ne sont pas lus (ni repère, ni F8). */
   truncated: boolean;
+  /** Lecture pas encore finie pour les compteurs courants : `rows` peut être incomplet. */
+  pending: boolean;
 }
 
-/** Messages lus d'une session, pour les analyses `runs`. */
+/** Messages lus d'une session, pour les analyses `runs`, jusqu'aux compteurs `key` si `complete`. */
 interface Loaded {
   session: SessionId;
   runs: string;
+  key: string;
   rows: ReportRow[];
   truncated: boolean;
+  complete: boolean;
 }
 
 /**
  * Erreurs et avertissements de la session (aucun sans session, ou tant que rien n'est lu). Quand
- * les compteurs du rapport changent, la lecture reprend après le dernier message lu (les messages
- * arrivent par `seq` croissant) ; elle repart du début si les analyses comptées changent.
+ * les compteurs du rapport changent, la lecture reprend après le dernier message lu, même par une
+ * lecture interrompue (les messages arrivent par `seq` croissant) ; elle repart du début si les
+ * analyses comptées changent. Chaque page lue est rendue aussitôt.
  */
 export function useIssues(session: SessionId | null, counts: ReportCounts | null): Issues {
   const client = useClient();
@@ -70,39 +75,52 @@ export function useIssues(session: SessionId | null, counts: ReportCounts | null
   const [failed, setFailed] = useState<{ session: SessionId; key: string; error: EngineFailure | TransportFailure } | null>(
     null,
   );
-  // Dernière lecture complète, relue par l'effet suivant (reprise après son dernier message).
+  // Messages déjà lus (lecture finie ou interrompue), d'où l'effet suivant reprend.
   const acc = useRef<Loaded | null>(null);
   const runs = counts === null ? "none" : counts.runs.join(",");
   const key = counts === null ? "none" : `${counts.errors}:${counts.warnings}:${runs}`;
+  const counted = counts === null ? null : counts.errors + counts.warnings;
   useEffect(() => {
     if (session === null) return;
     const ctrl = new AbortController();
     const filter = { severities: ["error" as const, "warning" as const] };
     const prev = acc.current;
     const base = prev !== null && prev.session === session && prev.runs === runs ? prev : null;
-    if (base?.truncated === true) return;
+    const publish = (rows: ReportRow[], truncated: boolean, complete: boolean): void => {
+      const next: Loaded = { session, runs, key, rows, truncated, complete };
+      acc.current = next;
+      setLoaded(next);
+    };
+    if (base?.truncated === true) {
+      publish(base.rows, true, true);
+      return;
+    }
     void (async () => {
       const rows: ReportRow[] = [...(base?.rows ?? [])];
-      const lastSeq = rows.at(-1)?.seq;
-      let from: { type: "start" } | { type: "after"; seq: number } =
-        lastSeq === undefined ? { type: "start" } : { type: "after", seq: lastSeq };
       let truncated = false;
       for (;;) {
-        const limit = Math.min(MAX_PAGE, MAX_ISSUES - rows.length);
+        const room = MAX_ISSUES - rows.length;
+        if (room <= 0) {
+          // Plein sans savoir s'il y a une suite : les compteurs le disent, sans requête.
+          truncated = counted !== null && counted > rows.length;
+          break;
+        }
+        const lastSeq = rows.at(-1)?.seq;
+        const from: { type: "start" } | { type: "after"; seq: number } =
+          lastSeq === undefined ? { type: "start" } : { type: "after", seq: lastSeq };
+        const limit = Math.min(MAX_PAGE, room);
         const p: ReportPage = await client.query("report_page", { session, filter, from, limit }, { signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
         rows.push(...p.rows);
-        const last = p.rows.at(-1);
-        if (last === undefined || p.rows.length < limit) break;
+        if (p.rows.length < limit) break;
         if (rows.length >= MAX_ISSUES) {
           truncated = p.total > rows.length;
           break;
         }
-        from = { type: "after", seq: last.seq };
+        // Page gardée même si la lecture est interrompue ensuite (compteurs rapides).
+        publish([...rows], false, false);
       }
-      if (ctrl.signal.aborted) return;
-      const next: Loaded = { session, runs, rows, truncated };
-      acc.current = next;
-      setLoaded(next);
+      publish(rows, truncated, true);
       setFailed(null);
     })().catch((e: unknown) => {
       // Lecture abandonnée (nouveaux compteurs) : rien à dire ; impossible : signalée par la barre.
@@ -112,11 +130,13 @@ export function useIssues(session: SessionId | null, counts: ReportCounts | null
       setFailed({ session, key, error });
     });
     return () => ctrl.abort();
-  }, [client, session, key, runs]);
+  }, [client, session, key, runs, counted]);
   const mine = loaded !== null && loaded.session === session ? loaded : null;
+  const error = failed !== null && failed.session === session && failed.key === key ? failed.error : null;
   return {
     rows: mine?.rows ?? [],
-    error: failed !== null && failed.session === session && failed.key === key ? failed.error : null,
+    error,
     truncated: mine?.truncated ?? false,
+    pending: session !== null && error === null && !(mine !== null && mine.key === key && mine.complete),
   };
 }

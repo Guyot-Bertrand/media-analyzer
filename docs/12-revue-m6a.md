@@ -120,10 +120,10 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   Ctrl+G, « Aller à »). Les repères sont placés à l'octet de leur message dans le fichier, et le
   curseur à l'octet de l'image courante quand elle est dans la fenêtre des vignettes (même échelle
   que les repères ; sinon à l'échelle des images). Sur un multiplex à débit variable, le point
-  cliqué et le curseur qui en résulte peuvent donc ne pas coïncider exactement. Les codes temporels aux deux bouts de la
-  barre ne sont pas affichés (durée : panneau Données). La **zone corrompue** hachurée en rouge
-  (Etats.dc.html) n'est pas posée : le contrat ne décrit pas de zone illisible (les messages 1.1 en
-  donnent le début) ; à reprendre avec le rapport.
+  cliqué et le curseur qui en résulte peuvent donc ne pas coïncider exactement. Les codes
+  temporels aux deux bouts de la barre ne sont pas affichés (durée : panneau Données). La **zone
+  corrompue** hachurée en rouge (Etats.dc.html) n'est pas posée : le contrat ne décrit pas de
+  zone illisible (les messages 1.1 en donnent le début) ; à reprendre avec le rapport.
 - **Repères** : un repère par 1/2000 de la barre (les messages tombés au même endroit sont
   regroupés, infobulle « (+n au même endroit) ») ; erreur l'emporte sur avertissement. Sur
   `tr_cc`, les 6 erreurs 1.4 et les 8 avertissements sont tous marqués (les 1.4 en 4 repères
@@ -135,8 +135,11 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   d'autre parmi les 20 000 premiers messages lus », jamais « aucune erreur ».
 - **F8 / Maj+F8** : image suivante (précédente) en ordre de présentation qui porte une erreur ou un
   avertissement de la piste montrée, atteinte par `report_target` ; message « Aucune erreur ni
-  avertissement après cette image » au bout. Boutons « Erreur préc. / suiv. » de la barre d'outils
-  actifs.
+  avertissement après cette image » au bout, seulement si la liste lue est entière et à jour :
+  sinon « Liste des messages indisponible : … » (lecture en échec) ou « Lecture des messages en
+  cours » (lecture pas finie pour les compteurs courants). Chaque page lue est montrée aussitôt et
+  gardée si la lecture est interrompue par de nouveaux compteurs. Boutons « Erreur préc. /
+  suiv. » de la barre d'outils actifs.
 - **Raccourcis** : ← / → (précédente / suivante du mode), Ctrl+← / Ctrl+→ (I), Début / Fin, Ctrl+G,
   F8 / Maj+F8, inactifs dans un champ de saisie et tant qu'un dialogue modal est ouvert (pour tous
   les raccourcis de l'application) ; les flèches restent au curseur de transparence
