@@ -25,11 +25,35 @@ const BRIDGE_STEPS: [&str; 3] = ["build ma-bridge", "build app", "playwright bri
 /// Message d'échec quand les navigateurs de Playwright ne sont pas installés.
 const PLAYWRIGHT_MISSING: &str =
     "navigateurs Playwright absents : npx playwright install chromium (BUILD.md)";
+/// Message d'échec quand `node` est introuvable (vérification préalable de Playwright).
+const NODE_MISSING: &str = "node introuvable : installer Node 24 (BUILD.md)";
+
+/// Résultat de la vérification préalable des étapes Playwright.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Browsers {
+    Present,
+    Missing,
+    NodeMissing,
+}
+
+impl Browsers {
+    /// Message d'échec, `None` si les navigateurs sont là.
+    fn failure(self) -> Option<&'static str> {
+        match self {
+            Browsers::Present => None,
+            Browsers::Missing => Some(PLAYWRIGHT_MISSING),
+            Browsers::NodeMissing => Some(NODE_MISSING),
+        }
+    }
+}
 
 /// Résultats JSON, relatifs à la racine du dépôt (écrits par les scripts npm de `app/`).
 const VITEST_JSON: &str = "target/ui/vitest.json";
 const PLAYWRIGHT_MOCK_JSON: &str = "target/ui/playwright-mock.json";
 const PLAYWRIGHT_BRIDGE_JSON: &str = "target/ui/playwright-bridge.json";
+
+/// Résultats rendus par les étapes : fichiers et niveau, `None` si une étape a échoué.
+pub type Produced = Option<Vec<(Level, PathBuf)>>;
 
 /// Étapes de l'interface dans l'ordre de la CI.
 pub fn ci_steps(root: &Path) -> Vec<UiStep> {
@@ -81,17 +105,21 @@ pub fn produced_results(root: &Path, bridge: bool) -> Vec<(Level, PathBuf)> {
         .collect()
 }
 
-/// Vrai si le navigateur Chromium de Playwright est installé (chemin donné par `@playwright/test`).
-fn playwright_browsers_present(app: &Path) -> bool {
-    Command::new("node")
+/// Le navigateur Chromium de Playwright est-il installé (chemin donné par `@playwright/test`) ?
+fn playwright_browsers(app: &Path) -> Browsers {
+    let status = Command::new("node")
         .args([
             "-e",
             "const { chromium } = require('@playwright/test'); \
              process.exit(require('node:fs').existsSync(chromium.executablePath()) ? 0 : 1);",
         ])
         .current_dir(app)
-        .status()
-        .is_ok_and(|s| s.success())
+        .status();
+    match status {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Browsers::NodeMissing,
+        Ok(s) if s.success() => Browsers::Present,
+        _ => Browsers::Missing,
+    }
 }
 
 /// Lance une étape ; affiche son nom en cas d'échec (programme introuvable compris).
@@ -123,11 +151,18 @@ fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
 
 /// Enchaîne les étapes ; `with_bridge` : inclut les étapes du pont (si `app/tests/bridge/` a des
 /// tests). Rend les résultats produits, ou `None` au premier échec.
-fn run(
+fn run(root: &Path, features: &str, with_bridge: bool) -> anyhow::Result<Produced> {
+    run_with(root, features, with_bridge, &playwright_browsers, &run_step)
+}
+
+/// [`run`] avec la vérification des navigateurs et l'exécution d'une étape injectées (tests).
+fn run_with(
     root: &Path,
     features: &str,
     with_bridge: bool,
-) -> anyhow::Result<Option<Vec<(Level, PathBuf)>>> {
+    browsers: &dyn Fn(&Path) -> Browsers,
+    exec: &dyn Fn(&UiStep, &[&str]) -> bool,
+) -> anyhow::Result<Produced> {
     std::fs::create_dir_all(root.join("target/ui"))?;
     // Aucun résultat d'une exécution précédente ne doit atteindre la traçabilité.
     for (_, f) in produced_results(root, true) {
@@ -148,8 +183,10 @@ fn run(
             );
             continue;
         }
-        if step.name.starts_with("playwright") && !playwright_browsers_present(&step.cwd) {
-            eprintln!("{PLAYWRIGHT_MISSING}");
+        if step.name.starts_with("playwright")
+            && let Some(msg) = browsers(&step.cwd).failure()
+        {
+            eprintln!("{msg}");
             eprintln!("échec de l'étape : {}", step.name);
             return Ok(None);
         }
@@ -158,7 +195,7 @@ fn run(
         } else {
             &[]
         };
-        if !run_step(&step, extra) {
+        if !exec(&step, extra) {
             return Ok(None);
         }
     }
@@ -167,7 +204,7 @@ fn run(
 
 /// Étapes de l'interface de `cargo xtask ci` (`features` : celles du moteur, pour `ma-bridge`).
 /// `None` : une étape a échoué (son nom est affiché).
-pub fn run_ci(root: &Path, features: &str) -> anyhow::Result<Option<Vec<(Level, PathBuf)>>> {
+pub fn run_ci(root: &Path, features: &str) -> anyhow::Result<Produced> {
     run(root, features, true)
 }
 
@@ -197,6 +234,11 @@ pub struct HexHit {
 /// Remplace les commentaires par des blancs (fins de ligne conservées) : `/* … */` partout, `// …`
 /// hors CSS. Les chaînes (`'…'`, `"…"`, gabarits) sont recopiées telles quelles : un `//` ou un
 /// `/*` qu'elles contiennent n'ouvre pas de commentaire.
+///
+/// Limite connue : les littéraux d'expression régulière et le texte JSX ne sont pas reconnus. Un
+/// `//` ou un `/*` qui y figure ouvre un commentaire : `//` masque la fin de la ligne, `/*` masque
+/// tout jusqu'au prochain `*/` (fixture `nested/limits.tsx`). Un littéral de couleur ainsi masqué
+/// échappe au contrôle ; écrire l'expression avec `\/` ou le texte JSX dans `{"…"}` l'évite.
 #[cfg_attr(not(test), allow(dead_code))]
 fn strip_comments(src: &str, line_comments: bool) -> String {
     let b: Vec<char> = src.chars().collect();
@@ -245,7 +287,8 @@ fn strip_comments(src: &str, line_comments: bool) -> String {
     out
 }
 
-/// Vrai si la ligne contient `#[0-9a-fA-F]{3,8}\b` ou `rgba?\(`.
+/// Vrai si la ligne contient `#[0-9a-fA-F]{3,8}\b`, ou une fonction de couleur `rgb(`, `rgba(`,
+/// `hsl(`, `hsla(` (casse indifférente, comme en CSS).
 #[cfg_attr(not(test), allow(dead_code))]
 fn has_color_literal(line: &str) -> bool {
     let b = line.as_bytes();
@@ -260,11 +303,18 @@ fn has_color_literal(line: &str) -> bool {
             .count();
         (3..=8).contains(&n) && b.get(i + 1 + n).is_none_or(|&c| !word(c))
     });
-    hex || line.contains("rgb(") || line.contains("rgba(")
+    let lower = line.to_ascii_lowercase();
+    hex || ["rgb(", "rgba(", "hsl(", "hsla("]
+        .iter()
+        .any(|f| lower.contains(f))
 }
 
-/// Couleurs en dur (`#hex`, `rgb(`, `rgba(`) dans les `.ts`, `.tsx` et `.css` de `dir`, hors
-/// commentaires et hors `test/fixtures/` (fixtures synthétiques des tests).
+/// Couleurs en dur (`#hex`, `rgb(`, `rgba(`, `hsl(`, `hsla(`) dans les `.ts`, `.tsx` et `.css` de
+/// `dir`, hors commentaires et hors `test/fixtures/` (fixtures synthétiques des tests).
+///
+/// Faux positifs possibles, tous dans le sens sûr (signalés à tort, jamais manqués) : champ privé
+/// TypeScript fait de lettres hexadécimales (`#add`, `#face`), entité HTML numérique (`&#123;`) ;
+/// la correction est de renommer le champ ou d'écrire le caractère lui-même.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn hex_colors(dir: &Path) -> Vec<HexHit> {
     let fixtures = dir.join("test/fixtures");
@@ -330,6 +380,9 @@ mod tests {
                 ("nested/b.tsx".to_owned(), 4),
                 ("nested/b.tsx".to_owned(), 5),
                 ("nested/b.tsx".to_owned(), 6),
+                ("nested/b.tsx".to_owned(), 7),
+                ("nested/b.tsx".to_owned(), 8),
+                ("nested/limits.tsx".to_owned(), 7),
             ]
         );
         assert!(hits[0].text.contains("#fff"), "{hits:?}");
@@ -337,6 +390,12 @@ mod tests {
         assert!(hits[2].text.contains("rgba("), "{hits:?}");
         // Un `//` ou un `/*` dans une chaîne n'ouvre pas de commentaire.
         assert!(hits[3].text.contains("#abc"), "{hits:?}");
+        // Fonctions de couleur : casse indifférente, `hsl(` et `hsla(` comme `rgb(`.
+        assert!(hits[4].text.contains("RGB("), "{hits:?}");
+        assert!(hits[5].text.contains("hsla("), "{hits:?}");
+        // Limite fixée : après un `//` ou un `/*` dans une regex ou du texte JSX, rien n'est vu
+        // jusqu'à la fin de la ligne ou au prochain `*/` (ligne 7 : hors de la zone masquée).
+        assert!(hits[6].text.contains("#0f0"), "{hits:?}");
     }
 
     #[test]
@@ -414,11 +473,42 @@ mod tests {
         );
     }
 
+    /// Exécute les étapes sans le pont avec une vérification des navigateurs simulée ; rend le
+    /// résultat et les noms des étapes lancées.
+    fn run_fake(browsers: Browsers) -> (Produced, Vec<&'static str>) {
+        let root =
+            std::env::temp_dir().join(format!("xtask-ui-{}-{browsers:?}", std::process::id()));
+        let ran = std::cell::RefCell::new(Vec::new());
+        let out = run_with(&root, "", false, &|_| browsers, &|s, _| {
+            ran.borrow_mut().push(s.name);
+            true
+        })
+        .unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        (out, ran.into_inner())
+    }
+
     #[test]
-    fn missing_playwright_browsers_name_the_fix() {
+    fn missing_playwright_browsers_stop_before_playwright() {
+        for (browsers, msg) in [
+            (Browsers::Missing, PLAYWRIGHT_MISSING),
+            (Browsers::NodeMissing, NODE_MISSING),
+        ] {
+            let (out, ran) = run_fake(browsers);
+            assert_eq!(out, None);
+            assert_eq!(ran.last(), Some(&"build mock"), "{ran:?}");
+            assert_eq!(browsers.failure(), Some(msg));
+        }
         assert_eq!(
             PLAYWRIGHT_MISSING,
             "navigateurs Playwright absents : npx playwright install chromium (BUILD.md)"
         );
+        assert_eq!(
+            NODE_MISSING,
+            "node introuvable : installer Node 24 (BUILD.md)"
+        );
+        let (out, ran) = run_fake(Browsers::Present);
+        assert_eq!(ran.last(), Some(&"playwright mock"));
+        assert_eq!(out.map(|v| v.len()), Some(2));
     }
 }
