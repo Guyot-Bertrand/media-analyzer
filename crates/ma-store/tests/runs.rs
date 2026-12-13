@@ -29,7 +29,7 @@ fn store_with(mute_after: Option<u32>) -> (Arc<Workspace>, Arc<Store>) {
 /// Message d'identifiant `id` (même définition de paramètres que `OCC`), paramètre `n`.
 fn msg(id: &'static str, n: u64) -> Message {
     let def = MsgDef { id, params: &["n"] };
-    Message::new(&def, Severity::Error, Family::Tr101290, "1.4")
+    Message::new(&def, Severity::Error, Family::Tr101290, "p1")
         .param("n", Param::UInt(n))
         .pid(0x101)
 }
@@ -167,7 +167,7 @@ fn stored_message_keeps_positions_and_cause() {
         .arrival(-5)
         .cause(cause);
     let bare =
-        Message::new(&OCC, Severity::Error, Family::Tr101290, "1.1").param("n", Param::UInt(2));
+        Message::new(&OCC, Severity::Error, Family::Tr101290, "p1").param("n", Param::UInt(2));
     let mut sink = s.message_sink_in(tr);
     push(&mut sink, [full, bare]);
     sink.flush().unwrap();

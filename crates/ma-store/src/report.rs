@@ -625,7 +625,7 @@ impl Where {
             w.push("messages_fts MATCH ?", q.to_owned().into());
         }
         if let Some(runs) = scoped_runs(c, &f.runs)? {
-            // Sans le moindre PID retenu, la liste vide ne retient rien.
+            // Aucune des analyses demandées n'est en base : la liste vide ne retient rien.
             if runs.is_empty() {
                 w.clauses.push("0".to_owned());
             }
@@ -967,8 +967,10 @@ pub(crate) fn counts_by_node(
     let w = Where::new(c, f, None, true)?;
     let sql = format!(
         "SELECT pid, program, severity, sum(stored) FROM message_counts
-         WHERE {} AND severity IN (0, 1) GROUP BY pid, program, severity",
-        w.sql()
+         WHERE {} AND severity IN ({}, {}) GROUP BY pid, program, severity",
+        w.sql(),
+        severity_code(Severity::Error),
+        severity_code(Severity::Warning),
     );
     let mut nodes: BTreeMap<(i64, i64), (u64, u64)> = BTreeMap::new();
     let mut st = c.prepare_cached(&sql)?;
@@ -1170,7 +1172,7 @@ mod tests {
             id: "tr-x",
             params: &[],
         };
-        let m = |pid| Message::new(&def, Severity::Error, Family::Tr101290, "1.4").pid(pid);
+        let m = |pid| Message::new(&def, Severity::Error, Family::Tr101290, "p1").pid(pid);
         let tx = c.transaction().unwrap();
         w.insert(&tx, 0, &[m(1)]).unwrap();
         w.insert(&tx, 1, &[m(1), m(2), m(2)]).unwrap();

@@ -693,8 +693,9 @@ impl SyntaxAccess {
     /// Nombre d'images, durée et débit moyen de la piste (entrées publiées), en temps constant :
     /// nombre d'entrées et octets d'ES lus sous le même verrou de l'index, qui tient leur total.
     /// Seule la fréquence d'images est cherchée, dans au plus 16 entrées validées, jusqu'à ce
-    /// qu'elle soit fixée (voir `frame_rate`) ; avant, la durée d'un ES brut est absente. Durée : TS, dernier PTS de l'index − premier + une durée d'image
-    /// (de la fréquence d'images, sinon l'écart moyen) ; ES brut, `frames / frame_rate`.
+    /// qu'elle soit fixée (voir `frame_rate`) ; avant, la durée d'un ES brut est absente. Durée :
+    /// TS, dernier PTS de l'index − premier + une durée d'image (de la fréquence d'images, sinon
+    /// l'écart moyen) ; ES brut, `frames / frame_rate`.
     ///
     /// # Errors
     /// `Read` (lecture d'une AU), `Store`.
@@ -752,7 +753,10 @@ impl SyntaxAccess {
     /// Taille d'affichage (largeur, hauteur) de la séquence de l'entrée `decode_idx`, d'après les
     /// jeux en vigueur à la fin de l'entrée ; `None` si l'image n'est pas interprétable. Gardée
     /// par `serial` du SPS (MPEG-2 : du bloc de séquence) quand un seul identifiant est en
-    /// vigueur : une entrée de la même séquence est rendue sans lire son AU.
+    /// vigueur : une entrée de la même séquence est rendue sans lire son AU. Le cache n'a qu'une
+    /// place (la dernière séquence lue) : plusieurs identifiants en vigueur, ou une autre
+    /// séquence, font relire l'AU. Les jeux se lisent sur la voie « requêtes », sans annulation
+    /// (une requête de jeux et une AU au plus).
     ///
     /// # Errors
     /// `UnknownFrame` (image non publiée), `NotCommitted` (lignes pas encore validées), `Read`

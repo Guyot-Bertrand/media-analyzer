@@ -11,7 +11,10 @@
 //!   la lecture des jeux en base et entre deux entrées du parcours de POC). `seq_stats` est
 //!   presque toujours immédiat, mais la recherche de la fréquence d'images lit sur la voie
 //!   « requêtes » de la base, qui peut être occupée. L'alignement n'a pas de jeton : une tâche
-//!   annulée pendant son calcul finit `Cancelled` sans rendre sa valeur.
+//!   annulée pendant son calcul finit `Cancelled` sans rendre sa valeur. La lecture de l'AU et
+//!   son analyse syntaxique (`au_syntax`) ne consultent pas le jeton : elles sont bornées par la
+//!   taille de l'AU, `MAX_DETAILED_UNITS` et les bornes de nœuds de l'arbre (`MAX_UNIT_NODES`,
+//!   `MAX_DETAILED_NODES`).
 //! - **Octets** ([`AuCache`]) : la tâche de `syntax_frame` garde l'AU de l'image et celles qui
 //!   portent ses jeux en vigueur (au plus [`AU_CACHE_ENTRIES`] AU et [`AU_CACHE_BYTES`] octets,
 //!   les plus récentes), que `syntax_bytes` rend en temps constant ; jamais dans `JobResult`.
