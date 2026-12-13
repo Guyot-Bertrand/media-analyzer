@@ -11,6 +11,7 @@ mod requirements;
 mod results;
 mod scan_rust;
 mod scan_ts;
+mod ui;
 
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: MockCmd,
     },
+    /// Interface (`app/`) : vérifications sans le pont.
+    Ui {
+        #[command(subcommand)]
+        cmd: UiCmd,
+    },
     /// Enchaîne toutes les vérifications de la CI.
     Ci {
         /// Applique aussi la garde de livraison de la traçabilité.
@@ -59,6 +65,13 @@ enum MockCmd {
     /// Rejoue le scénario du contrat sur le corpus généré et écrit les enregistrements
     /// (`--check` : compare aux enregistrements commités, sans écrire).
     Record(mock::RecordArgs),
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum UiCmd {
+    /// Étapes de l'interface de la CI, sans celles du pont : installation, types, lint, licences,
+    /// Vitest, construction du mock et Playwright sur le mock (résultats dans `target/ui/`).
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -215,6 +228,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Cmd::Mock {
             cmd: MockCmd::Record(args),
         } => mock::record(&repo_root(), &args)?,
+        Cmd::Ui { cmd: UiCmd::Check } => ui::check(&repo_root())?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
     Ok(if ok {
