@@ -660,7 +660,10 @@ fn discard_interrupts_a_long_query() {
         s.discard();
         let took = t0.elapsed();
         let (r, ran) = q.join().unwrap();
-        assert!(took < Duration::from_millis(100), "{lane:?} : discard {took:?}");
+        assert!(
+            took < Duration::from_millis(100),
+            "{lane:?} : discard {took:?}"
+        );
         assert!(matches!(r, Err(StoreError::Discarded)), "{lane:?} : {r:?}");
         assert!(
             ran < Duration::from_secs(1),

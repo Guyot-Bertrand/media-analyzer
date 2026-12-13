@@ -543,7 +543,10 @@ impl AclState {
 
     /// Lit l'attribut sur le dossier ouvert `handle`.
     fn of_fd(handle: &File) -> AclState {
-        Self::from_query(rustix::fs::fgetxattr_query(handle, "system.posix_acl_access"))
+        Self::from_query(rustix::fs::fgetxattr_query(
+            handle,
+            "system.posix_acl_access",
+        ))
     }
 
     fn from_query(r: rustix::io::Result<usize>) -> AclState {
@@ -1557,11 +1560,10 @@ mod tests {
         let uid = rustix::process::getuid().as_raw();
         let gid = fs::metadata(&d).unwrap().gid();
         let egid = rustix::process::getegid().as_raw();
-        let expected =
-            main_dir_verdict(0o775, gid, egid, uid, || {
-                AccountSources::read(AclState::read(&d))
-            })
-            .into_result();
+        let expected = main_dir_verdict(0o775, gid, egid, uid, || {
+            AccountSources::read(AclState::read(&d))
+        })
+        .into_result();
         let res = check_work_dir(&d, uid);
         match (expected, &res) {
             (Ok(()), Ok(())) => {}
