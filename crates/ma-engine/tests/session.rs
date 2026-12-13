@@ -1113,3 +1113,19 @@ fn closing_cancels_jobs_before_discarding() {
         .count();
     assert!(cancelled > 0, "aucune indexation annulée par la fermeture");
 }
+
+/// Revue finale de M5 (B1) : une requête différée annulée pendant sa lecture finit `Cancelled`
+/// (événement final et `job_result`), jamais `Done` avec la valeur lue malgré l'annulation.
+#[test]
+fn cancelled_deferred_query_finishes_cancelled() {
+    let t = engine_with_ffmpeg();
+    let s = t.open(&corpus_file("ts_ref"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let Reply::Deferred { job, .. } = t.test_query(s, 300).expect("requête") else {
+        panic!("requête de 300 ms rendue dans le budget");
+    };
+    t.cancel_job(s, job).expect("annulation");
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!(end.state, JobState::Cancelled, "{end:?}");
+    assert_eq!(t.job_result(s, job), Err(ApiError::Cancelled));
+}
