@@ -120,4 +120,63 @@ describe("export dialog", () => {
     act(() => transport.emit({ type: "job", job: exportJob({ state: "done", progress: 1 }) }));
     expect(screen.getByTestId("export-message")).toHaveTextContent("/work/logs/one_program-rapport.txt");
   });
+
+  test("nothing to export is said and starts no request", () => {
+    const transport = engine();
+    renderWithApp(<ExportDialog session={1} filter={{}} count={0} onClose={() => {}} />, { state, transport, locale: "en" });
+    expect(screen.getByTestId("export-scope")).toHaveTextContent("No message to export");
+    expect(screen.getByTestId("export-start")).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(screen.getByTestId("export-start"));
+    expect(exportRequest(transport)).toBeUndefined();
+  });
+
+  test("a running analysis announces a partial export", () => {
+    renderWithApp(<ExportDialog session={1} filter={{}} count={4} running onClose={() => {}} />, { state, locale: "en" });
+    expect(screen.getByTestId("export-partial")).toHaveTextContent("Analysis running");
+  });
+
+  test("cancel while the export starts cancels its job once known", async () => {
+    const transport = new FakeTransport();
+    let answer: ((job: number) => void) | null = null;
+    transport.on(
+      "export_report",
+      (r) =>
+        new Promise((resolve) => {
+          answer = (job) => resolve({ session: r.session, value: { job } });
+        }),
+    );
+    transport.on("cancel_job", () => null);
+    renderWithApp(<ExportDialog session={1} filter={{}} count={6} onClose={() => {}} />, { state, transport });
+    fireEvent.click(screen.getByTestId("export-start"));
+    expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "starting");
+    fireEvent.keyDown(screen.getByTestId("export-dialog"), { key: "Escape" });
+    // Toujours ouvert : l'annulation attend le numéro de la tâche.
+    expect(screen.getByTestId("export-dialog")).toBeInTheDocument();
+    await waitFor(() => expect(answer).not.toBeNull());
+    await act(async () => {
+      answer?.(9);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(transport.calls.filter((c) => c.method === "cancel_job").map((c) => c.request)).toEqual([{ session: 1, job: 9 }]),
+    );
+    act(() => transport.emit({ type: "job", job: exportJob({ state: "cancelled" }) }));
+    expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "cancelled");
+  });
+
+  test("a running export of a replaced file ends on file closed", async () => {
+    const transport = engine();
+    const view = renderWithApp(<ExportDialog session={1} filter={{}} count={6} onClose={() => {}} />, { state, transport, locale: "en" });
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
+    act(() => view.store.setState({ sessionId: 2 }));
+    expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "failed");
+  });
+
+  test("an idle dialog closes when another file is opened", () => {
+    const closed: number[] = [];
+    const view = renderWithApp(<ExportDialog session={1} filter={{}} count={6} onClose={() => closed.push(1)} />, { state });
+    act(() => view.store.setState({ sessionId: 2 }));
+    expect(closed).toEqual([1]);
+  });
 });

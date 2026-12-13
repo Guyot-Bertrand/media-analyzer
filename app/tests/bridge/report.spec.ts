@@ -77,6 +77,11 @@ async function allRows(page: Page): Promise<Shown[]> {
   return [...out.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
 }
 
+/** Lignes rendues toutes lues (aucune page en chargement). */
+async function loaded(page: Page): Promise<void> {
+  await expect(page.locator('[data-testid="report-row"][aria-busy="true"]')).toHaveCount(0);
+}
+
 /** Attend la fin des analyses d'après les compteurs attendus (erreurs, avertissements, infos). */
 async function counted(page: Page, errors: string, warnings: string, infos: string): Promise<void> {
   const chip = (s: string): Locator => page.getByTestId(`report-chip-${s}`).locator(".rp-chip-n");
@@ -125,6 +130,7 @@ test("tr_cc messages fill the six columns", async ({ app }) => {
   // Message global de `tts_h264` : ni image ni position.
   await open(app, "tts_h264.ts", "0", "0", "1");
   await expect(rows(page)).toHaveCount(1);
+  await loaded(page);
   const global = await cells(rows(page).first());
   expect(global.slice(0, 5)).toEqual(["Info", "TR 101 290", "p1", "—", "—"]);
   expect(global[5]).toMatch(/hors du périmètre de la TR 101 290/);
@@ -139,6 +145,7 @@ test("error counter and pcr search filter the report", async ({ app }) => {
   await expect(page.getByTestId("report-chip-error")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("report-total")).toHaveText(/^6 messages/);
   await expect(rows(page)).toHaveCount(6);
+  await loaded(page);
   expect(await rows(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset["severity"]))).toEqual(
     Array(6).fill("error"),
   );
@@ -186,6 +193,7 @@ test("repeated continuity errors form an expandable group", async ({ app, engine
   await four.getByTestId("report-group-toggle").click();
   const members = page.locator('[data-testid="report-row"][data-kind="member"]');
   await expect(members).toHaveCount(4);
+  await loaded(page);
   for (const m of await members.all()) {
     expect((await cells(m))[5]).toMatch(/^Erreur de continuité \(1\.4\) : compteur attendu/);
   }
@@ -202,24 +210,16 @@ test("double click on the first 1.4 error of tr_cc syncs every view", async ({ a
   await open(app, "tr_cc.ts", "6", "8", "0");
   await page.getByTestId("report-group").uncheck();
   await page.getByTestId("report-chip-error").click();
-  await errorsShown(page);
   // Première erreur 1.4 : paquet 5 403 du manifeste, image 50.
+  // Liste neuve (filtre changé) : sa première page est relue avant d'être lue ici.
   const first = rows(page).first();
-  expect((await cells(first))[4]).toBe(fr(5403 * 188));
+  await expect.poll(async () => (await cells(first))[4]).toBe(fr(5403 * 188));
   await first.dblclick();
   await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", "50");
   await expect(page.getByTestId("video-info")).toContainText("Prés. 50");
   await expect(page.locator('[data-testid="thumb"][data-pres="50"]')).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("data-panel").locator('[data-testid="kv"][data-key="data-pres"]').getByTestId("kv-text")).toHaveText("50");
 });
-
-/**
- * Les six erreurs de `tr_cc` lues par le rapport : les compteurs suivent l'analyse en direct, les
- * pages (comme l'export) relisent les messages enregistrés.
- */
-async function errorsShown(page: Page): Promise<void> {
-  await expect(page.locator('[data-testid="report-row"][data-severity="error"][data-seq]')).toHaveCount(6);
-}
 
 /** Exporte le rapport (filtre de l'écran) dans `path`, au format `format`, et attend la fin. */
 async function exportTo(page: Page, path: string, format: "csv" | "text"): Promise<string> {
@@ -237,23 +237,67 @@ async function exportTo(page: Page, path: string, format: "csv" | "text"): Promi
 
 const CSV_HEADER = "seq,run,severity,family,sub_family,video,decode_idx,offset,pid,packet,program,arrival_s,id,params";
 
+/**
+ * CSV des six erreurs de `tr_cc` relevé au moteur par le pont (les paquets sont ceux du manifeste) :
+ * le même quelle que soit la langue de l'interface.
+ */
+const TR_CC_ERRORS_CSV = [
+  CSV_HEADER,
+  "8,1,error,tr101290,p1,256,50,1015764,257,5403,1,2.030024000,tr-cc-error,expected=4;got=5",
+  "9,1,error,tr101290,p1,256,150,3019280,257,16060,1,6.037056000,tr-cc-duplicate,cc=10",
+  "10,1,error,tr101290,p1,256,200,4015868,257,21361,1,8.030232000,tr-cc-error,expected=2;got=3",
+  "11,1,error,tr101290,p1,256,200,4016056,257,21362,1,8.030608000,tr-cc-error,expected=4;got=2",
+  "12,1,error,tr101290,p1,256,200,4019064,257,21378,1,8.036624000,tr-cc-error,expected=3;got=4",
+  "13,1,error,tr101290,p1,256,300,6001336,256,31922,1,12.001168000,tr-cc-error,expected=0;got=1",
+  "",
+].join("\n");
+
+/** Lecture CSV (RFC 4180 : champs entre guillemets, guillemets doublés, virgules et sauts de ligne cités). */
+function parseCsv(csv: string): string[][] {
+  const out: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < csv.length; i++) {
+    const c = csv[i];
+    if (quoted) {
+      if (c === '"' && csv[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") {
+      row.push(field);
+      field = "";
+    } else if (c === "\n") {
+      row.push(field);
+      out.push(row);
+      row = [];
+      field = "";
+    } else field += c;
+  }
+  expect(quoted).toBe(false);
+  if (field !== "" || row.length > 0) out.push([...row, field]);
+  return out;
+}
+
 /** CSV des erreurs de `tr_cc` : une ligne par message, nombres au point décimal. */
 function checkCsv(csv: string): void {
-  const lines = csv.trimEnd().split("\n");
-  expect(lines[0]).toBe(CSV_HEADER);
+  // Aucun champ du corpus n'est cité : le CSV est lu comme un CSV, non découpé aux virgules.
+  const lines = parseCsv(csv);
+  expect(lines[0]?.join(",")).toBe(CSV_HEADER);
   expect(lines).toHaveLength(1 + 6);
-  for (const line of lines.slice(1)) {
-    const f = line.split(",");
+  for (const f of lines.slice(1)) {
     // Quatorze colonnes : aucune virgule décimale n'a coupé un champ.
     expect(f).toHaveLength(14);
     expect(f[2]).toBe("error");
     expect(f[3]).toBe("tr101290");
     expect(f[11]).toMatch(/^\d+\.\d{9}$/);
   }
-  expect(lines.slice(1).map((l) => Number(l.split(",")[9]))).toEqual(TR_CC_PACKETS);
+  expect(lines.slice(1).map((f) => Number(f[9]))).toEqual(TR_CC_PACKETS);
+  expect(csv).toBe(TR_CC_ERRORS_CSV);
 }
-
-let frenchCsv: string | null = null;
 
 test("csv export keeps decimal points and text export follows the language", async ({ app }) => {
   covers("RPT.EXPORT.01");
@@ -263,10 +307,8 @@ test("csv export keeps decimal points and text export follows the language", asy
     await open(app, "tr_cc.ts", "6", "8", "0");
     await page.getByTestId("report-group").uncheck();
     await page.getByTestId("report-chip-error").click();
-    await errorsShown(page);
-    const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
+      const csv = await exportTo(page, join(dir, "erreurs.csv"), "csv");
     checkCsv(csv);
-    frenchCsv = csv;
     const text = plain(await exportTo(page, join(dir, "erreurs.txt"), "text")).trimEnd().split("\n");
     // Quatre lignes d'en-tête, une ligne vide, les six colonnes, une ligne par message.
     expect(text[5]).toBe("Type\tFamille\tSous-famille\tImage\tPosition\tDescription");
@@ -288,11 +330,9 @@ test.describe("english interface", () => {
       await open(app, "tr_cc.ts", "6", "8", "0");
       await page.getByTestId("report-group").uncheck();
       await page.getByTestId("report-chip-error").click();
-      await errorsShown(page);
-      const csv = await exportTo(page, join(dir, "errors.csv"), "csv");
+          const csv = await exportTo(page, join(dir, "errors.csv"), "csv");
+      // Octet pour octet le CSV relevé (le même qu'en français).
       checkCsv(csv);
-      // Octet pour octet le CSV de l'interface en français (test précédent du fichier).
-      if (frenchCsv !== null) expect(csv).toBe(frenchCsv);
       const text = plain(await exportTo(page, join(dir, "errors.txt"), "text")).trimEnd().split("\n");
       expect(text[5]).toBe("Type\tFamily\tSubfamily\tFrame\tPosition\tDescription");
       for (const line of text.slice(6)) expect(line).toMatch(/^Error\tTR 101 290\tp1\t\d+\t\d+\tContinuity count error \(1\.4\)/);

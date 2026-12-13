@@ -503,6 +503,8 @@ export-dlg-scope = { $n ->
     [one] { $count } message, report filters applied
    *[other] { $count } messages, report filters applied
 }
+export-dlg-nothing = No message to export with the report filters.
+export-dlg-partial = Analysis running: the export will only hold the messages recorded so far.
 export-dlg-path = File
 export-dlg-path-tip = Absolute path of the file to write; folder entries are suggested while typing
 export-dlg-default-name = { $stem }-report

@@ -338,7 +338,7 @@ export function AppShell(): JSX.Element {
         {hidden.report && <Rail id="report" onShow={() => togglePanel("report")} />}
       </div>
       <footer className="statusbar" data-testid="statusbar" aria-label={t("region-status")} />
-      <span data-testid="session" data-state={session?.state ?? "idle"} hidden />
+      <span data-testid="session" data-state={session?.state ?? "idle"} data-session={sessionId ?? ""} hidden />
       {failure !== null && (
         <ErrorDialog
           error={failure.error}

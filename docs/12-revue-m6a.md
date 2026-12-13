@@ -201,7 +201,17 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   (la liste, ligne active désignée par `aria-activedescendant`, la liste étant virtualisée). Au-delà
   de 8 millions de px (environ 360 000 lignes), la barre de défilement est mise à l'échelle (une
   position par ligne n'est plus garantie à la souris ; Fin et le clavier atteignent chaque ligne).
-  Une autre session ou un autre filtre repart du haut de la liste.
+  Une autre session ou un autre filtre repart du haut de la liste. Redimensionnée, la liste ramène
+  la ligne active dans la vue.
+- **Virtualisation propre au lieu de `@tanstack/react-virtual`** (pile, docs/09) : la bibliothèque
+  donne à la liste sa hauteur réelle (lignes × 22 px, 110 Mpx pour 5 millions de lignes), au-delà
+  de la hauteur maximale d'un élément des navigateurs (environ 17 à 33 millions de px selon le
+  moteur) ; les dernières lignes deviennent inatteignables (RPT.SCALE.01). La fenêtre des lignes est
+  calculée ici (`ReportTable/pages.ts`), avec une barre mise à l'échelle au-delà de 8 millions de px.
+- **Image courante** (UI.SYNC.01) : les messages de l'image courante (`report_of_frame`, 500 au
+  plus) sont marqués dans la liste (filet gauche et colonne Image appuyés) ; la liste ne défile pas
+  d'elle-même vers eux (la maquette ne montre pas ce suivi ; défiler à chaque image ferait perdre la
+  ligne lue).
 - **Barre** : le total (« N messages · G groupes », « · N en sourdine », « · analyse en cours »)
   remplace le texte « Indexation en cours » de la maquette ; un échec de lecture d'une page ou des
   compteurs s'affiche dans un bandeau sous la barre, avec « Réessayer », la liste restant affichée.
@@ -214,7 +224,11 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   que le pont propose), format CSV ou texte (format proposé : `logs.export_format`), dossier
   proposé : `logs.work_dir` s'il est réglé, sinon celui du fichier ouvert ; nom
   « <fichier>-rapport.csv » (« -report » en anglais). Progression et annulation de la tâche du
-  moteur dans le dialogue ; issue (fichier écrit, annulé, échec) dans le dialogue. Ctrl+Maj+R
+  moteur dans le dialogue ; issue (fichier écrit, annulé, échec) dans le dialogue. Aucun message
+  sous les filtres : « Aucun message à exporter », bouton Exporter inactif ; analyse en cours :
+  « l'export ne contiendra que les messages déjà enregistrés ». Annuler pendant le lancement annule
+  la tâche dès que le moteur la nomme ; un autre fichier ouvert ferme le dialogue au repos, et un
+  export en cours finit sur « fichier fermé ». Ctrl+Maj+R
   ouvre le dialogue (raccourci de l'infobulle de la maquette ; dans un navigateur, il peut être pris
   pour « recharger sans cache » avant la page).
 - **`frame_at` relu pour chaque ligne** (spec §3.8, report G2) : sur `tr_flood` (220 194 messages,

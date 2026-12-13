@@ -78,7 +78,10 @@ export function useReportRows(session: SessionId | null, runs: string, wanted: r
   // tardive de l'ancien propriétaire ne s'applique plus (`settle` compare le propriétaire).
   if (state.owner !== owner) setState({ ...NONE, owner });
   const pages = state.owner === owner ? state : NONE;
-  const inflight = useRef(new Map<string, { ctrl: AbortController; expect: number; owner: string }>());
+  // Lectures en cours. Une lecture réglée y reste jusqu'au rendu qui montre son résultat : la mise à
+  // jour d'état et la sortie de cette liste ne sont pas simultanées, et un rendu entre les deux
+  // relancerait la même page.
+  const inflight = useRef(new Map<string, { ctrl: AbortController; expect: number; owner: string; settled: boolean }>());
 
   // Pages voulues : celles des rangs visibles de chaque segment, à jour (lignes attendues). Mêmes
   // rangs (même JSON) : mêmes pages, sans nouvelle lecture.
@@ -99,10 +102,14 @@ export function useReportRows(session: SessionId | null, runs: string, wanted: r
     if (session === null || owner === null) return;
     const want = new Map(reqs.map((r) => [r.base, r]));
     // Pages d'une autre session, plus visibles, ou demandées pour moins de lignes : abandonnées.
+    // Une page en cours pour moins de lignes (le rapport a grandi) n'est pas abandonnée : elle
+    // finit, puis est relue (sinon, pendant une analyse, la dernière page, relancée à chaque
+    // compteur, n'arriverait jamais).
     for (const [base, f] of inflight.current) {
-      const r = want.get(base);
-      if (f.owner !== owner || r === undefined || r.expect !== f.expect) {
+      if (f.owner !== owner || !want.has(base)) {
         f.ctrl.abort();
+        inflight.current.delete(base);
+      } else if (f.settled && (pages.read.has(base) || pages.failed.has(base))) {
         inflight.current.delete(base);
       }
     }
@@ -112,10 +119,11 @@ export function useReportRows(session: SessionId | null, runs: string, wanted: r
         continue;
       }
       const ctrl = new AbortController();
-      inflight.current.set(r.base, { ctrl, expect: r.expect, owner });
+      const entry = { ctrl, expect: r.expect, owner, settled: false };
+      inflight.current.set(r.base, entry);
       const settle = (update: (p: Pages) => Pages): void => {
         if (ctrl.signal.aborted) return;
-        inflight.current.delete(r.base);
+        entry.settled = true;
         setState((prev) => (prev.owner === owner ? update(prev) : prev));
       };
       client
@@ -129,7 +137,10 @@ export function useReportRows(session: SessionId | null, runs: string, wanted: r
             settle((prev) => {
               const read = new Map(prev.read);
               read.delete(r.base);
-              read.set(r.base, { expect: r.expect, rows: page.rows });
+              // Page courte alors que le moteur a d'autres lignes : gardée pour ce qu'elle
+              // contient, donc relue (jamais tenue pour complète).
+              const short = page.rows.length < r.expect && r.from + page.rows.length < page.total;
+              read.set(r.base, { expect: short ? page.rows.length : r.expect, rows: page.rows });
               // Pages les plus anciennes oubliées, hors pages voulues.
               for (const k of read.keys()) {
                 if (read.size <= KEPT_PAGES + want.size) break;
