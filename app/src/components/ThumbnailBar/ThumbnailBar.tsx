@@ -25,6 +25,7 @@ import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
+import { goToFrame } from "../../store/goto";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { FrameFeed, type FrameResult } from "../../video/feed";
 import { createSharedRenderer, type ContextEvents, type SharedRenderer } from "../../video/gl";
@@ -248,11 +249,7 @@ export function ThumbnailBar({
     const s = store.getState();
     const v = toVideo ?? s.current?.video;
     if (v === undefined) return;
-    if (v !== s.current?.video) {
-      const pid = s.session?.file?.root.type === "transport_stream" ? v : null;
-      s.selectStream(pid, v);
-    }
-    s.setCurrent(pres, v);
+    goToFrame(s, pres, v);
   };
   const goTarget = (target: NavTarget | undefined): void => {
     if (target?.type === "frame") go(target.pres_idx);

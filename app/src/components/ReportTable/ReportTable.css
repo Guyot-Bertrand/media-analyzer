@@ -1,0 +1,362 @@
+/* Rapport (Report.dc.html) : barre de 30 px sur bg-2 (titre, puces-compteurs, filtres, recherche,
+   total, export), en-tête des colonnes de 22 px, lignes de `--row-h` teintées par gravité, ligne
+   active en bg-selected avec filet accent. */
+.rp {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.rp-head {
+  min-height: 30px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-2);
+  padding: 2px var(--space-2) 2px var(--space-3);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.rp-title {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.rp-chips {
+  display: flex;
+  gap: 4px;
+}
+
+.rp-chip {
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rp-chip[aria-pressed="true"] {
+  border-color: var(--line-strong);
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.rp-chip-n {
+  font-weight: 600;
+}
+
+.rp-field,
+.rp-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.rp-field select,
+.rp-sub-input,
+.rp-search {
+  height: 24px;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-field);
+  color: var(--text);
+  font: inherit;
+}
+
+.rp-sub-input {
+  width: 96px;
+  padding: 0 6px;
+  font-size: var(--fs-mono);
+}
+
+.rp-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 240px;
+  padding: 0 var(--space-2);
+  color: var(--text-3);
+}
+
+.rp-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.rp-check input {
+  accent-color: var(--accent);
+}
+
+.rp-spacer {
+  flex: 1;
+}
+
+.rp-total,
+.rp-notice,
+.rp-cut {
+  font-size: var(--fs-small);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.rp-notice {
+  color: var(--text-2);
+}
+
+.rp-cut {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warn);
+}
+
+.rp-button {
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rp-button[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.rp-icon-button {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.rp-icon-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.rp-alert {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-3);
+  background: var(--err-bg);
+  color: var(--text);
+}
+
+.rp-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.rp-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline-offset: -2px;
+}
+
+.rp-colhead-row {
+  height: 22px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 18px 0 var(--space-3);
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.rp-scroller {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.rp-sizer {
+  position: relative;
+}
+
+.rp-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--row-h);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 18px 0 var(--space-3);
+  border-left: 2px solid transparent;
+  cursor: default;
+}
+
+.rp-error {
+  background: var(--err-bg);
+}
+
+.rp-warning {
+  background: var(--warn-bg);
+}
+
+.rp-row.rp-active {
+  background: var(--bg-selected);
+  border-left-color: var(--accent);
+}
+
+.rp-head-row {
+  font-weight: 500;
+}
+
+/* Colonnes (Report.dc.html) ; Famille élargie à 84 px pour « TR 101 290 » et « Décodage ». */
+.rp-c-type {
+  width: 104px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rp-member .rp-c-type {
+  padding-left: 18px;
+  box-sizing: border-box;
+}
+
+.rp-c-fam {
+  width: 84px;
+  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rp-c-sub {
+  width: 130px;
+  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+}
+
+.rp-c-num {
+  flex: none;
+  box-sizing: border-box;
+  padding-right: var(--space-4);
+  text-align: right;
+}
+
+.rp-row .rp-c-num {
+  font-size: var(--fs-mono);
+  color: var(--text-2);
+}
+
+.rp-c-img {
+  width: 76px;
+}
+
+.rp-c-pos {
+  width: 120px;
+}
+
+.rp-c-desc {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.rp-desc-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rp-error .rp-type-label {
+  color: var(--err);
+}
+
+.rp-warning .rp-type-label {
+  color: var(--warn);
+}
+
+.rp-info .rp-type-label {
+  color: var(--text-2);
+}
+
+.rp-active .rp-type-label {
+  color: var(--text);
+}
+
+.rp-caret,
+.rp-caret-space {
+  flex: none;
+  width: 14px;
+  margin-left: -4px;
+}
+
+.rp-caret {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.rp-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--radius-badge);
+  background: var(--bg-3);
+  color: var(--text);
+  font-size: var(--fs-small);
+}

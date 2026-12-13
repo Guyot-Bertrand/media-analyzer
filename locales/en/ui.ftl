@@ -426,3 +426,99 @@ data-captions = CEA-608/708
 data-captions-tip = Closed captions in the picture’s user data
 data-captions-value = present
 data-no-tracks = No other track in the picture’s program.
+
+## Report (Report.dc.html)
+report-title = Report
+report-table = Report messages
+report-quick = Quick filters
+report-chip-error = errors
+report-chip-warning = warnings
+report-chip-info = info
+report-chip-error-tip = Show errors only (click again to show all)
+report-chip-warning-tip = Show warnings only (click again to show all)
+report-chip-info-tip = Show information only (click again to show all)
+report-all = All
+report-family = Family
+report-family-tip = Filter by message family
+report-family-file = File
+report-family-transport = Transport
+report-family-video = Video
+report-family-decode = Decoding
+report-family-tr101290 = TR 101 290
+report-family-syntax = Syntax
+report-subfamily = Subfamily
+report-subfamily-tip = Filter by subfamily, exact name (for example p1, continuity, h264)
+report-search = Search descriptions
+report-search-tip = Words matched at word start, all required, accents ignored
+report-group = Group repeats
+report-group-tip = Group identical repeated messages (same message, same PID)
+report-export = Export
+report-export-tip = Export the filtered report as CSV or text
+report-collapse = Collapse
+report-collapse-tip = Collapse the report
+report-col-type = Type
+report-col-family = Family
+report-col-sub = Subfamily
+report-col-frame = Picture
+report-col-frame-tip = Presentation index of the picture concerned
+report-col-offset = Position
+report-col-offset-tip = Byte position in the file
+report-col-description = Description
+report-row-tip = Double-click or Enter: go to the picture concerned
+report-type-error = Error
+report-type-warning = Warning
+report-type-info = Info
+report-total = { $n ->
+    [one] { $count } message
+   *[other] { $count } messages
+}
+report-groups = { $n ->
+    [one] { $count } group
+   *[other] { $count } groups
+}
+report-muted = { $count } muted
+report-running = analysis running
+report-groups-truncated = First { $count } groups only
+report-groups-truncated-tip = Further groups are not listed: untick “Group repeats” to see every message.
+report-group-count = × { $count }
+report-group-expand = Expand group
+report-group-collapse = Collapse group
+report-group-expand-tip = Show the messages of the group (→)
+report-group-collapse-tip = Hide the messages of the group (←)
+report-group-muted = { $id }: { $count } muted occurrences
+report-row-loading = Loading…
+report-read-failed = Report partly read: { $reason }
+report-no-file = No file open
+report-no-file-body = Open a file: its analysis messages show here.
+report-empty = No message
+report-empty-body = No message recorded for this file.
+report-empty-filtered = No message matches the filters
+report-empty-filtered-body = Change the filters or the search.
+report-empty-running = No message yet
+report-empty-running-body = Analysis running: messages arrive as the analysis proceeds.
+
+## Report export (dialog)
+export-dlg-title = Export the report
+export-dlg-scope = { $n ->
+    [one] { $count } message, report filters applied
+   *[other] { $count } messages, report filters applied
+}
+export-dlg-path = File
+export-dlg-path-tip = Absolute path of the file to write; folder entries are suggested while typing
+export-dlg-default-name = { $stem }-report
+export-dlg-format = Format
+export-dlg-format-csv = CSV (machine format)
+export-dlg-format-csv-tip = Decimal point, UTF-8, identical in every language
+export-dlg-format-text = Readable text
+export-dlg-format-text-tip = Report columns as text, in the interface language
+export-dlg-start = Export
+export-dlg-start-tip = Write the file (replaced if it exists)
+export-dlg-running = Exporting…
+export-dlg-percent = { $percent }%
+export-dlg-done = Report exported: { $path }
+export-dlg-cancelled = Export cancelled: the file was not written.
+export-dlg-failed = Export failed: { $reason }
+export-dlg-path-empty = Enter the file path.
+export-dlg-path-relative = Enter an absolute path (starting with /).
+export-dlg-cancel-tip = Stop the running export
+export-dlg-close-tip = Close this dialog

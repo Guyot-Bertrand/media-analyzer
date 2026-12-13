@@ -1,0 +1,645 @@
+// Rapport (Report.dc.html) : messages de la session en six colonnes — Type (LED et libellé), Famille,
+// Sous-famille, Image (index de présentation), Position (octet), Description rendue à l'affichage
+// dans la langue courante (RPT.TABLE.01). Compteurs cliquables qui filtrent par gravité, filtres par
+// famille et sous-famille, recherche dans les descriptions (RPT.FILTER.01). Messages identiques
+// (même message, même PID) regroupés en lignes dépliables, regroupement désactivable (RPT.GROUP.01).
+// Double-clic ou Entrée : l'image du message devient l'image courante de toutes les vues (RPT.NAV.01).
+// Liste virtualisée et lue par pages (RPT.SCALE.01, voir `pages.ts` et `useReportRows.ts`). Export
+// du rapport filtré par `ExportDialog` (RPT.EXPORT.01).
+//
+// Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
+// groupes au-delà de `MAX_GROUPS` est dite.
+import type { Event, FamilyName, ReportCounts, ReportFilter, ReportGroup, ReportRow, Severity } from "@contract";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { EngineFailure, TransportFailure } from "../../api/errors";
+import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { useShortcuts } from "../../hooks/useShortcuts";
+import { formatInt } from "../../i18n/format";
+import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
+import { useApp, useAppStore, useClient } from "../../store/context";
+import { goToFrame } from "../../store/goto";
+import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { ExportDialog } from "../ExportDialog/ExportDialog";
+import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import { Tooltip } from "../Tooltip/Tooltip";
+import { expandable, groupKey, layoutOf, scrollTopFor, windowFor } from "./pages";
+import { useReportRows, type Segment, type WantedRows } from "./useReportRows";
+import "./ReportTable.css";
+
+const SEVERITIES: readonly Severity[] = ["error", "warning", "info"];
+const FAMILIES: readonly FamilyName[] = ["file", "transport", "video", "decode", "tr101290", "syntax"];
+const LED_OF: Record<Severity, LedState> = { error: "err", warning: "warn", info: "info" };
+const COUNT_OF: Record<Severity, keyof Pick<ReportCounts, "errors" | "warnings" | "infos">> = {
+  error: "errors",
+  warning: "warnings",
+  info: "infos",
+};
+/** Hauteur d'une ligne (`--row-h` de tokens.css), si le style ne la donne pas (jsdom). */
+const ROW_H = 22;
+/** Raccourci de l'export du rapport (Report.dc.html). */
+export const EXPORT_SHORTCUT = "Ctrl+Shift+R";
+
+function valueOf<T>(q: QueryState<T>): T | null {
+  switch (q.status) {
+    case "idle":
+      return null;
+    case "ready":
+      return q.value;
+    default:
+      return q.previous;
+  }
+}
+
+function asFailure(e: unknown): Failure {
+  return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
+}
+
+/** Ligne de la liste : rang `row` d'un segment, ligne simple, en-tête de groupe ou membre. */
+interface Item {
+  seg: Segment;
+  row: number;
+  kind: "row" | "head" | "member";
+  group: ReportGroup | null;
+}
+
+function rowHeightOf(el: HTMLElement | null): number {
+  if (el === null) return ROW_H;
+  const v = parseFloat(getComputedStyle(el).getPropertyValue("--row-h"));
+  return Number.isFinite(v) && v > 0 ? v : ROW_H;
+}
+
+export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
+  const t = useT();
+  const msg = useMsg();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  const n = (v: number): string => formatInt(v, l);
+  const failureText = useFailureText();
+  const client = useClient();
+  const store = useAppStore();
+  const baseId = useId();
+
+  const sid = useApp((s) => s.sessionId);
+  const ready = useApp((s) => s.session?.state === "ready");
+  const running = useApp((s) =>
+    Object.values(s.jobs).some(
+      (j) => (j.state === "running" || j.state === "pending") && ["index", "transport", "syntax_check"].includes(j.kind),
+    ),
+  );
+  const session = ready ? sid : null;
+
+  // Filtres de l'écran.
+  const [severities, setSeverities] = useState<readonly Severity[]>([]);
+  const [family, setFamily] = useState<FamilyName | "">("");
+  const [subFamily, setSubFamily] = useState("");
+  const [text, setText] = useState("");
+  const [grouped, setGrouped] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState<{ session: number; text: string } | null>(null);
+
+  /** Filtre sans les gravités : celui des compteurs des puces. */
+  const base = useMemo<ReportFilter>(() => {
+    const f: ReportFilter = {};
+    if (family !== "") f.families = [family];
+    const sub = subFamily.trim();
+    if (sub !== "") f.sub_families = [sub];
+    const q = text.trim();
+    if (q !== "") f.text = q;
+    return f;
+  }, [family, subFamily, text]);
+  const filter = useMemo<ReportFilter>(
+    () => (severities.length === 0 ? base : { severities: [...severities], ...base }),
+    [severities, base],
+  );
+
+  const live = (e: Event): boolean => e.type === "report_counts" && e.session === session;
+  const countsQ = useEngineQuery("report_counts", session === null ? null : { session, filter: base }, {
+    refreshOn: live,
+    attempt,
+  });
+  const groupsQ = useEngineQuery("report_groups", session === null || !grouped ? null : { session, filter }, {
+    refreshOn: live,
+    attempt,
+  });
+  const counts = valueOf(countsQ);
+  const groupsValue = grouped ? valueOf(groupsQ) : null;
+  const shown = severities.length === 0 ? SEVERITIES : severities;
+  const total = counts === null ? 0 : shown.reduce((sum, s) => sum + counts[COUNT_OF[s]], 0);
+  const runs = counts === null ? "" : counts.runs.join(",");
+
+  // Groupes dépliés et ligne active : propres à la session et au filtre.
+  const listOwner = JSON.stringify([session, filter, grouped]);
+  const [expanded, setExpanded] = useState<{ owner: string; keys: ReadonlySet<string> }>({ owner: "", keys: new Set() });
+  const expandedKeys = useMemo(
+    () => (expanded.owner === listOwner ? expanded.keys : new Set<string>()),
+    [expanded, listOwner],
+  );
+  const [activeState, setActiveState] = useState<{ owner: string; index: number } | null>(null);
+
+  const all = useMemo<Segment>(() => ({ key: JSON.stringify(filter), filter, count: total }), [filter, total]);
+  const groups = useMemo(() => groupsValue?.groups ?? [], [groupsValue]);
+  const groupSegs = useMemo(
+    () =>
+      groups.map(
+        (g): Segment => ({
+          key: JSON.stringify([filter, g.id, g.pid]),
+          filter: { ...filter, ids: [g.id], pids: [g.pid === null ? { type: "none" } : { type: "pid", pid: g.pid }] },
+          count: g.stored,
+        }),
+      ),
+    [groups, filter],
+  );
+  const layout = useMemo(() => (grouped ? layoutOf(groups, expandedKeys) : null), [grouped, groups, expandedKeys]);
+  const count = layout === null ? total : layout.count;
+  const itemAt = (i: number): Item => {
+    if (layout === null) return { seg: all, row: i, kind: "row", group: null };
+    const it = layout.at(i);
+    const seg = groupSegs[it.group] ?? all;
+    const group = groups[it.group] ?? null;
+    return it.kind === "head"
+      ? { seg, row: 0, kind: "head", group }
+      : { seg, row: it.row, kind: "member", group };
+  };
+
+  // Fenêtre visible.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const attachScroller = useCallback((el: HTMLDivElement | null) => {
+    scrollerRef.current = el;
+    setScroller(el);
+  }, []);
+  // Position de défilement propre à la liste (session, filtre, regroupement) : une autre liste
+  // repart du début (son élément défilant est neuf, voir `key`).
+  const [scroll, setScroll] = useState<{ owner: string; top: number }>({ owner: "", top: 0 });
+  const scrollTop = scroll.owner === listOwner ? scroll.top : 0;
+  const setScrollTop = (top: number): void => setScroll({ owner: listOwner, top });
+  const [viewport, setViewport] = useState(0);
+  const rowH = useMemo(() => rowHeightOf(scroller), [scroller]);
+  useEffect(() => {
+    if (scroller === null) return;
+    const measure = (): void => setViewport(scroller.clientHeight);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  }, [scroller]);
+  const win = windowFor(count, rowH, scrollTop, viewport);
+
+  // Pages voulues : rangs visibles de chaque segment.
+  const bySeg = new Map<string, WantedRows>();
+  for (let i = win.first; i <= win.last; i++) {
+    let seg: Segment;
+    let row: number;
+    if (layout === null) {
+      seg = all;
+      row = i;
+    } else {
+      const it = layout.at(i);
+      const s = groupSegs[it.group];
+      if (s === undefined || s.count === 0) continue;
+      seg = s;
+      row = it.kind === "head" ? 0 : it.row;
+    }
+    const w = bySeg.get(seg.key);
+    if (w === undefined) bySeg.set(seg.key, { seg, first: row, last: row });
+    else bySeg.set(seg.key, { seg, first: Math.min(w.first, row), last: Math.max(w.last, row) });
+  }
+  const rows = useReportRows(session, runs, [...bySeg.values()]);
+
+  const active = activeState !== null && activeState.owner === listOwner && activeState.index < count ? activeState.index : null;
+  const rowId = (i: number): string => `${baseId}-row-${i}`;
+
+  /** Ligne `i` rendue visible et active. */
+  const focusRow = (i: number): void => {
+    if (count === 0) return;
+    const to = Math.min(Math.max(0, i), count - 1);
+    setActiveState({ owner: listOwner, index: to });
+    const el = scrollerRef.current;
+    if (el === null) return;
+    const st = Math.round(scrollTopFor(to, count, rowH, el.scrollTop, viewport));
+    if (el.scrollTop !== st) el.scrollTop = st;
+    setScrollTop(st);
+  };
+
+  const toggleGroup = (g: ReportGroup, open?: boolean): void => {
+    if (!expandable(g)) return;
+    const k = groupKey(g);
+    const next = new Set(expandedKeys);
+    if (open ?? !next.has(k)) next.add(k);
+    else next.delete(k);
+    setExpanded({ owner: listOwner, keys: next });
+  };
+
+  /** L'image du message `seq` devient l'image courante (réponse ignorée si la session a changé). */
+  const navigate = (seq: number): void => {
+    if (session === null) return;
+    client.query("report_target", { session, seq }).then(
+      (ref) => {
+        const s = store.getState();
+        if (s.sessionId !== session) return;
+        if (ref !== null && ref.pres_idx !== null) {
+          setNotice(null);
+          goToFrame(s, ref.pres_idx, ref.video);
+        } else {
+          setNotice({ session, text: t("nav-message-no-frame") });
+        }
+      },
+      (e: unknown) => {
+        if (store.getState().sessionId !== session) return;
+        setNotice({ session, text: failureText(asFailure(e)).message });
+      },
+    );
+  };
+  const seqOf = (it: Item): number | null => {
+    if (it.kind === "head") return it.group?.first_seq ?? null;
+    return rows.row(it.seg, it.row)?.seq ?? null;
+  };
+  const openItem = (i: number): void => {
+    const seq = seqOf(itemAt(i));
+    if (seq !== null) navigate(seq);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (count === 0) return;
+    const page = Math.max(1, Math.floor(viewport / rowH));
+    const at = active ?? -1;
+    switch (e.key) {
+      case "ArrowDown":
+        focusRow(at + 1);
+        break;
+      case "ArrowUp":
+        focusRow(at <= 0 ? 0 : at - 1);
+        break;
+      case "PageDown":
+        focusRow(at + page);
+        break;
+      case "PageUp":
+        focusRow(at - page);
+        break;
+      case "Home":
+        focusRow(0);
+        break;
+      case "End":
+        focusRow(count - 1);
+        break;
+      case "ArrowRight":
+      case "ArrowLeft": {
+        if (active === null) return;
+        const it = itemAt(active);
+        if (it.group === null) return;
+        if (it.kind === "head") toggleGroup(it.group, e.key === "ArrowRight");
+        else if (e.key === "ArrowLeft") focusRow(active - it.row - 1);
+        break;
+      }
+      case "Enter":
+        if (active === null) return;
+        openItem(active);
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  };
+
+  const canExport = session !== null;
+  useShortcuts([{ keys: EXPORT_SHORTCUT, run: () => setExporting(true), enabled: () => canExport }]);
+
+  const toggleSeverity = (s: Severity): void => {
+    setSeverities((cur) => {
+      const on = new Set(cur);
+      if (on.has(s)) on.delete(s);
+      else on.add(s);
+      return SEVERITIES.filter((x) => on.has(x));
+    });
+  };
+
+  // Ligne rendue.
+  const subFamilies = new Set<string>();
+  const renderRow = (i: number, top: number): JSX.Element => {
+    const it = itemAt(i);
+    const r: ReportRow | undefined = it.seg.count > 0 ? rows.row(it.seg, it.row) : undefined;
+    if (r !== undefined) subFamilies.add(r.sub_family);
+    const g = it.group;
+    const severity = r?.severity ?? g?.severity ?? "info";
+    const fam = r?.family ?? g?.family ?? null;
+    const pres = r?.frame?.pres_idx ?? null;
+    let description: string;
+    if (r !== undefined) description = msg(r.description);
+    else if (g !== null && g.stored === 0) description = t("report-group-muted", { id: g.id, count: n(g.total) });
+    else description = t("report-row-loading");
+    const open = g !== null && expandedKeys.has(groupKey(g));
+    const canOpen = it.kind === "head" && g !== null && expandable(g);
+    const classes = ["rp-row", `rp-${severity}`];
+    if (i === active) classes.push("rp-active");
+    if (it.kind === "member") classes.push("rp-member");
+    if (it.kind === "head") classes.push("rp-head-row");
+    return (
+      <div
+        key={i}
+        id={rowId(i)}
+        role="row"
+        aria-rowindex={i + 2}
+        aria-level={it.kind === "member" ? 2 : 1}
+        aria-expanded={canOpen ? open : undefined}
+        aria-selected={i === active}
+        aria-busy={r === undefined && !(g !== null && g.stored === 0) ? true : undefined}
+        className={classes.join(" ")}
+        style={{ top }}
+        data-testid="report-row"
+        data-kind={it.kind}
+        data-seq={r?.seq}
+        data-severity={severity}
+        onClick={() => setActiveState({ owner: listOwner, index: i })}
+        onDoubleClick={() => openItem(i)}
+      >
+        <span role="gridcell" className="rp-c-type">
+          {canOpen && (
+            <Tooltip content={t(open ? "report-group-collapse-tip" : "report-group-expand-tip")}>
+              <button
+                type="button"
+                tabIndex={-1}
+                className="rp-caret"
+                data-testid="report-group-toggle"
+                aria-label={t(open ? "report-group-collapse" : "report-group-expand")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleGroup(g, !open);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={open ? "M6 9l6 6 6-6" : "M9 6l6 6-6 6"} />
+                </svg>
+              </button>
+            </Tooltip>
+          )}
+          {it.kind === "head" && !canOpen && <span className="rp-caret-space" aria-hidden="true" />}
+          <Led state={LED_OF[severity]} size={11} label={t(LED_LABEL_IDS[LED_OF[severity]])} />
+          <span className="rp-type-label">{t(`report-type-${severity}`)}</span>
+        </span>
+        <span role="gridcell" className="rp-c-fam">
+          {fam === null ? "" : t(`report-family-${fam}`)}
+        </span>
+        <span role="gridcell" className="rp-c-sub mono" translate="no">
+          {r?.sub_family ?? ""}
+        </span>
+        <span role="gridcell" className="rp-c-num rp-c-img mono">
+          {r === undefined ? "" : pres === null ? "—" : n(pres)}
+        </span>
+        <span role="gridcell" className="rp-c-num rp-c-pos mono">
+          {r === undefined ? "" : r.offset === null ? "—" : n(r.offset)}
+        </span>
+        <span role="gridcell" className="rp-c-desc">
+          <span className="rp-desc-text" data-testid="report-description">
+            {description}
+          </span>
+          {it.kind === "head" && g !== null && g.total > 1 && (
+            <span className="rp-badge mono" data-testid="report-group-count">
+              {t("report-group-count", { count: n(g.total) })}
+            </span>
+          )}
+        </span>
+      </div>
+    );
+  };
+
+  // Corps : jamais « aucun message » tant que la lecture est en cours ou en échec.
+  let body: JSX.Element;
+  const countsError = countsQ.status === "error" ? countsQ.error : null;
+  const groupsError = grouped && groupsQ.status === "error" ? groupsQ.error : null;
+  const retry = (): void => setAttempt((a) => a + 1);
+  if (session === null) {
+    body = <EmptyState led="off" title={t("report-no-file")} body={t("report-no-file-body")} />;
+  } else if (counts === null) {
+    body = countsError !== null ? <ViewError error={countsError} onRetry={retry} /> : <LoadingState />;
+  } else if (grouped && groupsValue === null) {
+    body = groupsError !== null ? <ViewError error={groupsError} onRetry={retry} /> : <LoadingState />;
+  } else if (total === 0) {
+    const filtered = severities.length > 0 || Object.keys(base).length > 0;
+    const [title, text2, led]: [string, string, LedState] = filtered
+      ? [t("report-empty-filtered"), t("report-empty-filtered-body"), "info"]
+      : running
+        ? [t("report-empty-running"), t("report-empty-running-body"), "run"]
+        : [t("report-empty"), t("report-empty-body"), "ok"];
+    body = (
+      <div className="rp-empty" data-testid="report-empty">
+        <EmptyState led={led} title={title} body={text2} live="status" />
+      </div>
+    );
+  } else {
+    const visible: JSX.Element[] = [];
+    for (let i = win.first; i <= win.last; i++) visible.push(renderRow(i, win.top + (i - win.first) * rowH));
+    body = (
+      <Tooltip content={t("report-row-tip")} hover={false}>
+        <div
+          role="treegrid"
+          tabIndex={0}
+          aria-label={t("report-table")}
+          aria-rowcount={count + 1}
+          aria-activedescendant={active !== null && active >= win.first && active <= win.last ? rowId(active) : undefined}
+          className="rp-grid"
+          data-testid="report-table"
+          onKeyDown={onKeyDown}
+        >
+          <div role="rowgroup" className="rp-colheads">
+            <div role="row" aria-rowindex={1} className="rp-colhead-row">
+              <span role="columnheader" className="rp-c-type">{t("report-col-type")}</span>
+              <span role="columnheader" className="rp-c-fam">{t("report-col-family")}</span>
+              <span role="columnheader" className="rp-c-sub">{t("report-col-sub")}</span>
+              <Tooltip content={t("report-col-frame-tip")}>
+                <span role="columnheader" className="rp-c-num rp-c-img">{t("report-col-frame")}</span>
+              </Tooltip>
+              <Tooltip content={t("report-col-offset-tip")}>
+                <span role="columnheader" className="rp-c-num rp-c-pos">{t("report-col-offset")}</span>
+              </Tooltip>
+              <span role="columnheader" className="rp-c-desc">{t("report-col-description")}</span>
+            </div>
+          </div>
+          <div
+            key={listOwner}
+            ref={attachScroller}
+            className="rp-scroller"
+            data-testid="report-scroller"
+            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+          >
+            <div role="rowgroup" className="rp-sizer" style={{ height: win.height }}>
+              {visible}
+            </div>
+          </div>
+        </div>
+      </Tooltip>
+    );
+  }
+
+  // Bandeau des échecs qui laissent la liste affichée (compteurs relus, pages, groupes).
+  const pageError = total > 0 ? rows.error : null;
+  const staleError = counts !== null ? countsError ?? (groupsValue !== null ? groupsError : null) : null;
+  const alertError = pageError ?? staleError;
+
+  const muted = counts?.muted ?? 0;
+  const parts: string[] = [];
+  if (counts !== null) {
+    parts.push(t("report-total", { n: total, count: n(total) }));
+    if (groupsValue !== null) parts.push(t("report-groups", { n: groups.length, count: n(groups.length) }));
+    if (muted > 0) parts.push(t("report-muted", { count: n(muted) }));
+  }
+  if (session !== null && running) parts.push(t("report-running"));
+  const mine = notice !== null && notice.session === session ? notice.text : null;
+
+  return (
+    <div className="rp" data-testid="report-view" data-running={session !== null && running}>
+      <div className="rp-head">
+        <span className="rp-title">{t("report-title")}</span>
+        <div role="group" aria-label={t("report-quick")} className="rp-chips">
+          {SEVERITIES.map((s) => {
+            const on = severities.includes(s);
+            return (
+              <Tooltip key={s} content={t(`report-chip-${s}-tip`)}>
+                <button
+                  type="button"
+                  className="rp-chip"
+                  aria-pressed={on}
+                  data-testid={`report-chip-${s}`}
+                  disabled={session === null}
+                  onClick={() => toggleSeverity(s)}
+                >
+                  <Led state={LED_OF[s]} size={11} label={t(LED_LABEL_IDS[LED_OF[s]])} />
+                  <span className="mono rp-chip-n">{counts === null ? "—" : n(counts[COUNT_OF[s]])}</span>
+                  <span>{t(`report-chip-${s}`)}</span>
+                </button>
+              </Tooltip>
+            );
+          })}
+        </div>
+        <label className="rp-field">
+          <span>{t("report-family")}</span>
+          <Tooltip content={t("report-family-tip")}>
+            <select
+              data-testid="report-family"
+              value={family}
+              onChange={(e) => setFamily(e.currentTarget.value as FamilyName | "")}
+            >
+              <option value="">{t("report-all")}</option>
+              {FAMILIES.map((f) => (
+                <option key={f} value={f}>
+                  {t(`report-family-${f}`)}
+                </option>
+              ))}
+            </select>
+          </Tooltip>
+        </label>
+        <label className="rp-field">
+          <span>{t("report-subfamily")}</span>
+          <Tooltip content={t("report-subfamily-tip")}>
+            <input
+              className="rp-sub-input mono"
+              data-testid="report-subfamily"
+              list={`${baseId}-subs`}
+              placeholder={t("report-all")}
+              value={subFamily}
+              spellCheck={false}
+              onChange={(e) => setSubFamily(e.currentTarget.value)}
+            />
+          </Tooltip>
+        </label>
+        <label className="rp-search">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4" />
+          </svg>
+          <Tooltip content={t("report-search-tip")}>
+            <input
+              type="search"
+              data-testid="report-search"
+              placeholder={t("report-search")}
+              aria-label={t("report-search")}
+              value={text}
+              onChange={(e) => setText(e.currentTarget.value)}
+            />
+          </Tooltip>
+        </label>
+        <label className="rp-check">
+          <Tooltip content={t("report-group-tip")}>
+            <input
+              type="checkbox"
+              data-testid="report-group"
+              checked={grouped}
+              onChange={(e) => setGrouped(e.currentTarget.checked)}
+            />
+          </Tooltip>
+          {t("report-group")}
+        </label>
+        <div className="rp-spacer" />
+        {mine !== null && (
+          <span className="rp-notice" role="status" data-testid="report-notice">
+            {mine}
+          </span>
+        )}
+        {groupsValue?.truncated === true && (
+          <Tooltip content={t("report-groups-truncated-tip")}>
+            <span className="rp-cut" tabIndex={0} data-testid="report-groups-truncated">
+              <Led state="warn" size={11} label={t(LED_LABEL_IDS.warn)} />
+              {t("report-groups-truncated", { count: n(groups.length) })}
+            </span>
+          </Tooltip>
+        )}
+        <span className="rp-total mono" data-testid="report-total">
+          {parts.join(" · ")}
+        </span>
+        <Tooltip content={t("report-export-tip")} shortcut={EXPORT_SHORTCUT}>
+          <button
+            type="button"
+            className="rp-button"
+            data-testid="report-export"
+            aria-disabled={!canExport}
+            onClick={() => {
+              if (canExport) setExporting(true);
+            }}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 4v11M7 10l5 5 5-5M5 20h14" />
+            </svg>
+            {t("report-export")}
+          </button>
+        </Tooltip>
+        {onHide !== undefined && (
+          <Tooltip content={t("report-collapse-tip")} shortcut={PANEL_SHORTCUTS.report}>
+            <button type="button" className="rp-icon-button" aria-label={t("report-collapse")} onClick={onHide}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      {alertError !== null && (
+        <div className="rp-alert" role="alert" data-testid="report-alert">
+          <Led state="err" size={11} label={t(LED_LABEL_IDS.err)} />
+          <span>{t("report-read-failed", { reason: failureText(alertError).message })}</span>
+          <Tooltip content={t("view-retry-tip")}>
+            <button
+              type="button"
+              className="rp-button"
+              onClick={() => {
+                rows.retry();
+                retry();
+              }}
+            >
+              {t("action-retry")}
+            </button>
+          </Tooltip>
+        </div>
+      )}
+      <datalist id={`${baseId}-subs`}>
+        {[...subFamilies].sort().map((s) => (
+          <option key={s} value={s} />
+        ))}
+      </datalist>
+      {body}
+      {exporting && session !== null && (
+        <ExportDialog session={session} filter={filter} count={total} onClose={() => setExporting(false)} />
+      )}
+    </div>
+  );
+}
