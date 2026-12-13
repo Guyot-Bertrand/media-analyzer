@@ -1246,3 +1246,39 @@ fn a_late_close_of_the_dead_service_spares_the_rebuilt_one() {
     assert_eq!(fake_oracle(&pixels(&t, s, second).expect("pixels")), 360);
     no_more_frames(&t);
 }
+
+/// Revue finale de M5 (B5) : une demande d'image en cours quand la session se ferme ne produit
+/// plus aucun événement de la session après son `Closed` (ni `Frame`, ni mode de décodage).
+#[test]
+fn closed_session_gets_no_frame_event() {
+    let src = FakeSource::closed_gops(4, 25, 2);
+    let factory = FakeFactory {
+        au_delay: Duration::from_millis(40),
+        ..FakeFactory::new(&src)
+    };
+    let t = engine_with_fake_factory(factory);
+    let s = open_fake(&t, &src);
+    let _ticket = request(&t, s, req(FAKE_TRACK, 20, OUT));
+    std::thread::sleep(Duration::from_millis(100));
+    t.close(s).expect("fermeture");
+    let mut closed = false;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while let Some(e) =
+        t.rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        match e {
+            Event::Session {
+                session: Some(id),
+                state: SessionState::Closed,
+                ..
+            } if id == s => closed = true,
+            Event::Frame { session, .. }
+            | Event::DecodeMode { session, .. }
+            | Event::Decode { session, .. } => {
+                assert!(!(closed && session == s), "événement après Closed : {e:?}");
+            }
+            _ => {}
+        }
+    }
+    assert!(closed);
+}

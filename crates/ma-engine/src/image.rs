@@ -48,7 +48,13 @@
 //!   `InvalidRequest { field: "ticket" }` et `frame_pixels` rien ; leur issue n'est connue que
 //!   par l'événement.
 //!
-//! Verrous : registre (`Book`), puis canal ; aucun code d'une autre crate sous le registre.
+//! - **Session fermée.** La fermeture de la session ferme la sortie des événements de son fil
+//!   `ma-frames` avant d'émettre `Closed` : aucun `Event::Frame`, `Event::DecodeMode` ni
+//!   `Event::Decode` de la session ne suit son `Closed`, même si le fil n'est arrêté que plus
+//!   tard.
+//!
+//! Verrous : registre (`Book`), puis canal ; session, puis sortie des événements, puis canal ;
+//! aucun code d'une autre crate sous le registre.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -344,10 +350,60 @@ enum Cmd {
     Stop,
 }
 
+/// Sortie des événements d'une session (`Event::Frame`, `Event::DecodeMode`, `Event::Decode`) :
+/// une fois fermée ([`Outbox::close`], posé par la fermeture de la session avant son `Closed`),
+/// elle n'émet plus rien. Le drapeau est relu sous son verrou à chaque émission : aucun
+/// événement de la session ne suit son `Closed`. Verrous : session, puis sortie, puis canal.
+struct Outbox {
+    hub: Arc<EventHub>,
+    session: SessionId,
+    closed: Mutex<bool>,
+}
+
+impl Outbox {
+    fn new(hub: Arc<EventHub>, session: SessionId) -> Outbox {
+        Outbox {
+            hub,
+            session,
+            closed: Mutex::new(false),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.closed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Émet `e`, sauf si la session est fermée.
+    fn emit(&self, e: Event) {
+        let closed = self.lock();
+        if !*closed {
+            self.hub.emit(e);
+        }
+    }
+
+    /// Émet l'issue de chaque ticket (`Event::Frame`), sauf si la session est fermée.
+    fn frames(&self, events: Vec<(u64, FrameOutcome)>) {
+        let closed = self.lock();
+        if *closed {
+            return;
+        }
+        for (t, outcome) in events {
+            self.hub.emit(Event::Frame {
+                session: self.session,
+                ticket: FrameTicket(t),
+                outcome,
+            });
+        }
+    }
+
+    fn close(&self) {
+        *self.lock() = true;
+    }
+}
+
 /// Images d'une session : registre partagé et fil `ma-frames`.
 pub(crate) struct Frames {
-    session: SessionId,
-    hub: Arc<EventHub>,
+    out: Arc<Outbox>,
     shared: Arc<Shared>,
     tx: Sender<Cmd>,
     thread: Mutex<Option<thread::JoinHandle<()>>>,
@@ -368,9 +424,10 @@ impl Frames {
             }),
             changed: Condvar::new(),
         });
-        let hub = Arc::clone(&env.hub);
+        let out = Arc::new(Outbox::new(Arc::clone(&env.hub), session));
         let worker = Worker {
             session,
+            out: Arc::clone(&out),
             media,
             env,
             shared: Arc::clone(&shared),
@@ -382,19 +439,18 @@ impl Frames {
             near: Vec::new(),
             generation: 0,
         };
-        let (book, hub_w) = (Arc::clone(&shared), Arc::clone(&hub));
+        let (book, out_w) = (Arc::clone(&shared), Arc::clone(&out));
         let handle = thread::Builder::new()
             .name("ma-frames".into())
             .spawn(move || {
                 if catch_unwind(AssertUnwindSafe(|| worker.run())).is_err() {
                     let events = book.lock().kill();
                     book.changed.notify_all();
-                    emit_frames(&hub_w, session, events);
+                    out_w.frames(events);
                 }
             })?;
         Ok(Frames {
-            session,
-            hub,
+            out,
             shared,
             tx,
             thread: Mutex::new(Some(handle)),
@@ -402,7 +458,13 @@ impl Frames {
     }
 
     fn emit(&self, events: Vec<(u64, FrameOutcome)>) {
-        emit_frames(&self.hub, self.session, events);
+        self.out.frames(events);
+    }
+
+    /// Session fermée : plus aucun événement émis pour elle (voir [`Outbox`]). Appelé sous le
+    /// verrou de la session, avant l'émission de son `Closed`.
+    pub fn close_events(&self) {
+        self.out.close();
     }
 
     /// Finit `tickets` en `Internal` (fil `ma-frames` mort, ou commande refusée).
@@ -604,16 +666,6 @@ impl Drop for Frames {
     }
 }
 
-fn emit_frames(hub: &EventHub, session: SessionId, events: Vec<(u64, FrameOutcome)>) {
-    for (t, outcome) in events {
-        hub.emit(Event::Frame {
-            session,
-            ticket: FrameTicket(t),
-            outcome,
-        });
-    }
-}
-
 /// Service d'images d'une piste.
 struct Svc {
     /// Génération : distingue ce service de ceux qu'il remplace.
@@ -663,6 +715,7 @@ enum Got {
 
 struct Worker {
     session: SessionId,
+    out: Arc<Outbox>,
     media: Arc<dyn MediaFile>,
     env: Env,
     shared: Arc<Shared>,
@@ -945,7 +998,7 @@ impl Worker {
             changed
         };
         if changed {
-            self.env.hub.emit(Event::DecodeMode {
+            self.out.emit(Event::DecodeMode {
                 session: self.session,
                 video,
                 mode,
@@ -1026,7 +1079,7 @@ impl Worker {
             .collect();
         drop(book);
         self.shared.changed.notify_all();
-        emit_frames(&self.env.hub, self.session, events);
+        self.out.frames(events);
     }
 
     /// Finit `ticket` (compteurs relevés avant : l'appelant qui a l'issue les voit à jour).
@@ -1042,11 +1095,8 @@ impl Worker {
         let event = book.finish(ticket, outcome);
         drop(book);
         self.shared.changed.notify_all();
-        emit_frames(
-            &self.env.hub,
-            self.session,
-            event.map(|e| (ticket, e)).into_iter().collect(),
-        );
+        self.out
+            .frames(event.map(|e| (ticket, e)).into_iter().collect());
     }
 
     fn on_view(&mut self, v: ViewReq) {
@@ -1194,14 +1244,14 @@ impl Worker {
             book.stats = Some(stats);
         }
         if changed {
-            self.env.hub.emit(Event::DecodeMode {
+            self.out.emit(Event::DecodeMode {
                 session: self.session,
                 video,
                 mode,
             });
         }
         for notice in notices {
-            self.env.hub.emit(Event::Decode {
+            self.out.emit(Event::Decode {
                 session: self.session,
                 video,
                 notice,
@@ -1217,6 +1267,32 @@ impl Worker {
 mod tests {
     use super::*;
     use ma_decode::{PixelLayout, Planes};
+
+    /// Revue finale de M5 (B5) : une fois la session fermée (`Frames::close_events`, posé par
+    /// `Session::close` avant `Closed`), `ma-frames` n'émet plus rien pour elle.
+    #[test]
+    fn closed_outbox_emits_nothing() {
+        let (hub, rx) = EventHub::new();
+        let out = Outbox::new(Arc::new(hub), SessionId(1));
+        let failed = |t| {
+            (
+                t,
+                FrameOutcome::Failed {
+                    error: ApiError::Cancelled,
+                },
+            )
+        };
+        out.frames(vec![failed(1)]);
+        assert!(matches!(rx.try_recv(), Some(Event::Frame { .. })));
+        out.close();
+        out.frames(vec![failed(2)]);
+        out.emit(Event::DecodeMode {
+            session: SessionId(1),
+            video: 0,
+            mode: DecodeModeName::Software,
+        });
+        assert_eq!(rx.try_recv(), None);
+    }
 
     #[test]
     fn jump_gops_sets_prefetch_and_cache() {
