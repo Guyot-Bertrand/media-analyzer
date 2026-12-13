@@ -572,6 +572,7 @@ mod tests {
     use ma_core::Codec;
     use ma_io::IoError;
     use ma_store::StoreError;
+    use ma_ts::{PacketObserver, TsIndex};
 
     #[test]
     fn close_during_a_wait_wins_over_its_result() {
@@ -747,6 +748,123 @@ mod tests {
         );
         assert_eq!(slow.reads.load(Ordering::SeqCst), 2, "passe allée au bout");
         assert!(media.transport().is_some());
+    }
+
+    /// Observateur de la passe d'indexation qui la retient à sa 1re publication (avant la fin)
+    /// portant une image, jusqu'à un signal. À chaque point de contrôle (cadence de données)
+    /// tant qu'aucune image n'est publiée, il attend une période de publication : une
+    /// publication suit donc ce point, quelle que soit la vitesse de la machine.
+    struct HoldAtFirstFrame {
+        entered: Option<std::sync::mpsc::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    fn has_frame(index: &TsIndex) -> bool {
+        index
+            .videos()
+            .iter()
+            .any(|&(pid, _)| index.with_video(pid, ma_ts::VideoIndex::published) > Some(0))
+    }
+
+    impl PacketObserver for HoldAtFirstFrame {
+        fn event(&mut self, _: &ma_ts::ScanEvent<'_>, _: Option<i64>) {}
+
+        fn checkpoint(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
+            if done > 0 && !has_frame(index) {
+                std::thread::sleep(ma_ts::IndexOptions::default().publish_every);
+            }
+            Ok(())
+        }
+
+        fn publish(&mut self, index: &TsIndex, _done: u64) -> Result<(), StoreError> {
+            if has_frame(index)
+                && let Some(entered) = self.entered.take()
+            {
+                let _ = entered.send(());
+                let _ = self
+                    .release
+                    .recv_timeout(std::time::Duration::from_secs(60));
+            }
+            Ok(())
+        }
+
+        fn finish(&mut self, _: &TsIndex, _: u64) -> Result<(), StoreError> {
+            Ok(())
+        }
+
+        fn abort(&mut self, _: ma_store::RunStatus) {}
+    }
+
+    /// `cancel_index` arrête l'indexation sans fermer : l'index publié reste lisible, la base
+    /// reste. L'indexation est retenue à sa 1re publication portant une image (avant la fin du
+    /// fichier) pendant l'annulation : déterministe, quelle que soit la vitesse de la machine.
+    #[test]
+    fn cancel_index_keeps_the_published_index() {
+        let ws = Arc::new(ma_store::Workspace::temporary().unwrap());
+        let path = ma_testkit::corpus_file("tr_cc");
+        let (file, format, start) = ma_ts::probe(&path).unwrap();
+        let store = ws.create_store(ma_store::StoreOptions::default()).unwrap();
+        let opts = AnalysisOptions {
+            tr: Launch::OnDemand,
+            bitrate: Launch::OnDemand,
+            ..AnalysisOptions::default()
+        };
+        let (transport, mut observers) =
+            TransportAnalysis::prepare(Arc::clone(&store), format, start, file.len(), opts)
+                .unwrap();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        observers.push(Box::new(HoldAtFirstFrame {
+            entered: Some(entered_tx),
+            release: release_rx,
+        }));
+        let ts = TsFile::start_observed(file, format, start, store, observers);
+        let reader = ts.reader();
+        transport.attach(Arc::clone(ts.index()), Arc::clone(&reader));
+        let syntax = Arc::new(SyntaxAnalysis::ts(
+            Launch::OnDemand,
+            Arc::clone(ts.index()),
+            Arc::clone(&reader),
+            Arc::clone(ts.index().store()),
+        ));
+        let media = TsMedia {
+            file: ts,
+            kind: FormatKind::Ts { format, start },
+            transport,
+            syntax,
+            background: reader,
+            closed: AtomicBool::new(false),
+        };
+        entered
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("aucune publication avant la fin");
+        let video = media.wait_first_frame().unwrap();
+        media.cancel_index();
+        release.send(()).unwrap();
+        let t0 = std::time::Instant::now();
+        let end = loop {
+            if let Some(end) = media.index_end() {
+                break end;
+            }
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(60),
+                "indexation non arrêtée"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(matches!(end, Err(OpenError::Abandoned)), "{end:?}");
+        let p = media.progress();
+        assert!(!p.complete, "indexation allée au bout : {p:?}");
+        assert!(p.bytes_done < p.bytes_total);
+        let src = media.source(video).unwrap();
+        assert!(!src.is_empty());
+        let mut buf = Vec::new();
+        src.read_au(0, &mut buf).unwrap();
+        assert_ne!(buf.len(), 0);
+        assert!(media.frame_info(video, 0).unwrap().is_some());
+        assert!(!media.store().is_discarded());
+        media.close();
+        assert!(media.store().is_discarded());
     }
 
     /// La génération de la structure repart de 0 après `u32::MAX` au lieu de se figer : deux
