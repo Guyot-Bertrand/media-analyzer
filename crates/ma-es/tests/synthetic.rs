@@ -1505,6 +1505,81 @@ fn oversized_pps_stream() -> (Vec<u8>, Vec<u64>) {
     es(&[h264_sps(MAIN), pps, h264_slice(IDR)])
 }
 
+/// Un jeu d'exactement `MAX_PARAM_SET_BYTES` octets ne se distingue pas, une fois stocké, d'un
+/// jeu coupé à la borne : la lecture à la demande le lit coupé. À l'indexation, il est donc lu
+/// coupé lui aussi et signalé trop long, comme un jeu plus grand dont il a les octets gardés.
+/// Jeux hostiles qui lisent jusqu'à la fin de leurs octets : lus entiers, ils finissent par
+/// une faute de troncature ; lus coupés, sans faute.
+#[test]
+fn param_set_of_exactly_the_cap_is_read_as_cut() {
+    // (règle, bit, valeur) des fautes de l'unité qui commence à `at`.
+    let faults_at = |ev: &[EsEvent], at: u64| {
+        faults_of(ev)
+            .into_iter()
+            .filter(|f| f.es_offset == at)
+            .map(|f| (f.fault.rule.def.id, f.fault.bit, f.fault.value))
+            .collect::<Vec<_>>()
+    };
+    let too_long = |len: usize| ("syn-unit-too-long", 0, i64::try_from(len).unwrap());
+    // H.264 : PPS à FMO de type 6 (un `slice_group_id` par unité de carte) sur 10⁶ unités.
+    let fmo = |len: usize| {
+        let mut w = BitWriter::new();
+        w.ue(0); // pic_parameter_set_id
+        w.ue(0); // seq_parameter_set_id
+        w.u(1, 0); // entropy_coding_mode_flag
+        w.u(1, 0); // bottom_field_pic_order_in_frame_present_flag
+        w.ue(1); // num_slice_groups_minus1
+        w.ue(6); // slice_group_map_type
+        w.ue(1_000_000); // pic_size_in_map_units_minus1
+        let mut pps = vec![0x68];
+        pps.extend(w.finish());
+        pps.resize(len, 0xFF);
+        let (data, at) = es(&[h264_sps(MAIN), pps]);
+        let (_, ev) = run_full(Codec::H264, &data);
+        faults_at(&ev, at[1] + 4)
+    };
+    assert_eq!(fmo(MAX_PARAM_SET_BYTES), [too_long(MAX_PARAM_SET_BYTES)]);
+    assert_eq!(fmo(70_000), [too_long(70_000)]);
+    let under = fmo(MAX_PARAM_SET_BYTES - 1);
+    assert_eq!(under.len(), 1, "{under:?}");
+    assert_eq!(under[0].0, "syn-unit-truncated", "sous la borne, lu entier");
+    // HEVC : VPS à `vps_num_layer_sets_minus1` = 10⁶ (un drapeau par bit jusqu'à la fin).
+    let hostile_vps = |len: usize| {
+        let mut w = BitWriter::new();
+        w.u(4, 0); // vps_video_parameter_set_id
+        w.u(2, 3); // base_layer_internal, available
+        w.u(6, 0); // vps_max_layers_minus1
+        w.u(3, 0); // vps_max_sub_layers_minus1
+        w.u(1, 1); // temporal_id_nesting
+        w.u(16, 0xFFFF);
+        w.u(8, 0x01); // profile_space, tier, profile_idc = 1
+        w.u(32, 0x6000_0000);
+        w.u(48, 0);
+        w.u(8, 93); // general_level_idc
+        w.u(1, 1); // sub_layer_ordering_info_present_flag
+        w.ue(4);
+        w.ue(2);
+        w.ue(0);
+        w.u(6, 63); // vps_max_layer_id
+        w.ue(1_000_000); // vps_num_layer_sets_minus1
+        let mut bits = w.finish();
+        bits.resize(len - 2, 0xFF);
+        let mut nal = vec![0x40, 0x01];
+        nal.extend(bits);
+        nal
+    };
+    let vps = |len: usize| {
+        let (data, at) = es(&[hostile_vps(len)]);
+        let (_, ev) = run_full(Codec::Hevc, &data);
+        faults_at(&ev, at[0] + 4)
+    };
+    assert_eq!(vps(MAX_PARAM_SET_BYTES), [too_long(MAX_PARAM_SET_BYTES)]);
+    assert_eq!(vps(70_000), [too_long(70_000)]);
+    let under = vps(MAX_PARAM_SET_BYTES - 1);
+    assert_eq!(under.len(), 1, "{under:?}");
+    assert_eq!(under[0].0, "syn-unit-truncated", "sous la borne, lu entier");
+}
+
 #[test]
 fn oversized_param_set_is_reported() {
     let (data, at) = oversized_pps_stream();

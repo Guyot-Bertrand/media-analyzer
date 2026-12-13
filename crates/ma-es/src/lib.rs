@@ -56,9 +56,18 @@ pub use syntax::{
 /// qui n'est ni un jeu de paramètres ni une tranche.
 pub const MAX_HEADER_BYTES: usize = 4096;
 
-/// Octets gardés au plus pour un VPS, un SPS ou un PPS (D2) ; au-delà, le jeu est lu jusqu'à
-/// la borne et signalé (`syn-unit-too-long`).
+/// Octets gardés au plus pour un VPS, un SPS ou un PPS (D2) ; un jeu qui atteint la borne est
+/// lu jusqu'à elle, comme coupé, et signalé (`syn-unit-too-long`) : une fois stocké, un jeu
+/// d'exactement cette taille ne se distingue pas d'un jeu coupé (voir [`kept_whole`]).
 pub const MAX_PARAM_SET_BYTES: usize = 65_536;
+
+/// Vrai si une unité gardée sur `kept` octets (de `len`), qui sera stockée en jeu de paramètres
+/// sous la borne `cap`, est lue entière. Une unité qui atteint la borne est lue coupée, même si
+/// elle y tient exactement : la lecture à la demande de sa copie stockée ne peut pas faire la
+/// différence, et les deux lectures doivent donner les mêmes fautes.
+pub(crate) fn kept_whole(kept: usize, len: u64, cap: usize) -> bool {
+    kept as u64 == len && kept < cap
+}
 
 /// Octets gardés au plus pour une tranche H.264 ou HEVC en niveau [`SyntaxLevel::Full`] (D2) :
 /// tables de pondération et environ 250 points d'entrée HEVC ; au-delà, l'en-tête est lu

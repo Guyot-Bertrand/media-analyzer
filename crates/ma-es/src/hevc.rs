@@ -23,7 +23,7 @@ use crate::framer::{NalKind, NalParser};
 use crate::startcode::is_slice;
 use crate::{
     AuMeta, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, MAX_SLICE_HEADER_BYTES,
-    NalLeading, ParamSet, RapClass, SyntaxLevel,
+    NalLeading, ParamSet, RapClass, SyntaxLevel, kept_whole,
 };
 
 /// Fautes de dépendance (D4 c) et jeux qui les réarment.
@@ -252,7 +252,7 @@ impl Hevc {
         // Un jeu identique au précédent (non relu, D4 a) n'est pas signalé de nouveau.
         if set_kind(t).is_some()
             && self.last.parsed.is_some()
-            && self.last.len > MAX_PARAM_SET_BYTES as u64
+            && self.last.len >= MAX_PARAM_SET_BYTES as u64
         {
             let f = FaultEvent {
                 es_offset: at,
@@ -311,6 +311,8 @@ impl NalParser for Hevc {
             }
             32..=34 => {
                 let kind = set_kind(t).unwrap_or(ParamKind::Vps);
+                // Lu coupé s'il atteint la borne, comme le sera sa copie stockée.
+                let whole = kept_whole(unit.len(), len, MAX_PARAM_SET_BYTES);
                 self.last.hash = fnv1a(unit);
                 if !self
                     .sets
