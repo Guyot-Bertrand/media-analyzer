@@ -934,8 +934,8 @@ impl Worker {
     }
 
     /// Ouverture du décodeur de la piste `video` refusée : mode `Unavailable` publié (événement à
-    /// chaque changement). Une demande suivante retente l'ouverture ; réussie, `publish` publie le mode du
-    /// nouveau service.
+    /// chaque changement). Une demande suivante retente l'ouverture ; réussie, `publish` publie le
+    /// mode du nouveau service.
     fn no_decoder(&mut self, video: u32) {
         let mode = DecodeModeName::Unavailable;
         let changed = {

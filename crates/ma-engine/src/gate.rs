@@ -7,11 +7,14 @@
 //! [`MAX_YIELD`] : la passe ralentit mais avance, et son annulation reste sous 500 ms. Hors
 //! navigation, la barrière ne retient rien.
 //!
-//! **Plancher de progression** : après chaque attente, le lecteur a une fenêtre libre où il
-//! n'attend plus, jusqu'à [`FREE_BYTES`] lus ou [`FREE_TIME`] écoulé (le premier atteint). Le
-//! compte se fait au volume lu, pas à l'appel : des lectures de 64 Kio et de 1 Mio sont traitées
-//! de même. Sans ce plancher, une passe à petites lectures (syntaxe) ne progressait presque plus
-//! pendant un parcours image par image continu (0,6 Mio/s, `docs/11-mesures-m5.md` §1).
+//! **Plancher de progression** : après chaque attente, le lecteur enveloppé a une fenêtre libre où
+//! il n'attend plus, jusqu'à [`FREE_BYTES`] lus ou [`FREE_TIME`] écoulé (le premier atteint). Le
+//! compte se fait au volume lu, pas à l'appel : des lectures de 64 Kio et de 1 Mio sont traitées de
+//! même. Le plancher vaut **par lecteur partagé du média**, pas par passe : un même lecteur
+//! enveloppé sert les passes transport, syntaxe et syntaxe de fond du média, qui se partagent donc
+//! sa fenêtre libre. Sans ce plancher, une passe à petites lectures (syntaxe) ne progressait
+//! presque plus pendant un parcours image par image continu (0,6 Mio/s, `docs/11-mesures-m5.md`
+//! §1).
 //!
 //! Retenue d'abord au seul décodage logiciel, la barrière vaut aussi en matériel depuis la mesure
 //! de D8 (Tâche 21 de M5, `docs/11-mesures-m5.md` §1) : en VA-API, les passes de fond relisant le
@@ -243,16 +246,17 @@ mod sched_gate {
     #[test]
     fn end_of_navigation_releases_a_waiting_read_after_nav_hold() {
         let gate = Arc::new(NavGate::default());
-        // Une demande servie il y a un moment : la navigation finit avant `MAX_YIELD`.
+        // Une demande servie il y a 100 ms : la navigation finit 50 ms plus tard, bien avant
+        // `MAX_YIELD`. Bornes larges des deux côtés (30 ms d'avance et 50 ms de retard du réveil
+        // tolérés ; la borne haute, `MAX_YIELD`, est la seule qui distingue un réveil par la fin de
+        // navigation d'une attente menée à son plafond.
         drop(gate.nav_begin());
-        std::thread::sleep(Duration::from_millis(70));
+        std::thread::sleep(Duration::from_millis(100));
         let t = timed(|| {
             gate.yield_point();
         });
-        assert!(
-            (Duration::from_millis(40)..Duration::from_millis(95)).contains(&t),
-            "relâché à {t:?}"
-        );
+        assert!(t < MAX_YIELD, "relâché à {t:?}, pas avant MAX_YIELD");
+        assert!(t >= Duration::from_millis(20), "relâché trop tôt : {t:?}");
     }
 
     struct Bytes(Vec<u8>);
