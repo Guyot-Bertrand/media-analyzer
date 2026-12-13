@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ma_open::{OpenOptions, Registry};
-use ma_store::{CleanupReport, StoreOptions};
+use ma_store::{CleanupReport, StoreError, StoreOptions};
 
 use crate::api::{ApiError, DecodeModeName};
 
@@ -28,9 +28,9 @@ pub type DecodeModeHook = Arc<dyn Fn() -> DecodeModeName + Send + Sync>;
 pub type TrackHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Appelé sur un fil `ma-search` juste avant sa reconstruction de l'index de recherche (tenir
-/// une reconstruction en cours).
+/// une reconstruction en cours) : une erreur rendue remplace la reconstruction (échec simulé).
 #[doc(hidden)]
-pub type RebuildHook = Arc<dyn Fn() + Send + Sync>;
+pub type RebuildHook = Arc<dyn Fn() -> Option<StoreError> + Send + Sync>;
 
 /// Lecture de la place d'un jeu en vigueur par `syntax_frame` où passe [`OffsetReadHook`].
 #[doc(hidden)]

@@ -196,8 +196,21 @@ pub(crate) const SETTINGS_UNKNOWN_CODES: MsgDef = MsgDef {
     params: &["key", "count", "kept"],
 };
 
-/// Fichiers du dossier de travail que le nettoyage au démarrage n'a pas pu supprimer (retentés
-/// au prochain démarrage).
+/// Dossiers ou fichiers de travail que le nettoyage n'a pas pu lire, accès refusé ou dossier
+/// refusé par les vérifications de sûreté (`CleanupReport::refused`, retentés au prochain
+/// nettoyage).
+pub(crate) const LIFECYCLE_CLEANUP_REFUSED: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-refused",
+    params: &["count"],
+};
+/// Dossiers ou entrées de travail illisibles pour une autre cause (`CleanupReport::unreadable`,
+/// retentés au prochain nettoyage).
+pub(crate) const LIFECYCLE_CLEANUP_UNREADABLE: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-unreadable",
+    params: &["count"],
+};
+/// Fichiers du dossier de travail que le nettoyage n'a pas pu supprimer
+/// (`CleanupReport::failed`, retentés au prochain démarrage).
 pub(crate) const LIFECYCLE_CLEANUP_FAILED: MsgDef = MsgDef {
     id: "lifecycle-cleanup-failed",
     params: &["count"],
@@ -225,10 +238,12 @@ pub(crate) const LIFECYCLE_PARAM_UNITS_UNKNOWN: MsgDef = MsgDef {
     id: "lifecycle-param-units-unknown",
     params: &["video", "carrier", "cause"],
 };
-/// Reconstruction de l'index de recherche du rapport en échec, après l'annulation de sa tâche.
+/// Reconstruction de l'index de recherche du rapport en échec, après l'annulation de sa tâche ;
+/// `cause` (texte, rendu par un sélecteur) : `io` (entrée-sortie), `store` (base), `cancelled`
+/// (écrivain arrêté sous elle), `internal` (autre).
 pub(crate) const SEARCH_REBUILD_FAILED: MsgDef = MsgDef {
     id: "lifecycle-search-rebuild-failed",
-    params: &[],
+    params: &["cause"],
 };
 
 // Export texte du rapport (`export/text.rs`) : en-tête, titres des colonnes, gravités et
@@ -967,6 +982,8 @@ pub const MESSAGES: &[MsgDef] = &[
     SETTINGS_CLAMPED,
     SETTINGS_WRITE_FAILED,
     SETTINGS_UNKNOWN_CODES,
+    LIFECYCLE_CLEANUP_REFUSED,
+    LIFECYCLE_CLEANUP_UNREADABLE,
     LIFECYCLE_CLEANUP_FAILED,
     LIFECYCLE_CLEANUP_REMOVED,
     LIFECYCLE_REMOVE_FAILED,

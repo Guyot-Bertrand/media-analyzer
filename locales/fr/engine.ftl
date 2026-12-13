@@ -83,7 +83,7 @@ tr-pts-absent = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms }�
 syn-unit-truncated = Unité tronquée : { $value } bits demandés au-delà de la fin des données ({ $clause }).
 syn-exp-golomb-too-long = Code Exp-Golomb de plus de 31 zéros de tête ({ $clause }) : { $value } zéros au moins.
 syn-unreadable-beyond = Lecture impossible au-delà de ce champ : sa valeur fautive commande la suite de la syntaxe ({ $clause } ; valeur { $value }).
-syn-trailing-bits = Bits de fin de RBSP incorrects ({ $clause }) : bit d'arrêt nul, bit d'alignement non nul ou octets en trop (valeur { $value }).
+syn-trailing-bits = Bits de fin de RBSP incorrects ({ $clause }) : bit d'arrêt nul, bit d'alignement non nul ou octets en trop (valeur lue ou octets restants : { $value }).
 syn-unit-too-long = Unité de { $value } octets, qui atteint la borne de lecture : lue jusqu'à la borne, comme coupée ({ $clause }).
 syn-not-interpretable = Tranche non interprétable : jeu de paramètres { $value } absent ou illisible ({ $clause }).
 
@@ -243,12 +243,19 @@ settings-unknown-codes = { $kept ->
 }
 
 # Cycle de vie (ma-engine)
+lifecycle-cleanup-refused = Dossiers ou fichiers de travail non nettoyés, accès refusé ou dossier non sûr : { $count } (nouvel essai au prochain nettoyage).
+lifecycle-cleanup-unreadable = Dossiers ou fichiers de travail illisibles, non nettoyés : { $count } (nouvel essai au prochain nettoyage).
 lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).
 lifecycle-cleanup-removed = Fichiers laissés par une session précédente supprimés du dossier de travail : { $count }.
 lifecycle-remove-failed = Fichiers de travail du fichier fermé non supprimés : { $count } (supprimés au prochain démarrage).
 lifecycle-threads-stuck = Arrêt du moteur : { $count } fil(s) de travail encore occupé(s), laissé(s) en fond : { $threads }.
 lifecycle-param-units-unknown = Unités du jeu de paramètres de l'image { $carrier } (piste { $video }) non situées dans son image : lecture en échec ({ $cause }).
-lifecycle-search-rebuild-failed = La recherche dans le rapport n'a pas pu être reconstruite dans la langue choisie : elle reste dans l'ancienne langue (nouvel essai au prochain changement de langue).
+lifecycle-search-rebuild-failed = La recherche dans le rapport n'a pas pu être reconstruite dans la langue choisie ({ $cause ->
+    [io] erreur d'entrée-sortie
+    [store] erreur de la base
+    [cancelled] base arrêtée pendant la reconstruction
+   *[internal] erreur interne
+}) : elle reste dans l'ancienne langue (nouvel essai au prochain changement de langue).
 
 # Export texte du rapport (ma-engine)
 export-report-title = Rapport d'analyse : { $file }

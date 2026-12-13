@@ -1450,6 +1450,50 @@ fn new_work_dir_cleanup_reaches_the_lifecycle_journal() {
     );
 }
 
+/// Second chemin du nettoyage (dossier ouvert par `logs.work_dir`) : chaque cause a son message
+/// au journal, comme au démarrage. Verrou en 0000 (accès refusé), verrou illisible (un dossier
+/// porte son nom), base non supprimable (un dossier non vide porte son nom). L'accès refusé
+/// n'est pas vérifié sous root (qui lit un fichier en 0000).
+#[test]
+fn work_dir_cleanup_messages_name_their_cause() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let a = Arc::new(Workspace::temporary().unwrap());
+    let t = engine_in(&a, &src);
+    let b_root = tempfile::TempDir::new().unwrap();
+    let b = b_root.path().join("work");
+    std::fs::create_dir(&b).unwrap();
+    let root = std::fs::metadata(&b).unwrap().uid() == 0;
+    if root {
+        eprintln!("accès refusé non vérifié : root lit un verrou en 0000");
+    }
+    let refused = b.join("ma-3-ef.lock");
+    std::fs::write(&refused, b"").unwrap();
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::create_dir(b.join("ma-1-ab.lock")).unwrap();
+    std::fs::create_dir(b.join("ma-2-cd-0.sqlite")).unwrap();
+    std::fs::write(b.join("ma-2-cd-0.sqlite").join("x"), b"").unwrap();
+    set_work_dir(&t, &b);
+    open_ready(&t, &fake_file(t.files.path(), &src));
+    let count = |id: &str| -> Vec<_> {
+        t.lifecycle()
+            .messages
+            .into_iter()
+            .filter(|m| m.message.id == id)
+            .map(|m| (m.severity, m.message.params))
+            .collect()
+    };
+    let one = vec![(
+        ma_engine::api::Severity::Warning,
+        vec![("count".to_owned(), ma_engine::api::ParamValue::UInt(1))],
+    )];
+    if !root {
+        assert_eq!(count("lifecycle-cleanup-refused"), one);
+    }
+    assert_eq!(count("lifecycle-cleanup-unreadable"), one);
+    assert_eq!(count("lifecycle-cleanup-failed"), one);
+}
+
 /// Retour au dossier par défaut : l'espace personnalisé est lâché (son verrou d'instance part
 /// une fois ses bases fermées), la base suivante revient dans A.
 #[test]
