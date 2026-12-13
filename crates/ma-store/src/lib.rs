@@ -3,8 +3,9 @@
 //! - [`Workspace`] : dossier de travail, verrou d'instance, nettoyage des bases laissées par une
 //!   instance arrêtée, création des bases ;
 //! - [`Store`] : une base jetable, supprimée à la fermeture ([`Store::discard`] ou `Drop`) ;
-//!   écriture par un fil dédié à file bornée ([`WRITE_QUEUE`]), lectures sur deux connexions
-//!   (navigation, requêtes) qui n'attendent jamais l'écrivain ;
+//!   écriture par un fil dédié à file bornée ([`WRITE_QUEUE`]), lectures sur trois connexions,
+//!   une par voie ([`ReadLane`] : navigation, requêtes, analyses), qui n'attendent jamais
+//!   l'écrivain ni une autre voie ;
 //! - [`FrameIndex`] : table d'images compacte en mémoire (≤ 16 octets par image) et détail non
 //!   encore validé ;
 //! - [`PcrRow`], [`TrackRow`], unités ([`ma_core::Unit`]) : PCR, pistes et unités horodatées ;
@@ -19,7 +20,8 @@
 //!   [`Store::tr_histogram`], [`Store::pcr_info`]) et débits ([`Store::put_bitrate`],
 //!   [`Store::bitrate_stats`], [`Store::bitrate_series`]) d'une analyse, ramenés à N points ;
 //! - jeux de paramètres vidéo ([`Store::put_param_sets`], [`Store::param_sets_at`],
-//!   [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à une image ;
+//!   [`Store::param_sets_for`], [`ParamSetRow`]) : une ligne par changement, jeux en vigueur à
+//!   une image ;
 //! - [`TextRenderer`], [`StoredMessage`] : le moteur n'émet aucun texte, l'appelant le rend.
 //!
 //! Noms dans le dossier : `ma-<pid>-<nonce hex>.lock` (verrou de l'instance), puis
@@ -48,13 +50,17 @@ pub use bitrate::{
 pub use error::StoreError;
 pub use frames::{BLOCK, Detail, FrameIndex};
 pub use messages::MESSAGES;
-pub use params::ParamSetRow;
-pub use report::{MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, PageFrom, StoreSink};
+pub use params::{MAX_OWN_SETS, ParamSetRow, ParamSetsFor};
+pub use report::{
+    MARK_STEP, MESSAGE_BATCH, MessageCounts, MessageFilter, MessageGroup, NodeCounts, PageAt,
+    PageFrom, PidSel, RunScope, StoreSink,
+};
 pub use reporter::RunReporter;
 pub use runs::{RunId, RunInfo, RunKind, RunStatus};
-pub use store::{DEFAULT_MUTE_AFTER, Store, StoreOptions, StoredMessage, TextRenderer};
+pub use store::{DEFAULT_MUTE_AFTER, ReadLane, Store, StoreOptions, StoredMessage, TextRenderer};
 pub use tr::{
-    HIST_BUCKETS, HistDelta, OccurrencePos, PcrInfoRow, TrBatch, TrStateRow, TrSummaryRow,
+    HIST_BUCKETS, HistDelta, MAX_PCR_POINTS, OccurrencePos, PcrInfoRow, TrBatch, TrStateRow,
+    TrSummaryRow,
 };
 pub use units::{MAX_UNIT_TICKS, PcrRow, TrackRow, Untimed};
 pub use workspace::{

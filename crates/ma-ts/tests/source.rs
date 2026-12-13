@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ma_core::{AuSource, Codec, Leading, PictureType, RapKind};
+use ma_core::{AuReadError, AuSource, Codec, Leading, PictureType, RapKind};
 use ma_decode::{NotDecodable, start_for};
 use ma_es::RapClass;
-use ma_io::{BlockCache, CacheConfig, FileSource, Locality};
+use ma_io::{CacheConfig, Locality};
 use ma_store::{MessageFilter, PageFrom, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::{
     CorruptingSource, corpus_file, corpus_file_if_present, ffmpeg_es, ffprobe_frames,
@@ -241,25 +241,24 @@ fn first_video_of_the_pmt_is_selected() {
     let src = open("ts_ref");
     assert_eq!((src.pid(), src.codec()), (0x100, Codec::Hevc));
     assert!(src.len() > 0);
-    // MPTS : la vidéo du 1er programme ; les autres restent accessibles par `for_video`.
+    // MPTS : la vidéo du 1er programme ; les autres restent accessibles par `TsFile::source`.
     let mpts = open("mpts_3prog");
     let st = mpts.index().structure();
     let first = st.programs[0].streams[0].pid;
     assert_eq!(mpts.pid(), first);
-    let path = corpus_file("mpts_3prog");
-    let io = Arc::new(BlockCache::new(
-        FileSource::open(&path).unwrap(),
-        CacheConfig::for_locality(Locality::Local),
-    ));
+    let mut file = start_file(
+        &corpus_file("mpts_3prog"),
+        temp_store(StoreOptions::default()),
+    );
+    file.join().unwrap();
     let other = st.programs[2].streams[0].pid;
-    let third = TsAuSource::for_video(mpts.index().clone(), io.clone(), other).unwrap();
+    let third = file.source(other).unwrap();
     assert_eq!(third.pid(), other);
     assert_eq!(third.len(), 50);
     let mut buf = Vec::new();
     third.read_au(0, &mut buf).unwrap();
     assert!(buf.starts_with(&[0, 0, 0, 1]) || buf.starts_with(&[0, 0, 1]));
-    assert_eq!(third.indexer_io_stats(), ma_io::IoStats::default());
-    assert!(TsAuSource::for_video(mpts.index().clone(), io, 0x1FFE).is_none());
+    assert!(file.source(0x1FFE).is_none());
 }
 
 fn write_tmp(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> PathBuf {
@@ -320,7 +319,10 @@ fn read_out_of_index_is_an_error() {
     let src = open("hevc_720p_cut");
     let n = src.len();
     let err = src.read_au(n, &mut Vec::new()).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(
+        matches!(&err, AuReadError::Other { kind, .. } if *kind == std::io::ErrorKind::InvalidInput),
+        "{err:?}"
+    );
     assert_eq!(
         (src.entry(n), src.au_info(n).unwrap(), src.decode_idx_of(n)),
         (None, None, None)
@@ -343,7 +345,7 @@ fn modified_file_is_detected_within_the_revalidation_period() {
     for i in 0..=REVALIDATE_EVERY {
         if let Err(e) = src.read_au(1, &mut buf) {
             failed_at = Some(i);
-            assert!(e.to_string().contains("modifié"), "{e}");
+            assert_eq!(e, AuReadError::Modified);
             break;
         }
     }
@@ -351,7 +353,11 @@ fn modified_file_is_detected_within_the_revalidation_period() {
     assert!(i < REVALIDATE_EVERY, "{i}");
     // Définitif : même les AU déjà lues sont refusées.
     for d in [0, 1, 100] {
-        assert!(src.read_au(d, &mut buf).is_err(), "AU {d}");
+        assert_eq!(
+            src.read_au(d, &mut buf),
+            Err(AuReadError::Modified),
+            "AU {d}"
+        );
     }
     assert_eq!(src.len(), 250);
     assert!(src.entry(100).is_some());
@@ -365,15 +371,83 @@ fn replaced_file_is_detected() {
     let other = dir.path().join("other.ts");
     std::fs::copy(corpus_file("hevc_720p_main10"), &other).unwrap();
     std::fs::rename(&other, &path).unwrap();
+    assert_eq!(read_until_error(&src, 3), AuReadError::Modified);
+}
+
+/// Lit `d` jusqu'à l'échec, au plus une période de revalidation (plus une lecture) : rend l'erreur.
+fn read_until_error(src: &TsAuSource, d: u32) -> AuReadError {
     let mut buf = Vec::new();
-    let failures = (0..=REVALIDATE_EVERY)
-        .filter(|_| src.read_au(3, &mut buf).is_err())
-        .count();
-    assert!(failures >= 1);
+    (0..=REVALIDATE_EVERY)
+        .find_map(|_| src.read_au(d, &mut buf).err())
+        .expect("changement du fichier non détecté")
+}
+
+/// M5 (report M2a) : base supprimée ⇒ `Discarded`, typé, jamais une erreur d'E/S opaque.
+#[test]
+fn read_after_discard_is_typed() {
+    let store = temp_store(StoreOptions::default());
+    let mut file = start_file(&corpus_file("h264_720p_closed"), Arc::clone(&store));
+    file.join().unwrap();
+    let src = file.source(file.wait_first_frame().unwrap()).unwrap();
+    let mut buf = Vec::new();
+    src.read_au(0, &mut buf).unwrap();
+    store.discard();
+    assert_eq!(src.read_au(1, &mut buf), Err(AuReadError::Discarded));
+}
+
+/// M5 (report M2a) : fichier raccourci après l'ouverture ⇒ `Truncated` ; remplacé ⇒ `Modified`.
+#[test]
+fn read_of_a_truncated_file_is_typed() {
+    let (_dir, path) = scratch_copy("h264_720p_closed");
+    let src = TsAuSource::open(&path).unwrap();
+    let size = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(size / 2)
+        .unwrap();
+    let err = src.read_au(src.len() - 1, &mut Vec::new()).unwrap_err();
+    assert_eq!(
+        err,
+        AuReadError::Truncated {
+            expected_len: size,
+            actual_len: size / 2
+        }
+    );
+
+    let (dir, path) = scratch_copy("h264_720p_closed");
+    let src = TsAuSource::open(&path).unwrap();
+    let other = dir.path().join("other.ts");
+    std::fs::copy(corpus_file("hevc_720p_main10"), &other).unwrap();
+    std::fs::rename(&other, &path).unwrap();
+    assert_eq!(read_until_error(&src, 3), AuReadError::Modified);
+}
+
+/// M5 (report M2a, `other_video`) : deux vidéos du même fichier partagent le cache de blocs et
+/// l'identité du fichier ; un remplacement vu par l'une est vu par l'autre.
+#[test]
+fn second_video_shares_cache_and_identity() {
+    let (dir, path) = scratch_copy("mpts_3prog");
+    let mut file = start_file(&path, temp_store(StoreOptions::default()));
+    file.join().unwrap();
+    let st = file.index().structure();
+    let a = file.source(st.programs[0].streams[0].pid).unwrap();
+    let b = file.source(st.programs[2].streams[0].pid).unwrap();
+    let before = b.io_stats();
+    a.read_au(0, &mut Vec::new()).unwrap();
+    assert!(b.io_stats().syscalls > before.syscalls, "cache non partagé");
+    assert_eq!(a.io_stats(), b.io_stats());
+    let other = dir.path().join("other.ts");
+    std::fs::copy(corpus_file("h264_720p_closed"), &other).unwrap();
+    std::fs::rename(&other, &path).unwrap();
+    assert_eq!(read_until_error(&a, 1), AuReadError::Modified);
+    // Sans attendre sa propre revalidation : l'identité est celle du fichier.
+    assert_eq!(b.read_au(1, &mut Vec::new()), Err(AuReadError::Modified));
 }
 
 /// Troncature après l'ouverture (Review Focus 2) : une AU au-delà de la coupure est une erreur
-/// (`UnexpectedEof`), une AU avant la coupure reste lisible, y compris après revalidation.
+/// (`Truncated`), une AU avant la coupure reste lisible, y compris après revalidation.
 #[test]
 fn truncated_file_keeps_serving_the_aus_before_the_cut() {
     let (_dir, path) = scratch_copy("h264_720p_closed");
@@ -390,7 +464,7 @@ fn truncated_file_keeps_serving_the_aus_before_the_cut() {
     let last = src.len() - 1;
     let mut buf = Vec::new();
     let err = src.read_au(last, &mut buf).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");
+    assert!(matches!(err, AuReadError::Truncated { .. }), "{err}");
     for _ in 0..2 * REVALIDATE_EVERY {
         src.read_au(2, &mut buf).unwrap();
         assert_eq!(buf, early);
@@ -398,7 +472,7 @@ fn truncated_file_keeps_serving_the_aus_before_the_cut() {
     // Refus immédiat, sans relecture, une fois la troncature connue.
     let before = src.io_stats();
     let err = src.read_au(last - 1, &mut buf).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof, "{err}");
+    assert!(matches!(err, AuReadError::Truncated { .. }), "{err}");
     assert_eq!(src.io_stats().syscalls, before.syscalls);
 }
 
@@ -865,17 +939,12 @@ fn caller_store_survives_a_failed_open() {
 fn internal_base_is_deleted_with_the_last_source_and_thread() {
     let path = corpus_file("h264_720p_closed");
     // Fil d'abord (attendu par le handle), puis source : supprimée à la dernière source.
+    // (Une seconde source qui garde la base : test unitaire de `source.rs`.)
     let (src, handle) = TsAuSource::open_progressive(&path).unwrap();
     let db = src.index().store().path().to_owned();
     handle.join().unwrap();
-    let io = Arc::new(BlockCache::new(
-        FileSource::open(&path).unwrap(),
-        CacheConfig::for_locality(Locality::Local),
-    ));
-    let other = TsAuSource::for_video(Arc::clone(src.index()), io, src.pid()).unwrap();
-    drop(src);
     assert!(db.exists(), "supprimée alors qu'une source vit");
-    drop(other);
+    drop(src);
     assert!(!db.exists(), "base gardée après la dernière source");
     // Source d'abord, fil encore vivant : supprimée tout de suite, l'indexeur s'arrête.
     let store_path = {

@@ -14,13 +14,23 @@
 //!   Un groupe `(id, pid)` est la somme de ses lignes, toutes analyses confondues ; les compteurs
 //!   et les groupes restent exacts sous un filtre de gravité, de famille ou de sous-famille.
 //!
-//! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`, `run`. Un filtre de famille ou
-//! de sous-famille **seul** n'a pas d'index : une page parcourt la table par `seq` jusqu'à
-//! trouver `limit` messages, donc toute la table si la (sous-)famille est rare ou absente ; de
-//! même pour `messages_at` sous un tel filtre (`OFFSET` sur la table). Les familles sont 5 et
+//! Index de `messages` : `seq` (rowid), `(id, pid)`, `severity`, `pid`, `(run, seq)`,
+//! `(decode_idx, pid)` partiel (messages d'une image). Un filtre de famille ou de sous-famille
+//! **seul** n'a pas d'index : une page parcourt la table par `seq` jusqu'à trouver `limit`
+//! messages, donc toute la table si la (sous-)famille est rare ou absente. Les familles sont 5 et
 //! couvrent en pratique de grandes parts du rapport ; un index de sous-famille sera ajouté si
-//! l'interface (M6) filtre souvent sur une sous-famille rare. Les `seq` n'étant pas denses,
-//! `messages_at` cherche la ligne par `OFFSET` même sans filtre (parcours de la table par `seq`).
+//! l'interface (M6) filtre souvent sur une sous-famille rare.
+//!
+//! Rang d'une ligne (`seq_at_row`, D9 de M5) : les `seq` n'étant pas denses (analyses remplacées),
+//! `message_marks(run, k, seq)` garde le `seq` du message de rang `k × MARK_STEP` de chaque
+//! analyse, écrit par l'écrivain dans la transaction du message. Sous un filtre qui ne porte que
+//! sur les analyses (`MessageFilter::is_plain`), le rang se résout par ces marques (une analyse :
+//! accès direct ; deux à quatre : dichotomie sur `seq`) sans `OFFSET` de plus de
+//! `MARK_STEP − 1` lignes ; sous tout autre filtre, `OFFSET` sur l'ensemble filtré.
+//!
+//! Analyses retenues (`RunScope`) : par défaut l'indexation (0) et l'analyse courante de chaque
+//! genre (la plus récente de `runs`). Le critère de `run` n'est ajouté que si une analyse plus
+//! ancienne existe encore, pour garder les plans des rapports sans analyse remplacée.
 //!
 //! Sourdine (D3 de M2b, D2 de M3) : clé `(run, id, pid)`, « aucun PID » comptant comme une
 //! valeur. Au-delà de `mute_after` messages enregistrés pour une clé, les suivants ne sont plus
@@ -28,12 +38,12 @@
 //! mémoire, une entrée par clé) et écrits dans `message_counts` à chaque transaction ; les
 //! entrées d'une analyse remplacée sont oubliées ([`ReportWriter::forget_run`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ma_core::{Cause, CauseKind, Family, Indicator, Message, MessageSink, Param, Severity};
 use rusqlite::types::Value;
-use rusqlite::{Connection, Row, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
 use crate::error::StoreError;
 use crate::runs::RunId;
@@ -43,6 +53,31 @@ use crate::store::{Store, StoredMessage, TextRenderer};
 /// Messages par lot envoyé à l'écrivain par [`StoreSink`].
 pub const MESSAGE_BATCH: usize = 1_024;
 
+/// Écart, en messages enregistrés d'une analyse, entre deux marques de `message_marks`.
+pub const MARK_STEP: u64 = 4_096;
+
+/// Analyses au plus dont le rang d'une ligne se résout par les marques (une par genre, plus
+/// l'indexation) ; au-delà, `OFFSET`.
+const MAX_MARK_RUNS: usize = 4;
+
+/// Sélection d'un PID dans un filtre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PidSel {
+    Pid(u16),
+    /// Messages sans PID.
+    None,
+}
+
+/// Analyses retenues par un filtre.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum RunScope {
+    /// Analyse 0 (indexation) et analyse courante de chaque genre.
+    #[default]
+    Current,
+    All,
+    Only(Vec<RunId>),
+}
+
 /// Filtre du rapport : chaque liste vide ne filtre pas ; les critères se combinent par ET, les
 /// valeurs d'une même liste par OU. `text` : recherche plein texte (mots en préfixe, par ET).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -50,9 +85,34 @@ pub struct MessageFilter {
     pub severities: Vec<Severity>,
     pub families: Vec<Family>,
     pub sub_families: Vec<String>,
-    pub pids: Vec<u16>,
+    pub pids: Vec<PidSel>,
     pub ids: Vec<String>,
     pub text: Option<String>,
+    /// Défaut : `Current`.
+    pub runs: RunScope,
+}
+
+impl MessageFilter {
+    /// Aucun critère autre que `runs` : le rang se résout par les marques.
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        self.severities.is_empty()
+            && self.families.is_empty()
+            && self.sub_families.is_empty()
+            && self.pids.is_empty()
+            && self.ids.is_empty()
+            && self.text.is_none()
+    }
+}
+
+/// Erreurs et avertissements enregistrés d'un nœud `(pid, program)` (`None` : sans PID ou sans
+/// programme).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeCounts {
+    pub pid: Option<u16>,
+    pub program: Option<u16>,
+    pub errors: u64,
+    pub warnings: u64,
 }
 
 /// Point de départ d'une page (curseur sur `seq`, sans `OFFSET`).
@@ -66,6 +126,15 @@ pub enum PageFrom {
     After(u64),
     /// Messages de `seq` strictement inférieur (les plus proches).
     Before(u64),
+}
+
+/// Début d'une page lue avec ses compteurs ([`Store::page_with_counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageAt {
+    /// Curseur sur `seq`.
+    Cursor(PageFrom),
+    /// Ligne de rang donné sous le filtre (0 = première).
+    Row(u64),
 }
 
 /// Compteurs du rapport sous un filtre : `errors`, `warnings`, `infos` comptent les messages
@@ -330,10 +399,11 @@ fn to_stored(seq: u64, run: RunId, m: &Message) -> StoredMessage {
     }
 }
 
-/// Ligne de `message_counts` : `(analyse, id, pid, gravité, famille, sous-famille)`.
+/// Ligne de `message_counts` : `(analyse, id, pid, programme, gravité, famille, sous-famille)`.
 type CountKey = (
     RunId,
     &'static str,
+    Option<u16>,
     Option<u16>,
     Severity,
     Family,
@@ -363,6 +433,8 @@ pub(crate) struct ReportWriter {
     occurrences: u64,
     /// Messages enregistrés par clé de sourdine `(run, id, pid)`.
     muting: HashMap<MuteKey, u64>,
+    /// Messages enregistrés par analyse (rang des marques).
+    stored: HashMap<RunId, u64>,
     counts: HashMap<CountKey, KeyCount>,
 }
 
@@ -374,6 +446,7 @@ impl ReportWriter {
             next_seq: 0,
             occurrences: 0,
             muting: HashMap::new(),
+            stored: HashMap::new(),
             counts: HashMap::new(),
         }
     }
@@ -391,13 +464,23 @@ impl ReportWriter {
              params, run, packet, program, arrival, cause_ind, cause_packet)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         )?;
+        let mut mark =
+            tx.prepare_cached("INSERT INTO message_marks(run, k, seq) VALUES (?1, ?2, ?3)")?;
         let mut written = 0;
         for m in msgs {
             let occ = self.occurrences;
             self.occurrences += 1;
             let k = self
                 .counts
-                .entry((run, m.id, m.pid, m.severity, m.family, m.sub_family))
+                .entry((
+                    run,
+                    m.id,
+                    m.pid,
+                    m.program,
+                    m.severity,
+                    m.family,
+                    m.sub_family,
+                ))
                 .or_insert(KeyCount {
                     stored: 0,
                     total: 0,
@@ -416,6 +499,11 @@ impl ReportWriter {
             self.next_seq += 1;
             k.stored += 1;
             k.first_seq.get_or_insert(seq);
+            let rank = self.stored.entry(run).or_insert(0);
+            if rank.is_multiple_of(MARK_STEP) {
+                mark.execute(params![run, *rank / MARK_STEP, seq])?;
+            }
+            *rank += 1;
             st.execute(params![
                 seq,
                 m.id,
@@ -447,11 +535,11 @@ impl ReportWriter {
     /// Écrit les compteurs modifiés (avant la validation de la transaction).
     pub(crate) fn finish(&mut self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare_cached(
-            "INSERT OR REPLACE INTO message_counts(run, id, pid, severity, family, sub_family,
-             stored, total, first_seq, first_occ)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT OR REPLACE INTO message_counts(run, id, pid, program, severity, family,
+             sub_family, stored, total, first_seq, first_occ)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?;
-        for (&(run, id, pid, severity, family, sub_family), k) in &mut self.counts {
+        for (&(run, id, pid, program, severity, family, sub_family), k) in &mut self.counts {
             if !k.dirty {
                 continue;
             }
@@ -459,6 +547,7 @@ impl ReportWriter {
                 run,
                 id,
                 pid_key(pid),
+                pid_key(program),
                 severity_code(severity),
                 family_code(family),
                 sub_family,
@@ -482,6 +571,7 @@ impl ReportWriter {
         }
         self.counts.retain(|k, _| k.0 != run);
         self.muting.retain(|k, _| k.0 != run);
+        self.stored.remove(&run);
     }
 
     /// Change de rendu et reconstruit l'index de la recherche.
@@ -507,7 +597,14 @@ struct Where {
 impl Where {
     /// Filtre `f` ; `fts` : expression FTS5 déjà construite (`None` : pas de recherche). Les
     /// noms de colonnes sont communs à `messages` et `message_counts`.
-    fn new(f: &MessageFilter, fts: Option<&str>) -> Where {
+    ///
+    /// `counts` : le filtre porte sur `message_counts`, où « aucun PID » vaut -1.
+    fn new(
+        c: &Connection,
+        f: &MessageFilter,
+        fts: Option<&str>,
+        counts: bool,
+    ) -> rusqlite::Result<Where> {
         let mut w = Where {
             clauses: Vec::new(),
             args: Vec::new(),
@@ -522,12 +619,46 @@ impl Where {
             "sub_family",
             f.sub_families.iter().map(|s| s.clone().into()),
         );
-        w.any("pid", f.pids.iter().map(|&p| i64::from(p).into()));
+        w.pids(&f.pids, counts);
         w.any("id", f.ids.iter().map(|s| s.clone().into()));
         if let Some(q) = fts {
             w.push("messages_fts MATCH ?", q.to_owned().into());
         }
-        w
+        if let Some(runs) = scoped_runs(c, &f.runs)? {
+            // Aucune des analyses demandées n'est en base : la liste vide ne retient rien.
+            if runs.is_empty() {
+                w.clauses.push("0".to_owned());
+            }
+            w.any("run", runs.iter().map(|&r| i64::from(r).into()));
+        }
+        Ok(w)
+    }
+
+    /// Critère de PID : « aucun PID » est `NULL` dans `messages`, -1 dans `message_counts`.
+    fn pids(&mut self, sel: &[PidSel], counts: bool) {
+        let some = sel.iter().filter_map(|s| match s {
+            PidSel::Pid(p) => Some(i64::from(*p)),
+            PidSel::None => None,
+        });
+        let none = sel.contains(&PidSel::None);
+        let before = self.args.len();
+        self.args.extend(some.map(Value::from));
+        if none && counts {
+            self.args.push((-1).into());
+        }
+        let n = self.args.len() - before;
+        let mut parts = Vec::new();
+        if n > 0 {
+            parts.push(format!("pid IN ({})", vec!["?"; n].join(", ")));
+        }
+        if none && !counts {
+            parts.push("pid IS NULL".to_owned());
+        }
+        match parts.len() {
+            0 => {}
+            1 => self.clauses.push(parts.remove(0)),
+            _ => self.clauses.push(format!("({})", parts.join(" OR "))),
+        }
     }
 
     fn any(&mut self, col: &str, values: impl Iterator<Item = Value>) {
@@ -574,6 +705,36 @@ impl Where {
     }
 }
 
+/// Analyses de `scope` à retenir : `None` quand elles couvrent toutes celles qui existent (aucun
+/// critère de `run` à ajouter : les plans de requête restent ceux d'un rapport sans analyses
+/// remplacées).
+fn scoped_runs(c: &Connection, scope: &RunScope) -> rusqlite::Result<Option<Vec<RunId>>> {
+    let wanted: Vec<RunId> = match scope {
+        RunScope::All => return Ok(None),
+        RunScope::Only(v) => v.clone(),
+        RunScope::Current => {
+            let mut v = vec![0];
+            let mut st = c.prepare_cached("SELECT max(run) FROM runs GROUP BY kind")?;
+            for r in st.query_map([], |r| r.get::<_, RunId>(0))? {
+                v.push(r?);
+            }
+            v
+        }
+    };
+    let mut existing = vec![0];
+    let mut st = c.prepare_cached("SELECT run FROM runs")?;
+    for r in st.query_map([], |r| r.get::<_, RunId>(0))? {
+        existing.push(r?);
+    }
+    let mut wanted = wanted;
+    wanted.sort_unstable();
+    wanted.dedup();
+    if existing.iter().all(|r| wanted.contains(r)) {
+        return Ok(None);
+    }
+    Ok(Some(wanted))
+}
+
 /// Entier SQLite d'un `u64` (borné à `i64::MAX`).
 fn int(v: u64) -> Value {
     Value::Integer(i64::try_from(v).unwrap_or(i64::MAX))
@@ -597,7 +758,7 @@ pub(crate) fn messages(
     from: PageFrom,
     limit: u32,
 ) -> rusqlite::Result<Vec<StoredMessage>> {
-    let mut w = Where::new(f, fts);
+    let mut w = Where::new(c, f, fts, false)?;
     let key = w.key();
     let desc = match from {
         PageFrom::Start => false,
@@ -625,9 +786,117 @@ pub(crate) fn messages(
     Ok(v)
 }
 
-/// `limit` messages au plus à partir de la ligne `row` (0 = premier message du filtre). Le `seq`
-/// de la ligne est trouvé par `OFFSET` (sur un index quand le filtre en a un) : `seq` n'est pas
-/// dense, une analyse remplacée y laisse des trous.
+/// `seq` de la ligne `row` (0 = première) sous `f` ; `None` au-delà de la dernière. Sous un filtre
+/// qui ne porte que sur les analyses : par les marques, sans `OFFSET` de plus de
+/// `MARK_STEP − 1` lignes ; sinon par `OFFSET` (`seq` n'est pas dense, une analyse remplacée y
+/// laisse des trous).
+pub(crate) fn seq_at_row(
+    c: &Connection,
+    f: &MessageFilter,
+    fts: Option<&str>,
+    row: u64,
+) -> rusqlite::Result<Option<u64>> {
+    if f.is_plain() {
+        let runs = marked_runs(c, &f.runs)?;
+        if runs.len() <= MAX_MARK_RUNS {
+            return seq_by_marks(c, &runs, row);
+        }
+    }
+    let w = Where::new(c, f, fts, false)?;
+    let sql = format!(
+        "SELECT {key} FROM {} WHERE {} ORDER BY {key} LIMIT 1 OFFSET ?",
+        w.from(),
+        w.sql(),
+        key = w.key()
+    );
+    let mut args = w.args;
+    args.push(int(row));
+    c.prepare_cached(&sql)?
+        .query_row(params_from_iter(&args), |r| r.get(0))
+        .optional()
+}
+
+/// Analyses de `scope` qui ont au moins un message (elles ont une marque `k = 0`).
+fn marked_runs(c: &Connection, scope: &RunScope) -> rusqlite::Result<Vec<RunId>> {
+    let scoped = scoped_runs(c, scope)?;
+    let mut st = c.prepare_cached("SELECT run FROM message_marks WHERE k = 0 ORDER BY run")?;
+    let mut out = Vec::new();
+    for r in st.query_map([], |r| r.get::<_, RunId>(0))? {
+        let r = r?;
+        if scoped.as_ref().is_none_or(|v| v.contains(&r)) {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
+fn seq_by_marks(c: &Connection, runs: &[RunId], row: u64) -> rusqlite::Result<Option<u64>> {
+    match runs {
+        [] => Ok(None),
+        &[run] => {
+            let mark: Option<u64> = c
+                .prepare_cached("SELECT seq FROM message_marks WHERE run = ?1 AND k = ?2")?
+                .query_row(params![run, row / MARK_STEP], |r| r.get(0))
+                .optional()?;
+            let Some(mark) = mark else { return Ok(None) };
+            c.prepare_cached(
+                "SELECT seq FROM messages WHERE run = ?1 AND seq >= ?2 ORDER BY seq
+                 LIMIT 1 OFFSET ?3",
+            )?
+            .query_row(params![run, mark, row % MARK_STEP], |r| r.get(0))
+            .optional()
+        }
+        _ => {
+            // Plus petit `seq` dont le rang (nombre de messages de `seq` inférieur ou égal) vaut
+            // `row + 1` ; il est celui d'un message, le rang ne montant que sur eux.
+            let mut hi = 0;
+            for &run in runs {
+                let m: Option<u64> = c
+                    .prepare_cached("SELECT max(seq) FROM messages WHERE run = ?1")?
+                    .query_row([run], |r| r.get(0))?;
+                hi = hi.max(m.unwrap_or(0));
+            }
+            if rank(c, runs, hi)? <= row {
+                return Ok(None);
+            }
+            let mut lo = 0;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if rank(c, runs, mid)? > row {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            Ok(Some(lo))
+        }
+    }
+}
+
+/// Messages de `runs` de `seq` inférieur ou égal à `s`, par la plus grande marque qui ne dépasse
+/// pas `s`.
+fn rank(c: &Connection, runs: &[RunId], s: u64) -> rusqlite::Result<u64> {
+    let mut total = 0;
+    for &run in runs {
+        let mark: Option<(u64, u64)> = c
+            .prepare_cached(
+                "SELECT k, seq FROM message_marks WHERE run = ?1 AND seq <= ?2
+                 ORDER BY k DESC LIMIT 1",
+            )?
+            .query_row(params![run, s], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((k, seq)) = mark else { continue };
+        let after: u64 = c
+            .prepare_cached(
+                "SELECT count(*) FROM messages WHERE run = ?1 AND seq > ?2 AND seq <= ?3",
+            )?
+            .query_row(params![run, seq, s], |r| r.get(0))?;
+        total += k * MARK_STEP + after + 1;
+    }
+    Ok(total)
+}
+
+/// `limit` messages au plus à partir de la ligne `row` (0 = premier message du filtre).
 pub(crate) fn messages_at(
     c: &Connection,
     f: &MessageFilter,
@@ -635,17 +904,97 @@ pub(crate) fn messages_at(
     row: u64,
     limit: u32,
 ) -> rusqlite::Result<Vec<StoredMessage>> {
-    let w = Where::new(f, fts);
-    let (cond, from, key) = (w.sql(), w.from(), w.key());
+    let Some(seq) = seq_at_row(c, f, fts, row)? else {
+        return Ok(Vec::new());
+    };
+    let from = seq.checked_sub(1).map_or(PageFrom::Start, PageFrom::After);
+    messages(c, f, fts, from, limit)
+}
+
+/// Requête des messages de l'image `decode_idx` du PID `pid` (`None` : ES brut) et ses arguments.
+pub(crate) fn frame_query(
+    c: &Connection,
+    f: &MessageFilter,
+    fts: Option<&str>,
+    pid: Option<u16>,
+    decode_idx: u32,
+    limit: u32,
+) -> rusqlite::Result<(String, Vec<Value>)> {
+    let mut w = Where::new(c, f, fts, false)?;
+    w.push("decode_idx = ?", decode_idx.into());
+    match pid {
+        Some(p) => w.push("messages.pid = ?", i64::from(p).into()),
+        None => w.clauses.push("messages.pid IS NULL".to_owned()),
+    }
+    let key = w.key();
     let sql = format!(
-        "SELECT {MESSAGE_COLUMNS} FROM {from} WHERE {cond} AND {key} >= (SELECT {key} FROM {from}
-         WHERE {cond} ORDER BY {key} LIMIT 1 OFFSET ?) ORDER BY {key} LIMIT ?"
+        "SELECT {MESSAGE_COLUMNS} FROM {} WHERE {} ORDER BY {key} LIMIT ?",
+        w.from(),
+        w.sql()
     );
-    let mut args = w.args.clone();
-    args.extend(w.args.iter().cloned());
-    args.push(int(row));
-    args.push(limit.into());
+    w.args.push(limit.into());
+    Ok((sql, w.args))
+}
+
+/// Messages rattachés à l'image `decode_idx` du PID `pid` (`None` : ES brut), par `seq`.
+pub(crate) fn messages_of_frame(
+    c: &Connection,
+    f: &MessageFilter,
+    fts: Option<&str>,
+    pid: Option<u16>,
+    decode_idx: u32,
+    limit: u32,
+) -> rusqlite::Result<Vec<StoredMessage>> {
+    let (sql, args) = frame_query(c, f, fts, pid, decode_idx, limit)?;
     query_messages(c, &sql, &args)
+}
+
+/// Message de `seq` donné.
+pub(crate) fn message(c: &Connection, seq: u64) -> rusqlite::Result<Option<StoredMessage>> {
+    c.prepare_cached(&format!(
+        "SELECT {MESSAGE_COLUMNS} FROM messages WHERE seq = ?1"
+    ))?
+    .query_row([seq], read_message)
+    .optional()
+}
+
+/// Erreurs et avertissements enregistrés sous `f`, par `(pid, program)`, depuis
+/// `message_counts` ; la recherche plein texte de `f` n'est pas prise en compte.
+pub(crate) fn counts_by_node(
+    c: &Connection,
+    f: &MessageFilter,
+) -> rusqlite::Result<Vec<NodeCounts>> {
+    let w = Where::new(c, f, None, true)?;
+    let sql = format!(
+        "SELECT pid, program, severity, sum(stored) FROM message_counts
+         WHERE {} AND severity IN ({}, {}) GROUP BY pid, program, severity",
+        w.sql(),
+        severity_code(Severity::Error),
+        severity_code(Severity::Warning),
+    );
+    let mut nodes: BTreeMap<(i64, i64), (u64, u64)> = BTreeMap::new();
+    let mut st = c.prepare_cached(&sql)?;
+    let mut rows = st.query(params_from_iter(&w.args))?;
+    while let Some(r) = rows.next()? {
+        let n = nodes.entry((r.get(0)?, r.get(1)?)).or_default();
+        let stored: u64 = r.get(3)?;
+        match severity_of(r.get(2)?) {
+            Some(Severity::Error) => n.0 += stored,
+            Some(Severity::Warning) => n.1 += stored,
+            _ => return Err(bad_column(2, "gravité")),
+        }
+    }
+    let key = |v: i64| u16::try_from(v).ok();
+    Ok(nodes
+        .into_iter()
+        .filter(|&(_, (e, w))| e + w > 0)
+        .map(|((pid, program), (errors, warnings))| NodeCounts {
+            pid: key(pid),
+            program: key(program),
+            errors,
+            warnings,
+        })
+        .collect())
 }
 
 /// Compteurs sous le filtre : depuis `message_counts` sans recherche, depuis `messages` avec.
@@ -654,7 +1003,8 @@ pub(crate) fn counts(
     f: &MessageFilter,
     fts: Option<&str>,
 ) -> rusqlite::Result<MessageCounts> {
-    let w = Where::new(f, fts);
+    // Avec la recherche, la requête porte sur `messages` (« aucun PID » y est `NULL`).
+    let w = Where::new(c, f, fts, fts.is_none())?;
     let sql = if fts.is_none() {
         format!(
             "SELECT severity, sum(stored), sum(total - stored) FROM message_counts WHERE {}
@@ -697,52 +1047,43 @@ fn group_row(r: &Row<'_>) -> rusqlite::Result<MessageGroup> {
     })
 }
 
-/// Groupes `(id, pid)` sous le filtre, dans l'ordre de leur première occurrence.
+/// Groupes `(id, pid)` sous le filtre, dans l'ordre de leur première occurrence, les `limit`
+/// premiers (`None` : tous). Le plafond est appliqué par la requête : temps et mémoire bornés.
 pub(crate) fn groups(
     conn: &Connection,
     filter: &MessageFilter,
     fts: Option<&str>,
+    limit: Option<u32>,
 ) -> rusqlite::Result<Vec<MessageGroup>> {
-    let w = Where::new(filter, fts);
-    if fts.is_some() {
+    let w = Where::new(conn, filter, fts, fts.is_none())?;
+    let mut args = w.args.clone();
+    args.push(Value::Integer(limit.map_or(-1, i64::from)));
+    let sql = if fts.is_some() {
         // Gravité et famille : celles de la ligne du `min(seq)` (colonnes nues, règle SQLite).
-        let sql = format!(
+        format!(
             "SELECT id, pid, severity, family, count(*), count(*), min(seq) FROM {} WHERE {}
-             GROUP BY id, pid ORDER BY min(seq)",
+             GROUP BY id, pid ORDER BY min(seq) LIMIT ?",
             w.from(),
             w.sql()
-        );
-        return conn
-            .prepare_cached(&sql)?
-            .query_map(params_from_iter(&w.args), group_row)?
-            .collect();
-    }
-    // Lignes de compteurs (une par clé en pratique) par première occurrence, réunies par clé :
-    // la première ligne d'une clé donne gravité et famille du groupe.
-    let sql = format!(
-        "SELECT id, pid, severity, family, stored, total, first_seq FROM message_counts
-         WHERE {} ORDER BY first_occ",
-        w.sql()
-    );
-    let mut out: Vec<MessageGroup> = Vec::new();
-    let mut index: HashMap<(String, Option<u16>), usize> = HashMap::new();
-    let mut st = conn.prepare_cached(&sql)?;
-    for row in st.query_map(params_from_iter(&w.args), group_row)? {
-        let row = row?;
-        if let Some(&pos) = index.get(&(row.id.clone(), row.pid)) {
-            let group = &mut out[pos];
-            group.stored += row.stored;
-            group.total += row.total;
-            group.first_seq = match (group.first_seq, row.first_seq) {
-                (Some(x), Some(y)) => Some(x.min(y)),
-                (x, y) => x.or(y),
-            };
-        } else {
-            index.insert((row.id.clone(), row.pid), out.len());
-            out.push(row);
-        }
-    }
-    Ok(out)
+        )
+    } else {
+        // Lignes de compteurs (une par clé en pratique) réunies par clé : la ligne de première
+        // occurrence d'une clé donne gravité et famille du groupe, les compteurs s'additionnent.
+        format!(
+            "SELECT id, pid, severity, family, stored, total, first_seq FROM (
+                 SELECT id, pid, severity, family,
+                        sum(stored) OVER k AS stored, sum(total) OVER k AS total,
+                        min(first_seq) OVER k AS first_seq, min(first_occ) OVER k AS key_occ,
+                        row_number() OVER (PARTITION BY id, pid ORDER BY first_occ, run) AS rn
+                 FROM message_counts WHERE {}
+                 WINDOW k AS (PARTITION BY id, pid))
+             WHERE rn = 1 ORDER BY key_occ, id, pid LIMIT ?",
+            w.sql()
+        )
+    };
+    conn.prepare_cached(&sql)?
+        .query_map(params_from_iter(&args), group_row)?
+        .collect()
 }
 
 #[cfg(test)]
@@ -831,7 +1172,7 @@ mod tests {
             id: "tr-x",
             params: &[],
         };
-        let m = |pid| Message::new(&def, Severity::Error, Family::Tr101290, "1.4").pid(pid);
+        let m = |pid| Message::new(&def, Severity::Error, Family::Tr101290, "p1").pid(pid);
         let tx = c.transaction().unwrap();
         w.insert(&tx, 0, &[m(1)]).unwrap();
         w.insert(&tx, 1, &[m(1), m(2), m(2)]).unwrap();

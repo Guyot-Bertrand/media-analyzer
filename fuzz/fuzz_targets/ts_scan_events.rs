@@ -61,5 +61,5 @@ fuzz_target!(|data: &[u8]| {
             sink.messages.clear();
         }
     }
-    let _ = clock.reference_pid();
+    let _ = clock.reference_time();
 });

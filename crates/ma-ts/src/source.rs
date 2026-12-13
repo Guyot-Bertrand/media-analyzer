@@ -17,6 +17,9 @@
 //! l'ouverture, après toute lecture en échec, et toutes les [`REVALIDATE_EVERY`] lectures
 //! d'AU (avant la lecture) : un contenu remplacé est détecté au plus tard à ce contrôle.
 //!
+//! L'état constaté (modifié, troncature) est celui **du fichier** : partagé par toutes les sources
+//! d'un même [`TsFile`] (une vidéo le voit dès qu'une autre l'a constaté).
+//!
 //! - `Modified` (date, inode ou taille changés sans réduction, fichier remplacé ou supprimé) :
 //!   définitif, toute lecture suivante échoue.
 //! - `Truncated` (fichier raccourci : enregistrement coupé, NFS) : la taille constatée devient
@@ -24,12 +27,11 @@
 //!   Une troncature suivie d'une réécriture du début n'est pas distinguée d'une simple
 //!   troncature tant que la taille reste sous la taille d'ouverture.
 
-use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use ma_core::{AuSource, Codec, FrameEntry};
+use ma_core::{AuReadError, AuSource, Codec, FrameEntry};
 use ma_io::{BlockCache, FileSource, IoError, IoStats, ReadAt};
 use ma_store::{Store, StoreError, StoreOptions, shared_workspace};
 
@@ -48,13 +50,68 @@ const OUT_OF_INDEX: &str = "au-out-of-index";
 /// Aucune troncature constatée.
 const NO_LIMIT: u64 = u64::MAX;
 
-/// État du fichier vu par une source (voir « Revalidation » dans la documentation du module).
-#[derive(Default)]
-struct Health {
+/// État du fichier vu par ses sources (voir « Revalidation » dans la documentation du module),
+/// partagé par les sources d'un même [`TsFile`].
+pub(crate) struct Health {
     reads: AtomicU32,
     modified: AtomicBool,
     /// Taille après troncature, `NO_LIMIT` sinon.
     limit: AtomicU64,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Health {
+            reads: AtomicU32::new(0),
+            modified: AtomicBool::new(false),
+            limit: AtomicU64::new(NO_LIMIT),
+        }
+    }
+}
+
+/// Erreur d'entrée-sortie d'une lecture d'AU, typée : `Truncated` et `Modified` gardés, le reste
+/// en [`AuReadError::Other`] (sources de `ma-ts` et des ES bruts de `ma-open`).
+#[must_use]
+pub fn io_read_error(e: IoError) -> AuReadError {
+    match e {
+        IoError::Truncated {
+            expected_len,
+            actual_len,
+        } => AuReadError::Truncated {
+            expected_len,
+            actual_len,
+        },
+        IoError::Modified => AuReadError::Modified,
+        IoError::InvalidData(id) => AuReadError::Other {
+            kind: std::io::ErrorKind::InvalidData,
+            detail: id.into(),
+        },
+        IoError::Os(e) => AuReadError::Other {
+            kind: e.kind(),
+            detail: e.to_string(),
+        },
+    }
+}
+
+/// Erreur de la base lue pour une AU, typée : `Discarded` (base supprimée) gardé, le reste en
+/// [`AuReadError::Other`].
+#[must_use]
+pub fn store_read_error(e: &StoreError) -> AuReadError {
+    match e {
+        StoreError::Discarded => AuReadError::Discarded,
+        other => AuReadError::Other {
+            kind: std::io::ErrorKind::Other,
+            detail: other.to_string(),
+        },
+    }
+}
+
+/// AU hors de l'index (non publiée) : `InvalidInput`.
+fn out_of_index() -> AuReadError {
+    AuReadError::Other {
+        kind: std::io::ErrorKind::InvalidInput,
+        detail: OUT_OF_INDEX.into(),
+    }
 }
 
 /// Source d'AU d'un PID vidéo d'un fichier TS (voir la documentation du module). Elle garde
@@ -66,14 +123,17 @@ pub struct TsAuSource {
     format: PacketFormat,
     io: Arc<BlockCache<FileSource>>,
     indexer: Option<Arc<Direct>>,
-    health: Health,
+    /// État du fichier, partagé avec les autres sources du même fichier.
+    health: Arc<Health>,
     /// Jeton de la base (supprimée avec la dernière source si elle a été créée en interne).
     _guard: Option<Arc<BaseGuard>>,
 }
 
 /// Base neuve dans l'espace de travail partagé de l'application (`shared_workspace`).
 fn shared_store() -> Result<Arc<Store>, OpenError> {
-    Ok(shared_workspace()?.create_store(StoreOptions::default())?)
+    Ok(shared_workspace()?
+        .0
+        .create_store(StoreOptions::default())?)
 }
 
 impl TsAuSource {
@@ -102,10 +162,9 @@ impl TsAuSource {
     /// n'est jamais `complete`.
     ///
     /// La base est créée en interne et supprimée avec la dernière source : lâcher la dernière
-    /// [`TsAuSource`] (`for_video` comprises) **abandonne la base** pendant que l'indexation
-    /// continue peut-être ; le fil s'arrête alors sur la base supprimée et `join` du handle peut
-    /// rendre `Err(Store(Discarded))` (abandon, pas une panne). Garder une source tant que
-    /// l'index sert.
+    /// [`TsAuSource`] **abandonne la base** pendant que l'indexation continue peut-être ; le fil
+    /// s'arrête alors sur la base supprimée et `join` du handle peut rendre
+    /// `Err(Store(Discarded))` (abandon, pas une panne). Garder une source tant que l'index sert.
     ///
     /// # Errors
     /// Celles de [`probe`] ; `Io` ou `Store` si l'indexation a déjà échoué, ou échoue avant toute
@@ -146,25 +205,13 @@ impl TsAuSource {
         file.into_parts(pid).ok_or(OpenError::NoVideo)
     }
 
-    /// Source du PID vidéo `pid` d'un index déjà construit (autre vidéo du même fichier), lue
-    /// par `io` ; `None` si `pid` n'est pas une vidéo de l'index.
-    ///
-    /// Un `Arc<TsIndex>` seul **ne garde pas la base** : la source ainsi construite prend le
-    /// jeton de la base tant qu'un [`TsFile`] ou une autre source le tient encore ; si tous ont
-    /// disparu, la base interne est déjà supprimée et seule la table compacte reste lisible
-    /// (`au_info`, `read_au` ⇒ `Discarded`).
-    #[must_use]
-    pub fn for_video(
-        index: Arc<TsIndex>,
-        io: Arc<BlockCache<FileSource>>,
-        pid: u16,
-    ) -> Option<TsAuSource> {
-        Self::build(index, io, pid, None)
-    }
-
+    /// Source du PID vidéo `pid` (`None` si ce n'est pas une vidéo de l'index), lue par `io`,
+    /// avec l'état du fichier `health` partagé par les sources du même fichier. Elle prend le
+    /// jeton de la base tant qu'un [`TsFile`] ou une autre source le tient.
     pub(crate) fn build(
         index: Arc<TsIndex>,
         io: Arc<BlockCache<FileSource>>,
+        health: Arc<Health>,
         pid: u16,
         indexer: Option<Arc<Direct>>,
     ) -> Option<TsAuSource> {
@@ -178,10 +225,7 @@ impl TsAuSource {
             codec,
             io,
             indexer,
-            health: Health {
-                limit: AtomicU64::new(NO_LIMIT),
-                ..Health::default()
-            },
+            health,
         })
     }
 
@@ -215,8 +259,7 @@ impl TsAuSource {
         self.io.stats()
     }
 
-    /// Lectures directes de l'indexeur lancé par `open*` ou `TsFile::source` (zéro pour
-    /// `for_video`).
+    /// Lectures directes de l'indexeur lancé par `open*` ou `TsFile::source`.
     #[must_use]
     pub fn indexer_io_stats(&self) -> IoStats {
         self.indexer
@@ -260,21 +303,46 @@ impl TsAuSource {
         Ok(())
     }
 
-    fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), IoError> {
+    /// État constaté du fichier pour l'AU `au`, partagé par les sources du fichier : `Modified`
+    /// s'il a été vu modifié, `Truncated` si `au` dépasse la troncature connue. Atomiques
+    /// seulement (ni lecture, ni cache, ni E/S) : contrôle d'une lecture faite hors de la source
+    /// (lecture de fond de `ma-open`).
+    ///
+    /// # Errors
+    /// `Modified`, `Truncated`.
+    pub fn check_au(&self, au: &AuInfo) -> Result<(), IoError> {
+        self.gate(au)
+    }
+
+    /// Revalide l'identité du fichier (un `stat`, sans lecture) et retient le constat dans l'état
+    /// partagé (`Modified` définitif, taille tronquée en borne) : après l'échec d'une lecture
+    /// faite hors de la source.
+    ///
+    /// # Errors
+    /// `Modified`, ou l'erreur du système (métadonnées illisibles).
+    pub fn check_file(&self) -> Result<(), IoError> {
+        self.revalidate()
+    }
+
+    fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         let au = self
             .au_info(decode_idx)
-            .map_err(|e| IoError::Os(io::Error::other(e)))?
-            .ok_or(IoError::InvalidData(OUT_OF_INDEX))?;
+            .map_err(|e| store_read_error(&e))?
+            .ok_or_else(out_of_index)?;
+        self.read_at(&au, buf).map_err(io_read_error)
+    }
+
+    fn read_at(&self, au: &AuInfo, buf: &mut Vec<u8>) -> Result<(), IoError> {
         if self.health.reads.fetch_add(1, Ordering::Relaxed) % REVALIDATE_EVERY
             == REVALIDATE_EVERY - 1
         {
             self.revalidate()?;
         }
-        self.gate(&au)?;
+        self.gate(au)?;
         read_es(&*self.io, self.format, self.pid, au.start, au.end, buf).or_else(|e| {
             buf.clear();
             self.revalidate()?;
-            self.gate(&au)?;
+            self.gate(au)?;
             Err(e)
         })
     }
@@ -301,10 +369,30 @@ impl AuSource for TsAuSource {
             .flatten()
     }
 
-    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> io::Result<()> {
-        self.read(decode_idx, buf).map_err(|e| match e {
-            IoError::InvalidData(OUT_OF_INDEX) => io::Error::new(io::ErrorKind::InvalidInput, e),
-            other => other.into(),
-        })
+    fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read(decode_idx, buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Base interne (`open*`) : une seconde source du même fichier la garde ; supprimée à la
+    /// dernière source (repris du test d'intégration, qui passait par l'ancien `for_video`).
+    #[test]
+    fn internal_base_is_kept_by_a_second_source() {
+        let (file, format, start) = probe(&ma_testkit::corpus_file("h264_720p_closed")).unwrap();
+        let mut file = TsFile::start_owned(file, format, start, shared_store().unwrap());
+        file.join().unwrap();
+        let pid = file.wait_first_frame().unwrap();
+        let (a, b) = (file.source(pid).unwrap(), file.source(pid).unwrap());
+        let db = a.index().store().path().to_owned();
+        drop(file);
+        drop(a);
+        assert!(db.exists(), "supprimée alors qu'une source vit");
+        b.read_au(0, &mut Vec::new()).unwrap();
+        drop(b);
+        assert!(!db.exists(), "base gardée après la dernière source");
     }
 }

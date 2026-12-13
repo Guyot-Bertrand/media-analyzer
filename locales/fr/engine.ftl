@@ -34,6 +34,7 @@ ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame i
 # Espace de travail (ma-store)
 store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
 store-workdir-unsafe = Dossier de travail refusé : { $dir } n'est pas sûr (motif : { $reason }).
+store-workdir-fallback-remote = Le dossier de travail est sur un système de fichiers réseau, et le dossier de repli { $dir } aussi : aucun dossier local où créer la base de travail.
 
 # Ouverture d'un fichier (ma-open)
 open-empty = Le fichier est vide : aucun contenu à analyser.
@@ -44,6 +45,7 @@ open-no-video = Aucun flux vidéo dans ce fichier.
 open-io = Le fichier n'a pas pu être lu (erreur de lecture, fichier tronqué ou modifié pendant la lecture).
 open-workspace = La base de travail n'a pas pu être créée dans le dossier de travail.
 open-abandoned = Ouverture abandonnée : le fichier a été fermé.
+open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou la fenêtre du débit moyen dépasse 10 minutes.
 
 # Index d'un flux élémentaire brut (ma-open)
 es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
@@ -184,3 +186,215 @@ syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans seq
 syn-mpeg2-top-field = champ du haut
 syn-mpeg2-bottom-field = champ du bas
 syn-mpeg2-frame-picture = image entière
+
+# Erreurs de l'API du moteur (ma-engine)
+api-no-session = Aucun fichier ouvert.
+api-session-closed = Le fichier concerné a été fermé : la réponse ne vaut plus.
+api-not-ready = Donnée pas encore disponible : réessayer quand l'analyse en cours aura avancé.
+api-not-ready-au-not-loaded = Octets de l'image pas encore chargés : demander d'abord sa syntaxe.
+api-unknown-video = Piste vidéo { $video } inconnue.
+api-unknown-frame = { $order ->
+    [pres] Image { $index } (ordre de présentation) inconnue dans la piste vidéo { $video }.
+   *[decode] Image { $index } (ordre de décodage) inconnue dans la piste vidéo { $video }.
+}
+api-unknown-job = Tâche inconnue ou déjà oubliée.
+api-invalid-request = Requête invalide : champ « { $field } » incorrect.
+api-cancelled = Tâche annulée.
+api-io-truncated = Le fichier a été tronqué pendant la lecture.
+api-io-modified = Le fichier a été modifié pendant la lecture.
+api-io-discarded = Les données de travail du fichier ont été supprimées (fichier fermé).
+api-io-not-found = Fichier ou dossier introuvable.
+api-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
+api-io-other = Erreur d'entrée/sortie sur le fichier.
+api-io-is-directory = Le chemin désigne un dossier : choisissez un nom de fichier.
+api-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.
+api-unsupported-unrecognized = Format non reconnu ou non pris en charge.
+api-unsupported-no-video = Aucun flux vidéo dans ce fichier.
+api-unsupported-no-transport = Analyse impossible : ce fichier n'est pas un flux de transport (flux élémentaire brut).
+api-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n'est la vidéo de référence d'aucun programme.
+api-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
+api-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
+api-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n'est pas du texte UTF-8.
+api-internal = Erreur interne du moteur.
+api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
+api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
+api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
+api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
+
+# Décodage des images (ma-engine)
+decode-failed = Le décodeur n'a pas pu rendre l'image.
+decode-ambiguous = Image non identifiable : plusieurs images du flux portent le même horodatage.
+decode-fallback = Décodage matériel en échec : passage au décodage logiciel ({ $detail }).
+
+# Réglages (ma-engine)
+settings-invalid = Le fichier de réglages { $file } est illisible : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
+settings-newer-version = Le fichier de réglages vient d'une version plus récente (version { $version }) : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
+settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la limite.
+settings-write-failed = Impossible d'écrire le fichier de réglages { $file } ({ $kind ->
+    [access_denied] accès refusé
+    [not_found] fichier ou dossier introuvable
+    [is_directory] le chemin désigne un dossier
+   *[other] erreur d'entrée-sortie
+}) : les changements sont gardés jusqu'à la fermeture de l'application.
+settings-unknown-codes = { $kept ->
+    [0] Réglage { $key } : { $count } code(s) inconnu(s) et aucun code connu ; valeur par défaut utilisée.
+   *[other] Réglage { $key } : { $count } code(s) inconnu(s) ignoré(s).
+}
+
+# Cycle de vie (ma-engine)
+lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).
+lifecycle-cleanup-removed = Fichiers laissés par une session précédente supprimés du dossier de travail : { $count }.
+lifecycle-remove-failed = Fichiers de travail du fichier fermé non supprimés : { $count } (supprimés au prochain démarrage).
+lifecycle-threads-stuck = Arrêt du moteur : { $count } fil(s) de travail encore occupé(s), laissé(s) en fond : { $threads }.
+lifecycle-search-rebuild-failed = La recherche dans le rapport n'a pas pu être reconstruite dans la langue choisie : elle reste dans l'ancienne langue (nouvel essai au prochain changement de langue).
+
+# Export texte du rapport (ma-engine)
+export-report-title = Rapport d'analyse : { $file }
+export-report-date = Date de l'export (UTC) : { $date }
+export-report-filter = Filtre : { $filter }
+export-report-filter-none = Filtre : aucun (tous les messages)
+export-report-counts = Messages : { $errors ->
+        [one] { $errors } erreur
+       *[other] { $errors } erreurs
+    }, { $warnings ->
+        [one] { $warnings } avertissement
+       *[other] { $warnings } avertissements
+    }, { $infos ->
+        [one] { $infos } information
+       *[other] { $infos } informations
+    }
+export-filter-severities = types { $values }
+export-filter-families = familles { $values }
+export-filter-sub-families = sous-familles { $values }
+export-filter-pids = PID { $values }
+export-filter-no-pid = sans PID
+export-filter-ids = identifiants { $values }
+export-filter-separator = { " ; " }
+export-filter-text = texte « { $text } »
+export-col-type = Type
+export-col-family = Famille
+export-col-sub-family = Sous-famille
+export-col-frame = Image
+export-col-offset = Position
+export-col-description = Description
+export-severity-error = Erreur
+export-severity-warning = Avertissement
+export-severity-info = Information
+export-family-file = Fichier
+export-family-transport = Transport
+export-family-video = Vidéo
+export-family-decode = Décodage
+export-family-tr101290 = TR 101 290
+export-family-syntax = Syntaxe
+
+# Export du contenu d'une vue (ma-engine)
+export-view-title-structure = Structure : { $file }
+export-view-title-syntax-tree = Arbre syntaxique de l'image { $decode_idx } (ordre de décodage) de la piste { $video } : { $file }
+export-view-title-frame-data = Données Séquence et Image de l'image { $decode_idx } (ordre de décodage) de la piste { $video } : { $file }
+export-view-title-tr-summary = Résumé TR 101 290 : { $file }
+export-view-title-tr-summary-pids = Résumé TR 101 290 (PID { $pids }) : { $file }
+export-view-title-bitrates = Débits (fenêtre glissante de { $window_ms } ms) : { $file }
+export-view-decimal-separator = { "," }
+export-view-list-separator = { ", " }
+export-view-col-id = Identifiant
+export-view-col-kind = Nature
+export-view-col-pid = PID
+export-view-col-program = Programme
+export-view-col-stream-type = stream_type
+export-view-col-codec = Codec
+export-view-col-state = État
+export-view-col-errors = Erreurs
+export-view-col-warnings = Avertissements
+export-view-col-tree = Arbre
+export-view-col-unit = Unité
+export-view-col-name = Élément
+export-view-col-idx = Indices
+export-view-col-bit-offset = Position (bits)
+export-view-col-bit-len = Longueur (bits)
+export-view-col-value = Valeur
+export-view-col-interp = Interprétation
+export-view-col-fault-id = Faute
+export-view-col-fault-clause = Clause
+export-view-col-scope = Portée
+export-view-col-key = Donnée
+export-view-col-indicator = Indicateur
+export-view-col-checks = Contrôles
+export-view-col-total = Occurrences
+export-view-col-first-packet = Premier paquet
+export-view-col-first-offset = Première position
+export-view-col-last-packet = Dernier paquet
+export-view-col-last-offset = Dernière position
+export-view-col-packets = Paquets
+export-view-col-share = Part
+export-view-col-mean-bps = Débit moyen (bit/s)
+export-view-col-min-bps = Débit minimal (bit/s)
+export-view-col-max-bps = Débit maximal (bit/s)
+export-view-key-video = Piste
+export-view-key-decode-idx = Numéro (ordre de décodage)
+export-view-key-pres-idx = Numéro (ordre de présentation)
+export-view-key-time = Instant (90 kHz)
+export-view-key-entry-picture = Type d'image (index)
+export-view-key-rap = Point d'accès aléatoire
+export-view-key-leading = Image de tête
+export-view-key-size = Taille (octets)
+export-view-key-pic-picture = Type de la 1re tranche
+export-view-key-nal-unit-name = Nom du type de NAL
+export-view-key-structure = Structure
+export-view-key-scan = Balayage
+export-view-key-slices = Tranches
+export-view-key-tiles = Tiles
+export-view-key-param-sets = Jeux de paramètres présents
+export-view-key-timecode = Code temporel
+export-view-key-profile = Profil
+export-view-key-level = Niveau
+export-view-key-tier = Tier
+export-view-key-width = Largeur
+export-view-key-height = Hauteur
+export-view-key-coded-width = Largeur codée
+export-view-key-coded-height = Hauteur codée
+export-view-key-frame-rate = Fréquence d'images
+export-view-key-sar = Rapport d'aspect des échantillons
+export-view-key-dar = Rapport d'aspect de l'image
+export-view-key-chroma = Format de chrominance
+export-view-key-bit-depth-luma = Profondeur de la luminance (bits)
+export-view-key-bit-depth-chroma = Profondeur de la chrominance (bits)
+export-view-key-ctb-size = Taille du CTB
+export-view-kind-transport-stream = Flux de transport
+export-view-kind-program = Programme
+export-view-kind-raw-es = Flux élémentaire vidéo
+export-view-kind-other = Autre format
+export-view-kind-video = Vidéo
+export-view-kind-audio = Audio
+export-view-kind-subtitles = Sous-titres
+export-view-kind-teletext = Télétexte
+export-view-kind-data = Données
+export-view-node-error = Erreur
+export-view-node-warning = Avertissement
+export-view-node-ok = Correct
+export-view-node-pending = En attente
+export-view-tree-active = Jeux en vigueur
+export-view-tree-picture = Image
+export-view-scope-sequence = Séquence
+export-view-scope-picture = Image
+export-view-indicator-pending = Pas encore évalué
+export-view-indicator-correct = Correct
+export-view-indicator-not-evaluable = Non évaluable
+export-view-indicator-warning = Avertissement
+export-view-indicator-error = Erreur
+export-view-indicator-disabled = Désactivé
+export-view-opaque = Non détaillé
+export-view-multiplex = Multiplex
+export-view-rap-none = Aucun
+export-view-rap-recovery = Point de reprise (SEI)
+export-view-rap-intra = Image I (MPEG-2)
+export-view-leading-none = Non
+export-view-leading-skippable = Dépend du point d'accès précédent (RASL)
+export-view-leading-decodable = Décodable seule (RADL)
+export-view-structure-frame = Image
+export-view-structure-top-field = Champ supérieur
+export-view-structure-bottom-field = Champ inférieur
+export-view-structure-field-pair = Paire de champs
+export-view-scan-progressive = Progressif
+export-view-scan-interlaced = Entrelacé
+export-view-scan-unknown = Inconnu
+export-view-chroma-monochrome = Monochrome

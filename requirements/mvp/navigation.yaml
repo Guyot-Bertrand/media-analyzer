@@ -62,7 +62,7 @@
 
 - id: NAV.MODE.01
   title: Modes RAP et I seulement
-  description: Les vignettes peuvent n'afficher que les points d'accès aléatoire (IDR, CRA, BLA ; I avec GOP fermé en MPEG-2) ou que les images I.
+  description: Les vignettes peuvent n'afficher que les points d'accès aléatoire (IDR, CRA, BLA, point de reprise ; toute image I en MPEG-2, GOP ouvert compris) ou que les images I.
   domain: F2
   lot: MVP
   acceptance:

@@ -18,7 +18,9 @@ use ma_open::{
     DEFAULT_SYNTAX_LAUNCH, ES_TRACK, EsFile, EsReader, FrameData, FrameSyntax, FsResolver, Launch,
     Location, MAX_POC_WALK, MediaFile, OpenOptions, Registry, SyntaxAccess, SyntaxError, TsReader,
 };
-use ma_store::{MessageFilter, PageFrom, RunKind, RunStatus, Store, StoreOptions, Workspace};
+use ma_store::{
+    MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreOptions, Workspace,
+};
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
 };
@@ -40,7 +42,12 @@ fn store() -> Arc<Store> {
 
 /// ES brut `path` indexé entièrement ; le fichier garde l'index vivant.
 fn es_file(path: &Path, codec: Codec) -> (EsFile, SyntaxAccess) {
-    let mut f = EsFile::start(FileSource::open(path).unwrap(), codec, store());
+    let mut f = EsFile::start_with_syntax(
+        FileSource::open(path).unwrap(),
+        codec,
+        store(),
+        ma_es::SyntaxLevel::Full,
+    );
     f.join().unwrap();
     let syn = f.syntax();
     (f, syn)
@@ -94,7 +101,8 @@ fn count(t: &UnitTree, name: &str) -> usize {
 }
 
 fn frame(syn: &SyntaxAccess, n: u32) -> FrameSyntax {
-    syn.frame(n).unwrap_or_else(|e| panic!("image {n} : {e:?}"))
+    syn.frame(n, &|| false)
+        .unwrap_or_else(|e| panic!("image {n} : {e:?}"))
 }
 
 /// 1re tranche de l'image.
@@ -392,6 +400,28 @@ mod avc {
         nal(0x67, w)
     }
 
+    /// PPS 0 sans `deblocking_filter_control_present_flag` : les tranches qui le citent n'ont
+    /// pas de `disable_deblocking_filter_idc` (celui de [`pps`] l'a).
+    pub fn pps_no_deblocking() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(2, 0);
+        w.se(0);
+        w.se(0);
+        w.se(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x68, w)
+    }
+
     /// PPS 0 ; `scaling` : `transform_8x8_mode_flag` et `pic_scaling_matrix_present_flag` à 1,
     /// avec ce nombre de `pic_scaling_list_present_flag` à 0.
     pub fn pps(scaling: Option<u32>) -> Vec<u8> {
@@ -503,6 +533,24 @@ mod avc {
         w.ue(1);
         w.u(16, 0xA5A5);
         nal(if idr { 0x65 } else { 0x41 }, w)
+    }
+
+    /// Tranche P de référence d'une image entière (`field_pic_flag` = 0) sous [`sps_paff`].
+    pub fn frame_slice_paff(frame: u64, lsb: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(5);
+        w.ue(0);
+        w.u(4, frame % 16);
+        w.u(1, 0); // field_pic_flag
+        w.u(6, lsb % 64);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.se(0);
+        w.ue(1);
+        w.u(16, 0xA5A5);
+        nal(0x41, w)
     }
 
     /// Unités précédées d'un code de début de 4 octets.
@@ -756,19 +804,135 @@ fn unknown_frame_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (f, syn) = es_file(&write_temp(&dir, "small.h264", &data), Codec::H264);
     assert_eq!(f.source().len(), 3);
-    assert!(syn.frame(2).is_ok());
-    assert!(matches!(syn.frame(3), Err(SyntaxError::UnknownFrame)));
+    assert!(syn.frame(2, &|| false).is_ok());
     assert!(matches!(
-        syn.frame(u32::MAX),
+        syn.frame(3, &|| false),
+        Err(SyntaxError::UnknownFrame)
+    ));
+    assert!(matches!(
+        syn.frame(u32::MAX, &|| false),
         Err(SyntaxError::UnknownFrame)
     ));
     assert_eq!(u32::from(ES_TRACK), 0);
 }
 
+/// ES brut `path` en cours d'indexation, sur une base dont chaque validation est retardée de
+/// `delay`.
+fn es_file_delayed(path: &Path, codec: Codec, delay: Duration) -> (EsFile, SyntaxAccess) {
+    let store = Arc::new(Workspace::temporary().unwrap())
+        .create_store(StoreOptions {
+            commit_delay: delay,
+            ..StoreOptions::default()
+        })
+        .unwrap();
+    let f = EsFile::start(FileSource::open(path).unwrap(), codec, store);
+    let syn = f.syntax();
+    (f, syn)
+}
+
+#[test]
+fn uncommitted_entry_is_not_answered() {
+    // D10 : les lignes `param_sets` de l'entrée la plus récente peuvent manquer tant que
+    // l'écrivain ne les a pas validées ; aucune réponse n'est donnée sur elles.
+    let data = avc::stream(30, |i| {
+        if i % 10 == 0 {
+            vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_temp(&dir, "late.h264", &data);
+    let (mut f, syn) = es_file_delayed(&path, Codec::H264, Duration::from_secs(2));
+    let t0 = Instant::now();
+    while f.index().published() < 30 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "publication");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let last = 29;
+    assert!(f.store().committed_frames(ES_TRACK) <= last, "déjà validée");
+    let never = || false;
+    assert!(matches!(
+        syn.frame(last, &never),
+        Err(SyntaxError::NotCommitted)
+    ));
+    assert!(matches!(
+        syn.data(last, &never),
+        Err(SyntaxError::NotCommitted)
+    ));
+    assert!(matches!(syn.seq_size(last), Err(SyntaxError::NotCommitted)));
+    f.store().flush().unwrap();
+    assert!(syn.frame(last, &never).unwrap().syntax.interpretable);
+    assert_eq!(syn.data(last, &never).unwrap().poc, Some(2 * 9));
+    assert_eq!(syn.seq_size(last).unwrap(), Some((320, 240)));
+    f.join().unwrap();
+}
+
+#[test]
+fn poc_walk_is_cancellable() {
+    // Report de M4 : `data` n'était pas annulable (jusqu'à 4 096 entrées lues).
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = long_gop(&dir, 6_000);
+    let t0 = Instant::now();
+    assert!(matches!(
+        syn.data(5_000, &|| true),
+        Err(SyntaxError::Cancelled)
+    ));
+    let took = t0.elapsed();
+    assert!(took < Duration::from_millis(100), "{took:?}");
+    assert_eq!(syn.data(5_000, &|| false).unwrap().poc, None);
+    // Annulé en cours de parcours : le parcours gardé reste celui d'avant l'appel.
+    assert_eq!(data(&syn, 100).poc, Some(200));
+    // Balayage des points de reprise de 4 000 entrées (4 000 appels), puis annulation dans la
+    // lecture des entrées, une cinquantaine plus loin.
+    let calls = std::cell::Cell::new(0u32);
+    let late = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 4_050
+    };
+    assert!(matches!(
+        syn.data(4_000, &late),
+        Err(SyntaxError::Cancelled)
+    ));
+    assert!(
+        calls.get() > 4_000,
+        "annulé dans la lecture : {}",
+        calls.get()
+    );
+    let before = syn.au_reads();
+    assert_eq!(data(&syn, 101).poc, Some(202));
+    assert_eq!(
+        syn.au_reads() - before,
+        1,
+        "parcours d'avant l'appel repris"
+    );
+}
+
+#[test]
+fn seq_size_follows_a_resolution_change() {
+    // 1920 × 1080 (68 lignes de macroblocs, 8 lignes rognées), puis 1280 × 720 à l'IDR 10.
+    let data = avc::stream(20, |i| match i {
+        0 => vec![avc::sps(77, 1, 120, 68, 4), avc::pps(None)],
+        10 => vec![avc::sps(77, 1, 80, 45, 0)],
+        _ => vec![],
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = es_file(&write_temp(&dir, "sizes.h264", &data), Codec::H264);
+    for n in [0, 5, 9] {
+        assert_eq!(syn.seq_size(n).unwrap(), Some((1920, 1080)), "image {n}");
+    }
+    for n in [10, 15, 19] {
+        assert_eq!(syn.seq_size(n).unwrap(), Some((1280, 720)), "image {n}");
+    }
+    assert_eq!(syn.seq_size(3).unwrap(), Some((1920, 1080)), "en arrière");
+    assert!(matches!(syn.seq_size(20), Err(SyntaxError::UnknownFrame)));
+}
+
 // ------------------------------------------------------------ Données de séquence et d'image
 
 fn data(syn: &SyntaxAccess, n: u32) -> FrameData {
-    syn.data(n).unwrap_or_else(|e| panic!("image {n} : {e:?}"))
+    syn.data(n, &|| false)
+        .unwrap_or_else(|e| panic!("image {n} : {e:?}"))
 }
 
 fn level(major: i64, minor: i64) -> Interp {
@@ -891,17 +1055,67 @@ fn check_against_ffprobe(path: &Path, syn: &SyntaxAccess, seq: &SeqInfo) {
 }
 
 #[test]
-fn stats_are_cached_between_calls() {
-    // Revue finale de M4, mineur 3 : `stats` relisait la taille de chaque entrée et sondait la
-    // fréquence d'images à chaque appel (390–460 ms sur `mpts_long`).
-    let (_f, syn) = es_file(&corpus_file("es_h264"), Codec::H264);
+fn stats_is_constant_time() {
+    // Report de M4 : le 1er appel lisait la taille de chaque entrée (390 à 460 ms sur
+    // `mpts_long`). Le total est tenu par l'index : seule la fréquence d'images est sondée (au
+    // plus 16 entrées, une fois).
+    const N: u32 = 200_000;
+    let dir = tempfile::tempdir().unwrap();
+    let data = avc::stream(u64::from(N), |i| {
+        if i % 50 == 0 {
+            vec![avc::sps_25hz(), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let (f, syn) = es_file(&write_temp(&dir, "stats.h264", &data), Codec::H264);
+    let store = f.store();
+    let (reads, lanes) = (syn.au_reads(), lane_reads(store));
     let first = syn.stats().unwrap();
-    assert!(first.duration.is_some() && first.frames > 0);
-    let (reads, sized) = (syn.au_reads(), syn.sized_entries());
-    assert_eq!(sized, u64::from(first.frames));
+    assert_eq!(first.frames, N);
+    assert!(syn.au_reads() - reads <= 16, "sonde de la fréquence seule");
+    for (after, before) in lane_reads(store).iter().zip(lanes) {
+        assert!(
+            after - before <= 2 * 16,
+            "{after} − {before} lectures de lignes"
+        );
+    }
+    let (reads, lanes) = (syn.au_reads(), lane_reads(store));
     assert_eq!(syn.stats().unwrap(), first);
-    assert_eq!(syn.au_reads(), reads, "fréquence d'images gardée");
-    assert_eq!(syn.sized_entries(), sized, "octets des entrées gardés");
+    assert_eq!(syn.au_reads(), reads, "aucune entrée lue");
+    assert_eq!(lane_reads(store), lanes, "aucune ligne lue");
+    // Débit moyen : celui de la somme des tailles des entrées.
+    let src = f.source();
+    let bytes: u64 = (0..N)
+        .map(|i| u64::from(src.au_info(i).unwrap().unwrap().size))
+        .sum();
+    let d = first.duration.expect("durée");
+    assert_eq!(d, i64::from(N) * 3_600);
+    let want = u128::from(bytes) * 8 * 90_000 / u128::from(d.unsigned_abs());
+    assert_eq!(first.mean_bps.map(u128::from), Some(want));
+}
+
+#[test]
+fn stats_without_frame_rate_stop_probing() {
+    // Revue de la Tâche 5 : une séquence sans fréquence d'images (SPS sans VUI) fixe « pas de
+    // fréquence » ; les appels suivants ne lisent plus rien.
+    let data = avc::stream(40, |i| {
+        if i % 10 == 0 {
+            vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (_f, syn) = es_file(&write_temp(&dir, "norate.h264", &data), Codec::H264);
+    let first = syn.stats().unwrap();
+    assert_eq!(
+        (first.frames, first.duration, first.mean_bps),
+        (40, None, None)
+    );
+    let reads = syn.au_reads();
+    assert_eq!(syn.stats().unwrap(), first);
+    assert_eq!(syn.au_reads(), reads, "« pas de fréquence » gardé");
 }
 
 #[test]
@@ -957,8 +1171,12 @@ fn concurrent_stats_during_indexing_stay_consistent() {
     }
     let mut checked = 0;
     for st in seen.iter().filter(|st| st.frames > 0) {
-        // ES brut : durée de `frames` images à 25 Hz.
-        let d = st.duration.expect("durée");
+        // ES brut : durée de `frames` images à 25 Hz, une fois la fréquence lue sur une entrée
+        // validée (D10) ; avant, ni durée ni débit.
+        let Some(d) = st.duration else {
+            assert_eq!(st.mean_bps, None);
+            continue;
+        };
         assert_eq!(d, i64::from(st.frames) * 3_600);
         let want =
             u128::from(prefix[st.frames as usize]) * 8 * 90_000 / u128::from(d.unsigned_abs());
@@ -1545,9 +1763,141 @@ impl TsBuild {
         at
     }
 
+    /// PES vidéo quelconque (`stuffing` octets de bourrage dans son en-tête).
+    fn pes(&mut self, pts: Option<u64>, es: &[u8], stuffing: usize) {
+        let cc = self.next_cc(TS_PID, 0);
+        let pes = ma_ts::testutil::pes_bytes_with_id(0xE0, pts, None, es, stuffing);
+        let p = ma_ts::testutil::pes_packets(TS_PID, cc, &pes, 184);
+        self.next_cc(TS_PID, p.len());
+        self.packets.extend(p);
+    }
+
     fn bytes(&self) -> Vec<u8> {
         self.packets.iter().flatten().copied().collect()
     }
+}
+
+/// Le champ lit `disable_deblocking_filter_idc` (PPS qui l'annonce).
+fn deblocks(u: &AuUnit) -> bool {
+    count(&u.tree, "disable_deblocking_filter_idc") > 0
+}
+
+#[test]
+fn entry_with_too_many_sets_is_not_interpretable() {
+    // Revue de la Tâche 5 (A) : au-delà de `MAX_OWN_SETS` lignes dans une entrée, les jeux en
+    // vigueur à sa fin ne sont pas connus ; jamais un jeu périmé montré sans le dire.
+    let n = ma_store::MAX_OWN_SETS + 88;
+    let mut head = vec![avc::sps(77, 1, 20, 15, 0)];
+    // PPS 0 redéfini à chaque unité (contenus alternés : une ligne par unité).
+    head.extend((0..n).map(|k| {
+        if k % 2 == 0 {
+            avc::pps_no_deblocking()
+        } else {
+            avc::pps(None)
+        }
+    }));
+    let es = avc::stream(4, |i| if i == 0 { head.clone() } else { vec![] });
+    let dir = tempfile::tempdir().unwrap();
+    let (f, syn) = es_file(&write_temp(&dir, "many.h264", &es), Codec::H264);
+    let sets = f
+        .store()
+        .param_sets_for(ReadLane::Query, ES_TRACK, 0)
+        .unwrap();
+    assert!(sets.truncated, "{} lignes", sets.own.len());
+    let s = frame(&syn, 0);
+    assert!(!s.syntax.interpretable);
+    assert_eq!(s.syntax.active, []);
+    let d = data(&syn, 0);
+    assert_eq!((d.seq, d.grids.len(), d.poc), (None, 0, None));
+    assert_eq!(syn.seq_size(0).unwrap(), None);
+    // L'entrée suivante connaît le dernier PPS (en vigueur à l'entrée 0).
+    let next = frame(&syn, 1);
+    assert!(next.syntax.interpretable);
+    assert_eq!(
+        active(&next, ParamKind::Pps).serial,
+        u32::try_from(n).unwrap()
+    );
+}
+
+#[test]
+fn ts_sets_follow_their_position_in_the_stream() {
+    // Revue de la Tâche 5 (D) : paires de champs PAFF, un PES par champ.
+    // - Entrée 0 : SPS, PPS A (sans contrôle du filtre), champs sous A.
+    // - Image sautée : PPS B (avec contrôle), puis une image entière suivie de plus de
+    //   `MAX_AU_BYTES` de remplissage (`ts-au-too-large`, absente de l'index). La ligne du PPS B
+    //   passe à l'entrée suivante (1), **hors de ses octets** : elle n'est appliquée avant son
+    //   1er champ que parce qu'elle est classée dans `before` (rangée dans `own`, les deux
+    //   champs seraient lus sous A).
+    // - Entrée 2 : PPS A redéfini entre les deux champs, en tête du PES du 2e champ dont
+    //   l'en-tête couvre deux paquets (200 octets de bourrage) : le jeu est porté par le 2e
+    //   paquet, l'entrée finit, ancrée au paquet du PUSI.
+    let (sps, a, b) = (avc::sps_paff(), avc::pps_no_deblocking(), avc::pps(None));
+    let field = |idr, frame: u64, bottom| {
+        avc::field_slice(idr, 0, frame, bottom, 4 * frame + u64::from(bottom))
+    };
+    let mut filler = vec![0x0C];
+    filler.resize(ma_ts::MAX_AU_BYTES + 1, 0xFF);
+    filler.push(0x80);
+    let mut ts = TsBuild::new();
+    let pts = |k: u64| Some(1800 * (k + 2));
+    ts.pes(
+        pts(0),
+        &avc::es(&[sps, a.clone(), field(true, 0, false)]),
+        0,
+    );
+    ts.pes(pts(1), &avc::es(&[field(true, 0, true)]), 0);
+    ts.pes(
+        pts(2),
+        &avc::es(&[b, avc::frame_slice_paff(1, 4), filler]),
+        0,
+    );
+    let entry1_at = ts.packets.len() as u64 * 188;
+    for k in 2..7 {
+        let second = if k == 3 {
+            avc::es(&[a.clone(), field(false, k, true)])
+        } else {
+            avc::es(&[field(false, k, true)])
+        };
+        ts.pes(pts(2 * k), &avc::es(&[field(false, k, false)]), 0);
+        ts.pes(pts(2 * k + 1), &second, if k == 3 { 200 } else { 0 });
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (media, syn) = opened_path(
+        &write_temp(&dir, "sets.ts", &ts.bytes()),
+        Duration::from_secs(120),
+    );
+    assert_eq!(
+        syn.stats().unwrap().frames,
+        6,
+        "image sautée absente de l'index"
+    );
+    // La ligne du PPS B est rattachée à l'entrée 1 et située avant ses octets.
+    let own = media
+        .store()
+        .param_sets_for(ReadLane::Query, TS_PID, 1)
+        .unwrap()
+        .own;
+    let rows: Vec<_> = own.iter().map(|r| (r.kind, r.offset < entry1_at)).collect();
+    assert_eq!(rows, [(ParamKind::Pps, true)], "{own:?}");
+    let fields = |n: u32| -> Vec<bool> {
+        let f = frame(&syn, n);
+        assert!(f.syntax.interpretable, "entrée {n}");
+        f.syntax
+            .units
+            .iter()
+            .filter(|u| ma_es::is_slice(Codec::H264, u.unit_type))
+            .map(deblocks)
+            .collect()
+    };
+    assert_eq!(fields(0), [false, false], "sous A");
+    assert_eq!(
+        fields(1),
+        [true, true],
+        "PPS B hors de l'entrée, avant son 1er champ"
+    );
+    assert_eq!(fields(2), [true, false], "A redéfini entre les champs");
+    assert_eq!(fields(3), [false, false]);
+    assert!(data(&syn, 2).seq.is_some());
 }
 
 /// SPS 0 Main 20 × 8 macroblocs dont `reserved_zero_2bits` vaut 1 (valeur réservée).
@@ -2162,4 +2512,266 @@ fn corrupted_corpus_messages_equal_the_manifest() {
         want.sort();
         assert_eq!(got, want, "{}", e.name);
     }
+}
+
+/// Lectures de la base par voie : (navigation, requêtes, analyses).
+fn lane_reads(store: &Store) -> [u64; 3] {
+    [ReadLane::Nav, ReadLane::Query, ReadLane::Analysis].map(|l| store.lane_reads(l))
+}
+
+/// Après une réanalyse TR de `ts_tr` et un contrôle de syntaxe (et celui d'un ES brut), toutes
+/// les lectures en base de leurs fils passent par la voie des analyses : ni la navigation ni les
+/// requêtes de l'écran ne les attendent.
+#[test]
+fn tr_observer_and_syntax_check_read_on_the_analysis_lane() {
+    let on_demand = OpenOptions {
+        syntax: Launch::OnDemand,
+        analysis: ma_tr101290::AnalysisOptions {
+            tr: Launch::OnDemand,
+            bitrate: Launch::OnDemand,
+            ..ma_tr101290::AnalysisOptions::default()
+        },
+        background_reader: None,
+    };
+    for name in ["ts_tr", "es_h264"] {
+        let ws = Arc::new(Workspace::temporary().unwrap());
+        let media = Registry::mvp_opts(on_demand.clone())
+            .open(
+                Location::File(corpus_file(name)),
+                Arc::new(FsResolver),
+                &ws,
+                StoreOptions::default(),
+            )
+            .unwrap();
+        indexed(media.as_ref(), WAIT);
+        let store = media.store();
+        store.flush().unwrap();
+        let before = lane_reads(store);
+        if let Some(ta) = media.transport() {
+            ta.analyze(&[RunKind::Tr], ta.config()).unwrap();
+            assert!(ta.wait_idle(WAIT), "{name} : réanalyse non terminée");
+        }
+        let sa = media.syntax_analysis().unwrap();
+        sa.check().unwrap();
+        assert_eq!(sa.wait(WAIT), Some(RunStatus::Complete), "{name}");
+        let after = lane_reads(store);
+        assert_eq!(
+            after[..2],
+            before[..2],
+            "{name} : lectures hors de la voie des analyses"
+        );
+        assert!(
+            after[2] > before[2],
+            "{name} : aucune lecture en base ({after:?})"
+        );
+    }
+}
+
+/// Constructeurs de bas niveau : défaut `IndexOnly`, aligné sur le registre (report M4) ; aucun
+/// message de syntaxe sur un fichier fautif, l'index reste complet.
+#[test]
+fn low_level_defaults_index_only() {
+    assert_eq!(ma_es::SyntaxLevel::default(), ma_es::SyntaxLevel::IndexOnly);
+    assert_eq!(
+        ma_ts::IndexOptions::default().syntax,
+        ma_es::SyntaxLevel::IndexOnly
+    );
+    let (file, format, start) = ma_ts::probe(&corpus_file("syn_ts_sps_reserved")).unwrap();
+    let s = store();
+    let mut ts = ma_ts::TsFile::start(file, format, start, Arc::clone(&s));
+    ts.join().unwrap();
+    assert!(ts.index().progress().complete);
+    assert_eq!(syntax_messages(&s), []);
+    let s = store();
+    let es = corpus_file(ES[0].0);
+    let mut f = EsFile::start(FileSource::open(&es).unwrap(), ES[0].1, Arc::clone(&s));
+    f.join().unwrap();
+    assert_eq!(s.run_info(RunKind::Syntax).unwrap(), None);
+}
+
+/// `frame_on` et `data_on` (export d'une vue) : mêmes réponses que `frame` et `data`, jeux de
+/// paramètres lus sur la voie donnée, jamais sur la voie des requêtes.
+#[test]
+fn frame_and_data_on_read_their_sets_on_the_given_lane() {
+    let (media, syn) = opened("es_h264");
+    let store = media.store();
+    let n = 3;
+    let screen = (
+        format!("{:?}", frame(&syn, n)),
+        format!("{:?}", data(&syn, n)),
+    );
+    let query = store.lane_reads(ReadLane::Query);
+    let analysis = store.lane_reads(ReadLane::Analysis);
+    let f = syn.frame_on(ReadLane::Analysis, n, &|| false).unwrap();
+    let d = syn.data_on(ReadLane::Analysis, n, &|| false).unwrap();
+    assert_eq!(store.lane_reads(ReadLane::Query), query);
+    assert!(store.lane_reads(ReadLane::Analysis) >= analysis + 2);
+    assert_eq!((format!("{f:?}"), format!("{d:?}")), screen);
+}
+
+/// Lecteur des passes de fond compté (enveloppe de `OpenOptions::background_reader`).
+struct CountedReader {
+    inner: Arc<dyn ma_io::ReadAt>,
+    reads: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ma_io::ReadAt for CountedReader {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ma_io::IoError> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.read_at(offset, buf)
+    }
+}
+
+/// Média `path` ouvert par un registre dont le lecteur des passes de fond est compté ; indexé
+/// entièrement.
+fn opened_counted(path: &Path) -> (Box<dyn MediaFile>, Arc<std::sync::atomic::AtomicU64>) {
+    let reads = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let r = Arc::clone(&reads);
+    let reg = Registry::mvp_opts(OpenOptions {
+        background_reader: Some(Arc::new(move |inner: Arc<dyn ma_io::ReadAt>| {
+            Arc::new(CountedReader {
+                inner,
+                reads: Arc::clone(&r),
+            }) as Arc<dyn ma_io::ReadAt>
+        })),
+        ..OpenOptions::default()
+    });
+    let ws = Arc::new(Workspace::temporary().unwrap());
+    let media = reg
+        .open(
+            Location::File(path.to_path_buf()),
+            Arc::new(FsResolver),
+            &ws,
+            StoreOptions::default(),
+        )
+        .unwrap();
+    let t0 = Instant::now();
+    while !media.progress().complete {
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "indexation trop longue"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (media, reads)
+}
+
+/// Accès de fond (export d'une vue) : mêmes arbres et données que l'accès de l'écran, octets lus
+/// par le lecteur des passes de fond, jamais par le cache de navigation, positions des entrées
+/// jamais sur la voie de navigation de la base ; TS et ES brut.
+#[test]
+fn background_access_never_reads_through_the_navigation_cache() {
+    for name in ["ts_ref", "es_h264"] {
+        let (media, reads) = opened_counted(&corpus_file(name));
+        let video = media.videos()[0].id;
+        let screen = media.syntax(video).unwrap();
+        let bg = media.syntax_background(video).expect("accès de fond");
+        assert!(media.syntax_background(video + 1_000).is_none());
+        let n = 3;
+        let expected = (
+            format!("{:?}", frame(&screen, n)),
+            format!("{:?}", data(&screen, n)),
+        );
+        let mut au = Vec::new();
+        screen.au(n, &mut au).unwrap();
+        let store = media.store();
+        let nav = screen.nav_io_stats();
+        let nav_lane = store.lane_reads(ReadLane::Nav);
+        let wrapped = reads.load(std::sync::atomic::Ordering::SeqCst);
+        let got = (
+            format!(
+                "{:?}",
+                bg.frame_on(ReadLane::Analysis, n, &|| false).unwrap()
+            ),
+            format!(
+                "{:?}",
+                bg.data_on(ReadLane::Analysis, n, &|| false).unwrap()
+            ),
+        );
+        let mut bg_au = Vec::new();
+        bg.au(n, &mut bg_au).unwrap();
+        assert_eq!(got, expected, "{name}");
+        assert_eq!(bg_au, au, "{name}");
+        assert_eq!(
+            screen.nav_io_stats(),
+            nav,
+            "{name} : cache de navigation lu"
+        );
+        assert_eq!(bg.nav_io_stats(), nav, "{name} : cache partagé");
+        assert_eq!(
+            store.lane_reads(ReadLane::Nav),
+            nav_lane,
+            "{name} : voie de navigation lue"
+        );
+        assert!(
+            reads.load(std::sync::atomic::Ordering::SeqCst) > wrapped,
+            "{name} : lecteur des passes de fond jamais lu"
+        );
+    }
+}
+
+/// Le parcours de POC d'un accès de fond est le sien : tenu au milieu de son parcours, il ne
+/// retient pas une demande de l'écran ; fini, il ne remplace pas le parcours gardé par l'écran.
+#[test]
+fn background_walk_neither_blocks_nor_replaces_the_screen_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_stream = avc::stream(6_000, |i| {
+        if i == 0 {
+            vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
+        } else {
+            vec![]
+        }
+    });
+    let (media, _) = opened_counted(&write_temp(&dir, "long.h264", &data_stream));
+    let video = media.videos()[0].id;
+    let screen = media.syntax(video).unwrap();
+    let bg = media.syntax_background(video).unwrap();
+    assert_eq!(data(&screen, 100).poc, Some(200));
+    let (held_tx, held) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let bg = &bg;
+        let walking = scope.spawn(move || {
+            // Tenu à la 100e consultation de l'annulation : en plein balayage des points de
+            // reprise, sous le verrou du parcours de l'accès de fond.
+            let calls = std::cell::Cell::new(0u32);
+            let cancel = || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 100 {
+                    held_tx.send(()).unwrap();
+                    release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                }
+                false
+            };
+            bg.data_on(ReadLane::Analysis, 4_000, &cancel)
+                .map(|d| d.poc)
+        });
+        held.recv_timeout(Duration::from_secs(30))
+            .expect("parcours de fond jamais tenu");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let screen2 = Arc::clone(&screen);
+        let asked = scope.spawn(move || {
+            let before = screen2.au_reads();
+            let poc = data(&screen2, 101).poc;
+            tx.send((poc, screen2.au_reads() - before)).unwrap();
+        });
+        let (poc, reads) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("demande de l'écran retenue par le parcours de fond");
+        assert_eq!((poc, reads), (Some(202), 1), "parcours de l'écran repris");
+        asked.join().unwrap();
+        release.send(()).unwrap();
+        assert_eq!(walking.join().unwrap().unwrap(), Some(8_000));
+    });
+    let before = screen.au_reads();
+    assert_eq!(data(&screen, 102).poc, Some(204));
+    assert_eq!(
+        screen.au_reads() - before,
+        1,
+        "parcours gardé par l'écran remplacé"
+    );
 }

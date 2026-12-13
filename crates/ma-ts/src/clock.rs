@@ -130,7 +130,7 @@ impl PidPcr {
 ///   forcément invalide ou absent). Il se lève par le temps des PCR d'un autre PID de PCR écoulé
 ///   depuis l'ancre (la référence se tait), ou, à défaut, quand les octets reçus depuis l'ancre
 ///   dépassent 1 s au débit médian (PCR perdu sans autre PID de PCR : l'arrivée reste au plafond
-///   environ 1 s, puis avance). Voir [`ArrivalClock::ceiling`] et son hypothèse.
+///   environ 1 s, puis avance). Voir `ArrivalClock::ceiling` (privé) et son hypothèse.
 /// - **Arrivée non décroissante** : si une arrivée déjà rendue dépasse `T_k` quand le PCR k
 ///   arrive, l'arrivée ne recule pas : elle reste au plancher (la plus grande arrivée rendue)
 ///   jusqu'à ce que la droite le rattrape. Le plancher ne sert qu'à la valeur rendue : le temps
@@ -409,9 +409,10 @@ impl ArrivalClock {
         Some((self.reference?, i64::try_from(t).unwrap_or(i64::MAX)))
     }
 
-    /// PID de PCR que suit l'horloge.
+    /// PID de PCR que suit l'horloge (tests : `reference_time` le rend avec l'heure).
+    #[cfg(test)]
     #[must_use]
-    pub fn reference_pid(&self) -> Option<u16> {
+    pub(crate) fn reference_pid(&self) -> Option<u16> {
         self.reference
     }
 }

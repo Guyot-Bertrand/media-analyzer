@@ -1,0 +1,746 @@
+//! Syntaxe et alignement : arbres des jeux en vigueur et des unités, données Séquence et Image,
+//! statistiques, grilles, alignement des autres pistes ; requêtes différées et annulables, entrée
+//! non validée refusée.
+
+mod common;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use common::{
+    TestEngine, WAIT, engine_with_ffmpeg, engine_with_hooks, wait_index, wait_job, wait_state,
+};
+use ma_bits::{UnitTree, Value};
+use ma_core::PicStructure;
+use ma_engine::TestHooks;
+use ma_engine::api::{
+    Alignment, ApiError, FrameData, JobId, JobResult, JobState, NodeValue, NotReadyReason,
+    ParamSetName, ParamValue, PicStructureName, PtsOrderName, Reply, SessionId, SessionState,
+    SyntaxFrame, SyntaxNodeView, UnitTreeView,
+};
+use ma_open::{MediaFile, SyntaxAccess};
+use ma_store::ReadLane;
+use ma_testkit::corpus_file;
+
+/// Ouvre `path`, attend `Ready` puis la fin de l'indexation ; rend la session et la piste montrée.
+fn open_indexed(t: &TestEngine, path: &Path) -> (SessionId, u32) {
+    let s = t.open(path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(t, &t.rx);
+    (s, shown(t))
+}
+
+fn shown(t: &TestEngine) -> u32 {
+    t.session()
+        .file
+        .and_then(|f| f.video)
+        .expect("piste montrée")
+}
+
+fn media(t: &TestEngine, s: SessionId) -> Arc<dyn MediaFile> {
+    t.test_media(s).expect("média de la session")
+}
+
+fn access(t: &TestEngine, s: SessionId, video: u32) -> Arc<SyntaxAccess> {
+    media(t, s).syntax(video).expect("syntaxe de la piste")
+}
+
+/// Résultat d'une tâche différée, attendu sans borne fixe (jusqu'à `WAIT`).
+fn job_value(t: &TestEngine, s: SessionId, job: JobId) -> Result<JobResult, ApiError> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match t.job_result(s, job) {
+            Err(ApiError::NotReady {
+                reason: NotReadyReason::JobRunning,
+            }) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            other => {
+                return other.map(|a| {
+                    assert_eq!(a.session, s);
+                    a.value
+                });
+            }
+        }
+    }
+}
+
+/// Valeur d'une réponse, prise par `job_result` si elle est différée.
+fn value<T>(t: &TestEngine, s: SessionId, reply: Reply<T>, take: fn(JobResult) -> Option<T>) -> T {
+    match reply {
+        Reply::Ready { session, value } => {
+            assert_eq!(session, s);
+            value
+        }
+        Reply::Deferred { session, job } => {
+            assert_eq!(session, s);
+            let r = job_value(t, s, job).expect("résultat différé");
+            take(r).expect("résultat d'une autre requête")
+        }
+    }
+}
+
+fn syntax_frame(t: &TestEngine, s: SessionId, video: u32, n: u32) -> SyntaxFrame {
+    let reply = t.syntax_frame(s, video, n).expect("syntaxe");
+    value(t, s, reply, |r| match r {
+        JobResult::SyntaxFrame { value } => Some(value),
+        _ => None,
+    })
+}
+
+fn frame_data(t: &TestEngine, s: SessionId, video: u32, n: u32) -> FrameData {
+    let reply = t.frame_data(s, video, n).expect("données");
+    let d = value(t, s, reply, |r| match r {
+        JobResult::FrameData { value } => Some(value),
+        _ => None,
+    });
+    assert_eq!((d.video, d.entry.decode_idx), (video, n));
+    d
+}
+
+fn alignment(t: &TestEngine, s: SessionId, video: u32, pres: u32) -> Alignment {
+    let reply = t.alignment(s, video, pres).expect("alignement");
+    value(t, s, reply, |r| match r {
+        JobResult::Alignment { value } => Some(value),
+        _ => None,
+    })
+}
+
+/// Nœud comparé : nom, indices, offset, longueur, valeur.
+type Node = (String, Vec<u32>, u64, u64, Option<NodeValue>);
+
+fn engine_nodes(t: &UnitTree) -> Vec<Node> {
+    t.nodes
+        .iter()
+        .map(|n| {
+            let v = n.value.map(|v| match v {
+                Value::U(value) => NodeValue::U { value },
+                Value::S(value) => NodeValue::S { value },
+                Value::Flag(value) => NodeValue::Flag { value },
+                Value::Opaque => NodeValue::Opaque,
+            });
+            (
+                n.name.to_owned(),
+                n.idx.as_slice().to_vec(),
+                n.bit_offset,
+                n.bit_len,
+                v,
+            )
+        })
+        .collect()
+}
+
+fn view_nodes(t: &UnitTreeView) -> Vec<Node> {
+    t.nodes
+        .iter()
+        .map(|n| {
+            (
+                n.name.clone(),
+                n.idx.clone(),
+                n.bit_offset,
+                n.bit_len,
+                n.value,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn syntax_frame_mirrors_the_engine_tree() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let f = syntax_frame(&t, s, video, 0);
+    let want = access(&t, s, video).frame(0, &|| false).expect("arbre");
+    assert_eq!((f.video, f.decode_idx), (video, 0));
+    assert_eq!(f.pres_idx, want.entry.pres_idx);
+    assert_eq!(f.interpretable, want.syntax.interpretable);
+    assert_eq!(f.omitted, want.syntax.omitted);
+    assert_eq!(f.size as usize, want.au.len());
+    assert_eq!(f.units.len(), want.syntax.units.len());
+    for (got, want) in f.units.iter().zip(&want.syntax.units) {
+        assert_eq!((got.offset, got.unit_type), (want.offset, want.unit_type));
+        assert_eq!(view_nodes(&got.tree), engine_nodes(&want.tree));
+        assert_eq!(got.tree.stream_len, want.tree.stream_len);
+        assert_eq!(got.tree.capped, want.tree.capped);
+    }
+    assert_eq!(f.active.len(), want.syntax.active.len());
+    for (got, want) in f.active.iter().zip(&want.syntax.active) {
+        assert_eq!(
+            (got.id, got.decode_idx, got.offset),
+            (want.id, want.decode_idx, want.offset)
+        );
+        assert_eq!(got.trees.len(), want.trees.len());
+        for (g, w) in got.trees.iter().zip(&want.trees) {
+            assert_eq!(view_nodes(&g.tree), engine_nodes(w));
+            assert_eq!(g.tree.emulation, w.emulation());
+        }
+    }
+    let kinds: Vec<_> = f.active.iter().map(|a| a.kind).collect();
+    assert_eq!(kinds, [ParamSetName::Sps, ParamSetName::Pps]);
+}
+
+fn find<'a>(nodes: &'a [SyntaxNodeView], name: &str) -> Option<&'a SyntaxNodeView> {
+    nodes.iter().find(|n| n.name == name)
+}
+
+#[test]
+fn fault_is_a_message_reference() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("syn_sps_reserved"));
+    let f = syntax_frame(&t, s, video, 0);
+    let trees = f
+        .active
+        .iter()
+        .flat_map(|a| a.trees.iter().map(|u| &u.tree))
+        .chain(f.units.iter().map(|u| &u.tree));
+    let leaf = trees
+        .filter_map(|t| find(&t.nodes, "reserved_zero_2bits"))
+        .find(|n| n.fault.is_some())
+        .expect("feuille reserved_zero_2bits fautive");
+    let fault = leaf.fault.as_ref().unwrap();
+    assert_eq!(fault.id, "syn-h264-sps-reserved-zero");
+    let param = |k: &str| {
+        fault
+            .params
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(
+        param("clause"),
+        Some(ParamValue::Text("H.264 §7.4.2.1.1".to_owned()))
+    );
+    assert_eq!(param("value"), Some(ParamValue::Int(3)));
+}
+
+#[test]
+fn uncommitted_entry_is_not_ready() {
+    let t = engine_with_hooks(TestHooks {
+        store_options: Some(Arc::new(|o| o.commit_delay = Duration::from_secs(2))),
+        ..TestHooks::default()
+    });
+    let s = t.open(&corpus_file("es_h264"), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let video = shown(&t);
+    let src = media(&t, s).source(video).expect("source");
+    let last = src.len() - 1;
+    assert_eq!(
+        t.syntax_frame(s, video, last),
+        Err(ApiError::NotReady {
+            reason: NotReadyReason::NotCommitted
+        })
+    );
+    assert_eq!(
+        t.frame_data(s, video, last),
+        Err(ApiError::NotReady {
+            reason: NotReadyReason::NotCommitted
+        })
+    );
+    wait_index(&t, &t.rx);
+    // L'écrivain valide après son délai : la même entrée finit par répondre.
+    let deadline = Instant::now() + WAIT;
+    let reply = loop {
+        match t.syntax_frame(s, video, last) {
+            Err(ApiError::NotReady {
+                reason: NotReadyReason::NotCommitted,
+            }) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            other => break other.expect("syntaxe après validation"),
+        }
+    };
+    let f = value(&t, s, reply, |r| match r {
+        JobResult::SyntaxFrame { value } => Some(value),
+        _ => None,
+    });
+    assert_eq!(f.decode_idx, last);
+}
+
+/// `n` images H.264 fabriquées, une seule IDR (la 1re) : aucun autre point de reprise.
+mod avc {
+    use ma_bits::{BitWriter, escape};
+
+    fn nal(header: u8, w: BitWriter) -> Vec<u8> {
+        let mut v = vec![header];
+        v.extend(escape(&w.finish()));
+        v
+    }
+
+    /// SPS 0 Main, 20 × 15 macroblocs, POC de type 0 sur 6 bits.
+    pub fn sps() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(8, 77);
+        w.u(8, 0);
+        w.u(8, 40);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(2);
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(19);
+        w.ue(14);
+        w.u(1, 1);
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x67, w)
+    }
+
+    /// SPS 0 entrelacé (PAFF), Main, `width_mbs` × `height_map_units`.
+    pub fn sps_paff(width_mbs: u32, height_map_units: u32) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.u(8, 77);
+        w.u(8, 0);
+        w.u(8, 40);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(2);
+        w.ue(1);
+        w.u(1, 0);
+        w.ue(width_mbs - 1);
+        w.ue(height_map_units - 1);
+        w.u(1, 0); // frame_mbs_only_flag
+        w.u(1, 0); // mb_adaptive_frame_field_flag
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x67, w)
+    }
+
+    /// PPS 0 (CAVLC).
+    pub fn pps() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.ue(0);
+        w.ue(0);
+        w.ue(0);
+        w.u(1, 0);
+        w.u(2, 0);
+        w.se(0);
+        w.se(0);
+        w.se(0);
+        w.u(1, 1);
+        w.u(1, 0);
+        w.u(1, 0);
+        nal(0x68, w)
+    }
+
+    /// Tranche d'image entière : IDR de type I (`frame` 0), sinon P de référence.
+    pub fn slice(idr: bool, frame: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(if idr { 7 } else { 5 });
+        w.ue(0);
+        w.u(4, frame % 16);
+        if idr {
+            w.ue(0);
+        }
+        w.u(6, (2 * frame) % 64);
+        if !idr {
+            w.u(1, 0);
+            w.u(1, 0);
+        }
+        w.u(1, 0);
+        if idr {
+            w.u(1, 0);
+        }
+        w.se(0);
+        w.ue(1);
+        w.u(16, 0xA5A5);
+        nal(if idr { 0x65 } else { 0x41 }, w)
+    }
+
+    /// Tranche d'un champ : IDR de type I, sinon P de référence ; 1er macrobloc, parité, lsb.
+    pub fn field_slice(idr: bool, first_mb: u32, bottom: bool, lsb: u64) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(first_mb);
+        w.ue(if idr { 7 } else { 5 });
+        w.ue(0);
+        w.u(4, 0);
+        w.u(1, 1); // field_pic_flag
+        w.u(1, u64::from(bottom));
+        if idr {
+            w.ue(0);
+        }
+        w.u(6, lsb % 64);
+        if !idr {
+            w.u(1, 0);
+            w.u(1, 0);
+        }
+        w.u(1, 0);
+        if idr {
+            w.u(1, 0);
+        }
+        w.se(0);
+        w.ue(1);
+        w.u(16, 0xA5A5);
+        nal(if idr { 0x65 } else { 0x41 }, w)
+    }
+
+    /// Tranche IDR dont les données portent `00 00 01` : un octet d'émulation est inséré.
+    pub fn slice_with_zeros() -> Vec<u8> {
+        let mut w = BitWriter::new();
+        w.ue(0);
+        w.ue(7);
+        w.ue(0);
+        w.u(4, 0);
+        w.ue(0);
+        w.u(6, 0);
+        w.u(1, 0);
+        w.u(1, 0);
+        w.se(0);
+        w.ue(1);
+        w.u(32, 0x0000_0001);
+        w.u(16, 0xA5A5);
+        nal(0x65, w)
+    }
+
+    /// Unités précédées d'un code de début de 4 octets.
+    pub fn es(units: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for u in units {
+            v.extend_from_slice(&[0, 0, 0, 1]);
+            v.extend_from_slice(u);
+        }
+        v
+    }
+
+    /// `n` images, une seule IDR (la 1re).
+    pub fn long_gop(n: u64) -> Vec<u8> {
+        let mut units = vec![sps(), pps()];
+        for i in 0..n {
+            units.push(slice(i == 0, i));
+        }
+        es(&units)
+    }
+}
+
+/// Occupe la voie « requêtes » de la base pendant `ms` (lecteur ralenti : `SyntaxAccess` y lit
+/// les jeux) ; rend une fois la voie prise. Poignée de main : `lane_reads` n'avance qu'une fois
+/// le verrou de la voie pris.
+fn hold_query_lane(
+    t: &TestEngine,
+    s: SessionId,
+    ms: u32,
+) -> std::thread::JoinHandle<Result<(), ma_store::StoreError>> {
+    let store = Arc::clone(media(t, s).store());
+    let reads = store.lane_reads(ReadLane::Query);
+    let holder = Arc::clone(&store);
+    let busy = std::thread::spawn(move || holder.sleep_on(ReadLane::Query, ms));
+    let deadline = Instant::now() + WAIT;
+    while store.lane_reads(ReadLane::Query) == reads {
+        assert!(Instant::now() < deadline, "voie jamais prise");
+        std::thread::yield_now();
+    }
+    busy
+}
+
+#[test]
+fn slow_data_is_deferred_and_cancellable() {
+    let t = engine_with_ffmpeg();
+    let path = t.files.path().join("long.h264");
+    std::fs::write(&path, avc::long_gop(6_000)).unwrap();
+    let (s, video) = open_indexed(&t, &path);
+    assert_eq!(media(&t, s).source(video).unwrap().len(), 6_000);
+    let busy = hold_query_lane(&t, s, 1_500);
+    let started = Instant::now();
+    let first = t.frame_data(s, video, 5_000).expect("données");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    let Reply::Deferred { session, job: old } = first else {
+        panic!("réponse non différée : {first:?}");
+    };
+    assert_eq!(session, s);
+    let second = t.frame_data(s, video, 10).expect("données");
+    let Reply::Deferred { job: new, .. } = second else {
+        panic!("réponse non différée : {second:?}");
+    };
+    // La voie est toujours occupée : la seconde tourne encore.
+    assert_eq!(
+        t.job_result(s, new),
+        Err(ApiError::NotReady {
+            reason: NotReadyReason::JobRunning
+        })
+    );
+    assert_eq!(wait_job(&t.rx, old, WAIT).state, JobState::Cancelled);
+    assert_eq!(t.job_result(s, old), Err(ApiError::Cancelled));
+    busy.join().expect("fil").expect("attente sur la voie");
+    let d = match job_value(&t, s, new).expect("résultat de la seconde") {
+        JobResult::FrameData { value } => value,
+        other => panic!("résultat d'une autre requête : {other:?}"),
+    };
+    assert_eq!(d.entry.decode_idx, 10);
+    // Lsb 2 × i sur 6 bits, suivi par le msb depuis l'IDR.
+    assert_eq!(d.poc, Some(20));
+}
+
+#[test]
+fn syntax_answers_name_their_session() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    match t.seq_stats(s, video).expect("statistiques") {
+        Reply::Ready { session, .. } | Reply::Deferred { session, .. } => assert_eq!(session, s),
+    }
+    match t.syntax_frame(s, video, 0).expect("syntaxe") {
+        Reply::Ready { session, .. } | Reply::Deferred { session, .. } => assert_eq!(session, s),
+    }
+    assert_eq!(
+        t.syntax_frame(s, video + 1, 0),
+        Err(ApiError::UnknownVideo { video: video + 1 })
+    );
+    let u = t.open(&corpus_file("es_h264"), None);
+    assert_eq!(
+        t.seq_stats(s, video),
+        Err(ApiError::SessionClosed { session: s })
+    );
+    assert_eq!(
+        t.syntax_bytes(s, video, 0),
+        Err(ApiError::SessionClosed { session: s })
+    );
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(u));
+}
+
+#[test]
+fn syntax_bytes_are_those_loaded_by_syntax_frame() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let not_loaded = Err(ApiError::NotReady {
+        reason: NotReadyReason::AuNotLoaded,
+    });
+    // Absente : jamais lue sur le fil appelant.
+    assert_eq!(t.syntax_bytes(s, video, 3), not_loaded);
+    let f = syntax_frame(&t, s, video, 3);
+    let want = access(&t, s, video).frame(3, &|| false).expect("arbre");
+    let bytes = t.syntax_bytes(s, video, 3).expect("octets gardés");
+    assert_eq!(&bytes[..], &want.au[..]);
+    assert_eq!(bytes.len(), f.size as usize);
+    // Les AU qui portent les jeux en vigueur sont gardées, chaque unité y est située.
+    assert_eq!(f.active.len(), 2);
+    for a in &f.active {
+        let carrier = t.syntax_bytes(s, video, a.decode_idx).expect("AU du jeu");
+        for u in &a.trees {
+            let at = u.offset.expect("jeu situé dans son AU") as usize;
+            let nal_type = carrier[at] & 0x1F;
+            let want = match a.kind {
+                ParamSetName::Sps => 7,
+                ParamSetName::Pps => 8,
+                other => panic!("jeu inattendu : {other:?}"),
+            };
+            assert_eq!(nal_type, want);
+            assert!(at + u.tree.stream_len as usize <= carrier.len());
+        }
+    }
+    // Au-delà de huit AU gardées, les moins récentes sont lâchées.
+    for n in (10..).take(ma_engine::AU_CACHE_ENTRIES) {
+        syntax_frame(&t, s, video, n);
+    }
+    assert_eq!(t.syntax_bytes(s, video, 3), not_loaded);
+    let past = media(&t, s).source(video).unwrap().len();
+    assert_eq!(t.syntax_bytes(s, video, past), not_loaded);
+}
+
+#[test]
+fn emulation_bytes_are_reported_for_the_hex_view() {
+    let t = engine_with_ffmpeg();
+    let path = t.files.path().join("emulation.h264");
+    std::fs::write(
+        &path,
+        avc::es(&[avc::sps(), avc::pps(), avc::slice_with_zeros()]),
+    )
+    .unwrap();
+    let (s, video) = open_indexed(&t, &path);
+    let f = syntax_frame(&t, s, video, 0);
+    let bytes = t.syntax_bytes(s, video, 0).expect("octets");
+    let want = access(&t, s, video).frame(0, &|| false).expect("arbre");
+    let mut seen = 0;
+    for u in &f.units {
+        let engine = want
+            .syntax
+            .units
+            .iter()
+            .find(|w| w.offset == u.offset)
+            .expect("même unité");
+        assert_eq!(u.tree.emulation, engine.tree.emulation());
+        for &p in &u.tree.emulation {
+            assert_eq!(bytes[u.offset as usize + p as usize], 0x03);
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "aucun octet d'émulation");
+}
+
+#[test]
+fn frame_data_carries_sequence_picture_and_grids() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("h264_1080i_mbaff"));
+    let d = frame_data(&t, s, video, 0);
+    let want = access(&t, s, video).data(0, &|| false).expect("données");
+    let seq = d.sequence.as_ref().expect("séquence");
+    assert_eq!((seq.width, seq.height), (1920, 1080));
+    assert_eq!(want.pic.structure, PicStructure::Mbaff);
+    assert_eq!(d.pic.structure, PicStructureName::Mbaff);
+    assert_eq!(d.grids.len(), 1);
+    assert_eq!(d.size, want.size);
+    assert_eq!(d.poc, want.poc);
+    assert_eq!(d.pic.slices, want.pic.slices);
+    assert_eq!(d.entry.decode_idx, 0);
+    assert_eq!(d.grids[0].slices.len(), want.grids[0].slices.len());
+    assert_eq!(d.pic.nal_unit_name.as_deref(), want.pic.nal_unit_name);
+
+    // Paire de champs fabriquée (PAFF 720 × 576) : une grille par champ.
+    let units = vec![
+        avc::sps_paff(45, 18),
+        avc::pps(),
+        avc::field_slice(true, 0, false, 0),
+        avc::field_slice(true, 405, false, 0),
+        avc::field_slice(false, 0, true, 1),
+    ];
+    let path = t.files.path().join("paff576.h264");
+    std::fs::write(&path, avc::es(&units)).unwrap();
+    let (s, video) = open_indexed(&t, &path);
+    let d = frame_data(&t, s, video, 0);
+    assert_eq!(d.pic.structure, PicStructureName::FieldPair);
+    assert_eq!(d.grids.len(), 2);
+    assert_eq!(d.grids[0].slices.len(), 2);
+    assert_eq!(d.grids[0].structure, PicStructureName::TopField);
+    assert_eq!(d.grids[1].structure, PicStructureName::BottomField);
+}
+
+#[test]
+fn seq_stats_is_deferred_while_the_query_lane_is_busy() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let frames = media(&t, s).source(video).unwrap().len();
+    // Fréquence d'images pas encore cherchée : la 1re demande lit des jeux sur la voie occupée.
+    let busy = hold_query_lane(&t, s, 1_000);
+    let started = Instant::now();
+    let reply = t.seq_stats(s, video).expect("statistiques");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    let Reply::Deferred { session, job } = reply else {
+        panic!("réponse non différée : {reply:?}");
+    };
+    assert_eq!(session, s);
+    busy.join().expect("fil").expect("attente sur la voie");
+    let stats = match job_value(&t, s, job).expect("résultat différé") {
+        JobResult::SeqStats { value } => value,
+        other => panic!("résultat d'une autre requête : {other:?}"),
+    };
+    assert_eq!((stats.video, stats.published), (video, frames));
+    // Fréquence fixée : la suite répond dans le budget.
+    let again = t.seq_stats(s, video).expect("statistiques");
+    assert!(matches!(again, Reply::Ready { value, .. } if value == stats));
+}
+
+#[test]
+fn alignment_lists_the_units_of_other_tracks() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("ts_tracks"));
+    let m = media(&t, s);
+    let frames = m.source(video).unwrap().len();
+    let mut seen = 0;
+    for pres in [0, frames / 2, frames - 1] {
+        let got = alignment(&t, s, video, pres);
+        let want = m.alignment(video, pres).expect("alignement");
+        assert_eq!((got.video, got.pres_idx), (video, pres));
+        assert_eq!(got.order, PtsOrderName::Presentation);
+        assert_eq!((got.time, got.duration), (want.time, want.duration));
+        assert_eq!(got.captions, want.captions);
+        assert_eq!(got.tracks.len(), want.tracks.len());
+        for (track, expected) in got.tracks.iter().zip(&want.tracks) {
+            assert_eq!(
+                (track.pid, track.unplaced),
+                (expected.pid, expected.unplaced)
+            );
+            let units: Vec<_> = track
+                .units
+                .iter()
+                .map(|u| (u.pid, u.unit_idx, u.offset, u.size, u.time, u.duration))
+                .collect();
+            let wanted: Vec<_> = expected
+                .units
+                .iter()
+                .map(|u| (u.pid, u.seq, u.offset, u.size, u.time, u.duration))
+                .collect();
+            assert_eq!(units, wanted);
+            seen += units.len();
+        }
+    }
+    assert!(seen > 0, "aucune unité rattachée");
+
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let a = alignment(&t, s, video, 0);
+    assert_eq!(a.tracks, []);
+    assert_eq!(a.order, PtsOrderName::Decode);
+}
+
+/// Chaînes du JSON, avec la clé qui les porte. Sont mis à part les valeurs d'un paramètre
+/// `Text` (clause d'une règle) et les noms normatifs (`InterpView::Name`, `nal_unit_name`) :
+/// textes de la norme, non traduits, qui peuvent avoir des espaces (« IDR slice », « Main 10 »).
+fn strings(
+    v: &serde_json::Value,
+    key: &str,
+    out: &mut Vec<(String, String)>,
+    normative: &mut Vec<String>,
+) {
+    match v {
+        serde_json::Value::String(s) if key == "nal_unit_name" => normative.push(s.clone()),
+        serde_json::Value::String(s) => out.push((key.to_owned(), s.clone())),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, key, out, normative)),
+        serde_json::Value::Object(o) => match o.get("type").and_then(|t| t.as_str()) {
+            Some("text") => {}
+            Some("name") if o.len() == 2 => {
+                normative.extend(o.get("name").and_then(|n| n.as_str()).map(str::to_owned));
+            }
+            _ => o.iter().for_each(|(k, x)| strings(x, k, out, normative)),
+        },
+        _ => {}
+    }
+}
+
+#[test]
+fn syntax_replies_have_no_text() {
+    let t = engine_with_ffmpeg();
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let f = syntax_frame(&t, s, video, 0);
+    let d = frame_data(&t, s, video, 0);
+    let (mut found, mut normative) = (Vec::new(), Vec::new());
+    for json in [serde_json::to_value(&f), serde_json::to_value(&d)] {
+        strings(&json.unwrap(), "", &mut found, &mut normative);
+    }
+    assert_ne!(found, []);
+    // Noms normatifs : une ligne, non vide (texte de la norme, jamais une phrase du moteur).
+    assert_ne!(normative, Vec::<String>::new());
+    for name in normative {
+        assert!(
+            !name.is_empty() && !name.chars().any(char::is_control),
+            "nom normatif : {name:?}"
+        );
+    }
+    // Liste fermée : noms d'éléments de norme, identifiants de message, noms de variantes ;
+    // aucun n'a d'espace.
+    for (key, value) in found {
+        assert!(is_token(&value), "texte sous « {key} » : {value}");
+        if key == "id" {
+            assert!(
+                value
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "identifiant de message : {value}"
+            );
+        }
+    }
+}
+
+/// Chaîne non vide, sans espace ni caractère de contrôle.
+fn is_token(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+}

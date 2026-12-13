@@ -64,7 +64,7 @@ l'entrée.
 
 ```bash
 cargo build --workspace
-cargo xtask ci          # formatage, clippy, licences, tests + couverture, traçabilité
+cargo xtask ci          # formatage, clippy, rustdoc (-D warnings), licences, tests + couverture, traçabilité
 ```
 
 ### SQLite embarquée et dossier de travail
@@ -135,6 +135,21 @@ sauf si `MA_REQUIRE_VPP=1` (alors ils échouent). `cargo xtask ci` fixe `MA_REQU
 périphérique existe, et `MA_REQUIRE_VPP=1` seulement si `vainfo` annonce `VAEntrypointVideoProc`
 (`vainfo` absent : VPP non détectée) ; il affiche le mode retenu. Sans VPP, la couverture de
 `ma-ffmpeg` n'est pas bloquante (avertissement).
+
+### Contrat de l'interface et enregistrements du mock
+
+Le contrat du moteur (`contract/engine-api.ts`, `contract/v1-names.txt`) et les enregistrements
+du mock de l'interface (`contract/recordings/`) sont décrits dans `contract/README.md` :
+
+```bash
+MA_BLESS=1 cargo nextest run -p ma-engine contract   # régénère contract/engine-api.ts
+cargo xtask mock record                              # réenregistre contract/recordings/
+cargo xtask mock record --check                      # compare sans écrire (échoue sur un écart)
+```
+
+`cargo xtask mock record [--check] [--only <nom>] [--out <dossier>]` lance l'exemple
+`record_mock` de `ma-engine` en `--release` avec la feature de `ma-ffmpeg` qui correspond à la
+libavcodec du système, sur le corpus généré (`cargo xtask corpus gen`).
 
 ## 4. Outils de test uniquement (non requis pour construire)
 

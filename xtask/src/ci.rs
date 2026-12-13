@@ -96,7 +96,8 @@ pub fn split_gpu_exempt(
     (failing, !warned.is_empty())
 }
 
-fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
+/// Version de libavcodec du système et feature de `ma-ffmpeg` qui lui correspond.
+pub fn libavcodec_feature() -> anyhow::Result<(String, &'static str)> {
     let out = Command::new("pkg-config")
         .args(["--modversion", "libavcodec"])
         .output()
@@ -161,8 +162,29 @@ fn step(
     Ok(status.success())
 }
 
-/// Étapes `cargo` de la CI avant le seuil de couverture, dans l'ordre.
-fn steps<'a>(features: &'a str, lcov_arg: &'a str) -> Vec<(&'static str, Vec<&'a str>)> {
+/// Variable d'environnement de l'étape rustdoc : tout avertissement (lien vers un élément privé
+/// depuis une doc publique, lien cassé) fait échouer la CI.
+const RUSTDOC_DENY: (&str, &str) = ("RUSTDOCFLAGS", "-D warnings");
+
+/// Nom de l'étape rustdoc (liste des étapes et environnement propre).
+const RUSTDOC_STEP: &str = "documentation (rustdoc)";
+
+/// Variables d'environnement propres à une étape de [`steps`], en plus de celles de la machine.
+fn step_env(name: &str) -> &'static [(&'static str, &'static str)] {
+    match name {
+        RUSTDOC_STEP => &[RUSTDOC_DENY],
+        _ => &[],
+    }
+}
+
+/// Étapes `cargo` de la CI avant le seuil de couverture, dans l'ordre. `bench_features` :
+/// `features` plus la feature `bench` de `ma-engine` (crochets des bancs, hors produit), que
+/// l'étape `clippy` du workspace ne compile pas.
+fn steps<'a>(
+    features: &'a str,
+    bench_features: &'a str,
+    lcov_arg: &'a str,
+) -> Vec<(&'static str, Vec<&'a str>)> {
     let mut steps: Vec<(&'static str, Vec<&'a str>)> = vec![
         ("formatage", vec!["fmt", "--check"]),
         (
@@ -177,6 +199,25 @@ fn steps<'a>(features: &'a str, lcov_arg: &'a str) -> Vec<(&'static str, Vec<&'a
                 "-D",
                 "warnings",
             ],
+        ),
+        (
+            "clippy des bancs (feature bench de ma-engine)",
+            vec![
+                "clippy",
+                "-p",
+                "ma-engine",
+                "--all-targets",
+                "--features",
+                bench_features,
+                "--",
+                "-D",
+                "warnings",
+            ],
+        ),
+        // Sans `--document-private-items` : la doc publique ne doit lier aucun élément privé.
+        (
+            RUSTDOC_STEP,
+            vec!["doc", "--workspace", "--no-deps", "--features", features],
         ),
     ];
     // Crate `fuzz/` hors workspace : sans ces étapes, une casse d'API n'y serait pas vue.
@@ -259,14 +300,16 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         .copied()
         .chain([("MA_WORK_DIR", work_dir.as_str())])
         .collect();
-    let steps = steps(&features, &lcov_arg);
+    let bench_features = format!("{features},ma-engine/bench");
+    let steps = steps(&features, &bench_features, &lcov_arg);
     for (name, args) in &steps {
-        let step_env = if *name == "tests + couverture" {
+        let base = if *name == "tests + couverture" {
             &test_env[..]
         } else {
             env
         };
-        if !step(name, &cargo, args, root, step_env)? {
+        let envs: Vec<(&str, &str)> = base.iter().chain(step_env(name)).copied().collect();
+        if !step(name, &cargo, args, root, &envs)? {
             return Ok(false);
         }
     }
@@ -321,15 +364,21 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
 
     #[test]
     fn fuzz_crate_is_formatted_checked_and_tested() {
-        let names: Vec<&str> = steps("ma-ffmpeg/ffmpeg6", "lcov")
-            .iter()
-            .map(|s| s.0)
-            .collect();
+        let names: Vec<&str> = steps(
+            "ma-ffmpeg/ffmpeg6",
+            "ma-ffmpeg/ffmpeg6,ma-engine/bench",
+            "lcov",
+        )
+        .iter()
+        .map(|s| s.0)
+        .collect();
         assert_eq!(
             names,
             [
                 "formatage",
                 "clippy",
+                "clippy des bancs (feature bench de ma-engine)",
+                RUSTDOC_STEP,
                 "formatage des cibles de fuzzing",
                 "compilation des cibles de fuzzing",
                 "clippy des cibles de fuzzing",
@@ -339,8 +388,28 @@ SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
                 "tests + couverture",
             ]
         );
-        let all = steps("f", "l");
+        let all = steps("f", "f,b", "l");
         let args = |n: &str| all.iter().find(|s| s.0 == n).unwrap().1.clone();
+        assert_eq!(
+            args("clippy des bancs (feature bench de ma-engine)"),
+            [
+                "clippy",
+                "-p",
+                "ma-engine",
+                "--all-targets",
+                "--features",
+                "f,b",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(
+            args(RUSTDOC_STEP),
+            ["doc", "--workspace", "--no-deps", "--features", "f"]
+        );
+        assert_eq!(step_env(RUSTDOC_STEP), [RUSTDOC_DENY]);
+        assert_eq!(step_env("clippy"), []);
         assert_eq!(
             args("formatage des cibles de fuzzing"),
             ["fmt", "--manifest-path", "fuzz/Cargo.toml", "--check"]

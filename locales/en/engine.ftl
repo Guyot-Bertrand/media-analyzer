@@ -29,27 +29,29 @@ ts-index-forced-publish = Too many pictures pending on PID { $pid }: { $count } 
 syn-events-lost = Incomplete syntax report: { $count } events (faults or parameter sets) lost, framer queue full.
 
 # Tracks other than video (ma-ts)
-ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any frame skipped (resynchronisation).
+ts-audio-resync = Audio track on PID { $pid }: { $skipped } bytes outside any frame skipped (resynchronization).
 
 # Work space (ma-store)
 store-workdir-remote = The work directory { $dir } is on a network file system: falling back to { $fallback }.
 store-workdir-unsafe = Work directory refused: { $dir } is not safe (reason: { $reason }).
+store-workdir-fallback-remote = The work directory is on a network file system, and so is the fallback directory { $dir }: no local directory to hold the working database.
 
 # Opening a file (ma-open)
-open-empty = The file is empty: nothing to analyse.
+open-empty = The file is empty: nothing to analyze.
 open-access-denied = Access denied: the file cannot be read (insufficient permissions).
 open-not-found = File not found: it may have been moved or deleted.
-open-unrecognized = Unrecognised or unsupported format.
+open-unrecognized = Unrecognized or unsupported format.
 open-no-video = No video stream in this file.
 open-io = The file could not be read (read error, file truncated or modified while reading).
 open-workspace = The work database could not be created in the work directory.
 open-abandoned = Opening abandoned: the file was closed.
+open-analysis-settings = Analysis settings refused: a duration is zero or the mean bitrate window exceeds 10 minutes.
 
 # Raw elementary stream index (ma-open)
 es-recovery-unresolved = Recovery point without a recovery picture found: recovery interval limited to { $frames } pictures.
 
 # TR 101 290 checks (ma-tr101290)
-tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronisation off the packet grid.
+tr-sync-loss = Sync loss (1.1): three consecutive bad sync bytes, or resynchronization off the packet grid.
 tr-sync-byte = Sync byte error (1.2): { $value } instead of 71 (decimal values; 71 = 0x47).
 tr-sync-offgrid = Sync byte error (1.2): { $skipped } stray bytes in place of the expected packet.
 tr-sync-regained = Sync regained: five consecutive correct sync bytes.
@@ -184,3 +186,215 @@ syn-mpeg2-seq-changed = Sequence header differs from the previous one without a 
 syn-mpeg2-top-field = top field
 syn-mpeg2-bottom-field = bottom field
 syn-mpeg2-frame-picture = frame picture
+
+# Engine API errors (ma-engine)
+api-no-session = No file is open.
+api-session-closed = The file in question has been closed: the answer no longer applies.
+api-not-ready = Data not available yet: try again once the running analysis has progressed.
+api-not-ready-au-not-loaded = Picture bytes not loaded yet: request its syntax first.
+api-unknown-video = Unknown video track { $video }.
+api-unknown-frame = { $order ->
+    [pres] Unknown frame { $index } (presentation order) in video track { $video }.
+   *[decode] Unknown frame { $index } (decoding order) in video track { $video }.
+}
+api-unknown-job = Unknown or already forgotten job.
+api-invalid-request = Invalid request: field “{ $field }” is incorrect.
+api-cancelled = Job cancelled.
+api-io-truncated = The file was truncated while being read.
+api-io-modified = The file was modified while being read.
+api-io-discarded = The file's working data has been deleted (file closed).
+api-io-not-found = File or folder not found.
+api-io-access-denied = Access denied: insufficient permissions on the file or its folder.
+api-io-other = Input/output error on the file.
+api-io-is-directory = The path is a folder: choose a file name.
+api-unsupported-empty-file = The file is empty: nothing to analyze.
+api-unsupported-unrecognized = Unrecognized or unsupported format.
+api-unsupported-no-video = No video stream in this file.
+api-unsupported-no-transport = Analysis not possible: this file is not a transport stream (raw elementary stream).
+api-unsupported-not-reference-video = Alignment not possible: this video track is not the reference video of any program.
+api-unsupported-codec = Video codec or profile not supported by the decoder.
+api-unsupported-no-syntax = Syntax not available for this file format.
+api-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
+api-internal = Internal engine error.
+api-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
+api-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
+api-not-decodable-broken-link = Picture not decodable: it depends on pictures replaced at a splice (broken link).
+api-not-decodable-out-of-range = Picture not decodable: picture number outside the file.
+
+# Picture decoding (ma-engine)
+decode-failed = The decoder could not render the picture.
+decode-ambiguous = Picture cannot be identified: several pictures of the stream carry the same timestamp.
+decode-fallback = Hardware decoding failed: switched to software decoding ({ $detail }).
+
+# Settings (ma-engine)
+settings-invalid = The settings file { $file } is unreadable: defaults are used, the file was kept as { $kept_as }.
+settings-newer-version = The settings file comes from a newer version (version { $version }): defaults are used, the file was kept as { $kept_as }.
+settings-clamped = Setting { $key } is out of range ({ $value }): brought back to the limit.
+settings-write-failed = Cannot write the settings file { $file } ({ $kind ->
+    [access_denied] access denied
+    [not_found] file or folder not found
+    [is_directory] the path is a folder
+   *[other] input/output error
+}): changes are kept until the application is closed.
+settings-unknown-codes = { $kept ->
+    [0] Setting { $key }: { $count } unknown code(s) and no known code; the default value is used.
+   *[other] Setting { $key }: { $count } unknown code(s) ignored.
+}
+
+# Lifecycle (ma-engine)
+lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).
+lifecycle-cleanup-removed = Files left by a previous session deleted from the working folder: { $count }.
+lifecycle-remove-failed = Working files of the closed file not deleted: { $count } (deleted at the next startup).
+lifecycle-threads-stuck = Engine shutdown: { $count } worker thread(s) still busy, left running in the background: { $threads }.
+lifecycle-search-rebuild-failed = The report search could not be rebuilt in the chosen language: it stays in the previous language (retried at the next language change).
+
+# Report text export (ma-engine)
+export-report-title = Analysis report: { $file }
+export-report-date = Export date (UTC): { $date }
+export-report-filter = Filter: { $filter }
+export-report-filter-none = Filter: none (all messages)
+export-report-counts = Messages: { $errors ->
+        [one] { $errors } error
+       *[other] { $errors } errors
+    }, { $warnings ->
+        [one] { $warnings } warning
+       *[other] { $warnings } warnings
+    }, { $infos ->
+        [one] { $infos } info message
+       *[other] { $infos } info messages
+    }
+export-filter-severities = types { $values }
+export-filter-families = families { $values }
+export-filter-sub-families = subfamilies { $values }
+export-filter-pids = PIDs { $values }
+export-filter-no-pid = no PID
+export-filter-ids = identifiers { $values }
+export-filter-separator = { "; " }
+export-filter-text = text “{ $text }”
+export-col-type = Type
+export-col-family = Family
+export-col-sub-family = Subfamily
+export-col-frame = Frame
+export-col-offset = Position
+export-col-description = Description
+export-severity-error = Error
+export-severity-warning = Warning
+export-severity-info = Information
+export-family-file = File
+export-family-transport = Transport
+export-family-video = Video
+export-family-decode = Decoding
+export-family-tr101290 = TR 101 290
+export-family-syntax = Syntax
+
+# View content export (ma-engine)
+export-view-title-structure = Structure: { $file }
+export-view-title-syntax-tree = Syntax tree of frame { $decode_idx } (decoding order) of track { $video }: { $file }
+export-view-title-frame-data = Sequence and picture data of frame { $decode_idx } (decoding order) of track { $video }: { $file }
+export-view-title-tr-summary = TR 101 290 summary: { $file }
+export-view-title-tr-summary-pids = TR 101 290 summary (PIDs { $pids }): { $file }
+export-view-title-bitrates = Bitrates (sliding window of { $window_ms } ms): { $file }
+export-view-decimal-separator = { "." }
+export-view-list-separator = { ", " }
+export-view-col-id = Identifier
+export-view-col-kind = Kind
+export-view-col-pid = PID
+export-view-col-program = Program
+export-view-col-stream-type = stream_type
+export-view-col-codec = Codec
+export-view-col-state = State
+export-view-col-errors = Errors
+export-view-col-warnings = Warnings
+export-view-col-tree = Tree
+export-view-col-unit = Unit
+export-view-col-name = Element
+export-view-col-idx = Indices
+export-view-col-bit-offset = Offset (bits)
+export-view-col-bit-len = Length (bits)
+export-view-col-value = Value
+export-view-col-interp = Interpretation
+export-view-col-fault-id = Fault
+export-view-col-fault-clause = Clause
+export-view-col-scope = Scope
+export-view-col-key = Field
+export-view-col-indicator = Indicator
+export-view-col-checks = Checks
+export-view-col-total = Occurrences
+export-view-col-first-packet = First packet
+export-view-col-first-offset = First offset
+export-view-col-last-packet = Last packet
+export-view-col-last-offset = Last offset
+export-view-col-packets = Packets
+export-view-col-share = Share
+export-view-col-mean-bps = Mean bitrate (bit/s)
+export-view-col-min-bps = Minimum bitrate (bit/s)
+export-view-col-max-bps = Maximum bitrate (bit/s)
+export-view-key-video = Track
+export-view-key-decode-idx = Number (decoding order)
+export-view-key-pres-idx = Number (presentation order)
+export-view-key-time = Time (90 kHz)
+export-view-key-entry-picture = Picture type (index)
+export-view-key-rap = Random access point
+export-view-key-leading = Leading picture
+export-view-key-size = Size (bytes)
+export-view-key-pic-picture = First slice type
+export-view-key-nal-unit-name = NAL unit type name
+export-view-key-structure = Structure
+export-view-key-scan = Scan
+export-view-key-slices = Slices
+export-view-key-tiles = Tiles
+export-view-key-param-sets = Parameter sets present
+export-view-key-timecode = Timecode
+export-view-key-profile = Profile
+export-view-key-level = Level
+export-view-key-tier = Tier
+export-view-key-width = Width
+export-view-key-height = Height
+export-view-key-coded-width = Coded width
+export-view-key-coded-height = Coded height
+export-view-key-frame-rate = Frame rate
+export-view-key-sar = Sample aspect ratio
+export-view-key-dar = Display aspect ratio
+export-view-key-chroma = Chroma format
+export-view-key-bit-depth-luma = Luma bit depth
+export-view-key-bit-depth-chroma = Chroma bit depth
+export-view-key-ctb-size = CTB size
+export-view-kind-transport-stream = Transport stream
+export-view-kind-program = Program
+export-view-kind-raw-es = Video elementary stream
+export-view-kind-other = Other format
+export-view-kind-video = Video
+export-view-kind-audio = Audio
+export-view-kind-subtitles = Subtitles
+export-view-kind-teletext = Teletext
+export-view-kind-data = Data
+export-view-node-error = Error
+export-view-node-warning = Warning
+export-view-node-ok = OK
+export-view-node-pending = Pending
+export-view-tree-active = Active sets
+export-view-tree-picture = Picture
+export-view-scope-sequence = Sequence
+export-view-scope-picture = Picture
+export-view-indicator-pending = Not evaluated yet
+export-view-indicator-correct = Correct
+export-view-indicator-not-evaluable = Not evaluable
+export-view-indicator-warning = Warning
+export-view-indicator-error = Error
+export-view-indicator-disabled = Disabled
+export-view-opaque = Not detailed
+export-view-multiplex = Multiplex
+export-view-rap-none = None
+export-view-rap-recovery = Recovery point (SEI)
+export-view-rap-intra = I picture (MPEG-2)
+export-view-leading-none = No
+export-view-leading-skippable = Depends on the previous access point (RASL)
+export-view-leading-decodable = Decodable on its own (RADL)
+export-view-structure-frame = Frame
+export-view-structure-top-field = Top field
+export-view-structure-bottom-field = Bottom field
+export-view-structure-field-pair = Field pair
+export-view-scan-progressive = Progressive
+export-view-scan-interlaced = Interlaced
+export-view-scan-unknown = Unknown
+export-view-chroma-monochrome = Monochrome

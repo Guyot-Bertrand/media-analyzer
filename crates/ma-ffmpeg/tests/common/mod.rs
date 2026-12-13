@@ -109,7 +109,7 @@ pub fn code_of(frame: &DecodedFrame, vp: Viewport) -> Option<u32> {
 pub fn check(nav: &mut Navigator, name: &str, pres: u32, vp: Viewport, offset: u32) {
     let m = manifest(name);
     let f = nav
-        .frame(pres, vp, &never)
+        .frame(pres, vp, None, &never)
         .unwrap_or_else(|e| panic!("{name} : image {pres} : {e}"));
     assert_eq!(f.pres_idx, pres);
     assert_eq!(f.full, m.dims(), "{name} : taille de l'image {pres}");

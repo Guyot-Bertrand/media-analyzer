@@ -1087,25 +1087,15 @@ fn arrival(pcrs: &[(u64, i64)], offset: u64) -> u64 {
 #[test]
 fn section_keeps_the_time_base_of_its_start() {
     let idx = index_bytes(delayed_video(700, Scte::ShortThenLongWithJump));
-    let pcrs: Vec<(u64, i64)> = idx
-        .pcrs(0x100)
-        .unwrap()
-        .iter()
-        .map(|p| (p.offset, p.pcr))
-        .collect();
-    assert!(idx.pcrs(0x100).unwrap().iter().any(|p| p.discontinuity));
+    let all = idx.store().pcrs(0x100, 0, u64::MAX).unwrap();
+    let pcrs: Vec<(u64, i64)> = all.iter().map(|p| (p.offset, p.pcr)).collect();
+    assert!(all.iter().any(|p| p.discontinuity));
     let sections = units(&idx, 0x1F4);
     assert_eq!(sections.len(), 4);
     let long = &sections[1];
     assert_eq!(long.size, 3600);
     // Début avant le saut, fin après.
-    let jump = idx
-        .pcrs(0x100)
-        .unwrap()
-        .iter()
-        .find(|p| p.discontinuity)
-        .unwrap()
-        .offset;
+    let jump = all.iter().find(|p| p.discontinuity).unwrap().offset;
     assert!(long.offset < jump);
     let want = arrival(&pcrs, long.offset);
     let got = long.pts33.unwrap();

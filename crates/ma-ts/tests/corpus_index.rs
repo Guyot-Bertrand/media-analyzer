@@ -70,7 +70,11 @@ fn index_into(
 
 fn run_full(l: &Loaded) -> Run {
     let src = MemSource::new(l.data.clone());
-    let r = run_on(&src, l.format, l.start, &IndexOptions::default());
+    let opts = IndexOptions {
+        syntax: ma_ts::SyntaxLevel::Full,
+        ..IndexOptions::default()
+    };
+    let r = run_on(&src, l.format, l.start, &opts);
     r.result.as_ref().unwrap();
     r
 }
@@ -430,12 +434,13 @@ fn pcrs_are_read_back_from_the_store() {
     let run = run_full(&load("h264_720p_pts_wrap"));
     let s = run.index.structure();
     let pcr_pid = s.programs[0].pcr_pid.unwrap();
-    let pcrs = run.index.pcrs(pcr_pid).unwrap();
-    let rows = run.index.store().pcrs(pcr_pid, 0, u64::MAX).unwrap();
-    assert_eq!(rows.len(), pcrs.len());
-    assert!(rows.iter().zip(&pcrs).all(|(r, p)| r.pid == pcr_pid
-        && (r.packet_index, r.offset, r.pcr, r.discontinuity)
-            == (p.packet_index, p.offset, p.pcr, p.discontinuity)));
+    let pcrs = run.index.store().pcrs(pcr_pid, 0, u64::MAX).unwrap();
+    assert!(pcrs.iter().all(|p| p.pid == pcr_pid));
+    // Par fenêtres d'offsets : la même suite.
+    let half = pcrs[pcrs.len() / 2].offset;
+    let mut windows = run.index.store().pcrs(pcr_pid, 0, half - 1).unwrap();
+    windows.extend(run.index.store().pcrs(pcr_pid, half, u64::MAX).unwrap());
+    assert_eq!(windows, pcrs);
     assert!(pcrs.len() > 50, "{}", pcrs.len());
     assert!(pcrs.windows(2).all(|w| w[0].pcr < w[1].pcr
         && w[0].offset < w[1].offset
@@ -1001,4 +1006,15 @@ fn clean_corpus_has_no_syntax_message() {
             &syn[..syn.len().min(5)]
         );
     }
+}
+
+/// D13 : un créneau à octet de synchro faux suivi d'un paquet valide est lu quand son en-tête
+/// est cohérent : l'index de `tr_sync` a toutes les images du manifeste.
+#[test]
+fn tr_sync_loses_no_picture() {
+    let run = run_full(&load("tr_sync"));
+    let pid = main_video(&run.index);
+    let e = entries(&run.index, pid);
+    assert_eq!(e.len() as u64, u64::from(manifest("tr_sync").frames));
+    assert!(e.iter().all(|(_, a)| !a.damaged));
 }

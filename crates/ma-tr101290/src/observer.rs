@@ -9,9 +9,34 @@
 //!   l'analyseur (C25) ; ce programme est aussi celui du message, pour que son image soit
 //!   lisible. Sans aucun programme connu (avant la 1re PAT), l'occurrence n'a ni programme ni
 //!   image : aucune image indexée ne peut commencer avant la PMT.
+//! - **Ordre d'écriture** : toute sortie de l'analyseur (information ou occurrence) prend son rang
+//!   de génération dans une file d'écriture unique ; seul son plus long préfixe prêt est écrit
+//!   (après chaque événement, à chaque point de contrôle et à chaque lot). L'ordre des messages
+//!   d'une analyse en base (`seq`) est donc toujours l'ordre de génération. Une sortie attend
+//!   derrière une occurrence antérieure encore en attente d'image ; à la fin, tout est écrit.
+//! - **Garantie de la réanalyse** (passe `observe`, index complet : le seul mode du produit,
+//!   lancement `OnDemand` par défaut) : à chaque point de contrôle (`PacketObserver::checkpoint`,
+//!   cadence de données : chaque bloc de `chunk_size` octets et tous les `PUBLISH_CHECK_PACKETS`
+//!   créneaux) et à chaque lot, toute la file est résolue, définitivement (`frame_at` avec
+//!   `all_published`) : rien n'est retenu au-delà d'un intervalle de contrôle, et l'ordre, les
+//!   images et le contenu ne dépendent ni de l'horloge, ni de la compilation, ni de la charge.
+//! - **Pendant l'indexation** (`Launch::WithIndex`, hors défaut) : la résolution suit l'index
+//!   publié, donc l'horloge de sa publication. L'ordre reste celui de la génération et chaque
+//!   image est la bonne (une recherche ne répond que décidée) ; mais une occurrence qui ne peut
+//!   être résolue qu'à la fin (vidéo déclarée jamais indexée ; occurrence après le début de la
+//!   dernière image d'une vidéo qui s'arrête) retient les sorties suivantes jusqu'à la fin : leur
+//!   apparition en direct est retardée, jamais leur contenu ni leur ordre.
+//! - **Mémoire** : au-delà de [`MAX_HELD_OUTPUTS`] sorties tenues (constaté aux points de
+//!   contrôle et aux lots, où l'index est accessible ; entre deux, la file croît au plus des
+//!   sorties d'un intervalle), l'occurrence en attente la plus ancienne est résolue sur l'index
+//!   tel qu'il est (définitif s'il est complet ; sinon sans image si la recherche n'est pas
+//!   décidée, `unresolved`). En réanalyse, ce filet n'est jamais atteint. **Pendant
+//!   l'indexation** (`WithIndex`, que le produit n'utilise pas), il peut l'être : un déluge
+//!   d'occurrences en attente d'une image jamais publiée écrit alors **les premières** sans
+//!   image, celle de la première occurrence du résumé comprise.
 //! - **File d'attente d'image** : une occurrence attend que l'index ait publié une image qui
 //!   commence après elle (`Pending`). La file est bornée à [`MAX_PENDING_OCCURRENCES`] : au-delà,
-//!   l'occurrence entrante est écrite sans image (aussitôt) et comptée dans `unresolved` ; les
+//!   l'occurrence entrante est prête sans image (à son rang) et comptée dans `unresolved` ; les
 //!   plus anciennes, dont la première du résumé, gardent leur place. Les occurrences n'y
 //!   sont pas dans l'ordre des paquets (un 2.4 sort huit PCR après le PCR jugé, à sa position) :
 //!   la résolution ne suppose aucun ordre. Comme `Pending` est monotone en offset dans un
@@ -27,7 +52,7 @@
 //!   (définitif). Un programme revu repasse toute sa file ; sinon seules ses nouvelles
 //!   occurrences sont examinées, une occurrence au-delà du seuil ne coûtant qu'une
 //!   comparaison. Un programme bloqué sans nouvelle occurrence ni nouvelle marque ne coûte
-//!   rien. Les occurrences résolues d'un lot sont écrites dans leur ordre d'arrivée.
+//!   rien.
 //! - **Résumé** par (indicateur, PID) : total exact, première et dernière occurrence **par
 //!   numéro de paquet** (minimum et maximum, pas l'ordre d'arrivée), tenu ici et non par la
 //!   sourdine du rapport ; **histogramme** : une tranche par occurrence,
@@ -38,9 +63,9 @@
 //!   **états** sont relevés à cadence lente ([`STATES_EVERY`], 1 s d'horloge murale ; au 1er lot,
 //!   puis à `finish` et `abort`) : le relevé complet de l'analyseur (jusqu'à 13 × 8 193 lignes,
 //!   dont les `checks` changent sans cesse) n'est fait qu'une fois par seconde au plus, et seules
-//!   les lignes changées depuis le relevé précédent partent. Une clé d'état déjà émise garde sa ligne :
-//!   les états sont remplacés clé par clé, jamais supprimés ; une clé que l'analyseur ne rend
-//!   plus (PID passé dans un autre programme, PID retiré) garde son dernier état.
+//!   les lignes changées depuis le relevé précédent partent. Une clé d'état déjà émise garde sa
+//!   ligne : les états sont remplacés clé par clé, jamais supprimés ; une clé que l'analyseur ne
+//!   rend plus (PID passé dans un autre programme, PID retiré) garde son dernier état.
 //! - **Détachement** : dès qu'une autre analyse Tr est lancée, l'observateur cesse tout travail
 //!   et toute écriture (lot en cours abandonné, file vidée).
 //! - **Fin** : `finish` clôt l'analyse en `Complete` ; `abort` (passe interrompue ou observateur
@@ -57,8 +82,8 @@ use std::time::{Duration, Instant};
 
 use ma_core::{Indicator, Message, MessageSink};
 use ma_store::{
-    HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS, OccurrencePos, RunId, RunKind, RunReporter, RunStatus,
-    Store, StoreError, StoreSink, TrBatch, TrStateRow, TrSummaryRow,
+    HIST_BUCKETS, HistDelta, MAX_BATCH_ROWS, OccurrencePos, ReadLane, RunId, RunKind, RunReporter,
+    RunStatus, Store, StoreError, StoreSink, TrBatch, TrStateRow, TrSummaryRow,
 };
 use ma_ts::{FrameLookup, IndexGenerations, PacketFormat, PacketObserver, ScanEvent, TsIndex};
 
@@ -67,6 +92,10 @@ use crate::config::TrConfig;
 
 /// Occurrences en attente d'image, au plus.
 pub const MAX_PENDING_OCCURRENCES: usize = 65_536;
+
+/// Sorties tenues au plus dans la file d'écriture (en attente d'image, ou prêtes derrière une
+/// occurrence en attente) : au-delà, l'occurrence la plus ancienne est écrite sans image.
+pub const MAX_HELD_OUTPUTS: usize = 2 * MAX_PENDING_OCCURRENCES;
 
 /// Intervalle minimal entre deux relevés des états pendant la passe.
 pub const STATES_EVERY: Duration = Duration::from_secs(1);
@@ -80,6 +109,14 @@ pub struct TrObserverStats {
     pub pending_peak: usize,
     /// Occurrences écrites sans image faute de place (file pleine) ou de fin de passe (`abort`).
     pub unresolved: u64,
+    /// Sorties tenues dans la file d'écriture (en attente d'image, ou prêtes derrière une
+    /// occurrence en attente), après la dernière écriture.
+    pub held: usize,
+    /// Plus longue file d'écriture constatée après une écriture.
+    pub held_peak: usize,
+    /// Occurrences résolues par le filet de la mémoire (file d'écriture au-delà de
+    /// [`MAX_HELD_OUTPUTS`]) : seul ce filet les compte.
+    pub evicted: u64,
 }
 
 /// Occurrence en attente de son image.
@@ -90,6 +127,23 @@ struct Pending {
     program: u16,
     offset: u64,
     message: Message,
+}
+
+/// Sortie de l'analyseur prête à écrire.
+enum Ready {
+    Info(Message),
+    Occurrence {
+        indicator: Indicator,
+        message: Message,
+        frame: Option<u32>,
+    },
+}
+
+/// Place d'une sortie dans la file d'écriture : occurrence en attente de son image (programme de
+/// sa file d'attente), ou sortie prête.
+enum Slot {
+    Waiting(u16),
+    Ready(Ready),
 }
 
 /// Résumé d'un (indicateur, PID) et drapeau « modifié depuis le dernier lot ».
@@ -133,7 +187,12 @@ pub struct TrObserver {
     queues: HashMap<u16, Queue>,
     /// Occurrences en file, tous programmes confondus.
     queued: usize,
+    /// Rang de génération de la prochaine sortie.
     next_seq: u64,
+    /// File d'écriture, dans l'ordre de génération : sorties pas encore écrites, la première de
+    /// rang `written`. Seul son plus long préfixe prêt est écrit.
+    fifo: VecDeque<Slot>,
+    written: u64,
     /// Programmes qui ont des occurrences pas encore examinées.
     fresh: BTreeSet<u16>,
     /// Programmes bloqués, par vidéo de référence de leur marque ; `blind` : bloqués sans vidéo
@@ -199,6 +258,8 @@ impl TrObserver {
             queues: HashMap::new(),
             queued: 0,
             next_seq: 0,
+            fifo: VecDeque::new(),
+            written: 0,
             fresh: BTreeSet::new(),
             watch: HashMap::new(),
             blind: BTreeSet::new(),
@@ -225,8 +286,9 @@ impl TrObserver {
         self.stats
     }
 
-    /// Sorties de l'analyseur : informations au rapport, occurrences dans la file d'attente
-    /// d'image (ou écrites sans image si aucun programme n'est connu).
+    /// Sorties de l'analyseur, chacune à son rang dans la file d'écriture : informations
+    /// prêtes, occurrences dans la file d'attente d'image (ou prêtes sans image si aucun
+    /// programme n'est connu) ; puis le préfixe prêt est écrit.
     fn take_outputs(&mut self) {
         if self.out.is_empty() {
             return;
@@ -235,7 +297,7 @@ impl TrObserver {
         let mut out = std::mem::take(&mut self.out);
         for o in out.drain(..) {
             match o {
-                TrOutput::Info(m) => self.push(m),
+                TrOutput::Info(m) => self.ready(Ready::Info(m)),
                 TrOutput::Occurrence { indicator, message } => {
                     self.stats.occurrences += 1;
                     match (message.program.or(fallback), message.offset) {
@@ -247,25 +309,108 @@ impl TrObserver {
                             // Programme de la recherche d'image : celui du message (C25).
                             message: message.program(program),
                         }),
-                        _ => self.resolve(indicator, message, None),
+                        _ => self.ready(Ready::Occurrence {
+                            indicator,
+                            message,
+                            frame: None,
+                        }),
                     }
                 }
             }
         }
         self.out = out;
+        self.flush_ready();
     }
 
-    /// File bornée : quand elle est pleine, l'occurrence **entrante** part sans image. Les
-    /// premières d'un déluge gardent la leur (elles sont la première occurrence du résumé, celle
-    /// que l'on ouvre) ; en réanalyse, l'index complet les résout toutes à la publication.
+    /// Sortie prête, au rang suivant de la file d'écriture.
+    fn ready(&mut self, r: Ready) {
+        self.next_seq += 1;
+        self.fifo.push_back(Slot::Ready(r));
+    }
+
+    /// Écrit le plus long préfixe prêt de la file d'écriture, dans l'ordre de génération.
+    fn flush_ready(&mut self) {
+        self.write_prefix();
+        self.stats.held = self.fifo.len();
+        self.stats.held_peak = self.stats.held_peak.max(self.fifo.len());
+    }
+
+    fn write_prefix(&mut self) {
+        while matches!(self.fifo.front(), Some(Slot::Ready(_))) {
+            let Some(Slot::Ready(r)) = self.fifo.pop_front() else {
+                unreachable!("préfixe prêt");
+            };
+            self.written += 1;
+            match r {
+                Ready::Info(m) => self.push(m),
+                Ready::Occurrence {
+                    indicator,
+                    message,
+                    frame,
+                } => self.resolve(indicator, message, frame),
+            }
+        }
+    }
+
+    /// Filet de la mémoire : au-delà de [`MAX_HELD_OUTPUTS`] sorties tenues, l'occurrence en
+    /// attente la plus ancienne (celle qui retient le reste) est résolue sur l'index tel qu'il
+    /// est (`complete` : définitif, sinon `Pending` ⇒ sans image, `unresolved`), puis le
+    /// préfixe prêt est écrit. Appelé aux points de contrôle et aux lots (où l'index est
+    /// accessible) : entre deux, la file croît au plus des sorties d'un intervalle de contrôle.
+    fn bound(&mut self, index: &TsIndex, complete: bool) -> Result<(), StoreError> {
+        self.flush_ready();
+        while self.fifo.len() > MAX_HELD_OUTPUTS {
+            let Some(&Slot::Waiting(program)) = self.fifo.front() else {
+                break;
+            };
+            let seq = self.written;
+            let q = self.queues.get_mut(&program).expect("file du programme");
+            let at = q
+                .items
+                .iter()
+                .position(|p| p.seq == seq)
+                .expect("occurrence en attente dans sa file");
+            let p = q.items.remove(at).expect("occurrence");
+            if q.items.is_empty() {
+                let q = self.queues.remove(&program).expect("file");
+                self.unwatch(program, q.blocked.as_ref());
+                self.fresh.remove(&program);
+            }
+            self.lookups += 1;
+            self.stats.evicted += 1;
+            let frame = match index.frame_at(ReadLane::Analysis, program, p.offset, complete)? {
+                FrameLookup::Frame(k) => Some(k),
+                FrameLookup::BeforeFirst | FrameLookup::NoVideo => None,
+                FrameLookup::Pending => {
+                    self.stats.unresolved += 1;
+                    None
+                }
+            };
+            self.settle(p, frame);
+            self.flush_ready();
+        }
+        Ok(())
+    }
+
+    /// Met l'occurrence en attente d'image, à son rang de la file d'écriture. File d'attente
+    /// bornée à [`MAX_PENDING_OCCURRENCES`] : pleine, l'occurrence **entrante** est prête sans
+    /// image (à son rang, `unresolved`) ; les premières d'un déluge gardent la leur (la première
+    /// du résumé, celle que l'on ouvre), sauf filet de la mémoire sous `WithIndex`. En
+    /// réanalyse, la file est vidée à chaque point de contrôle et n'approche jamais de ce
+    /// plafond ; pendant l'indexation, il dépend de la publication de l'index (horloge).
     fn enqueue(&mut self, mut p: Pending) {
         if self.queued >= MAX_PENDING_OCCURRENCES {
             self.stats.unresolved += 1;
-            self.resolve(p.indicator, p.message, None);
+            self.ready(Ready::Occurrence {
+                indicator: p.indicator,
+                message: p.message,
+                frame: None,
+            });
             return;
         }
         p.seq = self.next_seq;
         self.next_seq += 1;
+        self.fifo.push_back(Slot::Waiting(p.program));
         self.fresh.insert(p.program);
         let q = self.queues.entry(p.program).or_default();
         q.items.push_back(p);
@@ -284,6 +429,9 @@ impl TrObserver {
             offset: m.offset.unwrap_or(self.span.start),
             arrival: m.arrival,
             decode_idx: m.decode_idx,
+            // Programme de la recherche d'image (C25) : celui du message, à défaut le programme
+            // de repli ; seulement avec une image, que lui seul permet de relire.
+            program: m.decode_idx.and(m.program),
         };
         let key = (indicator, m.pid);
         let s = self.summaries.entry(key).or_insert(Summary {
@@ -418,14 +566,14 @@ impl TrObserver {
             return Ok(true);
         }
         self.probes += 1;
-        Ok(index.frame_at(program, b.min, false)? == FrameLookup::Pending)
+        Ok(index.frame_at(ReadLane::Analysis, program, b.min, false)? == FrameLookup::Pending)
     }
 
     /// Passe de résolution. Les programmes bloqués dont la marque a changé sont revus (toute
     /// leur file) ; les autres n'examinent que leurs nouvelles occurrences ; un programme
     /// bloqué sans nouvelle occurrence ni nouvelle marque ne coûte rien. Avec `all_published`,
-    /// toute la file est résolue. Les occurrences résolues d'un lot sont écrites dans leur
-    /// ordre d'arrivée.
+    /// toute la file est résolue. Les occurrences résolues prennent leur rang dans la file
+    /// d'écriture, dont le préfixe prêt est écrit.
     fn resolve_pending(&mut self, index: &TsIndex, all_published: bool) -> Result<(), StoreError> {
         let work: Vec<u16> = if all_published {
             self.watch.clear();
@@ -476,7 +624,7 @@ impl TrObserver {
                 // les deux fera revoir le programme au lot suivant.
                 let mark = self.mark_of(program);
                 self.lookups += 1;
-                match index.frame_at(program, p.offset, all_published) {
+                match index.frame_at(ReadLane::Analysis, program, p.offset, all_published) {
                     Ok(FrameLookup::Frame(k)) => resolved.push((p, Some(k), false)),
                     Ok(FrameLookup::BeforeFirst | FrameLookup::NoVideo) => {
                         resolved.push((p, None, false));
@@ -519,35 +667,42 @@ impl TrObserver {
                 self.queues.insert(program, q);
             }
         }
-        resolved.sort_unstable_by_key(|r| r.0.seq);
         for (p, frame, unresolved) in resolved {
             if unresolved {
                 self.stats.unresolved += 1;
             }
-            self.resolve_queued(p, frame);
+            self.settle(p, frame);
         }
+        self.flush_ready();
         result
     }
 
-    fn resolve_queued(&mut self, p: Pending, frame: Option<u32>) {
+    /// Occurrence en attente résolue : prête à son rang de la file d'écriture.
+    fn settle(&mut self, p: Pending, frame: Option<u32>) {
         self.queued -= 1;
-        self.resolve(p.indicator, p.message, frame);
+        let at = usize::try_from(p.seq - self.written).expect("rang dans la file d'écriture");
+        self.fifo[at] = Slot::Ready(Ready::Occurrence {
+            indicator: p.indicator,
+            message: p.message,
+            frame,
+        });
     }
 
-    /// Toute la file, sans image et dans l'ordre d'arrivée (fin interrompue).
+    /// Toute la file, sans image, puis toute la file d'écriture dans l'ordre de génération (fin
+    /// interrompue).
     fn drain_queues(&mut self) {
-        let mut all: Vec<Pending> = std::mem::take(&mut self.queues)
+        let all: Vec<Pending> = std::mem::take(&mut self.queues)
             .into_values()
             .flat_map(|q| q.items)
             .collect();
-        all.sort_unstable_by_key(|p| p.seq);
         self.fresh.clear();
         self.watch.clear();
         self.blind.clear();
         for p in all {
             self.stats.unresolved += 1;
-            self.resolve_queued(p, None);
+            self.settle(p, None);
         }
+        self.flush_ready();
     }
 
     fn take_hist(&mut self) -> Vec<HistDelta> {
@@ -609,6 +764,7 @@ impl TrObserver {
         }
         self.queues = HashMap::new();
         self.queued = 0;
+        self.fifo = VecDeque::new();
         self.fresh = BTreeSet::new();
         self.watch = HashMap::new();
         self.blind = BTreeSet::new();
@@ -632,6 +788,25 @@ impl PacketObserver for TrObserver {
         self.take_outputs();
     }
 
+    /// Index complet (passe `observe`, réanalyse) : toute la file est résolue, définitivement,
+    /// à chaque point de contrôle (cadence de données) : rien n'attend, l'ordre et les images ne
+    /// dépendent ni de l'horloge ni de la charge. Pendant l'indexation : le filet de la mémoire
+    /// seul.
+    fn checkpoint(&mut self, index: &TsIndex, _done: u64) -> Result<(), StoreError> {
+        if self.sink.is_none() {
+            return Ok(());
+        }
+        if !self.reporter.check() {
+            self.detach();
+            return Ok(());
+        }
+        let complete = index.progress().complete;
+        if complete {
+            self.resolve_pending(index, true)?;
+        }
+        self.bound(index, complete)
+    }
+
     fn publish(&mut self, index: &TsIndex, done: u64) -> Result<(), StoreError> {
         if self.sink.is_none() {
             return Ok(());
@@ -640,7 +815,9 @@ impl PacketObserver for TrObserver {
             self.detach();
             return Ok(());
         }
-        self.resolve_pending(index, false)?;
+        let complete = index.progress().complete;
+        self.resolve_pending(index, complete)?;
+        self.bound(index, complete)?;
         let states = self
             .states_at
             .is_none_or(|t| t.elapsed() >= self.states_every);
@@ -659,6 +836,7 @@ impl PacketObserver for TrObserver {
         self.analyzer.finish(&mut self.out);
         self.take_outputs();
         self.resolve_pending(index, true)?;
+        debug_assert!(self.fifo.is_empty(), "file d'écriture vidée à la fin");
         self.send_batch(true)?;
         if let Some(mut s) = self.sink.take() {
             s.flush()?;
@@ -692,7 +870,7 @@ mod tests {
     use ma_store::{StoreOptions, Workspace};
 
     use super::*;
-    use crate::messages::{CC_ERROR, occurrence};
+    use crate::messages::{CC_ERROR, PCR_ACCURACY_VBR, info, occurrence};
 
     fn observer(span: Range<u64>) -> (TrObserver, Arc<Store>, RunId) {
         let store = Arc::new(Workspace::temporary().unwrap())
@@ -793,7 +971,7 @@ mod tests {
             });
         }
         assert!(matches!(
-            index.frame_at(1, tail, false).unwrap(),
+            index.frame_at(ReadLane::Analysis, 1, tail, false).unwrap(),
             FrameLookup::Pending
         ));
         o.resolve_pending(index, false).unwrap();
@@ -806,7 +984,10 @@ mod tests {
         o.send_batch(true).unwrap();
         o.sink.as_mut().unwrap().flush().unwrap();
         let s = store.tr_summary(run, &[0x101]).unwrap();
-        let frame = |p: u64| match index.frame_at(1, p * 188, true).unwrap() {
+        let frame = |p: u64| match index
+            .frame_at(ReadLane::Analysis, 1, p * 188, true)
+            .unwrap()
+        {
             FrameLookup::Frame(k) => Some(k),
             _ => None,
         };
@@ -814,6 +995,77 @@ mod tests {
         assert_eq!(s[0].first.decode_idx, frame(500));
         assert!(s[0].first.decode_idx.is_some());
         assert_eq!(s[0].last.decode_idx, frame(len / 188 - 1));
+    }
+
+    /// Identifiants et paquets des messages de l'analyse, dans l'ordre de la base (`seq`).
+    fn written(o: &mut TrObserver, store: &Store) -> Vec<(String, Option<u64>)> {
+        o.sink.as_mut().unwrap().flush().unwrap();
+        store
+            .messages(
+                &ma_store::MessageFilter {
+                    families: vec![ma_core::Family::Tr101290],
+                    ..ma_store::MessageFilter::default()
+                },
+                ma_store::PageFrom::Start,
+                100,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.id, m.packet))
+            .collect()
+    }
+
+    /// Ordre d'écriture = ordre de génération, qu'un lot (cadence d'horloge murale) tombe ou non
+    /// entre une occurrence et une information qui la suit : sans lot, l'occurrence attend la
+    /// fin ; avec un lot, elle est résolue avant l'information ; les deux bases sont identiques.
+    /// Une information générée derrière une occurrence encore en attente d'image attend avec
+    /// elle ; sans rien devant elle, elle est écrite aussitôt.
+    #[test]
+    fn written_order_is_generation_order_whatever_the_publications() {
+        let path = ma_testkit::corpus_file("tr_cc");
+        let (file, format, start) = ma_ts::probe(&path).unwrap();
+        let (mut o, store, _run) = observer(0..1);
+        let mut f = ma_ts::TsFile::start(file, format, start, Arc::clone(&store));
+        f.join().unwrap();
+        let index = f.index();
+        let tail = f.reader().len() / 188 - 1;
+        let vbr = || TrOutput::Info(info(&PCR_ACCURACY_VBR).pid(0x100));
+        let occ = |p: u64| TrOutput::Occurrence {
+            indicator: Indicator::Continuity,
+            message: cc(p).program(1),
+        };
+        let run = |publish: bool| {
+            let (mut o, store, _run) = observer(0..1);
+            o.out.push(occ(500));
+            o.take_outputs();
+            if publish {
+                o.resolve_pending(index, false).unwrap();
+            }
+            o.out.push(vbr());
+            o.take_outputs();
+            o.resolve_pending(index, true).unwrap();
+            written(&mut o, &store)
+        };
+        let expected = vec![
+            ("tr-cc-error".to_owned(), Some(500)),
+            ("tr-pcr-accuracy-vbr".to_owned(), None),
+        ];
+        assert_eq!(run(true), expected, "lot entre les deux");
+        assert_eq!(run(false), expected, "sans lot");
+        // Une information sans rien devant elle part aussitôt ; derrière une occurrence en
+        // attente (fin du fichier, image pas encore publiée), elle attend la fin avec elle.
+        o.out.push(vbr());
+        o.take_outputs();
+        assert_eq!(o.written, 1);
+        o.out.push(occ(tail));
+        o.out.push(vbr());
+        o.take_outputs();
+        o.resolve_pending(index, false).unwrap();
+        assert_eq!((o.written, o.fifo.len()), (1, 2));
+        o.resolve_pending(index, true).unwrap();
+        assert_eq!((o.written, o.fifo.len()), (3, 0));
+        let ids: Vec<Option<u64>> = written(&mut o, &store).into_iter().map(|m| m.1).collect();
+        assert_eq!(ids, [None, Some(tail), None]);
     }
 
     /// Coût d'un lot (compteurs, sans minutage) : 8 192 PID actifs ⇒ le relevé complet des

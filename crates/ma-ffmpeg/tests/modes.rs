@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use common::{band, check, navigator, never, quiet_ffmpeg, require_vpp, source, whole};
 use ma_decode::{
-    AuSource, Codec, ConvertPath, DecodeError, DecodeErrorKind, DecodeEvent, DecodeMode, Decoder,
-    DecoderFactory, FrameError, FrameService, ModePref, NavConfig, Navigator, PictureType,
-    PixelLayout, PrefetchConfig, Received, Rect, Size, Viewport,
+    AuReadError, AuSource, Codec, ConvertPath, DecodeError, DecodeErrorKind, DecodeEvent,
+    DecodeMode, Decoder, DecoderFactory, FrameError, FrameService, ModePref, NavConfig, Navigator,
+    PictureType, PixelLayout, PrefetchConfig, Received, Rect, Size, Viewport,
 };
 use ma_ffmpeg::{FfmpegFactory, MAX_AU_BYTES, vaapi_available};
 use ma_testkit::{CorruptingSource, corpus_file, manifest, require_vaapi};
@@ -434,7 +434,7 @@ fn corrupted_au_real_decoder() {
         // Les suivantes du même GOP et du suivant : livrées ou refusées, sans panique.
         let (mut delivered, mut refused) = (0, 0);
         for p in bad_pres..(bad_pres + m.gop).min(len) {
-            match nav.frame(p, vp, &never) {
+            match nav.frame(p, vp, None, &never) {
                 Ok(f) => {
                     assert_eq!(f.pres_idx, p);
                     delivered += 1;
@@ -486,7 +486,7 @@ fn corrupted_au_vaapi_does_not_fall_back() {
     }
     assert_eq!(nav.mode(), DecodeMode::Hardware);
     for p in bad_pres..(bad_pres + m.gop).min(len) {
-        match nav.frame(p, vp, &never) {
+        match nav.frame(p, vp, None, &never) {
             Ok(f) => assert_eq!(f.pres_idx, p),
             Err(FrameError::NotDecodable { .. } | FrameError::Decoder(_)) => {}
             Err(e) => panic!("{name} : image {p} : {e}"),
@@ -508,7 +508,7 @@ fn corrupted_au_vaapi_does_not_fall_back() {
 }
 
 /// Review Focus 2 : fichier tronqué à 50 % pendant la navigation (enregistrement coupé, NFS).
-/// Une image au-delà de la coupure est une erreur `Io`, une image avant reste servie, et le
+/// Une image au-delà de la coupure est une erreur `Io(Truncated)`, une image avant reste servie, et le
 /// service répond encore.
 #[ma_trace::covers("PERF.NET.01")]
 #[test]
@@ -526,7 +526,7 @@ fn truncation_during_navigation_is_an_error_not_a_crash() {
         PrefetchConfig::default(),
     );
     let code = |f: &ma_decode::DecodedFrame| common::code_of(f, vp);
-    let f = service.get(3, vp).unwrap();
+    let f = service.get(3, vp, None).unwrap();
     assert_eq!(code(&f), Some(3));
     let size = std::fs::metadata(&path).unwrap().len();
     std::fs::OpenOptions::new()
@@ -537,20 +537,20 @@ fn truncation_during_navigation_is_an_error_not_a_crash() {
         .unwrap();
     // Au-delà de la coupure (dernier GOP) : erreur d'E/S, sans panique.
     let beyond = len - 10;
-    match service.get(beyond, vp).map(|f| f.pres_idx) {
-        Err(FrameError::Io(e)) => assert_ne!(e.len(), 0),
+    match service.get(beyond, vp, None).map(|f| f.pres_idx) {
+        Err(FrameError::Io(e)) => assert!(matches!(e, AuReadError::Truncated { .. }), "{e}"),
         other => panic!("image {beyond} : FrameError::Io attendu, obtenu {other:?}"),
     }
     // Avant la coupure : servie, et le service répond toujours.
     for p in [30, 31, 12] {
         let f = service
-            .get(p, vp)
+            .get(p, vp, None)
             .unwrap_or_else(|e| panic!("image {p} : {e}"));
         assert_eq!(code(&f), Some(p), "image {p}");
     }
     assert!(matches!(
-        service.get(beyond + 1, vp),
-        Err(FrameError::Io(_))
+        service.get(beyond + 1, vp, None),
+        Err(FrameError::Io(AuReadError::Truncated { .. }))
     ));
-    assert_eq!(code(&service.get(50, vp).unwrap()), Some(50));
+    assert_eq!(code(&service.get(50, vp, None).unwrap()), Some(50));
 }

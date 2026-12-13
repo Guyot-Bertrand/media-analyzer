@@ -1,0 +1,2498 @@
+//! Façade du moteur (spec §3.1) : `Engine` tient l'espace de travail, les réglages, le canal
+//! d'événements, l'ordonnanceur et **une session au plus**, celle du fichier courant.
+//!
+//! - **Ouverture** (`Engine::open`) : la session précédente est fermée, une nouvelle est créée
+//!   (`Opening`, identifiant jamais réutilisé) et rendue aussitôt ; un fil `ma-session` la suit :
+//!   - extension connue ([`KNOWN_EXTENSIONS`]), associée dans `formats.extensions`, ou format
+//!     donné : `Opener::start_as` sur un fil `ma-open`, attendu par tranches de
+//!     [`OPEN_SLICE`] ; puis `Ready` (tâche `Index` créée) ou `Failed` (erreur typée) ;
+//!   - sinon : tête lue et détectée sur ce fil, puis `NeedsFormat` avec le format reconnu, sans
+//!     rien ouvrir. `open(chemin, Some(format))` sur une extension inconnue mémorise l'association
+//!     une fois le fichier ouvert. Une association des réglages prime sur la détection, même
+//!     pour une extension connue : une association périmée (`bin = "h264"` écrite à la main)
+//!     force donc ce format ; le moteur ne mémorise que les extensions inconnues.
+//!
+//!   Aucune méthode de `Engine` n'attend ce fil ; une session fermée pendant l'ouverture
+//!   l'abandonne (le fil `ma-open` n'est jamais attendu).
+//! - **Fermeture** (`Engine::close`, et toute ouverture) : `Closed` émis, tâches de la session
+//!   annulées (`Scheduler::close_session`), puis le média est confié au fil `ma-reaper`, qui
+//!   arrête le fil `ma-frames` de la session sur un fil court dédié, attendu au plus
+//!   [`FRAMES_STOP`] (un décodeur pendu ne retient jamais la fermeture du média, ni celles qui
+//!   suivent), puis attend au plus [`RETIRE_WAIT`] l'arrêt des tâches de fond de la session avant
+//!   de le fermer
+//!   (`MediaFile::close`, qui supprime la base) : aucune tâche ne voit son index annulé ou sa base
+//!   supprimée comme un échec (une tâche annulée finit d'ailleurs toujours `Cancelled`,
+//!   `sched.rs`). Les requêtes en cours ne sont pas attendues : la suppression de la base les
+//!   interrompt. Les échecs de suppression remontent en `lifecycle-remove-failed`. Fermer
+//!   explicitement une session `Failed` la passe à `Closed` et efface son erreur de `session()`
+//!   (l'événement `Failed` l'a portée) ; sans fermeture, elle reste lisible jusqu'à l'ouverture
+//!   suivante.
+//! - **Réponses** : toute méthode qui prend une session vérifie qu'elle est la session courante
+//!   et ouverte, avant **et après** son travail : une réponse obtenue pendant un changement de
+//!   fichier est remplacée par `SessionClosed`, jamais rendue pour un autre fichier.
+//!
+//! Verrous, dans cet ordre : moteur (session courante), session, ordonnanceur, canal ; le journal
+//! du cycle de vie ne prend que le canal. Réglages : la valeur courante
+//! (`SettingsStore::current`) se prend sous la session (langue lue par `Core::sync_search`), et
+//! prend la file de l'écrivain (`Writer::state`) ; le puits du fil `ma-settings` est appelé sous
+//! son verrou (`Writer::sink`), puis prend le journal, puis le canal.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ma_core::AuSource;
+use ma_decode::DecoderFactory;
+#[cfg(feature = "test-hooks")]
+use ma_decode::{NavStats, Readiness};
+use ma_open::{
+    BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
+    Opener, Registry, Resolver,
+};
+use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspace};
+use ma_tr101290::AnalysisOptions;
+
+use crate::api::{
+    Alignment, Analyses, AnalysisKind, AnalysisStatus, Answer, ApiError, BitrateSeries,
+    BitrateStats, DecodeModeName, Event, ExportReport, ExportView, ExportedView, FormatChoice,
+    FrameData, FrameDescriptor, FramePixels, FrameRef, FrameRequest, FrameTicket, FramesWindow,
+    GotoFrame, IndexInfo, JobId, JobKind, JobResult, JobStep, Jobs, Lifecycle, Locale, MsgRef,
+    NavMode, NavTargets, NotReadyReason, PcrInfo, Priority, Reply, ReportCounts, ReportExport,
+    ReportFilter, ReportFrom, ReportGroups, ReportOfFrame, ReportPage, RequestField, SeqStats,
+    Session as ApiSession, SessionId, SessionState, Settings, StartedAnalyses, Structure,
+    SyntaxFrame, Thumbnails, TrDashboard, TrHistogram, TrIndicatorCode, UnsupportedReason,
+    ViewExport,
+};
+use crate::convert;
+use crate::events::{EventHub, EventReceiver};
+use crate::export;
+use crate::fluent::Renderer;
+use crate::frames::{self, MAX_WINDOW};
+use crate::gate::NavGate;
+use crate::hooks::{
+    DecodeModeHook, ExportHook, RebuildHook, RegistryFactory, StoreOptionsHook, TestHooks,
+    TrackHook,
+};
+use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
+use crate::lifecycle::{self, Journal};
+use crate::messages;
+use crate::query::QUERY_BUDGET;
+use crate::report;
+use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
+use crate::search;
+use crate::session::{self, Session};
+use crate::settings::{SettingsStore, config_dir_from};
+use crate::structure;
+use crate::syntax;
+use crate::transport::{self, TRACK_SLICE};
+
+/// Extensions ouvertes sans demander le format (détection par le contenu).
+pub const KNOWN_EXTENSIONS: &[&str] = &[
+    "ts", "m2ts", "mts", "tts", "trp", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "mpv",
+    "es", "bin",
+];
+/// Tranche d'attente de l'ouverture par le fil `ma-session` (la fermeture est vue entre deux).
+pub const OPEN_SLICE: Duration = Duration::from_millis(100);
+/// Attente au plus, par `ma-reaper`, de l'arrêt des tâches d'une session fermée avant la
+/// suppression de sa base (délai d'annulation de PERF.JOB.01).
+pub const RETIRE_WAIT: Duration = Duration::from_millis(500);
+/// Attente au plus, par `ma-reaper`, de l'arrêt du fil `ma-frames` d'une session fermée (fait
+/// sur un fil court dédié) avant la fermeture de son média : un décodeur pendu ne la retient
+/// jamais plus longtemps.
+pub const FRAMES_STOP: Duration = Duration::from_millis(500);
+/// Période de relevé de l'avancement de l'indexation (et de l'annulation de sa tâche).
+const INDEX_POLL: Duration = Duration::from_millis(50);
+/// Attente au plus de la fin du fil `ma-reaper` à l'arrêt du moteur.
+const REAPER_STOP: Duration = Duration::from_millis(500);
+/// Attente au plus de la dernière écriture des réglages à la fermeture du moteur.
+const SETTINGS_STOP: Duration = Duration::from_secs(2);
+
+/// Options de démarrage du moteur.
+pub struct EngineOptions {
+    /// `None` : `config_dir_from` de l'environnement (`XDG_CONFIG_HOME`, `HOME`).
+    pub config_dir: Option<PathBuf>,
+    /// `None` : espace partagé (`shared_workspace`).
+    pub workspace: Option<Arc<Workspace>>,
+    /// Fabrique de décodeurs (le moteur ne dépend pas de `ma-ffmpeg`).
+    pub decoders: Arc<dyn DecoderFactory>,
+    pub resolver: Arc<dyn Resolver>,
+    /// Crochets de test (pré-vol F4) ; `TestHooks::default()` en production.
+    #[doc(hidden)]
+    pub test: TestHooks,
+}
+
+/// Échec du démarrage.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartError {
+    /// Espace de travail indisponible (`ApiError::Workspace`, avec son message).
+    Workspace(ApiError),
+    /// Ni `XDG_CONFIG_HOME` ni `HOME` : aucun dossier pour les réglages.
+    ConfigDirMissing,
+    /// Fil du moteur impossible à créer (`ApiError::Internal`).
+    Internal(ApiError),
+}
+
+fn internal() -> ApiError {
+    ApiError::Internal {
+        message: MsgRef::plain(messages::API_INTERNAL),
+    }
+}
+
+/// Fil `ma-reaper` : ferme et lâche les objets des sessions fermées, dans l'ordre.
+struct Reaper {
+    tx: Mutex<Option<mpsc::Sender<Chore>>>,
+    /// Déconnecté à la sortie du fil.
+    exited: Mutex<Option<mpsc::Receiver<()>>>,
+    thread: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl Reaper {
+    fn start() -> std::io::Result<Reaper> {
+        let (tx, rx) = mpsc::channel::<Chore>();
+        let (alive, exited) = mpsc::channel::<()>();
+        let handle = thread::Builder::new()
+            .name("ma-reaper".into())
+            .spawn(move || {
+                let _alive = alive;
+                for chore in rx {
+                    // Un objet qui panique en se fermant n'arrête pas le fil.
+                    let _ = catch_unwind(AssertUnwindSafe(chore));
+                }
+            })?;
+        Ok(Reaper {
+            tx: Mutex::new(Some(tx)),
+            exited: Mutex::new(Some(exited)),
+            thread: Mutex::new(Some(handle)),
+        })
+    }
+
+    /// Confie `chore` au fil ; fil arrêté (arrêt du moteur) : fait sur place.
+    fn give(&self, chore: Chore) {
+        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
+        let refused = match tx.as_ref() {
+            Some(tx) => tx.send(chore).err().map(|e| e.0),
+            None => Some(chore),
+        };
+        drop(tx);
+        if let Some(chore) = refused {
+            chore();
+        }
+    }
+
+    /// Laisse le fil finir ce qu'il a reçu, en l'attendant au plus `timeout` (sinon détaché).
+    fn stop(&self, timeout: Duration) {
+        drop(
+            self.tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+        let exited = self
+            .exited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let done = exited.is_none_or(|rx| {
+            matches!(
+                rx.recv_timeout(timeout),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            )
+        });
+        let handle = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(h) = handle
+            && done
+        {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Lance `chore` sur un fil court dédié nommé `name` ; rend de quoi attendre sa fin
+/// ([`finished_within`]). Fil impossible à créer : `chore` est lâché sur place sans être fait
+/// (ses objets, lâchés, s'arrêtent d'eux-mêmes : `Frames` envoie `Stop`, un service d'images
+/// joint son fil), et rien n'est à attendre.
+fn spawn_chore(name: &str, chore: Chore) -> Option<mpsc::Receiver<()>> {
+    let (done, finished) = mpsc::channel::<()>();
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _done = done;
+            // Un objet qui panique en se fermant ne fait que finir le fil.
+            let _ = catch_unwind(AssertUnwindSafe(chore));
+        })
+        .ok()
+        .map(|_| finished)
+}
+
+/// Attend au plus `timeout` la fin d'un travail lancé par [`spawn_chore`] ; au-delà, son fil
+/// reste détaché. Rend `true` s'il a fini.
+fn finished_within(finished: Option<mpsc::Receiver<()>>, timeout: Duration) -> bool {
+    finished.is_none_or(|rx| {
+        matches!(
+            rx.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        )
+    })
+}
+
+/// Ce que partagent la façade, les fils `ma-session`, `ma-reaper` et `ma-launch` (et le lancement
+/// des analyses, `launch.rs`).
+pub(crate) struct Core {
+    pub(crate) sched: Scheduler,
+    pub(crate) hub: Arc<EventHub>,
+    journal: Arc<Journal>,
+    pub(crate) settings: SettingsStore,
+    gate: Arc<NavGate>,
+    workspace: Arc<Workspace>,
+    resolver: Arc<dyn Resolver>,
+    decoders: Arc<dyn DecoderFactory>,
+    /// Compteur des tickets d'image, jamais réutilisés.
+    frame_tickets: Arc<AtomicU64>,
+    registry: Option<RegistryFactory>,
+    store_options: Option<StoreOptionsHook>,
+    /// Crochet de test : mode lu par la décision de lancement (`TestHooks::decode_mode`).
+    pub(crate) decode_mode: Option<DecodeModeHook>,
+    /// Crochet de test : barrière du suivi des analyses (`TestHooks::tracking_stopped`).
+    pub(crate) tracking_stopped: Option<TrackHook>,
+    /// Crochet de test : avant chaque reconstruction de la recherche (`TestHooks::search_rebuild`).
+    pub(crate) search_rebuild: Option<RebuildHook>,
+    /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
+    pub(crate) export_point: Option<ExportHook>,
+    /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
+    #[cfg(feature = "bench")]
+    nav_cache_frames: Option<usize>,
+    reaper: Reaper,
+}
+
+/// Suite d'une ouverture, décidée sur le fil appelant.
+enum Plan {
+    /// Ouvrir (format imposé, sinon détecté) ; mémoriser l'association si `remember`.
+    Open {
+        forced: Option<FormatChoice>,
+        remember: Option<String>,
+    },
+    /// Extension inconnue : détecter et demander le format.
+    Ask,
+}
+
+impl Core {
+    fn plan(&self, path: &Path, format: Option<FormatChoice>) -> Plan {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let known = KNOWN_EXTENSIONS.contains(&ext.as_str());
+        let associated = self.settings.get().formats.extensions.get(&ext).copied();
+        match (format, associated) {
+            (Some(f), _) => Plan::Open {
+                forced: Some(f),
+                remember: (!ext.is_empty() && !known && associated != Some(f)).then_some(ext),
+            },
+            (None, Some(f)) => Plan::Open {
+                forced: Some(f),
+                remember: None,
+            },
+            (None, None) if known => Plan::Open {
+                forced: None,
+                remember: None,
+            },
+            (None, None) => Plan::Ask,
+        }
+    }
+
+    /// Registre d'une ouverture : analyses toutes à la demande (jamais greffées sur
+    /// l'indexation), réglages TR courants, passes de fond derrière la barrière de navigation.
+    fn registry(&self) -> Registry {
+        let gate = Arc::clone(&self.gate);
+        let wrap: BackgroundReader = Arc::new(move |r| gate.wrap(r));
+        let o = OpenOptions {
+            analysis: AnalysisOptions {
+                config: self.settings.get().tr101290.to_config(),
+                tr: Launch::OnDemand,
+                bitrate: Launch::OnDemand,
+            },
+            syntax: Launch::OnDemand,
+            background_reader: Some(wrap),
+        };
+        match &self.registry {
+            Some(make) => make(o),
+            None => Registry::mvp_opts(o),
+        }
+    }
+
+    /// Options de la base d'une session : sourdine des réglages (0 : aucune), rendu de la
+    /// recherche dans la langue `locale`, puis le crochet.
+    fn store_options(&self, locale: Locale) -> StoreOptions {
+        let mute = self.settings.get().report.mute_after;
+        let mut o = StoreOptions {
+            mute_after: (mute != 0).then_some(mute),
+            renderer: Some(Arc::new(Renderer::new(locale))),
+            ..StoreOptions::default()
+        };
+        if let Some(hook) = &self.store_options {
+            hook(&mut o);
+        }
+        o
+    }
+
+    /// Fil `ma-session` : suit l'ouverture de `session` jusqu'à `NeedsFormat`, `Ready` ou
+    /// `Failed`, ou jusqu'à sa fermeture.
+    fn follow(self: &Arc<Self>, session: &Arc<Session>, plan: Plan) {
+        let registry = Arc::new(self.registry());
+        match plan {
+            Plan::Ask => self.ask(session, &registry),
+            Plan::Open { forced, remember } => {
+                // Langue notée avant la création de la base : un changement de langue pendant
+                // l'ouverture est rattrapé une fois le fichier ouvert (`sync_search`).
+                let locale = self.settings.get().ui.language.locale();
+                session.lock().search.created(locale);
+                let opener = Opener::new(
+                    registry,
+                    Arc::clone(&self.workspace),
+                    Arc::clone(&self.resolver),
+                    self.store_options(locale),
+                );
+                let task = opener.start_as(
+                    Location::File(session.path.clone()),
+                    forced.map(convert::forced),
+                );
+                loop {
+                    if session.is_closed() {
+                        // La tâche lâchée abandonne l'ouverture sans attendre son fil.
+                        return;
+                    }
+                    if task.wait(OPEN_SLICE) != OpenStatus::Opening {
+                        break;
+                    }
+                }
+                match task.take_ready() {
+                    Some(Ok(media)) => {
+                        let remember = remember.zip(forced);
+                        self.ready(session, media, remember);
+                    }
+                    Some(Err(e)) => self.fail(session, convert::open_error(&e)),
+                    None => self.fail(session, internal()),
+                }
+            }
+        }
+    }
+
+    fn fail(&self, session: &Session, error: ApiError) {
+        let mut d = session.lock();
+        session.set_state(&mut d, &self.hub, SessionState::Failed, Some(error));
+    }
+
+    /// Extension inconnue : tête lue et détectée, rien n'est ouvert.
+    fn ask(&self, session: &Session, registry: &Registry) {
+        let input = Input::open(
+            Location::File(session.path.clone()),
+            Arc::clone(&self.resolver),
+        );
+        let mut d = session.lock();
+        if d.state == SessionState::Closed {
+            return;
+        }
+        match input {
+            Ok(input) => {
+                d.suggested = registry
+                    .detect(&input.head)
+                    .and_then(|(_, kind)| convert::suggested(kind));
+                session.set_state(&mut d, &self.hub, SessionState::NeedsFormat, None);
+            }
+            Err(e) => {
+                session.set_state(
+                    &mut d,
+                    &self.hub,
+                    SessionState::Failed,
+                    Some(convert::open_error(&e)),
+                );
+            }
+        }
+    }
+
+    /// Fichier ouvert : association mémorisée, session `Ready`, tâche `Index` créée. Une session
+    /// fermée entre-temps ferme le média.
+    fn ready(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        media: Arc<dyn MediaFile>,
+        remember: Option<(String, FormatChoice)>,
+    ) {
+        // Déjà satisfaite (l'ouverture l'a attendue) : ne bloque pas. Elle échoue pourtant si
+        // l'indexation a échoué depuis (fil fini sans index complet) : ce n'est pas un échec de
+        // l'ouverture, des images sont publiées ; la tâche `Index` rapporte l'erreur
+        // (`Failed`), et la piste montrée est la première qui a des images.
+        let video = media.wait_first_frame().ok().or_else(|| {
+            media
+                .videos()
+                .into_iter()
+                .find(|t| media.source(t.id).is_some_and(|s| !s.is_empty()))
+                .map(|t| t.id)
+        });
+        if session.is_closed() {
+            self.close_media(media.as_ref());
+            return;
+        }
+        // Écriture du fichier de réglages hors de tout verrou de session.
+        if let Some((ext, format)) = remember {
+            self.remember(ext, format);
+        }
+        let mut d = session.lock();
+        if d.state == SessionState::Closed {
+            drop(d);
+            self.close_media(media.as_ref());
+            return;
+        }
+        d.media = Some(Arc::clone(&media));
+        d.video = video;
+        session.set_state(&mut d, &self.hub, SessionState::Ready, None);
+        let spec = JobSpec {
+            session: session.id,
+            kind: JobKind::Index,
+            priority: Priority::Background,
+            // L'indexation a déjà son fil (lancée par l'ouverture) : la tâche la suit et
+            // l'annule, elle n'occupe pas le créneau des passes de fond.
+            file_pass: false,
+            replaces: None,
+            waits_for_index: false,
+        };
+        // Langue changée pendant l'ouverture : l'index de recherche est reconstruit.
+        self.sync_search(session, &mut d, &media);
+        let work = index_work(Arc::downgrade(self), Arc::clone(session), media);
+        d.index_job = Some(self.sched.submit(spec, work));
+    }
+
+    /// Langue des réglages peut-être changée : l'index de recherche de la session ouverte est
+    /// reconstruit s'il n'est pas (ou ne va pas être) dans cette langue.
+    pub(crate) fn language_changed(self: &Arc<Self>, session: &Arc<Session>) {
+        let Some(media) = session.media() else {
+            return;
+        };
+        let mut d = session.lock();
+        self.sync_search(session, &mut d, &media);
+    }
+
+    /// Demande l'index de recherche de `session` dans la langue des réglages ; soumet la tâche
+    /// de fond `SearchRebuild` s'il en faut une (`search.rs`).
+    fn sync_search(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        d: &mut session::Data,
+        media: &Arc<dyn MediaFile>,
+    ) {
+        let locale = self.settings.get().ui.language.locale();
+        if d.state == SessionState::Closed {
+            return;
+        }
+        let Some(token) = d.search.request(locale) else {
+            return;
+        };
+        let spec = JobSpec {
+            session: session.id,
+            kind: JobKind::SearchRebuild,
+            priority: Priority::Background,
+            file_pass: false,
+            replaces: None,
+            waits_for_index: false,
+        };
+        let work = search::worker(
+            Arc::downgrade(self),
+            Arc::clone(session),
+            Arc::clone(media.store()),
+            token,
+        );
+        // À la suite de la précédente : `jobs()` n'en voit jamais deux en vie (`search.rs`).
+        let job = self.sched.submit_after(spec, d.search.last_job(), work);
+        d.search.submitted(job);
+    }
+
+    /// Message du journal.
+    pub(crate) fn log(&self, m: crate::api::LifecycleMessage) {
+        self.journal.push(m);
+    }
+
+    /// Mémorise `ext → format` ; les messages de l'écriture vont au journal.
+    fn remember(&self, ext: String, format: FormatChoice) {
+        // Lue et écrite sous le verrou des écritures : un `set_settings` concurrent n'est pas
+        // écrasé par une valeur lue avant lui.
+        let (_, messages) = self.settings.update(|s| {
+            s.formats.extensions.insert(ext, format);
+        });
+        self.journal.push_all(messages);
+    }
+
+    /// Ferme le média (sans rien attendre) et signale les fichiers que la suppression a laissés.
+    fn close_media(&self, media: &dyn MediaFile) {
+        media.close();
+        let failures = media.store().remove_failures();
+        if failures > 0 {
+            self.journal.push(lifecycle::remove_failed(failures));
+        }
+    }
+
+    /// Fermeture d'une session déjà passée à `Closed` : tâches annulées et oubliées ; sur
+    /// `ma-reaper`, fil `ma-frames` arrêté (son service d'images lâché) sur un fil court dédié
+    /// attendu au plus [`FRAMES_STOP`] (un décodeur pendu ne retient pas la suite), puis média
+    /// fermé une fois les tâches de fond arrêtées (au plus [`RETIRE_WAIT`]).
+    fn retire(
+        self: &Arc<Self>,
+        id: SessionId,
+        media: Option<Arc<dyn MediaFile>>,
+        frames: Option<Arc<Frames>>,
+    ) {
+        self.sched.close_session(id);
+        if media.is_none() && frames.is_none() {
+            return;
+        }
+        let core = Arc::clone(self);
+        self.reaper.give(Box::new(move || {
+            if let Some(frames) = frames {
+                let stop = spawn_chore("ma-frames-stop", Box::new(move || frames.stop()));
+                finished_within(stop, FRAMES_STOP);
+            }
+            if let Some(media) = media {
+                core.sched.wait_session(id, RETIRE_WAIT);
+                core.close_media(media.as_ref());
+            }
+        }));
+    }
+
+    /// Ce que reçoit le fil `ma-frames` de `session` (le cœur et la session n'y sont tenus que
+    /// faiblement).
+    fn frames_env(self: &Arc<Self>, session: &Arc<Session>) -> image::Env {
+        let settings = Arc::downgrade(self);
+        let launcher = (Arc::downgrade(self), Arc::downgrade(session));
+        image::Env {
+            hub: Arc::clone(&self.hub),
+            decoders: Arc::clone(&self.decoders),
+            tickets: Arc::clone(&self.frame_tickets),
+            video: Box::new(move || {
+                settings
+                    .upgrade()
+                    .map(|c| c.settings.get().video)
+                    .unwrap_or_default()
+            }),
+            // Jamais sur `ma-reaper` : un service au décodeur pendu ne retient pas la fermeture
+            // des médias qui suit.
+            retire: Box::new(|chore: Chore| drop(spawn_chore("ma-svc-drop", chore))),
+            mode_changed: Box::new(move || {
+                if let (Some(core), Some(session)) = (launcher.0.upgrade(), launcher.1.upgrade()) {
+                    core.decide(&session);
+                }
+            }),
+            #[cfg(feature = "bench")]
+            nav_cache_frames: self.nav_cache_frames,
+        }
+    }
+}
+
+/// Travail de la tâche `Index` : relève l'avancement (progression `bytes_done / bytes_total`,
+/// `Event::IndexProgress` avec les images publiées de chaque piste) et la génération de la
+/// structure d'un TS (`Event::StructureChanged` quand elle avance) jusqu'à la fin de
+/// l'indexation. Finit `Done` sur un index complet (les analyses qui l'attendaient sont admises,
+/// puis la décision de lancement est tentée, `launch.rs`), `Failed` (erreur typée de
+/// l'indexation : `Io`, `Workspace`…) si l'indexation s'arrête sur une erreur ; annulée, elle
+/// arrête l'indexation (`MediaFile::cancel_index`) sans fermer le fichier et finit `Cancelled`.
+/// Arrêtée sans index complet, les analyses qui l'attendaient finissent `Cancelled`.
+fn index_work(
+    core: Weak<Core>,
+    session: Arc<Session>,
+    media: Arc<dyn MediaFile>,
+) -> impl FnOnce(&JobCtx) -> Result<JobResult, ApiError> + Send + 'static {
+    // Tâche annulée en attente (jamais exécutée) : sa fermeture est lâchée hors du verrou de
+    // l'ordonnanceur, et la garde arrête l'indexation à sa place.
+    let mut guard = IndexGuard {
+        core,
+        session,
+        media,
+        ran: false,
+    };
+    move |ctx| {
+        guard.ran = true;
+        let IndexGuard {
+            core,
+            session,
+            media,
+            ..
+        } = &guard;
+        let Some(hub) = core.upgrade().map(|c| Arc::clone(&c.hub)) else {
+            return Err(ApiError::Cancelled);
+        };
+        let store = Arc::clone(media.store());
+        let mut last = None;
+        let mut last_generation = None;
+        let mut last_counts: Option<Instant> = None;
+        loop {
+            // Fin lue avant l'avancement : un fil fini a déjà publié son état final.
+            let end = media.index_end();
+            let p = media.progress();
+            // Lues après l'avancement : un index complet a déjà publié ses images et sa
+            // structure finales.
+            let frames = session::video_frames(media.as_ref());
+            let generation = media.ts_structure().map(|(_, g)| g);
+            let progressed = last.as_ref() != Some(&(p, frames.clone()));
+            if progressed || generation != last_generation {
+                let d = session.lock();
+                // Une session fermée ne rend plus son avancement ni sa structure. La structure
+                // précède l'avancement : la fin (`complete`) suit la dernière structure.
+                if d.state != SessionState::Closed {
+                    if let Some(g) = generation.filter(|_| generation != last_generation) {
+                        hub.emit(Event::StructureChanged {
+                            session: session.id,
+                            generation: g,
+                        });
+                    }
+                    if progressed {
+                        hub.emit(Event::IndexProgress {
+                            session: session.id,
+                            index: IndexInfo {
+                                bytes_done: p.bytes_done,
+                                bytes_total: p.bytes_total,
+                                complete: p.complete,
+                                cancelled: d.index_cancelled,
+                            },
+                            frames: frames.clone(),
+                        });
+                    }
+                }
+                drop(d);
+                last = Some((p, frames));
+                last_generation = generation;
+            }
+            // Compteurs du rapport (messages de l'indexation) : par tranches, et à la fin.
+            if p.complete || last_counts.is_none_or(|t| t.elapsed() >= TRACK_SLICE) {
+                transport::emit_report_counts(session, &store, &hub);
+                last_counts = Some(Instant::now());
+            }
+            if p.complete {
+                if let Some(core) = core.upgrade() {
+                    core.index_complete(session);
+                }
+                return Ok(JobResult::Unit);
+            }
+            if ctx.cancel.is_cancelled() {
+                media.cancel_index();
+                if let Some(core) = core.upgrade() {
+                    core.index_stopped(session, true);
+                }
+                return Err(ApiError::Cancelled);
+            }
+            if let Some(end) = end {
+                transport::emit_report_counts(session, &store, &hub);
+                if let Some(core) = core.upgrade() {
+                    core.index_stopped(session, false);
+                }
+                return Err(index_failure(end.err()));
+            }
+            ctx.progress(
+                fraction(p.bytes_done, p.bytes_total),
+                Some(JobStep::Reading),
+            );
+            thread::sleep(INDEX_POLL);
+        }
+    }
+}
+
+/// Garde de la tâche d'indexation : lâchée sans avoir tourné (tâche annulée en attente, ou
+/// trouvée annulée par son fil), elle fait ce que la tâche aurait fait de son annulation :
+/// indexation arrêtée et analyses retenues annulées ; un index déjà complet est pris comme tel.
+/// Lâchée par une panique de la tâche (la tâche finit `Failed`, `Internal`), elle arrête
+/// l'indexation, que plus rien ne suit, comme un échec (`index_stopped(false)`). Lâchée hors du
+/// verrou de l'ordonnanceur (et de celui de la session, déjà rendu par le déroulement) : elle
+/// prend celui de la session.
+struct IndexGuard {
+    core: Weak<Core>,
+    session: Arc<Session>,
+    media: Arc<dyn MediaFile>,
+    ran: bool,
+}
+
+impl Drop for IndexGuard {
+    fn drop(&mut self) {
+        let panicked = thread::panicking();
+        if self.ran && !panicked {
+            return;
+        }
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        if panicked {
+            self.media.cancel_index();
+            core.index_stopped(&self.session, false);
+        } else if self.media.progress().complete {
+            core.index_complete(&self.session);
+        } else {
+            self.media.cancel_index();
+            core.index_stopped(&self.session, true);
+        }
+    }
+}
+
+/// Erreur d'une indexation finie sans index complet, sa tâche n'étant pas annulée. Arrêtée par
+/// une annulation ou une fermeture (`Abandoned`), ou finie sans erreur ni index complet : seule
+/// la tâche arrête l'indexation, et la fermeture annule la tâche avant de fermer le média ; c'est
+/// donc une erreur interne (un ordre de fermeture rompu), jamais rapportée comme une annulation.
+fn index_failure(e: Option<OpenError>) -> ApiError {
+    match e {
+        Some(e) if !matches!(e, OpenError::Abandoned) => convert::open_error(&e),
+        _ => internal(),
+    }
+}
+
+/// Fil `ma-frames` mort : oublié par la session, la demande suivante en relance un (le fil mort
+/// est déjà fini : rien à arrêter).
+fn forget_frames(s: &Session, frames: &Arc<Frames>) {
+    let mut d = s.lock();
+    if d.frames.as_ref().is_some_and(|f| Arc::ptr_eq(f, frames)) {
+        d.frames = None;
+    }
+}
+
+/// Taille de sortie non nulle.
+fn check_out(out_width: u32, out_height: u32) -> Result<(), ApiError> {
+    let field = match (out_width, out_height) {
+        (0, _) => RequestField::OutWidth,
+        (_, 0) => RequestField::OutHeight,
+        _ => return Ok(()),
+    };
+    Err(ApiError::InvalidRequest { field })
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "fraction d'avancement, de 0 à 1"
+)]
+fn fraction(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        (done as f64 / total as f64) as f32
+    }
+}
+
+/// Session, son média et la source d'une de ses pistes vidéo.
+type VideoSource = (Arc<Session>, Arc<dyn MediaFile>, Arc<dyn AuSource>);
+/// Session ouverte, son média et l'accès à la syntaxe d'une piste.
+type SyntaxSource = (Arc<Session>, Arc<dyn MediaFile>, Arc<ma_open::SyntaxAccess>);
+
+/// Session courante (la dernière ouverte, même fermée ou en échec) et compteur des identifiants.
+#[derive(Default)]
+struct Current {
+    session: Option<Arc<Session>>,
+    last_id: u64,
+}
+
+/// Moteur applicatif (voir la documentation du module) ; `Send + Sync`.
+pub struct Engine {
+    core: Arc<Core>,
+    current: Mutex<Current>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("session", &self.session())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    /// Démarre le moteur : réglages lus, espace de travail ouvert, fils lancés ; les messages du
+    /// démarrage (nettoyage, repli, réglages) sont déjà dans `lifecycle()` et dans le canal rendu.
+    ///
+    /// # Errors
+    /// `ConfigDirMissing`, `Workspace` (espace partagé indisponible), `Internal` (fil).
+    pub fn start(opts: EngineOptions) -> Result<(Engine, EventReceiver), StartError> {
+        let EngineOptions {
+            config_dir,
+            workspace,
+            decoders,
+            resolver,
+            test,
+        } = opts;
+        let dir = config_dir
+            .or_else(|| {
+                config_dir_from(
+                    std::env::var_os("XDG_CONFIG_HOME"),
+                    std::env::var_os("HOME"),
+                )
+            })
+            .ok_or(StartError::ConfigDirMissing)?;
+        let (workspace, report): (Arc<Workspace>, Option<CleanupReport>) = match workspace {
+            Some(ws) => (ws, test.cleanup),
+            None => shared_workspace()
+                .map_err(|e| StartError::Workspace(convert::workspace_error(&e)))?,
+        };
+        let (hub, rx) = EventHub::new();
+        let hub = Arc::new(hub);
+        let gate = NavGate::default();
+        #[cfg(feature = "bench")]
+        let gate = test
+            .gate_free
+            .map_or(gate, |(bytes, time)| NavGate::with_free(bytes, time));
+        let gate = Arc::new(gate);
+        let thread_error = |_| StartError::Internal(internal());
+        let sched = Scheduler::new(Arc::clone(&hub), Arc::clone(&gate)).map_err(thread_error)?;
+        let reaper = Reaper::start().map_err(thread_error)?;
+        let journal = Arc::new(Journal::new(Arc::clone(&hub)));
+        let sink = Arc::clone(&journal);
+        let (settings, settings_messages) = SettingsStore::load(
+            &dir,
+            Arc::new(move |m| sink.push_all(m)),
+            test.settings_write,
+        )
+        .map_err(thread_error)?;
+        journal.push_all(lifecycle::startup(&workspace, report.as_ref()));
+        journal.push_all(settings_messages);
+        let core = Arc::new(Core {
+            sched,
+            hub,
+            journal,
+            settings,
+            gate,
+            workspace,
+            resolver,
+            decoders,
+            frame_tickets: Arc::new(AtomicU64::new(0)),
+            registry: test.registry,
+            store_options: test.store_options,
+            decode_mode: test.decode_mode,
+            tracking_stopped: test.tracking_stopped,
+            search_rebuild: test.search_rebuild,
+            export_point: test.export_point,
+            #[cfg(feature = "bench")]
+            nav_cache_frames: test.nav_cache_frames,
+            reaper,
+        });
+        let engine = Engine {
+            core,
+            current: Mutex::new(Current::default()),
+        };
+        Ok((engine, rx))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Current> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ferme la session courante si elle ne l'est pas déjà.
+    fn close_current(&self, cur: &Current) {
+        if let Some(s) = &cur.session
+            && let Some(retired) = s.close(&self.core.hub)
+        {
+            self.core.retire(s.id, retired.media, retired.frames);
+        }
+    }
+
+    /// La session courante si c'est `session` et qu'elle est ouverte.
+    fn open_session(&self, session: SessionId) -> Result<Arc<Session>, ApiError> {
+        let cur = self.lock();
+        match &cur.session {
+            None => Err(ApiError::NoSession),
+            Some(s) if s.id == session && !s.is_closed() => Ok(Arc::clone(s)),
+            Some(_) => Err(ApiError::SessionClosed { session }),
+        }
+    }
+
+    /// Ferme le fichier courant, puis lance l'ouverture ; rend l'identifiant de la nouvelle
+    /// session sans attendre (voir la documentation du module). Méthode globale du moteur : elle
+    /// ne prend pas de session, elle en crée une. Un chemin qui n'est pas de l'UTF-8 est refusé :
+    /// session `Failed` avec `Unsupported { PathNotUtf8 }`.
+    pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId {
+        let mut cur = self.lock();
+        self.close_current(&cur);
+        cur.last_id += 1;
+        let id = SessionId(cur.last_id);
+        let session = Arc::new(Session::new(id, path));
+        self.core.hub.emit(Event::Session {
+            session: Some(id),
+            state: SessionState::Opening,
+            error: None,
+        });
+        cur.session = Some(Arc::clone(&session));
+        drop(cur);
+        // Le chemin passe le contrat en chaîne (`FileInfo::path`) : sans perte, ou refusé.
+        if path.to_str().is_none() {
+            self.core.fail(
+                &session,
+                convert::unsupported(UnsupportedReason::PathNotUtf8),
+            );
+            return id;
+        }
+        let plan = self.core.plan(path, format);
+        let core = Arc::clone(&self.core);
+        let follower = Arc::clone(&session);
+        let spawned = thread::Builder::new()
+            .name("ma-session".into())
+            .spawn(move || core.follow(&follower, plan));
+        if spawned.is_err() {
+            self.core.fail(&session, internal());
+        }
+        id
+    }
+
+    /// Ferme la session : `Closed` émis, tâches annulées, base supprimée hors du fil appelant.
+    ///
+    /// # Errors
+    /// `SessionClosed` si `session` n'est pas la session courante ouverte ; `NoSession`.
+    pub fn close(&self, session: SessionId) -> Result<(), ApiError> {
+        let cur = self.lock();
+        match &cur.session {
+            None => Err(ApiError::NoSession),
+            Some(s) if s.id == session && !s.is_closed() => {
+                self.close_current(&cur);
+                Ok(())
+            }
+            Some(_) => Err(ApiError::SessionClosed { session }),
+        }
+    }
+
+    /// Session courante, ou la dernière (fermée, ou en échec avec son erreur) jusqu'à
+    /// l'ouverture suivante ; `Idle` avant la première. Méthode globale du moteur : la session
+    /// est dans la réponse (`api::Session::session`).
+    #[must_use]
+    pub fn session(&self) -> ApiSession {
+        // Verrou du moteur rendu avant de lire le média (`ma-open`).
+        let current = self.lock().session.clone();
+        current.map_or_else(session::idle, |s| s.info())
+    }
+
+    /// Messages du cycle de vie, les [`lifecycle::LIFECYCLE_CAP`] derniers. Méthode globale du
+    /// moteur (journal de toutes les sessions) : la réponse ne cite pas de session.
+    #[must_use]
+    pub fn lifecycle(&self) -> Lifecycle {
+        Lifecycle {
+            messages: self.core.journal.messages(),
+        }
+    }
+
+    /// Vérifie, après un travail, que `session` est encore la session courante ouverte.
+    fn still_open(&self, session: SessionId) -> Result<(), ApiError> {
+        self.open_session(session).map(|_| ())
+    }
+
+    /// Tâches de la session.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`.
+    pub fn jobs(&self, session: SessionId) -> Result<Answer<Jobs>, ApiError> {
+        self.open_session(session)?;
+        let value = Jobs {
+            jobs: self.core.sched.jobs(session),
+        };
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Annule la tâche `job` de la session ; rend la main sans attendre son arrêt.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `UnknownJob` (tâche inconnue ou d'une autre session).
+    pub fn cancel_job(&self, session: SessionId, job: JobId) -> Result<(), ApiError> {
+        self.open_session(session)?;
+        if self.core.sched.job_session(job) != Some(session) {
+            return Err(ApiError::UnknownJob { job });
+        }
+        self.core.sched.cancel(job)
+    }
+
+    /// Résultat d'une tâche finie ou d'une requête différée (`Reply::Deferred`) ;
+    /// `NotReady { reason: JobRunning }` tant qu'elle tourne. Pris une seule fois.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `UnknownJob`, `NotReady`, ou l'erreur de la tâche.
+    pub fn job_result(
+        &self,
+        session: SessionId,
+        job: JobId,
+    ) -> Result<Answer<JobResult>, ApiError> {
+        self.open_session(session)?;
+        if self.core.sched.job_session(job) != Some(session) {
+            return Err(ApiError::UnknownJob { job });
+        }
+        let value = self.core.sched.take_result::<JobResult>(job)?;
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Réglages courants. Méthode globale du moteur (sans session) : la réponse ne cite pas de
+    /// session.
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        self.core.settings.get()
+    }
+
+    /// Valide, ramène aux bornes et applique en mémoire ; rend la valeur gardée. Les messages des
+    /// valeurs ramenées (`settings-clamped`) passent par `lifecycle()` et `Event::Lifecycle`
+    /// avant le retour. Méthode globale du moteur (sans session), sous 100 ms comme les autres :
+    /// l'écriture atomique du fichier (fichier temporaire, `fsync`, `rename`) se fait sur le fil
+    /// `ma-settings`, la dernière valeur demandée gagnant ; son échec arrive plus tard au journal
+    /// (`settings-write-failed`), la valeur restant appliquée. Le reste (service d'images,
+    /// relance TR, index de recherche) part en tâche de fond.
+    ///
+    /// # Errors
+    /// Aucune aujourd'hui (les valeurs hors bornes sont ramenées, pas refusées) ; le `Result`
+    /// réserve au contrat les refus de validation (`InvalidRequest`).
+    ///
+    /// Décodage matériel et `jump_gops` s'appliquent aussitôt (D15) : le service d'images de la
+    /// session est reconstruit. Un changement de `[tr101290]` relance l'analyse TR de la session
+    /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`). Un changement
+    /// de langue reconstruit l'index de recherche du rapport en tâche de fond (`SearchRebuild`).
+    pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
+        let (kept, messages) = self.core.settings.set(s);
+        self.core.journal.push_all(messages);
+        // `ma-frames` compare aux réglages de son service et ne le reconstruit que s'ils
+        // diffèrent.
+        // Toujours : la comparaison se fait sous le verrou de la session (`launch.rs`).
+        let current = self.lock().session.clone();
+        if let Some(session) = &current {
+            self.core.tr_settings_changed(session);
+            self.core.language_changed(session);
+        }
+        let frames = current.and_then(|s| s.lock().frames.clone());
+        if let Some(f) = frames {
+            f.video_changed();
+        }
+        Ok(kept)
+    }
+
+    /// Arbre de structure du fichier et état agrégé de chaque nœud (STRUCT.TREE.07, voir
+    /// `structure.rs`) ; lit la base (compteurs et états TR des analyses courantes), donc
+    /// différable. Accesseur de l'état fusionné par `Event::StructureChanged`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }` (fichier pas encore ouvert), erreurs
+    /// de la base.
+    pub fn structure(&self, session: SessionId) -> Result<Reply<Structure>, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        drop(s);
+        let reply = self.core.sched.query_api(
+            session,
+            "structure",
+            |value| JobResult::Structure { value },
+            |r| match r {
+                JobResult::Structure { value } => Some(value),
+                JobResult::Unit
+                | JobResult::FramesWindow { .. }
+                | JobResult::SyntaxFrame { .. }
+                | JobResult::FrameData { .. }
+                | JobResult::Alignment { .. }
+                | JobResult::SeqStats { .. }
+                | JobResult::TrDashboard { .. }
+                | JobResult::TrHistogram { .. }
+                | JobResult::PcrInfo { .. }
+                | JobResult::BitrateStats { .. }
+                | JobResult::BitrateSeries { .. }
+                | JobResult::ReportPage { .. }
+                | JobResult::ReportCounts { .. }
+                | JobResult::ReportGroups { .. }
+                | JobResult::ReportOfFrame { .. }
+                | JobResult::ReportTarget { .. } => None,
+            },
+            move |_ctx| structure::read(media.as_ref()),
+        );
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Session ouverte `session`, son média et la source de sa piste `video` ; verrous du moteur
+    /// et de la session rendus.
+    fn video_source(&self, session: SessionId, video: u32) -> Result<VideoSource, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        let src = media
+            .source(video)
+            .ok_or(ApiError::UnknownVideo { video })?;
+        Ok((s, media, src))
+    }
+
+    /// Rend `video` piste montrée de la session (`FileInfo::video`) ; la réponse cite la session.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
+    pub fn select_video(&self, session: SessionId, video: u32) -> Result<Answer<()>, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        // Lu hors du verrou de la session (code de `ma-open`).
+        if media.source(video).is_none() {
+            return Err(ApiError::UnknownVideo { video });
+        }
+        let mut d = s.lock();
+        if d.state == SessionState::Closed {
+            return Err(ApiError::SessionClosed { session });
+        }
+        d.video = Some(video);
+        Ok(Answer { session, value: () })
+    }
+
+    /// `count` images du mode à partir de l'image `pres_idx`, `count` ≤ `MAX_WINDOW`, en ordre de
+    /// présentation (vignettes, voir `frames.rs`) ; lit le détail des images en base, donc
+    /// différable.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `InvalidRequest { field: "count" }`, erreurs de la base.
+    pub fn frames_window(
+        &self,
+        session: SessionId,
+        video: u32,
+        mode: NavMode,
+        pres_idx: u32,
+        count: u32,
+    ) -> Result<Reply<FramesWindow>, ApiError> {
+        let (_, media, src) = self.video_source(session, video)?;
+        if count > MAX_WINDOW {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::Count,
+            });
+        }
+        let reply = self.core.sched.query_api(
+            session,
+            "frames_window",
+            |value| JobResult::FramesWindow { value },
+            |r| match r {
+                JobResult::FramesWindow { value } => Some(value),
+                JobResult::Unit
+                | JobResult::Structure { .. }
+                | JobResult::SyntaxFrame { .. }
+                | JobResult::FrameData { .. }
+                | JobResult::Alignment { .. }
+                | JobResult::SeqStats { .. }
+                | JobResult::TrDashboard { .. }
+                | JobResult::TrHistogram { .. }
+                | JobResult::PcrInfo { .. }
+                | JobResult::BitrateStats { .. }
+                | JobResult::BitrateSeries { .. }
+                | JobResult::ReportPage { .. }
+                | JobResult::ReportCounts { .. }
+                | JobResult::ReportGroups { .. }
+                | JobResult::ReportOfFrame { .. }
+                | JobResult::ReportTarget { .. } => None,
+            },
+            move |ctx| {
+                frames::window(
+                    media.as_ref(),
+                    src.as_ref(),
+                    video,
+                    mode,
+                    pres_idx,
+                    count,
+                    &ctx.cancel,
+                )
+            },
+        );
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Cibles des six boutons depuis l'image `pres_idx` dans le mode `mode` (NAV.BTN.01, voir
+    /// `frames.rs`) ; ne lit que la table d'images en mémoire, sur le fil appelant, chaque marche
+    /// et chaque recherche bornée à `MAX_NAV_SCAN` entrées ; les bouts décodables sont gardés
+    /// dans la session.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
+    pub fn nav_targets(
+        &self,
+        session: SessionId,
+        video: u32,
+        mode: NavMode,
+        pres_idx: u32,
+    ) -> Result<Answer<NavTargets>, ApiError> {
+        let (s, media, src) = self.video_source(session, video)?;
+        // Lu avant la table : un index complet a déjà publié toutes ses images.
+        let complete = media.progress().complete;
+        let cached = s.lock().nav_ends;
+        // Calculé hors du verrou de la session (table de `ma-open`).
+        let (value, ends) = frames::targets(src.as_ref(), video, complete, cached, mode, pres_idx);
+        s.lock().nav_ends = Some(ends);
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// « Aller à l'image N » : `Frame` si publiée, `None` au-delà de la dernière d'un index
+    /// fini, `Unknown` si pas encore indexée.
+    ///
+    /// Une image publiée mais non décodable (image de tête sautable du premier RAP, image d'avant
+    /// le premier RAP) rend aussi `Frame` : la demande de son image peut alors échouer. Un index
+    /// arrêté avant la fin (tâche annulée, échec) n'est jamais complet : au-delà de la partie
+    /// publiée, la réponse reste `Unknown`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`.
+    pub fn goto_frame(
+        &self,
+        session: SessionId,
+        video: u32,
+        pres_idx: u32,
+    ) -> Result<Answer<GotoFrame>, ApiError> {
+        let (_, media, src) = self.video_source(session, video)?;
+        let complete = media.progress().complete;
+        let value = GotoFrame {
+            video,
+            pres_idx,
+            target: frames::goto(src.as_ref(), complete, pres_idx),
+        };
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Images de la session ouverte `session` (fil `ma-frames` lancé à la première demande).
+    fn frames_of(
+        &self,
+        s: &Arc<Session>,
+        media: Arc<dyn MediaFile>,
+    ) -> Result<Arc<Frames>, ApiError> {
+        let mut d = s.lock();
+        if d.state == SessionState::Closed {
+            return Err(ApiError::SessionClosed { session: s.id });
+        }
+        if let Some(f) = &d.frames {
+            return Ok(Arc::clone(f));
+        }
+        let f =
+            Arc::new(Frames::start(s.id, media, self.core.frames_env(s)).map_err(|_| internal())?);
+        d.frames = Some(Arc::clone(&f));
+        Ok(f)
+    }
+
+    /// Images de la session ouverte `session`, si une image y a été demandée.
+    fn frames_if_any(&self, session: SessionId) -> Result<Option<Arc<Frames>>, ApiError> {
+        let s = self.open_session(session)?;
+        let f = s.lock().frames.clone();
+        Ok(f)
+    }
+
+    /// Demande une image de la vue ; rend aussitôt son ticket. L'issue arrive par `Event::Frame`
+    /// (et se relit par `wait_frame`) ; une demande plus récente rend les précédentes
+    /// `Cancelled` (voir `image.rs`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `InvalidRequest { field }` (`out_width`, `out_height` nuls, ou `region` vide).
+    pub fn request_frame(
+        &self,
+        session: SessionId,
+        req: FrameRequest,
+    ) -> Result<Answer<FrameTicket>, ApiError> {
+        let (s, media, _) = self.video_source(session, req.video)?;
+        check_out(req.out_width, req.out_height)?;
+        if req.region.is_some_and(|r| r.width == 0 || r.height == 0) {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::Region,
+            });
+        }
+        let frames = self.frames_of(&s, media)?;
+        let (value, alive) = frames.request_frame(req, self.core.gate.nav_begin());
+        if !alive {
+            forget_frames(&s, &frames);
+        }
+        drop(s);
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Vignettes : demandes « proches » de l'image entière de chaque `pres_idx` (au plus
+    /// [`MAX_THUMBNAILS`]) à la taille `out_width × out_height`, servies quand la vue n'attend
+    /// rien. Remplace l'ensemble demandé : les demandes hors du nouvel ensemble finissent
+    /// `Cancelled`. Une vignette déjà demandée garde son ticket (voir `image.rs`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `InvalidRequest { field }` (`pres_idx` trop long, `out_width` ou `out_height` nuls).
+    pub fn request_thumbnails(
+        &self,
+        session: SessionId,
+        video: u32,
+        pres_idx: Vec<u32>,
+        out_width: u32,
+        out_height: u32,
+    ) -> Result<Answer<Thumbnails>, ApiError> {
+        let (s, media, _) = self.video_source(session, video)?;
+        if pres_idx.len() > MAX_THUMBNAILS {
+            return Err(ApiError::InvalidRequest {
+                field: RequestField::PresIdx,
+            });
+        }
+        check_out(out_width, out_height)?;
+        let frames = self.frames_of(&s, media)?;
+        let (tickets, alive) = frames.request_thumbnails(video, pres_idx, (out_width, out_height));
+        let value = Thumbnails { tickets };
+        if !alive {
+            forget_frames(&s, &frames);
+        }
+        drop(s);
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Issue du ticket : attend au plus `min(timeout, QUERY_BUDGET)` ; `value == None` si elle
+    /// n'est pas encore là (l'appelant rappelle, ou suit `Event::Frame`).
+    ///
+    /// Après une panique du fil d'images de la session, son registre est oublié à la demande
+    /// suivante : sur les tickets qu'il portait, `wait_frame` rend alors `InvalidRequest
+    /// { field: "ticket" }`, alors que leur issue (`Internal`) a bien été rendue, une fois, par
+    /// `Event::Frame`. L'événement fait foi.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `InvalidRequest { field: "ticket" }` (ticket inconnu ou
+    /// oublié), ou l'erreur de la demande (`Cancelled`, `Io`, `NotDecodable`, `Decode`,
+    /// `UnknownFrame` (`FrameIndex::Pres`), `Unsupported { Codec }`,
+    /// `InvalidRequest { field: "region" }`…).
+    pub fn wait_frame(
+        &self,
+        session: SessionId,
+        ticket: FrameTicket,
+        timeout: Duration,
+    ) -> Result<Answer<Option<FrameDescriptor>>, ApiError> {
+        let frames = self
+            .frames_if_any(session)?
+            .ok_or(ApiError::InvalidRequest {
+                field: RequestField::Ticket,
+            })?;
+        let value = frames.wait(ticket, timeout.min(QUERY_BUDGET))?;
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Octets de l'image d'un ticket encore gardé (les 2 dernières images de la vue, les 256
+    /// vignettes les plus récentes) ; `None` sinon. Hors JSON, sans `Answer`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`.
+    pub fn frame_pixels(
+        &self,
+        session: SessionId,
+        ticket: FrameTicket,
+    ) -> Result<Option<Arc<FramePixels>>, ApiError> {
+        let value = self.frames_if_any(session)?.and_then(|f| f.pixels(ticket));
+        self.still_open(session)?;
+        Ok(value)
+    }
+
+    /// Mode de décodage effectif du service d'images de la session (`Unknown` avant la première
+    /// image, `Unavailable` si l'ouverture du décodeur a été refusée) ; accesseur de l'état
+    /// fusionné par `Event::DecodeMode`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`.
+    pub fn decode_mode(&self, session: SessionId) -> Result<Answer<DecodeModeName>, ApiError> {
+        let value = self
+            .frames_if_any(session)?
+            .map_or(DecodeModeName::Unknown, |f| f.mode());
+        self.still_open(session)?;
+        Ok(Answer { session, value })
+    }
+
+    /// Session ouverte `session`, son média et l'accès à la syntaxe de sa piste `video` (gardé
+    /// dans la session) ; verrous du moteur et de la session rendus.
+    fn syntax_access(&self, session: SessionId, video: u32) -> Result<SyntaxSource, ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        let acc = syntax::access(&s, media.as_ref(), video)?;
+        Ok((s, media, acc))
+    }
+
+    /// Syntaxe de l'image `decode_idx` de la piste `video` : jeux en vigueur à la fin de l'entrée
+    /// (arbre de gauche, chaque unité située dans l'AU qui porte le jeu), unités de l'image
+    /// (arbre de droite), voir `syntax.rs`. Relit l'AU et les jeux en base, donc différable
+    /// (créneau `"syntax_frame"`) et annulable. Les octets lus (l'AU de l'image et celles qui
+    /// portent ses jeux en vigueur) sont gardés pour [`Engine::syntax_bytes`].
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotCommitted }` (lignes
+    /// de l'entrée pas encore validées), `UnknownVideo`, `UnknownFrame` (`FrameIndex::Decode`),
+    /// `Unsupported { NoSyntax }` (format sans arbres), `Cancelled`, `Io`.
+    pub fn syntax_frame(
+        &self,
+        session: SessionId,
+        video: u32,
+        decode_idx: u32,
+    ) -> Result<Reply<SyntaxFrame>, ApiError> {
+        let reply = self
+            .syntax_access(session, video)
+            .and_then(|(s, media, acc)| {
+                let job = syntax::FrameJob {
+                    acc,
+                    media,
+                    aus: Some(Arc::clone(&s.aus)),
+                    video,
+                    decode_idx,
+                    lane: ReadLane::Query,
+                };
+                drop(s);
+                self.core.sched.query_api(
+                    session,
+                    "syntax_frame",
+                    |value| JobResult::SyntaxFrame { value },
+                    |r| match r {
+                        JobResult::SyntaxFrame { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportOfFrame { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |ctx| job.run(&|| ctx.cancel.is_cancelled()),
+                )
+            });
+        // Toute issue, erreur comprise, est vérifiée après coup (une lecture qui échoue sous un
+        // fichier fermé devient `SessionClosed`).
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Données Séquence et Image de l'image `decode_idx` de la piste `video` (DATA.SEQ.01,
+    /// DATA.PIC.01), grilles des tranches et tiles ; le POC est calculé depuis le point de
+    /// reprise. Différable (créneau `"frame_data"`) et annulable.
+    ///
+    /// # Errors
+    /// Celles de [`Engine::syntax_frame`].
+    pub fn frame_data(
+        &self,
+        session: SessionId,
+        video: u32,
+        decode_idx: u32,
+    ) -> Result<Reply<FrameData>, ApiError> {
+        let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
+            self.core.sched.query_api(
+                session,
+                "frame_data",
+                |value| JobResult::FrameData { value },
+                |r| match r {
+                    JobResult::FrameData { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FramesWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportOfFrame { .. }
+                    | JobResult::ReportTarget { .. } => None,
+                },
+                move |ctx| {
+                    syntax::data(&acc, video, decode_idx, ReadLane::Query, &|| {
+                        ctx.cancel.is_cancelled()
+                    })
+                },
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Nombre d'images, durée et débit moyen de la piste `video` (DATA.SEQ.01). Presque toujours
+    /// en temps constant, mais tant que la fréquence d'images n'est pas fixée, la recherche lit
+    /// jusqu'à 16 entrées validées et leurs jeux sur la voie « requêtes » de la base, qui peut
+    /// être occupée : différable (créneau `"seq_stats"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `UnknownVideo`,
+    /// `Unsupported { NoSyntax }`, `Io`.
+    pub fn seq_stats(&self, session: SessionId, video: u32) -> Result<Reply<SeqStats>, ApiError> {
+        let reply = self.syntax_access(session, video).and_then(|(_, _, acc)| {
+            self.core.sched.query_api(
+                session,
+                "seq_stats",
+                |value| JobResult::SeqStats { value },
+                |r| match r {
+                    JobResult::SeqStats { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FramesWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportOfFrame { .. }
+                    | JobResult::ReportTarget { .. } => None,
+                },
+                move |_ctx| syntax::stats(&acc, video),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Unités des autres pistes du programme rattachées à l'image `pres_idx` de la piste `video`
+    /// (ES brut : aucune piste, `order == Decode`). Lit la base, donc différable (créneau
+    /// `"alignment"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { NotPublished }`,
+    /// `UnknownVideo`, `Unsupported { NotReferenceVideo }` (vidéo qui n'est la vidéo de
+    /// référence d'aucun programme), `Cancelled`, erreurs de la base.
+    pub fn alignment(
+        &self,
+        session: SessionId,
+        video: u32,
+        pres_idx: u32,
+    ) -> Result<Reply<Alignment>, ApiError> {
+        let reply = self.open_session(session).and_then(|s| {
+            let media = s.media().ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+            drop(s);
+            self.core.sched.query_api(
+                session,
+                "alignment",
+                |value| JobResult::Alignment { value },
+                |r| match r {
+                    JobResult::Alignment { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FramesWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportOfFrame { .. }
+                    | JobResult::ReportTarget { .. } => None,
+                },
+                move |ctx| syntax::alignment(media.as_ref(), video, pres_idx, &ctx.cancel),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Octets de l'entrée `decode_idx` de la piste `video` (vue hexadécimale), hors JSON, sans
+    /// `Reply` ni `Answer`, en temps constant : rendus depuis les AU gardées par les réponses de
+    /// [`Engine::syntax_frame`] (l'image et les AU qui portent ses jeux en vigueur ; au plus
+    /// [`crate::AU_CACHE_ENTRIES`] AU et [`crate::AU_CACHE_BYTES`] octets, les plus récentes),
+    /// jamais relus du fichier. Une AU fait au plus [`crate::MAX_SYNTAX_BYTES`] octets (borne que
+    /// les lecteurs TS et ES imposent à l'indexation).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { AuNotLoaded }` (AU pas gardée : demander
+    /// d'abord `syntax_frame`).
+    pub fn syntax_bytes(
+        &self,
+        session: SessionId,
+        video: u32,
+        decode_idx: u32,
+    ) -> Result<Arc<[u8]>, ApiError> {
+        let bytes = self.open_session(session).and_then(|s| {
+            s.aus.get(video, decode_idx).ok_or(ApiError::NotReady {
+                reason: NotReadyReason::AuNotLoaded,
+            })
+        });
+        self.still_open(session)?;
+        bytes
+    }
+
+    /// Lance (ou relance) les analyses `kinds` ; `Tr101290` et `Bitrate` demandés ensemble font une
+    /// seule passe (une tâche `Transport`), `Syntax` la suivante (une tâche `SyntaxCheck`). Rend
+    /// les tâches créées sans attendre ; demandées avant la fin de l'indexation, elles attendent
+    /// l'index (`JobStep::WaitingForIndex`). Voir `launch.rs` et `transport.rs`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `NotReady { IndexIncomplete }`
+    /// (indexation arrêtée), `InvalidRequest { field: "kinds" }` (liste vide),
+    /// `InvalidRequest { field: "tr101290" }` (réglages refusés), `Unsupported` (genre
+    /// indisponible pour ce format : `NoTransport` pour TR 101 290 et débits sur un ES brut,
+    /// `NoSyntax`).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature du contrat (valeurs possédées, comme les commandes de M6)"
+    )]
+    pub fn start_analysis(
+        &self,
+        session: SessionId,
+        kinds: Vec<AnalysisKind>,
+    ) -> Result<Answer<StartedAnalyses>, ApiError> {
+        let jobs = self.open_session(session).and_then(|s| {
+            if kinds.is_empty() {
+                return Err(ApiError::InvalidRequest {
+                    field: RequestField::Kinds,
+                });
+            }
+            let media = s.media().ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+            let mut d = s.lock();
+            self.core.submit_analyses(&s, &mut d, &media, &kinds)
+        });
+        self.still_open(session)?;
+        jobs.map(|jobs| Answer {
+            session,
+            value: StartedAnalyses { jobs },
+        })
+    }
+
+    /// État de chaque genre d'analyse (`Tr101290`, `Bitrate`, `Syntax`) : disponible pour ce
+    /// format, dernière analyse lancée (état relevé par sa tâche, sans lire la base), décision de
+    /// lancement automatique.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`.
+    pub fn analyses(&self, session: SessionId) -> Result<Answer<Analyses>, ApiError> {
+        let value = self.open_session(session).and_then(|s| {
+            let media = s.media().ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+            let available = transport::available(media.as_ref());
+            let d = s.lock();
+            Ok(transport::KINDS
+                .iter()
+                .map(|&kind| AnalysisStatus {
+                    kind,
+                    available: available.contains(&kind),
+                    current: transport::snapshot(&self.core.sched, &d, kind)
+                        .map(|snap| snap.memory()),
+                    auto: d.auto,
+                })
+                .collect())
+        });
+        self.still_open(session)?;
+        value.map(|analyses| Answer {
+            session,
+            value: Analyses { analyses },
+        })
+    }
+
+    /// Exporte le rapport sous `req.filter` (analyses courantes) dans `req.path`, en CSV machine
+    /// ou en texte lisible dans la langue `req.lang` (absente : celle des réglages), en tâche de
+    /// fond (`JobKind::Export`, file de fond, hors des passes de fichier) : rend sans attendre la
+    /// tâche, suivie par `Event::Job` (progression : lignes écrites sur le total relevé au début)
+    /// et annulable par `cancel_job`. Le fichier est écrit à côté puis renommé : annulé ou en
+    /// échec, l'export ne laisse rien à ce chemin ; réussi, il le remplace (voir `export/mod.rs`).
+    /// `job_result` de la tâche finie : `JobResult::Unit`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "path" }`
+    /// (chemin qui n'est pas absolu). La tâche, elle, finit `Failed` avec `Io { NotFound }`
+    /// (dossier absent), `Io { AccessDenied }` (droits), `Io { Other }`, ou une erreur de la base.
+    pub fn export_report(
+        &self,
+        session: SessionId,
+        req: ReportExport,
+    ) -> Result<Answer<ExportReport>, ApiError> {
+        let job = Self::export_path(&req.path)
+            .and_then(|()| self.session_and_media(session))
+            .map(|(s, media)| {
+                let locale = req
+                    .lang
+                    .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+                let job = export::ExportJob {
+                    media,
+                    file: s.path.to_string_lossy().into_owned(),
+                    export: req,
+                    locale,
+                };
+                let spec = JobSpec {
+                    session,
+                    kind: JobKind::Export,
+                    priority: Priority::Background,
+                    file_pass: false,
+                    replaces: None,
+                    waits_for_index: false,
+                };
+                let hook = self.core.export_point.clone();
+                self.core
+                    .sched
+                    .submit(spec, move |ctx| export::run(ctx, &job, hook.as_ref()))
+            });
+        self.still_open(session)?;
+        job.map(|job| Answer {
+            session,
+            value: ExportReport { job },
+        })
+    }
+
+    /// Exporte le contenu de la vue `req.view` (structure, arbre syntaxique d'une image, données
+    /// Séquence et Image, résumé TR 101 290, débits) dans `req.path`, en CSV machine ou en texte
+    /// lisible dans la langue `req.lang` (absente : celle des réglages), en tâche de fond comme
+    /// [`Engine::export_report`] (`JobKind::Export`, progression, annulation, aucun fichier
+    /// partiel). Les données sont celles de la requête de la vue, lues sur la voie des analyses
+    /// de la base (voir `export/views.rs`). `job_result` de la tâche finie : `JobResult::Unit`.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "path" }`
+    /// (chemin qui n'est pas absolu) ; arbre syntaxique et données d'image : `UnknownVideo`,
+    /// `Unsupported { NoSyntax }` ; résumé TR 101 290 et débits : `Unsupported { NoTransport }`
+    /// (ES brut). La tâche, elle, finit `Failed` avec les erreurs de la lecture de la vue
+    /// (`NotReady { NotCommitted }`, `UnknownFrame`, erreurs de la base, `Io`) ou de
+    /// l'écriture (`Io { NotFound | AccessDenied | IsDirectory | Other }`).
+    pub fn export_view(
+        &self,
+        session: SessionId,
+        req: ViewExport,
+    ) -> Result<Answer<ExportView>, ApiError> {
+        let job = Self::export_path(&req.path)
+            .and_then(|()| self.session_and_media(session))
+            .and_then(|(s, media)| {
+                let file = s.path.to_string_lossy().into_owned();
+                drop(s);
+                let source = self.view_source(session, &req.view)?;
+                Ok((media, file, source))
+            })
+            .map(|(media, file, source)| {
+                let locale = req
+                    .lang
+                    .unwrap_or_else(|| self.core.settings.get().ui.language.locale());
+                let job = export::views::ViewJob {
+                    media,
+                    file,
+                    export: req,
+                    locale,
+                    source,
+                };
+                let spec = JobSpec {
+                    session,
+                    kind: JobKind::Export,
+                    priority: Priority::Background,
+                    file_pass: false,
+                    replaces: None,
+                    waits_for_index: false,
+                };
+                let hook = self.core.export_point.clone();
+                self.core.sched.submit(spec, move |ctx| {
+                    export::views::run(ctx, &job, hook.as_ref())
+                })
+            });
+        self.still_open(session)?;
+        job.map(|job| Answer {
+            session,
+            value: ExportView { job },
+        })
+    }
+
+    /// Source des données de la vue `view` (mêmes contrôles, en mémoire, que sa requête) ;
+    /// verrous du moteur et de la session rendus.
+    fn view_source(
+        &self,
+        session: SessionId,
+        view: &ExportedView,
+    ) -> Result<export::views::ViewSource, ApiError> {
+        use export::views::ViewSource;
+        Ok(match *view {
+            ExportedView::Structure => ViewSource::Structure,
+            ExportedView::SyntaxTree { video, decode_idx } => {
+                let (media, acc) = self.background_syntax(session, video)?;
+                // Rien de gardé : l'export ne chasse pas les AU de l'écran.
+                ViewSource::SyntaxTree(syntax::FrameJob {
+                    acc,
+                    media,
+                    aus: None,
+                    video,
+                    decode_idx,
+                    lane: ReadLane::Analysis,
+                })
+            }
+            ExportedView::FrameData { video, decode_idx } => {
+                let (_, acc) = self.background_syntax(session, video)?;
+                ViewSource::FrameData {
+                    acc,
+                    video,
+                    decode_idx,
+                }
+            }
+            ExportedView::TrSummary { ref pids } => {
+                let (_, snap) = self.transport_source(session, AnalysisKind::Tr101290)?;
+                ViewSource::TrSummary {
+                    snap,
+                    pids: pids.clone(),
+                }
+            }
+            ExportedView::Bitrates { window_ms } => {
+                let (_, snap) = self.transport_source(session, AnalysisKind::Bitrate)?;
+                ViewSource::Bitrates { snap, window_ms }
+            }
+        })
+    }
+
+    /// Accès **de fond** à la syntaxe de la piste `video` (export d'une vue, neuf, jamais gardé
+    /// dans la session) : AU relues par le lecteur des passes de fond, parcours de POC propre
+    /// (`MediaFile::syntax_background`) ; mêmes refus que [`Engine::syntax_frame`].
+    fn background_syntax(
+        &self,
+        session: SessionId,
+        video: u32,
+    ) -> Result<(Arc<dyn MediaFile>, Arc<ma_open::SyntaxAccess>), ApiError> {
+        let (s, media) = self.session_and_media(session)?;
+        drop(s);
+        let acc = syntax::background_access(media.as_ref(), video)?;
+        Ok((media, acc))
+    }
+
+    /// Média de la session ouverte `session` (`NotReady { Opening }` avant qu'il le soit) ;
+    /// verrous du moteur et de la session rendus.
+    fn session_media(&self, session: SessionId) -> Result<Arc<dyn MediaFile>, ApiError> {
+        self.session_and_media(session).map(|(_, media)| media)
+    }
+
+    /// [`Engine::session_media`] et la session elle-même.
+    fn session_and_media(
+        &self,
+        session: SessionId,
+    ) -> Result<(Arc<Session>, Arc<dyn MediaFile>), ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        Ok((s, media))
+    }
+
+    /// Chemin d'un export : absolu (`InvalidRequest { field: "path" }` sinon).
+    fn export_path(path: &str) -> Result<(), ApiError> {
+        if Path::new(path).is_absolute() {
+            Ok(())
+        } else {
+            Err(ApiError::InvalidRequest {
+                field: RequestField::Path,
+            })
+        }
+    }
+
+    /// Page du rapport sous `filter` (analyses courantes), à partir de `from`, `limit` lignes au
+    /// plus ([`crate::api::MAX_PAGE`]) : les six colonnes de RPT.TABLE.01, `total` des lignes sous
+    /// le filtre et rang de la 1re ligne pour `Start` et `Row` (voir `report.rs`). Lit la base,
+    /// donc différable (créneau `"report_page"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "limit" }`
+    /// (au-delà de `MAX_PAGE`), erreurs de la base.
+    pub fn report_page(
+        &self,
+        session: SessionId,
+        filter: ReportFilter,
+        from: ReportFrom,
+        limit: u32,
+    ) -> Result<Reply<ReportPage>, ApiError> {
+        let reply = report::check_limit(limit)
+            .and_then(|()| self.session_media(session))
+            .and_then(|media| {
+                self.core.sched.query_api(
+                    session,
+                    "report_page",
+                    |value| JobResult::ReportPage { value },
+                    |r| match r {
+                        JobResult::ReportPage { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportOfFrame { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| report::page(media.as_ref(), &filter, from, limit),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Compteurs du rapport sous `filter` (analyses courantes) : messages enregistrés par gravité
+    /// et occurrences en sourdine. Avec le filtre vide, accesseur de l'état fusionné par
+    /// `Event::ReportCounts` (à relire après un `Event::Resync`) : la valeur en base, jamais plus
+    /// ancienne que le dernier événement. Lue entre deux tranches, elle peut être brièvement plus
+    /// récente qu'un événement qui arrive après elle (relevé avant la lecture, émis après) ; la
+    /// tranche suivante, ou la fin de la tâche, rétablit l'accord. Différable (créneau
+    /// `"report_counts"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
+    pub fn report_counts(
+        &self,
+        session: SessionId,
+        filter: ReportFilter,
+    ) -> Result<Reply<ReportCounts>, ApiError> {
+        let reply = self.session_media(session).and_then(|media| {
+            self.core.sched.query_api(
+                session,
+                "report_counts",
+                |value| JobResult::ReportCounts { value },
+                |r| match r {
+                    JobResult::ReportCounts { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FramesWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportOfFrame { .. }
+                    | JobResult::ReportTarget { .. } => None,
+                },
+                move |_ctx| report::counts(media.store(), &filter),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Groupes `(id, pid)` du rapport sous `filter` (analyses courantes), par première
+    /// occurrence (RPT.GROUP.01), les [`crate::api::MAX_GROUPS`] premiers (`truncated` s'il y en
+    /// a d'autres), avec les analyses comptées. Différable (créneau `"report_groups"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
+    pub fn report_groups(
+        &self,
+        session: SessionId,
+        filter: ReportFilter,
+    ) -> Result<Reply<ReportGroups>, ApiError> {
+        let reply = self.session_media(session).and_then(|media| {
+            self.core.sched.query_api(
+                session,
+                "report_groups",
+                |value| JobResult::ReportGroups { value },
+                |r| match r {
+                    JobResult::ReportGroups { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FramesWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportOfFrame { .. }
+                    | JobResult::ReportTarget { .. } => None,
+                },
+                move |_ctx| report::groups(media.store(), &filter),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Messages de l'image `decode_idx` de la piste `video` (ceux de son PID ; ES brut : sans
+    /// PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`] ; `more` s'il y en a d'autres).
+    /// Différable (créneau `"report_of_frame"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `InvalidRequest { field: "limit" }`,
+    /// `UnknownVideo`, erreurs de la base.
+    pub fn report_of_frame(
+        &self,
+        session: SessionId,
+        video: u32,
+        decode_idx: u32,
+        limit: u32,
+    ) -> Result<Reply<ReportOfFrame>, ApiError> {
+        let reply = report::check_limit(limit)
+            .and_then(|()| self.session_media(session))
+            .and_then(|media| {
+                self.core.sched.query_api(
+                    session,
+                    "report_of_frame",
+                    |value| JobResult::ReportOfFrame { value },
+                    |r| match r {
+                        JobResult::ReportOfFrame { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| report::of_frame(media.as_ref(), video, decode_idx, limit),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Image à rendre courante pour le message `seq` (RPT.NAV.01, côté moteur) : celle de sa
+    /// colonne « Image » ; `None` pour un message global, ou inconnu (analyse remplacée depuis).
+    /// Différable (créneau `"report_target"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, erreurs de la base.
+    pub fn report_target(
+        &self,
+        session: SessionId,
+        seq: u64,
+    ) -> Result<Reply<Option<FrameRef>>, ApiError> {
+        let reply = self.session_media(session).and_then(|media| {
+            self.core.sched.query_api(
+                session,
+                "report_target",
+                |value| JobResult::ReportTarget { value },
+                |r| match r {
+                    JobResult::ReportTarget { value } => Some(value),
+                    JobResult::Unit
+                    | JobResult::Structure { .. }
+                    | JobResult::FramesWindow { .. }
+                    | JobResult::SyntaxFrame { .. }
+                    | JobResult::FrameData { .. }
+                    | JobResult::Alignment { .. }
+                    | JobResult::SeqStats { .. }
+                    | JobResult::TrDashboard { .. }
+                    | JobResult::TrHistogram { .. }
+                    | JobResult::PcrInfo { .. }
+                    | JobResult::BitrateStats { .. }
+                    | JobResult::BitrateSeries { .. }
+                    | JobResult::ReportPage { .. }
+                    | JobResult::ReportCounts { .. }
+                    | JobResult::ReportGroups { .. }
+                    | JobResult::ReportOfFrame { .. } => None,
+                },
+                move |_ctx| report::target(media.as_ref(), seq),
+            )
+        });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Média de la session ouverte `session`, qui doit avoir une analyse de transport (TS), et
+    /// analyse reflétée du genre `kind` ; verrous du moteur et de la session rendus.
+    fn transport_source(
+        &self,
+        session: SessionId,
+        kind: AnalysisKind,
+    ) -> Result<(Arc<dyn MediaFile>, Option<transport::Snapshot>), ApiError> {
+        let s = self.open_session(session)?;
+        let media = s.media().ok_or(ApiError::NotReady {
+            reason: NotReadyReason::Opening,
+        })?;
+        if media.transport().is_none() {
+            return Err(convert::unsupported(UnsupportedReason::NoTransport));
+        }
+        let d = s.lock();
+        let snap = transport::snapshot(&self.core.sched, &d, kind);
+        Ok((media, snap))
+    }
+
+    /// Tableau de bord TR 101 290 de l'analyse TR reflétée : états des indicateurs (« en cours »
+    /// tant qu'ils ne sont pas évalués, clés périmées filtrées) et résumés, pour les PID `pids`
+    /// (vide : tous, lignes sans PID comprises). `analysis == None` sans analyse TR lancée. Lit la
+    /// base, donc différable (créneau `"tr_dashboard"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`
+    /// (ES brut), erreurs de la base.
+    pub fn tr_dashboard(
+        &self,
+        session: SessionId,
+        pids: Vec<u16>,
+    ) -> Result<Reply<TrDashboard>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Tr101290)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "tr_dashboard",
+                    |value| JobResult::TrDashboard { value },
+                    |r| match r {
+                        JobResult::TrDashboard { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportOfFrame { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| transport::dashboard(media.as_ref(), snap, &pids, ReadLane::Query),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Histogramme des occurrences de l'indicateur `indicator` sur `pid`
+    /// (`None` : tous) de l'analyse TR reflétée, ramené à `points` sommes (au plus
+    /// `ma_store::HIST_BUCKETS`). Différable (créneau `"tr_histogram"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
+    /// erreurs de la base. Sans analyse TR lancée : prête, `analysis: None` et `buckets` vide.
+    pub fn tr_histogram(
+        &self,
+        session: SessionId,
+        indicator: TrIndicatorCode,
+        pid: Option<u16>,
+        points: u32,
+    ) -> Result<Reply<TrHistogram>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Tr101290)
+            .and_then(|(media, snap)| {
+                let ind = indicator.indicator();
+                self.core.sched.query_api(
+                    session,
+                    "tr_histogram",
+                    |value| JobResult::TrHistogram { value },
+                    |r| match r {
+                        JobResult::TrHistogram { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportOfFrame { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| transport::histogram(media.as_ref(), snap, ind, pid, points),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Informations PCR du PID `pid` de l'analyse TR reflétée, ramenées à `points` groupes (au
+    /// plus `ma_store::MAX_PCR_POINTS`).
+    /// Différable (créneau `"pcr_info"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
+    /// erreurs de la base. Sans analyse lancée : prête, `analysis: None` et contenu vide.
+    pub fn pcr_info(
+        &self,
+        session: SessionId,
+        pid: u16,
+        points: u32,
+    ) -> Result<Reply<PcrInfo>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Tr101290)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "pcr_info",
+                    |value| JobResult::PcrInfo { value },
+                    |r| match r {
+                        JobResult::PcrInfo { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportOfFrame { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| transport::pcr(media.store(), snap, pid, points),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Débits de l'analyse de débits reflétée : parts, débit du multiplex et de chaque PID,
+    /// extrêmes sur une fenêtre glissante de `window_ms` (tranches de 100 ms, arrondi supérieur,
+    /// au moins une). `analysis == None` sans analyse de débits lancée. Différable (créneau
+    /// `"bitrate_stats"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
+    /// erreurs de la base.
+    pub fn bitrate_stats(
+        &self,
+        session: SessionId,
+        window_ms: u32,
+    ) -> Result<Reply<BitrateStats>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Bitrate)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "bitrate_stats",
+                    |value| JobResult::BitrateStats { value },
+                    |r| match r {
+                        JobResult::BitrateStats { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateSeries { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportOfFrame { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| {
+                        transport::bitrate_stats(media.store(), snap, window_ms, ReadLane::Query)
+                    },
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    /// Série du graphe des débits de l'analyse reflétée pour `pids` (vide : tous), ramenée à
+    /// `points` points (plafonné à `ma_store::MAX_SERIES_POINTS`). Différable (créneau
+    /// `"bitrate_series"`).
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
+    /// erreurs de la base. Sans analyse lancée : prête, `analysis: None` et contenu vide.
+    pub fn bitrate_series(
+        &self,
+        session: SessionId,
+        pids: Vec<u16>,
+        points: u32,
+    ) -> Result<Reply<BitrateSeries>, ApiError> {
+        let reply = self
+            .transport_source(session, AnalysisKind::Bitrate)
+            .and_then(|(media, snap)| {
+                self.core.sched.query_api(
+                    session,
+                    "bitrate_series",
+                    |value| JobResult::BitrateSeries { value },
+                    |r| match r {
+                        JobResult::BitrateSeries { value } => Some(value),
+                        JobResult::Unit
+                        | JobResult::Structure { .. }
+                        | JobResult::FramesWindow { .. }
+                        | JobResult::SyntaxFrame { .. }
+                        | JobResult::FrameData { .. }
+                        | JobResult::Alignment { .. }
+                        | JobResult::SeqStats { .. }
+                        | JobResult::TrDashboard { .. }
+                        | JobResult::TrHistogram { .. }
+                        | JobResult::PcrInfo { .. }
+                        | JobResult::BitrateStats { .. }
+                        | JobResult::ReportPage { .. }
+                        | JobResult::ReportCounts { .. }
+                        | JobResult::ReportGroups { .. }
+                        | JobResult::ReportOfFrame { .. }
+                        | JobResult::ReportTarget { .. } => None,
+                    },
+                    move |_ctx| transport::bitrate_series(media.store(), snap, &pids, points),
+                )
+            });
+        self.still_open(session)?;
+        reply
+    }
+
+    #[cfg(feature = "test-hooks")]
+    /// Crochet de test : compteurs du navigateur et images prêtes du service d'images de la
+    /// session, au dernier relevé.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_frame_stats(&self, session: SessionId) -> Option<(NavStats, Readiness)> {
+        self.frames_if_any(session).ok()??.stats()
+    }
+
+    #[cfg(feature = "test-hooks")]
+    /// Crochet de test : média de la session (lancer une analyse, écrire des messages, ralentir
+    /// une requête).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_media(&self, session: SessionId) -> Option<Arc<dyn MediaFile>> {
+        self.open_session(session).ok()?.media()
+    }
+
+    #[cfg(feature = "test-hooks")]
+    /// Crochet de test : tâche de fond (`Query`, session 0) qui occupe un fil `ma-bg` jusqu'à ce
+    /// que `release` rende ou soit lâché ; rend une fois la tâche commencée (au plus 30 s).
+    #[doc(hidden)]
+    pub fn test_occupy_background(&self, release: mpsc::Receiver<()>) -> JobId {
+        let (started, begun) = mpsc::channel();
+        let spec = JobSpec {
+            session: SessionId(0),
+            kind: JobKind::Query,
+            priority: Priority::Background,
+            file_pass: false,
+            replaces: None,
+            waits_for_index: false,
+        };
+        let job = self.core.sched.submit(spec, move |_ctx| {
+            let _ = started.send(());
+            let _ = release.recv();
+            Ok(JobResult::Unit)
+        });
+        let _ = begun.recv_timeout(Duration::from_secs(30));
+        job
+    }
+
+    #[cfg(feature = "test-hooks")]
+    /// Crochet de test : requête du chemin normal (`Scheduler::query`, créneau `"test"`) qui dort
+    /// `ms` sur la voie `Query` de la base de la session.
+    ///
+    /// # Errors
+    /// `SessionClosed`, `NoSession`, `NotReady { Opening }` (pas encore de base), erreurs de la
+    /// base.
+    #[doc(hidden)]
+    pub fn test_query(&self, session: SessionId, ms: u32) -> Result<Reply<u32>, ApiError> {
+        let s = self.open_session(session)?;
+        let store = s
+            .media()
+            .map(|m| Arc::clone(m.store()))
+            .ok_or(ApiError::NotReady {
+                reason: NotReadyReason::Opening,
+            })?;
+        drop(s);
+        let reply = self.core.sched.query(session, "test", move |_ctx| {
+            store
+                .sleep_on(ReadLane::Query, ms)
+                .map_err(|e| convert::store_error(&e))?;
+            Ok(ms)
+        });
+        self.still_open(session)?;
+        reply
+    }
+}
+
+impl Drop for Engine {
+    /// Ferme la session courante, arrête l'ordonnanceur (au plus `SHUTDOWN_TIMEOUT`, plus la
+    /// sortie des fils déjà comptés sortis) puis le fil `ma-reaper` (au plus `REAPER_STOP`), et
+    /// enfin le fil `ma-settings` après sa dernière écriture (au plus `SETTINGS_STOP`) ; un fil
+    /// qui ne s'arrête pas à temps reste détaché (celui de `ma-settings`, puits coupé : il ne
+    /// tient plus le journal). Les fils de l'ordonnanceur restés en vie sont consignés au journal
+    /// (`lifecycle-threads-stuck`, émis en `Event::Lifecycle` : le récepteur survit au moteur).
+    fn drop(&mut self) {
+        let cur = self.lock();
+        self.close_current(&cur);
+        drop(cur);
+        if let Err(stuck) = self.core.sched.shutdown(SHUTDOWN_TIMEOUT) {
+            self.core.journal.push(lifecycle::threads_stuck(&stuck));
+        }
+        self.core.reaper.stop(REAPER_STOP);
+        self.core.settings.stop(SETTINGS_STOP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_is_send_and_sync() {
+        fn check<T: Send + Sync>() {}
+        check::<Engine>();
+    }
+
+    #[test]
+    fn reaper_runs_chores_in_order_and_inline_once_stopped() {
+        let reaper = Reaper::start().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for i in 0..3 {
+            let seen = Arc::clone(&seen);
+            reaper.give(Box::new(move || seen.lock().unwrap().push(i)));
+        }
+        // Une tâche qui panique n'arrête pas le fil.
+        reaper.give(Box::new(|| panic!("fermeture qui panique")));
+        let s = Arc::clone(&seen);
+        reaper.give(Box::new(move || s.lock().unwrap().push(3)));
+        reaper.stop(Duration::from_secs(5));
+        assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2, 3]);
+        let s = Arc::clone(&seen);
+        reaper.give(Box::new(move || s.lock().unwrap().push(4)));
+        assert_eq!(seen.lock().unwrap().last(), Some(&4));
+    }
+
+    #[test]
+    fn fraction_is_bounded() {
+        assert!(fraction(0, 0).abs() < f32::EPSILON);
+        assert!((fraction(5, 10) - 0.5).abs() < f32::EPSILON);
+    }
+}

@@ -17,7 +17,7 @@ pub enum Family {
     Transport,
     Video,
     Decode,
-    /// Contrôles ETSI TR 101 290 (sous-famille : code de l'indicateur).
+    /// Contrôles ETSI TR 101 290 (sous-famille : priorité de l'indicateur, « p1 » ou « p2 »).
     Tr101290,
     /// Syntaxe vidéo (sous-famille : la norme, « h264 », « hevc » ou « mpeg2 »).
     Syntax,
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn message_builder_keeps_tr_positions() {
-        let plain = Message::new(&DEF, Severity::Error, Family::Tr101290, "1.4");
+        let plain = Message::new(&DEF, Severity::Error, Family::Tr101290, "p1");
         assert_eq!(
             (plain.packet, plain.program, plain.arrival, plain.cause),
             (None, None, None, None)

@@ -1,0 +1,208 @@
+//! Rendu Fluent côté moteur : texte de la recherche plein texte du rapport (index de la base,
+//! `ma_store::TextRenderer`) et de l'export texte du rapport (`export/text.rs`).
+//!
+//! Les catalogues `locales/{fr,en}/engine.ftl` sont inclus à la compilation (`include_str!`).
+//! Le rendu ne panique jamais et ne rend jamais de texte vide :
+//! - un identifiant absent du catalogue (ou sans valeur) rend l'identifiant lui-même ;
+//! - une variable absente reste visible (`{$pid}`, rendu de Fluent) ;
+//! - aucune marque d'isolation bidirectionnelle (`set_use_isolating(false)`) : le texte est
+//!   indexé et écrit tel quel.
+
+use fluent_bundle::concurrent::FluentBundle;
+use fluent_bundle::{FluentArgs, FluentResource, FluentValue};
+use ma_store::{StoredMessage, TextRenderer};
+use unic_langid::LanguageIdentifier;
+
+use crate::api::{Locale, MsgRef, ParamValue};
+use crate::convert;
+
+const FR: &str = include_str!("../../../locales/fr/engine.ftl");
+const EN: &str = include_str!("../../../locales/en/engine.ftl");
+
+/// Rendu des messages dans une langue.
+pub(crate) struct Renderer {
+    bundle: FluentBundle<FluentResource>,
+}
+
+/// Charge le catalogue `source` dans `bundle` ; rend les fautes de lecture puis de chargement.
+fn load(bundle: &mut FluentBundle<FluentResource>, source: &str) -> Vec<String> {
+    let (resource, mut errors) = match FluentResource::try_new(source.to_owned()) {
+        Ok(r) => (r, Vec::new()),
+        Err((r, errs)) => (r, errs.iter().map(|e| format!("{e:?}")).collect()),
+    };
+    if let Err(errs) = bundle.add_resource(resource) {
+        errors.extend(errs.iter().map(|e| format!("{e:?}")));
+    }
+    errors
+}
+
+impl Renderer {
+    pub fn new(lang: Locale) -> Renderer {
+        let (tag, source) = match lang {
+            Locale::Fr => ("fr", FR),
+            Locale::En => ("en", EN),
+        };
+        let id: LanguageIdentifier = tag.parse().unwrap_or_default();
+        let mut bundle = FluentBundle::new_concurrent(vec![id]);
+        bundle.set_use_isolating(false);
+        // En production, un catalogue fautif garde ses entrées lisibles (la première d'un doublon
+        // reste) ; en débogage, la faute est signalée (`catalogs_load_without_errors`).
+        let errors = load(&mut bundle, source);
+        debug_assert!(errors.is_empty(), "catalogue « {tag} » fautif : {errors:?}");
+        Renderer { bundle }
+    }
+
+    /// Texte du message `m`.
+    pub fn render(&self, m: &MsgRef) -> String {
+        let Some(pattern) = self.bundle.get_message(&m.id).and_then(|f| f.value()) else {
+            return m.id.clone();
+        };
+        let mut args = FluentArgs::new();
+        for (k, v) in &m.params {
+            args.set(k.as_str(), value(v));
+        }
+        let mut errors = Vec::new();
+        let text = self
+            .bundle
+            .format_pattern(pattern, Some(&args), &mut errors);
+        if text.trim().is_empty() {
+            m.id.clone()
+        } else {
+            text.into_owned()
+        }
+    }
+}
+
+fn value(v: &ParamValue) -> FluentValue<'_> {
+    match v {
+        ParamValue::Int(i) => FluentValue::from(*i),
+        ParamValue::UInt(u) => FluentValue::from(*u),
+        ParamValue::Pid(p) => FluentValue::from(*p),
+        ParamValue::Text(t) => FluentValue::from(t.as_str()),
+    }
+}
+
+impl TextRenderer for Renderer {
+    fn render(&self, m: &StoredMessage) -> String {
+        Renderer::render(
+            self,
+            &MsgRef {
+                id: m.id.clone(),
+                params: m
+                    .params
+                    .iter()
+                    .map(|(k, v)| (k.clone(), convert::param(v)))
+                    .collect(),
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ma_core::{Family, Param, Severity};
+
+    fn msg(id: &str, params: Vec<(&str, ParamValue)>) -> MsgRef {
+        MsgRef {
+            id: id.to_owned(),
+            params: params.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+        }
+    }
+
+    #[test]
+    fn catalogs_load_without_errors() {
+        for (tag, source) in [("fr", FR), ("en", EN)] {
+            assert!(
+                FluentResource::try_new(source.to_owned()).is_ok(),
+                "catalogue « {tag} » illisible"
+            );
+            let mut bundle = FluentBundle::new_concurrent(vec![tag.parse().unwrap()]);
+            assert_eq!(load(&mut bundle, source), Vec::<String>::new(), "{tag}");
+        }
+        // Une faute est bien rendue (doublon d'identifiant).
+        let mut bundle = FluentBundle::new_concurrent(vec!["fr".parse().unwrap()]);
+        assert!(load(&mut bundle, "a = 1\n").is_empty(), "catalogue sain");
+        assert_eq!(load(&mut bundle, "a = 2\n").len(), 1);
+        assert_eq!(load(&mut bundle, "a = {\n").len(), 1);
+    }
+
+    #[test]
+    fn renders_in_both_languages_without_isolation_marks() {
+        let m = msg(
+            "ts-cc-gap",
+            vec![
+                ("pid", ParamValue::Pid(256)),
+                ("expected", ParamValue::UInt(3)),
+                ("got", ParamValue::Int(5)),
+            ],
+        );
+        assert_eq!(
+            Renderer::new(Locale::Fr).render(&m),
+            "Rupture du compteur de continuité sur le PID 256 : attendu 3, reçu 5."
+        );
+        assert_eq!(
+            Renderer::new(Locale::En).render(&m),
+            "Continuity counter break on PID 256: expected 3, got 5."
+        );
+    }
+
+    #[test]
+    fn missing_ids_and_variables_fall_back_visibly() {
+        let r = Renderer::new(Locale::Fr);
+        assert_eq!(
+            r.render(&msg("absent-du-catalogue", Vec::new())),
+            "absent-du-catalogue"
+        );
+        let text = r.render(&msg("ts-cc-gap", vec![("pid", ParamValue::Pid(17))]));
+        assert!(
+            text.contains("17") && text.contains("{$expected}"),
+            "{text}"
+        );
+        let text = r.render(&msg(
+            "settings-clamped",
+            vec![
+                ("key", ParamValue::Text("video.jump_gops".to_owned())),
+                ("value", ParamValue::Text("9".to_owned())),
+            ],
+        ));
+        assert!(
+            text.contains("video.jump_gops") && !text.contains('\u{2068}'),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn stored_messages_render_like_their_reference() {
+        let r = Renderer::new(Locale::En);
+        let stored = StoredMessage {
+            seq: 0,
+            run: 0,
+            id: "ts-cc-gap".to_owned(),
+            severity: Severity::Error,
+            family: Family::Transport,
+            sub_family: "cc".to_owned(),
+            offset: None,
+            pid: Some(256),
+            decode_idx: None,
+            params: vec![
+                ("pid".to_owned(), Param::Pid(256)),
+                ("expected".to_owned(), Param::UInt(3)),
+                ("got".to_owned(), Param::Int(5)),
+            ],
+            packet: None,
+            program: None,
+            arrival: None,
+            cause: None,
+        };
+        let reference = msg(
+            "ts-cc-gap",
+            vec![
+                ("pid", ParamValue::Pid(256)),
+                ("expected", ParamValue::UInt(3)),
+                ("got", ParamValue::Int(5)),
+            ],
+        );
+        assert_eq!(TextRenderer::render(&r, &stored), r.render(&reference));
+    }
+}

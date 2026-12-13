@@ -52,7 +52,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = out.reference_video(t.program);
     }
     for (pid, _codec) in out.videos() {
-        let _ = out.pcrs(pid);
+        let _ = out.store().pcrs(pid, 0, u64::MAX);
         let _ = out.segments(pid);
         let n = out.with_video(pid, |v| v.published()).unwrap_or(0);
         for i in 0..n {

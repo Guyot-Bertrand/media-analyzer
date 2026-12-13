@@ -74,6 +74,19 @@ pub trait PacketObserver: Send {
     /// pas la référence, donnée seulement à son PCR suivant ou à la fin).
     fn reference_time(&mut self, _time: Option<(u16, i64)>) {}
 
+    /// Point de contrôle **déterministe** : à chaque bloc de `chunk_size` octets et tous les
+    /// [`PUBLISH_CHECK_PACKETS`] créneaux (cadence de données, jamais d'horloge), avant
+    /// l'éventuelle publication. Par défaut, rien. Ce que l'index y montre n'est déterministe que
+    /// s'il est complet (passe `observe`) : pendant l'indexation, sa publication suit l'horloge.
+    ///
+    /// **Un observateur qui en enveloppe un autre doit le lui transmettre** (comme `event`).
+    ///
+    /// # Errors
+    /// Celles de la base : l'observateur est isolé (`abort(Failed)`), la passe continue.
+    fn checkpoint(&mut self, _index: &TsIndex, _done: u64) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     /// Après chaque publication de l'index (au moins toutes les `publish_every`).
     ///
     /// # Errors
@@ -151,6 +164,16 @@ impl<'a> Observers<'a> {
             if *open {
                 o.reference_time(reference);
                 o.event(ev, arrival);
+            }
+        }
+    }
+
+    /// `checkpoint` de chaque observateur ouvert ; un observateur en échec est isolé.
+    pub(crate) fn checkpoint(&mut self, index: &TsIndex, done: u64) {
+        for (o, open) in self.list.iter_mut().zip(&mut self.open) {
+            if *open && o.checkpoint(index, done).is_err() {
+                *open = false;
+                o.abort(RunStatus::Failed);
             }
         }
     }
@@ -330,6 +353,7 @@ fn observe_pass(
             if cancel.load(Ordering::Relaxed) {
                 return Err(halt(obs, progress, done, IndexError::Cancelled));
             }
+            obs.checkpoint(index, done);
             if checks.publish_due() {
                 obs.publish(index, done);
                 progress(done);

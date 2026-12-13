@@ -18,10 +18,8 @@
 use std::collections::VecDeque;
 
 use ma_core::{Cause, Codec, Family, Message, Param, Severity};
-use ma_es::{FaultEvent, ParamSetEvent, fault_message, sub_family};
+use ma_es::{FaultEvent, ParamSetEvent, SYNTAX_EVENTS_LOST, fault_message, sub_family};
 use ma_store::ParamSetRow;
-
-use crate::messages::SYNTAX_EVENTS_LOST;
 
 /// Événements en attente au plus, par piste vidéo.
 pub const MAX_PENDING_EVENTS: usize = 4_096;

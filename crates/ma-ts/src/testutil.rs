@@ -211,6 +211,17 @@ fn dvb_text(t: &str) -> Vec<u8> {
 /// Section SDT du flux courant : (`service_id`, fournisseur, nom).
 #[must_use]
 pub fn sdt(ts_id: u16, version: u8, services: &[(u16, &str, &str)]) -> Vec<u8> {
+    sdt_section(ts_id, version, (0, 0), services)
+}
+
+/// Comme [`sdt`], avec `(section_number, last_section_number)`.
+#[must_use]
+pub fn sdt_section(
+    ts_id: u16,
+    version: u8,
+    numbers: (u8, u8),
+    services: &[(u16, &str, &str)],
+) -> Vec<u8> {
     let mut body = vec![0xFF, 0x01, 0xFF];
     for &(id, provider, name) in services {
         let (p, n) = (dvb_text(provider), dvb_text(name));
@@ -224,7 +235,7 @@ pub fn sdt(ts_id: u16, version: u8, services: &[(u16, &str, &str)]) -> Vec<u8> {
         body.extend([0x80 | (desc.len() >> 8) as u8, desc.len() as u8]);
         body.extend(desc);
     }
-    section(0x42, ts_id, version, &body)
+    section_numbered(0x42, ts_id, version, numbers, &body)
 }
 
 fn pid_of(p: &[u8]) -> u16 {

@@ -1,0 +1,440 @@
+//! Rapport de la session (RPT.TABLE.01) : pages, compteurs, groupes, messages d'une image et
+//! image d'un message, lus sur la voie « requêtes » de la base (`ma_store`), toujours restreints
+//! aux analyses courantes (`RunScope::Current`) ; reconstruction de l'index de recherche dans la
+//! langue des réglages.
+//!
+//! - **Pages** : par curseur sur `seq` (`Start`, `End`, `After`, `Before`) ou par rang (`Row`,
+//!   résolu par les marques `message_marks` sous un filtre qui ne porte que sur les analyses,
+//!   D9) ; [`MAX_PAGE`] lignes au plus. `total` vient des compteurs tenus par l'écrivain (sans
+//!   parcours des messages, sauf recherche plein texte).
+//! - **Image d'un message** (colonne « Image », RPT.NAV.01) : avec un `decode_idx`, l'image de
+//!   la vidéo du PID du message, ou de la vidéo de référence de son programme (son `program`,
+//!   à défaut le programme de son PID ; toujours elle pour un message TR 101 290, dont l'image
+//!   est celle de la vidéo de référence) ; sans `decode_idx`, l'image de la vidéo de référence
+//!   qui contient sa position (`MediaFile::frame_at`) ; ES brut : sa piste unique. `None` pour
+//!   un message global (ni image ni position situable).
+//! - **Recherche** : la base est créée avec un rendu Fluent dans la langue des réglages ; un
+//!   changement de langue la reconstruit (`search.rs`).
+//! - **Groupes** : au plus [`MAX_GROUPS`], les premiers par première occurrence.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use ma_core::{AuSource, CauseKind, Family};
+use ma_open::MediaFile;
+use ma_store::{
+    MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, ReadLane, RunKind,
+    RunScope, Store, StoredMessage,
+};
+use ma_tr101290::indicator_of;
+use ma_ts::TsStructure;
+
+use crate::api::{
+    ApiError, CauseRef, FamilyName, FrameRef, MAX_GROUPS, MAX_PAGE, MsgRef, PidFilter,
+    ReportCounts, ReportFilter, ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage,
+    ReportRow, RequestField, TrIndicatorCode,
+};
+use crate::convert;
+
+/// `limit` d'une page : au plus [`MAX_PAGE`].
+pub(crate) fn check_limit(limit: u32) -> Result<(), ApiError> {
+    if limit > MAX_PAGE {
+        return Err(ApiError::InvalidRequest {
+            field: RequestField::Limit,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn family(f: Family) -> FamilyName {
+    match f {
+        Family::File => FamilyName::File,
+        Family::Transport => FamilyName::Transport,
+        Family::Video => FamilyName::Video,
+        Family::Decode => FamilyName::Decode,
+        Family::Tr101290 => FamilyName::Tr101290,
+        Family::Syntax => FamilyName::Syntax,
+    }
+}
+
+fn store_family(f: FamilyName) -> Family {
+    match f {
+        FamilyName::File => Family::File,
+        FamilyName::Transport => Family::Transport,
+        FamilyName::Video => Family::Video,
+        FamilyName::Decode => Family::Decode,
+        FamilyName::Tr101290 => Family::Tr101290,
+        FamilyName::Syntax => Family::Syntax,
+    }
+}
+
+fn store_severity(s: crate::api::Severity) -> ma_core::Severity {
+    match s {
+        crate::api::Severity::Error => ma_core::Severity::Error,
+        crate::api::Severity::Warning => ma_core::Severity::Warning,
+        crate::api::Severity::Info => ma_core::Severity::Info,
+    }
+}
+
+/// Filtre de la base : celui du contrat, sur les analyses courantes.
+pub(crate) fn message_filter(f: &ReportFilter) -> MessageFilter {
+    MessageFilter {
+        severities: f.severities.iter().copied().map(store_severity).collect(),
+        families: f.families.iter().copied().map(store_family).collect(),
+        sub_families: f.sub_families.clone(),
+        pids: f
+            .pids
+            .iter()
+            .map(|p| match *p {
+                PidFilter::Pid { pid } => PidSel::Pid(pid),
+                PidFilter::None => PidSel::None,
+            })
+            .collect(),
+        ids: f.ids.clone(),
+        text: f.text.clone(),
+        runs: RunScope::Current,
+    }
+}
+
+/// Compteurs `c` des analyses `runs`.
+pub(crate) fn counts_view(c: MessageCounts, runs: Vec<u32>) -> ReportCounts {
+    ReportCounts {
+        errors: c.errors,
+        warnings: c.warnings,
+        infos: c.infos,
+        muted: c.muted,
+        runs,
+    }
+}
+
+/// Analyses courantes : l'indexation (0) et l'analyse courante de chaque genre.
+pub(crate) fn current_runs(store: &Store) -> Vec<u32> {
+    let mut runs: Vec<u32> = std::iter::once(0)
+        .chain(
+            [RunKind::Tr, RunKind::Bitrate, RunKind::Syntax]
+                .into_iter()
+                .filter_map(|k| store.current_run(k)),
+        )
+        .collect();
+    runs.sort_unstable();
+    runs.dedup();
+    runs
+}
+
+/// Page du rapport sous `filter` à partir de `from`.
+pub(crate) fn page(
+    media: &dyn MediaFile,
+    filter: &ReportFilter,
+    from: ReportFrom,
+    limit: u32,
+) -> Result<ReportPage, ApiError> {
+    let store = media.store();
+    let f = message_filter(filter);
+    let runs = current_runs(store);
+    let (at, first_row) = match from {
+        ReportFrom::Row { row } => (PageAt::Row(row), Some(row)),
+        ReportFrom::Start => (PageAt::Cursor(PageFrom::Start), Some(0)),
+        ReportFrom::End => (PageAt::Cursor(PageFrom::End), None),
+        ReportFrom::After { seq } => (PageAt::Cursor(PageFrom::After(seq)), None),
+        ReportFrom::Before { seq } => (PageAt::Cursor(PageFrom::Before(seq)), None),
+    };
+    // Lignes et total d'une même lecture : ils s'accordent.
+    let (messages, c) = store
+        .page_with_counts(&f, at, limit)
+        .map_err(|e| convert::store_error(&e))?;
+    let mut locator = Locator::new(media);
+    let rows = messages
+        .into_iter()
+        .map(|m| locator.row(m))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ReportPage {
+        rows,
+        total: c.errors + c.warnings + c.infos,
+        first_row,
+        runs,
+    })
+}
+
+/// Compteurs du rapport sous `filter`.
+pub(crate) fn counts(store: &Store, filter: &ReportFilter) -> Result<ReportCounts, ApiError> {
+    let runs = current_runs(store);
+    store
+        .message_counts(&message_filter(filter))
+        .map(|c| counts_view(c, runs))
+        .map_err(|e| convert::store_error(&e))
+}
+
+fn group(g: MessageGroup) -> ReportGroup {
+    ReportGroup {
+        id: g.id,
+        pid: g.pid,
+        severity: convert::severity(g.severity),
+        family: family(g.family),
+        stored: g.stored,
+        total: g.total,
+        first_seq: g.first_seq,
+    }
+}
+
+/// Groupes `(id, pid)` sous `filter`, par première occurrence, les [`MAX_GROUPS`] premiers
+/// (plafond appliqué par la requête, qui en lit un de plus pour savoir s'il y en a d'autres).
+pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<ReportGroups, ApiError> {
+    let runs = current_runs(store);
+    let mut groups = store
+        .message_groups_first(&message_filter(filter), MAX_GROUPS + 1)
+        .map_err(|e| convert::store_error(&e))?;
+    let truncated = groups.len() > MAX_GROUPS as usize;
+    groups.truncate(MAX_GROUPS as usize);
+    Ok(ReportGroups {
+        groups: groups.into_iter().map(group).collect(),
+        truncated,
+        runs,
+    })
+}
+
+/// Messages rattachés à l'image `decode_idx` de la piste `video` (ceux du PID de la vidéo, ou
+/// sans PID pour un ES brut), `limit` au plus (un de plus est lu pour savoir s'il y en a
+/// d'autres).
+pub(crate) fn of_frame(
+    media: &dyn MediaFile,
+    video: u32,
+    decode_idx: u32,
+    limit: u32,
+) -> Result<ReportOfFrame, ApiError> {
+    if !media.videos().iter().any(|t| t.id == video) {
+        return Err(ApiError::UnknownVideo { video });
+    }
+    let pid = if media.ts_structure().is_some() {
+        Some(u16::try_from(video).map_err(|_| ApiError::UnknownVideo { video })?)
+    } else {
+        None
+    };
+    let f = message_filter(&ReportFilter::default());
+    let mut messages = media
+        .store()
+        .messages_of_frame(&f, pid, decode_idx, limit.saturating_add(1))
+        .map_err(|e| convert::store_error(&e))?;
+    let more = messages.len() > limit as usize;
+    messages.truncate(limit as usize);
+    let mut locator = Locator::new(media);
+    let rows = messages
+        .into_iter()
+        .map(|m| locator.row(m))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ReportOfFrame {
+        video,
+        decode_idx,
+        rows,
+        more,
+    })
+}
+
+/// Image du message `seq` ; `None` pour un message global ou inconnu (analyse remplacée).
+pub(crate) fn target(media: &dyn MediaFile, seq: u64) -> Result<Option<FrameRef>, ApiError> {
+    let Some(m) = media
+        .store()
+        .message(seq)
+        .map_err(|e| convert::store_error(&e))?
+    else {
+        return Ok(None);
+    };
+    Locator::new(media).frame(&m)
+}
+
+/// Images des messages d'une réponse (voir la documentation du module) : structure, pistes et
+/// sources relues une fois par réponse. Sert aussi aux occurrences TR 101 290 du tableau de bord
+/// ([`Locator::occurrence`]).
+pub(crate) struct Locator<'a> {
+    media: &'a dyn MediaFile,
+    /// Voie de la base des images situées par leur position (`MediaFile::frame_at_on`).
+    lane: ReadLane,
+    ts: Option<TsStructure>,
+    videos: Vec<u32>,
+    sources: HashMap<u32, Option<Arc<dyn AuSource>>>,
+}
+
+impl<'a> Locator<'a> {
+    /// Locateur des réponses aux requêtes de l'écran (voie [`ReadLane::Query`]).
+    pub(crate) fn new(media: &'a dyn MediaFile) -> Self {
+        Self::on(media, ReadLane::Query)
+    }
+
+    /// Locateur qui lit la base sur la voie `lane` (export du rapport :
+    /// [`ReadLane::Analysis`]).
+    pub(crate) fn on(media: &'a dyn MediaFile, lane: ReadLane) -> Self {
+        Locator {
+            media,
+            lane,
+            ts: media.ts_structure().map(|(s, _)| s),
+            videos: media.videos().into_iter().map(|t| t.id).collect(),
+            sources: HashMap::new(),
+        }
+    }
+
+    /// Programme du PID `pid` (flux, PMT ou PCR), le premier s'il y en a plusieurs.
+    fn program_of(&self, pid: u16) -> Option<u16> {
+        self.ts
+            .as_ref()?
+            .programs
+            .iter()
+            .find(|p| {
+                p.pmt_pid == pid || p.pcr_pid == Some(pid) || p.streams.iter().any(|s| s.pid == pid)
+            })
+            .map(|p| p.number)
+    }
+
+    fn frame(&mut self, m: &StoredMessage) -> Result<Option<FrameRef>, ApiError> {
+        let located = if self.ts.is_none() {
+            // ES brut : sa piste unique.
+            match self.videos.as_slice() {
+                [only] => m.decode_idx.map(|d| (*only, d)),
+                _ => None,
+            }
+        } else {
+            let program = m.program.or_else(|| m.pid.and_then(|p| self.program_of(p)));
+            let reference = program.and_then(|p| self.media.reference_video(p));
+            match (m.decode_idx, m.offset, program, reference) {
+                (Some(d), ..) => {
+                    let own = m
+                        .pid
+                        .map(u32::from)
+                        .filter(|v| m.family != Family::Tr101290 && self.videos.contains(v));
+                    own.or(reference).map(|v| (v, d))
+                }
+                (None, Some(offset), Some(p), Some(v)) => self
+                    .media
+                    .frame_at_on(self.lane, p, offset)
+                    .map_err(|e| convert::store_error(&e))?
+                    .map(|d| (v, d)),
+                _ => None,
+            }
+        };
+        Ok(located.map(|(video, decode_idx)| FrameRef {
+            video,
+            decode_idx,
+            pres_idx: self.pres_idx(video, decode_idx),
+        }))
+    }
+
+    /// Image `decode_idx` d'une occurrence TR 101 290, cherchée par l'analyse dans le programme
+    /// `program` (`OccurrencePos::program`) : celle de la vidéo de référence de ce programme.
+    /// Le programme n'est pas redéduit ici : celui du PID dans la structure finale, ou le
+    /// premier de sa PAT, peut ne pas être celui de l'analyse à l'instant de l'occurrence (PAT
+    /// ou PMT changée en cours de fichier).
+    pub(crate) fn occurrence(
+        &mut self,
+        program: Option<u16>,
+        decode_idx: Option<u32>,
+    ) -> Option<FrameRef> {
+        let decode_idx = decode_idx?;
+        let video = self.media.reference_video(program?)?;
+        Some(FrameRef {
+            video,
+            decode_idx,
+            pres_idx: self.pres_idx(video, decode_idx),
+        })
+    }
+
+    fn pres_idx(&mut self, video: u32, decode_idx: u32) -> Option<u32> {
+        let media = self.media;
+        self.sources
+            .entry(video)
+            .or_insert_with(|| media.source(video))
+            .as_ref()?
+            .entry(decode_idx)
+            .map(|e| e.pres_idx)
+    }
+
+    pub(crate) fn row(&mut self, m: StoredMessage) -> Result<ReportRow, ApiError> {
+        let frame = self.frame(&m)?;
+        let indicator = (m.family == Family::Tr101290)
+            .then(|| indicator_of(&m.id))
+            .flatten()
+            .map(TrIndicatorCode::of);
+        Ok(ReportRow {
+            seq: m.seq,
+            run: m.run,
+            severity: convert::severity(m.severity),
+            family: family(m.family),
+            frame,
+            offset: m.offset,
+            description: MsgRef {
+                id: m.id,
+                params: m
+                    .params
+                    .iter()
+                    .map(|(k, v)| (k.clone(), convert::param(v)))
+                    .collect(),
+            },
+            indicator,
+            tr_priority: indicator.map(TrIndicatorCode::priority),
+            sub_family: m.sub_family,
+            pid: m.pid,
+            packet: m.packet,
+            program: m.program,
+            arrival: m.arrival,
+            cause: m.cause.map(|c| match c.kind {
+                CauseKind::Indicator(i) => CauseRef::Indicator {
+                    indicator: TrIndicatorCode::of(i),
+                    packet: c.packet,
+                },
+                CauseKind::TransportLoss => CauseRef::TransportLoss { packet: c.packet },
+            }),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Severity;
+
+    #[test]
+    fn families_round_trip() {
+        for f in [
+            Family::File,
+            Family::Transport,
+            Family::Video,
+            Family::Decode,
+            Family::Tr101290,
+            Family::Syntax,
+        ] {
+            assert_eq!(store_family(family(f)), f);
+        }
+    }
+
+    #[test]
+    fn filter_keeps_every_criterion_on_current_runs() {
+        let f = message_filter(&ReportFilter {
+            severities: vec![Severity::Error, Severity::Warning, Severity::Info],
+            families: vec![FamilyName::Tr101290],
+            sub_families: vec!["1.4".to_owned()],
+            pids: vec![PidFilter::Pid { pid: 0x101 }, PidFilter::None],
+            ids: vec!["ts-cc-gap".to_owned()],
+            text: Some("continuité".to_owned()),
+        });
+        assert_eq!(
+            f.severities,
+            vec![
+                ma_core::Severity::Error,
+                ma_core::Severity::Warning,
+                ma_core::Severity::Info
+            ]
+        );
+        assert_eq!(f.families, vec![Family::Tr101290]);
+        assert_eq!(f.pids, vec![PidSel::Pid(0x101), PidSel::None]);
+        assert_eq!(f.runs, RunScope::Current);
+        assert!(message_filter(&ReportFilter::default()).is_plain());
+    }
+
+    #[test]
+    fn limit_is_bounded() {
+        assert!(check_limit(MAX_PAGE).is_ok());
+        assert_eq!(
+            check_limit(MAX_PAGE + 1),
+            Err(ApiError::InvalidRequest {
+                field: RequestField::Limit
+            })
+        );
+    }
+}

@@ -1,4 +1,16 @@
 //! Dossier de travail, verrou d'instance et nettoyage au démarrage.
+//!
+//! Le dossier effectif (principal, ou repli local `/var/tmp/media-analyzer-<uid>/work` quand le
+//! principal est sur un système de fichiers réseau) est vérifié à l'ouverture, lui et chacun de
+//! ses ancêtres jusqu'à `/` (voir [`Workspace::open`]). L'espace garde ensuite le dossier ouvert ;
+//! [`Workspace::create_store`] compare `(dev, ino)` de ce descripteur à ceux du chemin et refuse
+//! (`store-workdir-unsafe`, motif `replaced`) un dossier renommé puis remplacé depuis
+//! l'ouverture.
+//!
+//! **Fenêtre restante** : entre cette comparaison et l'ouverture de la base par SQLite, qui ouvre
+//! la base, `-wal` et `-shm` par leur chemin, le dossier peut encore être remplacé. Seul
+//! l'utilisateur (ou root) le peut : les ancêtres vérifiés n'admettent pas d'autre écrivain, hors
+//! dossiers à bit sticky, où un tiers ne peut ni renommer ni supprimer nos entrées.
 
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
@@ -13,7 +25,7 @@ use std::time::{Duration, SystemTime};
 use ma_core::{Family, Message, Param, Severity};
 
 use crate::error::StoreError;
-use crate::messages::{WORKDIR_REMOTE, WORKDIR_UNSAFE};
+use crate::messages::{WORKDIR_FALLBACK_REMOTE, WORKDIR_REMOTE, WORKDIR_UNSAFE};
 use crate::store::{Store, StoreOptions};
 
 /// Variable d'environnement qui fixe le dossier de travail.
@@ -126,6 +138,9 @@ pub struct Workspace {
         reason = "le descripteur ouvert est le verrou : le garder suffit, il n'est jamais lu"
     )]
     lock: File,
+    /// Le dossier, ouvert à l'ouverture de l'espace (sans suivre de lien) : sert à reconnaître un
+    /// dossier remplacé depuis ([`Workspace::create_store`]).
+    dir_handle: File,
     next_db: AtomicU32,
     /// Messages produits à l'ouverture (ex. `store-workdir-remote`).
     startup_messages: Vec<Message>,
@@ -399,7 +414,17 @@ fn check_dir(
     uid: u32,
     mode_ok: &dyn Fn(&fs::Metadata) -> Result<(), &'static str>,
 ) -> Result<(), StoreError> {
-    let md = fs::symlink_metadata(path)?;
+    check_dir_md(path, &fs::symlink_metadata(path)?, uid, mode_ok)
+}
+
+/// [`check_dir`] sur des métadonnées déjà lues (`lstat` du chemin, ou `fstat` d'un dossier
+/// ouvert) ; `path` ne sert qu'au message.
+fn check_dir_md(
+    path: &Path,
+    md: &fs::Metadata,
+    uid: u32,
+    mode_ok: &dyn Fn(&fs::Metadata) -> Result<(), &'static str>,
+) -> Result<(), StoreError> {
     if md.file_type().is_symlink() {
         return Err(unsafe_dir(path, "symlink"));
     }
@@ -409,7 +434,7 @@ fn check_dir(
     if md.uid() != uid {
         return Err(unsafe_dir(path, "owner"));
     }
-    mode_ok(&md).map_err(|reason| unsafe_dir(path, reason))
+    mode_ok(md).map_err(|reason| unsafe_dir(path, reason))
 }
 
 /// Droits interdits sur le dossier de repli : aucun pour le groupe ni les autres (0700).
@@ -417,13 +442,15 @@ const PRIVATE_FORBIDDEN: u32 = 0o077;
 
 /// Dossier de repli : à `uid`, sans aucun droit pour le groupe ni les autres (0700).
 fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
-    check_dir(path, uid, &|md| {
-        if md.mode() & PRIVATE_FORBIDDEN == 0 {
-            Ok(())
-        } else {
-            Err("mode")
-        }
-    })
+    check_dir(path, uid, &private_mode)
+}
+
+fn private_mode(md: &fs::Metadata) -> Result<(), &'static str> {
+    if md.mode() & PRIVATE_FORBIDDEN == 0 {
+        Ok(())
+    } else {
+        Err("mode")
+    }
 }
 
 /// Dossier de travail principal : à `uid`, pas un lien, jamais inscriptible par les autres, et
@@ -432,7 +459,12 @@ fn check_private_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
 /// par leur chemin en suivant les liens : un tiers qui peut écrire dans le dossier pourrait y
 /// poser un lien.
 fn check_work_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
-    check_dir(path, uid, &|md| {
+    check_work_dir_md(path, &fs::symlink_metadata(path)?, uid)
+}
+
+/// [`check_work_dir`] sur des métadonnées déjà lues (`fstat` du dossier ouvert compris).
+fn check_work_dir_md(path: &Path, md: &fs::Metadata, uid: u32) -> Result<(), StoreError> {
+    check_dir_md(path, md, uid, &|md| {
         main_dir_verdict(
             md.mode(),
             md.gid(),
@@ -694,6 +726,87 @@ fn main_dir_verdict(
     }
 }
 
+/// Bit sticky : dans un tel dossier, seul le propriétaire d'une entrée la renomme ou la supprime.
+const STICKY: u32 = 0o1000;
+
+/// Ancêtre du dossier de travail : à root ou à l'utilisateur `uid`, et inscriptible ni par le
+/// groupe ni par les autres, sauf bit sticky. Un lien symbolique n'est jugé que sur son
+/// propriétaire (ses droits ne servent pas ; sa cible est vérifiée par le chemin canonique). Un
+/// dossier de l'utilisateur inscriptible par le groupe est admis aux mêmes conditions que le
+/// dossier principal ([`main_dir_verdict`] : groupe privé de l'utilisateur, sans ACL, comptes
+/// locaux) : c'est le `~/.cache` en 0775 d'un umask 002 sous Ubuntu.
+fn ancestor_is_safe(
+    owner: u32,
+    mode: u32,
+    is_symlink: bool,
+    uid: u32,
+    group_verdict: impl FnOnce() -> Verdict,
+) -> bool {
+    if owner != 0 && owner != uid {
+        return false;
+    }
+    if is_symlink || mode & STICKY != 0 || mode & 0o022 == 0 {
+        return true;
+    }
+    owner == uid && group_verdict() == Verdict::Accepted
+}
+
+/// Vérifie chaque ancêtre de `dir` (existant) jusqu'à `/`, sur le chemin donné (rendu absolu)
+/// puis sur le chemin canonique, sans suivre de lien ; refus `ancestor` (paramètre `dir` :
+/// l'ancêtre refusé). Seul l'utilisateur ou root peut alors renommer ou remplacer un composant.
+fn check_ancestors(dir: &Path, uid: u32) -> Result<(), StoreError> {
+    let literal = std::path::absolute(dir)?;
+    let canonical = fs::canonicalize(&literal)?;
+    let egid = rustix::process::getegid().as_raw();
+    // Chemin canonique parcouru seulement s'il diffère (lien ou `..` dans le chemin donné).
+    let resolved = (canonical != literal).then_some(canonical.as_path());
+    let all = literal.ancestors().skip(1);
+    for p in all.chain(resolved.into_iter().flat_map(|c| c.ancestors().skip(1))) {
+        let md = fs::symlink_metadata(p)?;
+        let safe = ancestor_is_safe(
+            md.uid(),
+            md.mode(),
+            md.file_type().is_symlink(),
+            uid,
+            || main_dir_verdict(md.mode(), md.gid(), egid, uid, || AccountSources::read(p)),
+        );
+        if !safe {
+            return Err(unsafe_dir(p, "ancestor"));
+        }
+    }
+    Ok(())
+}
+
+/// Ouvre le dossier `dir` sans suivre de lien.
+fn open_dir(dir: &Path) -> Result<File, StoreError> {
+    use rustix::fs::{Mode, OFlags};
+    let fd = rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    Ok(File::from(fd))
+}
+
+/// Vérifie que `handle` (dossier ouvert) est encore le dossier au chemin `dir` : même
+/// `(dev, ino)`, sans suivre de lien ; sinon refus `replaced` (chemin absent compris).
+fn check_same_dir(handle: &File, dir: &Path) -> Result<(), StoreError> {
+    let held = handle.metadata()?;
+    let now = match fs::symlink_metadata(dir) {
+        Ok(md) => md,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(unsafe_dir(dir, "replaced"));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if (held.dev(), held.ino()) == (now.dev(), now.ino()) {
+        Ok(())
+    } else {
+        Err(unsafe_dir(dir, "replaced"))
+    }
+}
+
 /// Crée (0700) puis vérifie le dossier de repli et son parent ; jamais de repli silencieux.
 fn prepare_fallback(fallback: &Path, uid: u32) -> Result<(), StoreError> {
     for p in fallback.parent().into_iter().chain([fallback]) {
@@ -727,10 +840,52 @@ fn existing_ancestor(dir: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+/// Dossier de repli sûr (0700 sur lui et son parent, ancêtres, local) : à nettoyer.
+fn usable_fallback(fallback: &Path, uid: u32, is_remote: &dyn Fn(&Path) -> bool) -> bool {
+    let private = fallback
+        .parent()
+        .into_iter()
+        .filter(|p| !p.as_os_str().is_empty())
+        .chain([fallback])
+        .all(|p| check_private_dir(p, uid).is_ok());
+    private && check_ancestors(fallback, uid).is_ok() && !is_remote(fallback)
+}
+
+/// Dossier principal sûr (mêmes règles qu'à l'ouverture) : à nettoyer.
+fn usable_main(dir: &Path, uid: u32) -> bool {
+    check_work_dir(dir, uid).is_ok() && check_ancestors(dir, uid).is_ok()
+}
+
+/// Nettoie aussi `dir`, l'autre dossier (principal ou repli), s'il existe. Existant mais refusé
+/// par `usable` (ses bases orphelines ne seraient jamais supprimées), ou illisible : `dir` est
+/// compté dans `failed`, jamais avalé. Absent : rien.
+fn cleanup_other(
+    dir: &Path,
+    usable: impl FnOnce() -> bool,
+    own_instance: &str,
+    report: &mut CleanupReport,
+) {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) if usable() => {
+            if cleanup(dir, own_instance, report).is_err() {
+                report.failed.push(dir.to_owned());
+            }
+        }
+        _ => report.failed.push(dir.to_owned()),
+    }
+}
+
 impl Workspace {
     /// Ouvre l'espace dans `dir` (créé au besoin) : prend le verrou de l'instance, puis nettoie
-    /// les fichiers des instances mortes. Un dossier sur système de fichiers réseau est remplacé
-    /// par `/var/tmp/media-analyzer-<uid>/work` (message `store-workdir-remote` dans le rapport).
+    /// les fichiers des instances mortes, dans le dossier effectif **et** dans l'autre (le repli
+    /// quand l'espace s'ouvre sur le principal, le principal quand il s'ouvre sur le repli), si
+    /// celui-ci existe et passe les mêmes vérifications ; existant mais refusé, il n'est pas
+    /// touché et figure dans [`CleanupReport::failed`]. Un dossier
+    /// sur système de fichiers réseau est remplacé par `/var/tmp/media-analyzer-<uid>/work`
+    /// (message `store-workdir-remote` dans le rapport), lui-même vérifié local
+    /// ([`path_is_on_remote_fs`]) : distant aussi, l'ouverture est refusée
+    /// ([`StoreError::UnsafeWorkDir`], message `store-workdir-fallback-remote`, paramètre `dir`).
     ///
     /// Le dossier effectif est vérifié sans suivre les liens, et refusé
     /// ([`StoreError::UnsafeWorkDir`], message `store-workdir-unsafe`) s'il est un lien
@@ -748,8 +903,16 @@ impl Workspace {
     /// Ces quatre dernières conditions donnent le motif `accounts`. C'est le cas d'un dossier en
     /// 0775 créé avec un umask 002 sous Ubuntu, sans annuaire. Sur un poste LDAP ou sssd, ou avec
     /// une ACL, un dossier inscriptible par le groupe est refusé : `chmod g-w`, ou un
-    /// `MA_WORK_DIR` en 0700. Seul le dossier est vérifié, pas ses ancêtres, et seulement ici, à
-    /// l'ouverture, sur `dir` sans ses `/` de fin. Le repli exige 0700 sur lui et son parent.
+    /// `MA_WORK_DIR` en 0700. La vérification se fait à l'ouverture, sur `dir` sans ses `/` de
+    /// fin. Le repli exige 0700 sur lui et son parent.
+    ///
+    /// Chaque ancêtre du dossier effectif jusqu'à `/` (chemin donné et chemin canonique) doit
+    /// appartenir à root ou à l'utilisateur, et n'être inscriptible ni par le groupe ni par les
+    /// autres, sauf bit sticky (`/tmp`, `/var/tmp`) ; un dossier de l'utilisateur inscriptible
+    /// par son groupe privé est admis aux conditions du dossier lui-même. Sinon : motif
+    /// `ancestor`, paramètre `dir` = l'ancêtre refusé. L'espace garde ensuite le dossier ouvert
+    /// (voir [`Workspace::create_store`] et la documentation du module).
+    ///
     /// Les dossiers absents sont créés en 0700 ; les droits d'un dossier existant ne sont jamais
     /// corrigés.
     pub fn open(dir: &Path) -> Result<(Workspace, CleanupReport), StoreError> {
@@ -765,12 +928,39 @@ impl Workspace {
     ) -> Result<(Workspace, CleanupReport), StoreError> {
         // Sans `/` final : `lstat` et `lgetxattr` suivraient un lien sur le dernier composant.
         let dir = without_trailing_slashes(dir);
+        let fallback = without_trailing_slashes(fallback);
+        let uid = rustix::process::getuid().as_raw();
         // `statfs` avant de créer quoi que ce soit : jamais de dossier créé sur le réseau.
         if !is_remote(existing_ancestor(dir)) {
             // Dossiers absents créés en 0700 ; un dossier existant garde ses droits.
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-            check_work_dir(dir, rustix::process::getuid().as_raw())?;
-            return Self::open_in(dir, false, Vec::new());
+            check_work_dir(dir, uid)?;
+            // Ouvert après la vérification (un lien est refusé avec son motif), puis revérifié
+            // sur le descripteur (`fstat`) : un dossier substitué entre `lstat` et `open` ne
+            // passe pas. Comparé au chemin une fois les ancêtres vérifiés.
+            let handle = open_dir(dir)?;
+            check_work_dir_md(dir, &handle.metadata()?, uid)?;
+            check_ancestors(dir, uid)?;
+            check_same_dir(&handle, dir)?;
+            let (ws, mut report) = Self::open_in(dir, handle, false, Vec::new())?;
+            cleanup_other(
+                fallback,
+                || usable_fallback(fallback, uid, is_remote),
+                &ws.instance,
+                &mut report,
+            );
+            return Ok((ws, report));
+        }
+        if is_remote(existing_ancestor(fallback)) {
+            return Err(StoreError::UnsafeWorkDir(Box::new(
+                Message::new(
+                    &WORKDIR_FALLBACK_REMOTE,
+                    Severity::Error,
+                    Family::File,
+                    "store",
+                )
+                .param("dir", Param::Text(fallback.to_string_lossy().into_owned())),
+            )));
         }
         let msg = Message::new(&WORKDIR_REMOTE, Severity::Warning, Family::File, "store")
             .param("dir", Param::Text(dir.to_string_lossy().into_owned()))
@@ -778,12 +968,21 @@ impl Workspace {
                 "fallback",
                 Param::Text(fallback.to_string_lossy().into_owned()),
             );
-        prepare_fallback(fallback, rustix::process::getuid().as_raw())?;
-        Self::open_in(fallback, false, vec![msg])
+        prepare_fallback(fallback, uid)?;
+        let handle = open_dir(fallback)?;
+        check_dir_md(fallback, &handle.metadata()?, uid, &private_mode)?;
+        check_ancestors(fallback, uid)?;
+        check_same_dir(&handle, fallback)?;
+        let (ws, mut report) = Self::open_in(fallback, handle, false, vec![msg])?;
+        // Le principal, distant, n'est jamais créé ; nettoyé s'il existe et reste sûr.
+        cleanup_other(dir, || usable_main(dir, uid), &ws.instance, &mut report);
+        Ok((ws, report))
     }
 
+    /// Espace dans `dir`, déjà vérifié et ouvert (`handle`).
     fn open_in(
         dir: &Path,
+        handle: File,
         owned_dir: bool,
         messages: Vec<Message>,
     ) -> Result<(Workspace, CleanupReport), StoreError> {
@@ -794,6 +993,7 @@ impl Workspace {
             instance,
             lock_path,
             lock,
+            dir_handle: handle,
             next_db: AtomicU32::new(0),
             startup_messages: messages.clone(),
             owned_dir,
@@ -822,7 +1022,7 @@ impl Workspace {
         let dir = tmp.join(format!("ma-store-{}-{:016x}", std::process::id(), nonce()));
         // Création exclusive : échoue si le nom existe déjà (lien ou dossier posé par un tiers).
         DirBuilder::new().mode(0o700).create(&dir)?;
-        match Self::open_in(&dir, true, Vec::new()) {
+        match open_dir(&dir).and_then(|h| Self::open_in(&dir, h, true, Vec::new())) {
             Ok((ws, _)) => Ok(ws),
             Err(e) => {
                 let _ = fs::remove_dir(&dir);
@@ -850,7 +1050,13 @@ impl Workspace {
     }
 
     /// Crée une base neuve `<instance>-<n>.sqlite` dans le dossier de l'espace.
+    ///
+    /// # Errors
+    /// [`StoreError::UnsafeWorkDir`] (`store-workdir-unsafe`, motif `replaced`) si le dossier au
+    /// chemin de l'espace n'est plus celui ouvert à l'ouverture (renommé, remplacé ou supprimé) ;
+    /// sinon celles de la création de la base (`Io`, `Sqlite`).
     pub fn create_store(self: &Arc<Self>, opts: StoreOptions) -> Result<Arc<Store>, StoreError> {
+        check_same_dir(&self.dir_handle, &self.dir)?;
         let n = self.next_db.fetch_add(1, Ordering::SeqCst);
         let path = self.dir.join(format!("{}-{n}.sqlite", self.instance));
         Store::create(Arc::clone(self), path, opts).map(Arc::new)
@@ -876,10 +1082,14 @@ static SHARED: Mutex<Option<Arc<Workspace>>> = Mutex::new(None);
 
 /// Espace de l'application : un seul à la fois par processus, dans [`default_work_dir`]. Après
 /// [`release_shared_workspace`], un nouvel appel ouvre une nouvelle instance (nouveau verrou).
-pub fn shared_workspace() -> Result<Arc<Workspace>, StoreError> {
+///
+/// Ouvre l'espace partagé une fois ; le rapport de nettoyage n'est rendu qu'à la 1re ouverture
+/// (`Some`), les appels suivants rendent `None` (les messages restent lisibles par
+/// [`Workspace::startup_messages`]).
+pub fn shared_workspace() -> Result<(Arc<Workspace>, Option<CleanupReport>), StoreError> {
     let mut guard = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(w) = &*guard {
-        return Ok(Arc::clone(w));
+        return Ok((Arc::clone(w), None));
     }
     let dir = default_work_dir().ok_or_else(|| {
         StoreError::Io(std::io::Error::new(
@@ -887,10 +1097,10 @@ pub fn shared_workspace() -> Result<Arc<Workspace>, StoreError> {
             "dossier de travail introuvable (ni MA_WORK_DIR, ni XDG_CACHE_HOME, ni HOME)",
         ))
     })?;
-    let (ws, _report) = Workspace::open(&dir)?; // messages conservés : `startup_messages`
+    let (ws, report) = Workspace::open(&dir)?;
     let ws = Arc::new(ws);
     *guard = Some(Arc::clone(&ws));
-    Ok(ws)
+    Ok((ws, Some(report)))
 }
 
 /// À appeler à la sortie normale de l'application : supprime le verrou de l'espace partagé et
@@ -958,12 +1168,12 @@ mod tests {
 
     #[test]
     fn live_base_missing_from_the_listing_is_never_removed() {
-        let (ws, _) = Workspace::open_in(&tempdir(), true, Vec::new()).unwrap();
+        let (ws, _) = open_here(&tempdir(), true).unwrap();
         let ws = Arc::new(ws);
         let store = ws.create_store(StoreOptions::default()).unwrap();
         // Instance « vivante » : un second espace dans le même dossier ; la liste, périmée,
         // ne mentionne que sa base et pas son verrou (renommé après la lecture du dossier).
-        let (me, _) = Workspace::open_in(ws.dir(), false, Vec::new()).unwrap();
+        let (me, _) = open_here(ws.dir(), false).unwrap();
         let stale: Vec<String> = listing(ws.dir())
             .into_iter()
             .filter(|n| matches!(parse_name(n), Some(Kind::Db(_))))
@@ -979,6 +1189,10 @@ mod tests {
         assert!(!report.removed.is_empty());
         assert!(!store.path().exists());
         drop(me);
+    }
+
+    fn open_here(dir: &Path, owned: bool) -> Result<(Workspace, CleanupReport), StoreError> {
+        Workspace::open_in(dir, open_dir(dir).unwrap(), owned, Vec::new())
     }
 
     fn tempdir() -> PathBuf {
@@ -1214,6 +1428,33 @@ mod tests {
         }
         // Le remplacement vient bien de `from_utf8_lossy` sur des octets invalides.
         assert!(String::from_utf8_lossy(b"bob\xff:x:7:").contains('\u{FFFD}'));
+    }
+
+    /// Règle des ancêtres : propriétaire root ou l'utilisateur ; ni groupe ni autres en écriture,
+    /// sauf bit sticky ; groupe en écriture admis sur un dossier de l'utilisateur seulement si
+    /// son groupe est privé.
+    #[test]
+    fn ancestor_rule() {
+        let never = || -> Verdict { panic!("groupe jugé sans raison") };
+        for (owner, mode) in [(0, 0o755), (7, 0o700), (7, 0o755), (0, 0o1777), (7, 0o1777)] {
+            assert!(
+                ancestor_is_safe(owner, mode, false, 7, never),
+                "{owner} {mode:o}"
+            );
+        }
+        // Autre propriétaire : refusé, même lien ou sticky.
+        assert!(!ancestor_is_safe(8, 0o755, false, 7, never));
+        assert!(!ancestor_is_safe(8, 0o1777, false, 7, never));
+        assert!(!ancestor_is_safe(8, 0o777, true, 7, never));
+        // Lien de root ou de l'utilisateur : ses droits ne comptent pas.
+        assert!(ancestor_is_safe(0, 0o777, true, 7, never));
+        // Écriture des autres sans sticky : refusée (le verdict du groupe la refuse aussi).
+        assert!(!ancestor_is_safe(0, 0o777, false, 7, never));
+        assert!(!ancestor_is_safe(7, 0o777, false, 7, || Verdict::Mode));
+        // Écriture du groupe : root jamais, l'utilisateur selon le verdict du groupe privé.
+        assert!(!ancestor_is_safe(0, 0o775, false, 7, never));
+        assert!(ancestor_is_safe(7, 0o775, false, 7, || Verdict::Accepted));
+        assert!(!ancestor_is_safe(7, 0o775, false, 7, || Verdict::Accounts));
     }
 
     #[test]

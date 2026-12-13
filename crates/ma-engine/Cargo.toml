@@ -1,0 +1,48 @@
+[package]
+name = "ma-engine"
+description = "Moteur applicatif : façade unique au-dessus des crates d'analyse (session, tâches, requêtes, événements), contrat sérialisé et TypeScript généré"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Crochets des bancs (`examples/session_bench.rs`, Tâche 21 de M5) : hors du produit, jamais
+# activée par défaut ; voir `TestHooks::nav_cache_frames`.
+bench = []
+# Crochets `Engine::test_*` des tests d'intégration et des exemples : activée par l'auto-
+# dépendance de développement ci-dessous, jamais par le produit.
+test-hooks = []
+
+[dependencies]
+crossbeam-channel = "0.5"
+fluent-bundle = "0.16"
+libc = "0.2"
+ma-bits = { path = "../ma-bits" }
+ma-core = { path = "../ma-core" }
+ma-decode = { path = "../ma-decode" }
+ma-es = { path = "../ma-es" }
+ma-io = { path = "../ma-io" }
+ma-open = { path = "../ma-open" }
+ma-store = { path = "../ma-store" }
+ma-ts = { path = "../ma-ts" }
+ma-tr101290 = { path = "../ma-tr101290" }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+ts-rs = "12"
+unic-langid = "0.9"
+
+[dev-dependencies]
+ma-engine = { path = ".", features = ["test-hooks"] }
+ma-bits = { path = "../ma-bits", features = ["writer"] }
+ma-decode = { path = "../ma-decode", features = ["fake"] }
+ma-ffmpeg = { path = "../ma-ffmpeg" }
+ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
+ma-ts = { path = "../ma-ts", features = ["testutil"] }
+proptest = "1"
+serde_json = "1"
+tempfile = "3"

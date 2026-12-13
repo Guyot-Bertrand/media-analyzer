@@ -56,7 +56,7 @@
     - Un fichier de réglages corrompu produit un avertissement et l'application démarre avec les valeurs par défaut.
   levels: [unit]
   source: 02 §3.6
-  status: validated
+  status: implemented
 
 - id: SET.WORK.01
   title: Nettoyage de l'espace de travail

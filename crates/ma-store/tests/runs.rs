@@ -29,7 +29,7 @@ fn store_with(mute_after: Option<u32>) -> (Arc<Workspace>, Arc<Store>) {
 /// Message d'identifiant `id` (même définition de paramètres que `OCC`), paramètre `n`.
 fn msg(id: &'static str, n: u64) -> Message {
     let def = MsgDef { id, params: &["n"] };
-    Message::new(&def, Severity::Error, Family::Tr101290, "1.4")
+    Message::new(&def, Severity::Error, Family::Tr101290, "p1")
         .param("n", Param::UInt(n))
         .pid(0x101)
 }
@@ -158,7 +158,7 @@ fn stored_message_keeps_positions_and_cause() {
     let (_w, s) = store_with(None);
     let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
     let cause = Cause::indicator(Indicator::PcrDiscontinuity, u64::from(u32::MAX) + 7);
-    let full = Message::new(&OCC, Severity::Warning, Family::Tr101290, "2.3a")
+    let full = Message::new(&OCC, Severity::Warning, Family::Tr101290, "p2")
         .param("n", Param::UInt(1))
         .at(188 * 1_234)
         .pid(0x1FFF)
@@ -167,7 +167,7 @@ fn stored_message_keeps_positions_and_cause() {
         .arrival(-5)
         .cause(cause);
     let bare =
-        Message::new(&OCC, Severity::Error, Family::Tr101290, "1.1").param("n", Param::UInt(2));
+        Message::new(&OCC, Severity::Error, Family::Tr101290, "p1").param("n", Param::UInt(2));
     let mut sink = s.message_sink_in(tr);
     push(&mut sink, [full, bare]);
     sink.flush().unwrap();
@@ -176,7 +176,7 @@ fn stored_message_keeps_positions_and_cause() {
     let a = &got[0];
     assert_eq!(
         (a.run, a.family, a.sub_family.as_str()),
-        (tr, Family::Tr101290, "2.3a")
+        (tr, Family::Tr101290, "p2")
     );
     assert_eq!(
         (a.offset, a.pid, a.packet, a.program, a.arrival, a.cause),
@@ -400,7 +400,8 @@ fn reporter_detaches_from_a_replaced_run() {
     assert!(r.check());
     let new = s.begin_run(RunKind::Tr, String::new(), 2_000).unwrap();
     assert!(!r.check());
-    assert!(r.is_detached());
+    // Détaché pour de bon : le constat ne se refait pas.
+    assert!(!r.check());
     r.progress(500).unwrap();
     r.complete(1_000).unwrap();
     r.abort(RunStatus::Failed);

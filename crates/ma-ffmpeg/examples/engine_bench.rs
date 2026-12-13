@@ -58,7 +58,7 @@ use ma_decode::{
 };
 use ma_ffmpeg::{FfmpegFactory, vaapi_available, vaapi_has_vpp};
 use ma_open::{FsResolver, Location, MediaFile, Registry};
-use ma_store::{RunKind, StoreOptions, shared_workspace};
+use ma_store::{RunKind, RunStatus, StoreOptions, shared_workspace};
 use ma_testkit::{manifest, read_frame_code_bits};
 use ma_tr101290::{AnalysisOptions, Launch, TrConfig, TransportAnalysis};
 use ma_ts::TsAuSource;
@@ -201,7 +201,7 @@ impl Bench<'_> {
         let t = Instant::now();
         let frame = self
             .service
-            .get(pres, self.vp)
+            .get(pres, self.vp, None)
             .map_err(|e| format!("image {pres} : {e}"))?;
         let dt = t.elapsed();
         let region = self.vp.region;
@@ -352,7 +352,7 @@ fn open_progressive(
     let full = service.probe_size().map_err(|e| format!("taille : {e}"))?;
     let probe_ms = t0.elapsed().as_secs_f64() * 1000.0;
     service
-        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }))
+        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }), None)
         .map_err(|e| format!("image 0 : {e}"))?;
     let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
     handle.join().map_err(|e| format!("indexation : {e}"))?;
@@ -389,7 +389,7 @@ fn open_registry(
     on: bool,
 ) -> Result<(Opened, FrameService, Size, Progressive), String> {
     let t0 = Instant::now();
-    let ws = shared_workspace().map_err(|e| format!("espace de travail : {e}"))?;
+    let (ws, _) = shared_workspace().map_err(|e| format!("espace de travail : {e}"))?;
     let registry = Registry::mvp_with(AnalysisOptions {
         config: TrConfig::default(),
         tr: launch(on),
@@ -421,7 +421,7 @@ fn open_registry(
     let full = service.probe_size().map_err(|e| format!("taille : {e}"))?;
     let probe_ms = t0.elapsed().as_secs_f64() * 1000.0;
     service
-        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }))
+        .get(0, Viewport::fit(full, Size { w: 320, h: 180 }), None)
         .map_err(|e| format!("image 0 : {e}"))?;
     let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
     // `MediaFile` n'expose pas l'échec de l'indexation : attente bornée.
@@ -465,11 +465,23 @@ impl Reanalysis {
         let (s, d, t) = (Arc::clone(&stop), Arc::clone(&done), Arc::clone(&ta));
         let handle = std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
-                t.analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
+                let runs = t
+                    .analyze(&[RunKind::Tr, RunKind::Bitrate], TrConfig::default())
                     .map_err(|e| format!("réanalyse : {e}"))?;
                 while !t.wait_idle(Duration::from_millis(10)) {
                     if s.load(Ordering::SeqCst) {
                         return Ok(());
+                    }
+                }
+                // Comptée si les analyses lancées ici (identifiées par `analyze`) sont allées
+                // au bout.
+                for (kind, run) in runs {
+                    let info = t.run(kind).map_err(|e| format!("état : {e}"))?;
+                    if !info
+                        .as_ref()
+                        .is_some_and(|i| i.run == run && i.status == RunStatus::Complete)
+                    {
+                        return Err(format!("réanalyse {kind:?} inachevée : {info:?}"));
                     }
                 }
                 d.fetch_add(1, Ordering::SeqCst);

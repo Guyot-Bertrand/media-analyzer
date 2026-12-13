@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    MessageFilter, PageFrom, Store, StoreError, StoreOptions, StoredMessage, TextRenderer,
-    Workspace,
+    MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind, RunScope, Store, StoreError,
+    StoreOptions, StoredMessage, TextRenderer, Workspace,
 };
 use ma_ts::testutil::packet;
 use ma_ts::{PesAssembler, ScannedPacket, parse_packet};
@@ -302,12 +302,35 @@ fn cc_errors_are_grouped_per_pid() {
     // Le groupe « × 3 » se déplie en ses 3 lignes.
     let f = MessageFilter {
         ids: ids(&["ts-cc-gap"]),
-        pids: vec![0x101],
+        pids: vec![PidSel::Pid(0x101)],
         ..MessageFilter::default()
     };
     let lines = all(&s, &f);
     assert_eq!(seqs(&lines), [0, 2, 4]);
     assert!(lines.iter().all(|m| m.pid == Some(0x101)));
+}
+
+#[test]
+fn capped_groups_are_the_first_ones() {
+    let (_w, s) = store_with(StoreOptions {
+        mute_after: None,
+        renderer: Some(renderer(false)),
+        ..StoreOptions::default()
+    });
+    // 300 clés, dans l'ordre de leur première occurrence, puis une seconde occurrence de chacune.
+    push_all(
+        &s,
+        (0..600u16).map(|i| cc(0x100 + i % 300, u64::from(i) * 188)),
+    );
+    for f in [MessageFilter::default(), text("discontinuité")] {
+        let all = s.message_groups(&f).unwrap();
+        assert_eq!(all.len(), 300, "{f:?}");
+        assert!(all.iter().all(|g| g.total == 2), "{f:?}");
+        let first = s.message_groups_first(&f, 7).unwrap();
+        assert_eq!(first, all[..7], "{f:?}");
+        assert_eq!(s.message_groups_first(&f, 0).unwrap(), []);
+        assert_eq!(s.message_groups_first(&f, 1_000).unwrap(), all);
+    }
 }
 
 #[test]
@@ -359,7 +382,7 @@ fn filters_combine() {
     assert_eq!(
         q(MessageFilter {
             families: vec![Family::Transport],
-            pids: vec![2],
+            pids: vec![PidSel::Pid(2)],
             ..d()
         }),
         [1, 5]
@@ -369,9 +392,10 @@ fn filters_combine() {
             severities: vec![Severity::Error],
             families: vec![Family::Transport],
             sub_families: vec!["continuity".into()],
-            pids: vec![2],
+            pids: vec![PidSel::Pid(2)],
             ids: ids(&["ts-pcr-late"]),
             text: None,
+            runs: RunScope::Current,
         }),
         [5]
     );
@@ -384,7 +408,7 @@ fn filters_combine() {
     );
     let c = s
         .message_counts(&MessageFilter {
-            pids: vec![1],
+            pids: vec![PidSel::Pid(1)],
             ..d()
         })
         .unwrap();
@@ -476,6 +500,16 @@ fn messages_at_matches_the_filtered_order() {
         [7_500, 7_501]
     );
     assert!(s.messages_at(&none, 15_003, 2).unwrap().is_empty());
+    // Page et compteurs d'une même lecture.
+    let (rows, counts) = s.page_with_counts(&f, PageAt::Row(10), 3).unwrap();
+    assert_eq!(seqs(&rows), seqs(&warnings[10..13]));
+    assert_eq!(counts, s.message_counts(&f).unwrap());
+    assert_eq!(counts.warnings, 5_001);
+    let (rows, counts) = s
+        .page_with_counts(&none, PageAt::Cursor(PageFrom::End), 2)
+        .unwrap();
+    assert_eq!(seqs(&rows), [15_001, 15_002]);
+    assert_eq!(counts.errors + counts.warnings + counts.infos, 15_003);
 }
 
 #[test]
@@ -509,7 +543,7 @@ fn search_finds_rendered_words_by_prefix() {
     assert_eq!(q(text("pcr*")), [0, 3]);
     // Texte combiné aux autres filtres.
     let f = MessageFilter {
-        pids: vec![2],
+        pids: vec![PidSel::Pid(2)],
         ..text("pcr")
     };
     assert_eq!(q(f.clone()), [3]);
@@ -637,4 +671,280 @@ proptest! {
             m.params.iter().map(|(n, v)| ((*n).to_owned(), v.clone())).collect();
         prop_assert_eq!(&got[0].params, &want);
     }
+}
+
+const BULK: MsgDef = MsgDef {
+    id: "bulk",
+    params: &[],
+};
+
+fn bulk() -> Message {
+    Message::new(&BULK, Severity::Warning, Family::Transport, "bulk")
+}
+
+/// Filtre qui retient tout mais n'est pas « plain » : `seq_at_row` y passe par `OFFSET`.
+fn offset_filter() -> MessageFilter {
+    MessageFilter {
+        severities: vec![Severity::Error, Severity::Warning, Severity::Info],
+        ..MessageFilter::default()
+    }
+}
+
+/// Envoie `n` messages à `sink` puis attend leur validation.
+fn send(sink: &mut ma_store::StoreSink, n: u64) {
+    for _ in 0..n {
+        sink.push(bulk());
+    }
+    sink.flush().unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(6))]
+    /// Trois analyses de 0 à 20 000 messages entrelacés, dont une remplacée en cours de route :
+    /// le rang par marques rend le `seq` de la requête `OFFSET`.
+    #[test]
+    fn row_lookup_matches_offset_on_random_runs(
+        index in 0u64..=20_000,
+        tr_old in 0u64..=20_000,
+        tr_new in 0u64..=20_000,
+        br in 0u64..=20_000,
+        chunk in 1u64..=5_000,
+        rows in proptest::collection::vec(any::<u64>(), 50),
+    ) {
+        let (_w, s) = store();
+        let tr1 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+        let b = s.begin_run(RunKind::Bitrate, String::new(), 0).unwrap();
+        let mut sinks = (s.message_sink(), s.message_sink_in(tr1), s.message_sink_in(b));
+        let mut left = (index, tr_old, br);
+        while left != (0, 0, 0) {
+            for (sink, n) in [
+                (&mut sinks.0, &mut left.0),
+                (&mut sinks.1, &mut left.1),
+                (&mut sinks.2, &mut left.2),
+            ] {
+                let k = (*n).min(chunk);
+                send(sink, k);
+                *n -= k;
+            }
+        }
+        // Remplacement en cours de route : les messages de `tr1` disparaissent.
+        let tr2 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+        let mut sink = s.message_sink_in(tr2);
+        let mut left = (tr_new, index.min(1_000));
+        while left != (0, 0) {
+            let k = left.0.min(chunk);
+            send(&mut sink, k);
+            left.0 -= k;
+            let k = left.1.min(chunk);
+            send(&mut sinks.2, k);
+            left.1 -= k;
+        }
+        let plain = MessageFilter::default();
+        let total = s.message_counts(&plain).unwrap().warnings;
+        prop_assert_eq!(total, index + br + index.min(1_000) + tr_new);
+        for r in rows.iter().map(|r| r % (total + 1)).chain([0, total, total + 1]) {
+            let want = s.seq_at_row(&offset_filter(), r).unwrap();
+            prop_assert_eq!(s.seq_at_row(&plain, r).unwrap(), want, "ligne {}", r);
+            prop_assert_eq!(want.is_none(), r >= total);
+            let page = s.messages_at(&plain, r, 3).unwrap();
+            prop_assert_eq!(page.first().map(|m| m.seq), want);
+            prop_assert!(page.len() <= 3);
+        }
+    }
+}
+
+#[test]
+fn filter_without_pid_selects_only_unbound_messages() {
+    let (_w, s) = store_with(StoreOptions {
+        renderer: Some(renderer(false)),
+        mute_after: None,
+        ..StoreOptions::default()
+    });
+    let unbound = |id| Message::new(&FILE_SHORT, Severity::Error, Family::File, id);
+    let msgs = (0..3)
+        .map(|_| unbound("a"))
+        .chain((0..2).map(|i| cc(0x100, i)));
+    push_all(&s, msgs);
+    let with = |pids: Vec<PidSel>| MessageFilter {
+        pids,
+        ..MessageFilter::default()
+    };
+    let n = |f: &MessageFilter| all(&s, f).len();
+    assert_eq!(n(&with(vec![PidSel::None])), 3);
+    assert_eq!(n(&with(vec![PidSel::Pid(0x100)])), 2);
+    assert_eq!(n(&with(vec![PidSel::None, PidSel::Pid(0x100)])), 5);
+    // Compteurs, rang et groupes suivent le même critère.
+    let f = with(vec![PidSel::None]);
+    assert_eq!(s.message_counts(&f).unwrap().errors, 3);
+    assert_eq!(
+        s.message_counts(&with(vec![PidSel::Pid(0x100)]))
+            .unwrap()
+            .warnings,
+        2
+    );
+    assert_eq!(s.messages_at(&f, 2, 10).unwrap().len(), 1);
+    // « Aucun PID » avec une recherche plein texte : compteurs et page comptent les mêmes messages.
+    let searched = MessageFilter {
+        text: Some("autre".into()),
+        pids: vec![PidSel::None],
+        ..MessageFilter::default()
+    };
+    assert_eq!(all(&s, &searched).len(), 3);
+    let counts = s.message_counts(&searched).unwrap();
+    assert_eq!((counts.errors, counts.warnings, counts.infos), (3, 0, 0));
+    // Le groupe `(id, pid = None)` se déplie en exactement ses messages.
+    let group = s
+        .message_groups(&f)
+        .unwrap()
+        .into_iter()
+        .find(|g| g.pid.is_none())
+        .unwrap();
+    assert_eq!((group.id.as_str(), group.total), ("file-short", 3));
+    let unfolded = MessageFilter {
+        ids: vec![group.id.clone()],
+        pids: vec![PidSel::None],
+        ..MessageFilter::default()
+    };
+    let got = all(&s, &unfolded);
+    assert_eq!(got.len(), 3);
+    assert!(got.iter().all(|m| m.pid.is_none() && m.id == group.id));
+    assert_eq!(got[0].seq, group.first_seq.unwrap());
+}
+
+/// Parcours de bout en bout (écrivain compris) d'une analyse remplacée. Le périmètre `RunScope`
+/// lui-même est discriminé par `groups_and_counts_follow_current_runs` (`store.rs`), où l'ancienne
+/// analyse est encore en base.
+#[test]
+fn replaced_run_is_gone_end_to_end() {
+    let (_w, s) = store();
+    let tr1 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let mut sink = s.message_sink_in(tr1);
+    send(&mut sink, 10);
+    let tr2 = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let mut sink = s.message_sink_in(tr2);
+    send(&mut sink, 4);
+    let f = MessageFilter::default();
+    assert_eq!(s.message_counts(&f).unwrap().warnings, 4);
+    assert_eq!(s.messages_at(&f, 0, 100).unwrap().len(), 4);
+    assert_eq!(s.seq_at_row(&f, 4).unwrap(), None);
+    let all_runs = MessageFilter {
+        runs: RunScope::All,
+        ..MessageFilter::default()
+    };
+    assert_eq!(s.message_counts(&all_runs).unwrap().warnings, 4);
+    let only = MessageFilter {
+        runs: RunScope::Only(vec![tr1]),
+        ..MessageFilter::default()
+    };
+    assert_eq!(s.message_counts(&only).unwrap().warnings, 0);
+    assert_eq!(s.seq_at_row(&only, 0).unwrap(), None);
+}
+
+#[test]
+fn messages_of_frame_filters_pid_and_image() {
+    let (_w, s) = store();
+    let on = |pid: Option<u16>, idx: u32| {
+        let m = Message::new(&FILE_SHORT, Severity::Warning, Family::Video, "x").frame(idx);
+        match pid {
+            Some(p) => m.pid(p),
+            None => m,
+        }
+    };
+    push_all(
+        &s,
+        [
+            on(Some(0x100), 12),
+            on(Some(0x100), 13),
+            on(Some(0x101), 12),
+            on(Some(0x100), 12),
+            on(None, 12),
+            on(Some(0x100), 12),
+        ],
+    );
+    let f = MessageFilter::default();
+    let seqs = |pid, idx, limit| -> Vec<u64> {
+        s.messages_of_frame(&f, pid, idx, limit)
+            .unwrap()
+            .iter()
+            .map(|m| m.seq)
+            .collect()
+    };
+    assert_eq!(seqs(Some(0x100), 12, 10), [0, 3, 5]);
+    assert_eq!(seqs(Some(0x100), 12, 2), [0, 3]);
+    assert_eq!(seqs(Some(0x101), 12, 10), [2]);
+    assert_eq!(seqs(None, 12, 10), [4]);
+    assert_eq!(seqs(Some(0x100), 14, 10), Vec::<u64>::new());
+    assert_eq!(s.message(3).unwrap().unwrap().decode_idx, Some(12));
+    assert_eq!(s.message(99).unwrap(), None);
+}
+
+#[test]
+fn counts_by_node_split_pid_and_program() {
+    let (_w, s) = store();
+    let tr_old = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let node = |sev, pid: Option<u16>, program: Option<u16>| {
+        let mut m = Message::new(&FILE_SHORT, sev, Family::Tr101290, "p1");
+        if let Some(p) = pid {
+            m = m.pid(p);
+        }
+        if let Some(p) = program {
+            m = m.program(p);
+        }
+        m
+    };
+    let mut old = s.message_sink_in(tr_old);
+    old.push(node(Severity::Error, Some(0x999), Some(9)));
+    old.flush().unwrap();
+    let tr = s.begin_run(RunKind::Tr, String::new(), 0).unwrap();
+    let mut sink = s.message_sink_in(tr);
+    for _ in 0..3 {
+        sink.push(node(Severity::Error, Some(0x100), Some(1)));
+    }
+    sink.push(node(Severity::Error, Some(0x100), None));
+    for _ in 0..2 {
+        sink.push(node(Severity::Error, None, Some(2)));
+    }
+    sink.push(node(Severity::Warning, Some(0x101), Some(1)));
+    sink.push(node(Severity::Info, Some(0x101), Some(1)));
+    sink.flush().unwrap();
+    let n = |pid, program, errors, warnings| NodeCounts {
+        pid,
+        program,
+        errors,
+        warnings,
+    };
+    let got = s.message_counts_by_node(&MessageFilter::default()).unwrap();
+    assert_eq!(
+        got,
+        [
+            n(None, Some(2), 2, 0),
+            n(Some(0x100), None, 1, 0),
+            n(Some(0x100), Some(1), 3, 0),
+            n(Some(0x101), Some(1), 0, 1),
+        ]
+    );
+    let only_errors = MessageFilter {
+        severities: vec![Severity::Error],
+        ..MessageFilter::default()
+    };
+    assert_eq!(s.message_counts_by_node(&only_errors).unwrap().len(), 3);
+}
+
+/// `messages_on` : la page de `messages` lue sur la voie donnée (export du rapport, voie des
+/// analyses), sans toucher à la voie des requêtes.
+#[test]
+fn messages_on_reads_the_same_page_on_the_given_lane() {
+    let (_w, s) = store();
+    push_all(&s, (0..10).map(|i| cc(0x100, i * 188)));
+    let f = MessageFilter::default();
+    let query = s.lane_reads(ma_store::ReadLane::Query);
+    let analysis = s.lane_reads(ma_store::ReadLane::Analysis);
+    let on = s
+        .messages_on(ma_store::ReadLane::Analysis, &f, PageFrom::After(2), 4)
+        .unwrap();
+    assert_eq!(s.lane_reads(ma_store::ReadLane::Query), query);
+    assert_eq!(s.lane_reads(ma_store::ReadLane::Analysis), analysis + 1);
+    assert_eq!(on, s.messages(&f, PageFrom::After(2), 4).unwrap());
+    assert_eq!(on.len(), 4);
+    assert!(on.iter().all(|m| m.seq > 2));
 }

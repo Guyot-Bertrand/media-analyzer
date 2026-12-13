@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 use ma_core::{Alignment, AuSource, Codec, Progress, PtsOrder};
 use ma_io::{IoError, Source};
 use ma_open::{
-    AlignError, ES_TRACK, FormatKind, FormatReader, FsResolver, Input, Location, MESSAGES,
-    MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
+    AlignError, ES_TRACK, FormatKind, FormatReader, FrameInfo, FsResolver, Input, Location,
+    MESSAGES, MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
 };
 use ma_store::{RunKind, RunStatus, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
-use ma_tr101290::{AnalysisOptions, Launch, TrConfig};
+use ma_tr101290::{AnalysisOptions, AnalyzeError, Launch, TrConfig};
 use ma_ts::PacketFormat;
 use ma_ts::testutil::{pat, pmt, psi_packets};
 
@@ -271,6 +271,41 @@ fn ts_media_file_exposes_alignment() {
     f.close();
 }
 
+#[test]
+fn ts_media_file_locates_positions_in_frames() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
+    wait_complete(&*f);
+    let track = f.videos().into_iter().next().expect("piste");
+    let program = track.program.expect("programme");
+    assert_eq!(f.reference_video(program), Some(track.id));
+    assert_eq!(f.reference_video(program.wrapping_add(1)), None);
+    for k in [0, 5, 40] {
+        let at = f.frame_info(track.id, k).unwrap().expect("image").offset;
+        assert_eq!(f.frame_at(program, at).unwrap(), Some(k), "image {k}");
+    }
+    assert_eq!(f.frame_at(program.wrapping_add(1), 0).unwrap(), None);
+    // `frame_at_on` : même réponse, lue sur la voie demandée seulement.
+    let at = f.frame_info(track.id, 5).unwrap().expect("image").offset;
+    let (query, analysis) = (
+        f.store().lane_reads(ma_store::ReadLane::Query),
+        f.store().lane_reads(ma_store::ReadLane::Analysis),
+    );
+    assert_eq!(
+        f.frame_at_on(ma_store::ReadLane::Analysis, program, at)
+            .unwrap(),
+        Some(5)
+    );
+    assert_eq!(f.store().lane_reads(ma_store::ReadLane::Query), query);
+    assert!(f.store().lane_reads(ma_store::ReadLane::Analysis) > analysis);
+    f.close();
+    let es = open(&reg, &corpus_file("es_h264"), &ws).unwrap();
+    assert_eq!(es.reference_video(1), None);
+    assert_eq!(es.frame_at(1, 0).unwrap(), None);
+    es.close();
+}
+
 /// TS valide sans aucun flux vidéo (PAT et PMT d'un seul flux audio).
 fn audio_only() -> Vec<u8> {
     let mut v = Vec::new();
@@ -418,6 +453,15 @@ impl MediaFile for PlaylistMedia {
     }
     fn close(&self) {
         self.0.close();
+    }
+    fn frame_info(&self, video: u32, decode_idx: u32) -> Result<Option<FrameInfo>, StoreError> {
+        self.0.frame_info(video, decode_idx)
+    }
+    fn cancel_index(&self) {
+        self.0.cancel_index();
+    }
+    fn index_end(&self) -> Option<Result<(), OpenError>> {
+        self.0.index_end()
     }
 }
 
@@ -680,8 +724,67 @@ fn close_cancels_transport_analysis() {
     assert!(t.wait_idle(Duration::from_secs(10)), "analyse non arrêtée");
     assert!(matches!(
         t.analyze(&[RunKind::Tr], TrConfig::default()),
-        Err(StoreError::Discarded)
+        Err(AnalyzeError::Store(StoreError::Discarded))
     ));
     drop(f);
     assert_eq!(bases(&ws), 0);
+}
+
+/// `syn-events-lost`, émis par les index TS et ES brut, est déclaré une fois, par le découpeur
+/// (`ma_es::MESSAGES`), et dans aucun autre catalogue de la chaîne d'ouverture.
+#[test]
+fn events_lost_is_declared_once() {
+    let id = "syn-events-lost";
+    assert!(ma_es::MESSAGES.iter().any(|m| m.id == id));
+    assert_eq!(ma_es::SYNTAX_EVENTS_LOST.id, id);
+    for (crate_name, catalog) in [
+        ("ma-ts", ma_ts::MESSAGES),
+        ("ma-open", MESSAGES),
+        ("ma-store", ma_store::MESSAGES),
+        ("ma-tr101290", ma_tr101290::MESSAGES),
+        ("ma-bits", ma_bits::rules::MESSAGES),
+    ] {
+        assert!(
+            catalog.iter().all(|m| m.id != id),
+            "{id} déclaré aussi par {crate_name}"
+        );
+    }
+}
+
+/// Attend la fin de l'indexation de `f` (sans attendre son fil plus de 30 s).
+fn wait_end(f: &dyn MediaFile) -> Result<(), OpenError> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(r) = f.index_end() {
+            return r;
+        }
+        assert!(Instant::now() < deadline, "indexation sans fin");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn index_end_reports_completion_and_cancellation() {
+    let ws = workspace();
+    let reg = Registry::mvp();
+    for name in ["ts_ref", "es_h264"] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        assert!(wait_end(f.as_ref()).is_ok(), "{name}");
+        assert!(
+            f.progress().complete,
+            "{name} : fin Ok avec un index complet"
+        );
+        f.close();
+    }
+    for name in ["ts_cbr25", "es_h264"] {
+        let f = open(&reg, &corpus_file(name), &ws).unwrap();
+        f.wait_first_frame().unwrap();
+        f.cancel_index();
+        match wait_end(f.as_ref()) {
+            // Indexation déjà finie avant l'annulation : rien à signaler.
+            Ok(()) => assert!(f.progress().complete, "{name}"),
+            Err(e) => assert!(matches!(e, OpenError::Abandoned), "{name} : {e:?}"),
+        }
+        f.close();
+    }
 }
