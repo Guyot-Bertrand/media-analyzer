@@ -1,0 +1,341 @@
+// Transport du pont local `ma-bridge` (M6a) : appels et événements par WebSocket (`/ws?token=`),
+// octets et services de l'hôte par HTTP (`/bytes/…`, `/host/…`, en-tête `x-ma-token`).
+//
+// Protocole : appel `{ id, method, request }` ; réponse `{ id, ok }`, `{ id, error: ApiError }` ou
+// `{ id, bridge_error: { kind, detail } }` ; événement `{ event }`. Le pont n'accepte qu'un client :
+// une connexion refusée (409, le client précédent n'est pas encore vu fermé) est réessayée après
+// sa fermeture, un nombre borné de fois. Une connexion perdue (ou fermée par le pont : appel qui
+// panique, file sortante pleine) rejette chaque appel en cours `disconnected` ; `reconnect()`
+// (bouton de l'interface, `online`, `visibilitychange`) retente.
+import type { ApiError, Event } from "@contract";
+import { EngineFailure, TransportFailure, type TransportFailureKind } from "./errors";
+import type {
+  ByteMethod,
+  ByteReq,
+  FileStat,
+  Host,
+  Method,
+  PathEntry,
+  Req,
+  Res,
+  Transport,
+} from "./types";
+
+/** Clé du jeton dans le stockage de session de l'onglet. */
+const TOKEN_KEY = "ma-bridge-token";
+/** En-tête du jeton des routes HTTP du pont. */
+const TOKEN_HEADER = "x-ma-token";
+/** Tentatives d'ouverture du WebSocket par connexion ou reconnexion. */
+const MAX_ATTEMPTS = 8;
+/** Attente avant la tentative suivante : doublée à chaque échec, plafonnée. */
+const FIRST_RETRY_MS = 100;
+const MAX_RETRY_MS = 2000;
+
+/**
+ * Jeton du pont : `?token=` de l'URL (imprimée par `cargo xtask ui serve`), mis en stockage de
+ * session et retiré de l'URL (historique remplacé) ; sinon celui du stockage (rechargement).
+ */
+export function readToken(loc: Location, hist: History, store: Storage): string | null {
+  const params = new URLSearchParams(loc.search);
+  const token = params.get("token");
+  if (token === null || token === "") {
+    return store.getItem(TOKEN_KEY);
+  }
+  store.setItem(TOKEN_KEY, token);
+  params.delete("token");
+  const rest = params.toString();
+  hist.replaceState(hist.state, "", `${loc.pathname}${rest === "" ? "" : `?${rest}`}${loc.hash}`);
+  return token;
+}
+
+interface Pending {
+  resolve(v: unknown): void;
+  reject(e: unknown): void;
+}
+
+type ServerMsg =
+  | { id: number; ok: unknown }
+  | { id: number; error: ApiError }
+  | { id: number; bridge_error: { kind: TransportFailureKind; detail: string } }
+  | { event: Event };
+
+function disconnected(detail: string): TransportFailure {
+  return new TransportFailure("disconnected", detail);
+}
+
+/** Lève l'échec rendu par une route HTTP du pont (409 : `ApiError`, 400 : `BridgeError`). */
+async function httpFailure(res: Response): Promise<never> {
+  if (res.status === 409) {
+    throw new EngineFailure((await res.json()) as ApiError);
+  }
+  if (res.status === 400) {
+    const body = (await res.json().catch(() => null)) as {
+      kind?: TransportFailureKind;
+      detail?: string;
+    } | null;
+    if (body?.kind !== undefined) {
+      throw new TransportFailure(body.kind, body.detail ?? "");
+    }
+  }
+  throw new TransportFailure("http", `${res.status} ${res.statusText}`);
+}
+
+/** GET sur une route du pont avec le jeton ; une erreur réseau rejette `disconnected`. */
+async function get(
+  fetchImpl: typeof fetch,
+  base: URL,
+  path: string,
+  token: string,
+): Promise<Response> {
+  try {
+    return await fetchImpl(new URL(path, base).href, { headers: { [TOKEN_HEADER]: token } });
+  } catch (e) {
+    throw disconnected(e instanceof Error ? e.message : String(e));
+  }
+}
+
+/** Chemin de la route d'octets d'une méthode (`/bytes/<méthode>/<segments>`). */
+function bytesPath<B extends ByteMethod>(method: B, request: ByteReq<B>): string {
+  switch (method) {
+    case "frame_pixels": {
+      const r = request as ByteReq<"frame_pixels">;
+      return `/bytes/frame_pixels/${r.session}/${r.ticket}`;
+    }
+    case "syntax_bytes": {
+      const r = request as ByteReq<"syntax_bytes">;
+      return `/bytes/syntax_bytes/${r.session}/${r.video}/${r.decode_idx}`;
+    }
+    default: {
+      const never: never = method;
+      throw new TransportFailure("bytes_method", String(never));
+    }
+  }
+}
+
+export class BridgeTransport implements Transport {
+  private socket: WebSocket | null = null;
+  private up = false;
+  private connecting = false;
+  private disposed = false;
+  private nextId = 1;
+  private readonly pending = new Map<number, Pending>();
+  private readonly events = new Set<(e: Event) => void>();
+  private readonly connection = new Set<(up: boolean) => void>();
+  private readonly cleanups: (() => void)[] = [];
+
+  private constructor(
+    private readonly wsUrl: string,
+    private readonly base: URL,
+    private readonly token: string,
+    private readonly WebSocketImpl: typeof WebSocket,
+    private readonly fetchImpl: typeof fetch,
+  ) {}
+
+  /** Ouvre la connexion au pont ; rejette `disconnected` si elle reste refusée. */
+  static async connect(opts: {
+    base: URL;
+    token: string;
+    WebSocketImpl?: typeof WebSocket;
+    fetchImpl?: typeof fetch;
+  }): Promise<BridgeTransport> {
+    const url = new URL("/ws", opts.base);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("token", opts.token);
+    const t = new BridgeTransport(
+      url.href,
+      opts.base,
+      opts.token,
+      opts.WebSocketImpl ?? WebSocket,
+      opts.fetchImpl ?? ((input, init) => fetch(input, init)),
+    );
+    if (!(await t.open())) {
+      t.dispose();
+      throw disconnected("connexion au pont refusée");
+    }
+    return t;
+  }
+
+  /**
+   * Retente la connexion si elle est perdue (sans effet si elle est ouverte ou en cours) ; à
+   * appeler par l'interface (bouton) ou sur `online` et `visibilitychange`.
+   */
+  reconnect(): void {
+    if (this.disposed || this.up || this.connecting) return;
+    void this.open();
+  }
+
+  /** Retente la connexion sur `online` et quand la page redevient visible. */
+  watchWake(win: Window, doc: Document): void {
+    const wake = (): void => {
+      if (doc.visibilityState === "visible") this.reconnect();
+    };
+    win.addEventListener("online", wake);
+    doc.addEventListener("visibilitychange", wake);
+    this.cleanups.push(() => {
+      win.removeEventListener("online", wake);
+      doc.removeEventListener("visibilitychange", wake);
+    });
+  }
+
+  call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>> {
+    const socket = this.socket;
+    if (this.disposed || !this.up || socket === null) {
+      return Promise.reject(disconnected("pont non connecté"));
+    }
+    const id = this.nextId++;
+    return new Promise<Res<M>>((resolve, reject) => {
+      this.pending.set(id, { resolve: (v) => resolve(v as Res<M>), reject });
+      socket.send(JSON.stringify({ id, method, request }));
+    });
+  }
+
+  async bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null> {
+    const res = await get(this.fetchImpl, this.base, bytesPath(method, request), this.token);
+    if (res.status === 204) return null;
+    if (res.ok) return res.arrayBuffer();
+    return httpFailure(res);
+  }
+
+  onEvent(listener: (e: Event) => void): () => void {
+    this.events.add(listener);
+    return () => this.events.delete(listener);
+  }
+
+  /** L'auditeur apprend aussitôt l'état courant, puis chaque changement. */
+  onConnection(listener: (up: boolean) => void): () => void {
+    this.connection.add(listener);
+    listener(this.up);
+    return () => this.connection.delete(listener);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const c of this.cleanups.splice(0)) c();
+    this.rejectPending("transport fermé");
+    this.socket?.close();
+    this.socket = null;
+    this.up = false;
+    this.events.clear();
+    this.connection.clear();
+  }
+
+  /** Tentatives d'ouverture, chacune après la fermeture de la précédente ; vrai si ouvert. */
+  private async open(): Promise<boolean> {
+    this.connecting = true;
+    try {
+      let wait = FIRST_RETRY_MS;
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS && !this.disposed; attempt++) {
+        if (await this.attempt()) return true;
+        if (attempt === MAX_ATTEMPTS || this.disposed) break;
+        await new Promise((r) => setTimeout(r, wait));
+        wait = Math.min(wait * 2, MAX_RETRY_MS);
+      }
+      return false;
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  /** Une tentative : vrai à l'ouverture, faux à la fermeture (refus, 409, pont absent). */
+  private attempt(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const socket = new this.WebSocketImpl(this.wsUrl);
+      let opened = false;
+      socket.addEventListener("open", () => {
+        if (this.disposed) {
+          socket.close();
+          resolve(false);
+          return;
+        }
+        opened = true;
+        this.socket = socket;
+        this.setUp(true);
+        resolve(true);
+      });
+      socket.addEventListener("message", (m: MessageEvent) => this.handleMessage(m));
+      socket.addEventListener("close", () => {
+        if (!opened) {
+          resolve(false);
+          return;
+        }
+        if (this.socket === socket && !this.disposed) {
+          this.socket = null;
+          this.rejectPending("connexion au pont perdue");
+          this.setUp(false);
+        }
+      });
+    });
+  }
+
+  private setUp(up: boolean): void {
+    if (this.up === up) return;
+    this.up = up;
+    for (const l of [...this.connection]) {
+      try {
+        l(up);
+      } catch (e) {
+        console.error("bridge connection listener failed", e);
+      }
+    }
+  }
+
+  private rejectPending(detail: string): void {
+    const pending = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of pending) p.reject(disconnected(detail));
+  }
+
+  private handleMessage(m: MessageEvent): void {
+    if (typeof m.data !== "string") return;
+    let msg: ServerMsg;
+    try {
+      msg = JSON.parse(m.data) as ServerMsg;
+    } catch (e) {
+      console.error("bridge message is not JSON", e);
+      return;
+    }
+    if ("event" in msg) {
+      for (const l of [...this.events]) {
+        try {
+          l(msg.event);
+        } catch (e) {
+          console.error("bridge event listener failed", e);
+        }
+      }
+      return;
+    }
+    const p = this.pending.get(msg.id);
+    if (p === undefined) return;
+    this.pending.delete(msg.id);
+    if ("ok" in msg) {
+      p.resolve(msg.ok);
+    } else if ("error" in msg) {
+      p.reject(new EngineFailure(msg.error));
+    } else {
+      p.reject(new TransportFailure(msg.bridge_error.kind, msg.bridge_error.detail));
+    }
+  }
+}
+
+/** Services de l'hôte du pont : `/host/stat` et `/host/complete`. */
+export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): Host {
+  const f = fetchImpl ?? ((input, init) => fetch(input, init));
+  return {
+    kind: "bridge",
+    canDropFiles: false,
+    async stat(path: string): Promise<FileStat | null> {
+      const res = await get(f, base, `/host/stat?${new URLSearchParams({ path })}`, token);
+      if (res.status === 404) return null;
+      if (!res.ok) return httpFailure(res);
+      const s = (await res.json()) as { is_file: boolean; size: number; modified_ms: number };
+      return { isFile: s.is_file, size: s.size, modifiedMs: s.modified_ms };
+    },
+    async complete(prefix: string): Promise<PathEntry[]> {
+      const res = await get(f, base, `/host/complete?${new URLSearchParams({ prefix })}`, token);
+      if (!res.ok) return httpFailure(res);
+      const body = (await res.json()) as { entries: { name: string; is_dir: boolean }[] };
+      return body.entries.map((e) => ({ name: e.name, isDir: e.is_dir }));
+    },
+  };
+}
