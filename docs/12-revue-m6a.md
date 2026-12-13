@@ -42,3 +42,37 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **États d'Etats.dc.html couverts par la coque** : les trois dialogues, le chargement et l'image
   non décodable (dans la vue, jamais en dialogue). La zone corrompue (arbre, rapport, barre de
   position) et la sélection de plage viennent avec leurs vues (Tâches 12, 15, 16).
+
+## Vue Vidéo (Tâche 14)
+
+- **Niveau de zoom** : le bouton à liste déroulante de la maquette est une liste native (`select`,
+  « Ajusté · 63 % » quand l'ajustement est choisi), seule commande des paliers en fenêtre étroite
+  (moins de 1600 px), où les boutons Ajusté / 50 / 100 / 200 / 400 % sont masqués comme dans la
+  variante compacte. Les raccourcis (Ctrl++ / Ctrl+- / Ctrl+0, Maj+Y/U/V, G / Maj+G, T / Maj+T)
+  s'affichent dans la partie « touches » des infobulles, pas dans leur texte. Ctrl+→ (image I
+  suivante) n'est pas posé : il vient avec la navigation (Tâche 12).
+- **Pixels** : 100 % = un pixel source par pixel CSS (le facteur d'échelle de l'écran n'est pas
+  appliqué ; le canvas est agrandi par le navigateur en `image-rendering: pixelated`).
+- **Bandeau de l'image** (bas gauche) : type d'image, « Déc. · Prés. », puis le **mode de
+  décodage** (GPU / Logiciel, badge ajouté) et « corrompue » pour une image décodée malgré une
+  erreur du flux (badge ajouté). Le code temporel de la maquette n'est pas affiché : l'instant de
+  l'index n'est pas un horodatage pour un ES brut, et le PTS du flux vient avec le panneau Données
+  (Tâche 17).
+- **Image non décodable** : le texte sous le titre est la raison donnée par le moteur (avant le
+  premier point d'accès aléatoire, lien rompu…), pas le texte générique de la maquette (zone
+  corrompue). « Voir dans le rapport » n'est pas posé : il vient avec le rapport (Tâche 15).
+  « Décodage depuis l'image I précédente (2 GOP) » devient « Décodage depuis le point d'accès
+  précédent » (le nombre de GOP est un réglage).
+- **Erreur de lecture** sur une image déjà affichée (fichier tronqué ou modifié) : bandeau
+  d'avertissement sur l'image gardée, avec « Réessayer » (absent des maquettes).
+- **Grilles** : les frontières de slices suivent les adresses des tranches (pas seulement des
+  lignes horizontales), étiquette S*n* au premier bloc de la tranche ; tiles en tirets, étiquette
+  T*n* en haut à droite de la tile. L'infobulle « Tiles » donne les colonnes et lignes de l'image
+  affichée ; le bouton est inactif sans tiles (H.264, MPEG-2). Paire de champs : grille du premier
+  champ seulement, étirée sur l'image. Barre du pointeur : « MB » au lieu de « CTB » hors HEVC.
+- **Glisser, molette, double-clic** (déplacer, zoomer, ajuster) : posés ; la molette passe d'un
+  palier au suivant.
+- **WebGL2 indisponible** : message dans la vue (pas de repli de rendu côté Rust, spec §3.4).
+- **Jetons ajoutés** à `tokens.css` (extraits de VideoView.dc.html, identiques dans les deux
+  thèmes, sur l'image) : `--on-type`, `--grid-slice`, `--grid-tile`, `--overlay-label-bg`,
+  `--overlay-bg`, `--overlay-text`, `--overlay-text-2`.

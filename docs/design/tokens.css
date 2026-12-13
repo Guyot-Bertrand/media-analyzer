@@ -63,6 +63,15 @@
   --type-i: #C8323A;
   --type-p: #237A35;
   --type-b: #2563D6;
+  --on-type: #FFFFFF;
+
+  /* Superpositions de la vue Vidéo, sur l'image dans les deux thèmes (VideoView.dc.html) */
+  --grid-slice: #FFFFFF;
+  --grid-tile: #FFD43B;
+  --overlay-label-bg: rgba(0, 0, 0, 0.72);
+  --overlay-bg: rgba(0, 0, 0, 0.78);
+  --overlay-text: #E6EAF0;
+  --overlay-text-2: #AEB7C4;
 
   /* Séries du graphe de débits (thème sombre ; voir BitrateView pour le clair) */
   --series-1: #8C9EFF; --series-2: #E0B45C; --series-3: #3CC9B8;

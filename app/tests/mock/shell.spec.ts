@@ -68,10 +68,11 @@ test("shell fits 1366 by 768 without horizontal scroll", async ({ page }) => {
   }));
   expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
   expect(sizes.bodyScroll).toBeLessThanOrEqual(sizes.client);
-  // La barre d'outils tient sans libellés.
-  const toolbar = page.getByRole("toolbar");
-  const overflow = await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth);
-  expect(overflow).toBeLessThanOrEqual(0);
+  // La barre d'outils tient sans libellés, comme celle de la vue (sur plusieurs lignes au besoin).
+  for (const toolbar of await page.getByRole("toolbar").all()) {
+    const overflow = await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  }
 });
 
 test("tab order reaches menus toolbar panels and thumbnails with a visible focus ring", async ({ page }) => {
@@ -89,7 +90,8 @@ test("tab order reaches menus toolbar panels and thumbnails with a visible focus
   });
   const reached = new Set<string>();
   const labels = new Set<string>();
-  for (let i = 0; i < 40; i += 1) {
+  // Barre de la vue Vidéo comprise (une vingtaine d'arrêts).
+  for (let i = 0; i < 80; i += 1) {
     await page.keyboard.press("Tab");
     const focused = await page.evaluate(() => {
       const el = document.activeElement as HTMLElement | null;

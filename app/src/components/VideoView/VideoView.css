@@ -1,0 +1,337 @@
+/* Vue Vidéo (VideoView.dc.html) : barre d'outils, scène de l'image, barre du pointeur (26 px). */
+.video-view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+}
+
+.video-toolbar {
+  min-height: 36px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: var(--space-1) 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.video-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.video-group-label {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.video-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line-strong);
+}
+
+.video-zoom-step {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-2);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.video-zoom-out {
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+  margin-right: -4px;
+}
+
+.video-zoom-in {
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  margin-left: -4px;
+}
+
+.video-zoom-select {
+  height: 26px;
+  min-width: 96px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0;
+  background: var(--bg-field);
+  color: var(--text);
+  font-size: var(--fs-mono);
+  cursor: pointer;
+}
+
+.video-presets {
+  display: flex;
+  gap: 2px;
+  margin-left: 6px;
+}
+
+.video-toggle {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.video-toggle.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+
+.video-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.video-toggle[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.video-comp {
+  width: 26px;
+  padding: 0;
+  font-weight: 500;
+}
+
+.video-swatch {
+  width: 10px;
+  height: 0;
+}
+
+.video-swatch-slice {
+  border-top: 2px solid var(--grid-slice);
+}
+
+.video-swatch-tile {
+  border-top: 2px dashed var(--grid-tile);
+}
+
+.video-future {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-disabled);
+  font: inherit;
+  white-space: nowrap;
+  cursor: not-allowed;
+}
+
+.video-soon {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-badge);
+  background: var(--bg-3);
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.video-alpha {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.video-alpha input {
+  width: 90px;
+  accent-color: var(--accent);
+}
+
+.video-alpha-value {
+  width: 40px;
+  color: var(--text-2);
+}
+
+.video-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--video-bg);
+}
+
+.video-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.video-canvas {
+  position: absolute;
+  image-rendering: pixelated;
+}
+
+.video-grids {
+  position: absolute;
+  pointer-events: none;
+}
+
+.video-grid-lines {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.video-grid-lines path {
+  fill: none;
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.video-grid-slices {
+  stroke: var(--grid-slice);
+}
+
+.video-grid-tiles {
+  stroke: var(--grid-tile);
+  stroke-dasharray: 4 3;
+}
+
+.video-grid-label {
+  position: absolute;
+  padding: 0 var(--space-1);
+  background: var(--overlay-label-bg);
+  font-size: 10px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.video-grid-label-slice {
+  color: var(--grid-slice);
+}
+
+.video-grid-label-tile {
+  color: var(--grid-tile);
+}
+
+.video-info {
+  position: absolute;
+  left: var(--space-2);
+  bottom: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: 4px;
+  background: var(--overlay-bg);
+  color: var(--overlay-text);
+  font-size: var(--fs-small);
+  line-height: 14px;
+}
+
+.video-type {
+  min-width: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-badge);
+  color: var(--on-type);
+  font-weight: 600;
+  text-align: center;
+}
+
+.video-type-i {
+  background: var(--type-i);
+}
+
+.video-type-p {
+  background: var(--type-p);
+}
+
+.video-type-b {
+  background: var(--type-b);
+}
+
+.video-mode,
+.video-corrupt {
+  padding: 0 var(--space-1);
+  border: 1px solid var(--overlay-text-2);
+  border-radius: var(--radius-badge);
+  color: var(--overlay-text-2);
+}
+
+.video-pending,
+.video-message {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: 4px;
+  background: var(--overlay-bg);
+  color: var(--overlay-text);
+  font-size: var(--fs-small);
+}
+
+.video-message {
+  left: var(--space-2);
+  right: auto;
+  max-width: calc(100% - 2 * var(--space-2));
+}
+
+.video-state {
+  position: absolute;
+  inset: var(--space-3);
+  outline: 1px solid var(--line);
+}
+
+.video-cursorbar {
+  height: 26px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-3);
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.video-cursorbar .mono {
+  color: var(--text-2);
+}
+
+.video-cursorbar-spacer {
+  flex: 1;
+}

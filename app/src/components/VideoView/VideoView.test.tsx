@@ -1,0 +1,341 @@
+import type { ApiError, FrameData, FrameRequest, NavTargets } from "@contract";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { covers } from "../../test/covers";
+import { FakeTransport } from "../../test/fakeTransport";
+import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
+import {
+  syntheticGridFrameData,
+  syntheticMireY,
+  syntheticPlanes,
+} from "../../test/fixtures/syntheticFrames";
+import { renderWithApp } from "../../test/render";
+import type { FrameRenderer } from "../../video/gl";
+import type { Planes, ViewOptions } from "../../video/pixels";
+import { VideoView } from "./VideoView";
+
+const VIEW = { width: 800, height: 450 };
+const NBSP = " ";
+
+/** Moteur de rendu simulé : garde les dessins demandés. */
+class FakeRenderer implements FrameRenderer {
+  readonly draws: { p: Planes; o: ViewOptions; target: { width: number; height: number } }[] = [];
+  disposed = false;
+  draw(p: Planes, o: ViewOptions, target: { width: number; height: number }): void {
+    this.draws.push({ p, o, target });
+  }
+  dispose(): void {
+    this.disposed = true;
+  }
+  get last(): { p: Planes; o: ViewOptions; target: { width: number; height: number } } | undefined {
+    return this.draws.at(-1);
+  }
+}
+
+/** Réponse simulée à une demande d'image : image, échec, ou attente (réglée par le test). */
+type Respond = (r: FrameRequest) => Planes | ApiError | "hold";
+
+/**
+ * Moteur factice de la vue : `request_frame` rend un ticket et émet son événement `frame` après la
+ * réponse (ou avant, `eventFirst`) ; `frame_pixels` rend les octets du ticket.
+ */
+function videoEngine(respond: Respond, o: { eventFirst?: boolean; frameData?: (decodeIdx: number) => FrameData } = {}) {
+  const transport = new FakeTransport();
+  const requests: FrameRequest[] = [];
+  const bytes = new Map<number, ArrayBuffer>();
+  const held = new Map<number, FrameRequest>();
+  let next = 100;
+  const emit = (ticket: number, out: Planes | ApiError): void => {
+    if ("descriptor" in out) {
+      bytes.set(ticket, out.bytes);
+      transport.emit({
+        type: "frame",
+        session: 1,
+        ticket,
+        outcome: { type: "ready", descriptor: { ...out.descriptor, ticket } },
+      });
+    } else {
+      transport.emit({ type: "frame", session: 1, ticket, outcome: { type: "failed", error: out } });
+    }
+  };
+  transport.on("request_frame", (r) => {
+    requests.push(r.request);
+    const ticket = next++;
+    const out = respond(r.request);
+    if (out === "hold") {
+      held.set(ticket, r.request);
+    } else if (o.eventFirst === true) {
+      emit(ticket, out);
+    } else {
+      // Événement après la réponse (microtâche suivante).
+      void Promise.resolve().then(() => emit(ticket, out));
+    }
+    return { session: 1, value: ticket };
+  });
+  transport.onBytes((_m, req) => bytes.get((req as { ticket: number }).ticket) ?? null);
+  transport.on("frame_data", (r) => ({
+    type: "ready",
+    session: 1,
+    value: (o.frameData ?? ((d: number) => ({ ...syntheticGridFrameData(d), tiles: null, grids: [] })))(r.decode_idx),
+  }));
+  return {
+    transport,
+    requests,
+    /** Règle la demande gardée la plus ancienne. */
+    release(out: Planes | ApiError): void {
+      const first = held.keys().next();
+      if (first.done === true) throw new Error("aucune demande en attente");
+      held.delete(first.value);
+      emit(first.value, out);
+    },
+  };
+}
+
+/** Mire de la région demandée (image 1280 × 720 par défaut), rendue à la taille de sortie. */
+function frameFor(r: FrameRequest, full = { width: 1280, height: 720 }): Planes {
+  const region = r.region ?? { x: 0, y: 0, ...full };
+  return syntheticPlanes("planar10", Math.min(r.out_width, region.width), Math.min(r.out_height, region.height), {
+    region,
+    full,
+    pres_idx: r.pres_idx,
+    decode_idx: r.pres_idx,
+  });
+}
+
+function renderVideo(engine: ReturnType<typeof videoEngine>, renderer: FakeRenderer) {
+  return renderWithApp(<VideoView createRenderer={() => renderer} />, {
+    transport: engine.transport,
+    state: {
+      sessionId: 1,
+      session: syntheticReadySession(1),
+      selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+      current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+    },
+  });
+}
+
+describe("video view", () => {
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 0, ...VIEW }),
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  test("first frame is requested at the view size then at the fitted size", async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 0, y: 0, width: 800, height: 600 }),
+    );
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    // Taille inconnue : la taille de la vue (800 × 600) ; puis l'image entière ajustée (1280 × 720 →
+    // 800 × 450).
+    await waitFor(() => expect(engine.requests).toHaveLength(2));
+    expect(engine.requests[0]).toEqual({ video: SYNTHETIC_VIDEO, pres_idx: 0, region: null, out_width: 800, out_height: 600 });
+    expect(engine.requests[1]).toEqual({ video: SYNTHETIC_VIDEO, pres_idx: 0, region: null, out_width: 800, out_height: 450 });
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+    expect(screen.getByTestId("video-canvas")).toBeVisible();
+    expect(screen.getByTestId("video-mode")).toHaveTextContent("Logiciel");
+  });
+
+  test("zoom offers fit 50 100 200 400", async () => {
+    covers("IMG.ZOOM.01");
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    const presets = within(screen.getByTestId("video-zoom-presets")).getAllByRole("button");
+    expect(presets.map((b) => b.textContent)).toEqual(["Ajusté", `50${NBSP}%`, `100${NBSP}%`, `200${NBSP}%`, `400${NBSP}%`]);
+    const select = screen.getByRole("combobox", { name: "Niveau de zoom" });
+    expect(within(select).getAllByRole("option").map((o) => (o as HTMLOptionElement).value)).toEqual([
+      "fit",
+      "50",
+      "100",
+      "200",
+      "400",
+    ]);
+    await waitFor(() => expect(renderer.draws.length).toBeGreaterThan(0));
+    expect(select).toHaveDisplayValue(`Ajusté · 63${NBSP}%`);
+    // 400 % : la région visible (200 × 113 px source autour du centre) à sa taille native, dessinée ×4.
+    fireEvent.click(presets[4] as HTMLElement);
+    expect(presets[4]).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() =>
+      expect(engine.requests.at(-1)).toEqual({
+        video: SYNTHETIC_VIDEO,
+        pres_idx: 0,
+        region: { x: 540, y: 303, width: 200, height: 114 },
+        out_width: 200,
+        out_height: 114,
+      }),
+    );
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 456 }));
+    // Double-clic : retour à l'ajustement.
+    fireEvent.doubleClick(screen.getByTestId("video-stage"));
+    expect(presets[0]).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("future overlays are visible disabled with their tooltip", () => {
+    covers("IMG.OVL.01");
+    const engine = videoEngine((r) => frameFor(r));
+    renderVideo(engine, new FakeRenderer());
+    const group = screen.getByRole("group", { name: "Overlays" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(["Type de blocbientôt", "QPbientôt", "Vecteursbientôt"]);
+    for (const b of buttons) {
+      expect(b).toBeVisible();
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      expect(b.getAttribute("data-tip")).toMatch(/avec les décodeurs instrumentés$/);
+    }
+    // Survol : l'infobulle s'affiche.
+    fireEvent.mouseEnter(buttons[1] as HTMLElement);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Carte des QP par bloc — avec les décodeurs instrumentés");
+  });
+
+  test("loading keeps the previous image and undecodable offers the next i frame", async () => {
+    covers("IMG.STATE.01");
+    let hold = false;
+    const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));
+    const nav: NavTargets = {
+      video: SYNTHETIC_VIDEO,
+      pres_idx: 1,
+      mode: "all",
+      first: { type: "frame", pres_idx: 0 },
+      prev_intra: { type: "frame", pres_idx: 0 },
+      prev: { type: "frame", pres_idx: 0 },
+      next: { type: "frame", pres_idx: 2 },
+      next_intra: { type: "frame", pres_idx: 8 },
+      last: { type: "frame", pres_idx: 24 },
+    };
+    engine.transport.on("nav_targets", (r) => ({ session: r.session, value: { ...nav, pres_idx: r.pres_idx } }));
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+    const drawsBefore = renderer.draws.length;
+    // Image 1 demandée, réponse en attente : l'image 0 reste affichée, indicateur discret.
+    hold = true;
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
+    expect(screen.getByTestId("video-canvas")).toBeVisible();
+    expect(screen.getByTestId("video-pending")).toHaveTextContent("Décodage de l’image 1…");
+    expect(renderer.draws.slice(drawsBefore).every((d) => d.p.descriptor.pres_idx === 0)).toBe(true);
+    // Image 1 non décodable : message, et bouton vers l'image I suivante (8).
+    act(() => engine.release({ type: "not_decodable", reason: "before_first_rap" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Image non décodable : 1");
+    expect(alert).toHaveTextContent("elle précède le premier point d’accès aléatoire");
+    expect(screen.getByTestId("video-canvas")).not.toBeVisible();
+    const next = within(alert).getByRole("button", { name: "Aller à l’image I suivante" });
+    await waitFor(() => expect(next).not.toHaveAttribute("aria-disabled"));
+    hold = false;
+    fireEvent.click(next);
+    expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 8 });
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(8));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("video-canvas")).toBeVisible();
+  });
+
+  test("truncated file keeps the previous image and shows a plain message", async () => {
+    let fail = false;
+    const engine = videoEngine((r) => (fail ? { type: "io", kind: "truncated" } : frameFor(r)));
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+    fail = true;
+    act(() => store.getState().setCurrent(5));
+    const message = await screen.findByTestId("video-message");
+    expect(message).toHaveAttribute("role", "alert");
+    expect(message).toHaveTextContent("Le fichier a été tronqué pendant la lecture.");
+    expect(message.textContent ?? "").not.toMatch(/truncated|Error|errno|os error/);
+    expect(screen.getByTestId("video-canvas")).toBeVisible();
+    expect(renderer.last?.p.descriptor.pres_idx).toBe(0);
+    // Réessayer : nouvelle demande de l'image 5.
+    fail = false;
+    fireEvent.click(within(message).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(5));
+    expect(screen.queryByTestId("video-message")).toBeNull();
+  });
+
+  test("frame event before the request_frame reply still draws", async () => {
+    const engine = videoEngine((r) => frameFor(r), { eventFirst: true });
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+    expect(renderer.last?.p.descriptor.pres_idx).toBe(0);
+  });
+
+  test("grid shows four slices and eight tiles with adjustable opacity", async () => {
+    covers("IMG.GRID.01");
+    const full = { width: 512, height: 256 };
+    const engine = videoEngine((r) => frameFor(r, full), { frameData: syntheticGridFrameData });
+    renderVideo(engine, new FakeRenderer());
+    const overlay = await screen.findByTestId("video-grids");
+    await waitFor(() => expect(overlay.querySelectorAll(".video-grid-label-tile")).toHaveLength(8));
+    const labels = (cls: string): string[] =>
+      [...overlay.querySelectorAll(cls)].map((l) => l.textContent ?? "");
+    expect(labels(".video-grid-label-slice")).toEqual(["S0", "S1", "S2", "S3"]);
+    expect(labels(".video-grid-label-tile")).toEqual(["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7"]);
+    // Frontières aux positions des en-têtes : tranches à chaque ligne de CTB (64 px), tiles tous
+    // les 128 px.
+    expect(overlay.querySelector(".video-grid-slices")?.getAttribute("d")).toContain("M0 64h64");
+    expect(overlay.querySelector(".video-grid-tiles")?.getAttribute("d")).toBe("M128 0V256M256 0V256M384 0V256M0 128H512");
+    // Image 512 × 256 ajustée à 800 × 450 : ×1,5625 ; T1 à droite de sa tile (x 256 px source).
+    expect((overlay.querySelectorAll(".video-grid-label-tile")[1] as HTMLElement).style.right).toBe(`${800 - 400 + 4}px`);
+    // Transparence : 70 % par défaut, de 0 à 100 %.
+    expect(overlay.style.opacity).toBe("0.7");
+    const slider = screen.getByRole("slider", { name: "Transparence" });
+    fireEvent.change(slider, { target: { value: "0" } });
+    expect(overlay.style.opacity).toBe("0");
+    fireEvent.change(slider, { target: { value: "100" } });
+    expect(overlay.style.opacity).toBe("1");
+    expect(document.querySelector(".video-alpha-value")?.textContent).toBe(`100${NBSP}%`);
+    // Bascules : sans tranches, les tiles restent.
+    fireEvent.click(screen.getByRole("button", { name: "Slices" }));
+    expect(screen.getByTestId("video-grids").querySelectorAll(".video-grid-label-slice")).toHaveLength(0);
+    expect(screen.getByTestId("video-grids").querySelectorAll(".video-grid-label-tile")).toHaveLength(8);
+  });
+
+  test("hover shows the position, the yuv values and the block under the pointer", async () => {
+    const full = { width: 512, height: 256 };
+    const engine = videoEngine((r) => frameFor(r, full), { frameData: syntheticGridFrameData });
+    renderVideo(engine, new FakeRenderer());
+    await screen.findByTestId("video-grids");
+    await waitFor(() => expect(screen.getByTestId("video-grids").querySelectorAll(".video-grid-label-tile")).toHaveLength(8));
+    // Image ajustée ×1,5625, centrée verticalement : (0, 25) à (800, 425).
+    const stage = screen.getByTestId("video-stage");
+    fireEvent.pointerMove(stage, { clientX: 1, clientY: 26 });
+    expect(screen.getByTestId("video-cursor")).toHaveTextContent("x 0 y 0");
+    expect(screen.getByTestId("video-values")).toHaveTextContent(`Y ${syntheticMireY(0, 0)} U`);
+    expect(screen.getByTestId("video-where")).toHaveTextContent("CTB 0,0 · slice 0 · tile 0");
+    // Pixel (300, 200) : CTB (4, 3), tranche 3, tile 6.
+    fireEvent.pointerMove(stage, { clientX: 300 * 1.5625 + 0.5, clientY: 25 + 200 * 1.5625 + 0.5 });
+    expect(screen.getByTestId("video-cursor")).toHaveTextContent("x 300 y 200");
+    expect(screen.getByTestId("video-where")).toHaveTextContent("CTB 4,3 · slice 3 · tile 6");
+    fireEvent.pointerLeave(stage);
+    expect(screen.getByTestId("video-cursor")).toHaveTextContent("x – y –");
+  });
+
+  test("components y u v toggle the rendered planes", async () => {
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.draws.length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole("button", { name: "U" }));
+    fireEvent.keyDown(document.body, { key: "V", code: "KeyV", shiftKey: true });
+    expect(renderer.last?.o.show).toEqual({ y: true, u: false, v: false });
+    expect(screen.getByRole("button", { name: "U" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("an unavailable webgl2 is explained in the view", () => {
+    const engine = videoEngine((r) => frameFor(r));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    renderWithApp(
+      <VideoView
+        createRenderer={() => {
+          throw new Error("no webgl2");
+        }}
+      />,
+      { transport: engine.transport, state: { sessionId: 1, session: syntheticReadySession(1), current: { video: SYNTHETIC_VIDEO, presIdx: 0 } } },
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("demande WebGL2");
+  });
+});

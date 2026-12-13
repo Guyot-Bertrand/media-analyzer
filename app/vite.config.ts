@@ -26,7 +26,19 @@ export default defineConfig(({ mode }) => ({
   },
   // Jetons de design, catalogues Fluent et contrat sont hors de `app/`.
   server: { fs: { allow: [".."] }, ...(proxy ? { proxy } : {}) },
-  build: { outDir: mode === "mock" ? "dist-mock" : "dist", emptyOutDir: true },
+  // Construction `mock` : l'application et le banc WebGL2 de la vue Vidéo (mire synthétique,
+  // `tests/mock/harness/gl.html`), absent de `dist/`.
+  build: {
+    outDir: mode === "mock" ? "dist-mock" : "dist",
+    emptyOutDir: true,
+    ...(mode === "mock"
+      ? {
+          rollupOptions: {
+            input: { main: fromApp("index.html"), gl: fromApp("tests/mock/harness/gl.html") },
+          },
+        }
+      : {}),
+  },
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
