@@ -287,6 +287,9 @@ pub(crate) struct Core {
     pub(crate) export_point: Option<ExportHook>,
     /// Crochet de test : lecture des jeux de `syntax_frame` (`TestHooks::offset_read`).
     offset_read: Option<OffsetReadHook>,
+    /// Crochet de test : dossier de repli des espaces de `logs.work_dir`
+    /// (`TestHooks::fallback_dir`).
+    fallback_dir: Option<PathBuf>,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
@@ -415,7 +418,11 @@ impl Core {
         {
             return Ok(Arc::clone(ws));
         }
-        let (ws, report) = Workspace::open(&dir).map_err(|e| convert::workspace_error(&e))?;
+        let opened = match &self.fallback_dir {
+            Some(fb) => Workspace::open_with_fs(&dir, &ma_store::path_is_on_remote_fs, fb),
+            None => Workspace::open(&dir),
+        };
+        let (ws, report) = opened.map_err(|e| convert::workspace_error(&e))?;
         let messages = lifecycle::startup(&ws, Some(&report));
         let ws = if same_dir(ws.dir(), self.workspace.dir()) {
             // Ouvert sur le dossier de l'espace du démarrage (repli) : second verrou rendu.
@@ -965,6 +972,7 @@ impl Engine {
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
             offset_read: test.offset_read,
+            fallback_dir: test.fallback_dir,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
             reaper,

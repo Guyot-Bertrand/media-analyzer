@@ -1106,9 +1106,12 @@ pub(crate) fn downcast<T: 'static>(outcome: Outcome) -> Result<T, ApiError> {
         })
 }
 
-/// Erreur qu'une annulation suffit à expliquer : la fermeture de la session supprime la base
-/// (`Io{Discarded}`) ou arrête l'indexation (`NotReady{IndexIncomplete}`) sous la tâche ; une
-/// lecture du fichier en échec (`Io{Truncated}`, `Io{Modified}`) après l'annulation demandée.
+/// Erreur qui, la tâche annulée, la fait finir `Cancelled` : la fermeture de la session supprime
+/// la base (`Io{Discarded}`) ou arrête l'indexation (`NotReady{IndexIncomplete}`) sous la tâche,
+/// ou une lecture du fichier échoue (`Io{Truncated}`, `Io{Modified}`). Seule compte l'annulation
+/// demandée avant la fin de la tâche (jeton levé quand `finish` la lit), quelle que soit l'heure
+/// de l'erreur : survenue avant ou après la demande, l'utilisateur a demandé l'arrêt et la tâche
+/// n'a pas fini avant ; la cause de lecture, perdue, ne lui apprendrait rien.
 fn cancel_aftermath(e: &ApiError) -> bool {
     matches!(
         e,

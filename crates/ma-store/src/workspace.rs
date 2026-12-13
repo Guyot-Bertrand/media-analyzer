@@ -115,9 +115,12 @@ pub struct CleanupReport {
     /// dossier est conservée aussi si ce verrou est tenu, sans être comptée ici.
     pub kept_live: usize,
     /// Accès refusé (jamais avalé) : dossier ou verrou que l'on n'a pas le droit de lire
-    /// (`PermissionDenied`), ou autre dossier (principal ou repli) existant mais refusé par les
-    /// vérifications de sûreté, jamais touché. Retentés au prochain nettoyage.
+    /// (`PermissionDenied`). Retentés au prochain nettoyage.
     pub refused: Vec<PathBuf>,
+    /// Autre dossier (principal ou repli) existant mais refusé par les vérifications de sûreté
+    /// (droits trop larges, autre propriétaire, lien…) : jamais touché tant que ses droits ne
+    /// sont pas corrigés.
+    pub unsafe_dirs: Vec<PathBuf>,
     /// Dossier ou entrée illisible pour une autre cause (jamais avalé) : liste du dossier en
     /// échec, entrée de la liste illisible (le dossier est noté), verrou qui ne s'ouvre ou ne se
     /// sonde pas (ex. un dossier porte son nom). Retentés au prochain nettoyage.
@@ -924,8 +927,8 @@ fn usable_main(dir: &Path, uid: u32) -> bool {
 }
 
 /// Nettoie aussi `dir`, l'autre dossier (principal ou repli), s'il existe. Existant mais refusé
-/// par `usable` (ses bases orphelines ne seraient jamais supprimées), ou d'accès refusé : `dir`
-/// est compté dans `refused` ; illisible pour une autre cause : dans `unreadable` ; jamais avalé.
+/// par `usable` : `dir` est compté dans `unsafe_dirs` (jamais touché) ; d'accès refusé : dans
+/// `refused` ; illisible pour une autre cause : dans `unreadable` ; jamais avalé.
 /// Absent : rien.
 fn cleanup_other(
     dir: &Path,
@@ -940,7 +943,7 @@ fn cleanup_other(
                 unreadable_logged(dir.to_owned(), e.kind(), report);
             }
         }
-        Ok(_) => report.refused.push(dir.to_owned()),
+        Ok(_) => report.unsafe_dirs.push(dir.to_owned()),
         Err(e) => unreadable_logged(dir.to_owned(), e.kind(), report),
     }
 }
@@ -950,7 +953,7 @@ impl Workspace {
     /// les fichiers des instances mortes, dans le dossier effectif **et** dans l'autre (le repli
     /// quand l'espace s'ouvre sur le principal, le principal quand il s'ouvre sur le repli), si
     /// celui-ci existe et passe les mêmes vérifications ; existant mais refusé, il n'est pas
-    /// touché et figure dans [`CleanupReport::refused`]. Un dossier
+    /// touché et figure dans [`CleanupReport::unsafe_dirs`]. Un dossier
     /// sur système de fichiers réseau est remplacé par `/var/tmp/media-analyzer-<uid>/work`
     /// (message `store-workdir-remote` dans le rapport), lui-même vérifié local
     /// ([`path_is_on_remote_fs`]) : distant aussi, l'ouverture est refusée

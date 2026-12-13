@@ -243,9 +243,10 @@ settings-unknown-codes = { $kept ->
 }
 
 # Lifecycle (ma-engine)
-lifecycle-cleanup-refused = Working folders or files not cleaned up, access denied or folder not safe: { $count } (retried at the next cleanup).
+lifecycle-cleanup-unsafe = Working folder { $dir } is not safe (permissions too broad, another owner, or a link): fix its permissions; it will not be cleaned up until then.
+lifecycle-cleanup-refused = Working folders or files not cleaned up, access denied: { $count } (retried at the next cleanup).
 lifecycle-cleanup-unreadable = Working folders or files unreadable, not cleaned up: { $count } (retried at the next cleanup).
-lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).
+lifecycle-cleanup-failed = Files in the working folder not deleted: { $count } (retried at the next cleanup).
 lifecycle-cleanup-removed = Files left by a previous session deleted from the working folder: { $count }.
 lifecycle-remove-failed = Working files of the closed file not deleted: { $count } (deleted at the next startup).
 lifecycle-threads-stuck = Engine shutdown: { $count } worker thread(s) still busy, left running in the background: { $threads }.

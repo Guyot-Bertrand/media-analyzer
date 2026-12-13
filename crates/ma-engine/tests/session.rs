@@ -1234,10 +1234,19 @@ fn bases_in(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Moteur sur le lecteur factice, dans l'espace `ws` (dossier par défaut de l'essai).
+/// Dossier de repli des espaces ouverts par `logs.work_dir` dans un moteur de [`engine_in`] :
+/// sous les fichiers du test, absent tant que le test ne le crée pas (jamais le vrai
+/// `/var/tmp/media-analyzer-<uid>/work`).
+fn fallback_of(t: &TestEngine) -> PathBuf {
+    t.files.path().join("fallback").join("work")
+}
+
+/// Moteur sur le lecteur factice, dans l'espace `ws` (dossier par défaut de l'essai) ; dossier
+/// de repli : [`fallback_of`].
 fn engine_in(ws: &Arc<Workspace>, src: &FakeSource) -> TestEngine {
     let config = tempfile::TempDir::new().unwrap();
     let files = tempfile::TempDir::new().unwrap();
+    let fallback = files.path().join("fallback").join("work");
     let (engine, rx) = Engine::start(ma_engine::EngineOptions {
         config_dir: Some(config.path().to_owned()),
         workspace: Some(Arc::clone(ws)),
@@ -1245,6 +1254,7 @@ fn engine_in(ws: &Arc<Workspace>, src: &FakeSource) -> TestEngine {
         resolver: Arc::new(FsResolver),
         test: TestHooks {
             registry: Some(common::fake_registry(src)),
+            fallback_dir: Some(fallback),
             ..TestHooks::default()
         },
     })
@@ -1452,8 +1462,8 @@ fn new_work_dir_cleanup_reaches_the_lifecycle_journal() {
 
 /// Second chemin du nettoyage (dossier ouvert par `logs.work_dir`) : chaque cause a son message
 /// au journal, comme au démarrage. Verrou en 0000 (accès refusé), verrou illisible (un dossier
-/// porte son nom), base non supprimable (un dossier non vide porte son nom). L'accès refusé
-/// n'est pas vérifié sous root (qui lit un fichier en 0000).
+/// porte son nom), base non supprimable (un dossier non vide porte son nom), dossier de repli
+/// en 0755 (non sûr). L'accès refusé n'est pas vérifié sous root (qui lit un fichier en 0000).
 #[test]
 fn work_dir_cleanup_messages_name_their_cause() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1473,6 +1483,9 @@ fn work_dir_cleanup_messages_name_their_cause() {
     std::fs::create_dir(b.join("ma-1-ab.lock")).unwrap();
     std::fs::create_dir(b.join("ma-2-cd-0.sqlite")).unwrap();
     std::fs::write(b.join("ma-2-cd-0.sqlite").join("x"), b"").unwrap();
+    let fallback = fallback_of(&t);
+    std::fs::create_dir_all(&fallback).unwrap();
+    std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
     set_work_dir(&t, &b);
     open_ready(&t, &fake_file(t.files.path(), &src));
     let count = |id: &str| -> Vec<_> {
@@ -1492,6 +1505,16 @@ fn work_dir_cleanup_messages_name_their_cause() {
     }
     assert_eq!(count("lifecycle-cleanup-unreadable"), one);
     assert_eq!(count("lifecycle-cleanup-failed"), one);
+    assert_eq!(
+        count("lifecycle-cleanup-unsafe"),
+        vec![(
+            ma_engine::api::Severity::Warning,
+            vec![(
+                "dir".to_owned(),
+                ma_engine::api::ParamValue::Text(fallback.to_string_lossy().into_owned())
+            )]
+        )]
+    );
 }
 
 /// Retour au dossier par défaut : l'espace personnalisé est lâché (son verrou d'instance part

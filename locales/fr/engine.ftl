@@ -243,9 +243,10 @@ settings-unknown-codes = { $kept ->
 }
 
 # Cycle de vie (ma-engine)
-lifecycle-cleanup-refused = Dossiers ou fichiers de travail non nettoyés, accès refusé ou dossier non sûr : { $count } (nouvel essai au prochain nettoyage).
+lifecycle-cleanup-unsafe = Dossier de travail { $dir } non sûr (droits trop larges, autre propriétaire ou lien) : corrigez ses droits ; il ne sera pas nettoyé d'ici là.
+lifecycle-cleanup-refused = Dossiers ou fichiers de travail non nettoyés, accès refusé : { $count } (nouvel essai au prochain nettoyage).
 lifecycle-cleanup-unreadable = Dossiers ou fichiers de travail illisibles, non nettoyés : { $count } (nouvel essai au prochain nettoyage).
-lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).
+lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés : { $count } (nouvel essai au prochain nettoyage).
 lifecycle-cleanup-removed = Fichiers laissés par une session précédente supprimés du dossier de travail : { $count }.
 lifecycle-remove-failed = Fichiers de travail du fichier fermé non supprimés : { $count } (supprimés au prochain démarrage).
 lifecycle-threads-stuck = Arrêt du moteur : { $count } fil(s) de travail encore occupé(s), laissé(s) en fond : { $threads }.
