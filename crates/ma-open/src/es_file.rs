@@ -94,7 +94,7 @@ const MAX_PENDING: usize = 4096;
 const MAX_RECOVERY_FRAMES: u32 = 256;
 /// Attente entre deux consultations de l'index pendant [`EsFile::wait_first_frame`].
 const POLL: Duration = Duration::from_millis(1);
-const PANICKED: IoError = IoError::InvalidData("ma-index-panic");
+const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 const OUT_OF_INDEX: &str = "au-out-of-index";
 pub(crate) const AU_TOO_LARGE: &str = "es-au-too-large";
 /// Sous-famille des messages de l'index d'un ES brut.

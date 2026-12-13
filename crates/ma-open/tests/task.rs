@@ -945,7 +945,7 @@ fn panicking_reader_does_not_leave_the_task_opening() {
     assert!(
         matches!(
             e,
-            Some(OpenError::Io(IoError::InvalidData("ma-open-panic")))
+            Some(OpenError::Io(IoError::InvalidData(IoError::OPEN_PANIC)))
         ),
         "{e:?}"
     );
