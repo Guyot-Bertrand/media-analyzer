@@ -723,7 +723,11 @@ mod tests {
     impl Drop for OpenAllOnDrop {
         fn drop(&mut self) {
             // `into_inner` : un verrou empoisonné (panique d'un fil de lecture) ouvre aussi.
-            let mut g = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = self
+                .0
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             g.values_mut().for_each(|gate| gate.1 = true);
             self.0.changed.notify_all();
         }
