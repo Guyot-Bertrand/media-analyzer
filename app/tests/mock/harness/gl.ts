@@ -2,7 +2,9 @@
 // en WebGL2 par Chromium, sur un transport factice qui sert une mire synthétique de valeurs connues
 // (`syntheticPlanes`). Disposition des plans : `?layout=planar10` (défaut), `planar8`,
 // `semi_planar8` ou `semi_planar10` ; taille : `?w=160&h=90`. Le banc expose `window.readRgba` (RVB
-// d'un pixel du canvas) et pose `data-ready` sur `#root` à chaque image dessinée.
+// d'un pixel du canvas), `window.viewContext` (perte et restauration du contexte) et
+// `window.sharedThumb` (rendu partagé des vignettes), et pose `data-drawn` sur `#root` à chaque
+// image dessinée.
 import type { PixelLayoutName } from "@contract";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,12 +19,24 @@ import "../../../src/styles/global.css";
 import { FakeTransport } from "../../../src/test/fakeTransport";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../../src/test/fixtures/syntheticEngine";
 import { syntheticPlanes } from "../../../src/test/fixtures/syntheticFrames";
-import { createGlRenderer, type FrameRenderer } from "../../../src/video/gl";
+import {
+  createGlRenderer,
+  createSharedRenderer,
+  type ContextEvents,
+  type FrameRenderer,
+} from "../../../src/video/gl";
 
 declare global {
   interface Window {
     /** RVB du pixel `(x, y)` du canvas de la vue (origine en haut à gauche). */
     readRgba(x: number, y: number): [number, number, number];
+    /** Perte (`lose`) ou restauration du contexte WebGL de la vue (`WEBGL_lose_context`). */
+    viewContext(action: "lose" | "restore"): void;
+    /**
+     * Mire dessinée en `w × h` par le rendu partagé des vignettes dans un canevas 2D ; RVB de ses
+     * coins haut gauche et bas droit.
+     */
+    sharedThumb(w: number, h: number): [[number, number, number], [number, number, number]];
   }
 }
 
@@ -70,9 +84,11 @@ store.setState({
 let gl: WebGL2RenderingContext | null = null;
 let drawn = 0;
 /** Rendu WebGL2 réel ; chaque image dessinée est signalée au test. */
-function renderer(canvas: HTMLCanvasElement): FrameRenderer {
-  const inner = createGlRenderer(canvas);
+let lose: WEBGL_lose_context | null = null;
+function renderer(canvas: HTMLCanvasElement, events: ContextEvents): FrameRenderer {
+  const inner = createGlRenderer(canvas, events);
   gl = canvas.getContext("webgl2");
+  lose = gl?.getExtension("WEBGL_lose_context") ?? lose;
   return {
     draw(p, o, target) {
       inner.draw(p, o, target);
@@ -88,6 +104,30 @@ window.readRgba = (x, y) => {
   const px = new Uint8Array(4);
   gl.readPixels(x, gl.drawingBufferHeight - 1 - y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
   return [px[0] ?? 0, px[1] ?? 0, px[2] ?? 0];
+};
+
+window.viewContext = (action) => {
+  if (lose === null) throw new Error("WEBGL_lose_context absent");
+  if (action === "lose") lose.loseContext();
+  else lose.restoreContext();
+};
+
+window.sharedThumb = (w, h) => {
+  const shared = createSharedRenderer();
+  const thumb = document.createElement("canvas");
+  const planes = syntheticPlanes(layout, full.width, full.height, { full });
+  const show = { y: true, u: true, v: true };
+  if (!shared.drawInto(thumb, planes, { zoom: "fit", show }, { width: w, height: h })) {
+    throw new Error("contexte perdu");
+  }
+  shared.dispose();
+  const ctx = thumb.getContext("2d");
+  if (ctx === null) throw new Error("2d absent");
+  const px = (x: number, y: number): [number, number, number] => {
+    const d = ctx.getImageData(x, y, 1, 1).data;
+    return [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0];
+  };
+  return [px(0, 0), px(w - 1, h - 1)];
 };
 
 root.style.cssText = "position: fixed; inset: 0;";

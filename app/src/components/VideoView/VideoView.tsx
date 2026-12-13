@@ -25,7 +25,7 @@ import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { FrameFeed } from "../../video/feed";
-import { createGlRenderer, type FrameRenderer } from "../../video/gl";
+import { createGlRenderer, type ContextEvents, type FrameRenderer } from "../../video/gl";
 import { bitDepth, sampleAt, screenToSource, type Planes, type Sample, type Zoom } from "../../video/pixels";
 import {
   ZOOMS,
@@ -138,7 +138,7 @@ export function VideoView({
   /** Fenêtre étroite : paliers de zoom dans la liste seulement. */
   compact?: boolean;
   /** Moteur de rendu (simulé par les tests de composant). */
-  createRenderer?: (canvas: HTMLCanvasElement) => FrameRenderer;
+  createRenderer?: (canvas: HTMLCanvasElement, events: ContextEvents) => FrameRenderer;
 }): JSX.Element {
   const t = useT();
   const locale = useLocale();
@@ -178,6 +178,10 @@ export function VideoView({
   const view = useSize(stageRef);
   const [renderer, setRenderer] = useState<FrameRenderer | null>(null);
   const [rendererFailed, setRendererFailed] = useState(false);
+  // Contexte WebGL perdu (pilote, mémoire du GPU) ; chaque restauration redessine.
+  const [contextLost, setContextLost] = useState(false);
+  const [restorations, setRestorations] = useState(0);
+  const [drawFailed, setDrawFailed] = useState(false);
 
   const feed = useMemo(() => new FrameFeed(client), [client]);
   useEffect(() => feed.attach(), [feed]);
@@ -188,7 +192,13 @@ export function VideoView({
     if (canvas === null) return;
     let r: FrameRenderer;
     try {
-      r = makeRenderer.current(canvas);
+      r = makeRenderer.current(canvas, {
+        lost: () => setContextLost(true),
+        restored: () => {
+          setContextLost(false);
+          setRestorations((n) => n + 1);
+        },
+      });
     } catch (e) {
       console.error("video renderer unavailable", e);
       setRendererFailed(true);
@@ -249,7 +259,9 @@ export function VideoView({
                 : { owner: own, size },
             );
             setFailed(null);
-          } else if (result.type === "failed" && result.error.type !== "cancelled") {
+          } else if (result.type === "failed") {
+            // Demande courante annulée (rare : une autre demande de vue l'a remplacée) : affichée
+            // comme un échec, avec Réessayer, plutôt qu'un chargement sans fin.
             setFailed({ owner: own, presIdx: pres, error: new EngineFailure(result.error) });
           }
         },
@@ -275,14 +287,21 @@ export function VideoView({
     failure !== null &&
     failure.error instanceof EngineFailure &&
     failure.error.error.type === "not_decodable";
+  // Échec du tracé : signalé dans la vue (état posé hors de l'effet, à la microtâche suivante).
+  const drawFailedRef = useRef(false);
   useLayoutEffect(() => {
     if (renderer === null || image === null || drawn === null) return;
+    let ok = true;
     try {
       renderer.draw(image.planes, { zoom, show }, { width: drawn.width, height: drawn.height });
     } catch (e) {
       console.error("video draw failed", e);
+      ok = false;
     }
-  }, [renderer, image, zoom, show, drawn?.width, drawn?.height]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (drawFailedRef.current === !ok) return;
+    drawFailedRef.current = !ok;
+    queueMicrotask(() => setDrawFailed(!ok));
+  }, [renderer, image, zoom, show, drawn?.width, drawn?.height, restorations]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Données de l'image affichée (grilles, type d'image, bloc sous le pointeur).
   const shownDesc = image?.planes.descriptor ?? null;
@@ -319,7 +338,7 @@ export function VideoView({
   };
 
   // Pointeur : valeurs sous le curseur, déplacement par glisser.
-  const [hover, setHover] = useState<{ x: number; y: number; sample: Sample } | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; sample: Sample | null } | null>(null);
   const drag = useRef<{ px: number; py: number; from: Point; scale: number } | null>(null);
   const local = (e: { clientX: number; clientY: number }): { px: number; py: number } => {
     const r = stageRef.current?.getBoundingClientRect();
@@ -341,7 +360,9 @@ export function VideoView({
       y: drawn.y,
       scale: drawn.width / desc.region.width,
     });
-    setHover(at === null ? null : { ...at, sample: sampleAt(image.planes, at.x, at.y) });
+    // Sortie réduite (sous 100 %) : ses échantillons sont des moyennes, pas ceux du pixel source.
+    const exact = desc.out_width === desc.region.width && desc.out_height === desc.region.height;
+    setHover(at === null ? null : { ...at, sample: exact ? sampleAt(image.planes, at.x, at.y) : null });
   };
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>): void => {
     // Glisser sur l'image seulement : un bouton de la scène (état, message) garde son clic, que la
@@ -453,6 +474,10 @@ export function VideoView({
   let state: JSX.Element | null = null;
   if (rendererFailed) {
     state = <EmptyState led="err" title={t("video-webgl-unavailable")} live="alert" />;
+  } else if (contextLost) {
+    state = <EmptyState led="warn" title={t("video-context-lost")} body={t("video-context-lost-body")} live="alert" />;
+  } else if (drawFailed) {
+    state = <EmptyState led="err" title={t("video-draw-failed")} live="alert" />;
   } else if (undecodable && failure !== null && presIdx !== null) {
     const { message } = failureText(failure.error);
     const canGo = nextTarget?.type === "frame";
@@ -472,7 +497,7 @@ export function VideoView({
     );
   } else if (image === null && failure !== null) {
     state = <ViewError error={failure.error} onRetry={() => setRetry((x) => x + 1)} />;
-  } else if (image === null && presIdx !== null && (pending || requestKey !== null)) {
+  } else if (image === null && presIdx !== null && pending) {
     state = (
       <EmptyState led="run" title={t("video-loading", { n: n(presIdx) })} body={t("video-loading-sub")} live="status" />
     );
@@ -685,9 +710,15 @@ export function VideoView({
               {hover === null ? t("video-cursor-none") : t("video-cursor", { x: n(hover.x), y: n(hover.y) })}
             </span>
           </Tooltip>
-          <Tooltip content={t("video-values-tip", { bits: depth })}>
+          <Tooltip
+            content={
+              hover !== null && hover.sample === null
+                ? t("video-values-reduced-tip")
+                : t("video-values-tip", { bits: depth })
+            }
+          >
             <span className="mono" data-testid="video-values" tabIndex={0}>
-              {hover === null
+              {hover?.sample == null
                 ? t("video-values-none")
                 : t("video-values", { y: hover.sample.y, u: hover.sample.u, v: hover.sample.v })}
             </span>

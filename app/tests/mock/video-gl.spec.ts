@@ -122,3 +122,28 @@ test("hover on pixel 0 0 shows its yuv values", async ({ page }) => {
   const m2 = mire("planar10", 7, 3);
   await expect(page.getByTestId("video-values")).toHaveText(`Y ${m2.y}  U ${m2.u}  V ${m2.v}`);
 });
+
+test("a lost webgl context shows a message and the picture comes back once restored", async ({ page }) => {
+  await openAt400(page, "planar10");
+  await page.evaluate(() => window.viewContext("lose"));
+  await expect(page.getByRole("alert")).toContainText("Affichage graphique interrompu");
+  await expect(page.getByTestId("video-canvas")).toBeHidden();
+  await page.evaluate(() => window.viewContext("restore"));
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByTestId("video-canvas")).toBeVisible();
+  const m = mire("planar10", 7, 3);
+  await expect
+    .poll(async () => near(await readRgba(page, 4 * 7 + 1, 4 * 3 + 1), rgbOfYuv(m.y, m.u, m.v, 10), 2))
+    .toBe(true);
+});
+
+test("the shared renderer draws a thumbnail into a 2d canvas", async ({ page }) => {
+  await page.goto("/tests/mock/harness/gl.html?layout=semi_planar10");
+  await expect(page.locator("#root")).toHaveAttribute("data-drawn", /\d+/);
+  // Mire 160 × 90 réduite à 32 × 18 au plus proche voisin : coins = pixels (0, 0) et (155, 85).
+  const [first, last] = await page.evaluate(() => window.sharedThumb(32, 18));
+  const a = mire("semi_planar10", 0, 0);
+  const b = mire("semi_planar10", 155, 85);
+  expect(near(first, rgbOfYuv(a.y, a.u, a.v, 10), 2), first.join(",")).toBe(true);
+  expect(near(last, rgbOfYuv(b.y, b.u, b.v, 10), 2), last.join(",")).toBe(true);
+});

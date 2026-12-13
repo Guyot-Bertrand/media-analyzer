@@ -10,6 +10,8 @@ import type { Planes } from "./pixels";
 
 /** Issues d'événements gardées sans demandeur connu (les plus récentes). */
 const KEPT_OUTCOMES = 64;
+/** Tickets dont l'issue gardée a été évincée, retenus pour la relire par `wait_frame`. */
+const EVICTED_KEPT = 1024;
 
 /** Issue d'une demande : image (octets compris), échec du moteur, ou octets plus gardés. */
 export type FrameResult =
@@ -29,6 +31,7 @@ function key(session: SessionId, ticket: FrameTicket): string {
 export class FrameFeed {
   private readonly kept = new Map<string, FrameOutcome>();
   private readonly waiters = new Map<string, Waiter>();
+  private readonly evicted = new Set<string>();
   constructor(private readonly client: EngineClient) {}
 
   /**
@@ -94,7 +97,10 @@ export class FrameFeed {
       this.kept.delete(k);
       return Promise.resolve(done);
     }
-    return new Promise((resolve) => this.waiters.set(k, { session, resolve }));
+    const waiting = new Promise<FrameOutcome>((resolve) => this.waiters.set(k, { session, resolve }));
+    // Issue arrivée puis évincée avant la réponse : elle ne reviendra pas par l'événement.
+    if (this.evicted.delete(k)) this.reread(k);
+    return waiting;
   }
 
   private arrived(session: SessionId, ticket: FrameTicket, outcome: FrameOutcome): void {
@@ -108,7 +114,14 @@ export class FrameFeed {
     this.kept.set(k, outcome);
     if (this.kept.size > KEPT_OUTCOMES) {
       const oldest = this.kept.keys().next();
-      if (oldest.done !== true) this.kept.delete(oldest.value);
+      if (oldest.done !== true) {
+        this.kept.delete(oldest.value);
+        this.evicted.add(oldest.value);
+        if (this.evicted.size > EVICTED_KEPT) {
+          const first = this.evicted.values().next();
+          if (first.done !== true) this.evicted.delete(first.value);
+        }
+      }
     }
   }
 
@@ -121,16 +134,26 @@ export class FrameFeed {
     }
   }
 
-  /** Après une relecture de l'état : issue des tickets en attente relue par `wait_frame`. */
-  private reread(): void {
+  /**
+   * Issue d'un ticket attendu relue par `wait_frame` (tous, sans `only` : après une relecture de
+   * l'état). Une issue pas encore là (`null`) reste attendue par l'événement ; un échec de la
+   * relecture règle l'attente en échec (jamais d'attente sans fin pour un ticket évincé).
+   */
+  private reread(only?: string): void {
     for (const [k, w] of [...this.waiters]) {
+      if (only !== undefined && k !== only) continue;
       const ticket = Number(k.slice(k.indexOf(":") + 1));
       this.client.answer("wait_frame", { session: w.session, ticket }).then(
         (d) => {
           if (d !== null) this.arrived(w.session, ticket, { type: "ready", descriptor: d });
         },
         (e: unknown) => {
-          if (e instanceof EngineFailure) this.arrived(w.session, ticket, { type: "failed", error: e.error });
+          if (e instanceof EngineFailure) {
+            this.arrived(w.session, ticket, { type: "failed", error: e.error });
+          } else if (only !== undefined) {
+            // Ticket évincé dont la relecture échoue (transport) : pas d'autre voie pour son issue.
+            this.arrived(w.session, ticket, { type: "failed", error: { type: "invalid_request", field: "ticket" } });
+          }
         },
       );
     }
