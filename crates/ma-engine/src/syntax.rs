@@ -39,11 +39,13 @@ use ma_open::{MediaFile, SyntaxAccess, SyntaxError};
 use ma_store::ReadLane;
 
 use crate::api::{
-    ActiveParamView, Alignment, ApiError, AuUnitView, FrameData, MsgRef, NodeValue, ParamUnitView,
-    ParamValue, SeqStats, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView, UnsupportedReason,
+    ActiveParamView, Alignment, ApiError, AuUnitView, FrameData, IoKind, MsgRef, NodeValue,
+    ParamUnitView, ParamValue, SeqStats, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView,
+    UnsupportedReason,
 };
 use crate::convert;
-use crate::hooks::ParamSetsReadHook;
+use crate::hooks::{OffsetRead, OffsetReadHook};
+use crate::lifecycle::{self, Journal};
 use crate::sched::CancelToken;
 use crate::session::Session;
 
@@ -268,13 +270,13 @@ pub(crate) fn unit_tree(t: &UnitTree) -> UnitTreeView {
 }
 
 /// Jeu en vigueur `a` ; `offsets` : 1er octet de chacune de ses unités dans l'AU qui le porte,
-/// `None` si sa place n'a pas pu être lue (offset inconnu : `offset_known` faux, `offset` 0).
+/// `None` si leur place n'a pas pu être lue (`offset_known` faux, unités non situées).
 fn active(a: &ActiveParam, offsets: Option<&[Option<u32>]>) -> ActiveParamView {
     ActiveParamView {
         kind: convert::param_kind(a.kind),
         id: a.id,
         decode_idx: a.decode_idx,
-        offset: if offsets.is_some() { a.offset } else { 0 },
+        offset: a.offset,
         offset_known: offsets.is_some(),
         trees: a
             .trees
@@ -335,8 +337,10 @@ pub(crate) struct FrameJob {
     pub decode_idx: u32,
     /// Voie de la base des jeux de paramètres : `Query` pour l'écran, `Analysis` pour l'export.
     pub lane: ReadLane,
-    /// Crochet de test : lecture des jeux de la base en échec (`TestHooks::param_sets_read`).
-    pub param_sets_read: Option<ParamSetsReadHook>,
+    /// Journal du cycle de vie : une place de jeu illisible y est notée (avertissement).
+    pub journal: Arc<Journal>,
+    /// Crochet de test : lecture de la place d'un jeu en échec (`TestHooks::offset_read`).
+    pub offset_read: Option<OffsetReadHook>,
 }
 
 impl FrameJob {
@@ -357,12 +361,26 @@ impl FrameJob {
             if cancelled() {
                 return Err(ApiError::Cancelled);
             }
-            // Place du jeu illisible (AU qui le porte ou base des jeux) : offset inconnu, l'image
-            // est rendue quand même.
-            let offsets = self
+            // Place des unités illisible (AU qui porte le jeu ou base des jeux) : unités non
+            // situées, noté au journal, l'image est rendue quand même. Annulation et base
+            // supprimée (fichier fermé) arrêtent la requête.
+            let offsets = match self
                 .carrier_of(a.decode_idx, &mut carriers)
-                .ok()
-                .and_then(|carrier| self.offsets(a, &carrier).ok());
+                .and_then(|carrier| self.offsets(a, &carrier))
+            {
+                Ok(o) => Some(o),
+                Err(
+                    e @ (ApiError::Cancelled
+                    | ApiError::Io {
+                        kind: IoKind::Discarded,
+                    }),
+                ) => return Err(e),
+                Err(e) => {
+                    self.journal
+                        .push(lifecycle::param_units_unknown(video, a.decode_idx, &e));
+                    None
+                }
+            };
             views.push(active(a, offsets.as_deref()));
         }
         // L'image en dernier : la plus récente du cache.
@@ -402,6 +420,13 @@ impl FrameJob {
     /// Octets de l'AU `decode_idx` : gardée, sinon lue par la source de la piste (écran) ; par
     /// l'accès de fond pour l'export (`aus` absent).
     fn carrier(&self, decode_idx: u32) -> Result<Arc<[u8]>, ApiError> {
+        if let Some(e) = self
+            .offset_read
+            .as_ref()
+            .and_then(|h| h(OffsetRead::Carrier))
+        {
+            return Err(e);
+        }
         let Some(aus) = &self.aus else {
             let mut buf = Vec::new();
             self.acc
@@ -424,15 +449,17 @@ impl FrameJob {
 
     /// Place des unités du jeu `a` dans l'AU `carrier` qui le porte, d'après sa ligne
     /// `param_sets` ; `None` si la ligne n'est pas trouvée ou pas dans l'AU ; erreur si la base
-    /// des jeux n'a pas pu être lue (ou crochet `param_sets_read`).
+    /// des jeux n'a pas pu être lue (ou crochet `offset_read`).
     fn offsets(&self, a: &ActiveParam, carrier: &[u8]) -> Result<Vec<Option<u32>>, ApiError> {
         let Ok(track) = u16::try_from(self.video) else {
             return Ok(vec![None; a.trees.len()]);
         };
-        if self.param_sets_read.as_ref().is_some_and(|fail| fail()) {
-            return Err(ApiError::Internal {
-                message: MsgRef::plain(crate::messages::API_INTERNAL),
-            });
+        if let Some(e) = self
+            .offset_read
+            .as_ref()
+            .and_then(|h| h(OffsetRead::ParamSets))
+        {
+            return Err(e);
         }
         let sets = self
             .media

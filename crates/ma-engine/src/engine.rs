@@ -52,7 +52,9 @@ use ma_open::{
     BackgroundReader, Input, Launch, Location, MediaFile, OpenError, OpenOptions, OpenStatus,
     Opener, Registry, Resolver,
 };
-use ma_store::{CleanupReport, ReadLane, StoreOptions, Workspace, shared_workspace};
+use ma_store::{
+    CleanupReport, ReadLane, StoreOptions, Workspace, default_work_dir, shared_workspace,
+};
 use ma_tr101290::AnalysisOptions;
 
 use crate::api::{
@@ -73,7 +75,7 @@ use crate::fluent::Renderer;
 use crate::frames::{self, MAX_WINDOW};
 use crate::gate::NavGate;
 use crate::hooks::{
-    DecodeModeHook, ExportHook, ParamSetsReadHook, RebuildHook, RegistryFactory, StoreOptionsHook,
+    DecodeModeHook, ExportHook, OffsetReadHook, RebuildHook, RegistryFactory, StoreOptionsHook,
     TestHooks, TrackHook,
 };
 use crate::image::{self, Chore, Frames, MAX_THUMBNAILS};
@@ -242,6 +244,15 @@ fn finished_within(finished: Option<mpsc::Receiver<()>>, timeout: Duration) -> b
     })
 }
 
+/// Même dossier : chemins résolus (liens, `..`) quand ils existent tous deux, sinon comparés par
+/// composants (`/a/b/` vaut `/a/b`).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 /// Ce que partagent la façade, les fils `ma-session`, `ma-reaper` et `ma-launch` (et le lancement
 /// des analyses, `launch.rs`).
 pub(crate) struct Core {
@@ -257,6 +268,9 @@ pub(crate) struct Core {
     /// le réglage ne change pas, lâché (verrou d'instance rendu quand ses bases sont fermées)
     /// quand il change. Tenu seulement par les fils `ma-session`.
     custom_workspace: Mutex<Option<(PathBuf, Arc<Workspace>)>>,
+    /// Dossier par défaut demandé (`default_work_dir`) quand l'espace du démarrage est l'espace
+    /// partagé : son dossier effectif peut en différer (repli sur `/var/tmp`).
+    default_dir: Option<PathBuf>,
     resolver: Arc<dyn Resolver>,
     decoders: Arc<dyn DecoderFactory>,
     /// Compteur des tickets d'image, jamais réutilisés.
@@ -271,8 +285,8 @@ pub(crate) struct Core {
     pub(crate) search_rebuild: Option<RebuildHook>,
     /// Crochet de test : points du parcours d'un export (`TestHooks::export_point`).
     pub(crate) export_point: Option<ExportHook>,
-    /// Crochet de test : lecture des jeux de `syntax_frame` (`TestHooks::param_sets_read`).
-    param_sets_read: Option<ParamSetsReadHook>,
+    /// Crochet de test : lecture des jeux de `syntax_frame` (`TestHooks::offset_read`).
+    offset_read: Option<OffsetReadHook>,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
@@ -351,11 +365,15 @@ impl Core {
     }
 
     /// Espace de travail d'une ouverture (SET.LOG.01), lu sur le fil `ma-session`, jamais par
-    /// `set_settings` : `logs.work_dir` absent, vide ou égal au dossier de l'espace du démarrage
-    /// ⇒ celui-ci (jamais un second verrou d'instance sur le même dossier) ; sinon l'espace de ce
-    /// dossier, ouvert à la première demande (nettoyage des instances mortes, messages au
-    /// journal du cycle de vie) puis réutilisé. Un nouveau dossier remplace le précédent : celui-ci
-    /// ne reçoit plus aucune base, celles déjà ouvertes y restent jusqu'à leur fermeture.
+    /// `set_settings` : `logs.work_dir` absent, vide, égal (après résolution des liens et des
+    /// `..`) au dossier de l'espace du démarrage ou au dossier par défaut demandé (repli sur
+    /// `/var/tmp` d'un dossier par défaut distant) ⇒ l'espace du démarrage, et l'espace
+    /// personnalisé précédent est lâché ; sinon l'espace de ce dossier, ouvert à la première
+    /// demande (nettoyage des instances mortes, messages au journal du cycle de vie) puis
+    /// réutilisé. Un dossier dont l'espace s'ouvre en fait sur celui du démarrage (même repli)
+    /// rend l'espace du démarrage : jamais deux verrous d'instance sur un même dossier. Un
+    /// nouveau dossier remplace le précédent : celui-ci ne reçoit plus aucune base, celles déjà
+    /// ouvertes y restent jusqu'à leur fermeture.
     ///
     /// # Errors
     /// `ApiError::Workspace` : dossier relatif ou inutilisable (voir `Workspace::open`).
@@ -365,36 +383,51 @@ impl Core {
             .get()
             .logs
             .and_then(|l| l.work_dir)
-            .filter(|d| !d.is_empty());
-        let Some(dir) = wanted.map(PathBuf::from) else {
-            return Ok(Arc::clone(&self.workspace));
-        };
-        // `Path` compare par composants : `/a/b/` vaut `/a/b`.
-        if dir == self.workspace.dir() {
-            return Ok(Arc::clone(&self.workspace));
-        }
-        let mut custom = self
-            .custom_workspace
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some((d, ws)) = &*custom
-            && *d == dir
-        {
-            return Ok(Arc::clone(ws));
-        }
-        if !dir.is_absolute() {
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        if wanted.as_ref().is_some_and(|d| !d.is_absolute()) {
             let e = std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "dossier de travail relatif",
             );
             return Err(convert::workspace_error(&ma_store::StoreError::Io(e)));
         }
+        let mut custom = self
+            .custom_workspace
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let is_default = |d: &Path| {
+            same_dir(d, self.workspace.dir())
+                || self.default_dir.as_deref().is_some_and(|r| same_dir(d, r))
+        };
+        let dir = match wanted {
+            Some(d) if !is_default(&d) => d,
+            _ => {
+                // Lâché hors du verrou : son `Drop` touche au système de fichiers.
+                let old = custom.take();
+                drop(custom);
+                drop(old);
+                return Ok(Arc::clone(&self.workspace));
+            }
+        };
+        if let Some((d, ws)) = &*custom
+            && same_dir(d, &dir)
+        {
+            return Ok(Arc::clone(ws));
+        }
         let (ws, report) = Workspace::open(&dir).map_err(|e| convert::workspace_error(&e))?;
-        let ws = Arc::new(ws);
-        *custom = Some((dir, Arc::clone(&ws)));
+        let messages = lifecycle::startup(&ws, Some(&report));
+        let ws = if same_dir(ws.dir(), self.workspace.dir()) {
+            // Ouvert sur le dossier de l'espace du démarrage (repli) : second verrou rendu.
+            drop(ws);
+            Arc::clone(&self.workspace)
+        } else {
+            Arc::new(ws)
+        };
+        let old = custom.replace((dir, Arc::clone(&ws)));
         drop(custom);
-        self.journal
-            .push_all(lifecycle::startup(&ws, Some(&report)));
+        drop(old);
+        self.journal.push_all(messages);
         Ok(ws)
     }
 
@@ -886,6 +919,7 @@ impl Engine {
                 )
             })
             .ok_or(StartError::ConfigDirMissing)?;
+        let default_dir = workspace.is_none().then(default_work_dir).flatten();
         let (workspace, report): (Arc<Workspace>, Option<CleanupReport>) = match workspace {
             Some(ws) => (ws, test.cleanup),
             None => shared_workspace()
@@ -920,6 +954,7 @@ impl Engine {
             gate,
             workspace,
             custom_workspace: Mutex::new(None),
+            default_dir,
             resolver,
             decoders,
             frame_tickets: Arc::new(AtomicU64::new(0)),
@@ -929,7 +964,7 @@ impl Engine {
             tracking_stopped: test.tracking_stopped,
             search_rebuild: test.search_rebuild,
             export_point: test.export_point,
-            param_sets_read: test.param_sets_read,
+            offset_read: test.offset_read,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
             reaper,
@@ -1498,7 +1533,8 @@ impl Engine {
                     video,
                     decode_idx,
                     lane: ReadLane::Query,
-                    param_sets_read: self.core.param_sets_read.clone(),
+                    journal: Arc::clone(&self.core.journal),
+                    offset_read: self.core.offset_read.clone(),
                 };
                 drop(s);
                 self.core.sched.query_api(
@@ -1891,7 +1927,8 @@ impl Engine {
                     video,
                     decode_idx,
                     lane: ReadLane::Analysis,
-                    param_sets_read: self.core.param_sets_read.clone(),
+                    journal: Arc::clone(&self.core.journal),
+                    offset_read: self.core.offset_read.clone(),
                 })
             }
             ExportedView::FrameData { video, decode_idx } => {
