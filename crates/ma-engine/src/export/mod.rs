@@ -15,7 +15,7 @@
 //!   fichier tronqué) ; réussi, il le remplace en entier.
 //! - **Formats** : CSV machine ([`csv`]) ou texte lisible rendu par Fluent ([`text`]).
 
-mod atomic;
+pub(crate) mod atomic;
 mod csv;
 mod text;
 pub(crate) mod views;
