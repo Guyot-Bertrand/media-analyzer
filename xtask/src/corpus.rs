@@ -1298,6 +1298,8 @@ fn check_expectations(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
 
 /// `tr_flood` : taille bornée, attendus donnés en nombre (`expect_count`) égaux, indicateur par
 /// indicateur, aux occurrences de [`inject::forecast`] (2.4 à part, comme pour les `tr_*`).
+/// 2.4 n'est vérifié que par l'oracle de `ma-tr101290` (`flood_counts_equal_the_manifest_and_tsduck`,
+/// tous indicateurs comptés).
 fn check_flood(e: &Entry, data: &[u8]) -> anyhow::Result<()> {
     if data.len() >= FLOOD_MAX_BYTES {
         bail!(
