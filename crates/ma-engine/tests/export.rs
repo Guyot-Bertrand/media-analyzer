@@ -368,7 +368,7 @@ fn text_export_follows_the_language() {
     }
     let (fr, en) = (&texts[0], &texts[1]);
     assert!(
-        fr.contains("Rupture du compteur de continuité sur le PID 257 : attendu"),
+        fr.contains("Rupture du compteur de continuité sur le PID\u{a0}257\u{a0}: attendu"),
         "{fr}"
     );
     assert!(
@@ -1373,7 +1373,7 @@ fn text_view_export_is_readable_in_both_languages() {
             .starts_with("Identifier\tKind\tPID\t"),
         "{en}"
     );
-    assert!(fr.starts_with("Structure : "), "{fr}");
+    assert!(fr.starts_with("Structure\u{a0}: "), "{fr}");
     assert!(en.starts_with("Structure: "), "{en}");
 }
 

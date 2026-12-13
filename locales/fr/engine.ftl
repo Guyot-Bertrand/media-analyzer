@@ -3,89 +3,89 @@
 # les mêmes variables dans fr et en (vérifié par check_catalog de ma-testkit).
 
 # Couche paquets TS (ma-ts)
-ts-resync = Synchronisation TS perdue : { $skipped } octets ignorés avant de retrouver les paquets.
-ts-truncated-packet = Dernier paquet TS incomplet : { $bytes } octets présents.
-ts-adaptation-length = Champ d'adaptation invalide (longueur { $length }) : paquet ignoré.
+ts-resync = Synchronisation TS perdue : { $skipped } octets ignorés avant de retrouver les paquets.
+ts-truncated-packet = Dernier paquet TS incomplet : { $bytes } octets présents.
+ts-adaptation-length = Champ d'adaptation invalide (longueur { $length }) : paquet ignoré.
 
 # Sections PSI/SI (ma-ts)
-ts-psi-incomplete = Section PSI/SI abandonnée avant sa fin ({ $bytes } octets reçus).
-ts-psi-crc = Section PSI/SI ignorée : CRC-32 faux (table_id { $table_id }).
-ts-pmt-changed = PMT du programme { $program } modifiée (version { $version }).
-ts-psi-too-long = Section PSI/SI abandonnée : section_length { $length } trop grande.
-ts-psi-invalid = Section PSI/SI invalide ignorée (table_id { $table_id }).
-ts-psi-pointer = Section PSI/SI ignorée : pointer_field { $pointer } au-delà de la charge utile du paquet ({ $available } octets après lui).
-ts-psi-section-missing = Table incomplète (table_id { $table_id }) : section { $section } non reçue (sections 0 à { $last }).
+ts-psi-incomplete = Section PSI/SI abandonnée avant sa fin ({ $bytes } octets reçus).
+ts-psi-crc = Section PSI/SI ignorée : CRC-32 faux (table_id { $table_id }).
+ts-pmt-changed = PMT du programme { $program } modifiée (version { $version }).
+ts-psi-too-long = Section PSI/SI abandonnée : section_length { $length } trop grande.
+ts-psi-invalid = Section PSI/SI invalide ignorée (table_id { $table_id }).
+ts-psi-pointer = Section PSI/SI ignorée : pointer_field { $pointer } au-delà de la charge utile du paquet ({ $available } octets après lui).
+ts-psi-section-missing = Table incomplète (table_id { $table_id }) : section { $section } non reçue (sections 0 à { $last }).
 
 # Continuité et PES (ma-ts)
-ts-cc-gap = Rupture du compteur de continuité sur le PID { $pid } : attendu { $expected }, reçu { $got }.
-ts-scrambled = Le PID { $pid } est brouillé : sa charge utile est ignorée.
-ts-pes-invalid = En-tête PES invalide ou incomplet sur le PID { $pid } : PES ignoré.
+ts-cc-gap = Rupture du compteur de continuité sur le PID { $pid } : attendu { $expected }, reçu { $got }.
+ts-scrambled = Le PID { $pid } est brouillé : sa charge utile est ignorée.
+ts-pes-invalid = En-tête PES invalide ou incomplet sur le PID { $pid } : PES ignoré.
 
 # Index vidéo (ma-ts)
-ts-au-no-pts = Image sans PTS sur le PID { $pid } : PTS estimé.
-ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus que la taille maximale d'une image.
-ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
-ts-pts-discontinuity = Discontinuité de PTS sur le PID { $pid } : nouveau segment de présentation.
-ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $count } images publiées sans attendre de point d'accès.
-syn-events-lost = Rapport de syntaxe incomplet : { $count } événements (fautes ou jeux de paramètres) perdus, file du découpeur pleine.
+ts-au-no-pts = Image sans PTS sur le PID { $pid } : PTS estimé.
+ts-au-too-large = Image ignorée sur le PID { $pid } : { $size } octets, plus que la taille maximale d'une image.
+ts-au-unresolved = Image ignorée sur le PID { $pid } : position ou PES introuvable dans le flux.
+ts-pts-discontinuity = Discontinuité de PTS sur le PID { $pid } : nouveau segment de présentation.
+ts-index-forced-publish = Trop d'images en attente sur le PID { $pid } : { $count } images publiées sans attendre de point d'accès.
+syn-events-lost = Rapport de syntaxe incomplet : { $count } événements (fautes ou jeux de paramètres) perdus, file du découpeur pleine.
 
 # Pistes autres que la vidéo (ma-ts)
-ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame ignorés (resynchronisation).
+ts-audio-resync = Piste audio du PID { $pid } : { $skipped } octets hors trame ignorés (resynchronisation).
 
 # Espace de travail (ma-store)
-store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
-store-workdir-unsafe = Dossier de travail refusé : { $dir } n'est pas sûr (motif : { $reason }).
-store-workdir-fallback-remote = Le dossier de travail est sur un système de fichiers réseau, et le dossier de repli { $dir } aussi : aucun dossier local où créer la base de travail.
+store-workdir-remote = Le dossier de travail { $dir } est sur un système de fichiers réseau : repli sur { $fallback }.
+store-workdir-unsafe = Dossier de travail refusé : { $dir } n'est pas sûr (motif : { $reason }).
+store-workdir-fallback-remote = Le dossier de travail est sur un système de fichiers réseau, et le dossier de repli { $dir } aussi : aucun dossier local où créer la base de travail.
 
 # Ouverture d'un fichier (ma-open)
-open-empty = Le fichier est vide : aucun contenu à analyser.
-open-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
-open-not-found = Fichier introuvable : il a peut-être été déplacé ou supprimé.
+open-empty = Le fichier est vide : aucun contenu à analyser.
+open-access-denied = Accès refusé : le fichier ne peut pas être lu (droits insuffisants).
+open-not-found = Fichier introuvable : il a peut-être été déplacé ou supprimé.
 open-unrecognized = Format non reconnu ou non pris en charge.
 open-no-video = Aucun flux vidéo dans ce fichier.
 open-io = Le fichier n'a pas pu être lu (erreur de lecture, fichier tronqué ou modifié pendant la lecture).
 open-workspace = La base de travail n'a pas pu être créée dans le dossier de travail.
-open-abandoned = Ouverture abandonnée : le fichier a été fermé.
-open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou la fenêtre du débit moyen dépasse 10 minutes.
+open-abandoned = Ouverture abandonnée : le fichier a été fermé.
+open-analysis-settings = Réglages d'analyse refusés : une durée est nulle ou la fenêtre du débit moyen dépasse 10 minutes.
 
 # Index d'un flux élémentaire brut (ma-open)
-es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
+es-recovery-unresolved = Point de reprise sans image de reprise trouvée : intervalle de reprise borné à { $frames } images.
 
 # Contrôles TR 101 290 (ma-tr101290)
-tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.
-tr-sync-byte = Octet de synchronisation faux (1.2) : { $value } au lieu de 71 (valeurs décimales ; 71 = 0x47).
-tr-sync-offgrid = Octet de synchronisation faux (1.2) : { $skipped } octets parasites à la place du paquet attendu.
-tr-sync-regained = Synchronisation retrouvée : cinq octets de synchronisation corrects consécutifs.
-tr-cc-error = Erreur de continuité (1.4) : compteur attendu { $expected }, reçu { $got }.
-tr-cc-duplicate = Erreur de continuité (1.4) : compteur { $cc } répété plus d'une fois.
-tr-transport-error = Erreur de transport (2.1) : indicateur d'erreur de transport à 1.
-tr-format-unsupported = Paquets de { $format } octets (horodatés) : hors du périmètre de la TR 101 290, indicateurs non évaluables.
-tr-pmt-budget = PMT du programme { $program } ignorée : limite de l'analyse atteinte (trop de flux déclarés par les PMT, ou plus de 32 programmes qui déclarent un même PID).
-tr-pat-interval = Erreur de PAT (1.3) : aucune PAT pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
-tr-pat-table-id = Erreur de PAT (1.3) : section de table_id { $table_id } sur le PID 0x0000.
-tr-pat-scrambled = Erreur de PAT (1.3) : paquet du PID 0x0000 embrouillé (scrambling_control { $scrambling }).
-tr-pmt-interval = Erreur de PMT (1.5) : aucune PMT du programme { $program } pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
-tr-pmt-scrambled = Erreur de PMT (1.5) : paquet de la PMT du programme { $program } embrouillé (scrambling_control { $scrambling }).
-tr-pid-missing = PID manquant (1.6) : aucun paquet pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
-tr-crc = Erreur de CRC (2.2) : section { $table } (table_id { $table_id }) à CRC faux.
-tr-cat-missing = Erreur de CAT (2.6) : paquet embrouillé sans CAT valide.
-tr-cat-table-id = Erreur de CAT (2.6) : section de table_id { $table_id } sur le PID 0x0001.
-tr-no-timebase = Aucune base de temps (pas de PCR exploitable) : les contrôles d'intervalle ne sont pas évaluables.
-tr-pcr-repetition = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
-tr-pcr-absent = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms depuis la PMT qui déclare ce PID de PCR (paquet { $since_packet }).
-tr-pcr-discontinuity = Discontinuité du PCR (2.3b) : écart de { $delta_ms } ms entre deux PCR consécutifs, sans indicateur de discontinuité.
-tr-pcr-accuracy = Erreur de précision du PCR (2.4) : écart de { $error_ns } ns à la droite des PCR voisins.
-tr-pcr-accuracy-vbr = Précision du PCR (2.4) non évaluable : moins de 90 % des PCR de ce PID ont pu être jugés (débit local variable, ou PCR espacés de plus de 100 ms).
-tr-pts-repetition = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }, dernier PTS { $last_pts }).
-tr-pts-absent = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms depuis la PMT qui déclare le flux (paquet { $since_packet }).
+tr-sync-loss = Perte de synchronisation (1.1) : trois octets de synchronisation faux consécutifs, ou reprise hors de la grille des paquets.
+tr-sync-byte = Octet de synchronisation faux (1.2) : { $value } au lieu de 71 (valeurs décimales ; 71 = 0x47).
+tr-sync-offgrid = Octet de synchronisation faux (1.2) : { $skipped } octets parasites à la place du paquet attendu.
+tr-sync-regained = Synchronisation retrouvée : cinq octets de synchronisation corrects consécutifs.
+tr-cc-error = Erreur de continuité (1.4) : compteur attendu { $expected }, reçu { $got }.
+tr-cc-duplicate = Erreur de continuité (1.4) : compteur { $cc } répété plus d'une fois.
+tr-transport-error = Erreur de transport (2.1) : indicateur d'erreur de transport à 1.
+tr-format-unsupported = Paquets de { $format } octets (horodatés) : hors du périmètre de la TR 101 290, indicateurs non évaluables.
+tr-pmt-budget = PMT du programme { $program } ignorée : limite de l'analyse atteinte (trop de flux déclarés par les PMT, ou plus de 32 programmes qui déclarent un même PID).
+tr-pat-interval = Erreur de PAT (1.3) : aucune PAT pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-pat-table-id = Erreur de PAT (1.3) : section de table_id { $table_id } sur le PID 0x0000.
+tr-pat-scrambled = Erreur de PAT (1.3) : paquet du PID 0x0000 embrouillé (scrambling_control { $scrambling }).
+tr-pmt-interval = Erreur de PMT (1.5) : aucune PMT du programme { $program } pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-pmt-scrambled = Erreur de PMT (1.5) : paquet de la PMT du programme { $program } embrouillé (scrambling_control { $scrambling }).
+tr-pid-missing = PID manquant (1.6) : aucun paquet pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-crc = Erreur de CRC (2.2) : section { $table } (table_id { $table_id }) à CRC faux.
+tr-cat-missing = Erreur de CAT (2.6) : paquet embrouillé sans CAT valide.
+tr-cat-table-id = Erreur de CAT (2.6) : section de table_id { $table_id } sur le PID 0x0001.
+tr-no-timebase = Aucune base de temps (pas de PCR exploitable) : les contrôles d'intervalle ne sont pas évaluables.
+tr-pcr-repetition = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }).
+tr-pcr-absent = Erreur de répétition du PCR (2.3a) : aucun PCR pendant plus de { $limit_ms } ms depuis la PMT qui déclare ce PID de PCR (paquet { $since_packet }).
+tr-pcr-discontinuity = Discontinuité du PCR (2.3b) : écart de { $delta_ms } ms entre deux PCR consécutifs, sans indicateur de discontinuité.
+tr-pcr-accuracy = Erreur de précision du PCR (2.4) : écart de { $error_ns } ns à la droite des PCR voisins.
+tr-pcr-accuracy-vbr = Précision du PCR (2.4) non évaluable : moins de 90 % des PCR de ce PID ont pu être jugés (débit local variable, ou PCR espacés de plus de 100 ms).
+tr-pts-repetition = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms (depuis le paquet { $since_packet }, dernier PTS { $last_pts }).
+tr-pts-absent = Erreur de PTS (2.5) : aucun PTS pendant plus de { $limit_ms } ms depuis la PMT qui déclare le flux (paquet { $since_packet }).
 
 # Syntaxe vidéo : règles communes (ma-bits)
-syn-unit-truncated = Unité tronquée : { $value } bits demandés au-delà de la fin des données ({ $clause }).
-syn-exp-golomb-too-long = Code Exp-Golomb de plus de 31 zéros de tête ({ $clause }) : { $value } zéros au moins.
-syn-unreadable-beyond = Lecture impossible au-delà de ce champ : sa valeur fautive commande la suite de la syntaxe ({ $clause } ; valeur { $value }).
-syn-trailing-bits = Bits de fin de RBSP incorrects ({ $clause }) : bit d'arrêt nul, bit d'alignement non nul ou octets en trop (valeur { $value }).
-syn-unit-too-long = Unité de { $value } octets, qui atteint la borne de lecture : lue jusqu'à la borne, comme coupée ({ $clause }).
-syn-not-interpretable = Tranche non interprétable : jeu de paramètres { $value } absent ou illisible ({ $clause }).
+syn-unit-truncated = Unité tronquée : { $value } bits demandés au-delà de la fin des données ({ $clause }).
+syn-exp-golomb-too-long = Code Exp-Golomb de plus de 31 zéros de tête ({ $clause }) : { $value } zéros au moins.
+syn-unreadable-beyond = Lecture impossible au-delà de ce champ : sa valeur fautive commande la suite de la syntaxe ({ $clause } ; valeur { $value }).
+syn-trailing-bits = Bits de fin de RBSP incorrects ({ $clause }) : bit d'arrêt nul, bit d'alignement non nul ou octets en trop (valeur { $value }).
+syn-unit-too-long = Unité de { $value } octets, qui atteint la borne de lecture : lue jusqu'à la borne, comme coupée ({ $clause }).
+syn-not-interpretable = Tranche non interprétable : jeu de paramètres { $value } absent ou illisible ({ $clause }).
 
 # Syntaxe vidéo : interprétations communes (ma-bits)
 syn-level = { $major }.{ $minor }
@@ -95,93 +95,93 @@ syn-reserved = réservé
 syn-unspecified = non spécifié
 
 # Syntaxe vidéo : règles H.264 (ma-h264)
-syn-h264-forbidden-zero-bit = forbidden_zero_bit vaut { $value } au lieu de 0 ({ $clause }).
-syn-h264-sps-reserved-zero = SPS : reserved_zero_2bits vaut { $value } au lieu de 0 ({ $clause }).
-syn-h264-sps-id = SPS : seq_parameter_set_id { $value } hors de la plage 0 à 31 ({ $clause }).
-syn-h264-sps-chroma-format = SPS : chroma_format_idc { $value } hors de la plage 0 à 3 ({ $clause }).
-syn-h264-sps-bit-depth = SPS : profondeur de bits (moins 8) { $value } au-delà de 6 ({ $clause }).
-syn-h264-sps-frame-num-bits = SPS : log2_max_frame_num_minus4 { $value } au-delà de 12 ({ $clause }).
-syn-h264-sps-poc-type = SPS : pic_order_cnt_type { $value } hors de la plage 0 à 2 ({ $clause }).
-syn-h264-sps-poc-lsb-bits = SPS : log2_max_pic_order_cnt_lsb_minus4 { $value } au-delà de 12 ({ $clause }).
-syn-h264-sps-poc-cycle = SPS : num_ref_frames_in_pic_order_cnt_cycle { $value } au-delà de 255 ({ $clause }).
-syn-h264-sps-ref-frames = SPS : max_num_ref_frames { $value } au-delà de 16 ({ $clause }).
-syn-h264-sps-crop = SPS : rognage plus grand que l'image ({ $clause } ; décalages cumulés { $value }).
-syn-h264-vui-aspect-ratio = VUI : aspect_ratio_idc { $value } réservé ({ $clause }).
-syn-h264-vui-timing = VUI : num_units_in_tick ou time_scale nul ({ $clause } ; valeur { $value }).
-syn-h264-hrd-cpb-cnt = HRD : cpb_cnt_minus1 { $value } au-delà de 31 ({ $clause }).
-syn-h264-pps-id = PPS : pic_parameter_set_id { $value } hors de la plage 0 à 255 ({ $clause }).
-syn-h264-pps-sps-missing = Tranche : le PPS qu'elle active cite le SPS { $value }, absent ou hors plage ({ $clause }).
-syn-h264-pps-slice-groups = PPS : nombre ou type de groupes de tranches hors plage (valeur { $value }, { $clause }).
-syn-h264-pps-ref-idx = PPS : nombre d'images de référence par défaut (moins 1) { $value } au-delà de 31 ({ $clause }).
-syn-h264-pps-qp = PPS : QP initial ou décalage de QP de chrominance { $value } hors plage ({ $clause }).
-syn-h264-slice-pps-missing = Tranche : le PPS { $value } qu'elle cite est absent ({ $clause }).
-syn-h264-slice-type = Tranche : slice_type { $value } hors de la plage 0 à 9 ({ $clause }).
-syn-h264-slice-first-mb = Tranche : premier macrobloc { $value } hors de l'image ({ $clause }).
-syn-h264-slice-idr-pic-id = Tranche : idr_pic_id { $value } au-delà de 65 535 ({ $clause }).
-syn-h264-slice-ref-idx = Tranche : nombre d'images de référence actives (moins 1) { $value } au-delà de 31 ({ $clause }).
-syn-h264-slice-cabac-init = Tranche : cabac_init_idc { $value } au-delà de 2 ({ $clause }).
-syn-h264-slice-qp = Tranche : QP de tranche { $value } hors plage ({ $clause }).
-syn-h264-slice-rplm = Tranche : modification_of_pic_nums_idc { $value } au-delà de 3 ({ $clause }).
-syn-h264-slice-mmco = Tranche : memory_management_control_operation { $value } au-delà de 6 ({ $clause }).
-syn-h264-slice-weight-denom = Tranche : dénominateur de pondération (log2) { $value } au-delà de 7 ({ $clause }).
-syn-h264-slice-deblocking = Tranche : paramètre de filtre de déblocage { $value } hors plage ({ $clause }).
-syn-h264-sei-size = SEI : taille de charge { $value } au-delà de la fin de l'unité ({ $clause }).
-syn-h264-sps-redefined = SPS { $value } redéfini (contenu différent) dans une image qui n'est pas IDR ({ $clause }).
+syn-h264-forbidden-zero-bit = forbidden_zero_bit vaut { $value } au lieu de 0 ({ $clause }).
+syn-h264-sps-reserved-zero = SPS : reserved_zero_2bits vaut { $value } au lieu de 0 ({ $clause }).
+syn-h264-sps-id = SPS : seq_parameter_set_id { $value } hors de la plage 0 à 31 ({ $clause }).
+syn-h264-sps-chroma-format = SPS : chroma_format_idc { $value } hors de la plage 0 à 3 ({ $clause }).
+syn-h264-sps-bit-depth = SPS : profondeur de bits (moins 8) { $value } au-delà de 6 ({ $clause }).
+syn-h264-sps-frame-num-bits = SPS : log2_max_frame_num_minus4 { $value } au-delà de 12 ({ $clause }).
+syn-h264-sps-poc-type = SPS : pic_order_cnt_type { $value } hors de la plage 0 à 2 ({ $clause }).
+syn-h264-sps-poc-lsb-bits = SPS : log2_max_pic_order_cnt_lsb_minus4 { $value } au-delà de 12 ({ $clause }).
+syn-h264-sps-poc-cycle = SPS : num_ref_frames_in_pic_order_cnt_cycle { $value } au-delà de 255 ({ $clause }).
+syn-h264-sps-ref-frames = SPS : max_num_ref_frames { $value } au-delà de 16 ({ $clause }).
+syn-h264-sps-crop = SPS : rognage plus grand que l'image ({ $clause } ; décalages cumulés { $value }).
+syn-h264-vui-aspect-ratio = VUI : aspect_ratio_idc { $value } réservé ({ $clause }).
+syn-h264-vui-timing = VUI : num_units_in_tick ou time_scale nul ({ $clause } ; valeur { $value }).
+syn-h264-hrd-cpb-cnt = HRD : cpb_cnt_minus1 { $value } au-delà de 31 ({ $clause }).
+syn-h264-pps-id = PPS : pic_parameter_set_id { $value } hors de la plage 0 à 255 ({ $clause }).
+syn-h264-pps-sps-missing = Tranche : le PPS qu'elle active cite le SPS { $value }, absent ou hors plage ({ $clause }).
+syn-h264-pps-slice-groups = PPS : nombre ou type de groupes de tranches hors plage (valeur { $value }, { $clause }).
+syn-h264-pps-ref-idx = PPS : nombre d'images de référence par défaut (moins 1) { $value } au-delà de 31 ({ $clause }).
+syn-h264-pps-qp = PPS : QP initial ou décalage de QP de chrominance { $value } hors plage ({ $clause }).
+syn-h264-slice-pps-missing = Tranche : le PPS { $value } qu'elle cite est absent ({ $clause }).
+syn-h264-slice-type = Tranche : slice_type { $value } hors de la plage 0 à 9 ({ $clause }).
+syn-h264-slice-first-mb = Tranche : premier macrobloc { $value } hors de l'image ({ $clause }).
+syn-h264-slice-idr-pic-id = Tranche : idr_pic_id { $value } au-delà de 65 535 ({ $clause }).
+syn-h264-slice-ref-idx = Tranche : nombre d'images de référence actives (moins 1) { $value } au-delà de 31 ({ $clause }).
+syn-h264-slice-cabac-init = Tranche : cabac_init_idc { $value } au-delà de 2 ({ $clause }).
+syn-h264-slice-qp = Tranche : QP de tranche { $value } hors plage ({ $clause }).
+syn-h264-slice-rplm = Tranche : modification_of_pic_nums_idc { $value } au-delà de 3 ({ $clause }).
+syn-h264-slice-mmco = Tranche : memory_management_control_operation { $value } au-delà de 6 ({ $clause }).
+syn-h264-slice-weight-denom = Tranche : dénominateur de pondération (log2) { $value } au-delà de 7 ({ $clause }).
+syn-h264-slice-deblocking = Tranche : paramètre de filtre de déblocage { $value } hors plage ({ $clause }).
+syn-h264-sei-size = SEI : taille de charge { $value } au-delà de la fin de l'unité ({ $clause }).
+syn-h264-sps-redefined = SPS { $value } redéfini (contenu différent) dans une image qui n'est pas IDR ({ $clause }).
 
 # Syntaxe vidéo : règles HEVC (ma-h265)
-syn-hevc-forbidden-zero-bit = forbidden_zero_bit vaut { $value } au lieu de 0 ({ $clause }).
-syn-hevc-temporal-id = En-tête de NAL : nuh_temporal_id_plus1 { $value } interdit pour ce type d'unité ({ $clause }).
-syn-hevc-vps-reserved = VPS : vps_reserved_0xffff_16bits vaut { $value } au lieu de 65 535 ({ $clause }).
-syn-hevc-max-sub-layers = Nombre de sous-couches (moins 1) { $value } au-delà de 6 ({ $clause }).
-syn-hevc-sps-id = SPS : sps_seq_parameter_set_id { $value } hors de la plage 0 à 15 ({ $clause }).
-syn-hevc-sps-vps-missing = Segment de tranche : le SPS qu'il active cite le VPS { $value }, absent ({ $clause }).
-syn-hevc-sps-chroma-format = SPS : chroma_format_idc { $value } hors de la plage 0 à 3 ({ $clause }).
-syn-hevc-sps-size = SPS : dimension d'image { $value } nulle ou non multiple de la taille minimale de bloc de codage ({ $clause }).
-syn-hevc-sps-conf-win = SPS : fenêtre de conformité plus grande que l'image ({ $clause } ; décalages cumulés { $value }).
-syn-hevc-sps-bit-depth = SPS : profondeur de bits (moins 8) { $value } au-delà de 8 ({ $clause }).
-syn-hevc-sps-poc-lsb-bits = SPS : log2_max_pic_order_cnt_lsb_minus4 { $value } au-delà de 12 ({ $clause }).
-syn-hevc-sps-ctb-size = SPS : taille de CTB (log2) { $value } hors de la plage 4 à 6 ({ $clause }).
-syn-hevc-sps-st-rps-count = SPS : num_short_term_ref_pic_sets { $value } au-delà de 64 ({ $clause }).
-syn-hevc-st-rps = Ensemble de références à court terme : nombre d'images ou indice de prédiction { $value } hors plage ({ $clause }).
-syn-hevc-sps-lt-count = SPS : num_long_term_ref_pics_sps { $value } au-delà de 32 ({ $clause }).
-syn-hevc-vui-timing = VUI : vui_num_units_in_tick ou vui_time_scale nul ({ $clause } ; valeur { $value }).
-syn-hevc-hrd-cpb-cnt = HRD : cpb_cnt_minus1 { $value } au-delà de 31 ({ $clause }).
-syn-hevc-pps-id = PPS : pps_pic_parameter_set_id { $value } hors de la plage 0 à 63 ({ $clause }).
-syn-hevc-pps-sps-missing = Segment de tranche : le PPS qu'il active cite le SPS { $value }, absent ou hors plage ({ $clause }).
-syn-hevc-pps-ref-idx = PPS : nombre d'images de référence par défaut (moins 1) { $value } au-delà de 14 ({ $clause }).
-syn-hevc-pps-qp = PPS : QP initial ou décalage de QP de chrominance { $value } hors plage ({ $clause }).
-syn-hevc-pps-tiles = PPS : découpage en tiles plus grand que l'image (valeur { $value }, { $clause }).
-syn-hevc-pps-parallel-merge = PPS : log2_parallel_merge_level_minus2 { $value } au-delà de la taille de CTB ({ $clause }).
-syn-hevc-slice-pps-missing = Segment de tranche : le PPS { $value } qu'il cite est absent ({ $clause }).
-syn-hevc-slice-address = Segment de tranche : slice_segment_address { $value } hors de l'image ({ $clause }).
-syn-hevc-slice-type = Segment de tranche : slice_type { $value } hors de la plage 0 à 2 ({ $clause }).
-syn-hevc-slice-irap-type = Segment de tranche : slice_type { $value } dans une image IRAP, qui n'admet que I (2) ({ $clause }).
-syn-hevc-slice-ref-idx = Segment de tranche : nombre d'images de référence actives (moins 1) { $value } au-delà de 14 ({ $clause }).
-syn-hevc-slice-lt-count = Segment de tranche : nombre d'images de référence à long terme { $value } hors plage ({ $clause }).
-syn-hevc-slice-weight-denom = Segment de tranche : dénominateur de pondération (log2) { $value } hors de la plage 0 à 7 ({ $clause }).
-syn-hevc-slice-merge-cand = Segment de tranche : five_minus_max_num_merge_cand { $value } au-delà de 4 ({ $clause }).
-syn-hevc-slice-qp = Segment de tranche : QP de tranche { $value } hors plage ({ $clause }).
-syn-hevc-slice-entry-points = Segment de tranche : nombre ou taille des points d'entrée { $value } hors plage ({ $clause }).
-syn-hevc-sei-size = SEI : taille de charge { $value } au-delà de la fin de l'unité ({ $clause }).
-syn-hevc-vps-redefined = VPS { $value } redéfini (contenu différent) dans une image qui n'est pas IRAP ({ $clause }).
-syn-hevc-sps-redefined = SPS { $value } redéfini (contenu différent) dans une image qui n'est pas IRAP ({ $clause }).
+syn-hevc-forbidden-zero-bit = forbidden_zero_bit vaut { $value } au lieu de 0 ({ $clause }).
+syn-hevc-temporal-id = En-tête de NAL : nuh_temporal_id_plus1 { $value } interdit pour ce type d'unité ({ $clause }).
+syn-hevc-vps-reserved = VPS : vps_reserved_0xffff_16bits vaut { $value } au lieu de 65 535 ({ $clause }).
+syn-hevc-max-sub-layers = Nombre de sous-couches (moins 1) { $value } au-delà de 6 ({ $clause }).
+syn-hevc-sps-id = SPS : sps_seq_parameter_set_id { $value } hors de la plage 0 à 15 ({ $clause }).
+syn-hevc-sps-vps-missing = Segment de tranche : le SPS qu'il active cite le VPS { $value }, absent ({ $clause }).
+syn-hevc-sps-chroma-format = SPS : chroma_format_idc { $value } hors de la plage 0 à 3 ({ $clause }).
+syn-hevc-sps-size = SPS : dimension d'image { $value } nulle ou non multiple de la taille minimale de bloc de codage ({ $clause }).
+syn-hevc-sps-conf-win = SPS : fenêtre de conformité plus grande que l'image ({ $clause } ; décalages cumulés { $value }).
+syn-hevc-sps-bit-depth = SPS : profondeur de bits (moins 8) { $value } au-delà de 8 ({ $clause }).
+syn-hevc-sps-poc-lsb-bits = SPS : log2_max_pic_order_cnt_lsb_minus4 { $value } au-delà de 12 ({ $clause }).
+syn-hevc-sps-ctb-size = SPS : taille de CTB (log2) { $value } hors de la plage 4 à 6 ({ $clause }).
+syn-hevc-sps-st-rps-count = SPS : num_short_term_ref_pic_sets { $value } au-delà de 64 ({ $clause }).
+syn-hevc-st-rps = Ensemble de références à court terme : nombre d'images ou indice de prédiction { $value } hors plage ({ $clause }).
+syn-hevc-sps-lt-count = SPS : num_long_term_ref_pics_sps { $value } au-delà de 32 ({ $clause }).
+syn-hevc-vui-timing = VUI : vui_num_units_in_tick ou vui_time_scale nul ({ $clause } ; valeur { $value }).
+syn-hevc-hrd-cpb-cnt = HRD : cpb_cnt_minus1 { $value } au-delà de 31 ({ $clause }).
+syn-hevc-pps-id = PPS : pps_pic_parameter_set_id { $value } hors de la plage 0 à 63 ({ $clause }).
+syn-hevc-pps-sps-missing = Segment de tranche : le PPS qu'il active cite le SPS { $value }, absent ou hors plage ({ $clause }).
+syn-hevc-pps-ref-idx = PPS : nombre d'images de référence par défaut (moins 1) { $value } au-delà de 14 ({ $clause }).
+syn-hevc-pps-qp = PPS : QP initial ou décalage de QP de chrominance { $value } hors plage ({ $clause }).
+syn-hevc-pps-tiles = PPS : découpage en tiles plus grand que l'image (valeur { $value }, { $clause }).
+syn-hevc-pps-parallel-merge = PPS : log2_parallel_merge_level_minus2 { $value } au-delà de la taille de CTB ({ $clause }).
+syn-hevc-slice-pps-missing = Segment de tranche : le PPS { $value } qu'il cite est absent ({ $clause }).
+syn-hevc-slice-address = Segment de tranche : slice_segment_address { $value } hors de l'image ({ $clause }).
+syn-hevc-slice-type = Segment de tranche : slice_type { $value } hors de la plage 0 à 2 ({ $clause }).
+syn-hevc-slice-irap-type = Segment de tranche : slice_type { $value } dans une image IRAP, qui n'admet que I (2) ({ $clause }).
+syn-hevc-slice-ref-idx = Segment de tranche : nombre d'images de référence actives (moins 1) { $value } au-delà de 14 ({ $clause }).
+syn-hevc-slice-lt-count = Segment de tranche : nombre d'images de référence à long terme { $value } hors plage ({ $clause }).
+syn-hevc-slice-weight-denom = Segment de tranche : dénominateur de pondération (log2) { $value } hors de la plage 0 à 7 ({ $clause }).
+syn-hevc-slice-merge-cand = Segment de tranche : five_minus_max_num_merge_cand { $value } au-delà de 4 ({ $clause }).
+syn-hevc-slice-qp = Segment de tranche : QP de tranche { $value } hors plage ({ $clause }).
+syn-hevc-slice-entry-points = Segment de tranche : nombre ou taille des points d'entrée { $value } hors plage ({ $clause }).
+syn-hevc-sei-size = SEI : taille de charge { $value } au-delà de la fin de l'unité ({ $clause }).
+syn-hevc-vps-redefined = VPS { $value } redéfini (contenu différent) dans une image qui n'est pas IRAP ({ $clause }).
+syn-hevc-sps-redefined = SPS { $value } redéfini (contenu différent) dans une image qui n'est pas IRAP ({ $clause }).
 
 # Syntaxe vidéo : règles MPEG-2 (ma-mpeg2v)
-syn-mpeg2-marker-bit = marker_bit vaut { $value } au lieu de 1 ({ $clause }).
-syn-mpeg2-seq-size = En-tête de séquence : dimension d'image { $value } nulle ({ $clause }).
-syn-mpeg2-aspect-ratio = En-tête de séquence : aspect_ratio_information { $value } interdit ou réservé ({ $clause }).
-syn-mpeg2-frame-rate = En-tête de séquence : frame_rate_code { $value } interdit ou réservé ({ $clause }).
-syn-mpeg2-profile-level = Extension de séquence : profil ou niveau réservé dans profile_and_level_indication { $value } ({ $clause }).
-syn-mpeg2-chroma-format = Extension de séquence : chroma_format { $value } réservé ({ $clause }).
-syn-mpeg2-extension-id = Extension : extension_start_code_identifier { $value } réservé ({ $clause }).
-syn-mpeg2-extension-place = Extension { $value } reçue à une place où la norme ne l'admet pas ({ $clause }).
-syn-mpeg2-picture-type = En-tête d'image : picture_coding_type { $value } interdit ou réservé ({ $clause }).
-syn-mpeg2-f-code = Extension de codage d'image : f_code { $value } interdit ou réservé ({ $clause }).
-syn-mpeg2-picture-structure = Extension de codage d'image : picture_structure { $value } réservé ({ $clause }).
-syn-mpeg2-quantiser-scale = Tranche : quantiser_scale_code { $value } interdit ({ $clause }).
-syn-mpeg2-slice-position = Tranche : position verticale { $value } au-delà de la hauteur de l'image en macroblocs ({ $clause }).
-syn-mpeg2-time-code = GOP : time_code hors plage (valeur { $value }, { $clause }).
-syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans sequence_end_code entre les deux (nouvelle valeur { $value }, { $clause }).
+syn-mpeg2-marker-bit = marker_bit vaut { $value } au lieu de 1 ({ $clause }).
+syn-mpeg2-seq-size = En-tête de séquence : dimension d'image { $value } nulle ({ $clause }).
+syn-mpeg2-aspect-ratio = En-tête de séquence : aspect_ratio_information { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-frame-rate = En-tête de séquence : frame_rate_code { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-profile-level = Extension de séquence : profil ou niveau réservé dans profile_and_level_indication { $value } ({ $clause }).
+syn-mpeg2-chroma-format = Extension de séquence : chroma_format { $value } réservé ({ $clause }).
+syn-mpeg2-extension-id = Extension : extension_start_code_identifier { $value } réservé ({ $clause }).
+syn-mpeg2-extension-place = Extension { $value } reçue à une place où la norme ne l'admet pas ({ $clause }).
+syn-mpeg2-picture-type = En-tête d'image : picture_coding_type { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-f-code = Extension de codage d'image : f_code { $value } interdit ou réservé ({ $clause }).
+syn-mpeg2-picture-structure = Extension de codage d'image : picture_structure { $value } réservé ({ $clause }).
+syn-mpeg2-quantiser-scale = Tranche : quantiser_scale_code { $value } interdit ({ $clause }).
+syn-mpeg2-slice-position = Tranche : position verticale { $value } au-delà de la hauteur de l'image en macroblocs ({ $clause }).
+syn-mpeg2-time-code = GOP : time_code hors plage (valeur { $value }, { $clause }).
+syn-mpeg2-seq-changed = En-tête de séquence différent du précédent sans sequence_end_code entre les deux (nouvelle valeur { $value }, { $clause }).
 
 # Syntaxe vidéo : interprétations MPEG-2 (ma-mpeg2v)
 syn-mpeg2-top-field = champ du haut
@@ -190,88 +190,88 @@ syn-mpeg2-frame-picture = image entière
 
 # Erreurs de l'API du moteur (ma-engine)
 api-no-session = Aucun fichier ouvert.
-api-session-closed = Le fichier concerné a été fermé : la réponse ne vaut plus.
-api-not-ready = Donnée pas encore disponible : réessayer quand l'analyse en cours aura avancé.
-api-not-ready-au-not-loaded = Octets de l'image pas encore chargés : demander d'abord sa syntaxe.
-api-unknown-video = Piste vidéo { $video } inconnue.
+api-session-closed = Le fichier concerné a été fermé : la réponse ne vaut plus.
+api-not-ready = Donnée pas encore disponible : réessayer quand l'analyse en cours aura avancé.
+api-not-ready-au-not-loaded = Octets de l'image pas encore chargés : demander d'abord sa syntaxe.
+api-unknown-video = Piste vidéo { $video } inconnue.
 api-unknown-frame = { $order ->
-    [pres] Image { $index } (ordre de présentation) inconnue dans la piste vidéo { $video }.
-   *[decode] Image { $index } (ordre de décodage) inconnue dans la piste vidéo { $video }.
+    [pres] Image { $index } (ordre de présentation) inconnue dans la piste vidéo { $video }.
+   *[decode] Image { $index } (ordre de décodage) inconnue dans la piste vidéo { $video }.
 }
 api-unknown-job = Tâche inconnue ou déjà oubliée.
-api-invalid-request = Requête invalide : champ « { $field } » incorrect.
+api-invalid-request = Requête invalide : champ « { $field } » incorrect.
 api-cancelled = Tâche annulée.
 api-io-truncated = Le fichier a été tronqué pendant la lecture.
 api-io-modified = Le fichier a été modifié pendant la lecture.
 api-io-discarded = Les données de travail du fichier ont été supprimées (fichier fermé).
 api-io-not-found = Fichier ou dossier introuvable.
-api-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
+api-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
 api-io-other = Erreur d'entrée/sortie sur le fichier.
-api-io-is-directory = Le chemin désigne un dossier : choisissez un nom de fichier.
-api-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.
+api-io-is-directory = Le chemin désigne un dossier : choisissez un nom de fichier.
+api-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.
 api-unsupported-unrecognized = Format non reconnu ou non pris en charge.
 api-unsupported-no-video = Aucun flux vidéo dans ce fichier.
-api-unsupported-no-transport = Analyse impossible : ce fichier n'est pas un flux de transport (flux élémentaire brut).
-api-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n'est la vidéo de référence d'aucun programme.
+api-unsupported-no-transport = Analyse impossible : ce fichier n'est pas un flux de transport (flux élémentaire brut).
+api-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n'est la vidéo de référence d'aucun programme.
 api-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 api-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
-api-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n'est pas du texte UTF-8.
+api-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n'est pas du texte UTF-8.
 api-internal = Erreur interne du moteur.
-api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
-api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
-api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
-api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
+api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
+api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.
+api-not-decodable-broken-link = Image non décodable : elle dépend d'images remplacées par un raccordement (lien rompu).
+api-not-decodable-out-of-range = Image non décodable : numéro d'image hors du fichier.
 
 # Décodage des images (ma-engine)
 decode-failed = Le décodeur n'a pas pu rendre l'image.
-decode-ambiguous = Image non identifiable : plusieurs images du flux portent le même horodatage.
-decode-fallback = Décodage matériel en échec : passage au décodage logiciel ({ $detail }).
+decode-ambiguous = Image non identifiable : plusieurs images du flux portent le même horodatage.
+decode-fallback = Décodage matériel en échec : passage au décodage logiciel ({ $detail }).
 
 # Réglages (ma-engine)
-settings-invalid = Le fichier de réglages { $file } est illisible : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
-settings-newer-version = Le fichier de réglages vient d'une version plus récente (version { $version }) : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
-settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la limite.
-settings-write-failed = Impossible d'écrire le fichier de réglages { $file } ({ $kind ->
+settings-invalid = Le fichier de réglages { $file } est illisible : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
+settings-newer-version = Le fichier de réglages vient d'une version plus récente (version { $version }) : valeurs par défaut utilisées, fichier conservé sous { $kept_as }.
+settings-clamped = Réglage { $key } hors limites ({ $value }) : ramené à la limite.
+settings-write-failed = Impossible d'écrire le fichier de réglages { $file } ({ $kind ->
     [access_denied] accès refusé
     [not_found] fichier ou dossier introuvable
     [is_directory] le chemin désigne un dossier
    *[other] erreur d'entrée-sortie
-}) : les changements sont gardés jusqu'à la fermeture de l'application.
+}) : les changements sont gardés jusqu'à la fermeture de l'application.
 settings-unknown-codes = { $kept ->
-    [0] Réglage { $key } : { $count } code(s) inconnu(s) et aucun code connu ; valeur par défaut utilisée.
-   *[other] Réglage { $key } : { $count } code(s) inconnu(s) ignoré(s).
+    [0] Réglage { $key } : { $count } code(s) inconnu(s) et aucun code connu ; valeur par défaut utilisée.
+   *[other] Réglage { $key } : { $count } code(s) inconnu(s) ignoré(s).
 }
 
 # Cycle de vie (ma-engine)
-lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).
-lifecycle-cleanup-removed = Fichiers laissés par une session précédente supprimés du dossier de travail : { $count }.
-lifecycle-remove-failed = Fichiers de travail du fichier fermé non supprimés : { $count } (supprimés au prochain démarrage).
-lifecycle-threads-stuck = Arrêt du moteur : { $count } fil(s) de travail encore occupé(s), laissé(s) en fond : { $threads }.
-lifecycle-search-rebuild-failed = La recherche dans le rapport n'a pas pu être reconstruite dans la langue choisie : elle reste dans l'ancienne langue (nouvel essai au prochain changement de langue).
+lifecycle-cleanup-failed = Fichiers du dossier de travail non supprimés au démarrage : { $count } (nouvel essai au prochain démarrage).
+lifecycle-cleanup-removed = Fichiers laissés par une session précédente supprimés du dossier de travail : { $count }.
+lifecycle-remove-failed = Fichiers de travail du fichier fermé non supprimés : { $count } (supprimés au prochain démarrage).
+lifecycle-threads-stuck = Arrêt du moteur : { $count } fil(s) de travail encore occupé(s), laissé(s) en fond : { $threads }.
+lifecycle-search-rebuild-failed = La recherche dans le rapport n'a pas pu être reconstruite dans la langue choisie : elle reste dans l'ancienne langue (nouvel essai au prochain changement de langue).
 
 # Export texte du rapport (ma-engine)
-export-report-title = Rapport d'analyse : { $file }
-export-report-date = Date de l'export (UTC) : { $date }
-export-report-filter = Filtre : { $filter }
-export-report-filter-none = Filtre : aucun (tous les messages)
-export-report-counts = Messages : { $errors ->
-        [one] { $errors } erreur
-       *[other] { $errors } erreurs
+export-report-title = Rapport d'analyse : { $file }
+export-report-date = Date de l'export (UTC) : { $date }
+export-report-filter = Filtre : { $filter }
+export-report-filter-none = Filtre : aucun (tous les messages)
+export-report-counts = Messages : { $errors ->
+        [one] { $errors } erreur
+       *[other] { $errors } erreurs
     }, { $warnings ->
-        [one] { $warnings } avertissement
-       *[other] { $warnings } avertissements
+        [one] { $warnings } avertissement
+       *[other] { $warnings } avertissements
     }, { $infos ->
-        [one] { $infos } information
-       *[other] { $infos } informations
+        [one] { $infos } information
+       *[other] { $infos } informations
     }
-export-filter-severities = types { $values }
-export-filter-families = familles { $values }
-export-filter-sub-families = sous-familles { $values }
-export-filter-pids = PID { $values }
+export-filter-severities = types { $values }
+export-filter-families = familles { $values }
+export-filter-sub-families = sous-familles { $values }
+export-filter-pids = PID { $values }
 export-filter-no-pid = sans PID
-export-filter-ids = identifiants { $values }
-export-filter-separator = { " ; " }
-export-filter-text = texte « { $text } »
+export-filter-ids = identifiants { $values }
+export-filter-separator = { " ; " }
+export-filter-text = texte « { $text } »
 export-col-type = Type
 export-col-family = Famille
 export-col-sub-family = Sous-famille
@@ -285,16 +285,16 @@ export-family-file = Fichier
 export-family-transport = Transport
 export-family-video = Vidéo
 export-family-decode = Décodage
-export-family-tr101290 = TR 101 290
+export-family-tr101290 = TR 101 290
 export-family-syntax = Syntaxe
 
 # Export du contenu d'une vue (ma-engine)
-export-view-title-structure = Structure : { $file }
-export-view-title-syntax-tree = Arbre syntaxique de l'image { $decode_idx } (ordre de décodage) de la piste { $video } : { $file }
-export-view-title-frame-data = Données Séquence et Image de l'image { $decode_idx } (ordre de décodage) de la piste { $video } : { $file }
-export-view-title-tr-summary = Résumé TR 101 290 : { $file }
-export-view-title-tr-summary-pids = Résumé TR 101 290 (PID { $pids }) : { $file }
-export-view-title-bitrates = Débits (fenêtre glissante de { $window_ms } ms) : { $file }
+export-view-title-structure = Structure : { $file }
+export-view-title-syntax-tree = Arbre syntaxique de l'image { $decode_idx } (ordre de décodage) de la piste { $video } : { $file }
+export-view-title-frame-data = Données Séquence et Image de l'image { $decode_idx } (ordre de décodage) de la piste { $video } : { $file }
+export-view-title-tr-summary = Résumé TR 101 290 : { $file }
+export-view-title-tr-summary-pids = Résumé TR 101 290 (PID { $pids }) : { $file }
+export-view-title-bitrates = Débits (fenêtre glissante de { $window_ms } ms) : { $file }
 export-view-decimal-separator = { "," }
 export-view-list-separator = { ", " }
 export-view-col-id = Identifiant
@@ -333,7 +333,7 @@ export-view-col-max-bps = Débit maximal (bit/s)
 export-view-key-video = Piste
 export-view-key-decode-idx = Numéro (ordre de décodage)
 export-view-key-pres-idx = Numéro (ordre de présentation)
-export-view-key-time = Instant (90 kHz)
+export-view-key-time = Instant (90 kHz)
 export-view-key-entry-picture = Type d'image (index)
 export-view-key-rap = Point d'accès aléatoire
 export-view-key-leading = Image de tête

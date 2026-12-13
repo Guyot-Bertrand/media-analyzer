@@ -68,6 +68,27 @@ function keys<K extends string>(o: Record<K, string>): K[] {
   return Object.keys(o) as K[];
 }
 
+// Types d'`ApiError` du contrat : un type ajouté ne compile pas sans être listé ici.
+const TYPES = {
+  no_session: true,
+  session_closed: true,
+  not_ready: true,
+  unknown_video: true,
+  unknown_frame: true,
+  unknown_job: true,
+  invalid_request: true,
+  cancelled: true,
+  io: true,
+  not_decodable: true,
+  decode: true,
+  unsupported: true,
+  workspace: true,
+  internal: true,
+} as const satisfies Record<ApiError["type"], true>;
+
+/** Types connus d'`ApiError` (pour les tests d'exhaustivité). */
+export const API_ERROR_TYPES: readonly ApiError["type"][] = Object.keys(TYPES) as ApiError["type"][];
+
 /** Raisons connues de chaque `ApiError` qui en porte une (pour les tests d'exhaustivité). */
 export const API_ERROR_REASONS = {
   not_ready: keys(NOT_READY),

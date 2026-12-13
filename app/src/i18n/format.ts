@@ -26,16 +26,40 @@ export function formatDecimal(n: number, digits: number, l: UiLocale): string {
   return numberFormat(l, digits).format(n);
 }
 
+/** `v` arrondi à `digits` décimales (comme l'affichera `Intl.NumberFormat`). */
+function rounded(v: number, digits: number): number {
+  const f = 10 ** digits;
+  return Math.round(Math.abs(v) * f) / f;
+}
+
+/**
+ * Valeur et rang d'unité de `n` en multiples de `base`, l'unité étant choisie après arrondi (pas
+ * de « 1 024 Ko » ni de « 1 000,0 kbit/s ») ; `digitsFor` donne les décimales d'une valeur.
+ */
+function scaled(
+  n: number,
+  base: number,
+  units: number,
+  digitsFor: (v: number, unit: number) => number,
+): { v: number; unit: number; digits: number } {
+  let v = n;
+  let unit = 0;
+  for (;;) {
+    let digits = digitsFor(Math.abs(v), unit);
+    // L'arrondi peut faire passer un seuil de précision (99,996 ⇒ 100,0) : on recalcule.
+    digits = Math.min(digits, digitsFor(rounded(v, digits), unit));
+    if (rounded(v, digits) < base || unit === units - 1) return { v, unit, digits };
+    v /= base;
+    unit += 1;
+  }
+}
+
+const RATE_UNITS = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"] as const;
+
 /** Débit en unités décimales (bit/s, kbit/s, Mbit/s, Gbit/s), une décimale au-delà du bit/s. */
 export function formatRate(bitsPerSecond: number, l: UiLocale): string {
-  const units = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"] as const;
-  let v = bitsPerSecond;
-  let i = 0;
-  while (Math.abs(v) >= 1000 && i < units.length - 1) {
-    v /= 1000;
-    i += 1;
-  }
-  return `${formatDecimal(v, i === 0 ? 0 : 1, l)} ${units[i] ?? ""}`;
+  const s = scaled(bitsPerSecond, 1000, RATE_UNITS.length, (_, unit) => (unit === 0 ? 0 : 1));
+  return `${formatDecimal(s.v, s.digits, l)} ${RATE_UNITS[s.unit] ?? ""}`;
 }
 
 const BYTE_UNITS: Record<UiLocale, readonly string[]> = {
@@ -49,14 +73,10 @@ const BYTE_UNITS: Record<UiLocale, readonly string[]> = {
  */
 export function formatBytes(n: number, l: UiLocale): string {
   const units = BYTE_UNITS[l];
-  let v = n;
-  let i = 0;
-  while (Math.abs(v) >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  const digits = i === 0 || Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2;
-  return `${formatDecimal(v, digits, l)} ${units[i] ?? ""}`;
+  const s = scaled(n, 1024, units.length, (v, unit) =>
+    unit === 0 || v >= 100 ? 0 : v >= 10 ? 1 : 2,
+  );
+  return `${formatDecimal(s.v, s.digits, l)} ${units[s.unit] ?? ""}`;
 }
 
 const dateFormats = new Map<UiLocale, Intl.DateTimeFormat>();

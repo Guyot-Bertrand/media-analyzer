@@ -26,7 +26,9 @@ function translate(
     if (value == null) continue;
     // Les fautes (variable absente…) laissent le texte lisible (`{$pid}`) : pas de levée.
     const text = b.formatPattern(value, args ?? null, []);
-    return text.trim() === "" ? id : text;
+    if (text.trim() !== "") return text;
+    if (import.meta.env.DEV) console.error(`message Fluent « ${id} » rendu vide`);
+    return id;
   }
   return id;
 }
