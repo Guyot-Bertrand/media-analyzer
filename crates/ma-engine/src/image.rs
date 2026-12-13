@@ -103,6 +103,9 @@ pub(crate) struct Env {
     /// Mode effectif changé (après son `Event::DecodeMode`, hors du registre) : décision de
     /// lancement des analyses (`launch.rs`).
     pub mode_changed: Box<dyn Fn() + Send + Sync>,
+    /// Crochet de banc : capacité du cache du navigateur à la place de celle de D14.
+    #[cfg(feature = "bench")]
+    pub nav_cache_frames: Option<usize>,
 }
 
 /// Vignette : piste, image, taille de sortie.
@@ -893,6 +896,14 @@ impl Worker {
             HwDecode::Auto => ModePref::Auto,
         };
         let (prefetch, nav) = configs(&v);
+        #[cfg(feature = "bench")]
+        let nav = self
+            .env
+            .nav_cache_frames
+            .map_or(nav, |cache_frames| NavConfig {
+                cache_frames,
+                ..nav
+            });
         let navigator = match ma_decode::Navigator::new(
             Arc::clone(&src),
             Arc::clone(&self.env.decoders),

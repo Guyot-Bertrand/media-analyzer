@@ -13,6 +13,10 @@
 //!   contrôle, annulé `--cancel-after-ms` (1 000 par défaut) après son lancement : `cancel_ms`
 //!   va jusqu'au retour de `cancel` (état `Cancelled` validé et lisible), `cancel_idle_ms`
 //!   jusqu'au retour de `wait` (fil arrêté) ; `cancel_status`, `cancel_bytes_done`.
+//!   Avec `--cold` (M5, Tâche 21) : le cache de pages du fichier est vidé
+//!   (`dd if=<f> iflag=nocache count=0`) avant l'ouverture (`index_ms` est alors l'indexation à
+//!   froid) et à nouveau avant le 1er contrôle (`check_ms` : contrôle à froid) ; un 2e contrôle
+//!   suit, fichier dans le cache (`warm_check_ms`, `null` sans `--cold`).
 //! - `access` : indexation complète, puis sur la 1re piste vidéo, `--steps` images (200 par
 //!   défaut) tirées au hasard (graine `--seed`, 17 par défaut), puis `--steps` pas consécutifs
 //!   depuis le milieu de la piste : durées de `SyntaxAccess::frame` et de `SyntaxAccess::data`
@@ -54,6 +58,7 @@ struct Args {
     work_dir: Option<PathBuf>,
     syntax: SyntaxLevel,
     cancel_after_ms: u64,
+    cold: bool,
     steps: u32,
     seed: u64,
     json: String,
@@ -68,6 +73,7 @@ fn parse_args() -> Result<Args, String> {
     let (mut file, mut mode, mut work_dir, mut json) = (None, None, None, None);
     let mut syntax = SyntaxLevel::Full;
     let (mut cancel_after_ms, mut steps, mut seed) = (1_000, 200, 17);
+    let mut cold = false;
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
@@ -90,6 +96,7 @@ fn parse_args() -> Result<Args, String> {
                 };
             }
             Some("--cancel-after-ms") => cancel_after_ms = number(it.next(), "--cancel-after-ms")?,
+            Some("--cold") => cold = true,
             Some("--steps") => steps = number(it.next(), "--steps <n>")?,
             Some("--seed") => seed = number(it.next(), "--seed <n>")?,
             _ => return Err(format!("argument inconnu : {}", a.to_string_lossy())),
@@ -101,6 +108,7 @@ fn parse_args() -> Result<Args, String> {
         work_dir,
         syntax,
         cancel_after_ms,
+        cold,
         steps,
         seed,
         json: json.ok_or("--json <sortie> attendu")?,
@@ -135,6 +143,22 @@ fn workspace(args: &Args) -> Result<Arc<Workspace>, String> {
         None => shared_workspace().map(|(w, _)| w),
     }
     .map_err(|e| format!("espace de travail : {e}"))
+}
+
+/// Vide le cache de pages de `file` (`dd iflag=nocache count=0` : tout le fichier).
+fn drop_cache(file: &Path) -> Result<(), String> {
+    let mut input = std::ffi::OsString::from("if=");
+    input.push(file);
+    let st = std::process::Command::new("dd")
+        .arg(input)
+        .args(["iflag=nocache", "count=0", "status=none"])
+        .status()
+        .map_err(|e| format!("dd : {e}"))?;
+    if st.success() {
+        Ok(())
+    } else {
+        Err(format!("dd : {st}"))
+    }
 }
 
 /// Messages de famille `Syntax` en base (sourdine comprise).
@@ -174,9 +198,8 @@ fn status(s: Option<RunStatus>) -> String {
     s.map_or_else(|| "null".into(), |s| format!("\"{s:?}\""))
 }
 
-fn check(args: &Args) -> Result<String, String> {
-    let (media, index_ms) = open_indexed(args, Launch::OnDemand)?;
-    let sa = media.syntax_analysis().ok_or("aucune analyse de syntaxe")?;
+/// Contrôle complet ; rend sa durée.
+fn full_check(sa: &ma_open::SyntaxAnalysis) -> Result<f64, String> {
     let t = Instant::now();
     sa.check().map_err(|e| format!("contrôle : {e}"))?;
     let done = sa.wait(Duration::from_secs(3_600));
@@ -184,7 +207,25 @@ fn check(args: &Args) -> Result<String, String> {
     if done != Some(RunStatus::Complete) {
         return Err(format!("contrôle : {}", status(done)));
     }
+    Ok(check_ms)
+}
+
+fn check(args: &Args) -> Result<String, String> {
+    if args.cold {
+        drop_cache(&args.file)?;
+    }
+    let (media, index_ms) = open_indexed(args, Launch::OnDemand)?;
+    let sa = media.syntax_analysis().ok_or("aucune analyse de syntaxe")?;
+    if args.cold {
+        drop_cache(&args.file)?;
+    }
+    let check_ms = full_check(&sa)?;
     let check_messages = syntax_messages(media.store())?;
+    let warm_check_ms = if args.cold {
+        format!("{:.1}", full_check(&sa)?)
+    } else {
+        "null".into()
+    };
     // Contrôle annulé en cours de route.
     let t = Instant::now();
     let run = sa.check().map_err(|e| format!("contrôle : {e}"))?;
@@ -203,11 +244,13 @@ fn check(args: &Args) -> Result<String, String> {
     let vm = vm_hwm_kb();
     media.close();
     Ok(format!(
-        "{{\"mode\": \"check\", \"index_ms\": {index_ms:.1}, \"check_ms\": {check_ms:.1}, \
+        "{{\"mode\": \"check\", \"cold\": {}, \"index_ms\": {index_ms:.1}, \"check_ms\": {check_ms:.1}, \
+         \"warm_check_ms\": {warm_check_ms}, \
          \"check_messages\": {check_messages}, \"cancel_after_ms\": {launched_ms:.1}, \
          \"cancel_ms\": {cancel_ms:.2}, \"cancel_idle_ms\": {cancel_idle_ms:.2}, \
          \"cancel_status\": \"{:?}\", \"cancel_wait\": {}, \"cancel_bytes_done\": {}, \
          \"bytes_total\": {}, \"vm_hwm_kb\": {vm}}}\n",
+        args.cold,
         info.status,
         status(idle),
         info.bytes_done,

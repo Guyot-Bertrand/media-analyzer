@@ -9,6 +9,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Crochets des bancs (`examples/session_bench.rs`, Tâche 21 de M5) : hors du produit, jamais
+# activée par défaut ; voir `TestHooks::nav_cache_frames`.
+bench = []
+
 [dependencies]
 crossbeam-channel = "0.5"
 fluent-bundle = "0.16"

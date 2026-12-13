@@ -82,12 +82,22 @@ pub struct TestHooks {
     pub settings_write: Option<SettingsWriteHook>,
     /// Voir [`ExportHook`].
     pub export_point: Option<ExportHook>,
+    /// Banc seulement (feature `bench`) : capacité du cache du navigateur à la place de celle de
+    /// D14 (`48 + 8 × (jump_gops − 1)`), pour mesurer un candidat sans changer le défaut
+    /// (`session_bench --nav-cache-frames`, Tâche 21).
+    #[cfg(feature = "bench")]
+    pub nav_cache_frames: Option<usize>,
+    /// Banc seulement (feature `bench`) : fenêtre libre d'un lecteur de fond après une attente à
+    /// la barrière de navigation (octets, durée) à la place de `FREE_BYTES` et `FREE_TIME`
+    /// (`session_bench --gate-free`, réglage du plancher de D5, Tâche 21).
+    #[cfg(feature = "bench")]
+    pub gate_free: Option<(u64, std::time::Duration)>,
 }
 
 impl std::fmt::Debug for TestHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TestHooks")
-            .field("registry", &self.registry.as_ref().map(|_| ".."))
+        let mut d = f.debug_struct("TestHooks");
+        d.field("registry", &self.registry.as_ref().map(|_| ".."))
             .field("store_options", &self.store_options.as_ref().map(|_| ".."))
             .field("cleanup", &self.cleanup)
             .field("decode_mode", &self.decode_mode.as_ref().map(|_| ".."))
@@ -103,7 +113,10 @@ impl std::fmt::Debug for TestHooks {
                 "settings_write",
                 &self.settings_write.as_ref().map(|_| ".."),
             )
-            .field("export_point", &self.export_point.as_ref().map(|_| ".."))
-            .finish()
+            .field("export_point", &self.export_point.as_ref().map(|_| ".."));
+        #[cfg(feature = "bench")]
+        d.field("nav_cache_frames", &self.nav_cache_frames)
+            .field("gate_free", &self.gate_free);
+        d.finish()
     }
 }
