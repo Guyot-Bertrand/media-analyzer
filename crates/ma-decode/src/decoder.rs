@@ -123,7 +123,7 @@ pub trait DecoderFactory: Send + Sync {
     fn open(&self, codec: Codec, pref: ModePref) -> Result<Box<dyn Decoder>, DecodeError>;
 }
 
-/// Événements gardés en attente de lecture, au plus ([`EventQueue`]).
+/// Événements gardés en attente de lecture, au plus (`EventQueue`, privé).
 pub const MAX_PENDING_EVENTS: usize = 256;
 
 /// Événement notable émis pendant le décodage.

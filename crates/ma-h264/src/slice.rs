@@ -26,7 +26,7 @@ pub struct SliceStart {
 /// `first_mb_in_slice` et `slice_type` d'une tranche (RBSP, en-tête de NAL compris), sans
 /// contexte : règle du découpeur (1re tranche d'une image, §7.4.1.2.4) et type d'image d'une
 /// tranche coupée avant `pic_parameter_set_id`, que [`Context::parse`] ne range pas en
-/// `Unit::Slice`. Même code de lecture que l'en-tête ([`start`]).
+/// `Unit::Slice`. Même code de lecture que l'en-tête (`start`, privé).
 #[must_use]
 pub fn slice_start(rbsp: &[u8]) -> SliceStart {
     let mut out = SliceStart::default();

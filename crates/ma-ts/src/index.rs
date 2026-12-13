@@ -223,8 +223,8 @@ const FLAG_DAMAGED: u8 = 2;
 const FLAG_DTS: u8 = 4;
 const FLAG_CAPTIONS: u8 = 8;
 
-/// Octets d'une ligne de détail en base : [`Record`] sérialisé, petit-boutiste, dans l'ordre de
-/// ses champs.
+/// Octets d'une ligne de détail en base : `Record` (privé) sérialisé, petit-boutiste, dans
+/// l'ordre de ses champs.
 pub const RECORD_BYTES: usize = 79;
 
 /// Unités de paramètres dans l'ordre de leurs bits (sérialisation de [`ParamSet`]).
