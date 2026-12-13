@@ -128,6 +128,8 @@ const LONG_WAIT: Duration = Duration::from_secs(3_600);
 const EXPORT_WAIT: Duration = Duration::from_secs(600);
 /// Plafond de `--gate-free` (Mio) : au-delà, la fenêtre libre ne borne plus rien.
 const GATE_FREE_MAX_MIB: u64 = 1 << 20;
+/// Plafond de `--gate-free` (ms) : une heure, bien au-delà de toute série.
+const GATE_FREE_MAX_MS: u64 = 3_600_000;
 /// Attente au plus d'une image.
 const FRAME_WAIT: Duration = Duration::from_secs(120);
 /// Messages écrits avant l'export annulé (`--cancel export`) : l'export dure plus d'1 s.
@@ -219,10 +221,11 @@ fn parse_gate_free(v: &str) -> Result<(u64, Duration), String> {
     if mib > GATE_FREE_MAX_MIB {
         return Err(format!("--gate-free : au plus {GATE_FREE_MAX_MIB} Mio"));
     }
-    Ok((
-        mib << 20,
-        Duration::from_millis(ms.parse().map_err(|_| "--gate-free : ms invalide")?),
-    ))
+    let ms = ms.parse::<u64>().map_err(|_| "--gate-free : ms invalide")?;
+    if ms > GATE_FREE_MAX_MS {
+        return Err(format!("--gate-free : au plus {GATE_FREE_MAX_MS} ms"));
+    }
+    Ok((mib << 20, Duration::from_millis(ms)))
 }
 
 fn parse_passes(v: &str) -> Result<Task, String> {

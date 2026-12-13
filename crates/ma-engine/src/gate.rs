@@ -248,7 +248,7 @@ mod sched_gate {
         let gate = Arc::new(NavGate::default());
         // Une demande servie il y a 100 ms : la navigation finit 50 ms plus tard, bien avant
         // `MAX_YIELD`. Bornes larges des deux côtés (30 ms d'avance et 50 ms de retard du réveil
-        // tolérés ; la borne haute, `MAX_YIELD`, est la seule qui distingue un réveil par la fin de
+        // tolérés) ; la borne haute, `MAX_YIELD`, est la seule qui distingue un réveil par la fin de
         // navigation d'une attente menée à son plafond.
         drop(gate.nav_begin());
         std::thread::sleep(Duration::from_millis(100));
