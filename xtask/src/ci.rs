@@ -467,6 +467,15 @@ fn steps<'a>(
     steps
 }
 
+/// Environnement de l'étape des tests : `env` (VA-API), le dossier de travail SQLite des tests,
+/// et `MA_REQUIRE_ACL=1` (un test sauté faute d'ACL POSIX dans `TMPDIR` y échoue).
+fn test_env<'a>(env: &[(&'a str, &'a str)], work_dir: &'a str) -> Vec<(&'a str, &'a str)> {
+    env.iter()
+        .copied()
+        .chain([("MA_WORK_DIR", work_dir), ("MA_REQUIRE_ACL", "1")])
+        .collect()
+}
+
 /// Enchaîne les étapes ; s'arrête au premier échec. Renvoie `false` en cas d'échec.
 #[allow(clippy::too_many_lines)]
 pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
@@ -514,11 +523,7 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
     );
     std::fs::set_permissions(&work_path, std::fs::Permissions::from_mode(0o700))?;
     let work_dir = work_path.to_string_lossy().into_owned();
-    let test_env: Vec<(&str, &str)> = env
-        .iter()
-        .copied()
-        .chain([("MA_WORK_DIR", work_dir.as_str())])
-        .collect();
+    let test_env = test_env(env, &work_dir);
     let bench_features = format!("{features},ma-engine/bench");
     let steps = steps(&features, &bench_features, &lcov_arg);
     for (name, args) in &steps {
@@ -677,6 +682,21 @@ filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other
         assert_eq!(
             stale_filters(config, junit, &ignored).unwrap(),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn test_step_requires_posix_acl_support() {
+        // Revue finale du lot fix/dette-post-m5 : le test de l'ACL du descripteur (ma-store) ne
+        // se saute pas en vert dans la CI.
+        let env = test_env(&[("MA_REQUIRE_GPU", "1")], "/w");
+        assert_eq!(
+            env,
+            [
+                ("MA_REQUIRE_GPU", "1"),
+                ("MA_WORK_DIR", "/w"),
+                ("MA_REQUIRE_ACL", "1")
+            ]
         );
     }
 

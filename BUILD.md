@@ -124,6 +124,15 @@ VA-API échouent au lieu d'être sautés. Sans périphérique, ils affichent `VA
 exécuté`, et la couverture de `ma-ffmpeg` est affichée sans être bloquante (avertissement
 `couverture de ma-ffmpeg non garantie : pas de VA-API`).
 
+### ACL POSIX dans les tests
+
+Un test de `ma-store` (`open_dir_check_reads_the_acl_of_the_descriptor`) pose une ACL POSIX sur un
+dossier de `TMPDIR`. Si le système de fichiers de `TMPDIR` ne les prend pas en charge (tmpfs sans
+ACL, montage `noacl`), il affiche `ACL POSIX non prises en charge dans … : test sauté`, sauf si
+`MA_REQUIRE_ACL=1` : il échoue alors. `cargo xtask ci` fixe toujours `MA_REQUIRE_ACL=1` pour
+l'étape des tests ; sur une machine dont `TMPDIR` n'a pas d'ACL, pointer `TMPDIR` vers un système
+de fichiers qui en a (ext4, xfs, btrfs).
+
 ### Traitement vidéo VA-API (VPP)
 
 La réduction et le recadrage sur le GPU (`scale_vaapi`) demandent l'entrypoint
