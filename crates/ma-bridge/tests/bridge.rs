@@ -1,0 +1,293 @@
+//! Le pont transporte le contrat : appels et réponses par `id`, erreurs du moteur structurées,
+//! erreurs du pont, événements poussés, octets par HTTP, services d'hôte, fichiers statiques.
+
+mod common;
+
+use common::{Client, cfg, get, start, token};
+use futures_util::{SinkExt, StreamExt};
+use ma_bridge::BridgeConfig;
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+
+#[tokio::test]
+async fn call_round_trip_reports_ok_and_api_errors() {
+    let h = start(cfg()).await;
+    let mut c = Client::connect(&h.bridge).await;
+    let r = c.call(1, "settings", json!({})).await;
+    assert_eq!(r["id"], 1);
+    assert_eq!(r["ok"]["version"], 1, "{r}");
+    let r = c.call(2, "jobs", json!({ "session": 99 })).await;
+    assert_eq!(r["id"], 2);
+    assert!(r.get("ok").is_none(), "{r}");
+    let kind = r["error"]["type"].as_str().unwrap();
+    assert!(["no_session", "session_closed"].contains(&kind), "{r}");
+    h.bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_method_gets_a_bridge_error() {
+    let h = start(cfg()).await;
+    let mut c = Client::connect(&h.bridge).await;
+    let r = c.call(7, "no_such_method", json!({})).await;
+    assert_eq!(r["bridge_error"]["kind"], "unknown_method", "{r}");
+    assert_eq!(r["id"], 7);
+    let r = c
+        .call(8, "frame_pixels", json!({ "session": 1, "ticket": 1 }))
+        .await;
+    assert_eq!(r["bridge_error"]["kind"], "bytes_method", "{r}");
+    let r = c.call(9, "jobs", json!({ "session": "x" })).await;
+    assert_eq!(r["bridge_error"]["kind"], "bad_request", "{r}");
+    assert!(
+        r["bridge_error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("jobs"),
+        "{r}"
+    );
+    // Message illisible : `id` rendu s'il se relit, 0 sinon.
+    c.ws.send(Message::text(r#"{"id":10,"method":"jobs"}"#))
+        .await
+        .unwrap();
+    let r = c.reply(10).await;
+    assert_eq!(r["bridge_error"]["kind"], "bad_request", "{r}");
+    c.ws.send(Message::text("pas du JSON")).await.unwrap();
+    let r = c.reply(0).await;
+    assert_eq!(r["bridge_error"]["kind"], "bad_request", "{r}");
+    c.ws.send(Message::binary(vec![1, 2, 3])).await.unwrap();
+    let r = c.reply(0).await;
+    assert_eq!(r["bridge_error"]["kind"], "bad_request", "{r}");
+    h.bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn replies_carry_their_request_id() {
+    // L'ordre des réponses n'est pas imposé (appels sur `spawn_blocking`) : chaque réponse porte
+    // l'`id` de son appel, quel que soit l'ordre d'arrivée.
+    let h = start(cfg()).await;
+    let mut c = Client::connect(&h.bridge).await;
+    c.send(1, "settings", json!({})).await;
+    c.send(2, "jobs", json!({ "session": 99 })).await;
+    let second = c.reply(2).await;
+    let first = c.reply(1).await;
+    assert!(first.get("ok").is_some(), "{first}");
+    assert!(second.get("error").is_some(), "{second}");
+    h.bridge.shutdown().await;
+}
+
+/// Ouvre `ts_ref` du corpus généré et attend `Ready` ; rend la session et sa vidéo.
+async fn open_ts_ref(c: &mut Client) -> (u64, u64) {
+    let path = ma_testkit::corpus_file("ts_ref");
+    let r = c
+        .call(1, "open", json!({ "path": path.to_str().unwrap() }))
+        .await;
+    let session = r["ok"].as_u64().unwrap_or_else(|| panic!("open : {r}"));
+    c.event(|e| e["type"] == "session" && e["session"] == session && e["state"] == "ready")
+        .await;
+    let r = c.call(2, "session", json!({})).await;
+    let video = r["ok"]["file"]["video"].as_u64().unwrap();
+    (session, video)
+}
+
+#[tokio::test]
+async fn events_are_pushed_to_the_client() {
+    let h = start(cfg()).await;
+    let mut c = Client::connect(&h.bridge).await;
+    let path = ma_testkit::corpus_file("ts_ref");
+    let r = c
+        .call(1, "open", json!({ "path": path.to_str().unwrap() }))
+        .await;
+    let session = r["ok"].clone();
+    let e = c.event(|e| e["type"] == "session").await;
+    assert_eq!(e["session"], session, "{e}");
+    h.bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn frame_pixels_over_http_match_the_descriptor() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let mut client = Client::connect(b).await;
+    let (session, video) = open_ts_ref(&mut client).await;
+    let request = json!({
+        "session": session,
+        "request": { "video": video, "pres_idx": 0, "out_width": 640, "out_height": 360, "region": null }
+    });
+    let r = client.call(3, "request_frame", request).await;
+    let ticket = r["ok"]["value"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("request_frame : {r}"));
+    let frame = client
+        .event(|e| e["type"] == "frame" && e["ticket"] == ticket)
+        .await;
+    let byte_len = frame["outcome"]["descriptor"]["byte_len"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("image : {frame}"));
+
+    let fetch = |path: String| get(b, &path).header("x-ma-token", token()).send();
+    let r = fetch(format!("/bytes/frame_pixels/{session}/{ticket}"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(
+        r.headers()["content-type"].to_str().unwrap(),
+        "application/octet-stream"
+    );
+    assert_eq!(r.bytes().await.unwrap().len() as u64, byte_len);
+    let r = fetch(format!("/bytes/frame_pixels/{session}/999999"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 204);
+
+    // Octets d'une entrée de la syntaxe, gardés par `syntax_frame` (réponse différée : attendre
+    // la fin de sa tâche) ; requête hors des types du contrat : 400.
+    let syntax = json!({ "session": session, "video": video, "decode_idx": 0 });
+    let r = client.call(5, "syntax_frame", syntax).await;
+    if r["ok"]["type"] == "deferred" {
+        let job = r["ok"]["job"].clone();
+        client
+            .event(|e| e["type"] == "job" && e["job"]["job"] == job && e["job"]["state"] == "done")
+            .await;
+    } else {
+        assert_eq!(r["ok"]["type"], "ready", "{r}");
+    }
+    let r = fetch(format!("/bytes/syntax_bytes/{session}/{video}/0"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(!r.bytes().await.unwrap().is_empty());
+    let r = fetch(format!("/bytes/syntax_bytes/{session}/{video}/99999999999"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["kind"], "bad_request", "{body}");
+
+    let r = client.call(4, "close", json!({ "session": session })).await;
+    assert!(r.get("ok").is_some(), "{r}");
+    let r = fetch(format!("/bytes/frame_pixels/{session}/{ticket}"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body["type"], "session_closed", "{body}");
+    h.bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_stat_and_complete_list_the_directory() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), b"0123").unwrap();
+    std::fs::create_dir(dir.path().join("b")).unwrap();
+    std::fs::write(dir.path().join(".hidden"), b"").unwrap();
+    let root = dir.path().to_str().unwrap();
+    let fetch = |path: String| get(b, &path).header("x-ma-token", token()).send();
+
+    let r = fetch(format!("/host/complete?prefix={root}/"))
+        .await
+        .unwrap();
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(
+        v,
+        json!({ "entries": [{ "name": "a.ts", "is_dir": false }, { "name": "b", "is_dir": true }] })
+    );
+    let v: Value = fetch(format!("/host/complete?prefix={root}/a"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        v,
+        json!({ "entries": [{ "name": "a.ts", "is_dir": false }] })
+    );
+    let v: Value = fetch(format!("/host/complete?prefix={root}/.h"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        v,
+        json!({ "entries": [{ "name": ".hidden", "is_dir": false }] })
+    );
+    let v: Value = fetch(format!("/host/complete?prefix={root}/absent/x"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v, json!({ "entries": [] }));
+
+    let r = fetch(format!("/host/stat?path={root}/a.ts")).await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["is_file"], true);
+    assert_eq!(v["size"], 4);
+    assert!(v["modified_ms"].as_u64().unwrap() > 0, "{v}");
+    let v: Value = fetch(format!("/host/stat?path={root}/b"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["is_file"], false);
+    let r = fetch(format!("/host/stat?path={root}/absent"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    h.bridge.shutdown().await;
+}
+
+#[test]
+fn completion_is_sorted_and_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in (0..210).rev() {
+        std::fs::write(dir.path().join(format!("f{i:03}")), b"").unwrap();
+    }
+    let prefix = format!("{}/f", dir.path().to_str().unwrap());
+    let entries = ma_bridge::complete_path(&prefix);
+    assert_eq!(entries.len(), ma_bridge::MAX_ENTRIES);
+    assert_eq!(entries[0].name, "f000");
+    assert_eq!(entries[199].name, "f199");
+    // Sans `/` : dossier courant du pont (celui du test : la crate).
+    let here = ma_bridge::complete_path("Cargo.to");
+    assert_eq!(here.len(), 1);
+    assert_eq!(here[0].name, "Cargo.toml");
+}
+
+#[tokio::test]
+async fn static_files_are_served_without_token() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<!doctype html><p>app</p>").unwrap();
+    let h = start(BridgeConfig {
+        static_dir: Some(dist.path().to_owned()),
+        ..cfg()
+    })
+    .await;
+    let r = get(&h.bridge, "/").send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.text().await.unwrap(), "<!doctype html><p>app</p>");
+    h.bridge.shutdown().await;
+    // Sans dossier statique : 404 hors des routes du pont.
+    let h = start(cfg()).await;
+    let r = get(&h.bridge, "/").send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    h.bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_closes_the_open_client() {
+    let h = start(cfg()).await;
+    let mut c = Client::connect(&h.bridge).await;
+    let r = c.call(1, "settings", json!({})).await;
+    assert!(r.get("ok").is_some());
+    h.bridge.shutdown().await;
+    loop {
+        match c.ws.next().await {
+            Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+            Some(Ok(_)) => {}
+        }
+    }
+}
