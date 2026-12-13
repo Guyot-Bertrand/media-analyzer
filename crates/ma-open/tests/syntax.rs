@@ -877,22 +877,35 @@ fn uncommitted_entry_is_not_answered() {
 
 #[test]
 fn poc_walk_is_cancellable() {
-    // Report de M4 : `data` n'était pas annulable (jusqu'à 4 096 entrées lues).
+    // Report de M4 : `data` n'était pas annulable (jusqu'à 4 096 entrées lues). L'image 4 000
+    // demande, sans parcours gardé, un parcours de 4 001 entrées depuis l'IDR 0 : le compte des
+    // AU lues dit si le parcours a lieu (sans minutage).
     let dir = tempfile::tempdir().unwrap();
     let (_f, syn) = long_gop(&dir, 6_000);
-    let t0 = Instant::now();
+    // Annulé dès le 1er appel du parcours (le 1er appel est celui qui suit la lecture des jeux
+    // de l'entrée) : seule l'AU demandée est lue.
+    let calls = std::cell::Cell::new(0u32);
+    let after_sets = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    };
+    let before = syn.au_reads();
     assert!(matches!(
-        syn.data(5_000, &|| true),
+        syn.data(4_000, &after_sets),
         Err(SyntaxError::Cancelled)
     ));
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(100), "{took:?}");
+    assert_eq!(
+        syn.au_reads() - before,
+        1,
+        "parcours lu malgré l'annulation"
+    );
+    // À plus de `MAX_POC_WALK` images du point de reprise : aucun parcours.
     assert_eq!(syn.data(5_000, &|| false).unwrap().poc, None);
     // Annulé en cours de parcours : le parcours gardé reste celui d'avant l'appel.
     assert_eq!(data(&syn, 100).poc, Some(200));
     // Balayage des points de reprise de 4 000 entrées (4 000 appels), puis annulation dans la
     // lecture des entrées, une cinquantaine plus loin.
-    let calls = std::cell::Cell::new(0u32);
+    calls.set(0);
     let late = || {
         calls.set(calls.get() + 1);
         calls.get() > 4_050
@@ -913,6 +926,10 @@ fn poc_walk_is_cancellable() {
         1,
         "parcours d'avant l'appel repris"
     );
+    // Sans annulation, la même demande parcourt bien les entrées 102 à 4 000.
+    let before = syn.au_reads();
+    assert_eq!(data(&syn, 4_000).poc, Some(2 * 4_000));
+    assert_eq!(syn.au_reads() - before, 3_899);
 }
 
 #[test]
