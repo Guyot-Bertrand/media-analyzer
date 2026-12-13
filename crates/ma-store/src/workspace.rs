@@ -459,19 +459,45 @@ fn private_mode(md: &fs::Metadata) -> Result<(), &'static str> {
 /// par leur chemin en suivant les liens : un tiers qui peut écrire dans le dossier pourrait y
 /// poser un lien.
 fn check_work_dir(path: &Path, uid: u32) -> Result<(), StoreError> {
-    check_work_dir_md(path, &fs::symlink_metadata(path)?, uid)
+    check_work_dir_md(path, &fs::symlink_metadata(path)?, uid, &|| {
+        AccountSources::read(AclState::read(path))
+    })
 }
 
-/// [`check_work_dir`] sur des métadonnées déjà lues (`fstat` du dossier ouvert compris).
-fn check_work_dir_md(path: &Path, md: &fs::Metadata, uid: u32) -> Result<(), StoreError> {
+/// [`check_work_dir`] sur le dossier ouvert `handle` : mode, propriétaire (`fstat`) et ACL
+/// (`fgetxattr`) lus sur le descripteur, jamais par le chemin (qui ne sert qu'au message).
+fn check_work_dir_fd(path: &Path, handle: &File, uid: u32) -> Result<(), StoreError> {
+    check_work_dir_fd_with(path, handle, uid, &AccountSources::read)
+}
+
+/// [`check_work_dir_fd`], les comptes lus par `accounts` à partir de l'ACL du descripteur
+/// (tests : comptes injectés).
+fn check_work_dir_fd_with(
+    path: &Path,
+    handle: &File,
+    uid: u32,
+    accounts: &dyn Fn(AclState) -> AccountSources,
+) -> Result<(), StoreError> {
+    check_work_dir_md(path, &handle.metadata()?, uid, &|| {
+        accounts(AclState::of_fd(handle))
+    })
+}
+
+/// [`check_work_dir`] sur des métadonnées déjà lues ; `sources` : ACL et comptes du même dossier,
+/// lus seulement si le groupe peut écrire (cas d'un umask 002).
+fn check_work_dir_md(
+    path: &Path,
+    md: &fs::Metadata,
+    uid: u32,
+    sources: &dyn Fn() -> AccountSources,
+) -> Result<(), StoreError> {
     check_dir_md(path, md, uid, &|md| {
         main_dir_verdict(
             md.mode(),
             md.gid(),
             rustix::process::getegid().as_raw(),
             uid,
-            // Sources lues seulement si le groupe peut écrire (cas d'un umask 002).
-            || AccountSources::read(path),
+            sources,
         )
         .into_result()
     })
@@ -515,6 +541,11 @@ impl AclState {
         Self::from_query(rustix::fs::lgetxattr_query(path, "system.posix_acl_access"))
     }
 
+    /// Lit l'attribut sur le dossier ouvert `handle`.
+    fn of_fd(handle: &File) -> AclState {
+        Self::from_query(rustix::fs::fgetxattr_query(handle, "system.posix_acl_access"))
+    }
+
     fn from_query(r: rustix::io::Result<usize>) -> AclState {
         match r {
             Ok(_) => AclState::Present,
@@ -536,17 +567,18 @@ struct AccountSources {
 }
 
 impl AccountSources {
-    /// Lit l'ACL de `dir`, `/etc/nsswitch.conf`, `/etc/passwd` et `/etc/group`. `getpwuid` et
-    /// `getgrgid` demanderaient de l'`unsafe` (interdit hors `ma-ffmpeg`) : les comptes sont lus
-    /// dans les fichiers, ce qui n'est sûr que si `nsswitch.conf` n'annonce pas d'autre source.
-    fn read(dir: &Path) -> AccountSources {
+    /// ACL du dossier (`acl`, lue par l'appelant sur le chemin ou le descripteur du dossier jugé),
+    /// puis `/etc/nsswitch.conf`, `/etc/passwd` et `/etc/group`. `getpwuid` et `getgrgid`
+    /// demanderaient de l'`unsafe` (interdit hors `ma-ffmpeg`) : les comptes sont lus dans les
+    /// fichiers, ce qui n'est sûr que si `nsswitch.conf` n'annonce pas d'autre source.
+    fn read(acl: AclState) -> AccountSources {
         let text = |p: &str| {
             fs::read(p)
                 .ok()
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
         };
         AccountSources {
-            acl: AclState::read(dir),
+            acl,
             nsswitch: text("/etc/nsswitch.conf"),
             passwd: text("/etc/passwd"),
             group: text("/etc/group"),
@@ -768,7 +800,11 @@ fn check_ancestors(dir: &Path, uid: u32) -> Result<(), StoreError> {
             md.mode(),
             md.file_type().is_symlink(),
             uid,
-            || main_dir_verdict(md.mode(), md.gid(), egid, uid, || AccountSources::read(p)),
+            || {
+                main_dir_verdict(md.mode(), md.gid(), egid, uid, || {
+                    AccountSources::read(AclState::read(p))
+                })
+            },
         );
         if !safe {
             return Err(unsafe_dir(p, "ancestor"));
@@ -939,7 +975,7 @@ impl Workspace {
             // sur le descripteur (`fstat`) : un dossier substitué entre `lstat` et `open` ne
             // passe pas. Comparé au chemin une fois les ancêtres vérifiés.
             let handle = open_dir(dir)?;
-            check_work_dir_md(dir, &handle.metadata()?, uid)?;
+            check_work_dir_fd(dir, &handle, uid)?;
             check_ancestors(dir, uid)?;
             check_same_dir(&handle, dir)?;
             let (ws, mut report) = Self::open_in(dir, handle, false, Vec::new())?;
@@ -1522,7 +1558,10 @@ mod tests {
         let gid = fs::metadata(&d).unwrap().gid();
         let egid = rustix::process::getegid().as_raw();
         let expected =
-            main_dir_verdict(0o775, gid, egid, uid, || AccountSources::read(&d)).into_result();
+            main_dir_verdict(0o775, gid, egid, uid, || {
+                AccountSources::read(AclState::read(&d))
+            })
+            .into_result();
         let res = check_work_dir(&d, uid);
         match (expected, &res) {
             (Ok(()), Ok(())) => {}
@@ -1535,6 +1574,69 @@ mod tests {
             other => panic!("{other:?}"),
         }
         fs::remove_dir(&d).unwrap();
+    }
+
+    /// ACL d'accès qui donne `rwx` à un autre utilisateur (`id`), au format du noyau
+    /// (`posix_acl_xattr` version 2 : en-tête, puis `(tag, perm, id)` triés par `tag`).
+    fn acl_with_user(id: u32) -> Vec<u8> {
+        const UNDEFINED: u32 = u32::MAX;
+        let mut b = 2u32.to_le_bytes().to_vec();
+        // USER_OBJ, USER, GROUP_OBJ, MASK, OTHER.
+        for (tag, perm, id) in [
+            (0x01u16, 7u16, UNDEFINED),
+            (0x02, 7, id),
+            (0x04, 7, UNDEFINED),
+            (0x10, 7, UNDEFINED),
+            (0x20, 0, UNDEFINED),
+        ] {
+            b.extend(tag.to_le_bytes());
+            b.extend(perm.to_le_bytes());
+            b.extend(id.to_le_bytes());
+        }
+        b
+    }
+
+    /// Mineur de revue de M5 : la vérification du dossier ouvert lit l'ACL sur le descripteur,
+    /// comme son mode et son propriétaire. Dossier à ACL (groupe en écriture) remplacé au même
+    /// chemin par un dossier sans ACL après l'ouverture : refusé (`accounts`) sur l'ACL du
+    /// descripteur ; lue par le chemin, celle du remplaçant (aucune) le ferait accepter. Comptes
+    /// injectés (groupe privé de l'utilisateur), indépendants de la machine.
+    #[test]
+    fn open_dir_check_reads_the_acl_of_the_descriptor() {
+        let uid = rustix::process::getuid().as_raw();
+        let gid = rustix::process::getegid().as_raw();
+        let base = tempdir();
+        let d = base.join("work");
+        DirBuilder::new().mode(0o770).create(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o770)).unwrap();
+        rustix::fs::setxattr(
+            &d,
+            "system.posix_acl_access",
+            &acl_with_user(uid.wrapping_add(1)),
+            rustix::fs::XattrFlags::empty(),
+        )
+        .expect("ACL posée (système de fichiers avec ACL POSIX)");
+        assert_eq!(AclState::read(&d), AclState::Present);
+        let handle = open_dir(&d).unwrap();
+        fs::rename(&d, base.join("old")).unwrap();
+        DirBuilder::new().mode(0o770).create(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o770)).unwrap();
+        assert_eq!(AclState::read(&d), AclState::Absent);
+        let passwd = format!("me:x:{uid}:{gid}::/:/bin/sh\n");
+        let group = format!("me:x:{gid}:\n");
+        let accounts = |acl| sources(acl, NSS, &passwd, &group);
+        // Sans ACL, le dossier en 0770 du groupe privé est accepté (comptes injectés).
+        check_work_dir_fd_with(&d, &open_dir(&d).unwrap(), uid, &accounts).unwrap();
+        match check_work_dir_fd_with(&d, &handle, uid, &accounts) {
+            Err(StoreError::UnsafeWorkDir(m)) => {
+                assert!(
+                    m.params
+                        .contains(&("reason", Param::Text("accounts".to_owned())))
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
