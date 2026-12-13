@@ -6,7 +6,6 @@ mod common;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -807,46 +806,15 @@ fn wait_frame_never_waits_beyond_the_budget() {
     );
 }
 
-/// Flux H.264 brut à deux séquences : 10 images en 320 × 240, puis 10 en 160 × 120.
-fn two_sequences(dir: &Path) -> PathBuf {
-    let part = |size: &str, name: &str| {
-        let path = dir.join(name);
-        let out = Command::new("ffmpeg")
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg(format!("testsrc2=size={size}:rate=25"))
-            .args([
-                "-frames:v",
-                "10",
-                "-c:v",
-                "libx264",
-                "-g",
-                "5",
-                "-bf",
-                "0",
-                "-f",
-                "h264",
-            ])
-            .arg(&path)
-            .output()
-            .expect("ffmpeg introuvable");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        std::fs::read(&path).expect("lecture")
-    };
-    let mut data = part("320x240", "a.h264");
-    data.extend(part("160x120", "b.h264"));
-    let path = dir.join("tailles.h264");
-    std::fs::write(&path, data).expect("écriture");
-    path
-}
-
 #[test]
 fn size_change_in_the_stream_bounds_the_viewport() {
     let t = engine_with_ffmpeg();
-    let path = two_sequences(t.files.path());
+    // ES H.264 brut à deux séquences (corpus) : 10 images en 320 × 240, puis 10 en 160 × 120.
+    assert_eq!(
+        ma_testkit::manifest("h264_size_change").dims(),
+        ma_decode::Size { w: 320, h: 240 }
+    );
+    let path = ma_testkit::corpus_file("h264_size_change");
     let (s, video) = open_indexed(&t, &path);
     let whole = |w, h| ViewRect {
         x: 0,
