@@ -209,7 +209,10 @@ impl Plan {
     }
 
     /// Reprend le plan depuis la distance 1 dans les deux sens : les images déjà en cache sont
-    /// sautées sans décodage, les autres (évincées entre-temps, ou abandonnées) sont refaites.
+    /// sautées sans décodage, les autres (évincées entre-temps, ou abandonnées) sont refaites. Un
+    /// sens abandonné en fin d'index (`OutOfRange`) est repris lui aussi : pendant l'indexation,
+    /// l'index a pu s'allonger depuis ; sinon, la reprise coûte une réponse `OutOfRange`, sans
+    /// décodage.
     fn rearm(&mut self) {
         self.next = [1, 1];
     }
@@ -1175,6 +1178,108 @@ mod tests {
         let hits = svc.stats().cache_hits;
         get(&svc, 101, small());
         assert_eq!(svc.stats().cache_hits, hits + 1);
+    }
+
+    /// Mineur de revue de M5 : `near_requests_do_not_undo_the_prefetch` passe sans réarmement
+    /// (les vignettes n'entrent pas dans le cache, rien n'est à refaire). Ici, la demande proche
+    /// fait tomber le décodeur matériel : le repli logiciel vide le cache, et seul le plan réarmé
+    /// quand la file des proches se vide refait les voisines de la vue.
+    #[test]
+    fn near_request_that_empties_the_cache_rearms_the_prefetch() {
+        let src = FakeSource::closed_gops(220, 24, 2);
+        // RAP de la vignette 2000 : son envoi au matériel échoue (`Gpu`), loin de la vue.
+        let rap = src.decode_idx_of(1992).unwrap();
+        let svc = service(FakeFactory {
+            hw_fail_on_send: Some(rap),
+            ..delayed(&src, 1)
+        });
+        get(&svc, 100, small());
+        assert!(wait_until(Duration::from_secs(5), || all_ready(&svc, 100)));
+        assert_eq!(svc.mode(), DecodeMode::Hardware);
+        let f = svc
+            .request_near(2000, thumb(), None)
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(oracle(&f.image), Some(2000));
+        assert_eq!(svc.mode(), DecodeMode::Software, "repli : cache vidé");
+        assert!(
+            wait_until(Duration::from_secs(5), || all_ready(&svc, 100)),
+            "voisines non refaites : {:?}",
+            svc.readiness()
+        );
+    }
+
+    /// Source dont seules les `visible` premières images sont publiées (indexation en cours).
+    struct GrowingSource {
+        inner: FakeSource,
+        visible: AtomicUsize,
+    }
+
+    impl GrowingSource {
+        fn visible(&self) -> u32 {
+            u32::try_from(self.visible.load(SeqCst)).unwrap()
+        }
+    }
+
+    impl AuSource for GrowingSource {
+        fn codec(&self) -> crate::Codec {
+            self.inner.codec()
+        }
+        fn len(&self) -> u32 {
+            self.visible().min(self.inner.len())
+        }
+        fn entry(&self, decode_idx: u32) -> Option<crate::FrameEntry> {
+            (decode_idx < self.len())
+                .then(|| self.inner.entry(decode_idx))
+                .flatten()
+        }
+        fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+            self.inner
+                .decode_idx_of(pres_idx)
+                .filter(|&d| d < self.len())
+        }
+        fn pts_order(&self) -> crate::PtsOrder {
+            self.inner.pts_order()
+        }
+        fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
+            self.inner.read_au(decode_idx, buf)
+        }
+    }
+
+    /// Mineur de revue de M5 (« le réarmement relance aussi des sens `OutOfRange` ») : voulu.
+    /// Pendant l'indexation, le sens avant abandonné à la fin de l'index est repris au réarmement
+    /// une fois l'index allongé ; sans l'index allongé, la reprise coûte une réponse
+    /// `OutOfRange` par sens, sans décodage.
+    #[test]
+    fn rearmed_plan_retakes_the_end_once_the_index_grows() {
+        let inner = FakeSource::closed_gops(10, 24, 0);
+        let src = Arc::new(GrowingSource {
+            inner: inner.clone(),
+            visible: AtomicUsize::new(110),
+        });
+        let svc = service_on(Arc::clone(&src) as Arc<dyn AuSource>, delayed(&inner, 1));
+        get(&svc, 105, small());
+        // Sens avant abandonné à 110 (hors de l'index publié) : 106 à 109 prêtes.
+        let partial = Readiness {
+            center: 105,
+            ahead_ready: 4,
+            behind_ready: 8,
+        };
+        assert!(
+            wait_until(Duration::from_secs(5), || svc.readiness() == partial),
+            "{:?}",
+            svc.readiness()
+        );
+        src.visible.store(240, SeqCst);
+        // Une demande proche servie réarme le plan quand la file des proches se vide.
+        let f = svc.request_near(5, thumb(), None).recv().unwrap().unwrap();
+        assert_eq!(oracle(&f.image), Some(5));
+        assert!(
+            wait_until(Duration::from_secs(5), || all_ready(&svc, 105)),
+            "{:?}",
+            svc.readiness()
+        );
     }
 
     /// Le plan réarmé refait les images préchargées qui ont quitté le cache.
