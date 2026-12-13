@@ -14,7 +14,7 @@ function renderTip(shortcut?: string) {
 }
 
 test("tooltip shows its text and shortcut on focus and hover", () => {
-  renderTip("Ctrl+3");
+  renderTip("Ctrl+2");
   const button = screen.getByRole("button", { name: "Rapport" });
   expect(screen.queryByRole("tooltip")).toBeNull();
   // Le texte de l'infobulle est porté par l'élément, même fermée (tests, technologies d'assistance).
@@ -22,7 +22,7 @@ test("tooltip shows its text and shortcut on focus and hover", () => {
   act(() => button.focus());
   const tip = screen.getByRole("tooltip");
   expect(tip).toHaveTextContent("Afficher ou masquer le rapport");
-  expect(tip).toHaveTextContent("Ctrl+3");
+  expect(tip).toHaveTextContent("Ctrl+2");
   expect(button).toHaveAttribute("aria-describedby", tip.id);
   act(() => button.blur());
   expect(screen.queryByRole("tooltip")).toBeNull();
@@ -55,4 +55,21 @@ test("tooltip keeps the handlers of its child", () => {
   act(() => screen.getByRole("button").focus());
   expect(focused).toBe(1);
   expect(screen.getByRole("tooltip")).toHaveTextContent("Texte");
+});
+
+test("only one tooltip shows at a time", () => {
+  render(
+    <I18nProvider locale="fr">
+      <Tooltip content="Premier">
+        <button type="button">A</button>
+      </Tooltip>
+      <Tooltip content="Second">
+        <button type="button">B</button>
+      </Tooltip>
+    </I18nProvider>,
+  );
+  act(() => screen.getByRole("button", { name: "A" }).focus());
+  fireEvent.mouseEnter(screen.getByRole("button", { name: "B" }));
+  expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Second");
 });

@@ -3,6 +3,7 @@
 // l'infobulle ouverte le décrit (`aria-describedby`).
 import {
   cloneElement,
+  useEffect,
   useId,
   useState,
   type CSSProperties,
@@ -16,6 +17,9 @@ import { createPortal } from "react-dom";
 import { shortcutLabel } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import "./Tooltip.css";
+
+/** Événement émis à l'ouverture d'une infobulle (détail : son identifiant). */
+const OPEN_EVENT = "ma-tooltip-open";
 
 /** Écart entre l'élément et l'infobulle, et marge au bord de la fenêtre (px). */
 const GAP = 6;
@@ -59,8 +63,20 @@ export function Tooltip({
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const child = children as ReactElement<ChildProps>;
   const p = child.props;
-  const open = (e: { currentTarget: HTMLElement }): void =>
+  const open = (e: { currentTarget: HTMLElement }): void => {
     setAnchor(e.currentTarget.getBoundingClientRect());
+    window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: id }));
+  };
+  // Une seule infobulle à la fois : celle qui s'ouvre ferme les autres (survol et focus mêlés).
+  const isOpen = anchor !== null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onOther = (e: Event): void => {
+      if ((e as CustomEvent<string>).detail !== id) setAnchor(null);
+    };
+    window.addEventListener(OPEN_EVENT, onOther);
+    return () => window.removeEventListener(OPEN_EVENT, onOther);
+  }, [isOpen, id]);
   const close = (): void => setAnchor(null);
   const described = [p["aria-describedby"], anchor === null ? undefined : id]
     .filter((x) => x !== undefined)

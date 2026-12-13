@@ -127,6 +127,7 @@ export function AppShell(): JSX.Element {
   const hGroup = useGroupRef();
   const vGroup = useGroupRef();
   const pathField = useRef<HTMLInputElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
 
   // Disposition appliquée aux groupes quand les préférences ou les panneaux masqués changent.
   const { horizontal, vertical } = layouts;
@@ -185,10 +186,19 @@ export function AppShell(): JSX.Element {
     if (path === "") return;
     setOpenFailure(null);
     client.call("open", { path }).then(
-      (id) => setOpened({ id, path }),
+      (id) => {
+        setOpened({ id, path });
+        // Ouverture lancée : focus sur la vue, pour que les raccourcis (inactifs dans le champ)
+        // servent aussitôt.
+        viewRef.current?.focus();
+      },
       (e: unknown) => {
-        if (e instanceof EngineFailure || e instanceof TransportFailure) setOpenFailure({ error: e, path });
-        else console.error("open failed", e);
+        if (e instanceof EngineFailure || e instanceof TransportFailure) {
+          setOpenFailure({ error: e, path });
+        } else {
+          console.error("open failed", e);
+          setOpenFailure({ error: new TransportFailure("other", String(e)), path });
+        }
       },
     );
   };
@@ -197,11 +207,18 @@ export function AppShell(): JSX.Element {
       ? { error: new EngineFailure(session.error), path: opened.path }
       : null;
   const failure = openFailure ?? sessionFailure;
+  // Focus rendu au champ du chemin une fois le dialogue fermé (la coque n'est plus inerte).
+  const refocusPath = useRef(false);
   const closeFailure = (): void => {
     setOpenFailure(null);
     setOpened(null);
-    pathField.current?.focus();
+    refocusPath.current = true;
   };
+  useEffect(() => {
+    if (failure !== null || !refocusPath.current) return;
+    refocusPath.current = false;
+    pathField.current?.focus();
+  }, [failure]);
 
   const shortcuts: Shortcut[] = [
     ...PANEL_IDS.map((id) => ({ keys: PANEL_SHORTCUTS[id], run: () => togglePanel(id) })),
@@ -218,7 +235,7 @@ export function AppShell(): JSX.Element {
 
   const file = session?.file ?? null;
   return (
-    <div className={narrow ? "shell compact" : "shell"} data-testid="shell">
+    <div className={narrow ? "shell compact" : "shell"} data-testid="shell" inert={failure !== null}>
       <TitleBar
         compact={narrow}
         hidden={hidden}
@@ -265,6 +282,7 @@ export function AppShell(): JSX.Element {
                     </div>
                     <Tooltip content={t("region-view-tip")} hover={false}>
                       <div
+                        ref={viewRef}
                         role="tabpanel"
                         id={activeTab === null ? undefined : `${tabDomId(activeTab)}-panel`}
                         aria-labelledby={activeTab === null ? undefined : tabDomId(activeTab)}

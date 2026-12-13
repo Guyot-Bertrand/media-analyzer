@@ -17,7 +17,9 @@ export type TransportFailureKind =
   | "bad_request"
   | "bytes_method"
   | "mock_miss"
-  | "http";
+  | "http"
+  /** Échec inattendu, hors des genres ci-dessus. */
+  | "other";
 
 /** Échec du transport, hors moteur. */
 export class TransportFailure extends Error {

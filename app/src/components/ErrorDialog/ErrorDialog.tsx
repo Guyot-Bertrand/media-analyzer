@@ -3,6 +3,7 @@
 // et précision du moteur, jamais de code système (UI.ERR.01) ; action principale focalisée,
 // Échap ferme.
 import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { EngineFailure, type TransportFailure } from "../../api/errors";
 import { useT } from "../../i18n/I18nProvider";
 import { failureLed, useFailureText } from "../EmptyState/EmptyState";
@@ -10,12 +11,12 @@ import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "./ErrorDialog.css";
 
-/** Titre du dialogue selon le genre d'échec. */
 /** Moteur injoignable (connexion perdue) : seul cas où « Réessayer » a un sens. */
 function lostEngine(error: EngineFailure | TransportFailure): boolean {
   return !(error instanceof EngineFailure) && error.kind === "disconnected";
 }
 
+/** Titre du dialogue selon le genre d'échec. */
 function titleId(error: EngineFailure | TransportFailure): string {
   if (lostEngine(error)) return "dlg-engine-title";
   if (!(error instanceof EngineFailure)) return "dlg-failed-title";
@@ -79,7 +80,8 @@ export function ErrorDialog({
     }
   };
 
-  return (
+  // Rendu sous <body>, hors de la coque que l'appelant rend inerte (`inert`) tant qu'il est ouvert.
+  return createPortal(
     <div className="dialog-backdrop">
       <div
         ref={dialog}
@@ -125,6 +127,7 @@ export function ErrorDialog({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

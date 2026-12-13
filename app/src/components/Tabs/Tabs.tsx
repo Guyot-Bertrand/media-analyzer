@@ -24,26 +24,29 @@ export function TabBar({
   const t = useT();
   const refs = useRef(new Map<string, HTMLButtonElement>());
   const usable = tabs.filter((tab) => tab.available);
-  const focusable = active ?? usable[0]?.id ?? null;
+  // Sans onglet disponible (aucun fichier), les onglets restent parcourables pour leur infobulle.
+  const reachable = usable.length > 0 ? usable : tabs;
+  const focusable = active ?? reachable[0]?.id ?? null;
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, id: string): void => {
-    const i = usable.findIndex((tab) => tab.id === id);
-    if (i < 0 || usable.length === 0) return;
+    const i = reachable.findIndex((tab) => tab.id === id);
+    if (i < 0) return;
+    const n = reachable.length;
     const next =
       e.key === "ArrowRight"
-        ? (i + 1) % usable.length
+        ? (i + 1) % n
         : e.key === "ArrowLeft"
-          ? (i - 1 + usable.length) % usable.length
+          ? (i - 1 + n) % n
           : e.key === "Home"
             ? 0
             : e.key === "End"
-              ? usable.length - 1
+              ? n - 1
               : null;
     if (next === null) return;
     e.preventDefault();
-    const target = usable[next];
+    const target = reachable[next];
     if (target === undefined) return;
-    onSelect(target.id);
+    if (target.available) onSelect(target.id);
     refs.current.get(target.id)?.focus();
   };
 
@@ -65,9 +68,11 @@ export function TabBar({
               aria-selected={selected}
               aria-controls={selected ? `${tabDomId(tab.id)}-panel` : undefined}
               tabIndex={tab.id === focusable ? 0 : -1}
-              disabled={!tab.available}
+              aria-disabled={!tab.available || undefined}
               className="tab"
-              onClick={() => onSelect(tab.id)}
+              onClick={() => {
+                if (tab.available) onSelect(tab.id);
+              }}
               onKeyDown={(e) => onKeyDown(e, tab.id)}
             >
               {t(tab.labelId)}

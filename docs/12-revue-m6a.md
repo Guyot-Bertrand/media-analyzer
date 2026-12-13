@@ -5,9 +5,9 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 
 ## Coque de l'écran principal (Tâche 11)
 
-- **Raccourcis des panneaux** : Ctrl+1 structure, **Ctrl+2 données, Ctrl+3 rapport** (ordre de
-  UI.LAYOUT.02 et du plan). La maquette TitleBar donne Ctrl+2 au rapport et Ctrl+3 aux données ;
-  les bascules de la barre d'outils suivent l'ordre des raccourcis (structure, données, rapport).
+- **Raccourcis dans le navigateur** : en M6a (navigateur), Ctrl+1/2/3 et Alt+chiffre peuvent être
+  pris par le navigateur avant la page ; sans objet sous Tauri (M6b). Les raccourcis suivent les
+  maquettes : Ctrl+1 structure, Ctrl+2 rapport, Ctrl+3 données.
 - **Contraste** : `text-3` sur `bg-selected` vaut 4,49:1 en thème sombre (sous 4,5:1). `tokens.css`
   n'est pas modifié ; une ligne sélectionnée n'emploie que `text` et `text-2`. Toutes les autres
   paires texte / fond des deux thèmes dépassent 4,5:1 (`text-disabled` exclu, WCAG 1.4.3).
@@ -26,7 +26,8 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   Outils et Aide sont posés inactifs (focalisables, infobulle « bientôt » / « versions suivantes »).
   Thème, langue et décimal/hexadécimal rejoindront Affichage avec les réglages (Tâche 22).
 - **Barre d'outils** : Récents, Exporter la vue, Aller à l'image, Erreur préc./suiv. et Réglages
-  sont inactifs jusqu'à leurs tâches.
+  sont inactifs jusqu'à leurs tâches (`aria-disabled`, focalisables pour leur infobulle). Le menu
+  Affichage ne porte que les bascules des panneaux (son infobulle ne promet rien d'autre).
 - **Panneaux masqués** : réduits à un rail (40 px sur les côtés, 30 px pour le rapport, cotes de la
   maquette Portable) qui porte un bouton pour les réafficher ; le contenu replié des vues (icônes
   de l'arbre, compteurs du rapport) vient avec les vues.
