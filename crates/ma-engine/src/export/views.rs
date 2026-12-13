@@ -18,10 +18,12 @@
 //!   `ExportPoint::Reading` à chaque consultation de l'arbre syntaxique et des données d'image,
 //!   parcours de POC compris), après la lecture, avant chaque bloc de [`VIEW_CHUNK`] lignes et à
 //!   la fin ; une tâche annulée finit `Cancelled`.
-//! - **Barrière de navigation** : en décodage logiciel, sous une navigation continue, chaque
-//!   lecture d'AU de l'arbre syntaxique ou des données d'image peut céder jusqu'à
-//!   `gate::MAX_YIELD` (attente bornée, D5) : l'export ralentit mais avance, et son annulation,
-//!   consultée entre deux lectures, reste prompte.
+//! - **Barrière de navigation** (`gate`, D5) : en décodage logiciel comme matériel, pendant une
+//!   navigation active, une lecture d'AU de l'arbre syntaxique ou des données d'image (`read_at`
+//!   du lecteur de fond partagé du média) attend à la barrière, au plus `gate::MAX_YIELD`, sauf
+//!   dans la fenêtre libre qui suit chaque attente (`gate::FREE_BYTES` lus ou `gate::FREE_TIME`
+//!   écoulé) : l'export ralentit mais avance, et son annulation, consultée entre deux lectures,
+//!   reste prompte.
 //! - **Progression** : lignes écrites / lignes de la vue (comptées sur l'objet lu).
 //! - **Écriture** : [`super::atomic::AtomicFile`], comme l'export du rapport : annulé ou en
 //!   échec, rien au chemin demandé. Parcours des blocs : `super::blocks`, celui du rapport.
@@ -890,12 +892,12 @@ fn indicator_state(s: IndicatorStateName) -> Cell {
 /// un résumé sans état n'est écrit qu'une fois.
 fn tr_rows(d: &TrDashboard) -> impl Iterator<Item = Row> + '_ {
     debug_assert!(
-        d.summary
-            .iter()
-            .enumerate()
-            .all(|(i, a)| d.summary[i + 1..]
+        {
+            let mut seen = std::collections::HashSet::new();
+            d.summary
                 .iter()
-                .all(|b| (a.indicator, a.pid) != (b.indicator, b.pid))),
+                .all(|s| seen.insert((s.indicator.code(), s.pid)))
+        },
         "résumés TR 101 290 en double pour un (indicateur, PID)"
     );
     let summary_cells = |s: Option<&SummaryRow>| -> [Cell; 5] {
