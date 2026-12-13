@@ -36,7 +36,7 @@ use crate::events::{
 use crate::framer::{NalKind, NalParser};
 use crate::{
     AuMeta, Field, MAX_HEADER_BYTES, MAX_MPEG2_SLICE_BYTES, MAX_PARAM_SET_BYTES, ParamSet,
-    RapClass, SyntaxLevel,
+    RapClass, SyntaxLevel, kept_whole,
 };
 
 const PICTURE: u8 = 0x00;
@@ -276,7 +276,13 @@ impl NalParser for Mpeg2 {
         self.parsed = None;
         // Les tranches ne servent qu'aux fautes : non lues en `IndexOnly`.
         if !(is_slice(code) && self.level == SyntaxLevel::IndexOnly) {
-            let whole = unit.len() as u64 == len;
+            // Un GOP se stocke sur `MAX_HEADER_BYTES` octets : à cette taille, la relecture le
+            // lit coupé (`for_each_set_unit`), l'indexeur de même (`kept_whole`).
+            let whole = if code == GROUP {
+                kept_whole(unit.len(), len, MAX_HEADER_BYTES)
+            } else {
+                unit.len() as u64 == len
+            };
             self.parsed = Some(self.ctx.parse(unit, whole, &mut Fast));
         }
         if matches!(code, SEQUENCE_HEADER | EXTENSION | USER_DATA | GROUP) {

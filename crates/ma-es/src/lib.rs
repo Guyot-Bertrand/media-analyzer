@@ -297,7 +297,8 @@ pub fn is_slice(codec: Codec, unit_type: u8) -> bool {
 }
 
 /// Position du premier octet après l'en-tête de NAL de la première tranche de l'AU (NAL H.264
-/// 1 ou 5, NAL HEVC 0 à 9 et 16 à 21, code de tranche MPEG-2 `01` à `AF`), ou `None` sans tranche.
+/// 1 ou 5, NAL HEVC 0 à 9 et 16 à 21, code de tranche MPEG-2 `01` à `AF`), ou `None` sans
+/// tranche.
 #[must_use]
 pub fn first_slice_payload_offset(codec: Codec, au: &[u8]) -> Option<usize> {
     startcode::first_slice_payload_offset(codec, au)
