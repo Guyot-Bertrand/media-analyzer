@@ -19,6 +19,8 @@
 //! `report_target` → `Option<FrameRef>` ; `set_settings` → `Settings`, comme `settings` ;
 //! `select_video`, `close`, `cancel_job` → `()`), et les octets hors JSON (`frame_pixels`, `syntax_bytes`).
 
+#[cfg(feature = "dispatch")]
+pub mod dispatch;
 mod error;
 mod event;
 mod export;

@@ -445,3 +445,62 @@ request!(
     export_view -> Answer<ExportView>,
     |r| (r.session, r.export)
 );
+
+/// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
+/// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
+/// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
+macro_rules! with_json_methods {
+    ($cb:ident) => {
+        $cb![
+            $crate::api::methods::OpenRequest,
+            $crate::api::methods::CloseRequest,
+            $crate::api::methods::SessionRequest,
+            $crate::api::methods::LifecycleRequest,
+            $crate::api::methods::JobsRequest,
+            $crate::api::methods::CancelJobRequest,
+            $crate::api::methods::JobResultRequest,
+            $crate::api::methods::SettingsRequest,
+            $crate::api::methods::SetSettingsRequest,
+            $crate::api::methods::StructureRequest,
+            $crate::api::methods::SelectVideoRequest,
+            $crate::api::methods::FramesWindowRequest,
+            $crate::api::methods::NavTargetsRequest,
+            $crate::api::methods::GotoFrameRequest,
+            $crate::api::methods::RequestFrameRequest,
+            $crate::api::methods::RequestThumbnailsRequest,
+            $crate::api::methods::WaitFrameRequest,
+            $crate::api::methods::DecodeModeRequest,
+            $crate::api::methods::SyntaxFrameRequest,
+            $crate::api::methods::FrameDataRequest,
+            $crate::api::methods::SeqStatsRequest,
+            $crate::api::methods::AlignmentRequest,
+            $crate::api::methods::StartAnalysisRequest,
+            $crate::api::methods::AnalysesRequest,
+            $crate::api::methods::ReportPageRequest,
+            $crate::api::methods::ReportCountsRequest,
+            $crate::api::methods::ReportGroupsRequest,
+            $crate::api::methods::ReportOfFrameRequest,
+            $crate::api::methods::ReportTargetRequest,
+            $crate::api::methods::TrDashboardRequest,
+            $crate::api::methods::TrHistogramRequest,
+            $crate::api::methods::PcrInfoRequest,
+            $crate::api::methods::BitrateStatsRequest,
+            $crate::api::methods::BitrateSeriesRequest,
+            $crate::api::methods::ExportReportRequest,
+            $crate::api::methods::ExportViewRequest
+        ]
+    };
+}
+
+/// Liste unique des requêtes des méthodes à octets hors JSON, dans l'ordre de
+/// `EngineByteMethods` (voir `with_json_methods!`).
+macro_rules! with_byte_methods {
+    ($cb:ident) => {
+        $cb![
+            $crate::api::methods::FramePixelsRequest,
+            $crate::api::methods::SyntaxBytesRequest
+        ]
+    };
+}
+
+pub(crate) use {with_byte_methods, with_json_methods};
