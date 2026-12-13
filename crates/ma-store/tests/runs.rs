@@ -517,7 +517,7 @@ fn held_writer_commits_nothing_until_released() {
     s.flush().unwrap();
     let hold = s.hold_writer().unwrap();
     s.end_run(run, RunStatus::Complete).unwrap();
-    let seen = s.commits();
+    let seen = s.commit_seq();
     // Retenu : aucune validation pendant l'attente, qui rend la main à l'échéance.
     let t0 = std::time::Instant::now();
     assert_eq!(
@@ -539,7 +539,7 @@ fn held_writer_commits_nothing_until_released() {
     );
     // Base supprimée pendant une attente (écrivain retenu) : réveil sans attendre l'échéance.
     let _hold = s.hold_writer().unwrap();
-    let seen = s.commits();
+    let seen = s.commit_seq();
     let s2 = Arc::clone(&s);
     let t = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(20));
