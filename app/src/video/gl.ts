@@ -95,10 +95,14 @@ interface Resources {
 }
 
 /**
- * Extension `WEBGL_lose_context` de chaque canevas, gardée : un contexte perdu par `dispose` (rendu
- * recréé sur le même canevas, StrictMode) ne la rend plus, mais elle seule le restaure.
+ * Dernier moteur de rendu créé sur chaque canevas. `dispose` ne perd le contexte
+ * (`WEBGL_lose_context.loseContext`) qu'à la microtâche suivante, et seulement si aucun autre rendu
+ * n'a été créé entre-temps sur le même canevas : sous StrictMode, React détache puis rattache le
+ * même canevas dans le même commit ; perdre son contexte puis compter sur l'ordre de répartition de
+ * `webglcontextlost` / `webglcontextrestored` (asynchrones) pour le nouveau rendu serait fragile.
+ * Le nouveau rendu reprend donc le contexte vivant, et seul le dernier `dispose` le libère.
  */
-const LOSE = new WeakMap<HTMLCanvasElement | OffscreenCanvas, WEBGL_lose_context>();
+const OWNER = new WeakMap<HTMLCanvasElement, GlRenderer>();
 
 class GlRenderer implements FrameRenderer {
   private readonly gl: WebGL2RenderingContext;
@@ -131,16 +135,16 @@ class GlRenderer implements FrameRenderer {
     });
     if (gl === null) throw new WebGlUnavailable("contexte refusé");
     this.gl = gl;
+    OWNER.set(canvas, this);
     canvas.addEventListener("webglcontextlost", this.onLost);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
-    if (gl.isContextLost()) {
-      // Contexte perdu par un rendu précédent sur ce canevas : restauré, puis `onRestored`.
-      LOSE.get(canvas)?.restoreContext();
-      return;
-    }
-    const lose = gl.getExtension("WEBGL_lose_context");
-    if (lose !== null) LOSE.set(canvas, lose);
-    this.res = this.init();
+    // Contexte déjà perdu (pilote) : ressources créées à sa restauration (`onRestored`).
+    if (!gl.isContextLost()) this.res = this.init();
+  }
+
+  /** Vrai si le contexte est perdu (rien n'est dessiné). */
+  isLost(): boolean {
+    return this.res === null || this.gl.isContextLost();
   }
 
   private init(): Resources {
@@ -245,7 +249,7 @@ class GlRenderer implements FrameRenderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
-  /** Libère les objets GPU, puis le contexte (`WEBGL_lose_context`). */
+  /** Libère les objets GPU, puis le contexte (`WEBGL_lose_context`, voir `OWNER`). */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -264,7 +268,12 @@ class GlRenderer implements FrameRenderer {
     }
     this.res = null;
     this.uploaded = null;
-    if (!gl.isContextLost()) LOSE.get(this.canvas)?.loseContext();
+    const canvas = this.canvas;
+    queueMicrotask(() => {
+      if (OWNER.get(canvas) !== this || gl.isContextLost()) return;
+      OWNER.delete(canvas);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    });
   }
 }
 
@@ -302,8 +311,10 @@ export function createSharedRenderer(events?: ContextEvents): SharedRenderer {
   });
   return {
     drawInto(target, p, o, size) {
-      if (lost) return false;
+      if (lost || gl.isLost()) return false;
       gl.draw(p, o, size);
+      // Contexte perdu pendant le tracé : le canevas hors écran n'a rien de valide à recopier.
+      if (gl.isLost()) return false;
       const ctx = target.getContext("2d");
       if (ctx === null) return false;
       if (target.width !== offscreen.width) target.width = offscreen.width;

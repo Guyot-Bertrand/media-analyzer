@@ -165,7 +165,8 @@ export function VideoView({
   const owner = sessionId === null || video === null ? null : `${sessionId}:${video}`;
   const [full, setFull] = useState<{ owner: string; size: Size } | null>(null);
   const [shown, setShown] = useState<(Shown & { owner: string }) | null>(null);
-  const [pending, setPending] = useState(false);
+  // Dernière demande réglée (image, échec) : toute autre demande courante est en cours.
+  const [settled, setSettled] = useState<string | null>(null);
   const [failed, setFailed] = useState<(Failed & { owner: string }) | null>(null);
   const [retry, setRetry] = useState(0);
   const fullSize = full !== null && full.owner === owner ? full.size : null;
@@ -219,6 +220,8 @@ export function VideoView({
   const requestKey = canAsk
     ? JSON.stringify({ sessionId, video, presIdx, req, retry })
     : null;
+  // Chargement visible dès le rendu où la demande change, pas seulement après l'effet.
+  const pending = requestKey !== null && settled !== requestKey;
   // Entrées de la demande, relues par l'effet (mises à jour avant lui, à chaque rendu).
   const job = useRef({ sessionId, video, presIdx, req, zoom, center, view, owner });
   useLayoutEffect(() => {
@@ -234,13 +237,12 @@ export function VideoView({
     const own = j.owner;
     const key = requestKey;
     const pres = j.presIdx;
-    setPending(true);
     feed
       .request(j.sessionId, { video: j.video, pres_idx: pres, ...j.req })
       .then(
         (result) => {
           if (id !== seq.current) return;
-          setPending(false);
+          setSettled(key);
           if (result.type === "ready") {
             const d = result.planes.descriptor;
             const size = { width: d.full_width, height: d.full_height };
@@ -263,11 +265,15 @@ export function VideoView({
             // Demande courante annulée (rare : une autre demande de vue l'a remplacée) : affichée
             // comme un échec, avec Réessayer, plutôt qu'un chargement sans fin.
             setFailed({ owner: own, presIdx: pres, error: new EngineFailure(result.error) });
+          } else {
+            // Pixels déjà libérés par le moteur (204 : remplacés par des demandes plus récentes) :
+            // demande comme annulée, avec Réessayer.
+            setFailed({ owner: own, presIdx: pres, error: new EngineFailure({ type: "cancelled" }) });
           }
         },
         (e: unknown) => {
           if (id !== seq.current) return;
-          setPending(false);
+          setSettled(key);
           setFailed({ owner: own, presIdx: pres, error: asFailure(e) });
         },
       );

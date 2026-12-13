@@ -7,6 +7,7 @@ import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/synt
 import {
   syntheticGridFrameData,
   syntheticMireY,
+  syntheticNormalized,
   syntheticPlanes,
 } from "../../test/fixtures/syntheticFrames";
 import { renderWithApp } from "../../test/render";
@@ -100,9 +101,10 @@ function videoEngine(respond: Respond, o: { eventFirst?: boolean; frameData?: (d
 
 /** Mire de la région demandée (image 1280 × 720 par défaut), rendue à la taille de sortie. */
 function frameFor(r: FrameRequest, full = { width: 1280, height: 720 }): Planes {
-  const region = r.region ?? { x: 0, y: 0, ...full };
-  return syntheticPlanes("planar10", Math.min(r.out_width, region.width), Math.min(r.out_height, region.height), {
-    region,
+  // Normalisée comme le moteur : région alignée sur le pair, sortie bornée à la région.
+  const n = syntheticNormalized(r.region, r.out_width, r.out_height, full);
+  return syntheticPlanes("planar10", n.out_width, n.out_height, {
+    region: n.region,
     full,
     pres_idx: r.pres_idx,
     decode_idx: r.pres_idx,
@@ -167,19 +169,20 @@ describe("video view", () => {
     ]);
     await waitFor(() => expect(renderer.draws.length).toBeGreaterThan(0));
     expect(select).toHaveDisplayValue(`Ajusté · 63${NBSP}%`);
-    // 400 % : la région visible (200 × 113 px source autour du centre) à sa taille native, dessinée ×4.
+    // 400 % : la région visible (200 × 113 px source autour du centre), alignée sur le pair comme
+    // le moteur l'aligne (rangées [303, 417) ⇒ [302, 418)), à sa taille native, dessinée ×4.
     fireEvent.click(presets[4] as HTMLElement);
     expect(presets[4]).toHaveAttribute("aria-pressed", "true");
     await waitFor(() =>
       expect(engine.requests.at(-1)).toEqual({
         video: SYNTHETIC_VIDEO,
         pres_idx: 0,
-        region: { x: 540, y: 303, width: 200, height: 114 },
+        region: { x: 540, y: 302, width: 200, height: 116 },
         out_width: 200,
-        out_height: 114,
+        out_height: 116,
       }),
     );
-    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 456 }));
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 464 }));
     // Double-clic : retour à l'ajustement.
     fireEvent.doubleClick(screen.getByTestId("video-stage"));
     expect(presets[0]).toHaveAttribute("aria-pressed", "true");
@@ -222,9 +225,11 @@ describe("video view", () => {
     const { store } = renderVideo(engine, renderer);
     await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
     const drawsBefore = renderer.draws.length;
-    // Image 1 demandée, réponse en attente : l'image 0 reste affichée, indicateur discret.
+    // Image 1 demandée, réponse en attente : l'image 0 reste affichée, indicateur discret, visible
+    // dès le rendu du changement (avant même l'envoi de la demande).
     hold = true;
     act(() => store.getState().setCurrent(1));
+    expect(screen.getByTestId("video-pending")).toBeVisible();
     await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
     expect(screen.getByTestId("video-canvas")).toBeVisible();
     expect(screen.getByTestId("video-pending")).toHaveTextContent("Décodage de l’image 1…");
@@ -367,9 +372,9 @@ describe("video view", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Niveau de zoom" }), { target: { value: "400" } });
     await waitFor(() => expect(renderer.last?.p.descriptor.out_width).toBe(200));
     fireEvent.pointerMove(stage, { clientX: 1, clientY: 1 });
-    // Région rendue tracée à y = -3 : le point (1, 1) tombe sur la 2e ligne de la sortie.
+    // Région rendue (dès la rangée 302) tracée à y = -7 : le point (1, 1) tombe sur la 3e ligne.
     expect(screen.getByTestId("video-cursor")).toHaveTextContent("x 540 y 304");
-    expect(screen.getByTestId("video-values")).toHaveTextContent(`Y ${syntheticMireY(0, 1)} U`);
+    expect(screen.getByTestId("video-values")).toHaveTextContent(`Y ${syntheticMireY(0, 2)} U`);
     expect(screen.getByTestId("video-values").getAttribute("data-tip")).toMatch(/10 bits/);
   });
 
@@ -414,5 +419,39 @@ describe("video view", () => {
     // Dessin suivant réussi : le message disparaît.
     fireEvent.click(screen.getByRole("button", { name: "Y" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  test("at 100 percent an odd visible span is aligned like the engine and values stay exact", async () => {
+    // 1280 × 720 à 100 % dans 800 × 450 : rangées visibles [135, 585), bornes impaires que le moteur
+    // aligne en [134, 586) ; la sortie demandée doit être la région alignée (452 rangées).
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    await waitFor(() => expect(screen.getByTestId("video-canvas")).toBeVisible());
+    fireEvent.change(screen.getByRole("combobox", { name: "Niveau de zoom" }), { target: { value: "100" } });
+    await waitFor(() => expect(renderer.last?.p.descriptor.region.height).toBe(452));
+    const d = renderer.last?.p.descriptor;
+    expect(d?.region).toEqual({ x: 240, y: 134, width: 800, height: 452 });
+    expect(d?.out_height).toBe(452);
+    fireEvent.pointerMove(screen.getByTestId("video-stage"), { clientX: 10, clientY: 10 });
+    const values = screen.getByTestId("video-values");
+    expect(values).not.toHaveTextContent("Y –");
+    expect(values.getAttribute("data-tip")).toMatch(/10 bits/);
+  });
+
+  test("released pixels of the current request offer a retry", async () => {
+    let drop = true;
+    const engine = videoEngine((r) => frameFor(r));
+    // 204 : pixels libérés par le moteur avant leur lecture.
+    engine.transport.onBytes(() => (drop ? null : frameFor({ video: 0, pres_idx: 0, region: null, out_width: 800, out_height: 450 }).bytes));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Opération annulée.");
+    expect(screen.queryByRole("status")).toBeNull();
+    drop = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(renderer.draws.length).toBeGreaterThan(0));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

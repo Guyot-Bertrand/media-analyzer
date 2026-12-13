@@ -40,6 +40,41 @@ test("first frame of ts_ref is drawn and the decode mode is shown", async ({ app
   await expect(page.locator(".video-type")).toHaveText("I");
 });
 
+test("at 100 percent the values under the pointer are the engine's native samples", async ({ app }) => {
+  await app.openFile("ts_ref.ts");
+  const { page } = app;
+  const canvas = page.getByTestId("video-canvas");
+  await expect(canvas).toBeVisible();
+  // Ajusté (image réduite) : valeurs masquées.
+  await canvas.hover({ position: { x: 20, y: 20 } });
+  await expect(page.getByTestId("video-values")).toHaveText("Y – U – V –");
+  // Hauteur de la scène choisie pour que la première rangée visible à 100 % soit impaire
+  // (360 − h / 2 arrondi vers le bas) : le moteur l'aligne sur le pair, la vue doit en faire autant.
+  const size = page.viewportSize();
+  if (size === null) throw new Error("fenêtre sans taille");
+  const stage = page.getByTestId("video-stage");
+  for (let d = 0; d < 4; d++) {
+    await page.setViewportSize({ width: size.width, height: size.height + d });
+    const h = (await stage.boundingBox())?.height ?? 0;
+    if (Math.floor(360 - h / 2) % 2 === 1) break;
+  }
+  const h = (await stage.boundingBox())?.height ?? 0;
+  expect(Math.floor(360 - h / 2) % 2, `scène de ${h} px`).toBe(1);
+  // 100 % : région visible alignée par la vue comme par le moteur, sortie native.
+  await page.getByRole("combobox", { name: "Niveau de zoom" }).selectOption("100");
+  await expect(page.getByRole("combobox", { name: "Niveau de zoom" })).toHaveValue("100");
+  await expect
+    .poll(async () => {
+      const box = await canvas.boundingBox();
+      if (box === null) return "";
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      return (await page.getByTestId("video-values").textContent()) ?? "";
+    })
+    .toMatch(/^Y\s+\d+\s+U\s+\d+\s+V\s+\d+$/);
+  // Sortie native de ts_ref (10 bits) : profondeur conservée.
+  await expect(page.getByTestId("video-values")).toHaveAttribute("data-tip", /10 bits/);
+});
+
 test("undecodable frame of hevc_720p_cut leads to the next decodable i frame", async ({ app }) => {
   covers("NAV.ORACLE.04", "IMG.STATE.01");
   await app.openFile("hevc_720p_cut.ts");

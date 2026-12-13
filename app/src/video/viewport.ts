@@ -60,8 +60,15 @@ function span(c: number, full: number, view: number, scale: number): [number, nu
   return [Math.max(0, Math.floor(c - half)), Math.min(full, Math.ceil(c + half))];
 }
 
+/** Borne paire comme le moteur (`Viewport::normalized`) : origine vers le bas, fin vers le haut. */
+function evenSpan([a, b]: [number, number], full: number): [number, number] {
+  return [a & ~1, Math.min(full, b + (b & 1))];
+}
+
 /**
  * Demande au moteur pour la vue : région visible (`null` : l'image entière) et taille de sortie.
+ * La région est alignée sur des coordonnées paires comme le moteur l'aligne ; à 100 % et plus, la
+ * sortie est la région alignée elle-même (sortie native, profondeur conservée, valeurs exactes).
  * Taille de l'image inconnue (première image) : l'image entière à la taille de la vue.
  */
 export function viewRequest(
@@ -73,8 +80,8 @@ export function viewRequest(
   const w = Math.max(1, Math.floor(view.width));
   const h = Math.max(1, Math.floor(view.height));
   if (full === null) return { region: null, out_width: w, out_height: h };
-  const [x0, x1] = span(center.x, full.width, view.width, scale);
-  const [y0, y1] = span(center.y, full.height, view.height, scale);
+  const [x0, x1] = evenSpan(span(center.x, full.width, view.width, scale), full.width);
+  const [y0, y1] = evenSpan(span(center.y, full.height, view.height, scale), full.height);
   const whole = x0 === 0 && y0 === 0 && x1 === full.width && y1 === full.height;
   const region = whole ? null : { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
   const out = (n: number): number => (scale >= 1 ? n : Math.max(1, Math.round(n * scale)));

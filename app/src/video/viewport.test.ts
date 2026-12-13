@@ -24,11 +24,27 @@ describe("viewport", () => {
     // Centre ramené pour que la vue reste dans l'image : 100 px source de part et d'autre en x.
     expect(center).toEqual({ x: 100, y: 100 });
     expect(viewRequest(FULL, VIEW, 4, center)).toEqual({
-      region: { x: 0, y: 25, width: 200, height: 150 },
+      region: { x: 0, y: 24, width: 200, height: 152 },
       out_width: 200,
-      out_height: 150,
+      out_height: 152,
     });
     expect(clampCenter({ x: 0, y: 2000 }, FULL, VIEW, 4)).toEqual({ x: 100, y: 645 });
+  });
+
+  test("visible span is aligned on even bounds and rendered natively at 100 percent", () => {
+    const view = { width: 800, height: 450 };
+    const center = clampCenter(null, FULL, view, 1);
+    expect(viewRequest(FULL, view, 1, center)).toEqual({
+      region: { x: 240, y: 134, width: 800, height: 452 },
+      out_width: 800,
+      out_height: 452,
+    });
+    // Image de largeur impaire : la fin alignée reste bornée à l'image.
+    const odd = { width: 1281, height: 720 };
+    expect(viewRequest(odd, view, 2, { x: 1100, y: 360 })).toMatchObject({
+      region: { x: 900, y: 246, width: 381, height: 228 },
+      out_width: 381,
+    });
   });
 
   test("unknown image size asks for the view size", () => {

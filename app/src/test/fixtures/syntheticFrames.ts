@@ -151,3 +151,25 @@ export function syntheticGridFrameData(decode_idx = 0): FrameData {
     tiles: { ctb_size: 64, col_bd: [0, 2, 4, 6, 8], row_bd: [0, 2, 4], width: 512, height: 256 },
   };
 }
+
+/**
+ * Région et sortie rendues par le moteur pour une demande (`Viewport::normalized` de
+ * `ma-decode`) : région bornée à l'image et alignée sur le pair (origine vers le bas, fin vers le
+ * haut), sortie bornée à la région. Pour les faux moteurs.
+ */
+export function syntheticNormalized(
+  region: ViewRect | null,
+  outW: number,
+  outH: number,
+  full: { width: number; height: number },
+): { region: ViewRect; out_width: number; out_height: number } {
+  const r = region ?? { x: 0, y: 0, width: full.width, height: full.height };
+  const x0 = Math.min(r.x, full.width) & ~1;
+  const y0 = Math.min(r.y, full.height) & ~1;
+  const x1e = Math.min(r.x + r.width, full.width);
+  const y1e = Math.min(r.y + r.height, full.height);
+  const x1 = Math.min(full.width, x1e + (x1e & 1));
+  const y1 = Math.min(full.height, y1e + (y1e & 1));
+  const n = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  return { region: n, out_width: Math.min(outW, n.width), out_height: Math.min(outH, n.height) };
+}
