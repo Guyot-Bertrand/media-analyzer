@@ -8,7 +8,9 @@
 //! - la **file** des événements qui ne se fusionnent pas (changement d'état de session, qui peut
 //!   porter une erreur ; fin de tâche ; fin de l'indexation, `IndexProgress` complet ; message du
 //!   cycle de vie…), rendus dans l'ordre d'émission. Une fin remplace la progression en attente
-//!   de sa clé ; la fermeture d'une session, qui retire ses derniers états, ne la retire pas.
+//!   de sa clé ; la fermeture d'une session, qui retire ses derniers états, ne la retire pas. La
+//!   fin de l'indexation emmène en file, juste avant elle, la structure de sa session encore
+//!   fusionnée : la dernière structure précède toujours la fin.
 //!
 //! Les deux ensemble gardent au plus [`EVENT_QUEUE_CAP`] événements. Au-delà, tout est vidé et
 //! remplacé par un seul [`Event::Resync`], rendu avant le reste : l'appelant relit alors `jobs()`,
@@ -137,9 +139,15 @@ impl State {
             Event::Job { job } => {
                 self.latest.remove(&Key::Job(job.job));
             }
-            // La fin de l'indexation remplace sa progression en attente.
+            // La fin de l'indexation remplace sa progression en attente, et suit la dernière
+            // structure (émise avant elle par `index_work`) : une structure encore fusionnée
+            // passe en file juste avant la fin, hors débit (une fois), et n'est donc plus
+            // retirée par une fermeture qui suivrait.
             Event::IndexProgress { session, .. } => {
                 self.latest.remove(&Key::Index(*session));
+                if let Some(structure) = self.latest.remove(&Key::Structure(*session)) {
+                    self.queue.push_back(structure.event);
+                }
             }
             // Une session finie ne rend plus sa progression d'indexation, sa structure, son mode
             // de décodage ni ses compteurs du rapport.
@@ -688,6 +696,48 @@ mod tests {
         hub.emit(index(100, true));
         hub.emit(closed.clone());
         assert_eq!(drain(&rx), vec![index(100, true), closed]);
+    }
+
+    /// La dernière structure précède la fin de l'indexation (`index_work` émet la structure
+    /// avant l'avancement) : une `StructureChanged` encore fusionnée sort avant la fin, et la
+    /// fermeture qui suit ne la retire pas. Une structure plus récente, émise après la fin,
+    /// reste fusionnée (et retirée par la fermeture, comme avant).
+    #[test]
+    fn last_structure_comes_before_the_index_completion() {
+        let (hub, rx) = EventHub::new();
+        let done = Event::IndexProgress {
+            session: SessionId(1),
+            index: crate::api::IndexInfo {
+                bytes_done: 100,
+                bytes_total: 100,
+                complete: true,
+                cancelled: false,
+            },
+            frames: Vec::new(),
+        };
+        let changed = |s, generation| Event::StructureChanged {
+            session: SessionId(s),
+            generation,
+        };
+        let closed = Event::Session {
+            session: Some(SessionId(1)),
+            state: SessionState::Closed,
+            error: None,
+        };
+        hub.emit(changed(1, 1));
+        hub.emit(changed(2, 1));
+        hub.emit(changed(1, 2));
+        hub.emit(done.clone());
+        hub.emit(closed.clone());
+        assert_eq!(
+            drain(&rx),
+            vec![changed(1, 2), done.clone(), closed.clone(), changed(2, 1)]
+        );
+        // Sans fermeture : même ordre, structure puis fin.
+        let (hub, rx) = EventHub::new();
+        hub.emit(changed(1, 3));
+        hub.emit(done.clone());
+        assert_eq!(drain(&rx), vec![changed(1, 3), done]);
     }
 
     #[test]
