@@ -368,6 +368,7 @@ fn goto_frame_distinguishes_beyond_end_from_not_yet_indexed() {
             fail_at: None,
             hold_at: None,
             panic_at: None,
+            slow_progress_ms: None,
         },
     );
     let s = t.open(&path, None);
@@ -534,6 +535,7 @@ fn index_progress_counts_published_frames_per_video() {
             fail_at: None,
             hold_at: None,
             panic_at: None,
+            slow_progress_ms: None,
         },
     );
     let s = t.open(&path, None);

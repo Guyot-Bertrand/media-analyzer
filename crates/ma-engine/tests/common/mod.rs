@@ -36,7 +36,8 @@ pub const WAIT: Duration = Duration::from_secs(30);
 /// d'images publiées ; avec `hold_at`, elle s'arrête une fois ce nombre d'images publiées et
 /// attend son annulation (`cancel_index`, `close`) sans jamais finir ; avec `panic_at`,
 /// `MediaFile::index_end` (lu par la seule tâche d'indexation) panique une fois ce nombre
-/// d'images publiées.
+/// d'images publiées ; avec `slow_progress_ms`, `MediaFile::progress` dure ce temps une fois
+/// l'indexation complète (appel lent de `ma-open`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FakeIndexing {
     pub step_frames: u32,
@@ -44,6 +45,7 @@ pub struct FakeIndexing {
     pub fail_at: Option<u32>,
     pub hold_at: Option<u32>,
     pub panic_at: Option<u32>,
+    pub slow_progress_ms: Option<u64>,
 }
 
 impl Default for FakeIndexing {
@@ -55,6 +57,7 @@ impl Default for FakeIndexing {
             fail_at: None,
             hold_at: None,
             panic_at: None,
+            slow_progress_ms: None,
         }
     }
 }
@@ -66,14 +69,18 @@ pub fn fake_file_with(dir: &Path, name: &str, src: &FakeSource, idx: FakeIndexin
     let fail = idx.fail_at.map(|n| format!("fail_at={n}\n"));
     let hold = idx.hold_at.map(|n| format!("hold_at={n}\n"));
     let panic = idx.panic_at.map(|n| format!("panic_at={n}\n"));
+    let slow = idx
+        .slow_progress_ms
+        .map(|n| format!("slow_progress_ms={n}\n"));
     let body = format!(
-        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n{}{}{}",
+        "MAFAKE1\nframes={}\nstep_frames={}\nstep_ms={}\n{}{}{}{}",
         src.len(),
         idx.step_frames,
         idx.step_ms,
         fail.unwrap_or_default(),
         hold.unwrap_or_default(),
-        panic.unwrap_or_default()
+        panic.unwrap_or_default(),
+        slow.unwrap_or_default()
     );
     std::fs::write(&path, body).expect("écriture du fichier factice");
     path
@@ -127,6 +134,7 @@ impl FormatReader for FakeReader {
             fail_at: field(&text, "fail_at").and_then(|v| u32::try_from(v).ok()),
             hold_at: field(&text, "hold_at").and_then(|v| u32::try_from(v).ok()),
             panic_at: field(&text, "panic_at").and_then(|v| u32::try_from(v).ok()),
+            slow_progress_ms: field(&text, "slow_progress_ms"),
         };
         Ok(Box::new(FakeMedia::start(
             Arc::clone(&self.source),
@@ -171,6 +179,7 @@ pub struct FakeMedia {
     state: Arc<FakeState>,
     store: Arc<Store>,
     panic_at: Option<u32>,
+    slow_progress: Option<Duration>,
 }
 
 impl FakeMedia {
@@ -222,6 +231,7 @@ impl FakeMedia {
             state,
             store,
             panic_at: idx.panic_at,
+            slow_progress: idx.slow_progress_ms.map(Duration::from_millis),
         }
     }
 
@@ -297,6 +307,9 @@ impl MediaFile for FakeMedia {
     fn progress(&self) -> Progress {
         let total = u64::from(self.source.len());
         let done = u64::from(self.published());
+        if let Some(slow) = self.slow_progress.filter(|_| done == total) {
+            std::thread::sleep(slow);
+        }
         Progress {
             bytes_done: done,
             bytes_total: total,
