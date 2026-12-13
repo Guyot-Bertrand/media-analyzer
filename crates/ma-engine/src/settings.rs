@@ -1,7 +1,7 @@
 //! Réglages persistés (SET.PERSIST.01, décision D7) : `settings.toml` dans
 //! `$XDG_CONFIG_HOME/media-analyzer` (à défaut `~/.config/media-analyzer`), versionné, écrit de
 //! façon atomique par le fil `ma-settings`, jamais sur le fil appelant (la dernière valeur
-//! demandée gagne). L'écriture passe par [`AtomicFile`] (comme les exports) : temporaire
+//! demandée gagne). L'écriture passe par `AtomicFile` (comme les exports) : temporaire
 //! verrouillé du même dossier, `fsync`, `rename`, `fsync` du dossier ; le temporaire d'une
 //! écriture interrompue par un arrêt brutal (verrou rendu par le noyau) est balayé par l'écriture
 //! suivante.
