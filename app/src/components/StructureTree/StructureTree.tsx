@@ -1,0 +1,642 @@
+// Arbre de structure (StructureTree.dc.html) : Transport Stream, tables PSI/SI, programmes et
+// flux élémentaires avec leur PID en hexadécimal et en décimal (STRUCT.TREE.01, casse du réglage
+// `ui.hex_uppercase`, SET.DISPLAY.01), badge du porteur du PCR (STRUCT.TREE.02), flux non analysés
+// grisés (STRUCT.TREE.04), LED de l'état agrégé du moteur (STRUCT.TREE.07) ; un seul arrêt de
+// tabulation (`aria-activedescendant`). Replié, le panneau devient un rail d'icônes des flux dont un
+// clic sélectionne le flux (STRUCT.TREE.08). La sélection d'un flux passe par le store
+// (`selectStream`) ; la première vidéo est choisie par le store à l'ouverture (STRUCT.TREE.06).
+import type { InterpView, RatioView, StructureNode } from "@contract";
+import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { formatHex, formatPid } from "../../format/pid";
+import { useEngineQuery } from "../../hooks/useEngineQuery";
+import { formatDecimal, formatInt } from "../../i18n/format";
+import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
+import { useApp, useAppStore } from "../../store/context";
+import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
+import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
+import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { Tooltip } from "../Tooltip/Tooltip";
+import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
+import { NULL_PID, TREE_ICONS, isNotAnalysed, rowLed, streamRows, treeCounts, treeRows, type TreeIcon, type TreeRow } from "./tree";
+import type { StructureQuery } from "./useStructure";
+import "./StructureTree.css";
+
+type T = ReturnType<typeof useT>;
+
+/** Noms courts des codecs vidéo dans l'arbre (normatifs, jamais traduits). */
+const VIDEO_SHORT: Record<keyof typeof CODEC_NAMES, string> = { hevc: "HEVC", h264: "H.264", mpeg2: "MPEG-2" };
+
+function TreeIconSvg({ icon, size = 15 }: { icon: TreeIcon; size?: number }): JSX.Element {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="st-icon"
+    >
+      <path d={TREE_ICONS[icon]} />
+    </svg>
+  );
+}
+
+/** Nature générique d'un flux (STRUCT.TREE.04) : Vidéo, Audio, Sous-titres, Télétexte, SCTE-35, Données. */
+function kindName(node: StructureNode, t: T): string {
+  const k = node.kind;
+  if (k.type !== "stream") return "";
+  switch (k.kind.type) {
+    case "video":
+      return t("tree-kind-video");
+    case "audio":
+      return t("tree-kind-audio");
+    case "subtitles":
+      return t("tree-kind-subtitles");
+    case "teletext":
+      return t("tree-kind-teletext");
+    case "scte35":
+      return "SCTE-35";
+    case "data":
+      return t("tree-kind-data");
+  }
+}
+
+/** Libellé d'une ligne. */
+function rowLabel(row: TreeRow, t: T, fileName: string | null): string {
+  const node = row.node;
+  if (node === null) return t("tree-pcr-row");
+  const k = node.kind;
+  switch (k.type) {
+    case "transport_stream":
+      return "Transport Stream";
+    case "pat":
+      return "PAT";
+    case "cat":
+      return "CAT";
+    case "sdt":
+      return "SDT";
+    case "program":
+      return k.service_name === null
+        ? t("tree-program", { number: k.program })
+        : t("tree-program-service", { number: k.program, service: k.service_name });
+    case "raw_es":
+      return t("tree-raw-es", { codec: VIDEO_SHORT[k.codec] });
+    case "other":
+      return fileName ?? k.name;
+    case "stream": {
+      if (isNotAnalysed(node)) return t("tree-not-analysed", { kind: kindName(node, t) });
+      if (k.kind.type === "video" && k.codec !== null) return t("tree-stream-video", { codec: VIDEO_SHORT[k.codec] });
+      if (k.kind.type === "audio" && k.kind.codec !== null) {
+        return t("tree-stream-audio", { codec: AUDIO_CODEC_NAMES[k.kind.codec] });
+      }
+      return kindName(node, t);
+    }
+  }
+}
+
+/** Résumé des messages d'un nœud (infobulle). */
+function stateSummary(node: StructureNode, t: T, n: (v: number) => string): string {
+  const parts: string[] = [];
+  if (node.errors > 0) parts.push(t("tree-tip-errors", { n: node.errors, count: n(node.errors) }));
+  if (node.warnings > 0) parts.push(t("tree-tip-warnings", { n: node.warnings, count: n(node.warnings) }));
+  if (parts.length > 0) return parts.join(" · ");
+  // État en défaut sans message compté : un indicateur TR 101 290.
+  if (node.state === "error" || node.state === "warning") return t("tree-tip-indicator");
+  if (node.state === "pending") return t("tree-tip-pending");
+  return t("tree-tip-ok");
+}
+
+/** Infobulle d'une ligne. */
+function rowTip(row: TreeRow, t: T, n: (v: number) => string): string {
+  const node = row.node;
+  if (node === null) return t("tree-pcr-row-tip");
+  const summary = stateSummary(node, t, n);
+  if (row.notAnalysed) return `${t("tree-tip-na")} — ${summary}`;
+  if (node.children.length > 0) return t("tree-tip-agg", { summary });
+  return summary;
+}
+
+/** Images par seconde d'un rapport : entier, sinon deux décimales. */
+function rateLabel(r: RatioView, l: "fr" | "en"): string {
+  const v = r.num / r.den;
+  return Number.isInteger(v) ? formatInt(v, l) : formatDecimal(v, 2, l);
+}
+
+/**
+ * Définition, fréquence d'images et profil d'une piste vidéo (STRUCT.TREE.01), lus dans la séquence
+ * de sa première image (`frame_data`) dès qu'elle est publiée ; lecture en cours ou en échec dite.
+ */
+function VideoInfo({ video }: { video: number }): JSX.Element {
+  const t = useT();
+  const msg = useMsg();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  const failureText = useFailureText();
+  const sessionId = useApp((s) => s.sessionId);
+  const ready = useApp((s) => s.session?.state === "ready");
+  const published = useApp((s) => (s.published.find((p) => p.video === video)?.published ?? 0) > 0);
+  const q = useEngineQuery(
+    "frame_data",
+    ready && sessionId !== null && published ? { session: sessionId, video, decode_idx: 0 } : null,
+  );
+  const value = q.status === "ready" ? q.value : q.status === "idle" ? null : q.previous;
+  const seq = value?.sequence ?? null;
+  if (seq !== null) {
+    const interp = (v: InterpView): string => (v.type === "name" ? v.name : msg(v.message));
+    // Définition sans séparateur des milliers (« 1920 × 1080 »).
+    const args = { width: String(seq.width), height: String(seq.height), profile: interp(seq.profile) };
+    return (
+      <span data-testid="tree-video-info">
+        {seq.frame_rate === null
+          ? t("tree-video-info-no-rate", args)
+          : t("tree-video-info", { ...args, fps: rateLabel(seq.frame_rate, l) })}
+      </span>
+    );
+  }
+  if (q.status === "error") {
+    return (
+      <Tooltip content={t("tree-video-failed-tip", { reason: failureText(q.error).message })}>
+        <span data-testid="tree-video-info" data-failed="true">
+          {t("tree-video-failed")}
+        </span>
+      </Tooltip>
+    );
+  }
+  if (q.status === "ready") {
+    // Image sans séquence connue : rien d'inventé.
+    return <span data-testid="tree-video-info">{t("tree-video-failed")}</span>;
+  }
+  return <span data-testid="tree-video-info">{t("tree-video-loading")}</span>;
+}
+
+/** Ligne d'information sous le libellé (`programs` : programmes de l'arbre, pour la PAT). */
+function RowInfo({ row, programs, t, l }: { row: TreeRow; programs: number; t: T; l: "fr" | "en" }): JSX.Element | null {
+  const node = row.node;
+  const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
+  const index = useApp((s) => s.index);
+  if (node === null) return <>{t("tree-pcr-row-info")}</>;
+  const k = node.kind;
+  const n = (v: number): string => formatInt(v, l);
+  switch (k.type) {
+    case "transport_stream": {
+      if (index !== null && !index.complete && !index.cancelled && index.bytes_total > 0) {
+        const percent = Math.floor((index.bytes_done / index.bytes_total) * 100);
+        return <>{t("tree-indexing", { percent: n(percent) })}</>;
+      }
+      const size = n(k.packet_size);
+      return <>{k.ts_id === null ? t("tree-ts-info-no-id", { size }) : t("tree-ts-info", { tsid: n(k.ts_id), size })}</>;
+    }
+    case "pat":
+      return <>{t("tree-pat-info", { n: programs, count: n(programs) })}</>;
+    case "program": {
+      const count = node.children.length;
+      const streams = t("tree-footer-streams", { n: count, count: n(count) });
+      return (
+        <>
+          {k.pcr_pid === null || k.pcr_pid === NULL_PID
+            ? t("tree-program-info-no-pcr", { streams })
+            : t("tree-program-info", { pcr: formatPid(k.pcr_pid, upper), streams })}
+          {k.provider !== null && k.provider !== "" ? ` · ${k.provider}` : ""}
+        </>
+      );
+    }
+    case "stream": {
+      const st = `stream_type ${formatHex(k.stream_type, 2, upper)}`;
+      if (k.kind.type === "video" && k.video !== null) {
+        return (
+          <>
+            <VideoInfo video={k.video} />
+            {` · ${st}`}
+          </>
+        );
+      }
+      return <>{st}</>;
+    }
+    case "raw_es":
+      return <VideoInfo video={k.video} />;
+    default:
+      return null;
+  }
+}
+
+/** Ligne de l'arbre. */
+function Row({
+  row,
+  programs,
+  domId,
+  active,
+  selected,
+  onPick,
+  onToggle,
+}: {
+  row: TreeRow;
+  programs: number;
+  domId: string;
+  active: boolean;
+  selected: boolean;
+  onPick: () => void;
+  onToggle: () => void;
+}): JSX.Element {
+  const t = useT();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  const n = (v: number): string => formatInt(v, l);
+  const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
+  const fileName = useApp((s) => s.session?.file?.name ?? null);
+  const led = rowLed(row);
+  const classes = ["st-row"];
+  if (active) classes.push("st-active");
+  if (selected) classes.push("st-selected");
+  if (row.notAnalysed) classes.push("st-na");
+  if (row.depth < 2 && row.hasChildren) classes.push("st-strong");
+  return (
+    <Tooltip content={rowTip(row, t, n)}>
+      <div
+        id={domId}
+        role="treeitem"
+        aria-level={row.depth + 1}
+        aria-expanded={row.hasChildren ? row.expanded : undefined}
+        aria-selected={selected}
+        className={classes.join(" ")}
+        style={{ paddingLeft: 8 + row.depth * 14 }}
+        data-testid="tree-row"
+        data-node={row.id}
+        data-pid={row.pid ?? undefined}
+        data-led={led ?? undefined}
+        data-analysed={row.stream === null ? undefined : String(!row.notAnalysed)}
+        onClick={onPick}
+      >
+        <span className="st-caret" aria-hidden="true">
+          {row.hasChildren && (
+            <svg
+              width="10"
+              height="10"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggle();
+              }}
+            >
+              <path d={row.expanded ? "M6 9l6 6 6-6" : "M9 6l6 6-6 6"} />
+            </svg>
+          )}
+        </span>
+        <TreeIconSvg icon={row.icon} />
+        <span className="st-text">
+          <span className="st-line">
+            <span className="st-label" data-testid="tree-label" translate={row.node?.kind.type === "transport_stream" ? "no" : undefined}>
+              {rowLabel(row, t, fileName)}
+            </span>
+            {row.pcr && (
+              <span className="st-pcr" data-testid="tree-pcr" title={t("tree-pcr-tip")}>
+                PCR
+              </span>
+            )}
+            {led !== null && <Led state={led} size={11} label={t(LED_LABEL_IDS[led])} />}
+          </span>
+          <span className="st-info" data-testid="tree-info">
+            <RowInfo row={row} programs={programs} t={t} l={l} />
+          </span>
+        </span>
+        <span className="st-pid mono">
+          {row.pid !== null && (
+            <>
+              <span className="st-hex" data-testid="tree-pid-hex">
+                {formatPid(row.pid, upper)}
+              </span>
+              <span className="st-dec" data-testid="tree-pid-dec">
+                {row.pid}
+              </span>
+            </>
+          )}
+        </span>
+      </div>
+    </Tooltip>
+  );
+}
+
+/** Sélection d'un flux de l'arbre (store) ; une piste vidéo y amène l'image courante. */
+function useSelect(): (row: TreeRow) => void {
+  const store = useAppStore();
+  return (row) => {
+    if (row.stream !== null) store.getState().selectStream(row.stream.pid, row.stream.video);
+  };
+}
+
+/** Ligne sélectionnée (flux du store) parmi les lignes. */
+function isSelected(row: TreeRow, selection: { pid: number | null; video: number | null }): boolean {
+  if (row.stream === null) return false;
+  if (row.stream.pid !== null) return row.stream.pid === selection.pid;
+  return row.stream.video === selection.video && selection.video !== null;
+}
+
+export function StructureTree({ query, onHide }: { query: StructureQuery; onHide?: () => void }): JSX.Element {
+  const t = useT();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  const n = (v: number): string => formatInt(v, l);
+  const baseId = useId();
+  const sessionId = useApp((s) => s.sessionId);
+  const selection = useApp((s) => s.selection);
+  const searching = useApp((s) => s.reportSearch);
+  // Ouverture en cours : l'arbre arrive, ce n'est pas « aucun fichier ».
+  const opening = useApp((s) => s.session?.state === "opening");
+  const select = useSelect();
+  const treeRef = useRef<HTMLDivElement>(null);
+  // Nœuds repliés et ligne active : propres à la session qui les a vus.
+  const [collapsed, setCollapsed] = useState<{ owner: number | null; ids: ReadonlySet<string> }>({
+    owner: null,
+    ids: new Set(),
+  });
+  const [activeState, setActiveState] = useState<{ owner: number | null; id: string } | null>(null);
+
+  const state = query.state;
+  const value = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
+  const root = value?.root ?? null;
+  const collapsedIds = collapsed.owner === sessionId ? collapsed.ids : new Set<string>();
+  const rows = root === null ? [] : treeRows(root, collapsedIds);
+  const counts = root === null ? null : treeCounts(root);
+  const selectedRow = rows.find((r) => isSelected(r, selection)) ?? null;
+  const activeId =
+    (activeState !== null && activeState.owner === sessionId && rows.some((r) => r.id === activeState.id)
+      ? activeState.id
+      : null) ??
+    selectedRow?.id ??
+    rows[0]?.id ??
+    null;
+  const at = rows.findIndex((r) => r.id === activeId);
+  const domId = (id: string): string => `${baseId}-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+  // Ligne active gardée en vue.
+  useEffect(() => {
+    if (activeId === null) return;
+    document.getElementById(domId(activeId))?.scrollIntoView?.({ block: "nearest" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- domId dérive de baseId, stable
+  }, [activeId, baseId]);
+
+  const setActive = (id: string): void => setActiveState({ owner: sessionId, id });
+  const toggle = (row: TreeRow, open?: boolean): void => {
+    const ids = new Set(collapsedIds);
+    const willOpen = open ?? !row.expanded;
+    if (willOpen) ids.delete(row.id);
+    else ids.add(row.id);
+    setCollapsed({ owner: sessionId, ids });
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (rows.length === 0) return;
+    const row = rows[at];
+    const go = (i: number): void => {
+      const target = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      if (target !== undefined) setActive(target.id);
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        go(at + 1);
+        break;
+      case "ArrowUp":
+        go(at <= 0 ? 0 : at - 1);
+        break;
+      case "Home":
+        go(0);
+        break;
+      case "End":
+        go(rows.length - 1);
+        break;
+      case "ArrowRight":
+        if (row === undefined) return;
+        if (row.hasChildren && !row.expanded) toggle(row, true);
+        else if (row.hasChildren) go(at + 1);
+        break;
+      case "ArrowLeft": {
+        if (row === undefined) return;
+        if (row.hasChildren && row.expanded) toggle(row, false);
+        else if (row.parent !== null) {
+          const parent = rows.findIndex((r) => r.id === row.parent);
+          if (parent >= 0) go(parent);
+        }
+        break;
+      }
+      case "Enter":
+      case " ":
+        if (row === undefined) return;
+        select(row);
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  };
+
+  let body: JSX.Element;
+  if (root === null) {
+    if (state.status === "error") body = <ViewError error={state.error} onRetry={query.retry} />;
+    else if (state.status === "loading" || opening) body = <LoadingState />;
+    else body = <EmptyState led="off" title={t("tree-empty")} body={t("tree-empty-body")} />;
+  } else {
+    const c = counts ?? { programs: 0, streams: 0, tables: 0 };
+    body = (
+      <>
+        {state.status === "error" && (
+          <div className="st-alert" role="alert" data-testid="tree-alert">
+            <ViewError error={state.error} onRetry={query.retry} />
+          </div>
+        )}
+        <Tooltip content={t("tree-tip")} hover={false}>
+          <div
+            ref={treeRef}
+            role="tree"
+            aria-label={t("tree-label")}
+            aria-activedescendant={activeId === null ? undefined : domId(activeId)}
+            aria-busy={state.status === "loading" ? true : undefined}
+            tabIndex={0}
+            className="st-tree"
+            data-testid="tree"
+            onKeyDown={onKeyDown}
+          >
+            {rows.map((row) => (
+              <Row
+                key={row.id}
+                row={row}
+                programs={c.programs}
+                domId={domId(row.id)}
+                active={row.id === activeId}
+                selected={isSelected(row, selection)}
+                onPick={() => {
+                  setActive(row.id);
+                  treeRef.current?.focus({ preventScroll: true });
+                  select(row);
+                }}
+                onToggle={() => {
+                  setActive(row.id);
+                  toggle(row);
+                }}
+              />
+            ))}
+          </div>
+        </Tooltip>
+        {searching && (
+          <Tooltip content={t("tree-search-note-tip")}>
+            <div className="st-note" data-testid="tree-search-note" tabIndex={0} role="note">
+              <Led state="info" size={11} label={t(LED_LABEL_IDS.info)} />
+              <span>{t("tree-search-note")}</span>
+            </div>
+          </Tooltip>
+        )}
+        <div className="st-footer" data-testid="tree-footer">
+          {[
+            t("tree-footer-programs", { n: c.programs, count: n(c.programs) }),
+            t("tree-footer-streams", { n: c.streams, count: n(c.streams) }),
+            t("tree-footer-tables", { n: c.tables, count: n(c.tables) }),
+          ].join(" · ")}
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <div className="st" data-testid="structure-tree">
+      <div className="st-head">
+        <span className="st-title">{t("tree-title")}</span>
+        <div className="st-spacer" />
+        {onHide !== undefined && (
+          <Tooltip content={t("tree-hide-tip")} shortcut={PANEL_SHORTCUTS.structure}>
+            <button type="button" className="st-icon-button" aria-label={t("tree-hide")} data-testid="tree-hide" onClick={onHide}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M15 6l-6 6 6 6" />
+              </svg>
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      <div className="st-cols" aria-hidden="true">
+        <span className="st-col-hier" title={t("tree-col-hier-tip")}>
+          {t("tree-col-hier")}
+        </span>
+        <span className="st-col-pid" title={t("tree-col-pid-tip")}>
+          PID
+        </span>
+      </div>
+      {body}
+    </div>
+  );
+}
+
+/**
+ * Rail du panneau replié (STRUCT.TREE.08) : bouton qui le déplie, puis une icône par flux (avec sa
+ * LED) dont un clic sélectionne le flux. Un seul arrêt de tabulation pour les icônes (flèches haut
+ * et bas entre elles).
+ */
+export function StructureRail({ query, onShow }: { query: StructureQuery; onShow: () => void }): JSX.Element {
+  const t = useT();
+  const locale = useLocale();
+  const l = locale === "en" ? "en" : "fr";
+  const n = (v: number): string => formatInt(v, l);
+  const sessionId = useApp((s) => s.sessionId);
+  const selection = useApp((s) => s.selection);
+  const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
+  const fileName = useApp((s) => s.session?.file?.name ?? null);
+  const select = useSelect();
+  const [focusState, setFocusState] = useState<{ owner: number | null; id: string } | null>(null);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const state = query.state;
+  const value = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
+  const rows = value === null ? [] : streamRows(value.root);
+  const current =
+    (focusState !== null && focusState.owner === sessionId && rows.some((r) => r.id === focusState.id) ? focusState.id : null) ??
+    rows.find((r) => isSelected(r, selection))?.id ??
+    rows[0]?.id ??
+    null;
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    const at = rows.findIndex((r) => r.id === current);
+    let next: number;
+    switch (e.key) {
+      case "ArrowDown":
+        next = Math.min(rows.length - 1, at + 1);
+        break;
+      case "ArrowUp":
+        next = Math.max(0, at - 1);
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = rows.length - 1;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    const target = rows[next];
+    if (target === undefined) return;
+    setFocusState({ owner: sessionId, id: target.id });
+    buttons.current.get(target.id)?.focus();
+  };
+
+  return (
+    <div className="rail rail-structure st-rail" data-testid="rail-structure">
+      <Tooltip content={t("tree-show-tip")} shortcut={PANEL_SHORTCUTS.structure}>
+        <button type="button" className="rail-button" aria-label={t("rail-structure")} aria-expanded={false} onClick={onShow}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M9 6l6 6-6 6" />
+          </svg>
+        </button>
+      </Tooltip>
+      {rows.length > 0 && (
+        <>
+          <div className="st-rail-sep" aria-hidden="true" />
+          <div role="toolbar" aria-orientation="vertical" aria-label={t("tree-rail-label")} className="st-rail-items" onKeyDown={onKeyDown}>
+            {rows.map((row) => {
+              const led: LedState | null = rowLed(row);
+              const label = rowLabel(row, t, fileName);
+              const pid = row.pid === null ? "" : formatPid(row.pid, upper);
+              const node = row.node;
+              const tip = t("tree-rail-item-tip", {
+                label,
+                pid,
+                state: node === null ? "" : row.notAnalysed ? t("tree-tip-na") : stateSummary(node, t, n),
+              });
+              const selected = isSelected(row, selection);
+              return (
+                <Tooltip key={row.id} content={tip}>
+                  <button
+                    type="button"
+                    ref={(el) => {
+                      if (el === null) buttons.current.delete(row.id);
+                      else buttons.current.set(row.id, el);
+                    }}
+                    className={selected ? "st-rail-item st-rail-selected" : row.notAnalysed ? "st-rail-item st-na" : "st-rail-item"}
+                    tabIndex={row.id === current ? 0 : -1}
+                    aria-label={pid === "" ? label : `${label} ${pid}`}
+                    aria-pressed={selected}
+                    data-testid="rail-stream"
+                    data-pid={row.pid ?? undefined}
+                    onFocus={() => setFocusState({ owner: sessionId, id: row.id })}
+                    onClick={() => select(row)}
+                  >
+                    <TreeIconSvg icon={row.icon} size={16} />
+                    {led !== null && (
+                      <span className="st-rail-led">
+                        <Led state={led} size={9} label={t(LED_LABEL_IDS[led])} />
+                      </span>
+                    )}
+                  </button>
+                </Tooltip>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

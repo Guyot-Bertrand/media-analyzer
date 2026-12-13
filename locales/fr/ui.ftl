@@ -524,3 +524,75 @@ export-dlg-path-empty = Saisir le chemin du fichier.
 export-dlg-path-relative = Saisir un chemin absolu (commençant par /).
 export-dlg-cancel-tip = Arrêter l’export en cours
 export-dlg-close-tip = Fermer ce dialogue
+
+## Arbre de structure (StructureTree.dc.html)
+tree-title = Structure
+tree-label = Arbre de structure
+tree-tip = Flèches pour parcourir, Entrée pour sélectionner un flux, ← et → pour replier ou déplier
+tree-hide = Masquer
+tree-hide-tip = Replier le panneau Structure en rail d’icônes
+tree-show = Afficher la structure
+tree-show-tip = Déplier le panneau Structure
+tree-col-hier = Hiérarchie
+tree-col-hier-tip = Conteneur → tables PSI/SI → programmes → flux élémentaires
+tree-col-pid-tip = Packet Identifier, en hexadécimal puis en décimal (ISO/IEC 13818-1 §2.4.3.2)
+tree-pcr-tip = Ce flux porte le PCR du programme (PCR_PID dans la PMT)
+tree-ts-info = TSID { $tsid } · paquets de { $size } o
+tree-ts-info-no-id = Paquets de { $size } o
+tree-indexing = Indexation… { $percent } %
+tree-pat-info = { $n ->
+    [one] { $count } programme
+   *[other] { $count } programmes
+}
+tree-program = Programme { $number }
+tree-program-service = Programme { $number } « { $service } »
+tree-program-info = PMT · PCR_PID { $pcr } · { $streams }
+tree-program-info-no-pcr = PMT · sans PCR · { $streams }
+tree-kind-video = Vidéo
+tree-kind-audio = Audio
+tree-kind-subtitles = Sous-titres
+tree-kind-teletext = Télétexte
+tree-kind-data = Données
+tree-stream-video = Vidéo { $codec }
+tree-stream-audio = Audio { $codec }
+tree-not-analysed = { $kind } — non analysé
+tree-raw-es = Flux élémentaire { $codec }
+tree-video-info = { $width } × { $height } · { $fps } im/s · { $profile }
+tree-video-info-no-rate = { $width } × { $height } · { $profile }
+tree-video-loading = Définition en cours de lecture…
+tree-video-failed = Définition indisponible
+tree-video-failed-tip = Lecture de la séquence impossible : { $reason }
+tree-pcr-row = PID du PCR
+tree-pcr-row-info = PID dédié au PCR, sans flux élémentaire
+tree-pcr-row-tip = PID porteur du PCR (PCR_PID de la PMT) sans flux élémentaire ; ses messages comptent dans l’état du programme
+tree-tip-ok = Aucun message
+tree-tip-pending = Indexation en cours : état provisoire
+tree-tip-errors = { $n ->
+    [one] { $count } erreur
+   *[other] { $count } erreurs
+}
+tree-tip-warnings = { $n ->
+    [one] { $count } avertissement
+   *[other] { $count } avertissements
+}
+tree-tip-indicator = Indicateur TR 101 290 en défaut sur ce nœud ou ses descendants
+tree-tip-agg = État agrégé des nœuds enfants : { $summary }
+tree-tip-na = Type de flux reconnu, analyse détaillée non prise en charge dans cette version
+tree-footer-programs = { $n ->
+    [one] { $count } programme
+   *[other] { $count } programmes
+}
+tree-footer-streams = { $n ->
+    [one] { $count } flux élémentaire
+   *[other] { $count } flux élémentaires
+}
+tree-footer-tables = { $n ->
+    [one] { $count } table
+   *[other] { $count } tables
+}
+tree-search-note = L’état des nœuds ignore la recherche du rapport
+tree-search-note-tip = Les LED comptent tous les messages, sans la recherche plein texte du rapport
+tree-empty = Aucun fichier ouvert
+tree-empty-body = L’arbre du fichier s’affiche ici à son ouverture.
+tree-rail-label = Flux du fichier
+tree-rail-item-tip = { $label } · { $pid } — { $state }

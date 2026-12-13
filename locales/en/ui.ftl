@@ -524,3 +524,75 @@ export-dlg-path-empty = Enter the file path.
 export-dlg-path-relative = Enter an absolute path (starting with /).
 export-dlg-cancel-tip = Stop the running export
 export-dlg-close-tip = Close this dialog
+
+## Structure tree (StructureTree.dc.html)
+tree-title = Structure
+tree-label = Structure tree
+tree-tip = Arrows to browse, Enter to select a stream, ← and → to collapse or expand
+tree-hide = Hide
+tree-hide-tip = Collapse the Structure panel to an icon rail
+tree-show = Show structure
+tree-show-tip = Expand the Structure panel
+tree-col-hier = Hierarchy
+tree-col-hier-tip = Container → PSI/SI tables → programs → elementary streams
+tree-col-pid-tip = Packet Identifier, hexadecimal then decimal (ISO/IEC 13818-1 §2.4.3.2)
+tree-pcr-tip = This stream carries the program PCR (PCR_PID in the PMT)
+tree-ts-info = TSID { $tsid } · { $size }-byte packets
+tree-ts-info-no-id = { $size }-byte packets
+tree-indexing = Indexing… { $percent }%
+tree-pat-info = { $n ->
+    [one] { $count } program
+   *[other] { $count } programs
+}
+tree-program = Program { $number }
+tree-program-service = Program { $number } “{ $service }”
+tree-program-info = PMT · PCR_PID { $pcr } · { $streams }
+tree-program-info-no-pcr = PMT · no PCR · { $streams }
+tree-kind-video = Video
+tree-kind-audio = Audio
+tree-kind-subtitles = Subtitles
+tree-kind-teletext = Teletext
+tree-kind-data = Data
+tree-stream-video = { $codec } video
+tree-stream-audio = { $codec } audio
+tree-not-analysed = { $kind } — not analyzed
+tree-raw-es = { $codec } elementary stream
+tree-video-info = { $width } × { $height } · { $fps } fps · { $profile }
+tree-video-info-no-rate = { $width } × { $height } · { $profile }
+tree-video-loading = Reading the format…
+tree-video-failed = Format unavailable
+tree-video-failed-tip = Could not read the sequence: { $reason }
+tree-pcr-row = PCR PID
+tree-pcr-row-info = PID dedicated to the PCR, no elementary stream
+tree-pcr-row-tip = PID carrying the PCR (PCR_PID of the PMT) with no elementary stream; its messages count in the program state
+tree-tip-ok = No messages
+tree-tip-pending = Indexing in progress: provisional state
+tree-tip-errors = { $n ->
+    [one] { $count } error
+   *[other] { $count } errors
+}
+tree-tip-warnings = { $n ->
+    [one] { $count } warning
+   *[other] { $count } warnings
+}
+tree-tip-indicator = TR 101 290 indicator failing on this node or its descendants
+tree-tip-agg = Aggregated state of child nodes: { $summary }
+tree-tip-na = Stream type recognized; detailed analysis not supported in this version
+tree-footer-programs = { $n ->
+    [one] { $count } program
+   *[other] { $count } programs
+}
+tree-footer-streams = { $n ->
+    [one] { $count } elementary stream
+   *[other] { $count } elementary streams
+}
+tree-footer-tables = { $n ->
+    [one] { $count } table
+   *[other] { $count } tables
+}
+tree-search-note = Node states ignore the report search
+tree-search-note-tip = LEDs count every message, without the report full-text search
+tree-empty = No file open
+tree-empty-body = The file tree appears here once it is opened.
+tree-rail-label = File streams
+tree-rail-item-tip = { $label } · { $pid } — { $state }

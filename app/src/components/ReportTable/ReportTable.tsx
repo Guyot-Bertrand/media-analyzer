@@ -133,6 +133,13 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     () => (severities.length === 0 ? base : { severities: [...severities], ...base }),
     [severities, base],
   );
+  // Recherche plein texte active : l'arbre de structure signale que ses états l'ignorent (jusqu'au
+  // démontage du rapport, qui perd sa recherche).
+  const searching = base.text !== undefined;
+  useEffect(() => {
+    store.setState({ reportSearch: searching });
+    return () => store.setState({ reportSearch: false });
+  }, [store, searching]);
 
   const live = (e: Event): boolean => e.type === "report_counts" && e.session === session;
   const countsQ = useEngineQuery("report_counts", session === null ? null : { session, filter: base }, {

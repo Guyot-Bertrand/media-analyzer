@@ -1,0 +1,316 @@
+/* Arbre de structure (StructureTree.dc.html) : en-tête de 32 px sur bg-2, en-tête de colonnes de
+   22 px, lignes de 36 px (libellé, badge PCR, LED ; information en dessous ; PID hex puis décimal à
+   droite), pied de 11 px. Rail replié : icônes de 32 × 30 px avec leur LED en bas à droite. Une
+   ligne sélectionnée n'emploie que `text` et `text-2` (contraste sur bg-selected). */
+.st {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+}
+
+.st-head {
+  height: 32px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 6px 0 var(--space-3);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.st-title {
+  font-size: var(--fs-small);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.st-spacer {
+  flex: 1;
+}
+
+.st-icon-button {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.st-icon-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.st-cols {
+  height: 22px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 var(--space-3);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-small);
+  color: var(--text-3);
+}
+
+.st-col-hier {
+  flex: 1;
+}
+
+.st-col-pid {
+  width: 58px;
+  text-align: right;
+}
+
+.st-tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-1) 0;
+}
+
+.st-tree:focus-visible {
+  outline-offset: -2px;
+}
+
+.st-row {
+  min-height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 3px 10px 3px 8px;
+  border-left: 2px solid transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.st-row:hover {
+  background: var(--bg-hover);
+}
+
+.st-row.st-selected {
+  background: var(--bg-selected);
+  border-left-color: var(--accent);
+}
+
+/* Ligne active (clavier) : contour intérieur quand l'arbre a le focus. */
+.st-tree:focus-visible .st-row.st-active {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.st-caret {
+  width: 12px;
+  height: 16px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.st-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-2);
+}
+
+.st-selected .st-icon {
+  color: var(--accent);
+}
+
+.st-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.st-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.st-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-strong .st-label {
+  font-weight: 600;
+}
+
+.st-selected .st-label {
+  font-weight: 500;
+}
+
+.st-pcr {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--text-2);
+}
+
+.st-info {
+  font-size: var(--fs-small);
+  line-height: 14px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-selected .st-info {
+  color: var(--text-2);
+}
+
+.st-pid {
+  width: 54px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: var(--fs-small);
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-hex {
+  color: var(--text-2);
+}
+
+.st-dec {
+  color: var(--text-3);
+}
+
+.st-selected .st-dec {
+  color: var(--text-2);
+}
+
+/* Flux non analysé (STRUCT.TREE.04) : grisé, en italique. */
+.st-row.st-na {
+  color: var(--text-3);
+}
+
+.st-na .st-label {
+  font-style: italic;
+}
+
+.st-na .st-icon,
+.st-na .st-hex {
+  color: var(--text-3);
+}
+
+.st-row.st-na.st-selected,
+.st-row.st-na.st-selected .st-hex,
+.st-row.st-na.st-selected .st-icon {
+  color: var(--text-2);
+}
+
+.st-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-small);
+  line-height: 15px;
+  color: var(--text-2);
+}
+
+.st-footer {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-small);
+  line-height: 15px;
+  color: var(--text-3);
+}
+
+.st-alert {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.st-alert .empty-state {
+  height: auto;
+  padding: var(--space-3);
+}
+
+/* Rail replié (maquette, mode replié). */
+.st-rail {
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.st-rail-sep {
+  width: 20px;
+  height: 1px;
+  margin: 2px 0 4px;
+  background: var(--line);
+}
+
+.st-rail-items {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.st-rail-item {
+  position: relative;
+  width: 32px;
+  height: 30px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.st-rail-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.st-rail-item.st-rail-selected {
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+
+.st-rail-item.st-na {
+  color: var(--text-3);
+}
+
+.st-rail-led {
+  position: absolute;
+  right: 2px;
+  bottom: 3px;
+  line-height: 0;
+}
