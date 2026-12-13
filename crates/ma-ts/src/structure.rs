@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use ma_core::{Family, Message, MessageSink, Param, Severity};
 
-use crate::messages::{PMT_CHANGED, PSI_CRC, PSI_INVALID};
+use crate::messages::{PMT_CHANGED, PSI_CRC, PSI_INVALID, PSI_SECTION_MISSING};
 use crate::packet::PacketFormat;
 use crate::psi::{Section, SectionAssembler};
 use crate::scan::ScannedPacket;
@@ -67,6 +67,8 @@ struct Parts<T> {
     version: Option<u8>,
     last: u8,
     by_number: BTreeMap<u8, T>,
+    /// Section manquante déjà signalée pour cette version (`ts-psi-section-missing`, une fois).
+    reported: bool,
 }
 
 impl<T> Default for Parts<T> {
@@ -75,6 +77,7 @@ impl<T> Default for Parts<T> {
             version: None,
             last: 0,
             by_number: BTreeMap::new(),
+            reported: false,
         }
     }
 }
@@ -82,13 +85,44 @@ impl<T> Default for Parts<T> {
 impl<T> Parts<T> {
     /// Ajoute une section ; renvoie toutes les sections (0..=last dans l'ordre) quand toutes
     /// sont présentes. Une autre version ou un autre `last_section_number` repart de zéro.
-    fn add(&mut self, s: &Section, part: T) -> Option<Vec<&T>> {
+    ///
+    /// Une section déjà reçue qui revient alors qu'il en manque d'autres signifie qu'un cycle
+    /// entier de la table est passé sans elles : la 1re manquante est signalée
+    /// (`ts-psi-section-missing`), une fois par version.
+    fn add(
+        &mut self,
+        pid: u16,
+        s: &Section,
+        part: T,
+        sink: &mut dyn MessageSink,
+    ) -> Option<Vec<&T>> {
         if self.version != Some(s.version) || self.last != s.last_section_number {
             self.by_number.clear();
             self.version = Some(s.version);
             self.last = s.last_section_number;
+            self.reported = false;
         }
-        self.by_number.insert(s.section_number, part);
+        let repeated = self.by_number.insert(s.section_number, part).is_some();
+        let missing = (0..=self.last).find(|n| !self.by_number.contains_key(n));
+        if let Some(missing) = missing.filter(|_| repeated && !self.reported) {
+            self.reported = true;
+            sink.push(
+                Message::new(
+                    &PSI_SECTION_MISSING,
+                    Severity::Warning,
+                    Family::Transport,
+                    SUB_FAMILY,
+                )
+                .param("table_id", Param::UInt(u64::from(s.table_id)))
+                .param("section", Param::UInt(u64::from(missing)))
+                .param("last", Param::UInt(u64::from(self.last)))
+                .at(s.offset)
+                .pid(pid),
+            );
+        }
+        if missing.is_some() {
+            return None;
+        }
         (0..=self.last).map(|n| self.by_number.get(&n)).collect()
     }
 }
@@ -182,10 +216,12 @@ impl StructureBuilder {
 
     fn apply(&mut self, pid: u16, s: &Section, sink: &mut dyn MessageSink) {
         match pid {
-            PID_PAT if s.table_id == 0x00 => match parse_pat(s) {
+            // PAT, PMT et SDT sont des sections longues (H.222.0 §2.4.4.4, §2.4.4.9 ;
+            // EN 300 468 §5.2.3) : une section courte de leur table_id n'est pas lue.
+            PID_PAT if s.table_id == 0x00 => match parse_pat(s).filter(|_| s.long()) {
                 Some(pat) if s.section_number <= s.last_section_number => {
                     let ts_id = pat.ts_id;
-                    if let Some(all) = self.pat_parts.add(s, pat) {
+                    if let Some(all) = self.pat_parts.add(pid, s, pat, sink) {
                         let merged = Pat {
                             ts_id,
                             programs: all.iter().flat_map(|p| p.programs.clone()).collect(),
@@ -203,9 +239,9 @@ impl StructureBuilder {
             }
             // Sous-table complète (toutes les sections d'une version) : elle remplace les
             // services, un service retiré disparaît.
-            PID_SDT if s.table_id == 0x42 => match parse_sdt(s) {
+            PID_SDT if s.table_id == 0x42 => match parse_sdt(s).filter(|_| s.long()) {
                 Some(sdt) if s.section_number <= s.last_section_number => {
-                    if let Some(all) = self.sdt_parts.add(s, sdt) {
+                    if let Some(all) = self.sdt_parts.add(pid, s, sdt, sink) {
                         let services: BTreeMap<u16, SdtService> = all
                             .iter()
                             .flat_map(|t| &t.services)
@@ -220,7 +256,7 @@ impl StructureBuilder {
                 _ => Self::invalid(pid, s, sink),
             },
             PID_PAT | PID_SDT => {}
-            _ if s.table_id == 0x02 => match parse_pmt(s) {
+            _ if s.table_id == 0x02 => match parse_pmt(s).filter(|_| s.long()) {
                 Some(pmt) => self.set_pmt(pid, pmt, s.offset, sink),
                 None => Self::invalid(pid, s, sink),
             },
@@ -336,7 +372,7 @@ mod tests {
     use crate::scan::ScannedPacket;
     use crate::tables::{AudioKind, StreamKind};
     use crate::testutil::{pat, pat_section, pmt, psi_packets, sdt, sdt_section, section};
-    use ma_core::{Codec, VecSink};
+    use ma_core::{Codec, Param, VecSink};
 
     /// Pousse des paquets bruts (188 octets) dans le constructeur.
     fn feed(b: &mut StructureBuilder, sink: &mut VecSink, packets: &[[u8; 188]]) {
@@ -616,6 +652,94 @@ mod tests {
         );
         assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
         assert_eq!(programs(&b), vec![3]);
+    }
+
+    #[test]
+    fn pat_with_a_missing_section_is_reported_once_per_version() {
+        let mut b = StructureBuilder::new(PacketFormat::Ts188);
+        let mut sink = VecSink::default();
+        let s0 = pat_section(7, 0, 0, 2, &[(1, 0x1000)]);
+        let s2 = pat_section(7, 0, 2, 2, &[(3, 0x1002)]);
+        // Un cycle sans la section 1 : rien à dire encore (le flux peut commencer en cours de
+        // cycle).
+        feed(&mut b, &mut sink, &psi_packets(0, &s0, 0));
+        feed(&mut b, &mut sink, &psi_packets(0, &s2, 1));
+        assert!(sink.messages.is_empty());
+        // La section 0 revient sans que la 1 soit arrivée : elle manque, dit une fois.
+        feed(&mut b, &mut sink, &psi_packets(0, &s0, 2));
+        assert_eq!(ids(&sink), vec!["ts-psi-section-missing"]);
+        let m = &sink.messages[0];
+        assert_eq!(m.offset, Some(0)); // `feed` numérote les paquets de chaque appel depuis 0
+        assert_eq!(m.pid, Some(0));
+        assert_eq!(
+            m.params,
+            vec![
+                ("table_id", Param::UInt(0)),
+                ("section", Param::UInt(1)),
+                ("last", Param::UInt(2)),
+            ]
+        );
+        for cc in 3..6 {
+            feed(&mut b, &mut sink, &psi_packets(0, &s0, cc));
+            feed(&mut b, &mut sink, &psi_packets(0, &s2, cc + 3));
+        }
+        assert_eq!(sink.messages.len(), 1);
+        assert!(b.structure().programs.is_empty());
+        // Nouvelle version, elle aussi incomplète : de nouveau signalée.
+        let v1 = pat_section(7, 1, 1, 1, &[(2, 0x1001)]);
+        feed(&mut b, &mut sink, &psi_packets(0, &v1, 9));
+        feed(&mut b, &mut sink, &psi_packets(0, &v1, 10));
+        assert_eq!(
+            ids(&sink),
+            vec!["ts-psi-section-missing", "ts-psi-section-missing"]
+        );
+        assert_eq!(sink.messages[1].params[1], ("section", Param::UInt(0)));
+    }
+
+    #[test]
+    fn sdt_with_a_missing_section_is_reported() {
+        let (mut b, mut sink) = two_programs();
+        let s1 = sdt_section(1, 0, (1, 1), &[(2, "P", "Deux")]);
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s1, 0));
+        feed(&mut b, &mut sink, &psi_packets(0x11, &s1, 1));
+        assert_eq!(ids(&sink), vec!["ts-psi-section-missing"]);
+        assert_eq!(sink.messages[0].params[0], ("table_id", Param::UInt(0x42)));
+        assert_eq!(services(&b), [(1, None), (2, None)]);
+    }
+
+    /// Section courte (`section_syntax_indicator = 0`, sans CRC) de `table_id` et `body`.
+    fn short_section(table_id: u8, body: &[u8]) -> Vec<u8> {
+        let mut s = vec![table_id, 0x30 | (body.len() >> 8) as u8, body.len() as u8];
+        s.extend_from_slice(body);
+        s
+    }
+
+    #[test]
+    fn short_pat_pmt_and_sdt_sections_are_invalid() {
+        let mut b = StructureBuilder::new(PacketFormat::Ts188);
+        let mut sink = VecSink::default();
+        // PAT courte lisible (programme 1 sur le PID 0x100) : ignorée.
+        feed(
+            &mut b,
+            &mut sink,
+            &psi_packets(0, &short_section(0x00, &[0x00, 0x01, 0xE1, 0x00]), 0),
+        );
+        assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
+        assert!(b.structure().programs.is_empty());
+        // Avec une vraie PAT, une PMT courte lisible est ignorée de même.
+        let (mut b, mut sink) = two_programs();
+        let long = pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[])]);
+        // Corps de la PMT longue (après l'en-tête étendu, sans CRC) en section courte.
+        let short = short_section(0x02, &long[8..long.len() - 4]);
+        feed(&mut b, &mut sink, &psi_packets(0x1000, &short, 0));
+        assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
+        assert!(b.structure().programs[0].streams.is_empty());
+        // SDT courte lisible : ignorée.
+        let long = sdt(1, 0, &[(1, "P", "Un")]);
+        let short = short_section(0x42, &long[8..long.len() - 4]);
+        feed(&mut b, &mut sink, &psi_packets(0x11, &short, 0));
+        assert_eq!(ids(&sink), vec!["ts-psi-invalid", "ts-psi-invalid"]);
+        assert_eq!(services(&b), [(1, None), (2, None)]);
     }
 
     /// Programmes 1 et 2 annoncés, sans SDT.
