@@ -411,15 +411,20 @@ fn open_fake(src: FakeSource) -> (TestEngine, SessionId, u32) {
     (t, s, video)
 }
 
-/// Pire cas d'un `nav_targets` : quatre recherches au plafond. Mesuré à 36 ns par entrée lue
-/// (`docs/11-mesures-m5.md` §9) : 4 × 2^20 lectures prenaient 151 ms, au-delà des 50 ms visés ;
-/// 4 × 2^18 en prennent environ 38.
-#[test]
-fn scan_cap_bounds_the_worst_case_under_50ms() {
+/// Garde à la compilation du plafond de parcours, source `docs/11-mesures-m5.md` §9 : le pire cas
+/// d'un `nav_targets` fait quatre recherches au plafond, mesurées à 36 ns par entrée lue (table de
+/// 62 000 entrées tenue en cache : borne peut-être optimiste au-delà). 4 × 2^20 lectures prenaient
+/// 151 ms, au-delà des 50 ms visés ; 4 × 2^18 en prennent environ 38. Relever `MAX_NAV_SCAN` sans
+/// nouvelle mesure ne compile plus. Le temps réel du pire cas est mesuré par `session_bench
+/// --nav-worst`, pas par un test.
+#[allow(clippy::cast_lossless)]
+const _: () = {
     const NS_PER_READ: u64 = 36;
-    let worst_ms = 4 * u64::from(std::hint::black_box(MAX_NAV_SCAN)) * NS_PER_READ / 1_000_000;
-    assert!(worst_ms < 50, "pire cas estimé : {worst_ms} ms");
-}
+    assert!(
+        4 * (MAX_NAV_SCAN as u64) * NS_PER_READ / 1_000_000 < 50,
+        "MAX_NAV_SCAN : pire cas de nav_targets estimé au-delà de 50 ms"
+    );
+};
 
 #[test]
 fn scan_is_bounded() {
