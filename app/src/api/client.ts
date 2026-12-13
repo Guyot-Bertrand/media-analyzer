@@ -92,6 +92,9 @@ export class EngineClient {
   private readonly finished = new Map<JobId, JobInfo>();
   private readonly eventListeners = new Set<(e: Event) => void>();
   private readonly snapshotListeners = new Set<(s: Snapshot) => void>();
+  private readonly connectionListeners = new Set<(up: boolean) => void>();
+  /** Dernier état de la connexion appris du transport ; `null` tant qu'il n'a rien dit. */
+  private connected: boolean | null = null;
   private readonly unsubscribe: (() => void)[];
   private down = false;
   private disposed = false;
@@ -199,6 +202,23 @@ export class EngineClient {
     return () => this.snapshotListeners.delete(listener);
   }
 
+  /**
+   * État de la connexion : l'auditeur apprend aussitôt le dernier état connu (s'il y en a un),
+   * puis chaque changement. Une requête différée attend pendant une coupure (pas de rejet
+   * artificiel) : la vue montre l'état de la connexion.
+   */
+  onConnection(listener: (up: boolean) => void): () => void {
+    this.connectionListeners.add(listener);
+    if (this.connected !== null) listener(this.connected);
+    return () => this.connectionListeners.delete(listener);
+  }
+
+  /** Retente la connexion du transport (bouton de l'interface) ; sans effet une fois fermé. */
+  reconnect(): void {
+    if (this.disposed) return;
+    this.transport.reconnect();
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -208,6 +228,7 @@ export class EngineClient {
     }
     this.eventListeners.clear();
     this.snapshotListeners.clear();
+    this.connectionListeners.clear();
     this.transport.dispose();
   }
 
@@ -368,6 +389,8 @@ export class EngineClient {
   }
 
   private handleConnection(up: boolean): void {
+    this.connected = up;
+    notify(this.connectionListeners, up);
     if (!up) {
       this.down = true;
     } else if (this.down) {

@@ -387,4 +387,29 @@ describe("EngineClient", () => {
     await expect(client.answer("analyses", { session: 1 })).rejects.toMatchObject({ kind: "disconnected" });
     expect(t.calls.length).toBe(before);
   });
+
+  test("connection listeners learn the last state, then each change", () => {
+    const t = new FakeTransport();
+    const client = new EngineClient(t);
+    const early: boolean[] = [];
+    client.onConnection((up) => early.push(up));
+    t.connect(true);
+    const late: boolean[] = [];
+    const off = client.onConnection((up) => late.push(up));
+    t.connect(false);
+    off();
+    t.connect(true);
+    expect(early).toEqual([true, false, true]);
+    expect(late).toEqual([true, false]);
+  });
+
+  test("reconnect is handed to the transport", () => {
+    const t = new FakeTransport();
+    const client = new EngineClient(t);
+    client.reconnect();
+    expect(t.reconnects).toBe(1);
+    client.dispose();
+    client.reconnect();
+    expect(t.reconnects).toBe(1);
+  });
 });

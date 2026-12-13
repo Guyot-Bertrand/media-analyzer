@@ -1,0 +1,141 @@
+import type { Event, StructureRequest } from "@contract";
+import { act, screen } from "@testing-library/react";
+import type * as React from "react";
+import { describe, expect, test } from "vitest";
+import { FakeTransport } from "../test/fakeTransport";
+import { syntheticStructure } from "../test/fixtures/syntheticEngine";
+import { renderWithApp } from "../test/render";
+import { useEngineQuery } from "./useEngineQuery";
+
+/** Laisse passer les promesses en attente (microtâches), sans délai d'horloge. */
+async function flush(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.resolve();
+    }
+  });
+}
+
+/** Rend l'état de la requête `structure` : statut, génération courante et précédente. */
+function Probe({
+  request,
+  refreshOn,
+}: {
+  request: StructureRequest | null;
+  refreshOn?: (e: Event) => boolean;
+}): React.JSX.Element {
+  const q = useEngineQuery("structure", request, refreshOn === undefined ? {} : { refreshOn });
+  let text: string = q.status;
+  if (q.status === "ready") text += ` ${q.value.generation}`;
+  if (q.status === "loading" || q.status === "error") {
+    text += ` prev=${q.previous?.generation ?? "none"}`;
+  }
+  if (q.status === "error") text += ` ${q.error.name}`;
+  return <span data-testid="q">{text}</span>;
+}
+
+/** Transport dont chaque `structure` est différée (tâche 10, 11…) et finie par le test. */
+function deferredStructure(): { t: FakeTransport; finish: (job: number, session?: number) => void } {
+  let next = 10;
+  const t = new FakeTransport()
+    .on("structure", (r) => ({ type: "deferred", session: r.session, job: next++ }))
+    .on("job_result", (r) => ({
+      session: r.session,
+      value: { type: "structure", value: syntheticStructure(r.job) },
+    }))
+    .on("cancel_job", () => null);
+  return {
+    t,
+    finish: (job, session = 1) => {
+      t.emit({
+        type: "job",
+        job: {
+          job,
+          session,
+          kind: "query",
+          priority: "interactive",
+          state: "done",
+          progress: null,
+          step: null,
+          runs: [],
+          error: null,
+        },
+      });
+    },
+  };
+}
+
+describe("useEngineQuery", () => {
+  test("query keeps the previous value while the next one loads", async () => {
+    const { t, finish } = deferredStructure();
+    const { rerender } = renderWithApp(<Probe request={null} />, { transport: t });
+    expect(screen.getByTestId("q")).toHaveTextContent("idle");
+
+    rerender(<Probe request={{ session: 1 }} />);
+    expect(screen.getByTestId("q")).toHaveTextContent("loading prev=none");
+    await flush();
+    act(() => finish(10));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 10");
+
+    rerender(<Probe request={{ session: 2 }} />);
+    expect(screen.getByTestId("q")).toHaveTextContent("loading prev=10");
+    await flush();
+    act(() => finish(11, 2));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
+
+    // Même requête, objet neuf : pas de nouvel appel.
+    const before = t.calls.length;
+    rerender(<Probe request={{ session: 2 }} />);
+    await flush();
+    expect(t.calls.length).toBe(before);
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
+  });
+
+  test("changing the request aborts the previous query", async () => {
+    const { t, finish } = deferredStructure();
+    const { rerender } = renderWithApp(<Probe request={{ session: 1 }} />, { transport: t });
+    await flush();
+    rerender(<Probe request={{ session: 2 }} />);
+    await flush();
+    expect(t.calls.filter((c) => c.method === "cancel_job").map((c) => c.request)).toEqual([
+      { session: 1, job: 10 },
+    ]);
+    act(() => finish(11, 2));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
+    // La fin tardive de la tâche abandonnée ne change rien.
+    act(() => finish(10, 1));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
+    expect(t.calls.filter((c) => c.method === "job_result")).toHaveLength(1);
+  });
+
+  test("query error keeps the previous value and refreshOn reruns the query", async () => {
+    let fail = false;
+    let generation = 1;
+    const t = new FakeTransport().on("structure", (r) =>
+      fail
+        ? { type: "not_ready", reason: "opening" }
+        : { type: "ready", session: r.session, value: syntheticStructure(generation) },
+    );
+    const refreshOn = (e: Event): boolean => e.type === "structure_changed";
+    renderWithApp(<Probe request={{ session: 1 }} refreshOn={refreshOn} />, { transport: t });
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 1");
+
+    generation = 2;
+    act(() => t.emit({ type: "lifecycle", message: { seq: 1, severity: "info", message: { id: "x", params: [] } } }));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 1");
+    act(() => t.emit({ type: "structure_changed", session: 1, generation: 2 }));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 2");
+
+    fail = true;
+    act(() => t.emit({ type: "structure_changed", session: 1, generation: 3 }));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("error prev=2 EngineFailure");
+  });
+});
