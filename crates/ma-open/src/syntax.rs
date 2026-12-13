@@ -563,15 +563,15 @@ impl SyntaxAccess {
         .map_err(io_read_error)
     }
 
-    /// Lecture d'un accès de fond : position de l'entrée (`placed`, lue sur la voie des analyses), octets par
-    /// `reader` comme la source les lit (TS : `ma_ts::read_es` ; ES brut : l'entrée entière,
-    /// bornée à `MAX_AU_BYTES`). L'entrée est d'abord soumise à l'état constaté du fichier,
-    /// partagé par les sources du fichier (TS et ES brut) : vu modifié ⇒ `Modified`, entrée
-    /// au-delà d'une troncature connue ⇒ `Truncated`, sans lecture. Une lecture en échec
-    /// revalide le fichier (un `stat`) puis consulte de nouveau cet état : un fichier modifié
-    /// rend `Modified`, et non l'erreur de lecture qu'il a causée. Une lecture qui réussit ne
-    /// revalide rien (pas de contrôle toutes les `REVALIDATE_EVERY` lectures comme la source) :
-    /// une modification que rien n'a constatée, sans échec de lecture, n'est vue que par
+    /// Lecture d'un accès de fond : position de l'entrée (`placed`, lue sur la voie des analyses),
+    /// octets par `reader` comme la source les lit (TS : `ma_ts::read_es` ; ES brut : l'entrée
+    /// entière, bornée à `MAX_AU_BYTES`). L'entrée est d'abord soumise à l'état constaté du
+    /// fichier, partagé par les sources du fichier (TS et ES brut) : vu modifié ⇒ `Modified`,
+    /// entrée au-delà d'une troncature connue ⇒ `Truncated`, sans lecture. Une lecture en échec
+    /// revalide le fichier (un `stat`) puis consulte de nouveau cet état : un fichier modifié rend
+    /// `Modified`, et non l'erreur de lecture qu'il a causée. Une lecture qui réussit ne revalide
+    /// rien (pas de contrôle toutes les `REVALIDATE_EVERY` lectures comme la source) : une
+    /// modification que rien n'a constatée, sans échec de lecture, n'est vue que par
     /// [`SyntaxAccess::check_file`] au début de l'accès.
     fn read_background(
         &self,
@@ -676,6 +676,15 @@ impl SyntaxAccess {
     /// [`MAX_POC_WALK`] entrées : l'attente consulte `cancel` toutes les [`WALK_LOCK_POLL`] et
     /// rend `Cancelled` sans attendre la fin de ce parcours. Un parcours interrompu par une
     /// panique (verrou empoisonné) n'est pas fiable : il est oublié.
+    ///
+    /// Sondage plutôt qu'attente sur condvar : `cancel` est une fonction sans notification,
+    /// qu'une condvar devrait de toute façon relire à échéance courte ; elle n'apporterait que
+    /// le réveil immédiat au relâchement (ici au plus [`WALK_LOCK_POLL`] plus tard, devant un
+    /// parcours de quelques millisecondes à quelques centaines), au prix d'un garde maison
+    /// (drapeau occupé, réveil au `Drop`, y compris en panique, pour garder l'empoisonnement).
+    /// L'équité n'y gagnerait pas : `std::sync::Condvar` ne la garantit pas non plus. La
+    /// contention est rare (deux demandes de syntaxe simultanées qui parcourent), et chaque
+    /// appel retrouve le parcours gardé par le précédent.
     fn walk_lock(
         &self,
         cancel: &dyn Fn() -> bool,
