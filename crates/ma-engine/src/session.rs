@@ -157,6 +157,10 @@ impl Session {
     /// fermée.
     pub fn close(&self, hub: &EventHub) -> Option<Retired> {
         let mut d = self.lock();
+        // Avant `Closed` : `ma-frames` n'émet plus rien pour la session.
+        if let Some(f) = &d.frames {
+            f.close_events();
+        }
         if !self.set_state(&mut d, hub, SessionState::Closed, None) {
             return None;
         }
