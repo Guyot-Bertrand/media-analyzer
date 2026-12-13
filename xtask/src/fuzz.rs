@@ -916,7 +916,14 @@ mod tests {
         };
         write("crash-old", Some(Duration::from_secs(3600)));
         write("timeout-old", Some(Duration::from_secs(60)));
-        for name in ["crash-new", "leak-new", "oom-new", "timeout-new", "slow-unit-new", "notes"] {
+        for name in [
+            "crash-new",
+            "leak-new",
+            "oom-new",
+            "timeout-new",
+            "slow-unit-new",
+            "notes",
+        ] {
             write(name, None);
         }
         let mut got: Vec<String> = crash_artifacts(&fuzz_dir, "es_h264", start)
@@ -927,7 +934,7 @@ mod tests {
         let none = crash_artifacts(&fuzz_dir, "es_hevc", start);
         std::fs::remove_dir_all(&fuzz_dir).unwrap();
         assert_eq!(got, ["crash-new", "leak-new", "oom-new", "timeout-new"]);
-        assert!(none.is_empty());
+        assert_eq!(none, Vec::<PathBuf>::new());
     }
 
     #[test]
