@@ -43,8 +43,8 @@
 //!   deux AU (une seule entrée `damaged`, une image de moins) ; des octets recollés de part et
 //!   d'autre du trou peuvent former un faux `00 00 01` (une AU de trop, `damaged`).
 //! - **Segments de PTS** (R14) : un RAP dont le PTS recule de plus d'1 s sous le maximum du
-//!   segment, ou le 1er RAP après un `discontinuity_indicator` sur le PID de PCR du programme,
-//!   ouvre un nouveau segment (`ts-pts-discontinuity`) ; le déroulement 33 bits du PTS repart
+//!   segment, ou le 1er RAP commencé à partir du paquet d'un `discontinuity_indicator` sur le
+//!   PID de PCR du programme (un RAP de l'ancienne base encore en cours n'en est pas), ouvre un nouveau segment (`ts-pts-discontinuity`) ; le déroulement 33 bits du PTS repart
 //!   alors de zéro (un saut de discontinuité n'est pas pris pour un bouclage). Les segments se
 //!   suivent en ordre de décodage ; `pres_idx` est le rang dans (segment, PTS). Un PID qui
 //!   revient repart dans un nouveau segment.
@@ -1346,8 +1346,10 @@ struct EntryBuilder {
     /// Segment courant et PTS maximal vu dans ce segment.
     seg: u32,
     seg_max: Option<i64>,
-    /// Un `discontinuity_indicator` du PCR attend le prochain RAP.
-    discontinuity: bool,
+    /// Offset du paquet d'un `discontinuity_indicator` du PCR, qui attend le 1er RAP commencé
+    /// à partir de ce paquet : un RAP de l'ancienne base de temps, encore en cours à la
+    /// discontinuité (terminé par un paquet suivant), n'ouvre pas le segment.
+    discontinuity: Option<u64>,
     /// Segment de la dernière entrée décidée (avant la dernière coupe de `cuts`, ou publiée) et
     /// PTS (du flux) maximal décidé dans ce segment.
     decided_seg: u32,
@@ -1406,7 +1408,7 @@ impl EntryBuilder {
             base,
             seg: 0,
             seg_max: None,
-            discontinuity: false,
+            discontinuity: None,
             decided_seg: 0,
             decided_max: None,
             cuts: VecDeque::new(),
@@ -1688,11 +1690,16 @@ impl EntryBuilder {
             let backwards = self.head.is_none()
                 && matches!((unwrapped, self.seg_max),
                 (Some(p), Some(m)) if p < m.saturating_sub(SEGMENT_BACKSTEP));
-            if self.seg_max.is_some() && (self.discontinuity || backwards) {
+            let discontinuity = self
+                .discontinuity
+                .is_some_and(|at| first.start.packet_offset >= at);
+            if self.seg_max.is_some() && (discontinuity || backwards) {
                 self.new_segment(decode_idx, first.start.packet_offset, sink);
                 unwrapped = raw.map(|(p, _)| self.pts_unwrap.unwrap(p));
             }
-            self.discontinuity = false;
+            if discontinuity {
+                self.discontinuity = None;
+            }
         }
         if let (Some((p, d)), Some(pts)) = (raw, unwrapped)
             && let Some(h) = self.head.take()
@@ -2842,7 +2849,7 @@ impl<'o> Indexer<'o> {
                         .and_then(|i| self.tracks.get_mut(i))
                         .and_then(Option::as_mut)
                     {
-                        track.builder.discontinuity = true;
+                        track.builder.discontinuity.get_or_insert(p.offset);
                     }
                 }
             }
@@ -4670,7 +4677,7 @@ mod tests {
             &mut sink,
         );
         // Discontinuité signalée par le PCR : le RAP suivant ouvre un segment, même en avant.
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         b.push(
             rau(3, Some(900_000), meta(RapClass::Idr, true, PictureType::I)),
             &mut sink,
@@ -4691,7 +4698,7 @@ mod tests {
         assert_eq!(first.by_pres, [0, 2, 1]);
         let rest = b.publish(true).unwrap();
         assert_eq!(rest.by_pres, [4, 3]);
-        assert!(!b.discontinuity);
+        assert!(b.discontinuity.is_none());
     }
 
     #[test]
@@ -4927,6 +4934,46 @@ mod tests {
         );
     }
 
+    /// Le `discontinuity_indicator` arrive alors qu'un RAP de l'ancienne base de temps est en
+    /// cours (terminé par le paquet suivant) : ce RAP reste dans l'ancien segment, le segment
+    /// s'ouvre au 1er RAP qui commence après le paquet de la discontinuité. PCR sur le PID
+    /// vidéo, puis sur un PID propre.
+    #[test]
+    fn pcr_discontinuity_during_an_old_rap_opens_the_segment_at_the_next_one() {
+        const PID: u16 = 0x100;
+        for pcr_pid in [PID, 0x1FF] {
+            let mut ts = Ts::default();
+            ts.tables(0, pcr_pid, PID);
+            // IDR, P, IDR : la dernière (un RAP de l'ancienne base) n'est terminée que par le
+            // début du PES suivant, après la discontinuité.
+            for (i, kind) in [1u64, 2, 1].into_iter().enumerate() {
+                ts.pes(PID, 3600 * (i as u64 + 1), &au(kind, 3), 184);
+            }
+            let af = AfSpec {
+                discontinuity: true,
+                random_access: false,
+                pcr: Some(Pcr { base: 50, ext: 0 }),
+            };
+            let cc = ts.next_cc(pcr_pid, 0);
+            ts.packets.push(packet(pcr_pid, false, cc, Some(af), &[]));
+            for (i, kind) in [1u64, 2, 1, 2].into_iter().enumerate() {
+                ts.pes(PID, 500_000 + 3600 * i as u64, &au(kind, 3), 184);
+            }
+            let (idx, sink, r, _) = run(ts.bytes());
+            r.unwrap();
+            assert_eq!(all(&idx, PID).len(), 7, "PCR {pcr_pid:#x}");
+            assert_eq!(
+                sink.messages
+                    .iter()
+                    .filter(|m| m.id == "ts-pts-discontinuity")
+                    .map(|m| m.decode_idx)
+                    .collect::<Vec<_>>(),
+                [Some(3)],
+                "PCR {pcr_pid:#x}"
+            );
+        }
+    }
+
     /// PTS des entrées en ordre de présentation.
     fn pts_by_pres(records: &[Record]) -> Vec<i64> {
         let mut r: Vec<&Record> = records.iter().collect();
@@ -4999,7 +5046,7 @@ mod tests {
         let mut records = Vec::new();
         let mut i = 0;
         for start in [1_000_000, 500_000] {
-            b.discontinuity = start == 500_000;
+            b.discontinuity = (start == 500_000).then_some(0);
             for gop in 0..6 {
                 for (pic, rank) in ibb(10, start == 1_000_000 || gop > 1) {
                     let rap = if pic == PictureType::I {
@@ -5195,7 +5242,7 @@ mod tests {
         let mut sink = VecSink::default();
         let mut i = 0;
         for (start, n) in [(1_000_000, 10), (5_000_000, 1), (9_000_000, 10)] {
-            b.discontinuity = start != 1_000_000;
+            b.discontinuity = (start != 1_000_000).then_some(0);
             for k in 0..n {
                 let (rap, t) = if k == 0 {
                     (RapClass::Idr, PictureType::I)
@@ -5230,7 +5277,7 @@ mod tests {
             rau(2, Some(1_003_600), meta(RapClass::None, false, bp)),
             &mut sink,
         );
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         b.push(
             rau(3, Some(5_000_000), meta(RapClass::Idr, true, i)),
             &mut sink,
@@ -5253,7 +5300,7 @@ mod tests {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         ipppp(&mut b, 0, 1_000_000, &mut sink);
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         b.push(
             rau(5, None, meta(RapClass::Idr, true, PictureType::I)),
             &mut sink,
@@ -5293,7 +5340,7 @@ mod tests {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         ipppp(&mut b, 0, 1_000_000, &mut sink);
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         let mut n = 5;
         for &(rap, t) in head {
             b.push(rau(n, None, meta(rap, true, t)), &mut sink);
@@ -5384,7 +5431,7 @@ mod tests {
         ];
         let mut n = 0;
         for start in [1_000_000, 500_000] {
-            b.discontinuity = start == 500_000;
+            b.discontinuity = (start == 500_000).then_some(0);
             for (pres, dec, t) in gop {
                 let (pts, dts) = (start + D * pres, start + D * dec);
                 let rap = if t == PictureType::I {
@@ -5429,7 +5476,7 @@ mod tests {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         ipppp(&mut b, 0, 1_000_000, &mut sink);
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         let (i, p) = (PictureType::I, PictureType::P);
         for (n, rap) in [(5, true), (6, false), (7, true), (8, false), (9, true)] {
             let (class, t) = if rap {
@@ -6156,7 +6203,9 @@ mod tests {
                     2 => RapClass::Recovery { frame_cnt: u32::from(rap) + n as u32 % 4 },
                     _ => RapClass::None,
                 };
-                b.discontinuity |= disc;
+                if disc {
+                    b.discontinuity.get_or_insert(0);
+                }
                 pts += 3600 * jump;
                 let t = if reference { PictureType::P } else { PictureType::B };
                 let raw = pts.rem_euclid(1 << 33) as u64;
