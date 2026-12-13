@@ -21,6 +21,7 @@ import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import type { PanelHidden, UiPrefs } from "../../store/prefs";
+import { DataPanel } from "../DataPanel/DataPanel";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
 import { tabsFor, type SelectionKind } from "../Tabs/tabs";
@@ -311,7 +312,11 @@ export function AppShell(): JSX.Element {
                 </Panel>
                 <PanelSeparator />
                 <Panel id="data" className="shell-panel">
-                  {!hidden.data && <Region id="panel-data" labelId="region-data" />}
+                  {!hidden.data && (
+                    <Region id="panel-data" labelId="region-data">
+                      <DataPanel onHide={() => togglePanel("data")} />
+                    </Region>
+                  )}
                 </Panel>
               </Group>
               {hidden.data && <Rail id="data" onShow={() => togglePanel("data")} />}

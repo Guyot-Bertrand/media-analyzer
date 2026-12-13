@@ -10,10 +10,12 @@ test("path field opens a corpus file and enables the video tabs", async ({ app }
   const { page } = app;
   await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
   // Première piste vidéo sélectionnée : les quatre onglets, Vidéo actif ; Alt+2 ouvre Syntaxe.
-  await expect(page.getByRole("tab")).toHaveText(["Vidéo", "Syntaxe", "Transport", "Débits"]);
-  await expect(page.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
+  // Onglets de la vue centrale (le panneau Données a les siens).
+  const views = page.getByRole("tablist", { name: "Vues d’analyse" });
+  await expect(views.getByRole("tab")).toHaveText(["Vidéo", "Syntaxe", "Transport", "Débits"]);
+  await expect(views.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Alt+Digit2");
-  await expect(page.getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
+  await expect(views.getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("opening a missing file explains it without system codes", async ({ app }) => {

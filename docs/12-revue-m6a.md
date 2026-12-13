@@ -57,7 +57,7 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   décodage** (GPU / Logiciel, badge ajouté) et « corrompue » pour une image décodée malgré une
   erreur du flux (badge ajouté). Le code temporel de la maquette n'est pas affiché : l'instant de
   l'index n'est pas un horodatage pour un ES brut, et le PTS du flux vient avec le panneau Données
-  (Tâche 17).
+  (Tâche 13, rubrique Transport).
 - **Image non décodable** : le texte sous le titre est la raison donnée par le moteur (avant le
   premier point d'accès aléatoire, lien rompu…), pas le texte générique de la maquette (zone
   corrompue). « Voir dans le rapport » n'est pas posé : il vient avec le rapport (Tâche 15).
@@ -144,3 +144,34 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   F8 / Maj+F8, inactifs dans un champ de saisie et tant qu'un dialogue modal est ouvert (pour tous
   les raccourcis de l'application) ; les flèches restent au curseur de transparence
   de la vue et au groupe des modes quand ils ont le focus.
+
+## Panneau Données (Tâche 13)
+
+- **Bouton « Exporter »** de l'en-tête absent : l'export des données affichées (`export` de la vue
+  `frame_data`) n'est demandé par aucune exigence de M6a ; seul « Masquer » (Ctrl+3) est posé.
+- **Panneau replié** : rail générique de la coque (bouton qui rouvre le panneau) ; le badge du type
+  et le texte vertical « Données · POC · PTS » de la maquette ne sont pas repris.
+- **Copie** : clic sur la valeur (icône de copie visible au survol, au focus et sur la ligne
+  copiée, fond `bg-selected`) ; pas de raccourci Ctrl+C (l'infobulle ne le cite pas). L'issue de la
+  copie s'affiche en pied de panneau (« Copié : … », ou refus du navigateur), absent de la maquette.
+  Les clés ont leur infobulle au survol ; au clavier, l'explication de la clé est la description
+  de la valeur focalisée (une seule tabulation par ligne).
+- **Séquence** : « Niveau / tier » vaut « 4.0 · Main tier » en HEVC et « 3.1 · — » hors HEVC (le
+  tier n'existe pas : « — » du critère de DATA.SEQ.01) ; MPEG-2 donne le nom du niveau (« Main ·
+  — »). Codec : « AVC / H.264 », « MPEG-2 Video ». Durée au format « 00:00:02.000 » dans les deux
+  langues. Chroma monochrome écrite « 4:0:0 ».
+- **Image** : MPEG-2 montre `temporal_reference` à la place du POC ; type sans `nal_unit_type`
+  (badge seul et lettre du type). « Slices · tiles » : nombre de tranches, puis grille de tiles
+  « colonnes × lignes » (« 1 × 1 » en HEVC sans tiles, « — » hors HEVC). AUD omis des paramètres
+  présents (comme les vignettes) ; noms MPEG-2 normatifs (`sequence_header`…). Code temporel et AFD
+  affichés seulement s'ils existent.
+- **Transport** : la ligne « En-tête PES » (longueur et options) n'est pas posée — le contrat ne
+  porte pas l'en-tête PES d'une image. PTS0 = PTS de l'image de présentation 0 de la piste ; écart
+  calculé modulo 2^33. PTS estimé suffixé « (estimé, absent du flux) ».
+- **Autres pistes de l'image** (DATA.ALIGN.01, rubrique ajoutée sous « Position », absente de la
+  maquette) : une ligne par piste du programme, clé selon la nature (Audio, Sous-titres, Teletext,
+  SCTE-35…), infobulle selon la règle d'alignement ; valeur « PID codec · n unités · instants », où
+  l'instant est le PTS du flux, le PTS dérivé, ou l'instant d'arrivée (« arrivée 160 055 », sections
+  SCTE-35) ; état ajouté s'il n'est pas complet (« liste peut-être incomplète », « près d'une
+  discontinuité, jusqu'à N unités non alignées ») et unités sans instant comptées. Sous-titres
+  CEA-608/708 : ligne « présents » quand l'image en porte.
