@@ -12,8 +12,6 @@ test("path field opens a corpus file and enables the video tabs", async ({ app }
   // Première piste vidéo sélectionnée : les quatre onglets, Vidéo actif ; Alt+2 ouvre Syntaxe.
   await expect(page.getByRole("tab")).toHaveText(["Vidéo", "Syntaxe", "Transport", "Débits"]);
   await expect(page.getByRole("tab", { name: "Vidéo" })).toHaveAttribute("aria-selected", "true");
-  // Raccourcis inactifs dans le champ du chemin (focus laissé là par l'ouverture) : focus ailleurs.
-  await page.getByRole("tab", { name: "Vidéo" }).focus();
   await page.keyboard.press("Alt+Digit2");
   await expect(page.getByRole("tab", { name: "Syntaxe" })).toHaveAttribute("aria-selected", "true");
 });
@@ -51,8 +49,8 @@ test("panel layout survives a reload", async ({ app }) => {
   await page.mouse.up();
   const resized = (await structure.boundingBox())?.width ?? 0;
   expect(Math.abs(resized - before - 120)).toBeLessThan(4);
-  // Rapport masqué par Ctrl+3.
-  await page.keyboard.press("Control+Digit3");
+  // Rapport masqué par Ctrl+2.
+  await page.keyboard.press("Control+Digit2");
   await expect(page.getByTestId("rail-report")).toBeVisible();
   await page.reload();
   await expect(page.getByTestId("connection")).toHaveAttribute("data-state", "up");
@@ -60,7 +58,7 @@ test("panel layout survives a reload", async ({ app }) => {
   await expect(page.getByTestId("panel-report")).toHaveCount(0);
   const after = (await structure.boundingBox())?.width ?? 0;
   expect(Math.abs(after - resized)).toBeLessThan(2);
-  // Ctrl+3 de nouveau : rapport réaffiché.
-  await page.keyboard.press("Control+Digit3");
+  // Ctrl+2 de nouveau : rapport réaffiché.
+  await page.keyboard.press("Control+Digit2");
   await expect(page.getByTestId("panel-report")).toBeVisible();
 });

@@ -1,7 +1,8 @@
 // Barre de titre (TitleBar.dc.html) : logo, menus, fichier ouvert ; barre d'outils : ouverture
 // (bouton et champ du chemin), actions sur le fichier, bascules des panneaux, réglages. Sur un
 // écran étroit, les boutons perdent leur libellé (maquette Portable). Les actions des tâches
-// suivantes (récents, export, navigation, réglages) sont posées inactives.
+// suivantes (récents, export, navigation, réglages) sont posées inactives (`aria-disabled`,
+// focalisables, sans action).
 import type { JSX, KeyboardEvent, RefObject } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import type { PanelHidden } from "../../store/prefs";
@@ -11,11 +12,11 @@ import { Icon, Logo, type IconName } from "./icons";
 import { Menu } from "./Menu";
 import "./TitleBar.css";
 
-/** Raccourci de chaque bascule de panneau (Ctrl+1/2/3 : structure, données, rapport). */
+/** Raccourci de chaque bascule de panneau (Ctrl+1/2/3 : structure, rapport, données — maquettes). */
 export const PANEL_SHORTCUTS: Record<PanelId, string> = {
   structure: "Ctrl+1",
-  data: "Ctrl+2",
-  report: "Ctrl+3",
+  report: "Ctrl+2",
+  data: "Ctrl+3",
 };
 
 /** Raccourci du champ d'ouverture. */
@@ -48,8 +49,9 @@ function ToolButton({
         type="button"
         className={primary ? "tool-button tool-button-primary" : "tool-button"}
         aria-label={t(labelId)}
-        disabled={disabled}
-        onClick={onClick}
+        // Inactif mais focalisable : l'infobulle reste lisible au survol et au clavier.
+        aria-disabled={disabled || undefined}
+        onClick={disabled ? undefined : onClick}
       >
         <Icon name={icon} />
         {!compact && <span>{t(labelId)}</span>}
@@ -82,7 +84,8 @@ export function TitleBar({
     onOpenPath(e.currentTarget.value);
   };
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
-  const panels: PanelId[] = ["structure", "data", "report"];
+  // Ordre des maquettes et des raccourcis : structure, rapport, données.
+  const panels: PanelId[] = ["structure", "report", "data"];
 
   return (
     <header className="titlebar">

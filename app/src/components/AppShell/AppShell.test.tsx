@@ -41,18 +41,18 @@ describe("app shell", () => {
     const before = panelSize("data");
     expect(Number(before)).toBeGreaterThan(0);
     expect(screen.queryByTestId("rail-data")).toBeNull();
-    // Ctrl+2 : panneau Données masqué (réduit à son rail), sa taille gardée dans les préférences.
-    fireEvent.keyDown(document.body, ctrl(2));
+    // Ctrl+3 : panneau Données masqué (réduit à son rail), sa taille gardée dans les préférences.
+    fireEvent.keyDown(document.body, ctrl(3));
     expect(Number(panelSize("data"))).toBe(0);
     expect(screen.getByTestId("rail-data")).toBeInTheDocument();
     expect(store.getState().prefs.hidden).toEqual({ ...SHOWN, data: true });
     expect(store.getState().prefs.layout).toEqual(LAYOUT);
-    fireEvent.keyDown(document.body, ctrl(2));
+    fireEvent.keyDown(document.body, ctrl(3));
     expect(panelSize("data")).toBe(before);
     expect(screen.queryByTestId("rail-data")).toBeNull();
-    // Ctrl+1 et Ctrl+3 : structure et rapport.
+    // Ctrl+1 et Ctrl+2 : structure et rapport.
     fireEvent.keyDown(document.body, ctrl(1));
-    fireEvent.keyDown(document.body, ctrl(3));
+    fireEvent.keyDown(document.body, ctrl(2));
     expect(store.getState().prefs.hidden).toEqual({ structure: true, data: false, report: true });
     // Remontage avec les préférences gardées : même disposition.
     const prefs = store.getState().prefs;
@@ -147,9 +147,31 @@ describe("app shell", () => {
     expect(tab).toHaveFocus();
   });
 
-  test("tabs are unavailable without a file", () => {
-    renderWithApp(<AppShell />, { prefs: { hidden: SHOWN } });
-    for (const tab of screen.getAllByRole("tab")) expect(tab).toBeDisabled();
+  test("inactive controls keep their tooltip and do nothing", () => {
+    const { store } = renderWithApp(<AppShell />, { prefs: { hidden: SHOWN } });
+    // Sans fichier : onglets inactifs, mais focalisables (le premier) et à infobulle.
+    const tabs = screen.getAllByRole("tab");
+    for (const tab of tabs) {
+      expect(tab).toHaveAttribute("aria-disabled", "true");
+      expect(tab).not.toBeDisabled();
+    }
+    expect(tabs[0]).toHaveAttribute("tabindex", "0");
+    act(() => tabs[0]?.focus());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Aucun fichier ouvert");
+    fireEvent.keyDown(tabs[0] as HTMLElement, { key: "ArrowRight" });
+    expect(tabs[1]).toHaveFocus();
+    fireEvent.click(tabs[1] as HTMLElement);
+    expect(tabs[1]).toHaveAttribute("aria-selected", "false");
+    // Bouton inactif de la barre d'outils : infobulle au survol et au focus, aucune action.
+    const recent = screen.getByRole("button", { name: "Récents" });
+    expect(recent).toHaveAttribute("aria-disabled", "true");
+    fireEvent.mouseEnter(recent);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Fichiers récents");
+    fireEvent.mouseLeave(recent);
+    act(() => recent.focus());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Fichiers récents");
+    fireEvent.click(recent);
+    expect(store.getState().prefs.recent).toEqual([]);
     expect(screen.getByTestId("session")).toHaveAttribute("data-state", "idle");
   });
 
@@ -162,6 +184,8 @@ describe("app shell", () => {
     await waitFor(() =>
       expect(transport.calls).toContainEqual({ method: "open", request: { path: "/synthetic/one_program.ts" } }),
     );
+    // Ouverture lancée : le focus quitte le champ pour la vue (raccourcis actifs).
+    await waitFor(() => expect(screen.getByTestId("view")).toHaveFocus());
     act(() => store.setState({ sessionId: 1, session: syntheticReadySession(1) }));
     expect(screen.getByTestId("session")).toHaveAttribute("data-state", "ready");
     expect(screen.getByText("one_program.ts")).toBeInTheDocument();
@@ -180,9 +204,25 @@ describe("app shell", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("Fichier ou dossier introuvable.");
     expect(dialog).toHaveTextContent("/synthetic/absent.ts");
+    // Coque inerte derrière le dialogue.
+    expect(screen.getByTestId("shell")).toHaveAttribute("inert");
     fireEvent.click(screen.getByRole("button", { name: "Choisir un autre fichier…" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByTestId("shell")).not.toHaveAttribute("inert");
     expect(field).toHaveFocus();
+  });
+
+  test("an unexpected open rejection shows a generic message", async () => {
+    const transport = new FakeTransport().on("open", () => {
+      throw new Error("boom");
+    });
+    renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "/synthetic/a.ts" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Échec de la communication avec le moteur.");
+    expect(dialog.textContent).not.toMatch(/boom/);
   });
 
   test("a session that fails after opening shows its error", async () => {

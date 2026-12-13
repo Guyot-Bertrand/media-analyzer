@@ -74,6 +74,7 @@ const TRANSPORT = {
   bad_request: "err-transport-bad-request",
   bytes_method: "err-transport-bytes-method",
   http: "err-transport-http",
+  other: "err-transport-other",
   ...MOCK_TRANSPORT,
 } as const satisfies Record<Exclude<TransportFailureKind, MockKind>, string>;
 

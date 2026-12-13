@@ -88,6 +88,7 @@ test("tab order reaches menus toolbar panels and thumbnails with a visible focus
     return c;
   });
   const reached = new Set<string>();
+  const labels = new Set<string>();
   for (let i = 0; i < 40; i += 1) {
     await page.keyboard.press("Tab");
     const focused = await page.evaluate(() => {
@@ -99,13 +100,25 @@ test("tab order reaches menus toolbar panels and thumbnails with a visible focus
         : el.closest('[role="toolbar"]')
           ? "toolbar"
           : (el.closest("[data-testid]")?.getAttribute("data-testid") ?? el.getAttribute("role") ?? el.tagName);
-      return { area, style: s.outlineStyle, width: s.outlineWidth, color: s.outlineColor, name: el.outerHTML.slice(0, 80) };
+      return {
+        area,
+        label: el.getAttribute("aria-label"),
+        style: s.outlineStyle,
+        width: s.outlineWidth,
+        color: s.outlineColor,
+        name: el.outerHTML.slice(0, 80),
+      };
     });
     if (focused === null) continue;
     expect(focused.style, focused.name).toBe("solid");
     expect(focused.width, focused.name).toBe("2px");
     expect(focused.color, focused.name).toBe(focusColor);
     reached.add(focused.area);
+    if (focused.label !== null) labels.add(focused.label);
+  }
+  // Éléments inactifs (`aria-disabled`) compris : leur infobulle reste atteignable au clavier.
+  for (const label of ["Récents", "Exporter la vue", "Erreur suiv.", "Réglages"]) {
+    expect([...labels], label).toContain(label);
   }
   for (const area of ["menus", "toolbar", "panel-structure", "panel-data", "thumbnails", "panel-report", "view"]) {
     expect([...reached], area).toContain(area);
@@ -117,24 +130,28 @@ test("every interactive element of the shell has a tooltip", async ({ page }) =>
   await page.setViewportSize({ width: 1920, height: 1080 });
   await openShell(page);
   const shell = page.getByTestId("shell");
-  // Boutons (actifs ou non) : texte d'infobulle porté par l'élément.
+  // Boutons, actifs ou non (`aria-disabled`) : aucun `disabled`, infobulle affichée au survol.
   const buttons = shell.locator("button");
   const count = await buttons.count();
   expect(count).toBeGreaterThan(10);
+  expect(await shell.locator("button[disabled]").count()).toBe(0);
+  const tooltip = page.getByRole("tooltip");
   for (let i = 0; i < count; i += 1) {
-    const tip = await buttons.nth(i).getAttribute("data-tip");
-    expect(tip?.trim() ?? "", await buttons.nth(i).evaluate((el) => el.outerHTML.slice(0, 80))).not.toBe("");
+    const button = buttons.nth(i);
+    const label = await button.evaluate((el) => el.outerHTML.slice(0, 80));
+    await button.hover();
+    await expect(tooltip, label).toBeVisible();
+    expect((await tooltip.textContent())?.trim() ?? "", label).not.toBe("");
+    await page.mouse.move(0, 1079);
+    await expect(tooltip, label).toHaveCount(0);
   }
-  // Tout élément atteignable au clavier ouvre son infobulle au focus.
-  const focusable = shell.locator(
-    'button:not([disabled]), input, [tabindex]:not([tabindex="-1"]), [role="separator"]',
-  );
+  // Tout élément atteignable au clavier (inactifs compris) ouvre son infobulle au focus.
+  const focusable = shell.locator('button, input, [tabindex]:not([tabindex="-1"]), [role="separator"]');
   const n = await focusable.count();
   for (let i = 0; i < n; i += 1) {
     const el = focusable.nth(i);
     const label = await el.evaluate((e) => e.outerHTML.slice(0, 80));
     await el.focus();
-    const tooltip = page.getByRole("tooltip");
     await expect(tooltip, label).toBeVisible();
     expect((await tooltip.textContent())?.trim() ?? "", label).not.toBe("");
     await el.blur();

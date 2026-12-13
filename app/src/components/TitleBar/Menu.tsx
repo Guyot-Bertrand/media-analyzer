@@ -1,5 +1,6 @@
 // Menu déroulant de la barre de menus : bouton à `aria-haspopup`, liste `role="menu"` ; flèches
-// haut/bas entre les entrées, Échap ferme et rend le focus au bouton, clic ailleurs ferme.
+// bas sur le bouton ouvre, flèches haut/bas entre les entrées, Échap ferme et rend le focus au
+// bouton, clic ailleurs ou focus sorti du menu (Tab) ferme.
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { shortcutLabel } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
@@ -43,7 +44,14 @@ export function Menu({
   }, [open]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (!open) return;
+    if (!open) {
+      // Flèche bas sur le bouton : ouvre le menu (le focus va à la première entrée).
+      if (e.key === "ArrowDown" && e.target === button.current && !empty) {
+        e.preventDefault();
+        setOpen(true);
+      }
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       setOpen(false);
@@ -59,7 +67,15 @@ export function Menu({
   };
 
   return (
-    <div ref={root} className="menu" onKeyDown={onKeyDown}>
+    <div
+      ref={root}
+      className="menu"
+      onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        // Focus sorti du menu (Tab, clic ailleurs) : menu fermé.
+        if (!(e.relatedTarget instanceof Node) || !root.current?.contains(e.relatedTarget)) setOpen(false);
+      }}
+    >
       <Tooltip content={tip}>
         <button
           ref={button}

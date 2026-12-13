@@ -1,3 +1,6 @@
+// Dépend de react-resizable-panels 4 : groupes marqués `data-group` (flex-direction `column` si
+// verticaux), panneaux `data-panel` dont la taille est le `flex-grow`, mesures par
+// getBoundingClientRect / offsetWidth / offsetHeight (contrat vérifié par les tests de AppShell).
 // Géométrie simulée des panneaux redimensionnables pour jsdom (qui ne calcule aucune mise en
 // page) : un groupe mesure `width` × `height`, un panneau la part de son groupe donnée par son
 // `flex-grow`. Sans elle, la bibliothèque des panneaux diffère toute disposition imposée.
