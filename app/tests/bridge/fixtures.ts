@@ -2,7 +2,8 @@
 // tué en `afterAll` par `bridgePerFile`), avec dossier de configuration (`XDG_CONFIG_HOME`) et
 // dossier de travail (`MA_WORK_DIR`) temporaires : aucun réglage ne fuit d'un fichier à l'autre.
 // Le pont sert `dist/` (`npm run build`) ; binaire : `$MA_BRIDGE_BIN`. Corpus généré :
-// `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`).
+// `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`) ; corpus public (flux de conformité,
+// IMG.GRID.01 seulement) : `$MA_CORPUS_PUBLIC` (défaut `~/media-analyzer-corpus/public`).
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -23,6 +24,8 @@ export interface AppPage {
   page: Page;
   /** Saisie du chemin du fichier du corpus, puis attente de l'état prêt. */
   openFile(name: string): Promise<void>;
+  /** Saisie d'un chemin absolu, puis attente de l'état prêt. */
+  openPath(path: string): Promise<void>;
 }
 
 const DIST = fileURLToPath(new URL("../../dist", import.meta.url));
@@ -33,6 +36,20 @@ export function corpusFile(name: string): string {
   const path = join(dir, name);
   if (!existsSync(path)) {
     throw new Error(`corpus absent : lancer cargo xtask corpus gen (${path})`);
+  }
+  return path;
+}
+
+/**
+ * Chemin du flux de conformité `file` (nom du flux de `corpus/public.toml` et son extension) du
+ * corpus public, lu comme `ma-testkit::public_file` ; absent ⇒ échec explicite avec la commande qui
+ * le télécharge.
+ */
+export function publicCorpusFile(stream: string, ext: "264" | "265"): string {
+  const dir = process.env["MA_CORPUS_PUBLIC"] ?? join(homedir(), "media-analyzer-corpus/public");
+  const path = join(dir, `${stream}.${ext}`);
+  if (!existsSync(path)) {
+    throw new Error(`corpus public absent : cargo xtask corpus fetch --only ${stream} (${path})`);
   }
   return path;
 }
@@ -147,14 +164,16 @@ export const test = base.extend<{ bridge: BridgeInfo; app: AppPage }>({
   app: async ({ page, bridge }, provide) => {
     await page.goto(bridge.url);
     await expect(page.getByTestId("connection")).toHaveAttribute("data-state", "up");
+    const openPath = async (path: string): Promise<void> => {
+      // Champ de saisie du chemin et état de session : posés par l'écran d'ouverture.
+      await page.getByTestId("open-path").fill(path);
+      await page.getByTestId("open-path").press("Enter");
+      await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+    };
     await provide({
       page,
-      async openFile(name: string): Promise<void> {
-        // Champ de saisie du chemin et état de session : posés par l'écran d'ouverture.
-        await page.getByTestId("open-path").fill(corpusFile(name));
-        await page.getByTestId("open-path").press("Enter");
-        await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
-      },
+      openPath,
+      openFile: (name: string) => openPath(corpusFile(name)),
     });
   },
 });

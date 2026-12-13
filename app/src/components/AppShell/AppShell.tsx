@@ -27,6 +27,7 @@ import { tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { OPEN_SHORTCUT, PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
+import { VideoView } from "../VideoView/VideoView";
 import { NARROW_WIDTH, PANEL_IDS, afterUserResize, defaultHidden, layoutFor, type PanelId } from "./layout";
 import "./AppShell.css";
 
@@ -291,7 +292,9 @@ export function AppShell(): JSX.Element {
                         data-tab={activeTab ?? ""}
                         className="view"
                         tabIndex={0}
-                      />
+                      >
+                        {activeTab === "video" && <VideoView compact={narrow} />}
+                      </div>
                     </Tooltip>
                   </div>
                 </Panel>

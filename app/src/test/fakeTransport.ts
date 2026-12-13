@@ -1,5 +1,6 @@
 // Transport factice des tests de la couche `api` : chaque méthode répond par le gestionnaire
-// donné (valeur ou `ApiError`), les événements et la connexion sont émis par le test.
+// donné (valeur ou `ApiError`), les octets par `onBytes` (sans gestionnaire : `null`), les
+// événements et la connexion sont émis par le test.
 import type { ApiError, Event } from "@contract";
 import { EngineFailure, TransportFailure } from "../api/errors";
 import type { ByteMethod, ByteReq, Method, Req, Res, Transport } from "../api/types";
@@ -44,11 +45,19 @@ export class FakeTransport implements Transport {
   reconnectResult: boolean | null = true;
   private pendingReconnect: ((ok: boolean) => void)[] = [];
   private readonly handlers = new Map<Method, (r: unknown) => unknown>();
+  private bytesHandler: ((method: ByteMethod, request: unknown) => ArrayBuffer | null | ApiError) | null =
+    null;
   private readonly events = new Set<(e: Event) => void>();
   private readonly connection = new Set<(up: boolean) => void>();
 
   on<M extends Method>(m: M, h: Handler<M>): this {
     this.handlers.set(m, h as (r: unknown) => unknown);
+    return this;
+  }
+
+  /** Gestionnaire des méthodes d'octets : octets, `null` (plus gardés) ou `ApiError`. */
+  onBytes(h: (method: ByteMethod, request: unknown) => ArrayBuffer | null | ApiError): this {
+    this.bytesHandler = h;
     return this;
   }
 
@@ -75,9 +84,9 @@ export class FakeTransport implements Transport {
   }
 
   bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null> {
-    void method;
-    void request;
-    return Promise.resolve(null);
+    const out = this.bytesHandler === null ? null : this.bytesHandler(method, request);
+    if (out !== null && !(out instanceof ArrayBuffer)) return Promise.reject(new EngineFailure(out));
+    return Promise.resolve(out);
   }
 
   onEvent(listener: (e: Event) => void): () => void {
