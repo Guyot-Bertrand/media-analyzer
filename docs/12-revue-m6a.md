@@ -76,3 +76,15 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **Jetons ajoutés** à `tokens.css` (extraits de VideoView.dc.html, identiques dans les deux
   thèmes, sur l'image) : `--on-type`, `--grid-slice`, `--grid-tile`, `--overlay-label-bg`,
   `--overlay-bg`, `--overlay-text`, `--overlay-text-2`.
+- **Colorimétrie fixe** : la conversion est toujours BT.709 en plage limitée (16–235 / 16–240) ;
+  le contrat ne porte ni la matrice ni la plage du flux. Effets : un flux en plage pleine
+  (`yuvj420p`, JPEG/MJPEG, certains HEVC `video_full_range_flag = 1`) apparaît délavé (noirs gris,
+  blancs ternes), et un flux SD en BT.601 a des teintes légèrement décalées (rouges et verts
+  surtout). Les valeurs Y/U/V sous le pointeur restent exactes. À reprendre si le contrat expose
+  `matrix_coefficients` / `video_full_range_flag` (ajout seulement).
+- **Valeurs sous le pointeur sous 100 %** : quand le moteur réduit l'image (Ajusté sur une image
+  plus grande que la vue, 50 %), les échantillons rendus sont des moyennes ; la barre affiche
+  alors « Y – U – V – » avec l'infobulle « zoomer à 100 % ou plus pour lire les valeurs ». Position,
+  bloc, slice et tile restent affichés (ils ne dépendent pas des échantillons).
+- **Perte du contexte WebGL** : message dans la vue (« Affichage graphique interrompu »), image
+  redessinée à la restauration (absent des maquettes).

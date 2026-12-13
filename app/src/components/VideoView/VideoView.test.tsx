@@ -10,7 +10,7 @@ import {
   syntheticPlanes,
 } from "../../test/fixtures/syntheticFrames";
 import { renderWithApp } from "../../test/render";
-import type { FrameRenderer } from "../../video/gl";
+import type { ContextEvents, FrameRenderer } from "../../video/gl";
 import type { Planes, ViewOptions } from "../../video/pixels";
 import { VideoView } from "./VideoView";
 
@@ -21,7 +21,14 @@ const NBSP = " ";
 class FakeRenderer implements FrameRenderer {
   readonly draws: { p: Planes; o: ViewOptions; target: { width: number; height: number } }[] = [];
   disposed = false;
+  events: ContextEvents | null = null;
+  /** Le prochain dessin lève. */
+  failNext = false;
   draw(p: Planes, o: ViewOptions, target: { width: number; height: number }): void {
+    if (this.failNext) {
+      this.failNext = false;
+      throw new Error("draw failed");
+    }
     this.draws.push({ p, o, target });
   }
   dispose(): void {
@@ -103,7 +110,11 @@ function frameFor(r: FrameRequest, full = { width: 1280, height: 720 }): Planes 
 }
 
 function renderVideo(engine: ReturnType<typeof videoEngine>, renderer: FakeRenderer) {
-  return renderWithApp(<VideoView createRenderer={() => renderer} />, {
+  const create = (_c: HTMLCanvasElement, events: ContextEvents): FrameRenderer => {
+    renderer.events = events;
+    return renderer;
+  };
+  return renderWithApp(<VideoView createRenderer={create} />, {
     transport: engine.transport,
     state: {
       sessionId: 1,
@@ -337,5 +348,71 @@ describe("video view", () => {
       { transport: engine.transport, state: { sessionId: 1, session: syntheticReadySession(1), current: { video: SYNTHETIC_VIDEO, presIdx: 0 } } },
     );
     expect(screen.getByRole("alert")).toHaveTextContent("demande WebGL2");
+    expect(console.error).toHaveBeenCalledWith("video renderer unavailable", expect.any(Error));
+  });
+
+  test("values under the pointer are hidden while the engine reduces the picture", async () => {
+    // Image 1280 × 720 ajustée à 800 × 450 : la sortie réduite (moyennes) diffère de la source.
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    await waitFor(() => expect(screen.getByTestId("video-canvas")).toBeVisible());
+    const stage = screen.getByTestId("video-stage");
+    fireEvent.pointerMove(stage, { clientX: 1, clientY: 1 });
+    expect(screen.getByTestId("video-cursor")).toHaveTextContent("x 1 y 1");
+    const values = screen.getByTestId("video-values");
+    expect(values).toHaveTextContent("Y – U – V –");
+    expect(values.getAttribute("data-tip")).toMatch(/zoomer à 100.% ou plus/);
+    // 400 % : région native, valeurs exactes du pixel source.
+    fireEvent.change(screen.getByRole("combobox", { name: "Niveau de zoom" }), { target: { value: "400" } });
+    await waitFor(() => expect(renderer.last?.p.descriptor.out_width).toBe(200));
+    fireEvent.pointerMove(stage, { clientX: 1, clientY: 1 });
+    // Région rendue tracée à y = -3 : le point (1, 1) tombe sur la 2e ligne de la sortie.
+    expect(screen.getByTestId("video-cursor")).toHaveTextContent("x 540 y 304");
+    expect(screen.getByTestId("video-values")).toHaveTextContent(`Y ${syntheticMireY(0, 1)} U`);
+    expect(screen.getByTestId("video-values").getAttribute("data-tip")).toMatch(/10 bits/);
+  });
+
+  test("a cancelled current request offers a retry instead of loading forever", async () => {
+    let cancel = true;
+    const engine = videoEngine((r) => (cancel ? { type: "cancelled" } : frameFor(r)));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    const alert = await screen.findByRole("alert");
+    expect(screen.queryByRole("status")).toBeNull();
+    cancel = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(renderer.draws.length).toBeGreaterThan(0));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("a lost webgl context is explained and the picture redrawn once restored", async () => {
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.draws.length).toBeGreaterThan(0));
+    act(() => renderer.events?.lost());
+    expect(screen.getByRole("alert")).toHaveTextContent("Affichage graphique interrompu");
+    expect(screen.getByTestId("video-canvas")).not.toBeVisible();
+    const before = renderer.draws.length;
+    act(() => renderer.events?.restored());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(renderer.draws.length).toBeGreaterThan(before);
+    expect(screen.getByTestId("video-canvas")).toBeVisible();
+  });
+
+  test("a failed draw is reported in the view", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const engine = videoEngine((r) => frameFor(r));
+    const renderer = new FakeRenderer();
+    renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.draws.length).toBeGreaterThan(0));
+    renderer.failNext = true;
+    fireEvent.click(screen.getByRole("button", { name: "Y" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("L’image n’a pas pu être dessinée.");
+    expect(error).toHaveBeenCalledWith("video draw failed", expect.any(Error));
+    // Dessin suivant réussi : le message disparaît.
+    fireEvent.click(screen.getByRole("button", { name: "Y" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 });

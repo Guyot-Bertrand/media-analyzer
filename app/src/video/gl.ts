@@ -1,18 +1,27 @@
 // Rendu WebGL2 d'une image rendue par le moteur (plans YUV 4:2:0 des quatre dispositions du
 // contrat), repris du banc de M1 (`tools/transport-bench/src/gl.ts`) : agrandissement ou réduction
 // au plus proche voisin vers toute la surface du canvas, BT.709 en plage limitée, composantes
-// masquables (Y masqué : valeur médiane ; U et V masqués : gris). Le même moteur de rendu sert la
-// vue Vidéo et les vignettes (dessin d'une image en petit : `target` réduit).
+// masquables (Y masqué : valeur médiane ; U et V masqués : gris). Perte du contexte (pilote,
+// mémoire du GPU) : signalée, puis ressources reconstruites à sa restauration. Les vignettes
+// partagent un seul contexte (`createSharedRenderer` : canevas hors écran recopié dans le canevas
+// 2D de chaque vignette) plutôt qu'un contexte par vignette (le navigateur en limite le nombre).
 import type { PlaneDesc } from "@contract";
 import { isSemiPlanar, isWide, type Planes, type ViewOptions } from "./pixels";
 
 export interface FrameRenderer {
   /**
    * Dessine `p` sur tout le canvas, mis à la taille `target` (pixels du canvas). Les octets ne sont
-   * renvoyés au GPU que si `p` change.
+   * renvoyés au GPU que si `p` change. Sans effet pendant une perte du contexte.
    */
   draw(p: Planes, o: ViewOptions, target: { width: number; height: number }): void;
   dispose(): void;
+}
+
+/** Perte et restauration du contexte WebGL2, signalées à l'appelant. */
+export interface ContextEvents {
+  lost(): void;
+  /** Ressources reconstruites : l'image est à redessiner. */
+  restored(): void;
 }
 
 /** WebGL2 absent ou refusé par le navigateur. */
@@ -76,16 +85,45 @@ void main() {
 
 const UNIFORMS = ["texY", "texU", "texV", "wide", "semi", "canvasSize", "texSize", "chromaSize", "show"] as const;
 
+/** Objets GPU d'un contexte (recréés à sa restauration). */
+interface Resources {
+  prog: WebGLProgram;
+  shaders: WebGLShader[];
+  tex: WebGLTexture[];
+  buf: WebGLBuffer;
+  loc: Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
+}
+
+/**
+ * Extension `WEBGL_lose_context` de chaque canevas, gardée : un contexte perdu par `dispose` (rendu
+ * recréé sur le même canevas, StrictMode) ne la rend plus, mais elle seule le restaure.
+ */
+const LOSE = new WeakMap<HTMLCanvasElement | OffscreenCanvas, WEBGL_lose_context>();
+
 class GlRenderer implements FrameRenderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly prog: WebGLProgram;
-  private readonly tex: WebGLTexture[];
-  private readonly buf: WebGLBuffer;
-  private readonly loc = {} as Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
+  private res: Resources | null = null;
   /** Image dont les plans sont dans les textures. */
   private uploaded: Planes | null = null;
+  private disposed = false;
+  private readonly onLost = (e: Event): void => {
+    // Sans `preventDefault`, le contexte ne serait jamais restauré.
+    e.preventDefault();
+    this.res = null;
+    this.uploaded = null;
+    if (!this.disposed) this.events?.lost();
+  };
+  private readonly onRestored = (): void => {
+    if (this.disposed) return;
+    this.res = this.init();
+    this.uploaded = null;
+    this.events?.restored();
+  };
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly events?: ContextEvents,
+  ) {
     const gl = canvas.getContext("webgl2", {
       preserveDrawingBuffer: true,
       antialias: false,
@@ -93,8 +131,38 @@ class GlRenderer implements FrameRenderer {
     });
     if (gl === null) throw new WebGlUnavailable("contexte refusé");
     this.gl = gl;
-    this.prog = this.link();
-    this.tex = [0, 1, 2].map(() => {
+    canvas.addEventListener("webglcontextlost", this.onLost);
+    canvas.addEventListener("webglcontextrestored", this.onRestored);
+    if (gl.isContextLost()) {
+      // Contexte perdu par un rendu précédent sur ce canevas : restauré, puis `onRestored`.
+      LOSE.get(canvas)?.restoreContext();
+      return;
+    }
+    const lose = gl.getExtension("WEBGL_lose_context");
+    if (lose !== null) LOSE.set(canvas, lose);
+    this.res = this.init();
+  }
+
+  private init(): Resources {
+    const gl = this.gl;
+    const shader = (type: number, src: string): WebGLShader => {
+      const sh = gl.createShader(type);
+      if (sh === null) throw new WebGlUnavailable("shader refusé");
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (gl.getShaderParameter(sh, gl.COMPILE_STATUS) !== true) {
+        throw new WebGlUnavailable(gl.getShaderInfoLog(sh) ?? "compilation du shader");
+      }
+      return sh;
+    };
+    const shaders = [shader(gl.VERTEX_SHADER, VS), shader(gl.FRAGMENT_SHADER, FS)];
+    const prog = gl.createProgram();
+    for (const sh of shaders) gl.attachShader(prog, sh);
+    gl.linkProgram(prog);
+    if (gl.getProgramParameter(prog, gl.LINK_STATUS) !== true) {
+      throw new WebGlUnavailable(gl.getProgramInfoLog(prog) ?? "édition des liens");
+    }
+    const tex = [0, 1, 2].map(() => {
       const t = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -103,47 +171,27 @@ class GlRenderer implements FrameRenderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       return t;
     });
-    this.buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const pos = gl.getAttribLocation(this.prog, "pos");
+    const pos = gl.getAttribLocation(prog, "pos");
     gl.enableVertexAttribArray(pos);
     gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
-    gl.useProgram(this.prog);
-    for (const n of UNIFORMS) this.loc[n] = gl.getUniformLocation(this.prog, n);
-    gl.uniform1i(this.loc.texY, 0);
-    gl.uniform1i(this.loc.texU, 1);
-    gl.uniform1i(this.loc.texV, 2);
+    gl.useProgram(prog);
+    const loc = {} as Resources["loc"];
+    for (const n of UNIFORMS) loc[n] = gl.getUniformLocation(prog, n);
+    gl.uniform1i(loc.texY, 0);
+    gl.uniform1i(loc.texU, 1);
+    gl.uniform1i(loc.texV, 2);
+    return { prog, shaders, tex, buf, loc };
   }
 
-  private link(): WebGLProgram {
-    const gl = this.gl;
-    const shader = (type: number, src: string): WebGLShader => {
-      const s = gl.createShader(type);
-      if (s === null) throw new WebGlUnavailable("shader refusé");
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (gl.getShaderParameter(s, gl.COMPILE_STATUS) !== true) {
-        throw new WebGlUnavailable(gl.getShaderInfoLog(s) ?? "compilation du shader");
-      }
-      return s;
-    };
-    const p = gl.createProgram();
-    gl.attachShader(p, shader(gl.VERTEX_SHADER, VS));
-    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, FS));
-    gl.linkProgram(p);
-    if (gl.getProgramParameter(p, gl.LINK_STATUS) !== true) {
-      throw new WebGlUnavailable(gl.getProgramInfoLog(p) ?? "édition des liens");
-    }
-    return p;
-  }
-
-  private upload(unit: number, p: Planes, plane: PlaneDesc, comps: 1 | 2, wide: boolean): void {
+  private upload(res: Resources, unit: number, p: Planes, plane: PlaneDesc, comps: 1 | 2, wide: boolean): void {
     const gl = this.gl;
     const texel = comps * (wide ? 2 : 1);
     if (plane.stride % texel !== 0) throw new Error(`stride ${plane.stride} non multiple de ${texel}`);
     gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, this.tex[unit] ?? null);
+    gl.bindTexture(gl.TEXTURE_2D, res.tex[unit] ?? null);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.pixelStorei(gl.UNPACK_ROW_LENGTH, plane.stride / texel);
     const fmt = comps === 1 ? (wide ? gl.R16UI : gl.R8UI) : wide ? gl.RG16UI : gl.RG8UI;
@@ -163,6 +211,8 @@ class GlRenderer implements FrameRenderer {
   }
 
   draw(p: Planes, o: ViewOptions, target: { width: number; height: number }): void {
+    const res = this.res;
+    if (res === null || this.gl.isContextLost()) return;
     const gl = this.gl;
     const d = p.descriptor;
     const wide = isWide(d.layout);
@@ -172,9 +222,9 @@ class GlRenderer implements FrameRenderer {
       throw new Error(`plans manquants pour ${d.layout}`);
     }
     if (this.uploaded !== p) {
-      this.upload(0, p, py, 1, wide);
-      this.upload(1, p, pc, semi ? 2 : 1, wide);
-      if (!semi && pv !== undefined) this.upload(2, p, pv, 1, wide);
+      this.upload(res, 0, p, py, 1, wide);
+      this.upload(res, 1, p, pc, semi ? 2 : 1, wide);
+      if (!semi && pv !== undefined) this.upload(res, 2, p, pv, 1, wide);
       this.uploaded = p;
     }
     const width = Math.max(1, Math.round(target.width));
@@ -182,28 +232,86 @@ class GlRenderer implements FrameRenderer {
     if (this.canvas.width !== width) this.canvas.width = width;
     if (this.canvas.height !== height) this.canvas.height = height;
     gl.viewport(0, 0, width, height);
-    gl.useProgram(this.prog);
+    gl.useProgram(res.prog);
+    const loc = res.loc;
     // Semi-planaire : texV n'est pas lue ; elle pointe sur l'unité de UV (texture valide).
-    gl.uniform1i(this.loc.texV, semi ? 1 : 2);
-    gl.uniform1i(this.loc.wide, !wide ? 0 : d.layout === "semi_planar10" ? 2 : 1);
-    gl.uniform1i(this.loc.semi, semi ? 1 : 0);
-    gl.uniform2i(this.loc.canvasSize, width, height);
-    gl.uniform2i(this.loc.texSize, py.width, py.height);
-    gl.uniform2i(this.loc.chromaSize, pc.width, pc.height);
-    gl.uniform3i(this.loc.show, o.show.y ? 1 : 0, o.show.u ? 1 : 0, o.show.v ? 1 : 0);
+    gl.uniform1i(loc.texV, semi ? 1 : 2);
+    gl.uniform1i(loc.wide, !wide ? 0 : d.layout === "semi_planar10" ? 2 : 1);
+    gl.uniform1i(loc.semi, semi ? 1 : 0);
+    gl.uniform2i(loc.canvasSize, width, height);
+    gl.uniform2i(loc.texSize, py.width, py.height);
+    gl.uniform2i(loc.chromaSize, pc.width, pc.height);
+    gl.uniform3i(loc.show, o.show.y ? 1 : 0, o.show.u ? 1 : 0, o.show.v ? 1 : 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
+  /** Libère les objets GPU, puis le contexte (`WEBGL_lose_context`). */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.canvas.removeEventListener("webglcontextlost", this.onLost);
+    this.canvas.removeEventListener("webglcontextrestored", this.onRestored);
     const gl = this.gl;
-    for (const t of this.tex) gl.deleteTexture(t);
-    gl.deleteBuffer(this.buf);
-    gl.deleteProgram(this.prog);
+    const res = this.res;
+    if (res !== null && !gl.isContextLost()) {
+      for (const t of res.tex) gl.deleteTexture(t);
+      gl.deleteBuffer(res.buf);
+      for (const sh of res.shaders) {
+        gl.detachShader(res.prog, sh);
+        gl.deleteShader(sh);
+      }
+      gl.deleteProgram(res.prog);
+    }
+    this.res = null;
     this.uploaded = null;
+    if (!gl.isContextLost()) LOSE.get(this.canvas)?.loseContext();
   }
 }
 
-/** Moteur de rendu WebGL2 sur `canvas` ; `WebGlUnavailable` si le navigateur le refuse. */
-export function createGlRenderer(canvas: HTMLCanvasElement): FrameRenderer {
-  return new GlRenderer(canvas);
+/**
+ * Moteur de rendu WebGL2 sur `canvas` ; `WebGlUnavailable` si le navigateur le refuse. `events` :
+ * perte et restauration du contexte.
+ */
+export function createGlRenderer(canvas: HTMLCanvasElement, events?: ContextEvents): FrameRenderer {
+  return new GlRenderer(canvas, events);
+}
+
+/** Rendu partagé des vignettes : un seul contexte WebGL2, recopié dans des canevas 2D. */
+export interface SharedRenderer {
+  /**
+   * Dessine `p` dans `target` (canevas 2D mis à la taille `size`) ; faux si le contexte est perdu
+   * (rien n'est dessiné : à redemander après `restored`).
+   */
+  drawInto(target: HTMLCanvasElement, p: Planes, o: ViewOptions, size: { width: number; height: number }): boolean;
+  dispose(): void;
+}
+
+/** Un contexte WebGL2 sur un canevas hors document, pour toutes les vignettes. */
+export function createSharedRenderer(events?: ContextEvents): SharedRenderer {
+  const offscreen = document.createElement("canvas");
+  let lost = false;
+  const gl = new GlRenderer(offscreen, {
+    lost: () => {
+      lost = true;
+      events?.lost();
+    },
+    restored: () => {
+      lost = false;
+      events?.restored();
+    },
+  });
+  return {
+    drawInto(target, p, o, size) {
+      if (lost) return false;
+      gl.draw(p, o, size);
+      const ctx = target.getContext("2d");
+      if (ctx === null) return false;
+      if (target.width !== offscreen.width) target.width = offscreen.width;
+      if (target.height !== offscreen.height) target.height = offscreen.height;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(offscreen, 0, 0);
+      return true;
+    },
+    dispose: () => gl.dispose(),
+  };
 }
