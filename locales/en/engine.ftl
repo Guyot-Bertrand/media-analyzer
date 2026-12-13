@@ -245,6 +245,7 @@ settings-unknown-codes = { $kept ->
 lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).
 lifecycle-cleanup-removed = Files left by a previous session deleted from the working folder: { $count }.
 lifecycle-remove-failed = Working files of the closed file not deleted: { $count } (deleted at the next startup).
+lifecycle-threads-stuck = Engine shutdown: { $count } worker thread(s) still busy, left running in the background: { $threads }.
 lifecycle-search-rebuild-failed = The report search could not be rebuilt in the chosen language: it stays in the previous language (retried at the next language change).
 
 # Report text export (ma-engine)

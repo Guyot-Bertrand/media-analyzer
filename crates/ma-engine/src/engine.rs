@@ -2441,12 +2441,15 @@ impl Drop for Engine {
     /// sortie des fils déjà comptés sortis) puis le fil `ma-reaper` (au plus `REAPER_STOP`), et
     /// enfin le fil `ma-settings` après sa dernière écriture (au plus `SETTINGS_STOP`) ; un fil
     /// qui ne s'arrête pas à temps reste détaché (celui de `ma-settings`, puits coupé : il ne
-    /// tient plus le journal).
+    /// tient plus le journal). Les fils de l'ordonnanceur restés en vie sont consignés au journal
+    /// (`lifecycle-threads-stuck`, émis en `Event::Lifecycle` : le récepteur survit au moteur).
     fn drop(&mut self) {
         let cur = self.lock();
         self.close_current(&cur);
         drop(cur);
-        let _ = self.core.sched.shutdown(SHUTDOWN_TIMEOUT);
+        if let Err(stuck) = self.core.sched.shutdown(SHUTDOWN_TIMEOUT) {
+            self.core.journal.push(lifecycle::threads_stuck(&stuck));
+        }
         self.core.reaper.stop(REAPER_STOP);
         self.core.settings.stop(SETTINGS_STOP);
     }
