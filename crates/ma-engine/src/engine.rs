@@ -16,7 +16,10 @@
 //!   l'abandonne (le fil `ma-open` n'est jamais attendu).
 //! - **Fermeture** (`Engine::close`, et toute ouverture) : `Closed` émis, tâches de la session
 //!   annulées (`Scheduler::close_session`), puis le média est confié au fil `ma-reaper`, qui
-//!   attend au plus [`RETIRE_WAIT`] l'arrêt des tâches de fond de la session avant de le fermer
+//!   arrête le fil `ma-frames` de la session sur un fil court dédié, attendu au plus
+//!   [`FRAMES_STOP`] (un décodeur pendu ne retient jamais la fermeture du média, ni celles qui
+//!   suivent), puis attend au plus [`RETIRE_WAIT`] l'arrêt des tâches de fond de la session avant
+//!   de le fermer
 //!   (`MediaFile::close`, qui supprime la base) : aucune tâche ne voit son index annulé ou sa base
 //!   supprimée comme un échec (une tâche annulée finit d'ailleurs toujours `Cancelled`,
 //!   `sched.rs`). Les requêtes en cours ne sont pas attendues : la suppression de la base les
@@ -94,6 +97,10 @@ pub const OPEN_SLICE: Duration = Duration::from_millis(100);
 /// Attente au plus, par `ma-reaper`, de l'arrêt des tâches d'une session fermée avant la
 /// suppression de sa base (délai d'annulation de PERF.JOB.01).
 pub const RETIRE_WAIT: Duration = Duration::from_millis(500);
+/// Attente au plus, par `ma-reaper`, de l'arrêt du fil `ma-frames` d'une session fermée (fait
+/// sur un fil court dédié) avant la fermeture de son média : un décodeur pendu ne la retient
+/// jamais plus longtemps.
+pub const FRAMES_STOP: Duration = Duration::from_millis(500);
 /// Période de relevé de l'avancement de l'indexation (et de l'annulation de sa tâche).
 const INDEX_POLL: Duration = Duration::from_millis(50);
 /// Attente au plus de la fin du fil `ma-reaper` à l'arrêt du moteur.
@@ -203,6 +210,34 @@ impl Reaper {
             let _ = h.join();
         }
     }
+}
+
+/// Lance `chore` sur un fil court dédié nommé `name` ; rend de quoi attendre sa fin
+/// ([`finished_within`]). Fil impossible à créer : `chore` est lâché sur place sans être fait
+/// (ses objets, lâchés, s'arrêtent d'eux-mêmes : `Frames` envoie `Stop`, un service d'images
+/// joint son fil), et rien n'est à attendre.
+fn spawn_chore(name: &str, chore: Chore) -> Option<mpsc::Receiver<()>> {
+    let (done, finished) = mpsc::channel::<()>();
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _done = done;
+            // Un objet qui panique en se fermant ne fait que finir le fil.
+            let _ = catch_unwind(AssertUnwindSafe(chore));
+        })
+        .ok()
+        .map(|_| finished)
+}
+
+/// Attend au plus `timeout` la fin d'un travail lancé par [`spawn_chore`] ; au-delà, son fil
+/// reste détaché. Rend `true` s'il a fini.
+fn finished_within(finished: Option<mpsc::Receiver<()>>, timeout: Duration) -> bool {
+    finished.is_none_or(|rx| {
+        matches!(
+            rx.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        )
+    })
 }
 
 /// Ce que partagent la façade, les fils `ma-session`, `ma-reaper` et `ma-launch` (et le lancement
@@ -501,8 +536,9 @@ impl Core {
     }
 
     /// Fermeture d'une session déjà passée à `Closed` : tâches annulées et oubliées ; sur
-    /// `ma-reaper`, fil `ma-frames` arrêté (son service d'images lâché), puis média fermé une fois
-    /// les tâches de fond arrêtées (au plus [`RETIRE_WAIT`]).
+    /// `ma-reaper`, fil `ma-frames` arrêté (son service d'images lâché) sur un fil court dédié
+    /// attendu au plus [`FRAMES_STOP`] (un décodeur pendu ne retient pas la suite), puis média
+    /// fermé une fois les tâches de fond arrêtées (au plus [`RETIRE_WAIT`]).
     fn retire(
         self: &Arc<Self>,
         id: SessionId,
@@ -516,7 +552,8 @@ impl Core {
         let core = Arc::clone(self);
         self.reaper.give(Box::new(move || {
             if let Some(frames) = frames {
-                frames.stop();
+                let stop = spawn_chore("ma-frames-stop", Box::new(move || frames.stop()));
+                finished_within(stop, FRAMES_STOP);
             }
             if let Some(media) = media {
                 core.sched.wait_session(id, RETIRE_WAIT);
@@ -529,7 +566,6 @@ impl Core {
     /// faiblement).
     fn frames_env(self: &Arc<Self>, session: &Arc<Session>) -> image::Env {
         let settings = Arc::downgrade(self);
-        let reaper = Arc::downgrade(self);
         let launcher = (Arc::downgrade(self), Arc::downgrade(session));
         image::Env {
             hub: Arc::clone(&self.hub),
@@ -541,10 +577,9 @@ impl Core {
                     .map(|c| c.settings.get().video)
                     .unwrap_or_default()
             }),
-            retire: Box::new(move |chore: Chore| match reaper.upgrade() {
-                Some(c) => c.reaper.give(chore),
-                None => chore(),
-            }),
+            // Jamais sur `ma-reaper` : un service au décodeur pendu ne retient pas la fermeture
+            // des médias qui suit.
+            retire: Box::new(|chore: Chore| drop(spawn_chore("ma-svc-drop", chore))),
             mode_changed: Box::new(move || {
                 if let (Some(core), Some(session)) = (launcher.0.upgrade(), launcher.1.upgrade()) {
                     core.decide(&session);

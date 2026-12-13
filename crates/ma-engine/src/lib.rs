@@ -51,7 +51,9 @@ mod structure;
 mod syntax;
 mod transport;
 
-pub use engine::{Engine, EngineOptions, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError};
+pub use engine::{
+    Engine, EngineOptions, FRAMES_STOP, KNOWN_EXTENSIONS, OPEN_SLICE, RETIRE_WAIT, StartError,
+};
 #[doc(hidden)]
 pub use frames::last_nav_scan;
 pub use frames::{MAX_NAV_SCAN, MAX_WINDOW};

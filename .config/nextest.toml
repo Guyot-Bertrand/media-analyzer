@@ -87,6 +87,7 @@ test(=five_million_messages_page_fast)
 | (binary(=recordings) & test(=recordings_are_fresh))
 | test(=export::views::tests::big_syntax_tree_export_memory_stays_bounded)
 | test(=slow_media_in_session_info_never_holds_close)
+| test(=hung_decoder_never_delays_closing_the_media)
 """
 test-group = "serial-timing"
 
