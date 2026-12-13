@@ -6,8 +6,9 @@
 //!   de l'écran. La mémoire ne dépend pas du nombre de messages : une page, un tampon d'écriture.
 //!   Chaque page lit la base telle qu'elle est : des messages écrits pendant l'export (analyse en
 //!   cours) peuvent y entrer, ceux d'une analyse remplacée pendant l'export en sortent.
-//! - **Annulation** : consultée après le compte, avant chaque page et à la fin (avant la
-//!   publication) ; une tâche annulée finit `Cancelled`.
+//! - **Annulation** : consultée après le compte, avant chaque page, toutes les
+//!   [`CANCEL_EVERY_ROWS`] lignes à l'intérieur d'une page et à la fin (avant la publication) ;
+//!   une tâche annulée finit `Cancelled`.
 //! - **Progression** : lignes écrites / total sous le filtre relevé au début (ramenée à 1).
 //! - **Écriture** : [`atomic::AtomicFile`] (temporaire du dossier cible, `fsync`, `rename`) :
 //!   annulé ou en échec, l'export ne laisse rien au chemin demandé (ni fichier partiel, ni
@@ -35,6 +36,10 @@ use crate::report::{self, Locator};
 use crate::sched::JobCtx;
 
 use atomic::AtomicFile;
+
+/// Lignes rendues entre deux consultations de l'annulation à l'intérieur d'une page (comme
+/// `views::VIEW_CHUNK` pour le contenu d'une vue).
+pub(crate) const CANCEL_EVERY_ROWS: usize = 256;
 
 /// Export à faire : média de la session, fichier analysé (en-tête du texte), demande, langue
 /// du texte (résolue à la demande : réglages si absente).
@@ -149,7 +154,7 @@ pub(crate) fn blocks(
 
 /// Parcourt les pages lues par `read` (curseur sur `seq`, [`EXPORT_PAGE`] au plus), écrit leurs
 /// lignes (`line`) dans `out` et rend le nombre de lignes écrites ([`blocks`] : une page par
-/// bloc).
+/// bloc). L'annulation est aussi consultée toutes les [`CANCEL_EVERY_ROWS`] lignes de la page.
 fn pages(
     sink: &dyn Sink,
     total: u64,
@@ -168,7 +173,10 @@ fn pages(
             };
             let full = page.len() >= EXPORT_PAGE as usize;
             let rows = page.len() as u64;
-            for m in page {
+            for (i, m) in page.into_iter().enumerate() {
+                if i > 0 && i % CANCEL_EVERY_ROWS == 0 && sink.cancelled() {
+                    return Err(ApiError::Cancelled);
+                }
                 line(text, m)?;
             }
             from = PageFrom::After(last);
@@ -186,7 +194,7 @@ fn pages(
 /// sortent quand l'écrivain les supprime).
 ///
 /// # Errors
-/// `Cancelled` (annulée après le comptage ou entre deux pages), `Io` (dossier absent, droits,
+/// `Cancelled` (annulée après le comptage, entre deux pages ou dans une page), `Io` (dossier absent, droits,
 /// destination qui est un dossier, écriture), erreurs de la base (`Io { Discarded }` si la
 /// session est fermée pendant l'export).
 pub(crate) fn run(
@@ -386,6 +394,43 @@ mod tests {
                 .iter()
                 .all(|s| s.1 != JobStep::Finishing)
         );
+    }
+
+    /// Revue finale de M5 (B6) : l'annulation est aussi consultée toutes les
+    /// [`CANCEL_EVERY_ROWS`] lignes à l'intérieur d'une page : une page de 4 096 lignes lentes à
+    /// rendre ne retient pas l'annulation.
+    #[test]
+    fn cancellation_is_checked_inside_a_page() {
+        // Annulée pendant la 10ᵉ ligne de la 1re page.
+        struct CancelAt<'a>(&'a Cell<u64>);
+        impl Sink for CancelAt<'_> {
+            fn cancelled(&self) -> bool {
+                self.0.get() >= 10
+            }
+            fn progress(&self, _: f32, _: JobStep) {}
+        }
+        let n = u64::from(EXPORT_PAGE);
+        let rows = Cell::new(0u64);
+        let mut out = Vec::new();
+        let r = pages(
+            &CancelAt(&rows),
+            n,
+            reader(n),
+            |text, m| {
+                rows.set(rows.get() + 1);
+                text.push_str(&m.seq.to_string());
+                text.push('\n');
+                Ok(())
+            },
+            &mut out,
+        );
+        assert_eq!(r, Err(ApiError::Cancelled));
+        assert_eq!(
+            rows.get(),
+            CANCEL_EVERY_ROWS as u64,
+            "lignes rendues avant l'arrêt"
+        );
+        assert!(out.is_empty(), "page annulée écrite");
     }
 
     #[test]
