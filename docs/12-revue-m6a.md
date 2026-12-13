@@ -175,3 +175,48 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   SCTE-35) ; état ajouté s'il n'est pas complet (« liste peut-être incomplète », « près d'une
   discontinuité, jusqu'à N unités non alignées ») et unités sans instant comptées. Sous-titres
   CEA-608/708 : ligne « présents » quand l'image en porte.
+
+## Rapport (Tâche 15)
+
+- **Compteurs-filtres** : dans la maquette, les trois puces sont des bascules « afficher /
+  masquer » toutes enfoncées par défaut ; ici, aucune puce enfoncée = tout le rapport, et cliquer
+  une puce **ne garde que** cette gravité (RPT.FILTER.01 : « cliquer le compteur des erreurs ne
+  laisse que les erreurs ») ; plusieurs puces enfoncées s'additionnent, un second clic relâche. Les
+  nombres des puces suivent les autres filtres (famille, sous-famille, recherche), pas la gravité.
+- **Famille** : liste native (`select`) des six familles du contrat (Fichier, Transport, Vidéo,
+  Décodage, TR 101 290, Syntaxe) au lieu des familles de la maquette (TS, HEVC, H.264, Audio…) ;
+  colonne élargie à 84 px pour « TR 101 290 ». **Sous-famille** : champ à saisie libre (nom exact)
+  avec les sous-familles des lignes affichées en suggestions — le contrat ne donne pas la liste des
+  sous-familles (`p1`, `p2`, `continuity`, `h264`…), affichées telles que le moteur les écrit
+  (comme l'export texte), sans traduction.
+- **Groupes** : en-tête d'un groupe = son premier message (colonnes renseignées) suivi du badge
+  « × N » (occurrences, sourdine comprise) ; un groupe d'un seul message n'a ni flèche ni badge ;
+  déplié, il montre tous ses messages enregistrés (le premier y figure aussi). Le titre générique
+  de la maquette (« 1.4 Continuity count error ») n'existe pas au catalogue. Groupes coupés au-delà
+  de 1 000 (`MAX_GROUPS`) : mention « 1 000 premiers groupes seulement » avec son infobulle
+  (« décocher Regrouper pour voir tous les messages »). Regroupement actif par défaut, comme dans
+  la maquette.
+- **Liste** : une ligne active (fond `bg-selected`, filet accent) au clavier (↑ ↓, Page↑ Page↓,
+  Début, Fin, → / ← pour déplier ou replier, Entrée = double-clic) ; un seul arrêt de tabulation
+  (la liste, ligne active désignée par `aria-activedescendant`, la liste étant virtualisée). Au-delà
+  de 8 millions de px (environ 360 000 lignes), la barre de défilement est mise à l'échelle (une
+  position par ligne n'est plus garantie à la souris ; Fin et le clavier atteignent chaque ligne).
+  Une autre session ou un autre filtre repart du haut de la liste.
+- **Barre** : le total (« N messages · G groupes », « · N en sourdine », « · analyse en cours »)
+  remplace le texte « Indexation en cours » de la maquette ; un échec de lecture d'une page ou des
+  compteurs s'affiche dans un bandeau sous la barre, avec « Réessayer », la liste restant affichée.
+  Le bouton de repli de la maquette replie le panneau (Ctrl+2), comme celui du panneau Données.
+- **Navigation** : double-clic ou Entrée sur un message → `report_target` → image courante de toutes
+  les vues ; sans image (message global, image pas encore publiée) : « Ce message ne porte sur
+  aucune image affichable » dans la barre. La sélection de l'élément de syntaxe ou de l'indicateur
+  associé viendra avec les vues Syntaxe et Transport (Tâches 16 et 17).
+- **Export** (dialogue absent des maquettes) : chemin saisi (complété par les entrées du dossier
+  que le pont propose), format CSV ou texte (format proposé : `logs.export_format`), dossier
+  proposé : `logs.work_dir` s'il est réglé, sinon celui du fichier ouvert ; nom
+  « <fichier>-rapport.csv » (« -report » en anglais). Progression et annulation de la tâche du
+  moteur dans le dialogue ; issue (fichier écrit, annulé, échec) dans le dialogue. Ctrl+Maj+R
+  ouvre le dialogue (raccourci de l'infobulle de la maquette ; dans un navigateur, il peut être pris
+  pour « recharger sans cache » avant la page).
+- **`frame_at` relu pour chaque ligne** (spec §3.8, report G2) : sur `tr_flood` (220 194 messages,
+  sourdine désactivée), le défilement jusqu'au dernier message à travers le pont n'a pas paru lent
+  à l'œil ; rien n'est mesuré (spec §3.3, §7). À reprendre en M6b si l'application réelle le montre.

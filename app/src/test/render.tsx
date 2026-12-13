@@ -32,6 +32,7 @@ export function renderWithApp(
     prefs?: Partial<UiPrefs>;
     locale?: RenderLocale;
     state?: Partial<AppState>;
+    host?: Host;
   } = {},
 ): RenderResult & { store: AppStore; transport: FakeTransport } {
   const transport = o.transport ?? new FakeTransport();
@@ -41,7 +42,7 @@ export function renderWithApp(
   const locale = o.locale ?? "fr";
   const wrap = (child: ReactElement): ReactElement => (
     <I18nProvider locale={locale}>
-      <AppProvider client={client} host={fakeHost} store={store}>
+      <AppProvider client={client} host={o.host ?? fakeHost} store={store}>
         <StoreLifetime store={store}>{child}</StoreLifetime>
       </AppProvider>
     </I18nProvider>

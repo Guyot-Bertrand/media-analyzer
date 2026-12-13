@@ -36,14 +36,18 @@ function asFailure(e: unknown): EngineFailure | TransportFailure {
 export function useEngineQuery<M extends ReplyMethod>(
   method: M,
   request: Req<M> | null,
-  opts: { refreshOn?: (e: Event) => boolean } = {},
+  opts: {
+    refreshOn?: (e: Event) => boolean;
+    /** Essai : le changer relance la requête (bouton « Réessayer » après un échec). */
+    attempt?: number;
+  } = {},
 ): QueryState<ReplyValue<M>> {
   const client = useClient();
   const [tick, setTick] = useState(0);
   const [settled, setSettled] = useState<Settled<ReplyValue<M>> | null>(null);
   // Requêtes égales (même JSON) : même clé, pas de nouvel appel.
   const requestKey = request === null ? null : JSON.stringify(request);
-  const key = requestKey === null ? null : `${method} ${requestKey} #${tick}`;
+  const key = requestKey === null ? null : `${method} ${requestKey} #${tick}:${opts.attempt ?? 0}`;
 
   const refreshOn = useRef(opts.refreshOn);
   useEffect(() => {

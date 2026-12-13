@@ -27,6 +27,7 @@ import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
 import { tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { OPEN_SHORTCUT, PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
+import { ReportTable } from "../ReportTable/ReportTable";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { VideoView } from "../VideoView/VideoView";
@@ -327,7 +328,11 @@ export function AppShell(): JSX.Element {
           </Panel>
           <PanelSeparator />
           <Panel id="report" className="shell-panel">
-            {!hidden.report && <Region id="panel-report" labelId="region-report" />}
+            {!hidden.report && (
+              <Region id="panel-report" labelId="region-report">
+                <ReportTable onHide={() => togglePanel("report")} />
+              </Region>
+            )}
           </Panel>
         </Group>
         {hidden.report && <Rail id="report" onShow={() => togglePanel("report")} />}

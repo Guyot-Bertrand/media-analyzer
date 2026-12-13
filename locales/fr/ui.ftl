@@ -426,3 +426,99 @@ data-captions = CEA-608/708
 data-captions-tip = Sous-titres codés dans les données utilisateur de l’image
 data-captions-value = présents
 data-no-tracks = Aucune autre piste dans le programme de l’image.
+
+## Rapport (Report.dc.html)
+report-title = Rapport
+report-table = Messages du rapport
+report-quick = Filtres rapides
+report-chip-error = erreurs
+report-chip-warning = avert.
+report-chip-info = infos
+report-chip-error-tip = N’afficher que les erreurs (cliquer de nouveau pour tout afficher)
+report-chip-warning-tip = N’afficher que les avertissements (cliquer de nouveau pour tout afficher)
+report-chip-info-tip = N’afficher que les informations (cliquer de nouveau pour tout afficher)
+report-all = Toutes
+report-family = Famille
+report-family-tip = Filtrer par famille de messages
+report-family-file = Fichier
+report-family-transport = Transport
+report-family-video = Vidéo
+report-family-decode = Décodage
+report-family-tr101290 = TR 101 290
+report-family-syntax = Syntaxe
+report-subfamily = Sous-famille
+report-subfamily-tip = Filtrer par sous-famille, nom exact (par exemple p1, continuity, h264)
+report-search = Rechercher dans les descriptions
+report-search-tip = Mots cherchés en début de mot, tous présents, accents ignorés
+report-group = Regrouper
+report-group-tip = Regrouper les messages identiques répétés (même message, même PID)
+report-export = Exporter
+report-export-tip = Exporter le rapport filtré en CSV ou en texte
+report-collapse = Replier
+report-collapse-tip = Replier le rapport
+report-col-type = Type
+report-col-family = Famille
+report-col-sub = Sous-famille
+report-col-frame = Image
+report-col-frame-tip = Index de présentation de l’image concernée
+report-col-offset = Position
+report-col-offset-tip = Position en octets dans le fichier
+report-col-description = Description
+report-row-tip = Double-clic ou Entrée : aller à l’image concernée
+report-type-error = Erreur
+report-type-warning = Avert.
+report-type-info = Info
+report-total = { $n ->
+    [one] { $count } message
+   *[other] { $count } messages
+}
+report-groups = { $n ->
+    [one] { $count } groupe
+   *[other] { $count } groupes
+}
+report-muted = { $count } en sourdine
+report-running = analyse en cours
+report-groups-truncated = { $count } premiers groupes seulement
+report-groups-truncated-tip = Les groupes suivants ne sont pas listés : décocher « Regrouper » pour voir tous les messages.
+report-group-count = × { $count }
+report-group-expand = Déplier le groupe
+report-group-collapse = Replier le groupe
+report-group-expand-tip = Afficher les messages du groupe (→)
+report-group-collapse-tip = Masquer les messages du groupe (←)
+report-group-muted = { $id } : { $count } occurrences en sourdine
+report-row-loading = Chargement…
+report-read-failed = Lecture du rapport incomplète : { $reason }
+report-no-file = Aucun fichier ouvert
+report-no-file-body = Ouvrir un fichier : ses messages d’analyse s’affichent ici.
+report-empty = Aucun message
+report-empty-body = Aucun message enregistré pour ce fichier.
+report-empty-filtered = Aucun message ne correspond aux filtres
+report-empty-filtered-body = Modifier les filtres ou la recherche.
+report-empty-running = Aucun message pour l’instant
+report-empty-running-body = Analyse en cours : les messages arrivent au fil de l’analyse.
+
+## Export du rapport (dialogue)
+export-dlg-title = Exporter le rapport
+export-dlg-scope = { $n ->
+    [one] { $count } message, filtres du rapport appliqués
+   *[other] { $count } messages, filtres du rapport appliqués
+}
+export-dlg-path = Fichier
+export-dlg-path-tip = Chemin absolu du fichier à écrire ; les entrées du dossier sont proposées pendant la saisie
+export-dlg-default-name = { $stem }-rapport
+export-dlg-format = Format
+export-dlg-format-csv = CSV (format machine)
+export-dlg-format-csv-tip = Point décimal, UTF-8, identique en toute langue
+export-dlg-format-text = Texte lisible
+export-dlg-format-text-tip = Colonnes du rapport en texte, dans la langue de l’interface
+export-dlg-start = Exporter
+export-dlg-start-tip = Écrire le fichier (remplacé s’il existe)
+export-dlg-running = Export en cours…
+export-dlg-percent = { $percent } %
+export-dlg-done = Rapport exporté : { $path }
+export-dlg-cancelled = Export annulé : le fichier n’a pas été écrit.
+export-dlg-failed = Échec de l’export : { $reason }
+export-dlg-path-empty = Saisir le chemin du fichier.
+export-dlg-path-relative = Saisir un chemin absolu (commençant par /).
+export-dlg-cancel-tip = Arrêter l’export en cours
+export-dlg-close-tip = Fermer ce dialogue
