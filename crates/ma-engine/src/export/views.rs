@@ -25,7 +25,7 @@
 //!   écoulé) : l'export ralentit mais avance, et son annulation, consultée entre deux lectures,
 //!   reste prompte.
 //! - **Progression** : lignes écrites / lignes de la vue (comptées sur l'objet lu).
-//! - **Écriture** : [`super::atomic::AtomicFile`], comme l'export du rapport : annulé ou en
+//! - **Écriture** : [`crate::atomic::AtomicFile`], comme l'export du rapport : annulé ou en
 //!   échec, rien au chemin demandé. Parcours des blocs : `super::blocks`, celui du rapport.
 //! - **Formats** : voir `ExportedView` (contrat). CSV : mêmes règles que le rapport
 //!   (`csv::field`, `csv::params`) ; texte : titres et valeurs d'énumération rendus par Fluent,
@@ -41,7 +41,6 @@ use ma_core::MsgDef;
 use ma_open::{MediaFile, SyntaxAccess};
 use ma_store::ReadLane;
 
-use super::atomic::{self, AtomicFile};
 use super::{JobSink, Sink, blocks, csv, text};
 use crate::api::{
     ApiError, AudioCodecName, BitrateStats, ChromaName, CodecName, ExportFormat, ExportedView,
@@ -50,6 +49,7 @@ use crate::api::{
     RapName, RatioView, ScanName, SeqInfoView, StreamKindName, StructureNode, SummaryRow,
     SyntaxFrame, SyntaxNodeView, TrDashboard, UnitTreeView, ViewExport,
 };
+use crate::atomic::{self, AtomicFile};
 use crate::fluent::Renderer;
 use crate::hooks::{ExportHook, ExportPoint};
 use crate::messages as msg;
