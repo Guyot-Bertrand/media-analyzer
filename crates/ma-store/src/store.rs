@@ -231,10 +231,7 @@ fn open_connections(
     let query = open_reader(path, open, QUERY_CACHE_MIB)?;
     // La voie des analyses s'ouvre comme celle des requêtes.
     let analysis = open_reader(path, open, QUERY_CACHE_MIB)?;
-    Ok((
-        w,
-        [Lane::new(nav), Lane::new(query), Lane::new(analysis)],
-    ))
+    Ok((w, [Lane::new(nav), Lane::new(query), Lane::new(analysis)]))
 }
 
 /// Découpe `v` en lots de `max` éléments au plus, dans l'ordre ; chaque `split_off` ne copie que

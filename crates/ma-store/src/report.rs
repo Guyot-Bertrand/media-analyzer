@@ -1107,7 +1107,10 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         let plan = plan.join(" ; ");
-        assert!(plan.contains("message_marks_seq (run=? AND seq<?)"), "{plan}");
+        assert!(
+            plan.contains("message_marks_seq (run=? AND seq<?)"),
+            "{plan}"
+        );
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
         // Résultat : la plus grande marque qui ne dépasse pas `seq`, par analyse.
         for (run, k, seq) in [(1, 0, 5), (1, 1, 900), (1, 2, 4_000), (2, 0, 950)] {
