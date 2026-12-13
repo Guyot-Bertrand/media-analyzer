@@ -427,9 +427,9 @@ impl Writer {
 
     /// Boucle du fil `ma-settings` : écrit la dernière valeur demandée, une à la fois, avec les
     /// clés inconnues `extra` du fichier lu. `pending` : destination d'une mise de côté qui a
-    /// échoué au chargement. Un échec est rendu au puits
-    /// avec son genre, une fois : le même genre, essai après essai, ne se répète pas ; une
-    /// réussite ou un autre genre le rend de nouveau.
+    /// échoué au chargement. Un échec est rendu au puits avec son genre, une fois : le même
+    /// genre, essai après essai, ne se répète pas ; une réussite ou un autre genre le rend de
+    /// nouveau.
     fn run(
         &self,
         dir: &Path,
