@@ -322,6 +322,8 @@ struct Inner {
     exited: Condvar,
     events: Arc<EventHub>,
     gate: Arc<NavGate>,
+    /// Intervalle du fil `ma-sched-tick` : [`PROGRESS_HEARTBEAT`] (plus court en test).
+    heartbeat: Duration,
 }
 
 impl Inner {
@@ -604,10 +606,10 @@ impl Inner {
                 if !job.listed() || job.info.state != JobState::Running {
                     continue;
                 }
-                if now.duration_since(job.last_emit) >= PROGRESS_HEARTBEAT {
+                if now.duration_since(job.last_emit) >= self.heartbeat {
                     self.report(job);
                 }
-                let due = job.last_emit + PROGRESS_HEARTBEAT;
+                let due = job.last_emit + self.heartbeat;
                 next = Some(next.map_or(due, |n| n.min(due)));
             }
             st = match next {
@@ -653,6 +655,15 @@ impl Scheduler {
     /// Lance les fils de travail et le fil `ma-sched-tick`. Si un fil ne peut être créé, ceux
     /// déjà lancés sont arrêtés et l'erreur est rendue.
     pub fn new(events: Arc<EventHub>, gate: Arc<NavGate>) -> std::io::Result<Scheduler> {
+        Self::with_heartbeat(events, gate, PROGRESS_HEARTBEAT)
+    }
+
+    /// [`Scheduler::new`], le fil `ma-sched-tick` battant toutes les `heartbeat`.
+    fn with_heartbeat(
+        events: Arc<EventHub>,
+        gate: Arc<NavGate>,
+        heartbeat: Duration,
+    ) -> std::io::Result<Scheduler> {
         let sched = Scheduler {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
@@ -662,6 +673,7 @@ impl Scheduler {
                 exited: Condvar::new(),
                 events,
                 gate,
+                heartbeat,
             }),
             threads: Mutex::new(Vec::new()),
         };
@@ -702,13 +714,25 @@ impl Scheduler {
     /// Annule toutes les tâches, arrête les fils et les joint. Attend au plus `timeout` que les
     /// fils se comptent sortis, plus la fin de la sortie des fils déjà comptés sortis (leur
     /// jonction, bornée : ils n'ont plus qu'à rendre la main). Rend les noms des fils qui ne se
-    /// sont pas arrêtés à temps (un travail qui ignore son jeton) ; ils sont laissés détachés. Un
-    /// second appel ne fait rien.
+    /// sont pas arrêtés à temps (un travail qui ignore son jeton) ; ils sont gardés, non joints.
+    ///
+    /// - **Appel depuis un fil de l'ordonnanceur** (un travail qui lâche le dernier `Engine`) :
+    ///   ce fil n'est ni attendu ni joint (il sort de lui-même au retour de son travail), et
+    ///   n'est pas compté bloqué.
+    /// - **Appel suivant** : rien n'est plus attendu ; les fils gardés qui sont sortis depuis
+    ///   sont joints, les autres sont de nouveau nommés.
+    /// - **Appels simultanés** : non coordonnés. Le second prend la liste des fils vide (le
+    ///   premier les tient) et rend `Ok(())` sans attendre, alors que le premier attend encore ;
+    ///   seul le premier dit les fils bloqués. Le seul appelant, `Drop for Engine`, appelle une
+    ///   fois par ordonnanceur. Les faire attendre l'un l'autre (verrou d'arrêt) bloquerait un
+    ///   appel venu d'un fil de l'ordonnanceur jusqu'au délai du premier, qui le compterait
+    ///   alors bloqué : c'est le cas qu'on exclut plus haut.
     pub fn shutdown(&self, timeout: Duration) -> Result<(), Vec<String>> {
         let deadline = Instant::now() + timeout;
+        let me = thread::current().id();
         let mut trash = Trash::new();
         let mut st = self.inner.lock();
-        st.shutdown = true;
+        let again = std::mem::replace(&mut st.shutdown, true);
         let active: Vec<JobId> = st.active.iter().copied().collect();
         for id in active {
             self.inner.cancel(&mut st, id, &mut trash);
@@ -716,7 +740,17 @@ impl Scheduler {
         self.inner.work.notify_all();
         self.inner.tick.notify_all();
         self.inner.done.notify_all();
-        while st.alive > 0 {
+        drop(st);
+        let mut handles =
+            std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
+        // Le fil appelant, s'il est de l'ordonnanceur : lâché (détaché), jamais attendu.
+        let own = handles
+            .iter()
+            .position(|h| h.thread().id() == me)
+            .map(|i| handles.swap_remove(i));
+        let mut st = self.inner.lock();
+        let others = |st: &State| st.alive.saturating_sub(usize::from(own.is_some()));
+        while !again && others(&st) > 0 {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -728,13 +762,13 @@ impl Scheduler {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        // Tous les fils ont passé leur sortie (`Alive` lâché) : chacun finit de rendre la main,
-        // `is_finished` peut encore être faux un instant ; la jonction n'attend que cela.
-        let all_out = st.alive == 0;
+        // Tous les autres fils ont passé leur sortie (`Alive` lâché) : chacun finit de rendre la
+        // main, `is_finished` peut encore être faux un instant ; la jonction n'attend que cela.
+        let all_out = others(&st) == 0;
         drop(st);
-        let handles =
-            std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(own);
         let mut stuck = Vec::new();
+        let mut kept = Vec::new();
         for handle in handles {
             if all_out || handle.is_finished() {
                 // Sorti : la jonction n'attend pas (ou à peine). Un fil n'a pas de panique à
@@ -742,8 +776,13 @@ impl Scheduler {
                 let _ = handle.join();
             } else {
                 stuck.push(handle.thread().name().unwrap_or_default().to_owned());
+                kept.push(handle);
             }
         }
+        self.threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(kept);
         if stuck.is_empty() { Ok(()) } else { Err(stuck) }
     }
 
@@ -2118,19 +2157,60 @@ mod tests {
             .expect_err("un travail ignore son jeton");
         assert_eq!(stuck.len(), 1, "{stuck:?}");
         assert!(stuck[0].starts_with("ma-bg-"), "{stuck:?}");
+        // Un second appel, sans attendre, nomme encore le fil tant qu'il tourne, puis plus rien
+        // une fois qu'il est sorti (il est alors joint).
+        let start = Instant::now();
+        assert_eq!(sched.shutdown(SHUTDOWN_TIMEOUT), Err(stuck));
+        assert!(
+            start.elapsed() < SHUTDOWN_TIMEOUT,
+            "second appel qui attend"
+        );
+        assert!(wait_until(Duration::from_secs(2), || sched
+            .inner
+            .lock()
+            .alive
+            == 0));
+        assert_eq!(sched.shutdown(SHUTDOWN_TIMEOUT), Ok(()));
+        assert!(sched.threads.lock().expect("fils").is_empty());
+    }
+
+    /// Arrêt demandé depuis un fil de l'ordonnanceur (dernier `Engine` lâché par un travail) : le
+    /// fil appelant n'est ni attendu ni joint, l'arrêt ne se dit pas bloqué.
+    #[test]
+    fn shutdown_from_a_scheduler_thread_excludes_it() {
+        let (sched, _rx) = setup();
+        let sched = Arc::new(sched);
+        let (tx, got) = std::sync::mpsc::channel();
+        let s = Arc::clone(&sched);
+        sched.submit(bg(), move |_| {
+            let start = Instant::now();
+            let r = s.shutdown(SHUTDOWN_TIMEOUT);
+            tx.send((r, start.elapsed())).expect("envoi");
+            Ok(())
+        });
+        let (r, took) = got
+            .recv_timeout(Duration::from_secs(5))
+            .expect("arrêt rendu");
+        assert_eq!(r, Ok(()), "fil appelant déclaré bloqué");
+        assert!(took < SHUTDOWN_TIMEOUT, "fil appelant attendu : {took:?}");
     }
 
     #[test]
     fn closed_session_job_emits_nothing_but_its_final() {
-        let (sched, rx) = setup();
-        // Avant la fermeture, progression 0,1 ; après (jeton levé, ignoré 1,2 s), 0,9.
-        let id = sched.submit(bg(), |ctx| -> Result<(), ApiError> {
+        // Battement de 20 ms : le travail qui ignore son jeton en couvre six, sans durer la
+        // seconde de `PROGRESS_HEARTBEAT`.
+        let beat = Duration::from_millis(20);
+        let (hub, rx) = EventHub::new();
+        let sched = Scheduler::with_heartbeat(Arc::new(hub), Arc::new(NavGate::default()), beat)
+            .expect("ordonnanceur");
+        // Avant la fermeture, progression 0,1 ; après (jeton levé, ignoré six battements), 0,9.
+        let id = sched.submit(bg(), move |ctx| -> Result<(), ApiError> {
             while !ctx.cancel.is_cancelled() {
                 ctx.progress(0.1, None);
                 sleep(Duration::from_millis(10));
             }
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(1_200) {
+            while start.elapsed() < beat * 6 {
                 ctx.progress(0.9, None);
                 sleep(Duration::from_millis(10));
             }

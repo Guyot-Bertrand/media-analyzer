@@ -100,6 +100,8 @@ pub struct StructureNode {
 /// (`Event::StructureChanged`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Structure {
+    /// Se compare en égalité seulement (changée ou non) : elle boucle modulo 2^32, une
+    /// génération plus petite n'est pas plus ancienne.
     pub generation: u32,
     pub root: StructureNode,
 }

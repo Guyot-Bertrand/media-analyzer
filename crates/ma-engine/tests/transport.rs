@@ -150,17 +150,21 @@ fn value<T>(
 }
 
 fn dashboard(t: &Engine, s: SessionId) -> TrDashboard {
-    value(t, s, t.tr_dashboard(s, Vec::new()), |r| match r {
-        JobResult::TrDashboard { value } => Some(value),
-        _ => None,
-    })
+    value(
+        t,
+        s,
+        t.tr_dashboard(s, Vec::new()),
+        JobResult::into_tr_dashboard,
+    )
 }
 
 fn bitrate(t: &Engine, s: SessionId) -> BitrateStats {
-    value(t, s, t.bitrate_stats(s, 1_000), |r| match r {
-        JobResult::BitrateStats { value } => Some(value),
-        _ => None,
-    })
+    value(
+        t,
+        s,
+        t.bitrate_stats(s, 1_000),
+        JobResult::into_bitrate_stats,
+    )
 }
 
 fn statuses(t: &Engine, s: SessionId) -> Vec<AnalysisStatus> {
@@ -414,25 +418,21 @@ fn transport_answers_name_their_session() {
     // vide (règle unique « pas d'analyse »).
     assert_eq!(dashboard(&t, u).analysis, None);
     assert_eq!(bitrate(&t, u).analysis, None);
-    let series = value(&t, u, t.bitrate_series(u, Vec::new(), 16), |r| match r {
-        JobResult::BitrateSeries { value } => Some(value),
-        _ => None,
-    });
+    let series = value(
+        &t,
+        u,
+        t.bitrate_series(u, Vec::new(), 16),
+        JobResult::into_bitrate_series,
+    );
     assert_eq!((series.analysis, series.points.len()), (None, 0));
     let hist = value(
         &t,
         u,
         t.tr_histogram(u, TrIndicatorCode::Continuity, None, 16),
-        |r| match r {
-            JobResult::TrHistogram { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_tr_histogram,
     );
     assert_eq!((hist.analysis, hist.buckets.len()), (None, 0));
-    let pcr = value(&t, u, t.pcr_info(u, 256, 16), |r| match r {
-        JobResult::PcrInfo { value } => Some(value),
-        _ => None,
-    });
+    let pcr = value(&t, u, t.pcr_info(u, 256, 16), JobResult::into_pcr_info);
     assert_eq!((pcr.analysis, pcr.rows.len()), (None, 0));
 }
 
@@ -594,10 +594,7 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
         &t,
         s,
         t.tr_histogram(s, TrIndicatorCode::Continuity, Some(0x101), 16),
-        |r| match r {
-            JobResult::TrHistogram { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_tr_histogram,
     );
     assert_eq!(
         (h.indicator, h.pid),
@@ -608,10 +605,7 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     assert_eq!(h.buckets.len(), 16);
     assert_eq!(h.buckets.iter().sum::<u64>(), row.total);
     // Informations PCR : PID rappelé.
-    let p = value(&t, s, t.pcr_info(s, 0x100, 16), |r| match r {
-        JobResult::PcrInfo { value } => Some(value),
-        _ => None,
-    });
+    let p = value(&t, s, t.pcr_info(s, 0x100, 16), JobResult::into_pcr_info);
     assert_eq!(p.pid, 0x100);
 }
 
@@ -696,10 +690,7 @@ fn occurrence_frames_follow_the_program_the_analysis_searched() {
         &t,
         s,
         t.report_page(s, filter, ReportFrom::Start, MAX_PAGE),
-        |r| match r {
-            JobResult::ReportPage { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_report_page,
     );
     let line = page
         .rows
@@ -1232,10 +1223,7 @@ fn report_counts(t: &Engine, s: SessionId) -> ReportCounts {
         t,
         s,
         t.report_counts(s, ReportFilter::default()),
-        |r| match r {
-            JobResult::ReportCounts { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_report_counts,
     )
 }
 

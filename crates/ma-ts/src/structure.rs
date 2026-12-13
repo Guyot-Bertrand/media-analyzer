@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use ma_core::{Family, Message, MessageSink, Param, Severity};
 
-use crate::messages::{PMT_CHANGED, PSI_CRC, PSI_INVALID};
+use crate::messages::{PMT_CHANGED, PSI_CRC, PSI_INVALID, PSI_SECTION_MISSING};
 use crate::packet::PacketFormat;
 use crate::psi::{Section, SectionAssembler};
 use crate::scan::ScannedPacket;
@@ -67,6 +67,10 @@ struct Parts<T> {
     version: Option<u8>,
     last: u8,
     by_number: BTreeMap<u8, T>,
+    /// Réceptions de chaque section depuis la dernière perte sur le PID ([`Parts::disturb`]).
+    received: BTreeMap<u8, u8>,
+    /// Section manquante déjà signalée pour cette version (`ts-psi-section-missing`, une fois).
+    reported: bool,
 }
 
 impl<T> Default for Parts<T> {
@@ -75,6 +79,8 @@ impl<T> Default for Parts<T> {
             version: None,
             last: 0,
             by_number: BTreeMap::new(),
+            received: BTreeMap::new(),
+            reported: false,
         }
     }
 }
@@ -82,14 +88,65 @@ impl<T> Default for Parts<T> {
 impl<T> Parts<T> {
     /// Ajoute une section ; renvoie toutes les sections (0..=last dans l'ordre) quand toutes
     /// sont présentes. Une autre version ou un autre `last_section_number` repart de zéro.
-    fn add(&mut self, s: &Section, part: T) -> Option<Vec<&T>> {
+    ///
+    /// Section manquante (`ts-psi-section-missing`, la 1re, une fois par version) : une section
+    /// déjà reçue revient deux fois (deux cycles entiers de la table) sans elle, et sans perte
+    /// sur le PID de la table depuis sa 1re réception ([`Parts::disturb`]). Une seule
+    /// répétition ne suffit pas (un multiplexeur peut répéter une section dans un cycle), ni une
+    /// section perdue ou refusée, déjà signalée par son propre message (`ts-cc-gap`,
+    /// `ts-psi-crc`, `ts-psi-invalid`…). La table reste en attente : complétée plus tard, elle
+    /// est prise en compte.
+    ///
+    /// Limites : sur un PID où les pertes (ou les CRC faux, même d'une autre table du PID, SDT
+    /// « other » ou BAT sur 0x11) reviennent plus souvent que tous les deux cycles environ, une
+    /// section vraiment manquante n'est jamais signalée (les pertes le sont, et la table reste
+    /// non appliquée) ; une section répétée trois fois de suite dans un cycle (0, 0, 0, 1, 2)
+    /// est signalée à tort, la table étant prise en compte dès la fin du cycle.
+    fn add(
+        &mut self,
+        pid: u16,
+        s: &Section,
+        part: T,
+        sink: &mut dyn MessageSink,
+    ) -> Option<Vec<&T>> {
         if self.version != Some(s.version) || self.last != s.last_section_number {
             self.by_number.clear();
+            self.received.clear();
             self.version = Some(s.version);
             self.last = s.last_section_number;
+            self.reported = false;
         }
         self.by_number.insert(s.section_number, part);
+        let n = self.received.entry(s.section_number).or_default();
+        *n = n.saturating_add(1);
+        let twice_back = *n >= 3;
+        let missing = (0..=self.last).find(|n| !self.by_number.contains_key(n));
+        if let Some(missing) = missing.filter(|_| twice_back && !self.reported) {
+            self.reported = true;
+            sink.push(
+                Message::new(
+                    &PSI_SECTION_MISSING,
+                    Severity::Warning,
+                    Family::Transport,
+                    SUB_FAMILY,
+                )
+                .param("table_id", Param::UInt(u64::from(s.table_id)))
+                .param("section", Param::UInt(u64::from(missing)))
+                .param("last", Param::UInt(u64::from(self.last)))
+                .at(s.offset)
+                .pid(pid),
+            );
+        }
+        if missing.is_some() {
+            return None;
+        }
         (0..=self.last).map(|n| self.by_number.get(&n)).collect()
+    }
+
+    /// Perte sur le PID de la table (paquet perdu, en erreur ou brouillé, section abandonnée,
+    /// CRC faux, section refusée) : une section a pu disparaître, le compte des cycles repart.
+    fn disturb(&mut self) {
+        self.received.clear();
     }
 }
 
@@ -142,9 +199,21 @@ impl StructureBuilder {
         let mut sections = std::mem::take(&mut self.sections);
         sections.clear();
         match pid {
-            PID_PAT => self.pat_asm.push(pkt, &mut sections, sink),
+            PID_PAT => {
+                let before = self.pat_asm.losses();
+                self.pat_asm.push(pkt, &mut sections, sink);
+                if self.pat_asm.losses() != before {
+                    self.pat_parts.disturb();
+                }
+            }
             PID_CAT => self.cat_asm.push(pkt, &mut sections, sink),
-            PID_SDT => self.sdt_asm.push(pkt, &mut sections, sink),
+            PID_SDT => {
+                let before = self.sdt_asm.losses();
+                self.sdt_asm.push(pkt, &mut sections, sink);
+                if self.sdt_asm.losses() != before {
+                    self.sdt_parts.disturb();
+                }
+            }
             _ => {
                 if let Some(asm) = self.pmt_asm.get_mut(&pid) {
                     asm.push(pkt, &mut sections, sink);
@@ -153,6 +222,7 @@ impl StructureBuilder {
         }
         for s in &sections {
             if !s.crc_ok {
+                self.disturb(pid);
                 sink.push(
                     Message::new(&PSI_CRC, Severity::Warning, Family::Transport, SUB_FAMILY)
                         .param("table_id", Param::UInt(u64::from(s.table_id)))
@@ -164,6 +234,15 @@ impl StructureBuilder {
             }
         }
         self.sections = sections;
+    }
+
+    /// Section perdue ou refusée sur `pid` : voir [`Parts::disturb`].
+    fn disturb(&mut self, pid: u16) {
+        match pid {
+            PID_PAT => self.pat_parts.disturb(),
+            PID_SDT => self.sdt_parts.disturb(),
+            _ => {}
+        }
     }
 
     fn invalid(pid: u16, s: &Section, sink: &mut dyn MessageSink) {
@@ -182,10 +261,12 @@ impl StructureBuilder {
 
     fn apply(&mut self, pid: u16, s: &Section, sink: &mut dyn MessageSink) {
         match pid {
-            PID_PAT if s.table_id == 0x00 => match parse_pat(s) {
+            // PAT, PMT et SDT sont des sections longues (H.222.0 §2.4.4.4, §2.4.4.9 ;
+            // EN 300 468 §5.2.3) : une section courte de leur table_id n'est pas lue.
+            PID_PAT if s.table_id == 0x00 => match s.long().then(|| parse_pat(s)).flatten() {
                 Some(pat) if s.section_number <= s.last_section_number => {
                     let ts_id = pat.ts_id;
-                    if let Some(all) = self.pat_parts.add(s, pat) {
+                    if let Some(all) = self.pat_parts.add(pid, s, pat, sink) {
                         let merged = Pat {
                             ts_id,
                             programs: all.iter().flat_map(|p| p.programs.clone()).collect(),
@@ -193,7 +274,10 @@ impl StructureBuilder {
                         self.set_pat(merged);
                     }
                 }
-                _ => Self::invalid(pid, s, sink),
+                _ => {
+                    self.disturb(pid);
+                    Self::invalid(pid, s, sink);
+                }
             },
             PID_CAT => {
                 if s.table_id == TABLE_CAT && !self.has_cat {
@@ -203,9 +287,9 @@ impl StructureBuilder {
             }
             // Sous-table complète (toutes les sections d'une version) : elle remplace les
             // services, un service retiré disparaît.
-            PID_SDT if s.table_id == 0x42 => match parse_sdt(s) {
+            PID_SDT if s.table_id == 0x42 => match s.long().then(|| parse_sdt(s)).flatten() {
                 Some(sdt) if s.section_number <= s.last_section_number => {
-                    if let Some(all) = self.sdt_parts.add(s, sdt) {
+                    if let Some(all) = self.sdt_parts.add(pid, s, sdt, sink) {
                         let services: BTreeMap<u16, SdtService> = all
                             .iter()
                             .flat_map(|t| &t.services)
@@ -217,10 +301,13 @@ impl StructureBuilder {
                         }
                     }
                 }
-                _ => Self::invalid(pid, s, sink),
+                _ => {
+                    self.disturb(pid);
+                    Self::invalid(pid, s, sink);
+                }
             },
             PID_PAT | PID_SDT => {}
-            _ if s.table_id == 0x02 => match parse_pmt(s) {
+            _ if s.table_id == 0x02 => match s.long().then(|| parse_pmt(s)).flatten() {
                 Some(pmt) => self.set_pmt(pid, pmt, s.offset, sink),
                 None => Self::invalid(pid, s, sink),
             },
@@ -336,7 +423,7 @@ mod tests {
     use crate::scan::ScannedPacket;
     use crate::tables::{AudioKind, StreamKind};
     use crate::testutil::{pat, pat_section, pmt, psi_packets, sdt, sdt_section, section};
-    use ma_core::{Codec, VecSink};
+    use ma_core::{Codec, Param, VecSink};
 
     /// Pousse des paquets bruts (188 octets) dans le constructeur.
     fn feed(b: &mut StructureBuilder, sink: &mut VecSink, packets: &[[u8; 188]]) {
@@ -616,6 +703,167 @@ mod tests {
         );
         assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
         assert_eq!(programs(&b), vec![3]);
+    }
+
+    /// PAT de version 7 en trois sections (0 à 2), programmes 1 à 3.
+    fn pat3(n: u8) -> Vec<u8> {
+        pat_section(7, 0, n, 2, &[(u16::from(n) + 1, 0x1000 + u16::from(n))])
+    }
+
+    /// Paquets d'une section à la suite (compteur de continuité suivi).
+    fn send(b: &mut StructureBuilder, sink: &mut VecSink, cc: &mut u8, pid: u16, s: &[u8]) {
+        let p = psi_packets(pid, s, *cc);
+        *cc = cc.wrapping_add(p.len() as u8) & 0x0F;
+        feed(b, sink, &p);
+    }
+
+    #[test]
+    fn pat_with_a_missing_section_is_reported_once_per_version() {
+        let mut b = StructureBuilder::new(PacketFormat::Ts188);
+        let mut sink = VecSink::default();
+        let mut cc = 0;
+        let (s0, s2) = (pat3(0), pat3(2));
+        // Un cycle, puis un 2e, sans la section 1 : rien à dire encore (le flux peut commencer
+        // en cours de cycle, une section peut être répétée dans un cycle).
+        for s in [&s0, &s2, &s0, &s2] {
+            send(&mut b, &mut sink, &mut cc, 0, s);
+        }
+        assert!(sink.messages.is_empty());
+        // La section 0 revient une 2e fois sans la 1 : elle manque, dit une fois.
+        send(&mut b, &mut sink, &mut cc, 0, &s0);
+        assert_eq!(ids(&sink), vec!["ts-psi-section-missing"]);
+        let m = &sink.messages[0];
+        assert_eq!(m.offset, Some(0)); // `feed` numérote les paquets de chaque appel depuis 0
+        assert_eq!(m.pid, Some(0));
+        assert_eq!(
+            m.params,
+            vec![
+                ("table_id", Param::UInt(0)),
+                ("section", Param::UInt(1)),
+                ("last", Param::UInt(2)),
+            ]
+        );
+        for _ in 0..3 {
+            send(&mut b, &mut sink, &mut cc, 0, &s2);
+            send(&mut b, &mut sink, &mut cc, 0, &s0);
+        }
+        assert_eq!(sink.messages.len(), 1);
+        assert!(b.structure().programs.is_empty());
+        // Arrivée plus tard, la section 1 complète la table.
+        send(&mut b, &mut sink, &mut cc, 0, &pat3(1));
+        assert_eq!(b.structure().programs.len(), 3);
+        // Nouvelle version, elle aussi incomplète : de nouveau signalée.
+        let v1 = pat_section(7, 1, 1, 1, &[(2, 0x1001)]);
+        for _ in 0..3 {
+            send(&mut b, &mut sink, &mut cc, 0, &v1);
+        }
+        assert_eq!(
+            ids(&sink),
+            vec!["ts-psi-section-missing", "ts-psi-section-missing"]
+        );
+        assert_eq!(sink.messages[1].params[1], ("section", Param::UInt(0)));
+    }
+
+    /// Section répétée dans un cycle (0, 0, 1, 2) : rien.
+    #[test]
+    fn repeated_section_within_a_cycle_is_not_a_missing_one() {
+        let mut b = StructureBuilder::new(PacketFormat::Ts188);
+        let mut sink = VecSink::default();
+        let mut cc = 0;
+        for n in [0, 0, 1, 2] {
+            send(&mut b, &mut sink, &mut cc, 0, &pat3(n));
+        }
+        assert!(sink.messages.is_empty(), "{:?}", ids(&sink));
+        assert_eq!(b.structure().programs.len(), 3);
+    }
+
+    /// Section perdue ou refusée à chaque cycle (paquet perdu, CRC faux, section invalide) :
+    /// signalée par son propre message, pas comme manquante.
+    #[test]
+    fn lost_or_refused_section_is_not_reported_missing() {
+        let mut bad_crc = pat3(1);
+        *bad_crc.last_mut().unwrap() ^= 0xFF;
+        // Section 1 lisible mais refusée : `section_number` au-delà de `last_section_number`.
+        let refused = {
+            let mut s = pat_section(7, 0, 1, 2, &[(2, 0x1001)]);
+            s[6] = 3;
+            let len = s.len();
+            let crc = crate::psi::crc32_mpeg2(&s[..len - 4]);
+            s[len - 4..].copy_from_slice(&crc.to_be_bytes());
+            s
+        };
+        for (name, lost) in [
+            ("perdue", None),
+            ("CRC", Some(&bad_crc)),
+            ("refusée", Some(&refused)),
+        ] {
+            let mut b = StructureBuilder::new(PacketFormat::Ts188);
+            let mut sink = VecSink::default();
+            let mut cc = 0;
+            for _ in 0..4 {
+                send(&mut b, &mut sink, &mut cc, 0, &pat3(0));
+                match lost {
+                    // Paquet de la section 1 perdu : son compteur est sauté.
+                    None => cc = (cc + 1) & 0x0F,
+                    Some(s) => send(&mut b, &mut sink, &mut cc, 0, s),
+                }
+                send(&mut b, &mut sink, &mut cc, 0, &pat3(2));
+            }
+            assert!(
+                !ids(&sink).contains(&"ts-psi-section-missing"),
+                "{name} : {:?}",
+                ids(&sink)
+            );
+            assert!(b.structure().programs.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn sdt_with_a_missing_section_is_reported() {
+        let (mut b, mut sink) = two_programs();
+        let s1 = sdt_section(1, 0, (1, 1), &[(2, "P", "Deux")]);
+        let mut cc = 0;
+        for _ in 0..3 {
+            send(&mut b, &mut sink, &mut cc, 0x11, &s1);
+        }
+        assert_eq!(ids(&sink), vec!["ts-psi-section-missing"]);
+        assert_eq!(sink.messages[0].params[0], ("table_id", Param::UInt(0x42)));
+        assert_eq!(services(&b), [(1, None), (2, None)]);
+    }
+
+    /// Section courte (`section_syntax_indicator = 0`, sans CRC) de `table_id` et `body`.
+    fn short_section(table_id: u8, body: &[u8]) -> Vec<u8> {
+        let mut s = vec![table_id, 0x30 | (body.len() >> 8) as u8, body.len() as u8];
+        s.extend_from_slice(body);
+        s
+    }
+
+    #[test]
+    fn short_pat_pmt_and_sdt_sections_are_invalid() {
+        let mut b = StructureBuilder::new(PacketFormat::Ts188);
+        let mut sink = VecSink::default();
+        // PAT courte lisible (programme 1 sur le PID 0x100) : ignorée.
+        feed(
+            &mut b,
+            &mut sink,
+            &psi_packets(0, &short_section(0x00, &[0x00, 0x01, 0xE1, 0x00]), 0),
+        );
+        assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
+        assert!(b.structure().programs.is_empty());
+        // Avec une vraie PAT, une PMT courte lisible est ignorée de même.
+        let (mut b, mut sink) = two_programs();
+        let long = pmt(1, 0, 0x100, &[], &[(0x1B, 0x100, &[])]);
+        // Corps de la PMT longue (après l'en-tête étendu, sans CRC) en section courte.
+        let short = short_section(0x02, &long[8..long.len() - 4]);
+        feed(&mut b, &mut sink, &psi_packets(0x1000, &short, 0));
+        assert_eq!(ids(&sink), vec!["ts-psi-invalid"]);
+        assert!(b.structure().programs[0].streams.is_empty());
+        // SDT courte lisible : ignorée.
+        let long = sdt(1, 0, &[(1, "P", "Un")]);
+        let short = short_section(0x42, &long[8..long.len() - 4]);
+        feed(&mut b, &mut sink, &psi_packets(0x11, &short, 0));
+        assert_eq!(ids(&sink), vec!["ts-psi-invalid", "ts-psi-invalid"]);
+        assert_eq!(services(&b), [(1, None), (2, None)]);
     }
 
     /// Programmes 1 et 2 annoncés, sans SDT.

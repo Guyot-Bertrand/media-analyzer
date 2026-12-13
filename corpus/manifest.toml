@@ -7,7 +7,8 @@
 #
 # Champs : name, file, codec (nom ffprobe), profile (profil ffprobe), size (WxH), fps, frames,
 # gop, bframes, code_bits, code_modulo, features, big.
-# Champs optionnels : bitrate (débit cible), derived_from (fichier source d'un fichier dérivé).
+# Champs optionnels : bitrate (débit cible), derived_from (fichier source d'un fichier dérivé), second_size (taille de
+# la 2e séquence d'un fichier `size_change`, à partir de l'image frames / 2).
 #
 # Corpus TR 101 290 (M3) :
 # - muxrate : débit du multiplex CBR (`-muxrate`, bit/s) ; fingerprint : empreinte FNV-1a 64 bits du fichier entier
@@ -686,6 +687,26 @@ code_modulo = 65536
 features = ["closed_gop", "raw_es"]
 big = false
 derived_from = "h264_720p_closed"
+
+# Changement de taille (M5, Tâche 14) : ES H.264 brut de deux séquences encodées à part et mises bout à bout,
+# 10 images en 320x240 (`size`), puis 10 en 160x120 (`second_size`, nouvelle séquence : SPS, PPS, IDR) ; le
+# numéro incrusté continue (10 à 19 dans la 2e séquence). GOP fermé de 5 images, sans B.
+
+[[file]]
+name = "h264_size_change"
+file = "h264_size_change.h264"
+codec = "h264"
+profile = "High"
+size = "320x240"
+second_size = "160x120"
+fps = 25
+frames = 20
+gop = 5
+bframes = 0
+code_bits = 16
+code_modulo = 65536
+features = ["closed_gop", "raw_es", "size_change"]
+big = false
 
 # Longue durée (1 h, `--big` ; la durée de 2 h visée aurait demandé ~66 min de génération : voir 08) : 6 programmes « L1 » à « L6 », chacun H.264 320x180 25 i/s 90 000 images (1 h), GOP 25, 2 B,
 # + MPEG-1 Layer II 128k + AC-3 192k. Vérification : 6 programmes, 18 flux, durée ≥ 3 599 s.

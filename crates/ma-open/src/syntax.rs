@@ -18,9 +18,9 @@
 //! (`rap != RapKind::None`, l'entrée 0 à défaut), avec l'état d'un décodeur qui démarre là, sur
 //! au plus [`MAX_POC_WALK`] images. Le dernier parcours est gardé (un seul, sous verrou) : une
 //! demande plus loin dans la même séquence le prolonge. Le parcours est **annulable** : le jeton
-//! est consulté entre deux entrées lues et entre deux entrées examinées à la recherche du point
-//! de reprise ; une demande annulée rend [`SyntaxError::Cancelled`] et laisse le parcours gardé
-//! tel qu'il était avant elle.
+//! est consulté pendant l'attente de son verrou (tenu par un autre appel), entre deux entrées
+//! lues et entre deux entrées examinées à la recherche du point de reprise ; une demande annulée
+//! rend [`SyntaxError::Cancelled`] et laisse le parcours gardé tel qu'il était avant elle.
 //!
 //! **Pendant l'indexation** : une entrée est lisible dès sa publication (en mémoire), une ligne
 //! `param_sets` seulement quand l'écrivain a validé son lot. Une entrée dont les lignes ne sont
@@ -37,8 +37,12 @@
 //! jamais le verrou du parcours de l'écran et ne remplace jamais le parcours gardé par l'écran.
 //!
 //! **Entrée aux lignes coupées** (plus de `ma_store::MAX_OWN_SETS` jeux portés, flux hostile) :
-//! les jeux en vigueur à sa fin ne peuvent pas être dits. Elle est rendue non interprétable,
-//! sans jeux actifs, sans séquence, grilles ni POC, et sa taille est inconnue.
+//! les jeux en vigueur à sa fin ne peuvent pas être dits ; son arbre est rendu non
+//! interprétable, sans jeux actifs. Ses données (séquence, grilles, POC, taille) ne dépendent
+//! que des jeux en vigueur avant sa 1re unité et de ses octets, qui portent ses propres jeux :
+//! elles sont rendues, et un parcours de POC peut partir d'elle, si ces jeux sont connus (une
+//! ligne gardée est située dans l'entrée : voir `split_own`) ; sinon elles sont absentes et
+//! aucun parcours ne part d'elle.
 
 use ma_core::{
     AuReadError, AuSource, Codec, FrameEntry, PTS_HZ, ParamKind, PicInfo, PtsOrder, RapKind, Ratio,
@@ -47,11 +51,12 @@ use ma_core::{
 use ma_es::{AuData, AuSyntax, PocWalker, StoredParam, au_data, au_syntax};
 use ma_io::{IoError, IoStats, ReadAt};
 use ma_store::{ParamSetRow, ParamSetsFor, ReadLane, Store, StoreError};
-use ma_ts::{MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
+use ma_ts::{AuInfo, MAX_AU_BYTES, TsAuSource, io_read_error, read_es, store_read_error};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Duration;
 
-use crate::es_file::{AU_TOO_LARGE, EsAuSource, read_full};
+use crate::es_file::{AU_TOO_LARGE, EsAuInfo, EsAuSource, read_full};
 
 /// Échec d'une requête de [`SyntaxAccess`].
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +117,10 @@ pub struct FrameData {
     pub tiles: Option<TileGrid>,
 }
 
+/// Intervalle de consultation de l'annulation pendant l'attente du verrou du parcours de POC,
+/// tenu par un autre appel.
+const WALK_LOCK_POLL: Duration = Duration::from_millis(1);
+
 /// Entrées lues au plus par [`SyntaxAccess::stats`] pour trouver la fréquence d'images.
 const STATS_PROBE: u32 = 16;
 
@@ -166,34 +175,59 @@ fn seq_key(codec: Codec, sets: &ParamSetsFor) -> Option<u32> {
 /// son en-tête, ne peuvent pas être pris l'un pour l'autre.
 ///
 /// Pas de borne de fin. `SyntaxEvents::attach` ne rattache une ligne à l'entrée N que si son
-/// octet d'ES précède la fin de N ; seule exception, la file d'événements pleine
-/// (`SyntaxEvents::push`) rattache le plus ancien à l'entrée à venir, et une ligne peut alors
-/// se trouver dans les octets de N + 1 tout en étant rattachée à N. Elle reste dans `own`, sans
-/// conséquence : `own` ne sert qu'à désigner les jeux actifs de la fin de l'entrée, le jeu est
-/// lu à sa place avec les unités de N + 1. Une borne de fin ne ferait que mal classer, en TS,
+/// octet d'ES précède la fin de N. La borne de la file d'événements (`SyntaxEvents::bound`,
+/// plus de 4 096 événements ou 4 Mio de jeux en attente : flux hostile) rattache les plus
+/// anciens à l'entrée à venir sans les situer, mais elle s'applique après les entrées du même
+/// `push`, et le découpeur ne rend les événements d'une AU qu'après la frontière de la
+/// précédente (`ma_es`, événements retenus jusqu'à la 1re tranche) : un jeu chassé appartient
+/// à l'AU en cours, qui sera l'entrée à venir, ou à une AU écartée avant elle, dont il précède
+/// alors le 1er octet (rangé dans `before`). Une borne de fin ne ferait que mal classer, en TS,
 /// un jeu du dernier PES de l'entrée dont l'en-tête couvre plusieurs paquets : la fin de
 /// l'entrée est ancrée au paquet du PUSI, la ligne au paquet qui porte le jeu. Sans position
 /// connue (`start` absent), toutes restent dans `own`.
-fn split_own(sets: ParamSetsFor, start: Option<u64>) -> ParamSetsFor {
+///
+/// Lignes coupées (`truncated`, plus de `ma_store::MAX_OWN_SETS`) : les lignes sont gardées par
+/// `serial`, dans l'ordre du flux, et celles situées avant l'entrée la précèdent dans le flux.
+/// Si une ligne gardée est située dans l'entrée, aucune ligne coupée n'est donc située avant
+/// elle : `before` est complet ([`EntrySets::before_known`]). Seule exception, une ligne TS
+/// dont l'indexeur n'a pas retrouvé le paquet (voir `SyntaxAccess::entry_start`) : coupée, elle
+/// n'est pas appliquée avant la 1re unité, mais reste lue à sa place dans les octets de
+/// l'entrée.
+fn split_own(sets: ParamSetsFor, start: Option<u64>) -> EntrySets {
     let ParamSetsFor {
         mut before,
         own,
         truncated,
     } = sets;
     let Some(start) = start else {
-        return ParamSetsFor {
-            before,
-            own,
-            truncated,
+        return EntrySets {
+            sets: ParamSetsFor {
+                before,
+                own,
+                truncated,
+            },
+            before_known: !truncated,
         };
     };
     let (own, outside): (Vec<_>, Vec<_>) = own.into_iter().partition(|r| r.offset >= start);
     before.extend(outside);
-    ParamSetsFor {
-        before,
-        own,
-        truncated,
+    EntrySets {
+        before_known: !truncated || !own.is_empty(),
+        sets: ParamSetsFor {
+            before,
+            own,
+            truncated,
+        },
     }
+}
+
+/// Jeux d'une entrée séparés par position ([`split_own`]).
+struct EntrySets {
+    sets: ParamSetsFor,
+    /// Les jeux en vigueur avant la 1re unité de l'entrée (`sets.before`) sont tous connus :
+    /// faux seulement si les lignes de l'entrée sont coupées et qu'aucune ligne gardée n'est
+    /// située dans l'entrée (ou que sa position est inconnue).
+    before_known: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -248,6 +282,81 @@ fn out_of_index() -> AuReadError {
     AuReadError::Other {
         kind: std::io::ErrorKind::InvalidInput,
         detail: "au-out-of-index".into(),
+    }
+}
+
+/// Échec de la lecture du détail d'une entrée ([`SyntaxAccess::place`]) : rendu en
+/// [`SyntaxError::Store`] pour l'arbre, les jeux et la taille de séquence (une erreur de la base
+/// n'est pas une erreur d'E/S du fichier), en [`AuReadError`] pour la lecture des octets seule
+/// (comme la source de la piste, `store_read_error`).
+enum PlaceError {
+    Store(StoreError),
+    /// Entrée absente de l'index en base.
+    OutOfIndex,
+}
+
+impl From<PlaceError> for AuReadError {
+    fn from(e: PlaceError) -> Self {
+        match e {
+            PlaceError::Store(e) => store_read_error(&e),
+            PlaceError::OutOfIndex => out_of_index(),
+        }
+    }
+}
+
+impl From<PlaceError> for SyntaxError {
+    fn from(e: PlaceError) -> Self {
+        match e {
+            PlaceError::Store(e) => SyntaxError::Store(e),
+            PlaceError::OutOfIndex => SyntaxError::Read(out_of_index()),
+        }
+    }
+}
+
+/// Détail d'une entrée dans l'index (position dans le fichier, état endommagé), lu en base une
+/// fois par requête ([`Place`]) : pour ses octets, son état endommagé et le partage de ses jeux.
+enum Placed {
+    Ts(AuInfo),
+    Es(EsAuInfo),
+}
+
+impl Placed {
+    /// 1er octet de l'entrée dans le fichier, dans l'unité de `ParamSetRow::offset`
+    /// ([`split_own`]) : ES brut, octet ; TS, paquet (octet 0x47) où l'entrée commence. En TS,
+    /// une ligne du paquet où l'entrée commence compte comme dans l'entrée (un jeu placé avant
+    /// l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre les deux
+    /// entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet (position
+    /// d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant la 1re
+    /// unité, puis relue à sa place.
+    fn start(&self) -> u64 {
+        match self {
+            Placed::Ts(a) => a.start.packet_offset,
+            Placed::Es(a) => a.start,
+        }
+    }
+
+    /// Des octets de l'entrée ont été perdus (TS seulement).
+    fn damaged(&self) -> bool {
+        match self {
+            Placed::Ts(a) => a.damaged,
+            Placed::Es(_) => false,
+        }
+    }
+}
+
+/// Détail de l'entrée `decode_idx`, lu en base à la 1re demande puis gardé le temps d'une
+/// requête ([`SyntaxAccess::place`]).
+struct Place {
+    decode_idx: u32,
+    placed: Option<Placed>,
+}
+
+impl Place {
+    fn new(decode_idx: u32) -> Place {
+        Place {
+            decode_idx,
+            placed: None,
+        }
     }
 }
 
@@ -338,40 +447,49 @@ impl SyntaxAccess {
         Ok(entry)
     }
 
-    /// 1er octet de l'entrée `decode_idx` dans le fichier, dans l'unité de `ParamSetRow::offset`
-    /// ([`split_own`]) : ES brut, octet ; TS, paquet (octet 0x47) où l'entrée commence. En TS,
-    /// une ligne du paquet où l'entrée commence compte comme dans l'entrée (un jeu placé avant
-    /// l'entrée dans ce même paquet est rattaché à l'entrée précédente, sauf écart entre les deux
-    /// entrées dans ce paquet) ; une ligne dont l'indexeur n'a pas retrouvé le paquet (position
-    /// d'un paquet antérieur) compte comme hors de l'entrée : elle est appliquée avant la 1re
-    /// unité, puis relue à sa place.
-    fn entry_start(&self, decode_idx: u32) -> Result<Option<u64>, StoreError> {
+    /// Détail de l'entrée `at` : lu en base (voie de la navigation, voie des analyses pour un
+    /// accès de fond) à la 1re demande de la requête, ensuite gardé dans `at`.
+    fn place<'p>(&self, at: &'p mut Place) -> Result<&'p Placed, PlaceError> {
+        if let Some(placed) = at.placed.take() {
+            return Ok(at.placed.insert(placed));
+        }
         let lane = self.info_lane();
-        Ok(match &self.source {
+        let placed = match &self.source {
             Source::Ts(s) => s
                 .index()
-                .au_on(lane, s.pid(), decode_idx)?
-                .map(|a| a.start.packet_offset),
-            Source::Es(s) => s.index().au_on(lane, decode_idx)?.map(|a| a.start),
-        })
+                .au_on(lane, s.pid(), at.decode_idx)
+                .map(|a| a.map(Placed::Ts)),
+            Source::Es(s) => s
+                .index()
+                .au_on(lane, at.decode_idx)
+                .map(|a| a.map(Placed::Es)),
+        }
+        .map_err(PlaceError::Store)?
+        .ok_or(PlaceError::OutOfIndex)?;
+        Ok(at.placed.insert(placed))
     }
 
-    /// Jeux de l'entrée `decode_idx` (lus sur la voie `lane`), séparés par position
-    /// ([`split_own`]) ; `cancel` est consulté après la lecture en base.
+    /// Jeux de l'entrée `at` (lus sur la voie `lane`), séparés par position ([`split_own`] ; le
+    /// détail de l'entrée n'est lu que si elle porte des jeux) ; `cancel` est consulté après la
+    /// lecture en base.
     fn sets(
         &self,
         lane: ReadLane,
-        decode_idx: u32,
+        at: &mut Place,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<ParamSetsFor, SyntaxError> {
-        let sets = self.store.param_sets_for(lane, self.track, decode_idx)?;
+    ) -> Result<EntrySets, SyntaxError> {
+        let sets = self.store.param_sets_for(lane, self.track, at.decode_idx)?;
         if cancel() {
             return Err(SyntaxError::Cancelled);
         }
         if sets.own.is_empty() {
-            return Ok(sets);
+            return Ok(EntrySets {
+                before_known: !sets.truncated,
+                sets,
+            });
         }
-        Ok(split_own(sets, self.entry_start(decode_idx)?))
+        let start = self.place(at)?.start();
+        Ok(split_own(sets, Some(start)))
     }
 
     /// Syntaxe de l'image `decode_idx` : octets de l'entrée, jeux en vigueur, unités. `cancel`
@@ -404,16 +522,11 @@ impl SyntaxAccess {
         if cancel() {
             return Err(SyntaxError::Cancelled);
         }
-        let damaged = match &self.source {
-            Source::Ts(s) => s
-                .index()
-                .au_on(self.info_lane(), s.pid(), decode_idx)?
-                .is_some_and(|a| a.damaged),
-            Source::Es(_) => false,
-        };
+        let mut at = Place::new(decode_idx);
+        let damaged = self.place(&mut at)?.damaged();
         let mut au = Vec::new();
-        self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(lane, decode_idx, cancel)?;
+        self.read_entry(&mut at, &mut au)?;
+        let sets = self.sets(lane, &mut at, cancel)?.sets;
         let mut syntax = au_syntax(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
         if sets.truncated {
             // Jeux en vigueur à la fin de l'entrée inconnus : aucun montré, entrée non
@@ -447,10 +560,19 @@ impl SyntaxAccess {
     }
 
     fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read_entry(&mut Place::new(decode_idx), buf)
+    }
+
+    /// Octets de l'entrée `at` (son détail lu au plus une fois pour la requête) : par la source
+    /// de la piste, ou par le lecteur des passes de fond.
+    fn read_entry(&self, at: &mut Place, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        match &self.bytes {
-            Bytes::Nav => self.source.au().read_au(decode_idx, buf),
-            Bytes::Background(reader) => self.read_background(&**reader, decode_idx, buf),
+        let placed = self.place(at)?;
+        match (&self.bytes, &self.source, placed) {
+            (Bytes::Nav, Source::Ts(s), Placed::Ts(au)) => s.read_au_at(au, buf),
+            (Bytes::Nav, Source::Es(s), Placed::Es(au)) => s.read_au_at(au, buf),
+            (Bytes::Background(reader), _, _) => self.read_background(&**reader, placed, buf),
+            _ => unreachable!("détail lu sur la source de la piste"),
         }
     }
 
@@ -469,48 +591,37 @@ impl SyntaxAccess {
         .map_err(io_read_error)
     }
 
-    /// Lecture d'un accès de fond : position de l'entrée sur la voie des analyses, octets par
-    /// `reader` comme la source les lit (TS : `ma_ts::read_es` ; ES brut : l'entrée entière,
-    /// bornée à `MAX_AU_BYTES`). L'entrée est d'abord soumise à l'état constaté du fichier,
-    /// partagé par les sources du fichier (TS et ES brut) : vu modifié ⇒ `Modified`, entrée
-    /// au-delà d'une troncature connue ⇒ `Truncated`, sans lecture. Une lecture en échec
-    /// revalide le fichier (un `stat`) puis consulte de nouveau cet état : un fichier modifié
-    /// rend `Modified`, et non l'erreur de lecture qu'il a causée. Une lecture qui réussit ne
-    /// revalide rien (pas de contrôle toutes les `REVALIDATE_EVERY` lectures comme la source) :
-    /// une modification que rien n'a constatée, sans échec de lecture, n'est vue que par
+    /// Lecture d'un accès de fond : position de l'entrée (`placed`, lue sur la voie des analyses),
+    /// octets par `reader` comme la source les lit (TS : `ma_ts::read_es` ; ES brut : l'entrée
+    /// entière, bornée à `MAX_AU_BYTES`). L'entrée est d'abord soumise à l'état constaté du
+    /// fichier, partagé par les sources du fichier (TS et ES brut) : vu modifié ⇒ `Modified`,
+    /// entrée au-delà d'une troncature connue ⇒ `Truncated`, sans lecture. Une lecture en échec
+    /// revalide le fichier (un `stat`) puis consulte de nouveau cet état : un fichier modifié rend
+    /// `Modified`, et non l'erreur de lecture qu'il a causée. Une lecture qui réussit ne revalide
+    /// rien (pas de contrôle toutes les `REVALIDATE_EVERY` lectures comme la source) : une
+    /// modification que rien n'a constatée, sans échec de lecture, n'est vue que par
     /// [`SyntaxAccess::check_file`] au début de l'accès.
     fn read_background(
         &self,
         reader: &dyn ReadAt,
-        decode_idx: u32,
+        placed: &Placed,
         buf: &mut Vec<u8>,
     ) -> Result<(), AuReadError> {
-        let lane = ReadLane::Analysis;
-        match &self.source {
-            Source::Ts(s) => {
-                let au = s
-                    .index()
-                    .au_on(lane, s.pid(), decode_idx)
-                    .map_err(|e| store_read_error(&e))?
-                    .ok_or_else(out_of_index)?;
-                s.check_au(&au).map_err(io_read_error)?;
+        match (&self.source, placed) {
+            (Source::Ts(s), Placed::Ts(au)) => {
+                s.check_au(au).map_err(io_read_error)?;
                 let format = s.index().format();
                 read_es(reader, format, s.pid(), au.start, au.end, buf)
                     .or_else(|e| {
                         buf.clear();
                         s.check_file()?;
-                        s.check_au(&au)?;
+                        s.check_au(au)?;
                         Err(e)
                     })
                     .map_err(io_read_error)
             }
-            Source::Es(s) => {
-                let au = s
-                    .index()
-                    .au_on(lane, decode_idx)
-                    .map_err(|e| store_read_error(&e))?
-                    .ok_or_else(out_of_index)?;
-                s.check_au(&au).map_err(io_read_error)?;
+            (Source::Es(s), Placed::Es(au)) => {
+                s.check_au(au).map_err(io_read_error)?;
                 let size = usize::try_from(au.end.saturating_sub(au.start)).unwrap_or(usize::MAX);
                 if size > MAX_AU_BYTES {
                     return Err(io_read_error(IoError::InvalidData(AU_TOO_LARGE)));
@@ -521,11 +632,12 @@ impl SyntaxAccess {
                     .or_else(|e| {
                         buf.clear();
                         s.check_file()?;
-                        s.check_au(&au)?;
+                        s.check_au(au)?;
                         Err(e)
                     })
                     .map_err(io_read_error)
             }
+            _ => unreachable!("détail lu sur la source de la piste"),
         }
     }
 
@@ -557,22 +669,25 @@ impl SyntaxAccess {
         cancel: &dyn Fn() -> bool,
     ) -> Result<FrameData, SyntaxError> {
         let entry = self.committed_entry(decode_idx)?;
+        let mut at = Place::new(decode_idx);
         let mut au = Vec::new();
-        self.read_au(decode_idx, &mut au)?;
-        let sets = self.sets(lane, decode_idx, cancel)?;
+        self.read_entry(&mut at, &mut au)?;
+        let own = self.sets(lane, &mut at, cancel)?;
+        let sets = &own.sets;
         let AuData {
             mut seq,
             pic,
             mut grids,
             mut tiles,
         } = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
-        let poc = if sets.truncated {
-            // Entrée non interprétable (voir `frame`) : ni séquence, ni grilles, ni POC.
+        let poc = if own.before_known {
+            self.poc(lane, decode_idx, &au, &own, cancel)?
+        } else {
+            // Jeux d'avant la 1re unité inconnus (voir le module) : ni séquence, ni grilles, ni
+            // POC.
             (seq, tiles) = (None, None);
             grids.clear();
             None
-        } else {
-            self.poc(lane, decode_idx, &au, cancel)?
         };
         Ok(FrameData {
             entry,
@@ -585,12 +700,48 @@ impl SyntaxAccess {
         })
     }
 
-    /// POC de l'entrée `decode_idx` (validée), dont `au` sont les octets.
+    /// Parcours gardé, sous son verrou. Un autre appel peut le tenir pendant la lecture de
+    /// [`MAX_POC_WALK`] entrées : l'attente consulte `cancel` toutes les [`WALK_LOCK_POLL`] et
+    /// rend `Cancelled` sans attendre la fin de ce parcours. Un parcours interrompu par une
+    /// panique (verrou empoisonné) n'est pas fiable : il est oublié.
+    ///
+    /// Sondage plutôt qu'attente sur condvar : `cancel` est une fonction sans notification,
+    /// qu'une condvar devrait de toute façon relire à échéance courte ; elle n'apporterait que
+    /// le réveil immédiat au relâchement (ici au plus [`WALK_LOCK_POLL`] plus tard, devant un
+    /// parcours de quelques millisecondes à quelques centaines), au prix d'un garde maison
+    /// (drapeau occupé, réveil au `Drop`, y compris en panique, pour garder l'empoisonnement).
+    /// L'équité n'y gagnerait pas : `std::sync::Condvar` ne la garantit pas non plus. La
+    /// contention est rare (deux demandes de syntaxe simultanées qui parcourent), et chaque
+    /// appel retrouve le parcours gardé par le précédent.
+    fn walk_lock(
+        &self,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<MutexGuard<'_, Option<Walk>>, SyntaxError> {
+        loop {
+            match self.walk.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    let mut g = poisoned.into_inner();
+                    *g = None;
+                    return Ok(g);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    if cancel() {
+                        return Err(SyntaxError::Cancelled);
+                    }
+                    std::thread::sleep(WALK_LOCK_POLL);
+                }
+            }
+        }
+    }
+
+    /// POC de l'entrée `decode_idx` (validée), dont `au` sont les octets et `own` les jeux.
     fn poc(
         &self,
         lane: ReadLane,
         decode_idx: u32,
         au: &[u8],
+        own: &EntrySets,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Option<i32>, SyntaxError> {
         if self.codec == Codec::Mpeg2 {
@@ -609,15 +760,7 @@ impl SyntaxAccess {
             }
             Ok(None)
         };
-        let mut walk = match self.walk.lock() {
-            Ok(g) => g,
-            Err(poisoned) => {
-                // Un parcours interrompu par une panique n'est pas fiable : il est oublié.
-                let mut g = poisoned.into_inner();
-                *g = None;
-                g
-            }
-        };
+        let mut walk = self.walk_lock(cancel)?;
         // Point de reprise du parcours gardé, s'il couvre encore l'image : seules les entrées
         // qui le suivent sont à examiner (un point de reprise plus récent l'emporte).
         let kept = walk
@@ -647,27 +790,36 @@ impl SyntaxAccess {
         let from = cur.as_ref().and_then(|w| w.pos).map_or(start, |p| p + 1);
         let mut buf = Vec::new();
         for i in from..=decode_idx {
+            let mut at = Place::new(i);
             let bytes: &[u8] = if i == decode_idx {
                 au
             } else {
                 if cancel() {
                     return Err(SyntaxError::Cancelled);
                 }
-                self.read_au(i, &mut buf)?;
+                self.read_entry(&mut at, &mut buf)?;
                 &buf
             };
             if cur.is_none() {
-                // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5).
-                let sets = self.sets(lane, i, cancel)?;
-                if sets.truncated {
-                    // Jeux du point de reprise incomplets : pas de parcours (le gardé reste).
+                // Point de reprise : jeux en vigueur avant sa 1re unité (D10 de M5) ; ceux de
+                // l'entrée demandée sont déjà lus.
+                let read;
+                let rap = if i == decode_idx {
+                    own
+                } else {
+                    read = self.sets(lane, &mut at, cancel)?;
+                    &read
+                };
+                if !rap.before_known {
+                    // Jeux d'avant le point de reprise incomplets : pas de parcours (le gardé
+                    // reste).
                     return Ok(None);
                 }
                 cur = Some(Walk {
                     start,
                     pos: None,
                     poc: None,
-                    walker: PocWalker::new(self.codec, &stored(&sets.before)),
+                    walker: PocWalker::new(self.codec, &stored(&rap.sets.before)),
                 });
             }
             let Some(w) = cur.as_mut() else {
@@ -693,9 +845,11 @@ impl SyntaxAccess {
             .min(self.store.committed_frames(self.track));
         let mut au = Vec::new();
         for i in 0..probe {
-            self.read_au(i, &mut au)?;
-            let sets = self.sets(ReadLane::Query, i, &|| false)?;
-            if sets.truncated {
+            let mut at = Place::new(i);
+            self.read_entry(&mut at, &mut au)?;
+            let EntrySets { sets, before_known } =
+                self.sets(ReadLane::Query, &mut at, &|| false)?;
+            if !before_known {
                 continue;
             }
             let data = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own));
@@ -722,14 +876,21 @@ impl SyntaxAccess {
     pub fn stats(&self) -> Result<SeqStats, SyntaxError> {
         let src = self.source.au();
         let (frames, bytes) = self.source.published_bytes();
-        let rate = {
-            let mut rate = lock(&self.rate);
-            if let Rate::Unknown = *rate {
-                *rate = self.frame_rate(frames)?;
-            }
-            match *rate {
-                Rate::Fixed(r) => r,
-                Rate::Unknown => None,
+        // Sonde hors du verrou (jusqu'à 16 AU et 16 lectures en base) : deux appels concurrents
+        // peuvent sonder tous deux, aucun n'attend l'autre ; la 1re valeur fixée reste.
+        let known = *lock(&self.rate);
+        let rate = match known {
+            Rate::Fixed(r) => r,
+            Rate::Unknown => {
+                let found = self.frame_rate(frames)?;
+                let mut rate = lock(&self.rate);
+                if let Rate::Unknown = *rate {
+                    *rate = found;
+                }
+                match *rate {
+                    Rate::Fixed(r) => r,
+                    Rate::Unknown => None,
+                }
             }
         };
         let hz = u128::from(PTS_HZ);
@@ -783,11 +944,14 @@ impl SyntaxAccess {
     /// (lecture de l'AU), `Store`.
     pub fn seq_size(&self, decode_idx: u32) -> Result<Option<(u32, u32)>, SyntaxError> {
         self.committed_entry(decode_idx)?;
-        let sets = self.sets(ReadLane::Query, decode_idx, &|| false)?;
-        if sets.truncated {
+        let mut at = Place::new(decode_idx);
+        let EntrySets { sets, before_known } = self.sets(ReadLane::Query, &mut at, &|| false)?;
+        if !before_known {
             return Ok(None);
         }
-        let key = seq_key(self.codec, &sets);
+        // Lignes coupées : le dernier jeu de séquence de l'entrée n'est pas connu, la taille
+        // n'est pas gardée (elle se lit dans les octets de l'entrée).
+        let key = seq_key(self.codec, &sets).filter(|_| !sets.truncated);
         if let Some(k) = key
             && let Some((kept, size)) = *lock(&self.size)
             && kept == k
@@ -795,7 +959,7 @@ impl SyntaxAccess {
             return Ok(Some(size));
         }
         let mut au = Vec::new();
-        self.read_au(decode_idx, &mut au)?;
+        self.read_entry(&mut at, &mut au)?;
         let size = au_data(self.codec, &au, &stored(&sets.before), &stored(&sets.own))
             .seq
             .map(|s| (s.width, s.height));
@@ -827,6 +991,155 @@ mod tests {
         rows.iter().map(|r| r.serial).collect()
     }
 
+    /// Lignes coupées : les jeux d'avant la 1re unité sont connus si une ligne gardée est située
+    /// dans l'entrée (les lignes coupées la suivent dans le flux), inconnus si toutes les lignes
+    /// gardées la précèdent ou si la position de l'entrée est inconnue.
+    #[test]
+    fn cut_rows_hide_the_sets_before_the_entry_only_without_a_kept_row_inside() {
+        let pps = [0x68, 0xCE, 0x3C, 0x80];
+        let cut = |own: Vec<ParamSetRow>, truncated| ParamSetsFor {
+            before: vec![row(0, 10, &pps)],
+            own,
+            truncated,
+        };
+        let inside = vec![row(1, 600, &pps), row(2, 1_000, &pps)];
+        let outside = vec![row(1, 600, &pps), row(2, 900, &pps)];
+        let known = |sets, start| split_own(sets, start).before_known;
+        assert!(known(cut(inside.clone(), true), Some(1_000)));
+        assert!(!known(cut(outside.clone(), true), Some(1_000)));
+        assert!(!known(cut(inside.clone(), true), None));
+        assert!(known(cut(outside, false), Some(1_000)));
+        assert!(known(cut(inside, false), None));
+    }
+
+    /// `es_h264` indexé et l'accès à sa syntaxe (le fichier garde l'index).
+    fn es_h264() -> (crate::EsFile, Arc<SyntaxAccess>) {
+        let path = ma_testkit::corpus_file("es_h264");
+        let store = Arc::new(ma_store::Workspace::temporary().unwrap())
+            .create_store(ma_store::StoreOptions::default())
+            .unwrap();
+        let mut f = crate::EsFile::start_with_syntax(
+            ma_io::FileSource::open(&path).unwrap(),
+            Codec::H264,
+            store,
+            ma_es::SyntaxLevel::Full,
+        );
+        f.join().unwrap();
+        let syn = Arc::new(f.syntax());
+        (f, syn)
+    }
+
+    /// L'attente du verrou du parcours de POC consulte l'annulation : une demande annulée
+    /// pendant qu'un autre appel tient le parcours (lecture de 4 096 entrées au plus) rend
+    /// `Cancelled` sans attendre qu'il le lâche.
+    #[test]
+    fn waiting_for_the_poc_walk_is_cancellable() {
+        let (_f, syn) = es_h264();
+        let held = syn.walk.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(&syn);
+        let t = std::thread::spawn(move || {
+            // 1er appel : après la lecture des jeux de l'entrée ; ensuite, annulée.
+            let calls = std::cell::Cell::new(0u32);
+            let r = waiter.data(5, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            });
+            let _ = tx.send(matches!(r, Err(SyntaxError::Cancelled)));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        t.join().unwrap();
+        assert_eq!(got, Ok(true), "attente du verrou du parcours non annulée");
+        // Le verrou relâché, la demande aboutit.
+        assert!(syn.data(5, &|| false).unwrap().poc.is_some());
+    }
+
+    /// Lecteur de fond dont la 1re lecture est retenue jusqu'à un signal (son entrée est
+    /// annoncée) ; les suivantes lisent aussitôt.
+    struct FirstReadHeld {
+        inner: Arc<dyn ReadAt>,
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl ReadAt for FirstReadHeld {
+        fn len(&self) -> u64 {
+            self.inner.len()
+        }
+
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, IoError> {
+            let release = lock(&self.release).take();
+            if let Some(release) = release {
+                if let Some(entered) = lock(&self.entered).take() {
+                    let _ = entered.send(());
+                }
+                let _ = release.recv_timeout(std::time::Duration::from_secs(60));
+            }
+            self.inner.read_at(offset, buf)
+        }
+    }
+
+    /// La sonde de la fréquence d'images de `stats` ne tient pas le verrou de la fréquence : un
+    /// 2e appel pendant une sonde retenue (lecture bloquée) sonde à son tour et répond, sans
+    /// attendre la 1re.
+    #[test]
+    fn frame_rate_probe_does_not_block_other_stats() {
+        let (f, _) = es_h264();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let reader = Arc::new(FirstReadHeld {
+            inner: f.reader(),
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let syn = Arc::new(f.syntax().background(reader));
+        let first = Arc::clone(&syn);
+        let a = std::thread::spawn(move || first.stats().map(|s| s.duration));
+        entered
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("sonde jamais commencée");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let second = Arc::clone(&syn);
+        let b = std::thread::spawn(move || {
+            let _ = tx.send(second.stats().map(|s| s.duration).ok());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
+        release.send(()).unwrap();
+        let first = a.join().unwrap().unwrap();
+        b.join().unwrap();
+        let got = got.expect("2e appel bloqué derrière la sonde du 1er");
+        assert!(got.is_some_and(|d| d.is_some()), "{got:?}");
+        assert_eq!(got, Some(first));
+    }
+
+    /// Un parcours de POC dont le verrou est empoisonné (panique d'un appelant qui le tenait)
+    /// n'est pas repris : il est oublié et refait. Ici, le parcours laissé par la panique porte
+    /// un faux POC pour l'image demandée ; il ne doit pas être rendu.
+    #[test]
+    fn poisoned_poc_walk_is_forgotten() {
+        let (_f, syn) = es_h264();
+        let n = 5;
+        let want = syn.data(n, &|| false).unwrap().poc;
+        assert!(want.is_some());
+        let start = syn.walk.lock().unwrap().as_ref().map(|w| w.start).unwrap();
+        let poisoner = Arc::clone(&syn);
+        let r = std::thread::spawn(move || {
+            let mut g = poisoner.walk.lock().unwrap();
+            *g = Some(Walk {
+                start,
+                pos: Some(n),
+                poc: Some(12_345),
+                walker: PocWalker::new(Codec::H264, &[]),
+            });
+            panic!("parcours interrompu");
+        })
+        .join();
+        assert!(r.is_err());
+        assert!(syn.walk.is_poisoned());
+        assert_eq!(syn.data(n, &|| false).unwrap().poc, want);
+    }
+
     #[test]
     fn own_rows_are_split_by_position_never_by_bytes() {
         // Entrée commençant à l'octet 1 000. (a) PPS avant l'entrée, aux mêmes octets que celui
@@ -842,11 +1155,11 @@ mod tests {
             ],
             truncated: false,
         };
-        let got = split_own(sets.clone(), Some(1_000));
+        let got = split_own(sets.clone(), Some(1_000)).sets;
         assert_eq!(serials(&got.before), [0, 1]);
         assert_eq!(serials(&got.own), [2, 3, 4]);
         // Sans position connue : toutes lues dans l'ordre du flux.
-        let got = split_own(sets, None);
+        let got = split_own(sets, None).sets;
         assert_eq!(
             (serials(&got.before), serials(&got.own)),
             (vec![0], vec![1, 2, 3, 4])

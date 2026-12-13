@@ -91,14 +91,22 @@ pub struct SectionAssembler {
     start_offset: u64,
     start_packet: u64,
     last_cc: Option<u8>,
+    /// Pertes de données vues sur le PID ([`SectionAssembler::losses`]).
+    losses: u64,
 }
 
 impl Section {
+    /// Section longue (`section_syntax_indicator = 1`) : en-tête étendu et CRC-32.
+    #[must_use]
+    pub fn long(&self) -> bool {
+        self.head[1] & 0x80 != 0
+    }
+
     /// CRC-32 d'une section courte qui en porte un en fin de `body` (TOT, ETSI EN 300 468
     /// §5.2.6) : `crc32_mpeg2(head ‖ body) == 0`. Pour une section longue, renvoie `crc_ok`.
     #[must_use]
     pub fn short_crc_ok(&self) -> bool {
-        if self.head[1] & 0x80 != 0 {
+        if self.long() {
             return self.crc_ok;
         }
         crc_update(crc32_mpeg2(&self.head), &self.body) == 0
@@ -115,7 +123,16 @@ impl SectionAssembler {
             start_offset: 0,
             start_packet: 0,
             last_cc: None,
+            losses: 0,
         }
+    }
+
+    /// Nombre de pertes de données vues sur le PID depuis la création : paquet en erreur (TEI) ou
+    /// brouillé, saut du compteur de continuité, pointeur ou longueur de section invalides. Une
+    /// section a pu disparaître sans trace à chacune.
+    #[must_use]
+    pub fn losses(&self) -> u64 {
+        self.losses
     }
 
     /// Offset du paquet où commence la section en cours d'assemblage (`None` hors section : rien
@@ -162,6 +179,7 @@ impl SectionAssembler {
         // Brouillé, en erreur ou sans charge utile : rien à assembler (une donnée douteuse
         // interrompt la section en cours).
         if h.scrambling != 0 || h.tei {
+            self.losses += 1;
             self.abandon(sink);
             self.last_cc = None;
             return;
@@ -177,6 +195,7 @@ impl SectionAssembler {
             }
             // Un saut de compteur abandonne la section, même avec `discontinuity_indicator`.
             if h.cc != (last + 1) & 0x0F {
+                self.losses += 1;
                 self.abandon(sink);
             }
         }
@@ -190,6 +209,7 @@ impl SectionAssembler {
                         .param("pointer", Param::UInt(pointer as u64))
                         .param("available", Param::UInt(rest.len() as u64)),
                 );
+                self.losses += 1;
                 self.reset();
                 return;
             }
@@ -235,6 +255,7 @@ impl SectionAssembler {
                         self.message(&PSI_TOO_LONG, self.start_offset)
                             .param("length", Param::UInt(length as u64)),
                     );
+                    self.losses += 1;
                     self.reset();
                     // Impossible de retrouver le début de la section suivante dans ce paquet.
                     return;

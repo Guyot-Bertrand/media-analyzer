@@ -31,7 +31,7 @@ use crate::framer::{NalKind, NalParser};
 use crate::startcode::is_slice;
 use crate::{
     AuMeta, Field, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES,
-    MAX_SLICE_HEADER_BYTES, ParamSet, RapClass, SyntaxLevel,
+    MAX_SLICE_HEADER_BYTES, ParamSet, RapClass, SyntaxLevel, kept_whole,
 };
 
 /// Fautes de dépendance (D4 c) et jeux qui les réarment. `syn-h264-slice-pps-missing` a pour
@@ -234,7 +234,7 @@ impl H264 {
         // Un jeu identique au précédent (non relu, D4 a) n'est pas signalé de nouveau.
         if matches!(t, 7 | 8)
             && self.last.parsed.is_some()
-            && self.last.len > MAX_PARAM_SET_BYTES as u64
+            && self.last.len >= MAX_PARAM_SET_BYTES as u64
         {
             let f = FaultEvent {
                 es_offset: at,
@@ -280,6 +280,8 @@ impl NalParser for H264 {
         self.last.parsed = None;
         match ty {
             7 | 8 => {
+                // Lu coupé s'il atteint la borne, comme le sera sa copie stockée.
+                let whole = kept_whole(unit.len(), len, MAX_PARAM_SET_BYTES);
                 let kind = if ty == 7 {
                     ParamKind::Sps
                 } else {

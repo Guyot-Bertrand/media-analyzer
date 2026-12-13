@@ -19,7 +19,8 @@ use ma_open::{
     Location, MAX_POC_WALK, MediaFile, OpenOptions, Registry, SyntaxAccess, SyntaxError, TsReader,
 };
 use ma_store::{
-    MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreOptions, Workspace,
+    MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreError, StoreOptions,
+    Workspace, WriterHold,
 };
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
@@ -816,24 +817,23 @@ fn unknown_frame_is_an_error() {
     assert_eq!(u32::from(ES_TRACK), 0);
 }
 
-/// ES brut `path` en cours d'indexation, sur une base dont chaque validation est retardée de
-/// `delay`.
-fn es_file_delayed(path: &Path, codec: Codec, delay: Duration) -> (EsFile, SyntaxAccess) {
+/// ES brut `path` en cours d'indexation, sur une base dont l'écrivain est retenu dès sa
+/// création : rien n'est validé avant que la retenue rendue soit lâchée.
+fn es_file_held(path: &Path, codec: Codec) -> (EsFile, SyntaxAccess, WriterHold) {
     let store = Arc::new(Workspace::temporary().unwrap())
-        .create_store(StoreOptions {
-            commit_delay: delay,
-            ..StoreOptions::default()
-        })
+        .create_store(StoreOptions::default())
         .unwrap();
+    let hold = store.hold_writer().unwrap();
     let f = EsFile::start(FileSource::open(path).unwrap(), codec, store);
     let syn = f.syntax();
-    (f, syn)
+    (f, syn, hold)
 }
 
 #[test]
 fn uncommitted_entry_is_not_answered() {
     // D10 : les lignes `param_sets` de l'entrée la plus récente peuvent manquer tant que
-    // l'écrivain ne les a pas validées ; aucune réponse n'est donnée sur elles.
+    // l'écrivain ne les a pas validées ; aucune réponse n'est donnée sur elles. Écrivain retenu
+    // (aucune validation) : déterministe, sans délai de validation.
     let data = avc::stream(30, |i| {
         if i % 10 == 0 {
             vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
@@ -843,25 +843,38 @@ fn uncommitted_entry_is_not_answered() {
     });
     let dir = tempfile::tempdir().unwrap();
     let path = write_temp(&dir, "late.h264", &data);
-    let (mut f, syn) = es_file_delayed(&path, Codec::H264, Duration::from_secs(2));
+    // Écrivain retenu : l'indexation de ces 30 entrées envoie quelques lots (détail, jeux,
+    // unités, par publication), moins que `WRITE_QUEUE` : la file n'est jamais pleine (vérifié
+    // après le relâchement). Pleine, elle bloquerait l'indexeur et l'attente de la publication
+    // échouerait (jamais un passage à tort).
+    let (mut f, syn, hold) = es_file_held(&path, Codec::H264);
     let t0 = Instant::now();
     while f.index().published() < 30 {
-        assert!(t0.elapsed() < Duration::from_secs(10), "publication");
+        assert!(t0.elapsed() < WAIT, "publication");
         std::thread::sleep(Duration::from_millis(1));
     }
     let last = 29;
-    assert!(f.store().committed_frames(ES_TRACK) <= last, "déjà validée");
+    assert_eq!(
+        f.store().committed_frames(ES_TRACK),
+        0,
+        "validée malgré la retenue"
+    );
     let never = || false;
-    assert!(matches!(
-        syn.frame(last, &never),
-        Err(SyntaxError::NotCommitted)
-    ));
-    assert!(matches!(
-        syn.data(last, &never),
-        Err(SyntaxError::NotCommitted)
-    ));
-    assert!(matches!(syn.seq_size(last), Err(SyntaxError::NotCommitted)));
+    for i in [0, last] {
+        assert!(matches!(
+            syn.frame(i, &never),
+            Err(SyntaxError::NotCommitted)
+        ));
+        assert!(matches!(
+            syn.data(i, &never),
+            Err(SyntaxError::NotCommitted)
+        ));
+        assert!(matches!(syn.seq_size(i), Err(SyntaxError::NotCommitted)));
+    }
+    drop(hold);
     f.store().flush().unwrap();
+    let queued = f.store().writer_stats().max_queue;
+    assert!(queued < ma_store::WRITE_QUEUE, "{queued} lots en file");
     assert!(syn.frame(last, &never).unwrap().syntax.interpretable);
     assert_eq!(syn.data(last, &never).unwrap().poc, Some(2 * 9));
     assert_eq!(syn.seq_size(last).unwrap(), Some((320, 240)));
@@ -870,22 +883,35 @@ fn uncommitted_entry_is_not_answered() {
 
 #[test]
 fn poc_walk_is_cancellable() {
-    // Report de M4 : `data` n'était pas annulable (jusqu'à 4 096 entrées lues).
+    // Report de M4 : `data` n'était pas annulable (jusqu'à 4 096 entrées lues). L'image 4 000
+    // demande, sans parcours gardé, un parcours de 4 001 entrées depuis l'IDR 0 : le compte des
+    // AU lues dit si le parcours a lieu (sans minutage).
     let dir = tempfile::tempdir().unwrap();
     let (_f, syn) = long_gop(&dir, 6_000);
-    let t0 = Instant::now();
+    // Annulé pendant la recherche du point de reprise (2e appel ; le 1er suit la lecture des
+    // jeux de l'entrée), avant toute lecture du parcours : seule l'AU demandée est lue.
+    let calls = std::cell::Cell::new(0u32);
+    let after_sets = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    };
+    let before = syn.au_reads();
     assert!(matches!(
-        syn.data(5_000, &|| true),
+        syn.data(4_000, &after_sets),
         Err(SyntaxError::Cancelled)
     ));
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(100), "{took:?}");
+    assert_eq!(
+        syn.au_reads() - before,
+        1,
+        "parcours lu malgré l'annulation"
+    );
+    // À plus de `MAX_POC_WALK` images du point de reprise : aucun parcours.
     assert_eq!(syn.data(5_000, &|| false).unwrap().poc, None);
     // Annulé en cours de parcours : le parcours gardé reste celui d'avant l'appel.
     assert_eq!(data(&syn, 100).poc, Some(200));
     // Balayage des points de reprise de 4 000 entrées (4 000 appels), puis annulation dans la
     // lecture des entrées, une cinquantaine plus loin.
-    let calls = std::cell::Cell::new(0u32);
+    calls.set(0);
     let late = || {
         calls.set(calls.get() + 1);
         calls.get() > 4_050
@@ -906,6 +932,10 @@ fn poc_walk_is_cancellable() {
         1,
         "parcours d'avant l'appel repris"
     );
+    // Sans annulation, la même demande parcourt bien les entrées 102 à 4 000.
+    let before = syn.au_reads();
+    assert_eq!(data(&syn, 4_000).poc, Some(2 * 4_000));
+    assert_eq!(syn.au_reads() - before, 3_899);
 }
 
 #[test]
@@ -1807,9 +1837,15 @@ fn entry_with_too_many_sets_is_not_interpretable() {
     let s = frame(&syn, 0);
     assert!(!s.syntax.interpretable);
     assert_eq!(s.syntax.active, []);
+    // Données : elles ne dépendent que des jeux en vigueur avant la 1re unité (aucun ici, et
+    // aucune ligne coupée n'est située avant l'entrée) et des octets de l'entrée, qui portent
+    // tous les PPS : séquence, grille, POC et taille sont rendus (POC du GOP gardé).
     let d = data(&syn, 0);
-    assert_eq!((d.seq, d.grids.len(), d.poc), (None, 0, None));
-    assert_eq!(syn.seq_size(0).unwrap(), None);
+    let seq = d.seq.expect("séquence");
+    assert_eq!((seq.width, seq.height), (320, 240));
+    assert_eq!((d.grids.len(), d.poc), (1, Some(0)));
+    assert_eq!(syn.seq_size(0).unwrap(), Some((320, 240)));
+    assert_eq!(data(&syn, 3).poc, Some(6));
     // L'entrée suivante connaît le dernier PPS (en vigueur à l'entrée 0).
     let next = frame(&syn, 1);
     assert!(next.syntax.interpretable);
@@ -2773,5 +2809,52 @@ fn background_walk_neither_blocks_nor_replaces_the_screen_walk() {
         screen.au_reads() - before,
         1,
         "parcours gardé par l'écran remplacé"
+    );
+}
+
+/// Une requête lit la position de son entrée en base une seule fois (revue de la Tâche 5 : lue
+/// pour les octets, pour l'état endommagé et pour le partage des jeux) : voie de la navigation
+/// pour l'écran, voie des analyses pour un accès de fond ; TS et ES brut. Entrée 0 : elle porte
+/// des jeux (partage par position).
+#[test]
+fn a_request_reads_its_entry_position_once() {
+    for name in ["ts_ref", "es_h264"] {
+        let (media, syn) = opened(name);
+        let video = media.videos()[0].id;
+        let store = Arc::clone(media.store());
+        let background = media.syntax_background(video).unwrap();
+        for (access, lane) in [(&syn, ReadLane::Nav), (&background, ReadLane::Analysis)] {
+            let reads = || store.lane_reads(lane);
+            let before = reads();
+            let f = frame(access, 0);
+            assert_ne!(f.au.len(), 0);
+            assert_eq!(reads() - before, 1, "{name}, {lane:?} : frame");
+            // Parcours de POC sur la seule entrée 0 (point de reprise) : sa position n'est pas
+            // relue.
+            let before = reads();
+            assert!(data(access, 0).seq.is_some());
+            assert_eq!(reads() - before, 1, "{name}, {lane:?} : data");
+        }
+    }
+}
+
+/// Revue finale du lot fix/dette-post-m5 : une erreur de la base sur la lecture du détail de
+/// l'entrée reste `SyntaxError::Store` pour l'arbre et la taille de séquence (une erreur de la
+/// base n'est pas une erreur d'E/S du fichier) ; la lecture des octets seule la rend en
+/// `Read`, comme la source.
+#[test]
+fn store_error_on_the_entry_detail_stays_a_store_error() {
+    let (file, syn) = es_file(&corpus_file("es_h264"), Codec::H264);
+    file.store().discard();
+    let got = syn.frame(0, &|| false);
+    assert!(
+        matches!(got, Err(SyntaxError::Store(StoreError::Discarded))),
+        "{got:?}"
+    );
+    let mut au = Vec::new();
+    let read = syn.au(0, &mut au);
+    assert!(
+        matches!(read, Err(ma_core::AuReadError::Discarded)),
+        "{read:?}"
     );
 }

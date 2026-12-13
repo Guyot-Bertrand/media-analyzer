@@ -552,7 +552,12 @@ export type StructureNode = { id: string, kind: NodeKind, state: NodeState, erro
  * Arbre de structure du fichier ; `generation` avance à chaque changement de la structure
  * (`Event::StructureChanged`).
  */
-export type Structure = { generation: number, root: StructureNode, };
+export type Structure = {
+/**
+ * Se compare en égalité seulement (changée ou non) : elle boucle modulo 2^32, une
+ * génération plus petite n'est pas plus ancienne.
+ */
+generation: number, root: StructureNode, };
 
 /**
  * Images que montrent les vignettes et que parcourent « précédente » et « suivante ».

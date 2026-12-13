@@ -80,35 +80,33 @@ fn page(t: &Engine, s: SessionId, f: &ReportFilter, from: ReportFrom, limit: u32
         t,
         s,
         t.report_page(s, f.clone(), from, limit),
-        |r| match r {
-            JobResult::ReportPage { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_report_page,
     )
 }
 
 fn counts(t: &Engine, s: SessionId, f: &ReportFilter) -> ReportCounts {
-    value(t, s, t.report_counts(s, f.clone()), |r| match r {
-        JobResult::ReportCounts { value } => Some(value),
-        _ => None,
-    })
+    value(
+        t,
+        s,
+        t.report_counts(s, f.clone()),
+        JobResult::into_report_counts,
+    )
 }
 
 fn groups(t: &Engine, s: SessionId, f: &ReportFilter) -> Vec<ReportGroup> {
-    let g = value(t, s, t.report_groups(s, f.clone()), |r| match r {
-        JobResult::ReportGroups { value } => Some(value),
-        _ => None,
-    });
+    let g = value(
+        t,
+        s,
+        t.report_groups(s, f.clone()),
+        JobResult::into_report_groups,
+    );
     assert!(!g.truncated, "moins de MAX_GROUPS groupes");
     assert_eq!(g.runs, counts(t, s, f).runs, "mêmes analyses");
     g.groups
 }
 
 fn target(t: &Engine, s: SessionId, seq: u64) -> Option<FrameRef> {
-    value(t, s, t.report_target(s, seq), |r| match r {
-        JobResult::ReportTarget { value } => Some(value),
-        _ => None,
-    })
+    value(t, s, t.report_target(s, seq), JobResult::into_report_target)
 }
 
 /// Toutes les lignes sous `f`, page après page par curseur.
@@ -709,10 +707,7 @@ fn report_of_frame_lists_its_messages() {
         &t,
         s,
         t.report_of_frame(s, video, 0, MAX_PAGE),
-        |r| match r {
-            JobResult::ReportOfFrame { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_report_of_frame,
     );
     assert!(!rows.more, "tous les messages de l'image");
     assert_eq!((rows.video, rows.decode_idx), (video, 0), "image rappelée");
@@ -725,10 +720,12 @@ fn report_of_frame_lists_its_messages() {
     assert_eq!(row.frame.map(|f| (f.video, f.decode_idx)), Some((video, 0)));
     // Plafond atteint : `more` dit que d'autres messages de l'image suivent.
     let n = u32::try_from(rows.rows.len()).unwrap();
-    let cut = value(&t, s, t.report_of_frame(s, video, 0, n - 1), |r| match r {
-        JobResult::ReportOfFrame { value } => Some(value),
-        _ => None,
-    });
+    let cut = value(
+        &t,
+        s,
+        t.report_of_frame(s, video, 0, n - 1),
+        JobResult::into_report_of_frame,
+    );
     assert!(cut.more);
     assert_eq!(cut.rows[..], rows.rows[..rows.rows.len() - 1]);
     assert_eq!(

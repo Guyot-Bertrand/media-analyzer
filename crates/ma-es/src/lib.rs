@@ -56,9 +56,18 @@ pub use syntax::{
 /// qui n'est ni un jeu de paramètres ni une tranche.
 pub const MAX_HEADER_BYTES: usize = 4096;
 
-/// Octets gardés au plus pour un VPS, un SPS ou un PPS (D2) ; au-delà, le jeu est lu jusqu'à
-/// la borne et signalé (`syn-unit-too-long`).
+/// Octets gardés au plus pour un VPS, un SPS ou un PPS (D2) ; un jeu qui atteint la borne est
+/// lu jusqu'à elle, comme coupé, et signalé (`syn-unit-too-long`) : une fois stocké, un jeu
+/// d'exactement cette taille ne se distingue pas d'un jeu coupé (`kept_whole`).
 pub const MAX_PARAM_SET_BYTES: usize = 65_536;
+
+/// Vrai si une unité gardée sur `kept` octets (de `len`), qui sera stockée en jeu de paramètres
+/// sous la borne `cap`, est lue entière. Une unité qui atteint la borne est lue coupée, même si
+/// elle y tient exactement : la lecture à la demande de sa copie stockée ne peut pas faire la
+/// différence, et les deux lectures doivent donner les mêmes fautes.
+pub(crate) fn kept_whole(kept: usize, len: u64, cap: usize) -> bool {
+    kept as u64 == len && kept < cap
+}
 
 /// Octets gardés au plus pour une tranche H.264 ou HEVC en niveau [`SyntaxLevel::Full`] (D2) :
 /// tables de pondération et environ 250 points d'entrée HEVC ; au-delà, l'en-tête est lu
@@ -279,15 +288,17 @@ pub fn framer_with(codec: Codec, opts: FramerOptions) -> Box<dyn AuFramer> {
 }
 
 /// Vrai si `unit_type` (type de NAL, octet de code de début MPEG-2) est une tranche : H.264
-/// NAL 1 et 5 (les partitions 2 à 4 sont listées sans être lues), HEVC NAL < 32 (VCL), MPEG-2
-/// codes `01` à `AF`. Classification du découpeur et des arbres à la demande.
+/// NAL 1 et 5 (les partitions 2 à 4 sont listées sans être lues), HEVC NAL 0 à 9 et 16 à 21
+/// (les types VCL réservés, que le décodeur ignore, sont listés sans être lus), MPEG-2 codes
+/// `01` à `AF`. Classification du découpeur et des arbres à la demande.
 #[must_use]
 pub fn is_slice(codec: Codec, unit_type: u8) -> bool {
     startcode::is_slice(codec, unit_type)
 }
 
 /// Position du premier octet après l'en-tête de NAL de la première tranche de l'AU (NAL H.264
-/// 1 ou 5, NAL HEVC < 32, code de tranche MPEG-2 `01` à `AF`), ou `None` sans tranche.
+/// 1 ou 5, NAL HEVC 0 à 9 et 16 à 21, code de tranche MPEG-2 `01` à `AF`), ou `None` sans
+/// tranche.
 #[must_use]
 pub fn first_slice_payload_offset(codec: Codec, au: &[u8]) -> Option<usize> {
     startcode::first_slice_payload_offset(codec, au)

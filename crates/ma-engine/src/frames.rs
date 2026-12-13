@@ -7,8 +7,9 @@
 //!   la partie publiée, calculées par les variantes bornées de `ma-decode`
 //!   (`first_rap_within`, `first_decodable_within`, `last_decodable_within`), chaque marche
 //!   lisant au plus [`MAX_NAV_SCAN`] entrées ; une marche qui abandonne donne `Unknown`. Ils sont
-//!   gardés dans la session par `(piste, images publiées, index complet)` : un index complet les
-//!   calcule une fois ; le premier RAP et `first`, une fois trouvés, ne changent plus.
+//!   gardés dans la session, un jeu par piste, par `(piste, images publiées, index complet)` : un
+//!   index complet les calcule une fois ; le premier RAP et `first`, une fois trouvés, ne changent
+//!   plus.
 //! - **Cibles** (ordre de présentation) : `prev` et `next` cherchent l'image du mode la plus
 //!   proche, `prev_intra` et `next_intra` l'image I la plus proche quel que soit le mode, entre
 //!   `first` et `last`. Rien avant `first` : `None`. Rien jusqu'à `last` : `None` sur un index
@@ -264,6 +265,14 @@ pub(crate) fn goto(src: &dyn AuSource, complete: bool, pres_idx: u32) -> NavTarg
     }
 }
 
+/// Octets d'environ `2 × MAX_NAV_SCAN` entrées de `FrameEntry` (32 octets l'entrée), ordre de
+/// grandeur de [`Raps::known`] : 16 Mio. Borne approchée : les entrées relevées en avant peuvent
+/// la dépasser du réordonnancement d'un GOP (quelques entrées), sans marge comptée ici. La
+/// relation est vérifiée à la compilation (pour qu'un `MAX_NAV_SCAN` ou un `FrameEntry` plus
+/// grands se voient).
+const RAPS_BOUND_BYTES: usize = 16 << 20;
+const _: () = assert!(2 * MAX_NAV_SCAN as usize * size_of::<FrameEntry>() <= RAPS_BOUND_BYTES);
+
 /// RAP relevés autour d'une fenêtre, pour dire si une image est décodable comme `start_for`
 /// sans remonter à chaque image.
 ///
@@ -274,7 +283,11 @@ pub(crate) fn goto(src: &dyn AuSource, complete: bool, pres_idx: u32) -> NavTarg
 /// tous les RAP de `[low, frontier)`.
 struct Raps<'a> {
     src: &'a dyn AuSource,
-    /// RAP relevés, par `decode_idx` croissant.
+    /// RAP relevés, par `decode_idx` croissant. Borné par requête : la marche arrière en relève
+    /// au plus [`MAX_NAV_SCAN`], et la fenêtre parcourt au plus `MAX_NAV_SCAN` images (les
+    /// entrées relevées en avant ne dépassent la dernière que de son réordonnancement), soit
+    /// environ `2 × MAX_NAV_SCAN` entrées sur un flux tout en points de reprise (environ
+    /// [`RAPS_BOUND_BYTES`]), lâchées à la fin de la requête.
     known: Vec<FrameEntry>,
     /// Plus petite entrée relevée par la marche arrière.
     low: u32,

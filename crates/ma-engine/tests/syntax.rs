@@ -81,28 +81,19 @@ fn value<T>(t: &TestEngine, s: SessionId, reply: Reply<T>, take: fn(JobResult) -
 
 fn syntax_frame(t: &TestEngine, s: SessionId, video: u32, n: u32) -> SyntaxFrame {
     let reply = t.syntax_frame(s, video, n).expect("syntaxe");
-    value(t, s, reply, |r| match r {
-        JobResult::SyntaxFrame { value } => Some(value),
-        _ => None,
-    })
+    value(t, s, reply, JobResult::into_syntax_frame)
 }
 
 fn frame_data(t: &TestEngine, s: SessionId, video: u32, n: u32) -> FrameData {
     let reply = t.frame_data(s, video, n).expect("données");
-    let d = value(t, s, reply, |r| match r {
-        JobResult::FrameData { value } => Some(value),
-        _ => None,
-    });
+    let d = value(t, s, reply, JobResult::into_frame_data);
     assert_eq!((d.video, d.entry.decode_idx), (video, n));
     d
 }
 
 fn alignment(t: &TestEngine, s: SessionId, video: u32, pres: u32) -> Alignment {
     let reply = t.alignment(s, video, pres).expect("alignement");
-    value(t, s, reply, |r| match r {
-        JobResult::Alignment { value } => Some(value),
-        _ => None,
-    })
+    value(t, s, reply, JobResult::into_alignment)
 }
 
 /// Nœud comparé : nom, indices, offset, longueur, valeur.
@@ -246,10 +237,7 @@ fn uncommitted_entry_is_not_ready() {
             other => break other.expect("syntaxe après validation"),
         }
     };
-    let f = value(&t, s, reply, |r| match r {
-        JobResult::SyntaxFrame { value } => Some(value),
-        _ => None,
-    });
+    let f = value(&t, s, reply, JobResult::into_syntax_frame);
     assert_eq!(f.decode_idx, last);
 }
 

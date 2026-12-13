@@ -96,7 +96,15 @@ pub fn fake_file(dir: &Path, src: &FakeSource) -> PathBuf {
 /// millions d'images n'est pas recopiée à chaque `source()`).
 pub struct FakeReader {
     pub source: Arc<FakeSource>,
+    /// Rangs de présentation demandés à `decode_idx_of` (voir [`Lookups`]).
+    pub lookups: Option<Lookups>,
 }
+
+/// Rangs de présentation demandés à `decode_idx_of` de la piste d'un média factice : le fil
+/// `ma-frames` le demande juste avant de transmettre une demande au service d'images (tests :
+/// demande transmise, sans minutage ; valable tant que ce `send` est le seul appelant de
+/// `decode_idx_of` pour l'image attendue).
+pub type Lookups = Arc<Mutex<std::collections::HashSet<u32>>>;
 
 fn field(text: &str, key: &str) -> Option<u64> {
     text.lines()
@@ -140,6 +148,7 @@ impl FormatReader for FakeReader {
             Arc::clone(&self.source),
             idx,
             store,
+            self.lookups.clone(),
         )))
     }
 }
@@ -174,8 +183,15 @@ impl FakeState {
 
 /// Média factice : une piste ([`FAKE_TRACK`]) dont les images sont publiées par un fil au rythme
 /// de [`FakeIndexing`] ; base réelle de la session.
+///
+/// Sa source (`MediaFile::source`) est la `FakeSource` donnée au registre ([`fake_registry`]),
+/// vue à travers ses images publiées : ses AU se lisent **sans délai**. Les comportements de
+/// `FakeFactory` (`au_delay`, échecs du matériel…) sont ceux du **décodeur** : `au_delay` retarde
+/// chaque envoi d'AU au décodeur factice (décodage lent), jamais la lecture de l'AU par la
+/// source, ni la syntaxe ou les octets (`syntax_frame`, `syntax_bytes`), qui lisent la source.
 pub struct FakeMedia {
     source: Arc<FakeSource>,
+    lookups: Option<Lookups>,
     state: Arc<FakeState>,
     store: Arc<Store>,
     panic_at: Option<u32>,
@@ -183,7 +199,12 @@ pub struct FakeMedia {
 }
 
 impl FakeMedia {
-    fn start(source: Arc<FakeSource>, idx: FakeIndexing, store: Arc<Store>) -> FakeMedia {
+    fn start(
+        source: Arc<FakeSource>,
+        idx: FakeIndexing,
+        store: Arc<Store>,
+        lookups: Option<Lookups>,
+    ) -> FakeMedia {
         let state = Arc::new(FakeState {
             published: AtomicU32::new(0),
             stop: AtomicBool::new(false),
@@ -228,6 +249,7 @@ impl FakeMedia {
             .expect("fil d'indexation factice");
         FakeMedia {
             source,
+            lookups,
             state,
             store,
             panic_at: idx.panic_at,
@@ -244,6 +266,7 @@ impl FakeMedia {
 struct Published {
     source: Arc<FakeSource>,
     state: Arc<FakeState>,
+    lookups: Option<Lookups>,
 }
 
 impl AuSource for Published {
@@ -262,6 +285,11 @@ impl AuSource for Published {
     }
 
     fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+        if let Some(l) = &self.lookups {
+            l.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(pres_idx);
+        }
         self.source
             .decode_idx_of(pres_idx)
             .filter(|d| *d < self.len())
@@ -300,6 +328,7 @@ impl MediaFile for FakeMedia {
             Arc::new(Published {
                 source: Arc::clone(&self.source),
                 state: Arc::clone(&self.state),
+                lookups: self.lookups.clone(),
             }) as Arc<dyn AuSource>
         })
     }
@@ -474,11 +503,20 @@ pub fn engine_with_ffmpeg() -> TestEngine {
 /// Registre du moteur avec le lecteur factice sur `src` devant les lecteurs du MVP (qui reçoivent
 /// les options d'ouverture du moteur).
 pub fn fake_registry(src: &FakeSource) -> ma_engine::RegistryFactory {
+    fake_registry_watching(src, None)
+}
+
+/// [`fake_registry`], les demandes à `decode_idx_of` de la piste notées dans `lookups`.
+pub fn fake_registry_watching(
+    src: &FakeSource,
+    lookups: Option<Lookups>,
+) -> ma_engine::RegistryFactory {
     let src = Arc::new(src.clone());
     Arc::new(move |o: OpenOptions| {
         Registry::with(vec![
             Box::new(FakeReader {
                 source: Arc::clone(&src),
+                lookups: lookups.clone(),
             }),
             Box::new(TsReader {
                 analysis: o.analysis.clone(),
@@ -514,7 +552,8 @@ pub fn engine_with_fake_hooks(src: &FakeSource, hw: bool, test: TestHooks) -> Te
 }
 
 /// Moteur sur la source de `factory` (lecteur factice), avec cette fabrique telle quelle : délai
-/// par AU (`au_delay`), échec du matériel (`hw_fail_after_receives`)…
+/// par AU (`au_delay`, décodeur seulement : voir [`FakeMedia`]), échec du matériel
+/// (`hw_fail_after_receives`)…
 pub fn engine_with_fake_factory(factory: FakeFactory) -> TestEngine {
     let registry = fake_registry(&factory.source);
     engine_custom(

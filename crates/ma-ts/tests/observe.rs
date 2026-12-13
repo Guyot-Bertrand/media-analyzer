@@ -669,7 +669,7 @@ fn panicking_observer_fails_the_run() {
     assert!(
         matches!(
             r,
-            Err(IndexError::Io(IoError::InvalidData("ma-index-panic")))
+            Err(IndexError::Io(IoError::InvalidData(IoError::INDEX_PANIC)))
         ),
         "{r:?}"
     );

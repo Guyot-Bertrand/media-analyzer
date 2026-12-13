@@ -8,9 +8,11 @@
 //!   ses événements à l'entrée suivante. L'entrée donne l'image (`decode_idx`) du message et de
 //!   la ligne, et, si elle est endommagée, la cause du message (perte de transport).
 //! - **Borne** : au plus [`MAX_PENDING_EVENTS`] événements et `MAX_PENDING_EVENT_BYTES` octets
-//!   de jeux en attente (F9). Au-delà, les plus anciens partent tout de suite : une faute devient
-//!   un message sans image, un jeu une ligne dont `decode_idx` est le nombre d'entrées déjà
-//!   ajoutées (rang de la prochaine). Rien n'est perdu.
+//!   de jeux en attente (F9), appliquée par [`SyntaxEvents::bound`] une fois ajoutées les
+//!   entrées d'un `push` du découpeur (un événement n'est jamais chassé avant l'image du même
+//!   `push` qui le porte). Au-delà, les plus anciens partent : une faute devient un message
+//!   sans image, un jeu une ligne dont `decode_idx` est le nombre d'entrées déjà ajoutées (rang
+//!   de la prochaine). Rien n'est perdu.
 //! - **Fin du flux** ([`SyntaxEvents::finish`]) : même sort pour ce qui suit la dernière image.
 //! - **Numéros d'ordre** : `serial` et `dep` sont ceux du découpeur, décalés de `serial_base`
 //!   (un PID qui revient a un nouveau découpeur ; ses jeux suivent ceux d'avant).
@@ -115,29 +117,32 @@ impl SyntaxEvents {
         self.waiting.is_empty()
     }
 
-    /// Faute rendue par le découpeur ; `at` : position de son champ ; `added` : entrées déjà
-    /// ajoutées à l'index.
-    pub fn push_fault(&mut self, f: FaultEvent, at: Option<BytePos>, added: u32) {
-        self.push(Waiting::Fault { f, at }, added);
+    /// Faute rendue par le découpeur ; `at` : position de son champ.
+    pub fn push_fault(&mut self, f: FaultEvent, at: Option<BytePos>) {
+        self.push(Waiting::Fault { f, at });
     }
 
     /// Jeu rendu par le découpeur ; `offset` : position de son 1er octet dans le fichier.
-    pub fn push_set(&mut self, e: ParamSetEvent, offset: u64, added: u32) {
-        self.push(Waiting::Set { e, offset }, added);
+    pub fn push_set(&mut self, e: ParamSetEvent, offset: u64) {
+        self.push(Waiting::Set { e, offset });
     }
 
-    fn push(&mut self, w: Waiting, added: u32) {
-        let size = w.bytes();
-        while !self.waiting.is_empty()
-            && (self.waiting.len() >= MAX_PENDING_EVENTS
-                || self.bytes + size > MAX_PENDING_EVENT_BYTES)
-        {
+    fn push(&mut self, w: Waiting) {
+        self.bytes += w.bytes();
+        self.waiting.push_back(w);
+    }
+
+    /// Applique la borne ; `added` : entrées déjà ajoutées à l'index. À appeler après les
+    /// entrées d'un `push` du découpeur, et non entre ses événements et ses entrées : un
+    /// événement chassé avant l'ajout de l'entrée qui, rendue par le même `push`, le porte,
+    /// partirait sans elle. Entre deux appels, la file dépasse la borne au plus des événements
+    /// d'un `push` (bornés par la file du découpeur).
+    pub fn bound(&mut self, added: u32) {
+        while self.waiting.len() > MAX_PENDING_EVENTS || self.bytes > MAX_PENDING_EVENT_BYTES {
             if let Some(old) = self.pop() {
                 self.release(old, None, added, None);
             }
         }
-        self.bytes += size;
-        self.waiting.push_back(w);
     }
 
     fn pop(&mut self) -> Option<Waiting> {
@@ -298,8 +303,8 @@ mod tests {
                     offset: 188 * i,
                     packet: Some(i),
                 }),
-                0,
             );
+            q.bound(0);
             assert!(q.len() <= MAX_PENDING_EVENTS);
         }
         assert_eq!(q.len(), MAX_PENDING_EVENTS);
@@ -328,12 +333,43 @@ mod tests {
         assert!(q.is_empty());
     }
 
+    /// Les événements d'un même `push` du découpeur sont tous en file avant que les entrées de
+    /// ce `push` soient ajoutées : la borne n'est appliquée qu'après (`bound`), sans quoi les plus
+    /// anciens partaient sans l'image qui, rendue par le même `push`, les porte.
+    #[test]
+    fn eviction_waits_for_the_entries_of_the_same_push() {
+        let mut q = SyntaxEvents::new(Codec::H264, 0x100, Some(0x100));
+        let n = MAX_PENDING_EVENTS as u64 + 10;
+        for i in 0..n {
+            q.push_fault(fault(i, i64::try_from(i).unwrap()), None);
+        }
+        // Le même `push` a rendu l'image 0, qui finit après la 20e faute, puis l'image 1.
+        q.attach(20, 0, None);
+        q.attach(n - 5, 1, None);
+        q.bound(2);
+        let m = q.take_messages();
+        assert_eq!(m.len() as u64, n - 5);
+        assert!(m[..20].iter().all(|m| m.decode_idx == Some(0)));
+        assert!(m[20..].iter().all(|m| m.decode_idx == Some(1)));
+        assert_eq!(q.len(), 5);
+        // Sans entrée pour les prendre, la borne s'applique à `bound`.
+        for i in n..n + MAX_PENDING_EVENTS as u64 {
+            q.push_fault(fault(i, 0), None);
+        }
+        q.bound(2);
+        assert_eq!(q.len(), MAX_PENDING_EVENTS);
+        let early = q.take_messages();
+        assert_eq!(early.len(), 5);
+        assert!(early.iter().all(|m| m.decode_idx.is_none()));
+    }
+
     #[test]
     fn sets_are_bounded_in_bytes_and_go_to_the_next_entry() {
         let mut q = SyntaxEvents::new(Codec::H264, 7, None);
         // 5 jeux de 1 Mio : le 5e chasse le 1er, rattaché à l'entrée à venir (rang 3).
         for i in 0..5 {
-            q.push_set(set(i * 10, u32::try_from(i).unwrap(), 1 << 20), 1000 + i, 3);
+            q.push_set(set(i * 10, u32::try_from(i).unwrap(), 1 << 20), 1000 + i);
+            q.bound(3);
         }
         let rows = q.take_rows();
         assert_eq!(rows.len(), 1);
@@ -368,14 +404,13 @@ mod tests {
     #[test]
     fn attach_sets_frame_position_and_cause() {
         let mut q = SyntaxEvents::new(Codec::Hevc, 0, None);
-        q.push_fault(fault(5, 1), None, 0);
+        q.push_fault(fault(5, 1), None);
         q.push_fault(
             fault(50, 2),
             Some(BytePos {
                 offset: 52,
                 packet: None,
             }),
-            0,
         );
         assert!(!q.has_output());
         q.attach(10, 0, None);
@@ -401,10 +436,10 @@ mod tests {
         assert_eq!(q.next_serial(), 10);
         let mut e = set(0, 2, 4);
         e.dep = Some(1);
-        q.push_set(e, 0, 0);
+        q.push_set(e, 0);
         let mut e = set(1, 3, 4);
         e.dep = None;
-        q.push_set(e, 0, 0);
+        q.push_set(e, 0);
         q.finish(0);
         let rows = q.take_rows();
         assert_eq!((rows[0].serial, rows[0].dep), (12, Some(11)));

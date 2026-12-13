@@ -43,11 +43,17 @@
 //!   deux AU (une seule entrée `damaged`, une image de moins) ; des octets recollés de part et
 //!   d'autre du trou peuvent former un faux `00 00 01` (une AU de trop, `damaged`).
 //! - **Segments de PTS** (R14) : un RAP dont le PTS recule de plus d'1 s sous le maximum du
-//!   segment, ou le 1er RAP après un `discontinuity_indicator` sur le PID de PCR du programme,
-//!   ouvre un nouveau segment (`ts-pts-discontinuity`) ; le déroulement 33 bits du PTS repart
-//!   alors de zéro (un saut de discontinuité n'est pas pris pour un bouclage). Les segments se
-//!   suivent en ordre de décodage ; `pres_idx` est le rang dans (segment, PTS). Un PID qui
-//!   revient repart dans un nouveau segment.
+//!   segment, ou le 1er RAP commencé à partir du paquet d'un `discontinuity_indicator` sur le
+//!   PID de PCR du programme (un RAP de l'ancienne base encore en cours n'en est pas), ouvre un
+//!   nouveau segment (`ts-pts-discontinuity`) ; le déroulement 33 bits du PTS repart alors de
+//!   zéro (un saut de discontinuité n'est pas pris pour un bouclage). Les segments se suivent en
+//!   ordre de décodage ; `pres_idx` est le rang dans (segment, PTS). Un PID qui revient repart
+//!   dans un nouveau segment. Limite acceptée : un multiplexeur non conforme qui fait commencer
+//!   l'AU du RAP de la nouvelle base avant le paquet marqué laisse ce RAP dans l'ancien segment
+//!   (le segment s'ouvre au RAP suivant) ; seule la règle du recul de plus d'1 s le rattrape.
+//!   Avancer la règle au paquet de début de l'AU qui contient le paquet marqué rendrait le cas
+//!   inverse (RAP de l'ancienne base encore en cours) : les deux ne se distinguent pas sans lire
+//!   les PTS, ce que fait déjà la règle du recul.
 //! - **PTS de l'index** (R20) : [`FrameEntry::pts`] est unique dans l'index d'un PID et
 //!   strictement croissant avec `pres_idx`. À la publication, chaque segment est décalé pour que
 //!   sa 1re image (en présentation) suive d'une durée d'image le dernier PTS publié. Cette durée
@@ -157,7 +163,7 @@ const MAX_RECOVERY_FRAMES: u32 = 256;
 const SEGMENT_BACKSTEP: i64 = 90_000;
 const PID_COUNT: usize = 8192;
 const MASK_33: u64 = (1 << 33) - 1;
-const PANICKED: IoError = IoError::InvalidData("ma-index-panic");
+const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 
 /// Description d'une AU indexée (une entrée : deux AU pour une paire de champs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1346,8 +1352,10 @@ struct EntryBuilder {
     /// Segment courant et PTS maximal vu dans ce segment.
     seg: u32,
     seg_max: Option<i64>,
-    /// Un `discontinuity_indicator` du PCR attend le prochain RAP.
-    discontinuity: bool,
+    /// Offset du paquet d'un `discontinuity_indicator` du PCR, qui attend le 1er RAP commencé
+    /// à partir de ce paquet : un RAP de l'ancienne base de temps, encore en cours à la
+    /// discontinuité (terminé par un paquet suivant), n'ouvre pas le segment.
+    discontinuity: Option<u64>,
     /// Segment de la dernière entrée décidée (avant la dernière coupe de `cuts`, ou publiée) et
     /// PTS (du flux) maximal décidé dans ce segment.
     decided_seg: u32,
@@ -1406,7 +1414,7 @@ impl EntryBuilder {
             base,
             seg: 0,
             seg_max: None,
-            discontinuity: false,
+            discontinuity: None,
             decided_seg: 0,
             decided_max: None,
             cuts: VecDeque::new(),
@@ -1688,11 +1696,16 @@ impl EntryBuilder {
             let backwards = self.head.is_none()
                 && matches!((unwrapped, self.seg_max),
                 (Some(p), Some(m)) if p < m.saturating_sub(SEGMENT_BACKSTEP));
-            if self.seg_max.is_some() && (self.discontinuity || backwards) {
+            let discontinuity = self
+                .discontinuity
+                .is_some_and(|at| first.start.packet_offset >= at);
+            if self.seg_max.is_some() && (discontinuity || backwards) {
                 self.new_segment(decode_idx, first.start.packet_offset, sink);
                 unwrapped = raw.map(|(p, _)| self.pts_unwrap.unwrap(p));
             }
-            self.discontinuity = false;
+            if discontinuity {
+                self.discontinuity = None;
+            }
         }
         if let (Some((p, d)), Some(pts)) = (raw, unwrapped)
             && let Some(h) = self.head.take()
@@ -2380,9 +2393,14 @@ impl Track {
             self.framer.push(c.data, &mut self.out);
             self.es_total += len;
             // Événements avant les frontières : ceux d'une AU rendue par ce `push` lui sont
-            // rattachés à son ajout.
+            // rattachés à son ajout (`drain`) ; la borne de la file ne s'applique qu'ensuite.
+            // Les messages chassés par la borne partent avec ceux du même paquet
+            // (`take_syntax`, juste après ce `push`), après les messages rattachés : même ordre
+            // que l'ES brut (`add_aus`, `bound`, puis `drain_syntax`).
             self.take_events();
             self.drain(sink);
+            let added = self.builder.added();
+            self.builder.events.bound(added);
         }
         self.prune();
     }
@@ -2420,16 +2438,15 @@ impl Track {
         // Des événements retenus avant la 1re tranche d'une AU peuvent déborder la file du
         // découpeur quel que soit le découpage des `push` : leur nombre est rendu en fin de
         // piste (`syn-events-lost`).
-        let added = self.builder.added();
         for ev in events.drain(..) {
             match ev {
                 EsEvent::Fault(f) => {
                     let at = self.byte_pos(f.es_offset + u64::from(f.stream_byte));
-                    self.builder.events.push_fault(f, at, added);
+                    self.builder.events.push_fault(f, at);
                 }
                 EsEvent::ParamSet(e) => {
                     let offset = self.set_offset(e.es_offset);
-                    self.builder.events.push_set(e, offset, added);
+                    self.builder.events.push_set(e, offset);
                 }
             }
         }
@@ -2842,7 +2859,7 @@ impl<'o> Indexer<'o> {
                         .and_then(|i| self.tracks.get_mut(i))
                         .and_then(Option::as_mut)
                     {
-                        track.builder.discontinuity = true;
+                        track.builder.discontinuity.get_or_insert(p.offset);
                     }
                 }
             }
@@ -3760,7 +3777,7 @@ impl IndexHandle {
     ///
     /// # Errors
     /// Celle de [`index`] ; un fil qui n'a pas pu démarrer donne `Io(Os)`, un fil qui a paniqué
-    /// `Io(InvalidData("ma-index-panic"))`.
+    /// `Io(InvalidData(IoError::INDEX_PANIC))`.
     pub fn join(mut self) -> Result<(), IndexError> {
         self.wait()
     }
@@ -4591,7 +4608,7 @@ mod tests {
         );
         assert!(matches!(
             h.join(),
-            Err(IndexError::Io(IoError::InvalidData("ma-index-panic")))
+            Err(IndexError::Io(IoError::InvalidData(IoError::INDEX_PANIC)))
         ));
         assert!(IndexError::Cancelled.to_string().contains("annul"));
     }
@@ -4670,7 +4687,7 @@ mod tests {
             &mut sink,
         );
         // Discontinuité signalée par le PCR : le RAP suivant ouvre un segment, même en avant.
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         b.push(
             rau(3, Some(900_000), meta(RapClass::Idr, true, PictureType::I)),
             &mut sink,
@@ -4691,7 +4708,7 @@ mod tests {
         assert_eq!(first.by_pres, [0, 2, 1]);
         let rest = b.publish(true).unwrap();
         assert_eq!(rest.by_pres, [4, 3]);
-        assert!(!b.discontinuity);
+        assert!(b.discontinuity.is_none());
     }
 
     #[test]
@@ -4927,6 +4944,46 @@ mod tests {
         );
     }
 
+    /// Le `discontinuity_indicator` arrive alors qu'un RAP de l'ancienne base de temps est en
+    /// cours (terminé par le paquet suivant) : ce RAP reste dans l'ancien segment, le segment
+    /// s'ouvre au 1er RAP qui commence après le paquet de la discontinuité. PCR sur le PID
+    /// vidéo, puis sur un PID propre.
+    #[test]
+    fn pcr_discontinuity_during_an_old_rap_opens_the_segment_at_the_next_one() {
+        const PID: u16 = 0x100;
+        for pcr_pid in [PID, 0x1FF] {
+            let mut ts = Ts::default();
+            ts.tables(0, pcr_pid, PID);
+            // IDR, P, IDR : la dernière (un RAP de l'ancienne base) n'est terminée que par le
+            // début du PES suivant, après la discontinuité.
+            for (i, kind) in [1u64, 2, 1].into_iter().enumerate() {
+                ts.pes(PID, 3600 * (i as u64 + 1), &au(kind, 3), 184);
+            }
+            let af = AfSpec {
+                discontinuity: true,
+                random_access: false,
+                pcr: Some(Pcr { base: 50, ext: 0 }),
+            };
+            let cc = ts.next_cc(pcr_pid, 0);
+            ts.packets.push(packet(pcr_pid, false, cc, Some(af), &[]));
+            for (i, kind) in [1u64, 2, 1, 2].into_iter().enumerate() {
+                ts.pes(PID, 500_000 + 3600 * i as u64, &au(kind, 3), 184);
+            }
+            let (idx, sink, r, _) = run(ts.bytes());
+            r.unwrap();
+            assert_eq!(all(&idx, PID).len(), 7, "PCR {pcr_pid:#x}");
+            assert_eq!(
+                sink.messages
+                    .iter()
+                    .filter(|m| m.id == "ts-pts-discontinuity")
+                    .map(|m| m.decode_idx)
+                    .collect::<Vec<_>>(),
+                [Some(3)],
+                "PCR {pcr_pid:#x}"
+            );
+        }
+    }
+
     /// PTS des entrées en ordre de présentation.
     fn pts_by_pres(records: &[Record]) -> Vec<i64> {
         let mut r: Vec<&Record> = records.iter().collect();
@@ -4999,7 +5056,7 @@ mod tests {
         let mut records = Vec::new();
         let mut i = 0;
         for start in [1_000_000, 500_000] {
-            b.discontinuity = start == 500_000;
+            b.discontinuity = (start == 500_000).then_some(0);
             for gop in 0..6 {
                 for (pic, rank) in ibb(10, start == 1_000_000 || gop > 1) {
                     let rap = if pic == PictureType::I {
@@ -5195,7 +5252,7 @@ mod tests {
         let mut sink = VecSink::default();
         let mut i = 0;
         for (start, n) in [(1_000_000, 10), (5_000_000, 1), (9_000_000, 10)] {
-            b.discontinuity = start != 1_000_000;
+            b.discontinuity = (start != 1_000_000).then_some(0);
             for k in 0..n {
                 let (rap, t) = if k == 0 {
                     (RapClass::Idr, PictureType::I)
@@ -5230,7 +5287,7 @@ mod tests {
             rau(2, Some(1_003_600), meta(RapClass::None, false, bp)),
             &mut sink,
         );
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         b.push(
             rau(3, Some(5_000_000), meta(RapClass::Idr, true, i)),
             &mut sink,
@@ -5253,7 +5310,7 @@ mod tests {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         ipppp(&mut b, 0, 1_000_000, &mut sink);
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         b.push(
             rau(5, None, meta(RapClass::Idr, true, PictureType::I)),
             &mut sink,
@@ -5293,7 +5350,7 @@ mod tests {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         ipppp(&mut b, 0, 1_000_000, &mut sink);
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         let mut n = 5;
         for &(rap, t) in head {
             b.push(rau(n, None, meta(rap, true, t)), &mut sink);
@@ -5384,7 +5441,7 @@ mod tests {
         ];
         let mut n = 0;
         for start in [1_000_000, 500_000] {
-            b.discontinuity = start == 500_000;
+            b.discontinuity = (start == 500_000).then_some(0);
             for (pres, dec, t) in gop {
                 let (pts, dts) = (start + D * pres, start + D * dec);
                 let rap = if t == PictureType::I {
@@ -5429,7 +5486,7 @@ mod tests {
         let mut b = EntryBuilder::new(0x100, Codec::H264, 0, None);
         let mut sink = VecSink::default();
         ipppp(&mut b, 0, 1_000_000, &mut sink);
-        b.discontinuity = true;
+        b.discontinuity = Some(0);
         let (i, p) = (PictureType::I, PictureType::P);
         for (n, rap) in [(5, true), (6, false), (7, true), (8, false), (9, true)] {
             let (class, t) = if rap {
@@ -6156,7 +6213,9 @@ mod tests {
                     2 => RapClass::Recovery { frame_cnt: u32::from(rap) + n as u32 % 4 },
                     _ => RapClass::None,
                 };
-                b.discontinuity |= disc;
+                if disc {
+                    b.discontinuity.get_or_insert(0);
+                }
                 pts += 3600 * jump;
                 let t = if reference { PictureType::P } else { PictureType::B };
                 let raw = pts.rem_euclid(1 << 33) as u64;
@@ -7094,5 +7153,49 @@ mod tests {
         let first = starts[0];
         let (n, _) = sync_pictures(|p| p[first][0] = 0);
         assert!(n < 40, "{n}");
+    }
+
+    /// Relecture sans historique du PID (`read_es` d'une plage qui commence au créneau faux) :
+    /// le créneau n'est lu que s'il est lisible en soi. Lisible, la plage rend les octets de
+    /// l'image ; TEI ou `afc` 0, il est sauté et la relecture reprend au paquet suivant du PID
+    /// (ES en cours) : la fin de l'image seule.
+    #[test]
+    fn bad_sync_slot_without_history_is_read_only_if_readable() {
+        let (ts, starts) = sync_stream();
+        let at = starts[20];
+        let (idx, _, r, _) = run(ts.bytes());
+        r.unwrap();
+        let e = all(&idx, 0x100);
+        let (start, end) = (e[20].1.start, e[20].1.end);
+        assert_eq!(start.packet_offset, at as u64 * 188);
+        let read = |edit: &dyn Fn(&mut [u8; 188])| {
+            let (mut ts, _) = sync_stream();
+            ts.packets[at][0] = 0;
+            edit(&mut ts.packets[at]);
+            let src = MemSource::new(ts.bytes());
+            let mut buf = Vec::new();
+            crate::read_es(&src, PacketFormat::Ts188, 0x100, start, end, &mut buf).unwrap();
+            buf
+        };
+        let clean = {
+            let src = MemSource::new(ts.bytes());
+            let mut buf = Vec::new();
+            crate::read_es(&src, PacketFormat::Ts188, 0x100, start, end, &mut buf).unwrap();
+            buf
+        };
+        assert!(clean.starts_with(&[0, 0, 1]), "{:?}", &clean[..8]);
+        assert_eq!(read(&|_| {}), clean, "lisible");
+        let tei = |p: &mut [u8; 188]| p[1] |= 0x80;
+        let afc0 = |p: &mut [u8; 188]| p[3] &= 0xCF;
+        for (name, edit) in [("TEI", &tei as &dyn Fn(&mut [u8; 188])), ("afc 0", &afc0)] {
+            // Sauté : la suite de l'image, depuis le 2e paquet (lu, il ne rendrait rien).
+            let got = read(edit);
+            assert!(
+                !got.is_empty() && got.len() < clean.len(),
+                "{name} : {} octets",
+                got.len()
+            );
+            assert!(clean.ends_with(&got), "{name}");
+        }
     }
 }

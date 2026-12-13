@@ -120,8 +120,8 @@ fn check_tree(t: &UnitTree, faults: &[Fault], size_bits: u64) -> Result<(), Stri
         return Err("feuilles au-delà de l'unité du flux".into());
     }
     contained(t)?;
-    for f in faults {
-        if !designates(t, f, faults) {
+    for (i, f) in faults.iter().enumerate() {
+        if !designates(t, f, &faults[i..]) {
             return Err(format!(
                 "faute {} au bit {} : aucun nœud ne la porte",
                 f.rule.def.id, f.bit
@@ -156,11 +156,14 @@ fn contained(t: &UnitTree) -> Result<(), String> {
 /// La faute est portée par le nœud qu'elle désigne : erreur de lecture (`TRUNCATED`,
 /// `EXP_GOLOMB`), un groupe étiqueté de cette règle qui contient le bit de l'erreur ; toute
 /// autre faute (`fault`, `fault_at`, `stop`), un nœud qui commence au bit de la faute (le champ
-/// fautif, ou le groupe ouvert sans champ) et porte sa règle, ou celle d'une autre faute au même
-/// bit : un nœud ne garde qu'une règle, la dernière posée (deux règles sur un même champ).
+/// fautif, ou le groupe ouvert sans champ) et porte sa règle, ou celle d'une faute **posée
+/// après elle** au même bit : un nœud ne garde qu'une règle, la dernière posée (deux règles sur
+/// un même champ). `later` : la faute et celles posées après elle, dans l'ordre (une règle plus
+/// ancienne au même bit ne la couvre pas : une faute déplacée sur un champ déjà fautif serait
+/// passée).
 /// Un arbre borné ([`UnitTree::capped`]) ne détaille pas la suite : ses feuilles opaques (la
 /// 1re commence à la borne) portent toute faute qui y tombe.
-fn designates(t: &UnitTree, f: &Fault, faults: &[Fault]) -> bool {
+fn designates(t: &UnitTree, f: &Fault, later: &[Fault]) -> bool {
     let read_error = |r: &Rule| r == &rules::TRUNCATED || r == &rules::EXP_GOLOMB;
     let in_capped_leaf = t.capped
         && t.nodes
@@ -180,7 +183,7 @@ fn designates(t: &UnitTree, f: &Fault, faults: &[Fault]) -> bool {
         t.nodes.iter().any(|n| {
             n.bit_offset == f.bit
                 && n.error.is_some_and(|e| {
-                    faults
+                    later
                         .iter()
                         .any(|g| g.bit == f.bit && !read_error(g.rule) && g.rule == e)
                 })
@@ -522,6 +525,11 @@ mod tests {
             faults[0],
         ];
         assert_eq!(check_tree(&t, &two, size), Ok(()));
+        // Dans l'autre ordre, le nœud devrait porter `SPS_ID`, posée en dernier : un nœud qui
+        // garde une règle plus ancienne (faute déplacée sur un champ fautif) est vu.
+        let reversed = [two[1], two[0]];
+        let e = check_tree(&t, &reversed, size).unwrap_err();
+        assert!(e.contains("syn-h264-sps-id"), "{e}");
     }
 
     #[test]

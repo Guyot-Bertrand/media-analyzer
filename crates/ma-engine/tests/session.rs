@@ -307,6 +307,29 @@ fn shown_video(e: &Engine) -> u32 {
     e.session().file.and_then(|f| f.video).unwrap_or(u32::MAX)
 }
 
+/// Images de la piste montrée publiées avant chaque course : les requêtes visent l'image 10
+/// (rang de décodage ou de présentation), avec la marge d'un réordonnancement.
+const RACED_FRAMES: u32 = 32;
+
+/// Attend que la piste montrée de la session courante ait publié `n` images (au plus `WAIT`).
+fn wait_shown_published(e: &Engine, n: u32) {
+    let end = Instant::now() + WAIT;
+    loop {
+        let published = e.session().file.and_then(|f| {
+            let shown = f.video?;
+            f.videos
+                .iter()
+                .find(|v| v.video == shown)
+                .map(|v| v.published)
+        });
+        if published.is_some_and(|p| p >= n) {
+            return;
+        }
+        assert!(Instant::now() < end, "{n} images non publiées en {WAIT:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// Review Focus 1 : une requête en cours pendant un changement de fichier ne répond jamais pour
 /// un autre fichier.
 #[test]
@@ -319,6 +342,9 @@ fn request_racing_a_switch_never_answers_for_another_file() {
         let (name, request) = requests[i % requests.len()];
         let a = t.open(&a_path, None);
         assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(a));
+        // Les requêtes visent l'image 10 : publiée avant la course (`Ready` ne promet que la
+        // 1re), sinon une requête strict rendrait `UnknownFrame` sans rapport avec la fermeture.
+        wait_shown_published(&t, RACED_FRAMES);
         let t2 = Arc::clone(&t);
         let started = Instant::now();
         let racer = std::thread::spawn(move || request(&t2, a));
@@ -721,13 +747,13 @@ fn lifecycle_messages_reach_the_caller() {
         );
     }
 
-    // Écriture des réglages impossible : la valeur est gardée, la réponse n'a pas d'erreur
-    // d'E/S, l'échec arrive au journal par le fil `ma-settings`.
-    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
-    if std::fs::write(config.path().join("probe"), b"").is_ok() {
-        eprintln!("exécuté en root : échec d'écriture des réglages non vérifiable");
-        return;
-    }
+    // Écriture des réglages impossible, pour tout processus (privilégié compris) : un dossier
+    // non vide a pris le nom du fichier (l'original invalide a été mis de côté). La valeur est
+    // gardée, la réponse n'a pas d'erreur d'E/S, l'échec arrive au journal par le fil
+    // `ma-settings`.
+    let blocker = config.path().join("settings.toml");
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::write(blocker.join("x"), b"x").unwrap();
     let mut s = engine.settings();
     s.report.mute_after = 7;
     let r = engine.set_settings(s);
@@ -741,7 +767,6 @@ fn lifecycle_messages_reach_the_caller() {
             Some(Event::Lifecycle { message }) if message.message.id == "settings-write-failed"
         );
     }
-    std::fs::set_permissions(config.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(failed, "settings-write-failed attendu");
     assert_eq!(has(&engine, "settings-write-failed"), 1);
 }

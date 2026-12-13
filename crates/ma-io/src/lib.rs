@@ -34,6 +34,21 @@ pub enum IoError {
     Os(#[from] io::Error),
 }
 
+impl IoError {
+    /// Identifiant de `InvalidData` d'un indexeur (`ma-ts`, ES brut de `ma-open`) arrêté par
+    /// une panique.
+    pub const INDEX_PANIC: &'static str = "ma-index-panic";
+    /// Identifiant de `InvalidData` d'une ouverture (`ma-open`) interrompue par une panique.
+    pub const OPEN_PANIC: &'static str = "ma-open-panic";
+
+    /// L'erreur signale la panique d'un fil ([`IoError::INDEX_PANIC`],
+    /// [`IoError::OPEN_PANIC`]) : une erreur interne, pas une entrée/sortie.
+    #[must_use]
+    pub fn is_panic(&self) -> bool {
+        matches!(self, IoError::InvalidData(id) if *id == Self::INDEX_PANIC || *id == Self::OPEN_PANIC)
+    }
+}
+
 impl From<IoError> for io::Error {
     fn from(e: IoError) -> Self {
         match e {

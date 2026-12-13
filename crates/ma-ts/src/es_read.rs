@@ -8,7 +8,7 @@ use ma_io::{IoError, ReadAt};
 
 use crate::bad_sync::{BadSyncRun, HeldSlot, MAX_BAD_SYNC_RUN, continues, readable};
 use crate::index::AuInfo;
-use crate::packet::PacketFormat;
+use crate::packet::{PacketFormat, SYNC_RUN};
 use crate::pes::{EsChunk, EsPos, MAX_AU_BYTES, PesAssembler};
 use crate::scan::{PacketScanner, ScanEvent, ScannedPacket};
 use crate::syntax::BytePos;
@@ -261,11 +261,34 @@ impl<'b> Replay<'b> {
         let period = format.size() as u64;
         let mut held = BadSyncRun::new(period);
         let mut sink = Discard;
+        let lookahead = (SYNC_RUN as u64 - 1) * period;
         let mut scanner = PacketScanner::new(src, format, from, Some(limit));
+        // Numéros du balayage repris (voir plus bas) : ceux du balayage d'origine.
+        let mut renumber = None;
         while !self.done {
             let Some(ev) = scanner.next_event(&mut sink)? else {
                 break;
             };
+            // Reprise hors grille jugée sur une fenêtre tronquée par `limit` (la recherche de
+            // synchro ne vérifie pas les synchros à la période au-delà) : un 0x47 de la charge
+            // utile d'un créneau faux juste avant `limit` passerait pour une reprise, et le
+            // créneau serait perdu alors que l'indexation, qui voit la suite, le garde. Le
+            // balayage reprend alors au créneau perdu, avec la fenêtre entière (`SYNC_RUN - 1`
+            // paquets au-delà de `limit`, vus sans être lus : `step` s'arrête au 1er événement
+            // de `limit` ou après) ; une seule fois.
+            if let ScanEvent::Resync {
+                lost,
+                resumed,
+                index,
+            } = ev
+                && renumber.is_none()
+                && resumed + lookahead >= limit
+            {
+                scanner = PacketScanner::new(src, format, lost, Some(limit + lookahead));
+                renumber = Some(index);
+                continue;
+            }
+            let ev = shifted(ev, renumber.unwrap_or(0));
             if self.step(&ev, &mut held, limit, pid, pid_budget)? {
                 return Ok(());
             }
@@ -361,6 +384,40 @@ impl<'b> Replay<'b> {
     }
 }
 
+/// `ev` d'un balayage commencé au créneau numéro `by` du balayage d'origine, renuméroté comme
+/// dans celui-ci.
+fn shifted(ev: ScanEvent<'_>, by: u64) -> ScanEvent<'_> {
+    match ev {
+        ScanEvent::Packet(p) => ScanEvent::Packet(ScannedPacket {
+            index: p.index + by,
+            ..p
+        }),
+        ScanEvent::BadSync { offset, index, raw } => ScanEvent::BadSync {
+            offset,
+            index: index + by,
+            raw,
+        },
+        ScanEvent::BadAdaptation {
+            offset,
+            index,
+            header,
+        } => ScanEvent::BadAdaptation {
+            offset,
+            index: index + by,
+            header,
+        },
+        ScanEvent::Resync {
+            lost,
+            resumed,
+            index,
+        } => ScanEvent::Resync {
+            lost,
+            resumed,
+            index: index + by,
+        },
+    }
+}
+
 /// Relit les octets d'ES de `[start, end)` dans `buf` (vidé d'abord).
 ///
 /// Rejoue `PacketScanner` et `PesAssembler` à partir de `start.packet_offset` (voir la
@@ -369,6 +426,9 @@ impl<'b> Replay<'b> {
 /// sont jetés. Le paquet `end.packet_offset` n'est pas lu quand `end.skip == 0` ; sinon rien
 /// n'est lu au-delà, sauf pour finir l'en-tête PES en cours (8 paquets du PID au plus, 4 Mio au
 /// plus) ; si l'en-tête n'est pas fini alors, c'est `InvalidData("ts-es-read-header-unfinished")`.
+/// Un créneau à octet de synchro faux en fin de plage se juge comme dans l'indexation : la suite
+/// d'un créneau faux (une suite ouverte, ou les `SYNC_RUN - 1` paquets qui confirment une
+/// reprise) est vue au-delà, sans être lue.
 ///
 /// # Errors
 /// Erreur d'E/S de la source, ou `InvalidData("ts-es-read-au-too-large")` si la plage dépasse
@@ -646,6 +706,146 @@ mod tests {
         };
         read_entry(&src, PacketFormat::Ts188, PID, &au, &mut buf, &mut map).unwrap();
         assert!(buf.is_empty() && map.pos(0).is_none() && map.loss_packet().is_none());
+    }
+
+    /// Entrée close sur un créneau à synchro faux (lu) et suivie d'une perte : la perte se
+    /// cherche au-delà de la fin, dans un 2e balayage numéroté à partir du dernier créneau ou
+    /// paquet du 1er (`Replay::last`), et non de la distance en octets (200 octets parasites hors
+    /// grille plus tôt). Le numéro du paquet de la perte est celui de l'assemblage en direct, et
+    /// le créneau, dernier avant la borne du 1er balayage, est lu (sa charge utile contient des
+    /// 0x47, qui ne passent pas pour une reprise).
+    #[test]
+    fn loss_after_an_entry_closed_on_a_bad_sync_slot_keeps_its_number() {
+        let mut ts = stream();
+        ts.splice(5 * 188..5 * 188, [0u8; 200]);
+        let (bytes, gaps) = live_carriers(&ts);
+        let &(e, loss) = gaps.first().unwrap();
+        let last = bytes[e - 1];
+        // Fin de l'entrée au dernier octet de son paquet : la perte qui suit la touche.
+        assert_ne!(bytes[e].1.0, last.1.0);
+        let au = AuInfo {
+            start: bytes[0].0,
+            end: EsPos {
+                packet_offset: last.0.packet_offset,
+                skip: last.0.skip + 1,
+            },
+            size: 0,
+            pts: 0,
+            pts_raw: 0,
+            dts: None,
+            pts_estimated: false,
+            damaged: true,
+            params: ma_es::ParamSet::default(),
+            pes_packet: 0,
+            packet_index: 0,
+            nal_type: 0,
+            fields: 1,
+            captions: false,
+        };
+        let read = |data: Vec<u8>| {
+            let src = MemSource::new(data);
+            let (mut buf, mut map) = (Vec::new(), EsMap::default());
+            read_entry(&src, PacketFormat::Ts188, PID, &au, &mut buf, &mut map).unwrap();
+            (buf, map.loss_packet())
+        };
+        let clean = read(ts.clone());
+        assert_eq!((clean.0.len(), clean.1), (e, Some(loss)));
+        let at = usize::try_from(last.1.0).unwrap();
+        assert!(ts[at + 4..at + 188].contains(&0x47));
+        let mut slot = ts;
+        slot[at] = 0;
+        assert_eq!(read(slot), clean);
+    }
+
+    /// Entrée de `ts` du début de l'ES au dernier octet avant la 1re perte (endommagée : la
+    /// perte qui suit sa fin la touche), d'après l'assemblage en direct ; avec le rang de cet
+    /// octet de fin, le numéro du paquet de la perte et le paquet (offset, numéro) qui porte
+    /// l'octet de fin.
+    fn entry_before_first_loss(ts: &[u8]) -> (AuInfo, usize, u64, (u64, u64)) {
+        let (bytes, gaps) = live_carriers(ts);
+        let &(e, loss) = gaps.first().unwrap();
+        let last = bytes[e - 1];
+        assert_ne!(bytes[e].1.0, last.1.0);
+        let au = AuInfo {
+            start: bytes[0].0,
+            end: EsPos {
+                packet_offset: last.0.packet_offset,
+                skip: last.0.skip + 1,
+            },
+            size: 0,
+            pts: 0,
+            pts_raw: 0,
+            dts: None,
+            pts_estimated: false,
+            damaged: true,
+            params: ma_es::ParamSet::default(),
+            pes_packet: 0,
+            packet_index: 0,
+            nal_type: 0,
+            fields: 1,
+            captions: false,
+        };
+        (au, e, loss, last.1)
+    }
+
+    /// Octets, paquet de l'octet `rel` et perte de l'entrée `au` relue dans `data`.
+    fn read_au(data: Vec<u8>, au: &AuInfo, rel: u64) -> (Vec<u8>, Option<BytePos>, Option<u64>) {
+        let src = MemSource::new(data);
+        let (mut buf, mut map) = (Vec::new(), EsMap::default());
+        read_entry(&src, PacketFormat::Ts188, PID, au, &mut buf, &mut map).unwrap();
+        let at = map.pos(rel);
+        (buf, at, map.loss_packet())
+    }
+
+    /// Vraie reprise hors grille juste avant le dernier paquet de l'entrée (10 octets parasites
+    /// devant lui) : jugée sur une fenêtre tronquée, elle relance le balayage, qui rend la même
+    /// reprise, renumérotée. Octets, paquet de l'octet de fin et perte : ceux de l'assemblage en
+    /// direct.
+    #[test]
+    fn off_grid_resync_near_the_limit_reads_as_live() {
+        let mut ts = stream();
+        ts.splice(5 * 188..5 * 188, [0u8; 200]);
+        let (au, e, _, last) = entry_before_first_loss(&ts);
+        let want = read_au(ts.clone(), &au, e as u64 - 1).0;
+        let at = usize::try_from(last.0).unwrap();
+        let mut junk = ts;
+        junk.splice(at..at, [0u8; 10]);
+        let (au, e2, loss, last) = entry_before_first_loss(&junk);
+        assert_eq!(e2, e);
+        let got = read_au(junk, &au, e as u64 - 1);
+        let carrier = BytePos {
+            offset: last.0,
+            packet: Some(last.1),
+        };
+        assert_eq!(got, (want, Some(carrier), Some(loss)));
+    }
+
+    /// « Candidat suspect » près de la borne : l'avant-dernier paquet de l'entrée (0x47) est
+    /// suivi d'un créneau à synchro faux (le dernier), et un 0x47 à la même place de leurs deux
+    /// charges simule une reprise hors grille juste après lui. Jugée sur une fenêtre tronquée,
+    /// cette reprise ferait perdre le paquet ; le balayage repris la rejette, le paquet est lu
+    /// et le créneau retenu, clos par le paquet qui suit, l'est aussi (comme dans
+    /// l'indexation). Octets, paquet de l'octet de fin et perte : ceux du même flux sans le
+    /// créneau faux, dans l'assemblage en direct.
+    #[test]
+    fn suspect_candidate_near_the_limit_is_read_by_the_resumed_scan() {
+        let mut ts = stream();
+        ts.splice(5 * 188..5 * 188, [0u8; 200]);
+        let (_, _, _, last) = entry_before_first_loss(&ts);
+        let at = usize::try_from(last.0).unwrap();
+        let before = at - 188;
+        ts[before + 100] = 0x47;
+        ts[at + 100] = 0x47;
+        let (au, e, loss, last) = entry_before_first_loss(&ts);
+        let want = read_au(ts.clone(), &au, e as u64 - 1);
+        let carrier = BytePos {
+            offset: last.0,
+            packet: Some(last.1),
+        };
+        assert_eq!((&want.1, want.2), (&Some(carrier), Some(loss)));
+        let mut bad = ts;
+        bad[at] = 0;
+        assert_eq!(read_au(bad, &au, e as u64 - 1), want);
     }
 
     #[test]

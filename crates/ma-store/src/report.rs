@@ -873,16 +873,19 @@ fn seq_by_marks(c: &Connection, runs: &[RunId], row: u64) -> rusqlite::Result<Op
     }
 }
 
+/// Plus grande marque de l'analyse `?1` qui ne dépasse pas le `seq` `?2`. Les `seq` d'une
+/// analyse croissent avec `k` : la recherche descend l'index `(run, seq)` (`message_marks_seq`)
+/// en un pas, au lieu de parcourir par `k` décroissant toutes les marques au-delà de `?2`.
+const MARK_AT_OR_BEFORE: &str = "SELECT k, seq FROM message_marks WHERE run = ?1 AND seq <= ?2
+     ORDER BY seq DESC LIMIT 1";
+
 /// Messages de `runs` de `seq` inférieur ou égal à `s`, par la plus grande marque qui ne dépasse
 /// pas `s`.
 fn rank(c: &Connection, runs: &[RunId], s: u64) -> rusqlite::Result<u64> {
     let mut total = 0;
     for &run in runs {
         let mark: Option<(u64, u64)> = c
-            .prepare_cached(
-                "SELECT k, seq FROM message_marks WHERE run = ?1 AND seq <= ?2
-                 ORDER BY k DESC LIMIT 1",
-            )?
+            .prepare_cached(MARK_AT_OR_BEFORE)?
             .query_row(params![run, s], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         let Some((k, seq)) = mark else { continue };
@@ -1089,6 +1092,47 @@ pub(crate) fn groups(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Recherche de marque du rang : un pas dans l'index `(run, seq)`, sans parcourir les marques
+    /// au-delà de `seq` (coût en nombre de marques, report de la Tâche 2 de M5).
+    #[test]
+    fn mark_lookup_searches_the_seq_index() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::schema::create(&c).unwrap();
+        let plan: Vec<String> = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {MARK_AT_OR_BEFORE}"))
+            .unwrap()
+            .query_map(params![1, 1_000], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let plan = plan.join(" ; ");
+        assert!(
+            plan.contains("message_marks_seq (run=? AND seq<?)"),
+            "{plan}"
+        );
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        // Résultat : la plus grande marque qui ne dépasse pas `seq`, par analyse.
+        for (run, k, seq) in [(1, 0, 5), (1, 1, 900), (1, 2, 4_000), (2, 0, 950)] {
+            c.execute(
+                "INSERT INTO message_marks(run, k, seq) VALUES (?1, ?2, ?3)",
+                params![run, k, seq],
+            )
+            .unwrap();
+        }
+        let at = |run: u32, s: u64| {
+            c.query_row(MARK_AT_OR_BEFORE, params![run, s], |r| {
+                Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?))
+            })
+            .optional()
+            .unwrap()
+        };
+        assert_eq!(at(1, 4), None);
+        assert_eq!(at(1, 5), Some((0, 5)));
+        assert_eq!(at(1, 3_999), Some((1, 900)));
+        assert_eq!(at(1, u64::MAX >> 1), Some((2, 4_000)));
+        assert_eq!(at(2, 1_000), Some((0, 950)));
+    }
 
     #[test]
     fn params_codec_roundtrip_and_rejects_garbage() {

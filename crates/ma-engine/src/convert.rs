@@ -168,7 +168,12 @@ pub(crate) fn io_kind(kind: std::io::ErrorKind) -> IoKind {
     }
 }
 
+/// Erreur d'entrée/sortie du contrat ; la panique d'un indexeur ou d'une ouverture
+/// ([`IoError::is_panic`]) est `Internal`.
 pub(crate) fn io_error(e: &IoError) -> ApiError {
+    if e.is_panic() {
+        return internal();
+    }
     let kind = match e {
         IoError::Truncated { .. } => IoKind::Truncated,
         IoError::Modified => IoKind::Modified,
@@ -910,6 +915,27 @@ mod tests {
         }
         let e = OpenError::Workspace(StoreError::WriterStopped);
         assert_eq!(open_error(&e).message().id, e.message_id());
+    }
+
+    /// La panique d'un indexeur ou d'une ouverture (rendue par `ma-ts` et `ma-open` comme
+    /// `InvalidData` d'un identifiant réservé) est une erreur interne, pas une E/S ; tout autre
+    /// `InvalidData` reste `Io { Other }`.
+    #[test]
+    fn indexer_panic_is_internal_not_io() {
+        for id in [IoError::INDEX_PANIC, IoError::OPEN_PANIC] {
+            assert_eq!(io_error(&IoError::InvalidData(id)), internal(), "{id}");
+            assert_eq!(
+                open_error(&OpenError::Io(IoError::InvalidData(id))),
+                internal(),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            io_error(&IoError::InvalidData("block-short")),
+            ApiError::Io {
+                kind: IoKind::Other
+            }
+        );
     }
 
     #[test]
