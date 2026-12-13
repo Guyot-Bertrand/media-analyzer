@@ -282,8 +282,10 @@ impl NalParser for Hevc {
     fn header_cap(&self, first: u8) -> usize {
         match (first >> 1) & 0x3F {
             32..=34 => MAX_PARAM_SET_BYTES,
-            0..=31 if self.level == SyntaxLevel::IndexOnly => INDEX_ONLY_SLICE_BYTES,
-            0..=31 => MAX_SLICE_HEADER_BYTES,
+            t if is_slice(Codec::Hevc, t) && self.level == SyntaxLevel::IndexOnly => {
+                INDEX_ONLY_SLICE_BYTES
+            }
+            t if is_slice(Codec::Hevc, t) => MAX_SLICE_HEADER_BYTES,
             _ => MAX_HEADER_BYTES,
         }
     }
@@ -297,7 +299,9 @@ impl NalParser for Hevc {
         self.last.parsed = None;
         self.last.first = false;
         match t {
-            0..=31 => {
+            // Types VCL réservés (10 à 15, 22 à 31) : ignorés par le décodeur (§7.4.2.2), donc
+            // ni tranche ni ouverture d'image ; listés comme les autres unités (bras final).
+            _ if is_slice(Codec::Hevc, t) => {
                 let first = unit.get(2).is_some_and(|b| b & 0x80 != 0);
                 self.last.first = first;
                 if self.level == SyntaxLevel::Full || first || !self.au.has_slice {
@@ -359,7 +363,7 @@ impl NalParser for Hevc {
             self.param_set(kind);
         }
         self.faults();
-        if t <= 31 && !self.au.has_slice {
+        if is_slice(Codec::Hevc, t) && !self.au.has_slice {
             self.first_slice();
             self.ev.release();
         }
