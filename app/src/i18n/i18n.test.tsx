@@ -1,11 +1,19 @@
 import type { ApiError, MsgRef } from "@contract";
+import frEngineSource from "@locales/fr/engine.ftl?raw";
+import frUiSource from "@locales/fr/ui.ftl?raw";
 import type { FluentBundle, FluentResource } from "@fluent/bundle";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { TransportFailure, type TransportFailureKind } from "../api/errors";
 import { covers } from "../test/covers";
 import { makeBundles, uiResource } from "./bundles";
-import { API_ERROR_REASONS, TRANSPORT_FAILURE_KINDS, errorDetail, errorMessage } from "./errors";
+import {
+  API_ERROR_REASONS,
+  API_ERROR_TYPES,
+  TRANSPORT_FAILURE_KINDS,
+  errorDetail,
+  errorMessage,
+} from "./errors";
 import { formatBytes, formatDate, formatDecimal, formatInt, formatRate } from "./format";
 import { I18nProvider, useMsg, useT } from "./I18nProvider";
 import { pseudoRequested, resolveLocale } from "./locale";
@@ -95,6 +103,59 @@ describe("catalogs", () => {
     expect(out.replace("{ $frame }", "")).not.toMatch(/[aeiou]/);
     expect(out.length).toBeGreaterThanOrEqual(Math.ceil("Image  inconnue".length * 1.3) + 9);
   });
+  test("every selector variant of the ui catalogs renders", () => {
+    type Select = { type: "select"; selector: { type: string; name?: string }; variants: { key: { value: string | number } }[] };
+    const selects = (p: unknown, out: Select[]): void => {
+      if (Array.isArray(p)) {
+        for (const e of p) selects(e, out);
+      } else if (typeof p === "object" && p !== null) {
+        const e = p as Record<string, unknown>;
+        if (e["type"] === "select") out.push(e as unknown as Select);
+        for (const v of Object.values(e)) if (typeof v === "object") selects(v, out);
+      }
+    };
+    for (const l of ["fr", "en"] as const) {
+      const [ui] = makeBundles(l);
+      for (const m of uiResource(l).body) {
+        const found: Select[] = [];
+        selects(m.value, found);
+        const vars = new Set<string>();
+        patternVars(m.value, vars);
+        for (const sel of found) {
+          const name = sel.selector.name;
+          expect(sel.selector.type, m.id).toBe("var");
+          if (name === undefined) continue;
+          const texts = new Set<string>();
+          for (const v of sel.variants) {
+            const args = { ...Object.fromEntries([...vars].map((x) => [x, 7])), [name]: v.key.value };
+            const errors: Error[] = [];
+            const pattern = ui?.getMessage(m.id)?.value;
+            expect(pattern, m.id).toBeDefined();
+            texts.add(ui?.formatPattern(pattern ?? "", args, errors) ?? "");
+            expect(errors, `${m.id} [${String(v.key.value)}]`).toEqual([]);
+          }
+          // Chaque variante rend son propre texte.
+          expect(texts.size, m.id).toBe(sel.variants.length);
+        }
+      }
+    }
+  });
+
+  test("french catalogs use non-breaking spaces", () => {
+    // Espace simple interdite avant « : ; ? ! » et le guillemet fermant, ou après l'ouvrant
+    // (U+00A0 avant « : » et dans les guillemets, U+202F avant « ; ? ! »).
+    const bad = / [:;?!\u00bb]|\u00ab /;
+    const faults: string[] = [];
+    for (const [name, source] of [
+      ["ui.ftl", frUiSource],
+      ["engine.ftl", frEngineSource],
+    ] as const) {
+      source.split("\n").forEach((line, i) => {
+        if (!line.trimStart().startsWith("#") && bad.test(line)) faults.push(`${name}:${i + 1}: ${line}`);
+      });
+    }
+    expect(faults).toEqual([]);
+  });
 });
 
 describe("locale", () => {
@@ -135,6 +196,17 @@ describe("formats", () => {
     expect(formatBytes(188, "en")).toBe("188 B");
     expect(formatRate(640e3, "en")).toBe("640.0 kbit/s");
     expect(formatRate(900, "fr")).toBe("900 bit/s");
+  });
+
+  test("sizes and rates change unit after rounding", () => {
+    expect(formatBytes(1023, "en")).toBe("1,023 B");
+    expect(formatBytes(1023.6, "en")).toBe("1.00 KB");
+    expect(formatBytes(1048575, "fr")).toBe("1,00 Mo");
+    expect(formatBytes(9.996 * 1024, "en")).toBe("10.0 KB");
+    expect(formatBytes(99.97 * 1024, "en")).toBe("100 KB");
+    expect(formatRate(999.6, "en")).toBe("1.0 kbit/s");
+    expect(formatRate(999960, "fr")).toBe("1,0 Mbit/s");
+    expect(formatRate(999940, "en")).toBe("999.9 kbit/s");
     const ms = new Date(2026, 11, 13, 14, 5).getTime();
     expect(formatDate(ms, "fr")).toBe("13/12/2026 14:05");
     expect(formatDate(ms, "en")).toBe("12/13/2026, 14:05");
@@ -223,6 +295,7 @@ describe("errors", () => {
       ...API_ERROR_REASONS.not_ready.map((reason): ApiError => ({ type: "not_ready", reason })),
       { type: "unknown_video", video: 2 },
       { type: "unknown_frame", video: 0, frame: { order: "pres", pres_idx: 12452 } },
+      { type: "unknown_frame", video: 0, frame: { order: "decode", decode_idx: 12450 } },
       { type: "unknown_job", job: 41 },
       { type: "invalid_request", field: "pres_idx" },
       { type: "cancelled" },
@@ -233,22 +306,29 @@ describe("errors", () => {
       { type: "workspace", message },
       { type: "internal", message },
     ];
-    // Chaque type d'`ApiError` du contrat (14) est représenté, chaque raison aussi.
-    expect(new Set(apiErrors.map((e) => e.type)).size).toBe(14);
-    expect(apiErrors.length).toBe(10 + 6 + 7 + 4 + 8);
+    // Chaque type d'`ApiError` du contrat est représenté (table exhaustive de `errors.ts`), et
+    // chaque raison des types qui en portent une.
+    expect(new Set(apiErrors.map((e) => e.type))).toEqual(new Set(API_ERROR_TYPES));
+    const reasonOf = (e: ApiError): string | null =>
+      "reason" in e ? e.reason : "kind" in e ? e.kind : null;
+    for (const [type, reasons] of Object.entries(API_ERROR_REASONS)) {
+      const seen = apiErrors.filter((e) => e.type === type).map(reasonOf);
+      expect(new Set(seen), type).toEqual(new Set(reasons));
+    }
     const all: (ApiError | TransportFailure)[] = [...apiErrors, ...failures];
-    const ids = new Set<string>();
-    for (const e of all) {
-      const { id, args } = errorMessage(e);
-      expect(id).toMatch(/^err-/);
-      ids.add(id);
-      for (const bundles of [fr, en]) {
+    for (const bundles of [fr, en]) {
+      const texts = new Set<string>();
+      for (const e of all) {
+        const { id, args } = errorMessage(e);
+        expect(id).toMatch(/^err-/);
         const text = format(bundles.slice(0, 1), id, args);
         expect(text, id).not.toBeNull();
         expect(text, id).not.toMatch(/errno|os error|EACCES|\{/i);
+        texts.add(text ?? "");
       }
+      // Un texte distinct par erreur (ordres de présentation et de décodage compris).
+      expect(texts.size).toBe(all.length);
     }
-    expect(ids.size).toBe(all.length);
   });
 
   test("unknown transport kinds and engine details map to generic messages", () => {

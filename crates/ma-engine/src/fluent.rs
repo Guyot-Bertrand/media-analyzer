@@ -139,7 +139,7 @@ mod tests {
         );
         assert_eq!(
             Renderer::new(Locale::Fr).render(&m),
-            "Rupture du compteur de continuité sur le PID 256 : attendu 3, reçu 5."
+            "Rupture du compteur de continuité sur le PID\u{a0}256\u{a0}: attendu\u{a0}3, reçu\u{a0}5."
         );
         assert_eq!(
             Renderer::new(Locale::En).render(&m),
