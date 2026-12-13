@@ -20,6 +20,7 @@ use ma_open::{
 };
 use ma_store::{
     MessageFilter, PageFrom, ReadLane, RunKind, RunStatus, Store, StoreOptions, Workspace,
+    WriterHold,
 };
 use ma_testkit::{
     annexb_units, corpus_file, corpus_file_if_present, ffprobe_video_stream, parse_trace,
@@ -816,24 +817,23 @@ fn unknown_frame_is_an_error() {
     assert_eq!(u32::from(ES_TRACK), 0);
 }
 
-/// ES brut `path` en cours d'indexation, sur une base dont chaque validation est retardée de
-/// `delay`.
-fn es_file_delayed(path: &Path, codec: Codec, delay: Duration) -> (EsFile, SyntaxAccess) {
+/// ES brut `path` en cours d'indexation, sur une base dont l'écrivain est retenu dès sa
+/// création : rien n'est validé avant que la retenue rendue soit lâchée.
+fn es_file_held(path: &Path, codec: Codec) -> (EsFile, SyntaxAccess, WriterHold) {
     let store = Arc::new(Workspace::temporary().unwrap())
-        .create_store(StoreOptions {
-            commit_delay: delay,
-            ..StoreOptions::default()
-        })
+        .create_store(StoreOptions::default())
         .unwrap();
+    let hold = store.hold_writer().unwrap();
     let f = EsFile::start(FileSource::open(path).unwrap(), codec, store);
     let syn = f.syntax();
-    (f, syn)
+    (f, syn, hold)
 }
 
 #[test]
 fn uncommitted_entry_is_not_answered() {
     // D10 : les lignes `param_sets` de l'entrée la plus récente peuvent manquer tant que
-    // l'écrivain ne les a pas validées ; aucune réponse n'est donnée sur elles.
+    // l'écrivain ne les a pas validées ; aucune réponse n'est donnée sur elles. Écrivain retenu
+    // (aucune validation) : déterministe, sans délai de validation.
     let data = avc::stream(30, |i| {
         if i % 10 == 0 {
             vec![avc::sps(77, 1, 20, 15, 0), avc::pps(None)]
@@ -843,24 +843,31 @@ fn uncommitted_entry_is_not_answered() {
     });
     let dir = tempfile::tempdir().unwrap();
     let path = write_temp(&dir, "late.h264", &data);
-    let (mut f, syn) = es_file_delayed(&path, Codec::H264, Duration::from_secs(2));
+    let (mut f, syn, hold) = es_file_held(&path, Codec::H264);
     let t0 = Instant::now();
     while f.index().published() < 30 {
-        assert!(t0.elapsed() < Duration::from_secs(10), "publication");
+        assert!(t0.elapsed() < WAIT, "publication");
         std::thread::sleep(Duration::from_millis(1));
     }
     let last = 29;
-    assert!(f.store().committed_frames(ES_TRACK) <= last, "déjà validée");
+    assert_eq!(
+        f.store().committed_frames(ES_TRACK),
+        0,
+        "validée malgré la retenue"
+    );
     let never = || false;
-    assert!(matches!(
-        syn.frame(last, &never),
-        Err(SyntaxError::NotCommitted)
-    ));
-    assert!(matches!(
-        syn.data(last, &never),
-        Err(SyntaxError::NotCommitted)
-    ));
-    assert!(matches!(syn.seq_size(last), Err(SyntaxError::NotCommitted)));
+    for i in [0, last] {
+        assert!(matches!(
+            syn.frame(i, &never),
+            Err(SyntaxError::NotCommitted)
+        ));
+        assert!(matches!(
+            syn.data(i, &never),
+            Err(SyntaxError::NotCommitted)
+        ));
+        assert!(matches!(syn.seq_size(i), Err(SyntaxError::NotCommitted)));
+    }
+    drop(hold);
     f.store().flush().unwrap();
     assert!(syn.frame(last, &never).unwrap().syntax.interpretable);
     assert_eq!(syn.data(last, &never).unwrap().poc, Some(2 * 9));
