@@ -16,6 +16,9 @@ bench = []
 # Crochets `Engine::test_*` des tests d'intégration et des exemples : activée par l'auto-
 # dépendance de développement ci-dessous, jamais par le produit.
 test-hooks = []
+# Répartiteur du contrat (`api::dispatch`) : nom de méthode et requête JSON vers un appel
+# d'`Engine`, pour le pont local de M6a et l'adaptateur Tauri de M6b.
+dispatch = ["dep:serde_json", "dep:serde_path_to_error"]
 
 [dependencies]
 crossbeam-channel = "0.5"
@@ -31,12 +34,14 @@ ma-store = { path = "../ma-store" }
 ma-ts = { path = "../ma-ts" }
 ma-tr101290 = { path = "../ma-tr101290" }
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+serde_path_to_error = { version = "0.1", optional = true }
 toml = "1"
 ts-rs = "12"
 unic-langid = "0.9"
 
 [dev-dependencies]
-ma-engine = { path = ".", features = ["test-hooks"] }
+ma-engine = { path = ".", features = ["test-hooks", "dispatch"] }
 ma-bits = { path = "../ma-bits", features = ["writer"] }
 ma-decode = { path = "../ma-decode", features = ["fake"] }
 ma-ffmpeg = { path = "../ma-ffmpeg" }

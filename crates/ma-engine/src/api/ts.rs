@@ -19,7 +19,7 @@ use super::methods::{
     ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
     SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
     StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, WaitFrameRequest,
+    TrHistogramRequest, WaitFrameRequest, with_byte_methods, with_json_methods,
 };
 use super::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
 use super::{
@@ -308,48 +308,13 @@ macro_rules! byte_methods {
     };
 }
 
-/// Méthodes du moteur à réponse JSON, dans l'ordre de `EngineMethods`.
-pub const JSON_METHODS: &[MethodEntry] = &json_methods![
-    OpenRequest,
-    CloseRequest,
-    SessionRequest,
-    LifecycleRequest,
-    JobsRequest,
-    CancelJobRequest,
-    JobResultRequest,
-    SettingsRequest,
-    SetSettingsRequest,
-    StructureRequest,
-    SelectVideoRequest,
-    FramesWindowRequest,
-    NavTargetsRequest,
-    GotoFrameRequest,
-    RequestFrameRequest,
-    RequestThumbnailsRequest,
-    WaitFrameRequest,
-    DecodeModeRequest,
-    SyntaxFrameRequest,
-    FrameDataRequest,
-    SeqStatsRequest,
-    AlignmentRequest,
-    StartAnalysisRequest,
-    AnalysesRequest,
-    ReportPageRequest,
-    ReportCountsRequest,
-    ReportGroupsRequest,
-    ReportOfFrameRequest,
-    ReportTargetRequest,
-    TrDashboardRequest,
-    TrHistogramRequest,
-    PcrInfoRequest,
-    BitrateStatsRequest,
-    BitrateSeriesRequest,
-    ExportReportRequest,
-    ExportViewRequest,
-];
+/// Méthodes du moteur à réponse JSON, dans l'ordre de `EngineMethods` (liste unique de
+/// `with_json_methods!` de `methods`).
+pub const JSON_METHODS: &[MethodEntry] = &with_json_methods!(json_methods);
 
-/// Méthodes du moteur qui rendent des octets hors JSON, dans l'ordre de `EngineByteMethods`.
-pub const BYTE_METHODS: &[MethodEntry] = &byte_methods![FramePixelsRequest, SyntaxBytesRequest];
+/// Méthodes du moteur qui rendent des octets hors JSON, dans l'ordre de `EngineByteMethods`
+/// (liste unique de `with_byte_methods!` de `methods`).
+pub const BYTE_METHODS: &[MethodEntry] = &with_byte_methods!(byte_methods);
 
 /// Toutes les méthodes : à réponse JSON, puis à octets.
 pub fn methods() -> impl Iterator<Item = &'static MethodEntry> {
