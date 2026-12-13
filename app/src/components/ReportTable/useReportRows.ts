@@ -180,6 +180,8 @@ export function useReportRows(session: SessionId | null, runs: string, wanted: r
     },
     error,
     retry() {
+      // Lectures réglées (en échec) encore en vol : retirées, sinon elles ne seraient jamais relues.
+      for (const [base, f] of inflight.current) if (f.settled) inflight.current.delete(base);
       setState((prev) => ({ ...prev, failed: new Map() }));
     },
   };

@@ -5,7 +5,7 @@ import type { ApiError, Event } from "@contract";
 import { EngineFailure, TransportFailure } from "../api/errors";
 import type { ByteMethod, ByteReq, Method, Req, Res, Transport } from "../api/types";
 
-type Handler<M extends Method> = (r: Req<M>) => Res<M> | Promise<Res<M>> | ApiError;
+type Handler<M extends Method> = (r: Req<M>) => Res<M> | Promise<Res<M> | ApiError> | ApiError;
 
 /** Genres d'`ApiError` (toutes les variantes du contrat, exhaustivité vérifiée à la compilation). */
 const API_ERROR_TYPES: Record<ApiError["type"], true> = {

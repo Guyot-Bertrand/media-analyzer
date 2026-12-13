@@ -386,4 +386,59 @@ describe("report table", () => {
     expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "failed");
     expect(screen.getByTestId("export-message")).toHaveTextContent(/fermé|closed/i);
   });
+
+  test("retry in the same pass as another failure leaves no page loading forever", async () => {
+    const asked = new Set<number>();
+    const { transport, held } = syntheticReportEngine({
+      total: 1000,
+      hold: (from) => {
+        const first = !asked.has(from);
+        asked.add(from);
+        return first;
+      },
+    });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(held).toHaveLength(1));
+    // Rangs 490 à 510 visibles : pages 0 et 500.
+    scrollTo(490 * 22);
+    await waitFor(() => expect(held.map((h) => h.from)).toEqual([0, 500]));
+    await act(async () => {
+      held[0]?.fail();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("report-alert")).toBeInTheDocument());
+    // L'échec de la page 500 est réglé, puis « Réessayer », sans rendu entre les deux.
+    await act(async () => {
+      held[1]?.fail();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      fireEvent.click(within(screen.getByTestId("report-alert")).getByRole("button"));
+    });
+    await waitFor(() => expect(seqs()).toContain(500));
+    expect(seqs()).not.toContain(-1);
+  });
+
+  test("an export dialog kept open after another file keeps its own scope", async () => {
+    const { transport } = syntheticReportEngine({ total: 3 });
+    transport.on("export_report", (r) => ({ session: r.session, value: { job: 9 } }));
+    transport.on("session", () => syntheticReadySession(2));
+    transport.on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    transport.on("report_counts", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { errors: r.session === 1 ? 3 : 0, warnings: 0, infos: 0, muted: 0, runs: [0, 1] },
+    }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready, locale: "en" });
+    await waitFor(() => expect(screen.getByTestId("report-export")).toHaveAttribute("aria-disabled", "false"));
+    fireEvent.click(screen.getByTestId("report-export"));
+    expect(screen.getByTestId("export-scope")).toHaveTextContent("3");
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
+    act(() => transport.emit({ type: "session", session: 2, state: "ready", error: null }));
+    await waitFor(() => expect(store.getState().sessionId).toBe(2));
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent(/^0 /));
+    expect(screen.getByTestId("export-scope")).toHaveTextContent("3");
+  });
 });
+

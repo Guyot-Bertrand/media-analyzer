@@ -106,8 +106,17 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   const [text, setText] = useState("");
   const [grouped, setGrouped] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  /** Session dont le dialogue d'export est ouvert (gardée s'il reste ouvert après un changement). */
-  const [exporting, setExporting] = useState<number | null>(null);
+  /**
+   * Dialogue d'export ouvert : sa session et sa portée à l'ouverture. Tant que cette session est la
+   * courante, la portée suit l'écran ; après un changement de fichier (export en cours), elle reste
+   * celle de la session d'origine.
+   */
+  const [exporting, setExporting] = useState<{
+    session: number;
+    filter: ReportFilter;
+    count: number;
+    running: boolean;
+  } | null>(null);
   const [notice, setNotice] = useState<{ session: number; text: string } | null>(null);
 
   /** Filtre sans les gravités : celui des compteurs des puces. */
@@ -357,7 +366,7 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
 
   const canExport = session !== null;
   const openExport = (): void => {
-    if (session !== null) setExporting(session);
+    if (session !== null) setExporting({ session, filter, count: total, running });
   };
   useShortcuts([{ keys: EXPORT_SHORTCUT, run: openExport, enabled: () => canExport }]);
 
@@ -695,10 +704,10 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
       {body}
       {exporting !== null && (
         <ExportDialog
-          session={exporting}
-          filter={filter}
-          count={total}
-          running={running}
+          session={exporting.session}
+          filter={exporting.session === session ? filter : exporting.filter}
+          count={exporting.session === session ? total : exporting.count}
+          running={exporting.session === session ? running : exporting.running}
           onClose={() => setExporting(null)}
         />
       )}

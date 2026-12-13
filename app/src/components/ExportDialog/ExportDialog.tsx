@@ -38,8 +38,7 @@ export function withExtension(path: string, format: ExportFormat): string {
 
 type Phase =
   | { kind: "idle" }
-  /** `cancel` : annulation demandée avant que la tâche soit connue (annulée dès son arrivée). */
-  | { kind: "starting"; cancel: boolean }
+  | { kind: "starting" }
   | { kind: "running"; job: JobId; path: string }
   | { kind: "refused"; error: Failure };
 
@@ -85,6 +84,8 @@ export function ExportDialog({
   });
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const completion = useRef(0);
+  /** Annulation demandée pendant le lancement : la tâche est annulée dès que le moteur la nomme. */
+  const cancelAsked = useRef(false);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [invalid, setInvalid] = useState<string | null>(null);
   const job = useApp((s) => (phase.kind === "running" ? (s.jobs[phase.job] ?? null) : null));
@@ -151,6 +152,8 @@ export function ExportDialog({
   }, [idleElsewhere, onClose]);
 
   const start = (): void => {
+    // Rien à exporter : ce refus prime sur un chemin invalide.
+    if (count === 0) return;
     const p = path.trim();
     if (p === "") {
       setInvalid(t("export-dlg-path-empty"));
@@ -160,23 +163,21 @@ export function ExportDialog({
       setInvalid(t("export-dlg-path-relative"));
       return;
     }
-    if (count === 0) return;
     setInvalid(null);
-    setPhase({ kind: "starting", cancel: false });
+    cancelAsked.current = false;
+    setPhase({ kind: "starting" });
     client.answer("export_report", { session, export: { path: p, format, filter, lang } }).then(
-      ({ job: j }) =>
-        setPhase((cur) => {
-          // Annulé pendant le lancement : la tâche est annulée dès qu'elle est connue.
-          if (cur.kind === "starting" && cur.cancel) {
-            client.call("cancel_job", { session, job: j }).catch(() => undefined);
-          }
-          return { kind: "running", job: j, path: p };
-        }),
+      ({ job: j }) => {
+        setPhase({ kind: "running", job: j, path: p });
+        // Annulé pendant le lancement : la tâche est annulée dès qu'elle est connue (hors de la
+        // mise à jour d'état, qui peut être rejouée).
+        if (cancelAsked.current) client.call("cancel_job", { session, job: j }).catch(() => undefined);
+      },
       (e: unknown) => setPhase({ kind: "refused", error: asFailure(e) }),
     );
   };
   const cancel = (): void => {
-    if (phase.kind === "starting") setPhase({ kind: "starting", cancel: true });
+    if (phase.kind === "starting") cancelAsked.current = true;
     if (phase.kind !== "running") return;
     client.call("cancel_job", { session, job: phase.job }).catch(() => undefined);
   };
