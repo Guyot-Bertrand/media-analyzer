@@ -15,7 +15,7 @@
 //!   défilement), `(pid)`, `(run, seq)` (suppression d'une analyse remplacée, rang par marques) et
 //!   `(decode_idx, pid)` partiel (messages d'une image) ;
 //! - `message_marks` : `seq` du message de rang `k × MARK_STEP` de chaque analyse (rang d'une
-//!   ligne du rapport sans `OFFSET` long) ;
+//!   ligne du rapport sans `OFFSET` long), index `(run, seq)` (plus grande marque sous un `seq`) ;
 //! - `message_counts` : compteurs par `(run, id, pid, program, severity, family, sub_family)`
 //!   (sourdine par `(run, id, pid)`), « aucun PID » et « aucun programme » = -1 ;
 //! - `messages_fts` : recherche plein texte (FTS5, sans contenu, `rowid = seq`) ;
@@ -28,7 +28,7 @@
 use rusqlite::Connection;
 
 /// Version du schéma, consignée dans `meta`.
-pub(crate) const SCHEMA_VERSION: &str = "10";
+pub(crate) const SCHEMA_VERSION: &str = "11";
 
 /// Réglages de la connexion d'écriture : base jetable (`synchronous=OFF`), cache de `cache_mib`.
 pub(crate) fn configure(conn: &Connection, cache_mib: u32) -> rusqlite::Result<()> {
@@ -86,6 +86,7 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE message_marks(
              run INTEGER NOT NULL, k INTEGER NOT NULL, seq INTEGER NOT NULL,
              PRIMARY KEY(run, k)) WITHOUT ROWID;
+         CREATE INDEX message_marks_seq ON message_marks(run, seq);
          CREATE TABLE message_counts(
              run INTEGER NOT NULL, id TEXT NOT NULL, pid INTEGER NOT NULL,
              program INTEGER NOT NULL, severity INTEGER NOT NULL, family INTEGER NOT NULL,
