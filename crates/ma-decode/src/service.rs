@@ -677,35 +677,36 @@ mod tests {
         FrameService::start(nav, PrefetchConfig::default())
     }
 
-    /// Source dont la 1re lecture de l'AU `at` attend [`GatedSource::open`] : une demande en
+    /// Source dont les lectures des AU `gates` attendent [`GatedSource::open`] : une demande en
     /// cours y est observable et arrêtée.
     struct GatedSource {
         inner: FakeSource,
-        at: u32,
-        /// (AU `at` atteinte, barrière ouverte).
-        state: Mutex<(bool, bool)>,
+        /// Par AU barrée : (lecture atteinte, barrière ouverte).
+        state: Mutex<std::collections::HashMap<u32, (bool, bool)>>,
         changed: std::sync::Condvar,
     }
 
     impl GatedSource {
-        fn new(inner: FakeSource, at: u32) -> GatedSource {
+        fn new(inner: FakeSource, gates: &[u32]) -> GatedSource {
             GatedSource {
                 inner,
-                at,
-                state: Mutex::new((false, false)),
+                state: Mutex::new(gates.iter().map(|&at| (at, (false, false))).collect()),
                 changed: std::sync::Condvar::new(),
             }
         }
 
-        /// Attend au plus `limit` qu'une lecture de l'AU `at` soit arrêtée à la barrière.
-        fn wait_reached(&self, limit: Duration) -> bool {
+        /// Attend au plus `limit` qu'une lecture de l'AU `at` soit arrêtée à sa barrière.
+        fn wait_reached(&self, at: u32, limit: Duration) -> bool {
             let g = self.state.lock().unwrap();
-            let (g, _) = self.changed.wait_timeout_while(g, limit, |s| !s.0).unwrap();
-            g.0
+            let (g, _) = self
+                .changed
+                .wait_timeout_while(g, limit, |s| !s[&at].0)
+                .unwrap();
+            g[&at].0
         }
 
-        fn open(&self) {
-            self.state.lock().unwrap().1 = true;
+        fn open(&self, at: u32) {
+            self.state.lock().unwrap().get_mut(&at).unwrap().1 = true;
             self.changed.notify_all();
         }
     }
@@ -727,11 +728,11 @@ mod tests {
             self.inner.pts_order()
         }
         fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
-            if decode_idx == self.at {
-                let mut g = self.state.lock().unwrap();
-                g.0 = true;
+            let mut g = self.state.lock().unwrap();
+            if let Some(gate) = g.get_mut(&decode_idx) {
+                gate.0 = true;
                 self.changed.notify_all();
-                let _g = self.changed.wait_while(g, |s| !s.1).unwrap();
+                let _g = self.changed.wait_while(g, |s| !s[&decode_idx].1).unwrap();
             }
             self.inner.read_au(decode_idx, buf)
         }
@@ -1086,8 +1087,11 @@ mod tests {
     #[test]
     fn near_requests_yield_to_explicit_ones() {
         let src = FakeSource::closed_gops(220, 24, 2);
-        // La lecture de l'AU 25 (2e GOP, celui de la 2e proche) attend la demande explicite.
-        let gated = Arc::new(GatedSource::new(src.clone(), 25));
+        // La lecture de l'AU 25 (2e GOP, celui de la 2e proche) attend la demande explicite ;
+        // celle de l'AU 49 (3e GOP, celui de la 3e proche) attend la fin des constats sur les
+        // proches non finies (revue de la Tâche 4 : sans elle, un fil de test en retard voyait
+        // toutes les proches finies).
+        let gated = Arc::new(GatedSource::new(src.clone(), &[25, 49]));
         let svc = service_on(Arc::clone(&gated) as Arc<dyn AuSource>, delayed(&src, 5));
         assert!(!svc.busy());
         let near: Vec<_> = (0..20)
@@ -1098,15 +1102,20 @@ mod tests {
         // La 2e proche est en cours (arrêtée dans la lecture de l'AU 25) quand la demande
         // explicite arrive : déterministe, quelle que soit la charge (revue de la Tâche 5).
         assert!(
-            gated.wait_reached(Duration::from_secs(5)),
+            gated.wait_reached(25, Duration::from_secs(5)),
             "2e proche jamais lancée"
         );
         let explicit = svc.request(3000, small(), None);
         assert!(svc.busy());
-        gated.open();
+        gated.open(25);
         let f = explicit.recv().unwrap().unwrap();
         assert_eq!((f.pres_idx, oracle(&f.image)), (3000, Some(3000)));
         assert!(!svc.busy());
+        // La 3e proche est en cours, arrêtée dans la lecture de l'AU 49 : pas finie.
+        assert!(
+            gated.wait_reached(49, Duration::from_secs(5)),
+            "3e proche jamais lancée"
+        );
         // Avant `cancel_near` : la proche interrompue a déjà sa réponse `Preempted`, et les
         // proches ne sont pas toutes finies.
         let early: Vec<_> = near[1..].iter().map(|rx| rx.try_recv().ok()).collect();
@@ -1122,6 +1131,7 @@ mod tests {
             "les proches ont toutes fini"
         );
         svc.cancel_near();
+        gated.open(49);
         let mut served = 1;
         for ((i, rx), got) in (1u32..).zip(&near[1..]).zip(early) {
             let result = got.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(5)).unwrap());
