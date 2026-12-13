@@ -107,6 +107,47 @@ macro_rules! dispatch {
     }};
 }
 
+/// Méthodes appelées par le scénario de `record_mock`.
+const SCENARIO_METHODS: [&str; 36] = [
+    "set_settings",
+    "open",
+    "close",
+    "start_analysis",
+    "session",
+    "settings",
+    "jobs",
+    "analyses",
+    "structure",
+    "frames_window",
+    "nav_targets",
+    "request_frame",
+    "syntax_frame",
+    "frame_data",
+    "seq_stats",
+    "alignment",
+    "tr_dashboard",
+    "tr_histogram",
+    "bitrate_stats",
+    "bitrate_series",
+    "report_page",
+    "report_counts",
+    "report_groups",
+    "export_report",
+    "export_view",
+    // Suite du scénario (revue finale de M5).
+    "pcr_info",
+    "report_target",
+    "report_of_frame",
+    "goto_frame",
+    "select_video",
+    "request_thumbnails",
+    "wait_frame",
+    "decode_mode",
+    "lifecycle",
+    "cancel_job",
+    "job_result",
+];
+
 #[test]
 fn recordings_deserialize_into_contract_types() {
     // Méthodes de la table du contrat (`EngineMethods`).
@@ -181,35 +222,7 @@ fn recordings_deserialize_into_contract_types() {
         assert_eq!(record_mock::to_text(&doc), text, "{name} : mise en forme");
     }
     // Les méthodes appelées par `record_mock` : celles du scénario, toutes dans la table.
-    let expected: BTreeSet<String> = [
-        "set_settings",
-        "open",
-        "close",
-        "start_analysis",
-        "session",
-        "settings",
-        "jobs",
-        "analyses",
-        "structure",
-        "frames_window",
-        "nav_targets",
-        "request_frame",
-        "syntax_frame",
-        "frame_data",
-        "seq_stats",
-        "alignment",
-        "tr_dashboard",
-        "tr_histogram",
-        "bitrate_stats",
-        "bitrate_series",
-        "report_page",
-        "report_counts",
-        "report_groups",
-        "export_report",
-        "export_view",
-    ]
-    .map(str::to_owned)
-    .into();
+    let expected: BTreeSet<String> = SCENARIO_METHODS.map(str::to_owned).into();
     assert_eq!(called, expected);
 }
 
@@ -227,6 +240,29 @@ fn analysis_available_is_recorded_on_demand_only() {
             .count();
         let expected = usize::from(name == record_mock::ON_DEMAND);
         assert_eq!(available, expected, "{name}");
+    }
+}
+
+/// Les derniers états des clés fusionnées et le journal ont leur exemple dans chaque
+/// enregistrement : compteurs du rapport, mode de décodage, cycle de vie ; génération de la
+/// structure dans ceux d'un TS.
+#[test]
+fn merged_and_lifecycle_events_are_recorded() {
+    for (name, text) in recordings() {
+        let doc = parse(&text);
+        let types: BTreeSet<&str> = doc["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["type"].as_str())
+            .collect();
+        let mut expected = vec!["report_counts", "decode_mode", "lifecycle"];
+        if name != record_mock::ON_DEMAND {
+            expected.push("structure_changed");
+        }
+        for t in expected {
+            assert!(types.contains(t), "{name} : aucun événement {t}");
+        }
     }
 }
 
@@ -258,19 +294,34 @@ fn values_of<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
     }
 }
 
-/// Réponses prêtes ; sessions et tâches renumérotées 1, 2, 3… sans trou, dans l'ordre de
-/// première apparition (une seule session, sauf la réouverture de `ON_DEMAND`).
+/// Réponses prêtes, sauf l'exemple de réponse différée (une `report_page` tenue par le
+/// scénario, suivie du `job_result` de sa tâche) ; sessions et tâches renumérotées 1, 2, 3… sans
+/// trou, dans l'ordre de première apparition (une seule session, sauf la réouverture de
+/// `ON_DEMAND`).
 #[test]
 fn recorded_replies_are_ready_and_renumbered() {
     for (name, text) in recordings() {
         let doc = parse(&text);
-        for call in doc["calls"].as_array().unwrap() {
-            if let Some(Value::Object(r)) = call.get("response")
-                && let Some(t) = r.get("type")
-            {
-                assert_ne!(t, "deferred", "{name} : réponse différée enregistrée");
-            }
-        }
+        let calls = doc["calls"].as_array().unwrap();
+        let deferred: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c["response"]["type"] == "deferred")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            deferred.len(),
+            1,
+            "{name} : un seul exemple de réponse différée"
+        );
+        let (example, result) = (&calls[deferred[0]], &calls[deferred[0] + 1]);
+        assert_eq!(example["method"], "report_page", "{name}");
+        assert_eq!(result["method"], "job_result", "{name}");
+        assert_eq!(
+            result["request"]["job"], example["response"]["job"],
+            "{name} : job_result d'une autre tâche"
+        );
+        assert_eq!(result["response"]["value"]["type"], "report_page", "{name}");
         let mut sessions = Vec::new();
         values_of(&doc, "session", &mut sessions);
         let sessions = in_order(&name, "session", &sessions);

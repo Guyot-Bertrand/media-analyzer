@@ -12,39 +12,55 @@
 //! `report_page`, `report_counts`, `report_groups`, `export_report` (CSV du rapport entier, dans
 //! un dossier temporaire ; le fichier produit n'est pas enregistré) et sa fin, `export_view` (CSV
 //! de la structure, même dossier, fichier non enregistré) et sa fin, et une requête en erreur
-//! (vidéo inconnue).
+//! (vidéo inconnue). Puis (revue finale de M5) : `pcr_info` (PID du PCR du 1er programme, TS),
+//! `report_target` sur la 1re ligne du rapport et, si elle a une image, `report_of_frame` ;
+//! `goto_frame` (image 10), `select_video` (dernière piste), `request_thumbnails` (images 0 et 1,
+//! 160 × 90) et `wait_frame` de chaque vignette ; `decode_mode` ; un **exemple de réponse
+//! différée** gardé tel quel (`report_page` de 5 lignes, voie « requêtes » tenue [`STALL_MS`]) et
+//! son `job_result` ; un export du rapport retenu après son compte (crochet de test), annulé par
+//! `cancel_job`, fini `Cancelled` ; `set_settings` avec `jump_gops = 9` (ramené à 4, message
+//! `settings-clamped`) et `lifecycle`.
 //! Sur [`ON_DEMAND`] seulement, une suite : `close`, réglages `OnDemand`, réouverture, attente de
 //! `Event::AnalysisAvailable` (décodage logiciel : les analyses restent à la demande),
 //! `analyses`, `start_analysis` (syntaxe), fin de l'analyse, `analyses` et `jobs`.
 //!
 //! Déterminisme : une réponse `Deferred` est résolue (`job_result`, après la fin de sa tâche) et
-//! enregistrée `Ready` ; seuls les états finaux des événements sont gardés (sessions dans l'ordre,
-//! indexations complètes, fins des tâches hors requêtes par tâche, analyses disponibles, images
-//! par ticket), regroupés dans cet ordre. Normalisation : clés des objets triées (l'ordre ne
+//! enregistrée `Ready`, sauf l'exemple ci-dessus, différé à coup sûr ; seuls les états finaux des
+//! événements sont gardés (sessions dans l'ordre, indexations complètes, dernier
+//! `StructureChanged`, `ReportCounts` et `DecodeMode` de chaque session, attendus jusqu'à ce
+//! qu'ils égalent `structure`, `report_counts` et `decode_mode`, fins des tâches hors requêtes par
+//! tâche, analyses disponibles, messages du cycle de vie dans l'ordre, images par ticket),
+//! regroupés dans cet ordre. `Resync` n'est pas enregistré : le provoquer demande de laisser
+//! déborder la file (1 024 événements non lus), ce qui vide aussi les derniers états dont
+//! l'enregistrement dépend ; son traitement est couvert par les tests du canal (`events.rs`) et
+//! `report_counts_are_read_back_after_a_resync`. Normalisation : clés des objets triées (l'ordre ne
 //! dépend ni des champs Rust ni de la fonction `preserve_order` de `serde_json`), sessions et
 //! tâches renumérotées 1, 2, 3… dans l'ordre de première apparition dans le document trié,
 //! chemins du fichier et des exports réduits à leur nom ; texte par [`to_text`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ma_core::Codec;
 use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::api::{
     API_VERSION, AlignmentRequest, AnalysesRequest, AnalysisKind, ApiError, BitrateSeriesRequest,
-    BitrateStatsRequest, CloseRequest, EngineRequest, Event, ExportFormat, ExportReportRequest,
-    ExportViewRequest, ExportedView, FrameDataRequest, FrameOutcome, FrameRequest,
-    FramesWindowRequest, HwDecode, JobId, JobInfo, JobKind, JobState, JobsRequest, Language,
-    LaunchPolicy, NavMode, NavTargetsRequest, OpenRequest, Reply, ReportCountsRequest,
-    ReportExport, ReportFilter, ReportFrom, ReportGroupsRequest, ReportPageRequest,
-    RequestFrameRequest, RunState, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest,
-    Settings, SettingsRequest, StartAnalysisRequest, StructureRequest, SyntaxFrameRequest,
-    TrDashboardRequest, TrHistogramRequest, TrIndicatorCode, ViewExport,
+    BitrateStatsRequest, CancelJobRequest, CloseRequest, DecodeModeRequest, EngineRequest, Event,
+    ExportFormat, ExportReportRequest, ExportViewRequest, ExportedView, FrameDataRequest,
+    FrameOutcome, FrameRequest, FramesWindowRequest, GotoFrameRequest, HwDecode, JobId, JobInfo,
+    JobKind, JobResultRequest, JobState, JobsRequest, Language, LaunchPolicy, LifecycleRequest,
+    NavMode, NavTargetsRequest, OpenRequest, PcrInfoRequest, Reply, ReportCountsRequest,
+    ReportExport, ReportFilter, ReportFrom, ReportGroupsRequest, ReportOfFrameRequest, ReportPage,
+    ReportPageRequest, ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest,
+    RunState, SelectVideoRequest, SeqStatsRequest, SessionId, SessionRequest, SetSettingsRequest,
+    Settings, SettingsRequest, StartAnalysisRequest, Structure, StructureRequest,
+    SyntaxFrameRequest, TrDashboardRequest, TrHistogramRequest, TrIndicatorCode, ViewExport,
+    WaitFrameRequest,
 };
 use ma_engine::events::EventReceiver;
-use ma_engine::{Engine, EngineOptions, TestHooks};
+use ma_engine::{Engine, EngineOptions, ExportPoint, TestHooks};
 use ma_open::FsResolver;
 use ma_store::Workspace;
 use serde::Serialize;
@@ -88,6 +104,65 @@ struct Carried<T> {
     value: T,
 }
 
+/// Retenue d'un export à `ExportPoint::Counted` (crochet de test), pour que son annulation soit
+/// vue à coup sûr : armée, le prochain export s'y arrête jusqu'à sa levée.
+#[derive(Default)]
+struct Hold {
+    /// (armée, atteinte, levée).
+    state: Mutex<(bool, bool, bool)>,
+    changed: Condvar,
+}
+
+impl Hold {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (bool, bool, bool)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Crochet `TestHooks::export_point`.
+    fn at(&self, point: ExportPoint) {
+        if point != ExportPoint::Counted {
+            return;
+        }
+        let mut g = self.lock();
+        if !g.0 {
+            return;
+        }
+        g.0 = false;
+        g.1 = true;
+        self.changed.notify_all();
+        let deadline = Instant::now() + STEP_WAIT;
+        while !g.2 && Instant::now() < deadline {
+            g = self
+                .changed
+                .wait_timeout(g, STEP_WAIT)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    fn arm(&self) {
+        *self.lock() = (true, false, false);
+    }
+
+    fn wait_reached(&self) {
+        let mut g = self.lock();
+        let deadline = Instant::now() + STEP_WAIT;
+        while !g.1 {
+            assert!(Instant::now() < deadline, "export jamais retenu");
+            g = self
+                .changed
+                .wait_timeout(g, STEP_WAIT)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    fn release(&self) {
+        self.lock().2 = true;
+        self.changed.notify_all();
+    }
+}
+
 /// Enregistrement en cours d'un fichier.
 pub struct Recorder {
     engine: Engine,
@@ -110,6 +185,15 @@ pub struct Recorder {
     finals: HashMap<JobId, JobInfo>,
     available: Vec<Event>,
     frames: BTreeMap<u64, Event>,
+    /// Derniers états des clés fusionnées, par session (la clé du canal) : génération de la
+    /// structure, compteurs du rapport, mode de décodage (piste du dernier service d'images).
+    structure_changed: BTreeMap<u64, Event>,
+    report_counts: BTreeMap<u64, Event>,
+    decode_modes: BTreeMap<u64, Event>,
+    /// Messages du cycle de vie, dans l'ordre.
+    lifecycle: Vec<Event>,
+    /// Retenue de l'export annulé du scénario.
+    hold: Arc<Hold>,
     /// Réponses rendues différées puis résolues (relevé du déterminisme).
     pub deferred: usize,
     /// Mode de preuve : avant chaque réponse bornée, la voie « requêtes » de la base est tenue
@@ -129,6 +213,8 @@ impl Recorder {
     /// Démarre un moteur neuf (réglages et espace de travail temporaires).
     fn start(path: &Path, stall: bool) -> Recorder {
         let config = tempfile::tempdir().expect("dossier des réglages");
+        let hold = Arc::new(Hold::default());
+        let at = Arc::clone(&hold);
         let opts = EngineOptions {
             config_dir: Some(config.path().to_owned()),
             workspace: Some(Arc::new(
@@ -136,7 +222,10 @@ impl Recorder {
             )),
             decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
             resolver: Arc::new(FsResolver),
-            test: TestHooks::default(),
+            test: TestHooks {
+                export_point: Some(Arc::new(move |p| at.at(p))),
+                ..TestHooks::default()
+            },
         };
         let (engine, rx) =
             Engine::start(opts).unwrap_or_else(|e| panic!("démarrage du moteur : {e:?}"));
@@ -171,6 +260,11 @@ impl Recorder {
             finals: HashMap::new(),
             available: Vec::new(),
             frames: BTreeMap::new(),
+            structure_changed: BTreeMap::new(),
+            report_counts: BTreeMap::new(),
+            decode_modes: BTreeMap::new(),
+            lifecycle: Vec::new(),
+            hold,
             deferred: 0,
             stall,
         }
@@ -191,6 +285,16 @@ impl Recorder {
             Event::Frame { ticket, .. } => {
                 self.frames.insert(ticket.0, e);
             }
+            Event::StructureChanged { session, .. } => {
+                self.structure_changed.insert(session.0, e);
+            }
+            Event::ReportCounts { session, .. } => {
+                self.report_counts.insert(session.0, e);
+            }
+            Event::DecodeMode { session, .. } => {
+                self.decode_modes.insert(session.0, e);
+            }
+            Event::Lifecycle { .. } => self.lifecycle.push(e),
             Event::Resync => panic!("file d'événements débordée pendant l'enregistrement"),
             _ => {}
         }
@@ -350,7 +454,7 @@ impl Recorder {
         self.call(SettingsRequest {}).expect("réglages");
         self.call(JobsRequest { session }).expect("tâches");
         self.call(AnalysesRequest { session }).expect("analyses");
-        let _ = self.reply(StructureRequest { session });
+        let structure = self.reply(StructureRequest { session });
         let mut videos: Vec<u32> = info
             .file
             .expect("fichier ouvert")
@@ -359,7 +463,7 @@ impl Recorder {
             .map(|v| v.video)
             .collect();
         videos.sort_unstable();
-        for video in videos {
+        for &video in &videos {
             self.video(video);
         }
         let _ = self.reply(TrDashboardRequest {
@@ -381,7 +485,7 @@ impl Recorder {
             pids: Vec::new(),
             points: 64,
         });
-        let _ = self.reply(ReportPageRequest {
+        let page = self.reply(ReportPageRequest {
             session,
             filter: ReportFilter::default(),
             from: ReportFrom::Start,
@@ -404,6 +508,183 @@ impl Recorder {
             count: 64,
         });
         assert!(unknown.is_err(), "vidéo inconnue acceptée");
+        self.extras(&videos, ready(structure).as_ref(), ready(page).as_ref());
+    }
+
+    /// Suite du scénario (revue finale de M5, couverture du contrat) : PCR, ligne du rapport
+    /// vers son image et messages de l'image, saut, piste choisie, vignettes et leur attente,
+    /// mode de décodage, une réponse différée gardée telle quelle et son `job_result`, un export
+    /// annulé, une valeur ramenée aux bornes et le journal du cycle de vie ; puis les derniers
+    /// états des clés fusionnées attendus.
+    fn extras(&mut self, videos: &[u32], structure: Option<&Structure>, page: Option<&ReportPage>) {
+        let session = self.session;
+        if let Some(pid) = structure.and_then(|s| first_u64(&json(&s.root), "pcr_pid")) {
+            let _ = self.reply(PcrInfoRequest {
+                session,
+                pid: u16::try_from(pid).expect("PID"),
+                points: 16,
+            });
+        }
+        if let Some(row) = page.and_then(|p| p.rows.first()) {
+            let target = self.reply(ReportTargetRequest {
+                session,
+                seq: row.seq,
+            });
+            if let Ok(Reply::Ready {
+                value: Some(frame), ..
+            }) = target
+            {
+                let _ = self.reply(ReportOfFrameRequest {
+                    session,
+                    video: frame.video,
+                    decode_idx: frame.decode_idx,
+                    limit: 10,
+                });
+            }
+        }
+        let first = videos[0];
+        let _ = self.call(GotoFrameRequest {
+            session,
+            video: first,
+            pres_idx: 10,
+        });
+        let last = *videos.last().expect("une piste vidéo");
+        self.call(SelectVideoRequest {
+            session,
+            video: last,
+        })
+        .expect("piste choisie");
+        let tickets = self
+            .call(RequestThumbnailsRequest {
+                session,
+                video: first,
+                pres_idx: vec![0, 1],
+                out_width: 160,
+                out_height: 90,
+            })
+            .expect("vignettes")
+            .value
+            .tickets;
+        for ticket in tickets {
+            self.until("vignette", |r| r.frames.contains_key(&ticket.0));
+            self.call(WaitFrameRequest {
+                session,
+                ticket,
+                timeout_ms: 0,
+            })
+            .expect("vignette rendue");
+        }
+        self.call(DecodeModeRequest { session })
+            .expect("mode de décodage");
+        self.deferred_example();
+        self.cancelled_export();
+        // `jump_gops` hors bornes : ramené à 4, message `settings-clamped` au journal.
+        let mut settings = self.engine.settings();
+        settings.video.jump_gops = 9;
+        self.call(SetSettingsRequest { settings })
+            .expect("réglages");
+        self.until("message du cycle de vie", |r| !r.lifecycle.is_empty());
+        self.call(LifecycleRequest {}).expect("journal");
+        self.until("derniers états", Recorder::merged_settled);
+    }
+
+    /// Réponse différée enregistrée telle quelle (la voie « requêtes » tenue [`STALL_MS`] : la
+    /// page attend plus que `QUERY_BUDGET`), puis son résultat par `job_result`.
+    fn deferred_example(&mut self) {
+        let session = self.session;
+        let req = ReportPageRequest {
+            session,
+            filter: ReportFilter::default(),
+            from: ReportFrom::Start,
+            limit: 5,
+        };
+        let request = json(&req);
+        let engine = &self.engine;
+        let reply = std::thread::scope(|scope| {
+            let (held, holding) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _ = held.send(());
+                let _ = engine.test_query(session, STALL_MS);
+            });
+            let _ = holding.recv();
+            std::thread::sleep(Duration::from_millis(30));
+            req.call(engine)
+        });
+        let Ok(Reply::Deferred { job, .. }) = reply else {
+            panic!("page non différée sous blocage de la voie : {reply:?}");
+        };
+        self.push(
+            ReportPageRequest::METHOD,
+            request,
+            reply.as_ref().map(json).map_err(Clone::clone),
+        );
+        self.until("requête différée", |r| r.finals.contains_key(&job));
+        self.call(JobResultRequest { session, job })
+            .expect("résultat différé");
+    }
+
+    /// Export du rapport retenu après son compte, annulé par `cancel_job`, puis relâché : fin
+    /// `Cancelled`, rien d'écrit.
+    fn cancelled_export(&mut self) {
+        let session = self.session;
+        self.hold.arm();
+        let export = ReportExport {
+            path: self.export.clone(),
+            format: ExportFormat::Csv,
+            filter: ReportFilter::default(),
+            lang: None,
+        };
+        let job = self
+            .call(ExportReportRequest { session, export })
+            .expect("export")
+            .value
+            .job;
+        self.hold.wait_reached();
+        self.call(CancelJobRequest { session, job })
+            .expect("annulation");
+        self.hold.release();
+        self.until("export annulé", |r| r.finals.contains_key(&job));
+        assert_eq!(
+            self.finals[&job].state,
+            JobState::Cancelled,
+            "export annulé"
+        );
+    }
+
+    /// Derniers états des clés fusionnées de la session courante reçus : compteurs du rapport
+    /// et mode de décodage égaux à leurs lectures, génération de la structure aussi.
+    fn merged_settled(&mut self) -> bool {
+        let s = self.session;
+        let Ok(Reply::Ready { value: counts, .. }) =
+            self.engine.report_counts(s, ReportFilter::default())
+        else {
+            return false;
+        };
+        if !matches!(self.report_counts.get(&s.0),
+            Some(Event::ReportCounts { counts: c, .. }) if *c == counts)
+        {
+            return false;
+        }
+        let Ok(mode) = self.engine.decode_mode(s) else {
+            return false;
+        };
+        let mode_ok = match self.decode_modes.get(&s.0) {
+            Some(Event::DecodeMode { mode: m, .. }) => *m == mode.value,
+            // Aucune image demandée : aucun mode publié.
+            None => mode.value == ma_engine::api::DecodeModeName::Unknown,
+            Some(_) => false,
+        };
+        if !mode_ok {
+            return false;
+        }
+        match self.engine.structure(s) {
+            Ok(Reply::Ready { value, .. }) => match self.structure_changed.get(&s.0) {
+                Some(Event::StructureChanged { generation, .. }) => *generation == value.generation,
+                None => value.generation == 0,
+                Some(_) => false,
+            },
+            _ => false,
+        }
     }
 
     /// Exports du scénario : rapport entier, puis structure, en CSV ; chacun attendu jusqu'à sa
@@ -467,6 +748,7 @@ impl Recorder {
         self.until("analyse à la demande", Recorder::settled);
         self.call(AnalysesRequest { session }).expect("analyses");
         self.call(JobsRequest { session }).expect("tâches");
+        self.until("derniers états", Recorder::merged_settled);
     }
 
     /// Requêtes d'une piste vidéo.
@@ -543,8 +825,12 @@ impl Recorder {
             .iter()
             .cloned()
             .chain(self.index.iter().cloned())
+            .chain(self.structure_changed.values().cloned())
+            .chain(self.report_counts.values().cloned())
+            .chain(self.decode_modes.values().cloned())
             .chain(jobs)
             .chain(self.available.iter().cloned())
+            .chain(self.lifecycle.iter().cloned())
             .chain(self.frames.values().cloned())
             .map(|e| json(&e))
             .collect()
@@ -565,6 +851,29 @@ impl Recorder {
         ];
         normalize(&mut doc, &paths, &mut Ids::default());
         to_text(&doc)
+    }
+}
+
+/// Valeur d'une réponse prête.
+fn ready<T>(r: Result<Reply<T>, ApiError>) -> Option<T> {
+    match r {
+        Ok(Reply::Ready { value, .. }) => Some(value),
+        _ => None,
+    }
+}
+
+/// Premier entier de la clé `key` dans `v` (parcours en profondeur, ordre du document).
+fn first_u64(v: &Value, key: &str) -> Option<u64> {
+    match v {
+        Value::Array(items) => items.iter().find_map(|i| first_u64(i, key)),
+        Value::Object(map) => map.iter().find_map(|(k, x)| {
+            if k == key {
+                x.as_u64()
+            } else {
+                first_u64(x, key)
+            }
+        }),
+        _ => None,
     }
 }
 

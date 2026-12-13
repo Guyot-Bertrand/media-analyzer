@@ -10890,6 +10890,265 @@
       "error": {"type": "unknown_video", "video": 65535},
       "method": "frames_window",
       "request": {"count": 64, "mode": "all", "pres_idx": 0, "session": 1, "video": 65535}
+    },
+    {
+      "method": "pcr_info",
+      "request": {"pid": 256, "points": 16, "session": 1},
+      "response": {
+        "session": 1,
+        "type": "ready",
+        "value": {
+          "analysis": {"bytes_done": 1491216, "bytes_total": 1491216, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "pid": 256,
+          "rows": [
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 4, "pid": 256, "slice": 0},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 1},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 2},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 9, "pid": 256, "slice": 3},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 6, "pid": 256, "slice": 5},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 6},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 7},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 10, "pid": 256, "slice": 8},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 10},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 11},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 12},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 10, "pid": 256, "slice": 13},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 15},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 16},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 5, "pid": 256, "slice": 17},
+            {"dev_max_ns": 0, "dev_min_ns": 0, "mean_bps": 6000000, "pcrs": 9, "pid": 256, "slice": 18}
+          ]
+        }
+      }
+    },
+    {
+      "method": "goto_frame",
+      "request": {"pres_idx": 10, "session": 1, "video": 256},
+      "response": {
+        "session": 1,
+        "value": {
+          "pres_idx": 10,
+          "target": {"pres_idx": 10, "type": "frame"},
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "select_video",
+      "request": {"session": 1, "video": 256},
+      "response": {"session": 1, "value": null}
+    },
+    {
+      "method": "request_thumbnails",
+      "request": {
+        "out_height": 90,
+        "out_width": 160,
+        "pres_idx": [0, 1],
+        "session": 1,
+        "video": 256
+      },
+      "response": {
+        "session": 1,
+        "value": {
+          "tickets": [2, 3]
+        }
+      }
+    },
+    {
+      "method": "wait_frame",
+      "request": {"session": 1, "ticket": 2, "timeout_ms": 0},
+      "response": {
+        "session": 1,
+        "value": {
+          "byte_len": 21600,
+          "corrupt": false,
+          "decode_idx": 0,
+          "full_height": 720,
+          "full_width": 1280,
+          "layout": "planar8",
+          "mode": "software",
+          "out_height": 90,
+          "out_width": 160,
+          "planes": [
+            {"height": 90, "len": 14400, "offset": 0, "stride": 160, "width": 160},
+            {"height": 45, "len": 3600, "offset": 14400, "stride": 80, "width": 80},
+            {"height": 45, "len": 3600, "offset": 18000, "stride": 80, "width": 80}
+          ],
+          "pres_idx": 0,
+          "region": {"height": 720, "width": 1280, "x": 0, "y": 0},
+          "ticket": 2,
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "wait_frame",
+      "request": {"session": 1, "ticket": 3, "timeout_ms": 0},
+      "response": {
+        "session": 1,
+        "value": {
+          "byte_len": 21600,
+          "corrupt": false,
+          "decode_idx": 3,
+          "full_height": 720,
+          "full_width": 1280,
+          "layout": "planar8",
+          "mode": "software",
+          "out_height": 90,
+          "out_width": 160,
+          "planes": [
+            {"height": 90, "len": 14400, "offset": 0, "stride": 160, "width": 160},
+            {"height": 45, "len": 3600, "offset": 14400, "stride": 80, "width": 80},
+            {"height": 45, "len": 3600, "offset": 18000, "stride": 80, "width": 80}
+          ],
+          "pres_idx": 1,
+          "region": {"height": 720, "width": 1280, "x": 0, "y": 0},
+          "ticket": 3,
+          "video": 256
+        }
+      }
+    },
+    {
+      "method": "decode_mode",
+      "request": {"session": 1},
+      "response": {"session": 1, "value": "software"}
+    },
+    {
+      "method": "report_page",
+      "request": {
+        "filter": {
+          "families": [],
+          "ids": [],
+          "pids": [],
+          "severities": [],
+          "sub_families": [],
+          "text": null
+        },
+        "from": {"type": "start"},
+        "limit": 5,
+        "session": 1
+      },
+      "response": {"job": 6, "session": 1, "type": "deferred"}
+    },
+    {
+      "method": "job_result",
+      "request": {"job": 6, "session": 1},
+      "response": {
+        "session": 1,
+        "value": {
+          "type": "report_page",
+          "value": {
+            "first_row": 0,
+            "rows": [],
+            "runs": [0, 1, 2, 3],
+            "total": 0
+          }
+        }
+      }
+    },
+    {
+      "method": "export_report",
+      "request": {
+        "export": {
+          "filter": {
+            "families": [],
+            "ids": [],
+            "pids": [],
+            "severities": [],
+            "sub_families": [],
+            "text": null
+          },
+          "format": "csv",
+          "lang": null,
+          "path": "rapport.csv"
+        },
+        "session": 1
+      },
+      "response": {
+        "session": 1,
+        "value": {"job": 7}
+      }
+    },
+    {
+      "method": "cancel_job",
+      "request": {"job": 7, "session": 1},
+      "response": null
+    },
+    {
+      "method": "set_settings",
+      "request": {
+        "settings": {
+          "analysis": {"launch": "always"},
+          "formats": {
+            "extensions": {}
+          },
+          "report": {"mute_after": 1000},
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 9}
+        }
+      },
+      "response": {
+        "analysis": {"launch": "always"},
+        "formats": {
+          "extensions": {}
+        },
+        "report": {"mute_after": 1000},
+        "tr101290": {
+          "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+          "ignore_tei": false,
+          "mean_rate_window_s": 60,
+          "pat_interval_ms": 500,
+          "pcr_accuracy_ns": 500,
+          "pcr_discontinuity_ms": 100,
+          "pcr_interval_ms": 40,
+          "pid_missing_all_streams": false,
+          "pid_missing_ms": 5000,
+          "pmt_interval_ms": 500,
+          "pts_interval_ms": 700
+        },
+        "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+        "version": 1,
+        "video": {"hw_decode": "off", "jump_gops": 4}
+      }
+    },
+    {
+      "method": "lifecycle",
+      "request": {},
+      "response": {
+        "messages": [
+          {
+            "message": {
+              "id": "settings-clamped",
+              "params": [
+                [
+                  "key",
+                  {"type": "text", "value": "video.jump_gops"}
+                ],
+                [
+                  "value",
+                  {"type": "int", "value": 9}
+                ]
+              ]
+            },
+            "seq": 1,
+            "severity": "warning"
+          }
+        ]
+      }
     }
   ],
   "events": [
@@ -10903,6 +11162,19 @@
       "session": 1,
       "type": "index_progress"
     },
+    {"generation": 3, "session": 1, "type": "structure_changed"},
+    {
+      "counts": {
+        "errors": 0,
+        "infos": 0,
+        "muted": 0,
+        "runs": [0, 1, 2, 3],
+        "warnings": 0
+      },
+      "session": 1,
+      "type": "report_counts"
+    },
+    {"mode": "software", "session": 1, "type": "decode_mode", "video": 256},
     {
       "job": {
         "error": null,
@@ -10979,6 +11251,40 @@
       "type": "job"
     },
     {
+      "job": {
+        "error": null,
+        "job": 7,
+        "kind": "export",
+        "priority": "background",
+        "progress": 0.0,
+        "runs": [],
+        "session": 1,
+        "state": "cancelled",
+        "step": null
+      },
+      "type": "job"
+    },
+    {
+      "message": {
+        "message": {
+          "id": "settings-clamped",
+          "params": [
+            [
+              "key",
+              {"type": "text", "value": "video.jump_gops"}
+            ],
+            [
+              "value",
+              {"type": "int", "value": 9}
+            ]
+          ]
+        },
+        "seq": 1,
+        "severity": "warning"
+      },
+      "type": "lifecycle"
+    },
+    {
       "outcome": {
         "descriptor": {
           "byte_len": 345600,
@@ -11004,6 +11310,62 @@
       },
       "session": 1,
       "ticket": 1,
+      "type": "frame"
+    },
+    {
+      "outcome": {
+        "descriptor": {
+          "byte_len": 21600,
+          "corrupt": false,
+          "decode_idx": 0,
+          "full_height": 720,
+          "full_width": 1280,
+          "layout": "planar8",
+          "mode": "software",
+          "out_height": 90,
+          "out_width": 160,
+          "planes": [
+            {"height": 90, "len": 14400, "offset": 0, "stride": 160, "width": 160},
+            {"height": 45, "len": 3600, "offset": 14400, "stride": 80, "width": 80},
+            {"height": 45, "len": 3600, "offset": 18000, "stride": 80, "width": 80}
+          ],
+          "pres_idx": 0,
+          "region": {"height": 720, "width": 1280, "x": 0, "y": 0},
+          "ticket": 2,
+          "video": 256
+        },
+        "type": "ready"
+      },
+      "session": 1,
+      "ticket": 2,
+      "type": "frame"
+    },
+    {
+      "outcome": {
+        "descriptor": {
+          "byte_len": 21600,
+          "corrupt": false,
+          "decode_idx": 3,
+          "full_height": 720,
+          "full_width": 1280,
+          "layout": "planar8",
+          "mode": "software",
+          "out_height": 90,
+          "out_width": 160,
+          "planes": [
+            {"height": 90, "len": 14400, "offset": 0, "stride": 160, "width": 160},
+            {"height": 45, "len": 3600, "offset": 14400, "stride": 80, "width": 80},
+            {"height": 45, "len": 3600, "offset": 18000, "stride": 80, "width": 80}
+          ],
+          "pres_idx": 1,
+          "region": {"height": 720, "width": 1280, "x": 0, "y": 0},
+          "ticket": 3,
+          "video": 256
+        },
+        "type": "ready"
+      },
+      "session": 1,
+      "ticket": 3,
       "type": "frame"
     }
   ],
