@@ -1,0 +1,109 @@
+import { API_VERSION, type Event } from "@contract";
+import { beforeAll, describe, expect, test } from "vitest";
+import { EngineFailure, TransportFailure } from "./errors";
+import { MockTransport, canonicalJson, loadRecordings, mockHost, type Recording } from "./mock";
+
+let recordings: Map<string, Recording>;
+
+beforeAll(async () => {
+  recordings = await loadRecordings();
+});
+
+function recording(name: string): Recording {
+  const rec = recordings.get(name);
+  if (rec === undefined) {
+    throw new Error(`enregistrement ${name} absent`);
+  }
+  return rec;
+}
+
+describe("MockTransport", () => {
+  test("recordings match the contract version", () => {
+    expect([...recordings.keys()].sort()).toEqual(["es_h264", "mpts_3prog", "tr_cc", "ts_ref"]);
+    for (const r of recordings.values()) expect(r.api_version).toBe(API_VERSION);
+  });
+
+  test("canonical json sorts keys and drops absent values", () => {
+    expect(canonicalJson({ b: 1, a: { d: null, c: [2, null] }, e: undefined })).toBe(
+      '{"a":{"c":[2,null]},"b":1}',
+    );
+  });
+
+  test("mock replays recorded calls by canonical request", async () => {
+    const t = new MockTransport(recording("mpts_3prog"));
+    // Ordre des clés indifférent, champ `null` retiré.
+    await expect(t.call("open", { path: "mpts_3prog.ts" })).resolves.toBe(1);
+    const reply = await t.call("tr_histogram", { points: 64, indicator: "1.4", session: 1 });
+    expect(reply).toMatchObject({ type: "ready", session: 1 });
+    await expect(
+      t.call("goto_frame", { video: 256, session: 1, pres_idx: 10 }),
+    ).resolves.toMatchObject({ session: 1, value: { pres_idx: 10, video: 256 } });
+  });
+
+  test("mock replays repeated requests in recorded order", async () => {
+    const t = new MockTransport(recording("es_h264"));
+    await expect(t.call("open", { path: "es_h264.h264", format: null })).resolves.toBe(1);
+    await expect(t.call("open", { path: "es_h264.h264" })).resolves.toBe(2);
+    // Au-delà, la dernière réponse enregistrée se répète.
+    await expect(t.call("open", { path: "es_h264.h264" })).resolves.toBe(2);
+  });
+
+  test("mock rejects an unrecorded request with mock_miss", async () => {
+    const t = new MockTransport(recording("ts_ref"));
+    const err: unknown = await t
+      .call("structure", { session: 42 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TransportFailure);
+    expect((err as TransportFailure).kind).toBe("mock_miss");
+    expect((err as TransportFailure).message).toContain("structure");
+    expect((err as TransportFailure).message).toContain('{"session":42}');
+  });
+
+  test("mock replays recorded errors as EngineFailure", async () => {
+    const t = new MockTransport(recording("es_h264"));
+    const err: unknown = await t
+      .call("bitrate_stats", { session: 1, window_ms: 1000 })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EngineFailure);
+    expect((err as EngineFailure).error).toEqual({ type: "unsupported", reason: "no_transport" });
+  });
+
+  test("mock emits recorded events after open", async () => {
+    const rec = recording("es_h264");
+    const t = new MockTransport(rec);
+    const heard: Event[] = [];
+    t.onEvent((e) => heard.push(e));
+    await t.call("set_settings", rec.calls[0]?.request as never);
+    expect(heard).toEqual([]);
+    const forFirst = rec.events.filter((e) => sessionOf(e) === 1 || sessionOf(e) === null);
+    const all = new Promise<void>((resolve) => {
+      t.onEvent(() => {
+        if (heard.length === forFirst.length) resolve();
+      });
+    });
+    await expect(t.call("open", { path: "es_h264.h264" })).resolves.toBe(1);
+    await all;
+    expect(heard).toEqual(forFirst);
+    expect(heard[0]).toEqual({ type: "session", session: 1, state: "opening", error: null });
+  });
+
+  test("mock never invents bytes", async () => {
+    const t = new MockTransport(recording("ts_ref"));
+    await expect(t.bytes("frame_pixels", { session: 1, ticket: 1 })).rejects.toMatchObject({
+      kind: "mock_miss",
+    });
+  });
+
+  test("mock host knows no file", async () => {
+    expect(mockHost.kind).toBe("mock");
+    expect(mockHost.canDropFiles).toBe(false);
+    await expect(mockHost.stat("/x")).resolves.toBeNull();
+    await expect(mockHost.complete("/")).resolves.toEqual([]);
+  });
+});
+
+function sessionOf(e: Event): number | null {
+  if (e.type === "job") return e.job.session;
+  if ("session" in e) return e.session;
+  return null;
+}

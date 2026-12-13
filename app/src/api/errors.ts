@@ -1,0 +1,41 @@
+// Échecs de la couche `api` : erreur rendue par le moteur (`ApiError` du contrat) ou échec du
+// transport (connexion, requête refusée par le pont, requête absente du mock…).
+import type { ApiError } from "@contract";
+
+/** Erreur rendue par le moteur. */
+export class EngineFailure extends Error {
+  constructor(readonly error: ApiError) {
+    super(`engine error: ${error.type}`);
+    this.name = "EngineFailure";
+  }
+}
+
+/** Genres d'échec du transport ; `unknown_method`, `bad_request` et `bytes_method` sont ceux du pont. */
+export type TransportFailureKind =
+  | "disconnected"
+  | "unknown_method"
+  | "bad_request"
+  | "bytes_method"
+  | "mock_miss"
+  | "http";
+
+/** Échec du transport, hors moteur. */
+export class TransportFailure extends Error {
+  constructor(
+    readonly kind: TransportFailureKind,
+    readonly detail: string,
+  ) {
+    super(`${kind}: ${detail}`);
+    this.name = "TransportFailure";
+  }
+}
+
+/** Rejet d'une requête abandonnée par son `AbortSignal` (`DOMException` « AbortError »). */
+export function isAbort(e: unknown): boolean {
+  return e instanceof DOMException && e.name === "AbortError";
+}
+
+/** Erreur d'abandon, rendue par une requête annulée par son signal. */
+export function abortError(): DOMException {
+  return new DOMException("query aborted", "AbortError");
+}
