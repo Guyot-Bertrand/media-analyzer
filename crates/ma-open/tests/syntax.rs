@@ -888,8 +888,8 @@ fn poc_walk_is_cancellable() {
     // AU lues dit si le parcours a lieu (sans minutage).
     let dir = tempfile::tempdir().unwrap();
     let (_f, syn) = long_gop(&dir, 6_000);
-    // Annulé dès le 1er appel du parcours (le 1er appel est celui qui suit la lecture des jeux
-    // de l'entrée) : seule l'AU demandée est lue.
+    // Annulé pendant la recherche du point de reprise (2e appel ; le 1er suit la lecture des
+    // jeux de l'entrée), avant toute lecture du parcours : seule l'AU demandée est lue.
     let calls = std::cell::Cell::new(0u32);
     let after_sets = || {
         calls.set(calls.get() + 1);
