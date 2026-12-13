@@ -209,22 +209,22 @@ Constats mineurs des revues des tâches de M5, ni corrigés pendant l'exécution
 
 **`ma-open`**
 - `EsFile::source()` : santé non partagée entre les sources d'un même fichier. **M8** (avec la factorisation de `TsFile` et `EsFile`).
-- Attente du verrou du parcours de POC sans annulation (la requête est différée au-delà de `QUERY_BUDGET`). **Après le MVP.**
-- Parcours de POC : jeux hors AU au milieu d'un parcours ignorés, lignes hors AU des entrées parcourues absentes (préexistant). **Après le MVP.**
+- ~~Attente du verrou du parcours de POC sans annulation (la requête est différée au-delà de `QUERY_BUDGET`). **Après le MVP.**~~ Traité (branche `fix/dette-post-m5`) : l'attente du verrou consulte l'annulation toutes les 1 ms (`SyntaxAccess::walk_lock`, `waiting_for_the_poc_walk_is_cancellable`).
+- Parcours de POC : jeux hors AU au milieu d'un parcours ignorés, lignes hors AU des entrées parcourues absentes (préexistant). **Après le MVP.** Laissé (branche `fix/dette-post-m5`) : une ligne hors AU n'existe que pour une AU écartée par l'index (trop grande), dont le parcours manque aussi les tranches, et le POC qui suit une image de référence perdue reste faux même avec ses jeux ; les lire demanderait une requête de jeux par entrée parcourue (4 096 au plus, hors du budget de 80 ms) ou une requête de plage nouvelle dans `ma-store`, pour un résultat qui resterait faux.
 - Position des octets d'une unité dans les paquets TS : repli « paquet inconnu », ligne placée avant le 1er octet dans le paquet de début, `span` absent. **Après le MVP** (M10, vue hexadécimale d'un TS).
-- Entrée tronquée traitée trop prudemment (POC du GOP perdu, séquence et grilles masquées), flux hostiles seulement. **Après le MVP.**
-- `SyntaxEvents` : éviction possible sur flux hostile. **Après le MVP.**
-- `check.rs` : même motif `SyntaxEvents`, non relu. **Après le MVP.**
-- Verrou `rate` tenu pendant la sonde de la fréquence d'images. **Après le MVP.**
-- `au_info` lu deux fois par requête (coût seul). **Après le MVP.**
-- `SyntaxAnalysis::wait(t)` interroge `info()` toutes les 5 ms jusqu'à l'échéance si l'écrivain est bloqué. **Après le MVP.**
-- Génération saturée à `u32::MAX` (inatteignable). **Après le MVP.**
+- ~~Entrée tronquée traitée trop prudemment (POC du GOP perdu, séquence et grilles masquées), flux hostiles seulement. **Après le MVP.**~~ Traité (branche `fix/dette-post-m5`) : séquence, grilles, POC et taille ne dépendent que des jeux d'avant la 1re unité et des octets de l'entrée ; ils sont rendus (et le parcours de POC part de l'entrée) quand une ligne gardée est située dans l'entrée (lignes coupées par `serial`, dans l'ordre du flux) ; l'arbre reste non interprétable, ses jeux actifs étant inconnus.
+- ~~`SyntaxEvents` : éviction possible sur flux hostile. **Après le MVP.**~~ Évalué (branche `fix/dette-post-m5`), rien à corriger : l'éviction est la borne mémoire voulue (F9). Depuis le paquet A (borne appliquée après les entrées du même `push`), et le découpeur ne rendant les événements d'une AU qu'après la frontière de la précédente, un jeu chassé est rattaché à l'entrée de son AU (ou, pour une AU écartée, à l'entrée suivante, dont il précède le 1er octet : appliqué avant elle par position) ; une faute chassée devient un message sans image (son image n'existe pas encore). Doc de `split_own` corrigée (elle disait qu'une ligne pouvait se trouver dans les octets de l'entrée suivante).
+- ~~`check.rs` : même motif `SyntaxEvents`, non relu. **Après le MVP.**~~ Évalué (branche `fix/dette-post-m5`) : relu ; le contrôle suit l'indexation (rattachement après les entrées rendues, borne après chaque `push`, `TrackCheck::step`), ses jeux sont jetés (déjà en base) et ses fautes chassées deviennent des messages sans image, comme à l'indexation (F7). Rien à changer.
+- ~~Verrou `rate` tenu pendant la sonde de la fréquence d'images. **Après le MVP.**~~ Traité (branche `fix/dette-post-m5`) : sonde hors du verrou, la 1re valeur fixée reste (`frame_rate_probe_does_not_block_other_stats`).
+- ~~`au_info` lu deux fois par requête (coût seul). **Après le MVP.**~~ Traité (branche `fix/dette-post-m5`) : le détail de l'entrée est lu une fois par requête (octets, état endommagé, partage des jeux ; trois lectures auparavant en TS), et les jeux du point de reprise ne sont pas relus quand c'est l'entrée demandée (`a_request_reads_its_entry_position_once`, `TsAuSource::read_au_at`).
+- ~~`SyntaxAnalysis::wait(t)` interroge `info()` toutes les 5 ms jusqu'à l'échéance si l'écrivain est bloqué. **Après le MVP.**~~ Traité (branche `fix/dette-post-m5`) : relecture à chaque validation de l'écrivain (`Store::wait_commit`, nouveau) ; 57 relectures en 300 ms d'écrivain retenu avant, au plus 2 après (`wait_without_a_check_follows_commits_without_polling`).
+- ~~Génération saturée à `u32::MAX` (inatteignable). **Après le MVP.**~~ Traité (branche `fix/dette-post-m5`) : génération de la structure rendue modulo 2^32 (comparée en égalité seulement), commentaire de l'inatteignable (plus de 800 Go de TS changeant de structure à chaque paquet).
 - `SyntaxAnalysis::cancel` valide en base avant `STOP_BUDGET` : la borne de 500 ms n'est pas garantie si l'écrivain est lent (mesuré : 14 à 36 ms, `11-mesures-m5.md` §5). **M7** (à remesurer en e2e sur E/S lente).
-- `uncommitted_entry_is_not_answered` dure 10 s. **Outillage.**
-- Le test « < 100 ms » des parcours ne parcourt plus. **Outillage.**
-- `cancel_index_keeps_the_published_index` dépend de la taille de `ts_cbr25`. **Outillage.**
-- `take_ready_never_waits` bornée à 10 ms. **Outillage.**
-- Test de file d'attente d'environ 5 s. **Outillage.**
+- ~~`uncommitted_entry_is_not_answered` dure 10 s. **Outillage.**~~ Traité (branche `fix/dette-post-m5`) : écrivain retenu par le crochet de test `Store::hold_writer` au lieu d'un délai de validation de 2 s (fragile : une publication de plus de 2 s laissait valider l'entrée) ; 6 s → 0,02 s, sorti de `serial-timing`.
+- ~~Le test « < 100 ms » des parcours ne parcourt plus. **Outillage.**~~ Traité (branche `fix/dette-post-m5`) : `poc_walk_is_cancellable` annule un vrai parcours de 4 001 entrées dès son 1er appel (une AU lue) et vérifie qu'il en lit 3 899 sans annulation ; plus de minutage, sorti de `serial-timing`.
+- ~~`cancel_index_keeps_the_published_index` dépend de la taille de `ts_cbr25`. **Outillage.**~~ Traité (branche `fix/dette-post-m5`) : test unitaire de `TsMedia` (`readers.rs`), indexation de `tr_cc` retenue par un observateur à sa 1re publication portant une image pendant l'annulation.
+- ~~`take_ready_never_waits` bornée à 10 ms. **Outillage.**~~ Traité (branche `fix/dette-post-m5`) : appels faits pendant que le résolveur est bloqué, sans minutage ; 2 s → 0,04 s, sorti de `serial-timing`.
+- ~~Test de file d'attente d'environ 5 s. **Outillage.**~~ Traité (branche `fix/dette-post-m5`) : `syntax_wait_is_bounded_with_a_backlogged_writer` (35 s mesurées, écrivain retardé de 5 s pendant toute l'indexation) remplacé par le test unitaire déterministe de `wait` ci-dessus (écrivain retenu, 0,35 s).
 
 **`ma-ts` et `ma-es`**
 - ~~Indexeurs : événements datés avant les frontières du même `push` (éviction, préexistant). **Après le MVP.**~~ Traité (branche `fix/dette-post-m5`) : la borne de la file s'applique après l'ajout des entrées du même `push` (`SyntaxEvents::bound`, index TS, ES brut et contrôle).
