@@ -1612,6 +1612,32 @@ mod tests {
     /// chemin par un dossier sans ACL après l'ouverture : refusé (`accounts`) sur l'ACL du
     /// descripteur ; lue par le chemin, celle du remplaçant (aucune) le ferait accepter. Comptes
     /// injectés (groupe privé de l'utilisateur), indépendants de la machine.
+    /// Dossier temporaire sans ACL POSIX (tmpfs sans ACL, montage `noacl`) : le cas ne se pose
+    /// pas ; sauté avec un message visible, comme les tests VA-API sans GPU, sauf si `required`
+    /// (`MA_REQUIRE_ACL=1`, fixé par `cargo xtask ci`) : alors le test échoue.
+    fn without_acl(required: bool) {
+        assert!(
+            !required,
+            "ACL POSIX non prises en charge dans {} (TMPDIR) alors que MA_REQUIRE_ACL=1 : \
+             pointer TMPDIR vers un système de fichiers à ACL (voir BUILD.md)",
+            std::env::temp_dir().display()
+        );
+        eprintln!(
+            "ACL POSIX non prises en charge dans {} (TMPDIR) : test sauté",
+            std::env::temp_dir().display()
+        );
+    }
+
+    /// Revue finale du lot fix/dette-post-m5 : sans ACL POSIX dans TMPDIR, le test de l'ACL du
+    /// descripteur est sauté, sauf sous `MA_REQUIRE_ACL=1` (fixé par `cargo xtask ci`) : il
+    /// échoue alors au lieu de passer en vert sans rien vérifier.
+    #[test]
+    fn missing_acl_support_fails_only_when_required() {
+        without_acl(false);
+        let required = std::panic::catch_unwind(|| without_acl(true));
+        assert!(required.is_err(), "MA_REQUIRE_ACL=1 : le saut est un échec");
+    }
+
     #[test]
     fn open_dir_check_reads_the_acl_of_the_descriptor() {
         let uid = rustix::process::getuid().as_raw();
@@ -1628,13 +1654,8 @@ mod tests {
             rustix::fs::XattrFlags::empty(),
         ) {
             Ok(()) => {}
-            // Dossier temporaire sans ACL POSIX (tmpfs sans ACL, montage `noacl`) : le cas ne se
-            // pose pas ; sauté avec un message visible, comme les tests VA-API sans GPU.
             Err(e) if e == rustix::io::Errno::NOTSUP => {
-                eprintln!(
-                    "ACL POSIX non prises en charge dans {} (TMPDIR) : test sauté",
-                    std::env::temp_dir().display()
-                );
+                without_acl(std::env::var("MA_REQUIRE_ACL").is_ok_and(|v| v == "1"));
                 return;
             }
             Err(e) => panic!("ACL non posée : {e}"),
