@@ -87,6 +87,11 @@ impl Default for StoreOptions {
     }
 }
 
+/// Retenue de l'écrivain ([`Store::hold_writer`], tests) : relâchée en la lâchant.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct WriterHold(#[allow(dead_code)] mpsc::Sender<()>);
+
 /// Cache de page de la connexion d'écriture et des connexions « requêtes » et « analyses », en
 /// Mio.
 const WRITER_CACHE_MIB: u32 = 16;
@@ -658,6 +663,36 @@ impl Store {
         let (reply, done) = mpsc::channel();
         self.send(Cmd::Flush(reply))?;
         done.recv().map_err(|_| self.writer_error())
+    }
+
+    /// Transactions validées par l'écrivain depuis la création de la base (à passer à
+    /// [`Store::wait_commit`]).
+    #[must_use]
+    pub fn commits(&self) -> u64 {
+        self.shared.commits()
+    }
+
+    /// Attend au plus `timeout` qu'une transaction soit validée au-delà des `seen` premières
+    /// ([`Store::commits`]), sans rien envoyer à l'écrivain (jamais derrière sa file) ; rend la
+    /// main aussitôt après [`Store::discard`] ou l'arrêt de l'écrivain. Rend le nombre de
+    /// transactions validées.
+    #[must_use]
+    pub fn wait_commit(&self, seen: u64, timeout: Duration) -> u64 {
+        self.shared.wait_commit(seen, timeout)
+    }
+
+    /// Crochet de test : retient l'écrivain jusqu'à ce que la retenue rendue soit lâchée (ou la
+    /// base supprimée). Rien de ce qui est envoyé après l'appel n'est validé avant ; les lots
+    /// déjà envoyés et non validés qui partagent sa transaction non plus. Une file pleine bloque
+    /// les envois pendant la retenue ([`WRITE_QUEUE`]).
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    #[doc(hidden)]
+    pub fn hold_writer(&self) -> Result<WriterHold, StoreError> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Hold(rx))?;
+        Ok(WriterHold(tx))
     }
 
     /// Lignes de détail validées `[0, n)` de la piste `track`.

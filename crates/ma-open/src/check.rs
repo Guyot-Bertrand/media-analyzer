@@ -53,9 +53,6 @@ const READ_BLOCK: usize = 1 << 20;
 /// Tranche de l'attente de la fin de l'indexation (notifiée) : l'annulation et la base sont
 /// consultées entre deux tranches.
 const WAIT_SLICE: Duration = Duration::from_millis(100);
-/// Tranche de relecture de l'analyse de l'indexation après la fin de passe (sa fin, écrite
-/// avant la fin de passe, attend sa validation par l'écrivain, qui n'est jamais attendu).
-const STATUS_SLICE: Duration = Duration::from_millis(5);
 /// Entrées déjà rattachées gardées pour situer un événement tardif.
 const KEEP_ATTACHED: usize = 8;
 /// Fraction de la taille du fichier entre deux envois d'avancement.
@@ -659,8 +656,10 @@ impl SyntaxAnalysis {
     /// Attend au plus `timeout` la fin du dernier contrôle lancé et rend son issue ; sans
     /// contrôle lancé, celle de l'analyse de l'indexation (`WithIndex`), close avec la passe
     /// d'indexation : attente de la fin de passe (notifiée), puis relecture de l'analyse en base
-    /// par tranches de `STATUS_SLICE` (privé) jusqu'à l'échéance (sa fin peut n'être pas encore
-    /// validée : l'écrivain n'est jamais attendu). `None` : pas finie à temps, ou aucune analyse.
+    /// à chaque validation de l'écrivain ([`Store::wait_commit`], sans sondage) jusqu'à
+    /// l'échéance (sa fin peut n'être pas encore validée : rien n'est envoyé à l'écrivain, qui
+    /// n'est jamais attendu au-delà de l'échéance). `None` : pas finie à temps, ou aucune
+    /// analyse.
     #[must_use]
     pub fn wait(&self, timeout: Duration) -> Option<RunStatus> {
         let job = lock(&self.job).clone();
@@ -670,6 +669,8 @@ impl SyntaxAnalysis {
         let t0 = Instant::now();
         loop {
             let ended = self.target.pass_ended();
+            // Lu avant l'analyse : une validation qui suit cette lecture réveille l'attente.
+            let seen = self.store.commits();
             let run = self.store.current_run(RunKind::Syntax)?;
             if let Ok(Some(info)) = self.info()
                 && info.run == run
@@ -682,7 +683,7 @@ impl SyntaxAnalysis {
                 return None;
             }
             if ended {
-                std::thread::sleep(left.min(STATUS_SLICE));
+                let _ = self.store.wait_commit(seen, left);
             } else {
                 let _ = self.target.wait_pass_end(left.min(WAIT_SLICE));
             }
@@ -872,6 +873,28 @@ mod tests {
             assert!(!job.begin_finishing());
         }
         *lock(&sa.job) = None;
+    }
+
+    /// `wait` sans contrôle lancé (analyse de l'indexation, `WithIndex`), écrivain retenu : la
+    /// fin de l'analyse, envoyée mais pas validée, est attendue sans relire l'analyse en base
+    /// toutes les 5 ms (une relecture par validation de l'écrivain), et sa validation réveille
+    /// l'attente.
+    #[test]
+    fn wait_without_a_check_follows_commits_without_polling() {
+        let (mut file, sa) = es_check();
+        file.join().unwrap();
+        let store = Arc::clone(file.store());
+        let run = store.begin_run(RunKind::Syntax, String::new(), 1).unwrap();
+        store.flush().unwrap();
+        let hold = store.hold_writer().unwrap();
+        store.end_run(run, RunStatus::Complete).unwrap();
+        assert_eq!(sa.wait(Duration::ZERO), None);
+        let before = store.lane_reads(ReadLane::Query);
+        assert_eq!(sa.wait(Duration::from_millis(300)), None);
+        let reads = store.lane_reads(ReadLane::Query) - before;
+        assert!(reads <= 2, "{reads} relectures de l'analyse en 300 ms");
+        drop(hold);
+        assert_eq!(sa.wait(Duration::from_secs(60)), Some(RunStatus::Complete));
     }
 
     /// Lecteur qui demande l'annulation du contrôle, puis échoue (comme une base supprimée ou un
