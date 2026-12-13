@@ -334,12 +334,19 @@ pub struct AuSyntax {
 }
 
 /// Appelle `f` sur chaque unité d'un jeu stocké, avec `whole`. Le découpeur garde au plus
-/// [`MAX_PARAM_SET_BYTES`] octets d'un jeu, et un bloc de séquence MPEG-2 s'arrête à sa 1re
-/// unité tronquée (au plus [`MAX_HEADER_BYTES`] octets gardés) : un jeu qui atteint la 1re
-/// borne, ou un bloc dont la dernière unité atteint la 2de, a pu être coupé ; sa dernière
-/// unité est lue comme un début d'unité (`End::Cut`, sans faute « tronquée »).
+/// [`MAX_PARAM_SET_BYTES`] octets d'un jeu H.264 ou HEVC et [`MAX_HEADER_BYTES`] d'un GOP
+/// MPEG-2, et un bloc de séquence MPEG-2 s'arrête à sa 1re unité tronquée ou gardée sur
+/// [`MAX_HEADER_BYTES`] octets : un jeu qui atteint sa borne, ou un bloc dont la dernière unité
+/// atteint la 2de, a pu être coupé ; sa dernière unité est lue comme un début d'unité
+/// (`End::Cut`, sans faute « tronquée »). L'indexeur lit de même coupé un jeu, ou une unité
+/// d'un bloc, qui atteint sa borne, même s'il y tient exactement (`kept_whole`).
 fn for_each_set_unit(codec: Codec, p: &StoredParam<'_>, mut f: impl FnMut(&[u8], bool)) {
-    let cut = p.bytes.len() >= MAX_PARAM_SET_BYTES;
+    let cap = if p.kind == ParamKind::Mpeg2Gop {
+        MAX_HEADER_BYTES
+    } else {
+        MAX_PARAM_SET_BYTES
+    };
+    let cut = p.bytes.len() >= cap;
     if p.kind != ParamKind::Mpeg2Sequence {
         if !p.bytes.is_empty() {
             f(p.bytes, !cut);
@@ -1029,6 +1036,30 @@ mod tests {
             wholes(MAX_HEADER_BYTES - 1),
             [(9, true), (MAX_HEADER_BYTES - 1, true)]
         );
+    }
+
+    /// Un GOP MPEG-2 n'est gardé que sur `MAX_HEADER_BYTES` octets (unité hors tranche) : à
+    /// cette taille, il a pu être coupé ; en deçà, il est entier.
+    #[test]
+    fn stored_gop_at_the_header_cap_is_read_as_cut() {
+        let whole = |len: usize| {
+            let mut bytes = vec![0xB8, 0x00, 0x08, 0x00];
+            bytes.resize(len, 0x11);
+            let p = StoredParam {
+                kind: ParamKind::Mpeg2Gop,
+                id: 0,
+                serial: 0,
+                dep: None,
+                decode_idx: 0,
+                offset: 0,
+                bytes: &bytes,
+            };
+            let mut out = Vec::new();
+            for_each_set_unit(Codec::Mpeg2, &p, |u, whole| out.push((u.len(), whole)));
+            out
+        };
+        assert_eq!(whole(MAX_HEADER_BYTES), [(MAX_HEADER_BYTES, false)]);
+        assert_eq!(whole(MAX_HEADER_BYTES - 1), [(MAX_HEADER_BYTES - 1, true)]);
     }
 
     #[test]

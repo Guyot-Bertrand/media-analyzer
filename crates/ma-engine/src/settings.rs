@@ -1,7 +1,15 @@
 //! Réglages persistés (SET.PERSIST.01, décision D7) : `settings.toml` dans
 //! `$XDG_CONFIG_HOME/media-analyzer` (à défaut `~/.config/media-analyzer`), versionné, écrit de
-//! façon atomique (fichier temporaire du même dossier, `fsync`, `rename`) par le fil
-//! `ma-settings`, jamais sur le fil appelant (la dernière valeur demandée gagne).
+//! façon atomique par le fil `ma-settings`, jamais sur le fil appelant (la dernière valeur
+//! demandée gagne). L'écriture passe par `AtomicFile` (comme les exports) : temporaire
+//! verrouillé du même dossier, `fsync`, `rename`, `fsync` du dossier ; le temporaire d'une
+//! écriture interrompue par un arrêt brutal (verrou rendu par le noyau) est balayé par l'écriture
+//! suivante, comme ceux de l'ancien format (`settings.toml.<pid>.<n>.tmp`, sans verrou) dont le
+//! processus n'existe plus et qui ont au moins une minute.
+//!
+//! Les clés inconnues d'un fichier lu (D7 : ignorées) sont gardées telles quelles et réécrites
+//! avec les réglages : une clé d'une version mineure plus récente, ou d'un réglage retiré,
+//! n'est jamais perdue par une écriture.
 //!
 //! Aucun fichier, quel qu'il soit, n'empêche le démarrage : absent, vide, invalide ou plus récent,
 //! il donne les valeurs par défaut (et, hors absent et vide, un message ; le fichier est mis de
@@ -11,15 +19,16 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::api::ApiError;
 use crate::api::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
 use crate::api::{
     IoKind, LifecycleMessage, MsgRef, ParamValue, SETTINGS_VERSION, Settings, Severity,
     TrIndicatorCode,
 };
+use crate::atomic::AtomicFile;
 use crate::convert;
 use crate::hooks::SettingsWriteHook;
 use crate::messages;
@@ -219,9 +228,57 @@ fn clamped_messages(moved: Vec<(String, i64)>) -> Vec<LifecycleMessage> {
         .collect()
 }
 
-/// Résultat d'une lecture : valeur, messages, et destination du fichier d'origine si sa mise de
-/// côté a échoué (il est alors toujours en place, jamais lu).
-type Read = (Settings, Vec<LifecycleMessage>, Option<String>);
+/// Résultat d'une lecture : valeur, messages, destination du fichier d'origine si sa mise de
+/// côté a échoué (il est alors toujours en place, jamais lu), et clés inconnues du fichier
+/// ([`unknown_keys`]).
+type Read = (Settings, Vec<LifecycleMessage>, Option<String>, toml::Table);
+
+/// Clés de `file` que les réglages `known` (relus en table) n'ont pas : clés du haut du fichier,
+/// et clés d'une section connue (un niveau ; une table sous une clé inconnue est gardée
+/// entière). La valeur d'une clé connue (`formats.extensions`, ses extensions comprises) n'en
+/// fait jamais partie.
+fn unknown_keys(file: &toml::Table, known: &toml::Table) -> toml::Table {
+    let mut out = toml::Table::new();
+    for (key, value) in file {
+        match (known.get(key), value) {
+            (None, _) => {
+                out.insert(key.clone(), value.clone());
+            }
+            (Some(toml::Value::Table(sec)), toml::Value::Table(fsec)) => {
+                let extra: toml::Table = fsec
+                    .iter()
+                    .filter(|(k, _)| !sec.contains_key(*k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if !extra.is_empty() {
+                    out.insert(key.clone(), toml::Value::Table(extra));
+                }
+            }
+            (Some(_), _) => {}
+        }
+    }
+    out
+}
+
+/// Texte du fichier : les réglages `s`, puis les clés inconnues `extra` gardées du fichier lu
+/// (jamais à la place d'une clé connue).
+fn file_body(s: &Settings, extra: &toml::Table) -> Result<String, toml::ser::Error> {
+    let mut table = toml::Table::try_from(s)?;
+    for (key, value) in extra {
+        match (table.get_mut(key), value) {
+            (None, _) => {
+                table.insert(key.clone(), value.clone());
+            }
+            (Some(toml::Value::Table(sec)), toml::Value::Table(more)) => {
+                for (k, v) in more {
+                    sec.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            (Some(_), _) => {}
+        }
+    }
+    toml::to_string(&table)
+}
 
 /// Reçoit les messages d'une écriture de fond qui a échoué (`settings-write-failed`) : le journal
 /// du moteur.
@@ -269,7 +326,7 @@ impl SettingsStore {
         sink: WriteSink,
         before_write: Option<SettingsWriteHook>,
     ) -> std::io::Result<(SettingsStore, Vec<LifecycleMessage>)> {
-        let (settings, messages, pending) = read(dir);
+        let (settings, messages, pending, extra) = read(dir);
         let writer = Arc::new(Writer {
             state: Mutex::new(WriteState::default()),
             wake: Condvar::new(),
@@ -279,7 +336,7 @@ impl SettingsStore {
         let dir = dir.to_owned();
         std::thread::Builder::new()
             .name("ma-settings".into())
-            .spawn(move || w.run(&dir, pending, before_write.as_deref()))?;
+            .spawn(move || w.run(&dir, pending, &extra, before_write.as_deref()))?;
         let store = SettingsStore {
             current: Mutex::new(settings),
             writer,
@@ -369,14 +426,16 @@ impl Writer {
         }
     }
 
-    /// Boucle du fil `ma-settings` : écrit la dernière valeur demandée, une à la fois. `pending` :
-    /// destination d'une mise de côté qui a échoué au chargement. Un échec est rendu au puits
-    /// avec son genre, une fois : le même genre, essai après essai, ne se répète pas ; une
-    /// réussite ou un autre genre le rend de nouveau.
+    /// Boucle du fil `ma-settings` : écrit la dernière valeur demandée, une à la fois, avec les
+    /// clés inconnues `extra` du fichier lu. `pending` : destination d'une mise de côté qui a
+    /// échoué au chargement. Un échec est rendu au puits avec son genre, une fois : le même
+    /// genre, essai après essai, ne se répète pas ; une réussite ou un autre genre le rend de
+    /// nouveau.
     fn run(
         &self,
         dir: &Path,
         mut pending: Option<String>,
+        extra: &toml::Table,
         before_write: Option<&(dyn Fn() + Send + Sync)>,
     ) {
         let mut last_failure: Option<IoKind> = None;
@@ -402,18 +461,19 @@ impl Writer {
                 hook();
             }
             let written = match pending.as_deref().map(|to| set_aside(dir, to)) {
-                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(convert::io_kind(e.kind()))
+                }
                 // Rien à mettre de côté, mis de côté, ou disparu depuis (plus rien à garder) : on
                 // écrit.
                 _ => {
                     pending = None;
-                    write_atomic(dir, &s)
+                    write_atomic(dir, &s, extra)
                 }
             };
             match written {
                 Ok(()) => last_failure = None,
-                Err(e) => {
-                    let kind = convert::io_kind(e.kind());
+                Err(kind) => {
                     if last_failure != Some(kind) {
                         last_failure = Some(kind);
                         self.report(vec![lifecycle(
@@ -432,41 +492,63 @@ impl Writer {
     }
 }
 
-/// Nom d'un fichier temporaire unique (processus et compteur) : deux instances de l'application
-/// ou deux écritures ne s'entremêlent pas.
-fn temp_name() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "{SETTINGS_FILE}.{}.{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+/// Âge minimal d'un temporaire de l'ancien format avant son balayage : même règle que
+/// `ma-store` (`STALE_LOCK_NEW`, 60 s). Un PID vu mort peut être celui d'un processus vivant
+/// dans un autre espace de PID (Flatpak, conteneur) qui partage le dossier ; les anciens
+/// écrivains ne verrouillent pas, seule la date les protège.
+const LEGACY_TEMP_MIN_AGE: Duration = Duration::from_secs(60);
+
+/// Écrit `s` et les clés inconnues `extra` par [`AtomicFile`] (voir la doc du module) ; rend le
+/// genre de l'échec. Le balayage des temporaires de l'ancien format ([`legacy_temp`]) se fait
+/// dans le même parcours du dossier que celui des temporaires d'`AtomicFile`.
+fn write_atomic(dir: &Path, s: &Settings, extra: &toml::Table) -> Result<(), IoKind> {
+    write_via(dir, s, extra, |path| {
+        AtomicFile::create_also_sweeping(path, &legacy_temp)
+    })
 }
 
-/// Écrit `s` : fichier temporaire du même dossier, `fsync`, `rename` puis `fsync` du dossier.
-fn write_atomic(dir: &Path, s: &Settings) -> std::io::Result<()> {
-    write_via(dir, s, &dir.join(temp_name()))
+/// Âge minimal avant balayage si `file` est un temporaire de l'ancien format
+/// (`settings.toml.<pid>.<n>.tmp`, écrit sans verrou par les versions d'avant `AtomicFile`)
+/// dont le processus n'existe plus : [`LEGACY_TEMP_MIN_AGE`]. `None` sinon, et pour celui d'un
+/// processus vivant (peut-être une ancienne version en train d'écrire), le processus courant
+/// compris : comme dans `ma-store`, son PID ne dit rien d'un autre espace de PID.
+fn legacy_temp(file: &str) -> Option<Duration> {
+    let rest = file
+        .strip_prefix(SETTINGS_FILE)?
+        .strip_prefix('.')?
+        .strip_suffix(".tmp")?;
+    let (pid, n) = rest.split_once('.')?;
+    let (Ok(pid), Ok(_)) = (pid.parse::<u32>(), n.parse::<u64>()) else {
+        return None;
+    };
+    // Processus absent : pas d'entrée `/proc/<pid>` (sans `/proc` monté, rien n'est dit absent).
+    let proc = Path::new("/proc");
+    let dead = proc.join("self").exists()
+        && matches!(
+            fs::symlink_metadata(proc.join(pid.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+    dead.then_some(LEGACY_TEMP_MIN_AGE)
 }
 
-/// [`write_atomic`] avec le chemin du fichier temporaire donné.
-fn write_via(dir: &Path, s: &Settings, tmp: &Path) -> std::io::Result<()> {
-    let body = toml::to_string(s).map_err(std::io::Error::other)?;
-    fs::create_dir_all(dir)?;
-    let result = (|| {
-        let mut f = fs::File::create(tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(tmp, dir.join(SETTINGS_FILE))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-        return result;
-    }
-    // Durabilité du rename ; un échec ici ne défait pas l'écriture.
-    if let Ok(d) = fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
+/// [`write_atomic`], le fichier atomique créé par `create`.
+fn write_via(
+    dir: &Path,
+    s: &Settings,
+    extra: &toml::Table,
+    create: impl FnOnce(&Path) -> Result<AtomicFile, ApiError>,
+) -> Result<(), IoKind> {
+    let api_kind = |e: ApiError| match e {
+        ApiError::Io { kind } => kind,
+        _ => IoKind::Other,
+    };
+    let body = file_body(s, extra).map_err(|_| IoKind::Other)?;
+    fs::create_dir_all(dir).map_err(|e| convert::io_kind(e.kind()))?;
+    let mut f = create(&dir.join(SETTINGS_FILE)).map_err(api_kind)?;
+    f.writer()
+        .write_all(body.as_bytes())
+        .map_err(|e| convert::io_kind(e.kind()))?;
+    f.commit().map_err(api_kind)
 }
 
 /// Met le fichier de côté sous `to` (remplace le précédent).
@@ -490,14 +572,14 @@ fn invalid(dir: &Path) -> Read {
         messages::SETTINGS_INVALID,
         vec![("file", text(SETTINGS_FILE)), ("kept_as", text(&kept_as))],
     );
-    (Settings::default(), vec![msg], pending)
+    (Settings::default(), vec![msg], pending, toml::Table::new())
 }
 
 fn read(dir: &Path) -> Read {
     let bytes = match fs::read(dir.join(SETTINGS_FILE)) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (Settings::default(), Vec::new(), None);
+            return (Settings::default(), Vec::new(), None, toml::Table::new());
         }
         Err(_) => return invalid(dir),
     };
@@ -520,7 +602,7 @@ fn read(dir: &Path) -> Read {
                         ("kept_as", text(&kept_as)),
                     ],
                 );
-                return (Settings::default(), vec![msg], pending);
+                return (Settings::default(), vec![msg], pending, toml::Table::new());
             }
         }
         Some(_) => return invalid(dir),
@@ -528,12 +610,15 @@ fn read(dir: &Path) -> Read {
     // Un entier hors bornes (ou hors d'un type Rust) est ramené, il n'invalide pas le fichier.
     let mut moved = clamp_table(&mut table);
     let unknown = forget_unknown_codes(&mut table);
-    match table.try_into::<Settings>() {
+    match table.clone().try_into::<Settings>() {
         Ok(mut s) => {
             moved.extend(clamp(&mut s));
             let mut messages = clamped_messages(moved);
             messages.extend(unknown);
-            (s, messages, None)
+            let extra = toml::Table::try_from(&s)
+                .map(|known| unknown_keys(&table, &known))
+                .unwrap_or_default();
+            (s, messages, None, extra)
         }
         Err(_) => invalid(dir),
     }
@@ -541,7 +626,6 @@ fn read(dir: &Path) -> Read {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
 
     use ma_tr101290::TrConfig;
     use proptest::prelude::*;
@@ -634,6 +718,128 @@ mod tests {
         assert!(file.contains("xyz = \"ts\""), "{file}");
     }
 
+    /// Clés inconnues (fichier d'une version mineure plus récente, réglage retiré) : ignorées à
+    /// la lecture (D7), et réécrites telles quelles à chaque écriture, jamais perdues. Les
+    /// entrées de `formats.extensions` sont des valeurs, pas des clés : une extension retirée
+    /// par l'interface ne revient pas.
+    #[test]
+    fn unknown_keys_survive_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(SETTINGS_FILE),
+            "version = 1\nzoom = 3\n[ui]\ntheme = \"light\"\nfont = \"mono\"\n\
+             [panes]\nleft = 200\n[panes.right]\nwidth = 300\n\
+             [formats.extensions]\nabc = \"ts\"\n",
+        )
+        .unwrap();
+        let (store, messages) = load(dir.path());
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        let mut s = store.get();
+        assert_eq!(s.ui.theme, Theme::Light);
+        s.video.jump_gops = 2;
+        s.formats.extensions.clear();
+        store.set(s.clone());
+        flushed(&store);
+        let file: toml::Table = fs::read_to_string(dir.path().join(SETTINGS_FILE))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(file["zoom"].as_integer(), Some(3), "{file}");
+        assert_eq!(file["ui"]["font"].as_str(), Some("mono"), "{file}");
+        assert_eq!(file["ui"]["theme"].as_str(), Some("light"), "{file}");
+        assert_eq!(file["panes"]["left"].as_integer(), Some(200), "{file}");
+        assert_eq!(file["panes"]["right"]["width"].as_integer(), Some(300));
+        assert_eq!(file["video"]["jump_gops"].as_integer(), Some(2));
+        assert!(file["formats"]["extensions"].as_table().unwrap().is_empty());
+        let (again, messages) = load(dir.path());
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(again.get(), s);
+    }
+
+    /// Temporaire d'une écriture interrompue (arrêt brutal : le noyau a rendu son verrou) :
+    /// balayé par l'écriture suivante ; celui d'une écriture en cours (verrouillé), jamais.
+    #[test]
+    fn orphan_temporaries_are_swept_by_the_next_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let orphan = dir.path().join(".settings.toml.7.0.part");
+        fs::write(&orphan, "version = 1\n[ui\n").unwrap();
+        let live = dir.path().join(".settings.toml.7.1.part");
+        let held = fs::File::create(&live).unwrap();
+        held.lock().unwrap();
+        let (store, _) = load(dir.path());
+        store.set(Settings::default());
+        flushed(&store);
+        assert!(!orphan.exists(), "orphelin laissé");
+        assert!(live.exists(), "temporaire vivant balayé");
+        drop(held);
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                OsString::from(".settings.toml.7.1.part"),
+                OsString::from(SETTINGS_FILE)
+            ]
+        );
+    }
+
+    /// Les temporaires de l'ancien format (`settings.toml.<pid>.<n>.tmp`, versions sans
+    /// `AtomicFile`, jamais verrouillés) sont balayés par la prochaine écriture quand ce sont
+    /// des fichiers ordinaires dont le processus n'existe plus et dont la date de modification a
+    /// au moins [`LEGACY_TEMP_MIN_AGE`]. Restent : celui d'un processus vivant (une ancienne
+    /// version qui écrit peut-être), le processus courant compris ; un récent d'un processus vu
+    /// mort (peut-être vivant dans un autre espace de PID qui partage le dossier) ; un lien
+    /// symbolique, un dossier, un nom hors motif.
+    #[test]
+    fn legacy_temporaries_of_dead_processes_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        // Au-delà de tout `pid_max` (2^22) : aucun processus.
+        let dead = "settings.toml.999999999.0.tmp";
+        let recent = "settings.toml.999999999.4.tmp";
+        let own = format!("settings.toml.{}.3.tmp", std::process::id());
+        let alive = "settings.toml.1.0.tmp";
+        let dead_dir = "settings.toml.999999999.1.tmp";
+        let dead_link = "settings.toml.999999999.2.tmp";
+        let other = "settings.toml.999999999.x.tmp";
+        for n in [dead, recent, own.as_str(), alive, other] {
+            fs::write(p(n), "version = 1\n").unwrap();
+        }
+        fs::create_dir(p(dead_dir)).unwrap();
+        let target = p("cible");
+        fs::write(&target, "garde").unwrap();
+        std::os::unix::fs::symlink(&target, p(dead_link)).unwrap();
+        // Vieillis au-delà de `LEGACY_TEMP_MIN_AGE` : tous sauf `recent`.
+        let old = std::time::SystemTime::now() - 2 * LEGACY_TEMP_MIN_AGE;
+        for n in [dead, own.as_str(), alive, other, dead_dir] {
+            fs::File::open(p(n)).unwrap().set_modified(old).unwrap();
+        }
+        let (store, _) = load(dir.path());
+        store.set(Settings::default());
+        flushed(&store);
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut want = vec![
+            "cible",
+            recent,
+            own.as_str(),
+            alive,
+            dead_dir,
+            dead_link,
+            other,
+            SETTINGS_FILE,
+        ];
+        want.sort_unstable();
+        assert_eq!(names, want);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "garde");
+    }
+
     #[ma_trace::covers("SET.PERSIST.01")]
     #[test]
     fn corrupt_file_warns_and_starts_with_defaults() {
@@ -693,19 +899,16 @@ mod tests {
         assert_eq!(ids(&m), ["settings-invalid"]);
         assert!(d.path().join("settings.invalid.toml").exists());
 
-        // Dossier illisible (sans effet pour un processus privilégié).
+        // Fichier illisible : un dossier porte son nom (lecture en échec pour tout processus,
+        // privilégié compris, au contraire de droits retirés). Mis de côté comme un fichier
+        // invalide.
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(SETTINGS_FILE), "[ui]\ntheme = \"light\"\n").unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o000)).unwrap();
-        let readable = fs::read(dir.path().join(SETTINGS_FILE)).is_ok();
+        fs::create_dir(dir.path().join(SETTINGS_FILE)).unwrap();
+        fs::write(dir.path().join(SETTINGS_FILE).join("x"), "x").unwrap();
         let (store, m) = load(dir.path());
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        if readable {
-            eprintln!("dossier lisible malgré 0o000 (processus privilégié) : cas non vérifié");
-        } else {
-            assert_eq!(store.get(), Settings::default());
-            assert_eq!(ids(&m), ["settings-invalid"]);
-        }
+        assert_eq!(store.get(), Settings::default());
+        assert_eq!(ids(&m), ["settings-invalid"]);
+        assert!(dir.path().join(INVALID_FILE).join("x").exists());
     }
 
     #[test]
@@ -722,26 +925,25 @@ mod tests {
             .collect();
         assert_eq!(names, [OsString::from(SETTINGS_FILE)]);
 
-        // Dossier en lecture seule.
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
-        let writable = fs::File::create(dir.path().join("probe")).is_ok();
+        // Écriture impossible pour tout processus, privilégié compris : un dossier non vide a
+        // pris le nom du fichier.
+        fs::remove_file(dir.path().join(SETTINGS_FILE)).unwrap();
+        let blocker = dir.path().join(SETTINGS_FILE);
+        fs::create_dir(&blocker).unwrap();
+        fs::write(blocker.join("x"), "x").unwrap();
         let mut s = store.get();
         s.video.jump_gops = 4;
         let (_, messages) = store.set(s.clone());
         assert_eq!(store.get(), s, "en mémoire dès le retour");
         flushed(&store);
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
             ids(&messages),
             Vec::<&str>::new(),
             "pas d'erreur d'E/S rendue"
         );
-        if writable {
-            eprintln!("dossier inscriptible malgré 0o555 (processus privilégié) : cas non vérifié");
-            return;
-        }
         assert_eq!(ids(&failed.lock().unwrap()), ["settings-write-failed"]);
         assert_eq!(store.get(), s);
+        assert_eq!(fs::read(blocker.join("x")).unwrap(), b"x");
     }
 
     /// Un entier hors bornes ou hors du type Rust est ramené sans perdre le reste du fichier.
@@ -856,16 +1058,51 @@ mod tests {
         store.set(Settings::default());
         flushed(&store);
         let before = fs::read(dir.path().join(SETTINGS_FILE)).unwrap();
-        // Création du fichier temporaire impossible : le chemin est un dossier. Une écriture sur
-        // place réussirait et changerait le fichier ; une écriture atomique échoue, intact.
-        let tmp = dir.path().join("tmp-is-a-dir");
-        fs::create_dir(&tmp).unwrap();
+        // Création du temporaire impossible : tous ses noms sont pris par des écritures vivantes
+        // (verrouillées). Une écriture sur place réussirait et changerait le fichier ; une
+        // écriture atomique échoue, et le laisse intact.
+        let counter = std::sync::atomic::AtomicU64::new(0);
+        let held: Vec<fs::File> = (0..u64::from(crate::atomic::CREATE_ATTEMPTS))
+            .map(|n| {
+                let name = format!(".{SETTINGS_FILE}.{}.{n}.part", std::process::id());
+                let f = fs::File::create(dir.path().join(name)).unwrap();
+                f.lock().unwrap();
+                f
+            })
+            .collect();
         let mut s = Settings::default();
         s.ui.hex_uppercase = false;
-        assert!(write_via(dir.path(), &s, &tmp).is_err());
+        let written = write_via(dir.path(), &s, &toml::Table::new(), |p| {
+            AtomicFile::create_numbered(p, &counter)
+        });
+        assert_eq!(written, Err(IoKind::Other));
         assert_eq!(fs::read(dir.path().join(SETTINGS_FILE)).unwrap(), before);
+        drop(held);
     }
 
+    /// Garantie déterministe de `update` : la retouche se fait sous le verrou de la valeur (un
+    /// `update` concurrent ne peut ni lire avant elle ni écrire entre sa lecture et son
+    /// écriture), et la mise en file de l'écriture aussi.
+    #[test]
+    fn update_runs_under_the_value_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let mut seen = false;
+        store.update(|s| {
+            assert!(
+                store.current.try_lock().is_err(),
+                "retouche hors du verrou de la valeur"
+            );
+            s.report.mute_after = 5;
+            seen = true;
+        });
+        assert!(seen);
+        assert_eq!(store.get().report.mute_after, 5);
+    }
+
+    /// Fumée sur fils réels (complète [`update_runs_under_the_value_lock`], qui est la garantie
+    /// déterministe) : jamais en échec à tort ; une mise à jour hors du verrou y est vue presque
+    /// toujours (20 sur 20 par mutation), pas à coup sûr.
     #[test]
     fn concurrent_updates_are_never_lost() {
         let dir = tempfile::tempdir().unwrap();
@@ -962,18 +1199,19 @@ mod tests {
 
     /// Un échec d'écriture porte son genre (`kind`) ; le même échec, essai après essai, n'est
     /// rendu qu'une fois ; un autre genre, ou un échec après une réussite, l'est de nouveau.
+    /// Obstacle sans effet des droits (un processus privilégié le voit aussi) : un dossier non
+    /// vide au nom du fichier (`is_directory`).
     #[test]
     fn write_failures_carry_their_kind_and_are_not_repeated() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _, failed) = load_with(dir.path());
-        let mode = |m| fs::set_permissions(dir.path(), fs::Permissions::from_mode(m)).unwrap();
-        // Dossier en lecture seule : toute écriture échoue de même.
-        mode(0o555);
-        if fs::File::create(dir.path().join("probe")).is_ok() {
-            mode(0o755);
-            eprintln!("dossier inscriptible malgré 0o555 (processus privilégié) : cas non vérifié");
-            return;
-        }
+        let blocker = dir.path().join(SETTINGS_FILE);
+        let block = || {
+            fs::create_dir(&blocker).unwrap();
+            fs::write(blocker.join("x"), "x").unwrap();
+        };
+        let unblock = || fs::remove_dir_all(&blocker).unwrap();
+        block();
         let set = |gops| {
             let mut s = store.get();
             s.video.jump_gops = gops;
@@ -988,7 +1226,7 @@ mod tests {
             assert_eq!(ids(&failed), ["settings-write-failed"]);
             assert_eq!(
                 param(&failed[0], "kind"),
-                &ParamValue::Text("access_denied".into())
+                &ParamValue::Text("is_directory".into())
             );
             assert_eq!(
                 param(&failed[0], "file"),
@@ -996,12 +1234,13 @@ mod tests {
             );
         }
         // Obstacle levé : l'écriture réussit ; un nouvel échec est de nouveau rendu.
-        mode(0o755);
+        unblock();
         set(1);
         assert_eq!(load(dir.path()).0.get().video.jump_gops, 1);
-        mode(0o555);
+        fs::remove_file(&blocker).unwrap();
+        block();
         set(2);
-        mode(0o755);
+        unblock();
         assert_eq!(
             ids(&failed.lock().unwrap()),
             ["settings-write-failed", "settings-write-failed"]
@@ -1038,11 +1277,6 @@ mod tests {
     }
 
     #[test]
-    fn temp_names_are_unique() {
-        assert_ne!(temp_name(), temp_name());
-    }
-
-    #[test]
     fn config_dir_respects_xdg() {
         let o = |s: &str| Some(OsString::from(s));
         assert_eq!(
@@ -1066,29 +1300,60 @@ mod tests {
         assert_eq!(TrSettings::default().enabled.len(), 13);
     }
 
+    /// Valeurs entières à éprouver : bornes et leurs voisines (0, 1, 4, 5, 600, 601, maximum),
+    /// sinon quelconques.
+    fn edge() -> impl Strategy<Value = u32> {
+        prop_oneof![
+            prop::sample::select(vec![0, 1, 4, 5, 600, 601, u32::MAX]),
+            any::<u32>(),
+        ]
+    }
+
+    /// Entier `section.key` des réglages.
+    fn int_of(s: &Settings, section: &str, key: &str) -> i64 {
+        let t = toml::Table::try_from(s).unwrap();
+        t[section][key].as_integer().unwrap()
+    }
+
     proptest! {
+        /// `clamp` ramène chaque entier borné à sa borne la plus proche et le signale, ne touche
+        /// pas une valeur dans ses bornes, et la configuration TR qui en sort est valide.
+        /// Discriminante sans les garde-fous de `TrSettings::to_config` (qui ramène aussi les
+        /// valeurs nulles) : sans `clamp`, une valeur hors bornes resterait dans `s`.
         #[test]
         fn clamped_tr_settings_always_validate(
-            ms in proptest::array::uniform7(any::<u32>()),
-            window in any::<u32>(),
+            ms in proptest::array::uniform7(edge()),
+            window in edge(),
+            mute in edge(),
+            gops in any::<u8>(),
             tei in any::<bool>(),
         ) {
-            let mut s = Settings {
+            let before = Settings {
+                video: crate::api::VideoSettings { jump_gops: gops, ..Default::default() },
+                report: crate::api::ReportSettings { mute_after: mute },
                 tr101290: TrSettings {
-                pat_interval_ms: ms[0],
-                pmt_interval_ms: ms[1],
-                pid_missing_ms: ms[2],
-                pcr_interval_ms: ms[3],
-                pcr_discontinuity_ms: ms[4],
-                pcr_accuracy_ns: ms[5],
-                pts_interval_ms: ms[6],
-                mean_rate_window_s: window,
-                ignore_tei: tei,
-                ..TrSettings::default()
+                    pat_interval_ms: ms[0],
+                    pmt_interval_ms: ms[1],
+                    pid_missing_ms: ms[2],
+                    pcr_interval_ms: ms[3],
+                    pcr_discontinuity_ms: ms[4],
+                    pcr_accuracy_ns: ms[5],
+                    pts_interval_ms: ms[6],
+                    mean_rate_window_s: window,
+                    ignore_tei: tei,
+                    ..TrSettings::default()
                 },
                 ..Settings::default()
             };
-            clamp(&mut s);
+            let mut s = before.clone();
+            let moved = clamp(&mut s);
+            for (section, key, lo, hi) in bounds() {
+                let (was, now) = (int_of(&before, section, key), int_of(&s, section, key));
+                let name = format!("{section}.{key}");
+                let reported = moved.iter().any(|(k, v)| *k == name && *v == was);
+                prop_assert_eq!(now, was.clamp(lo, hi), "{}", name);
+                prop_assert_eq!(reported, now != was, "{} signalé", name);
+            }
             prop_assert!(s.tr101290.to_config().validate().is_ok());
         }
 

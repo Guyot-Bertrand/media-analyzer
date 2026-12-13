@@ -424,6 +424,16 @@ impl From<HeadError> for OpenError {
     }
 }
 
+/// Classe l'erreur d'ouverture de `path` comme [`HeadError`], sauf l'absence du fichier, rendue
+/// telle quelle en [`OpenError::Io`] : la conversion de [`HeadError::NotFound`] (sans
+/// `io::Error`) perdrait le code et le message du système.
+fn open_error(e: IoError) -> OpenError {
+    match e {
+        IoError::Os(ref os) if os.kind() == std::io::ErrorKind::NotFound => OpenError::Io(e),
+        other => HeadError::from(other).into(),
+    }
+}
+
 /// Ouvre `path` et détecte le format dans sa tête (`ma_io::PROBE_BYTES`, lue par
 /// `ma_io::read_head`, seule règle de lecture de tête du moteur, partagée avec le registre de
 /// `ma-open`). Renvoie la source, le format et l'offset du premier octet 0x47.
@@ -431,7 +441,7 @@ impl From<HeadError> for OpenError {
 /// # Errors
 /// `AccessDenied` (lecture refusée), `Empty`, `NotTs`, `Io`.
 pub fn probe(path: &Path) -> Result<(FileSource, PacketFormat, u64), OpenError> {
-    let src = FileSource::open(path).map_err(HeadError::from)?;
+    let src = FileSource::open(path).map_err(open_error)?;
     let head = read_head(&src, PROBE_BYTES)?;
     let (format, offset) = detect_format(&head).ok_or(OpenError::NotTs)?;
     Ok((src, format, offset as u64))
@@ -991,6 +1001,11 @@ mod tests {
 
         let missing = probe(Path::new("/nonexistent/ma-ts/x.ts"));
         assert!(matches!(missing, Err(OpenError::Io(_))));
+        // L'erreur du système est gardée (code et message), pas seulement son genre.
+        let Err(OpenError::Io(IoError::Os(os))) = missing else {
+            panic!("erreur du système attendue");
+        };
+        assert_eq!(os.raw_os_error(), Some(2), "ENOENT : {os}");
 
         let ok = temp(&repacketize(&stream(20), PacketFormat::Rs204));
         let (src, f, off) = probe(ok.path()).unwrap();

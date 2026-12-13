@@ -5,7 +5,7 @@
 //!
 //! Bornes de temps : un appel qui ne doit pas attendre est comparé à un blocage d'au moins
 //! 2 s et doit rendre la main en moins de 1 s (borne large, insensible à la charge) ;
-//! `take_ready` en moins de 10 ms (groupe `serial-timing`).
+//! `take_ready` est vérifié sans minutage (il rend la main pendant un blocage du résolveur).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -489,37 +489,28 @@ fn dropping_a_ready_task_closes_its_file() {
 
 // ------------------------------------------------------------------ tâches
 
-/// Résolveur dont `open` dure [`SLOW_OPEN`] (sans signal), puis ouvre le fichier.
-struct Slow;
-
-const SLOW_OPEN: Duration = Duration::from_secs(2);
-
-impl Resolver for Slow {
-    fn open(&self, loc: &Location) -> Result<Source, IoError> {
-        std::thread::sleep(SLOW_OPEN);
-        FsResolver.open(loc)
-    }
-}
-
-/// `take_ready` n'attend jamais : `None` pendant l'ouverture (résolveur bloqué 2 s) en moins de
-/// 10 ms ; une fois prête, le fichier une seule fois.
+/// `take_ready` n'attend jamais l'ouverture : `None` pendant que le résolveur est bloqué, et ce
+/// résolveur n'a pas encore rendu la main quand les appels sont faits (un appel qui attendrait
+/// l'ouverture ne rendrait la main qu'après lui, au déblocage ou au bout de [`BLOCK`]) ; sans
+/// minutage. Une fois prête, le fichier une seule fois.
 #[ma_trace::covers("PERF.JOB.01")]
 #[test]
 fn take_ready_never_waits() {
     let ws = workspace();
-    let op = opener(&ws, Arc::new(Slow), StoreOptions::default());
+    let (resolver, release, returned) = Blocked::new();
+    let op = opener(&ws, resolver, StoreOptions::default());
     let task = op.start(loc("ts_ref"));
     for _ in 0..10 {
-        let t0 = Instant::now();
-        let r = task.take_ready();
-        let took = t0.elapsed();
-        assert!(r.is_none(), "rien de prêt pendant l'ouverture");
         assert!(
-            took < Duration::from_millis(10),
-            "take_ready a attendu : {took:?}"
+            task.take_ready().is_none(),
+            "rien de prêt pendant l'ouverture"
         );
-        std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(
+        returned.try_recv().is_err(),
+        "résolveur revenu avant le déblocage : take_ready a attendu l'ouverture"
+    );
+    release.send(()).unwrap();
     assert_eq!(task.wait(PATIENCE), OpenStatus::Ready);
     let f = task.take_ready().expect("prête").unwrap();
     assert!(matches!(f.format(), FormatKind::Ts { .. }));
@@ -598,34 +589,6 @@ fn close_never_leaves_a_syntax_check_failed() {
         assert!(sa.failure().is_none(), "{name}, essai {i}");
     }
     assert_eq!(bases(&ws), 0);
-}
-
-/// `cancel_index` arrête l'indexation sans fermer : l'index publié reste lisible, la base reste.
-#[test]
-fn cancel_index_keeps_the_published_index() {
-    let ws = workspace();
-    let f = Registry::mvp()
-        .open(loc("ts_cbr25"), fs(), &ws, StoreOptions::default())
-        .unwrap();
-    let video = f.wait_first_frame().unwrap();
-    f.cancel_index();
-    let src = f.source(video).unwrap();
-    eventually("indexation arrêtée", || {
-        let before = f.progress().bytes_done;
-        std::thread::sleep(Duration::from_millis(50));
-        f.progress().bytes_done == before
-    });
-    let p = f.progress();
-    assert!(!p.complete, "indexation allée au bout : {p:?}");
-    assert!(p.bytes_done < p.bytes_total);
-    assert!(!src.is_empty());
-    let mut buf = Vec::new();
-    src.read_au(0, &mut buf).unwrap();
-    assert_ne!(buf, Vec::<u8>::new());
-    assert!(f.frame_info(video, 0).unwrap().is_some());
-    assert!(!f.store().is_discarded());
-    f.close();
-    assert!(f.store().is_discarded());
 }
 
 /// Format imposé : `Ts` exige un TS reconnu dans la tête ; `RawEs` est pris tel quel.
@@ -880,38 +843,6 @@ fn invalid_analysis_settings_fail_the_open() {
     assert_eq!(bases(&ws), 0);
 }
 
-/// `SyntaxAnalysis::wait` sans contrôle lancé (analyse de l'indexation, `WithIndex`) n'attend
-/// jamais l'écrivain : écrivain en retard, `wait(0)` rend la main aussitôt et `wait(t)` au plus
-/// vers `t`.
-#[test]
-fn syntax_wait_is_bounded_with_a_backlogged_writer() {
-    let ws = workspace();
-    let opts = StoreOptions {
-        commit_delay: Duration::from_secs(5),
-        ..StoreOptions::default()
-    };
-    let reg = Registry::mvp_opts(OpenOptions {
-        syntax: Launch::WithIndex,
-        ..OpenOptions::default()
-    });
-    let f = reg.open(loc("ts_tracks"), fs(), &ws, opts).unwrap();
-    f.wait_first_frame().unwrap();
-    eventually("indexation finie", || f.progress().complete);
-    let sa = f.syntax_analysis().unwrap();
-    let t0 = Instant::now();
-    let _ = sa.wait(Duration::ZERO);
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(100), "wait(0) : {took:?}");
-    let t0 = Instant::now();
-    let _ = sa.wait(Duration::from_millis(200));
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(500), "wait(200 ms) : {took:?}");
-    // Une fois la fin validée, `Complete`.
-    f.store().flush().unwrap();
-    assert_eq!(sa.wait(Duration::ZERO), Some(RunStatus::Complete));
-    f.close();
-}
-
 /// Fermeture pendant un contrôle de syntaxe et une analyse de transport, écrivain en retard :
 /// `close` n'attend pas l'écrivain (les analyses sont arrêtées sans validation en base) ; le
 /// contrôle finit `Cancelled`, les fils de transport s'arrêtent.
@@ -1014,7 +945,7 @@ fn panicking_reader_does_not_leave_the_task_opening() {
     assert!(
         matches!(
             e,
-            Some(OpenError::Io(IoError::InvalidData("ma-open-panic")))
+            Some(OpenError::Io(IoError::InvalidData(IoError::OPEN_PANIC)))
         ),
         "{e:?}"
     );

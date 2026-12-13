@@ -1,7 +1,8 @@
 //! Fichier écrit d'un bloc : temporaire `.<nom>.<pid>.<n>.part` du dossier cible, `fsync`, puis
 //! `rename` sur le chemin demandé (et `fsync` du dossier). Lâché sans [`AtomicFile::commit`]
 //! (annulation, échec), le temporaire est supprimé : le chemin demandé n'est jamais touché, ni
-//! créé, ni tronqué.
+//! créé, ni tronqué. Sert aux exports ([`crate::export`]) et au fichier de réglages
+//! ([`crate::settings`]).
 //!
 //! - **Destination** : un dossier est refusé d'emblée (`Io { IsDirectory }`). Un lien
 //!   symbolique est remplacé par le fichier (sa cible n'est pas touchée), un fichier en lecture
@@ -12,10 +13,10 @@
 //! - **Temporaires orphelins** (processus tué pendant un export : le noyau a rendu son verrou) :
 //!   à la création, chaque `.<nom>.<pid>.<n>.part` du même nom qui est un fichier ordinaire
 //!   (ni tube nommé, ni lien symbolique suivi, ni dossier) est ouvert (`O_NOFOLLOW`,
-//!   `O_NONBLOCK`) et verrouillé sans attendre ; s'il est libre, il est supprimé verrou tenu, après avoir vérifié que le nom
-//!   désigne toujours le fichier verrouillé (même périphérique, même inœud). Un temporaire
-//!   verrouillé (export en cours, de ce processus ou d'un autre) n'est jamais touché ; le
-//!   numéro de processus du nom ne sert qu'à l'unicité.
+//!   `O_NONBLOCK`) et verrouillé sans attendre ; s'il est libre, il est supprimé verrou tenu,
+//!   après avoir vérifié que le nom désigne toujours le fichier verrouillé (même périphérique,
+//!   même inœud). Un temporaire verrouillé (export en cours, de ce processus ou d'un autre)
+//!   n'est jamais touché ; le numéro de processus du nom ne sert qu'à l'unicité.
 //! - **Course à la création** : le temporaire est créé (`create_new`) puis verrouillé ; si un
 //!   balayage l'a pris entre les deux (verrou occupé, ou nom qui ne désigne plus le fichier), ou
 //!   si le nom existe déjà, le numéro suivant est essayé ([`CREATE_ATTEMPTS`] essais au plus).
@@ -25,6 +26,7 @@ use std::io::{BufWriter, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use crate::api::{ApiError, IoKind};
 use crate::convert;
@@ -53,12 +55,13 @@ pub(crate) struct AtomicFile {
 /// Compteur des noms de temporaires du processus.
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Nom du temporaire de `name` (unique dans le processus).
-fn temp_name(name: &str) -> String {
+/// Nom du temporaire de `name`, numéroté par `counter` (unique dans le processus pour
+/// [`COUNTER`]).
+fn temp_name(name: &str, counter: &AtomicU64) -> String {
     format!(
         ".{name}.{}.{}.part",
         std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
+        counter.fetch_add(1, Ordering::Relaxed)
     )
 }
 
@@ -94,17 +97,25 @@ fn open_candidate(path: &Path) -> std::io::Result<File> {
 }
 
 /// Supprime les temporaires orphelins (non verrouillés) de `name` dans `dir` (voir la
-/// documentation du module) ; rend leur nombre. Un échec d'ouverture, de verrou ou de
-/// suppression laisse le fichier.
-fn sweep(dir: &Path, name: &str) -> usize {
+/// documentation du module), et dans le même parcours les fichiers que `also` désigne : un nom
+/// pour lequel `also` rend un âge minimal est supprimé comme un orphelin s'il est libre et si sa
+/// date de modification a au moins cet âge. Rend leur nombre. Un échec d'ouverture, de verrou
+/// ou de suppression laisse le fichier.
+fn sweep(dir: &Path, name: &str, also: &dyn Fn(&str) -> Option<Duration>) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
     let mut removed = 0;
     for entry in entries.flatten() {
-        if !entry.file_name().to_str().is_some_and(|f| is_temp(f, name)) {
+        let Some(min_age) = entry.file_name().to_str().and_then(|f| {
+            if is_temp(f, name) {
+                Some(Duration::ZERO)
+            } else {
+                also(f)
+            }
+        }) else {
             continue;
-        }
+        };
         // Fichier ordinaire seulement (`lstat`) : ni tube nommé (ouverture bloquante), ni lien
         // symbolique (verrou sur la cible), ni dossier.
         if !entry.file_type().is_ok_and(|t| t.is_file()) {
@@ -114,8 +125,10 @@ fn sweep(dir: &Path, name: &str) -> usize {
         let Ok(file) = open_candidate(&path) else {
             continue;
         };
-        // Libre : orphelin. Supprimé verrou tenu, s'il porte encore ce nom.
-        if file.metadata().is_ok_and(|m| m.is_file())
+        // Libre (et assez vieux) : orphelin. Supprimé verrou tenu, s'il porte encore ce nom.
+        if file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && old_enough(&m, min_age))
             && file.try_lock().is_ok()
             && same_file(&path, &file)
             && fs::remove_file(&path).is_ok()
@@ -126,11 +139,21 @@ fn sweep(dir: &Path, name: &str) -> usize {
     removed
 }
 
-/// Crée et verrouille un temporaire de `name` dans `dir` ; essaie le numéro suivant si le nom
-/// existe ou si le temporaire a été balayé avant d'être verrouillé.
-fn create_temp(dir: &Path, name: &str) -> Result<(PathBuf, File), ApiError> {
+/// La date de modification de `m` a au moins `min_age` (toujours vrai pour un âge nul ; une
+/// date illisible ou dans le futur n'est pas assez vieille).
+fn old_enough(m: &fs::Metadata, min_age: Duration) -> bool {
+    min_age.is_zero()
+        || m.modified()
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age >= min_age)
+}
+
+/// Crée et verrouille un temporaire de `name` dans `dir`, numéroté par `counter` ; essaie le
+/// numéro suivant si le nom existe ou si le temporaire a été balayé avant d'être verrouillé.
+fn create_temp(dir: &Path, name: &str, counter: &AtomicU64) -> Result<(PathBuf, File), ApiError> {
     for _ in 0..CREATE_ATTEMPTS {
-        let temp = dir.join(temp_name(name));
+        let temp = dir.join(temp_name(name, counter));
         let file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -156,6 +179,34 @@ impl AtomicFile {
     /// seule), `Io { IsDirectory }` (la destination est un dossier), `Io { Other }` (chemin sans
     /// nom de fichier, noms de temporaires épuisés, autre erreur).
     pub fn create(path: &Path) -> Result<AtomicFile, ApiError> {
+        Self::create_with(path, &COUNTER, &|_| None)
+    }
+
+    /// [`AtomicFile::create`], qui balaie en plus, dans le même parcours du dossier, les fichiers
+    /// que `also` désigne (avec leur âge minimal ; voir `sweep`) : les temporaires d'un ancien
+    /// format, par exemple.
+    pub(crate) fn create_also_sweeping(
+        path: &Path,
+        also: &dyn Fn(&str) -> Option<Duration>,
+    ) -> Result<AtomicFile, ApiError> {
+        Self::create_with(path, &COUNTER, also)
+    }
+
+    /// [`AtomicFile::create`], temporaires numérotés par `counter` : un test qui occupe des
+    /// numéros prend son propre compteur, que les autres tests du processus ne font pas avancer.
+    #[cfg(test)]
+    pub(crate) fn create_numbered(
+        path: &Path,
+        counter: &AtomicU64,
+    ) -> Result<AtomicFile, ApiError> {
+        Self::create_with(path, counter, &|_| None)
+    }
+
+    fn create_with(
+        path: &Path,
+        counter: &AtomicU64,
+        also: &dyn Fn(&str) -> Option<Duration>,
+    ) -> Result<AtomicFile, ApiError> {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
         else {
             return Err(ApiError::Io {
@@ -172,8 +223,8 @@ impl AtomicFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io(&e)),
         }
-        sweep(dir, name);
-        let (temp, file) = create_temp(dir, name)?;
+        sweep(dir, name, also);
+        let (temp, file) = create_temp(dir, name, counter)?;
         Ok(AtomicFile {
             path: path.to_owned(),
             temp,
@@ -364,7 +415,7 @@ mod tests {
         let temp = publish.recv().unwrap();
         let second = AtomicFile::create(&path).unwrap();
         assert!(temp.exists(), "temporaire vivant balayé");
-        assert_eq!(sweep(dir.path(), "rapport.csv"), 0);
+        assert_eq!(sweep(dir.path(), "rapport.csv", &|_| None), 0);
         go.send(()).unwrap();
         live.join().unwrap().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "premier");
@@ -378,8 +429,10 @@ mod tests {
     fn taken_temp_name_is_retried_with_the_next_number() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rapport.csv");
-        let next = COUNTER.load(Ordering::Relaxed);
-        let held: Vec<File> = (next..next + 3)
+        // Compteur propre au test : `COUNTER` avance aussi sous les autres tests du processus
+        // (`cargo test` les fait tourner ensemble), qui sauteraient les numéros occupés ici.
+        let counter = AtomicU64::new(0);
+        let held: Vec<File> = (0..3)
             .map(|n| {
                 let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
                 let f = File::create(dir.path().join(name)).unwrap();
@@ -387,7 +440,7 @@ mod tests {
                 f
             })
             .collect();
-        let f = AtomicFile::create(&path).unwrap();
+        let f = AtomicFile::create_numbered(&path, &counter).unwrap();
         let n: u64 = f
             .temp
             .extension()
@@ -396,7 +449,7 @@ mod tests {
             .and_then(|s| s.rsplit('.').next())
             .and_then(|n| n.parse().ok())
             .unwrap();
-        assert!(n >= next + 3, "numéro {n} déjà pris");
+        assert_eq!(n, 3, "numéros 0 à 2 occupés");
         assert_eq!(parts(dir.path()).len(), 4);
         drop(held);
         f.commit().unwrap();
@@ -407,8 +460,9 @@ mod tests {
     fn exhausted_temp_names_fail() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rapport.csv");
-        let next = COUNTER.load(Ordering::Relaxed);
-        let held: Vec<File> = (next..next + u64::from(CREATE_ATTEMPTS))
+        // Compteur propre au test (voir `taken_temp_name_is_retried_with_the_next_number`).
+        let counter = AtomicU64::new(0);
+        let held: Vec<File> = (0..u64::from(CREATE_ATTEMPTS))
             .map(|n| {
                 let name = format!(".rapport.csv.{}.{n}.part", std::process::id());
                 let f = File::create(dir.path().join(name)).unwrap();
@@ -417,7 +471,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            AtomicFile::create(&path).err(),
+            AtomicFile::create_numbered(&path, &counter).err(),
             Some(ApiError::Io {
                 kind: IoKind::Other
             })
@@ -437,7 +491,7 @@ mod tests {
         assert!(made.success());
         let (done, finished) = std::sync::mpsc::channel();
         let d = dir.path().to_owned();
-        std::thread::spawn(move || done.send(sweep(&d, "rapport.csv")).unwrap());
+        std::thread::spawn(move || done.send(sweep(&d, "rapport.csv", &|_| None)).unwrap());
         let removed = finished
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("balayage bloqué sur un tube nommé");
@@ -455,7 +509,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let other = dir.path().join(".rapport.csv.7.1.part");
         std::os::unix::fs::symlink(&link, &other).unwrap();
-        assert_eq!(sweep(dir.path(), "rapport.csv"), 0);
+        assert_eq!(sweep(dir.path(), "rapport.csv", &|_| None), 0);
         assert!(
             fs::symlink_metadata(&link)
                 .unwrap()

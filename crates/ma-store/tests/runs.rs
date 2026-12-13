@@ -506,3 +506,51 @@ fn syntax_run_replaces_the_previous_one() {
     // Une analyse TR n'est pas touchée par une analyse Syntax.
     assert_eq!(s.run_info(RunKind::Tr).unwrap().unwrap().run, tr);
 }
+
+/// Crochet de test `hold_writer` : rien de ce qui est envoyé après lui n'est validé avant son
+/// relâchement ; `wait_commit` rend la main à la validation suivante, à l'échéance si
+/// l'écrivain est retenu, et aussitôt après `discard`.
+#[test]
+fn held_writer_commits_nothing_until_released() {
+    let (_w, s) = store_with(None);
+    let run = s.begin_run(RunKind::Syntax, String::new(), 10).unwrap();
+    s.flush().unwrap();
+    let hold = s.hold_writer().unwrap();
+    s.end_run(run, RunStatus::Complete).unwrap();
+    let seen = s.commit_seq();
+    // Retenu : aucune validation pendant l'attente, qui rend la main à l'échéance.
+    let t0 = std::time::Instant::now();
+    assert_eq!(
+        s.wait_commit(seen, std::time::Duration::from_millis(50)),
+        seen
+    );
+    assert!(t0.elapsed() >= std::time::Duration::from_millis(50));
+    assert_eq!(
+        s.run_info(RunKind::Syntax).unwrap().unwrap().status,
+        RunStatus::Running
+    );
+    // Relâché : la fin de l'analyse est validée, l'attente se réveille.
+    drop(hold);
+    let after = s.wait_commit(seen, std::time::Duration::from_secs(60));
+    assert!(after > seen, "aucune validation vue");
+    assert_eq!(
+        s.run_info(RunKind::Syntax).unwrap().unwrap().status,
+        RunStatus::Complete
+    );
+    // Base supprimée pendant une attente (écrivain retenu) : réveil sans attendre l'échéance.
+    let _hold = s.hold_writer().unwrap();
+    let seen = s.commit_seq();
+    let s2 = Arc::clone(&s);
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        s2.discard();
+    });
+    let t0 = std::time::Instant::now();
+    let _ = s.wait_commit(seen, std::time::Duration::from_secs(60));
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(30),
+        "attente non réveillée"
+    );
+    t.join().unwrap();
+    assert!(matches!(s.hold_writer(), Err(StoreError::Discarded)));
+}

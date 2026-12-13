@@ -23,7 +23,7 @@ use crate::framer::{NalKind, NalParser};
 use crate::startcode::is_slice;
 use crate::{
     AuMeta, INDEX_ONLY_SLICE_BYTES, MAX_HEADER_BYTES, MAX_PARAM_SET_BYTES, MAX_SLICE_HEADER_BYTES,
-    NalLeading, ParamSet, RapClass, SyntaxLevel,
+    NalLeading, ParamSet, RapClass, SyntaxLevel, kept_whole,
 };
 
 /// Fautes de dépendance (D4 c) et jeux qui les réarment.
@@ -252,7 +252,7 @@ impl Hevc {
         // Un jeu identique au précédent (non relu, D4 a) n'est pas signalé de nouveau.
         if set_kind(t).is_some()
             && self.last.parsed.is_some()
-            && self.last.len > MAX_PARAM_SET_BYTES as u64
+            && self.last.len >= MAX_PARAM_SET_BYTES as u64
         {
             let f = FaultEvent {
                 es_offset: at,
@@ -282,8 +282,10 @@ impl NalParser for Hevc {
     fn header_cap(&self, first: u8) -> usize {
         match (first >> 1) & 0x3F {
             32..=34 => MAX_PARAM_SET_BYTES,
-            0..=31 if self.level == SyntaxLevel::IndexOnly => INDEX_ONLY_SLICE_BYTES,
-            0..=31 => MAX_SLICE_HEADER_BYTES,
+            t if is_slice(Codec::Hevc, t) && self.level == SyntaxLevel::IndexOnly => {
+                INDEX_ONLY_SLICE_BYTES
+            }
+            t if is_slice(Codec::Hevc, t) => MAX_SLICE_HEADER_BYTES,
             _ => MAX_HEADER_BYTES,
         }
     }
@@ -297,7 +299,9 @@ impl NalParser for Hevc {
         self.last.parsed = None;
         self.last.first = false;
         match t {
-            0..=31 => {
+            // Types VCL réservés (10 à 15, 22 à 31) : ignorés par le décodeur (§7.4.2.2), donc
+            // ni tranche ni ouverture d'image ; listés comme les autres unités (bras final).
+            _ if is_slice(Codec::Hevc, t) => {
                 let first = unit.get(2).is_some_and(|b| b & 0x80 != 0);
                 self.last.first = first;
                 if self.level == SyntaxLevel::Full || first || !self.au.has_slice {
@@ -311,6 +315,8 @@ impl NalParser for Hevc {
             }
             32..=34 => {
                 let kind = set_kind(t).unwrap_or(ParamKind::Vps);
+                // Lu coupé s'il atteint la borne, comme le sera sa copie stockée.
+                let whole = kept_whole(unit.len(), len, MAX_PARAM_SET_BYTES);
                 self.last.hash = fnv1a(unit);
                 if !self
                     .sets
@@ -357,7 +363,7 @@ impl NalParser for Hevc {
             self.param_set(kind);
         }
         self.faults();
-        if t <= 31 && !self.au.has_slice {
+        if is_slice(Codec::Hevc, t) && !self.au.has_slice {
             self.first_slice();
             self.ev.release();
         }

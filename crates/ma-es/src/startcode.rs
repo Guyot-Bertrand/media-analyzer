@@ -78,7 +78,9 @@ pub(crate) fn unit_type(codec: Codec, first: u8) -> u8 {
 pub(crate) fn is_slice(codec: Codec, unit_type: u8) -> bool {
     match codec {
         Codec::H264 => matches!(unit_type, 1 | 5),
-        Codec::Hevc => unit_type < 32,
+        // Segments de tranche ; les types VCL réservés (10 à 15, 22 à 31) sont ignorés par le
+        // décodeur (§7.4.2.2).
+        Codec::Hevc => matches!(unit_type, 0..=9 | 16..=21),
         Codec::Mpeg2 => (0x01..=0xAF).contains(&unit_type),
     }
 }

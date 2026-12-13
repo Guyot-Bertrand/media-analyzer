@@ -350,3 +350,48 @@ fn raw_h264_navigation_shows_the_right_frames() {
     check_raw_es("es_h264", "h264_720p_closed", ma_decode::Codec::H264, 20);
     check_raw_es("es_hevc", "hevc_720p_main10", ma_decode::Codec::Hevc, 10);
 }
+
+/// Mineur de revue de M5, côté libavcodec : la taille change à l'IDR de la 2e séquence de
+/// `h264_size_change` ; une demande qui poursuit la session de la 1re séquence avec un viewport
+/// de son ancienne taille (aucune taille de séquence donnée : borné par la dernière image) rend
+/// une erreur pour l'image de la nouvelle taille, jamais une autre image ; la navigation
+/// continue, chaque image à sa taille et avec son numéro.
+#[test]
+fn size_change_never_gives_another_frame() {
+    let name = "h264_size_change";
+    let src = raw_es_source(name, ma_decode::Codec::H264);
+    assert_eq!(src.len(), 20);
+    let big = manifest(name).dims();
+    let small = ma_decode::Size { w: 160, h: 120 };
+    let mut nav = navigator(
+        Arc::clone(&src) as Arc<dyn AuSource>,
+        ModePref::SoftwareOnly,
+    );
+    // Coin bas droit de l'image 320 × 240, hors d'une image 160 × 120.
+    let corner = ma_decode::Viewport::region_1to1(
+        big,
+        ma_decode::Rect {
+            x: 240,
+            y: 160,
+            w: 64,
+            h: 64,
+        },
+    );
+    let f = nav.frame(9, band(big), None, &never).unwrap();
+    assert_eq!(
+        (f.pres_idx, f.full, common::code_of(&f, band(big))),
+        (9, big, Some(9))
+    );
+    let err = nav.frame(10, corner, None, &never).unwrap_err();
+    assert!(
+        matches!(&err, ma_decode::FrameError::Decoder(e)
+            if e.kind == ma_decode::DecodeErrorKind::Unsupported),
+        "{err:?}"
+    );
+    for (pres, full) in [(10, small), (12, small), (19, small), (3, big)] {
+        let f = nav.frame(pres, band(full), None, &never).unwrap();
+        assert_eq!(f.pres_idx, pres);
+        assert_eq!(f.full, full, "taille de l'image {pres}");
+        assert_eq!(common::code_of(&f, band(full)), Some(pres), "image {pres}");
+    }
+}

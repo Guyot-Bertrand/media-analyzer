@@ -29,6 +29,7 @@
 //! - [`messages`] : identifiants Fluent du moteur (le moteur n'émet aucun texte).
 
 pub mod api;
+mod atomic;
 mod convert;
 mod engine;
 pub mod events;

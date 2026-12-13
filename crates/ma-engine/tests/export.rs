@@ -976,10 +976,12 @@ fn walk(n: &StructureNode, depth: usize, out: &mut Vec<(String, usize, u64, u64)
 #[test]
 fn structure_export_matches_the_tree() {
     let (t, s) = tr_cc_full();
-    let tree = ready(&t, s, t.structure(s).expect("structure"), |r| match r {
-        JobResult::Structure { value } => Some(value),
-        _ => None,
-    });
+    let tree = ready(
+        &t,
+        s,
+        t.structure(s).expect("structure"),
+        JobResult::into_structure,
+    );
     let mut nodes = Vec::new();
     walk(&tree.root, 0, &mut nodes);
     let csv = view_file(
@@ -1044,10 +1046,7 @@ fn syntax_export_lists_every_node_with_its_fault() {
         &t,
         s,
         t.syntax_frame(s, video, 0).expect("syntaxe"),
-        |r| match r {
-            JobResult::SyntaxFrame { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_syntax_frame,
     );
     let nodes: usize = frame
         .active
@@ -1134,10 +1133,7 @@ fn tr_summary_export_matches_the_dashboard() {
         &t,
         s,
         t.tr_dashboard(s, Vec::new()).expect("tableau de bord"),
-        |r| match r {
-            JobResult::TrDashboard { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_tr_dashboard,
     );
     let cc: Vec<_> = dash
         .summary
@@ -1471,10 +1467,7 @@ fn screen_frame_data_is_not_blocked_by_a_held_export_walk() {
             &t,
             s,
             t.frame_data(s, video, n).expect("données"),
-            |r| match r {
-                JobResult::FrameData { value } => Some(value),
-                _ => None,
-            },
+            JobResult::into_frame_data,
         )
     };
     let expected = data(4);
@@ -1714,10 +1707,7 @@ fn raw_es_view_exports_follow_their_queries() {
         &t,
         s,
         t.frame_data(s, video, 0).expect("données"),
-        |r| match r {
-            JobResult::FrameData { value } => Some(value),
-            _ => None,
-        },
+        JobResult::into_frame_data,
     );
     let json = serde_json::to_value(&data).unwrap();
     for r in &rows[1..] {

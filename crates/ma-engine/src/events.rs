@@ -6,7 +6,11 @@
 //!   mode de décodage d'une session, compteurs du rapport d'une session) : une nouvelle valeur
 //!   remplace l'ancienne ;
 //! - la **file** des événements qui ne se fusionnent pas (changement d'état de session, qui peut
-//!   porter une erreur ; fin de tâche ; message du cycle de vie…), rendus dans l'ordre d'émission.
+//!   porter une erreur ; fin de tâche ; fin de l'indexation, `IndexProgress` complet ; message du
+//!   cycle de vie…), rendus dans l'ordre d'émission. Une fin remplace la progression en attente
+//!   de sa clé ; la fermeture d'une session, qui retire ses derniers états, ne la retire pas. La
+//!   fin de l'indexation emmène en file, juste avant elle, la structure de sa session encore
+//!   fusionnée : la dernière structure précède toujours la fin.
 //!
 //! Les deux ensemble gardent au plus [`EVENT_QUEUE_CAP`] événements. Au-delà, tout est vidé et
 //! remplacé par un seul [`Event::Resync`], rendu avant le reste : l'appelant relit alors `jobs()`,
@@ -51,7 +55,10 @@ enum Key {
 /// Clé de fusion de l'événement ; `None` : il va en file.
 fn merge_key(e: &Event) -> Option<Key> {
     match e {
-        Event::IndexProgress { session, .. } => Some(Key::Index(*session)),
+        // La fin de l'indexation va en file, comme une fin de tâche.
+        Event::IndexProgress { session, index, .. } if !index.complete => {
+            Some(Key::Index(*session))
+        }
         Event::StructureChanged { session, .. } => Some(Key::Structure(*session)),
         Event::DecodeMode { session, .. } => Some(Key::DecodeMode(*session)),
         Event::ReportCounts { session, .. } => Some(Key::Report(*session)),
@@ -59,6 +66,7 @@ fn merge_key(e: &Event) -> Option<Key> {
             Some(Key::Job(job.job))
         }
         Event::Session { .. }
+        | Event::IndexProgress { .. }
         | Event::Job { .. }
         | Event::Lifecycle { .. }
         | Event::Frame { .. }
@@ -130,6 +138,16 @@ impl State {
             // Une fin de tâche remplace la progression en attente de la même tâche.
             Event::Job { job } => {
                 self.latest.remove(&Key::Job(job.job));
+            }
+            // La fin de l'indexation remplace sa progression en attente, et suit la dernière
+            // structure (émise avant elle par `index_work`) : une structure encore fusionnée
+            // passe en file juste avant la fin, hors débit (une fois), et n'est donc plus
+            // retirée par une fermeture qui suivrait.
+            Event::IndexProgress { session, .. } => {
+                self.latest.remove(&Key::Index(*session));
+                if let Some(structure) = self.latest.remove(&Key::Structure(*session)) {
+                    self.queue.push_back(structure.event);
+                }
             }
             // Une session finie ne rend plus sa progression d'indexation, sa structure, son mode
             // de décodage ni ses compteurs du rapport.
@@ -446,18 +464,49 @@ mod tests {
         let last = f32::from(i - 1);
         let got = reader.join().expect("lecteur");
         let periods = emitted.as_secs_f64() / MIN_EVENT_INTERVAL.as_secs_f64();
+        // Borne haute seule : un lecteur ou un émetteur retardé par la charge rend moins
+        // d'événements, jamais plus. La cadence exacte est vérifiée sans horloge par
+        // `merged_key_cadence_is_exact_in_simulated_time`.
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             reason = "≈ 10"
         )]
-        let (low, high) = (periods.floor() as usize - 1, periods.ceil() as usize + 2);
+        let high = periods.ceil() as usize + 2;
         assert!(
-            (low..=high).contains(&got.len()),
-            "{} événements pour {emitted:?} d'émission (attendu {low} à {high})",
+            (1..=high).contains(&got.len()),
+            "{} événements pour {emitted:?} d'émission (attendu au plus {high})",
             got.len()
         );
         assert_eq!(got.last().and_then(progress_of), Some(last));
+    }
+
+    /// Cadence d'une clé fusionnable en temps simulé (`push` et `take` à des instants donnés,
+    /// sans horloge ni fil) : une valeur par milliseconde pendant 1 s, lue à chaque
+    /// milliseconde, est rendue exactement toutes les [`MIN_EVENT_INTERVAL`] (la valeur du
+    /// moment), puis sa dernière valeur à l'échéance suivante.
+    #[test]
+    fn merged_key_cadence_is_exact_in_simulated_time() {
+        let mut st = State::default();
+        let t0 = Instant::now();
+        let at = |ms: u16| t0 + Duration::from_millis(u64::from(ms));
+        let mut got = Vec::new();
+        for ms in 0..1_000_u16 {
+            st.push(job(3, JobState::Running, Some(f32::from(ms))), at(ms));
+            if let Ok(e) = st.take(at(ms)) {
+                got.push((ms, progress_of(&e)));
+            }
+        }
+        // Dernière valeur : rendue à l'échéance, pas avant.
+        assert!(st.take(at(999)).is_err());
+        let last = st.take(at(1_000)).ok();
+        got.push((1_000, last.as_ref().and_then(progress_of)));
+        let want: Vec<(u16, Option<f32>)> = (0..10_u16)
+            .map(|k| (k * 100, Some(f32::from(k * 100))))
+            .chain([(1_000, Some(999.0))])
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(st.pending(), 0);
     }
 
     #[test]
@@ -621,6 +670,74 @@ mod tests {
                 index(3),
             ]
         );
+    }
+
+    /// La fin de l'indexation (`complete`) va en file, comme une fin de tâche : la fermeture de
+    /// la session qui suit ne la retire pas, et elle remplace la progression en attente.
+    #[test]
+    fn index_completion_survives_the_session_end() {
+        let (hub, rx) = EventHub::new();
+        let index = |done, complete| Event::IndexProgress {
+            session: SessionId(1),
+            index: crate::api::IndexInfo {
+                bytes_done: done,
+                bytes_total: 100,
+                complete,
+                cancelled: false,
+            },
+            frames: Vec::new(),
+        };
+        let closed = Event::Session {
+            session: Some(SessionId(1)),
+            state: SessionState::Closed,
+            error: None,
+        };
+        hub.emit(index(50, false));
+        hub.emit(index(100, true));
+        hub.emit(closed.clone());
+        assert_eq!(drain(&rx), vec![index(100, true), closed]);
+    }
+
+    /// La dernière structure précède la fin de l'indexation (`index_work` émet la structure
+    /// avant l'avancement) : une `StructureChanged` encore fusionnée sort avant la fin, et la
+    /// fermeture qui suit ne la retire pas. Une structure plus récente, émise après la fin,
+    /// reste fusionnée (et retirée par la fermeture, comme avant).
+    #[test]
+    fn last_structure_comes_before_the_index_completion() {
+        let (hub, rx) = EventHub::new();
+        let done = Event::IndexProgress {
+            session: SessionId(1),
+            index: crate::api::IndexInfo {
+                bytes_done: 100,
+                bytes_total: 100,
+                complete: true,
+                cancelled: false,
+            },
+            frames: Vec::new(),
+        };
+        let changed = |s, generation| Event::StructureChanged {
+            session: SessionId(s),
+            generation,
+        };
+        let closed = Event::Session {
+            session: Some(SessionId(1)),
+            state: SessionState::Closed,
+            error: None,
+        };
+        hub.emit(changed(1, 1));
+        hub.emit(changed(2, 1));
+        hub.emit(changed(1, 2));
+        hub.emit(done.clone());
+        hub.emit(closed.clone());
+        assert_eq!(
+            drain(&rx),
+            vec![changed(1, 2), done.clone(), closed.clone(), changed(2, 1)]
+        );
+        // Sans fermeture : même ordre, structure puis fin.
+        let (hub, rx) = EventHub::new();
+        hub.emit(changed(1, 3));
+        hub.emit(done.clone());
+        assert_eq!(drain(&rx), vec![changed(1, 3), done]);
     }
 
     #[test]

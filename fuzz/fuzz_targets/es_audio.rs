@@ -15,13 +15,15 @@ const CODECS: [AudioCodec; 5] = [
 ];
 
 fuzz_target!(|data: &[u8]| {
-    // Le 1er octet choisit la taille des blocs et la fréquence des trous : les frontières de bloc
+    // Le 1er octet choisit la taille des blocs (comme les autres cibles `es_*`), le 2e les trous :
+    // bit 0 = trous, bits 1 à 3 = un trou tous les 2 à 23 blocs (bits 4 à 7 ignorés). Deux
+    // octets, pour que taille des blocs et trous varient indépendamment : les frontières de bloc
     // et les trous tombent partout.
-    let Some((&sel, rest)) = data.split_first() else {
+    let [sel, gap_sel, rest @ ..] = data else {
         return;
     };
-    let chunk = usize::from(sel) % 251 + 1;
-    let gap_every = usize::from(sel >> 5) * 3 + 2;
+    let chunk = usize::from(*sel) % 251 + 1;
+    let gap_every = usize::from((gap_sel >> 1) & 0x07) * 3 + 2;
     for codec in CODECS {
         let mut f = audio_framer(codec);
         let mut out = Vec::new();
@@ -30,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
         let mut gaps = false;
         for (k, part) in rest.chunks(chunk).enumerate() {
             f.push(part, &mut out);
-            if sel & 1 == 1 && k % gap_every == gap_every - 1 {
+            if gap_sel & 1 == 1 && k % gap_every == gap_every - 1 {
                 f.gap();
                 gaps = true;
             }

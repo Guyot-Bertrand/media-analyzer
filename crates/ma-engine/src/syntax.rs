@@ -59,6 +59,10 @@ pub const AU_CACHE_ENTRIES: usize = 8;
 /// [`MAX_SYNTAX_BYTES`]) tient toujours.
 pub const AU_CACHE_BYTES: usize = 64 << 20;
 
+// `AuCache::put` garde toujours l'AU la plus récente, même seule au-delà de `AU_CACHE_BYTES` :
+// inatteignable tant qu'aucune AU publiée ne dépasse la borne (vérifié à la compilation).
+const _: () = assert!(MAX_SYNTAX_BYTES <= AU_CACHE_BYTES);
+
 /// AU gardées d'une session, par `(piste, decode_idx)`, les plus récentes (LRU) ; vidées et
 /// refusées après la fermeture.
 #[derive(Default)]

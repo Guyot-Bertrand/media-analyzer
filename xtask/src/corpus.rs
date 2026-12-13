@@ -55,6 +55,8 @@ pub struct Entry {
     pub derived_from: Option<String>,
     /// Débit du multiplex CBR (`-muxrate`), en bit/s.
     pub muxrate: Option<u64>,
+    /// `size_change` : taille (« `WxH` ») de la 2e séquence, à partir de l'image `frames / 2`.
+    pub second_size: Option<String>,
     /// Empreinte du fichier entier (« fnv1a64:<16 chiffres hexadécimaux> ») : une source
     /// d'injections dont `FFmpeg` changerait le contenu fait échouer la génération (« source
     /// modifiée : mettre à jour le manifeste »).
@@ -88,11 +90,24 @@ impl Entry {
 
     /// Largeur et hauteur de l'image.
     fn dims(&self) -> anyhow::Result<(u32, u32)> {
-        let (w, h) = self
-            .size
-            .split_once('x')
-            .context("taille « WxH » attendue")?;
-        Ok((w.parse()?, h.parse()?))
+        parse_dims(&self.size)
+    }
+}
+
+/// Largeur et hauteur d'une taille « `WxH` ».
+fn parse_dims(size: &str) -> anyhow::Result<(u32, u32)> {
+    let (w, h) = size.split_once('x').context("taille « WxH » attendue")?;
+    Ok((w.parse()?, h.parse()?))
+}
+
+impl Entry {
+    /// Taille de la 2e séquence d'un fichier `size_change`.
+    fn second_dims(&self) -> anyhow::Result<(u32, u32)> {
+        parse_dims(
+            self.second_size
+                .as_deref()
+                .context("size_change : `second_size` attendu")?,
+        )
     }
 }
 
@@ -128,12 +143,22 @@ pub fn corpus_dir(out: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 /// chroma, la bande neutre couvre donc `2 × bh` lignes de luma, le double de la bande codée. Sans
 /// effet sur la lecture du code (luma seule) ; laissé tel quel pour ne pas changer le corpus.
 fn code_filter(w: u32, h: u32, modulo: u32, pix_fmt: &str) -> String {
+    code_filter_from(w, h, modulo, pix_fmt, 0)
+}
+
+/// [`code_filter`] dont la 1re image porte le numéro `first` (2e séquence d'un `size_change`).
+fn code_filter_from(w: u32, h: u32, modulo: u32, pix_fmt: &str, first: u32) -> String {
+    let n = if first == 0 {
+        "N".to_owned()
+    } else {
+        format!("(N+{first})")
+    };
     let bw = w / 16;
     let bh = h / 24;
     let width = bw * 16;
     format!(
         "format=yuv420p,geq=lum='if(lt(Y,{bh})*lt(X,{width}), \
-255*mod(floor(mod(N,{modulo})/pow(2,floor(X/{bw}))),2), lum(X,Y))':\
+255*mod(floor(mod({n},{modulo})/pow(2,floor(X/{bw}))),2), lum(X,Y))':\
 cb='if(lt(Y,{bh}),128,cb(X,Y))':cr='if(lt(Y,{bh}),128,cr(X,Y))',format={pix_fmt}"
     )
 }
@@ -1349,6 +1374,56 @@ fn verify_long(e: &Entry, path: &Path) -> anyhow::Result<()> {
 }
 
 /// ES bruts : `ffmpeg -map 0:v:0 -c copy -f <format>` de la source.
+/// `size_change` : ES H.264 brut de deux séquences encodées à part puis mises bout à bout,
+/// `frames / 2` images à `size`, puis autant à `second_size` (nouvelle séquence : SPS, PPS et
+/// IDR) ; le numéro incrusté continue d'une séquence à l'autre.
+fn make_size_change(e: &Entry, dest: &Path) -> anyhow::Result<()> {
+    if e.codec != "h264" {
+        bail!("{} : size_change n'est prévu qu'en H.264", e.name);
+    }
+    let half = e.frames / 2;
+    let mut data = Vec::new();
+    for (k, (w, h)) in [e.dims()?, e.second_dims()?].into_iter().enumerate() {
+        let part = tmp_path(&dest.with_extension(format!("{k}.h264")));
+        let src = format!("testsrc2=size={w}x{h}:rate={}", e.fps);
+        let first = half * u32::try_from(k)?;
+        let filter = code_filter_from(w, h, e.code_modulo, pix_fmt(e), first);
+        run(Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &src])
+            .args(["-frames:v", &half.to_string(), "-vf", &filter])
+            .args(encoder_args(e)?)
+            .args(["-f", "h264"])
+            .arg(&part))?;
+        data.extend(std::fs::read(&part)?);
+        std::fs::remove_file(&part)?;
+    }
+    std::fs::write(tmp_path(dest), data)?;
+    Ok(())
+}
+
+/// `size_change` : ES brut (code de début en tête), `frames / 2` images à chaque taille, dans
+/// l'ordre, selon `ffprobe`.
+fn verify_size_change(e: &Entry, path: &Path) -> anyhow::Result<()> {
+    verify_raw_es(e, path)?;
+    let text = probe_raw(path, "frame=width,height", &[])?;
+    let got: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim().trim_end_matches(','))
+        .collect();
+    let half = usize::try_from(e.frames / 2)?;
+    let (a, b) = (e.dims()?, e.second_dims()?);
+    let want: Vec<String> = std::iter::repeat_n(format!("{},{}", a.0, a.1), half)
+        .chain(std::iter::repeat_n(format!("{},{}", b.0, b.1), half))
+        .collect();
+    if got != want {
+        bail!(
+            "{} : tailles des images {got:?} au lieu de {want:?}",
+            e.name
+        );
+    }
+    Ok(())
+}
+
 fn make_raw_es(e: &Entry, source: &Path, dest: &Path) -> anyhow::Result<()> {
     let format = match e.codec.as_str() {
         "h264" => "h264",
@@ -1735,6 +1810,9 @@ fn verify(e: &Entry, path: &Path) -> anyhow::Result<()> {
     if e.has("extra_streams") {
         return verify_extra_streams(e, path);
     }
+    if e.has("size_change") {
+        return verify_size_change(e, path);
+    }
     if e.has("raw_es") {
         return verify_raw_es(e, path);
     }
@@ -1934,6 +2012,7 @@ enum Recipe {
     TrBase,
     Cbr,
     RawEs,
+    SizeChange,
     Repacketized(PacketFormat),
     LonePcr,
     ExtraStreams,
@@ -1969,7 +2048,9 @@ fn recipe(e: &Entry) -> Recipe {
             Recipe::Cut
         };
     }
-    if e.has("tr_base") {
+    if e.has("size_change") {
+        Recipe::SizeChange
+    } else if e.has("tr_base") {
         Recipe::TrBase
     } else if e.has("cbr") {
         Recipe::Cbr
@@ -2046,6 +2127,7 @@ pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<
             Recipe::TrBase => make_tr_base(e, &dest)?,
             Recipe::Cbr | Recipe::Encode => encode(e, &dest)?,
             Recipe::RawEs => make_raw_es(e, &source, &dest)?,
+            Recipe::SizeChange => make_size_change(e, &dest)?,
             Recipe::Repacketized(f) => make_repacketized(f, &source, &dest)?,
             Recipe::LonePcr => make_lone_pcr(&source, &dest)?,
             Recipe::ExtraStreams => make_unsupported(&source, &dest)?,
@@ -2101,7 +2183,7 @@ mod tests {
     fn manifest_in_repo_is_complete() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let entries = load_manifest(root).unwrap();
-        assert_eq!(entries.len(), 44);
+        assert_eq!(entries.len(), 45);
         assert_eq!(entries.iter().filter(|e| e.big).count(), 2);
         for e in &entries {
             let kinds = [
@@ -2171,6 +2253,9 @@ mod tests {
         assert!(f.contains("floor(X/80)"), "{f}");
         assert!(f.contains("mod(N,65536)"), "{f}");
         assert!(f.ends_with("format=yuv420p10le"), "{f}");
+        // 2e séquence d'un `size_change` : numérotation continuée.
+        let g = code_filter_from(160, 120, 65536, "yuv420p", 10);
+        assert!(g.contains("mod((N+10),65536)"), "{g}");
     }
 
     #[test]
@@ -2326,6 +2411,7 @@ mod tests {
         for n in ["es_h264", "es_hevc", "es_mpeg2", "es_h264_bin"] {
             assert_eq!(of(n), Recipe::RawEs, "{n}");
         }
+        assert_eq!(of("h264_size_change"), Recipe::SizeChange);
         assert_eq!(of("mpts_3prog"), Recipe::Mpts);
         assert_eq!(of("uhd_big"), Recipe::Big);
         assert_eq!(of("h264_720p_closed"), Recipe::Encode);

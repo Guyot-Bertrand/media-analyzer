@@ -25,6 +25,10 @@ use crate::store::TextRenderer;
 use crate::tr::{self, TrBatch};
 use crate::units::{PcrRow, TrackRow, insert_pcrs, insert_tracks, insert_units};
 
+/// Intervalle de consultation de l'arrêt pendant une retenue de test (`Cmd::Hold`).
+#[cfg(feature = "test-hooks")]
+const HOLD_CHECK: Duration = Duration::from_millis(10);
+
 /// Lots au plus dans la file d'écriture ; au-delà, l'envoi bloque.
 pub const WRITE_QUEUE: usize = 16;
 /// Lignes au plus par lot (les envois plus grands sont découpés).
@@ -98,6 +102,10 @@ pub(crate) enum Cmd {
     RebuildSearch(Arc<dyn TextRenderer>, Sender<()>),
     /// Répondre quand tout ce qui précède est validé.
     Flush(Sender<()>),
+    /// Crochet de test (`Store::hold_writer`, feature `test-hooks`) : l'écrivain attend ici
+    /// que l'expéditeur soit lâché (ou l'arrêt), dans la transaction en cours.
+    #[cfg(feature = "test-hooks")]
+    Hold(Receiver<()>),
     #[cfg(test)]
     Inspect(Box<dyn FnOnce(&Connection) + Send>),
 }
@@ -152,9 +160,12 @@ struct Committed {
 pub(crate) struct Shared {
     stop: Mutex<bool>,
     wake: Condvar,
+    /// Transactions validées (statistiques, [`Shared::commit_seq`]) ; chaque validation
+    /// réveille [`Shared::wait_commit`] par `commit_cv`.
+    commits: Mutex<u64>,
+    commit_cv: Condvar,
     committed: Mutex<Committed>,
     rows: AtomicU64,
-    commits: AtomicU64,
     max_queue: AtomicUsize,
     busy_ns: AtomicU64,
     /// Erreur qui a arrêté l'écrivain (rendue par toute opération suivante).
@@ -166,6 +177,52 @@ impl Shared {
     pub(crate) fn stop(&self) {
         *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.wake.notify_all();
+        // Sous le verrou du compteur : un `wait_commit` entre son constat et son attente ne
+        // manque pas le réveil.
+        let _g = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+        self.commit_cv.notify_all();
+    }
+
+    /// L'écrivain s'est arrêté sur erreur (`failure` posée) : réveille les attentes de
+    /// [`Shared::wait_commit`], sous le verrou du compteur comme [`Shared::stop`].
+    fn failed(&self) {
+        let _g = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+        self.commit_cv.notify_all();
+    }
+
+    /// Une transaction de plus est validée : compte, et réveille les attentes.
+    fn validated(&self) {
+        *self.commits.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.commit_cv.notify_all();
+    }
+
+    /// Transactions validées depuis la création.
+    pub(crate) fn commit_seq(&self) -> u64 {
+        *self.commits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Attend au plus `timeout` qu'une transaction soit validée après les `seen` premières,
+    /// l'arrêt, ou l'arrêt de l'écrivain sur erreur ; rend le nombre de transactions validées.
+    pub(crate) fn wait_commit(&self, seen: u64, timeout: Duration) -> u64 {
+        let g = self.commits.lock().unwrap_or_else(PoisonError::into_inner);
+        let (g, _) = self
+            .commit_cv
+            .wait_timeout_while(g, timeout, |n| {
+                *n == seen && !self.stopped() && self.failure().is_none()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        *g
+    }
+
+    /// Retenue de `Cmd::Hold` : jusqu'au relâchement (expéditeur lâché) ou à l'arrêt.
+    #[cfg(feature = "test-hooks")]
+    fn hold(&self, release: &Receiver<()>) {
+        loop {
+            match release.recv_timeout(HOLD_CHECK) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !self.stopped() => {}
+                _ => return,
+            }
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -209,7 +266,7 @@ impl Shared {
     pub(crate) fn stats(&self) -> WriterStats {
         WriterStats {
             rows: self.rows.load(Ordering::Relaxed),
-            commits: self.commits.load(Ordering::Relaxed),
+            commits: self.commit_seq(),
             max_queue: self.max_queue.load(Ordering::Relaxed),
             busy: Duration::from_nanos(self.busy_ns.load(Ordering::Relaxed)),
         }
@@ -270,13 +327,14 @@ pub(crate) fn run(
                     .failure
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(e));
+                shared.failed();
                 return;
             }
         }
         let busy = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         shared.busy_ns.fetch_add(busy, Ordering::Relaxed);
-        shared.commits.fetch_add(1, Ordering::Relaxed);
         shared.rows.fetch_add(pending.rows, Ordering::Relaxed);
+        shared.validated();
         if !delay.is_zero() && shared.wait_stop(delay) {
             return;
         }
@@ -302,6 +360,11 @@ fn write(
     for cmd in cmds.by_ref() {
         if shared.stopped() {
             return Ok(false);
+        }
+        #[cfg(feature = "test-hooks")]
+        if let Cmd::Hold(release) = cmd {
+            shared.hold(&release);
+            continue;
         }
         apply(&tx, cmd, p, report, live)?;
     }
@@ -400,6 +463,9 @@ fn apply(
             p.flushes.push(reply);
         }
         Cmd::Flush(reply) => p.flushes.push(reply),
+        // Retenue : faite par `write`, dans la transaction en cours.
+        #[cfg(feature = "test-hooks")]
+        Cmd::Hold(_) => {}
         #[cfg(test)]
         Cmd::Inspect(f) => f(tx),
     }

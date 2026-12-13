@@ -1505,6 +1505,81 @@ fn oversized_pps_stream() -> (Vec<u8>, Vec<u64>) {
     es(&[h264_sps(MAIN), pps, h264_slice(IDR)])
 }
 
+/// Un jeu d'exactement `MAX_PARAM_SET_BYTES` octets ne se distingue pas, une fois stocké, d'un
+/// jeu coupé à la borne : la lecture à la demande le lit coupé. À l'indexation, il est donc lu
+/// coupé lui aussi et signalé trop long, comme un jeu plus grand dont il a les octets gardés.
+/// Jeux hostiles qui lisent jusqu'à la fin de leurs octets : lus entiers, ils finissent par
+/// une faute de troncature ; lus coupés, sans faute.
+#[test]
+fn param_set_of_exactly_the_cap_is_read_as_cut() {
+    // (règle, bit, valeur) des fautes de l'unité qui commence à `at`.
+    let faults_at = |ev: &[EsEvent], at: u64| {
+        faults_of(ev)
+            .into_iter()
+            .filter(|f| f.es_offset == at)
+            .map(|f| (f.fault.rule.def.id, f.fault.bit, f.fault.value))
+            .collect::<Vec<_>>()
+    };
+    let too_long = |len: usize| ("syn-unit-too-long", 0, i64::try_from(len).unwrap());
+    // H.264 : PPS à FMO de type 6 (un `slice_group_id` par unité de carte) sur 10⁶ unités.
+    let fmo = |len: usize| {
+        let mut w = BitWriter::new();
+        w.ue(0); // pic_parameter_set_id
+        w.ue(0); // seq_parameter_set_id
+        w.u(1, 0); // entropy_coding_mode_flag
+        w.u(1, 0); // bottom_field_pic_order_in_frame_present_flag
+        w.ue(1); // num_slice_groups_minus1
+        w.ue(6); // slice_group_map_type
+        w.ue(1_000_000); // pic_size_in_map_units_minus1
+        let mut pps = vec![0x68];
+        pps.extend(w.finish());
+        pps.resize(len, 0xFF);
+        let (data, at) = es(&[h264_sps(MAIN), pps]);
+        let (_, ev) = run_full(Codec::H264, &data);
+        faults_at(&ev, at[1] + 4)
+    };
+    assert_eq!(fmo(MAX_PARAM_SET_BYTES), [too_long(MAX_PARAM_SET_BYTES)]);
+    assert_eq!(fmo(70_000), [too_long(70_000)]);
+    let under = fmo(MAX_PARAM_SET_BYTES - 1);
+    assert_eq!(under.len(), 1, "{under:?}");
+    assert_eq!(under[0].0, "syn-unit-truncated", "sous la borne, lu entier");
+    // HEVC : VPS à `vps_num_layer_sets_minus1` = 10⁶ (un drapeau par bit jusqu'à la fin).
+    let hostile_vps = |len: usize| {
+        let mut w = BitWriter::new();
+        w.u(4, 0); // vps_video_parameter_set_id
+        w.u(2, 3); // base_layer_internal, available
+        w.u(6, 0); // vps_max_layers_minus1
+        w.u(3, 0); // vps_max_sub_layers_minus1
+        w.u(1, 1); // temporal_id_nesting
+        w.u(16, 0xFFFF);
+        w.u(8, 0x01); // profile_space, tier, profile_idc = 1
+        w.u(32, 0x6000_0000);
+        w.u(48, 0);
+        w.u(8, 93); // general_level_idc
+        w.u(1, 1); // sub_layer_ordering_info_present_flag
+        w.ue(4);
+        w.ue(2);
+        w.ue(0);
+        w.u(6, 63); // vps_max_layer_id
+        w.ue(1_000_000); // vps_num_layer_sets_minus1
+        let mut bits = w.finish();
+        bits.resize(len - 2, 0xFF);
+        let mut nal = vec![0x40, 0x01];
+        nal.extend(bits);
+        nal
+    };
+    let vps = |len: usize| {
+        let (data, at) = es(&[hostile_vps(len)]);
+        let (_, ev) = run_full(Codec::Hevc, &data);
+        faults_at(&ev, at[0] + 4)
+    };
+    assert_eq!(vps(MAX_PARAM_SET_BYTES), [too_long(MAX_PARAM_SET_BYTES)]);
+    assert_eq!(vps(70_000), [too_long(70_000)]);
+    let under = vps(MAX_PARAM_SET_BYTES - 1);
+    assert_eq!(under.len(), 1, "{under:?}");
+    assert_eq!(under[0].0, "syn-unit-truncated", "sous la borne, lu entier");
+}
+
 #[test]
 fn oversized_param_set_is_reported() {
     let (data, at) = oversized_pps_stream();
@@ -1556,6 +1631,104 @@ fn oversized_param_set_is_reported() {
     assert_eq!(f.len(), 1, "{:?}", faults_of(&ev));
     assert_eq!((f[0].unit_type, f[0].fault.value), (34, 70_000));
     assert_eq!(sets_of(&ev).len(), 3);
+}
+
+/// HEVC : une unité VCL de type réservé (10 à 15, 22 à 31) est ignorée par le décodeur
+/// (§7.4.2.2) ; ce n'est pas une tranche. Elle n'ouvre pas d'image, ne donne pas son type à
+/// l'image et n'est pas prise pour la 1re tranche à la demande (l'image reste interprétable).
+#[test]
+fn hevc_reserved_vcl_unit_is_not_a_slice() {
+    let (sps, pps) = (SpsB::uhd(), PpsB::basic());
+    let sets = [
+        escape(&vps_bytes(&VpsB::basic())),
+        escape(&sps_bytes(&sps)),
+        escape(&pps_bytes(&pps)),
+    ];
+    let idr = escape(&slice_bytes(&sps, &pps, &SliceB::idr()));
+    for ty in [10u8, 15, 22, 23, 31] {
+        // `first_slice_segment_in_pic_flag` à 1 (1er bit de la charge), puis des octets.
+        let reserved = vec![ty << 1, 0x01, 0x80, 0x12, 0x34];
+        let mut nals = sets.to_vec();
+        nals.extend([reserved, idr.clone()]);
+        let (data, _) = es(&nals);
+        let aus = run(Codec::Hevc, &data);
+        assert_eq!(aus.len(), 1, "type {ty}");
+        assert_eq!(aus[0].meta.rap, RapClass::Idr, "type {ty}");
+        assert_eq!(aus[0].meta.first_vcl_type, 19, "type {ty}");
+        let s = ma_es::au_syntax(Codec::Hevc, &data, &[], &[]);
+        assert!(s.interpretable, "type {ty}");
+        assert_eq!(s.units.len(), 5);
+        assert!(!ma_es::is_slice(Codec::Hevc, ty), "{ty}");
+    }
+    for ty in [0u8, 9, 16, 21] {
+        assert!(ma_es::is_slice(Codec::Hevc, ty), "{ty}");
+    }
+}
+
+/// HEVC, règle « perdu » du parcours de POC : une fois le calcul commencé, une image qui aurait
+/// dû faire avancer l'état (`prevTid0Pic`) et dont le POC ne peut être calculé (ici, PPS
+/// absent) perd le parcours jusqu'à une IDR ou une BLA ; une image qui ne peut être
+/// `prevTid0Pic` (sous-couche non de référence, `TemporalId` > 0) ne le perd pas, ni une image
+/// d'avant le début du calcul.
+#[test]
+fn hevc_poc_walk_is_lost_until_an_idr() {
+    let (sps, pps) = (SpsB::uhd(), PpsB::basic());
+    let sets = [
+        escape(&vps_bytes(&VpsB::basic())),
+        escape(&sps_bytes(&sps)),
+        escape(&pps_bytes(&pps)),
+    ];
+    let stored = |kind, serial: u32, bytes| ma_es::StoredParam {
+        kind,
+        id: 0,
+        serial,
+        dep: serial.checked_sub(1),
+        decode_idx: 0,
+        offset: 0,
+        bytes,
+    };
+    let params = [
+        stored(ParamKind::Vps, 0, &sets[0][..]),
+        stored(ParamKind::Sps, 1, &sets[1][..]),
+        stored(ParamKind::Pps, 2, &sets[2][..]),
+    ];
+    let pic = |b: SliceB| es(&[escape(&slice_bytes(&sps, &pps, &b))]).0;
+    let trail = |nal_type: u8, poc_lsb: u64| SliceB {
+        nal_type,
+        poc_lsb,
+        ..SliceB::trail(1)
+    };
+    // PPS 5 : jamais reçu, image non interprétable.
+    let orphan = |b: SliceB| SliceB { pps_id: 5, ..b };
+    let mut w = ma_es::PocWalker::new(Codec::Hevc, &params);
+    // Avant le début du calcul, une image non calculée ne perd rien.
+    assert_eq!(w.next(&pic(orphan(trail(1, 2)))), None);
+    assert_eq!(w.next(&pic(SliceB::idr())), Some(0));
+    assert_eq!(w.next(&pic(trail(1, 4))), Some(4));
+    // TRAIL_N (type 0) et TemporalId 1 : ne peuvent être prevTid0Pic, sans effet sur l'état.
+    assert_eq!(w.next(&pic(orphan(trail(0, 5)))), None);
+    let sub = SliceB {
+        tid_plus1: 2,
+        ..trail(1, 6)
+    };
+    assert_eq!(w.next(&pic(orphan(sub))), None);
+    assert_eq!(w.next(&pic(trail(1, 8))), Some(8));
+    // TRAIL_R non calculée : le parcours est perdu, même pour les images lisibles.
+    assert_eq!(w.next(&pic(orphan(trail(1, 10)))), None);
+    assert_eq!(w.next(&pic(trail(1, 12))), None);
+    assert_eq!(w.next(&pic(trail(0, 13))), None);
+    // L'IDR remet l'état à zéro : le parcours reprend.
+    assert_eq!(w.next(&pic(SliceB::idr())), Some(0));
+    assert_eq!(w.next(&pic(trail(1, 4))), Some(4));
+    // De même une BLA (type 16).
+    assert_eq!(w.next(&pic(orphan(trail(1, 6)))), None);
+    assert_eq!(w.next(&pic(trail(1, 8))), None);
+    let bla = SliceB {
+        nal_type: 16,
+        poc_lsb: 20,
+        ..SliceB::idr()
+    };
+    assert_eq!(w.next(&pic(bla)), Some(20));
 }
 
 #[test]

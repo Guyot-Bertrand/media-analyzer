@@ -4,8 +4,8 @@
 //! fond : observateurs TR, contrôle de syntaxe). En WAL, une lecture n'attend jamais l'écrivain ;
 //! chaque voie a son verrou, une voie n'attend donc jamais une autre.
 //!
-//! [`Store::discard`] interrompt (`sqlite3_interrupt`) la requête en cours sur les voies
-//! « requêtes » et « analyses » avant de prendre leurs verrous : une requête longue rend
+//! [`Store::discard`] interrompt (`sqlite3_interrupt`) la requête en cours sur chaque voie
+//! (navigation comprise) avant de prendre leurs verrous : une requête longue rend
 //! `Err(Discarded)` au lieu de retenir la fermeture.
 
 use std::ops::{Range, RangeInclusive};
@@ -87,6 +87,11 @@ impl Default for StoreOptions {
     }
 }
 
+/// Retenue de l'écrivain ([`Store::hold_writer`], tests) : relâchée en la lâchant.
+#[cfg(feature = "test-hooks")]
+#[derive(Debug)]
+pub struct WriterHold(#[allow(dead_code)] mpsc::Sender<()>);
+
 /// Cache de page de la connexion d'écriture et des connexions « requêtes » et « analyses », en
 /// Mio.
 const WRITER_CACHE_MIB: u32 = 16;
@@ -118,29 +123,28 @@ impl ReadLane {
 /// Une connexion de lecture : `None` après `discard`.
 struct Lane {
     conn: Mutex<Option<Connection>>,
-    /// Interrompt la requête en cours (`discard`) ; `None` pour la navigation, faite de lectures
-    /// ponctuelles.
-    interrupt: Option<InterruptHandle>,
+    /// Interrompt la requête en cours (`discard` seulement). La navigation aussi : ses lectures
+    /// sont ponctuelles, mais `close` attendrait sinon la fin de la plus longue d'entre elles.
+    interrupt: InterruptHandle,
     /// Lectures faites sur la voie (tests : [`Store::lane_reads`]).
     reads: AtomicU64,
 }
 
 impl Lane {
-    fn new(conn: Connection, interruptible: bool) -> Lane {
+    fn new(conn: Connection) -> Lane {
         Lane {
-            interrupt: interruptible.then(|| conn.get_interrupt_handle()),
+            interrupt: conn.get_interrupt_handle(),
             conn: Mutex::new(Some(conn)),
             reads: AtomicU64::new(0),
         }
     }
 
     /// Ferme la connexion. La requête en cours est interrompue tant que le verrou est tenu (une
-    /// requête commencée juste après une interruption sans effet l'est au tour suivant).
+    /// requête commencée juste après une interruption sans effet l'est au tour suivant) : l'attente
+    /// est bornée par la partie hors SQL d'une lecture (`Store::read`), sur toutes les voies.
     fn close(&self) {
         loop {
-            if let Some(h) = &self.interrupt {
-                h.interrupt();
-            }
+            self.interrupt.interrupt();
             match self.conn.try_lock() {
                 Ok(mut g) => {
                     drop(g.take());
@@ -232,14 +236,7 @@ fn open_connections(
     let query = open_reader(path, open, QUERY_CACHE_MIB)?;
     // La voie des analyses s'ouvre comme celle des requêtes.
     let analysis = open_reader(path, open, QUERY_CACHE_MIB)?;
-    Ok((
-        w,
-        [
-            Lane::new(nav, false),
-            Lane::new(query, true),
-            Lane::new(analysis, true),
-        ],
-    ))
+    Ok((w, [Lane::new(nav), Lane::new(query), Lane::new(analysis)]))
 }
 
 /// Découpe `v` en lots de `max` éléments au plus, dans l'ordre ; chaque `split_off` ne copie que
@@ -666,6 +663,42 @@ impl Store {
         let (reply, done) = mpsc::channel();
         self.send(Cmd::Flush(reply))?;
         done.recv().map_err(|_| self.writer_error())
+    }
+
+    /// Numéro de la dernière transaction validée par l'écrivain (nombre de transactions
+    /// validées depuis la création de la base, celui de [`WriterStats::commits`]) : à passer à
+    /// [`Store::wait_commit`].
+    #[must_use]
+    pub fn commit_seq(&self) -> u64 {
+        self.shared.commit_seq()
+    }
+
+    /// Attend au plus `timeout` qu'une transaction soit validée au-delà des `seen` premières
+    /// ([`Store::commit_seq`]), sans rien envoyer à l'écrivain (jamais derrière sa file) ; rend
+    /// la main aussitôt après [`Store::discard`] ou l'arrêt de l'écrivain (sur erreur SQLite
+    /// compris : [`Store::flush`] rend alors `WriterFailed`). Rend le numéro de la
+    /// dernière transaction validée. Le réveil suit la validation en base (visible par les
+    /// lectures) : avec `commit_delay`, il précède la mise à jour de
+    /// [`Store::committed_frames`] et de [`Store::unit_horizon`], et les réponses des `flush`.
+    #[must_use]
+    pub fn wait_commit(&self, seen: u64, timeout: Duration) -> u64 {
+        self.shared.wait_commit(seen, timeout)
+    }
+
+    /// Crochet de test (feature `test-hooks`, absente du produit) : retient l'écrivain jusqu'à
+    /// ce que la retenue rendue soit lâchée (ou la base supprimée). Rien de ce qui est envoyé
+    /// après l'appel n'est validé avant ; les lots déjà envoyés et non validés qui partagent sa
+    /// transaction non plus. **La retenue bloque aussi les envois** dès que [`WRITE_QUEUE`] lots
+    /// attendent dans la file (puis `MAX_BATCHES_PER_COMMIT` dans la transaction retenue) : un
+    /// test qui retient l'écrivain pendant une indexation doit en rester en deçà.
+    ///
+    /// # Errors
+    /// `Discarded`, `WriterStopped`, `WriterFailed`.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_writer(&self) -> Result<WriterHold, StoreError> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Hold(rx))?;
+        Ok(WriterHold(tx))
     }
 
     /// Lignes de détail validées `[0, n)` de la piste `track`.
@@ -1268,7 +1301,7 @@ impl Store {
     }
 
     /// Supprime tout de suite la base, `-wal` et `-shm` ; toute opération suivante rend
-    /// `Err(Discarded)`. La requête en cours sur les voies « requêtes » et « analyses » est
+    /// `Err(Discarded)`. La requête en cours sur chaque voie de lecture (navigation comprise) est
     /// interrompue (elle rend `Err(Discarded)`) ; l'écrivain est réveillé et s'arrête sans être
     /// attendu. Idempotent.
     pub fn discard(&self) {
@@ -1283,9 +1316,7 @@ impl Store {
         // Interrompt les requêtes en cours avant de prendre le moindre verrou de lecture : une
         // requête longue rend `Discarded` et libère sa voie.
         for lane in &self.lanes {
-            if let Some(h) = &lane.interrupt {
-                h.interrupt();
-            }
+            lane.interrupt.interrupt();
         }
         // Ferme les connexions de lecture d'abord (leurs fichiers sont alors libres), puis supprime.
         for lane in &self.lanes {
@@ -1609,6 +1640,34 @@ mod tests {
         assert!(again.unwrap_err().to_string().contains("UNIQUE"));
         s.discard();
         assert!(matches!(s.flush(), Err(StoreError::Discarded)));
+    }
+
+    #[test]
+    fn wait_commit_returns_when_the_writer_fails() {
+        // Revue finale du lot fix/dette-post-m5 : un arrêt de l'écrivain sur erreur SQLite
+        // réveille `wait_commit` (sa doc le dit), au lieu de le laisser attendre l'échéance.
+        let w = Arc::new(Workspace::temporary().unwrap());
+        let s = Arc::new(w.create_store(StoreOptions::default()).unwrap());
+        s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
+        s.flush().unwrap();
+        let seen = s.commit_seq();
+        let waiter = {
+            let s = Arc::clone(&s);
+            std::thread::spawn(move || {
+                let t = std::time::Instant::now();
+                (s.wait_commit(seen, Duration::from_secs(20)), t.elapsed())
+            })
+        };
+        // Même ligne deux fois : clé primaire violée, l'écrivain s'arrête sans valider.
+        s.put_frames(1, 0, 4, vec![0; 4]).unwrap();
+        assert!(matches!(s.flush(), Err(StoreError::WriterFailed(_))));
+        let (got, elapsed) = waiter.join().unwrap();
+        assert_eq!(got, seen);
+        assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+        // Écrivain déjà en échec : rend la main aussitôt.
+        let t = std::time::Instant::now();
+        assert_eq!(s.wait_commit(seen, Duration::from_secs(20)), seen);
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
     }
 
     /// Verrou de la voie des requêtes tenu 2 s par un autre fil : la voie des analyses répond

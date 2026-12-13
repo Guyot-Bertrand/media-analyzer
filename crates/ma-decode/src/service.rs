@@ -209,7 +209,10 @@ impl Plan {
     }
 
     /// Reprend le plan depuis la distance 1 dans les deux sens : les images déjà en cache sont
-    /// sautées sans décodage, les autres (évincées entre-temps, ou abandonnées) sont refaites.
+    /// sautées sans décodage, les autres (évincées entre-temps, ou abandonnées) sont refaites. Un
+    /// sens abandonné en fin d'index (`OutOfRange`) est repris lui aussi : pendant l'indexation,
+    /// l'index a pu s'allonger depuis ; sinon, la reprise coûte une réponse `OutOfRange`, sans
+    /// décodage.
     fn rearm(&mut self) {
         self.next = [1, 1];
     }
@@ -256,30 +259,8 @@ impl FrameService {
     #[must_use]
     pub fn start(nav: Navigator, cfg: PrefetchConfig) -> FrameService {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let shared = Arc::new(Shared {
-            pending: AtomicUsize::new(0),
-            near_pending: AtomicUsize::new(0),
-            outstanding: AtomicUsize::new(0),
-            near_epoch: AtomicU64::new(0),
-            stop: AtomicBool::new(false),
-            published: Mutex::new(Published {
-                readiness: Readiness::default(),
-                mode: nav.mode(),
-                stats: nav.stats(),
-                events: EventQueue::default(),
-            }),
-        });
-        let worker = Worker {
-            nav,
-            cfg,
-            rx,
-            shared: Arc::clone(&shared),
-            queue: VecDeque::new(),
-            near: VecDeque::new(),
-            near_served: false,
-            plan: None,
-            last: None,
-        };
+        let worker = Worker::new(nav, cfg, rx);
+        let shared = Arc::clone(&worker.shared);
         let handle = std::thread::Builder::new()
             .name("ma-decode".into())
             .spawn(move || worker.run())
@@ -450,6 +431,33 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(nav: Navigator, cfg: PrefetchConfig, rx: Receiver<Msg>) -> Worker {
+        let shared = Arc::new(Shared {
+            pending: AtomicUsize::new(0),
+            near_pending: AtomicUsize::new(0),
+            outstanding: AtomicUsize::new(0),
+            near_epoch: AtomicU64::new(0),
+            stop: AtomicBool::new(false),
+            published: Mutex::new(Published {
+                readiness: Readiness::default(),
+                mode: nav.mode(),
+                stats: nav.stats(),
+                events: EventQueue::default(),
+            }),
+        });
+        Worker {
+            nav,
+            cfg,
+            rx,
+            shared,
+            queue: VecDeque::new(),
+            near: VecDeque::new(),
+            near_served: false,
+            plan: None,
+            last: None,
+        }
+    }
+
     fn run(mut self) {
         while !self.shared.stopping() {
             if let Some(msg) = self.queue.pop_front() {
@@ -669,36 +677,59 @@ mod tests {
         FrameService::start(nav, PrefetchConfig::default())
     }
 
-    /// Source dont la 1re lecture de l'AU `at` attend [`GatedSource::open`] : une demande en
+    /// Source dont les lectures des AU `gates` attendent [`GatedSource::open`] : une demande en
     /// cours y est observable et arrêtée.
     struct GatedSource {
         inner: FakeSource,
-        at: u32,
-        /// (AU `at` atteinte, barrière ouverte).
-        state: Mutex<(bool, bool)>,
+        /// Par AU barrée : (lecture atteinte, barrière ouverte).
+        state: Mutex<std::collections::HashMap<u32, (bool, bool)>>,
         changed: std::sync::Condvar,
     }
 
     impl GatedSource {
-        fn new(inner: FakeSource, at: u32) -> GatedSource {
+        fn new(inner: FakeSource, gates: &[u32]) -> GatedSource {
             GatedSource {
                 inner,
-                at,
-                state: Mutex::new((false, false)),
+                state: Mutex::new(gates.iter().map(|&at| (at, (false, false))).collect()),
                 changed: std::sync::Condvar::new(),
             }
         }
 
-        /// Attend au plus `limit` qu'une lecture de l'AU `at` soit arrêtée à la barrière.
-        fn wait_reached(&self, limit: Duration) -> bool {
+        /// Attend au plus `limit` qu'une lecture de l'AU `at` soit arrêtée à sa barrière.
+        fn wait_reached(&self, at: u32, limit: Duration) -> bool {
             let g = self.state.lock().unwrap();
-            let (g, _) = self.changed.wait_timeout_while(g, limit, |s| !s.0).unwrap();
-            g.0
+            let (g, _) = self
+                .changed
+                .wait_timeout_while(g, limit, |s| !s[&at].0)
+                .unwrap();
+            g[&at].0
         }
 
-        fn open(&self) {
-            self.state.lock().unwrap().1 = true;
+        fn open(&self, at: u32) {
+            self.state.lock().unwrap().get_mut(&at).unwrap().1 = true;
             self.changed.notify_all();
+        }
+
+        /// Garde qui ouvre toutes les barrières à sa destruction : à déclarer après le service,
+        /// pour qu'une assertion en échec ouvre les barrières avant que `Drop for FrameService`
+        /// joigne le fil arrêté à l'une d'elles (sans elle, le test se bloque au lieu d'échouer).
+        fn release_on_drop(self: &Arc<Self>) -> OpenAllOnDrop {
+            OpenAllOnDrop(Arc::clone(self))
+        }
+    }
+
+    struct OpenAllOnDrop(Arc<GatedSource>);
+
+    impl Drop for OpenAllOnDrop {
+        fn drop(&mut self) {
+            // `into_inner` : un verrou empoisonné (panique d'un fil de lecture) ouvre aussi.
+            let mut g = self
+                .0
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.values_mut().for_each(|gate| gate.1 = true);
+            self.0.changed.notify_all();
         }
     }
 
@@ -719,11 +750,11 @@ mod tests {
             self.inner.pts_order()
         }
         fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
-            if decode_idx == self.at {
-                let mut g = self.state.lock().unwrap();
-                g.0 = true;
+            let mut g = self.state.lock().unwrap();
+            if let Some(gate) = g.get_mut(&decode_idx) {
+                gate.0 = true;
                 self.changed.notify_all();
-                let _g = self.changed.wait_while(g, |s| !s.1).unwrap();
+                let _g = self.changed.wait_while(g, |s| !s[&decode_idx].1).unwrap();
             }
             self.inner.read_au(decode_idx, buf)
         }
@@ -980,38 +1011,77 @@ mod tests {
         assert_eq!(end, [u32::MAX, u32::MAX - 2, u32::MAX - 3]);
     }
 
-    /// Premier état prêt observé : celui où un sens est complet.
-    fn first_complete(svc: &FrameService) -> Readiness {
-        let seen = std::cell::Cell::new(Readiness::default());
-        assert!(
-            wait_until(Duration::from_secs(10), || {
-                seen.set(svc.readiness());
-                seen.get().ahead_ready == 8 || seen.get().behind_ready == 8
-            }),
-            "{:?}",
-            seen.get()
-        );
-        seen.get()
+    /// Fil de travail sans fil : ses demandes sont servies par `handle`, sans minutage.
+    fn bare_worker(src: &FakeSource) -> Worker {
+        let nav = Navigator::new(
+            Arc::new(src.clone()),
+            Arc::new(FakeFactory::new(src)),
+            ModePref::Auto,
+            NavConfig::default(),
+        )
+        .unwrap();
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        Worker::new(nav, PrefetchConfig::default(), rx)
+    }
+
+    /// Sert la demande explicite `pres` sur `w`, puis rend la 1re image de son préchargement.
+    fn first_prefetch_after(w: &mut Worker, pres: u32) -> Option<(u32, Direction)> {
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        w.shared.outstanding.fetch_add(1, SeqCst);
+        w.handle(Explicit::Frame(FrameReq {
+            pres_idx: pres,
+            vp: small(),
+            full: None,
+            reply,
+        }));
+        let f = rx.recv().unwrap().unwrap();
+        assert_eq!(oracle(&f.image), Some(pres));
+        w.plan.as_ref().and_then(Plan::peek)
     }
 
     /// M5 (report M2a) : un saut arrière lointain précharge vers l'avant ; seul un pas arrière
-    /// court (au plus `behind` images) précharge d'abord en arrière.
+    /// court (au plus `behind` images) précharge d'abord en arrière. Le plan est lu sur le fil de
+    /// travail lui-même, sans fil ni minutage (l'ancien test lisait `readiness` au vol : les
+    /// voisines déjà en cache, ou un sondage en retard, le faisaient dépendre de la charge).
     #[test]
     fn far_backward_jump_prefetches_forward() {
         let src = FakeSource::closed_gops(30, 24, 2);
-        let svc = service(delayed(&src, 20));
-        get(&svc, 500, small());
-        get(&svc, 100, small());
-        let r = first_complete(&svc);
-        assert_eq!((r.center, r.ahead_ready, r.behind_ready), (100, 8, 0));
-
-        let svc = service(delayed(&src, 20));
-        get(&svc, 100, small());
-        get(&svc, 99, small());
-        let r = first_complete(&svc);
-        assert_eq!(r.center, 99);
-        assert_eq!(r.behind_ready, 8, "{r:?}");
-        assert!(r.ahead_ready < 8, "{r:?}");
+        let mut w = bare_worker(&src);
+        assert_eq!(
+            first_prefetch_after(&mut w, 500),
+            Some((501, Direction::Forward))
+        );
+        assert_eq!(
+            first_prefetch_after(&mut w, 100),
+            Some((101, Direction::Forward))
+        );
+        assert_eq!(
+            first_prefetch_after(&mut w, 99),
+            Some((98, Direction::Backward))
+        );
+        // Pas arrière de `behind` images : encore en arrière ; d'une de plus : vers l'avant.
+        assert_eq!(
+            first_prefetch_after(&mut w, 91),
+            Some((90, Direction::Backward))
+        );
+        assert_eq!(
+            first_prefetch_after(&mut w, 82),
+            Some((83, Direction::Forward))
+        );
+        // Une demande en erreur ne déplace ni le plan ni la dernière demande servie.
+        let (reply, rx) = crossbeam_channel::bounded(1);
+        w.shared.outstanding.fetch_add(1, SeqCst);
+        w.handle(Explicit::Frame(FrameReq {
+            pres_idx: 10_000,
+            vp: small(),
+            full: None,
+            reply,
+        }));
+        assert!(rx.recv().unwrap().is_err());
+        assert_eq!(
+            first_prefetch_after(&mut w, 81),
+            Some((80, Direction::Backward))
+        );
     }
 
     #[test]
@@ -1039,9 +1109,14 @@ mod tests {
     #[test]
     fn near_requests_yield_to_explicit_ones() {
         let src = FakeSource::closed_gops(220, 24, 2);
-        // La lecture de l'AU 25 (2e GOP, celui de la 2e proche) attend la demande explicite.
-        let gated = Arc::new(GatedSource::new(src.clone(), 25));
+        // La lecture de l'AU 25 (2e GOP, celui de la 2e proche) attend la demande explicite ;
+        // celle de l'AU 49 (3e GOP, celui de la 3e proche) attend la fin des constats sur les
+        // proches non finies (revue de la Tâche 4 : sans elle, un fil de test en retard voyait
+        // toutes les proches finies).
+        let gated = Arc::new(GatedSource::new(src.clone(), &[25, 49]));
         let svc = service_on(Arc::clone(&gated) as Arc<dyn AuSource>, delayed(&src, 5));
+        // Détruite avant `svc` : ouvre les barrières si une assertion échoue.
+        let _open_all = gated.release_on_drop();
         assert!(!svc.busy());
         let near: Vec<_> = (0..20)
             .map(|i| svc.request_near(i * 24 + 12, small(), None))
@@ -1051,15 +1126,20 @@ mod tests {
         // La 2e proche est en cours (arrêtée dans la lecture de l'AU 25) quand la demande
         // explicite arrive : déterministe, quelle que soit la charge (revue de la Tâche 5).
         assert!(
-            gated.wait_reached(Duration::from_secs(5)),
+            gated.wait_reached(25, Duration::from_secs(5)),
             "2e proche jamais lancée"
         );
         let explicit = svc.request(3000, small(), None);
         assert!(svc.busy());
-        gated.open();
+        gated.open(25);
         let f = explicit.recv().unwrap().unwrap();
         assert_eq!((f.pres_idx, oracle(&f.image)), (3000, Some(3000)));
         assert!(!svc.busy());
+        // La 3e proche est en cours, arrêtée dans la lecture de l'AU 49 : pas finie.
+        assert!(
+            gated.wait_reached(49, Duration::from_secs(5)),
+            "3e proche jamais lancée"
+        );
         // Avant `cancel_near` : la proche interrompue a déjà sa réponse `Preempted`, et les
         // proches ne sont pas toutes finies.
         let early: Vec<_> = near[1..].iter().map(|rx| rx.try_recv().ok()).collect();
@@ -1075,6 +1155,7 @@ mod tests {
             "les proches ont toutes fini"
         );
         svc.cancel_near();
+        gated.open(49);
         let mut served = 1;
         for ((i, rx), got) in (1u32..).zip(&near[1..]).zip(early) {
             let result = got.unwrap_or_else(|| rx.recv_timeout(Duration::from_secs(5)).unwrap());
@@ -1131,6 +1212,108 @@ mod tests {
         let hits = svc.stats().cache_hits;
         get(&svc, 101, small());
         assert_eq!(svc.stats().cache_hits, hits + 1);
+    }
+
+    /// Mineur de revue de M5 : `near_requests_do_not_undo_the_prefetch` passe sans réarmement
+    /// (les vignettes n'entrent pas dans le cache, rien n'est à refaire). Ici, la demande proche
+    /// fait tomber le décodeur matériel : le repli logiciel vide le cache, et seul le plan réarmé
+    /// quand la file des proches se vide refait les voisines de la vue.
+    #[test]
+    fn near_request_that_empties_the_cache_rearms_the_prefetch() {
+        let src = FakeSource::closed_gops(220, 24, 2);
+        // RAP de la vignette 2000 : son envoi au matériel échoue (`Gpu`), loin de la vue.
+        let rap = src.decode_idx_of(1992).unwrap();
+        let svc = service(FakeFactory {
+            hw_fail_on_send: Some(rap),
+            ..delayed(&src, 1)
+        });
+        get(&svc, 100, small());
+        assert!(wait_until(Duration::from_secs(5), || all_ready(&svc, 100)));
+        assert_eq!(svc.mode(), DecodeMode::Hardware);
+        let f = svc
+            .request_near(2000, thumb(), None)
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(oracle(&f.image), Some(2000));
+        assert_eq!(svc.mode(), DecodeMode::Software, "repli : cache vidé");
+        assert!(
+            wait_until(Duration::from_secs(5), || all_ready(&svc, 100)),
+            "voisines non refaites : {:?}",
+            svc.readiness()
+        );
+    }
+
+    /// Source dont seules les `visible` premières images sont publiées (indexation en cours).
+    struct GrowingSource {
+        inner: FakeSource,
+        visible: AtomicUsize,
+    }
+
+    impl GrowingSource {
+        fn visible(&self) -> u32 {
+            u32::try_from(self.visible.load(SeqCst)).unwrap()
+        }
+    }
+
+    impl AuSource for GrowingSource {
+        fn codec(&self) -> crate::Codec {
+            self.inner.codec()
+        }
+        fn len(&self) -> u32 {
+            self.visible().min(self.inner.len())
+        }
+        fn entry(&self, decode_idx: u32) -> Option<crate::FrameEntry> {
+            (decode_idx < self.len())
+                .then(|| self.inner.entry(decode_idx))
+                .flatten()
+        }
+        fn decode_idx_of(&self, pres_idx: u32) -> Option<u32> {
+            self.inner
+                .decode_idx_of(pres_idx)
+                .filter(|&d| d < self.len())
+        }
+        fn pts_order(&self) -> crate::PtsOrder {
+            self.inner.pts_order()
+        }
+        fn read_au(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), ma_core::AuReadError> {
+            self.inner.read_au(decode_idx, buf)
+        }
+    }
+
+    /// Mineur de revue de M5 (« le réarmement relance aussi des sens `OutOfRange` ») : voulu.
+    /// Pendant l'indexation, le sens avant abandonné à la fin de l'index est repris au réarmement
+    /// une fois l'index allongé ; sans l'index allongé, la reprise coûte une réponse
+    /// `OutOfRange` par sens, sans décodage.
+    #[test]
+    fn rearmed_plan_retakes_the_end_once_the_index_grows() {
+        let inner = FakeSource::closed_gops(10, 24, 0);
+        let src = Arc::new(GrowingSource {
+            inner: inner.clone(),
+            visible: AtomicUsize::new(110),
+        });
+        let svc = service_on(Arc::clone(&src) as Arc<dyn AuSource>, delayed(&inner, 1));
+        get(&svc, 105, small());
+        // Sens avant abandonné à 110 (hors de l'index publié) : 106 à 109 prêtes.
+        let partial = Readiness {
+            center: 105,
+            ahead_ready: 4,
+            behind_ready: 8,
+        };
+        assert!(
+            wait_until(Duration::from_secs(5), || svc.readiness() == partial),
+            "{:?}",
+            svc.readiness()
+        );
+        src.visible.store(240, SeqCst);
+        // Une demande proche servie réarme le plan quand la file des proches se vide.
+        let f = svc.request_near(5, thumb(), None).recv().unwrap().unwrap();
+        assert_eq!(oracle(&f.image), Some(5));
+        assert!(
+            wait_until(Duration::from_secs(5), || all_ready(&svc, 105)),
+            "{:?}",
+            svc.readiness()
+        );
     }
 
     /// Le plan réarmé refait les images préchargées qui ont quitté le cache.

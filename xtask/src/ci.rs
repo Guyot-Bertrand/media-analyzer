@@ -162,6 +162,225 @@ fn step(
     Ok(status.success())
 }
 
+/// Configuration de nextest (groupes de tests), relative à la racine.
+const NEXTEST_CONFIG: &str = ".config/nextest.toml";
+/// Rapport `JUnit` du profil `ci`, relatif à la racine.
+const CI_JUNIT: &str = "target/nextest/ci/junit.xml";
+
+/// Arguments des prédicats exacts `pred(=…)` d'un filtre nextest, dans l'ordre.
+fn exact_args<'a>(filter: &'a str, pred: &str) -> Vec<&'a str> {
+    let open = format!("{pred}(=");
+    filter
+        .match_indices(&open)
+        .filter_map(|(at, _)| {
+            let rest = &filter[at + open.len()..];
+            rest.find(')').map(|end| rest[..end].trim())
+        })
+        .collect()
+}
+
+/// Tests (`classname`, `name`) d'un rapport `JUnit` de nextest : `classname` est `<crate>` (tests
+/// de la bibliothèque, `name` = chemin du module compris) ou `<crate>::<binaire>`.
+fn junit_cases(text: &str) -> anyhow::Result<Vec<(String, String)>> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut out = Vec::new();
+    loop {
+        match reader.read_event()? {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testcase" => {
+                let attr = |key: &[u8]| {
+                    e.attributes()
+                        .filter_map(Result::ok)
+                        .find(|a| a.key.as_ref() == key)
+                        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+                        .unwrap_or_default()
+                };
+                out.push((attr(b"classname"), attr(b"name")));
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Termes d'un filtre nextest séparés par `|` hors parenthèses (chacun est une conjonction, ou
+/// un prédicat seul).
+fn top_level_terms(filter: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, ch) in filter.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '|' if depth == 0 => {
+                out.push(filter[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(filter[start..].trim());
+    out.retain(|t| !t.is_empty());
+    out
+}
+
+/// Vrai si le `classname` `JUnit` `class` est celui du binaire nextest `bin` : `<crate>::<bin>`
+/// pour un test d'intégration, `<crate>::<genre>/<bin>` pour une autre cible (`bin/` d'une cible
+/// `[[bin]]`, `example/`, `bench/`), `<crate>` seul pour les tests de la bibliothèque (nommée par
+/// le paquet ou par sa cible, `-` devenu `_`).
+fn class_is_binary(class: &str, bin: &str) -> bool {
+    match class.split_once("::") {
+        Some((_, b)) => b.rsplit_once('/').map_or(b, |(_, name)| name) == bin,
+        None => class == bin || class.replace('-', "_") == bin,
+    }
+}
+
+/// Noms des fonctions marquées `#[ignore…]` ou `#[cfg_attr(…, ignore…)]` dans les sources Rust
+/// de `root` (`crates/`, `xtask/`) : absentes du rapport `JUnit` (non exécutées par la CI, ou
+/// pas sous toutes les configurations), elles restent désignables par un filtre. Recherche
+/// textuelle : l'attribut sur une ligne, puis la 1re ligne `fn` dans les 4 lignes suivantes.
+fn ignored_test_names(root: &Path) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for dir in ["crates", "xtask"] {
+        for entry in walkdir::WalkDir::new(root.join(dir))
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
+        {
+            let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            out.extend(ignored_in(&text));
+        }
+    }
+    out
+}
+
+/// [`ignored_test_names`] d'un fichier.
+fn ignored_in(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if !is_ignore_attr(l.trim_start()) {
+            continue;
+        }
+        let name = lines[i + 1..lines.len().min(i + 5)].iter().find_map(|l| {
+            let rest = l
+                .trim_start()
+                .strip_prefix("pub ")
+                .unwrap_or(l.trim_start());
+            let rest = rest.strip_prefix("fn ")?;
+            Some(
+                rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()?
+                    .to_owned(),
+            )
+        });
+        out.extend(name);
+    }
+    out
+}
+
+/// Vrai si la ligne `l` (sans son retrait) est un attribut `#[ignore…]`, ou un
+/// `#[cfg_attr(condition, …)]` dont un des attributs est `ignore` (seul ou `ignore = "…"`).
+fn is_ignore_attr(l: &str) -> bool {
+    let is_ignore = |a: &str| {
+        a.strip_prefix("ignore")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    if l.strip_prefix("#[").is_some_and(is_ignore) {
+        return true;
+    }
+    let Some(inner) = l.strip_prefix("#[cfg_attr(") else {
+        return false;
+    };
+    // Éléments séparés par les virgules hors parenthèses et hors chaînes ; le 1er est la
+    // condition.
+    let (mut depth, mut quoted, mut start) = (0i32, false, 0);
+    let mut items = Vec::new();
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted && depth == 0 => {
+                items.push(&inner[start..i]);
+                break;
+            }
+            ')' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                items.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.iter().skip(1).any(|a| is_ignore(a.trim()))
+}
+
+/// Prédicats `test(=…)` et `binary(=…)` des surcharges de la configuration de nextest (tous les
+/// profils) qui ne désignent aucun test exécuté (rapport `JUnit`) : nom nu d'un test interne
+/// (`module::tests::nom`), test renommé ou supprimé, test nommé avec un binaire qui ne le
+/// contient pas (`binary(=b) & test(=t)` : `t` cherché dans `b` seulement). Un test `#[ignore]`
+/// (`ignored`, par son dernier segment) n'est pas signalé. Un tel filtre ne fait pas échouer
+/// nextest : le test sortirait du groupe `serial-timing` sans bruit.
+fn stale_filters(
+    config: &str,
+    junit: &str,
+    ignored: &std::collections::HashSet<String>,
+) -> anyhow::Result<Vec<String>> {
+    let config: toml::Table = toml::from_str(config)?;
+    let cases = junit_cases(junit)?;
+    let overrides: Vec<toml::Value> = config
+        .get("profile")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|profiles| profiles.values())
+        .filter_map(|p| p.get("overrides").and_then(toml::Value::as_array))
+        .flatten()
+        .cloned()
+        .collect();
+    let is_ignored = |name: &str| ignored.contains(name.rsplit("::").next().unwrap_or(name));
+    let mut stale = Vec::new();
+    for o in &overrides {
+        let Some(filter) = o.get("filter").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        for term in top_level_terms(filter) {
+            let bins = exact_args(term, "binary");
+            for bin in &bins {
+                if !cases.iter().any(|(c, _)| class_is_binary(c, bin)) {
+                    stale.push(format!("binary(={bin})"));
+                }
+            }
+            for name in exact_args(term, "test") {
+                let found = cases.iter().any(|(c, n)| {
+                    n == name && (bins.is_empty() || bins.iter().any(|b| class_is_binary(c, b)))
+                });
+                if !found && !is_ignored(name) {
+                    stale.push(match bins.as_slice() {
+                        [] => format!("test(={name})"),
+                        _ => format!("{} & test(={name})", bins.join(",")),
+                    });
+                }
+            }
+        }
+    }
+    Ok(stale)
+}
+
+/// Vérifie les filtres de [`NEXTEST_CONFIG`] contre le rapport `JUnit` de l'étape des tests.
+fn check_serial_filters(root: &Path) -> anyhow::Result<bool> {
+    println!("==> filtres des groupes de nextest");
+    let config = std::fs::read_to_string(root.join(NEXTEST_CONFIG))?;
+    let junit = std::fs::read_to_string(root.join(CI_JUNIT))?;
+    let stale = stale_filters(&config, &junit, &ignored_test_names(root))?;
+    for f in &stale {
+        eprintln!("filtre de {NEXTEST_CONFIG} sans test exécuté : {f}");
+    }
+    Ok(stale.is_empty())
+}
+
 /// Variable d'environnement de l'étape rustdoc : tout avertissement (lien vers un élément privé
 /// depuis une doc publique, lien cassé) fait échouer la CI.
 const RUSTDOC_DENY: (&str, &str) = ("RUSTDOCFLAGS", "-D warnings");
@@ -248,6 +467,15 @@ fn steps<'a>(
     steps
 }
 
+/// Environnement de l'étape des tests : `env` (VA-API), le dossier de travail SQLite des tests,
+/// et `MA_REQUIRE_ACL=1` (un test sauté faute d'ACL POSIX dans `TMPDIR` y échoue).
+fn test_env<'a>(env: &[(&'a str, &'a str)], work_dir: &'a str) -> Vec<(&'a str, &'a str)> {
+    env.iter()
+        .copied()
+        .chain([("MA_WORK_DIR", work_dir), ("MA_REQUIRE_ACL", "1")])
+        .collect()
+}
+
 /// Enchaîne les étapes ; s'arrête au premier échec. Renvoie `false` en cas d'échec.
 #[allow(clippy::too_many_lines)]
 pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
@@ -295,11 +523,7 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
     );
     std::fs::set_permissions(&work_path, std::fs::Permissions::from_mode(0o700))?;
     let work_dir = work_path.to_string_lossy().into_owned();
-    let test_env: Vec<(&str, &str)> = env
-        .iter()
-        .copied()
-        .chain([("MA_WORK_DIR", work_dir.as_str())])
-        .collect();
+    let test_env = test_env(env, &work_dir);
     let bench_features = format!("{features},ma-engine/bench");
     let steps = steps(&features, &bench_features, &lcov_arg);
     for (name, args) in &steps {
@@ -312,6 +536,9 @@ pub fn run(root: &Path, release: bool) -> anyhow::Result<bool> {
         if !step(name, &cargo, args, root, &envs)? {
             return Ok(false);
         }
+    }
+    if !check_serial_filters(root)? {
+        return Ok(false);
     }
 
     println!("==> seuil de couverture ({COVERAGE_THRESHOLD} %)");
@@ -361,6 +588,117 @@ SF:/repo/crates/ma-bad/src/lib.rs\nLF:50\nLH:40\nend_of_record\n\
 SF:/repo/crates/ma-bad/src/x.rs\nLF:50\nLH:40\nend_of_record\n\
 SF:/repo/crates/ma-trace/src/lib.rs\nLF:10\nLH:0\nend_of_record\n\
 SF:/repo/xtask/src/main.rs\nLF:10\nLH:0\nend_of_record\n";
+
+    #[test]
+    fn stale_filters_name_bare_internal_tests_and_missing_binaries() {
+        let config = r#"
+[[profile.default.overrides]]
+filter = """
+test(=five_million)
+| test(=far_jump)
+| test(=service::tests::near)
+| (binary(=export) & (test(=export_fast) | test(=gone)))
+| (binary(=nobin) & test(=five_million))
+| (binary(=export) & test(=five_million))
+| (binary(=ma_decode) & test(=service::tests::near))
+| binary(=ma-decode)
+| test(=regen_fixture)
+| test(=guard::regen_fixture)
+"""
+test-group = "serial-timing"
+
+[[profile.ci.overrides]]
+filter = "test(=only_in_ci) | test(=export_fast)"
+"#;
+        let junit = r#"<testsuites><testsuite name="x">
+<testcase name="five_million" classname="ma-store::report_scale" time="1"/>
+<testcase name="service::tests::far_jump" classname="ma-decode" time="1"></testcase>
+<testcase name="service::tests::near" classname="ma-decode" time="1"/>
+<testcase name="export_fast" classname="ma-engine::export" time="1"/>
+</testsuite></testsuites>"#;
+        let ignored = std::collections::HashSet::from(["regen_fixture".to_owned()]);
+        let mut got = stale_filters(config, junit, &ignored).unwrap();
+        got.sort();
+        let mut want = [
+            // Nom nu d'un test interne.
+            "test(=far_jump)",
+            // Test absent du binaire nommé.
+            "export & test(=gone)",
+            // Binaire absent, et le test nommé n'y est pas.
+            "binary(=nobin)",
+            "nobin & test(=five_million)",
+            // Test présent ailleurs que dans le binaire de la conjonction.
+            "export & test(=five_million)",
+            // Profil autre que `default`.
+            "test(=only_in_ci)",
+        ];
+        want.sort_unstable();
+        assert_eq!(got, want);
+        assert_eq!(
+            exact_args("test(= a ) | test(=b) & binary(=c)", "test"),
+            ["a", "b"]
+        );
+        assert_eq!(
+            top_level_terms("a | (b & (c | d)) |  "),
+            ["a", "(b & (c | d))"]
+        );
+        assert_eq!(
+            ignored_in(
+                "#[test]\n#[ignore = \"lent\"]\nfn regen() {}\n#[ignore]\npub fn other_one() {}\n"
+            ),
+            ["regen", "other_one"]
+        );
+    }
+
+    /// Revue finale du lot fix/dette-post-m5 : formats réels du `classname` `JUnit` de nextest
+    /// (cible `[[bin]]` : `<crate>::bin/<nom>` ; test d'intégration : `<crate>::<nom>`, sans
+    /// préfixe), et `#[cfg_attr(…, ignore)]`.
+    #[test]
+    fn binary_classnames_and_conditional_ignores_are_recognised() {
+        assert!(class_is_binary("xtask::bin/xtask", "xtask"));
+        assert!(class_is_binary("ma-cli::bin/ma", "ma"));
+        assert!(!class_is_binary("xtask::bin/xtask", "bin"));
+        assert!(class_is_binary("ma-open::syntax", "syntax"));
+        assert!(class_is_binary("ma-open", "ma_open"));
+        assert!(!class_is_binary("ma-open::syntax", "ma-open"));
+        let config = r#"
+[[profile.default.overrides]]
+filter = "(binary(=xtask) & test(=ci::tests::slow)) | test(=gated) | test(=other)"
+"#;
+        let junit = r#"<testsuites><testsuite name="x">
+<testcase name="ci::tests::slow" classname="xtask::bin/xtask" time="1"/>
+</testsuite></testsuites>"#;
+        let ignored: std::collections::HashSet<String> = ignored_in(
+            "#[test]\n#[cfg_attr(not(feature = \"ffmpeg6\"), ignore = \"sans FFmpeg\")]\n\
+             fn gated() {}\n#[cfg_attr(miri, ignore)]\nfn other() {}\n\
+             #[cfg_attr(test, ignore_me)]\nfn not_ignored() {}\n#[cfg_attr(feature = \"ignore\", allow(dead_code))]\nfn neither() {}\n",
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(
+            ignored,
+            std::collections::HashSet::from(["gated".to_owned(), "other".to_owned()])
+        );
+        assert_eq!(
+            stale_filters(config, junit, &ignored).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn test_step_requires_posix_acl_support() {
+        // Revue finale du lot fix/dette-post-m5 : le test de l'ACL du descripteur (ma-store) ne
+        // se saute pas en vert dans la CI.
+        let env = test_env(&[("MA_REQUIRE_GPU", "1")], "/w");
+        assert_eq!(
+            env,
+            [
+                ("MA_REQUIRE_GPU", "1"),
+                ("MA_WORK_DIR", "/w"),
+                ("MA_REQUIRE_ACL", "1")
+            ]
+        );
+    }
 
     #[test]
     fn fuzz_crate_is_formatted_checked_and_tested() {

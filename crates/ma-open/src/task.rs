@@ -261,8 +261,8 @@ impl Job {
 }
 
 /// Erreur d'une ouverture interrompue par une panique (identifiant stable, comme
-/// `ma-index-panic` des indexeurs) : un échec, pas un abandon.
-const PANICKED: IoError = IoError::InvalidData("ma-open-panic");
+/// `IoError::INDEX_PANIC` des indexeurs) : un échec, pas un abandon.
+const PANICKED: IoError = IoError::InvalidData(IoError::OPEN_PANIC);
 
 /// Garde du fil `ma-open` : lâchée pendant une panique, termine la tâche en `Failed`
 /// ([`PANICKED`]).

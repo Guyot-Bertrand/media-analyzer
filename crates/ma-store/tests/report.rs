@@ -701,14 +701,17 @@ fn send(sink: &mut ma_store::StoreSink, n: u64) {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(6))]
     /// Trois analyses de 0 à 20 000 messages entrelacés, dont une remplacée en cours de route :
-    /// le rang par marques rend le `seq` de la requête `OFFSET`.
+    /// le rang par marques rend le `seq` de la requête `OFFSET`. Lots de 64 messages au moins
+    /// (revue de la Tâche 2 de M5) : un lot d'un message, une validation par message, porte le
+    /// cas à 20 s au lieu de 4 s, sans exercer davantage le rang (l'entrelacement reste plus fin
+    /// que l'écart des marques, 4 096).
     #[test]
     fn row_lookup_matches_offset_on_random_runs(
         index in 0u64..=20_000,
         tr_old in 0u64..=20_000,
         tr_new in 0u64..=20_000,
         br in 0u64..=20_000,
-        chunk in 1u64..=5_000,
+        chunk in 64u64..=5_000,
         rows in proptest::collection::vec(any::<u64>(), 50),
     ) {
         let (_w, s) = store();

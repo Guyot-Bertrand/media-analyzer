@@ -94,7 +94,7 @@ const MAX_PENDING: usize = 4096;
 const MAX_RECOVERY_FRAMES: u32 = 256;
 /// Attente entre deux consultations de l'index pendant [`EsFile::wait_first_frame`].
 const POLL: Duration = Duration::from_millis(1);
-const PANICKED: IoError = IoError::InvalidData("ma-index-panic");
+const PANICKED: IoError = IoError::InvalidData(IoError::INDEX_PANIC);
 const OUT_OF_INDEX: &str = "au-out-of-index";
 pub(crate) const AU_TOO_LARGE: &str = "es-au-too-large";
 /// Sous-famille des messages de l'index d'un ES brut.
@@ -788,7 +788,6 @@ fn step(
 /// `finish`) ; en ES brut, la position d'un octet est son offset d'ES.
 fn take_events(framer: &mut dyn AuFramer, builder: &mut EsBuilder, events: &mut Vec<EsEvent>) {
     framer.events(events);
-    let added = builder.added();
     for ev in events.drain(..) {
         match ev {
             EsEvent::Fault(f) => {
@@ -796,11 +795,11 @@ fn take_events(framer: &mut dyn AuFramer, builder: &mut EsBuilder, events: &mut 
                     offset: f.es_offset + u64::from(f.stream_byte),
                     packet: None,
                 };
-                builder.events.push_fault(f, Some(at), added);
+                builder.events.push_fault(f, Some(at));
             }
             EsEvent::ParamSet(e) => {
                 let offset = e.es_offset;
-                builder.events.push_set(e, offset, added);
+                builder.events.push_set(e, offset);
             }
         }
     }
@@ -882,9 +881,11 @@ fn pass(
         for part in buf[..want].chunks(PUSH_BLOCK) {
             framer.push(part, &mut aus);
             // Événements avant les frontières : ceux d'une AU rendue par ce `push` lui sont
-            // rattachés à son ajout.
+            // rattachés à son ajout ; la borne de la file ne s'applique qu'ensuite.
             take_events(framer.as_mut(), &mut builder, &mut events);
             add_aus(index, &mut builder, sinks, &mut aus, offset)?;
+            let added = builder.added();
+            builder.events.bound(added);
             drain_syntax(&index.store, &mut builder, sinks)?;
         }
         offset += want as u64;
@@ -1279,6 +1280,16 @@ impl EsAuSource {
             });
         }
         Ok(())
+    }
+
+    /// Octets de l'entrée dont `au` est le détail (lu par l'appelant, [`EsAuSource::au_info`]),
+    /// lus comme par `read_au` (même contrôle du fichier) : une requête qui a déjà le détail ne
+    /// le relit pas en base.
+    ///
+    /// # Errors
+    /// Celles de `read_au`, hors lecture du détail.
+    pub fn read_au_at(&self, au: &EsAuInfo, buf: &mut Vec<u8>) -> Result<(), AuReadError> {
+        self.read_at(au, buf).map_err(io_read_error)
     }
 
     fn read(&self, decode_idx: u32, buf: &mut Vec<u8>) -> Result<(), AuReadError> {

@@ -331,6 +331,8 @@ Demandé par le contrôleur à la revue de la Tâche 21 : en §1.8, la boucle ne
 
 Les gravités tournent sur quatre valeurs (E, W, I, I) : le filtre Info garde la moitié des lignes.
 
+**2026-12-13 (lot `fix/dette-post-m5`, recherche de marque par l'index `(run, seq)`)** : la recherche de marque ne sert qu'à plusieurs analyses (dichotomie sur le rang) ; `report_bench`, à une analyse, ne l'exerce pas. Test d'échelle `five_million_messages_middle_page_over_three_runs` (5 M de messages sur 3 analyses, profil release, 5 appels, charge 0,56 puis 0,89) : page du milieu en médiane 4,90 ms avec l'index, contre 5,36 ms à aff31c3 (`ORDER BY k DESC`). Le reste du coût est celui de la dichotomie (comptes entre marques).
+
 Les groupes passent de 0,18–0,22 ms (09) à 0,48–0,49 ms, environ ×2,4 : les données ont changé (gravité `i % 4` ici, `i % 3` en 09), la comparaison n'est donc pas à données égales.
 
 **Export par le moteur** (`session_bench --export 5000000`, `uhd_big`, 2 exécutions, sourdine coupée) :
@@ -481,4 +483,4 @@ Les mesures `reg`, `sched` et `cancel` (c6c1e87) ne font intervenir aucune navig
 - Couverture : `ma-engine` **96,6 %**, `ma-decode` 98,2 %, `ma-open` 94,4 %, `ma-store` 97,5 %, `ma-tr101290` 98,0 %, toutes les crates au-dessus de 90 % sauf `ma-trace` (89,4 %, inchangé depuis M2a).
 - Rustdoc (`-D warnings`) propre pour `ma-engine` (avec ou sans la feature `bench`), `ma-store` et `ma-tr101290`.
 - **Après la revue (1er tour)** (`cargo xtask ci` de 2 h 36 à 2 h 53 le 13/12, `ci-r1.log`) : **verte**. Nouvelle étape « clippy des bancs » (`-p ma-engine --all-targets --features <ffmpeg>,ma-engine/bench -D warnings`). **1 990 tests passent** (l'ancien test du plafond de parcours est devenu une assertion constante), 5 ignorés ; `ma-engine` 96,5 %, `ma-trace` 89,4 % ; traçabilité 115 exigences, 167 liens.
-- Deux liens vers des éléments privés, antérieurs à la Tâche 21, restent dans `ma-open` (`check.rs`, `STATUS_SLICE` et `SyntaxAnalysis::stop`). Ils sont hors du périmètre de la CI, et non corrigés ici.
+- Deux liens vers des éléments privés, antérieurs à la Tâche 21, restent dans `ma-open` (`check.rs`, `STATUS_SLICE` et `SyntaxAnalysis::stop`). Ils sont hors du périmètre de la CI, et non corrigés ici. (`STATUS_SLICE` supprimé depuis, branche `fix/dette-post-m5` : `SyntaxAnalysis::wait` suit les validations de l'écrivain.)

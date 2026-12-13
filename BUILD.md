@@ -58,7 +58,8 @@ cargo +nightly fuzz cmin <cible>    # ex. ts_index ; réécrit fuzz/corpus/<cibl
 
 Un plantage laisse l'entrée dans
 `fuzz/artifacts/<cible>/` (ignoré par git) : la corriger dans la crate, ajouter un test qui rejoue
-l'entrée.
+l'entrée. Seuls les artefacts (`crash-`, `leak-`, `oom-`, `timeout-`) écrits pendant l'exécution
+la font échouer ; ceux d'une session passée restent dans le dossier sans bloquer les suivantes.
 
 ## 3. Construire et vérifier
 
@@ -123,6 +124,15 @@ VA-API échouent au lieu d'être sautés. Sans périphérique, ils affichent `VA
 exécuté`, et la couverture de `ma-ffmpeg` est affichée sans être bloquante (avertissement
 `couverture de ma-ffmpeg non garantie : pas de VA-API`).
 
+### ACL POSIX dans les tests
+
+Un test de `ma-store` (`open_dir_check_reads_the_acl_of_the_descriptor`) pose une ACL POSIX sur un
+dossier de `TMPDIR`. Si le système de fichiers de `TMPDIR` ne les prend pas en charge (tmpfs sans
+ACL, montage `noacl`), il affiche `ACL POSIX non prises en charge dans … : test sauté`, sauf si
+`MA_REQUIRE_ACL=1` : il échoue alors. `cargo xtask ci` fixe toujours `MA_REQUIRE_ACL=1` pour
+l'étape des tests ; sur une machine dont `TMPDIR` n'a pas d'ACL, pointer `TMPDIR` vers un système
+de fichiers qui en a (ext4, xfs, btrfs).
+
 ### Traitement vidéo VA-API (VPP)
 
 La réduction et le recadrage sur le GPU (`scale_vaapi`) demandent l'entrypoint
@@ -157,6 +167,6 @@ libavcodec du système, sur le corpus généré (`cargo xtask corpus gen`).
 - **Corpus privé** (fichiers `.ts` réels, jamais versionnés) : à déposer dans `corpus/private/` (git-ignoré, voir son `README.md`) ou dans le dossier désigné par `MA_CORPUS_PRIVATE`. Sans fichier, les tests concernés affichent « corpus privé absent : test non exécuté » et passent. Si `MA_CORPUS_PRIVATE` est défini, son dossier doit être lisible et contenir au moins un `.ts` : sinon les tests concernés échouent en citant le chemin.
 - **Tests d'interface de bout en bout** : `webkit2gtk-driver` (Ubuntu) / `webkit2gtk4.1` fournit `WebKitWebDriver` (Fedora), `xvfb` / `xorg-x11-server-Xvfb`, `cargo install tauri-driver --locked`
 - **Banc interface du transport d'image** (`tools/transport-bench`, hors workspace et hors CI) : Node 24 et npm en plus des outils ci-dessus ; `cd tools/transport-bench && npm ci && npm run tauri build`, puis `npm run e2e -- --spec e2e/transport.e2e.ts [--smoke] [--release] [--native]` (voir son `README.md`). Résultats dans `target/bench/ui-*.json`.
-- **Corpus généré** (`cargo xtask corpus gen`, `--big` pour `uhd_big`, ≥ 4 Go, et `mpts_long`, 6 programmes de 1 h, environ 1,6 Go et une demi-heure environ) : `ffmpeg` et `ffprobe` avec `libx264` et `libx265` (`sudo apt install ffmpeg` ; sous Fedora, `sudo dnf install -y ffmpeg` depuis RPM Fusion, le paquet `ffmpeg-free` n'ayant pas ces encodeurs). Les fichiers vont dans `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`), hors Git.
+- **Corpus généré** (`cargo xtask corpus gen`, `--big` pour `uhd_big`, ≥ 4 Go, et `mpts_long`, 6 programmes de 1 h, environ 1,6 Go et une demi-heure environ) : `ffmpeg` et `ffprobe` avec `libx264` et `libx265` (`sudo apt install ffmpeg` ; sous Fedora, `sudo dnf install -y ffmpeg` depuis RPM Fusion, le paquet `ffmpeg-free` n'ayant pas ces encodeurs). Les fichiers vont dans `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`), hors Git. La génération est idempotente : après un ajout au manifeste (ex. `h264_size_change`, lot `fix/dette-post-m5`), relancer `cargo xtask corpus gen` sur un corpus déjà généré crée les fichiers manquants (un test qui lit un fichier absent échoue en le disant).
 - **Corpus de conformité public** (`cargo xtask corpus fetch`, décision D9) : flux des suites de conformité ITU-T H.264.1 et H.265.1 listés dans `corpus/public.toml` (URL de l'archive officielle, SHA-256 de l'archive et du flux, catégories couvertes). Requiert `curl` et `unzip` (`sudo apt install curl unzip` ; `sudo dnf install -y curl unzip`). Environ 213 Mo téléchargés une fois, 25 Mo gardés : seul le flux extrait reste, dans `$MA_CORPUS_PUBLIC` (défaut `~/media-analyzer-corpus/public`), hors Git ; une empreinte qui ne correspond plus fait échouer le téléchargement. Options : `--only <nom>`, `--out <dossier>`, `--record` (relève les empreintes d'un nouveau flux dans le manifeste, écrit après chaque flux ; refusé pour un flux dont les empreintes sont déjà figées), `--force-record` (relève en remplaçant des empreintes figées). Le flux extrait est plafonné à 64 Mio. Sans ces flux, les tests `conformance` de `ma-h264` et `ma-h265` échouent (« corpus public absent : lancer cargo xtask corpus fetch »).
 - **Décodage matériel** : `vainfo` pour vérifier VA-API

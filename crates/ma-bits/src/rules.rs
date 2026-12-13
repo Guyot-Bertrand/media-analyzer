@@ -68,7 +68,7 @@ pub static TRAILING: Rule = Rule {
     severity: Severity::Error,
 };
 
-/// Unité plus longue que la borne de lecture de l'indexeur : lue jusqu'à la borne ;
+/// Unité qui atteint la borne de lecture de l'indexeur : lue jusqu'à la borne, comme coupée ;
 /// `value` = taille réelle en octets.
 pub static UNIT_TOO_LONG: Rule = Rule {
     def: UNIT_TOO_LONG_DEF,
