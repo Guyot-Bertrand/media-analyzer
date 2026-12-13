@@ -94,11 +94,17 @@ pub struct SectionAssembler {
 }
 
 impl Section {
+    /// Section longue (`section_syntax_indicator = 1`) : en-tête étendu et CRC-32.
+    #[must_use]
+    pub fn long(&self) -> bool {
+        self.head[1] & 0x80 != 0
+    }
+
     /// CRC-32 d'une section courte qui en porte un en fin de `body` (TOT, ETSI EN 300 468
     /// §5.2.6) : `crc32_mpeg2(head ‖ body) == 0`. Pour une section longue, renvoie `crc_ok`.
     #[must_use]
     pub fn short_crc_ok(&self) -> bool {
-        if self.head[1] & 0x80 != 0 {
+        if self.long() {
             return self.crc_ok;
         }
         crc_update(crc32_mpeg2(&self.head), &self.body) == 0

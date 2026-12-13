@@ -49,6 +49,13 @@ pub(crate) const PSI_POINTER: MsgDef = MsgDef {
     id: "ts-psi-pointer",
     params: &["pointer", "available"],
 };
+/// Table en plusieurs sections (PAT, SDT « actual ») dont une section déjà reçue revient sans
+/// que `section` (la 1re manquante, sur `0..=last`) soit arrivée : la table n'est pas appliquée.
+/// Une fois par version.
+pub(crate) const PSI_SECTION_MISSING: MsgDef = MsgDef {
+    id: "ts-psi-section-missing",
+    params: &["table_id", "section", "last"],
+};
 
 /// Rupture du compteur de continuité d'un PID : paquets perdus ou dupliqués plus d'une fois.
 pub(crate) const CC_GAP: MsgDef = MsgDef {
@@ -113,6 +120,7 @@ pub const MESSAGES: &[MsgDef] = &[
     PSI_TOO_LONG,
     PSI_INVALID,
     PSI_POINTER,
+    PSI_SECTION_MISSING,
     CC_GAP,
     SCRAMBLED,
     PES_INVALID,
