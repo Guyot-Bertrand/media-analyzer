@@ -1,0 +1,58 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { expect, test } from "vitest";
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { Tooltip } from "./Tooltip";
+
+function renderTip(shortcut?: string) {
+  return render(
+    <I18nProvider locale="fr">
+      <Tooltip content="Afficher ou masquer le rapport" {...(shortcut === undefined ? {} : { shortcut })}>
+        <button type="button">Rapport</button>
+      </Tooltip>
+    </I18nProvider>,
+  );
+}
+
+test("tooltip shows its text and shortcut on focus and hover", () => {
+  renderTip("Ctrl+3");
+  const button = screen.getByRole("button", { name: "Rapport" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  // Le texte de l'infobulle est porté par l'élément, même fermée (tests, technologies d'assistance).
+  expect(button).toHaveAttribute("data-tip", "Afficher ou masquer le rapport");
+  act(() => button.focus());
+  const tip = screen.getByRole("tooltip");
+  expect(tip).toHaveTextContent("Afficher ou masquer le rapport");
+  expect(tip).toHaveTextContent("Ctrl+3");
+  expect(button).toHaveAttribute("aria-describedby", tip.id);
+  act(() => button.blur());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.mouseEnter(button);
+  expect(screen.getByRole("tooltip")).toBeInTheDocument();
+  fireEvent.mouseLeave(button);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+test("tooltip closes on escape and localizes the shift key", () => {
+  renderTip("Ctrl+Shift+O");
+  const button = screen.getByRole("button", { name: "Rapport" });
+  act(() => button.focus());
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Ctrl+Maj+O");
+  fireEvent.keyDown(button, { key: "Escape" });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+test("tooltip keeps the handlers of its child", () => {
+  let focused = 0;
+  render(
+    <I18nProvider locale="fr">
+      <Tooltip content="Texte">
+        <button type="button" onFocus={() => (focused += 1)}>
+          B
+        </button>
+      </Tooltip>
+    </I18nProvider>,
+  );
+  act(() => screen.getByRole("button").focus());
+  expect(focused).toBe(1);
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Texte");
+});

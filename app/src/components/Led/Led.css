@@ -1,0 +1,7 @@
+/* LED d'état (Led.dc.html). */
+.led {
+  display: inline-flex;
+  flex: none;
+  vertical-align: middle;
+  line-height: 0;
+}

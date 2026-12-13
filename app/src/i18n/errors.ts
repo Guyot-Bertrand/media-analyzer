@@ -55,14 +55,27 @@ const UNSUPPORTED = {
   path_not_utf8: "err-unsupported-path-not-utf8",
 } as const satisfies Record<UnsupportedReason, string>;
 
+/** Genre d'échec propre au mock d'enregistrements. */
+type MockKind = Extract<TransportFailureKind, "mock_miss">;
+
+/**
+ * Message du genre d'échec du mock, présent seulement dans les constructions qui embarquent le
+ * mock (`VITE_MOCK`) et en test : la construction servie par le pont n'en garde aucune trace
+ * (`cargo xtask ui check` y cherche `mock_miss`), la branche morte étant retirée à la construction.
+ */
+const MOCK_TRANSPORT: Record<MockKind, string> | Record<never, string> =
+  import.meta.env.VITE_MOCK === "1" || import.meta.env.MODE === "test"
+    ? { mock_miss: "err-transport-mock-miss" }
+    : {};
+
 const TRANSPORT = {
   disconnected: "err-transport-disconnected",
   unknown_method: "err-transport-unknown-method",
   bad_request: "err-transport-bad-request",
   bytes_method: "err-transport-bytes-method",
-  mock_miss: "err-transport-mock-miss",
   http: "err-transport-http",
-} as const satisfies Record<TransportFailureKind, string>;
+  ...MOCK_TRANSPORT,
+} as const satisfies Record<Exclude<TransportFailureKind, MockKind>, string>;
 
 function keys<K extends string>(o: Record<K, string>): K[] {
   return Object.keys(o) as K[];
@@ -98,7 +111,9 @@ export const API_ERROR_REASONS = {
 };
 
 /** Genres connus de `TransportFailure`. */
-export const TRANSPORT_FAILURE_KINDS: readonly TransportFailureKind[] = keys(TRANSPORT);
+export const TRANSPORT_FAILURE_KINDS: readonly TransportFailureKind[] = keys(
+  TRANSPORT as Record<TransportFailureKind, string>,
+);
 
 /** Entrée d'une table, ou `fallback` pour une valeur hors contrat reçue à l'exécution. */
 function lookup<K extends string>(table: Record<K, string>, key: K, fallback: string): string {
@@ -108,7 +123,10 @@ function lookup<K extends string>(table: Record<K, string>, key: K, fallback: st
 /** Message (`err-*` de `ui.ftl`) d'une erreur du moteur ou d'un échec du transport. */
 export function errorMessage(e: ApiError | TransportFailure): ErrorText {
   if (e instanceof TransportFailure) {
-    return { id: lookup(TRANSPORT, e.kind, "err-transport-other"), args: {} };
+    return {
+      id: lookup(TRANSPORT as Record<TransportFailureKind, string>, e.kind, "err-transport-other"),
+      args: {},
+    };
   }
   const none = (id: string): ErrorText => ({ id, args: {} });
   switch (e.type) {

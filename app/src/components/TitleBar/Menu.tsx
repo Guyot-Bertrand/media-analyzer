@@ -1,0 +1,105 @@
+// Menu déroulant de la barre de menus : bouton à `aria-haspopup`, liste `role="menu"` ; flèches
+// haut/bas entre les entrées, Échap ferme et rend le focus au bouton, clic ailleurs ferme.
+import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { shortcutLabel } from "../../hooks/useShortcuts";
+import { useT } from "../../i18n/I18nProvider";
+import { Tooltip } from "../Tooltip/Tooltip";
+
+export interface MenuItem {
+  id: string;
+  label: string;
+  /** Infobulle de l'entrée. */
+  tip: string;
+  shortcut?: string;
+  /** Case cochée (`menuitemcheckbox`) ; absent : entrée simple. */
+  checked?: boolean;
+  run(): void;
+}
+
+export function Menu({
+  label,
+  tip,
+  items,
+}: {
+  label: string;
+  tip: string;
+  /** Entrées ; aucune : menu inactif (rien à proposer pour l'instant). */
+  items: MenuItem[];
+}): JSX.Element {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const empty = items.length === 0;
+
+  useEffect(() => {
+    if (!open) return;
+    root.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
+    const onDown = (e: MouseEvent): void => {
+      if (!(e.target instanceof Node) || !root.current?.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (!open) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      button.current?.focus();
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const entries = [...(root.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
+    const i = entries.indexOf(document.activeElement as HTMLElement);
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    entries[(i + step + entries.length) % entries.length]?.focus();
+  };
+
+  return (
+    <div ref={root} className="menu" onKeyDown={onKeyDown}>
+      <Tooltip content={tip}>
+        <button
+          ref={button}
+          type="button"
+          className="menu-button"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-disabled={empty || undefined}
+          onClick={() => {
+            if (!empty) setOpen((o) => !o);
+          }}
+        >
+          {label}
+        </button>
+      </Tooltip>
+      {open && (
+        <div role="menu" aria-label={label} className="menu-list">
+          {items.map((item) => (
+            <Tooltip key={item.id} content={item.tip} {...(item.shortcut ? { shortcut: item.shortcut } : {})}>
+              <button
+                type="button"
+                role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+                aria-checked={item.checked}
+                tabIndex={-1}
+                className="menu-item"
+                onClick={() => {
+                  setOpen(false);
+                  item.run();
+                }}
+              >
+                <span className="menu-check" aria-hidden="true" />
+                <span className="menu-item-label">{item.label}</span>
+                {item.shortcut !== undefined && (
+                  <span className="menu-item-keys mono">{shortcutLabel(item.shortcut, t("key-shift"))}</span>
+                )}
+              </button>
+            </Tooltip>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
