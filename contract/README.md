@@ -21,14 +21,25 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   lecture de chaque vue, un export CSV du rapport (`export_report` et la fin de sa tâche ; le
   fichier produit n'est pas enregistré, son chemin est réduit à `rapport.csv`), un export CSV
   de la structure (`export_view` et la fin de sa tâche ; chemin réduit à `structure.csv`) et
-  une requête en erreur. `es_h264` y ajoute le lancement à la demande :
+  une requête en erreur ; puis `pcr_info` (TS), `report_target` et `report_of_frame` (sur la
+  1re ligne du rapport, quand elle a une image : `tr_cc`, `mpts_3prog`), `goto_frame`,
+  `select_video`, `request_thumbnails` et `wait_frame`, `decode_mode`, un exemple de réponse
+  différée et son `job_result`, un export annulé par `cancel_job` (fin `cancelled`), une valeur
+  de réglage ramenée aux bornes (`settings-clamped`) et `lifecycle`. `es_h264` y ajoute le
+  lancement à la demande :
   `close`, réglages `on_demand`, réouverture (session 2), `analysis_available`, `analyses`,
   `start_analysis`, fin de l'analyse, `analyses`, `jobs`.
 - Déterministe : une réponse différée (`Reply::Deferred`) est résolue par `job_result` et
-  enregistrée `ready` ; seuls les états finaux des événements sont gardés, regroupés dans cet
-  ordre : changements de session (dans l'ordre), indexation complète, fins des tâches (hors
-  requêtes, par tâche), analyses disponibles, issues des images (par ticket). Aucune progression,
-  aucun compteur intermédiaire, aucune durée, aucun pixel (le descripteur d'image seul).
+  enregistrée `ready`, sauf **un exemple** par fichier : une `report_page` différée à coup sûr
+  (voie « requêtes » tenue par le scénario), enregistrée `deferred`, suivie du `job_result` de
+  sa tâche. Seuls les états finaux des événements sont gardés, regroupés dans cet ordre :
+  changements de session (dans l'ordre), indexation complète, dernier `structure_changed`,
+  `report_counts` et `decode_mode` de chaque session (attendus jusqu'à égaler `structure`,
+  `report_counts` et `decode_mode`), fins des tâches (hors requêtes, par tâche), analyses
+  disponibles, messages du cycle de vie (dans l'ordre), issues des images (par ticket). Aucune
+  progression, aucun compteur intermédiaire, aucune durée, aucun pixel (le descripteur d'image
+  seul). `resync` n'a pas d'exemple : le provoquer demande de laisser déborder la file
+  (1 024 événements non lus), ce qui vide aussi les derniers états enregistrés.
 - Normalisé : clés de chaque objet triées par ordre alphabétique (ordre canonique, indépendant de
   l'ordre des champs Rust et des fonctions de `serde_json` : un enregistrement ne suit donc pas
   l'ordre des champs de `engine-api.ts`, ce qui ne change rien au JSON) ; sessions et tâches
@@ -46,8 +57,8 @@ Forme : `{ api_version, calls: [{ method, request, response | error }], events: 
   Moins de 2 Mo au total.
 
 Vérifié par `crates/ma-engine/tests/recordings.rs`, donc par `cargo xtask ci` (types du contrat,
-réponses prêtes, sessions et tâches renumérotées, corpus généré, taille, exemple
-`analysis_available` ; `recordings_are_fresh` rejoue les quatre fichiers au calme, et `ts_ref` et
+réponses prêtes et l'exemple différé, sessions et tâches renumérotées, corpus généré, taille,
+exemples `analysis_available`, des clés fusionnées et du cycle de vie ; `recordings_are_fresh` rejoue les quatre fichiers au calme, et `ts_ref` et
 `es_h264` sous charge avec des réponses différées, et compare aux fichiers commités) ; à la main par
 `cargo xtask mock record --check`.
 
