@@ -178,6 +178,16 @@ impl FormatReader for TsReader {
     }
 }
 
+/// Génération de la structure rendue par [`MediaFile::ts_structure`] : celle de l'index (une
+/// republication par changement de structure, au plus une par paquet), modulo 2^32. Elle n'est
+/// comparée qu'en égalité (le moteur y voit un changement) : au-delà de `u32::MAX`
+/// republications (plus de 800 Go de TS dont chaque paquet changerait la structure,
+/// inatteignable), elle repart de 0 au lieu de se figer ; un changement ne serait manqué que si
+/// exactement 2^32 republications séparaient deux lectures.
+fn structure_generation(generation: u64) -> u32 {
+    u32::try_from(generation & u64::from(u32::MAX)).unwrap_or_default()
+}
+
 /// Fichier TS ouvert (voir la documentation du module).
 struct TsMedia {
     file: TsFile,
@@ -304,7 +314,7 @@ impl MediaFile for TsMedia {
 
     fn ts_structure(&self) -> Option<(TsStructure, u32)> {
         let (structure, generation) = self.file.index().structure_marked();
-        Some((structure, u32::try_from(generation).unwrap_or(u32::MAX)))
+        Some((structure, structure_generation(generation)))
     }
 
     fn reference_video(&self, program: u16) -> Option<u32> {
@@ -737,6 +747,17 @@ mod tests {
         );
         assert_eq!(slow.reads.load(Ordering::SeqCst), 2, "passe allée au bout");
         assert!(media.transport().is_some());
+    }
+
+    /// La génération de la structure repart de 0 après `u32::MAX` au lieu de se figer : deux
+    /// générations successives restent différentes.
+    #[test]
+    fn structure_generation_wraps_instead_of_freezing() {
+        let max = u64::from(u32::MAX);
+        assert_eq!(structure_generation(7), 7);
+        assert_eq!(structure_generation(max), u32::MAX);
+        assert_eq!(structure_generation(max + 1), 0);
+        assert_ne!(structure_generation(max + 1), structure_generation(max + 2));
     }
 
     #[test]
