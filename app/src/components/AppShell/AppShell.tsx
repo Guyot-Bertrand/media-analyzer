@@ -28,6 +28,7 @@ import { OPEN_SHORTCUT, PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
 import { ReportTable } from "../ReportTable/ReportTable";
 import { StructureRail, StructureTree } from "../StructureTree/StructureTree";
+import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { useStructure } from "../StructureTree/useStructure";
 import { formatPid } from "../../format/pid";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
@@ -312,6 +313,7 @@ export function AppShell(): JSX.Element {
                         tabIndex={0}
                       >
                         {activeTab === "video" && <VideoView compact={narrow} />}
+                        {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                       </div>
                     </Tooltip>
                   </div>

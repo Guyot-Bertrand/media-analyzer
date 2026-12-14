@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{CodecName, LeadingName, MsgRef, ParamSetName, PictureKind, RapName};
+use super::{CodecName, LeadingName, MsgRef, ParamSetName, PictureKind, RapName, Severity};
 
 /// Interprétation d'une valeur lue : nom normatif non traduit (« High »), ou message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -60,6 +60,13 @@ pub struct SyntaxNodeView {
     /// de valeur pour lui, par exemple un groupe traversé par un arrêt de lecture, dont la faute
     /// est celle de la règle qui a arrêté).
     pub fault: Option<MsgRef>,
+    /// Autres règles violées par le même champ : fautes relevées au bit de début du champ, d'une
+    /// règle autre que celle de `fault` (un nœud ne garde que la dernière règle posée), une par
+    /// règle, dans l'ordre où elles ont été relevées, mêmes paramètres que `fault`. Vide pour un
+    /// nœud sans `fault` et pour un groupe.
+    pub more_faults: Vec<MsgRef>,
+    /// Gravité la plus haute des règles du nœud (`fault` et `more_faults`) ; `None` sans faute.
+    pub severity: Option<Severity>,
     /// Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
     /// une feuille).
     pub children: (u32, u32),
