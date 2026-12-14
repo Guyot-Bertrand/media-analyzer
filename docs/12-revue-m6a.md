@@ -329,7 +329,8 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   éléments (erreur, puis avertissement, puis information).
 - **Deux fautes au même bit** (spec §3.8) : le moteur rend les autres règles relevées au bit du
   champ (`more_faults`, ajouté au contrat v1) ; l'infobulle les liste toutes, après la règle du
-  nœud.
+  nœud. Les règles posées sur un groupe avant son premier champ restent au groupe, toutes
+  (`UnitTree::group_rules` de `ma-bits`), jamais à ce champ.
 - **Infobulle d'une ligne** : description traduite du terme quand le catalogue en a une
   (`term-<nom>` : `pic_order_cnt_lsb`, `slice_pic_order_cnt_lsb`, `profile_idc`, `level_idc`,
   `nal_unit_type`, `reserved_zero_2bits`), sinon « Élément » ou « Structure de syntaxe de la
@@ -340,10 +341,14 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   bits dans sa colonne (la maquette écrit « 104 312 octets » dans la valeur).
 - **Recherche** : par sous-chaîne du nom, dans les deux arbres ; toutes les correspondances sont
   soulignées d'accent et leurs parents dépliés, la première sélectionnée ; Entrée ou F3 : suivante
-  (Maj : précédente) ; compteur « 1 / 3 » ou « aucun », remis à la première correspondance à
-  chaque image.
-- **Pas à pas** : les arbres de l'image précédente restent affichés (marqués en cours) jusqu'à la
-  lecture de la suivante, sans passage par un état de chargement vide.
+  (Maj : précédente) ; compteur « 1 / 3 » ou « aucun » ; à chaque image, compteur et sélection
+  repartent de la première correspondance.
+- **Pas à pas** : les arbres de l'image précédente restent affichés (marqués en cours) pendant la
+  lecture de la suivante, sans passage par un état de chargement vide. Jamais au-delà : image
+  absente de la fenêtre d'images (pas encore publiée, ou détail de son AU pas encore en base,
+  image de tête d'une piste comprise) ⇒ « Image N pas encore indexée », fenêtre relue à chaque
+  avancée de l'index ; lecture en échec ⇒ l'erreur et « Réessayer » à la place des arbres et de la
+  vue hexadécimale.
 - **Base déc/hex** : un seul arrêt de tabulation, flèches pour basculer.
 - **« Message suivant (F8) »** de la maquette : bouton « Faute suivante » (élément en faute suivant
   des deux arbres), sans raccourci — F8 sert déjà à l'image suivante en erreur (Tâche 12).

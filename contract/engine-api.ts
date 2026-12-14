@@ -751,11 +751,11 @@ value: NodeValue | null, interp: InterpView | null,
  */
 fault: MsgRef | null,
 /**
- * Autres règles violées par le même champ : fautes relevées au bit de début du champ, d'une
- * règle autre que celle de `fault` (un nœud ne garde que la dernière règle posée) et que celles
- * des groupes qui commencent au même bit (faute d'un groupe posée avant son premier champ),
- * une par règle, dans l'ordre où elles ont été relevées, mêmes paramètres que `fault`. Vide
- * pour un nœud sans `fault` et pour un groupe.
+ * Autres règles violées par le nœud que celle de `fault` (un nœud ne garde que la dernière
+ * règle posée), une par règle, dans l'ordre où elles ont été relevées, mêmes paramètres que
+ * `fault`. Champ : fautes relevées à son bit de début, sauf celles posées sur un groupe qui
+ * commence au même bit (avant son premier champ). Groupe : toutes les règles posées sur lui
+ * avant son premier champ. Vide pour un nœud sans `fault`.
  */
 more_faults: Array<MsgRef>,
 /**

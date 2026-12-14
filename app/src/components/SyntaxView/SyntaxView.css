@@ -145,11 +145,6 @@
   flex-direction: column;
 }
 
-.sx-alert {
-  flex: none;
-  border-bottom: 1px solid var(--line);
-}
-
 .sx-panes {
   flex: 1;
   min-height: 0;

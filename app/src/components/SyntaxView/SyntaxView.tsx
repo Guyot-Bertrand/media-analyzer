@@ -95,28 +95,41 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
 
   const [attempt, setAttempt] = useState(0);
   const base = session !== null && video !== null ? { session, video } : null;
+  // Images publiées de la piste : la fenêtre est relue quand l'index avance tant qu'elle ne
+  // contient pas l'image courante (image pas encore publiée, ou détail de son AU pas encore en base).
+  const published = useApp((s) => s.published.find((p) => p.video === video)?.published ?? null);
+  // Image courante trouvée absente de la fenêtre (clé session:piste:image), en attente de l'index.
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const imageKey = base !== null && presIdx !== null ? `${base.session}:${base.video}:${presIdx}` : null;
+  const waitIndex = imageKey !== null && waiting === imageKey;
   // Rang de décodage de l'image courante.
   const itemQ = useEngineQuery(
     "frames_window",
     base !== null && presIdx !== null ? { ...base, mode: "all", pres_idx: presIdx, count: 1 } : null,
-    { attempt },
+    { attempt, version: waitIndex ? String(published ?? "") : "" },
   );
   const item = valueOf(itemQ)?.items.find((i) => i.pres_idx === presIdx) ?? null;
+  // Fenêtre lue sans l'image courante : image pas encore indexée (dit, jamais « en cours »), aussi
+  // pendant la relecture qui suit l'avancée de l'index.
+  if (itemQ.status === "ready" && (item === null) !== waitIndex) setWaiting(item === null ? imageKey : null);
+  const notIndexed = (itemQ.status === "ready" && item === null) || (waitIndex && itemQ.status === "loading");
   const frameQ = useEngineQuery("syntax_frame", base !== null && item !== null ? { ...base, decode_idx: item.decode_idx } : null, {
     attempt,
   });
-  const frameValue = valueOf(frameQ);
-  // Une syntaxe d'une autre piste n'est jamais montrée pour celle-ci.
-  const fresh: SyntaxFrame | null = frameValue !== null && frameValue.video === video ? frameValue : null;
+  const itemError = itemQ.status === "error" ? itemQ.error : null;
+  const frameError = frameQ.status === "error" ? frameQ.error : null;
+  const failed = itemError ?? frameError;
+  // Syntaxe lue pour la demande en cours ; une syntaxe d'une autre piste n'est jamais montrée.
+  const fresh: SyntaxFrame | null = frameQ.status === "ready" && frameQ.value.video === video ? frameQ.value : null;
   // Pas d'à-coup au pas à pas : les arbres de l'image précédente (même session, même piste) restent
-  // affichés, marqués en cours, tant que la suivante n'est pas lue — même quand la fenêtre d'images
-  // ne contient pas encore la nouvelle image (état ajusté pendant le rendu).
+  // affichés, marqués en cours, tant que la suivante se lit (état ajusté pendant le rendu). Jamais
+  // quand la lecture a échoué ou que l'image courante n'est pas indexée : ce n'est pas elle.
   const [shown, setShown] = useState<{ session: number; frame: SyntaxFrame } | null>(null);
   if (fresh !== null && session !== null && (shown === null || shown.frame !== fresh || shown.session !== session)) {
     setShown({ session, frame: fresh });
   }
-  const frame: SyntaxFrame | null =
-    fresh ?? (shown !== null && shown.session === session && shown.frame.video === video && current !== null ? shown.frame : null);
+  const previous = shown !== null && shown.session === session && shown.frame.video === video && current !== null ? shown.frame : null;
+  const frame: SyntaxFrame | null = failed !== null || notIndexed ? null : (fresh ?? previous);
   const frameKey = frame === null || session === null ? "" : `${session}:${frame.video}:${frame.decode_idx}`;
   const units = useMemo(() => (frame === null ? { params: [], au: [] } : unitsOf(frame)), [frame]);
   const allUnits = useMemo(() => [...units.params, ...units.au], [units]);
@@ -181,9 +194,10 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   const [seenFrame, setSeenFrame] = useState("");
   if (seenFrame !== frameKey) {
     setSeenFrame(frameKey);
-    // Correspondances d'une autre image : le compteur repart de la première.
+    // Correspondances d'une autre image : le compteur et la sélection repartent de la première.
     setMatchAt(0);
-    if (frameKey !== "" && matches.length > 0) setExp(withMatchesOpen(exp, matches));
+    const first = matches[0];
+    if (frameKey !== "" && first !== undefined) reveal(first, withMatchesOpen(exp, matches));
   }
 
   const nextFault = (): void => {
@@ -274,17 +288,24 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
 
   // Corps.
   let body: ReactNode;
-  const itemError = itemQ.status === "error" ? itemQ.error : null;
-  const frameError = frameQ.status === "error" ? frameQ.error : null;
   const retry = (): void => setAttempt((a) => a + 1);
   if (session === null || current === null) {
     body = <EmptyState led="off" title={t("syntax-empty")} body={t("syntax-empty-body")} />;
+  } else if (failed !== null) {
+    // Lecture en échec : ni les arbres d'une image précédente ni la vue hexadécimale.
+    body = <ViewError error={failed} onRetry={retry} />;
+  } else if (notIndexed) {
+    body = (
+      <EmptyState
+        led="info"
+        title={t("syntax-not-indexed", { n: n(current.presIdx) })}
+        body={t("syntax-not-indexed-body")}
+      />
+    );
   } else if (frame === null) {
-    const error = itemError ?? frameError;
-    body = error !== null ? <ViewError error={error} onRetry={retry} /> : <LoadingState />;
+    body = <LoadingState />;
   } else {
     const loading = fresh === null || frameQ.status === "loading" || itemQ.status === "loading";
-    const stale = frameError ?? itemError;
     const paramSub = frame.active.length === 0 ? t("syntax-no-params") : frame.active.map(setLabel).join(" · ");
     const auSub = [
       t("syntax-au-sub", { pres: n(frame.pres_idx), decode: n(frame.decode_idx) }),
@@ -349,11 +370,6 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
 
     body = (
       <>
-        {stale !== null && (
-          <div className="sx-alert" role="alert" data-testid="syntax-alert">
-            <ViewError error={stale} onRetry={retry} />
-          </div>
-        )}
         <div className="sx-panes">
           <SyntaxPane
             pane="params"
