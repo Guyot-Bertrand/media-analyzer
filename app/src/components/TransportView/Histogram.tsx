@@ -15,15 +15,15 @@ export const HIST_POINTS = Math.min(48, HIST_BUCKETS);
 export function Histogram({
   session,
   code,
-  pid,
+  pids,
   total,
   state,
   analysis,
 }: {
   session: number;
   code: TrIndicatorCode;
-  /** PID du filtre ; `null` : tous. */
-  pid: number | null;
+  /** PID du filtre (un PID, ou ceux d'un programme : le moteur somme leurs parts) ; vide : tous. */
+  pids: number[];
   total: number;
   state: IndicatorStateName | null;
   analysis: AnalysisRef;
@@ -34,7 +34,7 @@ export function Histogram({
   const asked = total > 0;
   const q = useCoalescedQuery(
     "tr_histogram",
-    asked ? { session, indicator: code, pid, points: HIST_POINTS } : null,
+    asked ? { session, indicator: code, pid: null, pids, points: HIST_POINTS } : null,
     `${analysis.run}:${analysis.bytes_done}:${total}`,
   );
   const value = q.status === "ready" ? q.value : q.status === "idle" ? null : q.previous;

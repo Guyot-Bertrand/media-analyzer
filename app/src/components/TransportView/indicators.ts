@@ -21,11 +21,14 @@ export const INDICATOR_NAMES: Record<TrIndicatorCode, string> = {
   "2.6": "CAT_error",
 };
 
-/** LED de l'état d'un indicateur ; `null` : sans objet pour les PID demandés. */
-export function stateLed(state: IndicatorStateName | null): LedState {
+/**
+ * LED de l'état d'un indicateur ; `null` : sans objet pour les PID demandés. « Pas encore évalué »
+ * n'est « en cours » que pendant l'analyse (`running`) ; après, LED neutre (données insuffisantes).
+ */
+export function stateLed(state: IndicatorStateName | null, running: boolean): LedState {
   switch (state) {
     case "pending":
-      return "run";
+      return running ? "run" : "off";
     case "correct":
       return "ok";
     case "not_evaluable":
@@ -40,9 +43,15 @@ export function stateLed(state: IndicatorStateName | null): LedState {
   }
 }
 
-/** Identifiant Fluent du libellé de l'état d'un indicateur. */
-export function stateLabelId(state: IndicatorStateName | null): string {
-  return state === null ? "tr-ind-none" : `tr-ind-${state.replace("_", "-")}`;
+/**
+ * Identifiant Fluent du libellé de l'état d'un indicateur : « pas encore évalué » pendant
+ * l'analyse, « données insuffisantes » après ; « sans objet » dit « pour les PID choisis » sous un
+ * filtre (`filtered`).
+ */
+export function stateLabelId(state: IndicatorStateName | null, running: boolean, filtered: boolean): string {
+  if (state === null) return filtered ? "tr-ind-none-filtered" : "tr-ind-none";
+  if (state === "pending" && !running) return "tr-ind-pending-final";
+  return `tr-ind-${state.replace("_", "-")}`;
 }
 
 /** Ticks de l'horloge d'arrivée par seconde (27 MHz, comme le PCR). */
@@ -58,24 +67,43 @@ export function formatArrival(ticks: number): string {
   return `${pad(h)}:${pad(m)}:${pad(s)}.${pad(ms % 1000, 3)}`;
 }
 
+/** Programme de l'arbre et ses PID (PMT, flux, PCR), tels que l'arbre du moteur les cite. */
+export interface ProgramPids {
+  program: number;
+  pids: number[];
+}
+
 /**
- * PID cités par l'arbre de structure rendu par le moteur (PMT des programmes et flux), pour le
- * filtre, et PID du PCR des programmes, triés ; aucune règle.
+ * PID cités par l'arbre de structure rendu par le moteur, pour les filtres : PID des PMT et des
+ * flux ; programmes avec leur PMT, les flux rangés sous eux et leur PID de PCR (les membres d'un
+ * programme pour le moteur) ; PID du PCR des programmes. Triés ; aucune règle.
  */
-export function pidsOf(root: StructureNode | null): { pids: number[]; pcrPids: number[] } {
+export function pidsOf(root: StructureNode | null): { pids: number[]; pcrPids: number[]; programs: ProgramPids[] } {
   const all = new Set<number>();
   const pcr = new Set<number>();
-  const visit = (node: StructureNode): void => {
+  const programs: { program: number; pids: Set<number> }[] = [];
+  const visit = (node: StructureNode, prog: Set<number> | null): void => {
     const k = node.kind;
+    let current = prog;
     if (k.type === "program") {
+      current = new Set([k.pmt_pid]);
+      if (k.pcr_pid !== null) {
+        current.add(k.pcr_pid);
+        pcr.add(k.pcr_pid);
+      }
+      programs.push({ program: k.program, pids: current });
       all.add(k.pmt_pid);
-      if (k.pcr_pid !== null) pcr.add(k.pcr_pid);
     } else if (k.type === "stream") {
       all.add(k.pid);
+      current?.add(k.pid);
     }
-    for (const child of node.children) visit(child);
+    for (const child of node.children) visit(child, current);
   };
-  if (root !== null) visit(root);
+  if (root !== null) visit(root, null);
   const sorted = (s: Set<number>): number[] => [...s].sort((a, b) => a - b);
-  return { pids: sorted(all), pcrPids: sorted(pcr) };
+  return {
+    pids: sorted(all),
+    pcrPids: sorted(pcr),
+    programs: programs.map((p) => ({ program: p.program, pids: sorted(p.pids) })),
+  };
 }

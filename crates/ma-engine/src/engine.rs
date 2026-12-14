@@ -2294,8 +2294,9 @@ impl Engine {
         reply
     }
 
-    /// Histogramme des occurrences de l'indicateur `indicator` sur `pid`
-    /// (`None` : tous) de l'analyse TR reflétée, ramené à `points` sommes (au plus
+    /// Histogramme des occurrences de l'indicateur `indicator` sur `pid` et `pids` réunis
+    /// (aucun : tous les PID ; plusieurs : histogrammes des PID sommés part à part) de l'analyse
+    /// TR reflétée, ramené à `points` sommes (au plus
     /// `ma_store::HIST_BUCKETS`). Différable (créneau `"tr_histogram"`).
     ///
     /// # Errors
@@ -2306,6 +2307,7 @@ impl Engine {
         session: SessionId,
         indicator: TrIndicatorCode,
         pid: Option<u16>,
+        pids: Vec<u16>,
         points: u32,
     ) -> Result<Reply<TrHistogram>, ApiError> {
         let reply = self
@@ -2335,7 +2337,7 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |_ctx| transport::histogram(media.as_ref(), snap, ind, pid, points),
+                    move |_ctx| transport::histogram(media.as_ref(), snap, ind, pid, &pids, points),
                 )
             });
         self.still_open(session)?;

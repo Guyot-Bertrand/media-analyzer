@@ -1,4 +1,4 @@
-import type { ApiError, StartAnalysisRequest, TrDashboard, TrDashboardRequest } from "@contract";
+import type { ApiError, StartAnalysisRequest, TrDashboard, TrDashboardRequest, TrHistogramRequest } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
@@ -48,6 +48,8 @@ const row = (code: string): HTMLElement => {
   if (r === undefined) throw new Error(`ligne ${code} absente`);
   return r;
 };
+const histogramPids = (t: FakeTransport): (number[] | null | undefined)[] =>
+  t.calls.filter((c) => c.method === "tr_histogram").map((c) => (c.request as TrHistogramRequest).pids);
 const dashboardCalls = (t: FakeTransport): TrDashboardRequest[] =>
   t.calls.filter((c) => c.method === "tr_dashboard").map((c) => c.request as TrDashboardRequest);
 
@@ -130,9 +132,12 @@ describe("transport view", () => {
     await waitFor(() => expect(within(row("1.4")).getAllByTestId("tr-bin").filter((b) => b.dataset["hit"] === "true")).toHaveLength(1));
     const hist = transport.calls.filter((c) => c.method === "tr_histogram").map((c) => (c.request as { indicator: string }).indicator);
     expect(new Set(hist)).toEqual(new Set(["1.4", "2.4"]));
-    // Synthèse : une erreur de priorité 1, un avertissement de priorité 2.
-    expect(plain(screen.getByTestId("tr-kpi-p1").textContent)).toContain("1 indicateur en erreur");
-    expect(plain(screen.getByTestId("tr-kpi-p2").textContent)).toContain("1 avertissement");
+    // Synthèse : erreurs et avertissements comptés tels que le moteur les rend.
+    expect(plain(screen.getByTestId("tr-kpi-p1").textContent)).toContain("1 erreur · 0 avertissement");
+    expect(screen.getByTestId("tr-kpi-p1").dataset["led"]).toBe("err");
+    expect(plain(screen.getByTestId("tr-kpi-p2").textContent)).toContain("0 erreur · 1 avertissement");
+    // Sans objet hors filtre : « Sans objet », sans parler de PID choisis.
+    expect(within(row("2.6")).getByRole("img").getAttribute("aria-label")).toBe("Sans objet");
     // Informations PCR du PID du PCR du programme.
     await waitFor(() => expect(screen.getAllByTestId("tr-pcr-row")).toHaveLength(2));
   });
@@ -162,12 +167,57 @@ describe("transport view", () => {
     fireEvent.change(screen.getByTestId("tr-filter-pid"), { target: { value: String(0x0100) } });
     await waitFor(() => expect(dashboardCalls(transport).at(-1)?.pids).toEqual([0x0100]));
     // Histogrammes du même PID.
+    await waitFor(() => expect(histogramPids(transport)).toContainEqual([0x0100]));
+    // Sous un filtre, « sans objet » dit « pour les PID choisis ».
     await waitFor(() =>
-      expect(transport.calls.filter((c) => c.method === "tr_histogram").map((c) => (c.request as { pid: number | null }).pid)).toContain(0x0100),
+      expect(within(row("2.6")).getByRole("img").getAttribute("aria-label")).toBe("Sans objet pour les PID choisis"),
     );
     // Retour à tous les PID.
     fireEvent.change(screen.getByTestId("tr-filter-pid"), { target: { value: "" } });
     await waitFor(() => expect(dashboardCalls(transport).at(-1)?.pids).toEqual([]));
+  });
+
+  test("program filter asks the engine for the pids the tree lists under the program", async () => {
+    const transport = engine(() => syntheticDashboard("complete"));
+    renderView(transport);
+    await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+    // Programme 1 de l'arbre : PMT 0x1000, flux 0x0100 (porteur du PCR) et 0x0101.
+    fireEvent.change(screen.getByTestId("tr-filter-program"), { target: { value: "1" } });
+    await waitFor(() => expect(dashboardCalls(transport).at(-1)?.pids).toEqual([0x0100, 0x0101, 0x1000]));
+    // Histogrammes : les PID du programme, sommés par le moteur.
+    await waitFor(() => expect(histogramPids(transport)).toContainEqual([0x0100, 0x0101, 0x1000]));
+    expect(screen.getByTestId("tr-filter-pid")).toHaveValue("");
+    // Un PID choisi remplace le programme.
+    fireEvent.change(screen.getByTestId("tr-filter-pid"), { target: { value: String(0x0101) } });
+    await waitFor(() => expect(dashboardCalls(transport).at(-1)?.pids).toEqual([0x0101]));
+    expect(screen.getByTestId("tr-filter-program")).toHaveValue("");
+  });
+
+  test("synthesis tiles never claim conformity without faults", async () => {
+    // Analyse finie sans erreur ni avertissement, mais un indicateur jamais évalué.
+    const transport = engine(() => {
+      const d = syntheticDashboard("complete");
+      return {
+        ...d,
+        indicators: d.indicators.map((v) =>
+          v.indicator === "1.6"
+            ? { ...v, state: "pending" as const }
+            : v.state === "error" || v.state === "warning"
+              ? { ...v, state: "correct" as const, total: 0, first: null, last: null }
+              : v,
+        ),
+      };
+    });
+    renderView(transport);
+    await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+    for (const p of ["p1", "p2"]) {
+      const tile = screen.getByTestId(`tr-kpi-${p}`);
+      expect(tile.dataset["led"]).toBe("info");
+      expect(plain(tile.textContent)).toContain("Aucune faute relevée");
+    }
+    // Jamais évalué alors que l'analyse est finie : données insuffisantes, LED neutre.
+    expect(row("1.6").dataset["led"]).toBe("off");
+    expect(within(row("1.6")).getByRole("img").getAttribute("aria-label")).toMatch(/^Données insuffisantes/);
   });
 
   test("indicator names stay untranslated", async () => {
@@ -210,5 +260,9 @@ describe("transport view", () => {
     act(() => transport.emit({ type: "job", job: syntheticTrJob("cancelled", 0.1) }));
     await screen.findByRole("alert");
     expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
+    // Barre d'outils : l'état n'est plus connu, ni « en cours » ni « Interrompre ».
+    expect(screen.getByTestId("tr-state")).not.toHaveTextContent(/en cours/);
+    expect(screen.getByTestId("tr-state")).toHaveTextContent(/État de l’analyse inconnu/);
+    expect(screen.queryByTestId("tr-stop")).toBeNull();
   });
 });

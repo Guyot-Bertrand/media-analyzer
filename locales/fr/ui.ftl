@@ -710,6 +710,9 @@ hex-short = { $n ->
 tr-toolbar = Outils de la vue Transport
 tr-pid = PID
 tr-pid-tip = Limiter les indicateurs à un PID
+tr-program = Programme
+tr-program-tip = Limiter les indicateurs aux PID d’un programme (PMT, flux, PCR)
+tr-program-option = Programme { $program }
 tr-all = Tous
 tr-no-file = Aucun fichier prêt
 tr-state-none = Aucune analyse TR 101 290 lancée
@@ -719,6 +722,7 @@ tr-state-running = Analyse en cours · { $percent } % · résultats partiels
 tr-state-complete = Analyse terminée · { $size }
 tr-state-cancelled = Analyse interrompue · { $percent } % · résultats partiels
 tr-state-failed = Analyse en échec · { $percent } % · résultats partiels
+tr-state-unreadable = État de l’analyse inconnu : la relecture du tableau de bord a échoué
 tr-stop = Interrompre
 tr-stop-tip = Interrompre l’analyse TR 101 290 — les résultats partiels restent affichés
 tr-rerun = Relancer
@@ -737,19 +741,21 @@ tr-col-dist = Répartition
 tr-col-dist-tip = Occurrences le long du fichier (en octets) ; en gris, la partie pas encore analysée
 tr-kpi-p1-tip = Synthèse des indicateurs de priorité 1 (indispensables au décodage)
 tr-kpi-p2-tip = Synthèse des indicateurs de priorité 2 (surveillance recommandée)
-tr-kpi-p1-value = { $count ->
-    [0] Aucun indicateur en erreur
-    [one] 1 indicateur en erreur
-   *[other] { $count } indicateurs en erreur
+tr-kpi-clean = Aucune faute relevée
+tr-kpi-errors = { $count ->
+    [one] { $count } erreur
+   *[other] { $count } erreurs
 }
-tr-kpi-p2-value = { $count ->
-    [0] Aucun avertissement
-    [one] 1 avertissement
+tr-kpi-warnings = { $count ->
+    [one] { $count } avertissement
    *[other] { $count } avertissements
 }
-tr-kpi-sub = { $count ->
-    [one] { $name } · 1 occurrence
-   *[other] { $name } · { $total } occurrences
+tr-kpi-occ = { $count ->
+    [one] 1 occurrence
+   *[other] { $total } occurrences
+}
+}
+}
 }
 tr-kpi-none = —
 tr-kpi-progress = Fichier analysé
@@ -761,7 +767,9 @@ tr-ind-not-evaluable = Non évaluable
 tr-ind-warning = Avertissement
 tr-ind-error = Erreur
 tr-ind-disabled = Désactivé (réglages)
-tr-ind-none = Sans objet pour ces PID
+tr-ind-none = Sans objet
+tr-ind-none-filtered = Sans objet pour les PID choisis
+tr-ind-pending-final = Données insuffisantes (jamais évalué sur la partie analysée)
 tr-at-packet = paquet { $packet }
 tr-jump-tip = Paquet { $packet } · position { $offset } · image { $frame } — cliquer pour aller à cette image
 tr-jump-none-tip = Paquet { $packet } · position { $offset } · aucune image située
@@ -785,6 +793,10 @@ tr-pcr-none = Aucun PCR jugé sur ce PID
 analysis-banner = Analyses du fichier
 analysis-banner-software = Décodage logiciel : les analyses ne sont pas lancées d’office, pour garder la navigation fluide.
 analysis-banner-on-demand = Analyses lancées à la demande (réglages).
+analysis-banner-hw-off = Décodage matériel désactivé (réglages) : les analyses ne sont pas lancées d’office.
+analysis-banner-generic = Les analyses de ce fichier n’ont pas été lancées automatiquement.
+analysis-banner-failed = L’état des analyses n’a pas pu être lu ({ $reason }) : rien n’est proposé, pour ne pas relancer une analyse déjà en cours.
+analysis-reread-tip = Relire l’état des analyses du fichier
 analysis-banner-kinds = À lancer : { $kinds }
 analysis-kind-tr101290 = TR 101 290
 analysis-kind-bitrate = débits

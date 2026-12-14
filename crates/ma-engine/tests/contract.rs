@@ -761,7 +761,8 @@ fn every_request_parses_from_its_required_fields_only() {
         let json = serde_json::Value::Object(json);
         parse(json.clone()).unwrap_or_else(|e| panic!("{name} depuis {json} : {e}"));
     }
-    assert_eq!(optional, 9, "champs facultatifs des requêtes");
+    // Dix depuis `TrHistogramRequest.pids` (Tâche 18, ronde 1).
+    assert_eq!(optional, 10, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names

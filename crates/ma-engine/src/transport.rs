@@ -32,6 +32,7 @@
 //!   `AnalysisRef { run: 0 ou le nouveau RunId, state: Running, bytes_done: 0 }` et des listes
 //!   vides, jamais les résultats de l'analyse précédente.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -247,7 +248,7 @@ pub(crate) fn dashboard(
         .iter()
         .filter(|r| pids.is_empty() || r.pid.is_some_and(|p| pids.contains(&p)))
         .collect();
-    let indicators = indicator_views(&all, &kept, &summary, analysis.state == RunState::Running);
+    let indicators = indicator_views(&all, &kept, &summary, analysis.state);
     Ok(TrDashboard {
         analysis: Some(analysis),
         states: kept.into_iter().map(convert::indicator_row).collect(),
@@ -258,14 +259,16 @@ pub(crate) fn dashboard(
 
 /// Les 13 indicateurs sur les PID de la requête réunis (`IndicatorView`) : pire état des lignes
 /// gardées `kept` (`Disabled` si l'indicateur l'est dans `all`, même quand le filtre écarte sa
-/// ligne sans PID ; sans ligne, `Pending` si `running`, sinon `None`), occurrences des résumés
-/// `summary` réunies (total, plus petit et plus grand numéro de paquet).
+/// ligne sans PID ; sans ligne, donc jamais contrôlé : `None`, sans objet, si l'analyse `run` est
+/// `Complete`, sinon `Pending`), occurrences des résumés `summary` réunies (total, plus petit et
+/// plus grand numéro de paquet).
 pub(crate) fn indicator_views(
     all: &[TrStateRow],
     kept: &[&TrStateRow],
     summary: &[SummaryRow],
-    running: bool,
+    run: RunState,
 ) -> Vec<IndicatorView> {
+    let complete = run == RunState::Complete;
     TrIndicatorCode::ALL
         .into_iter()
         .map(|code| {
@@ -281,7 +284,7 @@ pub(crate) fn indicator_views(
             let state = if disabled {
                 Some(IndicatorState::Disabled)
             } else {
-                worst.or(running.then_some(IndicatorState::Pending))
+                worst.or((!complete).then_some(IndicatorState::Pending))
             };
             let rows = summary.iter().filter(|r| r.indicator == code);
             IndicatorView {
@@ -317,6 +320,7 @@ pub(crate) fn histogram(
     snap: Option<Snapshot>,
     indicator: Indicator,
     pid: Option<u16>,
+    pids: &[u16],
     points: u32,
 ) -> Result<TrHistogram, ApiError> {
     let span = media
@@ -325,16 +329,35 @@ pub(crate) fn histogram(
         .span();
     let store = media.store();
     let (analysis, run) = reflected(store, snap)?;
+    // PID demandés : `pid` et `pids` réunis ; aucun : tous.
+    let wanted: BTreeSet<u16> = pid.into_iter().chain(pids.iter().copied()).collect();
     let buckets = match run {
-        Some(run) => store
-            .tr_histogram(run, indicator, pid, points)
+        Some(run) if wanted.is_empty() => store
+            .tr_histogram(run, indicator, None, points)
             .map_err(|e| convert::store_error(&e))?,
+        Some(run) => {
+            let mut sum: Vec<u64> = Vec::new();
+            for &p in &wanted {
+                let h = store
+                    .tr_histogram(run, indicator, Some(p), points)
+                    .map_err(|e| convert::store_error(&e))?;
+                if sum.is_empty() {
+                    sum = h;
+                } else {
+                    for (a, b) in sum.iter_mut().zip(h) {
+                        *a += b;
+                    }
+                }
+            }
+            sum
+        }
         None => Vec::new(),
     };
     Ok(TrHistogram {
         analysis,
         indicator: TrIndicatorCode::of(indicator),
         pid,
+        pids: pids.to_vec(),
         offset_from: span.start,
         offset_to: span.end,
         buckets,
@@ -761,8 +784,15 @@ mod tests {
             .iter()
             .filter(|r| r.pid.is_some_and(|p| (0x100..0x102).contains(&p)))
             .collect();
-        for (running, pat) in [(true, Some(IndicatorStateName::Pending)), (false, None)] {
-            let v = indicator_views(&all, &kept, &[], running);
+        // Analyse en cours, annulée ou en échec (`complete` faux) : jamais contrôlé, donc en
+        // attente ; finie : sans objet.
+        for (run, pat) in [
+            (RunState::Running, Some(IndicatorStateName::Pending)),
+            (RunState::Cancelled, Some(IndicatorStateName::Pending)),
+            (RunState::Failed, Some(IndicatorStateName::Pending)),
+            (RunState::Complete, None),
+        ] {
+            let v = indicator_views(&all, &kept, &[], run);
             assert_eq!(v.len(), 13);
             assert_eq!(
                 view(&v, TrIndicatorCode::Continuity).state,
@@ -776,7 +806,7 @@ mod tests {
         }
         // Seule la ligne « en cours » : en cours.
         let pending: Vec<&TrStateRow> = all.iter().filter(|r| r.pid == Some(0x102)).collect();
-        let v = indicator_views(&all, &pending, &[], false);
+        let v = indicator_views(&all, &pending, &[], RunState::Complete);
         assert_eq!(
             view(&v, TrIndicatorCode::Continuity).state,
             Some(IndicatorStateName::Pending)

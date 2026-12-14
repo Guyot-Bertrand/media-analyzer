@@ -474,6 +474,7 @@ impl Recorder {
             session,
             indicator: TrIndicatorCode::Continuity,
             pid: None,
+            pids: Vec::new(),
             points: 64,
         });
         let _ = self.reply(BitrateStatsRequest {

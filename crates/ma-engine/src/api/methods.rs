@@ -373,21 +373,26 @@ pub struct TrDashboardRequest {
 }
 request!(TrDashboardRequest, tr_dashboard -> Reply<TrDashboard>, |r| (r.session, r.pids));
 
-/// `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` (absent : tous), en
-/// `points` sommes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` et `pids` réunis (aucun :
+/// tous les PID), en `points` sommes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TrHistogramRequest {
     pub session: SessionId,
     pub indicator: TrIndicatorCode,
     #[serde(default)]
     #[ts(optional = nullable)]
     pub pid: Option<u16>,
+    /// PID ajoutés à `pid` (par exemple ceux d'un programme) : les parts somment leurs
+    /// occurrences. Vide : absent du JSON (requêtes d'avant ce champ inchangées).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
+    pub pids: Vec<u16>,
     pub points: u32,
 }
 request!(
     TrHistogramRequest,
     tr_histogram -> Reply<TrHistogram>,
-    |r| (r.session, r.indicator, r.pid, r.points)
+    |r| (r.session, r.indicator, r.pid, r.pids, r.points)
 );
 
 /// `pcr_info` : informations PCR du PID `pid`, en `points` groupes.

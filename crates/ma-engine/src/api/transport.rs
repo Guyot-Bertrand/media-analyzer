@@ -247,8 +247,9 @@ pub struct IndicatorView {
     /// Pire état de ses lignes `states` (`IndicatorState::worst` : `Disabled` l'emporte, puis
     /// `Error` > `Warning` > `NotEvaluable` > `Correct` > `Pending`) ; `Disabled` aussi quand
     /// l'indicateur est désactivé et que le filtre de PID écarte sa ligne sans PID. Sans aucune
-    /// ligne : `Pending` tant que l'analyse est en cours, `None` (indicateur sans objet pour ces
-    /// PID) une fois finie.
+    /// ligne (jamais contrôlé sur ces PID) : `None` (sans objet pour ces PID) seulement si
+    /// l'analyse est `Complete` ; `Pending` sinon (en cours, annulée ou en échec : le fichier n'a
+    /// pas été lu en entier).
     pub state: Option<IndicatorStateName>,
     /// Occurrences de ses résumés réunis (somme des `SummaryRow::total`).
     #[ts(type = "number")]
@@ -272,7 +273,8 @@ pub struct TrDashboard {
     pub indicators: Vec<IndicatorView>,
 }
 
-/// Histogramme des occurrences de l'indicateur `indicator` (sur `pid`, ou tous les PID) le long
+/// Histogramme des occurrences de l'indicateur `indicator` (sur `pid` et `pids` réunis, ou tous les
+/// PID si aucun n'est donné) le long
 /// du fichier, en octets : les `buckets` découpent `[offset_from, offset_to)` (de la 1re synchro
 /// à la fin du fichier) en parts contiguës, par offset croissant. L'histogramme est tenu sur
 /// 1 024 tranches égales de cette étendue ; la part `i` sur `n` en somme les tranches
@@ -284,6 +286,8 @@ pub struct TrHistogram {
     /// Indicateur de la requête.
     pub indicator: TrIndicatorCode,
     pub pid: Option<u16>,
+    /// `pids` de la requête (les parts somment les occurrences de `pid` et de `pids` réunis).
+    pub pids: Vec<u16>,
     #[ts(type = "number")]
     pub offset_from: u64,
     #[ts(type = "number")]

@@ -710,6 +710,9 @@ hex-short = { $n ->
 tr-toolbar = Transport view tools
 tr-pid = PID
 tr-pid-tip = Limit indicators to one PID
+tr-program = Program
+tr-program-tip = Limit indicators to the PIDs of one program (PMT, streams, PCR)
+tr-program-option = Program { $program }
 tr-all = All
 tr-no-file = No file ready
 tr-state-none = No TR 101 290 analysis started
@@ -719,6 +722,7 @@ tr-state-running = Analysis in progress · { $percent } % · partial results
 tr-state-complete = Analysis complete · { $size }
 tr-state-cancelled = Analysis stopped · { $percent } % · partial results
 tr-state-failed = Analysis failed · { $percent } % · partial results
+tr-state-unreadable = Analysis state unknown: reading the dashboard again failed
 tr-stop = Stop
 tr-stop-tip = Stop the TR 101 290 analysis — partial results stay visible
 tr-rerun = Run again
@@ -737,19 +741,21 @@ tr-col-dist = Distribution
 tr-col-dist-tip = Occurrences along the file (in bytes); grey: not analyzed yet
 tr-kpi-p1-tip = Summary of priority 1 indicators (essential for decoding)
 tr-kpi-p2-tip = Summary of priority 2 indicators (monitoring recommended)
-tr-kpi-p1-value = { $count ->
-    [0] No indicator in error
-    [one] 1 indicator in error
-   *[other] { $count } indicators in error
+tr-kpi-clean = No fault found
+tr-kpi-errors = { $count ->
+    [one] { $count } error
+   *[other] { $count } errors
 }
-tr-kpi-p2-value = { $count ->
-    [0] No warning
-    [one] 1 warning
+tr-kpi-warnings = { $count ->
+    [one] { $count } warning
    *[other] { $count } warnings
 }
-tr-kpi-sub = { $count ->
-    [one] { $name } · 1 occurrence
-   *[other] { $name } · { $total } occurrences
+tr-kpi-occ = { $count ->
+    [one] 1 occurrence
+   *[other] { $total } occurrences
+}
+}
+}
 }
 tr-kpi-none = —
 tr-kpi-progress = File analyzed
@@ -761,7 +767,9 @@ tr-ind-not-evaluable = Not evaluable
 tr-ind-warning = Warning
 tr-ind-error = Error
 tr-ind-disabled = Disabled (settings)
-tr-ind-none = Not applicable to these PIDs
+tr-ind-none = Not applicable
+tr-ind-none-filtered = Not applicable to the chosen PIDs
+tr-ind-pending-final = Insufficient data (never evaluated on the analyzed part)
 tr-at-packet = packet { $packet }
 tr-jump-tip = Packet { $packet } · position { $offset } · picture { $frame } — click to go to this picture
 tr-jump-none-tip = Packet { $packet } · position { $offset } · no picture located
@@ -785,6 +793,10 @@ tr-pcr-none = No PCR checked on this PID
 analysis-banner = File analyses
 analysis-banner-software = Software decoding: analyses are not started automatically, to keep navigation smooth.
 analysis-banner-on-demand = Analyses run on demand (settings).
+analysis-banner-hw-off = Hardware decoding disabled (settings): analyses are not started automatically.
+analysis-banner-generic = The analyses of this file were not started automatically.
+analysis-banner-failed = The state of the analyses could not be read ({ $reason }): nothing is proposed, so as not to restart an analysis already running.
+analysis-reread-tip = Read the state of the file analyses again
 analysis-banner-kinds = To run: { $kinds }
 analysis-kind-tr101290 = TR 101 290
 analysis-kind-bitrate = bitrates
