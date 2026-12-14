@@ -443,7 +443,9 @@ pub trait MediaFile: Send + Sync {
     /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
     /// `offset` (`TsIndex::frame_at` sur la voie [`ma_store::ReadLane::Query`], index peut-être
     /// en cours) : son `decode_idx`, `None` si la position n'a pas (encore) d'image ou pour un
-    /// autre format. [`MediaFile::frame_at_on`] sur la voie des requêtes.
+    /// autre format ; la règle de [`MediaFile::locate_frame_on`] (index complet, la dernière
+    /// image contient tout ce qui la suit), sans distinguer l'attente de l'absence.
+    /// [`MediaFile::frame_at_on`] sur la voie des requêtes.
     ///
     /// # Errors
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
@@ -466,8 +468,10 @@ pub trait MediaFile: Send + Sync {
     }
     /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
     /// `offset`, l'attente dite (`FrameAt::Pending`) : position après la dernière image publiée
-    /// tant que l'indexation n'est pas finie, ou vidéo du programme pas encore connue. Index
-    /// fini, la dernière image contient tout ce qui la suit. Autre format : `FrameAt::None`.
+    /// ou vidéo du programme pas encore connue, tant que l'indexation est en cours. Index
+    /// complet, la dernière image contient tout ce qui la suit ; indexation arrêtée avant la fin
+    /// (annulée, en échec), ce qui n'est pas situé ne le sera jamais (`FrameAt::None`). Autre
+    /// format : `FrameAt::None`. [`MediaFile::frame_at_on`] suit la même règle.
     ///
     /// # Errors
     /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).

@@ -454,8 +454,10 @@ Maquette : `BitrateView.dc.html`. Composant : `app/src/components/BitrateView/`.
   de l'instant (`SeriesPointView.frame` : image de la piste courante qui contient le premier paquet
   du point, comme les occurrences TR 101 290). **Contrat agrandi** : `BitrateSeriesRequest.video`
   (facultatif), `SeriesPointView.frame` et `SeriesPointView.frame_pending` ; l'interface ne fait
-  aucun calcul d'instant ni d'index. Index fini, la dernière image contient la fin du fichier
-  (`MediaFile::locate_frame_on`). Sans image située parce que le point précède la première image,
+  aucun calcul d'instant ni d'index. Index complet (`Progress::complete`), la dernière image
+  contient la fin du fichier (`MediaFile::locate_frame_on`), pour les points de débit comme pour
+  les messages du rapport situés par leur position ; indexation annulée ou en échec, une position
+  non située ne l'est jamais (`frame_pending` faux, pas d'image). Sans image située parce que le point précède la première image,
   le point le plus proche qui en a une ; aucune : « Aucune image située à cet instant ». Point dont
   l'image n'est pas encore connue (index en cours) : « Position pas encore indexée », jamais une
   autre image ; la série est relue quand l'index avance. L'axe des temps va du début de la première tranche à la
