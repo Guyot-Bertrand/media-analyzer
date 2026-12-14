@@ -4,6 +4,7 @@
 // fichiers récents (taille, chemin, date, état du fichier), formats et analyses disponibles, barre
 // d'état. L'ouverture en cours d'un fichier y est dite jusqu'à l'écran principal.
 import type { JSX } from "react";
+import { useShortcuts } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore } from "../../store/context";
 import type { PanelHidden } from "../../store/prefs";
@@ -11,6 +12,7 @@ import { useNarrow } from "../AppShell/AppShell";
 import { defaultHidden } from "../AppShell/layout";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
 import { useOpenFlow } from "../OpenDialog/openFlow";
+import { SETTINGS_SHORTCUT, useSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { StatusBar } from "../StatusBar/StatusBar";
 import { TitleBar } from "../TitleBar/TitleBar";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -35,6 +37,8 @@ export function WelcomeScreen(): JSX.Element {
   const t = useT();
   const store = useAppStore();
   const flow = useOpenFlow();
+  const settings = useSettingsFlow();
+  useShortcuts([{ keys: SETTINGS_SHORTCUT, run: () => settings.openSettings() }]);
   const recent = useApp((s) => s.prefs.recent);
   const prefsHidden = useApp((s) => s.prefs.hidden);
   const narrow = useNarrow();
@@ -44,13 +48,14 @@ export function WelcomeScreen(): JSX.Element {
     store.getState().updatePrefs({ hidden: { ...hidden, [id]: !hidden[id] } });
 
   return (
-    <div className="welcome-screen" data-testid="welcome" inert={flow.modal}>
+    <div className="welcome-screen" data-testid="welcome" inert={flow.modal || settings.open}>
       <TitleBar
         compact={narrow}
         hidden={hidden}
         onTogglePanel={togglePanel}
         onOpen={() => flow.showOpenDialog()}
         onCloseFile={() => flow.closeFile()}
+        onSettings={() => settings.openSettings()}
         file={null}
         navigation={null}
       />

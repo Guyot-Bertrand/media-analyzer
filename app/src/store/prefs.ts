@@ -1,5 +1,5 @@
 // Préférences propres à l'interface (spec §3.5), hors du contrat : fichiers récents, densité des
-// tableaux, thème « système », disposition des panneaux. Stockage local du navigateur en M6a
+// tableaux, thème « système », base des valeurs de la vue Syntaxe, disposition des panneaux. Stockage local du navigateur en M6a
 // (`localPrefs`), stockage de la coque Tauri en M6b.
 
 /**
@@ -25,6 +25,8 @@ export interface UiPrefs {
   recent: RecentFile[];
   density: "compact" | "comfortable";
   themeFollowsSystem: boolean;
+  /** Valeurs de la vue Syntaxe en hexadécimal à l'ouverture de la vue (SET.DISPLAY.01). */
+  syntaxHex: boolean;
   layout: PanelLayout;
   /**
    * Panneaux masqués (Ctrl+1/2/3). `null` : jamais choisi, d'après la largeur de la fenêtre
@@ -59,6 +61,7 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   recent: Object.freeze([]) as unknown as RecentFile[],
   density: "compact",
   themeFollowsSystem: false,
+  syntaxHex: false,
   layout: Object.freeze({ structure: 15, data: 16, report: 20 }),
   hidden: null,
 });
@@ -135,10 +138,12 @@ export function readPrefs(v: unknown): UiPrefs {
   if (!isObject(v)) return DEFAULT_PREFS;
   const density = v["density"];
   const follows = v["themeFollowsSystem"];
+  const syntaxHex = v["syntaxHex"];
   return {
     recent: readRecent(v["recent"]),
     density: density === "compact" || density === "comfortable" ? density : DEFAULT_PREFS.density,
     themeFollowsSystem: typeof follows === "boolean" ? follows : DEFAULT_PREFS.themeFollowsSystem,
+    syntaxHex: typeof syntaxHex === "boolean" ? syntaxHex : DEFAULT_PREFS.syntaxHex,
     layout: readLayout(v["layout"]),
     hidden: readHidden(v["hidden"]),
   };

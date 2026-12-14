@@ -22,6 +22,7 @@ const API_ERROR_TYPES: Record<ApiError["type"], true> = {
   decode: true,
   unsupported: true,
   workspace: true,
+  settings_changed: true,
   internal: true,
 };
 

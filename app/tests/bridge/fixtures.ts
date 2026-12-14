@@ -211,8 +211,9 @@ function listenReplies(page: Page): EngineReplies {
       if (m.id === undefined || m.ok === undefined || m.ok === null) return;
       const call = sent.get(m.id);
       if (call === undefined) return;
-      // `open` rend le numéro de la session ouverte (ni `Reply` ni `Answer`).
-      if (call.method === "open") {
+      // `open` rend le numéro de la session ouverte, `settings` et `set_settings` les réglages (ni
+      // `Reply` ni `Answer`).
+      if (call.method === "open" || call.method === "settings" || call.method === "set_settings") {
         got.push({ ...call, value: m.ok });
         return;
       }

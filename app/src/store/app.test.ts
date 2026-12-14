@@ -14,7 +14,7 @@ import {
   syntheticStructure,
 } from "../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../test/render";
-import { createAppStore, firstVideo } from "./app";
+import { SETTINGS_ATTEMPTS, createAppStore, firstVideo } from "./app";
 import { useApp } from "./context";
 import { DEFAULT_PREFS, type UiPrefs, localPrefs, memoryPrefs } from "./prefs";
 
@@ -319,11 +319,102 @@ describe("app store", () => {
     store.setState({ settings: stale });
     await store.getState().saveSettings((fresh) => ({ ...fresh, ui: { ...fresh.ui, language: "en" } }));
     expect(t.calls.filter((c) => c.method === "set_settings").map((c) => c.request)).toEqual([
-      { settings: { ...onEngine, ui: { ...onEngine.ui, language: "en" } } },
+      { settings: { ...onEngine, ui: { ...onEngine.ui, language: "en" } }, expected: onEngine },
     ]);
     expect(store.getState().settings?.formats.extensions).toEqual({ xyz: "ts" });
     await store.getState().reloadSettings();
     expect(store.getState().settings).toEqual(onEngine);
+  });
+
+  test("a settings write is abandoned and reported when the read fails", async () => {
+    const { t } = engine();
+    t.on("settings", () => ({ type: "internal", message: { id: "api-internal", params: [] } }) as const);
+    t.on("set_settings", (r) => r.settings);
+    const store = makeStore(t);
+    await expect(store.getState().saveSettings((fresh) => fresh)).rejects.toMatchObject({
+      name: "EngineFailure",
+      error: { type: "internal" },
+    });
+    expect(t.calls.filter((c) => c.method === "set_settings")).toEqual([]);
+    expect(store.getState().settings).toBeNull();
+  });
+
+  test("a write refused as stale is redone on the settings read again", async () => {
+    const { t } = engine();
+    const first = syntheticSettings();
+    // Extension mémorisée par le moteur entre la première lecture et l'écriture.
+    const second = { ...first, formats: { extensions: { xyz: "ts" } } } as const;
+    const reads = [first, second];
+    t.on("settings", () => reads.shift() ?? second);
+    t.on("set_settings", (r) =>
+      r.expected?.formats.extensions["xyz"] === undefined ? ({ type: "settings_changed" } as const) : r.settings,
+    );
+    const store = makeStore(t);
+    await store.getState().saveSettings((fresh) => ({ ...fresh, ui: { ...fresh.ui, theme: "light" } }));
+    expect(t.calls.map((c) => c.method)).toEqual(["settings", "set_settings", "settings", "set_settings"]);
+    expect(t.calls[3]?.request).toEqual({ settings: { ...second, ui: { ...second.ui, theme: "light" } }, expected: second });
+    expect(store.getState().settings?.formats.extensions).toEqual({ xyz: "ts" });
+    expect(store.getState().settings?.ui.theme).toBe("light");
+  });
+
+  test("a write still refused after the last attempt reports the failure", async () => {
+    const { t } = engine();
+    t.on("set_settings", () => ({ type: "settings_changed" }) as const);
+    const store = makeStore(t);
+    await expect(store.getState().saveSettings((fresh) => fresh)).rejects.toMatchObject({
+      name: "EngineFailure",
+      error: { type: "settings_changed" },
+    });
+    expect(t.calls.filter((c) => c.method === "set_settings")).toHaveLength(SETTINGS_ATTEMPTS);
+    expect(store.getState().settings).toBeNull();
+  });
+
+  test("settings reads and writes run one at a time in call order", async () => {
+    const { t } = engine();
+    const old = syntheticSettings();
+    const written = { ...old, ui: { ...old.ui, language: "en" } } as const;
+    let onEngine: typeof old = old;
+    /** Réponses de `settings` en attente, réglées par le test. */
+    const pending: (() => void)[] = [];
+    t.on("settings", () => {
+      const value = onEngine;
+      return new Promise((resolve) => pending.push(() => resolve(value)));
+    });
+    t.on("set_settings", (r) => {
+      onEngine = r.settings;
+      return r.settings;
+    });
+    const store = makeStore(t);
+    // Relecture en vol, puis écriture : la lecture de l'écriture attend la fin de la relecture.
+    const reload = store.getState().reloadSettings();
+    const save = store.getState().saveSettings((fresh) => ({ ...fresh, ui: { ...fresh.ui, language: "en" } }));
+    // Relecture demandée pendant l'écriture : elle part après l'écriture, jamais avant.
+    const late = store.getState().reloadSettings();
+    await settle();
+    expect(t.calls.map((c) => c.method)).toEqual(["settings"]);
+    pending.shift()?.();
+    await reload;
+    await settle();
+    expect(t.calls.map((c) => c.method)).toEqual(["settings", "settings"]);
+    pending.shift()?.();
+    await save;
+    expect(store.getState().settings).toEqual(written);
+    await settle();
+    expect(t.calls.map((c) => c.method)).toEqual(["settings", "settings", "set_settings", "settings"]);
+    pending.shift()?.();
+    await late;
+    expect(store.getState().settings).toEqual(written);
+  });
+
+  test("a failed write does not block the settings that follow", async () => {
+    const { t } = engine();
+    let fail = true;
+    t.on("set_settings", (r) => (fail ? ({ type: "io", kind: "other" } as const) : r.settings));
+    const store = makeStore(t);
+    await expect(store.getState().saveSettings((fresh) => fresh)).rejects.toMatchObject({ name: "EngineFailure" });
+    fail = false;
+    await store.getState().saveSettings((fresh) => ({ ...fresh, video: { ...fresh.video, jump_gops: 2 } }));
+    expect(store.getState().settings?.video.jump_gops).toBe(2);
   });
 
   test("prefs survive a reload and bad storage falls back to defaults", () => {

@@ -190,6 +190,10 @@ pub enum ApiError {
     Workspace {
         message: MsgRef,
     },
+    /// Écriture conditionnelle des réglages (`set_settings` avec `expected`) refusée : les
+    /// réglages courants ne sont plus ceux sur lesquels la nouvelle valeur a été calculée (le
+    /// moteur ou un autre appel les a changés entre-temps). Rien n'est écrit ; relire et refaire.
+    SettingsChanged,
     Internal {
         message: MsgRef,
     },
@@ -261,6 +265,7 @@ impl ApiError {
                 UnsupportedReason::NoSyntax => messages::API_UNSUPPORTED_NO_SYNTAX,
                 UnsupportedReason::PathNotUtf8 => messages::API_UNSUPPORTED_PATH_NOT_UTF8,
             }),
+            Self::SettingsChanged => MsgRef::plain(messages::API_SETTINGS_CHANGED),
             Self::Decode { message } | Self::Workspace { message } | Self::Internal { message } => {
                 message.clone()
             }

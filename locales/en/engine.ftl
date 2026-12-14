@@ -216,6 +216,7 @@ api-unsupported-not-reference-video = Alignment not possible: this video track i
 api-unsupported-codec = Video codec or profile not supported by the decoder.
 api-unsupported-no-syntax = Syntax not available for this file format.
 api-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
+api-settings-changed = The settings changed since they were read: nothing was written, read them again and retry.
 api-internal = Internal engine error.
 api-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
 api-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.

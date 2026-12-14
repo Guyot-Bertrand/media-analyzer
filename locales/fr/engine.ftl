@@ -216,6 +216,7 @@ api-unsupported-not-reference-video = Alignement impossible : cette piste vidé
 api-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
 api-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
 api-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n'est pas du texte UTF-8.
+api-settings-changed = Les réglages ont changé depuis leur lecture : rien n'a été écrit, relire puis réessayer.
 api-internal = Erreur interne du moteur.
 api-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d'accès aléatoire.
 api-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d'images absentes, avant le premier point d'accès aléatoire.

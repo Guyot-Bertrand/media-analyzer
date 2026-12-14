@@ -2,6 +2,7 @@ import { useState } from "react";
 import type * as React from "react";
 import { AppShell } from "./components/AppShell/AppShell";
 import { OpenFlowProvider, useOpenFlow } from "./components/OpenDialog/openFlow";
+import { SettingsFlowProvider } from "./components/SettingsDialog/settingsFlow";
 import { WelcomeScreen } from "./components/WelcomeScreen/WelcomeScreen";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { resolveLocale, type RenderLocale } from "./i18n/locale";
@@ -32,19 +33,30 @@ function Screens(): React.JSX.Element {
  * `data-session`).
  */
 export function App({ pseudo = false }: { pseudo?: boolean }): React.JSX.Element {
-  const language = useApp((s) => s.settings?.ui.language ?? "system");
-  const locale: RenderLocale = pseudo ? "pseudo" : resolveLocale(language, navigator.languages);
   const state = useApp((s) => s.session?.state ?? "idle");
   const sessionId = useApp((s) => s.sessionId);
   useTheme();
   return (
-    <I18nProvider locale={locale}>
+    <AppLocale pseudo={pseudo}>
       <OpenFlowProvider>
-        <div className="app-root" data-testid="app-root">
-          <Screens />
-          <span data-testid="session" data-state={state} data-session={sessionId ?? ""} hidden />
-        </div>
+        <SettingsFlowProvider>
+          <div className="app-root" data-testid="app-root">
+            <Screens />
+            <span data-testid="session" data-state={state} data-session={sessionId ?? ""} hidden />
+          </div>
+        </SettingsFlowProvider>
       </OpenFlowProvider>
-    </I18nProvider>
+    </AppLocale>
   );
+}
+
+/**
+ * Langue de l'interface : réglage `ui.language` du moteur résolu contre les langues du navigateur
+ * (« système »), ou pseudo-langue si `pseudo` ; changée à chaud, sans relire les données
+ * (I18N.SWITCH.01).
+ */
+export function AppLocale({ pseudo = false, children }: { pseudo?: boolean; children: React.ReactNode }): React.JSX.Element {
+  const language = useApp((s) => s.settings?.ui.language ?? "system");
+  const locale: RenderLocale = pseudo ? "pseudo" : resolveLocale(language, navigator.languages);
+  return <I18nProvider locale={locale}>{children}</I18nProvider>;
 }

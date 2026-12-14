@@ -25,6 +25,7 @@ import { DataPanel } from "../DataPanel/DataPanel";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
 import { tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { useOpenFlow } from "../OpenDialog/openFlow";
+import { SETTINGS_SHORTCUT, sectionOfTab, useSettingsFlow } from "../SettingsDialog/settingsFlow";
 import { PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
 import { ReportTable } from "../ReportTable/ReportTable";
@@ -121,6 +122,7 @@ export function AppShell(): JSX.Element {
   const t = useT();
   const store = useAppStore();
   const flow = useOpenFlow();
+  const settings = useSettingsFlow();
   const session = useApp((s) => s.session);
   const sessionId = useApp((s) => s.sessionId);
   const selection = useApp((s) => s.selection);
@@ -181,7 +183,9 @@ export function AppShell(): JSX.Element {
     tabs.find((tab) => tab.available)?.id ??
     null;
 
+  const openSettings = (): void => settings.openSettings(sectionOfTab(activeTab));
   const shortcuts: Shortcut[] = [
+    { keys: SETTINGS_SHORTCUT, run: openSettings },
     ...PANEL_IDS.map((id) => ({ keys: PANEL_SHORTCUTS[id], run: () => togglePanel(id) })),
     ...Array.from({ length: ALT_TABS }, (_, i) => ({
       keys: `Alt+${i + 1}`,
@@ -195,13 +199,14 @@ export function AppShell(): JSX.Element {
 
   const file = session?.file ?? null;
   return (
-    <div className={narrow ? "shell compact" : "shell"} data-testid="shell" inert={flow.modal}>
+    <div className={narrow ? "shell compact" : "shell"} data-testid="shell" inert={flow.modal || settings.open}>
       <TitleBar
         compact={narrow}
         hidden={hidden}
         onTogglePanel={togglePanel}
         onOpen={() => flow.showOpenDialog()}
         onCloseFile={() => flow.closeFile()}
+        onSettings={openSettings}
         file={file === null ? null : { name: file.name, path: file.path }}
         opening={flow.opening}
         navigation={

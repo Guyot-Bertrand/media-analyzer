@@ -21,6 +21,7 @@ import type {
 } from "@contract";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { EngineClient, Snapshot } from "../api/client";
+import { EngineFailure } from "../api/errors";
 import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
@@ -74,12 +75,16 @@ export interface AppState {
   applySnapshot(s: Snapshot): void;
   /**
    * Modifie les réglages : `change` s'applique aux réglages relus juste avant l'écriture (le moteur
-   * a pu les changer seul, extension mémorisée à l'ouverture), jamais à la copie du store, que
-   * `set_settings` remplacerait en entier. Rejette l'échec du moteur ou du transport : la vue
-   * des réglages l'affiche.
+   * a pu les changer seul, extension mémorisée à l'ouverture), jamais à la copie du store.
+   * L'écriture est conditionnelle (`expected` : la relecture) : si le moteur a changé les réglages
+   * entre la relecture et l'écriture, il la refuse (`settings_changed`) sans rien effacer, et elle
+   * est refaite sur une nouvelle relecture, `SETTINGS_ATTEMPTS` fois au plus. Lectures et écritures
+   * des réglages passent une à une, dans l'ordre des appels (`reloadSettings` compris) : aucune
+   * relecture partie avant une écriture ne revient après elle. Relecture en échec : rien n'est
+   * envoyé. Rejette l'échec du moteur ou du transport : la vue qui a demandé l'écriture l'affiche.
    */
   saveSettings(change: (fresh: Settings) => Settings): Promise<void>;
-  /** Relit les réglages du moteur (après une écriture faite par le moteur lui-même). */
+  /** Relit les réglages du moteur (après une écriture faite par le moteur lui-même), à son tour. */
   reloadSettings(): Promise<void>;
   updatePrefs(p: Partial<UiPrefs>): void;
   /**
@@ -89,6 +94,12 @@ export interface AppState {
    */
   reconnect(): Promise<boolean>;
 }
+
+/**
+ * Essais d'une écriture des réglages refusée parce qu'ils ont changé entre sa relecture et son
+ * écriture (`settings_changed`) ; au-delà, l'échec est rendu.
+ */
+export const SETTINGS_ATTEMPTS = 3;
 
 /** Nombre de messages du journal gardés (`LIFECYCLE_CAP` du moteur). */
 const LIFECYCLE_CAP = 256;
@@ -156,6 +167,14 @@ function logFailure(what: string): (e: unknown) => void {
 export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage): AppStore {
   /** Session dont la première vidéo a été demandée (une fois par session). */
   let firstVideoAsked: SessionId | null = null;
+  /** Fin de la dernière lecture ou écriture des réglages demandée (jamais rejetée). */
+  let settingsTail: Promise<void> = Promise.resolve();
+  /** Exécute `job` après les lectures et écritures des réglages demandées avant lui. */
+  function inTurn(job: () => Promise<void>): Promise<void> {
+    const run = settingsTail.then(job);
+    settingsTail = run.catch(() => undefined);
+    return run;
+  }
 
   const store = createStore<AppState>()((set, get) => ({
     connection: "connecting",
@@ -277,15 +296,27 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       if (id !== null && snap.session.state === "ready") ensureFirstVideo(id);
     },
 
-    async saveSettings(change) {
-      const fresh = await client.call("settings", {});
-      const applied = await client.call("set_settings", { settings: change(fresh) });
-      set({ settings: applied });
+    saveSettings(change) {
+      return inTurn(async () => {
+        for (let attempt = 1; ; attempt += 1) {
+          const fresh = await client.call("settings", {});
+          try {
+            const applied = await client.call("set_settings", { settings: change(fresh), expected: fresh });
+            set({ settings: applied });
+            return;
+          } catch (e) {
+            const stale = e instanceof EngineFailure && e.error.type === "settings_changed";
+            if (!stale || attempt >= SETTINGS_ATTEMPTS) throw e;
+          }
+        }
+      });
     },
 
-    async reloadSettings() {
-      const settings = await client.call("settings", {});
-      set({ settings });
+    reloadSettings() {
+      return inTurn(async () => {
+        const settings = await client.call("settings", {});
+        set({ settings });
+      });
     },
 
     updatePrefs(p) {
@@ -357,10 +388,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
   const offConnection = client.onConnection((up) => {
     store.setState({ connection: up ? "up" : "down" });
     if (!up) return;
-    client.call("settings", {}).then(
-      (settings) => store.setState({ settings }),
-      logFailure("settings load failed"),
-    );
+    store.getState().reloadSettings().catch(logFailure("settings load failed"));
     if (!everUp) {
       everUp = true;
       client.snapshot().then(
