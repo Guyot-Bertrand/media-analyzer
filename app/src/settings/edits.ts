@@ -28,21 +28,54 @@ export function sameValue(a: unknown, b: unknown): boolean {
  * l'ouverture du dialogue) à `edited` (réglages du dialogue) : valeur inchangée ⇒ celle de
  * `fresh` ; clé ajoutée, retirée ou changée d'une table ⇒ appliquée à la table de `fresh` ; autre
  * valeur changée (nombre, liste, table remplaçant `null`) ⇒ celle d'`edited`.
+ *
+ * Choix assumé : une valeur changée à la fois dans le dialogue et par le moteur entre-temps (format
+ * d'une extension mémorisé à l'ouverture d'un fichier pendant que le dialogue la modifie ou la
+ * retire) prend la valeur du dialogue, ce que l'utilisateur vient de demander. Ces valeurs sont
+ * rendues dans `overridden` (chemins `section.clé…`) pour que le dialogue le dise ; une
+ * modification égale à celle du moteur n'y est pas.
  */
-export function applyEdits<T>(base: T, edited: T, fresh: T): T {
-  return merge(base, edited, fresh) as T;
+export function mergeEdits<T>(base: T, edited: T, fresh: T): { value: T; overridden: string[] } {
+  const overridden: string[] = [];
+  const value = merge(base, edited, fresh, "", overridden) as T;
+  return { value, overridden };
 }
 
-function merge(base: unknown, edited: unknown, fresh: unknown): unknown {
+/** Valeur de [`mergeEdits`], sans les valeurs remplacées. */
+export function applyEdits<T>(base: T, edited: T, fresh: T): T {
+  return mergeEdits(base, edited, fresh).value;
+}
+
+function join(path: string, k: string): string {
+  return path === "" ? k : `${path}.${k}`;
+}
+
+function merge(base: unknown, edited: unknown, fresh: unknown, path: string, overridden: string[]): unknown {
   if (sameValue(base, edited)) return fresh;
-  if (!isPlain(base) || !isPlain(edited) || !isPlain(fresh)) return edited;
+  if (!isPlain(base) || !isPlain(edited) || !isPlain(fresh)) {
+    if (!sameValue(fresh, base) && !sameValue(fresh, edited)) overridden.push(path);
+    return edited;
+  }
   const out: Plain = { ...fresh };
   for (const k of new Set([...Object.keys(base), ...Object.keys(edited)])) {
     const inBase = Object.hasOwn(base, k);
     const inEdited = Object.hasOwn(edited, k);
-    if (inBase && !inEdited) delete out[k];
-    else if (!inBase) out[k] = edited[k];
-    else if (!sameValue(base[k], edited[k])) out[k] = Object.hasOwn(fresh, k) ? merge(base[k], edited[k], fresh[k]) : edited[k];
+    const inFresh = Object.hasOwn(fresh, k);
+    if (inBase && !inEdited) {
+      // Retirée dans le dialogue ; changée entre-temps par le moteur : retrait gardé, et dit.
+      if (inFresh && !sameValue(fresh[k], base[k])) overridden.push(join(path, k));
+      delete out[k];
+    } else if (!inBase) {
+      if (inFresh && !sameValue(fresh[k], edited[k])) overridden.push(join(path, k));
+      out[k] = edited[k];
+    } else if (!sameValue(base[k], edited[k])) {
+      if (inFresh) out[k] = merge(base[k], edited[k], fresh[k], join(path, k), overridden);
+      else {
+        // Retirée entre-temps par le moteur, changée dans le dialogue : remise, et dit.
+        overridden.push(join(path, k));
+        out[k] = edited[k];
+      }
+    }
   }
   return out;
 }

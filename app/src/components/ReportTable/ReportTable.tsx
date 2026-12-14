@@ -27,6 +27,7 @@ import { useShortcuts } from "../../hooks/useShortcuts";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
+import { useRootData } from "../../theme";
 import { goToFrame } from "../../store/goto";
 import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { ExportDialog } from "../ExportDialog/ExportDialog";
@@ -224,8 +225,9 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   const setScrollTop = (top: number): void => setScroll({ owner: listOwner, top });
   const [viewport, setViewport] = useState(0);
   const keepActive = useRef<(vh: number) => void>(() => undefined);
-  // Relue quand la densité des tableaux change (préférence).
-  const density = useApp((st) => st.prefs.density);
+  // Relue quand la densité posée sur <html> change (`--row-h`) : l'attribut, pas la préférence,
+  // qui change avant que l'attribut soit posé.
+  const density = useRootData("density");
   const rowH = useMemo(() => {
     void density;
     return rowHeightOf(scroller);

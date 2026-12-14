@@ -8,6 +8,7 @@ import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
 import { syntheticReportEngine, syntheticReportRow } from "../../test/fixtures/syntheticReport";
+import { useTheme } from "../../theme";
 import { renderWithApp } from "../../test/render";
 import { MAX_SCROLL_PX } from "./pages";
 import { ReportTable } from "./ReportTable";
@@ -61,7 +62,44 @@ function scrollTo(top: number): void {
   fireEvent.scroll(scroller);
 }
 
+/** Rapport sous la pose du thème et de la densité sur <html> (comme `App`). */
+function Themed(): JSX.Element {
+  useTheme();
+  return <ReportTable />;
+}
+
 describe("report table", () => {
+  test("density change resizes the report rows at once", async () => {
+    // Hauteurs des deux densités, comme `tokens.css` et `global.css`.
+    const sheet = document.createElement("style");
+    sheet.textContent = ':root { --row-h: 22px; } :root[data-density="comfortable"] { --row-h: 28px; }';
+    document.head.append(sheet);
+    try {
+      const { transport } = syntheticReportEngine({ total: 1_000 });
+      const { store } = renderWithApp(<Themed />, { transport, state: ready });
+      ungroup();
+      await waitFor(() => expect(seqs()).toContain(1));
+      const topOf = (seq: number): number =>
+        Number.parseFloat(rows().find((r) => r.dataset["seq"] === String(seq))?.style.top ?? "NaN");
+      expect(topOf(1) - topOf(0)).toBe(22);
+      act(() => store.getState().updatePrefs({ density: "comfortable" }));
+      await waitFor(() => expect(topOf(1) - topOf(0)).toBe(28));
+      // Ligne active gardée visible avec la nouvelle hauteur.
+      const grid = screen.getByTestId("report-table");
+      const scroller = screen.getByTestId("report-scroller");
+      for (let i = 0; i < 30; i++) fireEvent.keyDown(grid, { key: "ArrowDown" });
+      const active = document.getElementById(grid.getAttribute("aria-activedescendant") ?? "");
+      const top = Number.parseFloat(active?.style.top ?? "NaN");
+      // La première flèche prend la ligne 0 : la 30e mène au rang 29.
+      expect(top).toBe(29 * 28);
+      expect(top + 28).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+      expect(top).toBeGreaterThanOrEqual(scroller.scrollTop);
+    } finally {
+      sheet.remove();
+      delete document.documentElement.dataset["density"];
+    }
+  });
+
   test("five million rows keep the dom bounded and the last row reachable", async () => {
     covers("RPT.SCALE.01");
     const { transport } = syntheticReportEngine({ total: 5_000_000 });
