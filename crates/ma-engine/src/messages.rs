@@ -146,6 +146,11 @@ pub(crate) const API_NOT_DECODABLE_OUT_OF_RANGE: MsgDef = MsgDef {
     id: "api-not-decodable-out-of-range",
     params: &[],
 };
+/// Écriture conditionnelle des réglages refusée : ils ont changé depuis leur lecture.
+pub(crate) const API_SETTINGS_CHANGED: MsgDef = MsgDef {
+    id: "api-settings-changed",
+    params: &[],
+};
 /// Erreur interne du moteur (tâche qui a paniqué…).
 pub(crate) const API_INTERNAL: MsgDef = MsgDef {
     id: "api-internal",
@@ -975,6 +980,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_CODEC,
     API_UNSUPPORTED_NO_SYNTAX,
     API_UNSUPPORTED_PATH_NOT_UTF8,
+    API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,
     API_NOT_DECODABLE_LEADING_OF_FIRST_RAP,

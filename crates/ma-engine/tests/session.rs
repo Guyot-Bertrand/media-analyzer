@@ -19,7 +19,7 @@ use ma_engine::api::EngineRequest as _;
 use ma_engine::api::{
     AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
     JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, OpenRequest, Reply, ReportFilter,
-    ReportFrom, RootInfo, SessionId, SessionState, UnsupportedReason,
+    ReportFrom, RootInfo, SessionId, SessionState, SetSettingsRequest, UnsupportedReason,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -591,6 +591,63 @@ fn forced_format_without_remember_is_not_memorized() {
         t.settings().formats.extensions.get("xyz"),
         Some(&FormatChoice::Ts)
     );
+}
+
+/// Course de l'interface (Tâche 22) : réglages lus, puis extension mémorisée par une ouverture
+/// (`remember`), puis écriture calculée sur la lecture. Conditionnelle (`expected`), elle est
+/// refusée (`SettingsChanged`, rien d'appliqué, aucun message) au lieu d'effacer l'association ;
+/// refaite sur les réglages relus, elle passe et l'association reste.
+#[test]
+fn conditional_set_settings_never_erases_a_remembered_extension() {
+    let t = engine_with_ffmpeg();
+    let call = |settings, expected| SetSettingsRequest { settings, expected }.call(&t.engine);
+    let read = t.settings();
+    let a = copy_as(t.files.path(), &corpus_file("ts_ref"), "a.xyz");
+    let s = OpenRequest {
+        path: a.to_str().expect("chemin UTF-8").to_owned(),
+        format: Some(FormatChoice::Ts),
+        remember: Some(true),
+    }
+    .call(&t.engine)
+    .expect("open");
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert_eq!(
+        t.settings().formats.extensions.get("xyz"),
+        Some(&FormatChoice::Ts)
+    );
+    let clamped = || {
+        t.lifecycle()
+            .messages
+            .iter()
+            .filter(|m| m.message.id == "settings-clamped")
+            .count()
+    };
+    assert_eq!(clamped(), 0);
+
+    let mut stale = read.clone();
+    stale.ui.hex_uppercase = !read.ui.hex_uppercase;
+    stale.video.jump_gops = 9;
+    assert_eq!(
+        call(stale, Some(read.clone())),
+        Err(ApiError::SettingsChanged)
+    );
+    let now = t.settings();
+    assert_eq!(
+        now.ui.hex_uppercase, read.ui.hex_uppercase,
+        "rien d'appliqué"
+    );
+    assert_eq!(now.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+    assert_eq!(clamped(), 0, "aucun message pour une écriture refusée");
+
+    let mut fresh = now.clone();
+    fresh.ui.hex_uppercase = !read.ui.hex_uppercase;
+    let kept = call(fresh, Some(now)).expect("réglages relus");
+    assert_eq!(kept.ui.hex_uppercase, !read.ui.hex_uppercase);
+    assert_eq!(kept.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+    assert_eq!(t.settings(), kept);
+    // Sans `expected` : écriture inconditionnelle, comme avant (tout est remplacé).
+    let kept = call(read.clone(), None).expect("inconditionnelle");
+    assert!(kept.formats.extensions.is_empty());
 }
 
 #[test]

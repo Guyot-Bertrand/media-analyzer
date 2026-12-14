@@ -24,6 +24,12 @@ body {
   height: 100%;
 }
 
+/* Densité « confortable » des tableaux (préférence, SET.DISPLAY.01) : lignes plus hautes ; la
+   densité compacte est celle des maquettes (`--row-h` de tokens.css). */
+:root[data-density="comfortable"] {
+  --row-h: 28px;
+}
+
 /* Boutons des dialogues et des états (Etats.dc.html : 30 px, rayon 5 px). */
 .button {
   height: 30px;

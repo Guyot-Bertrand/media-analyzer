@@ -367,6 +367,33 @@ impl SettingsStore {
         let mut cur = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         let mut s = cur.clone();
         f(&mut s);
+        self.commit(&mut cur, s)
+    }
+
+    /// Comme [`SettingsStore::set`], seulement si la valeur courante vaut `expected` (la valeur
+    /// lue sur laquelle `s` a été calculée) : comparaison et écriture sous le même verrou, si
+    /// bien qu'aucune mise à jour faite entre la lecture et l'écriture (extension mémorisée à
+    /// l'ouverture, autre écriture) n'est effacée. `None` : valeur courante différente, rien
+    /// n'est changé ni écrit.
+    pub fn set_if(
+        &self,
+        expected: &Settings,
+        s: Settings,
+    ) -> Option<(Settings, Vec<LifecycleMessage>)> {
+        let mut cur = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if *cur != *expected {
+            return None;
+        }
+        Some(self.commit(&mut cur, s))
+    }
+
+    /// Ramène `s` aux bornes, en fait la valeur courante `cur` (verrou tenu par l'appelant) et met
+    /// son écriture en file.
+    fn commit(
+        &self,
+        cur: &mut std::sync::MutexGuard<'_, Settings>,
+        mut s: Settings,
+    ) -> (Settings, Vec<LifecycleMessage>) {
         let messages = clamped_messages(clamp(&mut s));
         cur.clone_from(&s);
         // Mise en file sous le verrou de la valeur : la file suit l'ordre des mises à jour.
@@ -1181,6 +1208,69 @@ mod tests {
         flushed(&store);
         let (again, _) = load(dir.path());
         assert_eq!(keys(&again.get()), expected, "fichier");
+    }
+
+    /// Écriture conditionnelle : refusée (rien ne change, rien n'est écrit) si la valeur a changé
+    /// depuis la lecture `read`, même par une mise à jour qui n'a touché qu'une extension ;
+    /// acceptée sur la valeur relue, qui garde la mise à jour.
+    #[test]
+    fn set_if_refuses_a_stale_read_and_keeps_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let read = store.get();
+        // Entre la lecture et l'écriture : extension mémorisée à l'ouverture.
+        store.update(|s| {
+            s.formats.extensions.insert("xyz".into(), FormatChoice::Ts);
+        });
+        let mut stale = read.clone();
+        stale.ui.hex_uppercase = false;
+        assert!(store.set_if(&read, stale).is_none(), "lecture périmée");
+        let now = store.get();
+        assert!(now.ui.hex_uppercase, "rien n'est appliqué");
+        assert_eq!(now.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+        // Relue puis refaite : acceptée, l'extension est gardée ; valeur ramenée aux bornes.
+        let mut fresh = now.clone();
+        fresh.ui.hex_uppercase = false;
+        fresh.video.jump_gops = 9;
+        let (kept, messages) = store.set_if(&now, fresh).expect("lecture à jour");
+        assert!(!kept.ui.hex_uppercase);
+        assert_eq!(kept.video.jump_gops, 4);
+        assert_eq!(ids(&messages), ["settings-clamped"]);
+        assert_eq!(kept.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+        flushed(&store);
+        let (again, _) = load(dir.path());
+        assert_eq!(again.get(), kept, "fichier");
+    }
+
+    /// La comparaison et l'écriture de `set_if` se font sous le verrou de la valeur : tenu, une
+    /// écriture conditionnelle ne peut pas passer entre une mise à jour et sa lecture.
+    #[test]
+    fn set_if_compares_under_the_value_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let store = std::sync::Arc::new(store);
+        let read = store.get();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held = store.current.lock().unwrap();
+        let writer = {
+            let store = std::sync::Arc::clone(&store);
+            let read = read.clone();
+            std::thread::spawn(move || {
+                let mut s = read.clone();
+                s.report.mute_after = 3;
+                tx.send(()).unwrap();
+                store.set_if(&read, s).is_some()
+            })
+        };
+        rx.recv().unwrap();
+        // Valeur changée sous le verrou pendant que l'écriture attend : elle doit la voir.
+        let mut cur = held;
+        cur.formats
+            .extensions
+            .insert("abc".into(), FormatChoice::H264);
+        drop(cur);
+        assert!(!writer.join().unwrap(), "écriture sur une lecture périmée");
+        assert_eq!(store.get().report.mute_after, read.report.mute_after);
     }
 
     #[test]

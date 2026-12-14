@@ -2,7 +2,7 @@
 // (dialogue d'ouverture), actions sur le fichier, bascules des panneaux, réglages. Sur un écran
 // étroit, les boutons perdent leur libellé (maquette Portable). Sans fichier (accueil), les actions
 // sur le fichier sont inactives. « Aller à » et erreur précédente / suivante passent par la barre de
-// vignettes ; les actions des tâches suivantes (récents, export, réglages) sont posées inactives
+// vignettes ; réglages (fenêtre des réglages) ; les actions des tâches suivantes (récents, export) sont posées inactives
 // (`aria-disabled`, focalisables, sans action).
 import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
@@ -77,6 +77,7 @@ export function TitleBar({
   file,
   opening = null,
   navigation,
+  onSettings,
 }: {
   compact: boolean;
   hidden: PanelHidden;
@@ -94,6 +95,8 @@ export function TitleBar({
   opening?: string | null;
   /** Navigation (« Aller à », erreurs) ; `null` sans image courante : boutons inactifs. */
   navigation: { goto: () => void; nextError: () => void; prevError: () => void } | null;
+  /** Fenêtre des réglages (sur la section de la vue courante). */
+  onSettings: () => void;
 }): JSX.Element {
   const t = useT();
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
@@ -196,7 +199,7 @@ export function TitleBar({
             </Tooltip>
           ))}
         </div>
-        <ToolButton icon="settings" labelId="settings" shortcut="Ctrl+," compact={compact} disabled />
+        <ToolButton icon="settings" labelId="settings" shortcut="Ctrl+," compact={compact} testId="toolbar-settings" onClick={onSettings} />
       </div>
     </header>
   );

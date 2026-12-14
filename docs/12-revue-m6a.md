@@ -619,3 +619,52 @@ Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
 - **Mock** : les enregistrements commencent par la relecture de `session` avant toute ouverture
   (état `idle`, appel réel du moteur ajouté au scénario de `cargo xtask mock record`) : le mock
   s'ouvre sur l'accueil, et ses specs ouvrent le fichier enregistré par son chemin.
+
+## Fenêtre des réglages (Tâche 22)
+
+Maquette `Reglages.dc.html`. La fenêtre ne montre que des réglages qui existent (moteur ou
+préférences de l'interface) ; les lignes de la maquette sans réglage derrière sont retirées, pas
+posées inactives.
+
+- **Disposition** : en-tête, navigation des quatre sections (Affichage, Journaux, TS / TR 101 290,
+  Vidéo) à gauche, section à droite, pied Annuler / Appliquer / OK, cotes de la maquette ; la
+  fenêtre est un dialogue de 1 100 × 720 px au plus (ramené à la fenêtre), et non la page entière.
+  Sections en onglets verticaux (un arrêt de tabulation, flèches, Début / Fin). Ouverture : bouton
+  « Réglages » de la barre d'outils ou Ctrl+, ; section de la vue courante (Transport et Débits ⇒
+  TS / TR 101 290, Vidéo ⇒ Vidéo, Syntaxe et accueil ⇒ Affichage).
+- **Champ « Rechercher un réglage »** et **« Valeurs par défaut »** (pied) non repris : la recherche
+  n'a pas d'objet sur quatre sections courtes ; les valeurs par défaut sont celles du moteur, que
+  l'interface ne recopie pas (il faudrait un ajout au contrat). À trancher par le porteur.
+- **Affichage** : Langue Système / Français / English (« Système » ajouté : les boutons FR/EN de la
+  barre d'état écrasaient `ui.language = "system"` sans retour) ; Thème Sombre / Clair / Système ;
+  Densité Compacte / Confortable (préférence de l'interface, lignes de 28 px en confortable).
+  « Afficher les valeurs de syntaxe en hexadécimal par défaut » (préférence de l'interface : base de
+  la vue Syntaxe à son ouverture et quand le réglage change) ; « Chiffres hexadécimaux en
+  majuscules » (`ui.hex_uppercase`, arbre, syntaxe, transport) remplace « Afficher les PID en
+  hexadécimal et en décimal » (aucun réglage). « Zoom sans lissage » (toujours au plus proche
+  voisin) et « Références normatives dans les infobulles » (toujours là) non repris.
+- **Journaux** : la maquette décrit des journaux persistants du rapport (fichier journal, dossier
+  des journaux, écraser / versionner, messages d'information), que le moteur n'a pas. La section
+  porte ce qui existe : dossier de travail (`logs.work_dir`, **modifiable**, appliqué au prochain
+  fichier ouvert — G3 : la spec §3.5 le disait en lecture seule, le critère de SET.LOG.01 le veut
+  modifiable), dossiers proposés par `Host.complete` ; sourdine après N occurrences
+  (`report.mute_after`, décochée ⇒ 0) ; format d'export par défaut (`logs.export_format`).
+- **TS / TR 101 290** : codes et noms des indicateurs du moteur (2.3a, 2.3b, 2.4 précision PCR, 2.5
+  PTS, 2.6 CAT), non ceux de la maquette (2.3 à 2.6 décalés, pas de CAT). Seuils réglables : 1.3,
+  1.5 (intervalle), 1.6 (délai), 2.3a (intervalle), 2.3b (saut), 2.4 (tolérance ns), 2.5
+  (intervalle) ; « Hystérésis » de 1.1 non reprise (aucun réglage). Ajoutés : « 1.6 : surveiller aussi
+  les flux de données » (`pid_missing_all_streams`), fenêtre du débit moyen (bornes du contrat),
+  lancement des analyses Automatique / À la demande / Toujours (`analysis.launch`) à la place de
+  « Lancer l'analyse automatiquement ». « Standard DVB » non repris (aucun réglage). « Tout
+  cocher » ne coche que les 13 indicateurs (pas « Ignorer TEI », qui n'en est pas un).
+- **Vidéo** : décodage matériel, nombre de GOP par saut (bornes du contrat dans l'infobulle) ;
+  « Cache d'images décodées », « Mode par défaut de la barre de vignettes » et « Nombre de
+  vignettes » non repris (aucun réglage). Ajouté : **formats imposés par extension**
+  (`formats.extensions`, absent des maquettes) — extension rangée en minuscules sans point,
+  extension vide et collision (« .TS » et « ts ») refusées à la saisie (report 05).
+- **Application** : Appliquer et OK n'écrivent que les champs modifiés dans la fenêtre, sur les
+  réglages relus juste avant ; l'écriture est conditionnelle (contrat : `SetSettingsRequest.expected`,
+  erreur `settings_changed`) et refaite sur une nouvelle relecture si le moteur a changé les
+  réglages entre-temps (extension mémorisée à l'ouverture d'un fichier) — 3 essais, puis l'échec
+  est dit. Une valeur ramenée aux bornes par le moteur garde la fenêtre ouverte et affiche son
+  message (`settings-clamped`). Échec de lecture ou d'écriture dit dans la fenêtre.

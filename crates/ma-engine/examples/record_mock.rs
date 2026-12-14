@@ -19,8 +19,8 @@
 //! 160 × 90) et `wait_frame` de chaque vignette ; `decode_mode` ; un **exemple de réponse
 //! différée** gardé tel quel (`report_page` de 5 lignes, voie « requêtes » tenue [`STALL_MS`]) et
 //! son `job_result` ; un export du rapport retenu après son compte (crochet de test), annulé par
-//! `cancel_job`, fini `Cancelled` ; `set_settings` avec `jump_gops = 9` (ramené à 4, message
-//! `settings-clamped`) et `lifecycle`.
+//! `cancel_job`, fini `Cancelled` ; `set_settings` conditionnel (`expected` : les réglages lus) avec
+//! `jump_gops = 9` (ramené à 4, message `settings-clamped`) et `lifecycle`.
 //! Sur [`ON_DEMAND`] seulement, une suite : `close`, réglages `OnDemand`, réouverture, attente de
 //! `Event::AnalysisAvailable` (décodage logiciel : les analyses restent à la demande),
 //! `analyses`, `start_analysis` (syntaxe), fin de l'analyse, `analyses` et `jobs`.
@@ -434,8 +434,11 @@ impl Recorder {
         settings.ui.language = Language::Fr;
         settings.video.hw_decode = HwDecode::Off;
         settings.analysis.launch = LaunchPolicy::Always;
-        self.call(SetSettingsRequest { settings })
-            .expect("réglages");
+        self.call(SetSettingsRequest {
+            settings,
+            expected: None,
+        })
+        .expect("réglages");
         let path = self.path.clone();
         self.session = self
             .call(OpenRequest {
@@ -588,10 +591,15 @@ impl Recorder {
         self.deferred_example();
         self.cancelled_export();
         // `jump_gops` hors bornes : ramené à 4, message `settings-clamped` au journal.
-        let mut settings = self.engine.settings();
+        // Écriture conditionnelle, comme celle de l'interface : sur les réglages lus.
+        let read = self.engine.settings();
+        let mut settings = read.clone();
         settings.video.jump_gops = 9;
-        self.call(SetSettingsRequest { settings })
-            .expect("réglages");
+        self.call(SetSettingsRequest {
+            settings,
+            expected: Some(read),
+        })
+        .expect("réglages");
         self.until("message du cycle de vie", |r| !r.lifecycle.is_empty());
         self.call(LifecycleRequest {}).expect("journal");
         self.until("derniers états", Recorder::merged_settled);
@@ -735,8 +743,11 @@ impl Recorder {
         self.call(CloseRequest { session }).expect("fermeture");
         let mut settings = self.engine.settings();
         settings.analysis.launch = LaunchPolicy::OnDemand;
-        self.call(SetSettingsRequest { settings })
-            .expect("réglages");
+        self.call(SetSettingsRequest {
+            settings,
+            expected: None,
+        })
+        .expect("réglages");
         let path = self.path.clone();
         self.session = self
             .call(OpenRequest {

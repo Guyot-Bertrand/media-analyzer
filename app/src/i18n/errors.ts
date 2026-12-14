@@ -97,6 +97,7 @@ const TYPES = {
   decode: true,
   unsupported: true,
   workspace: true,
+  settings_changed: true,
   internal: true,
 } as const satisfies Record<ApiError["type"], true>;
 
@@ -162,6 +163,8 @@ export function errorMessage(e: ApiError | TransportFailure): ErrorText {
       return none(lookup(UNSUPPORTED, e.reason, "err-unsupported-other"));
     case "workspace":
       return none("err-workspace");
+    case "settings_changed":
+      return none("err-settings-changed");
     case "internal":
       return none("err-internal");
     default: {

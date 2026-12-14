@@ -1,6 +1,7 @@
 // Thème de l'interface : réglage `ui.theme` du moteur (sombre par défaut), ou thème du système si
 // la préférence « suivre le système » est cochée (SET.DISPLAY.01). Le thème se pose par
-// `data-theme` sur <html> : les variables de `tokens.css` suivent.
+// `data-theme` sur <html> : les variables de `tokens.css` suivent. La densité des tableaux
+// (préférence) se pose de même par `data-density` (hauteur des lignes, `global.css`).
 import type { Theme } from "@contract";
 import { useEffect } from "react";
 import { useApp } from "./store/context";
@@ -27,6 +28,10 @@ export function applyTheme(theme: Theme, followsSystem: boolean, media: MediaQue
 export function useTheme(): void {
   const theme = useApp((s) => s.settings?.ui.theme ?? "dark");
   const follows = useApp((s) => s.prefs.themeFollowsSystem);
+  const density = useApp((s) => s.prefs.density);
+  useEffect(() => {
+    document.documentElement.dataset["density"] = density;
+  }, [density]);
   useEffect(() => {
     const media = typeof window.matchMedia === "function" ? window.matchMedia(DARK_QUERY) : null;
     applyTheme(theme, follows, media);

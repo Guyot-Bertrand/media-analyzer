@@ -159,7 +159,7 @@ export type FrameIndex = { "order": "pres", pres_idx: number, } | { "order": "de
 /**
  * Erreur d'une méthode du moteur.
  */
-export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
+export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -1784,7 +1784,14 @@ export type SettingsRequest = Record<symbol, never>;
 /**
  * `set_settings` : applique `settings` (méthode globale).
  */
-export type SetSettingsRequest = { settings: Settings, };
+export type SetSettingsRequest = { settings: Settings,
+/**
+ * Écriture conditionnelle : les réglages lus (méthode `settings`) sur lesquels ce
+ * `settings` a été calculé ; s'ils ont changé depuis (extension mémorisée à l'ouverture, autre écriture),
+ * rien n'est écrit et l'appel échoue en `ApiError::SettingsChanged`. Absent : écriture
+ * inconditionnelle (tout est remplacé).
+ */
+expected?: Settings | null, };
 
 /**
  * `structure` : arbre de structure du fichier.

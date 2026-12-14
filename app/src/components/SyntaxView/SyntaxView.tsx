@@ -135,7 +135,15 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   const allUnits = useMemo(() => [...units.params, ...units.au], [units]);
 
   // Base, recherche, dépliage, sélection, vue hexadécimale.
-  const [hex, setHex] = useState(false);
+  // Base à l'ouverture de la vue et à chaque changement du réglage (SET.DISPLAY.01) ; la bascule
+  // de la vue (Ctrl+H) vaut jusque-là.
+  const syntaxHex = useApp((s) => s.prefs.syntaxHex);
+  const [hex, setHex] = useState(syntaxHex);
+  const [hexSetting, setHexSetting] = useState(syntaxHex);
+  if (hexSetting !== syntaxHex) {
+    setHexSetting(syntaxHex);
+    setHex(syntaxHex);
+  }
   const [showHex, setShowHex] = useState(true);
   const [query, setQuery] = useState("");
   const [matchAt, setMatchAt] = useState(0);

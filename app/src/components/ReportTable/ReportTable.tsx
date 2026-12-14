@@ -224,7 +224,12 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   const setScrollTop = (top: number): void => setScroll({ owner: listOwner, top });
   const [viewport, setViewport] = useState(0);
   const keepActive = useRef<(vh: number) => void>(() => undefined);
-  const rowH = useMemo(() => rowHeightOf(scroller), [scroller]);
+  // Relue quand la densité des tableaux change (préférence).
+  const density = useApp((st) => st.prefs.density);
+  const rowH = useMemo(() => {
+    void density;
+    return rowHeightOf(scroller);
+  }, [scroller, density]);
   useEffect(() => {
     if (scroller === null) return;
     const measure = (): void => {

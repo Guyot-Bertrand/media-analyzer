@@ -304,6 +304,7 @@ describe("errors", () => {
       { type: "decode", message },
       ...API_ERROR_REASONS.unsupported.map((reason): ApiError => ({ type: "unsupported", reason })),
       { type: "workspace", message },
+      { type: "settings_changed" },
       { type: "internal", message },
     ];
     // Chaque type d'`ApiError` du contrat est représenté (table exhaustive de `errors.ts`), et

@@ -1165,7 +1165,31 @@ impl Engine {
     /// s'il y en a une (et les débits s'ils ont été lancés avec elle, `launch.rs`). Un changement
     /// de langue reconstruit l'index de recherche du rapport en tâche de fond (`SearchRebuild`).
     pub fn set_settings(&self, s: Settings) -> Result<Settings, ApiError> {
-        let (kept, messages) = self.core.settings.set(s);
+        self.set_settings_if(s, None)
+    }
+
+    /// [`Engine::set_settings`] conditionnelle (méthode `set_settings` du contrat, champ
+    /// `expected`) : avec `expected`, la valeur n'est appliquée que si les réglages courants
+    /// valent `expected`, la valeur lue sur laquelle `s` a été calculée ; comparaison et
+    /// application se font sous le même verrou que la mémorisation d'une extension à
+    /// l'ouverture (`remember`), qu'une écriture de l'interface ne peut donc plus effacer.
+    ///
+    /// # Errors
+    /// `SettingsChanged` : les réglages courants diffèrent de `expected` ; rien n'est appliqué
+    /// ni écrit, aucun message.
+    pub(crate) fn set_settings_if(
+        &self,
+        s: Settings,
+        expected: Option<Settings>,
+    ) -> Result<Settings, ApiError> {
+        let (kept, messages) = match expected {
+            None => self.core.settings.set(s),
+            Some(e) => self
+                .core
+                .settings
+                .set_if(&e, s)
+                .ok_or(ApiError::SettingsChanged)?,
+        };
         self.core.journal.push_all(messages);
         // `ma-frames` compare aux réglages de son service et ne le reconstruit que s'ils
         // diffèrent.

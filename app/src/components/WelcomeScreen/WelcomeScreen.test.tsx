@@ -6,6 +6,7 @@ import { FakeTransport } from "../../test/fakeTransport";
 import { fakeHost, renderWithApp } from "../../test/render";
 import type { RecentFile } from "../../store/prefs";
 import { OpenFlowProvider } from "../OpenDialog/openFlow";
+import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { WelcomeScreen } from "./WelcomeScreen";
 
 /** Règle une promesse du test et laisse ses suites s'exécuter, sous `act`. */
@@ -38,7 +39,9 @@ function hostWith(stat: (path: string) => Promise<FileStat | null>): Host {
 function renderWelcome(o: { recent: RecentFile[]; host?: Host; transport?: FakeTransport }) {
   return renderWithApp(
     <OpenFlowProvider>
-      <WelcomeScreen />
+      <SettingsFlowProvider>
+        <WelcomeScreen />
+      </SettingsFlowProvider>
     </OpenFlowProvider>,
     { prefs: { recent: o.recent }, ...(o.host === undefined ? {} : { host: o.host }), ...(o.transport === undefined ? {} : { transport: o.transport }) },
   );

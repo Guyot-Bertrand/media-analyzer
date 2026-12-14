@@ -10,6 +10,7 @@ import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
 import { AppShell } from "../AppShell/AppShell";
 import { OpenFlowProvider } from "../OpenDialog/openFlow";
+import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { ReportTable } from "../ReportTable/ReportTable";
 import { StructureTree } from "./StructureTree";
 import { useStructure } from "./useStructure";
@@ -328,7 +329,7 @@ describe("structure rail", () => {
 
   test("collapsed tree becomes a rail and an icon selects its stream", async () => {
     covers("STRUCT.TREE.08");
-    const { store } = renderWithApp(<OpenFlowProvider><AppShell /></OpenFlowProvider>, {
+    const { store } = renderWithApp(<OpenFlowProvider><SettingsFlowProvider><AppShell /></SettingsFlowProvider></OpenFlowProvider>, {
       transport: treeTransport(),
       prefs: { hidden: { structure: false, data: true, report: true } },
       state: READY,

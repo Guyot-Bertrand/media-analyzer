@@ -147,8 +147,23 @@ request!(SettingsRequest, settings -> Settings, ok |_| ());
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SetSettingsRequest {
     pub settings: Settings,
+    /// Écriture conditionnelle : les réglages lus (méthode `settings`) sur lesquels ce
+    /// `settings` a été calculé ; s'ils ont changé depuis (extension mémorisée à l'ouverture, autre écriture),
+    /// rien n'est écrit et l'appel échoue en `ApiError::SettingsChanged`. Absent : écriture
+    /// inconditionnelle (tout est remplacé).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub expected: Option<Settings>,
 }
-request!(SetSettingsRequest, set_settings -> Settings, |r| (r.settings));
+// Méthode `set_settings` du contrat, appelée par `Engine::set_settings_if` (le champ `expected`
+// en plus).
+impl EngineRequest for SetSettingsRequest {
+    const METHOD: &'static str = "set_settings";
+    type Response = Settings;
+    fn call(self, engine: &Engine) -> Result<Settings, ApiError> {
+        engine.set_settings_if(self.settings, self.expected)
+    }
+}
 
 /// `structure` : arbre de structure du fichier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

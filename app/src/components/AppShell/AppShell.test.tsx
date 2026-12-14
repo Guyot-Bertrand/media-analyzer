@@ -6,12 +6,14 @@ import { FakeTransport } from "../../test/fakeTransport";
 import {
   SYNTHETIC_VIDEO,
   syntheticReadySession,
+  syntheticSettings,
   syntheticStructure,
 } from "../../test/fixtures/syntheticEngine";
 import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
 import { TabBar } from "../Tabs/Tabs";
 import { OpenFlowProvider } from "../OpenDialog/openFlow";
+import { SettingsFlowProvider } from "../SettingsDialog/settingsFlow";
 import { AppShell } from "./AppShell";
 import { layoutFor } from "./layout";
 
@@ -22,7 +24,9 @@ vi.mock("../../video/gl", () => import("../../test/fakeGl"));
 function Shell(): JSX.Element {
   return (
     <OpenFlowProvider>
-      <AppShell />
+      <SettingsFlowProvider>
+        <AppShell />
+      </SettingsFlowProvider>
     </OpenFlowProvider>
   );
 }
@@ -142,6 +146,41 @@ describe("app shell", () => {
     expect(viewTabs().getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
     expect(viewTabs().getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("settings open on the section of the current tab over an inert shell", async () => {
+    const transport = new FakeTransport()
+      .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+      .on("settings", () => syntheticSettings());
+    renderWithApp(<Shell />, {
+      transport,
+      prefs: { hidden: SHOWN },
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(1),
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+      },
+    });
+    const section = async (): Promise<string | null> => {
+      const d = await screen.findByRole("dialog", { name: "Réglages" });
+      return within(d).getByRole("tab", { selected: true }).textContent;
+    };
+    // Vidéo ⇒ Vidéo (bouton de la barre d'outils).
+    fireEvent.click(screen.getByTestId("toolbar-settings"));
+    expect(await section()).toBe("Vidéo");
+    expect(screen.getByTestId("shell")).toHaveAttribute("inert");
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Réglages" }), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByTestId("shell")).not.toHaveAttribute("inert");
+    // Débits ⇒ TR 101 290 (Ctrl+,), Syntaxe ⇒ Affichage.
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Débits" }));
+    fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
+    expect(await section()).toBe("TS / TR 101 290");
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "Réglages" }), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(viewTabs().getByRole("tab", { name: "Syntaxe" }));
+    fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
+    expect(await section()).toBe("Affichage");
   });
 
   test("a tab added by its spec shows in the tab bar", () => {
