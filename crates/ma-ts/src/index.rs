@@ -3546,8 +3546,18 @@ fn index_pass(
         // Tests à chaque bloc et tous les `PUBLISH_CHECK_PACKETS` créneaux (bloc long à lire).
         if checks.due(done) {
             #[cfg(feature = "test-hooks")]
-            if std::mem::take(&mut first_check) {
-                crate::test_hooks::at(src.len(), crate::test_hooks::HoldPoint::FirstCheck);
+            {
+                use crate::test_hooks::{HoldPoint, armed, at};
+                if std::mem::take(&mut first_check) {
+                    at(src.len(), HoldPoint::FirstCheck, None);
+                } else if armed(src.len(), HoldPoint::Published) {
+                    ix.publish(false, done)?;
+                    obs.publish(out, done);
+                    sink.syntax_progress(done);
+                    if out.read().videos.iter().any(|v| v.published() > 0) {
+                        at(src.len(), HoldPoint::Published, Some(cancel));
+                    }
+                }
             }
             if out.store.is_discarded() {
                 return Err(IndexError::Store(StoreError::Discarded));
@@ -3612,7 +3622,7 @@ fn index_pass(
     });
     #[cfg(feature = "test-hooks")]
     if checked.is_ok() && stored.is_ok() {
-        crate::test_hooks::at(src.len(), crate::test_hooks::HoldPoint::AfterComplete);
+        crate::test_hooks::at(src.len(), crate::test_hooks::HoldPoint::AfterComplete, None);
     }
     // Le contrôle de fin (`Io(Modified)`…) est l'erreur principale : une erreur de la base qui
     // le suit ne la masque pas (elle reste rendue par toute opération suivante sur la base).

@@ -1,0 +1,297 @@
+import type { IndexInfo, JobInfo, MsgRef } from "@contract";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, test } from "vitest";
+import { covers } from "../../test/covers";
+import { FakeTransport } from "../../test/fakeTransport";
+import {
+  SYNTHETIC_VIDEO,
+  syntheticJob,
+  syntheticOpeningSession,
+  syntheticReadySession,
+  syntheticSettings,
+} from "../../test/fixtures/syntheticEngine";
+import { renderWithApp } from "../../test/render";
+import { StatusBar } from "./StatusBar";
+
+/** Texte rendu, espaces insécables ramenées à l'espace simple. */
+const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+
+const RUNNING: IndexInfo = { bytes_done: 752_000, bytes_total: 1_880_000, complete: false, cancelled: false };
+
+function indexJob(job: number, state: JobInfo["state"], session = 1): JobInfo {
+  return { ...syntheticJob(job, state, session), kind: "index", progress: state === "done" ? 1 : 0.4 };
+}
+
+function renderBar(o: { transport?: FakeTransport; index?: IndexInfo | null; jobs?: JobInfo[]; locale?: "fr" | "en" } = {}) {
+  const transport = o.transport ?? new FakeTransport();
+  const jobs: Record<number, JobInfo> = {};
+  for (const j of o.jobs ?? []) jobs[j.job] = j;
+  const r = renderWithApp(<StatusBar />, {
+    transport,
+    ...(o.locale === undefined ? {} : { locale: o.locale }),
+    state: {
+      connection: "up",
+      sessionId: 1,
+      session: syntheticReadySession(1),
+      index: o.index === undefined ? RUNNING : o.index,
+      jobs,
+      settings: syntheticSettings(),
+      current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+    },
+  });
+  return { ...r, transport };
+}
+
+describe("status bar", () => {
+  test("indexing shows percent and cancel then disappears", () => {
+    covers("UI.STATUS.01");
+    const transport = new FakeTransport().on("cancel_job", () => null);
+    renderBar({ transport, jobs: [indexJob(5, "running")] });
+    expect(plain(screen.getByTestId("status-file").textContent)).toBe("one_program.ts");
+    expect(plain(screen.getByTestId("status-size").textContent)).toBe("1,79 Mo");
+    expect(plain(screen.getByTestId("status-index-text").textContent)).toBe("Indexation 40 %");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
+    expect(plain(screen.getByTestId("status-index").textContent)).toContain("734 Ko / 1,79 Mo");
+    const cancel = screen.getByRole("button", { name: "Annuler" });
+    fireEvent.click(cancel);
+    expect(transport.calls).toContainEqual({ method: "cancel_job", request: { session: 1, job: 5 } });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    // Fin de l'indexation : la progression et « Annuler » disparaissent, la fin est dite.
+    act(() =>
+      transport.emit({
+        type: "index_progress",
+        session: 1,
+        index: { ...RUNNING, bytes_done: RUNNING.bytes_total, complete: true },
+        frames: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+      }),
+    );
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Annuler" })).toBeNull();
+    expect(plain(screen.getByTestId("status-index-text").textContent)).toBe("Indexation terminée");
+  });
+
+  test("cancelled indexing says so and failed indexing gives its reason", () => {
+    const transport = new FakeTransport();
+    renderBar({ transport, jobs: [indexJob(5, "running")] });
+    act(() => transport.emit({ type: "job", job: indexJob(5, "cancelled") }));
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByTestId("status-index")).toHaveAttribute("data-state", "cancelled");
+    expect(plain(screen.getByTestId("status-index-text").textContent)).toBe("Indexation annulée");
+    expect(plain(screen.getByTestId("status-live").textContent)).toBe("Indexation annulée");
+
+    act(() =>
+      transport.emit({
+        type: "job",
+        job: { ...indexJob(6, "failed"), error: { type: "io", kind: "truncated" } },
+      }),
+    );
+    expect(screen.getByTestId("status-index")).toHaveAttribute("data-state", "failed");
+    expect(plain(screen.getByTestId("status-index-text").textContent)).toMatch(/^Indexation en échec : \S/);
+  });
+
+  test("a refused index cancellation is shown and a late refusal of a replaced session is ignored", async () => {
+    const pending: { refuse: (() => void) | null } = { refuse: null };
+    const transport = new FakeTransport().on("session", () => syntheticOpeningSession(2)).on(
+      "cancel_job",
+      (r) =>
+        new Promise((resolve) => {
+          pending.refuse = () => resolve({ type: "unknown_job", job: r.job });
+        }),
+    );
+    renderBar({ transport, jobs: [indexJob(5, "running")] });
+    fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+    act(() => pending.refuse?.());
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Annulation refusée/);
+
+    // Nouvelle session pendant une seconde demande : son refus tardif n'est pas affiché.
+    act(() => transport.emit({ type: "job", job: indexJob(5, "running") }));
+    fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
+    act(() => transport.emit({ type: "session", session: 2, state: "opening", error: null }));
+    await act(async () => {
+      pending.refuse?.();
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("background tasks show progress cancel cancelled and failed with their message", () => {
+    const transport = new FakeTransport().on("cancel_job", () => null);
+    renderBar({ transport, index: { ...RUNNING, bytes_done: RUNNING.bytes_total, complete: true } });
+    act(() => transport.emit({ type: "job", job: { ...syntheticJob(9, "running"), progress: 0.426 } }));
+    const job = screen.getByTestId("status-job-transport");
+    expect(plain(job.textContent)).toContain("Analyse du transport : 42 %");
+    fireEvent.click(within(job).getByRole("button", { name: "Annuler" }));
+    expect(transport.calls).toContainEqual({ method: "cancel_job", request: { session: 1, job: 9 } });
+
+    act(() => transport.emit({ type: "job", job: { ...syntheticJob(9, "cancelled"), progress: 0.426 } }));
+    expect(plain(screen.getByTestId("status-job-transport").textContent)).toBe("Analyse du transport : tâche annulée");
+    expect(within(screen.getByTestId("status-job-transport")).queryByRole("button")).toBeNull();
+
+    act(() =>
+      transport.emit({
+        type: "job",
+        job: { ...syntheticJob(11, "failed"), kind: "syntax_check", error: { type: "io", kind: "truncated" } },
+      }),
+    );
+    expect(plain(screen.getByTestId("status-job-syntax_check").textContent)).toMatch(
+      /^Contrôle de syntaxe : tâche en échec \(\S.*\)$/,
+    );
+
+    // Une tâche finie s'efface ; les requêtes différées ne sont jamais montrées.
+    act(() => transport.emit({ type: "job", job: { ...syntheticJob(12, "running"), kind: "query", progress: null } }));
+    act(() => transport.emit({ type: "job", job: syntheticJob(13, "done") }));
+    expect(screen.queryByTestId("status-job-transport")).toBeNull();
+    expect(screen.queryByTestId("status-job-query")).toBeNull();
+  });
+
+  test("decode mode is the one the engine reports for the shown track", () => {
+    const transport = new FakeTransport();
+    renderBar({ transport });
+    // Aucun mode rendu : rien n'est affiché (ni « matériel » ni « logiciel » supposé).
+    expect(screen.queryByTestId("status-decode")).toBeNull();
+    act(() => transport.emit({ type: "decode_mode", session: 1, video: SYNTHETIC_VIDEO, mode: "hardware" }));
+    expect(plain(screen.getByTestId("status-decode").textContent)).toBe("Décodage : matériel");
+    act(() => transport.emit({ type: "decode_mode", session: 1, video: SYNTHETIC_VIDEO, mode: "unavailable" }));
+    expect(plain(screen.getByTestId("status-decode").textContent)).toBe("Décodage : indisponible");
+    act(() => transport.emit({ type: "decode_mode", session: 1, video: SYNTHETIC_VIDEO, mode: "software" }));
+    expect(plain(screen.getByTestId("status-decode").textContent)).toBe("Décodage : logiciel");
+  });
+
+  test("bridge disconnection is shown with a reconnect button", async () => {
+    const transport = new FakeTransport();
+    const { store } = renderBar({ transport });
+    expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "up");
+    expect(screen.queryByRole("button", { name: "Reconnecter" })).toBeNull();
+
+    act(() => transport.connect(false));
+    expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "down");
+    expect(plain(screen.getByTestId("connection").textContent)).toBe("Moteur déconnecté");
+    expect(plain(screen.getByTestId("status-live").textContent)).toBe("Moteur déconnecté");
+
+    // Reconnexion en échec : dite, le bouton reste.
+    transport.reconnectResult = false;
+    const button = screen.getByRole("button", { name: "Reconnecter" });
+    button.focus();
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(await screen.findByTestId("status-reconnect-failed")).toHaveTextContent("Reconnexion en échec");
+    expect(store.getState().connection).toBe("down");
+
+    // Reconnexion réussie : la liaison est dite rétablie, le bouton disparaît.
+    transport.reconnectResult = null;
+    fireEvent.click(screen.getByRole("button", { name: "Reconnecter" }));
+    expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "connecting");
+    expect(screen.getByRole("button", { name: "Reconnecter" })).toHaveAttribute("aria-disabled", "true");
+    await act(async () => {
+      transport.settleReconnect(true);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "up"));
+    expect(plain(screen.getByTestId("connection").textContent)).toBe("Moteur connecté");
+    expect(screen.queryByRole("button", { name: "Reconnecter" })).toBeNull();
+    expect(screen.queryByTestId("status-reconnect-failed")).toBeNull();
+  });
+
+  test("the live region ignores percent changes", () => {
+    const transport = new FakeTransport();
+    renderBar({ transport, jobs: [indexJob(5, "running")] });
+    const live = screen.getByTestId("status-live");
+    expect(live).toHaveAttribute("aria-live", "polite");
+    expect(live.textContent).toBe("");
+    act(() =>
+      transport.emit({
+        type: "index_progress",
+        session: 1,
+        index: { ...RUNNING, bytes_done: 1_500_000 },
+        frames: [{ video: SYNTHETIC_VIDEO, published: 20 }],
+      }),
+    );
+    expect(plain(screen.getByTestId("status-index-text").textContent)).toBe("Indexation 79 %");
+    expect(live.textContent).toBe("");
+    expect(screen.getByTestId("statusbar")).not.toHaveAttribute("aria-live");
+    expect(screen.getByTestId("statusbar")).not.toHaveAttribute("role", "status");
+  });
+
+  test("no open file is said and the language buttons save the setting", async () => {
+    const transport = new FakeTransport().on("set_settings", (r) => r.settings);
+    const { store } = renderWithApp(<StatusBar />, {
+      transport,
+      state: { connection: "up", sessionId: 1, session: syntheticOpeningSession(1), settings: syntheticSettings() },
+    });
+    expect(screen.getByText("Aucun fichier ouvert")).toBeInTheDocument();
+    const fr = screen.getByRole("button", { name: "FR" });
+    const en = screen.getByRole("button", { name: "EN" });
+    expect(fr).toHaveAttribute("aria-pressed", "true");
+    expect(en).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(en);
+    await waitFor(() => expect(store.getState().settings?.ui.language).toBe("en"));
+    expect(transport.calls.at(-1)).toMatchObject({ method: "set_settings", request: { settings: { ui: { language: "en" } } } });
+  });
+
+  test("a refused language change is shown in the bar", async () => {
+    const transport = new FakeTransport().on("set_settings", () => ({ type: "io", kind: "access_denied" }));
+    renderBar({ transport });
+    fireEvent.click(screen.getByRole("button", { name: "EN" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Langue non enregistrée/);
+  });
+
+  test("the bar is complete in english", () => {
+    const transport = new FakeTransport();
+    renderBar({ transport, jobs: [indexJob(5, "running")], locale: "en" });
+    expect(plain(screen.getByTestId("status-index-text").textContent)).toBe("Indexing 40%");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(plain(screen.getByTestId("status-size").textContent)).toBe("1.79 MB");
+    expect(plain(screen.getByTestId("connection").textContent)).toBe("Engine connected");
+  });
+});
+
+/** Message du moteur au format du contrat. */
+function message(id: string, params: MsgRef["params"]): MsgRef {
+  return { id, params };
+}
+
+describe("lifecycle panel", () => {
+  test("lifecycle messages name cleanup and search rebuild causes", () => {
+    renderWithApp(<StatusBar />, {
+      state: {
+        connection: "up",
+        lifecycle: [
+          { seq: 1, severity: "warning", message: message("lifecycle-cleanup-refused", [["count", { type: "uint", value: 2 }]]) },
+          { seq: 2, severity: "warning", message: message("lifecycle-cleanup-unreadable", [["count", { type: "uint", value: 3 }]]) },
+          { seq: 3, severity: "warning", message: message("lifecycle-cleanup-failed", [["count", { type: "uint", value: 4 }]]) },
+          { seq: 4, severity: "error", message: message("lifecycle-search-rebuild-failed", [["cause", { type: "text", value: "store" }]]) },
+        ],
+      },
+    });
+    const toggle = screen.getByRole("button", { name: "Journal (4)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    const panel = screen.getByTestId("lifecycle-panel");
+    expect(panel).toHaveFocus();
+    const items = within(panel).getAllByTestId("lifecycle-item").map((li) => plain(li.textContent));
+    expect(items).toEqual([
+      "La recherche dans le rapport n'a pas pu être reconstruite dans la langue choisie (erreur de la base) : elle reste dans l'ancienne langue (nouvel essai au prochain changement de langue).",
+      "Fichiers du dossier de travail non supprimés : 4 (nouvel essai au prochain nettoyage).",
+      "Dossiers ou fichiers de travail illisibles, non nettoyés : 3 (nouvel essai au prochain nettoyage).",
+      "Dossiers ou fichiers de travail non nettoyés, accès refusé : 2 (nouvel essai au prochain nettoyage).",
+    ]);
+    expect(within(panel).getAllByRole("img").map((i) => i.getAttribute("aria-label"))).toEqual([
+      "Erreur",
+      "Avertissement",
+      "Avertissement",
+      "Avertissement",
+    ]);
+    // Échap ferme le journal et rend le focus à son bouton.
+    fireEvent.keyDown(panel, { key: "Escape" });
+    expect(screen.queryByTestId("lifecycle-panel")).toBeNull();
+    expect(toggle).toHaveFocus();
+  });
+
+  test("an empty log says so and closes with its button", () => {
+    renderWithApp(<StatusBar />, { state: { connection: "up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Journal (0)" }));
+    expect(screen.getByText("Aucun message")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Fermer le journal" }));
+    expect(screen.queryByTestId("lifecycle-panel")).toBeNull();
+  });
+});

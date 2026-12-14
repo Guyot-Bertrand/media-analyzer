@@ -195,7 +195,9 @@ describe("app shell", () => {
     await waitFor(() => expect(screen.getByTestId("view")).toHaveFocus());
     act(() => store.setState({ sessionId: 1, session: syntheticReadySession(1) }));
     expect(screen.getByTestId("session")).toHaveAttribute("data-state", "ready");
-    expect(screen.getByText("one_program.ts")).toBeInTheDocument();
+    // Nom du fichier dans la barre de titre et dans la barre d'état.
+    expect(screen.getAllByText("one_program.ts")).toHaveLength(2);
+    expect(screen.getByTestId("status-file")).toHaveTextContent("one_program.ts");
     // Ctrl+O : focus dans le champ du chemin.
     act(() => (document.activeElement as HTMLElement | null)?.blur());
     fireEvent.keyDown(document.body, { key: "o", code: "KeyO", ctrlKey: true });

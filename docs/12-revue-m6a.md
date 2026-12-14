@@ -520,3 +520,45 @@ Maquette : `BitrateView.dc.html`. Composant : `app/src/components/BitrateView/`.
   `status` à part), pas ceux du survol.
 - **Débit moyen du multiplex** en haut à droite du graphe (maquette : « 25,00 Mbit/s ») : écrit
   avec l'unité choisie après arrondi (« 25,0 Mbit/s »).
+
+## Barre d'état et journal du moteur (Tâche 20)
+
+Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
+`app/src/components/LifecyclePanel/`. Écarts :
+
+- **Format du conteneur** (« MPEG-2 TS · 188 o · 1 programme ») absent : le nombre de programmes
+  n'est pas dans `FileInfo` ; ni le format ni la taille des paquets ne sont repris pour ne pas
+  montrer une ligne à moitié. **Position** (« Image 12 452 / 69 092 · 00:04:09.040 ») absente : la
+  barre de position (Tâche 12) la donne déjà. **Mémoire** (« RAM 612 Mo ») absente : le moteur ne la
+  rend pas.
+- **Indexation** : pourcentage = octets indexés / taille du fichier rendus par le moteur
+  (`IndexInfo`), arrondi par défaut (jamais « 100 % » avant la fin) ; détail « 734 Ko / 1,79 Mo »
+  sans durée restante (« ~38 s » de la maquette : aucune estimation faite par l'interface). Fin :
+  « Indexation terminée » (LED conforme) au lieu de « Index en cache » (le moteur ne dit pas si
+  l'index vient du cache) ; annulée : « Indexation annulée » (LED avertissement) ; en échec :
+  « Indexation en échec : <message> » (LED erreur). « TR 101 290 : 3 erreurs, 1 avert. » absent :
+  l'onglet Transport et l'arbre le disent. « Annuler » sans raccourci Échap (Échap ferme déjà
+  dialogues, journal et menus) : infobulle sans « (Échap) ».
+- **Ajouts** (aucune maquette) : tâches de fond de la session (analyse du transport, contrôle de
+  syntaxe, export, reconstruction de la recherche ; dernière de chaque genre) en attente, en cours
+  avec pourcentage et « Annuler », « tâche annulée », « tâche en échec (<message>) » ; une tâche
+  finie s'efface. Mode de décodage de la piste montrée (« Décodage : matériel / logiciel /
+  indisponible / inconnu », `decode_mode` du moteur ; rien tant que le moteur n'a rien rendu).
+  Bouton « Journal (N) » qui ouvre le **journal du moteur** (`LifecyclePanel`, panneau non modal
+  au-dessus de la barre, Échap le ferme) : messages du cycle de vie (`engine.ftl`) et replis du
+  décodage de la session (« Image N : Décodage matériel en échec : passage au décodage logiciel
+  (…) »). Liaison avec le moteur (« Moteur connecté / Connexion au moteur… / Moteur déconnecté »,
+  `data-testid="connection"` repris du témoin de la Tâche 5, retiré de `App.tsx`), « Reconnecter »
+  si elle est perdue, « Reconnexion en échec » si l'essai échoue.
+- **Langue** : boutons FR / EN comme la maquette ; ils écrivent le réglage `ui.language` du
+  moteur. Réglage « system » : le bouton de la langue résolue est enfoncé. Pas de raccourci
+  Ctrl+Maj+L (infobulle sans raccourci). Refus du moteur dit dans la barre.
+- **Annonces** : la barre n'est pas `role="status"` (la maquette l'est) : une région polie à part
+  n'annonce que la fin de l'indexation (terminée, annulée, en échec), le dernier repli du décodage
+  et la liaison perdue ou la reconnexion en échec, jamais le pourcentage.
+- **Banc du pont** (UI.STATUS.01) : indexation retenue à mi-parcours par un crochet de test du pont
+  (`MA_TEST_HOLD_INDEX`, feature `ma-bridge/test-hooks` ⇒ `ma-ts/test-hooks`,
+  `HoldPoint::Published`), relâchée par l'annulation ; sur `h264_720p_closed` (29 %) et non
+  `ts_ref` comme le plan le nommait : les images de `ts_ref` ne sont décidées qu'à la fin du
+  fichier, il n'est prêt (`wait_first_frame`) qu'indexé en entier. Le pont de `cargo xtask ui serve`
+  n'a pas ce crochet.

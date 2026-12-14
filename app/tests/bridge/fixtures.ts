@@ -74,6 +74,13 @@ export interface BridgeOptions {
    * lit ses réglages au démarrage), par exemple `analysis.launch = "always"`.
    */
   settings?: string;
+  /**
+   * Taille (octets) d'un fichier dont la première indexation est retenue à mi-parcours, images
+   * publiées, jusqu'à son annulation (`MA_TEST_HOLD_INDEX`, pont construit avec la feature
+   * `test-hooks` par `cargo xtask ci` / `cargo xtask ui check`) : une indexation visiblement en
+   * cours, sans dépendre du minutage.
+   */
+  holdIndexOfSize?: number;
 }
 
 /** Lance `$MA_BRIDGE_BIN --port 0 --static dist` et lit sa ligne `URL:`. */
@@ -96,8 +103,9 @@ async function launch(o: BridgeOptions): Promise<Running> {
       mkdirSync(join(configDir, "media-analyzer"));
       writeFileSync(join(configDir, "media-analyzer", "settings.toml"), o.settings);
     }
+    const hold = o.holdIndexOfSize === undefined ? {} : { MA_TEST_HOLD_INDEX: String(o.holdIndexOfSize) };
     const proc = spawn(bin, ["--port", "0", "--static", DIST], {
-      env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir },
+      env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir, ...hold },
       stdio: ["ignore", "pipe", "inherit"],
     });
     child = proc;
@@ -106,10 +114,17 @@ async function launch(o: BridgeOptions): Promise<Running> {
         reject(new Error(`ma-bridge n'a pas imprimé son URL en ${URL_TIMEOUT_MS / 1000} s`));
       }, URL_TIMEOUT_MS);
       const lines = createInterface({ input: proc.stdout });
+      let held = false;
       lines.on("line", (line) => {
         if (line.startsWith("URL: ")) {
           clearTimeout(timer);
-          resolve(line.slice("URL: ".length).trim());
+          if (o.holdIndexOfSize !== undefined && !held) {
+            reject(new Error("retenue d'indexation ignorée : pont construit sans la feature ma-bridge/test-hooks"));
+          } else {
+            resolve(line.slice("URL: ".length).trim());
+          }
+        } else if (line === `HOLD: ${o.holdIndexOfSize}`) {
+          held = true;
         } else {
           console.log(`[ma-bridge] ${line}`);
         }

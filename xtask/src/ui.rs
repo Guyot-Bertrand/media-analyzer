@@ -259,8 +259,9 @@ fn run_with(
             eprintln!("échec de l'étape : {}", step.name);
             return Ok(None);
         }
+        let bridge_features = e2e_bridge_features(features);
         let extra: &[&str] = if step.name == "build ma-bridge" {
-            &["--features", features]
+            &["--features", &bridge_features]
         } else {
             &[]
         };
@@ -272,6 +273,16 @@ fn run_with(
         }
     }
     Ok(Some(produced_results(root, bridge)))
+}
+
+/// Features du pont du banc Playwright : celles du moteur, plus `ma-bridge/test-hooks` (crochet
+/// `MA_TEST_HOLD_INDEX` du banc ; jamais dans le pont de `serve`).
+fn e2e_bridge_features(features: &str) -> String {
+    if features.is_empty() {
+        "ma-bridge/test-hooks".to_owned()
+    } else {
+        format!("{features},ma-bridge/test-hooks")
+    }
 }
 
 /// Étapes de l'interface de `cargo xtask ci` (`features` : celles du moteur, pour `ma-bridge`).
@@ -835,7 +846,10 @@ mod tests {
         let names: Vec<&str> = ran.iter().map(|(n, _)| *n).collect();
         assert_eq!(&names[names.len() - 3..], BRIDGE_STEPS);
         let extra = |n: &str| ran.iter().find(|(m, _)| *m == n).unwrap().1.clone();
-        assert_eq!(extra("build ma-bridge"), "--features ma-ffmpeg/ffmpeg7");
+        assert_eq!(
+            extra("build ma-bridge"),
+            "--features ma-ffmpeg/ffmpeg7,ma-bridge/test-hooks"
+        );
         assert_eq!(extra("playwright bridge"), "");
         assert_eq!(
             out.unwrap().last().unwrap().1,
@@ -931,6 +945,15 @@ mod tests {
         .unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         (out, ran.into_inner())
+    }
+
+    #[test]
+    fn e2e_bridge_is_built_with_its_test_hooks() {
+        assert_eq!(e2e_bridge_features(""), "ma-bridge/test-hooks");
+        assert_eq!(
+            e2e_bridge_features("ma-ffmpeg/ffmpeg7"),
+            "ma-ffmpeg/ffmpeg7,ma-bridge/test-hooks"
+        );
     }
 
     #[test]

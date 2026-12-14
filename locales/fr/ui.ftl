@@ -865,3 +865,59 @@ br-stop-both-tip = Interrompre la passe de transport : l’analyse des débits 
 br-stop-unknown-tip = Interrompre la passe de transport : toutes ses analyses s’arrêtent (débits, et TR 101 290 si elle est lancée avec eux) — les résultats partiels restent affichés
 br-point-pending = image pas encore connue (position pas encore indexée)
 br-frame-pending = Position pas encore indexée : l’image de cet instant sera connue quand l’indexation l’aura atteinte
+
+## Barre d'état (StatusBar.dc.html) et journal du moteur
+status-no-file = Aucun fichier ouvert
+status-file-tip = Fichier ouvert : { $path }
+status-size-tip = { $bytes } octets
+status-index = Indexation { $percent } %
+status-index-detail = { $done } / { $total }
+status-index-tip = Indexation du fichier en cours : la partie déjà indexée est utilisable
+status-index-cancel = Annuler
+status-index-cancel-tip = Interrompre l’indexation — la partie déjà indexée reste utilisable
+status-index-complete = Indexation terminée
+status-index-complete-tip = Fichier entièrement indexé
+status-index-cancelled = Indexation annulée
+status-index-cancelled-tip = Indexation interrompue : la partie déjà indexée reste utilisable, l’index ne sera jamais complet
+status-index-failed = Indexation en échec : { $reason }
+status-index-failed-tip = L’indexation s’est arrêtée avant la fin du fichier : la partie déjà indexée reste utilisable
+status-cancel-failed = Annulation refusée : { $reason }
+status-job-transport = Analyse du transport
+status-job-syntax_check = Contrôle de syntaxe
+status-job-export = Export du rapport
+status-job-search_rebuild = Reconstruction de la recherche
+status-job-pending = { $job } : en attente
+status-job-running = { $job } : en cours
+status-job-percent = { $job } : { $percent } %
+status-job-cancelled = { $job } : tâche annulée
+status-job-failed = { $job } : tâche en échec ({ $reason })
+status-job-tip = Tâche de fond du moteur sur le fichier ouvert
+status-job-cancel-tip = Interrompre la tâche — ce qui est déjà calculé reste consultable
+status-decode = Décodage : { $mode ->
+    [hardware] matériel
+    [software] logiciel
+    [unavailable] indisponible
+   *[unknown] inconnu
+}
+status-decode-tip = Mode de décodage réel des images de la piste montrée, tel que le moteur le constate : matériel (GPU) ou logiciel (processeur)
+status-journal = Journal ({ $count })
+status-journal-tip = Messages du moteur : cycle de vie (nettoyage du dossier de travail, recherche, réglages) et repli du décodage
+status-connection = { $state ->
+    [up] Moteur connecté
+    [connecting] Connexion au moteur…
+   *[down] Moteur déconnecté
+}
+status-connection-tip = Liaison avec le moteur d’analyse (pont local)
+status-reconnect = Reconnecter
+status-reconnect-tip = Rétablir la liaison avec le moteur : l’état du fichier ouvert est relu
+status-reconnect-failed = Reconnexion en échec
+status-lang = Langue
+status-lang-tip = Langue de l’interface — appliquée à chaud
+status-lang-fr = FR
+status-lang-en = EN
+status-lang-failed = Langue non enregistrée : { $reason }
+journal-title = Journal du moteur
+journal-empty = Aucun message
+journal-close = Fermer le journal
+journal-close-tip = Fermer le journal (Échap)
+journal-fallback = Image { $pres } : { $reason }

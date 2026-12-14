@@ -7,6 +7,7 @@
 //! propre au test (fichier modifié pour lui) la réserve à sa passe, même quand d'autres tests
 //! indexent dans le même processus. Elle sert une fois.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 /// Point de la passe où le fil est retenu.
@@ -18,7 +19,20 @@ pub enum HoldPoint {
     /// Index publié complet (`Progress::complete` posé), avant la fin du fil : la passe n'est
     /// pas encore finie (`TsFile::index_end` rend `None`).
     AfterComplete,
+    /// Premier point de contrôle, après le premier, où des images sont publiées : à chaque
+    /// point de contrôle (cadence de données : blocs et [`crate::PUBLISH_CHECK_PACKETS`]
+    /// créneaux, jamais d'horloge), le préfixe stable est publié d'office ; dès qu'une piste a
+    /// des images publiées, le fil est retenu jusqu'à la libération **ou l'annulation de la
+    /// passe** (vue sans libération, à la consultation suivante de `cancel`). Sert au banc du
+    /// pont : une indexation visiblement en cours, fichier prêt (première image publiée), que
+    /// seule l'annulation de l'interface arrête. Une source dont aucune image n'est décidée
+    /// avant la fin n'est jamais retenue.
+    Published,
 }
+
+/// Intervalle de consultation de l'annulation pendant une retenue [`HoldPoint::Published`]
+/// (aucun signal ne réveille le fil quand `cancel` passe à vrai).
+const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(5);
 
 #[derive(Default)]
 struct Gate {
@@ -83,8 +97,18 @@ pub fn hold(len: u64, point: HoldPoint) -> Hold {
     Hold { gate }
 }
 
-/// Appelé par la passe au point `point` : retenue tant que le test ne l'a pas libérée.
-pub(crate) fn at(len: u64, point: HoldPoint) {
+/// Une retenue vise-t-elle la passe d'une source de `len` octets au point `point` ?
+pub(crate) fn armed(len: u64, point: HoldPoint) -> bool {
+    ARMED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(l, p, _)| *l == len && *p == point)
+}
+
+/// Appelé par la passe au point `point` : retenue tant que le test ne l'a pas libérée, ou (si
+/// `cancel` est donné) jusqu'à ce que l'annulation soit demandée.
+pub(crate) fn at(len: u64, point: HoldPoint, cancel: Option<&AtomicBool>) {
     let gate = {
         let mut armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(i) = armed.iter().position(|(l, p, _)| *l == len && *p == point) else {
@@ -96,9 +120,23 @@ pub(crate) fn at(len: u64, point: HoldPoint) {
     st.0 = true;
     gate.changed.notify_all();
     while !st.1 {
-        st = gate
-            .changed
-            .wait(st)
-            .unwrap_or_else(PoisonError::into_inner);
+        match cancel {
+            None => {
+                st = gate
+                    .changed
+                    .wait(st)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            Some(c) => {
+                if c.load(Ordering::Relaxed) {
+                    return;
+                }
+                st = gate
+                    .changed
+                    .wait_timeout(st, CANCEL_POLL)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
     }
 }

@@ -863,3 +863,41 @@ fn cancelled_index_never_leaves_a_position_pending() {
     }
     f.close();
 }
+
+/// Passe retenue à mi-fichier, préfixe publié d'office (`HoldPoint::Published`, banc du pont) sur
+/// `h264_720p_closed` (GOP fermés de 25 images : le premier est décidé avant la fin du fichier ; une
+/// longueur propre au test par des paquets nuls ajoutés) : des images sont publiées, l'index n'est
+/// pas complet, et l'annulation seule (sans libération) arrête la passe.
+#[test]
+fn published_hold_shows_progress_until_cancelled() {
+    let mut data = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let mut null = [0xFF_u8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    for _ in 0..3 {
+        data.extend_from_slice(&null);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("closed_nulls.ts");
+    std::fs::write(&path, &data).unwrap();
+    let len = data.len() as u64;
+    let hold = ma_ts::test_hooks::hold(len, ma_ts::test_hooks::HoldPoint::Published);
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &path, &ws).unwrap();
+    hold.wait_reached();
+    assert!(f.wait_first_frame().is_ok());
+    let p = f.progress();
+    assert!(!p.complete);
+    // Premier GOP (25 images) décidé à la 3e consultation (8 192 paquets), pas à la 2e.
+    assert_eq!(p.bytes_done, 2 * ma_ts::PUBLISH_CHECK_PACKETS * 188);
+    assert_eq!(p.bytes_total, len);
+    let track = f.videos().into_iter().next().expect("piste");
+    assert_eq!(f.source(track.id).expect("source").len(), 25);
+    assert!(f.index_end().is_none(), "passe retenue");
+    f.cancel_index();
+    let end = wait_end(f.as_ref());
+    assert!(matches!(end, Err(OpenError::Abandoned)), "{end:?}");
+    assert!(!f.progress().complete);
+    drop(hold);
+    f.close();
+}

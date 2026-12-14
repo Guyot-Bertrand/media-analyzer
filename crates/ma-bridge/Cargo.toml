@@ -9,6 +9,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Crochet du banc Playwright du pont (`MA_TEST_HOLD_INDEX`, voir `main.rs`) : construit par la CI
+# de l'interface (`cargo xtask ci`, `cargo xtask ui check`), jamais par `cargo xtask ui serve`.
+test-hooks = ["dep:ma-ts", "ma-ts/test-hooks"]
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 ma-engine = { path = "../ma-engine", features = ["dispatch"] }
@@ -16,6 +21,7 @@ ma-engine = { path = "../ma-engine", features = ["dispatch"] }
 # `--features ma-ffmpeg/<ffmpegN>` (version de libavcodec du système).
 ma-ffmpeg = { path = "../ma-ffmpeg" }
 ma-open = { path = "../ma-open" }
+ma-ts = { path = "../ma-ts", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }

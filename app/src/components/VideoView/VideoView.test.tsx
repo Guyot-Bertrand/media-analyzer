@@ -1,4 +1,4 @@
-import type { ApiError, FrameData, FrameRequest, NavTargets } from "@contract";
+import type { ApiError, FrameData, FrameRequest, MsgRef, NavTargets } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
@@ -13,6 +13,7 @@ import {
 import { renderWithApp } from "../../test/render";
 import type { ContextEvents, FrameRenderer } from "../../video/gl";
 import type { Planes, ViewOptions } from "../../video/pixels";
+import { StatusBar } from "../StatusBar/StatusBar";
 import { VideoView } from "./VideoView";
 
 const VIEW = { width: 800, height: 450 };
@@ -150,6 +151,70 @@ describe("video view", () => {
     await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
     expect(screen.getByTestId("video-canvas")).toBeVisible();
     expect(screen.getByTestId("video-mode")).toHaveTextContent("Logiciel");
+  });
+
+  test("gpu fallback switches to software keeps the frame and adds a message", async () => {
+    covers("PERF.HW.01");
+    // Images rendues par le décodeur matériel, jusqu'au repli.
+    const engine = videoEngine((r) => {
+      const p = frameFor(r);
+      return { ...p, descriptor: { ...p.descriptor, mode: "hardware" } };
+    });
+    const renderer = new FakeRenderer();
+    const create = (_c: HTMLCanvasElement, events: ContextEvents): FrameRenderer => {
+      renderer.events = events;
+      return renderer;
+    };
+    renderWithApp(
+      <>
+        <VideoView createRenderer={create} />
+        <StatusBar />
+      </>,
+      {
+        transport: engine.transport,
+        state: {
+          connection: "up",
+          sessionId: 1,
+          session: syntheticReadySession(1),
+          selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+          current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+        },
+      },
+    );
+    const plain = (s: string | null): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+    await waitFor(() => expect(renderer.last?.target).toEqual({ width: 800, height: 450 }));
+    act(() => engine.transport.emit({ type: "decode_mode", session: 1, video: SYNTHETIC_VIDEO, mode: "hardware" }));
+    expect(plain(screen.getByTestId("status-decode").textContent)).toBe("Décodage : matériel");
+    expect(screen.getByTestId("video-mode")).toHaveTextContent("GPU");
+    const draws = renderer.draws.length;
+    const requests = engine.requests.length;
+
+    // Erreur GPU en cours de navigation : avis de repli, puis mode logiciel.
+    const reason: MsgRef = { id: "decode-fallback", params: [["detail", { type: "text", value: "VA-API" }]] };
+    act(() => {
+      engine.transport.emit({
+        type: "decode",
+        session: 1,
+        video: SYNTHETIC_VIDEO,
+        notice: { type: "fell_back_to_software", pres_idx: 0, reason },
+      });
+      engine.transport.emit({ type: "decode_mode", session: 1, video: SYNTHETIC_VIDEO, mode: "software" });
+    });
+    expect(plain(screen.getByTestId("status-decode").textContent)).toBe("Décodage : logiciel");
+    expect(screen.getByTestId("video-mode")).toHaveTextContent("Logiciel");
+    // L'image demandée reste affichée : ni nouvelle demande, ni état de chargement, ni effacement.
+    expect(engine.requests).toHaveLength(requests);
+    expect(renderer.draws.length).toBeGreaterThanOrEqual(draws);
+    expect(renderer.last?.p.descriptor.pres_idx).toBe(0);
+    expect(screen.getByTestId("video-canvas")).toBeVisible();
+    expect(screen.queryByRole("status", { name: /chargement/i })).toBeNull();
+    // Le repli est annoncé et ajouté au journal.
+    const text = "Image 0 : Décodage matériel en échec : passage au décodage logiciel (VA-API).";
+    expect(plain(screen.getByTestId("status-live").textContent)).toBe(
+      "Décodage matériel en échec : passage au décodage logiciel (VA-API).",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Journal (1)" }));
+    expect(screen.getAllByTestId("lifecycle-item").map((li) => plain(li.textContent))).toEqual([text]);
   });
 
   test("zoom offers fit 50 100 200 400", async () => {
