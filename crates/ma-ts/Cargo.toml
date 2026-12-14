@@ -12,6 +12,8 @@ workspace = true
 [features]
 # Constructeurs de paquets et re-paquetage (tests et génération du corpus uniquement).
 testutil = []
+# Retenues de la passe d'indexation (tests uniquement, `test_hooks`).
+test-hooks = []
 
 [dependencies]
 ma-core = { path = "../ma-core" }

@@ -212,6 +212,18 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   plus) sont marqués dans la liste (filet gauche et colonne Image appuyés) ; la liste ne défile pas
   d'elle-même vers eux (la maquette ne montre pas ce suivi ; défiler à chaque image ferait perdre la
   ligne lue).
+  **Écart connu (relevé en Tâche 19, hors périmètre)** : `report_of_frame` ne lit que les messages
+  qui portent un `decode_idx` sur le PID de la vidéo (index `messages_frame`). Un message situé
+  seulement par sa position (sans `decode_idx` : rupture de continuité d'un autre PID, par
+  exemple) a pourtant une image dans sa ligne et par `report_target`. Cette image vient de
+  `MediaFile::frame_at`, avec la règle de la dernière image une fois l'index complet. Ce message
+  n'est jamais listé ni marqué pour cette image. Même écart pour un message TR 101 290 d'un autre
+  PID dont l'image est celle de la vidéo de référence.
+  Pour aligner, il faudrait choisir aussi par plage de positions (`[début de l'image, début de la
+  suivante)`, ouverte à la fin une fois l'index complet) sur les programmes dont la piste est la
+  vidéo de référence. Il faudrait aussi fusionner les deux listes par `seq` sous la limite.
+  Aucun index de `messages` ne porte sur `offset` : ce serait un parcours de la table à chaque
+  image, ou un nouvel index de base. C'est laissé à la tâche du rapport (M6b).
 - **Barre** : le total (« N messages · G groupes », « · N en sourdine », « · analyse en cours »)
   remplace le texte « Indexation en cours » de la maquette ; un échec de lecture d'une page ou des
   compteurs s'affiche dans un bandeau sous la barre, avec « Réessayer », la liste restant affichée.

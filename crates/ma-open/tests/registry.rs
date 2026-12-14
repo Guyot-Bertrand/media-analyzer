@@ -789,23 +789,46 @@ fn index_end_reports_completion_and_cancellation() {
     }
 }
 
-/// Index complet : la fin du fichier est dans la dernière image dès que `progress` le dit
-/// complet, sans attendre la fin de la passe (`index_end`), et jamais « en attente » ensuite.
+/// `ts_ref` suivi de `nulls` paquets nuls : une longueur propre au test, qui lui réserve la
+/// retenue de sa passe d'indexation (`ma_ts::test_hooks`). Rend le dossier (à garder) et le
+/// chemin.
+fn ts_ref_with_nulls(nulls: usize) -> (tempfile::TempDir, PathBuf, u64) {
+    let mut data = std::fs::read(corpus_file("ts_ref")).unwrap();
+    let mut null = [0xFF_u8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    for _ in 0..nulls {
+        data.extend_from_slice(&null);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ts_ref_nulls.ts");
+    std::fs::write(&path, &data).unwrap();
+    (dir, path, data.len() as u64)
+}
+
+/// Index complet, passe pas encore finie (fil retenu après la pose de `complete`) : la fin du
+/// fichier est déjà dans la dernière image, sans attendre `index_end`, et le reste après.
 #[test]
 fn complete_index_puts_the_tail_in_the_last_frame() {
+    let (_dir, path, len) = ts_ref_with_nulls(3);
+    let hold = ma_ts::test_hooks::hold(len, ma_ts::test_hooks::HoldPoint::AfterComplete);
     let reg = Registry::mvp();
     let ws = workspace();
-    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
-    let p = wait_complete(f.as_ref());
-    // Relu aussitôt `complete` vu, la passe n'est peut-être pas encore finie.
+    let f = open(&reg, &path, &ws).unwrap();
+    hold.wait_reached();
+    let p = f.progress();
+    assert!(p.complete);
+    assert!(f.index_end().is_none(), "passe encore en cours");
     let track = f.videos().into_iter().next().expect("piste");
     let program = track.program.expect("programme");
     let lane = ma_store::ReadLane::Query;
     let tail = p.bytes_total - 188;
-    let at_tail = f.locate_frame_on(lane, program, tail).unwrap();
     let last = f.source(track.id).expect("source").len() - 1;
-    assert_eq!(at_tail, FrameAt::Frame(last));
+    assert_eq!(
+        f.locate_frame_on(lane, program, tail).unwrap(),
+        FrameAt::Frame(last)
+    );
     assert_eq!(f.frame_at(program, tail).unwrap(), Some(last));
+    hold.release();
     assert!(wait_end(f.as_ref()).is_ok());
     assert_eq!(
         f.locate_frame_on(lane, program, tail).unwrap(),
@@ -814,45 +837,29 @@ fn complete_index_puts_the_tail_in_the_last_frame() {
     f.close();
 }
 
-/// Indexation annulée (validations retardées : l'annulation arrive avant la fin) : ce qui
-/// n'est pas situé ne le sera jamais, aucune position n'est rendue « en attente ».
+/// Indexation annulée (fil retenu à son premier point de contrôle, annulation demandée pendant
+/// la retenue : elle est lue avant tout parcours) : ce qui n'est pas situé ne le sera jamais,
+/// aucune position n'est rendue « en attente ».
 #[test]
 fn cancelled_index_never_leaves_a_position_pending() {
+    let (_dir, path, len) = ts_ref_with_nulls(5);
+    let hold = ma_ts::test_hooks::hold(len, ma_ts::test_hooks::HoldPoint::FirstCheck);
     let reg = Registry::mvp();
     let ws = workspace();
-    let f = reg
-        .open(
-            Location::File(corpus_file("ts_ref")),
-            fs(),
-            &ws,
-            StoreOptions {
-                commit_delay: Duration::from_secs(1),
-                ..StoreOptions::default()
-            },
-        )
-        .unwrap();
-    let track = f.videos().into_iter().next();
+    let f = open(&reg, &path, &ws).unwrap();
+    hold.wait_reached();
     f.cancel_index();
+    hold.release();
     let end = wait_end(f.as_ref());
     assert!(matches!(end, Err(OpenError::Abandoned)), "{end:?}");
     assert!(!f.progress().complete);
-    let total = f.progress().bytes_total;
     let lane = ma_store::ReadLane::Query;
-    let programs: Vec<u16> = track
-        .and_then(|t| t.program)
-        .into_iter()
-        .chain([1, 2])
-        .collect();
-    for program in programs {
-        for at in (0..total).step_by(188 * 97).chain([total - 188]) {
+    for program in [1, 2] {
+        for at in (0..len).step_by(188 * 97).chain([len - 188]) {
             let got = f.locate_frame_on(lane, program, at).unwrap();
-            assert_ne!(got, FrameAt::Pending, "programme {program}, position {at}");
+            assert_eq!(got, FrameAt::None, "programme {program}, position {at}");
+            assert_eq!(f.frame_at(program, at).unwrap(), None);
         }
-        assert_eq!(
-            f.locate_frame_on(lane, program, total - 188).unwrap(),
-            FrameAt::None,
-            "programme {program} : fin du fichier jamais indexée"
-        );
     }
     f.close();
 }
