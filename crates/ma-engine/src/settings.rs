@@ -163,7 +163,8 @@ pub fn normalize_extension(ext: &str) -> String {
 }
 
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
-/// Les extensions sont rangées par [`normalize_extension`] (sans message).
+/// Les extensions sont rangées par [`normalize_extension`], une clé vide une fois rangée écartée
+/// (sans message).
 fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
     let mut out = Vec::new();
     let mut bound = |key: &str, v: &mut u32, range: &std::ops::RangeInclusive<u32>| {
@@ -218,6 +219,8 @@ fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
     let normalized = std::mem::take(&mut s.formats.extensions)
         .into_iter()
         .map(|(k, v)| (normalize_extension(&k), v))
+        // Une clé vide une fois rangée ne désigne aucun fichier : écartée.
+        .filter(|(k, _)| !k.is_empty())
         .collect();
     s.formats.extensions = normalized;
     out
@@ -665,6 +668,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::api::{ExportFormat, FormatChoice, LogSettings, Theme, TrSettings};
 
     /// Même table que `extensions are normalized by the engine rule` (`extensions.test.ts`).
     const EXTENSION_CASES: &[(&str, &str)] = &[
@@ -678,13 +682,24 @@ mod tests {
         (" . ", ""),
     ];
 
+    /// Une clé vide une fois rangée (« . », « ␣ ») est écartée, pas gardée sous « ».
+    #[test]
+    fn clamp_drops_extensions_empty_once_normalized() {
+        let mut s = Settings::default();
+        for k in [".", " ", " . ", "ts"] {
+            s.formats.extensions.insert(k.into(), FormatChoice::Ts);
+        }
+        clamp(&mut s);
+        let keys: Vec<&String> = s.formats.extensions.keys().collect();
+        assert_eq!(keys, ["ts"]);
+    }
+
     #[test]
     fn extensions_follow_the_interface_rule() {
         for (input, kept) in EXTENSION_CASES {
             assert_eq!(normalize_extension(input), *kept, "{input:?}");
         }
     }
-    use crate::api::{ExportFormat, FormatChoice, LogSettings, Theme, TrSettings};
 
     fn ids(messages: &[LifecycleMessage]) -> Vec<&str> {
         messages.iter().map(|m| m.message.id.as_str()).collect()

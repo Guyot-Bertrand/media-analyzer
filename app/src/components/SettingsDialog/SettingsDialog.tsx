@@ -22,6 +22,7 @@ import { trapTab } from "../OpenDialog/trap";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { DisplaySection } from "./DisplaySection";
 import { LogsSection } from "./LogsSection";
+import { overriddenLabel } from "./overridden";
 import {
   SETTINGS_SECTIONS,
   activeNumbers,
@@ -29,6 +30,7 @@ import {
   buildSettings,
   checksOf,
   draftOf,
+  mergeExtRows,
   parseNumber,
   type Draft,
   type NumField,
@@ -51,7 +53,7 @@ const SECTIONS: Record<SettingsSection, (p: SectionProps) => JSX.Element> = {
 type Status =
   | { kind: "idle" }
   | { kind: "saving"; mark: number }
-  | { kind: "saved"; mark: number; clamped: boolean; overridden: string[] }
+  | { kind: "saved"; mark: number; clamped: boolean; overridden: string[]; unapplied: boolean }
   | { kind: "failed"; failure: Failure }
   | { kind: "invalid" };
 
@@ -76,6 +78,11 @@ export function SettingsDialog({
   const [loadFailure, setLoadFailure] = useState<Failure | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const live = useRef(true);
+  /** Dernier état rendu : lu à la fin d'un enregistrement (saisie faite pendant). */
+  const latest = useRef(loaded);
+  useEffect(() => {
+    latest.current = loaded;
+  });
 
   const load = (): void => {
     store
@@ -152,13 +159,17 @@ export function SettingsDialog({
     if (!live.current || applied === null) return false;
     // Valeur gardée différente de l'envoyée : ramenée aux bornes par le moteur.
     const clamped = sent.value !== null && !sameValue(sent.value, applied);
-    // Réglages appliqués, avec ce qui a été saisi pendant l'enregistrement.
-    setLoaded((l) => {
-      const now = l?.draft ?? d;
-      return { base: applied, draft: mergeEdits(d, now, draftOf(applied, d.prefs, now.extensions)).value };
+    // Réglages appliqués, avec ce qui a été saisi pendant l'enregistrement (lignes d'extension
+    // fusionnées une à une) : cette saisie n'est pas appliquée, c'est dit, et OK ne ferme pas.
+    const now = latest.current?.draft ?? d;
+    const unapplied = !sameValue(d, now);
+    const fresh = draftOf(applied, d.prefs, now.extensions);
+    setLoaded({
+      base: applied,
+      draft: { ...mergeEdits(d, now, fresh).value, extensions: mergeExtRows(d.extensions, now.extensions, fresh.extensions) },
     });
-    setStatus({ kind: "saved", mark, clamped, overridden: sent.overridden });
-    return !clamped;
+    setStatus({ kind: "saved", mark, clamped, overridden: sent.overridden, unapplied });
+    return !clamped && !unapplied;
   };
 
   const ok = (): void => {
@@ -235,8 +246,14 @@ export function SettingsDialog({
         {t("set-saved")}
         {status.overridden.length > 0 && (
           <span className="set-overridden" data-testid="settings-overridden">
-            {" "}
-            {t("set-overridden", { fields: status.overridden.join(", "), count: status.overridden.length })}
+            {" — "}
+            {t("set-overridden", { fields: status.overridden.map((p) => overriddenLabel(p, t)).join(", "), count: status.overridden.length })}
+          </span>
+        )}
+        {status.unapplied && (
+          <span className="set-unapplied" data-testid="settings-unapplied">
+            {" — "}
+            {t("set-unapplied")}
           </span>
         )}
       </span>

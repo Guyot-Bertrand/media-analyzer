@@ -213,3 +213,30 @@ export function editSettings(edit: SectionProps["edit"], f: (s: Settings) => Set
 export function setNumber(edit: SectionProps["edit"], k: NumField, v: string): void {
   edit((d) => ({ ...d, numbers: { ...d.numbers, [k]: v } }));
 }
+
+/**
+ * Lignes d'extension après un enregistrement : `snap` (lignes envoyées), `now` (lignes du dialogue
+ * à la fin de l'enregistrement, retouchées entre-temps ou non), `applied` (lignes des réglages
+ * appliqués). Ligne par ligne : une ligne retouchée ou ajoutée pendant l'enregistrement garde la
+ * saisie ; une ligne non retouchée prend la valeur appliquée (ou disparaît si elle n'y est plus) ;
+ * une ligne retirée pendant l'enregistrement reste retirée ; une extension apparue dans les
+ * réglages appliqués (mémorisée par le moteur entre la lecture du dialogue et l'écriture) est
+ * ajoutée, jamais prise pour un retrait de l'utilisateur.
+ */
+export function mergeExtRows(snap: ExtRow[], now: ExtRow[], applied: ExtRow[]): ExtRow[] {
+  const before = new Map(snap.map((r) => [r.key, r]));
+  const appliedByExt = new Map(applied.map((r) => [normalizeExtension(r.ext), r]));
+  const out: ExtRow[] = [];
+  for (const r of now) {
+    const b = before.get(r.key);
+    if (b !== undefined && b.ext === r.ext && b.format === r.format) {
+      const a = appliedByExt.get(normalizeExtension(r.ext));
+      if (a !== undefined) out.push({ key: r.key, ext: a.ext, format: a.format });
+    } else {
+      out.push(r);
+    }
+  }
+  const known = new Set([...snap, ...now].map((r) => normalizeExtension(r.ext)));
+  for (const a of applied) if (!known.has(normalizeExtension(a.ext))) out.push(a);
+  return out;
+}

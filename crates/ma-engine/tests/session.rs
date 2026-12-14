@@ -561,6 +561,29 @@ fn unknown_extension_asks_then_remembers() {
     );
 }
 
+/// Extension d'un nom de fichier rangée et cherchée par la même règle que les réglages
+/// (`normalize_extension`) : « a.XYZ␣ » se mémorise sous « xyz » et « b.xyz » ne redemande pas son
+/// format (ni « a.XYZ␣ » rouvert).
+#[test]
+fn extension_with_spaces_and_case_is_remembered_and_found_by_the_settings_rule() {
+    let t = engine_with_ffmpeg();
+    let a = copy_as(t.files.path(), &corpus_file("ts_ref"), "a.XYZ ");
+    let s = t.open(&a, None);
+    assert_eq!(wait_state(&t.rx, SessionState::NeedsFormat, WAIT), Some(s));
+    let s = t.open(&a, Some(FormatChoice::Ts));
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    let keys: Vec<String> = t.settings().formats.extensions.keys().cloned().collect();
+    assert_eq!(keys, ["xyz"]);
+    for path in [a, copy_as(t.files.path(), &corpus_file("ts_ref"), "b.xyz")] {
+        let s = t.open(&path, None);
+        let states = states_until(&t.rx, SessionState::Ready);
+        assert!(
+            !states.contains(&(Some(s), SessionState::NeedsFormat)),
+            "{path:?} : {states:?}"
+        );
+    }
+}
+
 /// Case « toujours pour cette extension » décochée (`open` avec `remember: false`) : le fichier
 /// s'ouvre au format choisi, l'association n'est pas mémorisée, le fichier suivant de même
 /// extension redemande son format.

@@ -1119,5 +1119,8 @@ set-overridden = { $count ->
     [one] Your choice replaced a value the engine changed while you were editing: { $fields }
    *[other] Your choices replaced values the engine changed while you were editing: { $fields }
 }
+set-ovr-ext = extension .{ $ext }
+set-ovr-indicators = checked indicators
+set-unapplied = Changes made while saving were not applied
 set-invalid = Fix the flagged fields before applying
 set-clamped-title = Values brought back by the engine
