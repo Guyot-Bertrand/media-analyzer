@@ -453,9 +453,12 @@ Maquette : `BitrateView.dc.html`. Composant : `app/src/components/BitrateView/`.
   point actif au clavier, rend courante l'image que le moteur a située pour le point le plus proche
   de l'instant (`SeriesPointView.frame` : image de la piste courante qui contient le premier paquet
   du point, comme les occurrences TR 101 290). **Contrat agrandi** : `BitrateSeriesRequest.video`
-  (facultatif) et `SeriesPointView.frame` ; l'interface ne fait aucun calcul d'instant ni d'index.
-  Sans image située (point avant la première image), le point le plus proche qui en a une ; aucune :
-  « Aucune image située à cet instant ». L'axe des temps va du début de la première tranche à la
+  (facultatif), `SeriesPointView.frame` et `SeriesPointView.frame_pending` ; l'interface ne fait
+  aucun calcul d'instant ni d'index. Index fini, la dernière image contient la fin du fichier
+  (`MediaFile::locate_frame_on`). Sans image située parce que le point précède la première image,
+  le point le plus proche qui en a une ; aucune : « Aucune image située à cet instant ». Point dont
+  l'image n'est pas encore connue (index en cours) : « Position pas encore indexée », jamais une
+  autre image ; la série est relue quand l'index avance. L'axe des temps va du début de la première tranche à la
   fin de la dernière : 50 % de sa largeur est 50 % de la durée mesurée.
 - **Couleurs** : `uplot` dessine sur un canevas ; ses couleurs sont lues dans les variables du
   thème (`--series-1…6`, `--text`, `--text-3`, `--line`) et relues au changement de thème. Séries
@@ -483,6 +486,13 @@ Maquette : `BitrateView.dc.html`. Composant : `app/src/components/BitrateView/`.
   ne les rend pas pour le multiplex) ; **pas de part « 100 % »** (aucune somme faite par
   l'interface). Extrêmes inconnus : « — ». Sans PCR : débits « — » et mention « Aucun PCR : débits
   en bit/s inconnus, parts en paquets seulement ».
+- **Interrompre, Relancer** : « Interrompre » (`cancel_job`) arrête toute la passe de transport ;
+  son infobulle dit si l'analyse TR 101 290 s'arrête aussi (analyses de la tâche, `JobInfo.runs`).
+  « Relancer » ne relance que les débits : une analyse TR 101 290 terminée reste la même, ses
+  résultats gardés (vérifié côté moteur,
+  `bitrate_relaunch_after_a_finished_pass_keeps_the_tr_analysis`).
+- **Chargement du graphe** : `uplot` se charge à la première vue du graphe ; un échec est dit dans
+  la zone du graphe avec « Réessayer ».
 - **États** : sans analyse, « Lancer l'analyse des débits » (`start_analysis` avec `bitrate`) ;
   pendant une passe de transport en attente ou en cours, « Lancer » et « Relancer » sont désactivés
   (un `start_analysis` la reprendrait du début). Lecture du graphe en échec : dite dans la zone du
@@ -491,6 +501,8 @@ Maquette : `BitrateView.dc.html`. Composant : `app/src/components/BitrateView/`.
   chaque événement de la tâche `transport`, sans minuterie.
 - **Clavier** : le graphe est un seul arrêt de tabulation (flèches gauche et droite, Page
   précédente et suivante par dix, Début, Fin ; Entrée : aller à l'image du point) ; le tableau n'a
-  pas d'élément focalisable. L'étiquette du point actif décrit le graphe (`aria-describedby`).
+  pas d'élément focalisable. Entrée sans point actif : rien. L'étiquette du point actif décrit le
+  graphe (`aria-describedby`) ; seuls les changements faits au clavier sont annoncés (région
+  `status` à part), pas ceux du survol.
 - **Débit moyen du multiplex** en haut à droite du graphe (maquette : « 25,00 Mbit/s ») : écrit
   avec l'unité choisie après arrondi (« 25,0 Mbit/s »).

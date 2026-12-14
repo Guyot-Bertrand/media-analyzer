@@ -12090,6 +12090,7 @@
                 {"bps": 3489280.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 2, "pres_idx": 2, "video": 256},
+              "frame_pending": false,
               "offset": 30080,
               "packet": 160,
               "slice_from": 0,
@@ -12108,6 +12109,7 @@
                 {"bps": 5248960.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 5, "pres_idx": 8, "video": 256},
+              "frame_pending": false,
               "offset": 75576,
               "packet": 402,
               "slice_from": 1,
@@ -12126,6 +12128,7 @@
                 {"bps": 5309120.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 10, "pres_idx": 10, "video": 256},
+              "frame_pending": false,
               "offset": 150588,
               "packet": 801,
               "slice_from": 2,
@@ -12144,6 +12147,7 @@
                 {"bps": 5038400.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 15, "pres_idx": 13, "video": 256},
+              "frame_pending": false,
               "offset": 225600,
               "packet": 1200,
               "slice_from": 3,
@@ -12162,6 +12166,7 @@
                 {"bps": 5218880.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 20, "pres_idx": 19, "video": 256},
+              "frame_pending": false,
               "offset": 300612,
               "packet": 1599,
               "slice_from": 4,
@@ -12180,6 +12185,7 @@
                 {"bps": 4572160.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 25, "pres_idx": 28, "video": 256},
+              "frame_pending": false,
               "offset": 375624,
               "packet": 1998,
               "slice_from": 5,
@@ -12198,6 +12204,7 @@
                 {"bps": 5053440.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 30, "pres_idx": 30, "video": 256},
+              "frame_pending": false,
               "offset": 450636,
               "packet": 2397,
               "slice_from": 6,
@@ -12216,6 +12223,7 @@
                 {"bps": 4872960.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 35, "pres_idx": 33, "video": 256},
+              "frame_pending": false,
               "offset": 525648,
               "packet": 2796,
               "slice_from": 7,
@@ -12234,6 +12242,7 @@
                 {"bps": 4662400.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 40, "pres_idx": 39, "video": 256},
+              "frame_pending": false,
               "offset": 600660,
               "packet": 3195,
               "slice_from": 8,
@@ -12252,6 +12261,7 @@
                 {"bps": 4872960.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 45, "pres_idx": 48, "video": 256},
+              "frame_pending": false,
               "offset": 675672,
               "packet": 3594,
               "slice_from": 9,
@@ -12270,6 +12280,7 @@
                 {"bps": 3985600.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "frame_pending": false,
               "offset": 750684,
               "packet": 3993,
               "slice_from": 10,
@@ -12288,6 +12299,7 @@
                 {"bps": 4872960.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 55, "pres_idx": 58, "video": 256},
+              "frame_pending": false,
               "offset": 825696,
               "packet": 4392,
               "slice_from": 11,
@@ -12306,6 +12318,7 @@
                 {"bps": 5023360.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 60, "pres_idx": 60, "video": 256},
+              "frame_pending": false,
               "offset": 900708,
               "packet": 4791,
               "slice_from": 12,
@@ -12324,6 +12337,7 @@
                 {"bps": 4993280.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 65, "pres_idx": 63, "video": 256},
+              "frame_pending": false,
               "offset": 975720,
               "packet": 5190,
               "slice_from": 13,
@@ -12342,6 +12356,7 @@
                 {"bps": 5218880.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 70, "pres_idx": 69, "video": 256},
+              "frame_pending": false,
               "offset": 1050732,
               "packet": 5589,
               "slice_from": 14,
@@ -12360,6 +12375,7 @@
                 {"bps": 4662400.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 75, "pres_idx": 78, "video": 256},
+              "frame_pending": false,
               "offset": 1125744,
               "packet": 5988,
               "slice_from": 15,
@@ -12378,6 +12394,7 @@
                 {"bps": 5294080.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 80, "pres_idx": 80, "video": 256},
+              "frame_pending": false,
               "offset": 1200568,
               "packet": 6386,
               "slice_from": 16,
@@ -12396,6 +12413,7 @@
                 {"bps": 5053440.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 85, "pres_idx": 83, "video": 256},
+              "frame_pending": false,
               "offset": 1275580,
               "packet": 6785,
               "slice_from": 17,
@@ -12414,6 +12432,7 @@
                 {"bps": 5083520.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 90, "pres_idx": 89, "video": 256},
+              "frame_pending": false,
               "offset": 1350592,
               "packet": 7184,
               "slice_from": 18,
@@ -12432,6 +12451,7 @@
                 {"bps": 4226240.0, "pid": 8191}
               ],
               "frame": {"decode_idx": 95, "pres_idx": 98, "video": 256},
+              "frame_pending": false,
               "offset": 1425604,
               "packet": 7583,
               "slice_from": 19,

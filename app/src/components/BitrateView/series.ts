@@ -32,16 +32,17 @@ export function pointAt(t: number, points: readonly SeriesPointView[]): number {
 
 /**
  * Image (`pres_idx`) la plus proche de l'instant `t` du graphe (s d'arrivée) : celle que le moteur
- * a située pour le point sous `t` (image qui contient son premier paquet) ; à défaut, celle du
- * point le plus proche qui en a une ; ramenée aux images publiées de la piste (`frames` : sa
- * fenêtre, ou le nombre d'images publiées). `-1` : aucune image (aucun point situé, ou piste
- * sans image publiée).
+ * a située pour le point sous `t` (image qui contient son premier paquet) ; à défaut (point avant
+ * la première image), celle du point le plus proche qui en a une ; ramenée aux images publiées de
+ * la piste (`frames` : sa fenêtre, ou le nombre d'images publiées). `-1` : aucune image (aucun
+ * point situé, piste sans image publiée, ou point sous `t` dont l'image n'est pas encore connue,
+ * `frame_pending` : jamais une autre image à sa place).
  */
 export function timeToFrame(t: number, series: BitrateSeries, frames: FramesWindow | number): number {
   const published = typeof frames === "number" ? frames : frames.published;
   const points = series.points;
   const at = pointAt(t, points);
-  if (at < 0 || published <= 0) return -1;
+  if (at < 0 || published <= 0 || points[at]?.frame_pending === true) return -1;
   for (let d = 0; d < points.length; d++) {
     for (const i of d === 0 ? [at] : [at - d, at + d]) {
       const pres = points[i]?.frame?.pres_idx;

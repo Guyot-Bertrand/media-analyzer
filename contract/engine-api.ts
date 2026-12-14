@@ -1446,12 +1446,17 @@ bps: Array<PidBpsView>,
  */
 total_bps: number,
 /**
- * Image de la piste `video` de la requête qui contient `offset` (comme
- * `OccurrenceRef::frame`, par la vidéo de référence de son programme) ; `None` sans `video`
- * demandée, piste qui n'est la vidéo de référence d'aucun programme, ou position avant sa
- * première image (ou pas encore indexée).
+ * Image de la piste `video` de la requête qui contient `offset` (par la vidéo de référence
+ * de son programme ; index fini, la dernière image contient tout ce qui la suit) ; `None`
+ * sans `video` demandée, piste qui n'est la vidéo de référence d'aucun programme, position
+ * avant sa première image, ou pas encore indexée (`frame_pending`).
  */
-frame: FrameRef | null, };
+frame: FrameRef | null,
+/**
+ * `frame` est `None` parce que la position n'est pas encore indexée : l'image se saura quand
+ * l'indexation avancera.
+ */
+frame_pending: boolean, };
 
 /**
  * Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).

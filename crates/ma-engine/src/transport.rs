@@ -446,11 +446,11 @@ pub(crate) fn bitrate_series(
             let mut locator = report::Locator::new(media);
             rows.iter()
                 .map(|p| {
-                    let frame = match video {
+                    let (frame, pending) = match video {
                         Some(v) => locator.at(v, p.offset)?,
-                        None => None,
+                        None => (None, false),
                     };
-                    Ok(convert::series_point(p, frame))
+                    Ok(convert::series_point(p, frame, pending))
                 })
                 .collect::<Result<Vec<_>, ApiError>>()?
         }

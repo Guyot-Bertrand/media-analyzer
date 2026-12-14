@@ -751,6 +751,8 @@ fn series_points_locate_their_frame_in_the_requested_video() {
         JobResult::into_bitrate_series,
     );
     assert!(other.points.iter().all(|p| p.frame.is_none()));
+    // Index fini : aucun point en attente (la dernière image contient la fin du fichier).
+    assert!(series.points.iter().all(|p| !p.frame_pending));
     // À 50 % de la durée (tranche 10 sur 20) : l'image médiane des 100 images du manifeste.
     let mid = &series.points[10];
     assert_eq!(mid.frame.and_then(|f| f.pres_idx), Some(50), "{mid:?}");
@@ -1693,4 +1695,125 @@ fn queries_answer_within_100ms_during_indexing_and_analysis() {
         .max()
         .unwrap_or_default();
     eprintln!("pire requête : {worst:?}");
+}
+
+/// Paquets insérés dans `ts_ref` par [`ts_ref_with_early_pcrs`], après ses trois premiers
+/// (SDT, PAT, PMT).
+const EARLY_PACKETS: usize = 42;
+
+/// Paquet PCR seul du PID `pid` (champ d'adaptation seul, compteur `cc` inchangé faute de charge
+/// utile), PCR `pcr` (ticks de 27 MHz).
+fn pcr_only_packet(pid: u16, cc: u8, pcr: u64) -> [u8; 188] {
+    let (base, ext) = (pcr / 300, pcr % 300);
+    let mut p = [0xFFu8; 188];
+    #[expect(clippy::cast_possible_truncation, reason = "octets du PID et du PCR")]
+    {
+        p[..6].copy_from_slice(&[
+            0x47,
+            (pid >> 8) as u8,
+            pid as u8,
+            0x20 | (cc & 0x0F),
+            183,
+            0x10,
+        ]);
+        p[6] = (base >> 25) as u8;
+        p[7] = (base >> 17) as u8;
+        p[8] = (base >> 9) as u8;
+        p[9] = (base >> 1) as u8;
+        p[10] = ((base & 1) << 7) as u8 | 0x7E | (ext >> 8) as u8;
+        p[11] = ext as u8;
+    }
+    p
+}
+
+/// `ts_ref` où sont insérés, après sa PMT (3e paquet) et avant sa 1re image, trois paquets PCR
+/// seuls de 0x100 espacés de 40 ms (le dernier 40 ms avant le 1er PCR du fichier), chacun suivi
+/// de 13 paquets nuls : l'horloge d'arrivée a son débit avant la 1re image, le premier point de
+/// la série commence avant elle.
+fn ts_ref_with_early_pcrs(dir: &Path) -> std::path::PathBuf {
+    let data = std::fs::read(corpus_file("ts_ref")).expect("ts_ref");
+    let first = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .find(|p| {
+            let pid = u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+            pid == 0x100 && p[3] & 0x20 != 0 && p[4] >= 7 && p[5] & 0x10 != 0
+        })
+        .expect("paquet PCR de 0x100");
+    let base = u64::from(first[6]) << 25
+        | u64::from(first[7]) << 17
+        | u64::from(first[8]) << 9
+        | u64::from(first[9]) << 1
+        | u64::from(first[10]) >> 7;
+    let pcr0 = base * 300 + (u64::from(first[10] & 1) << 8 | u64::from(first[11]));
+    let mut null = [0xFFu8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    let mut out = data[..3 * 188].to_vec();
+    for k in (1..=3u64).rev() {
+        out.extend_from_slice(&pcr_only_packet(0x100, first[3], pcr0 - k * 1_080_000));
+        for _ in 0..13 {
+            out.extend_from_slice(&null);
+        }
+    }
+    assert_eq!(out.len(), (3 + EARLY_PACKETS) * 188);
+    out.extend_from_slice(&data[3 * 188..]);
+    let path = dir.join("ts_ref_early_pcrs.ts");
+    std::fs::write(&path, out).expect("écriture");
+    path
+}
+
+/// Point avant la première image : `frame` absente, sans attente (`frame_pending` faux) ; les
+/// suivants sont situés.
+#[test]
+fn series_point_before_the_first_frame_has_no_frame() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open(&t, &ts_ref_with_early_pcrs(dir.path()));
+    wait_index(&t, &t.rx);
+    let job = start(&t, s, &[AnalysisKind::Bitrate])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let video = t.session().file.expect("fichier").videos[0].video;
+    let series = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, Some(video)),
+        JobResult::into_bitrate_series,
+    );
+    let first = &series.points[0];
+    assert!(
+        first.offset < ((3 + EARLY_PACKETS) * 188) as u64,
+        "{first:?}"
+    );
+    assert_eq!(
+        (first.frame, first.frame_pending),
+        (None, false),
+        "{first:?}"
+    );
+    let last = series.points.last().expect("points");
+    assert!(last.frame.is_some() && !last.frame_pending, "{last:?}");
+}
+
+/// Débits relancés seuls après une passe TR 101 290 et débits finie : l'analyse TR reste la
+/// même (même analyse, terminée, résultats gardés) ; seuls les débits repartent.
+#[test]
+fn bitrate_relaunch_after_a_finished_pass_keeps_the_tr_analysis() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr101290, AnalysisKind::Bitrate])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let before = dashboard(&t, s);
+    let tr = before.analysis.expect("analyse TR");
+    let br = bitrate(&t, s).analysis.expect("analyse des débits");
+    let again = start(&t, s, &[AnalysisKind::Bitrate]);
+    assert_eq!(again.len(), 1);
+    assert_eq!(wait_job(&t.rx, again[0], WAIT).state, JobState::Done);
+    let after = dashboard(&t, s);
+    assert_eq!(after.analysis, Some(tr));
+    assert_eq!(after.summary, before.summary);
+    let br2 = bitrate(&t, s)
+        .analysis
+        .expect("nouvelle analyse des débits");
+    assert_ne!(br2.run, br.run);
+    assert_eq!((br2.state, br2.job), (RunState::Complete, Some(again[0])));
 }

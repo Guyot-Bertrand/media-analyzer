@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ma_core::{AuSource, CauseKind, Family};
-use ma_open::MediaFile;
+use ma_open::{FrameAt, MediaFile};
 use ma_store::{
     MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, ReadLane, RunKind,
     RunScope, Store, StoredMessage,
@@ -336,9 +336,16 @@ impl<'a> Locator<'a> {
     }
 
     /// Image de la piste `video` qui contient la position `offset` (point de la série des
-    /// débits) : par le programme dont `video` est la vidéo de référence (`frame_at`) ; `None` si
-    /// elle ne l'est d'aucun programme, ou si la position n'a pas (encore) d'image.
-    pub(crate) fn at(&mut self, video: u32, offset: u64) -> Result<Option<FrameRef>, ApiError> {
+    /// débits) : par le programme dont `video` est la vidéo de référence
+    /// (`MediaFile::locate_frame_on` ; index fini, la dernière image contient tout ce qui la
+    /// suit). `(None, false)` si la piste n'est la vidéo de référence d'aucun programme ou si la
+    /// position précède sa première image ; `(None, true)` tant que ce n'est pas décidable
+    /// (indexation en cours).
+    pub(crate) fn at(
+        &mut self,
+        video: u32,
+        offset: u64,
+    ) -> Result<(Option<FrameRef>, bool), ApiError> {
         let media = self.media;
         let Some(program) = self.ts.as_ref().and_then(|ts| {
             ts.programs
@@ -346,16 +353,23 @@ impl<'a> Locator<'a> {
                 .map(|p| p.number)
                 .find(|&p| media.reference_video(p) == Some(video))
         }) else {
-            return Ok(None);
+            return Ok((None, false));
         };
-        let decode_idx = media
-            .frame_at_on(self.lane, program, offset)
-            .map_err(|e| convert::store_error(&e))?;
-        Ok(decode_idx.map(|decode_idx| FrameRef {
-            video,
-            decode_idx,
-            pres_idx: self.pres_idx(video, decode_idx),
-        }))
+        match media
+            .locate_frame_on(self.lane, program, offset)
+            .map_err(|e| convert::store_error(&e))?
+        {
+            FrameAt::Frame(decode_idx) => Ok((
+                Some(FrameRef {
+                    video,
+                    decode_idx,
+                    pres_idx: self.pres_idx(video, decode_idx),
+                }),
+                false,
+            )),
+            FrameAt::None => Ok((None, false)),
+            FrameAt::Pending => Ok((None, true)),
+        }
     }
 
     fn pres_idx(&mut self, video: u32, decode_idx: u32) -> Option<u32> {
