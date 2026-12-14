@@ -20,7 +20,7 @@
     - Masquer puis réafficher un panneau restaure sa taille ; la disposition est retrouvée au redémarrage.
   levels: [ui]
   source: 03 §3 ; design/HANDOFF.md §4
-  status: validated
+  status: implemented
 
 - id: UI.LAYOUT.03
   title: Tenue en 1366 × 768
@@ -31,7 +31,7 @@
     - En 1366×768, aucune barre de défilement horizontale n'apparaît sur la fenêtre et les 7 vignettes sont visibles.
   levels: [ui]
   source: 03 §2 ; maquette Portable.dc.html
-  status: validated
+  status: implemented
 
 - id: UI.TABS.01
   title: Onglets contextuels extensibles
@@ -43,7 +43,7 @@
     - Alt+2 active l'onglet Syntaxe.
   levels: [ui]
   source: 03 §5 ; design/HANDOFF.md §4, §6
-  status: validated
+  status: implemented
 
 - id: UI.STATE.01
   title: Code couleur d'état avec forme distincte
@@ -54,7 +54,7 @@
     - Le composant LED rend six formes différentes, identifiables en niveaux de gris.
   levels: [ui]
   source: 03 §2 ; design/HANDOFF.md §3 ; maquette Led.dc.html
-  status: validated
+  status: implemented
 
 - id: UI.TOOLTIP.01
   title: Infobulles sur chaque élément
@@ -65,7 +65,7 @@
     - Un test parcourt les éléments interactifs et les clés de données de l'écran principal et vérifie que chacun a une infobulle non vide.
   levels: [ui]
   source: 03 §2
-  status: validated
+  status: implemented
 
 - id: UI.SYNC.01
   title: Synchronisation de toutes les vues sur l'image courante
@@ -96,6 +96,7 @@
     - Un fichier récent disparu ou modifié (taille, date) est signalé.
   levels: [ui]
   source: 03 §4.1 ; maquette Accueil.dc.html
+  # 2026-12-15 (M6a, Tâche 23) : reste validated — dépôt d'un fichier sur l'accueil (glisser-déposer natif) vérifié sous Tauri en M6b.
   status: validated
 
 - id: UI.STATUS.01
@@ -107,7 +108,7 @@
     - Pendant l'indexation, la barre affiche le pourcentage et le bouton Annuler ; à la fin, la progression disparaît.
   levels: [ui]
   source: 03 §3 ; maquette StatusBar.dc.html
-  status: validated
+  status: implemented
 
 - id: UI.THEME.01
   title: Thème sombre par défaut, thème clair disponible
@@ -119,7 +120,7 @@
     - Les paires texte / fond des deux thèmes ont un contraste ≥ 4,5:1.
   levels: [unit, ui]
   source: 03 §1, §2 ; design/tokens.css ; design/HANDOFF.md §3
-  status: validated
+  status: implemented
 
 - id: UI.ERR.01
   title: Erreurs présentées sans jargon système
@@ -130,7 +131,7 @@
     - Chacun des états de la maquette Etats est reproduit sur données simulées et ne contient ni trace de pile ni code d'erreur système brut.
   levels: [ui]
   source: 03 §4.11 ; maquette Etats.dc.html
-  status: validated
+  status: implemented
 
 - id: UI.A11Y.01
   title: Clavier et focus
@@ -141,4 +142,4 @@
     - La tabulation parcourt menus, barre d'outils, panneaux et vignettes ; chaque élément focalisé a un contour visible.
   levels: [ui]
   source: 03 §2 ; design/HANDOFF.md §3
-  status: validated
+  status: implemented

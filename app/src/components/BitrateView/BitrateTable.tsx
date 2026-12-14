@@ -32,7 +32,7 @@ export function BitrateTable({
           <span className="br-swatch br-swatch-small" style={{ background: `var(--series-${info?.slot ?? 5})` }} aria-hidden="true" />
           {formatPid(p.pid, upper)}
         </span>
-        <span role="cell" className="br-c-type" data-testid="br-type">
+        <span role="cell" className="br-c-type" data-testid="br-type" translate={info?.raw === true ? "no" : undefined}>
           {info?.label ?? ""}
         </span>
         <span role="cell" className="br-c-num br-dim mono" data-testid="br-min">
@@ -64,12 +64,16 @@ export function BitrateTable({
       )}
       <div role="table" aria-label={t("br-table")} data-testid="br-table">
         <div role="row" className="br-head">
-          <span role="columnheader" className="br-c-pid">
-            {t("br-col-pid")}
-          </span>
-          <span role="columnheader" className="br-c-type">
-            {t("br-col-type")}
-          </span>
+          <Tooltip content={t("br-col-pid-tip")}>
+            <span role="columnheader" className="br-c-pid">
+              {t("br-col-pid")}
+            </span>
+          </Tooltip>
+          <Tooltip content={t("br-col-type-tip")}>
+            <span role="columnheader" className="br-c-type">
+              {t("br-col-type")}
+            </span>
+          </Tooltip>
           <Tooltip content={t("br-col-min-tip")}>
             <span role="columnheader" className="br-c-num">
               {t("br-col-min")}

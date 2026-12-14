@@ -1,9 +1,10 @@
 // Banc Playwright sur le pont : un processus `ma-bridge` par fichier de test (lancé en `beforeAll`,
 // tué en `afterAll` par `bridgePerFile`), avec dossier de configuration (`XDG_CONFIG_HOME`) et
 // dossier de travail (`MA_WORK_DIR`) temporaires : aucun réglage ne fuit d'un fichier à l'autre.
-// Le pont sert `dist/` (`npm run build`) ; binaire : `$MA_BRIDGE_BIN`. Corpus généré :
-// `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`) ; corpus public (flux de conformité,
-// IMG.GRID.01 seulement) : `$MA_CORPUS_PUBLIC` (défaut `~/media-analyzer-corpus/public`).
+// Le pont sert `dist/` (`npm run build`), ou `dist-mock/` pour la pseudo-langue (option `build`) ;
+// binaire : `$MA_BRIDGE_BIN`. Corpus généré : `$MA_CORPUS_DIR` (défaut
+// `~/media-analyzer-corpus/generated`) ; corpus public (flux de conformité, IMG.GRID.01 seulement) :
+// `$MA_CORPUS_PUBLIC` (défaut `~/media-analyzer-corpus/public`).
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -28,7 +29,11 @@ export interface AppPage {
   openPath(path: string): Promise<void>;
 }
 
-const DIST = fileURLToPath(new URL("../../dist", import.meta.url));
+/** Constructions servables : `dist/` (celle de `cargo xtask ui serve`) ou `dist-mock/`. */
+const BUILDS = {
+  dist: fileURLToPath(new URL("../../dist", import.meta.url)),
+  "dist-mock": fileURLToPath(new URL("../../dist-mock", import.meta.url)),
+} as const;
 
 /** Chemin d'un fichier du corpus généré ; absent ⇒ échec explicite. */
 export function corpusFile(name: string): string {
@@ -81,16 +86,24 @@ export interface BridgeOptions {
    * cours, sans dépendre du minutage.
    */
   holdIndexOfSize?: number;
+  /**
+   * Construction servie par le pont : `dist` (défaut) ou `dist-mock`, la même application avec la
+   * pseudo-langue (`?pseudo=1`, honorée seulement en développement et dans la construction `mock`) ;
+   * sans `?mock=` dans l'URL, `dist-mock` parle au pont comme `dist`.
+   */
+  build?: keyof typeof BUILDS;
 }
 
-/** Lance `$MA_BRIDGE_BIN --port 0 --static dist` et lit sa ligne `URL:`. */
+/** Lance `$MA_BRIDGE_BIN --port 0 --static <construction>` et lit sa ligne `URL:`. */
 async function launch(o: BridgeOptions): Promise<Running> {
   const bin = process.env["MA_BRIDGE_BIN"];
   if (bin === undefined || bin === "") {
     throw new Error("MA_BRIDGE_BIN non défini (cargo build -p ma-bridge, puis son chemin)");
   }
-  if (!existsSync(join(DIST, "index.html"))) {
-    throw new Error(`${DIST}/index.html absent : lancer npm run build`);
+  const build = o.build ?? "dist";
+  const dist = BUILDS[build];
+  if (!existsSync(join(dist, "index.html"))) {
+    throw new Error(`${dist}/index.html absent : lancer ${build === "dist" ? "npm run build" : "npm run build:mock"}`);
   }
   const root = mkdtempSync(join(tmpdir(), "ma-bridge-e2e-"));
   const configDir = join(root, "config");
@@ -104,7 +117,7 @@ async function launch(o: BridgeOptions): Promise<Running> {
       writeFileSync(join(configDir, "media-analyzer", "settings.toml"), o.settings);
     }
     const hold = o.holdIndexOfSize === undefined ? {} : { MA_TEST_HOLD_INDEX: String(o.holdIndexOfSize) };
-    const proc = spawn(bin, ["--port", "0", "--static", DIST], {
+    const proc = spawn(bin, ["--port", "0", "--static", dist], {
       env: { ...process.env, XDG_CONFIG_HOME: configDir, MA_WORK_DIR: workDir, ...hold },
       stdio: ["ignore", "pipe", "inherit"],
     });

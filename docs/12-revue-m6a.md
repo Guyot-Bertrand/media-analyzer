@@ -3,6 +3,76 @@
 Document tenu au fil des tâches de M6a et complété à la Tâche 23. Chaque écart visible à une
 maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la revue.
 
+## Synthèse pour le porteur (Tâche 23)
+
+**Commande de revue** (interface sur le vrai moteur, point de passage n° 3 de `05`) :
+
+```bash
+cargo xtask ui serve --release    # construit le pont et l'application, imprime « URL: http://127.0.0.1:<port>/?token=… »
+```
+
+Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un chemin du corpus généré
+(`~/media-analyzer-corpus/generated/` : `ts_ref.ts`, `tr_cc.ts`, `mpts_3prog.ts`, `ts_pcr_pid.ts`,
+`syn_ts_sps_reserved.ts`, `mpeg2_576i_open.ts`…) ou du corpus public
+(`~/media-analyzer-corpus/public/`). Ctrl+C arrête le pont. Pré-requis : `BUILD.md` §3
+« Interface ».
+
+**À décider, par ordre d'importance** (le détail est dans la section de chaque tâche) :
+
+1. **Critères d'acceptation réécrits** (notes datées dans `requirements/mvp/`, ancien texte en
+   commentaire) : rapportés au corpus à la Tâche 10 (RPT.TABLE/FILTER/GROUP.01, NAV.BAR.01/02,
+   NAV.THUMB.03, NAV.BTN.01, NAV.MODE.01, DATA.TS/SEQ/PIC.01, STRUCT.TREE.01/07, UI.WELCOME.01,
+   IMG.GRID.01 ; RPT.TABLE.01 sur `tr_cc` et son message global sur `tts_h264`, `ts_ref` n'ayant
+   aucun message) ; STRUCT.TREE.04 (libellés « Vidéo » / « Audio » et mention « non analysé »,
+   Tâche 16) ; SYN.ERR.01 (point 4). À valider ou corriger un par un.
+2. **SET.LOG.01 et section « Journaux »** : point tranché par le contrôleur — il n'y a plus de
+   journal persistant depuis M2b ; les autres réglages « Journaux » de la maquette devaient être
+   montrés **désactivés, marqués « bientôt »**. La fenêtre de la Tâche 22 (revue et close) les a
+   **retirés** au lieu de les montrer inactifs, comme toutes les lignes de maquette sans réglage
+   derrière (voir « Fenêtre des réglages ») : écart à la décision, à trancher (lignes inactives
+   « bientôt » ou retrait). Reformulation proposée de l'exigence : « Dossier de travail temporaire,
+   seuil de mise en sourdine, format d'export par défaut » (sans « dossier des journaux »).
+   **G3** : `logs.work_dir` est **modifiable** (critère de SET.LOG.01), alors que la spec de M6a
+   §3.5 le disait en lecture seule.
+3. **Statuts des exigences** (règle P9) : 56 exigences `ui` et `unit, ui` passent à
+   `implemented`. Restent `validated`, avec une note datée : UI.WELCOME.01 (dépôt d'un fichier :
+   Tauri, M6b), RPT.SCALE.01 (moins de 1 s et moins de 200 Mo : non mesuré à travers le pont),
+   TS.TR.PARTIAL.01 (cadence d'une mise à jour par seconde : non mesurée). Les exigences
+   `[ui, e2e]` restent `validated` (M7).
+4. **SYN.ERR.01** : couleur d'un élément en faute = gravité rendue par le moteur (rouge erreur,
+   **orange avertissement**), tranché par le contrôleur ; le critère dit encore « en rouge » et la
+   valeur réservée de `syn_sps_reserved` est un avertissement de `ma-h264` : elle s'affiche en
+   orange. Critère ou gravité à aligner.
+5. **PID hors programme** (report C25 de M5) : l'arbre garde le rangement du moteur (rien n'est
+   déplacé ni inventé) ; PCR sur PID dédié montré par une ligne « PID du PCR » sous le programme.
+6. **Synchronisation du rapport** (UI.SYNC.01) : `report_of_frame` ne marque pas les messages du
+   transport situés par leur seule position (choix de moteur, report M6b dans `05`) ; le graphe
+   des débits n'a pas de repère de l'image courante (M6b).
+7. **Contraste** : `text-3` sur `bg-selected` vaut 4,49:1 en thème sombre ; la paire est évitée,
+   `tokens.css` inchangé (décision de design laissée au porteur). Toutes les autres paires texte /
+   fond des deux thèmes dépassent 4,5:1.
+8. **Licences des outils de développement npm** (jamais livrés) : CC-BY-4.0 et MIT-0 admis en plus
+   de la liste globale (`caniuse-lite`, `@csstools/*`) ; **CC-BY-3.0** admis pour les seules
+   données SPDX `spdx-exceptions` et `spdx-ranges`, dépendances du vérificateur de licences
+   (`app/scripts/check-licenses.mjs`). L'arbre de production n'a que la liste globale (et OFL-1.1
+   pour les polices).
+9. **Unités de taille** : multiples de **1024** écrits avec les symboles « Ko, Mo, Go » (« KB, MB,
+   GB » en anglais), à trois chiffres significatifs (`app/src/i18n/format.ts`). Autres choix
+   possibles : Kio/Mio/Gio, ou base 1000.
+10. **Débits** : tables PSI/SI et PID absents de l'arbre partagent `--series-5` (une série par PID,
+    même couleur), là où la maquette les regroupe en une série « PSI/SI ».
+11. **Éléments de maquette non faits** : réglages (recherche d'un réglage, « Valeurs par défaut »,
+    lignes sans réglage derrière : Tâche 22) ; « Ouvrir comme ES brut… » et « Parcourir le serveur
+    de fichiers… » (Tâche 21) ; colonne « Mesure max / seuil » du transport (le contrat ne la rend
+    pas, Tâche 18) ; bouton « Exporter » d'une vue (Tâche 18) ; « Rechercher » de l'arbre
+    (Tâche 16).
+12. **État intermédiaire « Ouverture de <chemin>… »** de l'écran principal (absent des maquettes,
+    Tâche 21) : vues vides sans requête jusqu'à la session prête.
+13. **Noms de `nal_unit_type` H.264** du moteur (« non-IDR slice », « filler data ») montrés tels
+    quels, non traduits (report de `05`, accepté à confirmer).
+14. **Questions ouvertes** de la Tâche 23 (fin de ce document) : libellé « Audio MPEG audio »,
+    niveau « tier » HEVC, balayages à 1920 px seulement.
+
 ## Coque de l'écran principal (Tâche 11)
 
 - **Raccourcis dans le navigateur** : en M6a (navigateur), Ctrl+1/2/3 et Alt+chiffre peuvent être
@@ -678,3 +748,69 @@ posées inactives.
   retirés, minuscules), testée par la même table dans le moteur et l'interface ; le moteur retire
   désormais aussi les espaces autour, écarte une clé vide une fois rangée, et cherche l'extension
   d'un fichier ouvert par la même règle.
+
+## Balayages de l'écran principal et clôture (Tâche 23)
+
+Quatre balayages sur le pont (`app/tests/bridge/sweeps.spec.ts`, `pseudo.spec.ts`, aides
+partagées dans `sweep.ts`), à 1920 × 1080, sur les huit états de l'écran principal (quatre
+onglets centraux × deux onglets du panneau Données, chaque vue chargée) :
+
+- **Infobulles** (UI.TOOLTIP.01) : tout élément interactif visible (boutons, champs, onglets,
+  séparateurs, curseurs, radios, cases, éléments focalisables) et toute clé de donnée (clés du
+  panneau Données, en-têtes de colonnes) a une infobulle (`data-tip` non vide), sur lui-même ou sur
+  le `label` ou le `radiogroup` qui l'entoure (règle du composant `Tooltip` : une liste native ou un
+  groupe de radios porte l'infobulle sur son conteneur). Infobulles au focus vérifiées sur une
+  valeur du panneau Données et sur « Ouvrir ».
+- **Tabulation** (UI.A11Y.01) : depuis le haut de la page, Tab parcourt tous les éléments
+  tabulables (un arrêt par groupe de radios natif), chacun avec le contour de focus de la maquette
+  (`2px solid` de `--focus`), et passe par les huit zones (menus, barre d'outils, structure, vue,
+  données, vignettes, rapport, barre d'état).
+- **Langue anglaise** (I18N.LANG.01) : navigateur en `en-US`, aucun texte visible ni infobulle,
+  `aria-label`, `title`, `placeholder` ou `aria-valuetext` ne porte de caractère accentué français
+  ni de mot français courant de l'interface.
+- **Pseudo-langue** (I18N.PSEUDO.01) : `?pseudo=1`, chaque texte visible est transformé (⟦…⟧),
+  sauf les données (nombres, hexadécimal, unités) et les noms normatifs ou du fichier, marqués
+  `translate="no"` ; aucun texte ne déborde de sa boîte (débordement horizontal sans ellipse ni
+  défilement, ou vertical au-delà de 4 px). La pseudo-langue n'existe que dans les constructions de
+  développement et `dist-mock/` (jamais dans `dist/`) : ce balayage sert `dist-mock/` par le pont
+  (option `build` du banc), sans `?mock=`, donc sur le vrai moteur.
+- **Synchronisation** (UI.SYNC.01, toutes les vues) : sur `syn_ts_sps_reserved.ts` (un message de
+  syntaxe rattaché à l'image 0), vignette 3, clic au milieu du graphe des débits (image 125), « Aller
+  à » 200, double-clic sur la ligne du rapport (image 0) : à chaque fois la vignette, la barre de
+  position, le panneau Données, la vue Vidéo (« Prés. N »), la vue Syntaxe (« Image N ») et la ligne
+  courante du rapport sont sur la même image. `tr_cc` (fichier du plan) ne convient pas : ses
+  messages sont situés par leur position et ne sont jamais marqués (`report_of_frame`, report M6b).
+
+**Défauts trouvés et corrigés dans les composants** :
+
+- Infobulles manquantes sur les en-têtes de colonnes du rapport (Type, Famille, Sous-famille,
+  Description), de la grille TR 101 290 (Priorité 1 / 2, Occurrences, Dernière), du tableau des
+  PCR (Début, Débit moyen, Écart min., Écart max., PCR jugés) et du tableau des débits (PID, Type) :
+  ajoutées (clés `*-tip` des deux catalogues).
+- En-tête « Occurrences » de la grille TR 101 290 qui débordait en pseudo-langue (99 px pour
+  70 px) : ellipse sur les en-têtes Occurrences et Dernière (l'infobulle donne le texte entier).
+- Données affichées comme du texte traduisible : nom et dossier du fichier, libellés PAT / CAT /
+  SDT, PCR, `stream_type` et fournisseur, codes TR (« 2.3a »), types et étiquettes des vignettes,
+  « I » de la navigation, valeurs normatives du panneau Données (codec, profil nommé, niveau,
+  aspect, type, jeux), Y / U / V, grilles S*n* / T*n*, sous-titre du volet des jeux de la vue
+  Syntaxe, type d'un PID des débits : marqués `translate="no"` (ni traducteur du navigateur ni
+  pseudo-langue).
+
+**Écarts et questions ouvertes** :
+
+- **« Audio MPEG audio »** (anglais « MPEG audio audio ») : libellé d'un flux audio = nature + nom
+  normatif du codec ; doublon visible avec MPEG audio. Non corrigé (libellés des codecs audio à
+  revoir avec le porteur, report M6b).
+- **Niveau HEVC** : « 4.0 · Main tier » garde « tier » en dur (terme normatif, marqué
+  `translate="no"`), en anglais dans l'interface française.
+- **Balayages à 1920 px seulement** : la pseudo-langue n'est pas balayée à des largeurs plus
+  petites, où des textes allongés pourraient déborder (report M6b).
+- **Fenêtres hors écran principal** (accueil, réglages, dialogues) : hors de ces balayages
+  (UI.TOOLTIP.01 et UI.A11Y.01 visent l'écran principal) ; leurs propres tests (Tâches 21, 22) en
+  vérifient une partie seulement.
+
+**Documents** : `05` (ligne M6 scindée en M6a / M6b, reports de M6 traités barrés avec leur tâche
+et leurs commits, reports M6b nommés, point de passage n° 3 « revue de l'interface sur le vrai
+moteur »), `BUILD.md` (§3 « Interface » : Node 24, `npm ci`, navigateur de Playwright,
+`cargo xtask ui serve`, `ui check`, étapes de l'interface dans `cargo xtask ci`),
+`contract/README.md` (répartiteur, pont, ajouts de M6a au contrat), statuts des exigences.

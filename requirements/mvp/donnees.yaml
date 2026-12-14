@@ -14,7 +14,7 @@
     - Les mêmes champs sont renseignés pour un H.264 (`h264_720p_closed`) et un MPEG-2 (`mpeg2_576i_closed`) du corpus (champs non applicables marqués « — »).
   levels: [unit, ui]
   source: 01 §F4 (Seq/Picture) ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.PIC.01
   title: Données de l'image courante
@@ -30,7 +30,7 @@
     - Les données changent quand l'image courante change.
   levels: [unit, ui]
   source: 01 §F4 ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.TS.01
   title: Données de transport de l'image
@@ -44,7 +44,7 @@
     - Pour 10 images de `ts_ref`, PTS et DTS égalent ceux de ffprobe (-show_packets) et la position égale l'offset du paquet de début de PES.
   levels: [unit, ui]
   source: 01 §F4 (Transport) ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.UI.01
   title: Présentation clé / valeur copiable avec explications
@@ -56,7 +56,7 @@
     - Chaque clé affichée possède une infobulle non vide, en FR et en EN.
   levels: [ui]
   source: 03 §4.8
-  status: validated
+  status: implemented
 
 - id: DATA.UI.02
   title: Statistiques de prédiction annoncées pour plus tard
@@ -67,7 +67,7 @@
     - La rubrique est affichée avec la mention « bientôt » et aucune valeur chiffrée.
   levels: [ui]
   source: 01 §6 (V3) ; maquette DataPanel.dc.html
-  status: validated
+  status: implemented
 
 - id: DATA.ALIGN.01
   title: Unités des autres pistes alignées sur l'image
@@ -81,4 +81,4 @@
     - Dans un MPTS, les unités de tous les programmes sont alignées dès la fin de l'indexation, sans nouvelle analyse au changement de programme.
   levels: [unit, ui]
   source: spec M2b §3.2, §10.3, §10.5 ; 05 (fil rouge « une image et tout ce qui l'accompagne »)
-  status: validated
+  status: implemented

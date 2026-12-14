@@ -6,7 +6,7 @@
 // `--series-5`, bourrage sur `--series-6`.
 import type { StructureNode } from "@contract";
 import type { useT } from "../../i18n/I18nProvider";
-import { rowLabel } from "../StructureTree/StructureTree";
+import { rawLabel, rowLabel } from "../StructureTree/StructureTree";
 import { NULL_PID, treeRows } from "../StructureTree/tree";
 
 type T = ReturnType<typeof useT>;
@@ -14,6 +14,8 @@ type T = ReturnType<typeof useT>;
 export interface PidInfo {
   /** Nature du PID (colonne « Type », infobulle de la légende). */
   label: string;
+  /** Libellé non traduisible (nom normatif d'une table, `translate="no"`). */
+  raw?: boolean;
   /** Couleur : rang dans `--series-1…6`. */
   slot: number;
 }
@@ -25,14 +27,15 @@ const NULL_SLOT = 6;
 
 /** Nature et couleur de chaque PID de `pids` (croissants, tels que rendus par le moteur). */
 export function pidInfos(root: StructureNode | null, pids: readonly number[], t: T): Map<number, PidInfo> {
-  const named = new Map<number, { stream: boolean; label: string }>();
+  const named = new Map<number, { stream: boolean; label: string; raw: boolean }>();
   if (root !== null) {
     for (const row of treeRows(root, new Set())) {
       if (row.pid === null || named.has(row.pid)) continue;
       const k = row.node?.kind;
-      if (k?.type === "stream") named.set(row.pid, { stream: true, label: rowLabel(row, t, null) });
-      else if (k?.type === "program") named.set(row.pid, { stream: false, label: t("br-type-pmt", { program: k.program }) });
-      else named.set(row.pid, { stream: false, label: rowLabel(row, t, null) });
+      if (k?.type === "stream") named.set(row.pid, { stream: true, label: rowLabel(row, t, null), raw: false });
+      else if (k?.type === "program") {
+        named.set(row.pid, { stream: false, label: t("br-type-pmt", { program: k.program }), raw: false });
+      } else named.set(row.pid, { stream: false, label: rowLabel(row, t, null), raw: rawLabel(row) });
     }
   }
   const out = new Map<number, PidInfo>();
@@ -47,7 +50,7 @@ export function pidInfos(root: StructureNode | null, pids: readonly number[], t:
       out.set(pid, { label: n.label, slot: (streams % STREAM_SLOTS) + 1 });
       streams += 1;
     } else {
-      out.set(pid, { label: n.label, slot: TABLE_SLOT });
+      out.set(pid, { label: n.label, raw: n.raw, slot: TABLE_SLOT });
     }
   }
   return out;

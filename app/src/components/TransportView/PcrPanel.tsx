@@ -14,6 +14,9 @@ import { KeyValue } from "../DataPanel/KeyValue";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { formatArrival } from "./indicators";
 
+/** Colonnes du tableau des PCR (`tr-pcr-col-<colonne>` et son infobulle). */
+const PCR_COLUMNS = ["time", "rate", "dev-min", "dev-max", "pcrs"] as const;
+
 /** Groupes demandés. */
 export const PCR_POINTS = 16;
 /** Ticks de 27 MHz d'une tranche de 100 ms. */
@@ -61,11 +64,11 @@ export function PcrPanel({
         <table className="tr-pcr-table" tabIndex={0} aria-label={t("tr-pcr")}>
           <thead>
             <tr>
-              <th scope="col">{t("tr-pcr-col-time")}</th>
-              <th scope="col">{t("tr-pcr-col-rate")}</th>
-              <th scope="col">{t("tr-pcr-col-dev-min")}</th>
-              <th scope="col">{t("tr-pcr-col-dev-max")}</th>
-              <th scope="col">{t("tr-pcr-col-pcrs")}</th>
+              {PCR_COLUMNS.map((c) => (
+                <Tooltip key={c} content={t(`tr-pcr-col-${c}-tip`)}>
+                  <th scope="col">{t(`tr-pcr-col-${c}`)}</th>
+                </Tooltip>
+              ))}
             </tr>
           </thead>
           <tbody>

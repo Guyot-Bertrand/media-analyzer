@@ -327,15 +327,16 @@ function SequenceGroup({
   }
   return (
     <Group id="seq" titleId="data-group-seq" error={error}>
-      <KeyValue keyId="data-codec" tipId="data-codec-tip" value={s === null ? dash : CODEC_NAMES[s.codec]} />
-      <KeyValue keyId="data-profile" tipId="data-profile-tip" value={s === null ? dash : interp(s.profile)} />
-      <KeyValue keyId="data-level" tipId="data-level-tip" value={level} />
+      <KeyValue keyId="data-codec" tipId="data-codec-tip" value={s === null ? dash : CODEC_NAMES[s.codec]} raw />
+      <KeyValue keyId="data-profile" tipId="data-profile-tip" value={s === null ? dash : interp(s.profile)} raw={s?.profile?.type === "name"} />
+      <KeyValue keyId="data-level" tipId="data-level-tip" value={level} raw />
       <KeyValue keyId="data-resolution" tipId="data-resolution-tip" value={s === null ? dash : `${s.width} × ${s.height}`} />
       <KeyValue keyId="data-fps" tipId="data-fps-tip" value={fps} />
       <KeyValue
         keyId="data-aspect"
         tipId="data-aspect-tip"
         value={s === null ? dash : `${aspectLabel("sar", s.sar)} / ${aspectLabel("dar", s.dar)}`}
+        raw
       />
       <KeyValue keyId="data-chroma" tipId="data-chroma-tip" value={s === null ? dash : (CHROMA[s.chroma] ?? dash)} />
       <KeyValue keyId="data-depth" tipId="data-depth-tip" value={depth} />
@@ -385,8 +386,9 @@ function PictureGroup({
         keyId="data-type"
         tipId="data-type-tip"
         value={type}
+        raw
         lead={
-          <span className={`dp-badge dp-badge-${p.picture}`} aria-hidden="true">
+          <span className={`dp-badge dp-badge-${p.picture}`} aria-hidden="true" translate="no">
             {p.picture}
           </span>
         }
@@ -402,7 +404,7 @@ function PictureGroup({
       <KeyValue keyId="data-structure" tipId="data-structure-tip" value={t("data-structure-value", { s: p.structure })} mono={false} />
       <KeyValue keyId="data-scan" tipId="data-scan-tip" value={t("data-scan-value", { scan: p.scan })} mono={false} />
       <KeyValue keyId="data-slices" tipId="data-slices-tip" value={`${p.slices} · ${tileText}`} />
-      <KeyValue keyId="data-params" tipId="data-params-tip" value={paramsLabel(p.param_sets)} />
+      <KeyValue keyId="data-params" tipId="data-params-tip" value={paramsLabel(p.param_sets)} raw />
       {tc !== null && (
         <KeyValue
           keyId="data-timecode"

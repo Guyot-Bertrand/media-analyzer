@@ -141,4 +141,4 @@
     - Une erreur GPU simulée en cours de navigation bascule en logiciel sans perte de l'image demandée et ajoute un message au rapport.
   levels: [unit, ui]
   source: 04 §4.5 (repli logiciel)
-  status: validated
+  status: implemented

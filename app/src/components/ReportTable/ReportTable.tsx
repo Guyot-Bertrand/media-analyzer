@@ -526,16 +526,24 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
         >
           <div role="rowgroup" className="rp-colheads">
             <div role="row" aria-rowindex={1} className="rp-colhead-row">
-              <span role="columnheader" className="rp-c-type">{t("report-col-type")}</span>
-              <span role="columnheader" className="rp-c-fam">{t("report-col-family")}</span>
-              <span role="columnheader" className="rp-c-sub">{t("report-col-sub")}</span>
+              <Tooltip content={t("report-col-type-tip")}>
+                <span role="columnheader" className="rp-c-type">{t("report-col-type")}</span>
+              </Tooltip>
+              <Tooltip content={t("report-col-family-tip")}>
+                <span role="columnheader" className="rp-c-fam">{t("report-col-family")}</span>
+              </Tooltip>
+              <Tooltip content={t("report-col-sub-tip")}>
+                <span role="columnheader" className="rp-c-sub">{t("report-col-sub")}</span>
+              </Tooltip>
               <Tooltip content={t("report-col-frame-tip")}>
                 <span role="columnheader" className="rp-c-num rp-c-img">{t("report-col-frame")}</span>
               </Tooltip>
               <Tooltip content={t("report-col-offset-tip")}>
                 <span role="columnheader" className="rp-c-num rp-c-pos">{t("report-col-offset")}</span>
               </Tooltip>
-              <span role="columnheader" className="rp-c-desc">{t("report-col-description")}</span>
+              <Tooltip content={t("report-col-description-tip")}>
+                <span role="columnheader" className="rp-c-desc">{t("report-col-description")}</span>
+              </Tooltip>
             </div>
           </div>
           <div
