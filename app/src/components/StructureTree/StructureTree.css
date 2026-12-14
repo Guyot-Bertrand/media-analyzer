@@ -225,6 +225,20 @@
   color: var(--text-2);
 }
 
+/* Description de la ligne active, affichée tant que l'arbre a le focus (clavier). */
+.st-active-desc {
+  flex: none;
+  padding: 6px var(--space-3);
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-small);
+  line-height: 15px;
+  color: var(--text-2);
+}
+
+.st-active-desc[hidden] {
+  display: none;
+}
+
 .st-note {
   flex: none;
   display: flex;

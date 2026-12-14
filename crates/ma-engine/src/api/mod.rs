@@ -81,7 +81,9 @@ pub use settings::{
     AnalysisSettings, FormatChoice, FormatSettings, HwDecode, Language, LaunchPolicy, LogSettings,
     ReportSettings, SETTINGS_VERSION, Settings, Theme, TrSettings, UiSettings, VideoSettings,
 };
-pub use structure::{NodeKind, NodeState, StreamKindName, Structure, StructureNode};
+pub use structure::{
+    NodeKind, NodeState, StreamAnalysisName, StreamKindName, Structure, StructureNode,
+};
 pub use syntax::{
     ActiveParamView, AlignRuleName, AlignStatusName, Alignment, AuUnitView, AudioCodecName,
     BlockRunView, ChromaName, FrameData, FrameEntryView, InterpView, NodeValue, ParamUnitView,

@@ -58,4 +58,4 @@ pub use tables::{
     AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, parse_pat,
     parse_pmt, parse_sdt, stream_kind,
 };
-pub use tracks::{MARGIN_TICKS, MAX_PENDING_UNITS};
+pub use tracks::{MARGIN_TICKS, MAX_PENDING_UNITS, stream_unit};

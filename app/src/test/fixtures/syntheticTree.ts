@@ -1,6 +1,7 @@
 // Arbre synthétique des tests de l'arbre de structure : TS à deux programmes. Programme 1 : PCR
-// sur un PID dédié (0x01FF, aucun flux), vidéo H.264 0x0100, audio MPEG 0x0101 en erreur (deux
-// erreurs), SCTE-35 0x01F4 non analysé ; programme 2 : audio MPEG 0x0201 sans message. Pas des
+// sur un PID dédié (0x01FF, aucun flux), vidéo H.264 0x0100 indexée, audio MPEG 0x0101 découpé
+// en trames et en erreur (deux erreurs), SCTE-35 0x01F4 dont seul le transport est analysé ;
+// programme 2 : audio MPEG 0x0201 sans message. `pcr` change le PCR_PID du programme 1. Pas des
 // données du corpus ni des maquettes.
 import type { NodeState, Structure, StructureNode } from "@contract";
 
@@ -8,7 +9,7 @@ function leaf(id: string, kind: StructureNode["kind"], state: NodeState = "ok", 
   return { id, kind, state, errors, warnings: 0, children: [] };
 }
 
-export function syntheticTree(generation = 1): Structure {
+export function syntheticTree(generation = 1, pcr = 0x01ff): Structure {
   const video = leaf("pid:256", {
     type: "stream",
     pid: 0x0100,
@@ -18,6 +19,7 @@ export function syntheticTree(generation = 1): Structure {
     carries_pcr: false,
     analyzed: true,
     video: 0x0100,
+    analysis: "indexed",
   });
   const audio = leaf(
     "pid:257",
@@ -30,6 +32,7 @@ export function syntheticTree(generation = 1): Structure {
       carries_pcr: false,
       analyzed: false,
       video: null,
+      analysis: "frames",
     },
     "error",
     2,
@@ -43,6 +46,7 @@ export function syntheticTree(generation = 1): Structure {
     carries_pcr: false,
     analyzed: false,
     video: null,
+    analysis: "transport",
   });
   const audio2 = leaf("pid:513", {
     type: "stream",
@@ -53,6 +57,7 @@ export function syntheticTree(generation = 1): Structure {
     carries_pcr: true,
     analyzed: false,
     video: null,
+    analysis: "frames",
   });
   return {
     generation,
@@ -66,7 +71,7 @@ export function syntheticTree(generation = 1): Structure {
         leaf("pat", { type: "pat" }),
         {
           id: "prog:1",
-          kind: { type: "program", program: 1, pmt_pid: 0x1000, pcr_pid: 0x01ff, service_name: "Synthétique", provider: null },
+          kind: { type: "program", program: 1, pmt_pid: 0x1000, pcr_pid: pcr, service_name: "Synthétique", provider: null },
           state: "error",
           errors: 2,
           warnings: 0,

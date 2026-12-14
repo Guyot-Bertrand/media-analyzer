@@ -247,20 +247,25 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   en cours ou en échec dite sur place (« Définition en cours de lecture… », « Définition
   indisponible » avec la raison en infobulle).
 - **Libellés** : codecs audio sous leur nom normatif du panneau Données (« Audio AAC (ADTS) »,
-  « Audio MPEG audio »), le profil AAC n'étant pas connu (« AAC-LC » de la maquette). Un flux non
-  analysé porte partout le libellé « X — non analysé » (STRUCT.TREE.04), y compris sous-titres et
-  SCTE-35, que la maquette nomme « Sous-titres » / « Données » avec « non analysé » sur la ligne
-  d'information. Est non analysé : une vidéo sans piste indexée (VC-1…), un audio sans codec
-  découpé (codec inconnu ou AC-4, reconnu dans la PMT seulement), sous-titres, télétexte, SCTE-35
-  et données.
-- **LED d'un flux non analysé** : éteinte (pointillés, comme la maquette) tant qu'il n'a ni erreur
-  ni avertissement ; un message ou un indicateur en défaut sur son PID reste montré (sur
-  `ts_unsupported`, l'indicateur 2.5 met 0x0104 et 0x0105 en avertissement).
+  « Audio MPEG audio »), le profil AAC n'étant pas connu (« AAC-LC » de la maquette).
+- **Flux non analysés** (STRUCT.TREE.04, ronde 1) : le moteur dit ce qu'il analyse de chaque flux
+  (`analysis` du nœud de flux, ajouté au contrat v1 : `indexed` piste vidéo indexée, `frames` audio
+  découpé en trames, `transport` transport seul), à la même source que le découpage des pistes
+  (`ma_ts::stream_unit`). L'interface ne décide rien d'après le codec. Un flux `transport` porte le
+  libellé générique de sa nature (« Vidéo », « Audio », « Sous-titres », « SCTE-35 »…), la mention
+  « non analysé » sur la ligne d'information (après le codec de la PMT s'il est connu, « AC-4 ») et
+  le style grisé et italique de la maquette. Le critère de STRUCT.TREE.04 a suivi (libellés
+  « Vidéo » / « Audio » et mention, au lieu de « Vidéo — non analysé »).
+- **LED** : toujours l'état agrégé du moteur, y compris sur un flux non analysé (la maquette y
+  montre une LED éteinte ; sur `ts_ref`, sous-titres et SCTE-35 sont « Conforme »).
 - **PCR sur PID dédié** (STRUCT.TREE.02) : le moteur ne fait pas de nœud pour un PCR_PID qui n'est
   pas un flux de la PMT (aucun PID hors programme n'est inventé ni déplacé : l'arbre garde le
   rangement du moteur). L'interface ajoute sous le programme, après ses flux, une ligne « PID du
   PCR » avec le badge PCR, son PID, sans LED (ses messages comptent dans l'état du programme, dit
-  en infobulle). Relevé sur le pont, `ts_pcr_pid` :
+  en infobulle) — seulement si ce PID n'est ni la PMT du programme (badge PCR sur le programme,
+  pas de PMT en double) ni un flux d'un autre programme (« PCR_PID 0x0201, flux du programme 2 »
+  sur la ligne du programme). Relevé sur le pont, `ts_pcr_pid` (avant la ronde 1 : sous-titres et
+  SCTE-35 portent désormais leur libellé générique et « non analysé » en information) :
   ```
   Transport Stream            TSID 1 · paquets de 188 o
     PAT                       1 programme                         0x0000    0
@@ -276,16 +281,22 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **Recherche du rapport** : une recherche plein texte active affiche sous l'arbre « L'état des
   nœuds ignore la recherche du rapport » (le moteur compte les messages sans elle, docs/05 M6).
 - **En-tête** : le bouton « Rechercher » (Ctrl+F) de la maquette n'est pas repris (aucune exigence
-  MVP) ; « Masquer » replie le panneau (Ctrl+1). Infobulles des en-têtes de colonnes par `title`
-  (en-tête décoratif, non focalisable).
-- **Rail replié** (STRUCT.TREE.08) : bouton qui déplie, puis une icône par flux avec sa LED ;
+  MVP) ; « Masquer » replie le panneau (Ctrl+1). Infobulles des en-têtes de colonnes et du badge
+  PCR par le composant commun, au survol (en-tête décoratif, non focalisable).
+- **Rail replié** (STRUCT.TREE.08) : bouton qui déplie, puis une icône par flux avec sa LED et le
+  résumé de ses messages en infobulle, comme l'arbre ;
   l'icône du Transport Stream de la maquette n'est pas reprise (elle ne sélectionne rien). Un seul
   arrêt de tabulation pour les icônes (flèches haut / bas entre elles).
 - **Clavier** : un seul arrêt de tabulation pour l'arbre (`aria-activedescendant`) ; flèches,
   Début / Fin, ← / → pour replier ou déplier, Entrée ou Espace pour sélectionner un flux. Seuls les
-  flux se sélectionnent (TS, tables et programmes n'ont pas de vue propre en M6a).
-- **Relecture** : l'arbre est relu quand la génération de la structure change (égalité seulement),
-  quand les compteurs du rapport changent, à la fin de l'indexation et à la fin d'une tâche
-  d'analyse (états des indicateurs) ; une seule lecture sert l'arbre, son rail et les onglets.
+  flux se sélectionnent (TS, tables et programmes n'ont pas de vue propre en M6a). L'infobulle de
+  la ligne active (messages, état agrégé, « non analysé ») s'affiche sous l'arbre tant qu'il a le
+  focus et décrit la ligne (`aria-describedby`) : l'infobulle au survol n'existe pas au clavier.
+- **Relecture** : l'arbre est relu quand la génération du store diffère de celle de l'arbre affiché
+  (égalité seulement), quand les compteurs du rapport changent, à la fin de l'indexation, à la fin
+  d'une tâche d'analyse (états des indicateurs) et après une relecture de l'état (`resync`). Une
+  lecture en vol n'est pas abandonnée : elle finit, puis l'arbre est relu une fois si besoin. Une
+  seule lecture sert l'arbre, son rail et les onglets ; à l'ouverture, le store lit aussi la
+  structure une fois pour choisir la première vidéo (STRUCT.TREE.06).
 - **Hexadécimal** : PID et `stream_type` suivent `ui.hex_uppercase` (SET.DISPLAY.01) ; le choix
   décimal / hexadécimal des réglages vient avec la Tâche 22 (`format/pid.ts`).

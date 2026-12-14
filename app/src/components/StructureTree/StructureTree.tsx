@@ -88,7 +88,8 @@ function rowLabel(row: TreeRow, t: T, fileName: string | null): string {
     case "other":
       return fileName ?? k.name;
     case "stream": {
-      if (isNotAnalysed(node)) return t("tree-not-analysed", { kind: kindName(node, t) });
+      // Transport seul (dit par le moteur) : libellé générique, mention sur la ligne d'information.
+      if (isNotAnalysed(node)) return kindName(node, t);
       if (k.kind.type === "video" && k.codec !== null) return t("tree-stream-video", { codec: VIDEO_SHORT[k.codec] });
       if (k.kind.type === "audio" && k.kind.codec !== null) {
         return t("tree-stream-audio", { codec: AUDIO_CODEC_NAMES[k.kind.codec] });
@@ -118,6 +119,14 @@ function rowTip(row: TreeRow, t: T, n: (v: number) => string): string {
   if (row.notAnalysed) return `${t("tree-tip-na")} — ${summary}`;
   if (node.children.length > 0) return t("tree-tip-agg", { summary });
   return summary;
+}
+
+/** État d'une icône du rail : résumé des messages, comme l'arbre (et la mention « non analysé »). */
+function railState(row: TreeRow, t: T, n: (v: number) => string): string {
+  const node = row.node;
+  if (node === null) return t("tree-pcr-row-tip");
+  const summary = stateSummary(node, t, n);
+  return row.notAnalysed ? `${summary} · ${t("tree-not-analysed")}` : summary;
 }
 
 /** Images par seconde d'un rapport : entier, sinon deux décimales. */
@@ -199,20 +208,31 @@ function RowInfo({ row, programs, t, l }: { row: TreeRow; programs: number; t: T
         <>
           {k.pcr_pid === null || k.pcr_pid === NULL_PID
             ? t("tree-program-info-no-pcr", { streams })
-            : t("tree-program-info", { pcr: formatPid(k.pcr_pid, upper), streams })}
+            : row.pcrPlace?.type === "other_program"
+              ? t("tree-program-info-shared", {
+                  pcr: formatPid(k.pcr_pid, upper),
+                  program: row.pcrPlace.program,
+                  streams,
+                })
+              : t("tree-program-info", { pcr: formatPid(k.pcr_pid, upper), streams })}
           {k.provider !== null && k.provider !== "" ? ` · ${k.provider}` : ""}
         </>
       );
     }
     case "stream": {
       const st = `stream_type ${formatHex(k.stream_type, 2, upper)}`;
-      if (k.kind.type === "video" && k.video !== null) {
+      if (k.analysis === "indexed" && k.video !== null) {
         return (
           <>
             <VideoInfo video={k.video} />
             {` · ${st}`}
           </>
         );
+      }
+      if (k.analysis === "transport") {
+        // Codec reconnu dans la PMT (s'il l'est), puis la mention du moteur.
+        const codec = k.kind.type === "audio" && k.kind.codec !== null ? AUDIO_CODEC_NAMES[k.kind.codec] : null;
+        return <>{[codec, t("tree-not-analysed"), st].filter((x) => x !== null).join(" · ")}</>;
       }
       return <>{st}</>;
     }
@@ -229,6 +249,7 @@ function Row({
   programs,
   domId,
   active,
+  describedBy,
   selected,
   onPick,
   onToggle,
@@ -237,6 +258,8 @@ function Row({
   programs: number;
   domId: string;
   active: boolean;
+  /** Région qui décrit la ligne active (messages, état), liée par `aria-describedby`. */
+  describedBy: string | undefined;
   selected: boolean;
   onPick: () => void;
   onToggle: () => void;
@@ -261,6 +284,7 @@ function Row({
         aria-level={row.depth + 1}
         aria-expanded={row.hasChildren ? row.expanded : undefined}
         aria-selected={selected}
+        aria-describedby={describedBy}
         className={classes.join(" ")}
         style={{ paddingLeft: 8 + row.depth * 14 }}
         data-testid="tree-row"
@@ -297,9 +321,11 @@ function Row({
               {rowLabel(row, t, fileName)}
             </span>
             {row.pcr && (
-              <span className="st-pcr" data-testid="tree-pcr" title={t("tree-pcr-tip")}>
-                PCR
-              </span>
+              <Tooltip content={t(row.pcrPlace?.type === "pmt" ? "tree-pcr-pmt-tip" : "tree-pcr-tip")}>
+                <span className="st-pcr" data-testid="tree-pcr">
+                  PCR
+                </span>
+              </Tooltip>
             )}
             {led !== null && <Led state={led} size={11} label={t(LED_LABEL_IDS[led])} />}
           </span>
@@ -374,6 +400,10 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
     rows[0]?.id ??
     null;
   const at = rows.findIndex((r) => r.id === activeId);
+  const activeRow = rows[at];
+  // Ligne active décrite au clavier : région visible tant que l'arbre a le focus.
+  const [focused, setFocused] = useState(false);
+  const descId = `${baseId}-active`;
   const domId = (id: string): string => `${baseId}-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
   // Ligne active gardée en vue.
@@ -462,6 +492,8 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
             className="st-tree"
             data-testid="tree"
             onKeyDown={onKeyDown}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
           >
             {rows.map((row) => (
               <Row
@@ -470,6 +502,7 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
                 programs={c.programs}
                 domId={domId(row.id)}
                 active={row.id === activeId}
+                describedBy={row.id === activeId ? descId : undefined}
                 selected={isSelected(row, selection)}
                 onPick={() => {
                   setActive(row.id);
@@ -484,6 +517,9 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
             ))}
           </div>
         </Tooltip>
+        <div id={descId} className="st-active-desc" data-testid="tree-active-desc" hidden={!focused}>
+          {activeRow === undefined ? "" : rowTip(activeRow, t, n)}
+        </div>
         {searching && (
           <Tooltip content={t("tree-search-note-tip")}>
             <div className="st-note" data-testid="tree-search-note" tabIndex={0} role="note">
@@ -519,12 +555,12 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
         )}
       </div>
       <div className="st-cols" aria-hidden="true">
-        <span className="st-col-hier" title={t("tree-col-hier-tip")}>
-          {t("tree-col-hier")}
-        </span>
-        <span className="st-col-pid" title={t("tree-col-pid-tip")}>
-          PID
-        </span>
+        <Tooltip content={t("tree-col-hier-tip")}>
+          <span className="st-col-hier">{t("tree-col-hier")}</span>
+        </Tooltip>
+        <Tooltip content={t("tree-col-pid-tip")}>
+          <span className="st-col-pid">PID</span>
+        </Tooltip>
       </div>
       {body}
     </div>
@@ -600,11 +636,10 @@ export function StructureRail({ query, onShow }: { query: StructureQuery; onShow
               const led: LedState | null = rowLed(row);
               const label = rowLabel(row, t, fileName);
               const pid = row.pid === null ? "" : formatPid(row.pid, upper);
-              const node = row.node;
               const tip = t("tree-rail-item-tip", {
                 label,
                 pid,
-                state: node === null ? "" : row.notAnalysed ? t("tree-tip-na") : stateSummary(node, t, n),
+                state: railState(row, t, n),
               });
               const selected = isSelected(row, selection);
               return (
