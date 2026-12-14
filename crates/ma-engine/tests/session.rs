@@ -15,10 +15,11 @@ use common::{
 };
 use ma_core::{Family, Message, MessageSink, MsgDef, Severity as CoreSeverity};
 use ma_decode::fake::FakeSource;
+use ma_engine::api::EngineRequest as _;
 use ma_engine::api::{
     AnalysisKind, ApiError, CodecName, Event, FormatChoice, FrameRequest, IoKind, JobId, JobKind,
-    JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportFilter, ReportFrom,
-    RootInfo, SessionId, SessionState, UnsupportedReason,
+    JobResult, JobState, MAX_PAGE, NavMode, NotReadyReason, OpenRequest, Reply, ReportFilter,
+    ReportFrom, RootInfo, SessionId, SessionState, UnsupportedReason,
 };
 use ma_engine::events::EventReceiver;
 use ma_engine::messages::MESSAGES;
@@ -557,6 +558,38 @@ fn unknown_extension_asks_then_remembers() {
         wait_settings_on_disk(&t, "xyz = \"ts\""),
         "{}",
         settings_on_disk(&t)
+    );
+}
+
+/// Case « toujours pour cette extension » décochée (`open` avec `remember: false`) : le fichier
+/// s'ouvre au format choisi, l'association n'est pas mémorisée, le fichier suivant de même
+/// extension redemande son format.
+#[test]
+fn forced_format_without_remember_is_not_memorized() {
+    let t = engine_with_ffmpeg();
+    let a = copy_as(t.files.path(), &corpus_file("ts_ref"), "a.xyz");
+    let open = |path: &Path, format, remember| {
+        OpenRequest {
+            path: path.to_str().expect("chemin UTF-8").to_owned(),
+            format,
+            remember,
+        }
+        .call(&t.engine)
+        .expect("open")
+    };
+    let s = open(&a, Some(FormatChoice::Ts), Some(false));
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert!(!t.settings().formats.extensions.contains_key("xyz"));
+
+    let b = copy_as(t.files.path(), &corpus_file("ts_ref"), "b.xyz");
+    let s = open(&b, None, None);
+    assert_eq!(wait_state(&t.rx, SessionState::NeedsFormat, WAIT), Some(s));
+    // `remember` absent : mémorisée, comme `Engine::open`.
+    let s = open(&b, Some(FormatChoice::Ts), None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    assert_eq!(
+        t.settings().formats.extensions.get("xyz"),
+        Some(&FormatChoice::Ts)
     );
 }
 

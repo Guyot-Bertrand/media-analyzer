@@ -1,0 +1,290 @@
+/* Écran d'accueil (Accueil.dc.html) : barre de titre (64 px), contenu centré (1360 px au plus) sur
+   bg-1, colonne principale et panneau des formats, barre d'état (24 px). */
+.welcome-screen {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-0);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.welcome {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-1);
+}
+
+.welcome-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 48px 32px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+}
+
+.welcome-main {
+  flex: 999 1 640px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.welcome-title {
+  margin: 0 0 6px;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.welcome-intro {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.welcome-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 44px 24px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--radius-card);
+  background: var(--bg-field);
+  text-align: center;
+}
+
+.welcome-open-icon {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.welcome-open-button {
+  height: 34px;
+  padding: 0 16px;
+  font-size: 13px;
+}
+
+.welcome-extensions {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.welcome-opening {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-2);
+}
+
+.welcome-recent-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: var(--space-2);
+}
+
+.welcome-h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.welcome-recent-hint {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.welcome-spacer {
+  flex: 1;
+}
+
+.welcome-recent-clear {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.welcome-recent-clear:hover {
+  background: var(--bg-hover);
+}
+
+.welcome-recent-empty {
+  margin: 0;
+  color: var(--text-3);
+}
+
+/* Tableau des récents : en-tête de 26 px sur bg-2, lignes de 44 px séparées par line. */
+.recent-table {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.recent-head,
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 14px;
+}
+
+.recent-head {
+  height: 26px;
+  background: var(--bg-2);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.recent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recent-row {
+  height: 44px;
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.recent-row:hover {
+  background: var(--bg-hover);
+}
+
+.recent-list:focus-visible .recent-row[aria-selected="true"] {
+  background: var(--bg-selected);
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.recent-row.is-missing {
+  color: var(--text-3);
+}
+
+.recent-col-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.recent-name,
+.recent-info,
+.recent-col-dir {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-name {
+  font-size: 12px;
+}
+
+.recent-info {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.recent-col-size {
+  width: 76px;
+  flex: none;
+  text-align: right;
+  color: var(--text-2);
+}
+
+.recent-col-dir {
+  width: 220px;
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.recent-col-opened {
+  width: 120px;
+  flex: none;
+  color: var(--text-2);
+}
+
+.recent-col-state {
+  width: 120px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+
+.recent-head .recent-col-name,
+.recent-head .recent-col-size,
+.recent-head .recent-col-dir,
+.recent-head .recent-col-opened,
+.recent-head .recent-col-state {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+/* Panneau des formats et analyses (cartes bg-2, bord line, rayon 8 px). */
+.welcome-aside {
+  flex: 1 1 360px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.welcome-module {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+
+.welcome-module-title {
+  display: block;
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+
+.welcome-module-items {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.welcome-module-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.welcome-module-item dt {
+  width: 132px;
+  flex: none;
+  color: var(--text-2);
+}
+
+.welcome-module-item dd {
+  margin: 0;
+  color: var(--text);
+}

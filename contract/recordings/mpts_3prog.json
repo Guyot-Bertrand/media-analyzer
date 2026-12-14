@@ -2,6 +2,11 @@
   "api_version": 1,
   "calls": [
     {
+      "method": "session",
+      "request": {},
+      "response": {"error": null, "file": null, "session": null, "state": "idle", "suggested": null}
+    },
+    {
       "method": "set_settings",
       "request": {
         "settings": {
@@ -56,7 +61,7 @@
     },
     {
       "method": "open",
-      "request": {"format": null, "path": "mpts_3prog.ts"},
+      "request": {"format": null, "path": "mpts_3prog.ts", "remember": null},
       "response": 1
     },
     {

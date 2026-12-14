@@ -3,11 +3,11 @@
 // (PCR dédié, flux non analysés, LED d'erreur, sélection à l'ouverture) sont vérifiés sur le pont
 // (`tests/bridge/structure.spec.ts`).
 import { expect, test } from "@playwright/test";
+import { openRecorded } from "./open";
 
 test("recorded ts_ref structure shows its programme and streams", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  await page.goto("/?mock=ts_ref");
-  await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+  await openRecorded(page, "ts_ref", "ts_ref.ts");
   const rows = page.getByTestId("tree-row");
   // Enregistrement de ts_ref : TS, PAT, SDT, programme 1 et ses cinq flux, sans CAT.
   await expect(rows).toHaveCount(9);

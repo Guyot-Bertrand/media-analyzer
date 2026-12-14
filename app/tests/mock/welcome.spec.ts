@@ -1,0 +1,38 @@
+// Accueil sur le mock d'enregistrements (`ts_ref`) : sans session à la première relecture de l'état
+// (appel `session` enregistré avant l'ouverture), ouverture par le chemin enregistré
+// (`open {path: "ts_ref.ts"}`), puis fichier ajouté aux récents (taille rendue par le moteur ; le
+// mock n'a pas de fichiers locaux, l'état du récent n'est pas affirmé ici). Les erreurs
+// d'ouverture et le choix du format se vérifient sur le pont (`tests/bridge/open.spec.ts`).
+import { expect, test } from "@playwright/test";
+
+test("welcome screen opens a recorded file by path", async ({ page }) => {
+  await page.goto("/?mock=ts_ref");
+  const welcome = page.getByTestId("welcome");
+  await expect(welcome).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Ouvrir un fichier à analyser");
+  await expect(page.getByTestId("session")).toHaveAttribute("data-state", "idle");
+  await expect(page.getByText("Aucun fichier ouvert récemment.")).toBeVisible();
+  // Pas de zone de dépôt en M6a (l'hôte ne sait pas déposer un fichier).
+  await expect(page.getByText("Glissez un fichier ici")).toHaveCount(0);
+
+  await page.getByTestId("welcome-open").click();
+  const dialog = page.getByRole("dialog", { name: "Ouvrir un fichier" });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByTestId("open-path")).toBeFocused();
+  await page.getByTestId("open-path").fill("ts_ref.ts");
+  await page.getByTestId("open-path").press("Enter");
+
+  await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+  await expect(page.getByTestId("session")).toHaveAttribute("data-session", "1");
+  await expect(welcome).toHaveCount(0);
+  await expect(page.getByTestId("shell")).toBeVisible();
+  await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
+
+  // Rechargé : le mock repart de l'enregistrement (aucune session), le fichier est dans les récents.
+  await page.reload();
+  await expect(welcome).toBeVisible();
+  const row = page.getByTestId("recent-row");
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".recent-name")).toHaveText("ts_ref.ts");
+  await expect(row.getByTestId("recent-size")).toHaveText("1,42 Mo");
+});

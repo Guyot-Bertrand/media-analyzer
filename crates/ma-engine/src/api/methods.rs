@@ -78,8 +78,25 @@ pub struct OpenRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub format: Option<FormatChoice>,
+    /// Format imposé sur une extension inconnue : `false` ouvre sans mémoriser l'association
+    /// (case « toujours pour cette extension » décochée) ; absent ou `true` : mémorisée une fois
+    /// le fichier ouvert (STRUCT.OPEN.05).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub remember: Option<bool>,
 }
-request!(OpenRequest, open -> SessionId, ok |r| (Path::new(&r.path), r.format));
+// Méthode `open` du contrat, appelée par `Engine::open_as` (le champ `remember` en plus).
+impl EngineRequest for OpenRequest {
+    const METHOD: &'static str = "open";
+    type Response = SessionId;
+    fn call(self, engine: &Engine) -> Result<SessionId, ApiError> {
+        Ok(engine.open_as(
+            Path::new(&self.path),
+            self.format,
+            self.remember.unwrap_or(true),
+        ))
+    }
+}
 
 /// `close` : ferme la session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

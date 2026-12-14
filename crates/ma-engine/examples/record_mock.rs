@@ -3,8 +3,9 @@
 //! (`--check` compare aux fichiers commités) ; le test `recordings_are_fresh` rejoue les quatre
 //! fichiers par ce même code (et `ts_ref`, `es_h264` sous charge, en différé).
 //!
-//! Scénario (identique pour chaque fichier) : réglages (décodage logiciel, analyses lancées
-//! toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; puis
+//! Scénario (identique pour chaque fichier) : `session` avant toute ouverture (état `Idle` que
+//! l'interface relit au démarrage : écran d'accueil du mock), réglages (décodage logiciel,
+//! analyses lancées toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; puis
 //! `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
 //! (toutes, RAP), `nav_targets` (images 0 et 10), `request_frame` (image 0, 640 × 360) et son
 //! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
@@ -427,6 +428,8 @@ impl Recorder {
 
     /// Le scénario du contrat (voir la documentation du module).
     fn scenario(&mut self) {
+        self.call(SessionRequest {})
+            .expect("session avant l'ouverture");
         let mut settings = Settings::default();
         settings.ui.language = Language::Fr;
         settings.video.hw_decode = HwDecode::Off;
@@ -435,7 +438,11 @@ impl Recorder {
             .expect("réglages");
         let path = self.path.clone();
         self.session = self
-            .call(OpenRequest { path, format: None })
+            .call(OpenRequest {
+                path,
+                format: None,
+                remember: None,
+            })
             .expect("ouverture");
         self.until("ouverture", |r| {
             r.sessions.iter().any(|e| {
@@ -732,7 +739,11 @@ impl Recorder {
             .expect("réglages");
         let path = self.path.clone();
         self.session = self
-            .call(OpenRequest { path, format: None })
+            .call(OpenRequest {
+                path,
+                format: None,
+                remember: None,
+            })
             .expect("réouverture");
         let session = self.session;
         self.until("analyses disponibles", |r| {

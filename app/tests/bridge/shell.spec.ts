@@ -1,11 +1,11 @@
-// Coque de l'écran principal sur le pont (vrai moteur, corpus généré) : ouverture par le champ du
-// chemin, dialogue d'erreur d'ouverture, disposition retrouvée après un rechargement.
+// Coque de l'écran principal sur le pont (vrai moteur, corpus généré) : ouverture par le dialogue
+// d'ouverture, dialogue d'erreur d'ouverture, disposition retrouvée après un rechargement.
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, test } from "./fixtures";
+import { bridgePerFile, expect, showOpenDialog, test } from "./fixtures";
 
 bridgePerFile();
 
-test("path field opens a corpus file and enables the video tabs", async ({ app }) => {
+test("open dialog opens a corpus file and enables the video tabs", async ({ app }) => {
   await app.openFile("ts_ref.ts");
   const { page } = app;
   await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
@@ -20,6 +20,7 @@ test("path field opens a corpus file and enables the video tabs", async ({ app }
 
 test("opening a missing file explains it without system codes", async ({ app }) => {
   const { page } = app;
+  await showOpenDialog(page);
   const field = page.getByTestId("open-path");
   await field.fill("/nonexistent-media-analyzer/absent.ts");
   await field.press("Enter");
@@ -31,13 +32,19 @@ test("opening a missing file explains it without system codes", async ({ app }) 
   expect(text).not.toMatch(/Error:|errno|os error|ENOENT|\s{2,}at /);
   await page.getByRole("button", { name: "Choisir un autre fichier…" }).click();
   await expect(dialog).toHaveCount(0);
+  // Dialogue d'ouverture rouvert sur le chemin en échec, à corriger.
   await expect(field).toBeFocused();
+  await expect(field).toHaveValue("/nonexistent-media-analyzer/absent.ts");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("welcome")).toBeVisible();
 });
 
 test("panel layout survives a reload", async ({ app }) => {
   covers("UI.LAYOUT.02");
   const { page } = app;
   await page.setViewportSize({ width: 1920, height: 1080 });
+  // Le test précédent laisse une ouverture en échec (accueil) : fichier rouvert.
+  await app.openFile("ts_ref.ts");
   const structure = page.getByTestId("panel-structure");
   await expect(structure).toBeVisible();
   const before = (await structure.boundingBox())?.width ?? 0;

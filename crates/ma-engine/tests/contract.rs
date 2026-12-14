@@ -762,8 +762,8 @@ fn every_request_parses_from_its_required_fields_only() {
         parse(json.clone()).unwrap_or_else(|e| panic!("{name} depuis {json} : {e}"));
     }
     // Dix depuis `TrHistogramRequest.pids` (Tâche 18, ronde 1), onze depuis
-    // `BitrateSeriesRequest.video` (Tâche 19).
-    assert_eq!(optional, 11, "champs facultatifs des requêtes");
+    // `BitrateSeriesRequest.video` (Tâche 19), douze depuis `OpenRequest.remember` (Tâche 21).
+    assert_eq!(optional, 12, "champs facultatifs des requêtes");
     // Le filtre du rapport : tous ses champs sont facultatifs, `{}` est le filtre vide.
     assert!(
         names

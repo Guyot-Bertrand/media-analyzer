@@ -196,24 +196,6 @@
   background: var(--line-strong);
 }
 
-.open-path {
-  width: 260px;
-  min-width: 120px;
-  height: 26px;
-  box-sizing: border-box;
-  flex: 0 1 auto;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-control);
-  background: var(--bg-field);
-  color: var(--text);
-  font-size: var(--fs-mono);
-}
-
-.open-path::placeholder {
-  color: var(--text-3);
-}
-
 .panel-toggles {
   display: flex;
   align-items: center;

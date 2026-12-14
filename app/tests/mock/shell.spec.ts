@@ -1,13 +1,13 @@
-// Coque de l'écran principal sur le mock d'enregistrements (`ts_ref`, session prête dès la
-// relecture de l'état) : disposition, tenue en 1366 × 768, tabulation et infobulles. Aucune
-// requête hors des enregistrements n'est attendue ici (les vues viennent avec leurs tâches).
+// Coque de l'écran principal sur le mock d'enregistrements (`ts_ref`, ouvert depuis l'accueil) :
+// disposition, tenue en 1366 × 768, tabulation et infobulles. Aucune requête hors des
+// enregistrements n'est attendue ici (les vues viennent avec leurs tâches).
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
+import { openRecorded } from "./open";
 
-/** Écran principal sur l'enregistrement `ts_ref`, session prête. */
+/** Écran principal sur l'enregistrement `ts_ref`, ouvert depuis l'accueil. */
 async function openShell(page: Page): Promise<void> {
-  await page.goto("/?mock=ts_ref");
-  await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+  await openRecorded(page, "ts_ref", "ts_ref.ts");
 }
 
 async function box(l: Locator): Promise<{ x: number; y: number; width: number; height: number }> {

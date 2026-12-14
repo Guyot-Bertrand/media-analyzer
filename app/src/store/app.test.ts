@@ -317,13 +317,14 @@ describe("app store", () => {
     const recent = Array.from({ length: 12 }, (_, i) => ({
       path: `/f${i}.ts`,
       size: i,
+      modifiedMs: 500 + i,
       openedAt: 1000 + i,
     }));
     store.getState().updatePrefs({ density: "comfortable", recent });
     const reloaded = localPrefs(storage).load();
     expect(reloaded.density).toBe("comfortable");
     expect(reloaded.recent).toHaveLength(10);
-    expect(reloaded.recent[0]?.path).toBe("/f0.ts");
+    expect(reloaded.recent[0]).toEqual({ path: "/f0.ts", size: 0, modifiedMs: 500, openedAt: 1000 });
     expect(storage.getItem("ma.prefs.v1")).not.toBeNull();
 
     storage.setItem("ma.prefs.v1", "{not json");
@@ -338,14 +339,19 @@ describe("app store", () => {
         layout: { structure: 40, data: 40, report: 30 },
         recent: [
           { path: "/a.ts", size: 1, openedAt: 3 },
-          { path: "/b.ts", size: 2, openedAt: 2 },
+          { path: "/b.ts", size: 2, modifiedMs: 7, openedAt: 2 },
           { path: "/a.ts", size: 1, openedAt: 1 },
+          { path: "/c.ts", size: 3, modifiedMs: "yesterday", openedAt: 0 },
         ],
       }),
     );
     const odd = localPrefs(storage).load();
     expect(odd.layout).toEqual(DEFAULT_PREFS.layout);
-    expect(odd.recent.map((r) => r.openedAt)).toEqual([3, 2]);
+    // Date de modification absente (préférences plus anciennes) : inconnue ; illisible : entrée rejetée.
+    expect(odd.recent).toEqual([
+      { path: "/a.ts", size: 1, modifiedMs: null, openedAt: 3 },
+      { path: "/b.ts", size: 2, modifiedMs: 7, openedAt: 2 },
+    ]);
     expect(Object.isFrozen(DEFAULT_PREFS.layout)).toBe(true);
     expect(Object.isFrozen(DEFAULT_PREFS.recent)).toBe(true);
     const throwing = { ...memoryStorage(), getItem: () => { throw new Error("denied"); } } as Storage;
