@@ -554,11 +554,15 @@ Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
   moteur. Réglage « system » : le bouton de la langue résolue est enfoncé. Pas de raccourci
   Ctrl+Maj+L (infobulle sans raccourci). Refus du moteur dit dans la barre.
 - **Annonces** : la barre n'est pas `role="status"` (la maquette l'est) : une région polie à part
-  n'annonce que la fin de l'indexation (terminée, annulée, en échec), le dernier repli du décodage
-  et la liaison perdue ou la reconnexion en échec, jamais le pourcentage.
+  n'annonce que le dernier changement utile (fin de l'indexation : terminée, annulée, en échec ;
+  repli du décodage ; liaison perdue ; reconnexion en échec), jamais le pourcentage ni un cumul.
+- **Liaison perdue** : une indexation en cours devient « Indexation : N % au dernier relevé » (LED
+  inactive, sans barre de progression), « Annuler » des tâches et de l'indexation inactif
+  (`aria-disabled`) avec l'infobulle « Moteur déconnecté : l'annulation sera possible une fois la
+  liaison rétablie ».
 - **Banc du pont** (UI.STATUS.01) : indexation retenue à mi-parcours par un crochet de test du pont
   (`MA_TEST_HOLD_INDEX`, feature `ma-bridge/test-hooks` ⇒ `ma-ts/test-hooks`,
   `HoldPoint::Published`), relâchée par l'annulation ; sur `h264_720p_closed` (29 %) et non
   `ts_ref` comme le plan le nommait : les images de `ts_ref` ne sont décidées qu'à la fin du
-  fichier, il n'est prêt (`wait_first_frame`) qu'indexé en entier. Le pont de `cargo xtask ui serve`
-  n'a pas ce crochet.
+  fichier, il n'est prêt (`wait_first_frame`) qu'indexé en entier. Le pont du banc est construit à
+  part (`<target>/e2e`) ; celui de `<target>/debug` (`cargo xtask ui serve`) n'a jamais ce crochet.

@@ -107,6 +107,12 @@ describe("status bar", () => {
     act(() => transport.emit({ type: "job", job: indexJob(5, "running") }));
     fireEvent.click(screen.getByRole("button", { name: "Annuler" }));
     act(() => transport.emit({ type: "session", session: 2, state: "opening", error: null }));
+    // Session 2 : indexation en cours, tâche `index` de même numéro que celle de la session 1.
+    act(() => {
+      transport.emit({ type: "job", job: indexJob(5, "running", 2) });
+      transport.emit({ type: "index_progress", session: 2, index: RUNNING, frames: [{ video: SYNTHETIC_VIDEO, published: 3 }] });
+    });
+    expect(screen.getByRole("button", { name: "Annuler" })).not.toHaveAttribute("aria-disabled");
     await act(async () => {
       pending.refuse?.();
       await Promise.resolve();
@@ -192,6 +198,41 @@ describe("status bar", () => {
     expect(screen.queryByTestId("status-reconnect-failed")).toBeNull();
   });
 
+  test("the live region announces only the latest useful change", () => {
+    const transport = new FakeTransport();
+    renderBar({ transport, jobs: [indexJob(5, "running")] });
+    const live = screen.getByTestId("status-live");
+    act(() => transport.emit({ type: "job", job: indexJob(5, "cancelled") }));
+    expect(plain(live.textContent)).toBe("Indexation annulée");
+    act(() => transport.connect(false));
+    expect(plain(live.textContent)).toBe("Moteur déconnecté");
+    act(() => transport.connect(true));
+    // Liaison rétablie : rien de nouveau à annoncer, la dernière annonce reste seule.
+    expect(plain(live.textContent)).toBe("Moteur déconnecté");
+  });
+
+  test("a lost link shows indexing as uncertain with an inactive cancel", () => {
+    const transport = new FakeTransport().on("cancel_job", () => null);
+    renderBar({ transport, jobs: [indexJob(5, "running"), { ...syntheticJob(9, "running"), progress: 0.5 }] });
+    act(() => transport.connect(false));
+    const index = screen.getByTestId("status-index");
+    expect(index).toHaveAttribute("data-state", "stale");
+    expect(plain(screen.getByTestId("status-index-text").textContent)).toBe("Indexation : 40 % au dernier relevé");
+    expect(within(index).getByRole("img")).toHaveAttribute("aria-label", "Inactif");
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    const cancels = screen.getAllByRole("button", { name: "Annuler" });
+    expect(cancels).toHaveLength(2);
+    for (const c of cancels) {
+      expect(c).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(c);
+      expect(plain(c.getAttribute("data-tip"))).toMatch(/^Moteur déconnecté : l’annulation sera possible/);
+      act(() => c.focus());
+      expect(screen.getByRole("tooltip")).toHaveTextContent(/^Moteur déconnecté/);
+      act(() => c.blur());
+    }
+    expect(transport.calls.filter((c) => c.method === "cancel_job")).toHaveLength(0);
+  });
+
   test("the live region ignores percent changes", () => {
     const transport = new FakeTransport();
     renderBar({ transport, jobs: [indexJob(5, "running")] });
@@ -228,11 +269,15 @@ describe("status bar", () => {
     expect(transport.calls.at(-1)).toMatchObject({ method: "set_settings", request: { settings: { ui: { language: "en" } } } });
   });
 
-  test("a refused language change is shown in the bar", async () => {
+  test("a refused language change is shown in the bar until the language changes", async () => {
     const transport = new FakeTransport().on("set_settings", () => ({ type: "io", kind: "access_denied" }));
-    renderBar({ transport });
+    const { store } = renderBar({ transport });
     fireEvent.click(screen.getByRole("button", { name: "EN" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/^Langue non enregistrée/);
+    // Langue changée ailleurs (réglages) : l'alerte s'efface.
+    const settings = syntheticSettings();
+    act(() => store.setState({ settings: { ...settings, ui: { ...settings.ui, language: "system" } } }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   test("the bar is complete in english", () => {
@@ -267,6 +312,8 @@ describe("lifecycle panel", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
     const panel = screen.getByTestId("lifecycle-panel");
+    expect(toggle).toHaveAttribute("aria-controls", panel.id);
+    expect(panel.id).not.toBe("");
     expect(panel).toHaveFocus();
     const items = within(panel).getAllByTestId("lifecycle-item").map((li) => plain(li.textContent));
     expect(items).toEqual([
