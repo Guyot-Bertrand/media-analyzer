@@ -376,11 +376,14 @@ pub struct SeriesPointView {
     pub bps: Vec<PidBpsView>,
     /// Débit du multiplex sur le groupe.
     pub total_bps: f64,
-    /// Image de la piste `video` de la requête qui contient `offset` (comme
-    /// `OccurrenceRef::frame`, par la vidéo de référence de son programme) ; `None` sans `video`
-    /// demandée, piste qui n'est la vidéo de référence d'aucun programme, ou position avant sa
-    /// première image (ou pas encore indexée).
+    /// Image de la piste `video` de la requête qui contient `offset` (par la vidéo de référence
+    /// de son programme ; index fini, la dernière image contient tout ce qui la suit) ; `None`
+    /// sans `video` demandée, piste qui n'est la vidéo de référence d'aucun programme, position
+    /// avant sa première image, ou pas encore indexée (`frame_pending`).
     pub frame: Option<FrameRef>,
+    /// `frame` est `None` parce que la position n'est pas encore indexée : l'image se saura quand
+    /// l'indexation avancera.
+    pub frame_pending: bool,
 }
 
 /// Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).

@@ -11,10 +11,7 @@ import { NULL_PID, treeRows } from "../StructureTree/tree";
 
 type T = ReturnType<typeof useT>;
 
-export type PidRole = "stream" | "table" | "null" | "other";
-
 export interface PidInfo {
-  role: PidRole;
   /** Nature du PID (colonne « Type », infobulle de la légende). */
   label: string;
   /** Couleur : rang dans `--series-1…6`. */
@@ -28,14 +25,14 @@ const NULL_SLOT = 6;
 
 /** Nature et couleur de chaque PID de `pids` (croissants, tels que rendus par le moteur). */
 export function pidInfos(root: StructureNode | null, pids: readonly number[], t: T): Map<number, PidInfo> {
-  const named = new Map<number, { role: PidRole; label: string }>();
+  const named = new Map<number, { stream: boolean; label: string }>();
   if (root !== null) {
     for (const row of treeRows(root, new Set())) {
       if (row.pid === null || named.has(row.pid)) continue;
       const k = row.node?.kind;
-      if (k?.type === "stream") named.set(row.pid, { role: "stream", label: rowLabel(row, t, null) });
-      else if (k?.type === "program") named.set(row.pid, { role: "table", label: t("br-type-pmt", { program: k.program }) });
-      else named.set(row.pid, { role: "table", label: rowLabel(row, t, null) });
+      if (k?.type === "stream") named.set(row.pid, { stream: true, label: rowLabel(row, t, null) });
+      else if (k?.type === "program") named.set(row.pid, { stream: false, label: t("br-type-pmt", { program: k.program }) });
+      else named.set(row.pid, { stream: false, label: rowLabel(row, t, null) });
     }
   }
   const out = new Map<number, PidInfo>();
@@ -43,14 +40,14 @@ export function pidInfos(root: StructureNode | null, pids: readonly number[], t:
   for (const pid of pids) {
     const n = named.get(pid);
     if (pid === NULL_PID && n === undefined) {
-      out.set(pid, { role: "null", label: t("br-type-null"), slot: NULL_SLOT });
+      out.set(pid, { label: t("br-type-null"), slot: NULL_SLOT });
     } else if (n === undefined) {
-      out.set(pid, { role: "other", label: t("br-type-other"), slot: TABLE_SLOT });
-    } else if (n.role === "stream") {
-      out.set(pid, { ...n, slot: (streams % STREAM_SLOTS) + 1 });
+      out.set(pid, { label: t("br-type-other"), slot: TABLE_SLOT });
+    } else if (n.stream) {
+      out.set(pid, { label: n.label, slot: (streams % STREAM_SLOTS) + 1 });
       streams += 1;
     } else {
-      out.set(pid, { ...n, slot: TABLE_SLOT });
+      out.set(pid, { label: n.label, slot: TABLE_SLOT });
     }
   }
   return out;

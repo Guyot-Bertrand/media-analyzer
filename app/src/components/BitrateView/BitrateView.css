@@ -324,3 +324,13 @@
   text-align: right;
   color: var(--text-2);
 }
+
+/* Annonce des changements de point faits au clavier : lue, pas montrée. */
+.br-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

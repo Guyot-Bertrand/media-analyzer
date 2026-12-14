@@ -1,4 +1,4 @@
-import type { ApiError, BitrateSeries, BitrateSeriesRequest, BitrateStats, StartAnalysisRequest } from "@contract";
+import type { ApiError, BitrateSeries, BitrateSeriesRequest, BitrateStats, JobInfo, StartAnalysisRequest } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type uPlot from "uplot";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
 import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
 import { SYNTHETIC_TR_JOB, syntheticTrJob } from "../../test/fixtures/syntheticTransport";
 import { renderWithApp } from "../../test/render";
+import { BitrateChart } from "./BitrateChart";
 import { BitrateView } from "./BitrateView";
 
 // `uplot` dessine sur un canevas, absent de jsdom : un graphe factice garde ses options et ses
@@ -199,6 +200,9 @@ describe("bitrate view", () => {
     const chart = await screen.findByTestId("br-chart");
     await waitFor(() => expect(screen.getByTestId("br-plot")).toHaveAttribute("data-ready", "true"));
     expect(chart).toHaveAttribute("tabindex", "0");
+    // Entrée sans point actif : rien.
+    fireEvent.keyDown(chart, { key: "Enter" });
+    expect(view.store.getState().current?.presIdx).toBe(3);
     fireEvent.keyDown(chart, { key: "ArrowRight" });
     expect(chart).toHaveAttribute("data-active", "0");
     fireEvent.keyDown(chart, { key: "ArrowRight" });
@@ -210,15 +214,22 @@ describe("bitrate view", () => {
       "00:00:02.100 · total 6,0 Mbit/s · image 5 · 0x0000 10,0 kbit/s · 0x0100 4,0 Mbit/s · 0x0101 600,0 kbit/s · 0x1000 10,0 kbit/s · 0x1FFF 1,4 Mbit/s",
     );
     expect(live().cursorSets.at(-1)).toBeCloseTo(210, 6);
+    // Annonce aux lecteurs d'écran : le point choisi au clavier ; l'étiquette visible n'annonce rien.
+    expect(readout).not.toHaveAttribute("aria-live");
+    const announce = screen.getByTestId("br-announce");
+    expect(announce).toHaveAttribute("role", "status");
+    expect(announce.textContent).toBe(readout.textContent);
     fireEvent.keyDown(chart, { key: "Enter" });
     expect(view.store.getState().current?.presIdx).toBe(5);
     // Dernier point : image 45 ramenée aux 40 images publiées.
     fireEvent.keyDown(chart, { key: "End" });
     fireEvent.keyDown(chart, { key: "Enter" });
     expect(view.store.getState().current?.presIdx).toBe(39);
-    // Survol à la souris : même point actif.
+    // Survol à la souris : même point actif, rien d'annoncé.
     act(() => live().hover(3));
     expect(chart).toHaveAttribute("data-active", "3");
+    expect(plain(screen.getByTestId("br-readout").textContent)).toContain("image 15");
+    expect(screen.getByTestId("br-announce")).toHaveTextContent("");
   });
 
   test("a series reduced by the engine says so", async () => {
@@ -298,5 +309,108 @@ describe("bitrate view", () => {
     await waitFor(() => expect(screen.getAllByTestId("br-row")).toHaveLength(5));
     expect(plain(within(row(0x0100)).getByTestId("br-share").textContent)).toBe("67.9 %");
     expect(within(row(0x1fff)).getByTestId("br-type")).toHaveTextContent("Stuffing (null packets)");
+  });
+
+  test("a point waiting for its frame says so, then the series is read again as the index advances", async () => {
+    let pending = true;
+    const series = (): BitrateSeries => {
+      const s = syntheticSeries(10);
+      const last = s.points[9];
+      if (pending && last !== undefined) s.points[9] = { ...last, frame: null, frame_pending: true };
+      return s;
+    };
+    const view = renderView(engine(() => syntheticStats(), series));
+    act(() => view.store.setState({ index: { bytes_done: 1000, bytes_total: 1_880_000, complete: false, cancelled: false } }));
+    await waitFor(() => expect(screen.getByTestId("br-plot")).toHaveAttribute("data-ready", "true"));
+    // 2,9 s : point 9, image pas encore connue ; jamais une autre image à sa place.
+    act(() => live().click(290));
+    expect(plain(screen.getByTestId("br-note").textContent)).toContain("Position pas encore indexée");
+    expect(view.store.getState().current?.presIdx).toBe(3);
+    // L'index avance : la série est relue, le point a son image.
+    const before = seriesCalls(view.transport).length;
+    pending = false;
+    act(() => view.store.setState({ index: { bytes_done: 1_880_000, bytes_total: 1_880_000, complete: true, cancelled: false } }));
+    await waitFor(() => expect(seriesCalls(view.transport).length).toBeGreaterThan(before));
+    await waitFor(() => {
+      act(() => live().click(290));
+      expect(view.store.getState().current?.presIdx).toBe(39);
+    });
+  });
+
+  test("cancelled and failed analyses are shown with their partial results", async () => {
+    let state: "cancelled" | "failed" = "cancelled";
+    const view = renderView(engine(() => syntheticStats(state), () => syntheticSeries(10, 1, state)));
+    await waitFor(() => expect(screen.getByTestId("br-state")).toHaveAttribute("data-run", "cancelled"));
+    expect(plain(screen.getByTestId("br-state").textContent)).toContain("Analyse interrompue · 100 % · résultats partiels");
+    expect(within(screen.getByTestId("br-state")).getByRole("img")).toHaveAccessibleName("Avertissement");
+    expect(screen.getAllByTestId("br-row")).toHaveLength(5);
+    expect(screen.getByTestId("br-rerun")).toBeEnabled();
+    state = "failed";
+    act(() => view.transport.emit({ type: "job", job: syntheticTrJob("failed", 0.5) }));
+    await waitFor(() => expect(screen.getByTestId("br-state")).toHaveAttribute("data-run", "failed"));
+    expect(plain(screen.getByTestId("br-state").textContent)).toContain("Analyse en échec · 100 % · résultats partiels");
+    expect(screen.getAllByTestId("br-row")).toHaveLength(5);
+  });
+
+  test("a bitrate reply that arrives after a session change is ignored", async () => {
+    let release: (() => void) | null = null;
+    const transport = new FakeTransport()
+      .on("bitrate_stats", (r) =>
+        r.session === 1
+          ? new Promise((resolve) => {
+              release = () => resolve({ type: "ready", session: 1, value: syntheticStats() });
+            })
+          : { type: "ready", session: r.session, value: syntheticNoStats() },
+      )
+      .on("bitrate_series", (r) => ({ type: "ready", session: r.session, value: { analysis: null, points: [] } }));
+    const view = renderView(transport);
+    await waitFor(() => expect(release).not.toBeNull());
+    act(() => view.store.setState({ sessionId: 2, session: syntheticReadySession(2) }));
+    await screen.findByTestId("br-run");
+    act(() => release?.());
+    // La réponse de la session 1 n'est jamais montrée pour la session 2.
+    await waitFor(() => expect(screen.getByTestId("br-run")).toBeInTheDocument());
+    expect(screen.queryByTestId("br-row")).toBeNull();
+  });
+
+  test("stop says it stops the whole transport pass", async () => {
+    const view = renderView(engine(() => syntheticStats("running")));
+    const stop = await screen.findByTestId("br-stop");
+    const job = (runs: JobInfo["runs"]): JobInfo => ({ ...syntheticTrJob("running", 0.5), runs });
+    act(() => view.store.setState({ jobs: { [SYNTHETIC_TR_JOB]: job([]) } }));
+    expect(plain(stop.dataset["tip"])).toContain("TR 101 290 si elle est lancée avec eux");
+    act(() =>
+      view.store.setState({
+        jobs: { [SYNTHETIC_TR_JOB]: job([{ kind: "tr101290", run: 2 }, { kind: "bitrate", run: 3 }]) },
+      }),
+    );
+    expect(plain(stop.dataset["tip"])).toContain("l’analyse TR 101 290 qu’elle fait aussi s’arrêtent");
+    act(() => view.store.setState({ jobs: { [SYNTHETIC_TR_JOB]: job([{ kind: "bitrate", run: 3 }]) } }));
+    expect(plain(stop.dataset["tip"])).toContain("qui ne fait que les débits");
+  });
+
+  test("a failed chart module load is shown in place and retried", async () => {
+    let fail = true;
+    const load = (): Promise<typeof uPlot> =>
+      fail ? Promise.reject(new Error("chunk")) : Promise.resolve(plots as unknown as typeof uPlot);
+    renderWithApp(
+      <BitrateChart
+        xs={[0, 0.1]}
+        xRange={[0, 0.2]}
+        series={[{ label: "0x0100", slot: 1, values: [1, 2] }]}
+        total={[1, 2]}
+        stacked
+        active={null}
+        formatTime={String}
+        formatMbps={String}
+        onHover={() => undefined}
+        onPick={() => undefined}
+        load={load}
+      />,
+    );
+    const failed = await screen.findByTestId("br-plot-failed");
+    fail = false;
+    fireEvent.click(within(failed).getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(screen.getByTestId("br-plot")).toHaveAttribute("data-ready", "true"));
   });
 });

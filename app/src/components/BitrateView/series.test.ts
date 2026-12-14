@@ -32,6 +32,13 @@ describe("bitrate series helpers", () => {
     expect(timeToFrame(1.36, s, 100)).toBe(30);
   });
 
+  test("a point still waiting for its frame never leads to another frame", () => {
+    const points = [syntheticPoint(10, 11, syntheticFrame(7)), syntheticPoint(11, 12, null, true)];
+    const s = { analysis: null, points };
+    expect(timeToFrame(1.1, s, 100)).toBe(-1);
+    expect(timeToFrame(1.0, s, 100)).toBe(7);
+  });
+
   test("time to frame stays within the published frames and says when there is none", () => {
     const s = syntheticSeries(10);
     expect(timeToFrame(99, s, 12)).toBe(11);

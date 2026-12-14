@@ -8,6 +8,8 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import type uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
+import { TransportFailure } from "../../api/errors";
+import { ViewError } from "../EmptyState/EmptyState";
 
 /**
  * `uplot`, chargé à la première vue du graphe : le module lit `matchMedia` dès son import, et
@@ -15,7 +17,14 @@ import "uplot/dist/uPlot.min.css";
  */
 let loading: Promise<typeof uPlot> | null = null;
 function loadPlot(): Promise<typeof uPlot> {
-  loading ??= import("uplot").then((m) => m.default);
+  loading ??= import("uplot").then(
+    (m) => m.default,
+    (e: unknown) => {
+      // Chargement en échec : le suivant (« Réessayer ») retente l'import.
+      loading = null;
+      throw e;
+    },
+  );
   return loading;
 }
 
@@ -67,6 +76,8 @@ export interface ChartProps {
   onHover: (index: number | null) => void;
   /** Clic dans le graphe : instant cliqué (s d'arrivée). */
   onPick: (t: number) => void;
+  /** Chargement de `uplot` (par défaut l'import du module ; remplacé par les tests). */
+  load?: () => Promise<typeof uPlot>;
 }
 
 /** Bandes empilées : la série `k` remplit jusqu'à la série `k − 1` (la première jusqu'à zéro). */
@@ -81,6 +92,9 @@ export function BitrateChart(p: ChartProps): JSX.Element {
   const plot = useRef<uPlot | null>(null);
   // Graphes créés (le module se charge à part) : le curseur du point actif est reposé sur le neuf.
   const [ready, setReady] = useState(0);
+  // Chargement de `uplot` en échec (dit avec « Réessayer », qui le retente : `tries`).
+  const [failed, setFailed] = useState<TransportFailure | null>(null);
+  const [tries, setTries] = useState(0);
   const colors = useThemeColors();
   // Rappels et données de la vue tenus à jour sans recréer le graphe (avant les effets qui les lisent).
   const latest = useRef(p);
@@ -139,7 +153,7 @@ export function BitrateChart(p: ChartProps): JSX.Element {
       if (left === undefined || left < 0) return;
       latest.current.onPick(u.posToVal(left, "x"));
     };
-    void loadPlot().then((Plot) => {
+    (p.load ?? loadPlot)().then((Plot) => {
       if (gone) return;
       const u = new Plot({ ...opts, width: Math.max(1, el.clientWidth), height: Math.max(1, el.clientHeight) }, data(), el);
       plot.current = u;
@@ -154,13 +168,15 @@ export function BitrateChart(p: ChartProps): JSX.Element {
         u.destroy();
         plot.current = null;
       };
+    }, (e: unknown) => {
+      if (!gone) setFailed(new TransportFailure("other", e instanceof Error ? e.message : String(e)));
     });
     return () => {
       gone = true;
       undo();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- la forme résume séries, mode et couleurs
-  }, [shape]);
+  }, [shape, tries]);
 
   // Nouvelles valeurs de la même forme.
   useEffect(() => {
@@ -175,5 +191,18 @@ export function BitrateChart(p: ChartProps): JSX.Element {
     u.setCursor({ left: u.valToPos(x, "x"), top: 0 }, false);
   }, [p.active, p.xs, ready]);
 
+  if (failed !== null) {
+    return (
+      <div className="br-plot br-plot-failed" data-testid="br-plot-failed">
+        <ViewError
+          error={failed}
+          onRetry={() => {
+            setFailed(null);
+            setTries((n) => n + 1);
+          }}
+        />
+      </div>
+    );
+  }
   return <div ref={host} className="br-plot" data-testid="br-plot" data-ready={ready > 0} />;
 }

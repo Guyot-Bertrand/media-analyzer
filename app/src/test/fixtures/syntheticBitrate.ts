@@ -43,10 +43,10 @@ export function syntheticNoStats(): BitrateStats {
 }
 
 /**
- * Point `i` d'une série de tranches `[from, to)` : débit de chaque PID, total du multiplex, image
- * qui contient son premier paquet (`frame`, `null` : aucune).
+ * Point d'une série de tranches `[from, to)` : débit de chaque PID, total du multiplex, image
+ * qui contient son premier paquet (`frame`, `null` : aucune ; `pending` : pas encore indexée).
  */
-export function syntheticPoint(from: number, to: number, frame: FrameRef | null): SeriesPointView {
+export function syntheticPoint(from: number, to: number, frame: FrameRef | null, pending = false): SeriesPointView {
   const bps = [10_000, 4_000_000 + from * 1000, 600_000, 10_000, 1_380_000];
   return {
     slice_from: from,
@@ -56,6 +56,7 @@ export function syntheticPoint(from: number, to: number, frame: FrameRef | null)
     bps: SYNTHETIC_BR_PIDS.map((pid, k) => ({ pid, bps: bps[k] ?? 0 })),
     total_bps: 6_000_000,
     frame,
+    frame_pending: pending,
   };
 }
 

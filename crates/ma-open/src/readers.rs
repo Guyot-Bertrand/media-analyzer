@@ -28,8 +28,8 @@ use crate::check::SyntaxAnalysis;
 
 use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
 use crate::registry::{
-    AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, FrameInfo,
-    Input, MediaFile, OpenError, VideoTrack, wrap_name,
+    AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, FrameAt,
+    FrameInfo, Input, MediaFile, OpenError, VideoTrack, wrap_name,
 };
 use crate::syntax::SyntaxAccess;
 
@@ -331,6 +331,26 @@ impl MediaFile for TsMedia {
             match self.file.index().frame_at(lane, program, offset, false)? {
                 FrameLookup::Frame(k) => Some(k),
                 FrameLookup::BeforeFirst | FrameLookup::NoVideo | FrameLookup::Pending => None,
+            },
+        )
+    }
+
+    fn locate_frame_on(
+        &self,
+        lane: ReadLane,
+        program: u16,
+        offset: u64,
+    ) -> Result<FrameAt, StoreError> {
+        let complete = matches!(self.file.index_end(), Some(Ok(())));
+        Ok(
+            match self
+                .file
+                .index()
+                .frame_at(lane, program, offset, complete)?
+            {
+                FrameLookup::Frame(k) => FrameAt::Frame(k),
+                FrameLookup::BeforeFirst | FrameLookup::NoVideo => FrameAt::None,
+                FrameLookup::Pending => FrameAt::Pending,
             },
         )
     }

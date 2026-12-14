@@ -8,31 +8,29 @@
 // par le moteur (`MAX_SERIES_POINTS`) est dite. Relue à chaque événement de la tâche `transport`
 // de la session, sans abandonner la lecture en vol ; l'analyse se lance, s'interrompt et se relance
 // d'ici, jamais quand une passe de transport est déjà en cours (elle serait relancée de zéro).
-import { MAX_SERIES_POINTS, type AnalysisRef, type BitrateSeries, type BitrateStats, type JobInfo, type PidRateView, type StructureNode } from "@contract";
+// Un point dont l'image n'est pas encore connue (`frame_pending`, index en cours) le dit au lieu
+// de mener à une autre image ; la série est relue quand l'index avance.
+import { MAX_SERIES_POINTS, type AnalysisRef, type BitrateSeries, type BitrateStats, type JobInfo, type StructureNode } from "@contract";
 import { useEffect, useId, useMemo, useState, type JSX, type KeyboardEvent } from "react";
 import { EngineFailure, TransportFailure } from "../../api/errors";
 import { formatPid } from "../../format/pid";
 import { useCoalescedQuery } from "../../hooks/useCoalescedQuery";
-import type { QueryState } from "../../hooks/useEngineQuery";
-import { formatBytes, formatDecimal, formatInt, formatRate } from "../../i18n/format";
+import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { goToFrame } from "../../store/goto";
 import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { formatArrival } from "../TransportView/indicators";
-import { BitrateChart, type ChartSeries } from "./BitrateChart";
-import { pidInfos, type PidInfo } from "./pids";
-import { isReduced, sliceSeconds, stacked, timeToFrame } from "./series";
+import { BitrateTable } from "./BitrateTable";
+import { ChartArea } from "./ChartArea";
+import type { L } from "./format";
+import { pidInfos } from "./pids";
+import { pointAt, sliceSeconds, timeToFrame } from "./series";
 import "./BitrateView.css";
 
 /** Fenêtres glissantes proposées pour les extrêmes (ms) ; 1 s par défaut. */
 const WINDOWS = [100, 1000] as const;
-/** Ticks de l'horloge d'arrivée par seconde (27 MHz). */
-const TICKS_PER_SECOND = 27_000_000;
-
-type L = "fr" | "en";
 
 function asFailure(e: unknown): Failure {
   return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
@@ -40,6 +38,17 @@ function asFailure(e: unknown): Failure {
 
 function percentOf(a: AnalysisRef): number {
   return a.bytes_total > 0 ? Math.floor((a.bytes_done * 100) / a.bytes_total) : 0;
+}
+
+/**
+ * Infobulle d'« Interrompre » : `cancel_job` arrête toute la passe de transport, donc aussi
+ * l'analyse TR 101 290 si la tâche la fait (`JobInfo.runs`) ; tant que la tâche n'a pas dit ses
+ * analyses, les deux cas sont dits.
+ */
+function stopTipId(job: JobInfo | undefined): string {
+  const runs = job?.runs ?? [];
+  if (runs.length === 0) return "br-stop-unknown-tip";
+  return runs.some((r) => r.kind === "tr101290") ? "br-stop-both-tip" : "br-stop-tip";
 }
 
 /** LED et texte de l'état de l'analyse de débits reflétée. */
@@ -60,22 +69,6 @@ function runState(a: AnalysisRef, job: JobInfo | undefined, t: ReturnType<typeof
   }
 }
 
-/** Débit en Mbit/s à deux décimales (tableau), « — » s'il est inconnu. */
-function mbps(bps: number | null, l: L): string {
-  return bps === null ? "—" : formatDecimal(bps / 1e6, 2, l);
-}
-
-/** Part (0 à 1, du moteur) en pour cent à une décimale. */
-function sharePercent(share: number, l: L): string {
-  return `${formatDecimal(share * 100, 1, l)}\u202f%`;
-}
-
-/** Instant d'arrivée (s) sur l'axe : « mm:ss.s » sous la minute d'étendue, sinon « hh:mm:ss ». */
-function clock(s: number, span: number): string {
-  const full = formatArrival(Math.round(s * TICKS_PER_SECOND));
-  return span < 60 ? full.slice(3, 10) : full.slice(0, 8);
-}
-
 export function BitrateView({ root, compact = false }: { root: StructureNode | null; compact?: boolean }): JSX.Element {
   const t = useT();
   const locale = useLocale();
@@ -91,6 +84,8 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
   const jobs = useApp((s) => s.jobs);
   const video = useApp((s) => s.current?.video ?? s.selection.video ?? s.session?.file?.video ?? null);
   const published = useApp((s) => s.published.find((v) => v.video === video)?.published ?? 0);
+  // Index en cours : des points peuvent attendre leur image ; la série est relue quand il avance.
+  const indexing = useApp((s) => (s.index === null || s.index.complete ? "" : String(s.index.bytes_done)));
   const session = ready ? sessionId : null;
 
   // Événements de la tâche de transport de la session (et relecture de l'état) : relecture.
@@ -111,7 +106,7 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
   const seriesQ = useCoalescedQuery(
     "bitrate_series",
     session === null ? null : { session, points: MAX_SERIES_POINTS, ...(video === null ? {} : { video }) },
-    wanted,
+    `${wanted}:${indexing}`,
     attempt,
   );
   const stats: BitrateStats | null = statsQ.status === "ready" ? statsQ.value : statsQ.status === "idle" ? null : statsQ.previous;
@@ -152,14 +147,24 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
   );
 
   // Point actif (clavier et survol), propre à la session et à la série affichée.
-  const [active, setActive] = useState<{ key: string; index: number | null }>({ key: "", index: null });
+  const [active, setActive] = useState<{ key: string; index: number | null; byKey: boolean }>({
+    key: "",
+    index: null,
+    byKey: false,
+  });
   const seriesKey = `${session ?? ""}:${points.length}`;
   const activeIndex = active.key === seriesKey ? active.index : null;
+  const announced = active.key === seriesKey && active.byKey ? active.index : null;
   const [note, setNote] = useState<{ session: number | null; text: string } | null>(null);
   const shownNote = note !== null && note.session === session ? note.text : null;
 
   const pick = (time: number): void => {
     if (series === null) return;
+    // Point sous l'instant en attente de son image : dit, jamais une autre image à sa place.
+    if (series.points[pointAt(time, series.points)]?.frame_pending === true) {
+      setNote({ session, text: t("br-frame-pending") });
+      return;
+    }
     const pres = video === null ? -1 : timeToFrame(time, series, published);
     if (pres < 0 || video === null) {
       setNote({ session, text: t("br-no-frame") });
@@ -193,17 +198,19 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
         to = last;
         break;
       case "Enter": {
-        const p = points[from];
-        if (p !== undefined) pick(sliceSeconds(p.slice_from));
-        if (activeIndex === null) setActive({ key: seriesKey, index: from });
-        e.preventDefault();
+        // Sans point actif, rien.
+        const p = activeIndex === null ? undefined : points[activeIndex];
+        if (p !== undefined) {
+          pick(sliceSeconds(p.slice_from));
+          e.preventDefault();
+        }
         return;
       }
       default:
         return;
     }
     e.preventDefault();
-    setActive({ key: seriesKey, index: to });
+    setActive({ key: seriesKey, index: to, byKey: true });
   };
 
   // Relecture en échec : l'état de l'analyse n'est plus connu (jamais « en cours » figé).
@@ -269,7 +276,7 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
       {analysis !== null &&
         !unreadable &&
         (running ? (
-          <Tooltip content={t("br-stop-tip")}>
+          <Tooltip content={t(stopTipId(job))}>
             <button type="button" className="br-button" data-testid="br-stop" disabled={act === "sent" || analysis.job === null} onClick={stop}>
               {t("tr-stop")}
             </button>
@@ -323,7 +330,7 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
     body = (
       <>
         {statsQ.status === "error" && <ViewError error={statsQ.error} onRetry={() => setAttempt((a) => a + 1)} />}
-        <Chart
+        <ChartArea
           session={session}
           series={series}
           query={seriesQ}
@@ -333,15 +340,16 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
           upper={upper}
           l={l}
           activeIndex={activeIndex}
+          announced={announced}
           readoutId={readoutId}
           note={shownNote}
           muxBps={stats.mux_bps}
           onRetry={() => setAttempt((a) => a + 1)}
           onKey={onChartKey}
-          onHover={(i) => setActive({ key: seriesKey, index: i })}
+          onHover={(i) => setActive({ key: seriesKey, index: i, byKey: false })}
           onPick={pick}
         />
-        <Table stats={stats} infos={infos} upper={upper} l={l} compact={compact} />
+        <BitrateTable stats={stats} infos={infos} upper={upper} l={l} compact={compact} />
       </>
     );
   }
@@ -354,256 +362,3 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
   );
 }
 
-/** Zone du graphe : graphe, ou ce qui le remplace (lecture en cours, en échec, série vide). */
-function Chart({
-  session,
-  series,
-  query,
-  running,
-  stacked: isStacked,
-  infos,
-  upper,
-  l,
-  activeIndex,
-  readoutId,
-  note,
-  muxBps,
-  onRetry,
-  onKey,
-  onHover,
-  onPick,
-}: {
-  session: number;
-  series: BitrateSeries | null;
-  query: QueryState<BitrateSeries>;
-  running: boolean;
-  stacked: boolean;
-  infos: Map<number, PidInfo>;
-  upper: boolean;
-  l: L;
-  activeIndex: number | null;
-  readoutId: string;
-  note: string | null;
-  muxBps: number | null;
-  onRetry: () => void;
-  onKey: (e: KeyboardEvent<HTMLDivElement>) => void;
-  onHover: (i: number | null) => void;
-  onPick: (t: number) => void;
-}): JSX.Element {
-  const t = useT();
-  const points = useMemo(() => series?.points ?? [], [series]);
-  const xs = useMemo(() => points.map((p) => sliceSeconds(p.slice_from)), [points]);
-  const total = useMemo(() => points.map((p) => p.total_bps), [points]);
-  const chartSeries = useMemo((): ChartSeries[] => {
-    const tops = isStacked ? stacked(points) : null;
-    return (points[0]?.bps ?? []).map((b, k) => ({
-      label: formatPid(b.pid, upper),
-      slot: infos.get(b.pid)?.slot ?? 5,
-      values: tops?.[k] ?? points.map((p) => p.bps[k]?.bps ?? 0),
-    }));
-  }, [points, isStacked, infos, upper]);
-
-  if (query.status === "error") {
-    return (
-      <div className="br-chart br-chart-state" data-testid="br-chart-error">
-        <ViewError error={query.error} onRetry={onRetry} />
-      </div>
-    );
-  }
-  if (series === null) {
-    return (
-      <div className="br-chart br-chart-state">
-        <LoadingState />
-      </div>
-    );
-  }
-  if (points.length === 0) {
-    return (
-      <div className="br-chart br-chart-state" data-testid="br-chart-empty">
-        <EmptyState led={running ? "run" : "info"} title={t(running ? "br-series-waiting" : "br-series-empty")} live="status" />
-      </div>
-    );
-  }
-
-  const first = points[0];
-  const lastPoint = points[points.length - 1];
-  const span = first === undefined || lastPoint === undefined ? 0 : sliceSeconds(lastPoint.slice_to - first.slice_from);
-  const widest = Math.max(...points.map((p) => p.slice_to - p.slice_from));
-  const reduced = isReduced(points);
-  const p = activeIndex === null ? undefined : points[activeIndex];
-  const readout =
-    p === undefined
-      ? null
-      : [
-          t("br-point", { time: formatArrival(Math.round(sliceSeconds(p.slice_from) * TICKS_PER_SECOND)), total: formatRate(p.total_bps, l) }),
-          p.frame?.pres_idx === null || p.frame?.pres_idx === undefined
-            ? t("br-point-no-frame")
-            : t("br-point-frame", { frame: formatInt(p.frame.pres_idx, l) }),
-          ...p.bps.map((b) => t("br-point-pid", { pid: formatPid(b.pid, upper), rate: formatRate(b.bps, l) })),
-        ].join(" · ");
-
-  return (
-    <div className="br-chart" data-session={session}>
-      {(reduced || muxBps !== null) && (
-        <div className="br-chart-head">
-          {reduced && (
-            <Tooltip content={t("br-reduced-tip", { max: formatInt(MAX_SERIES_POINTS, l) })}>
-              <span className="br-reduced" data-testid="br-reduced" tabIndex={0}>
-                {t("br-reduced", { points: formatInt(points.length, l), slices: formatInt(widest, l) })}
-              </span>
-            </Tooltip>
-          )}
-          <span className="br-spacer" />
-          {muxBps !== null && (
-            <Tooltip content={t("br-mean-rate-tip")}>
-              <span className="br-mean mono" data-testid="br-mean">
-                {formatRate(muxBps, l)}
-              </span>
-            </Tooltip>
-          )}
-        </div>
-      )}
-      <Tooltip content={t("br-chart-tip")} hover={false}>
-        <div
-          className="br-canvas"
-          role="group"
-          tabIndex={0}
-          aria-label={t(isStacked ? "br-chart-stacked" : "br-chart-overlaid")}
-          aria-describedby={readout === null ? undefined : readoutId}
-          data-testid="br-chart"
-          data-points={points.length}
-          data-series={chartSeries.length}
-          data-active={activeIndex ?? undefined}
-          onKeyDown={onKey}
-        >
-          <BitrateChart
-            xs={xs}
-            xRange={[sliceSeconds(first?.slice_from ?? 0), sliceSeconds(lastPoint?.slice_to ?? 0)]}
-            series={chartSeries}
-            total={total}
-            stacked={isStacked}
-            active={activeIndex}
-            formatTime={(s) => clock(s, span)}
-            formatMbps={(v) => formatDecimal(v / 1e6, v % 1e6 === 0 ? 0 : 1, l)}
-            onHover={onHover}
-            onPick={onPick}
-          />
-          {readout !== null && (
-            <span id={readoutId} className="br-readout mono" data-testid="br-readout" aria-live="polite">
-              {readout}
-            </span>
-          )}
-        </div>
-      </Tooltip>
-      {note !== null && (
-        <span className="br-note" role="status" data-testid="br-note">
-          {note}
-        </span>
-      )}
-    </div>
-  );
-}
-
-/** Tableau des débits par PID, puis le total du multiplex. */
-function Table({
-  stats,
-  infos,
-  upper,
-  l,
-  compact,
-}: {
-  stats: BitrateStats;
-  infos: Map<number, PidInfo>;
-  upper: boolean;
-  l: L;
-  compact: boolean;
-}): JSX.Element {
-  const t = useT();
-  const row = (p: PidRateView): JSX.Element => {
-    const info = infos.get(p.pid);
-    return (
-      <div role="row" key={p.pid} className="br-row" data-testid="br-row" data-pid={p.pid} data-share={p.share}>
-        <span role="cell" className="br-c-pid mono">
-          <span className="br-swatch br-swatch-small" style={{ background: `var(--series-${info?.slot ?? 5})` }} aria-hidden="true" />
-          {formatPid(p.pid, upper)}
-        </span>
-        <span role="cell" className="br-c-type" data-testid="br-type">
-          {info?.label ?? ""}
-        </span>
-        <span role="cell" className="br-c-num br-dim mono" data-testid="br-min">
-          {mbps(p.min_bps, l)}
-        </span>
-        <span role="cell" className="br-c-num mono" data-testid="br-mean-cell">
-          {mbps(p.mean_bps, l)}
-        </span>
-        <span role="cell" className="br-c-num br-dim mono" data-testid="br-max">
-          {mbps(p.max_bps, l)}
-        </span>
-        <span role="cell" className="br-c-share">
-          <span className="br-bar" aria-hidden="true">
-            <span style={{ width: `${Math.min(100, Math.max(0, p.share * 100))}%`, background: `var(--series-${info?.slot ?? 5})` }} />
-          </span>
-          <span className="br-share mono" data-testid="br-share">
-            {sharePercent(p.share, l)}
-          </span>
-        </span>
-      </div>
-    );
-  };
-  return (
-    <div className={compact ? "br-table compact" : "br-table"}>
-      {stats.mux_bps === null && stats.pids.length > 0 && (
-        <div className="br-no-time" role="status" data-testid="br-no-time">
-          {t("br-no-time")}
-        </div>
-      )}
-      <div role="table" aria-label={t("br-table")} data-testid="br-table">
-        <div role="row" className="br-head">
-          <span role="columnheader" className="br-c-pid">
-            {t("br-col-pid")}
-          </span>
-          <span role="columnheader" className="br-c-type">
-            {t("br-col-type")}
-          </span>
-          <Tooltip content={t("br-col-min-tip")}>
-            <span role="columnheader" className="br-c-num">
-              {t("br-col-min")}
-            </span>
-          </Tooltip>
-          <Tooltip content={t("br-col-avg-tip")}>
-            <span role="columnheader" className="br-c-num">
-              {t("br-col-avg")}
-            </span>
-          </Tooltip>
-          <Tooltip content={t("br-col-max-tip")}>
-            <span role="columnheader" className="br-c-num">
-              {t("br-col-max")}
-            </span>
-          </Tooltip>
-          <Tooltip content={t("br-col-share-tip")}>
-            <span role="columnheader" className="br-c-share">
-              {t("br-col-share")}
-            </span>
-          </Tooltip>
-        </div>
-        {stats.pids.map(row)}
-        <div role="row" className="br-row br-total-row" data-testid="br-total-row">
-          <span role="cell" className="br-c-pid" />
-          <span role="cell" className="br-c-type">
-            {t("br-total-row")}
-          </span>
-          <span role="cell" className="br-c-num br-dim mono">
-            —
-          </span>
-          <span role="cell" className="br-c-num mono" data-testid="br-total-mean">
-            {mbps(stats.mux_bps, l)}
-          </span>
-          <span role="cell" className="br-c-num br-dim mono">
-            —
-          </span>
-          <span role="cell" className="br-c-share" />
-        </div>
-      </div>
-    </div>
-  );
-}

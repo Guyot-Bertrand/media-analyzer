@@ -376,6 +376,17 @@ pub struct FrameInfo {
     pub captions: bool,
 }
 
+/// Image située par sa position ([`MediaFile::locate_frame_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameAt {
+    /// `decode_idx` de l'image qui contient la position.
+    Frame(u32),
+    /// Aucune image : position avant la première image, programme sans vidéo, autre format.
+    None,
+    /// Pas encore décidable : l'indexation doit avancer.
+    Pending,
+}
+
 /// Média ouvert, quel que soit son format : pistes vidéo, sources d'AU, avancement de
 /// l'indexation, alignement des autres pistes, base de travail.
 pub trait MediaFile: Send + Sync {
@@ -452,6 +463,22 @@ pub trait MediaFile: Send + Sync {
     ) -> Result<Option<u32>, StoreError> {
         let _ = (lane, program, offset);
         Ok(None)
+    }
+    /// Image de la vidéo de référence du programme `program` d'un TS qui contient la position
+    /// `offset`, l'attente dite (`FrameAt::Pending`) : position après la dernière image publiée
+    /// tant que l'indexation n'est pas finie, ou vidéo du programme pas encore connue. Index
+    /// fini, la dernière image contient tout ce qui la suit. Autre format : `FrameAt::None`.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn locate_frame_on(
+        &self,
+        lane: ma_store::ReadLane,
+        program: u16,
+        offset: u64,
+    ) -> Result<FrameAt, StoreError> {
+        let _ = (lane, program, offset);
+        Ok(FrameAt::None)
     }
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour
     /// un autre format.
