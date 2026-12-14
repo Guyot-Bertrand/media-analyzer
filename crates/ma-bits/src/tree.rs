@@ -2,7 +2,7 @@
 //! désemballée et bits du flux.
 
 use crate::rbsp::{self, Rbsp};
-use crate::syntax::{Fault, Faults, SyntaxNode, TreeRecorder};
+use crate::syntax::{Fault, Faults, Rule, SyntaxNode, TreeRecorder};
 
 /// Fin de la lecture d'une unité.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,10 @@ pub struct UnitTree {
     /// couvrent la suite de l'unité sans la détailler, une par groupe noté qu'elle traverse
     /// (la dernière de l'arbre en est une).
     pub capped: bool,
+    /// Règles posées sur un groupe avant son premier champ (indice du groupe dans `nodes`,
+    /// règle), toutes, dans l'ordre : la faute correspondante de `faults` (au bit du groupe) est
+    /// celle du groupe, pas de son premier champ.
+    pub group_rules: Vec<(u32, &'static Rule)>,
     /// Positions des octets d'émulation dans le flux ; vide pour MPEG-2.
     removed: Vec<u32>,
 }
@@ -42,6 +46,7 @@ impl UnitTree {
     ) -> UnitTree {
         UnitTree {
             capped: rec.is_capped(),
+            group_rules: rec.group_rules,
             nodes: rec.nodes,
             faults: faults.as_slice().to_vec(),
             end,

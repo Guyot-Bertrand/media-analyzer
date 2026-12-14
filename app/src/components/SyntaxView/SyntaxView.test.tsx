@@ -382,8 +382,10 @@ describe("syntax view", () => {
     act(() => release?.());
     await waitFor(() => expect(plain(screen.getByTestId("syntax-sub-au").textContent)).toContain("Image 13"));
     expect(pane("au")).not.toHaveAttribute("aria-busy");
-    // Autre image : le compteur repart de la première correspondance.
+    // Autre image : le compteur et la sélection repartent de la première correspondance.
     expect(screen.getByTestId("syntax-search-count")).toHaveTextContent("1 / 3");
+    expect(row("params", "log2_max_pic_order_cnt_lsb_minus4").getAttribute("aria-selected")).toBe("true");
+    expect(row("au", "pic_order_cnt_lsb", 1).getAttribute("aria-selected")).toBe("false");
   });
 
   test("the base switch is one tab stop moved by arrows", async () => {
@@ -401,5 +403,71 @@ describe("syntax view", () => {
     fireEvent.keyDown(hexB, { key: "ArrowLeft" });
     expect(dec).toHaveAttribute("aria-checked", "true");
     expect(document.activeElement).toBe(dec);
+  });
+
+  test("a frame missing from the window is said not indexed and read again when the index grows", async () => {
+    const engine = syntheticSyntaxEngine();
+    const { store } = renderView(engine);
+    await loaded();
+    // Fenêtre lue sans l'image 30 (pas encore publiée, ou détail de son AU pas encore en base).
+    let indexed = false;
+    let windowReads = 0;
+    engine.transport.on("frames_window", (r) => {
+      windowReads++;
+      const items = indexed ? [syntheticFrameItem(r.pres_idx)] : [];
+      return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: 25, items } };
+    });
+    act(() => store.setState({ current: { video: SYNTHETIC_VIDEO, presIdx: 30 } }));
+    expect(await screen.findByText("Image 30 pas encore indexée")).toBeInTheDocument();
+    // Les arbres de l'image 12 ne sont plus montrés comme ceux de l'image courante.
+    expect(screen.queryByTestId("syntax-tree-au")).toBeNull();
+    expect(screen.queryByTestId("hex-view")).toBeNull();
+    // L'index avance : la fenêtre est relue, l'image 30 se lit.
+    const reads = windowReads;
+    indexed = true;
+    act(() => store.setState({ published: [{ video: SYNTHETIC_VIDEO, published: 31 }] }));
+    await waitFor(() => expect(plain(screen.getByTestId("syntax-sub-au").textContent)).toContain("Image 30"));
+    expect(windowReads).toBeGreaterThan(reads);
+    expect(screen.queryByText("Image 30 pas encore indexée")).toBeNull();
+  });
+
+  test("the head frame of a track not yet published waits for the index", async () => {
+    const engine = syntheticSyntaxEngine();
+    let indexed = false;
+    engine.transport.on("frames_window", (r) => {
+      const items = indexed ? [syntheticFrameItem(r.pres_idx)] : [];
+      return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: 0, items } };
+    });
+    const { store } = renderWithApp(<SyntaxView />, {
+      transport: engine.transport,
+      locale: "fr",
+      state: {
+        sessionId: 1,
+        session: syntheticReadySession(1),
+        selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+        current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+        published: [{ video: SYNTHETIC_VIDEO, published: 0 }],
+        lifecycle: [],
+      },
+    });
+    expect(await screen.findByText("Image 0 pas encore indexée")).toBeInTheDocument();
+    indexed = true;
+    act(() => store.setState({ published: [{ video: SYNTHETIC_VIDEO, published: 1 }] }));
+    await waitFor(() => expect(plain(screen.getByTestId("syntax-sub-au").textContent)).toContain("Image 0"));
+  });
+
+  test("a failed read of the next frame hides the previous trees behind the error", async () => {
+    const engine = syntheticSyntaxEngine();
+    const { store } = renderView(engine);
+    await loaded();
+    fireEvent.click(row("au", "IDR slice (5)"));
+    await waitFor(() => expect(screen.getAllByTestId("hex-byte").length).toBe(6));
+    engine.transport.on("syntax_frame", () => ({ type: "unsupported", reason: "no_syntax" }));
+    act(() => store.setState({ current: { video: SYNTHETIC_VIDEO, presIdx: 13 } }));
+    expect(await screen.findByText("Syntaxe non disponible pour ce format de fichier.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
+    // Ni arbres de l'image 12 ni vue hexadécimale en chargement.
+    expect(screen.queryByTestId("syntax-tree-au")).toBeNull();
+    expect(screen.queryByTestId("hex-view")).toBeNull();
   });
 });

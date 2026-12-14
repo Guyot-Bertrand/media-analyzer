@@ -239,21 +239,26 @@ fn fault(rule: &'static Rule, node: &SyntaxNode, faults: &[Fault]) -> MsgRef {
 
 #[cfg(test)]
 fn node(n: &SyntaxNode, faults: &[Fault]) -> SyntaxNodeView {
-    node_in(n, faults, &[])
+    node_in(0, n, faults, &[])
 }
 
-/// Règles portées par les groupes de l'arbre, avec leur bit de début : une faute posée sur un
-/// groupe avant son premier champ est relevée au bit de ce champ, mais elle est celle du groupe.
-fn group_rules(nodes: &[SyntaxNode]) -> Vec<(u64, &'static str)> {
-    nodes
+/// Règles posées sur un groupe avant son premier champ (`UnitTree::group_rules`), avec le bit
+/// du groupe : (indice du groupe, bit, règle).
+type GroupRules = [(u32, u64, &'static Rule)];
+
+fn group_rules(t: &UnitTree) -> Vec<(u32, u64, &'static Rule)> {
+    t.group_rules
         .iter()
-        .filter(|n| n.value.is_none())
-        .filter_map(|n| n.error.map(|r| (n.bit_offset, r.def.id)))
+        .filter_map(|&(i, r)| {
+            let n = t.nodes.get(usize::try_from(i).ok()?)?;
+            Some((i, n.bit_offset, r))
+        })
         .collect()
 }
 
-/// Vue du nœud `n` ; `groups` : règles des groupes de l'arbre ([`group_rules`]).
-fn node_in(n: &SyntaxNode, faults: &[Fault], groups: &[(u64, &str)]) -> SyntaxNodeView {
+/// Vue du nœud `n`, d'indice `i` dans l'arbre.
+fn node_in(i: u32, n: &SyntaxNode, faults: &[Fault], groups: &GroupRules) -> SyntaxNodeView {
+    let others = other_rules(i, n, faults, groups);
     SyntaxNodeView {
         name: n.name.to_owned(),
         idx: n.idx.as_slice().to_vec(),
@@ -262,52 +267,59 @@ fn node_in(n: &SyntaxNode, faults: &[Fault], groups: &[(u64, &str)]) -> SyntaxNo
         value: n.value.map(value),
         interp: n.interp.map(convert::interp),
         fault: n.error.map(|r| fault(r, n, faults)),
-        more_faults: more_faults(n, faults, groups),
-        severity: severity(n, faults, groups),
+        more_faults: others.iter().map(|&r| fault(r, n, faults)).collect(),
+        severity: severity(n, &others),
         children: (n.children.start, n.children.end),
     }
 }
 
-/// Règles relevées au bit de début du champ `n`, autres que la sienne, une par règle, dans
-/// l'ordre où elles ont été relevées ; une règle portée par un groupe qui commence au même bit
-/// reste au groupe.
-fn other_rules(n: &SyntaxNode, faults: &[Fault], groups: &[(u64, &str)]) -> Vec<&'static Rule> {
+/// Autres règles du nœud que la sienne (`error`), une par règle, dans l'ordre où elles ont été
+/// relevées. Groupe : toutes celles posées sur lui avant son premier champ. Champ : celles
+/// relevées à son bit de début, moins celles des groupes qui commencent au même bit (une faute
+/// par règle posée sur un groupe).
+fn other_rules(
+    i: u32,
+    n: &SyntaxNode,
+    faults: &[Fault],
+    groups: &GroupRules,
+) -> Vec<&'static Rule> {
     let Some(own) = n.error else {
         return Vec::new();
     };
-    if n.value.is_none() {
-        return Vec::new();
-    }
-    let mut out: Vec<&'static Rule> = Vec::new();
-    for f in faults.iter().filter(|f| f.bit == n.bit_offset) {
-        let of_group = groups
+    let candidates: Vec<&'static Rule> = if n.value.is_none() {
+        groups.iter().filter(|g| g.0 == i).map(|g| g.2).collect()
+    } else {
+        let mut at: Vec<&'static Rule> = faults
             .iter()
-            .any(|&(bit, id)| bit == f.bit && id == f.rule.def.id);
-        if !of_group && f.rule.def.id != own.def.id && out.iter().all(|r| r.def.id != f.rule.def.id)
-        {
-            out.push(f.rule);
+            .filter(|f| f.bit == n.bit_offset)
+            .map(|f| f.rule)
+            .collect();
+        for g in groups.iter().filter(|g| g.1 == n.bit_offset) {
+            if let Some(k) = at.iter().position(|r| r.def.id == g.2.def.id) {
+                at.remove(k);
+            }
+        }
+        at
+    };
+    let mut out: Vec<&'static Rule> = Vec::new();
+    for r in candidates {
+        if r.def.id != own.def.id && out.iter().all(|o| o.def.id != r.def.id) {
+            out.push(r);
         }
     }
     out
 }
 
-fn more_faults(n: &SyntaxNode, faults: &[Fault], groups: &[(u64, &str)]) -> Vec<MsgRef> {
-    other_rules(n, faults, groups)
-        .into_iter()
-        .map(|r| fault(r, n, faults))
-        .collect()
-}
-
-/// Gravité la plus haute des règles du nœud ; `None` sans faute.
-fn severity(n: &SyntaxNode, faults: &[Fault], groups: &[(u64, &str)]) -> Option<Severity> {
+/// Gravité la plus haute des règles du nœud (`error` et `others`) ; `None` sans faute.
+fn severity(n: &SyntaxNode, others: &[&'static Rule]) -> Option<Severity> {
     let own = n.error?;
     let rank = |s: ma_core::Severity| match s {
         ma_core::Severity::Error => 0,
         ma_core::Severity::Warning => 1,
         ma_core::Severity::Info => 2,
     };
-    let worst = other_rules(n, faults, groups)
-        .into_iter()
+    let worst = others
+        .iter()
         .map(|r| r.severity)
         .fold(own.severity, |a, b| if rank(b) < rank(a) { b } else { a });
     Some(convert::severity(worst))
@@ -325,10 +337,11 @@ fn tree_end(e: End) -> TreeEnd {
 pub(crate) fn unit_tree(t: &UnitTree) -> UnitTreeView {
     UnitTreeView {
         nodes: {
-            let groups = group_rules(&t.nodes);
+            let groups = group_rules(t);
             t.nodes
                 .iter()
-                .map(|n| node_in(n, &t.faults, &groups))
+                .zip(0u32..)
+                .map(|(n, i)| node_in(i, n, &t.faults, &groups))
                 .collect()
         },
         end: tree_end(t.end),
@@ -728,30 +741,50 @@ mod tests {
     }
 
     #[test]
-    fn group_fault_before_its_first_field_stays_on_the_group() {
-        static OTHER: Rule = Rule {
-            def: ma_core::MsgDef {
-                id: "syn-group-rule",
-                params: &["clause", "value"],
-            },
-            clause: "H.264 §7.3",
-            severity: ma_core::Severity::Error,
-        };
-        let at = |rule, bit, value| Fault { rule, bit, value };
-        // Groupe à 8 marqué par OTHER avant tout champ, puis son 1er champ (à 8) par RULE.
-        let mut group = leaf(8, None);
-        group.error = Some(&OTHER);
-        group.children = 1..2;
-        let field = leaf(8, Some(Value::U(3)));
-        let faults = [at(&OTHER, 8, 0), at(&RULE, 8, 3)];
-        let nodes = [group, field];
-        let groups = group_rules(&nodes);
-        let g = node_in(&nodes[0], &faults, &groups);
-        assert_eq!(g.fault.as_ref().unwrap().id, "syn-group-rule");
-        let f = node_in(&nodes[1], &faults, &groups);
-        assert_eq!(f.fault.as_ref().unwrap().id, "syn-test-rule");
+    fn group_faults_before_its_first_field_stay_on_the_group() {
+        const fn rule(id: &'static str, severity: ma_core::Severity) -> Rule {
+            Rule {
+                def: ma_core::MsgDef {
+                    id,
+                    params: &["clause", "value"],
+                },
+                clause: "H.264 §7.3",
+                severity,
+            }
+        }
+        static G1: Rule = rule("syn-group-1", ma_core::Severity::Error);
+        static G2: Rule = rule("syn-group-2", ma_core::Severity::Error);
+        static FW: Rule = rule("syn-field-warn", ma_core::Severity::Warning);
+        // Deux fautes posées sur le groupe avant tout champ, puis un avertissement sur son
+        // 1er champ (même bit 0) : lecture réelle, arbre détaillé.
+        let mut rec = ma_bits::TreeRecorder::default();
+        let mut s = ma_bits::Syntax::new(&[0x12, 0x34], &mut rec);
+        s.group("g", |s| {
+            s.fault(&G1, 1);
+            s.fault(&G2, 2);
+            s.u("f", 8)?;
+            s.fault(&FW, 3);
+            Ok(())
+        })
+        .unwrap();
+        let faults = s.faults.clone();
+        let v = unit_tree(&UnitTree::from_parts(rec, &faults, End::Complete, None, 2));
+        let (g, f) = (&v.nodes[0], &v.nodes[1]);
+        // Le groupe garde ses deux règles : la dernière en `fault`, l'autre en `more_faults`.
+        assert_eq!(g.fault.as_ref().unwrap().id, "syn-group-2");
+        assert_eq!(
+            g.more_faults
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["syn-group-1"]
+        );
+        assert_eq!(g.severity, Some(Severity::Error));
+        // Le champ n'a que son avertissement : aucune règle du groupe, gravité avertissement
+        // (erreur si les fautes du groupe lui étaient attribuées).
+        assert_eq!(f.fault.as_ref().unwrap().id, "syn-field-warn");
         assert_eq!(f.more_faults, Vec::<MsgRef>::new());
-        assert_eq!(f.severity, Some(Severity::Error));
+        assert_eq!(f.severity, Some(Severity::Warning));
     }
 
     #[test]
