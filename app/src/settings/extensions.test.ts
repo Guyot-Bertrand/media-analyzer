@@ -1,7 +1,23 @@
 import { describe, expect, test } from "vitest";
-import { normalizeExtensions } from "./extensions";
+import { normalizeExtension, normalizeExtensions } from "./extensions";
 
 describe("normalizeExtensions", () => {
+  test("extensions are normalized by the engine rule", () => {
+    // Même table que `extensions_follow_the_interface_rule` (`ma-engine/src/settings.rs`) : une
+    // seule règle des deux côtés.
+    const cases: [string, string][] = [
+      [".TS", "ts"],
+      ["ts", "ts"],
+      [" h265 ", "h265"],
+      ["..Mpv", "mpv"],
+      [" .M2TS ", "m2ts"],
+      [". ts", "ts"],
+      ["", ""],
+      [" . ", ""],
+    ];
+    for (const [input, kept] of cases) expect(normalizeExtension(input), JSON.stringify(input)).toBe(kept);
+  });
+
   test("extensions are stored lowercase without dot", () => {
     expect(
       normalizeExtensions([

@@ -1115,5 +1115,9 @@ set-ok-tip = Appliquer et fermer (Entrée)
 set-saving = Enregistrement…
 set-saved = Réglages appliqués
 set-save-failed = Réglages non appliqués : { $reason }
+set-overridden = { $count ->
+    [one] Votre choix a remplacé une valeur changée par le moteur pendant l’édition : { $fields }
+   *[other] Vos choix ont remplacé des valeurs changées par le moteur pendant l’édition : { $fields }
+}
 set-invalid = Corriger les champs signalés avant d’appliquer
 set-clamped-title = Valeurs ramenées par le moteur

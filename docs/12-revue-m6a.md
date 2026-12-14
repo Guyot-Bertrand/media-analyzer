@@ -666,5 +666,13 @@ posées inactives.
   réglages relus juste avant ; l'écriture est conditionnelle (contrat : `SetSettingsRequest.expected`,
   erreur `settings_changed`) et refaite sur une nouvelle relecture si le moteur a changé les
   réglages entre-temps (extension mémorisée à l'ouverture d'un fichier) — 3 essais, puis l'échec
-  est dit. Une valeur ramenée aux bornes par le moteur garde la fenêtre ouverte et affiche son
-  message (`settings-clamped`). Échec de lecture ou d'écriture dit dans la fenêtre.
+  est dit. Une valeur changée à la fois dans la fenêtre et par le moteur entre-temps (format d'une
+  extension mémorisé à l'ouverture d'un fichier) prend la valeur de la fenêtre, et le pied le dit
+  (« Votre choix a remplacé une valeur changée par le moteur pendant l'édition : … »). Une valeur
+  ramenée aux bornes par le moteur garde la fenêtre ouverte et affiche son message
+  (`settings-clamped`). Échec de lecture ou d'écriture dit dans la fenêtre ; un échec d'écriture
+  n'applique rien, préférences de l'interface comprises. Pendant l'enregistrement, les champs
+  restent modifiables : la saisie est gardée sur les réglages appliqués.
+- **Extensions** : une seule règle de rangement des deux côtés (espaces autour et points de tête
+  retirés, minuscules), testée par la même table dans le moteur et l'interface ; le moteur retire
+  désormais aussi les espaces autour.

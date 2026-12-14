@@ -1,7 +1,7 @@
 import type { Settings } from "@contract";
 import { describe, expect, test } from "vitest";
 import { syntheticSettings } from "../test/fixtures/syntheticEngine";
-import { applyEdits, sameValue } from "./edits";
+import { applyEdits, mergeEdits, sameValue } from "./edits";
 
 describe("applyEdits", () => {
   test("only the fields edited in the dialog replace the settings read again", () => {
@@ -30,6 +30,31 @@ describe("applyEdits", () => {
     const out = applyEdits(base, edited, fresh);
     expect(out.tr101290.enabled).toEqual(edited.tr101290.enabled);
     expect(out.logs).toEqual({ work_dir: "/tmp/w", export_format: "csv" });
+  });
+
+  test("an extension edited in the dialog wins over its format remembered meanwhile and is reported", () => {
+    // Le dialogue passe « es » à HEVC ; entre-temps, le moteur l'a mémorisée en MPEG-2 (ouverture
+    // d'un fichier « .es » au format choisi) : le choix du dialogue gagne, et c'est dit.
+    const base: Settings = { ...syntheticSettings(), formats: { extensions: { es: "h264", m2v: "mpeg2" } } };
+    const edited: Settings = { ...base, formats: { extensions: { es: "hevc", m2v: "mpeg2" } } };
+    const fresh: Settings = { ...base, formats: { extensions: { es: "mpeg2", m2v: "mpeg2", xyz: "ts" } } };
+    const out = mergeEdits(base, edited, fresh);
+    expect(out.value.formats.extensions).toEqual({ es: "hevc", m2v: "mpeg2", xyz: "ts" });
+    expect(out.overridden).toEqual(["formats.extensions.es"]);
+  });
+
+  test("an edit equal to the change made meanwhile or on another field is not reported", () => {
+    const base = syntheticSettings();
+    const edited = { ...base, ui: { ...base.ui, theme: "light" as const }, video: { ...base.video, jump_gops: 3 } };
+    const fresh = { ...base, ui: { ...base.ui, language: "en" as const }, video: { ...base.video, jump_gops: 3 } };
+    expect(mergeEdits(base, edited, fresh).overridden).toEqual([]);
+    // Extension retirée dans le dialogue, changée entre-temps : retrait appliqué, et dit.
+    const b2: Settings = { ...base, formats: { extensions: { es: "h264" } } };
+    const e2: Settings = { ...b2, formats: { extensions: {} } };
+    const f2: Settings = { ...b2, formats: { extensions: { es: "hevc" } } };
+    const out = mergeEdits(b2, e2, f2);
+    expect(out.value.formats.extensions).toEqual({});
+    expect(out.overridden).toEqual(["formats.extensions.es"]);
   });
 
   test("nothing edited gives the settings read again unchanged", () => {

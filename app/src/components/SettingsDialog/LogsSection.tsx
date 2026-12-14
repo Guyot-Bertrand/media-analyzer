@@ -1,0 +1,52 @@
+// Section Journaux des réglages (SET.LOG.01) : dossier de travail (`logs.work_dir`, appliqué au
+// prochain fichier ouvert), sourdine après N occurrences (`report.mute_after`, décochée ⇒ 0),
+// format d'export par défaut (`logs.export_format`).
+import type { ExportFormat } from "@contract";
+import type { JSX } from "react";
+import { useT } from "../../i18n/I18nProvider";
+import { Check, Choice, Group, NumberInput } from "./controls";
+import { setNumber, type SectionProps } from "./model";
+import { WorkDirField } from "./WorkDirField";
+
+export function LogsSection({ draft: d, edit, invalid }: SectionProps): JSX.Element {
+  const t = useT();
+  return (
+    <>
+      <Group title={t("set-grp-folders")}>
+        <div className="set-row set-row-wide">
+          <span className="set-row-label" aria-hidden="true">
+            {t("set-work-dir")}
+          </span>
+          <WorkDirField value={d.workDir} onChange={(workDir) => edit((x) => ({ ...x, workDir }))} />
+        </div>
+        <p className="set-note">{t("set-work-dir-note")}</p>
+      </Group>
+      <Group title={t("set-grp-volume")}>
+        <Check label={t("set-mute")} tip={t("set-mute-tip")} checked={d.muteOn} onChange={(muteOn) => edit((x) => ({ ...x, muteOn }))}>
+          <NumberInput
+            rowLabel={t("set-mute")}
+            label={t("set-mute-n")}
+            unit=""
+            tip={t("set-mute-tip")}
+            value={d.numbers.mute_after}
+            invalid={invalid("mute_after")}
+            disabled={!d.muteOn}
+            onChange={(v) => setNumber(edit, "mute_after", v)}
+          />
+        </Check>
+      </Group>
+      <Group title={t("set-grp-export")}>
+        <Choice<ExportFormat>
+          label={t("set-export-format")}
+          tip={t("set-export-format-tip")}
+          value={d.exportFormat}
+          options={[
+            { value: "csv", label: t("export-dlg-format-csv") },
+            { value: "text", label: t("export-dlg-format-text") },
+          ]}
+          onChange={(exportFormat) => edit((x) => ({ ...x, exportFormat }))}
+        />
+      </Group>
+    </>
+  );
+}

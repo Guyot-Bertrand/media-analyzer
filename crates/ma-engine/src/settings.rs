@@ -154,8 +154,16 @@ fn forget_unknown_codes(table: &mut toml::Table) -> Option<LifecycleMessage> {
     ))
 }
 
+/// Extension rangée dans `formats.extensions` : sans espaces autour, sans point de tête, en
+/// minuscules (« .TS » ⇒ « ts »). Même règle que `normalizeExtension` de l'interface
+/// (`app/src/settings/extensions.ts`) ; les deux tests portent la même table de cas.
+#[must_use]
+pub fn normalize_extension(ext: &str) -> String {
+    ext.trim().trim_start_matches('.').trim().to_lowercase()
+}
+
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
-/// Les extensions sont mises en minuscules, sans point (sans message).
+/// Les extensions sont rangées par [`normalize_extension`] (sans message).
 fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
     let mut out = Vec::new();
     let mut bound = |key: &str, v: &mut u32, range: &std::ops::RangeInclusive<u32>| {
@@ -209,7 +217,7 @@ fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
     s.version = SETTINGS_VERSION;
     let normalized = std::mem::take(&mut s.formats.extensions)
         .into_iter()
-        .map(|(k, v)| (k.trim_start_matches('.').to_lowercase(), v))
+        .map(|(k, v)| (normalize_extension(&k), v))
         .collect();
     s.formats.extensions = normalized;
     out
@@ -653,11 +661,29 @@ fn read(dir: &Path) -> Read {
 
 #[cfg(test)]
 mod tests {
-
     use ma_tr101290::TrConfig;
     use proptest::prelude::*;
 
     use super::*;
+
+    /// Même table que `extensions are normalized by the engine rule` (`extensions.test.ts`).
+    const EXTENSION_CASES: &[(&str, &str)] = &[
+        (".TS", "ts"),
+        ("ts", "ts"),
+        (" h265 ", "h265"),
+        ("..Mpv", "mpv"),
+        (" .M2TS ", "m2ts"),
+        (". ts", "ts"),
+        ("", ""),
+        (" . ", ""),
+    ];
+
+    #[test]
+    fn extensions_follow_the_interface_rule() {
+        for (input, kept) in EXTENSION_CASES {
+            assert_eq!(normalize_extension(input), *kept, "{input:?}");
+        }
+    }
     use crate::api::{ExportFormat, FormatChoice, LogSettings, Theme, TrSettings};
 
     fn ids(messages: &[LifecycleMessage]) -> Vec<&str> {

@@ -373,6 +373,92 @@ describe("settings dialog", () => {
     expect(writes(t)[0]?.settings.formats.extensions).toEqual({ m2v: "mpeg2" });
   });
 
+  test("tab and shift tab stay inside the dialog", async () => {
+    const { t } = settingsEngine();
+    renderWithApp(<Harness section="video" />, { transport: t });
+    const d = await dialog();
+    const close = within(d).getByRole("button", { name: "Fermer" });
+    const ok = within(d).getByRole("button", { name: "OK" });
+    ok.focus();
+    fireEvent.keyDown(ok, { key: "Tab" });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    expect(ok).toHaveFocus();
+    // Ailleurs, la tabulation suit son cours (non interceptée).
+    const gops = within(d).getByRole("textbox", { name: /Nombre de GOP/ });
+    gops.focus();
+    expect(fireEvent.keyDown(gops, { key: "Tab" })).toBe(true);
+  });
+
+  test("interface preferences are not applied when the engine write fails", async () => {
+    const { t } = settingsEngine();
+    t.on("set_settings", () => ({ type: "io", kind: "access_denied" }) as const);
+    const { store } = renderWithApp(<Harness section="display" />, { transport: t });
+    const d = await dialog();
+    fireEvent.click(radio(d, "Densité des tableaux", "Confortable"));
+    fireEvent.click(within(d).getByRole("checkbox", { name: /majuscules/ }));
+    fireEvent.click(within(d).getByRole("button", { name: "Appliquer" }));
+    expect(await within(d).findByRole("alert")).toHaveTextContent("Réglages non appliqués");
+    // Rien d'appliqué : la densité reste, la saisie aussi.
+    expect(store.getState().prefs.density).toBe("compact");
+    expect(radio(d, "Densité des tableaux", "Confortable")).toBeChecked();
+  });
+
+  test("input typed while saving is kept over the applied settings", async () => {
+    const { t, engine } = settingsEngine();
+    let release: () => void = () => undefined;
+    t.on(
+      "set_settings",
+      (r) =>
+        new Promise<Settings>((done) => {
+          release = () => {
+            engine.value = r.settings;
+            done(r.settings);
+          };
+        }),
+    );
+    renderWithApp(<Harness section="video" />, { transport: t });
+    const d = await dialog();
+    fireEvent.click(within(d).getByRole("checkbox", { name: /Décodage matériel/ }));
+    fireEvent.click(within(d).getByRole("button", { name: "Appliquer" }));
+    await waitFor(() => expect(writes(t)).toHaveLength(1));
+    expect(within(d).getByRole("status")).toHaveTextContent("Enregistrement");
+    // Saisie pendant l'enregistrement.
+    const gops = within(d).getByRole("textbox", { name: /Nombre de GOP/ });
+    fireEvent.change(gops, { target: { value: "7" } });
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await within(d).findByText("Réglages appliqués");
+    expect(gops).toHaveValue("7");
+    // Décodage matériel coché (la fixture l'a à « off ») : appliqué.
+    expect(within(d).getByRole("checkbox", { name: /Décodage matériel/ })).toBeChecked();
+    // La saisie gardée s'écrit à l'application suivante, sur les réglages appliqués.
+    fireEvent.click(within(d).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(writes(t)).toHaveLength(2));
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await screen.findByTestId("closed");
+    expect(writes(t)[1]?.settings.video).toEqual({ ...syntheticSettings().video, hw_decode: "auto", jump_gops: 7 });
+  });
+
+  test("an extension remembered differently while editing is replaced and said", async () => {
+    const { t, engine } = settingsEngine({ ...syntheticSettings(), formats: { extensions: { es: "h264" } } });
+    renderWithApp(<Harness section="video" />, { transport: t });
+    const d = await dialog();
+    fireEvent.change(within(d).getByRole("combobox", { name: /^Format/ }), { target: { value: "hevc" } });
+    // Le moteur mémorise « es » en MPEG-2 pendant l'édition.
+    engine.value = { ...engine.value, formats: { extensions: { es: "mpeg2" } } };
+    fireEvent.click(within(d).getByRole("button", { name: "Appliquer" }));
+    expect(await within(d).findByTestId("settings-overridden")).toHaveTextContent(
+      "Votre choix a remplacé une valeur changée par le moteur pendant l’édition : formats.extensions.es",
+    );
+    expect(writes(t)[0]?.settings.formats.extensions).toEqual({ es: "hevc" });
+  });
+
   test("syntax hex default and density are interface preferences", async () => {
     const { t } = settingsEngine();
     const { store } = renderWithApp(<Harness section="display" />, { transport: t });
