@@ -1429,7 +1429,8 @@ pids: Array<PidRateView>, };
 export type PidBpsView = { pid: number, bps: number, };
 
 /**
- * Point de la série des débits : tranches `[slice_from, slice_to)`.
+ * Point de la série des débits : tranches de 100 ms d'arrivée (arrivée / 100 ms)
+ * `[slice_from, slice_to)`.
  */
 export type SeriesPointView = { slice_from: number, slice_to: number,
 /**
@@ -1443,7 +1444,14 @@ bps: Array<PidBpsView>,
 /**
  * Débit du multiplex sur le groupe.
  */
-total_bps: number, };
+total_bps: number,
+/**
+ * Image de la piste `video` de la requête qui contient `offset` (comme
+ * `OccurrenceRef::frame`, par la vidéo de référence de son programme) ; `None` sans `video`
+ * demandée, piste qui n'est la vidéo de référence d'aucun programme, ou position avant sa
+ * première image (ou pas encore indexée).
+ */
+frame: FrameRef | null, };
 
 /**
  * Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).
@@ -1892,9 +1900,10 @@ export type PcrInfoRequest = { session: SessionId, pid: number, points: number, 
 export type BitrateStatsRequest = { session: SessionId, window_ms: number, };
 
 /**
- * `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points.
+ * `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points ;
+ * chaque point situé dans les images de la piste `video` s'il est donné (`SeriesPointView::frame`).
  */
-export type BitrateSeriesRequest = { session: SessionId, pids?: Array<number>, points: number, };
+export type BitrateSeriesRequest = { session: SessionId, pids?: Array<number>, points: number, video?: number | null, };
 
 /**
  * `export_report` : exporte le rapport filtré dans `export.path` (tâche de fond).

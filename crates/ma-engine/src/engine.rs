@@ -2439,8 +2439,9 @@ impl Engine {
     }
 
     /// Série du graphe des débits de l'analyse reflétée pour `pids` (vide : tous), ramenée à
-    /// `points` points (plafonné à `ma_store::MAX_SERIES_POINTS`). Différable (créneau
-    /// `"bitrate_series"`).
+    /// `points` points (plafonné à `ma_store::MAX_SERIES_POINTS`) ; chaque point situé dans les
+    /// images de la piste `video` si elle est donnée (`SeriesPointView::frame`). Différable
+    /// (créneau `"bitrate_series"`).
     ///
     /// # Errors
     /// `SessionClosed`, `NoSession`, `NotReady { Opening }`, `Unsupported { NoTransport }`,
@@ -2450,6 +2451,7 @@ impl Engine {
         session: SessionId,
         pids: Vec<u16>,
         points: u32,
+        video: Option<u32>,
     ) -> Result<Reply<BitrateSeries>, ApiError> {
         let reply = self
             .transport_source(session, AnalysisKind::Bitrate)
@@ -2477,7 +2479,7 @@ impl Engine {
                         | JobResult::ReportOfFrame { .. }
                         | JobResult::ReportTarget { .. } => None,
                     },
-                    move |_ctx| transport::bitrate_series(media.store(), snap, &pids, points),
+                    move |_ctx| transport::bitrate_series(&*media, snap, &pids, points, video),
                 )
             });
         self.still_open(session)?;

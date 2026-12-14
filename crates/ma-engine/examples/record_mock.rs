@@ -485,6 +485,7 @@ impl Recorder {
             session,
             pids: Vec::new(),
             points: 64,
+            video: videos.first().copied(),
         });
         let page = self.reply(ReportPageRequest {
             session,
