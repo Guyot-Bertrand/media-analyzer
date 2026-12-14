@@ -40,8 +40,8 @@ use ma_store::ReadLane;
 
 use crate::api::{
     ActiveParamView, Alignment, ApiError, AuUnitView, FrameData, IoKind, MsgRef, NodeValue,
-    ParamUnitView, ParamValue, SeqStats, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView,
-    UnsupportedReason,
+    ParamUnitView, ParamValue, SeqStats, Severity, SyntaxFrame, SyntaxNodeView, TreeEnd,
+    UnitTreeView, UnsupportedReason,
 };
 use crate::convert;
 use crate::hooks::{OffsetRead, OffsetReadHook};
@@ -246,8 +246,50 @@ fn node(n: &SyntaxNode, faults: &[Fault]) -> SyntaxNodeView {
         value: n.value.map(value),
         interp: n.interp.map(convert::interp),
         fault: n.error.map(|r| fault(r, n, faults)),
+        more_faults: more_faults(n, faults),
+        severity: severity(n, faults),
         children: (n.children.start, n.children.end),
     }
+}
+
+/// Règles relevées au bit de début du champ `n`, autres que la sienne, une par règle, dans
+/// l'ordre où elles ont été relevées.
+fn other_rules(n: &SyntaxNode, faults: &[Fault]) -> Vec<&'static Rule> {
+    let Some(own) = n.error else {
+        return Vec::new();
+    };
+    if n.value.is_none() {
+        return Vec::new();
+    }
+    let mut out: Vec<&'static Rule> = Vec::new();
+    for f in faults.iter().filter(|f| f.bit == n.bit_offset) {
+        if f.rule.def.id != own.def.id && out.iter().all(|r| r.def.id != f.rule.def.id) {
+            out.push(f.rule);
+        }
+    }
+    out
+}
+
+fn more_faults(n: &SyntaxNode, faults: &[Fault]) -> Vec<MsgRef> {
+    other_rules(n, faults)
+        .into_iter()
+        .map(|r| fault(r, n, faults))
+        .collect()
+}
+
+/// Gravité la plus haute des règles du nœud ; `None` sans faute.
+fn severity(n: &SyntaxNode, faults: &[Fault]) -> Option<Severity> {
+    let own = n.error?;
+    let rank = |s: ma_core::Severity| match s {
+        ma_core::Severity::Error => 0,
+        ma_core::Severity::Warning => 1,
+        ma_core::Severity::Info => 2,
+    };
+    let worst = other_rules(n, faults)
+        .into_iter()
+        .map(|r| r.severity)
+        .fold(own.severity, |a, b| if rank(b) < rank(a) { b } else { a });
+    Some(convert::severity(worst))
 }
 
 fn tree_end(e: End) -> TreeEnd {
@@ -598,6 +640,63 @@ mod tests {
         assert_eq!(
             param(&fault(&RULE, &big, &[]), "value"),
             ParamValue::UInt(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn two_faults_on_the_same_bit_are_both_rendered() {
+        static OTHER: Rule = Rule {
+            def: ma_core::MsgDef {
+                id: "syn-other-rule",
+                params: &["clause", "value"],
+            },
+            clause: "H.262 §6.3.3",
+            severity: ma_core::Severity::Error,
+        };
+        static WARN: Rule = Rule {
+            def: ma_core::MsgDef {
+                id: "syn-warn-rule",
+                params: &["clause", "value"],
+            },
+            clause: "H.264 §E",
+            severity: ma_core::Severity::Warning,
+        };
+        let at = |rule, bit, value| Fault { rule, bit, value };
+        // Le nœud porte la dernière règle posée (RULE) ; OTHER, posée avant au même bit, est
+        // rendue à côté, avec sa valeur ; une faute à un autre bit ou de la même règle, non.
+        let v = node(
+            &leaf(8, Some(Value::U(3))),
+            &[
+                at(&OTHER, 8, 7),
+                at(&OTHER, 8, 7),
+                at(&RULE, 8, 3),
+                at(&OTHER, 0, 1),
+            ],
+        );
+        assert_eq!(v.fault.as_ref().unwrap().id, "syn-test-rule");
+        assert_eq!(v.more_faults.len(), 1);
+        let m = &v.more_faults[0];
+        assert_eq!(m.id, "syn-other-rule");
+        assert_eq!(param(m, "clause"), ParamValue::Text("H.262 §6.3.3".into()));
+        assert_eq!(param(m, "value"), ParamValue::Int(7));
+        assert_eq!(v.severity, Some(Severity::Error));
+        // Gravité : la plus haute des règles du nœud.
+        let mut w = leaf(8, Some(Value::U(3)));
+        w.error = Some(&WARN);
+        assert_eq!(node(&w, &[]).severity, Some(Severity::Warning));
+        assert_eq!(node(&w, &[at(&RULE, 8, 3)]).severity, Some(Severity::Error));
+        // Sans faute du nœud (groupe ou champ sain), rien.
+        let mut clean = leaf(8, Some(Value::U(3)));
+        clean.error = None;
+        assert_eq!(
+            node(&clean, &[at(&OTHER, 8, 7)]).more_faults,
+            Vec::<MsgRef>::new()
+        );
+        assert_eq!(node(&clean, &[at(&OTHER, 8, 7)]).severity, None);
+        let group = leaf(8, None);
+        assert_eq!(
+            node(&group, &[at(&OTHER, 8, 7)]).more_faults,
+            Vec::<MsgRef>::new()
         );
     }
 

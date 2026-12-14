@@ -18,6 +18,11 @@ lang-en = English
 ## Infobulles des termes normatifs (le terme lui-même n'est jamais traduit)
 term-pic_order_cnt_lsb = Bits de poids faible du compteur d’ordre de présentation (POC) de l’image
 term-Continuity_count_error = Compteur de continuité incorrect (TR 101 290, indicateur 1.4)
+term-profile_idc = Profil auquel le flux est conforme
+term-level_idc = Niveau auquel le flux est conforme
+term-nal_unit_type = Type de l’unité NAL
+term-slice_pic_order_cnt_lsb = Bits de poids faible du compteur d’ordre de présentation (POC) de l’image, en-tête de tranche HEVC
+term-reserved_zero_2bits = Bits réservés, égaux à 0 dans un flux conforme
 
 ## Erreurs du moteur (ApiError) : jamais de code système
 err-no-session = Aucun fichier ouvert.
@@ -598,3 +603,88 @@ tree-empty = Aucun fichier ouvert
 tree-empty-body = L’arbre du fichier s’affiche ici à son ouverture.
 tree-rail-label = Flux du fichier
 tree-rail-item-tip = { $label } · { $pid } — { $state }
+
+## Vue Syntaxe (SyntaxView.dc.html)
+syntax-toolbar = Outils de la vue Syntaxe
+syntax-base = Base
+syntax-base-tip = Affichage des valeurs en décimal ou en hexadécimal ; l’interprétation ne change pas
+syntax-base-dec = Déc.
+syntax-base-hex = Hex.
+syntax-search = Rechercher un élément
+syntax-search-tip = Rechercher un élément de syntaxe par son nom dans les deux arbres (Entrée ou F3 : suivant)
+syntax-search-none = aucun
+syntax-expand = Tout déplier
+syntax-expand-tip = Déplier tous les nœuds des deux arbres
+syntax-collapse = Tout replier
+syntax-collapse-tip = Replier tous les nœuds des deux arbres
+syntax-hex = Vue hexadécimale
+syntax-hex-tip = Afficher les octets de l’unité de l’élément sélectionné
+syntax-next-fault = Faute suivante
+syntax-next-fault-tip = Aller au prochain élément en faute (règle violée) des deux arbres
+syntax-legend = Longueur et offset en bits · offset depuis le début de l’unité
+syntax-check-tip = Contrôle de syntaxe de tout le fichier : ses fautes s’ajoutent au rapport (famille Syntaxe)
+syntax-check-run = Contrôler la syntaxe
+syntax-check-rerun = Relancer le contrôle
+syntax-check-running = Contrôle de syntaxe en cours
+syntax-check-progress = Contrôle de syntaxe : { $percent } %
+syntax-check-done = Contrôle de syntaxe fait
+syntax-check-cancelled = Contrôle de syntaxe annulé
+syntax-check-failed = Contrôle de syntaxe en échec
+syntax-empty = Aucune image courante
+syntax-empty-body = Ouvrir un fichier vidéo : la syntaxe de l’image courante s’affiche ici.
+syntax-params-title = Paramètres actifs
+syntax-au-title = Access unit courante
+syntax-no-params = aucun jeu en vigueur
+syntax-au-sub = Image { $pres } (déc. { $decode })
+syntax-au-units = { $n ->
+    [one] { $count } unité
+   *[other] { $count } unités
+}
+syntax-unit-bytes = { $n ->
+    [one] { $count } octet
+   *[other] { $count } octets
+}
+syntax-unit-at = octet { $offset }
+syntax-unit-at-unknown = octet —
+syntax-unit-emulation = { $n ->
+    [one] { $count } octet d’émulation
+   *[other] { $count } octets d’émulation
+}
+syntax-end-cut = coupée à la borne de lecture
+syntax-end-truncated = tronquée
+syntax-end-unreadable = illisible au-delà d’un champ fautif
+syntax-capped = arbre borné
+syntax-omitted = { $n ->
+    [one] { $count } unité suivante non détaillée (au-delà des { $max } premières)
+   *[other] { $count } unités suivantes non détaillées (au-delà des { $max } premières)
+}
+syntax-not-interpretable = Image non interprétable : jeu de paramètres de sa première tranche absent ou illisible
+syntax-damaged = Des octets de l’image ont été perdus : la syntaxe peut en être faussée
+syntax-units-unknown = Place des unités dans l’image qui porte le jeu inconnue : offsets non montrés.
+syntax-set-tip = Jeu porté par l’image { $frame } (ordre de décodage), access unit à l’octet { $offset } du fichier
+syntax-set-not-in-au = Jeu absent des octets de l’image qui le porte : octets non disponibles
+syntax-unit-tip = Unité à l’octet { $offset } de l’access unit (après son code de début)
+syntax-row-hint = Clic : sélectionner · Double-clic ou Entrée : déplier
+syntax-col-el = Élément
+syntax-col-val = Valeur
+syntax-col-len = Long.
+syntax-col-len-tip = Longueur en bits
+syntax-col-off = Offset
+syntax-col-off-tip = Offset en bits depuis le début de l’unité (sans ses octets d’émulation)
+syntax-col-int = Interprétation
+syntax-tree-tip = Flèches : parcourir · Droite et gauche : déplier et replier
+syntax-field-tip = Élément de syntaxe de la norme
+syntax-group-tip = Structure de syntaxe de la norme
+syntax-capped-tip = Suite de l’unité non détaillée : l’arbre a atteint sa borne de nœuds
+hex-title = Vue hexadécimale
+hex-legend = Octets barrés : émulation (00 00 03)
+hex-selection = { $name } · bits { $first } à { $last } · octets { $from }–{ $to } surlignés
+hex-selection-empty = { $name } · aucun bit
+hex-bits-label = Bits de l’élément sélectionné
+hex-bits-too-long = Élément sur { $count } octets : bits détaillés pour { $max } octets au plus
+hex-grid-label = Octets de l’unité
+hex-grid-tip = Flèches : parcourir les octets · Entrée : sélectionner le premier élément qui commence dans l’octet
+hex-active = Octet { $addr } : { $value } ({ $bits })
+hex-active-emulation = Octet { $addr } : { $value } ({ $bits }), octet d’émulation
+hex-pick = Sélectionner un élément pour afficher ses octets.
+hex-missing = Octets de l’image plus gardés par le moteur.

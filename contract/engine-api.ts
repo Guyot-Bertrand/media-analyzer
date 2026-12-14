@@ -751,6 +751,17 @@ value: NodeValue | null, interp: InterpView | null,
  */
 fault: MsgRef | null,
 /**
+ * Autres règles violées par le même champ : fautes relevées au bit de début du champ, d'une
+ * règle autre que celle de `fault` (un nœud ne garde que la dernière règle posée), une par
+ * règle, dans l'ordre où elles ont été relevées, mêmes paramètres que `fault`. Vide pour un
+ * nœud sans `fault` et pour un groupe.
+ */
+more_faults: Array<MsgRef>,
+/**
+ * Gravité la plus haute des règles du nœud (`fault` et `more_faults`) ; `None` sans faute.
+ */
+severity: Severity | null,
+/**
  * Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
  * une feuille).
  */

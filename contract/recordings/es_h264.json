@@ -1542,7 +1542,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -1552,7 +1554,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1562,7 +1566,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -1572,7 +1578,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "SPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 7}
                       },
                       {
@@ -1582,7 +1590,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_data",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -1592,7 +1602,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "High", "type": "name"},
+                        "more_faults": [],
                         "name": "profile_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 100}
                       },
                       {
@@ -1602,7 +1614,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set0_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1612,7 +1626,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set1_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1622,7 +1638,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set2_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1632,7 +1650,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set3_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1642,7 +1662,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set4_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1652,7 +1674,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set5_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1662,7 +1686,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "reserved_zero_2bits",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1687,7 +1713,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "level_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 31}
                       },
                       {
@@ -1697,7 +1725,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1707,7 +1737,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "4:2:0", "type": "name"},
+                        "more_faults": [],
                         "name": "chroma_format_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -1717,7 +1749,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_luma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1727,7 +1761,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_chroma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1737,7 +1773,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "qpprime_y_zero_transform_bypass_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1747,7 +1785,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1757,7 +1797,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_frame_num_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1767,7 +1809,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_order_cnt_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1777,7 +1821,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_pic_order_cnt_lsb_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -1787,7 +1833,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_ref_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -1797,7 +1845,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "gaps_in_frame_num_value_allowed_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1807,7 +1857,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_width_in_mbs_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 79}
                       },
                       {
@@ -1817,7 +1869,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_height_in_map_units_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 44}
                       },
                       {
@@ -1827,7 +1881,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_mbs_only_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -1837,7 +1893,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "direct_8x8_inference_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -1847,7 +1905,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_cropping_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1857,7 +1917,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -1867,7 +1929,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -1877,7 +1941,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "aspect_ratio_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -1902,7 +1968,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "aspect_ratio_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -1912,7 +1980,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "overscan_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1922,7 +1992,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "video_signal_type_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1932,7 +2004,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_loc_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1942,7 +2016,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "timing_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -1952,7 +2028,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_units_in_tick",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -1977,7 +2055,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "time_scale",
+                        "severity": null,
                         "value": {"type": "u", "value": 50}
                       },
                       {
@@ -1987,7 +2067,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "fixed_frame_rate_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1997,7 +2079,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2007,7 +2091,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vcl_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2017,7 +2103,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_struct_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2027,7 +2115,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bitstream_restriction_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2037,7 +2127,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "motion_vectors_over_pic_boundaries_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2047,7 +2139,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bytes_per_pic_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2057,7 +2151,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bits_per_mb_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2067,7 +2163,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_horizontal",
+                        "severity": null,
                         "value": {"type": "u", "value": 11}
                       },
                       {
@@ -2077,7 +2175,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_vertical",
+                        "severity": null,
                         "value": {"type": "u", "value": 11}
                       },
                       {
@@ -2087,7 +2187,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_reorder_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -2097,7 +2199,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_dec_frame_buffering",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -2107,7 +2211,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2117,7 +2223,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2127,7 +2235,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2137,7 +2247,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2147,7 +2259,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2157,7 +2271,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2167,7 +2283,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -2197,7 +2315,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2207,7 +2327,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2217,7 +2339,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -2227,7 +2351,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "PPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 8}
                       },
                       {
@@ -2237,7 +2363,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_rbsp",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2247,7 +2375,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2257,7 +2387,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2267,7 +2399,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "entropy_coding_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2277,7 +2411,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bottom_field_pic_order_in_frame_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2287,7 +2423,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_slice_groups_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2297,7 +2435,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l0_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2307,7 +2447,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l1_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2317,7 +2459,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2327,7 +2471,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_bipred_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -2337,7 +2483,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qp_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2347,7 +2495,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qs_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2357,7 +2507,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2367,7 +2519,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "deblocking_filter_control_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2377,7 +2531,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constrained_intra_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2387,7 +2543,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "redundant_pic_cnt_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2397,7 +2555,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "transform_8x8_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2407,7 +2567,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2417,7 +2579,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "second_chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2427,7 +2591,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2437,7 +2603,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2447,7 +2615,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2457,7 +2627,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2467,7 +2639,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2477,7 +2651,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -2508,7 +2684,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2518,7 +2696,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2528,7 +2708,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2538,7 +2720,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "AUD", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 9}
                   },
                   {
@@ -2548,7 +2732,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "access_unit_delimiter_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2558,7 +2744,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "primary_pic_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -2568,7 +2756,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2578,7 +2768,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -2588,7 +2780,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2598,7 +2792,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2608,7 +2804,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2618,7 +2816,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -2640,7 +2840,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2650,7 +2852,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2660,7 +2864,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 3}
                   },
                   {
@@ -2670,7 +2876,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "SPS", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -2680,7 +2888,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_parameter_set_data",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2690,7 +2900,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "High", "type": "name"},
+                    "more_faults": [],
                     "name": "profile_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 100}
                   },
                   {
@@ -2700,7 +2912,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set0_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2710,7 +2924,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set1_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2720,7 +2936,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set2_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2730,7 +2948,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set3_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2740,7 +2960,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set4_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2750,7 +2972,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set5_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2760,7 +2984,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "reserved_zero_2bits",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2785,7 +3011,9 @@
                       },
                       "type": "msg"
                     },
+                    "more_faults": [],
                     "name": "level_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 31}
                   },
                   {
@@ -2795,7 +3023,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2805,7 +3035,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "4:2:0", "type": "name"},
+                    "more_faults": [],
                     "name": "chroma_format_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -2815,7 +3047,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bit_depth_luma_minus8",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2825,7 +3059,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bit_depth_chroma_minus8",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2835,7 +3071,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "qpprime_y_zero_transform_bypass_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2845,7 +3083,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_scaling_matrix_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2855,7 +3095,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_frame_num_minus4",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2865,7 +3107,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_order_cnt_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2875,7 +3119,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_pic_order_cnt_lsb_minus4",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -2885,7 +3131,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_num_ref_frames",
+                    "severity": null,
                     "value": {"type": "u", "value": 4}
                   },
                   {
@@ -2895,7 +3143,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "gaps_in_frame_num_value_allowed_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2905,7 +3155,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_width_in_mbs_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 79}
                   },
                   {
@@ -2915,7 +3167,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_height_in_map_units_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 44}
                   },
                   {
@@ -2925,7 +3179,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_mbs_only_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -2935,7 +3191,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "direct_8x8_inference_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -2945,7 +3203,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_cropping_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2955,7 +3215,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "vui_parameters_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -2965,7 +3227,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "vui_parameters",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2975,7 +3239,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "aspect_ratio_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3000,7 +3266,9 @@
                       },
                       "type": "msg"
                     },
+                    "more_faults": [],
                     "name": "aspect_ratio_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -3010,7 +3278,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "overscan_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3020,7 +3290,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "video_signal_type_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3030,7 +3302,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_loc_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3040,7 +3314,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "timing_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3050,7 +3326,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_units_in_tick",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -3075,7 +3353,9 @@
                       },
                       "type": "msg"
                     },
+                    "more_faults": [],
                     "name": "time_scale",
+                    "severity": null,
                     "value": {"type": "u", "value": 50}
                   },
                   {
@@ -3085,7 +3365,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "fixed_frame_rate_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3095,7 +3377,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_hrd_parameters_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3105,7 +3389,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "vcl_hrd_parameters_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3115,7 +3401,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_struct_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3125,7 +3413,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bitstream_restriction_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3135,7 +3425,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "motion_vectors_over_pic_boundaries_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3145,7 +3437,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_bytes_per_pic_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3155,7 +3449,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_bits_per_mb_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3165,7 +3461,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_mv_length_horizontal",
+                    "severity": null,
                     "value": {"type": "u", "value": 11}
                   },
                   {
@@ -3175,7 +3473,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_mv_length_vertical",
+                    "severity": null,
                     "value": {"type": "u", "value": 11}
                   },
                   {
@@ -3185,7 +3485,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_num_reorder_frames",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -3195,7 +3497,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_dec_frame_buffering",
+                    "severity": null,
                     "value": {"type": "u", "value": 4}
                   },
                   {
@@ -3205,7 +3509,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3215,7 +3521,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3225,7 +3533,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3235,7 +3545,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3245,7 +3557,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3255,7 +3569,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3265,7 +3581,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -3287,7 +3605,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3297,7 +3617,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3307,7 +3629,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 3}
                   },
                   {
@@ -3317,7 +3641,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "PPS", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 8}
                   },
                   {
@@ -3327,7 +3653,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3337,7 +3665,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3347,7 +3677,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3357,7 +3689,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "entropy_coding_mode_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3367,7 +3701,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bottom_field_pic_order_in_frame_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3377,7 +3713,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_slice_groups_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3387,7 +3725,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_ref_idx_l0_default_active_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3397,7 +3737,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_ref_idx_l1_default_active_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3407,7 +3749,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "weighted_pred_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3417,7 +3761,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "weighted_bipred_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -3427,7 +3773,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_init_qp_minus26",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3437,7 +3785,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_init_qs_minus26",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3447,7 +3797,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_qp_index_offset",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3457,7 +3809,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "deblocking_filter_control_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3467,7 +3821,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constrained_intra_pred_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3477,7 +3833,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "redundant_pic_cnt_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3487,7 +3845,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "transform_8x8_mode_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3497,7 +3857,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_scaling_matrix_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3507,7 +3869,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "second_chroma_qp_index_offset",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3517,7 +3881,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3527,7 +3893,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3537,7 +3905,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3547,7 +3917,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3557,7 +3929,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3567,7 +3941,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -3589,7 +3965,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3599,7 +3977,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3609,7 +3989,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3619,7 +4001,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "SEI", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 6}
                   },
                   {
@@ -3629,7 +4013,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "sei_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3639,7 +4025,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "sei_message",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3649,7 +4037,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "user_data_unregistered", "type": "name"},
+                    "more_faults": [],
                     "name": "last_payload_type_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 5}
                   },
                   {
@@ -3659,7 +4049,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ff_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 255}
                   },
                   {
@@ -3669,7 +4061,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ff_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 255}
                   },
                   {
@@ -3679,7 +4073,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "last_payload_size_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 184}
                   },
                   {
@@ -3689,7 +4085,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "user_data_unregistered",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3699,7 +4097,9 @@
                     "fault": null,
                     "idx": [0],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 220}
                   },
                   {
@@ -3709,7 +4109,9 @@
                     "fault": null,
                     "idx": [1],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 69}
                   },
                   {
@@ -3719,7 +4121,9 @@
                     "fault": null,
                     "idx": [2],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 233}
                   },
                   {
@@ -3729,7 +4133,9 @@
                     "fault": null,
                     "idx": [3],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 189}
                   },
                   {
@@ -3739,7 +4145,9 @@
                     "fault": null,
                     "idx": [4],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 230}
                   },
                   {
@@ -3749,7 +4157,9 @@
                     "fault": null,
                     "idx": [5],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 217}
                   },
                   {
@@ -3759,7 +4169,9 @@
                     "fault": null,
                     "idx": [6],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 72}
                   },
                   {
@@ -3769,7 +4181,9 @@
                     "fault": null,
                     "idx": [7],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 183}
                   },
                   {
@@ -3779,7 +4193,9 @@
                     "fault": null,
                     "idx": [8],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 150}
                   },
                   {
@@ -3789,7 +4205,9 @@
                     "fault": null,
                     "idx": [9],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 44}
                   },
                   {
@@ -3799,7 +4217,9 @@
                     "fault": null,
                     "idx": [10],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 216}
                   },
                   {
@@ -3809,7 +4229,9 @@
                     "fault": null,
                     "idx": [11],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 32}
                   },
                   {
@@ -3819,7 +4241,9 @@
                     "fault": null,
                     "idx": [12],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 217}
                   },
                   {
@@ -3829,7 +4253,9 @@
                     "fault": null,
                     "idx": [13],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 35}
                   },
                   {
@@ -3839,7 +4265,9 @@
                     "fault": null,
                     "idx": [14],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 238}
                   },
                   {
@@ -3849,7 +4277,9 @@
                     "fault": null,
                     "idx": [15],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 239}
                   },
                   {
@@ -3859,7 +4289,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "user_data_payload_byte",
+                    "severity": null,
                     "value": {"type": "opaque"}
                   },
                   {
@@ -3869,7 +4301,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3879,7 +4313,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3889,7 +4325,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3899,7 +4337,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3909,7 +4349,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3919,7 +4361,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3929,7 +4373,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3939,7 +4385,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3949,7 +4397,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -3971,7 +4421,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3981,7 +4433,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3991,7 +4445,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 3}
                   },
                   {
@@ -4001,7 +4457,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "IDR slice", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 5}
                   },
                   {
@@ -4011,7 +4469,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_layer_without_partitioning_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4021,7 +4481,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_header",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4031,7 +4493,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "first_mb_in_slice",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4041,7 +4505,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "I", "type": "name"},
+                    "more_faults": [],
                     "name": "slice_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -4051,7 +4517,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4061,7 +4529,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_num",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4071,7 +4541,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "idr_pic_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4081,7 +4553,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_order_cnt_lsb",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4091,7 +4565,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ref_pic_list_modification",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4101,7 +4577,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "dec_ref_pic_marking",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4111,7 +4589,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "no_output_of_prior_pics_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4121,7 +4601,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "long_term_reference_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4131,7 +4613,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_qp_delta",
+                    "severity": null,
                     "value": {"type": "s", "value": -19}
                   },
                   {
@@ -4141,7 +4625,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "disable_deblocking_filter_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4151,7 +4637,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_alpha_c0_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -4161,7 +4649,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_beta_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -4171,7 +4661,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4181,7 +4673,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4191,7 +4685,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4201,7 +4697,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4211,7 +4709,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_data",
+                    "severity": null,
                     "value": {"type": "opaque"}
                   }
                 ],
@@ -4386,7 +4886,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -4396,7 +4898,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4406,7 +4910,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -4416,7 +4922,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "SPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 7}
                       },
                       {
@@ -4426,7 +4934,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_data",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -4436,7 +4946,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "High", "type": "name"},
+                        "more_faults": [],
                         "name": "profile_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 100}
                       },
                       {
@@ -4446,7 +4958,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set0_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4456,7 +4970,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set1_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4466,7 +4982,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set2_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4476,7 +4994,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set3_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4486,7 +5006,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set4_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4496,7 +5018,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set5_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4506,7 +5030,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "reserved_zero_2bits",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4531,7 +5057,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "level_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 31}
                       },
                       {
@@ -4541,7 +5069,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4551,7 +5081,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "4:2:0", "type": "name"},
+                        "more_faults": [],
                         "name": "chroma_format_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -4561,7 +5093,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_luma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4571,7 +5105,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_chroma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4581,7 +5117,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "qpprime_y_zero_transform_bypass_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4591,7 +5129,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4601,7 +5141,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_frame_num_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4611,7 +5153,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_order_cnt_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4621,7 +5165,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_pic_order_cnt_lsb_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -4631,7 +5177,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_ref_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -4641,7 +5189,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "gaps_in_frame_num_value_allowed_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4651,7 +5201,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_width_in_mbs_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 79}
                       },
                       {
@@ -4661,7 +5213,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_height_in_map_units_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 44}
                       },
                       {
@@ -4671,7 +5225,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_mbs_only_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4681,7 +5237,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "direct_8x8_inference_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4691,7 +5249,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_cropping_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4701,7 +5261,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4711,7 +5273,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -4721,7 +5285,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "aspect_ratio_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4746,7 +5312,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "aspect_ratio_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -4756,7 +5324,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "overscan_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4766,7 +5336,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "video_signal_type_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4776,7 +5348,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_loc_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4786,7 +5360,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "timing_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4796,7 +5372,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_units_in_tick",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -4821,7 +5399,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "time_scale",
+                        "severity": null,
                         "value": {"type": "u", "value": 50}
                       },
                       {
@@ -4831,7 +5411,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "fixed_frame_rate_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4841,7 +5423,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4851,7 +5435,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vcl_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4861,7 +5447,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_struct_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4871,7 +5459,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bitstream_restriction_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4881,7 +5471,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "motion_vectors_over_pic_boundaries_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4891,7 +5483,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bytes_per_pic_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4901,7 +5495,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bits_per_mb_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4911,7 +5507,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_horizontal",
+                        "severity": null,
                         "value": {"type": "u", "value": 11}
                       },
                       {
@@ -4921,7 +5519,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_vertical",
+                        "severity": null,
                         "value": {"type": "u", "value": 11}
                       },
                       {
@@ -4931,7 +5531,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_reorder_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -4941,7 +5543,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_dec_frame_buffering",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -4951,7 +5555,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -4961,7 +5567,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4971,7 +5579,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4981,7 +5591,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4991,7 +5603,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5001,7 +5615,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5011,7 +5627,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -5041,7 +5659,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5051,7 +5671,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5061,7 +5683,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -5071,7 +5695,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "PPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 8}
                       },
                       {
@@ -5081,7 +5707,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_rbsp",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5091,7 +5719,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5101,7 +5731,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5111,7 +5743,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "entropy_coding_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5121,7 +5755,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bottom_field_pic_order_in_frame_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5131,7 +5767,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_slice_groups_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5141,7 +5779,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l0_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5151,7 +5791,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l1_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5161,7 +5803,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5171,7 +5815,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_bipred_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -5181,7 +5827,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qp_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5191,7 +5839,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qs_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5201,7 +5851,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5211,7 +5863,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "deblocking_filter_control_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5221,7 +5875,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constrained_intra_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5231,7 +5887,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "redundant_pic_cnt_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5241,7 +5899,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "transform_8x8_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5251,7 +5911,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5261,7 +5923,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "second_chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5271,7 +5935,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5281,7 +5947,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5291,7 +5959,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5301,7 +5971,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5311,7 +5983,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5321,7 +5995,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -5352,7 +6028,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5362,7 +6040,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5372,7 +6052,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5382,7 +6064,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "AUD", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 9}
                   },
                   {
@@ -5392,7 +6076,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "access_unit_delimiter_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5402,7 +6088,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "primary_pic_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -5412,7 +6100,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5422,7 +6112,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -5432,7 +6124,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5442,7 +6136,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5452,7 +6148,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5462,7 +6160,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -5484,7 +6184,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5494,7 +6196,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5504,7 +6208,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -5514,7 +6220,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "non-IDR slice", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -5524,7 +6232,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_layer_without_partitioning_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5534,7 +6244,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_header",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5544,7 +6256,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "first_mb_in_slice",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5554,7 +6268,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "P", "type": "name"},
+                    "more_faults": [],
                     "name": "slice_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 5}
                   },
                   {
@@ -5564,7 +6280,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5574,7 +6292,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_num",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -5584,7 +6304,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_order_cnt_lsb",
+                    "severity": null,
                     "value": {"type": "u", "value": 6}
                   },
                   {
@@ -5594,7 +6316,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_ref_idx_active_override_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5604,7 +6328,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ref_pic_list_modification",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5614,7 +6340,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ref_pic_list_modification_flag_l0",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5624,7 +6352,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pred_weight_table",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5634,7 +6364,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "luma_log2_weight_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5644,7 +6376,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_log2_weight_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5654,7 +6388,9 @@
                     "fault": null,
                     "idx": [0],
                     "interp": null,
+                    "more_faults": [],
                     "name": "luma_weight_l0_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5664,7 +6400,9 @@
                     "fault": null,
                     "idx": [0],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_weight_l0_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5674,7 +6412,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "dec_ref_pic_marking",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5684,7 +6424,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "adaptive_ref_pic_marking_mode_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5694,7 +6436,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_init_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5704,7 +6448,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_qp_delta",
+                    "severity": null,
                     "value": {"type": "s", "value": -19}
                   },
                   {
@@ -5714,7 +6460,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "disable_deblocking_filter_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5724,7 +6472,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_alpha_c0_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -5734,7 +6484,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_beta_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -5744,7 +6496,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -5754,7 +6508,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_data",
+                    "severity": null,
                     "value": {"type": "opaque"}
                   }
                 ],

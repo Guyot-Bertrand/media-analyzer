@@ -18,6 +18,11 @@ lang-en = English
 ## Infobulles des termes normatifs (le terme lui-même n'est jamais traduit)
 term-pic_order_cnt_lsb = Least significant bits of the picture order count (POC) of the picture
 term-Continuity_count_error = Incorrect continuity counter (TR 101 290, indicator 1.4)
+term-profile_idc = Profile the stream conforms to
+term-level_idc = Level the stream conforms to
+term-nal_unit_type = Type of the NAL unit
+term-slice_pic_order_cnt_lsb = Least significant bits of the picture order count (POC) of the picture, HEVC slice header
+term-reserved_zero_2bits = Reserved bits, equal to 0 in a conforming stream
 
 ## Erreurs du moteur (ApiError) : jamais de code système
 err-no-session = No file is open.
@@ -598,3 +603,88 @@ tree-empty = No file open
 tree-empty-body = The file tree appears here once it is opened.
 tree-rail-label = File streams
 tree-rail-item-tip = { $label } · { $pid } — { $state }
+
+## Syntax view (SyntaxView.dc.html)
+syntax-toolbar = Syntax view tools
+syntax-base = Base
+syntax-base-tip = Show values in decimal or hexadecimal; the interpretation does not change
+syntax-base-dec = Dec.
+syntax-base-hex = Hex.
+syntax-search = Search an element
+syntax-search-tip = Search a syntax element by name in both trees (Enter or F3: next)
+syntax-search-none = none
+syntax-expand = Expand all
+syntax-expand-tip = Expand every node of both trees
+syntax-collapse = Collapse all
+syntax-collapse-tip = Collapse every node of both trees
+syntax-hex = Hexadecimal view
+syntax-hex-tip = Show the bytes of the selected element's unit
+syntax-next-fault = Next fault
+syntax-next-fault-tip = Go to the next element in fault (rule violated) in both trees
+syntax-legend = Length and offset in bits · offset from the start of the unit
+syntax-check-tip = Syntax check of the whole file: its faults are added to the report (Syntax family)
+syntax-check-run = Check syntax
+syntax-check-rerun = Run the check again
+syntax-check-running = Syntax check running
+syntax-check-progress = Syntax check: { $percent }%
+syntax-check-done = Syntax check done
+syntax-check-cancelled = Syntax check cancelled
+syntax-check-failed = Syntax check failed
+syntax-empty = No current picture
+syntax-empty-body = Open a video file: the syntax of the current picture is shown here.
+syntax-params-title = Active parameter sets
+syntax-au-title = Current access unit
+syntax-no-params = no active set
+syntax-au-sub = Picture { $pres } (dec. { $decode })
+syntax-au-units = { $n ->
+    [one] { $count } unit
+   *[other] { $count } units
+}
+syntax-unit-bytes = { $n ->
+    [one] { $count } byte
+   *[other] { $count } bytes
+}
+syntax-unit-at = byte { $offset }
+syntax-unit-at-unknown = byte —
+syntax-unit-emulation = { $n ->
+    [one] { $count } emulation byte
+   *[other] { $count } emulation bytes
+}
+syntax-end-cut = cut at the read limit
+syntax-end-truncated = truncated
+syntax-end-unreadable = unreadable past a faulty field
+syntax-capped = bounded tree
+syntax-omitted = { $n ->
+    [one] { $count } following unit not detailed (beyond the first { $max })
+   *[other] { $count } following units not detailed (beyond the first { $max })
+}
+syntax-not-interpretable = Picture not interpretable: parameter set of its first slice missing or unreadable
+syntax-damaged = Bytes of the picture were lost: its syntax may be affected
+syntax-units-unknown = Position of the units in the picture carrying the set unknown: offsets not shown.
+syntax-set-tip = Set carried by picture { $frame } (decoding order), access unit at byte { $offset } of the file
+syntax-set-not-in-au = Set missing from the bytes of the picture carrying it: bytes not available
+syntax-unit-tip = Unit at byte { $offset } of the access unit (after its start code)
+syntax-row-hint = Click: select · Double-click or Enter: expand
+syntax-col-el = Element
+syntax-col-val = Value
+syntax-col-len = Length
+syntax-col-len-tip = Length in bits
+syntax-col-off = Offset
+syntax-col-off-tip = Offset in bits from the start of the unit (without its emulation bytes)
+syntax-col-int = Interpretation
+syntax-tree-tip = Arrows: browse · Right and left: expand and collapse
+syntax-field-tip = Syntax element of the standard
+syntax-group-tip = Syntax structure of the standard
+syntax-capped-tip = Rest of the unit not detailed: the tree reached its node limit
+hex-title = Hexadecimal view
+hex-legend = Struck-out bytes: emulation (00 00 03)
+hex-selection = { $name } · bits { $first } to { $last } · bytes { $from }–{ $to } highlighted
+hex-selection-empty = { $name } · no bit
+hex-bits-label = Bits of the selected element
+hex-bits-too-long = Element over { $count } bytes: bits detailed for { $max } bytes at most
+hex-grid-label = Bytes of the unit
+hex-grid-tip = Arrows: browse the bytes · Enter: select the first element starting in the byte
+hex-active = Byte { $addr }: { $value } ({ $bits })
+hex-active-emulation = Byte { $addr }: { $value } ({ $bits }), emulation byte
+hex-pick = Select an element to show its bytes.
+hex-missing = Picture bytes no longer kept by the engine.

@@ -1395,6 +1395,8 @@ mod tests {
             value: Some(NodeValue::Flag { value: true }),
             interp: None,
             fault: None,
+            more_faults: Vec::new(),
+            severity: None,
             children,
         }
     }
@@ -1714,6 +1716,8 @@ mod tests {
                 }),
                 interp: None,
                 fault: None,
+                more_faults: Vec::new(),
+                severity: None,
                 children: if i == 0 { (1, n) } else { (i + 1, i + 1) },
             })
             .collect();
