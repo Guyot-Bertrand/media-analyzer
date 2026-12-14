@@ -571,7 +571,8 @@ export type NodeKind = { "type": "transport_stream", ts_id: number | null, packe
  */
 program: number, pmt_pid: number, pcr_pid: number | null, service_name: string | null, provider: string | null, } | { "type": "stream", pid: number, stream_type: number, kind: StreamKindName, codec: CodecName | null, carries_pcr: boolean,
 /**
- * Flux analysé (piste vidéo indexée).
+ * Flux analysé : piste vidéo de l'index (`video` présent). Voir `analysis` pour ce qui
+ * est analysé du flux.
  */
 analyzed: boolean, video: number | null,
 /**

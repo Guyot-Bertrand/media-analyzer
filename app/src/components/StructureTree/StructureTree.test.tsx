@@ -90,7 +90,9 @@ describe("structure tree", () => {
     await waitFor(() => expect(rows()).toHaveLength(8));
     expect(rows().filter((r) => r.dataset["pid"] === "4096")).toHaveLength(1);
     expect(within(row("prog:1")).getByTestId("tree-pcr")).toHaveTextContent("PCR");
-    expect(within(row("prog:1")).getByTestId("tree-pcr").getAttribute("data-tip")).toContain("PID de sa PMT");
+    // Une seule infobulle par ligne, qui dit aussi la place du PCR.
+    expect(within(row("prog:1")).getByTestId("tree-pcr")).not.toHaveAttribute("data-tip");
+    expect(row("prog:1").getAttribute("data-tip")).toContain("PID de sa PMT");
     first.unmount();
     // PCR_PID = flux 0x0201 du programme 2 : dit sur la ligne du programme 1, sans ligne ajoutée.
     renderWithApp(<Harness />, { transport: treeTransport(() => syntheticTree(1, 0x0201)), state: READY });
@@ -174,6 +176,27 @@ describe("structure tree", () => {
     expect(structureCalls(transport)).toBe(1);
     act(() => transport.emit({ type: "resync" }));
     await waitFor(() => expect(structureCalls(transport)).toBe(2));
+  });
+
+  test("a stale tree of the next session is reread even at a generation seen before", async () => {
+    // Session 1 : arbre de génération 1 alors que le store est à 3 ⇒ relu (génération 1 « vue »),
+    // puis 3. Session 2 : même suite ; sa génération 1 périmée doit être relue aussi.
+    const gen: Record<number, number> = { 1: 1, 2: 1 };
+    const transport = treeTransport((session) => syntheticTree(gen[session] ?? 0));
+    const calls = (session: number): number =>
+      transport.calls.filter((c) => c.method === "structure" && (c.request as { session: number }).session === session).length;
+    const { store } = renderWithApp(<Harness />, { transport, state: { ...READY, generation: null } });
+    await waitFor(() => expect(calls(1)).toBe(1));
+    await act(async () => Promise.resolve());
+    gen[1] = 3;
+    act(() => store.setState({ generation: 3 }));
+    await waitFor(() => expect(calls(1)).toBe(2));
+    act(() => store.setState({ sessionId: 2, session: syntheticReadySession(2), generation: null }));
+    await waitFor(() => expect(calls(2)).toBe(1));
+    await act(async () => Promise.resolve());
+    gen[2] = 3;
+    act(() => store.setState({ generation: 3 }));
+    await waitFor(() => expect(calls(2)).toBe(2));
   });
 
   test("tree states are reread when the report counts change", async () => {

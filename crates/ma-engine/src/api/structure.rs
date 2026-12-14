@@ -82,7 +82,8 @@ pub enum NodeKind {
         kind: StreamKindName,
         codec: Option<CodecName>,
         carries_pcr: bool,
-        /// Flux analysé (piste vidéo indexée).
+        /// Flux analysé : piste vidéo de l'index (`video` présent). Voir `analysis` pour ce qui
+        /// est analysé du flux.
         analyzed: bool,
         video: Option<u32>,
         /// Ce que le moteur analyse du flux ([`StreamAnalysisName`]).

@@ -14,7 +14,7 @@ import {
   syntheticStructure,
 } from "../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../test/render";
-import { createAppStore } from "./app";
+import { createAppStore, firstVideo } from "./app";
 import { useApp } from "./context";
 import { DEFAULT_PREFS, type UiPrefs, localPrefs, memoryPrefs } from "./prefs";
 
@@ -176,6 +176,34 @@ describe("app store", () => {
     expect(s.current).toEqual({ video: 0x0100, presIdx: 0 });
     expect(s.session?.file?.name).toBe("one_program.ts");
     expect(s.generation).toBe(1);
+  });
+
+  test("first video is the first stream the engine says is indexed", () => {
+    const tree = syntheticStructure();
+    const prog = tree.root.children[1];
+    if (prog === undefined) throw new Error("programme absent");
+    // Vidéo de codec connu mais transport seul (pas dans l'index) : jamais choisie.
+    const transportOnly = {
+      ...prog.children[1],
+      id: "pid:255",
+      kind: {
+        type: "stream" as const,
+        pid: 0x00ff,
+        stream_type: 0x1b,
+        kind: { type: "video" as const },
+        codec: "h264" as const,
+        carries_pcr: false,
+        analyzed: false,
+        video: 0x00ff,
+        analysis: "transport" as const,
+      },
+      state: "ok" as const,
+      errors: 0,
+      warnings: 0,
+      children: [],
+    };
+    prog.children = [transportOnly, ...prog.children];
+    expect(firstVideo(tree.root)).toEqual({ pid: 0x0100, video: 0x0100 });
   });
 
   test("first connection loads the snapshot and settings", async () => {

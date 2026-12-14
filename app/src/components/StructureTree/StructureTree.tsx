@@ -111,14 +111,16 @@ function stateSummary(node: StructureNode, t: T, n: (v: number) => string): stri
   return t("tree-tip-ok");
 }
 
-/** Infobulle d'une ligne. */
+/** Infobulle d'une ligne (une seule, qui dit aussi ce que signale le badge PCR). */
 function rowTip(row: TreeRow, t: T, n: (v: number) => string): string {
   const node = row.node;
   if (node === null) return t("tree-pcr-row-tip");
   const summary = stateSummary(node, t, n);
-  if (row.notAnalysed) return `${t("tree-tip-na")} — ${summary}`;
-  if (node.children.length > 0) return t("tree-tip-agg", { summary });
-  return summary;
+  let tip = summary;
+  if (row.notAnalysed) tip = `${t("tree-tip-na")} — ${summary}`;
+  else if (node.children.length > 0) tip = t("tree-tip-agg", { summary });
+  if (!row.pcr) return tip;
+  return `${tip} — ${t(row.pcrPlace?.type === "pmt" ? "tree-pcr-pmt-tip" : "tree-pcr-tip")}`;
 }
 
 /** État d'une icône du rail : résumé des messages, comme l'arbre (et la mention « non analysé »). */
@@ -321,11 +323,9 @@ function Row({
               {rowLabel(row, t, fileName)}
             </span>
             {row.pcr && (
-              <Tooltip content={t(row.pcrPlace?.type === "pmt" ? "tree-pcr-pmt-tip" : "tree-pcr-tip")}>
-                <span className="st-pcr" data-testid="tree-pcr">
-                  PCR
-                </span>
-              </Tooltip>
+              <span className="st-pcr" data-testid="tree-pcr">
+                PCR
+              </span>
             )}
             {led !== null && <Led state={led} size={11} label={t(LED_LABEL_IDS[led])} />}
           </span>

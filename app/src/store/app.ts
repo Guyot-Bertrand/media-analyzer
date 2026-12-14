@@ -105,7 +105,8 @@ export type AppStore = StoreApi<AppState> & { dispose(): void };
 /** Première piste vidéo analysable de l'arbre (parcours en profondeur, ordre de l'arbre). */
 export function firstVideo(node: StructureNode): { pid: number | null; video: number } | null {
   const k = node.kind;
-  if (k.type === "stream" && k.kind.type === "video" && k.video !== null) {
+  // Piste que le moteur dit indexée (`analysis`), jamais déduite du codec.
+  if (k.type === "stream" && k.analysis === "indexed" && k.video !== null) {
     return { pid: k.pid, video: k.video };
   }
   if (k.type === "raw_es") return { pid: null, video: k.video };
