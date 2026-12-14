@@ -102,6 +102,7 @@ export function syntheticHistogram(indicator: TrIndicatorCode, points: number, h
     analysis: syntheticAnalysis("complete"),
     indicator,
     pid: null,
+    pids: [],
     offset_from: 0,
     offset_to: SYNTHETIC_TS_BYTES,
     buckets: Array.from({ length: points }, (_, i) => (i === hit ? 1 : 0)),

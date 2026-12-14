@@ -387,7 +387,7 @@ fn transport_answers_name_their_session() {
     );
     assert_eq!(
         session_of(
-            &t.tr_histogram(s, TrIndicatorCode::Continuity, None, 16)
+            &t.tr_histogram(s, TrIndicatorCode::Continuity, None, Vec::new(), 16)
                 .expect("histogramme")
         ),
         s
@@ -428,7 +428,7 @@ fn transport_answers_name_their_session() {
     let hist = value(
         &t,
         u,
-        t.tr_histogram(u, TrIndicatorCode::Continuity, None, 16),
+        t.tr_histogram(u, TrIndicatorCode::Continuity, None, Vec::new(), 16),
         JobResult::into_tr_histogram,
     );
     assert_eq!((hist.analysis, hist.buckets.len()), (None, 0));
@@ -626,6 +626,49 @@ fn dashboard_gathers_each_indicator_over_the_requested_pids() {
     let cc = indicator(&only, TrIndicatorCode::Continuity);
     assert_eq!((cc.total, cc.first.map(|o| o.packet)), (total, Some(first)));
     assert_eq!(indicator(&only, TrIndicatorCode::SyncLoss).state, None);
+
+    // Programme 1 (PMT 0x1000, vidéo 0x100 porteuse du PCR, audio 0x101) : les six 1.4 ;
+    // programme 2 (PMT 0x1001, audio 0x201) : aucune, 1.4 contrôlé et correct.
+    let prog1 = value(
+        &t,
+        s,
+        t.tr_dashboard(s, vec![0x100, 0x101, 0x1000]),
+        JobResult::into_tr_dashboard,
+    );
+    let cc = indicator(&prog1, TrIndicatorCode::Continuity);
+    assert_eq!((cc.total, cc.state), (6, Some(IndicatorStateName::Error)));
+    let prog2 = value(
+        &t,
+        s,
+        t.tr_dashboard(s, vec![0x201, 0x1001]),
+        JobResult::into_tr_dashboard,
+    );
+    let cc = indicator(&prog2, TrIndicatorCode::Continuity);
+    assert_eq!((cc.total, cc.state), (0, Some(IndicatorStateName::Correct)));
+
+    // Histogramme d'un programme : parts des PID sommées par le moteur (six occurrences), égales
+    // à la somme des histogrammes de chaque PID ; requête rappelée.
+    let hist = |pid: Option<u16>, pids: Vec<u16>| {
+        value(
+            &t,
+            s,
+            t.tr_histogram(s, TrIndicatorCode::Continuity, pid, pids, 16),
+            JobResult::into_tr_histogram,
+        )
+    };
+    let both = hist(None, vec![0x100, 0x101, 0x1000]);
+    assert_eq!(both.pids, vec![0x100, 0x101, 0x1000]);
+    assert_eq!(both.buckets.iter().sum::<u64>(), 6);
+    let (video, audio) = (hist(Some(0x100), Vec::new()), hist(Some(0x101), Vec::new()));
+    let summed: Vec<u64> = video
+        .buckets
+        .iter()
+        .zip(&audio.buckets)
+        .map(|(x, y)| x + y)
+        .collect();
+    assert_eq!(both.buckets, summed);
+    // `pid` et `pids` réunis.
+    assert_eq!(hist(Some(0x100), vec![0x101]).buckets, summed);
 }
 
 #[test]
@@ -651,7 +694,7 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     let h = value(
         &t,
         s,
-        t.tr_histogram(s, TrIndicatorCode::Continuity, Some(0x101), 16),
+        t.tr_histogram(s, TrIndicatorCode::Continuity, Some(0x101), Vec::new(), 16),
         JobResult::into_tr_histogram,
     );
     assert_eq!(

@@ -89,18 +89,22 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
   }, [client, session]);
   const wanted = String(events.session === session ? events.n : 0);
 
-  // Filtre par PID, propre à la session.
-  const [filter, setFilter] = useState<{ session: number | null; pid: number | null }>({ session: null, pid: null });
-  const pid = filter.session === session ? filter.pid : null;
-  const { pids: allPids, pcrPids } = useMemo(() => pidsOf(root), [root]);
+  // Filtre par PID ou par programme (l'un ou l'autre), propre à la session. Les PID d'un
+  // programme sont ceux que l'arbre du moteur range sous lui (PMT, flux, PCR).
+  const [filter, setFilter] = useState<{ session: number | null; by: "pid" | "program" | null; value: number }>({
+    session: null,
+    by: null,
+    value: 0,
+  });
+  const by = filter.session === session ? filter.by : null;
+  const { pids: allPids, pcrPids, programs } = useMemo(() => pidsOf(root), [root]);
+  const pid = by === "pid" ? filter.value : null;
+  const program = by === "program" ? (programs.find((p) => p.program === filter.value) ?? null) : null;
+  const filterPids = pid !== null ? [pid] : (program?.pids ?? []);
+  const filtered = filterPids.length > 0;
 
   const [attempt, setAttempt] = useState(0);
-  const q = useCoalescedQuery(
-    "tr_dashboard",
-    session === null ? null : { session, pids: pid === null ? [] : [pid] },
-    wanted,
-    attempt,
-  );
+  const q = useCoalescedQuery("tr_dashboard", session === null ? null : { session, pids: filterPids }, wanted, attempt);
   // Réponse, sinon la précédente de la même session (pendant une relecture, et après un échec pour
   // l'état de l'analyse de la barre d'outils ; la vue montre alors l'échec).
   const dash: TrDashboard | null = q.status === "ready" ? q.value : q.status === "idle" ? null : q.previous;
@@ -166,12 +170,35 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
     setActive({ session, index: to });
   };
 
-  const state = runState(analysis, job, t, l);
-  const running = analysis?.state === "running";
+  // Relecture en échec : l'état de l'analyse n'est plus connu (jamais « en cours » figé).
+  const unreadable = q.status === "error";
+  const state = unreadable ? { led: "warn" as LedState, text: t("tr-state-unreadable") } : runState(analysis, job, t, l);
+  const running = !unreadable && analysis?.state === "running";
   const error = act !== null && act !== "sent" ? failureText(act).message : null;
 
   const toolbar = (
     <div role="toolbar" aria-label={t("tr-toolbar")} className="tr-toolbar">
+      <Tooltip content={t("tr-program-tip")}>
+        <label className="tr-filter">
+          <span>{t("tr-program")}</span>
+          <select
+            className="tr-select"
+            value={program === null ? "" : String(program.program)}
+            data-testid="tr-filter-program"
+            disabled={session === null}
+            onChange={(e) =>
+              setFilter({ session, by: e.target.value === "" ? null : "program", value: Number(e.target.value) })
+            }
+          >
+            <option value="">{t("tr-all")}</option>
+            {programs.map((p) => (
+              <option key={p.program} value={String(p.program)}>
+                {t("tr-program-option", { program: p.program })}
+              </option>
+            ))}
+          </select>
+        </label>
+      </Tooltip>
       <Tooltip content={t("tr-pid-tip")}>
         <label className="tr-filter">
           <span>{t("tr-pid")}</span>
@@ -180,7 +207,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
             value={pid === null ? "" : String(pid)}
             data-testid="tr-filter-pid"
             disabled={session === null}
-            onChange={(e) => setFilter({ session, pid: e.target.value === "" ? null : Number(e.target.value) })}
+            onChange={(e) => setFilter({ session, by: e.target.value === "" ? null : "pid", value: Number(e.target.value) })}
           >
             <option value="">{t("tr-all")}</option>
             {allPids.map((p) => (
@@ -203,6 +230,7 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
         </span>
       )}
       {analysis !== null &&
+        !unreadable &&
         (running ? (
           <Tooltip content={t("tr-stop-tip")}>
             <button type="button" className="tr-button" data-testid="tr-stop" disabled={act === "sent" || analysis.job === null} onClick={stop}>
@@ -281,7 +309,8 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
                       domId={`${gridId}-${i}`}
                       active={i === activeIndex}
                       session={session}
-                      pid={pid}
+                      pids={filterPids}
+                      filtered={filtered}
                       analysis={analysis}
                       n={n}
                       onPick={() => setActive({ session, index: i })}
@@ -313,27 +342,38 @@ function Kpis({ indicators, analysis }: { indicators: IndicatorView[]; analysis:
   const l = locale === "en" ? "en" : "fr";
   const running = analysis.state === "running";
   const tile = (p: "p1" | "p2"): JSX.Element => {
-    const bad = p === "p1" ? "error" : "warning";
-    const hits = indicators.filter((v) => v.priority === p && v.state === bad);
-    // Sans faute : en cours pendant l'analyse, conforme si elle est finie, avertissement si elle
-    // s'est arrêtée avant la fin (résultats partiels).
-    const led: LedState =
-      hits.length > 0 ? (p === "p1" ? "err" : "warn") : running ? "run" : analysis.state === "complete" ? "ok" : "warn";
-    const first = hits[0];
-    const sub =
-      first === undefined
-        ? t("tr-kpi-none")
-        : t("tr-kpi-sub", { name: INDICATOR_NAMES[first.indicator], count: first.total, total: formatInt(first.total, l) });
+    // Erreurs et avertissements comptés tels que le moteur les rend, quelle que soit la priorité.
+    const mine = indicators.filter((v) => v.priority === p);
+    const errors = mine.filter((v) => v.state === "error");
+    const warnings = mine.filter((v) => v.state === "warning");
+    // Sans faute relevée : aucune conformité déduite (indicateurs non évaluables, désactivés, sans
+    // objet ou pas encore évalués possibles) ; LED neutre, « en cours » pendant l'analyse.
+    const led: LedState = errors.length > 0 ? "err" : warnings.length > 0 ? "warn" : running ? "run" : "info";
+    const first = errors[0] ?? warnings[0];
+    const tone = errors.length > 0 ? " tr-kpi-err" : warnings.length > 0 ? " tr-kpi-warn" : "";
     return (
       <Tooltip content={t(`tr-kpi-${p}-tip`)}>
-        <div className={`tr-kpi${hits.length > 0 ? ` tr-kpi-${led}` : ""}`} data-testid={`tr-kpi-${p}`} tabIndex={0}>
+        <div className={`tr-kpi${tone}`} data-testid={`tr-kpi-${p}`} data-led={led} tabIndex={0}>
           <span className="tr-kpi-label">
             <Led state={led} size={11} label={t(LED_LABEL_IDS[led])} />
             {t(`tr-${p}`)}
           </span>
-          <span className="tr-kpi-value">{t(`tr-kpi-${p}-value`, { count: hits.length })}</span>
-          <span className="tr-kpi-sub" translate="no">
-            {sub}
+          <span className="tr-kpi-value">
+            {errors.length + warnings.length === 0
+              ? t("tr-kpi-clean")
+              : `${t("tr-kpi-errors", { count: errors.length })} · ${t("tr-kpi-warnings", { count: warnings.length })}`}
+          </span>
+          <span className="tr-kpi-sub">
+            {first === undefined ? (
+              t("tr-kpi-none")
+            ) : (
+              <>
+                <span lang="en" translate="no">
+                  {INDICATOR_NAMES[first.indicator]}
+                </span>
+                {` · ${t("tr-kpi-occ", { count: first.total, total: formatInt(first.total, l) })}`}
+              </>
+            )}
           </span>
         </div>
       </Tooltip>
@@ -366,7 +406,8 @@ function Row({
   domId,
   active,
   session,
-  pid,
+  pids,
+  filtered,
   analysis,
   n,
   onPick,
@@ -376,7 +417,9 @@ function Row({
   domId: string;
   active: boolean;
   session: number;
-  pid: number | null;
+  /** PID du filtre (vide : tous). */
+  pids: number[];
+  filtered: boolean;
   analysis: AnalysisRef;
   n: (v: number) => string;
   onPick: () => void;
@@ -384,8 +427,9 @@ function Row({
 }): JSX.Element {
   const t = useT();
   const name = INDICATOR_NAMES[v.indicator];
-  const led = stateLed(v.state);
-  const stateLabel = t(stateLabelId(v.state));
+  const running = analysis.state === "running";
+  const led = stateLed(v.state, running);
+  const stateLabel = t(stateLabelId(v.state, running, filtered));
   const tip = t(`term-${name}`);
   const hasOcc = v.total > 0;
   const at = (o: OccurrenceRef | null, test: string): JSX.Element => {
@@ -450,7 +494,7 @@ function Row({
         </span>
         {at(v.first, "tr-first")}
         {at(v.last, "tr-last")}
-        <Histogram session={session} code={v.indicator} pid={pid} total={v.total} state={v.state} analysis={analysis} />
+        <Histogram session={session} code={v.indicator} pids={pids} total={v.total} state={v.state} analysis={analysis} />
       </div>
     </Tooltip>
   );

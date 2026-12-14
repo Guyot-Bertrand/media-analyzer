@@ -1304,8 +1304,9 @@ priority: TrPriority,
  * Pire état de ses lignes `states` (`IndicatorState::worst` : `Disabled` l'emporte, puis
  * `Error` > `Warning` > `NotEvaluable` > `Correct` > `Pending`) ; `Disabled` aussi quand
  * l'indicateur est désactivé et que le filtre de PID écarte sa ligne sans PID. Sans aucune
- * ligne : `Pending` tant que l'analyse est en cours, `None` (indicateur sans objet pour ces
- * PID) une fois finie.
+ * ligne (jamais contrôlé sur ces PID) : `None` (sans objet pour ces PID) seulement si
+ * l'analyse est `Complete` ; `Pending` sinon (en cours, annulée ou en échec : le fichier n'a
+ * pas été lu en entier).
  */
 state: IndicatorStateName | null,
 /**
@@ -1337,7 +1338,8 @@ analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<Summar
 indicators: Array<IndicatorView>, };
 
 /**
- * Histogramme des occurrences de l'indicateur `indicator` (sur `pid`, ou tous les PID) le long
+ * Histogramme des occurrences de l'indicateur `indicator` (sur `pid` et `pids` réunis, ou tous les
+ * PID si aucun n'est donné) le long
  * du fichier, en octets : les `buckets` découpent `[offset_from, offset_to)` (de la 1re synchro
  * à la fin du fichier) en parts contiguës, par offset croissant. L'histogramme est tenu sur
  * 1 024 tranches égales de cette étendue ; la part `i` sur `n` en somme les tranches
@@ -1351,7 +1353,11 @@ analysis: AnalysisRef | null,
 /**
  * Indicateur de la requête.
  */
-indicator: TrIndicatorCode, pid: number | null, offset_from: number, offset_to: number, buckets: Array<number>, };
+indicator: TrIndicatorCode, pid: number | null,
+/**
+ * `pids` de la requête (les parts somment les occurrences de `pid` et de `pids` réunis).
+ */
+pids: Array<number>, offset_from: number, offset_to: number, buckets: Array<number>, };
 
 /**
  * Informations PCR d'un PID sur un groupe de tranches de 100 ms d'arrivée.
@@ -1865,10 +1871,15 @@ export type ReportTargetRequest = { session: SessionId, seq: number, };
 export type TrDashboardRequest = { session: SessionId, pids?: Array<number>, };
 
 /**
- * `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` (absent : tous), en
- * `points` sommes.
+ * `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` et `pids` réunis (aucun :
+ * tous les PID), en `points` sommes.
  */
-export type TrHistogramRequest = { session: SessionId, indicator: TrIndicatorCode, pid?: number | null, points: number, };
+export type TrHistogramRequest = { session: SessionId, indicator: TrIndicatorCode, pid?: number | null,
+/**
+ * PID ajoutés à `pid` (par exemple ceux d'un programme) : les parts somment leurs
+ * occurrences. Vide : absent du JSON (requêtes d'avant ce champ inchangées).
+ */
+pids?: Array<number>, points: number, };
 
 /**
  * `pcr_info` : informations PCR du PID `pid`, en `points` groupes.

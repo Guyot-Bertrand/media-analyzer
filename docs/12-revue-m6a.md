@@ -385,9 +385,12 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **Une ligne par indicateur, vue du moteur** : le contrat v1 grandit de `TrDashboard.indicators`
   (`IndicatorView` : les 13 indicateurs dans l'ordre de la norme, priorité, pire état de leurs
   lignes par `IndicatorState::worst`, occurrences des résumés réunies, première et dernière
-  occurrence). L'interface n'agrège rien. Avec un filtre de PID, un indicateur sans ligne pour ces
-  PID est « sans objet » (LED inactive, « — ») une fois l'analyse finie, « en cours » pendant ;
-  un indicateur désactivé le reste même quand le filtre écarte sa ligne sans PID.
+  occurrence). L'interface n'agrège rien. Un indicateur sans ligne n'a jamais été contrôlé : il
+  n'est « sans objet » (LED inactive, « — ») que si l'analyse est finie (`complete`) ; annulée, en
+  échec ou en cours, il reste « pas encore évalué » (`pending`). Un `pending` d'une analyse qui ne
+  tourne plus est dit « données insuffisantes » (LED inactive), jamais « en cours ». « Sans objet »
+  ne dit « pour les PID choisis » que sous un filtre. Un indicateur désactivé le reste même quand
+  le filtre écarte sa ligne sans PID.
 - **13 indicateurs** (2.3a et 2.3b distincts, 2.4 = précision du PCR, 2.5 = PTS, 2.6 = CAT,
   numérotation du moteur) au lieu des 12 de la maquette (2.3 unique, 2.4 discontinuité, 2.5
   précision, 2.6 PTS). Noms normatifs (`Continuity_count_error`…) jamais traduits, infobulle
@@ -398,11 +401,16 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   « paquet N » sans horloge d'arrivée ; infobulle « Paquet N · position P · image I ». Clic : l'image
   de l'occurrence (`OccurrenceRef.frame`) devient courante ; bouton grisé si le moteur ne la situe
   pas. Pas de message du rapport sélectionné (la maquette l'annonce dans l'infobulle).
-- **Filtre** : PID seul (liste des PMT et flux de l'arbre). **Filtre par programme absent** :
-  `tr_histogram` ne prend qu'un PID (ou tous), un programme demanderait de sommer les histogrammes
-  dans l'interface ; à ajouter au contrat (requête `pids`) si le porteur le veut. Sélecteurs natifs
-  au lieu des boutons à menu de la maquette.
-- **Synthèse** : trois tuiles (priorité 1, priorité 2, part du fichier analysée) au lieu de quatre :
+- **Filtres** : programme ou PID (l'un remplace l'autre). Un programme vaut les PID que l'arbre de
+  structure du moteur range sous lui (PMT, flux, PID du PCR : les membres d'un programme pour le
+  moteur), envoyés à `tr_dashboard` ; le contrat v1 grandit de `TrHistogramRequest.pids`
+  (optionnel, rappelé dans `TrHistogram.pids`) et le moteur somme lui-même les histogrammes des
+  PID demandés. Sélecteurs natifs au lieu des boutons à menu de la maquette.
+- **Synthèse** : trois tuiles (priorité 1, priorité 2, part du fichier analysée) au lieu de quatre.
+  Les tuiles de priorité comptent les erreurs et les avertissements que le moteur rend (pas de règle
+  « P1 ⇒ erreur ») ; sans faute, « Aucune faute relevée » et LED neutre (information), jamais un
+  « conforme » vert : des indicateurs peuvent être non évaluables, désactivés, sans objet ou pas
+  encore évalués. Autres écarts :
   « Débit du multiplex » relève de la vue Débits (Tâche 19) ; « Paquets analysés » devient « Fichier
   analysé » en pour cent et en octets (`AnalysisRef.bytes_done`, le contrat ne compte pas les
   paquets). Sous-titre des tuiles : le premier indicateur en faute et ses occurrences (pas de PID
@@ -410,7 +418,8 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **Barre d'outils** : état de l'analyse reflétée (en attente, en cours avec son avancement et
   « résultats partiels », terminée avec la taille lue, interrompue, en échec) ; « Interrompre »
   (`cancel_job` de la tâche reflétée) pendant l'analyse, « Relancer » sinon (TR 101 290 et débits,
-  une passe). **Pas de bouton « Exporter »** (Ctrl+E de la maquette) : l'export d'une vue
+  une passe). Relecture du tableau en échec : « État de l'analyse inconnu », ni « en cours » ni
+  bouton d'action, jusqu'à une lecture réussie. **Pas de bouton « Exporter »** (Ctrl+E de la maquette) : l'export d'une vue
   (`export_view`) n'est pas branché en M6a.
 - **Histogrammes** : 48 parts sur l'étendue analysée en octets (`tr_histogram`), lues pour les
   seuls indicateurs qui ont des occurrences (les autres : parts vides, sans lecture) ; parts au-delà
@@ -425,11 +434,13 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **Clavier** : la grille des indicateurs est un seul arrêt de tabulation (flèches, Début, Fin ;
   Entrée : première occurrence, Maj+Entrée : dernière), la ligne active décrite (état et
   infobulle de l'indicateur).
-- **Bandeau « Analyses du fichier »** (aucune maquette) : sous les onglets de la vue centrale, à
-  l'arrivée de `analysis_available` : « Décodage logiciel : les analyses ne sont pas lancées
-  d'office… » (ou « Analyses lancées à la demande » en décodage matériel), « À lancer : TR 101 290,
-  débits, syntaxe », boutons « Lancer » (`start_analysis` avec ces genres) et « Plus tard »
-  (masqué pour la session). Les genres déjà lancés depuis (vues Transport, Syntaxe) sont retirés
-  d'après `analyses` ; le bandeau disparaît quand il ne reste rien. Un événement manqué (page
-  rechargée après la fin de l'indexation) ne le fait pas réapparaître : les vues gardent leur
-  propre bouton de lancement.
+- **Bandeau « Analyses du fichier »** (aucune maquette) : sous les onglets de la vue centrale.
+  Construit d'après `analyses` (genres disponibles, `auto === false`, jamais lancés), relu à
+  l'ouverture, à `analysis_available`, quand les tâches changent et après `resync` : une page
+  rechargée retrouve la proposition sans l'événement. Raison dite d'après le moteur ou les
+  réglages seulement (mode de décodage logiciel rendu par le moteur, décodage matériel désactivé,
+  lancement à la demande ; sinon une phrase générale), jamais déduite d'une absence de piste.
+  « À lancer : TR 101 290, débits, syntaxe », boutons « Lancer » (`start_analysis` avec ces genres)
+  et « Plus tard » (masqué pour la session). Lecture de `analyses` en échec : rien n'est proposé
+  (un `start_analysis` en double remplacerait l'analyse de transport en cours et la reprendrait du
+  début, voir `launch.rs`), l'échec est dit avec « Réessayer ».

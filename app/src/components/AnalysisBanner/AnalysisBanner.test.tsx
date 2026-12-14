@@ -23,9 +23,13 @@ function analyses(started: AnalysisKind[]): Analyses {
   };
 }
 
-function setup(started: AnalysisKind[] = []) {
+function setup(started: AnalysisKind[] = [], decided = true) {
   const transport = new FakeTransport()
-    .on("analyses", (r) => ({ session: r.session, value: analyses(started) }))
+    .on("analyses", (r) => {
+      const v = analyses(started);
+      // Avant la décision du moteur, `auto` vaut `null` : rien à proposer.
+      return { session: r.session, value: decided ? v : { analyses: v.analyses.map((a) => ({ ...a, auto: null })) } };
+    })
     .on("start_analysis", (r) => ({ session: r.session, value: { jobs: [3, 4] } }))
     .on("session", () => syntheticReadySession(1));
   const settings = syntheticSettings();
@@ -42,11 +46,14 @@ const startCalls = (t: FakeTransport): StartAnalysisRequest[] =>
 
 describe("analysis banner", () => {
   test("analysis banner proposes the received kinds and launches only on demand", async () => {
-    const { transport } = setup();
+    const { transport } = setup([], false);
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "analyses")).toBe(true));
     expect(screen.queryByTestId("analysis-banner")).toBeNull();
+    transport.on("analyses", (r) => ({ session: r.session, value: analyses([]) }));
     act(() => transport.emit({ type: "analysis_available", session: 1, kinds: KINDS }));
     const banner = await screen.findByTestId("analysis-banner");
-    expect(plain(banner.textContent)).toContain("Décodage logiciel");
+    // Raison dite d'après les réglages (décodage matériel désactivé), jamais déduite.
+    expect(plain(banner.textContent)).toContain("Décodage matériel désactivé");
     expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe");
     // Jamais de lancement implicite.
     await waitFor(() => expect(transport.calls.some((c) => c.method === "analyses")).toBe(true));
@@ -73,6 +80,27 @@ describe("analysis banner", () => {
     await waitFor(() => expect(plain(screen.getByTestId("analysis-banner").textContent)).toContain("À lancer : syntaxe"));
     fireEvent.click(screen.getByTestId("analysis-launch"));
     await waitFor(() => expect(startCalls(transport)).toEqual([{ session: 1, kinds: ["syntax"] }]));
+  });
+
+  test("proposal is rebuilt from the engine state without the event", async () => {
+    // Page rechargée : l'événement est passé, `analyses` suffit à retrouver la proposition.
+    setup(["tr101290"]);
+    const banner = await screen.findByTestId("analysis-banner");
+    expect(plain(banner.textContent)).toContain("À lancer : débits, syntaxe");
+  });
+
+  test("an unreadable analysis state proposes nothing and says so", async () => {
+    const { transport } = setup();
+    const io: ApiError = { type: "io", kind: "other" };
+    transport.on("analyses", () => io);
+    act(() => transport.emit({ type: "analysis_available", session: 1, kinds: KINDS }));
+    expect(await screen.findByTestId("analysis-banner-failed")).toHaveTextContent(/n’a pas pu être lu/);
+    expect(screen.queryByTestId("analysis-launch")).toBeNull();
+    // « Réessayer » relit l'état ; lu, la proposition revient.
+    transport.on("analyses", (r) => ({ session: r.session, value: analyses(["tr101290", "bitrate"]) }));
+    fireEvent.click(screen.getByTestId("analysis-reread"));
+    await waitFor(() => expect(plain(screen.getByTestId("analysis-banner").textContent)).toContain("À lancer : syntaxe"));
+    expect(startCalls(transport)).toEqual([]);
   });
 
   test("a refused launch is said in the banner", async () => {

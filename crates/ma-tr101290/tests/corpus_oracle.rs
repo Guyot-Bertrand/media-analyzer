@@ -1030,6 +1030,36 @@ fn adaptation_only_discontinuity_matches_tsduck() {
     assert_eq!(ours, theirs, "1.4 après le paquet {at}");
 }
 
+/// Vue Transport (TS.TR.VIEW.01, filtre par PID), côté moteur : sur chaque PID de `tr_cc`, la
+/// première et la dernière occurrence 1.4 du résumé mènent à l'image qui contient leur position
+/// (`frame_at` du programme 1, index complet), comme la première de tous les PID ci-dessous.
+#[test]
+fn cc_errors_of_tr_cc_lead_to_their_frames_on_each_pid() {
+    let a = analyze("tr_cc");
+    let rows: Vec<_> =
+        a.ta.summary(&[])
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.indicator == Indicator::Continuity)
+            .collect();
+    let pids: BTreeSet<Option<u16>> = rows.iter().map(|r| r.pid).collect();
+    assert_eq!(pids, BTreeSet::from([Some(0x100), Some(0x101)]));
+    for r in rows {
+        for o in [r.first, r.last] {
+            let frame = match a
+                .file
+                .index()
+                .frame_at(ReadLane::Query, 1, o.offset, true)
+                .unwrap()
+            {
+                FrameLookup::Frame(k) => Some(k),
+                other => panic!("pas d'image à l'offset {} : {other:?}", o.offset),
+            };
+            assert_eq!(o.decode_idx, frame, "{r:?}");
+        }
+    }
+}
+
 /// Critères reformulés de TS.TR.VIEW.01, NAV.ERR.01 et RPT.NAV.01, côté moteur : le premier 1.4
 /// du résumé de `tr_cc` mène à son image (`frame_at` du programme 1 à son offset, sur l'index
 /// complet) et se trouve au premier attendu 1.4 du manifeste.
