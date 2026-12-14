@@ -33,6 +33,7 @@ export function SyntaxPane({
   pane,
   title,
   sub,
+  subRaw = false,
   notes,
   rows,
   view,
@@ -46,6 +47,8 @@ export function SyntaxPane({
   pane: PaneId;
   title: string;
   sub: string;
+  /** Sous-titre fait de noms normatifs (ensembles de paramètres) : non traduisible. */
+  subRaw?: boolean;
   /** Mentions sous l'arbre (unités non détaillées, image endommagée…). */
   notes: ReactNode;
   rows: readonly SyntaxRow[];
@@ -229,7 +232,7 @@ export function SyntaxPane({
     <section className="sx-pane" aria-label={title} data-testid={`syntax-pane-${pane}`}>
       <div className="sx-pane-head">
         <span className="sx-pane-title">{title}</span>
-        <span className="sx-pane-sub" data-testid={`syntax-sub-${pane}`}>
+        <span className="sx-pane-sub" data-testid={`syntax-sub-${pane}`} translate={subRaw ? "no" : undefined}>
           {sub}
         </span>
       </div>

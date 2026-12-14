@@ -57,6 +57,11 @@ export function KeyValue(p: {
   dim?: boolean;
   /** Élément posé avant la valeur (badge du type d'image). */
   lead?: ReactNode;
+  /**
+   * Valeur faite de noms normatifs ou venus du fichier (codec, profil, type d'unité…) : non
+   * traduisible (`translate="no"`), jamais pseudo-localisée.
+   */
+  raw?: boolean;
 }): JSX.Element {
   const t = useT();
   const shared = useContext(CopyContext);
@@ -72,7 +77,7 @@ export function KeyValue(p: {
   const body = (
     <>
       {p.lead}
-      <span className="kv-text" id={`${domId}-text`} data-testid="kv-text">
+      <span className="kv-text" id={`${domId}-text`} data-testid="kv-text" translate={p.raw === true ? "no" : undefined}>
         {p.value}
       </span>
     </>

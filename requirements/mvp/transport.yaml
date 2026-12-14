@@ -165,7 +165,7 @@
     - Modifier un seuil change le résultat comme prévu (voir TS.TR1.PID.01).
   levels: [unit, ui]
   source: 01 §F6, §F18
-  status: validated
+  status: implemented
 
 - id: TS.TR.TEI.01
   title: Prise en compte des paquets TEI = 1
@@ -199,6 +199,7 @@
     - Pendant l'analyse d'un TS de 4 Go, le tableau de bord se met à jour au moins une fois par seconde et affiche la progression.
   levels: [ui]
   source: 03 §4.11 ; maquette TransportView.dc.html (état partiel)
+  # 2026-12-15 (M6a, Tâche 23) : reste validated — cadence d'une mise à jour par seconde, non mesurée à travers le pont (spec M6a §3.3) : M6b.
   status: validated
 
 - id: TS.ORACLE.01
@@ -224,7 +225,7 @@
     - La somme des parts des PID vaut 100 %.
   levels: [unit, ui]
   source: 01 §F1 (bitrates), §F6 ; maquette BitrateView.dc.html
-  status: validated
+  status: implemented
 
 - id: TS.BR.02
   title: Graphe des débits dans le temps
@@ -235,4 +236,4 @@
     - Le graphe du TS de référence comporte une série par PID et une courbe totale ; cliquer à 50 % de la durée amène à l'image médiane.
   levels: [ui]
   source: 03 §4.7 ; maquette BitrateView.dc.html
-  status: validated
+  status: implemented

@@ -99,6 +99,15 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null): string {
   }
 }
 
+/**
+ * Libellé non traduisible (`translate="no"`) : nom normatif d'une table ou du conteneur, ou nom
+ * du fichier.
+ */
+export function rawLabel(row: TreeRow): boolean {
+  const type = row.node?.kind.type;
+  return type === "transport_stream" || type === "pat" || type === "cat" || type === "sdt" || type === "other";
+}
+
 /** Résumé des messages d'un nœud (infobulle). */
 function stateSummary(node: StructureNode, t: T, n: (v: number) => string): string {
   const parts: string[] = [];
@@ -217,7 +226,7 @@ function RowInfo({ row, programs, t, l }: { row: TreeRow; programs: number; t: T
                   streams,
                 })
               : t("tree-program-info", { pcr: formatPid(k.pcr_pid, upper), streams })}
-          {k.provider !== null && k.provider !== "" ? ` · ${k.provider}` : ""}
+          {k.provider !== null && k.provider !== "" && <span translate="no">{` · ${k.provider}`}</span>}
         </>
       );
     }
@@ -227,7 +236,7 @@ function RowInfo({ row, programs, t, l }: { row: TreeRow; programs: number; t: T
         return (
           <>
             <VideoInfo video={k.video} />
-            {` · ${st}`}
+            <span translate="no">{` · ${st}`}</span>
           </>
         );
       }
@@ -236,7 +245,7 @@ function RowInfo({ row, programs, t, l }: { row: TreeRow; programs: number; t: T
         const codec = k.kind.type === "audio" && k.kind.codec !== null ? AUDIO_CODEC_NAMES[k.kind.codec] : null;
         return <>{[codec, t("tree-not-analysed"), st].filter((x) => x !== null).join(" · ")}</>;
       }
-      return <>{st}</>;
+      return <span translate="no">{st}</span>;
     }
     case "raw_es":
       return <VideoInfo video={k.video} />;
@@ -319,11 +328,11 @@ function Row({
         <TreeIconSvg icon={row.icon} />
         <span className="st-text">
           <span className="st-line">
-            <span className="st-label" data-testid="tree-label" translate={row.node?.kind.type === "transport_stream" ? "no" : undefined}>
+            <span className="st-label" data-testid="tree-label" translate={rawLabel(row) ? "no" : undefined}>
               {rowLabel(row, t, fileName)}
             </span>
             {row.pcr && (
-              <span className="st-pcr" data-testid="tree-pcr">
+              <span className="st-pcr" data-testid="tree-pcr" translate="no">
                 PCR
               </span>
             )}
@@ -559,7 +568,9 @@ export function StructureTree({ query, onHide }: { query: StructureQuery; onHide
           <span className="st-col-hier">{t("tree-col-hier")}</span>
         </Tooltip>
         <Tooltip content={t("tree-col-pid-tip")}>
-          <span className="st-col-pid">PID</span>
+          <span className="st-col-pid" translate="no">
+            PID
+          </span>
         </Tooltip>
       </div>
       {body}

@@ -46,7 +46,7 @@
     - L'application reste utilisable après l'erreur.
   levels: [unit, ui]
   source: 03 §4.11 (états d'erreur) ; 01 §F1
-  status: validated
+  status: implemented
 
 - id: STRUCT.OPEN.05
   title: Association manuelle d'une extension inconnue
@@ -58,7 +58,7 @@
     - Un second fichier .xyz s'ouvre directement comme TS.
   levels: [unit, ui]
   source: 01 §2.1 (extension inconnue)
-  status: validated
+  status: implemented
 
 - id: STRUCT.TREE.01
   title: Arbre PAT / CAT / PMT / ES avec PID et informations
@@ -74,7 +74,7 @@
     - Chaque ES indique son type (codec ou nature) ; la vidéo indique sa résolution et sa fréquence d'images.
   levels: [unit, ui]
   source: 01 §F1 ; 03 §4.2 ; maquette StructureTree.dc.html
-  status: validated
+  status: implemented
 
 - id: STRUCT.TREE.02
   title: Porteur du PCR
@@ -86,7 +86,7 @@
     - Sur un TS avec PCR sur PID dédié, ce PID apparaît dans l'arbre avec la mention « PCR ».
   levels: [unit, ui]
   source: 01 §F1 ; maquette StructureTree.dc.html
-  status: validated
+  status: implemented
 
 - id: STRUCT.TREE.03
   title: Nom de service via la SDT
@@ -112,7 +112,7 @@
     - Sur `ts_unsupported`, les nœuds VC-1 (0x0104) et AC-4 (0x0105) sont libellés « Vidéo » et « Audio », portent la mention « non analysé » et sont en style grisé ; la vidéo HEVC et l'AAC du même programme ne le sont pas.
   levels: [unit, ui]
   source: 01 §F1 ; maquette StructureTree.dc.html (nœuds en italique)
-  status: validated
+  status: implemented
 
 - id: STRUCT.TREE.05
   title: TS multi-programmes (MPTS)
@@ -151,7 +151,7 @@
     - Un flux sans message (0x0201, programme 2 de `tr_cc`) affiche la LED OK.
   levels: [unit, ui]
   source: 03 §4.2 ; maquette StructureTree.dc.html
-  status: validated
+  status: implemented
 
 - id: STRUCT.TREE.08
   title: Arbre de structure repliable en rail d'icônes
@@ -162,4 +162,4 @@
     - Le bouton de repli réduit le panneau à un rail ; un clic sur une icône sélectionne le flux correspondant.
   levels: [ui]
   source: maquette StructureTree.dc.html (mode replié), Portable.dc.html
-  status: validated
+  status: implemented

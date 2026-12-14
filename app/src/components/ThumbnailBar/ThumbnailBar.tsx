@@ -463,7 +463,7 @@ export function ThumbnailBar({
           onClick={on ? () => goTarget(target) : undefined}
         >
           {!forward && icon}
-          {intra && "I"}
+          {intra && <span translate="no">I</span>}
           {forward && icon}
         </button>
       </Tooltip>
@@ -530,7 +530,7 @@ export function ThumbnailBar({
                 {t("thumb-undecodable")}
               </span>
             )}
-            <span className={`thumb-type thumb-type-${i.picture.toLowerCase()} mono`} data-testid="thumb-type">
+            <span className={`thumb-type thumb-type-${i.picture.toLowerCase()} mono`} data-testid="thumb-type" translate="no">
               {typeText}
             </span>
             {issue !== undefined && (
@@ -540,7 +540,7 @@ export function ThumbnailBar({
             )}
             <span className="thumb-tags">
               {paramTags(i.param_sets).map((tag) => (
-                <span key={tag} className="thumb-tag mono" data-testid="thumb-tag">
+                <span key={tag} className="thumb-tag mono" data-testid="thumb-tag" translate="no">
                   {tag}
                 </span>
               ))}

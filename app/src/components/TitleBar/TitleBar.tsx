@@ -145,8 +145,14 @@ export function TitleBar({
         ) : file !== null && (
           <Tooltip content={t("file-tip", { path: file.path })}>
             <div className="titlebar-file" tabIndex={0}>
-              <span className="titlebar-file-name mono">{file.name}</span>
-              {dir !== "" && <span className="titlebar-file-dir">{dir}</span>}
+              <span className="titlebar-file-name mono" translate="no">
+                {file.name}
+              </span>
+              {dir !== "" && (
+                <span className="titlebar-file-dir" translate="no">
+                  {dir}
+                </span>
+              )}
             </div>
           </Tooltip>
         )}

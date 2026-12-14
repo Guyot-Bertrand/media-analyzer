@@ -161,6 +161,36 @@ cargo xtask mock record --check                      # compare sans écrire (éc
 `record_mock` de `ma-engine` en `--release` avec la feature de `ma-ffmpeg` qui correspond à la
 libavcodec du système, sur le corpus généré (`cargo xtask corpus gen`).
 
+### Interface (`app/`, M6a)
+
+L'interface est une application React/TypeScript (Vite) dans `app/`, qui importe le contrat
+`contract/engine-api.ts` tel quel. En M6a, elle tourne dans un navigateur, branchée au vrai moteur
+par le pont local de développement `ma-bridge` (127.0.0.1, jeton, un seul client ; jamais livré).
+Elle demande **Node 24** (`"engines": { "node": ">=24" }`) et npm :
+
+```bash
+cd app && npm ci                       # paquets de l'interface (package-lock.json)
+npx playwright install chromium        # navigateur des tests Playwright (une fois)
+cd ..
+cargo xtask ui serve --release         # construit le pont (release) et l'application, imprime l'URL à ouvrir
+cargo xtask ui serve --dev             # idem avec le serveur Vite (rechargement à chaud)
+cargo xtask ui check                   # étapes de l'interface de la CI, seules
+```
+
+`cargo xtask ui serve` construit `ma-bridge` (feature `ma-ffmpeg/<f>` de la libavcodec du
+système) et `app/dist/`, lance le pont et imprime `URL: http://127.0.0.1:<port>/?token=…` :
+ouvrir cette URL dans un navigateur, puis un fichier par « Ouvrir… » (chemin sur la machine du
+pont). Ctrl+C arrête le pont (et Vite avec `--dev`). `--port N` fixe le port.
+
+`cargo xtask ci` (et `cargo xtask ui check`) passe les étapes de l'interface après les tests Rust
+et le fuzzing court, avant la traçabilité : `npm ci`, types (`tsc`), lint (`eslint`), licences npm
+(`npm run licenses`), Vitest, construction `dist-mock/` et Playwright sur le mock d'enregistrements,
+construction du pont du banc (`target/e2e`, feature `ma-bridge/test-hooks`, jamais celui de
+`serve`) et de `dist/` (contrôlée : ni mock ni enregistrements), puis Playwright sur le pont (un
+pont par fichier de test, corpus généré `$MA_CORPUS_DIR` ; IMG.GRID.01 lit aussi le corpus public).
+Navigateurs de Playwright absents : l'étape échoue en citant `npx playwright install chromium`.
+Résultats JSON dans `target/ui/` (Vitest, Playwright mock et pont), lus par la traçabilité.
+
 ## 4. Outils de test uniquement (non requis pour construire)
 
 - **TSDuck** (oracle TS ; version de référence 3.45) : paquet `.deb` / `.rpm` des releases https://github.com/tsduck/tsduck/releases. Outils et plugins utilisés : `tsanalyze --json` (débits par PID, débit du multiplex) ; `tsp` avec les plugins `continuity` (discontinuités de compteur), `pcrverify` (gigue des PCR), `pcrextract` (PCR et PTS), `filter` et `count` (paquets TEI par PID) ; chaque chaîne `tsp` commence par `count --total --tag lus` : un oracle échoue si TSDuck n'a pas lu tout le fichier (il s'arrête au premier octet de synchro faux et ne lit pas les paquets de 208 octets) ou si sa sortie n'a pas la ligne attendue ; la génération du corpus (`ts_cbr25`) appelle aussi `tsanalyze`. **Requis par `cargo xtask ci`** : les tests qui l'utilisent échouent s'il est absent (« TSDuck absent : voir BUILD.md §4 »).

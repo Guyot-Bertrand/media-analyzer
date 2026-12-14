@@ -258,6 +258,14 @@
   color: var(--text-3);
 }
 
+/* En-têtes de colonne étroits : une traduction plus longue est coupée (libellé dans l'infobulle). */
+.tr-head .tr-c-occ,
+.tr-head .tr-c-at {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tr-occ-hit {
   font-weight: 600;
 }

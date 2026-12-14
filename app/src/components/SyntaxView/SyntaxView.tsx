@@ -383,6 +383,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
             pane="params"
             title={t("syntax-params-title")}
             sub={paramSub}
+            subRaw={frame.active.length > 0}
             notes={paramNotes}
             rows={paramRows}
             view={view}

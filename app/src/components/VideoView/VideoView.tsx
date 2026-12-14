@@ -455,6 +455,7 @@ export function VideoView({
               <span
                 key={`s${l.text}`}
                 className="video-grid-label video-grid-label-slice mono"
+                translate="no"
                 style={{ left: (l.x - r.x) * sx + 4, top: (l.y - r.y) * sy + 3 }}
               >
                 {l.text}
@@ -467,6 +468,7 @@ export function VideoView({
               <span
                 key={`t${l.text}`}
                 className="video-grid-label video-grid-label-tile mono"
+                translate="no"
                 style={{ right: drawn.width - (l.x - r.x) * sx + 4, top: (l.y - r.y) * sy + 3 }}
               >
                 {l.text}
@@ -591,7 +593,7 @@ export function VideoView({
               className="video-toggle video-comp mono"
               onToggle={() => toggleShow(k)}
             >
-              {k.toUpperCase()}
+              <span translate="no">{k.toUpperCase()}</span>
             </Toggle>
           ))}
         </div>
@@ -671,7 +673,7 @@ export function VideoView({
             <div className="video-info mono" data-testid="video-info">
               {frameData !== null && (
                 <Tooltip content={t("video-type-tip")}>
-                  <span className={`video-type video-type-${frameData.entry.picture.toLowerCase()}`} tabIndex={0}>
+                  <span className={`video-type video-type-${frameData.entry.picture.toLowerCase()}`} tabIndex={0} translate="no">
                     {frameData.entry.picture}
                   </span>
                 </Tooltip>

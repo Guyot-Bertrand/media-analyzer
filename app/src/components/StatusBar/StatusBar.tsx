@@ -200,7 +200,7 @@ export function StatusBar(): JSX.Element {
       ) : (
         <>
           <Tooltip content={t("status-file-tip", { path: file.path })}>
-            <span className="sb-item sb-file mono" tabIndex={0} data-testid="status-file">
+            <span className="sb-item sb-file mono" tabIndex={0} data-testid="status-file" translate="no">
               {file.name}
             </span>
           </Tooltip>

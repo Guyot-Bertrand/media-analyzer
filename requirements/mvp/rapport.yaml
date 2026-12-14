@@ -17,7 +17,7 @@
     - Sur `tts_h264`, le message global `tr-format-unsupported` (sans image ni position) a Image et Position à « — ».
   levels: [unit, ui]
   source: 01 §F17 ; 03 §4.9 ; maquette Report.dc.html
-  status: validated
+  status: implemented
 
 - id: RPT.FILTER.01
   title: Filtres, recherche et compteurs
@@ -33,7 +33,7 @@
     - Sur `tr_pcr`, rechercher « PCR » ne laisse que les messages dont la description contient PCR.
   levels: [ui]
   source: 03 §4.9
-  status: validated
+  status: implemented
 
 - id: RPT.GROUP.01
   title: Regroupement des messages répétés
@@ -49,7 +49,7 @@
     - Le regroupement peut être désactivé.
   levels: [unit, ui]
   source: 03 §4.9 ; maquette Report.dc.html
-  status: validated
+  status: implemented
 
 - id: RPT.MUTE.01
   title: Mise en sourdine après N occurrences
@@ -82,6 +82,7 @@
     - Avec 5 millions de messages, l'ouverture du rapport et un défilement jusqu'à la fin prennent moins de 1 s chacun, et la mémoire du processus moteur augmente de moins de 200 Mo.
   levels: [unit, ui]
   source: 02 §3.6
+  # 2026-12-15 (M6a, Tâche 23) : reste validated — critère de durée (< 1 s) et de mémoire, non mesuré à travers le pont (spec M6a §3.3) : M6b.
   status: validated
 
 - id: RPT.EXPORT.01
@@ -94,7 +95,7 @@
     - L'export texte est lisible et suit la langue de l'interface.
   levels: [unit, ui]
   source: 01 §F17 ; 02 §4.3 (formats)
-  status: validated
+  status: implemented
 
 - id: RPT.LOG.01
   title: Journaux persistants

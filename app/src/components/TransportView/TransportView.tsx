@@ -281,20 +281,26 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
             {(["p1", "p2"] as const).map((p) => (
               <div role="rowgroup" key={p}>
                 <div role="row" className="tr-head">
-                  <span role="columnheader" className="tr-c-name tr-head-title">
-                    {t(`tr-${p}`)}
-                  </span>
-                  <span role="columnheader" className="tr-c-occ">
-                    {t("tr-col-occ")}
-                  </span>
+                  <Tooltip content={t(`tr-${p}-tip`)}>
+                    <span role="columnheader" className="tr-c-name tr-head-title">
+                      {t(`tr-${p}`)}
+                    </span>
+                  </Tooltip>
+                  <Tooltip content={t("tr-col-occ-tip")}>
+                    <span role="columnheader" className="tr-c-occ">
+                      {t("tr-col-occ")}
+                    </span>
+                  </Tooltip>
                   <Tooltip content={t("tr-col-first-tip")}>
                     <span role="columnheader" className="tr-c-at">
                       {t("tr-col-first")}
                     </span>
                   </Tooltip>
-                  <span role="columnheader" className="tr-c-at">
-                    {t("tr-col-last")}
-                  </span>
+                  <Tooltip content={t("tr-col-last-tip")}>
+                    <span role="columnheader" className="tr-c-at">
+                      {t("tr-col-last")}
+                    </span>
+                  </Tooltip>
                   <Tooltip content={t("tr-col-dist-tip")}>
                     <span role="columnheader" className="tr-c-dist">
                       {t("tr-col-dist")}
@@ -481,7 +487,9 @@ function Row({
       >
         <span role="gridcell" className="tr-c-name">
           <Led state={led} size={12} label={stateLabel} />
-          <span className="tr-code mono">{v.indicator}</span>
+          <span className="tr-code mono" translate="no">
+            {v.indicator}
+          </span>
           <span className="tr-name" lang="en" translate="no" data-testid="tr-name">
             {name}
           </span>
