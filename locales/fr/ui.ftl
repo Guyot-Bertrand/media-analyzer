@@ -1119,5 +1119,8 @@ set-overridden = { $count ->
     [one] Votre choix a remplacé une valeur changée par le moteur pendant l’édition : { $fields }
    *[other] Vos choix ont remplacé des valeurs changées par le moteur pendant l’édition : { $fields }
 }
+set-ovr-ext = extension .{ $ext }
+set-ovr-indicators = indicateurs contrôlés
+set-unapplied = Modifications faites pendant l’enregistrement non appliquées
 set-invalid = Corriger les champs signalés avant d’appliquer
 set-clamped-title = Valeurs ramenées par le moteur

@@ -454,9 +454,75 @@ describe("settings dialog", () => {
     engine.value = { ...engine.value, formats: { extensions: { es: "mpeg2" } } };
     fireEvent.click(within(d).getByRole("button", { name: "Appliquer" }));
     expect(await within(d).findByTestId("settings-overridden")).toHaveTextContent(
-      "Votre choix a remplacé une valeur changée par le moteur pendant l’édition : formats.extensions.es",
+      "Votre choix a remplacé une valeur changée par le moteur pendant l’édition : extension .es",
     );
     expect(writes(t)[0]?.settings.formats.extensions).toEqual({ es: "hevc" });
+  });
+
+  test("an extension remembered before the write survives rows edited while saving", async () => {
+    const { t, engine } = settingsEngine({ ...syntheticSettings(), formats: { extensions: { es: "h264" } } });
+    let release: () => void = () => undefined;
+    t.on(
+      "set_settings",
+      (r) =>
+        new Promise<Settings>((done) => {
+          release = () => {
+            engine.value = r.settings;
+            done(r.settings);
+          };
+        }),
+    );
+    renderWithApp(<Harness section="video" />, { transport: t });
+    const d = await dialog();
+    fireEvent.click(within(d).getByRole("checkbox", { name: /Décodage matériel/ }));
+    // Le moteur mémorise « xyz » après la lecture du dialogue : la relecture de l'écriture l'a.
+    engine.value = { ...engine.value, formats: { extensions: { es: "h264", xyz: "ts" } } };
+    fireEvent.click(within(d).getByRole("button", { name: "Appliquer" }));
+    await waitFor(() => expect(writes(t)).toHaveLength(1));
+    // Pendant l'écriture, la ligne « es » est retouchée.
+    fireEvent.change(within(d).getByRole("combobox", { name: /^Format/ }), { target: { value: "hevc" } });
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    const exts = (): string[] => within(d).getAllByRole("textbox", { name: /^Extension/ }).map((e) => (e as HTMLInputElement).value);
+    await waitFor(() => expect(exts()).toEqual(["es", "xyz"]));
+    expect(within(d).getAllByRole("combobox", { name: /^Format/ }).map((e) => (e as HTMLSelectElement).value)).toEqual(["hevc", "ts"]);
+    // Écrite ensuite : « xyz » n'est pas retirée.
+    fireEvent.click(within(d).getByRole("button", { name: "Appliquer" }));
+    await waitFor(() => expect(writes(t)).toHaveLength(2));
+    expect(writes(t)[1]?.settings.formats.extensions).toEqual({ es: "hevc", xyz: "ts" });
+  });
+
+  test("ok does not close over input typed while saving", async () => {
+    const { t, engine } = settingsEngine();
+    let release: () => void = () => undefined;
+    t.on(
+      "set_settings",
+      (r) =>
+        new Promise<Settings>((done) => {
+          release = () => {
+            engine.value = r.settings;
+            done(r.settings);
+          };
+        }),
+    );
+    renderWithApp(<Harness section="video" />, { transport: t });
+    const d = await dialog();
+    fireEvent.click(within(d).getByRole("checkbox", { name: /Décodage matériel/ }));
+    fireEvent.click(within(d).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(writes(t)).toHaveLength(1));
+    fireEvent.change(within(d).getByRole("textbox", { name: /Nombre de GOP/ }), { target: { value: "7" } });
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    // Le dialogue reste ouvert et dit que la saisie n'est pas appliquée.
+    expect(await within(d).findByTestId("settings-unapplied")).toHaveTextContent(
+      "Modifications faites pendant l’enregistrement non appliquées",
+    );
+    expect(screen.queryByTestId("closed")).toBeNull();
+    expect(within(d).getByRole("textbox", { name: /Nombre de GOP/ })).toHaveValue("7");
   });
 
   test("syntax hex default and density are interface preferences", async () => {

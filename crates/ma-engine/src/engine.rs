@@ -87,7 +87,7 @@ use crate::report;
 use crate::sched::{JobCtx, JobSpec, SHUTDOWN_TIMEOUT, Scheduler};
 use crate::search;
 use crate::session::{self, Session};
-use crate::settings::{SettingsStore, config_dir_from};
+use crate::settings::{SettingsStore, config_dir_from, normalize_extension};
 use crate::structure;
 use crate::syntax;
 use crate::transport::{self, TRACK_SLICE};
@@ -310,9 +310,10 @@ enum Plan {
 
 impl Core {
     fn plan(&self, path: &Path, format: Option<FormatChoice>, remember: bool) -> Plan {
+        // Rangée comme les clés de `formats.extensions` (même règle que leur écriture).
         let ext = path
             .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
+            .map(|e| normalize_extension(&e.to_string_lossy()))
             .unwrap_or_default();
         let known = KNOWN_EXTENSIONS.contains(&ext.as_str());
         let associated = self.settings.get().formats.extensions.get(&ext).copied();
@@ -544,7 +545,7 @@ impl Core {
         }
         // Écriture du fichier de réglages hors de tout verrou de session.
         if let Some((ext, format)) = remember {
-            self.remember(ext, format);
+            self.remember(&ext, format);
         }
         let mut d = session.lock();
         if d.state == SessionState::Closed {
@@ -620,8 +621,13 @@ impl Core {
         self.journal.push(m);
     }
 
-    /// Mémorise `ext → format` ; les messages de l'écriture vont au journal.
-    fn remember(&self, ext: String, format: FormatChoice) {
+    /// Mémorise `ext → format` (rangée par [`normalize_extension`]) ; les messages de l'écriture
+    /// vont au journal.
+    fn remember(&self, ext: &str, format: FormatChoice) {
+        let ext = normalize_extension(ext);
+        if ext.is_empty() {
+            return;
+        }
         // Lue et écrite sous le verrou des écritures : un `set_settings` concurrent n'est pas
         // écrasé par une valeur lue avant lui.
         let (_, messages) = self.settings.update(|s| {

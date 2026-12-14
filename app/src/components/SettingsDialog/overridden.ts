@@ -1,0 +1,37 @@
+// Libellé lisible et traduit d'un réglage remplacé par le dialogue alors que le moteur l'avait
+// changé entre-temps (chemins `section.clé…` de `mergeEdits`) : « extension .es », libellé de la
+// ligne du réglage, code et nom d'un indicateur pour un seuil. Chemin inconnu : rendu tel quel.
+import type { TrIndicatorCode } from "@contract";
+import { INDICATOR_NAMES } from "../TransportView/indicators";
+import { THRESHOLDS } from "./model";
+
+type Translate = (id: string, args?: Record<string, string | number>) => string;
+
+/** Réglage → clé du libellé de sa ligne dans le dialogue. */
+const LABELS: Record<string, string> = {
+  "ui.language": "set-language",
+  "ui.theme": "set-theme",
+  "ui.hex_uppercase": "set-hex-upper",
+  "analysis.launch": "set-launch",
+  "video.hw_decode": "set-hw",
+  "video.jump_gops": "set-gops",
+  "report.mute_after": "set-mute",
+  logs: "set-sec-logs",
+  "logs.work_dir": "set-work-dir",
+  "logs.export_format": "set-export-format",
+  "tr101290.enabled": "set-ovr-indicators",
+  "tr101290.ignore_tei": "set-tei",
+  "tr101290.mean_rate_window_s": "set-rate-window",
+  "tr101290.pid_missing_all_streams": "set-pid-all",
+};
+
+export function overriddenLabel(path: string, t: Translate): string {
+  const ext = /^formats\.extensions\.(.*)$/.exec(path);
+  if (ext !== null) return t("set-ovr-ext", { ext: ext[1] ?? "" });
+  const key = LABELS[path];
+  if (key !== undefined) return t(key);
+  const field = /^tr101290\.(.+)$/.exec(path)?.[1];
+  const code = (Object.keys(THRESHOLDS) as TrIndicatorCode[]).find((c) => THRESHOLDS[c]?.field === field);
+  if (code !== undefined) return `${code} ${INDICATOR_NAMES[code]}`;
+  return path;
+}
