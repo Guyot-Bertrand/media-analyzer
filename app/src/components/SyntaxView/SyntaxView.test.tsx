@@ -1,10 +1,11 @@
-import type { LifecycleMessage } from "@contract";
+import type { FramesWindow, LifecycleMessage } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
 import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO, syntheticJob, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
-import { SYNTHETIC_AU_OFFSETS, syntheticSyntaxEngine } from "../../test/fixtures/syntheticSyntax";
+import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
+import { SYNTHETIC_AU_OFFSETS, syntheticAuBytes, syntheticSyntaxEngine } from "../../test/fixtures/syntheticSyntax";
 import { renderWithApp } from "../../test/render";
 import { SyntaxView } from "./SyntaxView";
 
@@ -307,5 +308,98 @@ describe("syntax view", () => {
     renderView(engine);
     expect(await screen.findByText("Syntaxe non disponible pour ce format de fichier.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
+  });
+
+  test("an evicted access unit is read again on retry with its syntax", async () => {
+    covers("SYN.VIEW.03");
+    // 1re lecture : AU plus gardée par le moteur ; la suivante (après `syntax_frame`) réussit.
+    const engine = syntheticSyntaxEngine({
+      bytes: (k) => (k === 0 ? { type: "not_ready", reason: "au_not_loaded" } : syntheticAuBytes()),
+    });
+    renderView(engine);
+    await loaded();
+    fireEvent.click(row("au", "IDR slice (5)"));
+    const status = await screen.findByTestId("hex-status");
+    await waitFor(() => expect(plain(status.textContent)).toContain("Octets de l’image pas encore chargés"));
+    expect(screen.queryAllByTestId("hex-byte")).toHaveLength(0);
+    const frames = engine.frameRequests.length;
+    fireEvent.click(screen.getByTestId("hex-retry"));
+    await waitFor(() => expect(screen.getAllByTestId("hex-byte").length).toBe(6));
+    // « Réessayer » a relu la syntaxe de l'image avant ses octets.
+    expect(engine.frameRequests.length).toBeGreaterThan(frames);
+    expect(engine.bytesRequests).toHaveLength(2);
+  });
+
+  test("bytes shorter than the unit are shown and the shortfall is said", async () => {
+    covers("SYN.VIEW.03");
+    // AU tronquée au milieu de la 1re tranche (octet 12, 6 octets) : 3 octets reçus sur 6.
+    const engine = syntheticSyntaxEngine({ bytes: () => syntheticAuBytes().slice(0, SYNTHETIC_AU_OFFSETS.slice + 3) });
+    renderView(engine);
+    await loaded();
+    fireEvent.click(row("au", "IDR slice (5)"));
+    await waitFor(() => expect(screen.getAllByTestId("hex-byte").length).toBe(3));
+    expect(plain(screen.getByTestId("hex-short").textContent)).toBe(
+      "Octets reçus plus courts que l’unité : 3 octets montrés sur 6, 3 octets manquent.",
+    );
+  });
+
+  test("the unit header led aggregates information faults too", async () => {
+    covers("SYN.ERR.01");
+    renderView(syntheticSyntaxEngine({ audInfo: true }));
+    await loaded();
+    const led = (r: HTMLElement): string | null => r.querySelector(".led")?.getAttribute("data-state") ?? null;
+    // AUD : une information seule ; SPS : erreur et avertissement, l'erreur l'emporte ; tranche : rien.
+    expect(led(row("au", "AUD (9)"))).toBe("info");
+    expect(led(row("params", "SPS 0"))).toBe("err");
+    expect(led(row("au", "IDR slice (5)"))).toBeNull();
+  });
+
+  test("stepping keeps the previous trees until the next frame is read and restarts the match counter", async () => {
+    covers("SYN.VIEW.02");
+    const engine = syntheticSyntaxEngine();
+    const { store } = renderView(engine);
+    await loaded();
+    fireEvent.change(screen.getByTestId("syntax-search"), { target: { value: "pic_order" } });
+    fireEvent.keyDown(screen.getByTestId("syntax-search"), { key: "Enter" });
+    fireEvent.keyDown(screen.getByTestId("syntax-search"), { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("syntax-search-count")).toHaveTextContent("3 / 3"));
+    // Image suivante : la fenêtre d'images ne la contient pas encore (réponse retenue).
+    let release: (() => void) | null = null;
+    engine.transport.on(
+      "frames_window",
+      (r) =>
+        new Promise((resolve) => {
+          const value: FramesWindow = { video: r.video, mode: r.mode, published: 25, items: [syntheticFrameItem(r.pres_idx)] };
+          release = () => resolve({ type: "ready", session: r.session, value });
+        }),
+    );
+    act(() => store.setState({ current: { video: SYNTHETIC_VIDEO, presIdx: 13 } }));
+    // Pas d'à-coup : les arbres de l'image 12 restent, marqués en cours.
+    expect(rows("au").map(elOf)).toContain("IDR slice (5)");
+    expect(pane("au")).toHaveAttribute("aria-busy", "true");
+    expect(plain(screen.getByTestId("syntax-sub-au").textContent)).toContain("Image 12");
+    await waitFor(() => expect(release).not.toBeNull());
+    act(() => release?.());
+    await waitFor(() => expect(plain(screen.getByTestId("syntax-sub-au").textContent)).toContain("Image 13"));
+    expect(pane("au")).not.toHaveAttribute("aria-busy");
+    // Autre image : le compteur repart de la première correspondance.
+    expect(screen.getByTestId("syntax-search-count")).toHaveTextContent("1 / 3");
+  });
+
+  test("the base switch is one tab stop moved by arrows", async () => {
+    covers("SYN.VIEW.01");
+    renderView();
+    await loaded();
+    const dec = screen.getByTestId("syntax-base-dec");
+    const hexB = screen.getByTestId("syntax-base-hex");
+    expect([dec.tabIndex, hexB.tabIndex]).toEqual([0, -1]);
+    dec.focus();
+    fireEvent.keyDown(dec, { key: "ArrowRight" });
+    expect(hexB).toHaveAttribute("aria-checked", "true");
+    expect([dec.tabIndex, hexB.tabIndex]).toEqual([-1, 0]);
+    expect(document.activeElement).toBe(hexB);
+    fireEvent.keyDown(hexB, { key: "ArrowLeft" });
+    expect(dec).toHaveAttribute("aria-checked", "true");
+    expect(document.activeElement).toBe(dec);
   });
 });

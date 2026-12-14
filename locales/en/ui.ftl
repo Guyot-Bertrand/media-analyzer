@@ -687,4 +687,7 @@ hex-grid-tip = Arrows: browse the bytes · Enter: select the first element start
 hex-active = Byte { $addr }: { $value } ({ $bits })
 hex-active-emulation = Byte { $addr }: { $value } ({ $bits }), emulation byte
 hex-pick = Select an element to show its bytes.
-hex-missing = Picture bytes no longer kept by the engine.
+hex-short = { $n ->
+    [one] Received bytes are shorter than the unit: { $shown } of { $total } bytes shown, { $count } byte missing.
+   *[other] Received bytes are shorter than the unit: { $shown } of { $total } bytes shown, { $count } bytes missing.
+}

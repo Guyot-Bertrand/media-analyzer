@@ -178,7 +178,18 @@ function syntheticCappedSei(): UnitTreeView {
 /** Octets de l'AU (unités aux offsets 4, 12, 20, 32 ; SPS de l'image 0 à l'offset 40). */
 export const SYNTHETIC_AU_OFFSETS = { aud: 4, slice: 12, sliceEmu: 20, sei: 32, sps: 40 } as const;
 
-export function syntheticSyntaxFrame(decode_idx: number, video: number, o: { omitted?: number; unknownSps?: boolean } = {}): SyntaxFrame {
+/** AUD ; `info` : son `primary_pic_type` porte une faute de gravité information. */
+function syntheticAud(info: boolean): UnitTreeView {
+  const field: Spec = { name: "primary_pic_type", bit: 8, len: 3, value: u(0) };
+  if (info) Object.assign(field, { fault: rule("syn-trailing-bits", "H.264 §7.4.2.4", 0), severity: "info" });
+  return tree([{ name: "nal_unit", bit: 0, len: 16, kids: [header(9, "AUD"), field] }], 2);
+}
+
+export function syntheticSyntaxFrame(
+  decode_idx: number,
+  video: number,
+  o: { omitted?: number; unknownSps?: boolean; audInfo?: boolean } = {},
+): SyntaxFrame {
   const unknown = o.unknownSps === true;
   return {
     video,
@@ -197,7 +208,7 @@ export function syntheticSyntaxFrame(decode_idx: number, video: number, o: { omi
       },
     ],
     units: [
-      { offset: SYNTHETIC_AU_OFFSETS.aud, unit_type: 9, tree: tree([{ name: "nal_unit", bit: 0, len: 16, kids: [header(9, "AUD")] }], 2) },
+      { offset: SYNTHETIC_AU_OFFSETS.aud, unit_type: 9, tree: syntheticAud(o.audInfo === true) },
       { offset: SYNTHETIC_AU_OFFSETS.slice, unit_type: 5, tree: syntheticSlice([], true) },
       { offset: SYNTHETIC_AU_OFFSETS.sliceEmu, unit_type: 1, tree: syntheticSlice([1], false) },
       { offset: SYNTHETIC_AU_OFFSETS.sei, unit_type: 6, tree: syntheticCappedSei() },
@@ -220,19 +231,33 @@ export function syntheticAuBytes(): ArrayBuffer {
   return b.buffer;
 }
 
-/** Moteur factice : navigation, `syntax_frame` et `syntax_bytes` (`frameError` : refus du moteur). */
-export function syntheticSyntaxEngine(o: { omitted?: number; unknownSps?: boolean; frameError?: ApiError } = {}): SyntheticNav & {
+/**
+ * Moteur factice : navigation, `syntax_frame` et `syntax_bytes` (`frameError` : refus du moteur ;
+ * `bytes` : réponse de la n-ième lecture d'octets, à partir de 0, à la place des octets de l'AU).
+ */
+export function syntheticSyntaxEngine(
+  o: {
+    omitted?: number;
+    unknownSps?: boolean;
+    audInfo?: boolean;
+    frameError?: ApiError;
+    bytes?: (n: number) => ArrayBuffer | ApiError;
+  } = {},
+): SyntheticNav & {
   bytesRequests: unknown[];
+  frameRequests: number[];
 } {
   const nav = syntheticNavEngine();
   const bytesRequests: unknown[] = [];
+  const frameRequests: number[] = [];
   nav.transport.on("syntax_frame", (r) => {
+    frameRequests.push(r.decode_idx);
     if (o.frameError !== undefined) return o.frameError;
     return { type: "ready", session: r.session, value: syntheticSyntaxFrame(r.decode_idx, r.video, o) };
   });
   nav.transport.onBytes((_m, r) => {
     bytesRequests.push(r);
-    return syntheticAuBytes();
+    return o.bytes === undefined ? syntheticAuBytes() : o.bytes(bytesRequests.length - 1);
   });
-  return { ...nav, bytesRequests };
+  return { ...nav, bytesRequests, frameRequests };
 }

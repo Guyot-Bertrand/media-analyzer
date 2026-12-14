@@ -17,11 +17,8 @@
   description: Chaque élément de syntaxe indique son nom normatif, sa valeur décodée, sa longueur en bits, son offset en bits depuis le début de l'unité et son interprétation.
   domain: F5
   lot: MVP
-  # 2026-12-14 (M6a, Tâche 17) : critère rapporté au corpus, à valider à la revue
-  # Critère précédent :
-  #   - Pour un SPS H.264 de référence, profile_idc vaut 100 (« High »), longueur 8, offset 8 ; level_idc vaut 40 (« 4.0 »).
   acceptance:
-    - Pour le SPS de `es_h264`, profile_idc vaut 100 (« High »), longueur 8, offset 8 ; level_idc vaut 31 (« 3.1 »).
+    - Pour un SPS H.264 de référence, profile_idc vaut 100 (« High »), longueur 8, offset 8 ; level_idc vaut 40 (« 4.0 »).
     - La somme des longueurs des éléments d'une unité égale la taille de son RBSP (hors octets d'émulation), à l'octet près.
   levels: [unit, ui]
   source: 01 §F5 ; 02 §3.2 (parsing instrumenté)
@@ -88,9 +85,9 @@
   description: Un élément dont la valeur est interdite ou incohérente (contrôles de base du parseur) est affiché en rouge avec la règle violée en infobulle, et un message est ajouté au rapport.
   domain: F5
   lot: MVP
-  # 2026-12-14 (M6a, Tâche 17) : à trancher à la revue — l'élément prend la couleur de la gravité
-  # de la règle rendue par le moteur ; la valeur réservée de `syn_sps_reserved`
-  # (`syn-h264-sps-reserved-zero`) est un avertissement dans ma-h264 : orange, pas rouge.
+  # 2026-12-14 (M6a, Tâche 17) : tranché par le contrôleur, à valider par le porteur — l'élément
+  # prend la couleur de la gravité de la règle rendue par le moteur ; la valeur réservée de
+  # `syn_sps_reserved` (`syn-h264-sps-reserved-zero`) est un avertissement dans ma-h264 : orange.
   acceptance:
     - Un SPS corrompu du corpus (valeur réservée) affiche l'élément en rouge, l'infobulle cite la règle, et le rapport contient un message de famille « Syntaxe ».
   levels: [unit, ui]

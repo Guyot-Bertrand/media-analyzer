@@ -84,6 +84,14 @@
   flex: 1;
 }
 
+.hx-short {
+  flex: none;
+  margin: 0;
+  padding: 2px var(--space-3);
+  font-size: var(--fs-small);
+  color: var(--warn);
+}
+
 .hx-scroller {
   flex: 1;
   min-height: 0;
