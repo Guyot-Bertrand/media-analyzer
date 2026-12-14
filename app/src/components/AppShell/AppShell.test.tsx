@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
@@ -10,8 +11,18 @@ import {
 import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
 import { TabBar } from "../Tabs/Tabs";
+import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { AppShell } from "./AppShell";
 import { layoutFor } from "./layout";
+
+/** Coque sous le fournisseur de l'ouverture (dialogues communs aux deux écrans). */
+function Shell(): JSX.Element {
+  return (
+    <OpenFlowProvider>
+      <AppShell />
+    </OpenFlowProvider>
+  );
+}
 
 const SHOWN = { structure: false, data: false, report: false };
 const LAYOUT = { structure: 20, data: 25, report: 30 };
@@ -38,7 +49,7 @@ describe("app shell", () => {
 
   test("hiding and showing a panel restores its size", () => {
     covers("UI.LAYOUT.02");
-    const { store, unmount } = renderWithApp(<AppShell />, {
+    const { store, unmount } = renderWithApp(<Shell />, {
       prefs: { layout: LAYOUT, hidden: SHOWN },
     });
     const before = panelSize("data");
@@ -60,7 +71,7 @@ describe("app shell", () => {
     // Remontage avec les préférences gardées : même disposition.
     const prefs = store.getState().prefs;
     unmount();
-    renderWithApp(<AppShell />, { prefs });
+    renderWithApp(<Shell />, { prefs });
     expect(Number(panelSize("structure"))).toBe(0);
     expect(Number(panelSize("report"))).toBe(0);
     expect(panelSize("data")).toBe(before);
@@ -69,7 +80,7 @@ describe("app shell", () => {
   });
 
   test("panel toggles and rails show the hidden panels again", () => {
-    const { store } = renderWithApp(<AppShell />, { prefs: { layout: LAYOUT, hidden: SHOWN } });
+    const { store } = renderWithApp(<Shell />, { prefs: { layout: LAYOUT, hidden: SHOWN } });
     const toggle = screen.getByRole("button", { name: "Panneau Structure" });
     expect(toggle).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(toggle);
@@ -87,7 +98,7 @@ describe("app shell", () => {
     const width = window.innerWidth;
     try {
       window.innerWidth = 1366;
-      const { store } = renderWithApp(<AppShell />);
+      const { store } = renderWithApp(<Shell />);
       expect(store.getState().prefs.hidden).toBeNull();
       expect(screen.getByTestId("rail-structure")).toBeInTheDocument();
       expect(screen.getByTestId("rail-data")).toBeInTheDocument();
@@ -109,7 +120,7 @@ describe("app shell", () => {
       session: r.session,
       value: syntheticStructure(),
     }));
-    const { store } = renderWithApp(<AppShell />, {
+    const { store } = renderWithApp(<Shell />, {
       transport,
       prefs: { hidden: SHOWN },
       state: {
@@ -155,7 +166,7 @@ describe("app shell", () => {
   });
 
   test("inactive controls keep their tooltip and do nothing", () => {
-    const { store } = renderWithApp(<AppShell />, { prefs: { hidden: SHOWN } });
+    const { store } = renderWithApp(<Shell />, { prefs: { hidden: SHOWN } });
     // Sans fichier : onglets inactifs, mais focalisables (le premier) et à infobulle.
     const tabs = viewTabs().getAllByRole("tab");
     for (const tab of tabs) {
@@ -179,85 +190,24 @@ describe("app shell", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent("Fichiers récents");
     fireEvent.click(recent);
     expect(store.getState().prefs.recent).toEqual([]);
-    expect(screen.getByTestId("session")).toHaveAttribute("data-state", "idle");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  test("path field opens the file and the session witness follows the store", async () => {
-    const transport = new FakeTransport().on("open", () => 1);
-    const { store } = renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
-    const field = screen.getByTestId("open-path");
-    fireEvent.change(field, { target: { value: "  /synthetic/one_program.ts " } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    await waitFor(() =>
-      expect(transport.calls).toContainEqual({ method: "open", request: { path: "/synthetic/one_program.ts" } }),
-    );
-    // Ouverture lancée : le focus quitte le champ pour la vue (raccourcis actifs).
-    await waitFor(() => expect(screen.getByTestId("view")).toHaveFocus());
-    act(() => store.setState({ sessionId: 1, session: syntheticReadySession(1) }));
-    expect(screen.getByTestId("session")).toHaveAttribute("data-state", "ready");
-    // Nom du fichier dans la barre de titre et dans la barre d'état.
-    expect(screen.getAllByText("one_program.ts")).toHaveLength(2);
-    expect(screen.getByTestId("status-file")).toHaveTextContent("one_program.ts");
-    // Ctrl+O : focus dans le champ du chemin.
-    act(() => (document.activeElement as HTMLElement | null)?.blur());
-    fireEvent.keyDown(document.body, { key: "o", code: "KeyO", ctrlKey: true });
-    expect(field).toHaveFocus();
-  });
-
-  test("a failed open shows the error dialog, never a system code", async () => {
-    const transport = new FakeTransport().on("open", () => ({ type: "io", kind: "not_found" }));
-    renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
-    const field = screen.getByTestId("open-path");
-    fireEvent.change(field, { target: { value: "/synthetic/absent.ts" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent("Fichier ou dossier introuvable.");
-    expect(dialog).toHaveTextContent("/synthetic/absent.ts");
-    // Coque inerte derrière le dialogue.
-    expect(screen.getByTestId("shell")).toHaveAttribute("inert");
-    fireEvent.click(screen.getByRole("button", { name: "Choisir un autre fichier…" }));
-    expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(screen.getByTestId("shell")).not.toHaveAttribute("inert");
-    expect(field).toHaveFocus();
-  });
-
-  test("an unexpected open rejection shows a generic message", async () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const transport = new FakeTransport().on("open", () => {
-      throw new Error("boom");
-    });
-    renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
-    const field = screen.getByTestId("open-path");
-    fireEvent.change(field, { target: { value: "/synthetic/a.ts" } });
-    fireEvent.keyDown(field, { key: "Enter" });
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveTextContent("Échec de la communication avec le moteur.");
-    expect(dialog.textContent).not.toMatch(/boom/);
-    expect(error).toHaveBeenCalledWith("open failed", expect.any(Error));
-    error.mockRestore();
-  });
-
-  test("a session that fails after opening shows its error", async () => {
+  test("open button and ctrl+o show the path dialog over an inert shell", () => {
     const transport = new FakeTransport().on("open", () => 2);
-    const { store } = renderWithApp(<AppShell />, { transport, prefs: { hidden: SHOWN } });
+    renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN } });
+    fireEvent.click(screen.getByRole("button", { name: "Ouvrir…" }));
+    const dialog = screen.getByRole("dialog", { name: "Ouvrir un fichier" });
+    expect(screen.getByTestId("shell")).toHaveAttribute("inert");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("shell")).not.toHaveAttribute("inert");
+    fireEvent.keyDown(document.body, { key: "o", code: "KeyO", ctrlKey: true });
     const field = screen.getByTestId("open-path");
-    fireEvent.change(field, { target: { value: "/synthetic/x.mxf" } });
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "/synthetic/one_program.ts" } });
     fireEvent.keyDown(field, { key: "Enter" });
-    await waitFor(() => expect(transport.calls.some((c) => c.method === "open")).toBe(true));
-    act(() =>
-      store.setState({
-        sessionId: 2,
-        session: {
-          session: 2,
-          state: "failed",
-          file: null,
-          suggested: null,
-          error: { type: "unsupported", reason: "unrecognized" },
-        },
-      }),
-    );
-    const dialog = await screen.findByRole("alertdialog");
-    expect(dialog).toHaveAccessibleName("Format non pris en charge pour l’instant");
-    expect(screen.getByTestId("session")).toHaveAttribute("data-state", "failed");
+    expect(transport.calls).toContainEqual({ method: "open", request: { path: "/synthetic/one_program.ts" } });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

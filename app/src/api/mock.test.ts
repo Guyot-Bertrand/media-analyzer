@@ -78,12 +78,26 @@ describe("MockTransport", () => {
     expect((err as EngineFailure).error).toEqual({ type: "unsupported", reason: "no_transport" });
   });
 
+  test("recordings start with the idle session read before any open", async () => {
+    for (const [name, rec] of recordings) {
+      expect(rec.calls[0], name).toEqual({
+        method: "session",
+        request: {},
+        response: { error: null, file: null, session: null, state: "idle", suggested: null },
+      });
+      // Première relecture de l'état : aucune session (accueil) ; après l'ouverture, la session.
+      const t = new MockTransport(rec);
+      await expect(t.call("session", {})).resolves.toMatchObject({ session: null, state: "idle" });
+      await expect(t.call("session", {})).resolves.toMatchObject({ session: 1, state: "ready" });
+    }
+  });
+
   test("mock emits recorded events after open", async () => {
     const rec = recording("es_h264");
     const t = new MockTransport(rec);
     const heard: Event[] = [];
     t.onEvent((e) => heard.push(e));
-    await t.call("set_settings", rec.calls[0]?.request as never);
+    await t.call("set_settings", rec.calls.find((c) => c.method === "set_settings")?.request as never);
     expect(heard).toEqual([]);
     const forFirst = rec.events.filter((e) => sessionOf(e) === 1 || sessionOf(e) === null);
     const all = new Promise<void>((resolve) => {

@@ -1,9 +1,10 @@
 // Barre de titre (TitleBar.dc.html) : logo, menus, fichier ouvert ; barre d'outils : ouverture
-// (bouton et champ du chemin), actions sur le fichier, bascules des panneaux, réglages. Sur un
-// écran étroit, les boutons perdent leur libellé (maquette Portable). « Aller à » et erreur
-// précédente / suivante passent par la barre de vignettes ; les actions des tâches suivantes
-// (récents, export, réglages) sont posées inactives (`aria-disabled`, focalisables, sans action).
-import type { JSX, KeyboardEvent, RefObject } from "react";
+// (dialogue d'ouverture), actions sur le fichier, bascules des panneaux, réglages. Sur un écran
+// étroit, les boutons perdent leur libellé (maquette Portable). Sans fichier (accueil), les actions
+// sur le fichier sont inactives. « Aller à » et erreur précédente / suivante passent par la barre de
+// vignettes ; les actions des tâches suivantes (récents, export, réglages) sont posées inactives
+// (`aria-disabled`, focalisables, sans action).
+import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import type { PanelHidden } from "../../store/prefs";
 import type { PanelId } from "../AppShell/layout";
@@ -32,6 +33,8 @@ function ToolButton({
   compact,
   primary = false,
   disabled = false,
+  focusAfterDialog = false,
+  testId,
   onClick,
 }: {
   icon: IconName;
@@ -40,6 +43,9 @@ function ToolButton({
   compact: boolean;
   primary?: boolean;
   disabled?: boolean;
+  /** Reprend le focus quand un dialogue d'ouverture se ferme sans autre cible. */
+  focusAfterDialog?: boolean;
+  testId?: string;
   onClick?: (() => void) | undefined;
 }): JSX.Element {
   const t = useT();
@@ -51,6 +57,8 @@ function ToolButton({
         aria-label={t(labelId)}
         // Inactif mais focalisable : l'infobulle reste lisible au survol et au clavier.
         aria-disabled={disabled || undefined}
+        data-open-focus={focusAfterDialog || undefined}
+        data-testid={testId}
         onClick={disabled ? undefined : onClick}
       >
         <Icon name={icon} />
@@ -64,28 +72,24 @@ export function TitleBar({
   compact,
   hidden,
   onTogglePanel,
-  pathField,
-  onOpenPath,
+  onOpen,
+  onCloseFile,
   file,
   navigation,
 }: {
   compact: boolean;
   hidden: PanelHidden;
   onTogglePanel: (id: PanelId) => void;
-  pathField: RefObject<HTMLInputElement | null>;
-  onOpenPath: (path: string) => void;
+  /** Dialogue d'ouverture. */
+  onOpen: () => void;
+  /** Ferme le fichier ouvert (entrée du menu Fichier, avec un fichier). */
+  onCloseFile: () => void;
   /** Fichier ouvert : nom et chemin complet. */
   file: { name: string; path: string } | null;
   /** Navigation (« Aller à », erreurs) ; `null` sans image courante : boutons inactifs. */
   navigation: { goto: () => void; nextError: () => void; prevError: () => void } | null;
 }): JSX.Element {
   const t = useT();
-  const focusPath = (): void => pathField.current?.focus();
-  const onPathKey = (e: KeyboardEvent<HTMLInputElement>): void => {
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    onOpenPath(e.currentTarget.value);
-  };
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
   // Ordre des maquettes et des raccourcis : structure, rapport, données.
   const panels: PanelId[] = ["structure", "report", "data"];
@@ -102,7 +106,10 @@ export function TitleBar({
             label={t("menu-file")}
             tip={t("menu-file-tip")}
             items={[
-              { id: "open", label: t("tb-open"), tip: t("tb-open-tip"), shortcut: OPEN_SHORTCUT, run: focusPath },
+              { id: "open", label: t("tb-open"), tip: t("tb-open-tip"), shortcut: OPEN_SHORTCUT, run: onOpen },
+              ...(file === null
+                ? []
+                : [{ id: "close", label: t("menu-file-close"), tip: t("menu-file-close-tip"), run: onCloseFile }]),
             ]}
           />
           <Menu
@@ -133,20 +140,16 @@ export function TitleBar({
       </div>
 
       <div role="toolbar" aria-label={t("toolbar-label")} className="toolbar">
-        <ToolButton icon="open" labelId="tb-open" shortcut={OPEN_SHORTCUT} compact={compact} primary onClick={focusPath} />
-        <Tooltip content={t("open-path-tip")} shortcut={OPEN_SHORTCUT}>
-          <input
-            ref={pathField}
-            type="text"
-            className="open-path mono"
-            data-testid="open-path"
-            aria-label={t("open-path-label")}
-            placeholder={t("open-path-placeholder")}
-            spellCheck={false}
-            autoComplete="off"
-            onKeyDown={onPathKey}
-          />
-        </Tooltip>
+        <ToolButton
+          icon="open"
+          labelId="tb-open"
+          shortcut={OPEN_SHORTCUT}
+          compact={compact}
+          primary
+          focusAfterDialog={file !== null}
+          testId="toolbar-open"
+          onClick={onOpen}
+        />
         <ToolButton icon="recent" labelId="tb-recent" shortcut="Ctrl+Shift+O" compact={compact} disabled />
         <div aria-hidden="true" className="toolbar-divider" />
         <ToolButton icon="export" labelId="tb-export" shortcut="Ctrl+E" compact={compact} disabled />

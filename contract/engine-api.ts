@@ -1738,7 +1738,13 @@ export type ExportView = { job: JobId, };
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
-export type OpenRequest = { path: string, format?: FormatChoice | null, };
+export type OpenRequest = { path: string, format?: FormatChoice | null,
+/**
+ * Format imposé sur une extension inconnue : `false` ouvre sans mémoriser l'association
+ * (case « toujours pour cette extension » décochée) ; absent ou `true` : mémorisée une fois
+ * le fichier ouvert (STRUCT.OPEN.05).
+ */
+remember?: boolean | null, };
 
 /**
  * `close` : ferme la session.

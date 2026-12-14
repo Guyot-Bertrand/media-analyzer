@@ -2,10 +2,15 @@
 // tableaux, thème « système », disposition des panneaux. Stockage local du navigateur en M6a
 // (`localPrefs`), stockage de la coque Tauri en M6b.
 
-/** Fichier ouvert récemment ; `size` : `null` si inconnue. `openedAt` : ms depuis l'époque Unix. */
+/**
+ * Fichier ouvert récemment, tel que l'hôte l'a vu à l'ouverture (`Host.stat`) : `size` et
+ * `modifiedMs` (date de modification, ms depuis l'époque Unix) servent à signaler un fichier
+ * modifié depuis ; `null` si inconnues. `openedAt` : ms depuis l'époque Unix.
+ */
 export interface RecentFile {
   path: string;
   size: number | null;
+  modifiedMs: number | null;
   openedAt: number;
 }
 
@@ -81,18 +86,26 @@ export function capRecent(recent: readonly RecentFile[]): RecentFile[] {
   return out;
 }
 
+function isFiniteOrNull(v: unknown): v is number | null {
+  return v === null || (typeof v === "number" && Number.isFinite(v));
+}
+
 function readRecent(v: unknown): RecentFile[] {
   if (!Array.isArray(v)) return DEFAULT_PREFS.recent;
   const out: RecentFile[] = [];
   for (const r of v as unknown[]) {
+    if (!isObject(r)) continue;
+    const { path, size, openedAt } = r;
+    // Date de modification absente (préférences antérieures à la Tâche 21) : inconnue.
+    const modifiedMs = r["modifiedMs"] ?? null;
     if (
-      isObject(r) &&
-      typeof r["path"] === "string" &&
-      (r["size"] === null || (typeof r["size"] === "number" && Number.isFinite(r["size"]))) &&
-      typeof r["openedAt"] === "number" &&
-      Number.isFinite(r["openedAt"])
+      typeof path === "string" &&
+      isFiniteOrNull(size) &&
+      isFiniteOrNull(modifiedMs) &&
+      typeof openedAt === "number" &&
+      Number.isFinite(openedAt)
     ) {
-      out.push({ path: r["path"], size: r["size"], openedAt: r["openedAt"] });
+      out.push({ path, size, modifiedMs, openedAt });
     }
   }
   return capRecent(out);

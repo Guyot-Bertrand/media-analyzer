@@ -4,8 +4,9 @@
 // masquables (Ctrl+1/2/3, réduits à un rail), disposition gardée dans les préférences
 // (UI.LAYOUT.02) ; repliés par défaut sur un écran étroit (UI.LAYOUT.03). Les vues des tâches
 // suivantes se posent dans les emplacements (`data-testid` : panel-structure, view, panel-data,
-// thumbnails, panel-report, statusbar).
-import type { SessionId, StructureNode } from "@contract";
+// thumbnails, panel-report, statusbar). N'existe qu'avec un fichier ouvert (sinon : accueil) ;
+// l'ouverture et ses dialogues sont communs aux deux écrans (`OpenFlowProvider`).
+import type { StructureNode } from "@contract";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   Group,
@@ -15,17 +16,16 @@ import {
   type Layout,
   type LayoutChangedMeta,
 } from "react-resizable-panels";
-import { EngineFailure, TransportFailure } from "../../api/errors";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
-import { useApp, useAppStore, useClient } from "../../store/context";
+import { useApp, useAppStore } from "../../store/context";
 import type { PanelHidden, UiPrefs } from "../../store/prefs";
 import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
-import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
 import { tabsFor, type SelectionKind } from "../Tabs/tabs";
-import { OPEN_SHORTCUT, PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
+import { useOpenFlow } from "../OpenDialog/openFlow";
+import { PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
 import { ReportTable } from "../ReportTable/ReportTable";
 import { StatusBar } from "../StatusBar/StatusBar";
@@ -55,8 +55,8 @@ function streamKind(node: StructureNode, pid: number): SelectionKind {
   return null;
 }
 
-/** Largeur de la fenêtre, suivie. */
-function useNarrow(): boolean {
+/** Fenêtre étroite (moins de `NARROW_WIDTH` px), suivie. */
+export function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(() => window.innerWidth < NARROW_WIDTH);
   useEffect(() => {
     const onResize = (): void => setNarrow(window.innerWidth < NARROW_WIDTH);
@@ -117,16 +117,10 @@ function PanelSeparator(): JSX.Element {
   );
 }
 
-/** Échec d'ouverture affiché par le dialogue. */
-interface OpenFailure {
-  error: EngineFailure | TransportFailure;
-  path: string;
-}
-
 export function AppShell(): JSX.Element {
   const t = useT();
-  const client = useClient();
   const store = useAppStore();
+  const flow = useOpenFlow();
   const session = useApp((s) => s.session);
   const sessionId = useApp((s) => s.sessionId);
   const selection = useApp((s) => s.selection);
@@ -137,8 +131,6 @@ export function AppShell(): JSX.Element {
   const layouts = layoutFor(prefs.layout, hidden);
   const hGroup = useGroupRef();
   const vGroup = useGroupRef();
-  const pathField = useRef<HTMLInputElement>(null);
-  const viewRef = useRef<HTMLDivElement>(null);
   const navActions = useRef<NavActions | null>(null);
 
   // Disposition appliquée aux groupes quand les préférences ou les panneaux masqués changent.
@@ -189,48 +181,6 @@ export function AppShell(): JSX.Element {
     tabs.find((tab) => tab.available)?.id ??
     null;
 
-  // Ouverture par le champ du chemin ; échec de l'ouverture ou de la session ouverte : dialogue.
-  const [opened, setOpened] = useState<{ id: SessionId; path: string } | null>(null);
-  const [openFailure, setOpenFailure] = useState<OpenFailure | null>(null);
-  const openPath = (raw: string): void => {
-    const path = raw.trim();
-    if (path === "") return;
-    setOpenFailure(null);
-    client.call("open", { path }).then(
-      (id) => {
-        setOpened({ id, path });
-        // Ouverture lancée : focus sur la vue, pour que les raccourcis (inactifs dans le champ)
-        // servent aussitôt.
-        viewRef.current?.focus();
-      },
-      (e: unknown) => {
-        if (e instanceof EngineFailure || e instanceof TransportFailure) {
-          setOpenFailure({ error: e, path });
-        } else {
-          console.error("open failed", e);
-          setOpenFailure({ error: new TransportFailure("other", String(e)), path });
-        }
-      },
-    );
-  };
-  const sessionFailure: OpenFailure | null =
-    opened !== null && session?.session === opened.id && session.state === "failed" && session.error !== null
-      ? { error: new EngineFailure(session.error), path: opened.path }
-      : null;
-  const failure = openFailure ?? sessionFailure;
-  // Focus rendu au champ du chemin une fois le dialogue fermé (la coque n'est plus inerte).
-  const refocusPath = useRef(false);
-  const closeFailure = (): void => {
-    setOpenFailure(null);
-    setOpened(null);
-    refocusPath.current = true;
-  };
-  useEffect(() => {
-    if (failure !== null || !refocusPath.current) return;
-    refocusPath.current = false;
-    pathField.current?.focus();
-  }, [failure]);
-
   const shortcuts: Shortcut[] = [
     ...PANEL_IDS.map((id) => ({ keys: PANEL_SHORTCUTS[id], run: () => togglePanel(id) })),
     ...Array.from({ length: ALT_TABS }, (_, i) => ({
@@ -240,19 +190,18 @@ export function AppShell(): JSX.Element {
         if (tab?.available === true) setChosenTab(tab.id);
       },
     })),
-    { keys: OPEN_SHORTCUT, run: () => pathField.current?.focus() },
   ];
-  useShortcuts(failure === null ? shortcuts : []);
+  useShortcuts(shortcuts);
 
   const file = session?.file ?? null;
   return (
-    <div className={narrow ? "shell compact" : "shell"} data-testid="shell" inert={failure !== null}>
+    <div className={narrow ? "shell compact" : "shell"} data-testid="shell" inert={flow.modal}>
       <TitleBar
         compact={narrow}
         hidden={hidden}
         onTogglePanel={togglePanel}
-        pathField={pathField}
-        onOpenPath={openPath}
+        onOpen={() => flow.showOpenDialog()}
+        onCloseFile={() => flow.closeFile()}
         file={file === null ? null : { name: file.name, path: file.path }}
         navigation={
           ready && selection.video !== null
@@ -307,7 +256,6 @@ export function AppShell(): JSX.Element {
                     {ready && <AnalysisBanner />}
                     <Tooltip content={t("region-view-tip")} hover={false}>
                       <div
-                        ref={viewRef}
                         role="tabpanel"
                         id={activeTab === null ? undefined : `${tabDomId(activeTab)}-panel`}
                         aria-labelledby={activeTab === null ? undefined : tabDomId(activeTab)}
@@ -352,19 +300,6 @@ export function AppShell(): JSX.Element {
         {hidden.report && <Rail id="report" onShow={() => togglePanel("report")} />}
       </div>
       <StatusBar />
-      <span data-testid="session" data-state={session?.state ?? "idle"} data-session={sessionId ?? ""} hidden />
-      {failure !== null && (
-        <ErrorDialog
-          error={failure.error}
-          path={failure.path}
-          onClose={closeFailure}
-          onChooseFile={closeFailure}
-          onRetry={() => {
-            closeFailure();
-            void store.getState().reconnect();
-          }}
-        />
-      )}
     </div>
   );
 }

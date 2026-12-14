@@ -22,7 +22,7 @@ export interface BridgeInfo {
 
 export interface AppPage {
   page: Page;
-  /** Saisie du chemin du fichier du corpus, puis attente de l'état prêt. */
+  /** Saisie du chemin du fichier du corpus (dialogue d'ouverture), puis attente de l'état prêt. */
   openFile(name: string): Promise<void>;
   /** Saisie d'un chemin absolu, puis attente de l'état prêt. */
   openPath(path: string): Promise<void>;
@@ -232,6 +232,12 @@ function listenReplies(page: Page): EngineReplies {
   return { of: (method) => got.filter((g) => g.method === method).map(({ request, value }) => ({ request, value })) };
 }
 
+/** Affiche le dialogue d'ouverture par le bouton « Ouvrir… » de la barre d'outils (toute langue). */
+export async function showOpenDialog(page: Page): Promise<void> {
+  await page.getByTestId("toolbar-open").click();
+  await expect(page.getByTestId("open-path")).toBeFocused();
+}
+
 export const test = base.extend<{ bridge: BridgeInfo; app: AppPage; engine: EngineReplies }>({
   engine: async ({ page }, provide) => {
     await provide(listenReplies(page));
@@ -248,11 +254,13 @@ export const test = base.extend<{ bridge: BridgeInfo; app: AppPage; engine: Engi
     await page.goto(bridge.url);
     await expect(page.getByTestId("connection")).toHaveAttribute("data-state", "up");
     const openPath = async (path: string): Promise<void> => {
-      // Champ de saisie du chemin et état de session : posés par l'écran d'ouverture. Une page
-      // neuve peut reprendre la session ouverte par le test précédent (même pont) : on attend la
-      // session dont `open` a rendu le numéro, puis son état prêt.
+      // Dialogue d'ouverture (bouton « Ouvrir… » de la barre d'outils, sur l'accueil comme sur
+      // l'écran principal), saisie du chemin, Entrée. Une page neuve peut reprendre la session
+      // ouverte par le test précédent (même pont) : on attend la session dont `open` a rendu le
+      // numéro, puis son état prêt.
       const marker = page.getByTestId("session");
       const opened = engine.of("open").length;
+      await showOpenDialog(page);
       await page.getByTestId("open-path").fill(path);
       await page.getByTestId("open-path").press("Enter");
       await expect.poll(() => engine.of("open").length).toBeGreaterThan(opened);

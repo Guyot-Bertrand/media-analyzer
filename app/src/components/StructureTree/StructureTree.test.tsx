@@ -9,6 +9,7 @@ import { syntheticTree } from "../../test/fixtures/syntheticTree";
 import { installPanelGeometry } from "../../test/panelGeometry";
 import { renderWithApp } from "../../test/render";
 import { AppShell } from "../AppShell/AppShell";
+import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { ReportTable } from "../ReportTable/ReportTable";
 import { StructureTree } from "./StructureTree";
 import { useStructure } from "./useStructure";
@@ -326,7 +327,7 @@ describe("structure rail", () => {
     covers("STRUCT.TREE.08");
     // jsdom n'a pas WebGL2 : la vue Vidéo le signale ; ce seul message est attendu (vérifié en fin).
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const { store } = renderWithApp(<AppShell />, {
+    const { store } = renderWithApp(<OpenFlowProvider><AppShell /></OpenFlowProvider>, {
       transport: treeTransport(),
       prefs: { hidden: { structure: false, data: true, report: true } },
       state: READY,

@@ -8,9 +8,10 @@
 //!     [`OPEN_SLICE`] ; puis `Ready` (tâche `Index` créée) ou `Failed` (erreur typée) ;
 //!   - sinon : tête lue et détectée sur ce fil, puis `NeedsFormat` avec le format reconnu, sans
 //!     rien ouvrir. `open(chemin, Some(format))` sur une extension inconnue mémorise l'association
-//!     une fois le fichier ouvert. Une association des réglages prime sur la détection, même
-//!     pour une extension connue : une association périmée (`bin = "h264"` écrite à la main)
-//!     force donc ce format ; le moteur ne mémorise que les extensions inconnues.
+//!     une fois le fichier ouvert (sauf `remember` faux de la requête `open`). Une association
+//!     des réglages prime sur la détection, même pour une extension connue : une association
+//!     périmée (`bin = "h264"` écrite à la main) force donc ce format ; le moteur ne mémorise
+//!     que les extensions inconnues.
 //!
 //!   Aucune méthode de `Engine` n'attend ce fil ; une session fermée pendant l'ouverture
 //!   l'abandonne (le fil `ma-open` n'est jamais attendu).
@@ -308,7 +309,7 @@ enum Plan {
 }
 
 impl Core {
-    fn plan(&self, path: &Path, format: Option<FormatChoice>) -> Plan {
+    fn plan(&self, path: &Path, format: Option<FormatChoice>, remember: bool) -> Plan {
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
@@ -318,7 +319,8 @@ impl Core {
         match (format, associated) {
             (Some(f), _) => Plan::Open {
                 forced: Some(f),
-                remember: (!ext.is_empty() && !known && associated != Some(f)).then_some(ext),
+                remember: (remember && !ext.is_empty() && !known && associated != Some(f))
+                    .then_some(ext),
             },
             (None, Some(f)) => Plan::Open {
                 forced: Some(f),
@@ -1012,6 +1014,17 @@ impl Engine {
     /// ne prend pas de session, elle en crée une. Un chemin qui n'est pas de l'UTF-8 est refusé :
     /// session `Failed` avec `Unsupported { PathNotUtf8 }`.
     pub fn open(&self, path: &Path, format: Option<FormatChoice>) -> SessionId {
+        self.open_as(path, format, true)
+    }
+
+    /// [`Engine::open`] ; `remember` faux : un format imposé sur une extension inconnue n'est pas
+    /// mémorisé dans `formats.extensions` (méthode `open` du contrat, champ `remember`).
+    pub(crate) fn open_as(
+        &self,
+        path: &Path,
+        format: Option<FormatChoice>,
+        remember: bool,
+    ) -> SessionId {
         let mut cur = self.lock();
         self.close_current(&cur);
         cur.last_id += 1;
@@ -1032,7 +1045,7 @@ impl Engine {
             );
             return id;
         }
-        let plan = self.core.plan(path, format);
+        let plan = self.core.plan(path, format, remember);
         let core = Arc::clone(&self.core);
         let follower = Arc::clone(&session);
         let spawned = thread::Builder::new()

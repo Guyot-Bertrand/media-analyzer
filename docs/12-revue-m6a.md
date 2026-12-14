@@ -16,12 +16,11 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   la précision du moteur (`MsgRef`) s'affiche sous le message. Les titres suivent le genre d'échec
   (fichier illisible, format non pris en charge, moteur injoignable, autre échec) : le moteur ne
   distingue pas un fichier distant (« Le serveur de fichiers ne répond plus ») d'une autre erreur de
-  lecture, et « Continuer hors ligne » n'a pas d'équivalent. « Ouvrir comme ES brut… » (choix du
-  format) vient avec l'accueil (Tâche 21). Fond assombri derrière le dialogue (absent de la
+  lecture, et « Continuer hors ligne » n'a pas d'équivalent. « Ouvrir comme ES brut… » : voir
+  l'accueil (Tâche 21). Fond assombri derrière le dialogue (absent de la
   maquette, qui montre les dialogues seuls).
-- **Champ du chemin** dans la barre d'outils (absent de la maquette) : ouverture minimale par
-  chemin, validée par Entrée (Ctrl+O y place le focus), en attendant l'accueil (Tâche 21) et les
-  dialogues natifs (M6b).
+- **Champ du chemin** dans la barre d'outils : retiré à la Tâche 21 (comme dans la maquette) ;
+  « Ouvrir… » et Ctrl+O affichent le dialogue d'ouverture (voir l'accueil, Tâche 21).
 - **Menus** : Fichier (Ouvrir) et Affichage (bascules des trois panneaux) seulement ; Analyse,
   Outils et Aide sont posés inactifs (focalisables, infobulle « bientôt » / « versions suivantes »).
   Thème, langue et décimal/hexadécimal rejoindront Affichage avec les réglages (Tâche 22).
@@ -566,3 +565,48 @@ Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
   `ts_ref` comme le plan le nommait : les images de `ts_ref` ne sont décidées qu'à la fin du
   fichier, il n'est prêt (`wait_first_frame`) qu'indexé en entier. Le pont du banc est construit à
   part (`<target>/e2e`) ; celui de `<target>/debug` (`cargo xtask ui serve`) n'a jamais ce crochet.
+
+## Accueil et ouverture d'un fichier (Tâche 21)
+
+- **Écrans** : l'écran principal n'existe qu'avec un fichier prêt ; sans fichier (aucune session,
+  fichier fermé, ouverture en échec ou format à choisir), l'accueil. Un autre fichier ouvert depuis
+  l'écran principal le garde jusqu'à l'issue de l'ouverture (l'état des vues n'est pas perdu) ;
+  pendant une ouverture lancée depuis l'accueil, celui-ci dit « Ouverture de <chemin>… ».
+- **Zone de dépôt** absente en M6a (`Host.canDropFiles` faux : le navigateur ne donne pas le chemin
+  d'un fichier déposé) ; elle vient avec Tauri (M6b, UI.WELCOME.01 reste `validated`). Le cadre en
+  pointillés de la maquette est gardé autour du bouton « Ouvrir un fichier… ».
+- **« Parcourir le serveur de fichiers… »** non repris : sans dialogue natif, la saisie du chemin
+  (avec autocomplétion) sert aussi pour un partage monté.
+- **Extensions affichées** : celles que le moteur reconnaît (`KNOWN_EXTENSIONS` : `.ts .m2ts .mts
+  .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv`), et non la liste de la maquette
+  (`.mpg .mpeg` n'y sont pas : le format y est demandé à l'ouverture).
+- **Fichiers récents** : colonne « Index » (En cache / À indexer) remplacée par « État »
+  (Disponible, Introuvable, Modifié, État inconnu si l'hôte ne répond pas, Vérification… pendant la
+  lecture) — reformulation de UI.WELCOME.01 (index en base temporaire depuis M2b). « Modifié » :
+  taille ou date de modification lues par `Host.stat` différentes de celles notées à l'ouverture
+  (lues aussi par `Host.stat`) ; une date non notée (hôte muet à l'ouverture) ne se compare pas. La
+  ligne d'information sous le nom (programmes, codecs) n'est pas reprise : les récents ne gardent
+  rien de l'analyse ; elle porte la raison d'un état Introuvable / Modifié / inconnu. Date
+  « Ouvert » en date et heure (pas de « Hier »). « Effacer la liste » n'apparaît qu'avec des
+  récents ; un récent introuvable reste ouvrable (le moteur dit l'échec). Liste à un seul arrêt de
+  tabulation (flèches, Début/Fin, Entrée).
+- **Panneau « Formats et analyses disponibles »** : rubriques « Conteneurs et flux » et
+  « Analyses » de la maquette ; la rubrique « À venir » (feuille de route) n'est pas reprise.
+- **Dialogue d'ouverture** (absent des maquettes, style des dialogues d'Etats.dc.html) : chemin du
+  fichier en `combobox`, entrées du dossier proposées par `Host.complete` (flèches, Entrée complète
+  un dossier ou ouvre un fichier), Entrée ouvre la saisie. Après un échec, « Choisir un autre
+  fichier… » le rouvre sur le chemin en échec.
+- **Choix du format** (état `needs_format`, absent des maquettes, même style) : MPEG-2 TS,
+  H.264/AVC, H.265/HEVC, MPEG-2 Video, le format reconnu par le moteur coché d'avance ; case
+  « Toujours ouvrir les fichiers « .xyz » dans ce format » cochée par défaut. Le moteur mémorisait
+  toujours l'association d'un format imposé (M5) : le contrat a grandi (`OpenRequest.remember`,
+  absent = mémorisée comme avant) pour que la case décochée ne mémorise rien. Annuler ferme la
+  session « format à choisir ».
+- **« Ouvrir comme ES brut… »** (dialogue « Format non pris en charge » de la maquette) non repris :
+  à trancher par le porteur (le choix du format pourrait s'y brancher, mais le moteur ne
+  mémorise rien pour une extension connue).
+- **Menu Fichier** : « Fermer le fichier » ajouté (retour à l'accueil). Le bouton « Récents » de
+  l'écran principal reste inactif : les récents sont sur l'accueil.
+- **Mock** : les enregistrements commencent par la relecture de `session` avant toute ouverture
+  (état `idle`, appel réel du moteur ajouté au scénario de `cargo xtask mock record`) : le mock
+  s'ouvre sur l'accueil, et ses specs ouvrent le fichier enregistré par son chemin.

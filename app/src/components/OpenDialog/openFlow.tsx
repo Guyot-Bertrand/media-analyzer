@@ -1,0 +1,205 @@
+// Ouverture d'un fichier, commune à l'accueil et à l'écran principal : dialogue d'ouverture (Ctrl+O,
+// bouton « Ouvrir… »), requête `open`, puis ce que la session ouverte devient d'après les
+// événements du moteur — choix du format (`needs_format`), échec (`failed`, ou rejet de `open`) dit
+// par le dialogue d'erreur, fichier prêt ajouté aux récents (taille et date de modification lues par
+// `Host.stat`). Une réponse de `open` arrivée après une autre ouverture, ou après qu'une session plus
+// récente est apparue, est ignorée. Aucune décision de format ici : le moteur dit `needs_format`.
+//
+// Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
+import type { FormatChoice, OpenRequest, SessionId } from "@contract";
+import { createContext, useContext, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { EngineFailure, TransportFailure } from "../../api/errors";
+import { useShortcuts } from "../../hooks/useShortcuts";
+import { useApp, useAppStore, useClient, useHost } from "../../store/context";
+import type { RecentFile } from "../../store/prefs";
+import type { Failure } from "../EmptyState/EmptyState";
+import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
+import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
+import { OPEN_SHORTCUT } from "../TitleBar/TitleBar";
+import { OpenDialog } from "./OpenDialog";
+
+/** Format imposé à l'ouverture, et sa mémorisation pour l'extension. */
+export interface FormatChosen {
+  format: FormatChoice;
+  remember: boolean;
+}
+
+export interface OpenFlow {
+  /** Ouvre `path` (espaces de tête et de fin retirés ; vide : rien). */
+  open: (path: string, chosen?: FormatChosen) => void;
+  /** Affiche le dialogue d'ouverture, saisie de départ `path`. */
+  showOpenDialog: (path?: string) => void;
+  /** Ferme le fichier ouvert (retour à l'accueil). */
+  closeFile: () => void;
+  /** Un dialogue de l'ouverture est affiché : l'écran derrière est inerte. */
+  modal: boolean;
+  /** Chemin dont l'ouverture est en cours (réponse de `open` attendue, ou session `opening`). */
+  opening: string | null;
+}
+
+const OpenFlowContext = createContext<OpenFlow | null>(null);
+
+export function useOpenFlow(): OpenFlow {
+  const flow = useContext(OpenFlowContext);
+  if (flow === null) throw new Error("useOpenFlow hors d'un OpenFlowProvider");
+  return flow;
+}
+
+function asFailure(e: unknown): Failure {
+  if (e instanceof EngineFailure || e instanceof TransportFailure) return e;
+  console.error("open failed", e);
+  return new TransportFailure("other", String(e));
+}
+
+/** Élément qui reprend le focus quand un dialogue se ferme sans autre cible (bouton d'ouverture). */
+const FOCUS_AFTER = "[data-open-focus]";
+
+function focusOpenButton(): void {
+  document.querySelector<HTMLElement>(FOCUS_AFTER)?.focus();
+}
+
+export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Element {
+  const client = useClient();
+  const host = useHost();
+  const store = useAppStore();
+  const session = useApp((s) => s.session);
+  /** Dialogue d'ouverture affiché, avec sa saisie de départ. */
+  const [dialog, setDialog] = useState<{ path: string } | null>(null);
+  /** Session ouverte par cette page, et le chemin demandé. */
+  const [opened, setOpened] = useState<{ id: SessionId; path: string } | null>(null);
+  /** Chemin dont la réponse de `open` est attendue. */
+  const [asking, setAsking] = useState<string | null>(null);
+  /** Rejet de `open` (la session n'existe pas). */
+  const [rejected, setRejected] = useState<{ error: Failure; path: string } | null>(null);
+  /** Numéro de la dernière ouverture demandée : une réponse antérieure est périmée. */
+  const attempt = useRef(0);
+  /** Dernière session ajoutée aux récents. */
+  const recorded = useRef<SessionId | null>(null);
+
+  const open = (raw: string, chosen?: FormatChosen): void => {
+    const path = raw.trim();
+    if (path === "") return;
+    const asked = ++attempt.current;
+    setDialog(null);
+    setRejected(null);
+    setOpened(null);
+    setAsking(path);
+    const request: OpenRequest =
+      chosen === undefined ? { path } : { path, format: chosen.format, remember: chosen.remember };
+    client.call("open", request).then(
+      (id) => {
+        if (asked !== attempt.current) return;
+        setAsking(null);
+        // Une session plus récente est déjà apparue : cette réponse ne vaut plus.
+        const current = store.getState().sessionId;
+        if (current !== null && current > id) return;
+        setOpened({ id, path });
+      },
+      (e: unknown) => {
+        if (asked !== attempt.current) return;
+        setAsking(null);
+        setRejected({ error: asFailure(e), path });
+      },
+    );
+  };
+
+  const closeFile = (): void => {
+    const id = store.getState().sessionId;
+    if (id === null) return;
+    client.call("close", { session: id }).catch((e: unknown) => console.error("close failed", e));
+  };
+
+  // Ce que devient la session ouverte par cette page.
+  const mine = opened !== null && session?.session === opened.id ? session : null;
+  const failure: { error: Failure; path: string } | null =
+    rejected ??
+    (mine?.state === "failed" && mine.error !== null && opened !== null
+      ? { error: new EngineFailure(mine.error), path: opened.path }
+      : null);
+  const needsFormat = mine?.state === "needs_format" && opened !== null ? opened : null;
+
+  // Fichier prêt : ajouté en tête des récents, avec ce que l'hôte en dit (taille, date).
+  const readyFile = mine?.state === "ready" ? mine.file : null;
+  useEffect(() => {
+    if (readyFile === null || mine === null || recorded.current === mine.session) return;
+    recorded.current = mine.session;
+    const add = (size: number | null, modifiedMs: number | null): void => {
+      const entry: RecentFile = { path: readyFile.path, size, modifiedMs, openedAt: Date.now() };
+      const s = store.getState();
+      s.updatePrefs({ recent: [entry, ...s.prefs.recent.filter((r) => r.path !== entry.path)] });
+    };
+    host.stat(readyFile.path).then(
+      (st) => (st?.isFile === true ? add(st.size, st.modifiedMs) : add(readyFile.size, null)),
+      (e: unknown) => {
+        // Date de modification inconnue : seule la taille rendue par le moteur sert de référence.
+        console.error("recent file stat failed", e);
+        add(readyFile.size, null);
+      },
+    );
+  }, [readyFile, mine, host, store]);
+
+  const closeFailure = (): void => {
+    setRejected(null);
+    setOpened(null);
+  };
+
+  const cancelFormat = (id: SessionId): void => {
+    setOpened(null);
+    // La session reste « format à choisir » jusqu'à sa fermeture : fermée, l'accueil reste seul.
+    client.call("close", { session: id }).catch((e: unknown) => console.error("close failed", e));
+  };
+
+  const showOpenDialog = (path = ""): void => setDialog({ path });
+  const modal = dialog !== null || failure !== null || needsFormat !== null;
+  useShortcuts([{ keys: OPEN_SHORTCUT, run: () => showOpenDialog() }]);
+
+  // Dialogue fermé sans autre cible du focus (l'élément d'origine a disparu avec l'écran) : bouton
+  // d'ouverture.
+  const wasModal = useRef(false);
+  useEffect(() => {
+    if (wasModal.current && !modal && (document.activeElement === null || document.activeElement === document.body)) {
+      focusOpenButton();
+    }
+    wasModal.current = modal;
+  }, [modal]);
+
+  // Ouverture en cours : réponse attendue, ou session rendue mais pas encore vue (ou `opening`) ;
+  // une session plus récente y met fin.
+  const seen = session?.session ?? null;
+  const waiting =
+    opened !== null && (seen === null || seen < opened.id || (mine !== null && mine.state === "opening"));
+  const opening = asking ?? (waiting ? opened.path : null);
+  const value: OpenFlow = { open, showOpenDialog, closeFile, modal, opening };
+  return (
+    <OpenFlowContext.Provider value={value}>
+      {children}
+      {dialog !== null && (
+        <OpenDialog initialPath={dialog.path} onOpen={(p) => open(p)} onClose={() => setDialog(null)} />
+      )}
+      {dialog === null && failure === null && needsFormat !== null && mine !== null && (
+        <FormatChoiceDialog
+          key={needsFormat.id}
+          path={needsFormat.path}
+          suggested={mine.suggested}
+          onOpen={(format, remember) => open(needsFormat.path, { format, remember })}
+          onCancel={() => cancelFormat(needsFormat.id)}
+        />
+      )}
+      {dialog === null && failure !== null && (
+        <ErrorDialog
+          error={failure.error}
+          path={failure.path}
+          onClose={closeFailure}
+          onChooseFile={() => {
+            closeFailure();
+            showOpenDialog(failure.path);
+          }}
+          onRetry={() => {
+            closeFailure();
+            void store.getState().reconnect();
+          }}
+        />
+      )}
+    </OpenFlowContext.Provider>
+  );
+}
