@@ -281,8 +281,9 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 - **Recherche du rapport** : une recherche plein texte active affiche sous l'arbre « L'état des
   nœuds ignore la recherche du rapport » (le moteur compte les messages sans elle, docs/05 M6).
 - **En-tête** : le bouton « Rechercher » (Ctrl+F) de la maquette n'est pas repris (aucune exigence
-  MVP) ; « Masquer » replie le panneau (Ctrl+1). Infobulles des en-têtes de colonnes et du badge
-  PCR par le composant commun, au survol (en-tête décoratif, non focalisable).
+  MVP) ; « Masquer » replie le panneau (Ctrl+1). Infobulles des en-têtes de colonnes par le
+  composant commun, au survol (en-tête décoratif, non focalisable) ; la mention du badge PCR est
+  dans l'infobulle de sa ligne (une seule infobulle par ligne).
 - **Rail replié** (STRUCT.TREE.08) : bouton qui déplie, puis une icône par flux avec sa LED et le
   résumé de ses messages en infobulle, comme l'arbre ;
   l'icône du Transport Stream de la maquette n'est pas reprise (elle ne sélectionne rien). Un seul

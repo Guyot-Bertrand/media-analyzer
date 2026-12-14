@@ -2,7 +2,8 @@
 // rail, relue quand ce qu'elle reflète change :
 // - la génération de la structure, comparée en égalité seulement (elle boucle modulo 2^32) à celle
 //   de l'arbre affiché : un arbre déjà à la génération du store n'est pas relu (pas de seconde
-//   lecture à l'ouverture, quand le store apprend la génération de sa propre lecture) ;
+//   lecture à l'ouverture, quand le store apprend la génération de sa propre lecture) ; l'état de
+//   ces relectures est propre à la session ;
 // - les compteurs du rapport (l'état agrégé des nœuds compte les messages), la fin de
 //   l'indexation (un nœud reste « en attente » avant), la fin d'une tâche d'analyse (états des
 //   indicateurs) ;
@@ -21,10 +22,15 @@ export interface StructureQuery {
   retry: () => void;
 }
 
-/** Version demandée : compteurs, index et tâches (`base`), génération voulue (`generation`). */
+/**
+ * Version demandée, propre à la session qui l'a vue (`session`) : compteurs, index et tâches
+ * (`base`), génération d'arbre périmé déjà relue (`seen`) et nombre de ces relectures (`tick`).
+ */
 interface Wanted {
+  session: number | null;
   base: string;
-  generation: number | null;
+  seen: number | null;
+  tick: number;
 }
 
 export function useStructure(): StructureQuery {
@@ -42,9 +48,12 @@ export function useStructure(): StructureQuery {
     indexed ? 1 : 0,
     finished,
   ].join(":");
-  const [wanted, setWanted] = useState<Wanted>({ base, generation });
+  const [stored, setWanted] = useState<Wanted>({ session: sessionId, base, seen: null, tick: 0 });
+  // Une autre session repart de zéro : rien de la précédente n'est gardé.
+  const wanted: Wanted = stored.session === sessionId ? stored : { session: sessionId, base, seen: null, tick: 0 };
+  if (wanted !== stored) setWanted(wanted);
   const state = useEngineQuery("structure", ready && sessionId !== null ? { session: sessionId } : null, {
-    version: `${wanted.base}|${wanted.generation ?? ""}`,
+    version: `${wanted.base}|${wanted.tick}`,
     attempt,
     refreshOn: (e) => e.type === "resync",
   });
@@ -54,10 +63,17 @@ export function useStructure(): StructureQuery {
   const staleGeneration = generation !== null && shown !== null && shown.generation !== generation;
   // Lecture réglée : la version voulue avance (mise à jour pendant le rendu, d'après le rendu
   // précédent, comme le recommande React pour un état dérivé).
-  if (state.status !== "loading") {
-    const nextGeneration = staleGeneration ? generation : wanted.generation;
-    if (base !== wanted.base || nextGeneration !== wanted.generation) {
-      setWanted({ base, generation: nextGeneration });
+  // Un arbre périmé est relu une fois par génération affichée (jamais en boucle si le moteur la
+  // rend encore).
+  if (state.status !== "loading" && wanted === stored) {
+    const relead = staleGeneration && shown.generation !== wanted.seen;
+    if (base !== wanted.base || relead) {
+      setWanted({
+        session: sessionId,
+        base,
+        seen: relead ? shown.generation : wanted.seen,
+        tick: relead ? wanted.tick + 1 : wanted.tick,
+      });
     }
   }
 
