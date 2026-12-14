@@ -24,6 +24,8 @@ mod source;
 mod structure;
 mod syntax;
 mod tables;
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
 mod tracks;
