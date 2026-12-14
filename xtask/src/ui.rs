@@ -80,7 +80,14 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
         UiStep {
             name: "build ma-bridge",
             program: "cargo",
-            args: ["build", "-p", "ma-bridge"].map(String::from).to_vec(),
+            args: [
+                "build".to_owned(),
+                "-p".to_owned(),
+                "ma-bridge".to_owned(),
+                "--target-dir".to_owned(),
+                e2e_target(root).to_string_lossy().into_owned(),
+            ]
+            .to_vec(),
             cwd: root.to_path_buf(),
             env: Vec::new(),
         },
@@ -89,7 +96,7 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
             env: vec![
                 (
                     "MA_BRIDGE_BIN".to_owned(),
-                    bridge_bin(root, false).to_string_lossy().into_owned(),
+                    e2e_bridge_bin(root).to_string_lossy().into_owned(),
                 ),
                 (
                     "MA_CORPUS_DIR".to_owned(),
@@ -361,13 +368,27 @@ fn serve_build_steps(root: &Path, args: &ServeArgs, feature: &str, installed: bo
     steps
 }
 
-/// Binaire du pont construit (`CARGO_TARGET_DIR` ou `target/`).
+/// Dossier de construction (`CARGO_TARGET_DIR` ou `target/`).
+fn target_dir(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
+}
+
+/// Binaire du pont construit par `serve` (`CARGO_TARGET_DIR` ou `target/`), sans crochet de test.
 fn bridge_bin(root: &Path, release: bool) -> PathBuf {
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    target
+    target_dir(root)
         .join(if release { "release" } else { "debug" })
         .join("ma-bridge")
+}
+
+/// Dossier de construction à part du pont du banc (`<target>/e2e`) : son binaire porte le crochet
+/// `ma-bridge/test-hooks`, jamais celui de `<target>/debug`.
+fn e2e_target(root: &Path) -> PathBuf {
+    target_dir(root).join("e2e")
+}
+
+/// Binaire du pont du banc Playwright.
+fn e2e_bridge_bin(root: &Path) -> PathBuf {
+    e2e_target(root).join("debug").join("ma-bridge")
 }
 
 /// Arguments du pont : port, puis l'origine Vite (`--dev`) ou le dossier `app/dist`.
@@ -793,7 +814,18 @@ mod tests {
         assert_eq!(args("npm ci"), ["ci"]);
         assert_eq!(args("vitest"), ["run", "test:unit"]);
         assert_eq!(args("playwright mock"), ["run", "e2e:mock"]);
-        assert_eq!(args("build ma-bridge"), ["build", "-p", "ma-bridge"]);
+        assert_eq!(
+            args("build ma-bridge"),
+            [
+                "build",
+                "-p",
+                "ma-bridge",
+                "--target-dir",
+                &e2e_target(root).to_string_lossy()
+            ]
+        );
+        assert!(e2e_bridge_bin(root).ends_with("e2e/debug/ma-bridge"));
+        assert_ne!(e2e_bridge_bin(root), bridge_bin(root, false));
         assert!(BRIDGE_STEPS.iter().all(|b| names(&steps).contains(b)));
         let env = |n: &str| steps.iter().find(|s| s.name == n).unwrap().env.clone();
         assert_eq!(
@@ -801,7 +833,7 @@ mod tests {
             [
                 (
                     "MA_BRIDGE_BIN".to_owned(),
-                    bridge_bin(root, false).to_string_lossy().into_owned()
+                    e2e_bridge_bin(root).to_string_lossy().into_owned()
                 ),
                 ("MA_CORPUS_DIR".to_owned(), "/corpus".to_owned()),
             ]

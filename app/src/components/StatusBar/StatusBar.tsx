@@ -8,7 +8,7 @@
 // ne change qu'aux changements utiles (fin de l'indexation, repli du décodage, liaison perdue), jamais
 // au fil du pourcentage.
 import type { JobInfo, JobKind, Language } from "@contract";
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { EngineFailure, TransportFailure } from "../../api/errors";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatBytes, formatInt } from "../../i18n/format";
@@ -113,27 +113,34 @@ export function StatusBar(): JSX.Element {
       );
   };
 
-  // Langue : réglage du moteur `ui.language` ; refus affiché.
-  const [langFailure, setLangFailure] = useState<Failure | null>(null);
+  // Langue : réglage du moteur `ui.language` ; refus affiché tant que la langue reste celle d'avant
+  // la demande (un changement venu d'ailleurs, réglages ou autre essai, l'efface).
+  const [langRefusal, setLangRefusal] = useState<{ failure: Failure; language: Language } | null>(null);
   const setLanguage = (language: Language): void => {
     if (settings === null) return;
-    setLangFailure(null);
+    const before = settings.ui.language;
+    setLangRefusal(null);
     store
       .getState()
       .saveSettings({ ...settings, ui: { ...settings.ui, language } })
       .catch((e: unknown) => {
-        if (live.current) setLangFailure(asFailure(e));
+        if (live.current) setLangRefusal({ failure: asFailure(e), language: before });
       });
   };
+  const langFailure =
+    langRefusal !== null && settings?.ui.language === langRefusal.language ? langRefusal.failure : null;
 
   const [journalOpen, setJournalOpen] = useState(false);
   const journalButton = useRef<HTMLButtonElement>(null);
+  const journalId = useId();
+  const offline = connection !== "up";
 
   // Indexation : ce que disent l'index publié et la tâche `index` de la session.
   const latest = latestByKind(jobs);
   const indexJob = latest.get("index") ?? null;
   type IndexView =
     | { kind: "running"; percent: number }
+    | { kind: "stale"; percent: number }
     | { kind: "complete" }
     | { kind: "cancelled" }
     | { kind: "failed"; reason: string };
@@ -149,7 +156,8 @@ export function StatusBar(): JSX.Element {
   } else if (index?.complete === true) {
     indexView = { kind: "complete" };
   } else if (index !== null) {
-    indexView = { kind: "running", percent: percentOf(index.bytes_done, index.bytes_total) };
+    // Liaison perdue : le dernier relevé est dit comme tel, jamais comme une indexation active.
+    indexView = { kind: offline ? "stale" : "running", percent: percentOf(index.bytes_done, index.bytes_total) };
   }
 
   // Tâches de fond montrées : en attente, en cours, annulées ou en échec (une tâche finie s'efface).
@@ -158,19 +166,29 @@ export function StatusBar(): JSX.Element {
   );
 
   const lastFallback = fallbacks.at(-1) ?? null;
-  // Région polie : seulement les changements utiles.
-  const announce = [
-    indexView === null || indexView.kind === "running"
-      ? null
-      : indexView.kind === "failed"
-        ? t("status-index-failed", { reason: indexView.reason })
-        : t(`status-index-${indexView.kind}`),
-    lastFallback === null ? null : msg(lastFallback.reason),
-    connection === "down" ? t("status-connection", { state: "down" }) : null,
-    reconnect === "failed" ? t("status-reconnect-failed") : null,
-  ]
-    .filter((x): x is string => x !== null)
-    .join(". ");
+  // Région polie : seulement le dernier changement utile (fin de l'indexation, repli du décodage,
+  // liaison perdue, reconnexion en échec), jamais le pourcentage ni un cumul d'annonces.
+  const indexEnd = indexView === null || indexView.kind === "running" || indexView.kind === "stale" ? null : indexView;
+  const events: [key: string | null, text: () => string][] = [
+    [
+      indexEnd === null ? null : `${sessionId}:${indexEnd.kind}`,
+      () =>
+        indexEnd?.kind === "failed"
+          ? t("status-index-failed", { reason: indexEnd.reason })
+          : t(`status-index-${indexEnd?.kind ?? "complete"}`),
+    ],
+    [lastFallback === null ? null : `${sessionId}:${fallbacks.length}`, () => (lastFallback === null ? "" : msg(lastFallback.reason))],
+    [connection === "down" ? "down" : null, () => t("status-connection", { state: "down" })],
+    [reconnect === "failed" ? "failed" : null, () => t("status-reconnect-failed")],
+  ];
+  const keys = events.map(([k]) => k).join("|");
+  const [announced, setAnnounced] = useState({ keys, text: "" });
+  if (announced.keys !== keys) {
+    const prev = announced.keys.split("|");
+    const changed = events.filter(([k], i) => k !== null && k !== prev[i]).at(-1);
+    setAnnounced({ keys, text: changed === undefined ? announced.text : changed[1]() });
+  }
+  const announce = announced.text;
 
   const connectionLed: LedState = connection === "up" ? "ok" : connection === "connecting" ? "run" : "warn";
   const resolvedLang = locale === "en" ? "en" : locale === "fr" ? "fr" : null;
@@ -195,7 +213,21 @@ export function StatusBar(): JSX.Element {
       )}
       {indexView !== null && index !== null && (
         <span className="sb-group" data-testid="status-index" data-state={indexView.kind}>
-          {indexView.kind === "running" ? (
+          {indexView.kind === "stale" ? (
+            <>
+              <Tooltip content={t("status-index-stale-tip")}>
+                <span className="sb-item" tabIndex={0}>
+                  <Led state="off" size={11} label={t("led-off")} />
+                  <span data-testid="status-index-text">{t("status-index-stale", { percent: formatInt(indexView.percent, l) })}</span>
+                </span>
+              </Tooltip>
+              <Tooltip content={t("status-cancel-offline-tip")}>
+                <button type="button" className="sb-button" data-testid="status-index-cancel" aria-disabled="true">
+                  {t("status-index-cancel")}
+                </button>
+              </Tooltip>
+            </>
+          ) : indexView.kind === "running" ? (
             <>
               <Tooltip content={t("status-index-tip")}>
                 <span className="sb-item sb-strong" tabIndex={0}>
@@ -252,6 +284,7 @@ export function StatusBar(): JSX.Element {
           key={j.job}
           job={j}
           cancelState={cancelOf(j.job)}
+          offline={offline}
           onCancel={() => cancelJob(j.job)}
         />
       ))}
@@ -270,6 +303,7 @@ export function StatusBar(): JSX.Element {
           className="sb-button"
           data-testid="status-journal"
           aria-expanded={journalOpen}
+          aria-controls={journalId}
           onClick={() => setJournalOpen((o) => !o)}
         >
           {t("status-journal", { count: formatInt(lifecycle.length + fallbacks.length, l) })}
@@ -277,6 +311,7 @@ export function StatusBar(): JSX.Element {
       </Tooltip>
       {journalOpen && (
         <LifecyclePanel
+          id={journalId}
           onClose={() => {
             setJournalOpen(false);
             journalButton.current?.focus();
@@ -314,12 +349,12 @@ export function StatusBar(): JSX.Element {
           {t("status-connection", { state: connection })}
         </span>
       </Tooltip>
-      {reconnect === "failed" && connection !== "up" && (
+      {reconnect === "failed" && offline && (
         <span className="sb-item sb-error" data-testid="status-reconnect-failed">
           {t("status-reconnect-failed")}
         </span>
       )}
-      {connection !== "up" && (
+      {offline && (
         <Tooltip content={t("status-reconnect-tip")}>
           <button
             type="button"
@@ -357,10 +392,13 @@ function CancelRefusal({ state }: { state: "sent" | Failure | null }): JSX.Eleme
 function JobStatus({
   job,
   cancelState,
+  offline,
   onCancel,
 }: {
   job: JobInfo;
   cancelState: "sent" | Failure | null;
+  /** Liaison perdue : l'état n'est plus suivi, « Annuler » est inactif. */
+  offline: boolean;
   onCancel: () => void;
 }): JSX.Element {
   const t = useT();
@@ -394,6 +432,8 @@ function JobStatus({
           : t("status-job-percent", { job: name, percent: formatInt(percentOf(job.progress, 1), l) });
       led = "run";
   }
+  if (offline && active) led = "off";
+  const inactive = offline || cancelState === "sent";
   return (
     <span className="sb-group" data-testid={`status-job-${job.kind}`} data-state={job.state}>
       <Tooltip content={t("status-job-tip")}>
@@ -403,13 +443,13 @@ function JobStatus({
         </span>
       </Tooltip>
       {active && (
-        <Tooltip content={t("status-job-cancel-tip")}>
+        <Tooltip content={t(offline ? "status-cancel-offline-tip" : "status-job-cancel-tip")}>
           <button
             type="button"
             className="sb-button"
-            aria-disabled={cancelState === "sent" || undefined}
+            aria-disabled={inactive || undefined}
             onClick={() => {
-              if (cancelState !== "sent") onCancel();
+              if (!inactive) onCancel();
             }}
           >
             {t("status-index-cancel")}

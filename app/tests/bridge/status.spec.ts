@@ -1,17 +1,20 @@
 // Barre d'état sur le pont (vrai moteur, corpus généré) : mode de décodage avec le décodage matériel
 // désactivé par les réglages (PERF.HW.01 ; le repli faute de VA-API ou sur erreur GPU, que le pont ne
 // sait pas produire, est couvert par Vitest), indexation en cours puis annulée (UI.STATUS.01).
-// L'indexation de h264_720p_closed (5 257 044 octets) est retenue à mi-parcours, premier GOP publié
+// L'indexation de h264_720p_closed est retenue à mi-parcours, premier GOP publié
 // (fichier prêt), par le crochet du pont (`holdIndexOfSize`, feature `test-hooks`) jusqu'à son
 // annulation : le pourcentage et « Annuler » s'observent sans dépendre du minutage. Pas ts_ref : ses
 // images ne sont décidées qu'à la fin du fichier, il n'est prêt qu'indexé en entier.
+import { statSync } from "node:fs";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, test } from "./fixtures";
+import { bridgePerFile, corpusFile, expect, test } from "./fixtures";
 
-/** Taille de h264_720p_closed.ts (corpus généré). */
-const CLOSED_SIZE = 5_257_044;
-
-bridgePerFile({ settings: '[video]\nhw_decode = "off"\n', holdIndexOfSize: CLOSED_SIZE });
+// Retenue armée sur la taille réelle du fichier du corpus (le pont confirme `HOLD: <taille>` ;
+// sinon le lancement échoue en le disant).
+bridgePerFile({
+  settings: '[video]\nhw_decode = "off"\n',
+  holdIndexOfSize: statSync(corpusFile("h264_720p_closed.ts")).size,
+});
 
 test("software decode is shown when hardware decoding is off", async ({ app }) => {
   covers("PERF.HW.01");

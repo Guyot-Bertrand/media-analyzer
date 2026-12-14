@@ -119,7 +119,11 @@ async function launch(o: BridgeOptions): Promise<Running> {
         if (line.startsWith("URL: ")) {
           clearTimeout(timer);
           if (o.holdIndexOfSize !== undefined && !held) {
-            reject(new Error("retenue d'indexation ignorée : pont construit sans la feature ma-bridge/test-hooks"));
+            reject(
+              new Error(
+                `retenue d'indexation non armée (MA_TEST_HOLD_INDEX=${o.holdIndexOfSize}, aucune ligne « HOLD: ${o.holdIndexOfSize} ») : pont construit sans la feature ma-bridge/test-hooks (cargo xtask ui check le construit dans target/e2e)`,
+              ),
+            );
           } else {
             resolve(line.slice("URL: ".length).trim());
           }

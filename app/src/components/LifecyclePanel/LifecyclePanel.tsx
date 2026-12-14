@@ -21,7 +21,7 @@ interface Entry {
   text: string;
 }
 
-export function LifecyclePanel({ onClose }: { onClose: () => void }): JSX.Element {
+export function LifecyclePanel({ id, onClose }: { id: string; onClose: () => void }): JSX.Element {
   const t = useT();
   const msg = useMsg();
   const locale = useLocale();
@@ -50,6 +50,7 @@ export function LifecyclePanel({ onClose }: { onClose: () => void }): JSX.Elemen
   return (
     <div
       ref={panel}
+      id={id}
       className="lp"
       role="region"
       aria-label={t("journal-title")}

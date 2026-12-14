@@ -3551,6 +3551,9 @@ fn index_pass(
                 if std::mem::take(&mut first_check) {
                     at(src.len(), HoldPoint::FirstCheck, None);
                 } else if armed(src.len(), HoldPoint::Published) {
+                    // Crochet armé (tests seulement) : publication forcée à chaque point de
+                    // contrôle, hors de la cadence d'horloge `publish_every`, pour que la
+                    // retenue tombe sur une position fixée par les données.
                     ix.publish(false, done)?;
                     obs.publish(out, done);
                     sink.syntax_progress(done);
