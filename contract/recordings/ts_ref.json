@@ -11971,6 +11971,21 @@
         "type": "ready",
         "value": {
           "analysis": {"bytes_done": 1491216, "bytes_total": 1491216, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "indicators": [
+            {"first": null, "indicator": "1.1", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.2", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.3", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.4", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.5", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.6", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.1", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.2", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.3a", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.3b", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.4", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.5", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.6", "last": null, "priority": "p2", "state": "correct", "total": 0}
+          ],
           "states": [
             {"checks": 7932, "indicator": "1.1", "mean_bps": null, "pid": null, "program": null, "state": "correct"},
             {"checks": 7932, "indicator": "1.2", "mean_bps": null, "pid": null, "program": null, "state": "correct"},

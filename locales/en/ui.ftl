@@ -23,6 +23,18 @@ term-level_idc = Level the stream conforms to
 term-nal_unit_type = Type of the NAL unit
 term-slice_pic_order_cnt_lsb = Least significant bits of the picture order count (POC) of the picture, HEVC slice header
 term-reserved_zero_2bits = Reserved bits, equal to 0 in a conforming stream
+term-TS_sync_loss = Loss of synchronisation: two or more consecutive corrupted 0x47 sync bytes (TR 101 290, indicator 1.1)
+term-Sync_byte_error = Sync byte not equal to 0x47 (TR 101 290, indicator 1.2)
+term-PAT_error = PAT missing for longer than the threshold, table_id other than 0x00 or scrambled PAT (TR 101 290, indicator 1.3)
+term-PMT_error = PMT missing for longer than the threshold or scrambled (TR 101 290, indicator 1.5)
+term-PID_error = Referenced PID missing for longer than the threshold, 5 s by default (TR 101 290, indicator 1.6)
+term-Transport_error = transport_error_indicator set to 1 in the packet header (TR 101 290, indicator 2.1)
+term-CRC_error = Wrong CRC 32 in a table (CAT, PAT, PMT, NIT, EIT, BAT, SDT, TOT) (TR 101 290, indicator 2.2)
+term-PCR_repetition_error = Interval between two PCRs above the threshold, 40 ms by default (TR 101 290, indicator 2.3a)
+term-PCR_discontinuity_indicator_error = Gap between two PCRs above the threshold, 100 ms by default, without discontinuity_indicator (TR 101 290, indicator 2.3b)
+term-PCR_accuracy_error = PCR accuracy outside ±500 ns by default (TR 101 290, indicator 2.4)
+term-PTS_error = Interval between two PTSs above the threshold, 700 ms by default (TR 101 290, indicator 2.5)
+term-CAT_error = Scrambled packet without a CAT, or wrong table_id on PID 0x0001 (TR 101 290, indicator 2.6)
 
 ## Erreurs du moteur (ApiError) : jamais de code système
 err-no-session = No file is open.
@@ -693,3 +705,92 @@ hex-short = { $n ->
     [one] Received bytes are shorter than the unit: { $shown } of { $total } bytes shown, { $count } byte missing.
    *[other] Received bytes are shorter than the unit: { $shown } of { $total } bytes shown, { $count } bytes missing.
 }
+
+## Vue Transport (TransportView.dc.html)
+tr-toolbar = Transport view tools
+tr-pid = PID
+tr-pid-tip = Limit indicators to one PID
+tr-all = All
+tr-no-file = No file ready
+tr-state-none = No TR 101 290 analysis started
+tr-none-body = The TR 101 290 analysis and the bitrates take one pass over the file, in the background.
+tr-state-waiting = Analysis waiting (end of indexing or pass in progress)
+tr-state-running = Analysis in progress · { $percent } % · partial results
+tr-state-complete = Analysis complete · { $size }
+tr-state-cancelled = Analysis stopped · { $percent } % · partial results
+tr-state-failed = Analysis failed · { $percent } % · partial results
+tr-stop = Stop
+tr-stop-tip = Stop the TR 101 290 analysis — partial results stay visible
+tr-rerun = Run again
+tr-rerun-tip = Run the analysis again with current settings (thresholds, enabled tests)
+tr-run = Run the analysis
+tr-run-tip = Run the TR 101 290 analysis and the bitrates (one pass over the file, in the background)
+tr-grid = TR 101 290 indicators
+tr-grid-tip = Arrows: change indicator; Enter: go to the first occurrence; Shift+Enter: to the last
+tr-p1 = Priority 1
+tr-p2 = Priority 2
+tr-col-occ = Occurrences
+tr-col-first = First
+tr-col-first-tip = Click to jump to the picture concerned
+tr-col-last = Last
+tr-col-dist = Distribution
+tr-col-dist-tip = Occurrences along the file (in bytes); grey: not analyzed yet
+tr-kpi-p1-tip = Summary of priority 1 indicators (essential for decoding)
+tr-kpi-p2-tip = Summary of priority 2 indicators (monitoring recommended)
+tr-kpi-p1-value = { $count ->
+    [0] No indicator in error
+    [one] 1 indicator in error
+   *[other] { $count } indicators in error
+}
+tr-kpi-p2-value = { $count ->
+    [0] No warning
+    [one] 1 warning
+   *[other] { $count } warnings
+}
+tr-kpi-sub = { $count ->
+    [one] { $name } · 1 occurrence
+   *[other] { $name } · { $total } occurrences
+}
+tr-kpi-none = —
+tr-kpi-progress = File analyzed
+tr-kpi-progress-tip = Share of the file read by the TR 101 290 analysis
+tr-kpi-progress-sub = { $done } of { $total }
+tr-ind-pending = Not evaluated yet
+tr-ind-correct = Correct
+tr-ind-not-evaluable = Not evaluable
+tr-ind-warning = Warning
+tr-ind-error = Error
+tr-ind-disabled = Disabled (settings)
+tr-ind-none = Not applicable to these PIDs
+tr-at-packet = packet { $packet }
+tr-jump-tip = Packet { $packet } · position { $offset } · picture { $frame } — click to go to this picture
+tr-jump-none-tip = Packet { $packet } · position { $offset } · no picture located
+tr-hist = { $count ->
+    [one] Distribution: 1 occurrence
+   *[other] Distribution: { $total } occurrences
+}
+tr-pcr = PCR information
+tr-pcr-pid = PCR PID
+tr-pcr-pid-tip = PID carrying the PCR of a program (PMT)
+tr-pcr-table-tip = Per group of 100 ms arrival slices: mean bitrate (slope over the last minute), extreme deviations from that line, PCRs checked
+tr-pcr-col-time = Start
+tr-pcr-col-rate = Mean bitrate
+tr-pcr-col-dev-min = Min. deviation
+tr-pcr-col-dev-max = Max. deviation
+tr-pcr-col-pcrs = PCRs checked
+tr-pcr-pending = No PCR checked yet
+tr-pcr-none = No PCR checked on this PID
+
+## Proposition des analyses (bandeau, à l'arrivée de analysis_available)
+analysis-banner = File analyses
+analysis-banner-software = Software decoding: analyses are not started automatically, to keep navigation smooth.
+analysis-banner-on-demand = Analyses run on demand (settings).
+analysis-banner-kinds = To run: { $kinds }
+analysis-kind-tr101290 = TR 101 290
+analysis-kind-bitrate = bitrates
+analysis-kind-syntax = syntax
+analysis-list-separator = { ", " }
+analysis-launch = Run
+analysis-launch-tip = Run these analyses now, in the background
+analysis-later = Later
+analysis-later-tip = Hide this proposal: analyses can also be started from the Transport and Syntax views

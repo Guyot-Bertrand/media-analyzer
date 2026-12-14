@@ -1,0 +1,214 @@
+import type { ApiError, StartAnalysisRequest, TrDashboard, TrDashboardRequest } from "@contract";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, test } from "vitest";
+import type { RenderLocale } from "../../i18n/locale";
+import { covers } from "../../test/covers";
+import { FakeTransport } from "../../test/fakeTransport";
+import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
+import {
+  SYNTHETIC_TR_JOB,
+  SYNTHETIC_TS_BYTES,
+  syntheticDashboard,
+  syntheticHistogram,
+  syntheticNoDashboard,
+  syntheticPcr,
+  syntheticTrJob,
+} from "../../test/fixtures/syntheticTransport";
+import { renderWithApp } from "../../test/render";
+import { TransportView } from "./TransportView";
+
+/** Texte rendu, espaces insécables ramenées à l'espace simple. */
+const plain = (s: string | null | undefined): string => (s ?? "").replace(/[\u00a0\u202f]/g, " ");
+
+/** Moteur factice : tableau de bord rendu par `dash` (relu à chaque appel). */
+function engine(dash: () => TrDashboard): FakeTransport {
+  return new FakeTransport()
+    .on("tr_dashboard", (r) => ({ type: "ready", session: r.session, value: dash() }))
+    .on("tr_histogram", (r) => ({ type: "ready", session: r.session, value: syntheticHistogram(r.indicator, r.points) }))
+    .on("pcr_info", (r) => ({ type: "ready", session: r.session, value: syntheticPcr(r.pid) }))
+    .on("start_analysis", (r) => ({ session: r.session, value: { jobs: [SYNTHETIC_TR_JOB] } }))
+    .on("cancel_job", () => null);
+}
+
+function renderView(transport: FakeTransport, locale: RenderLocale = "fr") {
+  return renderWithApp(<TransportView root={syntheticStructure().root} />, {
+    transport,
+    locale,
+    state: {
+      sessionId: 1,
+      session: syntheticReadySession(1),
+      selection: { video: SYNTHETIC_VIDEO, pid: SYNTHETIC_VIDEO },
+      current: { video: SYNTHETIC_VIDEO, presIdx: 0 },
+    },
+  });
+}
+
+const row = (code: string): HTMLElement => {
+  const r = screen.getAllByTestId("tr-row").find((x) => x.dataset["code"] === code);
+  if (r === undefined) throw new Error(`ligne ${code} absente`);
+  return r;
+};
+const dashboardCalls = (t: FakeTransport): TrDashboardRequest[] =>
+  t.calls.filter((c) => c.method === "tr_dashboard").map((c) => c.request as TrDashboardRequest);
+
+describe("transport view", () => {
+  test("dashboard reloads on each transport progress event and shows partial state", async () => {
+    covers("TS.TR.PARTIAL.01");
+    let bytes = 0;
+    const transport = engine(() => syntheticDashboard("running", bytes));
+    renderView(transport);
+    await waitFor(() => expect(screen.getByTestId("tr-state")).toHaveTextContent(/Analyse en cours/));
+    expect(dashboardCalls(transport)).toHaveLength(1);
+    // Trois événements de progression de la tâche de transport : trois relectures.
+    for (const [k, progress] of [0.25, 0.5, 0.75].entries()) {
+      bytes = Math.round(SYNTHETIC_TS_BYTES * progress);
+      act(() => transport.emit({ type: "job", job: syntheticTrJob("running", progress) }));
+      await waitFor(() => expect(dashboardCalls(transport)).toHaveLength(k + 2));
+      await waitFor(() =>
+        expect(plain(screen.getByTestId("tr-state").textContent)).toContain(`${Math.floor(progress * 100)} %`),
+      );
+    }
+    // Un événement d'une autre tâche ne relit rien.
+    act(() => transport.emit({ type: "job", job: { ...syntheticTrJob("running", 0.9), kind: "export", job: 99 } }));
+    expect(dashboardCalls(transport)).toHaveLength(4);
+    // État partiel : progression, résultats partiels, indicateur pas encore évalué « en cours ».
+    expect(plain(screen.getByTestId("tr-state").textContent)).toMatch(/75 % · résultats partiels/);
+    expect(within(row("1.6")).getByRole("img").getAttribute("aria-label")).toBe("Pas encore évalué");
+    expect(screen.getByTestId("tr-stop")).toBeEnabled();
+    expect(plain(screen.getByTestId("tr-kpi-progress").textContent)).toContain("75 %");
+  });
+
+  test("progress events during a read let it finish then read once more", async () => {
+    const pending: (() => void)[] = [];
+    const transport = engine(() => syntheticDashboard("running", 1000));
+    transport.on(
+      "tr_dashboard",
+      (r) =>
+        new Promise((resolve) => {
+          pending.push(() => resolve({ type: "ready", session: r.session, value: syntheticDashboard("running", 1000) }));
+        }),
+    );
+    renderView(transport);
+    await waitFor(() => expect(dashboardCalls(transport)).toHaveLength(1));
+    // Trois événements pendant la lecture : elle n'est pas abandonnée, rien n'est relu.
+    for (const p of [0.1, 0.2, 0.3]) act(() => transport.emit({ type: "job", job: syntheticTrJob("running", p) }));
+    expect(dashboardCalls(transport)).toHaveLength(1);
+    await act(() => {
+      pending.shift()?.();
+      return Promise.resolve();
+    });
+    // Lecture finie : une seule relecture, puis plus rien.
+    await waitFor(() => expect(dashboardCalls(transport)).toHaveLength(2));
+    await act(() => {
+      pending.shift()?.();
+      return Promise.resolve();
+    });
+    await screen.findByTestId("tr-grid");
+    expect(dashboardCalls(transport)).toHaveLength(2);
+  });
+
+  test("dashboard shows engine states counts and jumps to the first occurrence", async () => {
+    const transport = engine(() => syntheticDashboard("complete"));
+    const { store } = renderView(transport);
+    await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+    // Treize lignes, dans l'ordre de la norme, en deux sections.
+    expect(screen.getAllByTestId("tr-row").map((r) => r.dataset["code"])).toEqual([
+      "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6",
+    ]);
+    expect(row("1.4").dataset["led"]).toBe("err");
+    expect(within(row("1.4")).getByTestId("tr-occ")).toHaveTextContent("3");
+    expect(row("2.4").dataset["led"]).toBe("warn");
+    expect(row("1.1").dataset["led"]).toBe("ok");
+    // Sans objet pour ces PID : LED inactive, aucune occurrence.
+    expect(row("2.6").dataset["led"]).toBe("off");
+    expect(within(row("2.6")).getByTestId("tr-occ")).toHaveTextContent("—");
+    // Première occurrence de 1.4 : image 40 courante ; la dernière n'a pas d'image située.
+    fireEvent.click(within(row("1.4")).getByTestId("tr-first"));
+    expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 40 });
+    expect(within(row("1.4")).getByTestId("tr-last")).toBeDisabled();
+    // Histogramme des seuls indicateurs qui ont des occurrences.
+    await waitFor(() => expect(within(row("1.4")).getAllByTestId("tr-bin").filter((b) => b.dataset["hit"] === "true")).toHaveLength(1));
+    const hist = transport.calls.filter((c) => c.method === "tr_histogram").map((c) => (c.request as { indicator: string }).indicator);
+    expect(new Set(hist)).toEqual(new Set(["1.4", "2.4"]));
+    // Synthèse : une erreur de priorité 1, un avertissement de priorité 2.
+    expect(plain(screen.getByTestId("tr-kpi-p1").textContent)).toContain("1 indicateur en erreur");
+    expect(plain(screen.getByTestId("tr-kpi-p2").textContent)).toContain("1 avertissement");
+    // Informations PCR du PID du PCR du programme.
+    await waitFor(() => expect(screen.getAllByTestId("tr-pcr-row")).toHaveLength(2));
+  });
+
+  test("keyboard moves through indicators with one tab stop", async () => {
+    const transport = engine(() => syntheticDashboard("complete"));
+    const { store } = renderView(transport);
+    await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+    const grid = screen.getByTestId("tr-grid");
+    expect(grid.tabIndex).toBe(0);
+    for (const b of within(grid).getAllByRole("button")) expect(b.tabIndex).toBe(-1);
+    grid.focus();
+    fireEvent.keyDown(grid, { key: "Home" });
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(grid.getAttribute("aria-activedescendant")).toBe(row("1.4").id);
+    // Information de la ligne active atteignable : décrite par l'infobulle de l'indicateur.
+    const described = row("1.4").getAttribute("aria-describedby") ?? "";
+    expect(plain(document.getElementById(described)?.textContent)).toMatch(/continuité/i);
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO, presIdx: 40 });
+  });
+
+  test("pid filter asks the engine for that pid only", async () => {
+    const transport = engine(() => syntheticDashboard("complete"));
+    renderView(transport);
+    await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+    fireEvent.change(screen.getByTestId("tr-filter-pid"), { target: { value: String(0x0100) } });
+    await waitFor(() => expect(dashboardCalls(transport).at(-1)?.pids).toEqual([0x0100]));
+    // Histogrammes du même PID.
+    await waitFor(() =>
+      expect(transport.calls.filter((c) => c.method === "tr_histogram").map((c) => (c.request as { pid: number | null }).pid)).toContain(0x0100),
+    );
+    // Retour à tous les PID.
+    fireEvent.change(screen.getByTestId("tr-filter-pid"), { target: { value: "" } });
+    await waitFor(() => expect(dashboardCalls(transport).at(-1)?.pids).toEqual([]));
+  });
+
+  test("indicator names stay untranslated", async () => {
+    covers("I18N.TERMS.01");
+    for (const locale of ["fr", "en"] as const) {
+      const transport = engine(() => syntheticDashboard("complete"));
+      const { unmount } = renderView(transport, locale);
+      await waitFor(() => expect(row("1.4")).toBeInTheDocument());
+      const name = within(row("1.4")).getByTestId("tr-name");
+      expect(name.textContent).toBe("Continuity_count_error");
+      expect(name.getAttribute("translate")).toBe("no");
+      expect(row("1.4").dataset["tip"]).toMatch(locale === "fr" ? /compteur de continuité/i : /continuity counter/i);
+      unmount();
+    }
+  });
+
+  test("without analysis the view offers to launch it", async () => {
+    const transport = engine(() => syntheticNoDashboard());
+    renderView(transport);
+    const run = await screen.findByTestId("tr-run");
+    expect(screen.queryAllByTestId("tr-row")).toHaveLength(0);
+    fireEvent.click(run);
+    await waitFor(() => expect(transport.calls.some((c) => c.method === "start_analysis")).toBe(true));
+    const req = transport.calls.find((c) => c.method === "start_analysis")?.request as StartAnalysisRequest;
+    expect(req.kinds).toEqual(["tr101290", "bitrate"]);
+  });
+
+  test("stop cancels the reflected analysis job and failed reads are shown in place", async () => {
+    let fail = false;
+    const transport = engine(() => syntheticDashboard("running", 1000));
+    const io: ApiError = { type: "io", kind: "other" };
+    transport.on("tr_dashboard", (r) => (fail ? io : { type: "ready", session: r.session, value: syntheticDashboard("running", 1000) }));
+    renderView(transport);
+    fireEvent.click(await screen.findByTestId("tr-stop"));
+    await waitFor(() =>
+      expect(transport.calls.find((c) => c.method === "cancel_job")?.request).toEqual({ session: 1, job: SYNTHETIC_TR_JOB }),
+    );
+    // Relecture en échec : l'erreur dans la vue, avec « Réessayer », jamais un tableau vide.
+    fail = true;
+    act(() => transport.emit({ type: "job", job: syntheticTrJob("cancelled", 0.1) }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "Réessayer" })).toBeInTheDocument();
+  });
+});

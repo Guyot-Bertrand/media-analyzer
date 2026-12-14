@@ -1,0 +1,53 @@
+/* Bandeau de proposition des analyses, posé sous les onglets de la vue centrale (aucune maquette :
+   écart noté dans docs/12) : 36 px, fond bg-2, filet du bas, boutons de 26 px comme ceux des
+   barres d'outils. */
+.ab {
+  flex: none;
+  min-height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: var(--fs-ui);
+}
+
+.ab-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ab-kinds {
+  color: var(--text);
+}
+
+.ab-error {
+  color: var(--err);
+}
+
+.ab-button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ab-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.ab-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

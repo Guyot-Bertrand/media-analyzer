@@ -23,6 +23,18 @@ term-level_idc = Niveau auquel le flux est conforme
 term-nal_unit_type = Type de l’unité NAL
 term-slice_pic_order_cnt_lsb = Bits de poids faible du compteur d’ordre de présentation (POC) de l’image, en-tête de tranche HEVC
 term-reserved_zero_2bits = Bits réservés, égaux à 0 dans un flux conforme
+term-TS_sync_loss = Perte de synchronisation : au moins deux octets de synchro 0x47 consécutifs faux (TR 101 290, indicateur 1.1)
+term-Sync_byte_error = Octet de synchro différent de 0x47 (TR 101 290, indicateur 1.2)
+term-PAT_error = PAT absente plus longtemps que le seuil, table_id différent de 0x00 ou PAT embrouillée (TR 101 290, indicateur 1.3)
+term-PMT_error = PMT absente plus longtemps que le seuil ou embrouillée (TR 101 290, indicateur 1.5)
+term-PID_error = PID référencé absent plus longtemps que le seuil, 5 s par défaut (TR 101 290, indicateur 1.6)
+term-Transport_error = transport_error_indicator à 1 dans l’en-tête du paquet (TR 101 290, indicateur 2.1)
+term-CRC_error = CRC 32 incorrect dans une table (CAT, PAT, PMT, NIT, EIT, BAT, SDT, TOT) (TR 101 290, indicateur 2.2)
+term-PCR_repetition_error = Intervalle entre deux PCR supérieur au seuil, 40 ms par défaut (TR 101 290, indicateur 2.3a)
+term-PCR_discontinuity_indicator_error = Écart entre deux PCR supérieur au seuil, 100 ms par défaut, sans discontinuity_indicator (TR 101 290, indicateur 2.3b)
+term-PCR_accuracy_error = Précision du PCR hors de ±500 ns par défaut (TR 101 290, indicateur 2.4)
+term-PTS_error = Intervalle entre deux PTS supérieur au seuil, 700 ms par défaut (TR 101 290, indicateur 2.5)
+term-CAT_error = Paquet embrouillé sans CAT, ou table_id incorrect sur le PID 0x0001 (TR 101 290, indicateur 2.6)
 
 ## Erreurs du moteur (ApiError) : jamais de code système
 err-no-session = Aucun fichier ouvert.
@@ -693,3 +705,92 @@ hex-short = { $n ->
     [one] Octets reçus plus courts que l’unité : { $shown } octets montrés sur { $total }, { $count } octet manque.
    *[other] Octets reçus plus courts que l’unité : { $shown } octets montrés sur { $total }, { $count } octets manquent.
 }
+
+## Vue Transport (TransportView.dc.html)
+tr-toolbar = Outils de la vue Transport
+tr-pid = PID
+tr-pid-tip = Limiter les indicateurs à un PID
+tr-all = Tous
+tr-no-file = Aucun fichier prêt
+tr-state-none = Aucune analyse TR 101 290 lancée
+tr-none-body = L’analyse TR 101 290 et les débits se font en une passe sur le fichier, en arrière-plan.
+tr-state-waiting = Analyse en attente (fin de l’indexation ou passe en cours)
+tr-state-running = Analyse en cours · { $percent } % · résultats partiels
+tr-state-complete = Analyse terminée · { $size }
+tr-state-cancelled = Analyse interrompue · { $percent } % · résultats partiels
+tr-state-failed = Analyse en échec · { $percent } % · résultats partiels
+tr-stop = Interrompre
+tr-stop-tip = Interrompre l’analyse TR 101 290 — les résultats partiels restent affichés
+tr-rerun = Relancer
+tr-rerun-tip = Relancer l’analyse avec les réglages actuels (seuils, tests actifs)
+tr-run = Lancer l’analyse
+tr-run-tip = Lancer l’analyse TR 101 290 et les débits (une passe sur le fichier, en arrière-plan)
+tr-grid = Indicateurs TR 101 290
+tr-grid-tip = Flèches : changer d’indicateur ; Entrée : aller à la première occurrence ; Maj+Entrée : à la dernière
+tr-p1 = Priorité 1
+tr-p2 = Priorité 2
+tr-col-occ = Occurrences
+tr-col-first = Première
+tr-col-first-tip = Cliquer pour aller à l’image concernée
+tr-col-last = Dernière
+tr-col-dist = Répartition
+tr-col-dist-tip = Occurrences le long du fichier (en octets) ; en gris, la partie pas encore analysée
+tr-kpi-p1-tip = Synthèse des indicateurs de priorité 1 (indispensables au décodage)
+tr-kpi-p2-tip = Synthèse des indicateurs de priorité 2 (surveillance recommandée)
+tr-kpi-p1-value = { $count ->
+    [0] Aucun indicateur en erreur
+    [one] 1 indicateur en erreur
+   *[other] { $count } indicateurs en erreur
+}
+tr-kpi-p2-value = { $count ->
+    [0] Aucun avertissement
+    [one] 1 avertissement
+   *[other] { $count } avertissements
+}
+tr-kpi-sub = { $count ->
+    [one] { $name } · 1 occurrence
+   *[other] { $name } · { $total } occurrences
+}
+tr-kpi-none = —
+tr-kpi-progress = Fichier analysé
+tr-kpi-progress-tip = Part du fichier lue par l’analyse TR 101 290
+tr-kpi-progress-sub = { $done } sur { $total }
+tr-ind-pending = Pas encore évalué
+tr-ind-correct = Correct
+tr-ind-not-evaluable = Non évaluable
+tr-ind-warning = Avertissement
+tr-ind-error = Erreur
+tr-ind-disabled = Désactivé (réglages)
+tr-ind-none = Sans objet pour ces PID
+tr-at-packet = paquet { $packet }
+tr-jump-tip = Paquet { $packet } · position { $offset } · image { $frame } — cliquer pour aller à cette image
+tr-jump-none-tip = Paquet { $packet } · position { $offset } · aucune image située
+tr-hist = { $count ->
+    [one] Répartition : 1 occurrence
+   *[other] Répartition : { $total } occurrences
+}
+tr-pcr = Informations PCR
+tr-pcr-pid = PID du PCR
+tr-pcr-pid-tip = PID porteur du PCR d’un programme (PMT)
+tr-pcr-table-tip = Par groupe de tranches de 100 ms d’arrivée : débit moyen (pente de la dernière minute), écarts extrêmes à cette droite, PCR jugés
+tr-pcr-col-time = Début
+tr-pcr-col-rate = Débit moyen
+tr-pcr-col-dev-min = Écart min.
+tr-pcr-col-dev-max = Écart max.
+tr-pcr-col-pcrs = PCR jugés
+tr-pcr-pending = Aucun PCR jugé pour l’instant
+tr-pcr-none = Aucun PCR jugé sur ce PID
+
+## Proposition des analyses (bandeau, à l'arrivée de analysis_available)
+analysis-banner = Analyses du fichier
+analysis-banner-software = Décodage logiciel : les analyses ne sont pas lancées d’office, pour garder la navigation fluide.
+analysis-banner-on-demand = Analyses lancées à la demande (réglages).
+analysis-banner-kinds = À lancer : { $kinds }
+analysis-kind-tr101290 = TR 101 290
+analysis-kind-bitrate = débits
+analysis-kind-syntax = syntaxe
+analysis-list-separator = { ", " }
+analysis-launch = Lancer
+analysis-launch-tip = Lancer maintenant ces analyses, en arrière-plan
+analysis-later = Plus tard
+analysis-later-tip = Masquer la proposition : les analyses se lancent aussi depuis les vues Transport et Syntaxe
