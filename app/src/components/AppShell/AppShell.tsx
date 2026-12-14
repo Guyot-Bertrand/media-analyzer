@@ -20,6 +20,7 @@ import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import type { PanelHidden, UiPrefs } from "../../store/prefs";
+import { AnalysisBanner } from "../AnalysisBanner/AnalysisBanner";
 import { DataPanel } from "../DataPanel/DataPanel";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
 import { ALT_TABS, TabBar, tabDomId } from "../Tabs/Tabs";
@@ -29,6 +30,7 @@ import { Icon } from "../TitleBar/icons";
 import { ReportTable } from "../ReportTable/ReportTable";
 import { StructureRail, StructureTree } from "../StructureTree/StructureTree";
 import { SyntaxView } from "../SyntaxView/SyntaxView";
+import { TransportView } from "../TransportView/TransportView";
 import { useStructure } from "../StructureTree/useStructure";
 import { formatPid } from "../../format/pid";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
@@ -300,6 +302,7 @@ export function AppShell(): JSX.Element {
                         </Tooltip>
                       )}
                     </div>
+                    {ready && <AnalysisBanner />}
                     <Tooltip content={t("region-view-tip")} hover={false}>
                       <div
                         ref={viewRef}
@@ -314,6 +317,7 @@ export function AppShell(): JSX.Element {
                       >
                         {activeTab === "video" && <VideoView compact={narrow} />}
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
+                        {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
                       </div>
                     </Tooltip>
                   </div>

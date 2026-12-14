@@ -379,3 +379,57 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   l'octet actif est décrit sous la grille tant qu'elle a le focus.
 - **Lignes virtualisées** (fenêtre maison de `ReportTable/pages.ts`) dans les deux arbres et la vue
   hexadécimale ; un seul arrêt de tabulation par arbre, ligne active décrite sous l'arbre au focus.
+
+## Vue Transport et proposition des analyses (Tâche 18)
+
+- **Une ligne par indicateur, vue du moteur** : le contrat v1 grandit de `TrDashboard.indicators`
+  (`IndicatorView` : les 13 indicateurs dans l'ordre de la norme, priorité, pire état de leurs
+  lignes par `IndicatorState::worst`, occurrences des résumés réunies, première et dernière
+  occurrence). L'interface n'agrège rien. Avec un filtre de PID, un indicateur sans ligne pour ces
+  PID est « sans objet » (LED inactive, « — ») une fois l'analyse finie, « en cours » pendant ;
+  un indicateur désactivé le reste même quand le filtre écarte sa ligne sans PID.
+- **13 indicateurs** (2.3a et 2.3b distincts, 2.4 = précision du PCR, 2.5 = PTS, 2.6 = CAT,
+  numérotation du moteur) au lieu des 12 de la maquette (2.3 unique, 2.4 discontinuité, 2.5
+  précision, 2.6 PTS). Noms normatifs (`Continuity_count_error`…) jamais traduits, infobulle
+  `term-<nom>` traduite. Code « 2.3a » : colonne du code élargie à 30 px.
+- **Colonne « Mesure max / seuil » absente** : le contrat ne rend pas la pire valeur mesurée par
+  indicateur (seulement `mean_bps` de 2.4 par PID). À ajouter au contrat si le porteur la veut.
+- **Première / dernière** : instant d'arrivée « hh:mm:ss.mmm » (`OccurrenceRef.arrival`, 27 MHz),
+  « paquet N » sans horloge d'arrivée ; infobulle « Paquet N · position P · image I ». Clic : l'image
+  de l'occurrence (`OccurrenceRef.frame`) devient courante ; bouton grisé si le moteur ne la situe
+  pas. Pas de message du rapport sélectionné (la maquette l'annonce dans l'infobulle).
+- **Filtre** : PID seul (liste des PMT et flux de l'arbre). **Filtre par programme absent** :
+  `tr_histogram` ne prend qu'un PID (ou tous), un programme demanderait de sommer les histogrammes
+  dans l'interface ; à ajouter au contrat (requête `pids`) si le porteur le veut. Sélecteurs natifs
+  au lieu des boutons à menu de la maquette.
+- **Synthèse** : trois tuiles (priorité 1, priorité 2, part du fichier analysée) au lieu de quatre :
+  « Débit du multiplex » relève de la vue Débits (Tâche 19) ; « Paquets analysés » devient « Fichier
+  analysé » en pour cent et en octets (`AnalysisRef.bytes_done`, le contrat ne compte pas les
+  paquets). Sous-titre des tuiles : le premier indicateur en faute et ses occurrences (pas de PID
+  ni de mesure).
+- **Barre d'outils** : état de l'analyse reflétée (en attente, en cours avec son avancement et
+  « résultats partiels », terminée avec la taille lue, interrompue, en échec) ; « Interrompre »
+  (`cancel_job` de la tâche reflétée) pendant l'analyse, « Relancer » sinon (TR 101 290 et débits,
+  une passe). **Pas de bouton « Exporter »** (Ctrl+E de la maquette) : l'export d'une vue
+  (`export_view`) n'est pas branché en M6a.
+- **Histogrammes** : 48 parts sur l'étendue analysée en octets (`tr_histogram`), lues pour les
+  seuls indicateurs qui ont des occurrences (les autres : parts vides, sans lecture) ; parts au-delà
+  des octets lus grisées pendant l'analyse ; échelle des temps de l'en-tête (00:00 … 23:01) absente
+  (le découpage est en octets). Couleur des parts touchées : celle de l'état de l'indicateur.
+- **Informations PCR** (absentes de la maquette) : sous le tableau, pour le PID du PCR des
+  programmes (sélecteur s'il y en a plusieurs) : 16 groupes de `pcr_info` (début, débit moyen,
+  écarts extrêmes en ns, PCR jugés).
+- **Résultats progressifs** : relecture du tableau de bord à chaque événement de la tâche
+  `transport` (et après `resync`), sans minuterie ; une lecture en vol n'est jamais abandonnée,
+  elle finit puis le tableau est relu une fois. Histogrammes et PCR relus quand le tableau avance.
+- **Clavier** : la grille des indicateurs est un seul arrêt de tabulation (flèches, Début, Fin ;
+  Entrée : première occurrence, Maj+Entrée : dernière), la ligne active décrite (état et
+  infobulle de l'indicateur).
+- **Bandeau « Analyses du fichier »** (aucune maquette) : sous les onglets de la vue centrale, à
+  l'arrivée de `analysis_available` : « Décodage logiciel : les analyses ne sont pas lancées
+  d'office… » (ou « Analyses lancées à la demande » en décodage matériel), « À lancer : TR 101 290,
+  débits, syntaxe », boutons « Lancer » (`start_analysis` avec ces genres) et « Plus tard »
+  (masqué pour la session). Les genres déjà lancés depuis (vues Transport, Syntaxe) sont retirés
+  d'après `analyses` ; le bandeau disparaît quand il ne reste rien. Un événement manqué (page
+  rechargée après la fin de l'indexation) ne le fait pas réapparaître : les vues gardent leur
+  propre bouton de lancement.

@@ -16,10 +16,10 @@ use common::{
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateStats, DecodeModeName, Event,
-    FrameRequest, HwDecode, IndicatorStateName, JobId, JobInfo, JobKind, JobResult, JobState,
-    JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCounts, ReportFilter,
-    ReportFrom, RequestField, RunState, SessionId, SessionState, TrDashboard, TrIndicatorCode,
-    UnsupportedReason,
+    FrameRequest, HwDecode, IndicatorStateName, IndicatorView, JobId, JobInfo, JobKind, JobResult,
+    JobState, JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCounts,
+    ReportFilter, ReportFrom, RequestField, RunState, SessionId, SessionState, TrDashboard,
+    TrIndicatorCode, TrPriority, UnsupportedReason,
 };
 use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
@@ -568,6 +568,64 @@ fn dashboard_shows_pending_indicators_then_fills() {
         .find(|r| r.indicator == TrIndicatorCode::Continuity && r.pid == Some(0x101))
         .expect("résumé 1.4 de 0x101");
     assert_eq!((row.total, row.first.packet), (total, packet));
+}
+
+/// Ligne de l'indicateur `code` du tableau de bord.
+fn indicator(d: &TrDashboard, code: TrIndicatorCode) -> &IndicatorView {
+    d.indicators
+        .iter()
+        .find(|v| v.indicator == code)
+        .expect("indicateur au tableau de bord")
+}
+
+#[test]
+fn dashboard_gathers_each_indicator_over_the_requested_pids() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    // Tous les PID : les 13 indicateurs dans l'ordre de la norme, 1.4 en erreur avec les six
+    // occurrences du manifeste (0x100 et 0x101 réunis), la première et la dernière.
+    let d = dashboard(&t, s);
+    assert_eq!(
+        d.indicators.iter().map(|v| v.indicator).collect::<Vec<_>>(),
+        TrIndicatorCode::ALL
+    );
+    let cc = indicator(&d, TrIndicatorCode::Continuity);
+    let packets: Vec<u64> = manifest("tr_cc")
+        .expect()
+        .iter()
+        .filter(|e| e.ind == "1.4")
+        .map(|e| e.packet)
+        .collect();
+    assert_eq!(cc.priority, TrPriority::P1);
+    assert_eq!(cc.state, Some(IndicatorStateName::Error));
+    assert_eq!(cc.total, u64::try_from(packets.len()).unwrap());
+    assert_eq!(cc.first.map(|o| o.packet), packets.iter().min().copied());
+    assert_eq!(cc.last.map(|o| o.packet), packets.iter().max().copied());
+    // Le résumé de 0x101 a la même première occurrence (image comprise).
+    let row = d
+        .summary
+        .iter()
+        .find(|r| r.indicator == TrIndicatorCode::Continuity && r.pid == Some(0x101))
+        .expect("résumé 1.4 de 0x101");
+    assert_eq!(cc.first, Some(row.first));
+    let sync = indicator(&d, TrIndicatorCode::SyncLoss);
+    assert_eq!(sync.state, Some(IndicatorStateName::Correct));
+    assert_eq!((sync.total, sync.first, sync.last), (0, None, None));
+    assert_eq!(indicator(&d, TrIndicatorCode::Crc).priority, TrPriority::P2);
+
+    // PID 0x100 seul : le 1.4 de 0x100 seulement ; 1.1 (ligne sans PID) sans objet.
+    let only = value(
+        &t,
+        s,
+        t.tr_dashboard(s, vec![0x100]),
+        JobResult::into_tr_dashboard,
+    );
+    let (total, first) = expected("tr_cc", "1.4", 0x100);
+    let cc = indicator(&only, TrIndicatorCode::Continuity);
+    assert_eq!((cc.total, cc.first.map(|o| o.packet)), (total, Some(first)));
+    assert_eq!(indicator(&only, TrIndicatorCode::SyncLoss).state, None);
 }
 
 #[test]

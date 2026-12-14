@@ -719,7 +719,7 @@ pub(crate) fn run_state(s: RunStatus) -> RunState {
     }
 }
 
-fn indicator_state(s: IndicatorState) -> IndicatorStateName {
+pub(crate) fn indicator_state(s: IndicatorState) -> IndicatorStateName {
     match s {
         IndicatorState::Pending => IndicatorStateName::Pending,
         IndicatorState::Correct => IndicatorStateName::Correct,

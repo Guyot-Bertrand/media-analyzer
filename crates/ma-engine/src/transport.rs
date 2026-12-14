@@ -35,15 +35,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ma_core::Indicator;
+use ma_core::{Indicator, IndicatorState};
 use ma_open::{MediaFile, SyntaxAnalysis};
-use ma_store::{MessageFilter, ReadLane, RunInfo, RunStatus, Store};
+use ma_store::{MessageFilter, ReadLane, RunInfo, RunStatus, Store, TrStateRow};
 use ma_tr101290::{TrConfig, TransportAnalysis};
 
 use crate::api::{
-    AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateStats, Event, JobId, JobResult,
-    JobState, JobStep, PcrInfo, RunRef, RunState, SessionState, TrDashboard, TrHistogram,
-    TrIndicatorCode, UnsupportedReason,
+    AnalysisKind, AnalysisRef, ApiError, BitrateSeries, BitrateStats, Event, IndicatorView, JobId,
+    JobResult, JobState, JobStep, PcrInfo, RunRef, RunState, SessionState, SummaryRow, TrDashboard,
+    TrHistogram, TrIndicatorCode, UnsupportedReason,
 };
 use crate::convert;
 use crate::events::EventHub;
@@ -221,37 +221,79 @@ pub(crate) fn dashboard(
             analysis: None,
             states: Vec::new(),
             summary: Vec::new(),
+            indicators: Vec::new(),
         });
     };
     let store = media.store();
     let (analysis, run) = snap.read(store, lane)?;
-    let (states, summary) = match run {
+    let (all, summary) = match run {
         Some(run) => {
             let rows = store
                 .tr_states_on(lane, run)
                 .map_err(|e| convert::store_error(&e))?;
             let ts = media.ts_structure().map(|(s, _)| s);
             let mut locator = report::Locator::on(media, lane);
-            let states = structure::current_states(rows, ts.as_ref())
-                .iter()
-                .filter(|r| pids.is_empty() || r.pid.is_some_and(|p| pids.contains(&p)))
-                .map(convert::indicator_row)
-                .collect();
             let summary = store
                 .tr_summary_on(lane, run, pids)
                 .map_err(|e| convert::store_error(&e))?
                 .iter()
                 .map(|r| convert::summary_row(r, &mut |program, d| locator.occurrence(program, d)))
                 .collect();
-            (states, summary)
+            (structure::current_states(rows, ts.as_ref()), summary)
         }
         None => (Vec::new(), Vec::new()),
     };
+    let kept: Vec<&TrStateRow> = all
+        .iter()
+        .filter(|r| pids.is_empty() || r.pid.is_some_and(|p| pids.contains(&p)))
+        .collect();
+    let indicators = indicator_views(&all, &kept, &summary, analysis.state == RunState::Running);
     Ok(TrDashboard {
         analysis: Some(analysis),
-        states,
+        states: kept.into_iter().map(convert::indicator_row).collect(),
         summary,
+        indicators,
     })
+}
+
+/// Les 13 indicateurs sur les PID de la requête réunis (`IndicatorView`) : pire état des lignes
+/// gardées `kept` (`Disabled` si l'indicateur l'est dans `all`, même quand le filtre écarte sa
+/// ligne sans PID ; sans ligne, `Pending` si `running`, sinon `None`), occurrences des résumés
+/// `summary` réunies (total, plus petit et plus grand numéro de paquet).
+pub(crate) fn indicator_views(
+    all: &[TrStateRow],
+    kept: &[&TrStateRow],
+    summary: &[SummaryRow],
+    running: bool,
+) -> Vec<IndicatorView> {
+    TrIndicatorCode::ALL
+        .into_iter()
+        .map(|code| {
+            let ind = code.indicator();
+            let disabled = all
+                .iter()
+                .any(|r| r.indicator == ind && r.state == IndicatorState::Disabled);
+            let worst = kept
+                .iter()
+                .filter(|r| r.indicator == ind)
+                .map(|r| r.state)
+                .reduce(IndicatorState::worst);
+            let state = if disabled {
+                Some(IndicatorState::Disabled)
+            } else {
+                worst.or(running.then_some(IndicatorState::Pending))
+            };
+            let rows = summary.iter().filter(|r| r.indicator == code);
+            IndicatorView {
+                indicator: code,
+                priority: code.priority(),
+                state: state.map(convert::indicator_state),
+                total: rows.clone().map(|r| r.total).sum(),
+                first: rows.clone().map(|r| r.first).min_by_key(|o| o.packet),
+                last: rows.map(|r| r.last).max_by_key(|o| o.packet),
+            }
+        })
+        .collect()
 }
 
 /// Analyse reflétée et sa ligne en base : `(None, None)` sans analyse du genre (règle « pas
@@ -687,6 +729,59 @@ fn read_then_emit<T>(session: &Session, read: impl FnOnce() -> Option<T>, emit: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::IndicatorStateName;
+
+    fn state_row(indicator: Indicator, pid: Option<u16>, state: IndicatorState) -> TrStateRow {
+        TrStateRow {
+            indicator,
+            pid,
+            program: None,
+            state,
+            checks: 1,
+            mean_bps: None,
+        }
+    }
+
+    fn view(v: &[IndicatorView], code: TrIndicatorCode) -> &IndicatorView {
+        v.iter().find(|x| x.indicator == code).expect("indicateur")
+    }
+
+    #[test]
+    fn indicator_views_take_the_worst_state_and_say_when_nothing_applies() {
+        let all = [
+            state_row(Indicator::Continuity, Some(0x100), IndicatorState::Correct),
+            state_row(Indicator::Continuity, Some(0x101), IndicatorState::Error),
+            state_row(Indicator::Continuity, Some(0x102), IndicatorState::Pending),
+            state_row(Indicator::Crc, None, IndicatorState::Disabled),
+            state_row(Indicator::Pat, Some(0), IndicatorState::Correct),
+        ];
+        // Filtre sur 0x100 et 0x101 : pire état Error ; CRC désactivé malgré sa ligne écartée ;
+        // PAT (ligne écartée) : `Pending` en cours, sans objet une fois finie.
+        let kept: Vec<&TrStateRow> = all
+            .iter()
+            .filter(|r| r.pid.is_some_and(|p| (0x100..0x102).contains(&p)))
+            .collect();
+        for (running, pat) in [(true, Some(IndicatorStateName::Pending)), (false, None)] {
+            let v = indicator_views(&all, &kept, &[], running);
+            assert_eq!(v.len(), 13);
+            assert_eq!(
+                view(&v, TrIndicatorCode::Continuity).state,
+                Some(IndicatorStateName::Error)
+            );
+            assert_eq!(
+                view(&v, TrIndicatorCode::Crc).state,
+                Some(IndicatorStateName::Disabled)
+            );
+            assert_eq!(view(&v, TrIndicatorCode::Pat).state, pat);
+        }
+        // Seule la ligne « en cours » : en cours.
+        let pending: Vec<&TrStateRow> = all.iter().filter(|r| r.pid == Some(0x102)).collect();
+        let v = indicator_views(&all, &pending, &[], false);
+        assert_eq!(
+            view(&v, TrIndicatorCode::Continuity).state,
+            Some(IndicatorStateName::Pending)
+        );
+    }
 
     /// Course des compteurs du rapport : un relevé A lit des compteurs, puis un relevé B lit
     /// des compteurs plus récents et voudrait émettre avant A. Sous `report_read`, B attend la

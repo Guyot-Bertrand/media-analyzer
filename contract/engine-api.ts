@@ -1293,6 +1293,35 @@ frame: FrameRef | null, };
 export type SummaryRow = { indicator: TrIndicatorCode, pid: number | null, total: number, first: OccurrenceRef, last: OccurrenceRef, };
 
 /**
+ * Un indicateur sur les PID de la requête, tous réunis : la ligne du tableau de bord.
+ */
+export type IndicatorView = { indicator: TrIndicatorCode,
+/**
+ * Priorité de la norme (section du tableau de bord).
+ */
+priority: TrPriority,
+/**
+ * Pire état de ses lignes `states` (`IndicatorState::worst` : `Disabled` l'emporte, puis
+ * `Error` > `Warning` > `NotEvaluable` > `Correct` > `Pending`) ; `Disabled` aussi quand
+ * l'indicateur est désactivé et que le filtre de PID écarte sa ligne sans PID. Sans aucune
+ * ligne : `Pending` tant que l'analyse est en cours, `None` (indicateur sans objet pour ces
+ * PID) une fois finie.
+ */
+state: IndicatorStateName | null,
+/**
+ * Occurrences de ses résumés réunis (somme des `SummaryRow::total`).
+ */
+total: number,
+/**
+ * Première occurrence (plus petit numéro de paquet de ses résumés) ; `None` sans occurrence.
+ */
+first: OccurrenceRef | null,
+/**
+ * Dernière occurrence (plus grand numéro de paquet de ses résumés) ; `None` sans occurrence.
+ */
+last: OccurrenceRef | null, };
+
+/**
  * Tableau de bord TR 101 290 : états des indicateurs (clés périmées filtrées, lignes sans PID
  * gardées) et résumés.
  */
@@ -1300,7 +1329,12 @@ export type TrDashboard = {
 /**
  * `None` : aucune analyse TR lancée pour ce fichier.
  */
-analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>, };
+analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>,
+/**
+ * Les 13 indicateurs, dans l'ordre de la norme, chacun sur les PID de la requête réunis
+ * (vide sans analyse TR lancée).
+ */
+indicators: Array<IndicatorView>, };
 
 /**
  * Histogramme des occurrences de l'indicateur `indicator` (sur `pid`, ou tous les PID) le long
