@@ -65,8 +65,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const session = useApp((s) => s.session);
   /** Dialogue d'ouverture affiché, avec sa saisie de départ. */
   const [dialog, setDialog] = useState<{ path: string } | null>(null);
-  /** Session ouverte par cette page, et le chemin demandé. */
-  const [opened, setOpened] = useState<{ id: SessionId; path: string } | null>(null);
+  /** Session ouverte par cette page, le chemin demandé, et si le moteur mémorise son format. */
+  const [opened, setOpened] = useState<{ id: SessionId; path: string; remember: boolean } | null>(null);
   /** Chemin dont la réponse de `open` est attendue. */
   const [asking, setAsking] = useState<string | null>(null);
   /** Rejet de `open` (la session n'existe pas). */
@@ -75,6 +75,8 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
   const attempt = useRef(0);
   /** Dernière session ajoutée aux récents. */
   const recorded = useRef<SessionId | null>(null);
+  /** Dernière session mémorisée dont les réglages ont été relus. */
+  const reloaded = useRef<SessionId | null>(null);
 
   const open = (raw: string, chosen?: FormatChosen): void => {
     const path = raw.trim();
@@ -93,7 +95,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
         // Une session plus récente est déjà apparue : cette réponse ne vaut plus.
         const current = store.getState().sessionId;
         if (current !== null && current > id) return;
-        setOpened({ id, path });
+        setOpened({ id, path, remember: chosen?.remember === true });
       },
       (e: unknown) => {
         if (asked !== attempt.current) return;
@@ -137,6 +139,15 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
       },
     );
   }, [readyFile, mine, host, store]);
+
+  // Format mémorisé par le moteur à l'ouverture : les réglages du store, devenus périmés, sont
+  // relus (ce qu'ils affichent, et la base de la prochaine écriture).
+  const rememberedReady = mine?.state === "ready" && opened?.remember === true ? mine.session : null;
+  useEffect(() => {
+    if (rememberedReady === null || reloaded.current === rememberedReady) return;
+    reloaded.current = rememberedReady;
+    store.getState().reloadSettings().catch((e: unknown) => console.error("settings reload failed", e));
+  }, [rememberedReady, store]);
 
   const closeFailure = (): void => {
     setRejected(null);

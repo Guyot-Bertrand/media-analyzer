@@ -222,3 +222,8 @@
   background: var(--accent-bg);
   color: var(--accent);
 }
+
+.titlebar-opening {
+  color: var(--text-2);
+  text-overflow: ellipsis;
+}

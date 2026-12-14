@@ -298,15 +298,32 @@ describe("app store", () => {
   test("saved settings are those the engine returns", async () => {
     const { t } = engine();
     const applied = { ...syntheticSettings(), ui: { language: "en", theme: "light", hex_uppercase: false } } as const;
-    t.on("set_settings", () => applied);
+    t.on("settings", () => syntheticSettings()).on("set_settings", () => applied);
     const store = makeStore(t);
-    await store.getState().saveSettings(syntheticSettings());
+    await store.getState().saveSettings((fresh) => fresh);
     expect(store.getState().settings).toEqual(applied);
     t.on("set_settings", () => ({ type: "invalid_request", detail: "jump_gops" }) as never);
-    await expect(store.getState().saveSettings(syntheticSettings())).rejects.toMatchObject({
+    await expect(store.getState().saveSettings((fresh) => fresh)).rejects.toMatchObject({
       name: "EngineFailure",
     });
     expect(store.getState().settings).toEqual(applied);
+  });
+
+  test("a settings change applies to the settings read just before writing", async () => {
+    const { t } = engine();
+    // Le moteur a mémorisé une extension depuis la dernière lecture : le store est périmé.
+    const stale = syntheticSettings();
+    const onEngine = { ...stale, formats: { extensions: { xyz: "ts" } } } as const;
+    t.on("settings", () => onEngine).on("set_settings", (r) => r.settings);
+    const store = makeStore(t);
+    store.setState({ settings: stale });
+    await store.getState().saveSettings((fresh) => ({ ...fresh, ui: { ...fresh.ui, language: "en" } }));
+    expect(t.calls.filter((c) => c.method === "set_settings").map((c) => c.request)).toEqual([
+      { settings: { ...onEngine, ui: { ...onEngine.ui, language: "en" } } },
+    ]);
+    expect(store.getState().settings?.formats.extensions).toEqual({ xyz: "ts" });
+    await store.getState().reloadSettings();
+    expect(store.getState().settings).toEqual(onEngine);
   });
 
   test("prefs survive a reload and bad storage falls back to defaults", () => {

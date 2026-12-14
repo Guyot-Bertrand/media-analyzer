@@ -4,6 +4,9 @@ import type { FileStat, Host } from "../../api/types";
 import { covers } from "../../test/covers";
 import { FakeTransport } from "../../test/fakeTransport";
 import { fakeHost, renderWithApp } from "../../test/render";
+import type { RecentFile } from "../../store/prefs";
+import { OpenFlowProvider } from "../OpenDialog/openFlow";
+import { WelcomeScreen } from "./WelcomeScreen";
 
 /** Règle une promesse du test et laisse ses suites s'exécuter, sous `act`. */
 async function settle(resolve: () => void): Promise<void> {
@@ -12,9 +15,6 @@ async function settle(resolve: () => void): Promise<void> {
     await Promise.resolve();
   });
 }
-import type { RecentFile } from "../../store/prefs";
-import { OpenFlowProvider } from "../OpenDialog/openFlow";
-import { WelcomeScreen } from "./WelcomeScreen";
 
 /** 13/12/2026 14:05, heure locale. */
 const OPENED = new Date(2026, 11, 13, 14, 5).getTime();

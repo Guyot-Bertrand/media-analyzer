@@ -14,6 +14,9 @@ import { ReportTable } from "../ReportTable/ReportTable";
 import { StructureTree } from "./StructureTree";
 import { useStructure } from "./useStructure";
 
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("../../video/gl", () => import("../../test/fakeGl"));
+
 /** Arbre branché sur sa lecture, comme dans la coque. */
 function Harness(): JSX.Element {
   const query = useStructure();
@@ -325,8 +328,6 @@ describe("structure rail", () => {
 
   test("collapsed tree becomes a rail and an icon selects its stream", async () => {
     covers("STRUCT.TREE.08");
-    // jsdom n'a pas WebGL2 : la vue Vidéo le signale ; ce seul message est attendu (vérifié en fin).
-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { store } = renderWithApp(<OpenFlowProvider><AppShell /></OpenFlowProvider>, {
       transport: treeTransport(),
       prefs: { hidden: { structure: false, data: true, report: true } },
@@ -353,7 +354,5 @@ describe("structure rail", () => {
     // Le bouton du rail déplie l'arbre.
     fireEvent.click(within(rail).getByRole("button", { name: "Afficher le panneau Structure" }));
     expect(screen.getByTestId("panel-structure")).toBeInTheDocument();
-    expect(error.mock.calls).toEqual([["video renderer unavailable", expect.any(Error)]]);
-    error.mockRestore();
   });
 });

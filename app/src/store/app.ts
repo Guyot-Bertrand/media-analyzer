@@ -72,8 +72,15 @@ export interface AppState {
   selectStream(pid: number | null, video: number | null): void;
   applyEvent(e: Event): void;
   applySnapshot(s: Snapshot): void;
-  /** Rejette l'échec du moteur ou du transport : la vue des réglages l'affiche. */
-  saveSettings(s: Settings): Promise<void>;
+  /**
+   * Modifie les réglages : `change` s'applique aux réglages relus juste avant l'écriture (le moteur
+   * a pu les changer seul, extension mémorisée à l'ouverture), jamais à la copie du store, que
+   * `set_settings` remplacerait en entier. Rejette l'échec du moteur ou du transport : la vue
+   * des réglages l'affiche.
+   */
+  saveSettings(change: (fresh: Settings) => Settings): Promise<void>;
+  /** Relit les réglages du moteur (après une écriture faite par le moteur lui-même). */
+  reloadSettings(): Promise<void>;
   updatePrefs(p: Partial<UiPrefs>): void;
   /**
    * Retente la connexion (bouton de la barre d'état), y compris le choix du transport s'il a
@@ -270,9 +277,15 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       if (id !== null && snap.session.state === "ready") ensureFirstVideo(id);
     },
 
-    async saveSettings(settings) {
-      const applied = await client.call("set_settings", { settings });
+    async saveSettings(change) {
+      const fresh = await client.call("settings", {});
+      const applied = await client.call("set_settings", { settings: change(fresh) });
       set({ settings: applied });
+    },
+
+    async reloadSettings() {
+      const settings = await client.call("settings", {});
+      set({ settings });
     },
 
     updatePrefs(p) {

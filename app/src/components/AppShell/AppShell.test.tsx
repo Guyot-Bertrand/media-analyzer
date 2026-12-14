@@ -15,6 +15,9 @@ import { OpenFlowProvider } from "../OpenDialog/openFlow";
 import { AppShell } from "./AppShell";
 import { layoutFor } from "./layout";
 
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("../../video/gl", () => import("../../test/fakeGl"));
+
 /** Coque sous le fournisseur de l'ouverture (dialogues communs aux deux écrans). */
 function Shell(): JSX.Element {
   return (
@@ -113,8 +116,6 @@ describe("app shell", () => {
 
   test("tabs follow the selected stream and alt+2 opens syntax", async () => {
     covers("UI.TABS.01");
-    // jsdom n'a pas WebGL2 : la vue Vidéo le signale (journal attendu).
-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const transport = new FakeTransport().on("structure", (r) => ({
       type: "ready",
       session: r.session,
@@ -141,8 +142,6 @@ describe("app shell", () => {
     expect(viewTabs().getByRole("tab", { name: "Transport" })).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(document.body, alt(2));
     expect(viewTabs().getByRole("tab", { name: "Débits" })).toHaveAttribute("aria-selected", "true");
-    expect(error).toHaveBeenCalledWith("video renderer unavailable", expect.any(Error));
-    error.mockRestore();
   });
 
   test("a tab added by its spec shows in the tab bar", () => {

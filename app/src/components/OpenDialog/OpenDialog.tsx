@@ -56,8 +56,10 @@ export function OpenDialog({
 
   const complete = (prefix: string): void => {
     const n = ++asked.current;
-    // Propositions de la saisie précédente retirées : jamais choisies pour la nouvelle.
+    // Propositions et échec de la saisie précédente retirés : jamais pris pour la nouvelle (champ
+    // vidé compris).
     setSuggestions([]);
+    setCompletionFailed(false);
     setExpanded(false);
     setActive(-1);
     if (prefix === "") return;
@@ -70,7 +72,6 @@ export function OpenDialog({
         );
         setExpanded(entries.length > 0);
         setActive(-1);
-        setCompletionFailed(false);
       },
       (e: unknown) => {
         if (n !== asked.current) return;

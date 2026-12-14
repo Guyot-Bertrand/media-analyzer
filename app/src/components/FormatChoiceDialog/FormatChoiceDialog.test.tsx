@@ -1,11 +1,14 @@
 import type { FormatChoice, Session } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { extensionOf } from "./FormatChoiceDialog";
+
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("../../video/gl", () => import("../../test/fakeGl"));
 
 function needsFormat(session: number, suggested: FormatChoice | null): Session {
   return { session, state: "needs_format", file: null, error: null, suggested };
