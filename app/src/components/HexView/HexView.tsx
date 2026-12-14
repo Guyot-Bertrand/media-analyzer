@@ -65,7 +65,10 @@ export function HexView({
   // Octet actif (clavier), propre à l'unité ; suit la sélection.
   const [activeState, setActiveState] = useState<{ owner: string; byte: number } | null>(null);
   const unitKey = unit?.key ?? "";
-  const length = unit === null ? 0 : Math.min(unit.length, bytes === null ? unit.length : Math.max(0, bytes.length - unit.auOffset));
+  // Octets reçus plus courts que l'unité : ceux qui existent sont montrés, le manque est dit.
+  const held = unit === null || bytes === null ? null : Math.max(0, bytes.length - unit.auOffset);
+  const length = unit === null ? 0 : Math.min(unit.length, held ?? unit.length);
+  const missing = unit !== null && held !== null && held < unit.length ? unit.length - held : 0;
   const active = activeState !== null && activeState.owner === unitKey && activeState.byte < length ? activeState.byte : (range?.first ?? 0);
   const rowsCount = Math.ceil(length / PER_ROW);
 
@@ -265,6 +268,11 @@ export function HexView({
         <span className="hx-legend">{t("hex-legend")}</span>
       </div>
       {bitStrip}
+      {status === null && missing > 0 && unit !== null && (
+        <p className="hx-short" role="note" data-testid="hex-short">
+          {t("hex-short", { n: missing, count: formatInt(missing, l), shown: formatInt(length, l), total: formatInt(unit.length, l) })}
+        </p>
+      )}
       {status !== null ? (
         <div className="hx-status" data-testid="hex-status">
           {status}

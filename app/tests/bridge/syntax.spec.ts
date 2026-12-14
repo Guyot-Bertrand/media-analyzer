@@ -130,8 +130,6 @@ test("h264 sps columns and rbsp length sum", async ({ app }) => {
   await profile.click();
   const selected = page.locator('[data-testid="hex-byte"][data-selected="true"]');
   await expect(selected).toHaveText(["64"]);
-  const level = row(page, "params", "level_idc");
-  expect([await cell(level, "val"), await cell(level, "int")]).toEqual(["31", "3.1"]);
 
   // Somme des longueurs des feuilles du SPS = taille de son RBSP (unité hors octets d'émulation),
   // à l'octet près ; taille relue dans le fichier.
@@ -152,6 +150,18 @@ test("h264 sps columns and rbsp length sum", async ({ app }) => {
     .reduce((s, x) => s + Number(plain(x).replace(/ /g, "")), 0);
   expect(sum).toBeGreaterThan(rbspBits - 8);
   expect(sum).toBeLessThanOrEqual(rbspBits);
+
+  // SPS High de niveau 4.0 du corpus : level_idc 40 (« 4.0 »).
+  await app.openFile("h264_1080p_crop_top.ts");
+  await openSyntax(page);
+  await page.getByTestId("syntax-search").fill("level_idc");
+  const level = row(page, "params", "level_idc");
+  await expect(level).toHaveAttribute("data-match", "true");
+  expect([await cell(row(page, "params", "profile_idc"), "int"), await cell(level, "val"), await cell(level, "int")]).toEqual([
+    "High",
+    "40",
+    "4.0",
+  ]);
 });
 
 test("reserved sps value is highlighted in the color of its rule with the rule and a syntax message", async ({ app }) => {

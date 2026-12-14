@@ -687,4 +687,7 @@ hex-grid-tip = Flèches : parcourir les octets · Entrée : sélectionner le p
 hex-active = Octet { $addr } : { $value } ({ $bits })
 hex-active-emulation = Octet { $addr } : { $value } ({ $bits }), octet d’émulation
 hex-pick = Sélectionner un élément pour afficher ses octets.
-hex-missing = Octets de l’image plus gardés par le moteur.
+hex-short = { $n ->
+    [one] Octets reçus plus courts que l’unité : { $shown } octets montrés sur { $total }, { $count } octet manque.
+   *[other] Octets reçus plus courts que l’unité : { $shown } octets montrés sur { $total }, { $count } octets manquent.
+}

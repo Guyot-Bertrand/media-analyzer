@@ -304,13 +304,13 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 
 ## Vue Syntaxe (Tâche 17)
 
-- **Offset** : en bits depuis le début de l'unité désemballée (SYN.TREE.02, contrat
+- **Offset** : en bits depuis le début de l'unité désemballée (contrat
   `SyntaxNodeView.bit_offset`), et non depuis le début de l'access unit (légende de la maquette).
   L'en-tête d'une unité dit sa place : « octet N » (1er octet de l'unité dans l'AU, après le code de
   début), sa taille dans le flux et ses octets d'émulation (« octet 20 · 7 octets · 1 octet
   d'émulation ») ; sa colonne « Long. » est la somme des bits de ses nœuds de premier niveau.
-- **Libellés des unités** : à droite, nom du type de NAL rendu par le moteur, tel quel, et son
-  numéro (« IDR_N_LP (20) », « IDR slice (5) » : noms H.264 du moteur en prose, non traduits, comme
+- **Libellés des unités** : à droite, selon le codec de la piste (`VideoInfo.codec`) : H.264 et
+  HEVC, nom du type de NAL rendu par le moteur, tel quel, et son numéro (« IDR_N_LP (20) », « IDR slice (5) » : noms H.264 du moteur en prose, non traduits, comme
   le veut le brief) ; MPEG-2 : nom de la 1re structure et octet du code de début
   (« picture_header (0x00) »). Pas de « · slice 0 » (rang de tranche non rendu par le contrat). À
   gauche, « VPS 0 », « SPS 0 », « PPS 0 », ou le nom normatif du jeu MPEG-2 (`sequence_header`,
@@ -319,12 +319,14 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   « activés par l'image N » (la ligne de chaque jeu le dit en infobulle : image qui le porte et
   octet de son AU dans le fichier) ; à droite « Image P (déc. D) · N unités · S octets », sans le
   type d'image.
-- **Éléments en faute** (SYN.ERR.01) : couleur de la gravité de la règle, rendue par le moteur
-  (champ `severity` ajouté au nœud, contrat v1 agrandi) : rouge pour une erreur, orange pour un
-  avertissement, comme les LED. `syn-h264-sps-reserved-zero` (`syn_sps_reserved`) est un
-  **avertissement** dans `ma-h264` : l'élément est orange, pas rouge comme le dit le critère — à
-  trancher à la revue (critère annoté dans `syntaxe.yaml`). La couleur reste sur la ligne
-  sélectionnée.
+- **Éléments en faute — SYN.ERR.01, à valider par le porteur** : couleur de la gravité de la règle,
+  rendue par le moteur (champ `severity` ajouté au nœud, contrat v1 agrandi) : rouge pour une
+  erreur, orange pour un avertissement, comme les LED. Tranché par le contrôleur : gravité du
+  moteur. La valeur réservée de `syn_sps_reserved` (`syn-h264-sps-reserved-zero`) est un
+  **avertissement** dans `ma-h264` : l'élément est **orange**, alors que le critère dit « en rouge »
+  (note dans `syntaxe.yaml`). La couleur reste sur la ligne sélectionnée. Information : la maquette
+  n'a pas de style de ligne ; LED « info » seule. La LED de l'en-tête d'une unité agrège ses
+  éléments (erreur, puis avertissement, puis information).
 - **Deux fautes au même bit** (spec §3.8) : le moteur rend les autres règles relevées au bit du
   champ (`more_faults`, ajouté au contrat v1) ; l'infobulle les liste toutes, après la règle du
   nœud.
@@ -338,7 +340,11 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   bits dans sa colonne (la maquette écrit « 104 312 octets » dans la valeur).
 - **Recherche** : par sous-chaîne du nom, dans les deux arbres ; toutes les correspondances sont
   soulignées d'accent et leurs parents dépliés, la première sélectionnée ; Entrée ou F3 : suivante
-  (Maj : précédente) ; compteur « 1 / 3 » ou « aucun ».
+  (Maj : précédente) ; compteur « 1 / 3 » ou « aucun », remis à la première correspondance à
+  chaque image.
+- **Pas à pas** : les arbres de l'image précédente restent affichés (marqués en cours) jusqu'à la
+  lecture de la suivante, sans passage par un état de chargement vide.
+- **Base déc/hex** : un seul arrêt de tabulation, flèches pour basculer.
 - **« Message suivant (F8) »** de la maquette : bouton « Faute suivante » (élément en faute suivant
   des deux arbres), sans raccourci — F8 sert déjà à l'image suivante en erreur (Tâche 12).
   Raccourcis de la vue : Ctrl+H (base), Ctrl+F (recherche), F3, Ctrl+Maj++ / Ctrl+Maj+- (tout
@@ -361,7 +367,9 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   début de l'AU qui la porte, `syntax_bytes`), octets d'émulation barrés (légende), octets de
   l'élément sur fond accent. Sous l'en-tête, ajouté : les bits de l'élément, octet par octet, bits
   de l'élément marqués (jusqu'à 8 octets ; au-delà, « bits détaillés pour 8 octets au plus » est
-  dit). Hauteur 150 px (120 en écran étroit) au lieu de 112 / 92 (une ligne de bits de plus).
+  dit). Octets reçus plus courts que l'unité : ceux qui existent sont montrés et le manque est dit.
+  AU plus gardée par le moteur : erreur et « Réessayer », qui relit la syntaxe de l'image puis ses
+  octets. Hauteur 150 px (120 en écran étroit) au lieu de 112 / 92 (une ligne de bits de plus).
   Clavier : un arrêt de tabulation, flèches entre les octets, Entrée sur l'octet actif = clic ;
   l'octet actif est décrit sous la grille tant qu'elle a le focus.
 - **Lignes virtualisées** (fenêtre maison de `ReportTable/pages.ts`) dans les deux arbres et la vue

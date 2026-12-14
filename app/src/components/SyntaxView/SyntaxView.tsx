@@ -9,21 +9,9 @@
 // (`omitted`), arbres bornés (feuilles `not_detailed_data`), place inconnue des unités d'un jeu
 // (`offset_known`) sont dits, jamais devinés. Le contrôle de syntaxe de tout le fichier (messages
 // au rapport) se lance d'ici (`start_analysis`).
-import {
-  MAX_DETAILED_UNITS,
-  type ActiveParamView,
-  type InterpView,
-  type JobInfo,
-  type NodeValue,
-  type ParamSetName,
-  type ParamValue,
-  type Severity,
-  type SyntaxFrame,
-  type SyntaxNodeView,
-} from "@contract";
-import { useMemo, useRef, useState, type JSX, type ReactNode } from "react";
+import { MAX_DETAILED_UNITS, type ActiveParamView, type ParamValue, type SyntaxFrame } from "@contract";
+import { useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { EngineFailure, TransportFailure } from "../../api/errors";
-import { formatHex } from "../../format/pid";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { formatInt } from "../../i18n/format";
@@ -33,6 +21,7 @@ import { firstNodeStartingIn } from "../../syntax/bits";
 import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
 import { HexView, type HexUnit } from "../HexView/HexView";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
+import { CheckStatus, syntaxJob } from "./CheckStatus";
 import { Tooltip } from "../Tooltip/Tooltip";
 import {
   ancestorKeys,
@@ -50,11 +39,10 @@ import {
   type SyntaxRow,
   type UnitEntry,
 } from "./rows";
-import { SyntaxPane, type RowView } from "./SyntaxPane";
+import { rowViewer, setLabel } from "./rowView";
+import { SyntaxPane } from "./SyntaxPane";
 import { useSyntaxBytes } from "./useSyntaxBytes";
 import "./SyntaxView.css";
-
-type T = ReturnType<typeof useT>;
 
 /** Raccourcis de la vue (maquette). */
 export const SYNTAX_SHORTCUTS = {
@@ -66,72 +54,10 @@ export const SYNTAX_SHORTCUTS = {
   hex: "Ctrl+Shift+H",
 } as const;
 
-/** Nom d'un jeu de paramètres (normatif, jamais traduit). */
-const SET_NAMES: Record<ParamSetName, string> = {
-  vps: "VPS",
-  sps: "SPS",
-  pps: "PPS",
-  sei: "SEI",
-  aud: "AUD",
-  seq_header: "sequence_header",
-  seq_ext: "sequence_extension",
-  gop_header: "group_of_pictures_header",
-};
-
-/** Jeux MPEG-2 : pas d'identifiant. */
-const NO_ID: ReadonlySet<ParamSetName> = new Set(["seq_header", "seq_ext", "gop_header"]);
-
-/** Nom d'un jeu en vigueur : « SPS 0 », « sequence_header ». */
-function setLabel(set: ActiveParamView): string {
-  return NO_ID.has(set.kind) ? SET_NAMES[set.kind] : `${SET_NAMES[set.kind]} ${set.id}`;
-}
-
-/** Nom d'un élément avec ses indices : « offset_for_ref_frame[2] ». */
-function nodeName(n: SyntaxNodeView): string {
-  return n.name + n.idx.map((i) => `[${i}]`).join("");
-}
-
-/**
- * Nom d'une unité de l'access unit : nom du type de NAL rendu par le moteur (`nal_unit_type`, tel
- * quel) et son numéro ; MPEG-2 (pas de `nal_unit_type`) : nom de la 1re structure et octet du code
- * de début.
- */
-function unitLabel(unit: UnitEntry, upper: boolean): string {
-  const nodes = unit.tree.nodes;
-  const type = nodes.find((n) => n.name === "nal_unit_type");
-  if (type !== undefined) {
-    const name = type.interp?.type === "name" ? type.interp.name : (nodes[0]?.name ?? "nal_unit");
-    return `${name} (${unit.unitType ?? "—"})`;
-  }
-  const code = unit.unitType === null ? "—" : formatHex(unit.unitType, 2, upper);
-  return `${nodes[0]?.name ?? "—"} (${code})`;
-}
-
-const LED_OF: Record<Severity, LedState> = { error: "err", warning: "warn", info: "info" };
-
 /** Valeur d'un paramètre de message, en nombre (identifiant d'image, piste). */
 function paramNumber(params: [string, ParamValue][], key: string): number | null {
   const v = params.find(([k]) => k === key)?.[1];
   return v !== undefined && v.type !== "text" ? v.value : null;
-}
-
-/** Valeur affichée d'un champ, en décimal ou en hexadécimal. */
-export function valueText(v: NodeValue | null, hex: boolean, upper: boolean): string {
-  if (v === null) return "";
-  const num = (x: number): string => {
-    const neg = x < 0;
-    const abs = Math.abs(x);
-    return `${neg ? "−" : ""}${hex ? formatHex(abs, 1, upper) : String(abs)}`;
-  };
-  switch (v.type) {
-    case "u":
-    case "s":
-      return num(v.value);
-    case "flag":
-      return num(v.value ? 1 : 0);
-    case "opaque":
-      return "—";
-  }
 }
 
 /** Valeur à afficher : la réponse, sinon la précédente de la même session. */
@@ -144,15 +70,6 @@ function valueOf<T>(q: QueryState<T>): T | null {
     default:
       return q.previous;
   }
-}
-
-/** Dernière tâche de contrôle de syntaxe de la session. */
-function syntaxJob(jobs: Record<number, JobInfo>): JobInfo | null {
-  let last: JobInfo | null = null;
-  for (const j of Object.values(jobs)) {
-    if (j.kind === "syntax_check" && (last === null || j.job > last.job)) last = j;
-  }
-  return last;
 }
 
 export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Element {
@@ -173,6 +90,8 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   const session = ready ? sessionId : null;
   const video = current?.video ?? null;
   const presIdx = current?.presIdx ?? null;
+  // Codec de la piste, rendu par le moteur (`VideoInfo.codec`).
+  const codec = useApp((s) => s.session?.file?.videos.find((v) => v.video === video)?.codec ?? null);
 
   const [attempt, setAttempt] = useState(0);
   const base = session !== null && video !== null ? { session, video } : null;
@@ -188,7 +107,16 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   });
   const frameValue = valueOf(frameQ);
   // Une syntaxe d'une autre piste n'est jamais montrée pour celle-ci.
-  const frame: SyntaxFrame | null = frameValue !== null && frameValue.video === video ? frameValue : null;
+  const fresh: SyntaxFrame | null = frameValue !== null && frameValue.video === video ? frameValue : null;
+  // Pas d'à-coup au pas à pas : les arbres de l'image précédente (même session, même piste) restent
+  // affichés, marqués en cours, tant que la suivante n'est pas lue — même quand la fenêtre d'images
+  // ne contient pas encore la nouvelle image (état ajusté pendant le rendu).
+  const [shown, setShown] = useState<{ session: number; frame: SyntaxFrame } | null>(null);
+  if (fresh !== null && session !== null && (shown === null || shown.frame !== fresh || shown.session !== session)) {
+    setShown({ session, frame: fresh });
+  }
+  const frame: SyntaxFrame | null =
+    fresh ?? (shown !== null && shown.session === session && shown.frame.video === video && current !== null ? shown.frame : null);
   const frameKey = frame === null || session === null ? "" : `${session}:${frame.video}:${frame.decode_idx}`;
   const units = useMemo(() => (frame === null ? { params: [], au: [] } : unitsOf(frame)), [frame]);
   const allUnits = useMemo(() => [...units.params, ...units.au], [units]);
@@ -253,6 +181,8 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   const [seenFrame, setSeenFrame] = useState("");
   if (seenFrame !== frameKey) {
     setSeenFrame(frameKey);
+    // Correspondances d'une autre image : le compteur repart de la première.
+    setMatchAt(0);
     if (frameKey !== "" && matches.length > 0) setExp(withMatchesOpen(exp, matches));
   }
 
@@ -304,14 +234,14 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     return m === undefined ? t("syntax-units-unknown") : `${t("syntax-units-unknown")} ${msg(m.message)}`;
   };
 
-  // Octets de l'unité sélectionnée (après la syntaxe de l'image courante).
-  const [bytesAttempt, setBytesAttempt] = useState(0);
-  const frameReady = frameQ.status === "ready" && frame !== null;
+  // Octets de l'unité sélectionnée (après la syntaxe de l'image courante). « Réessayer » relance
+  // aussi `syntax_frame` (même `attempt`) : une AU qui n'est plus gardée (`AuNotLoaded`) est relue.
+  const frameReady = frameQ.status === "ready" && fresh !== null;
   const bytesReq =
-    showHex && frameReady && session !== null && selRef !== null && selRef.unit.auOffset !== null
-      ? { session, video: frame.video, decode_idx: selRef.unit.decodeIdx }
+    showHex && frameQ.status === "ready" && fresh !== null && session !== null && selRef !== null && selRef.unit.auOffset !== null
+      ? { session, video: fresh.video, decode_idx: selRef.unit.decodeIdx }
       : null;
-  const bytes = useSyntaxBytes(bytesReq, bytesAttempt);
+  const bytes = useSyntaxBytes(bytesReq, attempt);
 
   // Contrôle de syntaxe de tout le fichier.
   const job = syntaxJob(jobs);
@@ -330,82 +260,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   };
 
   // Lignes : textes et infobulles.
-  const interpText = (v: InterpView | null): string => (v === null ? "" : v.type === "name" ? v.name : msg(v.message));
-  const term = (name: string): string | null => {
-    const id = `term-${name}`;
-    const s = t(id);
-    return s === id ? null : s;
-  };
-  const view = (row: SyntaxRow): RowView => {
-    const unit = row.unit;
-    const tree = unit.tree;
-    if (row.node === null) {
-      const label =
-        unit.set === null
-          ? unitLabel(unit, upper)
-          : unit.treeIdx === 0
-            ? setLabel(unit.set)
-            : `${setLabel(unit.set)} · ${tree.nodes[0]?.name ?? ""}`;
-      let bits = 0;
-      for (let k = 0; k < tree.nodes.length; k = Math.max(k + 1, tree.nodes[k]?.children[1] ?? 0)) bits += tree.nodes[k]?.bit_len ?? 0;
-      const bytesText = t("syntax-unit-bytes", { n: tree.stream_len, count: n(tree.stream_len) });
-      const facts = [unit.auOffset === null ? t("syntax-unit-at-unknown") : t("syntax-unit-at", { offset: n(unit.auOffset) }), bytesText];
-      if (tree.emulation.length > 0) facts.push(t("syntax-unit-emulation", { n: tree.emulation.length, count: n(tree.emulation.length) }));
-      if (tree.end !== "complete") facts.push(t(`syntax-end-${tree.end}`));
-      if (tree.capped) facts.push(t("syntax-capped"));
-      const tips: string[] = [];
-      if (unit.set !== null) {
-        tips.push(t("syntax-set-tip", { frame: n(unit.set.decode_idx), offset: n(unit.set.offset) }));
-        if (!unit.set.offset_known) tips.push(unknownText(unit.set));
-        else if (unit.auOffset === null) tips.push(t("syntax-set-not-in-au"));
-      } else {
-        tips.push(t("syntax-unit-tip", { offset: n(unit.auOffset ?? 0) }));
-      }
-      tips.push(t("syntax-row-hint"));
-      const severity = tree.nodes.some((x) => x.severity === "error")
-        ? "error"
-        : tree.nodes.some((x) => x.severity === "warning")
-          ? "warning"
-          : null;
-      return {
-        label,
-        normative: true,
-        value: "",
-        len: n(bits),
-        off: "",
-        interp: facts.join(" · "),
-        tip: tips.join("\n"),
-        led: severity === null ? null : LED_OF[severity],
-        severity: null,
-        capped: false,
-      };
-    }
-    const node = tree.nodes[row.node];
-    if (node === undefined) {
-      return { label: "", normative: true, value: "", len: "", off: "", interp: "", tip: "", led: null, severity: null, capped: false };
-    }
-    const capped = node.name === "not_detailed_data";
-    const tips: string[] = [];
-    const termTip = term(node.name);
-    if (capped) tips.push(t("syntax-capped-tip"));
-    else if (termTip !== null) tips.push(termTip);
-    else tips.push(node.value === null ? t("syntax-group-tip") : t("syntax-field-tip"));
-    if (node.fault !== null) tips.push(msg(node.fault));
-    for (const f of node.more_faults) tips.push(msg(f));
-    tips.push(t("syntax-row-hint"));
-    return {
-      label: nodeName(node),
-      normative: true,
-      value: valueText(node.value, hex, upper),
-      len: n(node.bit_len),
-      off: n(node.bit_offset),
-      interp: interpText(node.interp),
-      tip: tips.join("\n"),
-      led: node.severity === null ? null : LED_OF[node.severity],
-      severity: node.severity,
-      capped,
-    };
-  };
+  const view = rowViewer({ t, msg, n, hex, upper, codec, unknownText });
 
   const onActivate = (row: SyntaxRow): void => {
     const pane = row.unit.pane;
@@ -428,7 +283,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     const error = itemError ?? frameError;
     body = error !== null ? <ViewError error={error} onRetry={retry} /> : <LoadingState />;
   } else {
-    const loading = frameQ.status === "loading" || itemQ.status === "loading";
+    const loading = fresh === null || frameQ.status === "loading" || itemQ.status === "loading";
     const stale = frameError ?? itemError;
     const paramSub = frame.active.length === 0 ? t("syntax-no-params") : frame.active.map(setLabel).join(" · ");
     const auSub = [
@@ -479,12 +334,11 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     } else {
       hexUnit = { key: selRef.unit.key, auOffset: selRef.unit.auOffset, length: selRef.unit.tree.stream_len, emulation: selRef.unit.tree.emulation };
       if (!frameReady || bytes.status === "loading" || bytes.status === "idle") hexStatus = t("state-loading");
-      else if (bytes.status === "missing" || bytes.status === "error") {
-        const text = bytes.status === "missing" ? t("hex-missing") : failureText(bytes.error).message;
+      else if (bytes.status === "error") {
         hexStatus = (
           <span className="sx-hex-fail" role="alert">
-            {text}{" "}
-            <button type="button" className="button button-secondary" onClick={() => setBytesAttempt((a) => a + 1)}>
+            {failureText(bytes.error).message}{" "}
+            <button type="button" className="button button-secondary" data-testid="hex-retry" onClick={retry}>
               {t("action-retry")}
             </button>
           </span>
@@ -550,6 +404,16 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     );
   }
 
+  // Base : un seul arrêt de tabulation, flèches pour passer de l'une à l'autre.
+  const onBaseKey = (e: KeyboardEvent<HTMLDivElement>): void => {
+    const dir = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+    if (dir === 0) return;
+    e.preventDefault();
+    const next = !hex;
+    setHex(next);
+    e.currentTarget.querySelector<HTMLElement>(`[data-testid="syntax-base-${next ? "hex" : "dec"}"]`)?.focus();
+  };
+
   const pressed = (on: boolean): string => (on ? "sx-tool sx-tool-on" : "sx-tool");
   const counter = query.trim() === "" ? "" : matches.length === 0 ? t("syntax-search-none") : `${matchAt + 1} / ${matches.length}`;
 
@@ -557,13 +421,14 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
     <div className="sx" data-testid="syntax-view">
       <div role="toolbar" aria-label={t("syntax-toolbar")} className="sx-toolbar">
         <Tooltip content={t("syntax-base-tip")} shortcut={SYNTAX_SHORTCUTS.base}>
-          <div role="radiogroup" aria-label={t("syntax-base")} className="sx-base" tabIndex={-1}>
+          <div role="radiogroup" aria-label={t("syntax-base")} className="sx-base" onKeyDown={onBaseKey}>
             {(["dec", "hex"] as const).map((b) => (
               <button
                 key={b}
                 type="button"
                 role="radio"
                 aria-checked={hex === (b === "hex")}
+                tabIndex={hex === (b === "hex") ? 0 : -1}
                 className={hex === (b === "hex") ? "sx-base-b sx-base-on" : "sx-base-b"}
                 data-testid={`syntax-base-${b}`}
                 onClick={() => setHex(b === "hex")}
@@ -637,78 +502,5 @@ function ToolIcon({ d }: { d: string }): JSX.Element {
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={d} />
     </svg>
-  );
-}
-
-/** État du contrôle de syntaxe de tout le fichier, et son lancement. */
-function CheckStatus({
-  job,
-  launch,
-  enabled,
-  onStart,
-  t,
-  n,
-  failureText,
-}: {
-  job: JobInfo | null;
-  launch: "sent" | Failure | null;
-  enabled: boolean;
-  onStart: () => void;
-  t: T;
-  n: (v: number) => string;
-  failureText: (e: Failure) => { message: string; detail: string | null };
-}): JSX.Element {
-  const button = (labelId: string): JSX.Element => (
-    <Tooltip content={t("syntax-check-tip")}>
-      <button type="button" className="sx-tool" data-testid="syntax-check-run" disabled={!enabled || launch === "sent"} onClick={onStart}>
-        {t(labelId)}
-      </button>
-    </Tooltip>
-  );
-  let state: { led: LedState; text: string } | null = null;
-  let action: JSX.Element | null = null;
-  if (job === null) {
-    action = button("syntax-check-run");
-  } else {
-    switch (job.state) {
-      case "pending":
-      case "running":
-        state = {
-          led: "run",
-          text:
-            job.progress === null
-              ? t("syntax-check-running")
-              : t("syntax-check-progress", { percent: n(Math.floor(job.progress * 100)) }),
-        };
-        break;
-      case "done":
-        state = { led: "ok", text: t("syntax-check-done") };
-        break;
-      case "cancelled":
-        state = { led: "warn", text: t("syntax-check-cancelled") };
-        action = button("syntax-check-rerun");
-        break;
-      case "failed":
-        state = { led: "err", text: t("syntax-check-failed") };
-        action = button("syntax-check-rerun");
-        break;
-    }
-  }
-  const error = launch !== null && launch !== "sent" ? failureText(launch).message : null;
-  return (
-    <div className="sx-check" data-testid="syntax-check" data-state={job?.state ?? "none"}>
-      {state !== null && (
-        <span className="sx-check-state" role="status">
-          <Led state={state.led} size={11} label={t(LED_LABEL_IDS[state.led])} />
-          <span>{state.text}</span>
-        </span>
-      )}
-      {action}
-      {error !== null && (
-        <span className="sx-check-error" role="alert">
-          {error}
-        </span>
-      )}
-    </div>
   );
 }
