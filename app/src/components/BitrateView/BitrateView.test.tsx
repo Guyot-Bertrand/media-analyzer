@@ -353,12 +353,18 @@ describe("bitrate view", () => {
   });
 
   test("a bitrate reply that arrives after a session change is ignored", async () => {
-    let release: (() => void) | null = null;
+    let release: (() => Promise<void>) | null = null;
     const transport = new FakeTransport()
       .on("bitrate_stats", (r) =>
         r.session === 1
           ? new Promise((resolve) => {
-              release = () => resolve({ type: "ready", session: 1, value: syntheticStats() });
+              release = async () => {
+                const reply = { type: "ready", session: 1, value: syntheticStats() } as const;
+                resolve(reply);
+                // Rendue, puis toute la chaîne de promesses qui la porte jusqu'à la vue : une
+                // tâche (macrotâche) ne passe qu'une fois toutes les microtâches écoulées.
+                await new Promise<void>((done) => setTimeout(done, 0));
+              };
             })
           : { type: "ready", session: r.session, value: syntheticNoStats() },
       )
@@ -366,11 +372,18 @@ describe("bitrate view", () => {
     const view = renderView(transport);
     await waitFor(() => expect(release).not.toBeNull());
     act(() => view.store.setState({ sessionId: 2, session: syntheticReadySession(2) }));
+    await waitFor(() =>
+      expect(transport.calls.some((c) => c.method === "bitrate_stats" && (c.request as { session: number }).session === 2)).toBe(true),
+    );
     await screen.findByTestId("br-run");
-    act(() => release?.());
-    // La réponse de la session 1 n'est jamais montrée pour la session 2.
-    await waitFor(() => expect(screen.getByTestId("br-run")).toBeInTheDocument());
+    // La réponse de la session 1 arrive et est traitée (React compris) avant les vérifications.
+    await act(async () => {
+      await release?.();
+    });
+    // Elle n'est jamais montrée pour la session 2.
+    expect(screen.getByTestId("br-run")).toBeInTheDocument();
     expect(screen.queryByTestId("br-row")).toBeNull();
+    expect(screen.queryByTestId("br-table")).toBeNull();
   });
 
   test("stop says it stops the whole transport pass", async () => {

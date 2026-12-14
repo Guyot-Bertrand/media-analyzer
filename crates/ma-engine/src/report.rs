@@ -337,10 +337,11 @@ impl<'a> Locator<'a> {
 
     /// Image de la piste `video` qui contient la position `offset` (point de la série des
     /// débits) : par le programme dont `video` est la vidéo de référence
-    /// (`MediaFile::locate_frame_on` ; index fini, la dernière image contient tout ce qui la
-    /// suit). `(None, false)` si la piste n'est la vidéo de référence d'aucun programme ou si la
-    /// position précède sa première image ; `(None, true)` tant que ce n'est pas décidable
-    /// (indexation en cours).
+    /// (`MediaFile::locate_frame_on` ; index complet, la dernière image contient tout ce qui la
+    /// suit, règle que suivent aussi les messages situés par leur position). `(None, false)` si
+    /// la piste n'est la vidéo de référence d'aucun programme, si la position précède sa
+    /// première image ou si l'indexation s'est arrêtée avant de l'atteindre ; `(None, true)`
+    /// tant que ce n'est pas décidable (indexation en cours).
     pub(crate) fn at(
         &mut self,
         video: u32,

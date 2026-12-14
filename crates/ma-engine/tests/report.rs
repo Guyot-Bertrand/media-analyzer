@@ -903,3 +903,55 @@ fn report_replies_name_their_session() {
     assert_eq!(t.report_target(s, 0), Err(closed.clone()));
     assert_eq!(t.report_of_frame(s, 0, 0, 1), Err(closed));
 }
+
+/// `ts_ref` sans l'avant-dernier paquet de la vidéo (PID 0x100) : rupture de continuité au
+/// dernier paquet, situé après le début de la dernière image.
+fn ts_ref_with_a_tail_gap(dir: &Path) -> std::path::PathBuf {
+    let data = std::fs::read(corpus_file("ts_ref")).expect("ts_ref");
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let video: Vec<usize> = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| pid(*p) == 0x100)
+        .map(|(i, _)| i)
+        .collect();
+    let gone = video[video.len() - 2];
+    let mut out = data[..gone * 188].to_vec();
+    out.extend_from_slice(&data[(gone + 1) * 188..]);
+    let path = dir.join("ts_ref_tail_gap.ts");
+    std::fs::write(&path, out).expect("écriture");
+    path
+}
+
+/// Index complet : un message situé par sa seule position après le début de la dernière image
+/// est dans cette image, comme les points de débit et les occurrences TR 101 290 (même règle).
+#[test]
+fn report_message_after_the_last_frame_start_is_in_the_last_frame() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = ts_ref_with_a_tail_gap(dir.path());
+    let t = engine_with_ffmpeg();
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let media = t.test_media(s).expect("média");
+    assert!(media.progress().complete);
+    let video = media.videos()[0].id;
+    let last = media.source(video).expect("source").len() - 1;
+    let start = media
+        .frame_info(video, last)
+        .expect("détail")
+        .expect("dernière image")
+        .offset;
+    let tail: Vec<ReportRow> = all_rows(&t, s, &ReportFilter::default())
+        .into_iter()
+        .filter(|r| r.offset.is_some_and(|o| o > start))
+        .collect();
+    assert!(!tail.is_empty(), "aucun message après la dernière image");
+    for row in &tail {
+        let frame = row.frame.expect("image du message");
+        assert_eq!((frame.video, frame.decode_idx), (video, last), "{row:?}");
+        assert_eq!(target(&t, s, row.seq), Some(frame), "{row:?}");
+    }
+}

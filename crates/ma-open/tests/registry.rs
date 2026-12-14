@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use ma_core::{Alignment, AuSource, Codec, Progress, PtsOrder};
 use ma_io::{IoError, Source};
 use ma_open::{
-    AlignError, ES_TRACK, FormatKind, FormatReader, FrameInfo, FsResolver, Input, Location,
-    MESSAGES, MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
+    AlignError, ES_TRACK, FormatKind, FormatReader, FrameAt, FrameInfo, FsResolver, Input,
+    Location, MESSAGES, MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
 };
 use ma_store::{RunKind, RunStatus, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
@@ -787,4 +787,72 @@ fn index_end_reports_completion_and_cancellation() {
         }
         f.close();
     }
+}
+
+/// Index complet : la fin du fichier est dans la dernière image dès que `progress` le dit
+/// complet, sans attendre la fin de la passe (`index_end`), et jamais « en attente » ensuite.
+#[test]
+fn complete_index_puts_the_tail_in_the_last_frame() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &corpus_file("ts_ref"), &ws).unwrap();
+    let p = wait_complete(f.as_ref());
+    // Relu aussitôt `complete` vu, la passe n'est peut-être pas encore finie.
+    let track = f.videos().into_iter().next().expect("piste");
+    let program = track.program.expect("programme");
+    let lane = ma_store::ReadLane::Query;
+    let tail = p.bytes_total - 188;
+    let at_tail = f.locate_frame_on(lane, program, tail).unwrap();
+    let last = f.source(track.id).expect("source").len() - 1;
+    assert_eq!(at_tail, FrameAt::Frame(last));
+    assert_eq!(f.frame_at(program, tail).unwrap(), Some(last));
+    assert!(wait_end(f.as_ref()).is_ok());
+    assert_eq!(
+        f.locate_frame_on(lane, program, tail).unwrap(),
+        FrameAt::Frame(last)
+    );
+    f.close();
+}
+
+/// Indexation annulée (validations retardées : l'annulation arrive avant la fin) : ce qui
+/// n'est pas situé ne le sera jamais, aucune position n'est rendue « en attente ».
+#[test]
+fn cancelled_index_never_leaves_a_position_pending() {
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = reg
+        .open(
+            Location::File(corpus_file("ts_ref")),
+            fs(),
+            &ws,
+            StoreOptions {
+                commit_delay: Duration::from_secs(1),
+                ..StoreOptions::default()
+            },
+        )
+        .unwrap();
+    let track = f.videos().into_iter().next();
+    f.cancel_index();
+    let end = wait_end(f.as_ref());
+    assert!(matches!(end, Err(OpenError::Abandoned)), "{end:?}");
+    assert!(!f.progress().complete);
+    let total = f.progress().bytes_total;
+    let lane = ma_store::ReadLane::Query;
+    let programs: Vec<u16> = track
+        .and_then(|t| t.program)
+        .into_iter()
+        .chain([1, 2])
+        .collect();
+    for program in programs {
+        for at in (0..total).step_by(188 * 97).chain([total - 188]) {
+            let got = f.locate_frame_on(lane, program, at).unwrap();
+            assert_ne!(got, FrameAt::Pending, "programme {program}, position {at}");
+        }
+        assert_eq!(
+            f.locate_frame_on(lane, program, total - 188).unwrap(),
+            FrameAt::None,
+            "programme {program} : fin du fichier jamais indexée"
+        );
+    }
+    f.close();
 }

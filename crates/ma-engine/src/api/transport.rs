@@ -381,8 +381,10 @@ pub struct SeriesPointView {
     /// sans `video` demandée, piste qui n'est la vidéo de référence d'aucun programme, position
     /// avant sa première image, ou pas encore indexée (`frame_pending`).
     pub frame: Option<FrameRef>,
-    /// `frame` est `None` parce que la position n'est pas encore indexée : l'image se saura quand
-    /// l'indexation avancera.
+    /// `frame` est `None` parce que la position n'est pas encore indexée, l'indexation étant en
+    /// cours : l'image se saura quand elle avancera. Jamais vrai une fois l'indexation finie
+    /// (complète : la dernière image contient la fin du fichier ; annulée ou en échec : `frame`
+    /// reste `None`).
     pub frame_pending: bool,
 }
 

@@ -327,21 +327,25 @@ impl MediaFile for TsMedia {
         program: u16,
         offset: u64,
     ) -> Result<Option<u32>, StoreError> {
-        Ok(
-            match self.file.index().frame_at(lane, program, offset, false)? {
-                FrameLookup::Frame(k) => Some(k),
-                FrameLookup::BeforeFirst | FrameLookup::NoVideo | FrameLookup::Pending => None,
-            },
-        )
+        Ok(match self.locate_frame_on(lane, program, offset)? {
+            FrameAt::Frame(k) => Some(k),
+            FrameAt::None | FrameAt::Pending => None,
+        })
     }
 
+    /// Index complet (`Progress::complete`, posé avant la fin du fil et définitif) : toutes les
+    /// images sont publiées, la dernière contient ce qui la suit. Passe d'indexation finie sans
+    /// index complet (annulée ou en échec) : ce qui n'est pas situé ne le sera jamais (`None`,
+    /// jamais `Pending`). La fin de la passe est lue avant `complete`, pour qu'un index fini
+    /// entre les deux lectures soit vu complet.
     fn locate_frame_on(
         &self,
         lane: ReadLane,
         program: u16,
         offset: u64,
     ) -> Result<FrameAt, StoreError> {
-        let complete = matches!(self.file.index_end(), Some(Ok(())));
+        let ended = self.file.index_end().is_some();
+        let complete = self.file.index().progress().complete;
         Ok(
             match self
                 .file
@@ -350,6 +354,7 @@ impl MediaFile for TsMedia {
             {
                 FrameLookup::Frame(k) => FrameAt::Frame(k),
                 FrameLookup::BeforeFirst | FrameLookup::NoVideo => FrameAt::None,
+                FrameLookup::Pending if ended => FrameAt::None,
                 FrameLookup::Pending => FrameAt::Pending,
             },
         )
