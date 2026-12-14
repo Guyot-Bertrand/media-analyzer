@@ -28,6 +28,7 @@ import { tabsFor, type SelectionKind } from "../Tabs/tabs";
 import { OPEN_SHORTCUT, PANEL_SHORTCUTS, TitleBar } from "../TitleBar/TitleBar";
 import { Icon } from "../TitleBar/icons";
 import { ReportTable } from "../ReportTable/ReportTable";
+import { StatusBar } from "../StatusBar/StatusBar";
 import { StructureRail, StructureTree } from "../StructureTree/StructureTree";
 import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
@@ -350,7 +351,7 @@ export function AppShell(): JSX.Element {
         </Group>
         {hidden.report && <Rail id="report" onShow={() => togglePanel("report")} />}
       </div>
-      <footer className="statusbar" data-testid="statusbar" aria-label={t("region-status")} />
+      <StatusBar />
       <span data-testid="session" data-state={session?.state ?? "idle"} data-session={sessionId ?? ""} hidden />
       {failure !== null && (
         <ErrorDialog

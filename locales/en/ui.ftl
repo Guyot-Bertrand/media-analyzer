@@ -865,3 +865,59 @@ br-stop-both-tip = Stop the transport pass: the bitrate analysis and the TR 101 
 br-stop-unknown-tip = Stop the transport pass: all its analyses stop (bitrates, and TR 101 290 if it was run with them) — partial results stay on screen
 br-point-pending = frame not known yet (position not indexed yet)
 br-frame-pending = Position not indexed yet: the frame at that time will be known once indexing reaches it
+
+## Barre d'état (StatusBar.dc.html) et journal du moteur
+status-no-file = No file open
+status-file-tip = Open file: { $path }
+status-size-tip = { $bytes } bytes
+status-index = Indexing { $percent }%
+status-index-detail = { $done } / { $total }
+status-index-tip = File indexing in progress: the part already indexed is usable
+status-index-cancel = Cancel
+status-index-cancel-tip = Stop indexing — the part already indexed stays usable
+status-index-complete = Indexing complete
+status-index-complete-tip = File fully indexed
+status-index-cancelled = Indexing cancelled
+status-index-cancelled-tip = Indexing stopped: the part already indexed stays usable, the index will never be complete
+status-index-failed = Indexing failed: { $reason }
+status-index-failed-tip = Indexing stopped before the end of the file: the part already indexed stays usable
+status-cancel-failed = Cancellation refused: { $reason }
+status-job-transport = Transport analysis
+status-job-syntax_check = Syntax check
+status-job-export = Report export
+status-job-search_rebuild = Search rebuild
+status-job-pending = { $job }: waiting
+status-job-running = { $job }: running
+status-job-percent = { $job }: { $percent }%
+status-job-cancelled = { $job }: task cancelled
+status-job-failed = { $job }: task failed ({ $reason })
+status-job-tip = Engine background task on the open file
+status-job-cancel-tip = Stop the task — what is already computed stays available
+status-decode = Decoding: { $mode ->
+    [hardware] hardware
+    [software] software
+    [unavailable] unavailable
+   *[unknown] unknown
+}
+status-decode-tip = Actual decoding mode of the pictures of the shown track, as seen by the engine: hardware (GPU) or software (CPU)
+status-journal = Log ({ $count })
+status-journal-tip = Engine messages: lifecycle (work folder cleanup, search, settings) and decoding fallback
+status-connection = { $state ->
+    [up] Engine connected
+    [connecting] Connecting to the engine…
+   *[down] Engine disconnected
+}
+status-connection-tip = Link with the analysis engine (local bridge)
+status-reconnect = Reconnect
+status-reconnect-tip = Restore the link with the engine: the state of the open file is read again
+status-reconnect-failed = Reconnection failed
+status-lang = Language
+status-lang-tip = Interface language — applied live
+status-lang-fr = FR
+status-lang-en = EN
+status-lang-failed = Language not saved: { $reason }
+journal-title = Engine log
+journal-empty = No message
+journal-close = Close the log
+journal-close-tip = Close the log (Esc)
+journal-fallback = Picture { $pres }: { $reason }

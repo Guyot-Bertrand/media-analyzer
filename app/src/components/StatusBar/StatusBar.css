@@ -1,0 +1,120 @@
+/* Barre d'état (StatusBar.dc.html) : 24 px, fond bg-0, texte 11 px text-2, éléments espacés de 14 px,
+   barre de progression de 120 × 6 px (piste line-strong, remplissage accent), boutons de 18 px. */
+.sb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 10px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.sb:has(.lp) {
+  overflow: visible;
+}
+
+.sb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sb-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.sb-strong {
+  color: var(--text);
+}
+
+.sb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sb-progress {
+  position: relative;
+  width: 120px;
+  height: 6px;
+  flex: none;
+  border-radius: 3px;
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.sb-progress-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+}
+
+.sb-spacer {
+  flex: 1;
+}
+
+.sb-button {
+  height: 18px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sb-button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.sb-error {
+  color: var(--err);
+}
+
+.sb-lang {
+  display: flex;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.sb-lang-button {
+  height: 18px;
+  padding: 0 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sb-lang-button[aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.sb-lang-button[aria-disabled="true"] {
+  cursor: default;
+}
+
+/* Région polie des lecteurs d'écran : hors de la vue. */
+.sb-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

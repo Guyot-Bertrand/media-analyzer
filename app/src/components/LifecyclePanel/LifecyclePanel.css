@@ -1,0 +1,82 @@
+/* Journal du moteur, posé au-dessus de la barre d'état, à droite (aucune maquette : écart noté dans
+   docs/12) : fond bg-1, filet line-strong, liste défilante. */
+.lp {
+  position: absolute;
+  right: 8px;
+  bottom: 28px;
+  z-index: 20;
+  width: min(560px, calc(100vw - 16px));
+  max-height: 50vh;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  white-space: normal;
+}
+
+.lp:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.lp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+}
+
+.lp-title {
+  flex: 1;
+  font-weight: 600;
+}
+
+.lp-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.lp-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.lp-empty {
+  margin: 0;
+  padding: 10px;
+  color: var(--text-2);
+}
+
+.lp-list {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  overflow: auto;
+}
+
+.lp-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 10px;
+  line-height: 16px;
+}
+
+.lp-item .led {
+  flex: none;
+  margin-top: 2px;
+}

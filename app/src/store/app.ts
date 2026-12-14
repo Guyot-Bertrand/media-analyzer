@@ -11,6 +11,7 @@ import type {
   JobId,
   JobInfo,
   LifecycleMessage,
+  MsgRef,
   ReportCounts,
   Session,
   SessionId,
@@ -28,6 +29,16 @@ export interface Current {
   presIdx: number;
 }
 
+/** Repli du décodage d'une piste vers le logiciel, tel que le moteur l'a signalé. */
+export interface Fallback {
+  video: number;
+  presIdx: number | null;
+  reason: MsgRef;
+}
+
+/** Nombre de replis gardés par session. */
+const FALLBACK_CAP = 64;
+
 export interface AppState {
   /** `connecting` jusqu'au premier état appris du transport. */
   connection: "connecting" | "up" | "down";
@@ -42,6 +53,8 @@ export interface AppState {
   current: Current | null;
   jobs: Record<JobId, JobInfo>;
   decodeMode: Record<number, DecodeModeName>;
+  /** Replis du décodage matériel vers le logiciel (`decode`, `fell_back_to_software`), par arrivée. */
+  fallbacks: Fallback[];
   reportCounts: ReportCounts | null;
   analysisAvailable: AnalysisKind[] | null;
   /** Journal du cycle de vie (toutes sessions), par numéro croissant. */
@@ -83,6 +96,7 @@ function sessionReset(): Pick<
   | "current"
   | "jobs"
   | "decodeMode"
+  | "fallbacks"
   | "reportCounts"
   | "analysisAvailable"
 > {
@@ -94,6 +108,7 @@ function sessionReset(): Pick<
     current: null,
     jobs: {},
     decodeMode: {},
+    fallbacks: [],
     reportCounts: null,
     analysisAvailable: null,
   };
@@ -221,9 +236,15 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
         case "report_counts":
           set({ reportCounts: e.counts });
           return;
-        case "frame":
         case "decode":
-          // Suivis par les vues de l'image (tickets, avis de décodage).
+          if (e.notice.type === "fell_back_to_software") {
+            const f: Fallback = { video: e.video, presIdx: e.notice.pres_idx, reason: e.notice.reason };
+            set({ fallbacks: [...s.fallbacks, f].slice(-FALLBACK_CAP) });
+          }
+          // Images corrompues : dites par le rapport (famille Décodage).
+          return;
+        case "frame":
+          // Suivi par la vue de l'image (tickets).
           return;
       }
     },

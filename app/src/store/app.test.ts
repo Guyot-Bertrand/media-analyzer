@@ -1,4 +1,4 @@
-import type { Session } from "@contract";
+import type { MsgRef, Session } from "@contract";
 import { act, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { describe, expect, test, vi } from "vitest";
@@ -90,6 +90,19 @@ describe("app store", () => {
     t.emit({ type: "decode_mode", session: 2, video: SYNTHETIC_VIDEO, mode: "software" });
     expect(Object.keys(store.getState().jobs)).toEqual(["8"]);
     expect(store.getState().decodeMode).toEqual({ [SYNTHETIC_VIDEO]: "software" });
+  });
+
+  test("software fallbacks of the current session are kept and reset by a new session", () => {
+    const { t } = engine();
+    const store = makeStore(t);
+    store.setState({ sessionId: 1 });
+    const reason: MsgRef = { id: "decode-fallback", params: [["detail", { type: "text", value: "vaapi" }]] };
+    t.emit({ type: "decode", session: 0, video: SYNTHETIC_VIDEO, notice: { type: "fell_back_to_software", pres_idx: 4, reason } });
+    t.emit({ type: "decode", session: 1, video: SYNTHETIC_VIDEO, notice: { type: "corrupt_frames", count: 2, first_decode_idx: 3 } });
+    t.emit({ type: "decode", session: 1, video: SYNTHETIC_VIDEO, notice: { type: "fell_back_to_software", pres_idx: 7, reason } });
+    expect(store.getState().fallbacks).toEqual([{ video: SYNTHETIC_VIDEO, presIdx: 7, reason }]);
+    t.emit({ type: "session", session: 2, state: "opening", error: null });
+    expect(store.getState().fallbacks).toEqual([]);
   });
 
   test("generation is compared for equality only", () => {

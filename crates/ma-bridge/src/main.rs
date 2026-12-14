@@ -1,6 +1,11 @@
 //! Binaire du pont local : `ma-bridge [--port N] [--static DIR] [--dev-origin URL]`. Démarre le
 //! moteur (réglages et dossier de travail de l'environnement : `XDG_CONFIG_HOME`, `MA_WORK_DIR`),
 //! imprime `URL: <url>` et sert jusqu'à SIGINT ou SIGTERM.
+//!
+//! Feature `test-hooks` (banc Playwright seulement) : `MA_TEST_HOLD_INDEX=<taille>` retient la
+//! première passe d'indexation d'un fichier de cette taille à mi-parcours, images publiées
+//! (`ma_ts::test_hooks::HoldPoint::Published`), jusqu'à son annulation : une indexation en cours
+//! que le test observe et annule sans dépendre du minutage.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -17,6 +22,24 @@ async fn main() -> ExitCode {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
+    };
+    #[cfg(feature = "test-hooks")]
+    let _hold = match std::env::var("MA_TEST_HOLD_INDEX") {
+        Ok(v) => match v.parse::<u64>() {
+            Ok(len) => {
+                // Lu par le banc avant l'URL : un pont construit sans la feature est signalé.
+                println!("HOLD: {len}");
+                Some(ma_ts::test_hooks::hold(
+                    len,
+                    ma_ts::test_hooks::HoldPoint::Published,
+                ))
+            }
+            Err(_) => {
+                eprintln!("MA_TEST_HOLD_INDEX : taille en octets attendue ({v})");
+                return ExitCode::from(2);
+            }
+        },
+        Err(_) => None,
     };
     let opts = EngineOptions {
         config_dir: None,
