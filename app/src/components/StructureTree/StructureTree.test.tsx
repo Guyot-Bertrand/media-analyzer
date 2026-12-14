@@ -59,7 +59,9 @@ describe("structure tree", () => {
     expect(label("prog:2")).toBe("Programme 2");
     expect(label("pid:256")).toBe("Vidéo H.264");
     expect(label("pid:257")).toBe("Audio MPEG audio");
-    expect(label("pid:500")).toBe("SCTE-35 — non analysé");
+    // Transport seul (dit par le moteur) : libellé générique, mention sur la ligne d'information.
+    expect(label("pid:500")).toBe("SCTE-35");
+    expect(within(row("pid:500")).getByTestId("tree-info").textContent).toBe("non analysé · stream_type 0x86");
     expect([hex("pat"), dec("pat")]).toEqual(["0x0000", "0"]);
     expect([hex("prog:1"), dec("prog:1")]).toEqual(["0x1000", "4096"]);
     expect([hex("pid:500"), dec("pid:500")]).toEqual(["0x01F4", "500"]);
@@ -68,10 +70,11 @@ describe("structure tree", () => {
     const badged = rows().filter((r) => within(r).queryByTestId("tree-pcr") !== null).map((r) => r.dataset["node"]);
     expect(badged).toEqual(["prog:1/pcr", "pid:513"]);
     expect(within(row("prog:1")).getByTestId("tree-info").textContent).toContain("PCR_PID 0x01FF");
-    // Flux non analysé : grisé ; LED éteinte sans message.
+    // Flux non analysé : grisé, mais la LED reste celle du moteur.
     expect(row("pid:500")).toHaveClass("st-na");
-    expect(row("pid:500")).toHaveAttribute("data-led", "off");
+    expect(row("pid:500")).toHaveAttribute("data-led", "ok");
     expect(row("pid:256")).not.toHaveClass("st-na");
+    expect(row("pid:257")).not.toHaveClass("st-na");
     // LED de l'état agrégé du moteur.
     expect(row("pid:257")).toHaveAttribute("data-led", "err");
     expect(row("prog:1")).toHaveAttribute("data-led", "err");
@@ -79,6 +82,22 @@ describe("structure tree", () => {
     expect(row("pid:513")).toHaveAttribute("data-led", "ok");
     expect(row("pid:257").getAttribute("data-tip")).toBe("2 erreurs");
     expect(screen.getByTestId("tree-footer").textContent).toBe("2 programmes · 4 flux élémentaires · 1 table");
+  });
+
+  test("a pcr on the pmt pid or on another programme stream adds no row", async () => {
+    // PCR_PID = PID de la PMT : badge sur le programme, pas de PMT en double.
+    const first = renderWithApp(<Harness />, { transport: treeTransport(() => syntheticTree(1, 0x1000)), state: READY });
+    await waitFor(() => expect(rows()).toHaveLength(8));
+    expect(rows().filter((r) => r.dataset["pid"] === "4096")).toHaveLength(1);
+    expect(within(row("prog:1")).getByTestId("tree-pcr")).toHaveTextContent("PCR");
+    expect(within(row("prog:1")).getByTestId("tree-pcr").getAttribute("data-tip")).toContain("PID de sa PMT");
+    first.unmount();
+    // PCR_PID = flux 0x0201 du programme 2 : dit sur la ligne du programme 1, sans ligne ajoutée.
+    renderWithApp(<Harness />, { transport: treeTransport(() => syntheticTree(1, 0x0201)), state: READY });
+    await waitFor(() => expect(rows()).toHaveLength(8));
+    expect(rows().filter((r) => r.dataset["pid"] === "513")).toHaveLength(1);
+    expect(within(row("prog:1")).getByTestId("tree-info").textContent).toContain("PCR_PID 0x0201, flux du programme 2");
+    expect(within(row("prog:1")).queryByTestId("tree-pcr")).toBeNull();
   });
 
   test("hex option applies to tree pids", async () => {
@@ -115,6 +134,48 @@ describe("structure tree", () => {
     expect(structureCalls(transport)).toBe(2);
   });
 
+  test("a read in flight finishes before the tree is reread once", async () => {
+    const pending: (() => void)[] = [];
+    const transport = new FakeTransport().on(
+      "structure",
+      (r) =>
+        new Promise((resolve) => {
+          pending.push(() => resolve({ type: "ready", session: r.session, value: syntheticTree() }));
+        }),
+    );
+    renderWithApp(<Harness />, { transport, state: READY });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    const counts = (errors: number) => ({
+      type: "report_counts" as const,
+      session: 1,
+      counts: { errors, warnings: 0, infos: 0, muted: 0, runs: [1] },
+    });
+    // Deux changements pendant la lecture : elle n'est pas abandonnée, aucune autre n'est lancée.
+    act(() => transport.emit(counts(1)));
+    act(() => transport.emit(counts(2)));
+    expect(structureCalls(transport)).toBe(1);
+    act(() => pending[0]?.());
+    await waitFor(() => expect(rows()).toHaveLength(9));
+    // Puis une seule relecture, pour la dernière version.
+    await waitFor(() => expect(structureCalls(transport)).toBe(2));
+    act(() => pending[1]?.());
+    await act(async () => Promise.resolve());
+    expect(structureCalls(transport)).toBe(2);
+  });
+
+  test("tree is reread after a resync and not again when the store learns its generation", async () => {
+    const transport = treeTransport(() => syntheticTree(6));
+    const { store } = renderWithApp(<Harness />, { transport, state: READY });
+    await waitFor(() => expect(rows()).toHaveLength(9));
+    expect(structureCalls(transport)).toBe(1);
+    // Le store apprend la génération de l'arbre déjà affiché (ouverture) : pas de seconde lecture.
+    act(() => store.setState({ generation: 6 }));
+    await act(async () => Promise.resolve());
+    expect(structureCalls(transport)).toBe(1);
+    act(() => transport.emit({ type: "resync" }));
+    await waitFor(() => expect(structureCalls(transport)).toBe(2));
+  });
+
   test("tree states are reread when the report counts change", async () => {
     const transport = treeTransport();
     renderWithApp(<Harness />, { transport, state: READY });
@@ -130,7 +191,6 @@ describe("structure tree", () => {
   });
 
   test("aggregated state note appears while a text search is active", async () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     renderWithApp(
       <>
         <Harness />
@@ -145,7 +205,6 @@ describe("structure tree", () => {
     // Des espaces seuls ne sont pas une recherche.
     fireEvent.change(screen.getByTestId("report-search"), { target: { value: "   " } });
     await waitFor(() => expect(screen.queryByTestId("tree-search-note")).toBeNull());
-    error.mockRestore();
   });
 
   test("keyboard moves the active row and enter selects the stream with one tab stop", async () => {
@@ -154,10 +213,22 @@ describe("structure tree", () => {
     const tree = screen.getByRole("tree");
     expect(tree).toHaveAttribute("tabindex", "0");
     expect(rows().every((r) => !r.hasAttribute("tabindex"))).toBe(true);
-    tree.focus();
+    act(() => tree.focus());
     const active = (): string | undefined =>
       rows().find((r) => r.id === tree.getAttribute("aria-activedescendant"))?.dataset["node"];
     expect(active()).toBe("ts");
+    // Ligne active décrite (messages) et visible tant que l'arbre a le focus.
+    const desc = screen.getByTestId("tree-active-desc");
+    expect(desc).toBeVisible();
+    expect(row("ts")).toHaveAttribute("aria-describedby", desc.id);
+    expect(desc).toHaveTextContent("État agrégé des nœuds enfants");
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    expect(active()).toBe("pid:257");
+    expect(desc).toHaveTextContent("2 erreurs");
+    expect(row("ts")).not.toHaveAttribute("aria-describedby");
     fireEvent.keyDown(tree, { key: "End" });
     expect(active()).toBe("pid:513");
     fireEvent.keyDown(tree, { key: "Enter" });
@@ -230,7 +301,7 @@ describe("structure rail", () => {
 
   test("collapsed tree becomes a rail and an icon selects its stream", async () => {
     covers("STRUCT.TREE.08");
-    // jsdom n'a pas WebGL2 : la vue Vidéo le signale (journal attendu).
+    // jsdom n'a pas WebGL2 : la vue Vidéo le signale ; ce seul message est attendu (vérifié en fin).
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { store } = renderWithApp(<AppShell />, {
       transport: treeTransport(),
@@ -251,11 +322,14 @@ describe("structure rail", () => {
     fireEvent.click(icons[0] as HTMLElement);
     expect(store.getState().selection).toEqual({ pid: 0x0100, video: 0x0100 });
     expect(store.getState().current).toEqual({ video: 0x0100, presIdx: 0 });
-    // LED de l'état agrégé sur l'icône du flux en erreur.
+    // LED de l'état agrégé et résumé des messages sur l'icône du flux en erreur, comme l'arbre.
     expect(within(icons[1] as HTMLElement).getByRole("img")).toHaveAttribute("data-state", "err");
+    expect(icons[1]?.getAttribute("data-tip")).toBe("Audio MPEG audio · 0x0101 — 2 erreurs");
+    expect(icons[2]?.getAttribute("data-tip")).toBe("SCTE-35 · 0x01F4 — Aucun message · non analysé");
     // Le bouton du rail déplie l'arbre.
     fireEvent.click(within(rail).getByRole("button", { name: "Afficher le panneau Structure" }));
     expect(screen.getByTestId("panel-structure")).toBeInTheDocument();
+    expect(error.mock.calls).toEqual([["video renderer unavailable", expect.any(Error)]]);
     error.mockRestore();
   });
 });

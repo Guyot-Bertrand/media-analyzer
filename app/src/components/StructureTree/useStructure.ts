@@ -1,8 +1,15 @@
-// Arbre de structure de la session prête : `structure` relue quand ce qu'elle reflète change — la
-// génération de la structure (égalité seulement : elle boucle modulo 2^32), les compteurs du
-// rapport (l'état agrégé des nœuds compte les messages), la fin de l'indexation (un nœud reste
-// « en attente » tant qu'elle n'est pas finie) et la fin d'une tâche d'analyse (états des
-// indicateurs). Une seule lecture pour la coque, l'arbre et son rail.
+// Arbre de structure de la session prête : une lecture `structure` pour la coque, l'arbre et son
+// rail, relue quand ce qu'elle reflète change :
+// - la génération de la structure, comparée en égalité seulement (elle boucle modulo 2^32) à celle
+//   de l'arbre affiché : un arbre déjà à la génération du store n'est pas relu (pas de seconde
+//   lecture à l'ouverture, quand le store apprend la génération de sa propre lecture) ;
+// - les compteurs du rapport (l'état agrégé des nœuds compte les messages), la fin de
+//   l'indexation (un nœud reste « en attente » avant), la fin d'une tâche d'analyse (états des
+//   indicateurs) ;
+// - une relecture de l'état après reconnexion (`resync`).
+// Une lecture en vol n'est jamais abandonnée pour un de ces changements : elle finit, puis l'arbre
+// est relu une fois si la version voulue a changé entre-temps. Un changement de session, lui,
+// abandonne la lecture de l'ancienne.
 import type { Structure } from "@contract";
 import { useState } from "react";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
@@ -12,6 +19,12 @@ export interface StructureQuery {
   state: QueryState<Structure>;
   /** Relance la lecture après un échec. */
   retry: () => void;
+}
+
+/** Version demandée : compteurs, index et tâches (`base`), génération voulue (`generation`). */
+interface Wanted {
+  base: string;
+  generation: number | null;
 }
 
 export function useStructure(): StructureQuery {
@@ -24,15 +37,29 @@ export function useStructure(): StructureQuery {
     (s) => Object.values(s.jobs).filter((j) => j.state === "done" && j.kind !== "index").length,
   );
   const [attempt, setAttempt] = useState(0);
-  const version = [
-    generation ?? "",
+  const base = [
     counts === null ? "" : `${counts.errors}/${counts.warnings}/${counts.infos}/${counts.runs.join(",")}`,
     indexed ? 1 : 0,
     finished,
   ].join(":");
+  const [wanted, setWanted] = useState<Wanted>({ base, generation });
   const state = useEngineQuery("structure", ready && sessionId !== null ? { session: sessionId } : null, {
-    version,
+    version: `${wanted.base}|${wanted.generation ?? ""}`,
     attempt,
+    refreshOn: (e) => e.type === "resync",
   });
+
+  // Arbre affiché (réponse, ou la précédente de la même session pendant une relecture).
+  const shown = state.status === "ready" ? state.value : state.status === "idle" ? null : state.previous;
+  const staleGeneration = generation !== null && shown !== null && shown.generation !== generation;
+  // Lecture réglée : la version voulue avance (mise à jour pendant le rendu, d'après le rendu
+  // précédent, comme le recommande React pour un état dérivé).
+  if (state.status !== "loading") {
+    const nextGeneration = staleGeneration ? generation : wanted.generation;
+    if (base !== wanted.base || nextGeneration !== wanted.generation) {
+      setWanted({ base, generation: nextGeneration });
+    }
+  }
+
   return { state, retry: () => setAttempt((a) => a + 1) };
 }

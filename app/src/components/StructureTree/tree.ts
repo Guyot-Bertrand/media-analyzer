@@ -45,23 +45,17 @@ export interface TreeRow {
   notAnalysed: boolean;
   /** Porte le PCR de son programme. */
   pcr: boolean;
+  /** Programme : place de son PCR quand aucun de ses flux ne le porte. */
+  pcrPlace: PcrPlace | null;
 }
 
 /**
- * Flux non analysé (STRUCT.TREE.04) : vidéo sans piste indexée, audio sans codec découpé (codec
- * inconnu, ou AC-4, reconnu dans la PMT seulement), sous-titres, télétexte, SCTE-35, données.
+ * Flux dont le moteur n'analyse que le transport (`analysis: "transport"`, STRUCT.TREE.04) :
+ * l'analyse détaillée de son contenu n'est pas prise en charge. Le moteur le dit, l'interface ne
+ * le déduit jamais du codec.
  */
 export function isNotAnalysed(node: StructureNode): boolean {
-  const k = node.kind;
-  if (k.type !== "stream") return false;
-  switch (k.kind.type) {
-    case "video":
-      return k.video === null;
-    case "audio":
-      return k.kind.codec === null || k.kind.codec === "ac4";
-    default:
-      return true;
-  }
+  return node.kind.type === "stream" && node.kind.analysis === "transport";
 }
 
 function iconOf(node: StructureNode): TreeIcon {
@@ -109,13 +103,41 @@ function pidOf(node: StructureNode): number | null {
   }
 }
 
-/** PID porteur du PCR d'un programme quand aucun de ses flux ne le porte (PID dédié). */
-export function dedicatedPcr(program: StructureNode): number | null {
+/** Où est porté le PCR d'un programme dont aucun flux ne porte le PCR_PID. */
+export type PcrPlace =
+  /** PID dédié, ni PMT ni flux d'un programme : ligne ajoutée sous le programme. */
+  | { type: "dedicated"; pid: number }
+  /** PID de la PMT du programme : badge sur le programme, aucune ligne en double. */
+  | { type: "pmt"; pid: number }
+  /** Flux d'un autre programme : dit sur la ligne d'information du programme. */
+  | { type: "other_program"; pid: number; program: number };
+
+/** Programme de chaque PID de flux de l'arbre (premier programme qui le liste). */
+export function streamPrograms(root: StructureNode): Map<number, number> {
+  const out = new Map<number, number>();
+  const visit = (node: StructureNode, program: number | null): void => {
+    const k = node.kind;
+    const here = k.type === "program" ? k.program : program;
+    if (k.type === "stream" && here !== null && !out.has(k.pid)) out.set(k.pid, here);
+    for (const c of node.children) visit(c, here);
+  };
+  visit(root, null);
+  return out;
+}
+
+/**
+ * PCR d'un programme quand aucun de ses flux ne porte son PCR_PID (`null` : porté par un de ses
+ * flux, ou aucun PCR) ; `streams` : programme de chaque PID de flux ([`streamPrograms`]).
+ */
+export function pcrPlace(program: StructureNode, streams: ReadonlyMap<number, number>): PcrPlace | null {
   const k = program.kind;
   if (k.type !== "program" || k.pcr_pid === null || k.pcr_pid === NULL_PID) return null;
   const pcr = k.pcr_pid;
-  const onStream = program.children.some((c) => c.kind.type === "stream" && c.kind.pid === pcr);
-  return onStream ? null : pcr;
+  if (program.children.some((c) => c.kind.type === "stream" && c.kind.pid === pcr)) return null;
+  if (pcr === k.pmt_pid) return { type: "pmt", pid: pcr };
+  const other = streams.get(pcr);
+  if (other !== undefined) return { type: "other_program", pid: pcr, program: other };
+  return { type: "dedicated", pid: pcr };
 }
 
 /**
@@ -124,13 +146,16 @@ export function dedicatedPcr(program: StructureNode): number | null {
  */
 export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): TreeRow[] {
   const rows: TreeRow[] = [];
+  const streams = streamPrograms(root);
   const visit = (node: StructureNode, depth: number, parent: string | null): void => {
     const k = node.kind;
-    const pcrPid = dedicatedPcr(node);
+    const place = pcrPlace(node, streams);
+    const pcrPid = place?.type === "dedicated" ? place.pid : null;
     const hasChildren = node.children.length > 0 || pcrPid !== null;
     const expanded = hasChildren && !collapsed.has(node.id);
     let stream: TreeRow["stream"] = null;
-    if (k.type === "stream") stream = { pid: k.pid, video: k.video };
+    // Piste vidéo du moteur seulement pour un flux qu'il dit indexé.
+    if (k.type === "stream") stream = { pid: k.pid, video: k.analysis === "indexed" ? k.video : null };
     else if (k.type === "raw_es") stream = { pid: null, video: k.video };
     rows.push({
       id: node.id,
@@ -144,7 +169,8 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
       icon: iconOf(node),
       stream,
       notAnalysed: isNotAnalysed(node),
-      pcr: k.type === "stream" && k.carries_pcr,
+      pcr: (k.type === "stream" && k.carries_pcr) || place?.type === "pmt",
+      pcrPlace: place,
     });
     if (!expanded) return;
     for (const child of node.children) visit(child, depth + 1, node.id);
@@ -162,6 +188,7 @@ export function treeRows(root: StructureNode, collapsed: ReadonlySet<string>): T
         stream: null,
         notAnalysed: false,
         pcr: true,
+        pcrPlace: null,
       });
     }
   };
@@ -202,15 +229,9 @@ export const LED_OF_STATE: Record<NodeState, LedState> = {
   pending: "run",
 };
 
-/**
- * LED d'une ligne : l'état du moteur ; un flux non analysé sans message porte la LED éteinte (rien
- * n'y est vérifié en détail), mais un message ou un indicateur sur son PID reste montré.
- */
+/** LED d'une ligne : toujours l'état agrégé du moteur ; aucune pour la ligne d'un PCR dédié. */
 export function rowLed(row: TreeRow): LedState | null {
-  const node = row.node;
-  if (node === null) return null;
-  if (row.notAnalysed && node.state !== "error" && node.state !== "warning") return "off";
-  return LED_OF_STATE[node.state];
+  return row.node === null ? null : LED_OF_STATE[row.node.state];
 }
 
 /** Flux de l'arbre pour le rail replié (STRUCT.TREE.08) : toutes les lignes de flux, repliées ou non. */

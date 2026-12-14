@@ -143,6 +143,15 @@ fn track_kind(kind: StreamKind) -> TrackKind {
     }
 }
 
+/// Unité que l'extraction des pistes découpe pour un flux de la PMT de nature `kind` (même règle
+/// que les pistes, `unit_kind`) : `AudioFrame` pour un audio dont le codec est découpé en trames,
+/// `Section` ou `Pes` sinon ; `None` : données, unité décidée au 1er PUSI. Un flux vidéo est
+/// rendu `Pes` ici (piste « autre vidéo ») ; ses images relèvent de l'index, pas des pistes.
+#[must_use]
+pub fn stream_unit(kind: StreamKind, stream_type: u8) -> Option<UnitKind> {
+    unit_kind(track_kind(kind), stream_type)
+}
+
 /// Unité d'une piste ; `None` : données, décidé au 1er PUSI.
 fn unit_kind(kind: TrackKind, stream_type: u8) -> Option<UnitKind> {
     match kind {
@@ -1725,6 +1734,19 @@ mod tests {
         assert_eq!(
             unit_kind(TrackKind::Audio(Some(AudioCodec::Ac3)), 0x81),
             Some(UnitKind::AudioFrame)
+        );
+        // Règle publique des flux de la PMT : celle des pistes (AC-4 non découpé en trames).
+        assert_eq!(
+            stream_unit(StreamKind::Audio(Some(AudioKind::Aac)), 0x0F),
+            Some(UnitKind::AudioFrame)
+        );
+        assert_eq!(
+            stream_unit(StreamKind::Audio(Some(AudioKind::Ac4)), 0x06),
+            Some(UnitKind::Pes)
+        );
+        assert_eq!(
+            stream_unit(StreamKind::Scte35, 0x86),
+            Some(UnitKind::Section)
         );
     }
 

@@ -102,11 +102,14 @@
 
 - id: STRUCT.TREE.04
   title: Flux non supportés signalés génériquement
-  description: Un flux dont le type n'est pas analysé apparaît avec le libellé générique « Vidéo », « Audio » ou « Données » et un état « non analysé ».
+  description: Un flux dont le moteur n'analyse que le transport (`analysis` du nœud de flux) apparaît avec le libellé générique de sa nature (« Vidéo », « Audio », « Sous-titres », « Données »…) et la mention « non analysé ».
   domain: F1
   lot: MVP
+  # 2026-12-14 (M6a, Tâche 16) : le moteur dit ce qu'il analyse (`analysis`) ; libellé générique
+  # et mention sur la ligne d'information, comme la maquette. Critère précédent :
+  #   - Un TS contenant une piste VC-1 et une piste AC-4 montre ces nœuds en « Vidéo — non analysé » et « Audio — non analysé », en style grisé.
   acceptance:
-    - Un TS contenant une piste VC-1 et une piste AC-4 montre ces nœuds en « Vidéo — non analysé » et « Audio — non analysé », en style grisé.
+    - Sur `ts_unsupported`, les nœuds VC-1 (0x0104) et AC-4 (0x0105) sont libellés « Vidéo » et « Audio », portent la mention « non analysé » et sont en style grisé ; la vidéo HEVC et l'AAC du même programme ne le sont pas.
   levels: [unit, ui]
   source: 01 §F1 ; maquette StructureTree.dc.html (nœuds en italique)
   status: validated

@@ -550,6 +550,19 @@ export type NodeState = "error" | "warning" | "ok" | "pending";
 export type StreamKindName = { "type": "video" } | { "type": "audio", codec: AudioCodecName | null, } | { "type": "subtitles" } | { "type": "teletext" } | { "type": "scte35" } | { "type": "data" };
 
 /**
+ * Ce que le moteur analyse d'un flux élémentaire (STRUCT.TREE.04).
+ *
+ * - `Indexed` : piste vidéo indexée (images, syntaxe, données d'image, navigation).
+ * - `Frames` : flux audio découpé en trames (unités audio rattachées aux images, DATA.ALIGN.01).
+ * - `Transport` : flux reconnu dont seul le transport est analysé (paquets, PES ou sections,
+ *   indicateurs TR 101 290) ; l'analyse détaillée de son contenu n'est pas prise en charge.
+ *
+ * Même règle que le découpage réel des pistes (`ma_ts::stream_unit`) et que l'index des pistes
+ * vidéo ; ajouté à la v1 (le contrat ne fait que grandir).
+ */
+export type StreamAnalysisName = "indexed" | "frames" | "transport";
+
+/**
  * Nature d'un nœud de l'arbre.
  */
 export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program",
@@ -560,7 +573,11 @@ program: number, pmt_pid: number, pcr_pid: number | null, service_name: string |
 /**
  * Flux analysé (piste vidéo indexée).
  */
-analyzed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
+analyzed: boolean, video: number | null,
+/**
+ * Ce que le moteur analyse du flux ([`StreamAnalysisName`]).
+ */
+analysis: StreamAnalysisName, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
 
 /**
  * Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,

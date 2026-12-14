@@ -219,6 +219,7 @@
                     "errors": 0,
                     "id": "pid:256",
                     "kind": {
+                      "analysis": "indexed",
                       "analyzed": true,
                       "carries_pcr": true,
                       "codec": "hevc",
@@ -236,6 +237,7 @@
                     "errors": 0,
                     "id": "pid:257",
                     "kind": {
+                      "analysis": "frames",
                       "analyzed": false,
                       "carries_pcr": false,
                       "codec": null,
@@ -253,6 +255,7 @@
                     "errors": 0,
                     "id": "pid:258",
                     "kind": {
+                      "analysis": "frames",
                       "analyzed": false,
                       "carries_pcr": false,
                       "codec": null,
@@ -270,6 +273,7 @@
                     "errors": 0,
                     "id": "pid:259",
                     "kind": {
+                      "analysis": "transport",
                       "analyzed": false,
                       "carries_pcr": false,
                       "codec": null,
@@ -287,6 +291,7 @@
                     "errors": 0,
                     "id": "pid:500",
                     "kind": {
+                      "analysis": "transport",
                       "analyzed": false,
                       "carries_pcr": false,
                       "codec": null,

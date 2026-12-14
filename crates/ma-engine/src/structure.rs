@@ -16,14 +16,14 @@
 
 use std::collections::BTreeSet;
 
-use ma_core::IndicatorState;
+use ma_core::{IndicatorState, UnitKind};
 use ma_open::{FormatKind, MediaFile, VideoTrack};
 use ma_store::{MessageFilter, NodeCounts, ReadLane, RunKind, TrStateRow};
 use ma_ts::{AudioKind, EsInfo, Program, StreamKind, TsStructure};
 
 use crate::api::{
-    ApiError, AudioCodecName, NodeKind, NodeState, RootInfo, StreamKindName, Structure,
-    StructureNode,
+    ApiError, AudioCodecName, NodeKind, NodeState, RootInfo, StreamAnalysisName, StreamKindName,
+    Structure, StructureNode,
 };
 use crate::convert;
 
@@ -156,6 +156,19 @@ fn stream_kind(k: StreamKind) -> StreamKindName {
     }
 }
 
+/// Ce que le moteur analyse du flux `es` : piste vidéo indexée (`indexed` : le flux est une piste
+/// de l'index), sinon l'unité que découpe l'extraction des pistes (`ma_ts::stream_unit`, même
+/// règle) : trames audio, ou transport seul (PES, sections).
+fn stream_analysis(es: &EsInfo, indexed: bool) -> StreamAnalysisName {
+    if indexed {
+        return StreamAnalysisName::Indexed;
+    }
+    match ma_ts::stream_unit(es.kind, es.stream_type) {
+        Some(UnitKind::AudioFrame) => StreamAnalysisName::Frames,
+        _ => StreamAnalysisName::Transport,
+    }
+}
+
 struct TsTree<'a> {
     inputs: &'a Inputs,
     /// Lignes d'état non périmées.
@@ -187,6 +200,7 @@ impl TsTree<'_> {
         };
         let video = (es.analysed && self.inputs.videos.iter().any(|v| v.id == u32::from(es.pid)))
             .then_some(u32::from(es.pid));
+        let analysis = stream_analysis(es, video.is_some());
         let kind = NodeKind::Stream {
             pid: es.pid,
             stream_type: es.stream_type,
@@ -195,6 +209,7 @@ impl TsTree<'_> {
             carries_pcr: es.carries_pcr,
             analyzed: es.analysed,
             video,
+            analysis,
         };
         node(
             format!("pid:{}", es.pid),

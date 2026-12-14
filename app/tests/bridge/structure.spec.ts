@@ -54,8 +54,10 @@ test("ts_ref tree has exactly its nodes and pids", async ({ app }) => {
   await expect(label(page, "pid:256")).toHaveText("Vidéo HEVC");
   await expect(label(page, "pid:257")).toHaveText("Audio AAC (ADTS)");
   await expect(label(page, "pid:258")).toHaveText("Audio E-AC-3");
-  await expect(label(page, "pid:259")).toHaveText("Sous-titres — non analysé");
-  await expect(label(page, "pid:500")).toHaveText("SCTE-35 — non analysé");
+  await expect(label(page, "pid:259")).toHaveText("Sous-titres");
+  await expect(label(page, "pid:500")).toHaveText("SCTE-35");
+  await expect(row(page, "pid:259").getByTestId("tree-info")).toHaveText("non analysé · stream_type 0x06");
+  await expect(row(page, "pid:500").getByTestId("tree-info")).toHaveText("non analysé · stream_type 0x86");
   await expect(row(page, "pid:256").getByTestId("tree-video-info")).toHaveText(/^1280\u00a0×\u00a0720 · 50\u00a0im\/s · /);
 });
 
@@ -85,8 +87,11 @@ test("unsupported streams are greyed as not analysed", async ({ app }) => {
   const { page } = app;
   const vc1 = row(page, "pid:260");
   const ac4 = row(page, "pid:261");
-  await expect(label(page, "pid:260")).toHaveText("Vidéo — non analysé");
-  await expect(label(page, "pid:261")).toHaveText("Audio — non analysé");
+  // Libellé générique et mention « non analysé » sur la ligne d'information (le moteur le dit).
+  await expect(label(page, "pid:260")).toHaveText("Vidéo");
+  await expect(label(page, "pid:261")).toHaveText("Audio");
+  await expect(row(page, "pid:260").getByTestId("tree-info")).toHaveText("non analysé · stream_type 0xEA");
+  await expect(row(page, "pid:261").getByTestId("tree-info")).toHaveText("AC-4 · non analysé · stream_type 0x06");
   expect(await pidOf(page, "pid:260")).toEqual(["0x0104", "260"]);
   expect(await pidOf(page, "pid:261")).toEqual(["0x0105", "261"]);
   // Style grisé : italique, couleur `--text-3` (celle d'une ligne analysée est `--text`).
@@ -105,9 +110,11 @@ test("unsupported streams are greyed as not analysed", async ({ app }) => {
     await expect(r.getByTestId("tree-label")).toHaveCSS("font-style", "italic");
     await expect(r).toHaveCSS("color", colours.grey);
   }
-  // La vidéo HEVC du même programme est analysée, ni grisée ni en italique.
-  await expect(row(page, "pid:256")).toHaveAttribute("data-analysed", "true");
-  await expect(label(page, "pid:256")).toHaveCSS("font-style", "normal");
+  // La vidéo HEVC et l'AAC du même programme sont analysés, ni grisés ni en italique.
+  for (const node of ["pid:256", "pid:257"]) {
+    await expect(row(page, node)).toHaveAttribute("data-analysed", "true");
+    await expect(label(page, node)).toHaveCSS("font-style", "normal");
+  }
 });
 
 test("first video is selected and frame 0 shown on open", async ({ app }) => {

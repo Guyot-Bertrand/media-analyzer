@@ -221,6 +221,7 @@
                     "errors": 0,
                     "id": "pid:256",
                     "kind": {
+                      "analysis": "indexed",
                       "analyzed": true,
                       "carries_pcr": true,
                       "codec": "h264",
@@ -247,6 +248,7 @@
                     "errors": 0,
                     "id": "pid:257",
                     "kind": {
+                      "analysis": "indexed",
                       "analyzed": true,
                       "carries_pcr": true,
                       "codec": "h264",
@@ -273,6 +275,7 @@
                     "errors": 0,
                     "id": "pid:258",
                     "kind": {
+                      "analysis": "indexed",
                       "analyzed": true,
                       "carries_pcr": true,
                       "codec": "h264",

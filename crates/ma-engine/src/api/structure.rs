@@ -37,6 +37,23 @@ pub enum StreamKindName {
     Data,
 }
 
+/// Ce que le moteur analyse d'un flux élémentaire (STRUCT.TREE.04).
+///
+/// - `Indexed` : piste vidéo indexée (images, syntaxe, données d'image, navigation).
+/// - `Frames` : flux audio découpé en trames (unités audio rattachées aux images, DATA.ALIGN.01).
+/// - `Transport` : flux reconnu dont seul le transport est analysé (paquets, PES ou sections,
+///   indicateurs TR 101 290) ; l'analyse détaillée de son contenu n'est pas prise en charge.
+///
+/// Même règle que le découpage réel des pistes (`ma_ts::stream_unit`) et que l'index des pistes
+/// vidéo ; ajouté à la v1 (le contrat ne fait que grandir).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamAnalysisName {
+    Indexed,
+    Frames,
+    Transport,
+}
+
 /// Nature d'un nœud de l'arbre.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -68,6 +85,8 @@ pub enum NodeKind {
         /// Flux analysé (piste vidéo indexée).
         analyzed: bool,
         video: Option<u32>,
+        /// Ce que le moteur analyse du flux ([`StreamAnalysisName`]).
+        analysis: StreamAnalysisName,
     },
     /// Racine d'un flux élémentaire vidéo brut (nœud `video:<video>`) ; `video` : sa piste
     /// vidéo, celle des requêtes d'images.
