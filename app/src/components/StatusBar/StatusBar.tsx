@@ -122,7 +122,7 @@ export function StatusBar(): JSX.Element {
     setLangRefusal(null);
     store
       .getState()
-      .saveSettings({ ...settings, ui: { ...settings.ui, language } })
+      .saveSettings((fresh) => ({ ...fresh, ui: { ...fresh.ui, language } }))
       .catch((e: unknown) => {
         if (live.current) setLangRefusal({ failure: asFailure(e), language: before });
       });

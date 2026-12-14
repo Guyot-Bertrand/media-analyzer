@@ -1,8 +1,11 @@
 import { act, screen } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { App } from "./App";
 import { syntheticSettings } from "./test/fixtures/syntheticEngine";
 import { renderWithApp } from "./test/render";
+
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("./video/gl", () => import("./test/fakeGl"));
 
 test("app renders its root", () => {
   renderWithApp(<App />);

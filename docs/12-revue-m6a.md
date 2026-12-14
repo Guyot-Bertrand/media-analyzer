@@ -572,6 +572,15 @@ Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
   fichier fermé, ouverture en échec ou format à choisir), l'accueil. Un autre fichier ouvert depuis
   l'écran principal le garde jusqu'à l'issue de l'ouverture (l'état des vues n'est pas perdu) ;
   pendant une ouverture lancée depuis l'accueil, celui-ci dit « Ouverture de <chemin>… ».
+- **État intermédiaire de l'écran principal** (absent des maquettes) : de la demande d'ouverture à
+  la session prête, la barre de titre dit « Ouverture de <chemin>… » à la place du fichier ;
+  l'ancienne session est fermée, la nouvelle `opening` : les vues, qui n'interrogent le moteur que
+  sur une session prête, restent vides (onglets inactifs) sans requête ni erreur, puis se
+  remplissent. Une ouverture en échec rend l'accueil et son dialogue d'erreur.
+- **Réglages après mémorisation** : une extension mémorisée par le moteur (`open … remember`) rend
+  périmée la copie des réglages de l'interface ; elle est relue quand le fichier est prêt, et
+  toute écriture (`set_settings`, qui remplace l'ensemble) part des réglages relus juste avant
+  (`saveSettings` reçoit une modification, pas des réglages complets).
 - **Zone de dépôt** absente en M6a (`Host.canDropFiles` faux : le navigateur ne donne pas le chemin
   d'un fichier déposé) ; elle vient avec Tauri (M6b, UI.WELCOME.01 reste `validated`). Le cadre en
   pointillés de la maquette est gardé autour du bouton « Ouvrir un fichier… ».

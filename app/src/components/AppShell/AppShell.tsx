@@ -203,6 +203,7 @@ export function AppShell(): JSX.Element {
         onOpen={() => flow.showOpenDialog()}
         onCloseFile={() => flow.closeFile()}
         file={file === null ? null : { name: file.name, path: file.path }}
+        opening={flow.opening}
         navigation={
           ready && selection.video !== null
             ? {

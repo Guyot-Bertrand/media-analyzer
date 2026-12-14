@@ -127,6 +127,7 @@ open-path-label = Path of the file to open
 open-path-placeholder = Path of a TS or raw ES file
 open-path-tip = Type the full path of a file, then Enter to open it
 file-tip = Open file: { $path }
+titlebar-opening = Opening { $path }…
 key-shift = Shift
 
 ## Coque : emplacements, onglets et séparateurs (Main.dc.html)

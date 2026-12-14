@@ -92,6 +92,9 @@ describe("open dialog", () => {
     );
     expect(field).toHaveAttribute("aria-expanded", "false");
     expect(error).toHaveBeenCalledWith("path completion failed", expect.any(Error));
+    // Champ vidé : l'échec, qui valait pour l'ancienne saisie, s'efface.
+    fireEvent.change(field, { target: { value: "" } });
+    expect(screen.queryByTestId("open-completion-failed")).toBeNull();
     error.mockRestore();
   });
 

@@ -254,7 +254,7 @@ describe("status bar", () => {
   });
 
   test("no open file is said and the language buttons save the setting", async () => {
-    const transport = new FakeTransport().on("set_settings", (r) => r.settings);
+    const transport = new FakeTransport().on("settings", () => syntheticSettings()).on("set_settings", (r) => r.settings);
     const { store } = renderWithApp(<StatusBar />, {
       transport,
       state: { connection: "up", sessionId: 1, session: syntheticOpeningSession(1), settings: syntheticSettings() },
@@ -270,7 +270,9 @@ describe("status bar", () => {
   });
 
   test("a refused language change is shown in the bar until the language changes", async () => {
-    const transport = new FakeTransport().on("set_settings", () => ({ type: "io", kind: "access_denied" }));
+    const transport = new FakeTransport()
+      .on("settings", () => syntheticSettings())
+      .on("set_settings", () => ({ type: "io", kind: "access_denied" }));
     const { store } = renderBar({ transport });
     fireEvent.click(screen.getByRole("button", { name: "EN" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/^Langue non enregistrée/);

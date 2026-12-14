@@ -75,6 +75,7 @@ export function TitleBar({
   onOpen,
   onCloseFile,
   file,
+  opening = null,
   navigation,
 }: {
   compact: boolean;
@@ -86,6 +87,11 @@ export function TitleBar({
   onCloseFile: () => void;
   /** Fichier ouvert : nom et chemin complet. */
   file: { name: string; path: string } | null;
+  /**
+   * Chemin en cours d'ouverture depuis l'écran principal : dit à la place du fichier (la session
+   * précédente est fermée, la nouvelle pas encore prête).
+   */
+  opening?: string | null;
   /** Navigation (« Aller à », erreurs) ; `null` sans image courante : boutons inactifs. */
   navigation: { goto: () => void; nextError: () => void; prevError: () => void } | null;
 }): JSX.Element {
@@ -129,7 +135,11 @@ export function TitleBar({
           <Menu label={t("menu-help")} tip={t("menu-help-tip")} items={[]} />
         </nav>
         <div className="titlebar-spacer" />
-        {file !== null && (
+        {opening !== null ? (
+          <div className="titlebar-file titlebar-opening" role="status" data-testid="titlebar-opening">
+            {t("titlebar-opening", { path: opening })}
+          </div>
+        ) : file !== null && (
           <Tooltip content={t("file-tip", { path: file.path })}>
             <div className="titlebar-file" tabIndex={0}>
               <span className="titlebar-file-name mono">{file.name}</span>

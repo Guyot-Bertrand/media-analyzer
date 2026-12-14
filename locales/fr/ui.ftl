@@ -127,6 +127,7 @@ open-path-label = Chemin du fichier à ouvrir
 open-path-placeholder = Chemin d’un fichier TS ou ES brut
 open-path-tip = Saisir le chemin complet d’un fichier, puis Entrée pour l’ouvrir
 file-tip = Fichier ouvert : { $path }
+titlebar-opening = Ouverture de { $path }…
 key-shift = Maj
 
 ## Coque : emplacements, onglets et séparateurs (Main.dc.html)

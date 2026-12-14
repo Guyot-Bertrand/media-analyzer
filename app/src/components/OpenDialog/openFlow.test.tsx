@@ -1,11 +1,14 @@
-import type { ApiError, Session, SessionId } from "@contract";
+import type { ApiError, Session, SessionId, Settings } from "@contract";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import type { Host } from "../../api/types";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
 import { fakeHost, renderWithApp } from "../../test/render";
+
+// Écran principal sans WebGL (jsdom) : rendu simulé, ciblé (voir `test/fakeGl.ts`).
+vi.mock("../../video/gl", () => import("../../test/fakeGl"));
 
 /** Règle une promesse du test et laisse ses suites s'exécuter, sous `act`. */
 async function settle(resolve: () => void): Promise<void> {
@@ -95,6 +98,42 @@ describe("open flow", () => {
     );
   });
 
+  test("a remembered format survives a later language change", async () => {
+    // Réglages tenus par le moteur : `open … remember` y mémorise l'extension, `set_settings`
+    // remplace le tout.
+    let onEngine: Settings = syntheticSettings();
+    const transport = new FakeTransport()
+      .on("settings", () => onEngine)
+      .on("set_settings", (r) => (onEngine = r.settings))
+      .on("open", (r) => {
+        if (r.format === undefined || r.format === null) return 2;
+        if (r.remember === true) onEngine = { ...onEngine, formats: { extensions: { xyz: r.format } } };
+        return 3;
+      });
+    const { store } = renderApp(transport);
+    fireEvent.click(screen.getByTestId("welcome-open"));
+    enterPath("/data/clip.xyz");
+    await waitFor(() => expect(transport.calls).toHaveLength(1));
+    act(() =>
+      store.setState({ sessionId: 2, session: { session: 2, state: "needs_format", file: null, error: null, suggested: "ts" } }),
+    );
+    const dialog = await screen.findByTestId("format-dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Ouvrir" }));
+    await waitFor(() =>
+      expect(transport.calls.at(-1)).toEqual({
+        method: "open",
+        request: { path: "/data/clip.xyz", format: "ts", remember: true },
+      }),
+    );
+    act(() => store.setState({ connection: "up", sessionId: 3, session: syntheticReadySession(3) }));
+    // Fichier prêt : réglages relus, l'association est connue du store.
+    await waitFor(() => expect(store.getState().settings?.formats.extensions).toEqual({ xyz: "ts" }));
+    fireEvent.click(screen.getByRole("button", { name: "EN" }));
+    await waitFor(() => expect(onEngine.ui.language).toBe("en"));
+    expect(onEngine.formats.extensions).toEqual({ xyz: "ts" });
+    expect(store.getState().settings?.formats.extensions).toEqual({ xyz: "ts" });
+  });
+
   test("a late open answer is ignored after another open or a newer session", async () => {
     const pending: ((v: SessionId) => void)[] = [];
     const transport = new FakeTransport().on(
@@ -162,13 +201,25 @@ describe("open flow", () => {
     fireEvent.click(screen.getByTestId("toolbar-open"));
     enterPath("/synthetic/other.ts");
     await waitFor(() => expect(opens()).toHaveLength(1));
+    // Ouverture dite dans la barre de titre, à la place du fichier précédent.
+    expect(screen.getByTestId("titlebar-opening")).toHaveTextContent("Ouverture de /synthetic/other.ts…");
     // Ancien fichier fermé, nouveau en cours d'ouverture, puis prêt : même écran principal.
     act(() => store.setState({ session: { session: 1, state: "closed", file: null, error: null, suggested: null } }));
     expect(screen.getByTestId("shell")).toBe(shell);
+    const before = transport.calls.length;
     act(() => store.setState({ sessionId: 2, session: { session: 2, state: "opening", file: null, error: null, suggested: null } }));
     expect(screen.getByTestId("shell")).toBe(shell);
+    expect(screen.getByTestId("titlebar-opening")).toHaveTextContent("Ouverture de /synthetic/other.ts…");
+    // Session `opening` : aucune vue ne l'interroge, aucune n'affiche d'erreur.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(transport.calls.slice(before)).toEqual([]);
+    expect(within(shell).queryByRole("alert")).toBeNull();
+    expect(shell.querySelector('[data-state="error"]')).toBeNull();
     act(() => store.setState({ session: syntheticReadySession(2) }));
     expect(screen.getByTestId("shell")).toBe(shell);
+    expect(screen.queryByTestId("titlebar-opening")).toBeNull();
     // Ouverture suivante en échec : accueil et dialogue d'erreur.
     fireEvent.click(screen.getByTestId("toolbar-open"));
     enterPath("/synthetic/broken.ts");

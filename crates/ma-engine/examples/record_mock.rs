@@ -4,9 +4,9 @@
 //! fichiers par ce même code (et `ts_ref`, `es_h264` sous charge, en différé).
 //!
 //! Scénario (identique pour chaque fichier) : `session` avant toute ouverture (état `Idle` que
-//! l'interface relit au démarrage : écran d'accueil du mock), réglages (décodage logiciel,
-//! analyses lancées toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ; puis
-//! `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
+//! l'interface relit au démarrage : écran d'accueil du mock), réglages (décodage logiciel, analyses
+//! lancées toujours, langue `fr`), ouverture jusqu'à `Ready`, fin de l'indexation et des analyses ;
+//! puis `session`, `settings`, `jobs`, `analyses`, `structure` ; pour chaque vidéo `frames_window`
 //! (toutes, RAP), `nav_targets` (images 0 et 10), `request_frame` (image 0, 640 × 360) et son
 //! `Event::Frame`, `syntax_frame` et `frame_data` des images 0 et 1, `seq_stats`, `alignment` ;
 //! puis `tr_dashboard`, `tr_histogram` (« 1.4 »), `bitrate_stats`, `bitrate_series`,

@@ -43,7 +43,8 @@ test("panel layout survives a reload", async ({ app }) => {
   covers("UI.LAYOUT.02");
   const { page } = app;
   await page.setViewportSize({ width: 1920, height: 1080 });
-  // Le test précédent laisse une ouverture en échec (accueil) : fichier rouvert.
+  // L'écran principal n'existe qu'avec un fichier prêt : ouvert ici, quel que soit l'état laissé
+  // par les autres tests.
   await app.openFile("ts_ref.ts");
   const structure = page.getByTestId("panel-structure");
   await expect(structure).toBeVisible();
