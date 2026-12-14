@@ -444,3 +444,53 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
   et « Plus tard » (masqué pour la session). Lecture de `analyses` en échec : rien n'est proposé
   (un `start_analysis` en double remplacerait l'analyse de transport en cours et la reprendrait du
   début, voir `launch.rs`), l'échec est dit avec « Réessayer ».
+
+## Vue Débits (Tâche 19)
+
+Maquette : `BitrateView.dc.html`. Composant : `app/src/components/BitrateView/`. Écarts :
+
+- **Navigation par le temps** (TS.BR.02, UI.SYNC.01) : un clic dans le graphe, ou Entrée sur le
+  point actif au clavier, rend courante l'image que le moteur a située pour le point le plus proche
+  de l'instant (`SeriesPointView.frame` : image de la piste courante qui contient le premier paquet
+  du point, comme les occurrences TR 101 290). **Contrat agrandi** : `BitrateSeriesRequest.video`
+  (facultatif) et `SeriesPointView.frame` ; l'interface ne fait aucun calcul d'instant ni d'index.
+  Sans image située (point avant la première image), le point le plus proche qui en a une ; aucune :
+  « Aucune image située à cet instant ». L'axe des temps va du début de la première tranche à la
+  fin de la dernière : 50 % de sa largeur est 50 % de la durée mesurée.
+- **Couleurs** : `uplot` dessine sur un canevas ; ses couleurs sont lues dans les variables du
+  thème (`--series-1…6`, `--text`, `--text-3`, `--line`) et relues au changement de thème. Séries
+  du thème clair ajoutées à `tokens.css` (valeurs de la maquette). Attribution : flux élémentaires
+  sur `--series-1…4` dans l'ordre des PID (reprises au-delà de quatre), tables PSI/SI et PID absents
+  de l'arbre sur `--series-5`, bourrage sur `--series-6`. **Une série par PID** (critère) : la
+  maquette regroupe PAT, PMT, SDT et CAT en une série « PSI/SI » ; ici chacune a la sienne, toutes
+  de la même couleur.
+- **Empilement** : bandes empilées des débits du moteur (géométrie du dessin), courbe du total =
+  `total_bps` du moteur (pas la somme des bandes). « Superposé » : chaque série depuis zéro.
+- **Fenêtre** : 100 ms ou 1 s (par défaut), pour les extrêmes du tableau (`bitrate_stats`). « 10 ms »
+  de la maquette absent : le moteur mesure par tranches de 100 ms. Sélecteur natif au lieu du bouton
+  à menu.
+- **Série ramenée** : le graphe demande `MAX_SERIES_POINTS` points ; si le moteur a regroupé des
+  tranches, la vue le dit (« Série ramenée à N points : chaque point regroupe jusqu'à K tranches de
+  100 ms »).
+- **Curseur** : la maquette montre une ligne pointillée et une étiquette « 00:04:09 · vidéo 23,1
+  Mbit/s » ; ici, ligne pointillée du curseur `uplot` (couleur d'accent) et étiquette du point actif
+  (survol ou clavier) : instant d'arrivée, total, image située, débit de chaque PID. **Pas de repère
+  de l'image courante** sur le graphe (il faudrait l'instant d'arrivée de l'image courante).
+- **Tableau** : nature des PID lue dans l'arbre du moteur (libellé de la ligne de l'arbre, « PMT ·
+  programme N » pour une PMT, « Bourrage (paquets nuls) » pour 0x1FFF, « PID absent de la
+  structure » sinon). Ligne du total : « Total multiplex » (pas « Total (CBR) » : l'interface ne
+  juge pas le débit constant), débit moyen du multiplex (`mux_bps`) ; min et max « — » (le moteur
+  ne les rend pas pour le multiplex) ; **pas de part « 100 % »** (aucune somme faite par
+  l'interface). Extrêmes inconnus : « — ». Sans PCR : débits « — » et mention « Aucun PCR : débits
+  en bit/s inconnus, parts en paquets seulement ».
+- **États** : sans analyse, « Lancer l'analyse des débits » (`start_analysis` avec `bitrate`) ;
+  pendant une passe de transport en attente ou en cours, « Lancer » et « Relancer » sont désactivés
+  (un `start_analysis` la reprendrait du début). Lecture du graphe en échec : dite dans la zone du
+  graphe avec « Réessayer », jamais un graphe vide ; série vide : « Aucune tranche mesurée pour
+  l'instant » pendant l'analyse, « Aucune tranche datée : le graphe est vide » après. Relecture à
+  chaque événement de la tâche `transport`, sans minuterie.
+- **Clavier** : le graphe est un seul arrêt de tabulation (flèches gauche et droite, Page
+  précédente et suivante par dix, Début, Fin ; Entrée : aller à l'image du point) ; le tableau n'a
+  pas d'élément focalisable. L'étiquette du point actif décrit le graphe (`aria-describedby`).
+- **Débit moyen du multiplex** en haut à droite du graphe (maquette : « 25,00 Mbit/s ») : écrit
+  avec l'unité choisie après arrondi (« 25,0 Mbit/s »).

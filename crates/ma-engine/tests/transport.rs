@@ -395,7 +395,7 @@ fn transport_answers_name_their_session() {
     assert_eq!(session_of(&t.pcr_info(s, 0x100, 16).expect("PCR")), s);
     assert_eq!(session_of(&t.bitrate_stats(s, 1_000).expect("débits")), s);
     assert_eq!(
-        session_of(&t.bitrate_series(s, Vec::new(), 16).expect("série")),
+        session_of(&t.bitrate_series(s, Vec::new(), 16, None).expect("série")),
         s
     );
     assert_eq!(
@@ -421,7 +421,7 @@ fn transport_answers_name_their_session() {
     let series = value(
         &t,
         u,
-        t.bitrate_series(u, Vec::new(), 16),
+        t.bitrate_series(u, Vec::new(), 16, None),
         JobResult::into_bitrate_series,
     );
     assert_eq!((series.analysis, series.points.len()), (None, 0));
@@ -708,6 +708,52 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     // Informations PCR : PID rappelé.
     let p = value(&t, s, t.pcr_info(s, 0x100, 16), JobResult::into_pcr_info);
     assert_eq!(p.pid, 0x100);
+}
+
+/// Série des débits située dans les images d'une piste (navigation par le temps, TS.BR.02) :
+/// chaque point de `ts_ref` porte l'image de la vidéo demandée qui contient son premier paquet,
+/// rangée comme les positions (le début des images croît avec `decode_idx`) ; sans piste
+/// demandée, aucune image.
+#[test]
+fn series_points_locate_their_frame_in_the_requested_video() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "ts_ref");
+    let job = start(&t, s, &[AnalysisKind::Bitrate])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let video = t.session().file.expect("fichier").videos[0].video;
+    let series = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, Some(video)),
+        JobResult::into_bitrate_series,
+    );
+    // `ts_ref` dure 2 s : 20 tranches de 100 ms, un point chacune.
+    assert_eq!(series.points.len(), 20);
+    let mut last = 0;
+    for p in &series.points {
+        let f = p.frame.expect("image du point");
+        assert_eq!(f.video, video);
+        assert!(f.pres_idx.is_some(), "{f:?}");
+        assert!(f.decode_idx >= last, "{p:?}");
+        last = f.decode_idx;
+    }
+    let none = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, None),
+        JobResult::into_bitrate_series,
+    );
+    assert!(none.points.iter().all(|p| p.frame.is_none()));
+    let other = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, Some(video + 1_000)),
+        JobResult::into_bitrate_series,
+    );
+    assert!(other.points.iter().all(|p| p.frame.is_none()));
+    // À 50 % de la durée (tranche 10 sur 20) : l'image médiane des 100 images du manifeste.
+    let mid = &series.points[10];
+    assert_eq!(mid.frame.and_then(|f| f.pres_idx), Some(50), "{mid:?}");
 }
 
 /// `mpts_3prog` modifié : un paquet de la SDT (PID 0x11, hors programme) retiré au milieu

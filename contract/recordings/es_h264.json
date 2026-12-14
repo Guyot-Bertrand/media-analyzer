@@ -6706,7 +6706,8 @@
       "request": {
         "pids": [],
         "points": 64,
-        "session": 1
+        "session": 1,
+        "video": 0
       }
     },
     {

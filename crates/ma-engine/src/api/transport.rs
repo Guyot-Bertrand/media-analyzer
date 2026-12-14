@@ -359,7 +359,8 @@ pub struct PidBpsView {
     pub bps: f64,
 }
 
-/// Point de la série des débits : tranches `[slice_from, slice_to)`.
+/// Point de la série des débits : tranches de 100 ms d'arrivée (arrivée / 100 ms)
+/// `[slice_from, slice_to)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SeriesPointView {
     #[ts(type = "number")]
@@ -375,6 +376,11 @@ pub struct SeriesPointView {
     pub bps: Vec<PidBpsView>,
     /// Débit du multiplex sur le groupe.
     pub total_bps: f64,
+    /// Image de la piste `video` de la requête qui contient `offset` (comme
+    /// `OccurrenceRef::frame`, par la vidéo de référence de son programme) ; `None` sans `video`
+    /// demandée, piste qui n'est la vidéo de référence d'aucun programme, ou position avant sa
+    /// première image (ou pas encore indexée).
+    pub frame: Option<FrameRef>,
 }
 
 /// Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).

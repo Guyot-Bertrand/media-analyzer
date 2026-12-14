@@ -1,0 +1,326 @@
+/* Vue Débits (BitrateView.dc.html) : barre d'outils de 36 px au moins (représentation, fenêtre,
+   légende des séries), graphe (axe des débits de 52 px, grille, courbe du total de 2 px), tableau
+   des débits par PID (en-tête collant de 22 px, lignes de 22 px, barre de part de 6 px). Couleurs :
+   variables du thème (`--series-1…6` pour les séries) ; aucune couleur en dur. */
+.br {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: 16px;
+}
+
+.br-toolbar {
+  min-height: 36px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.br-modes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+}
+
+.br-mode {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.br-mode-on {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.br-window {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.br-select {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-field);
+  color: var(--text);
+  font: inherit;
+}
+
+.br-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.br-spacer {
+  flex: 1;
+}
+
+.br-error {
+  color: var(--err);
+}
+
+.br-button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.br-button-2 {
+  color: var(--text-2);
+}
+
+.br-button:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.br-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.br-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.br-swatch {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 2px;
+}
+
+.br-swatch-small {
+  width: 8px;
+  height: 8px;
+}
+
+.br-total-swatch {
+  width: 14px;
+  height: 0;
+  border-top: 2px solid var(--text);
+}
+
+.br-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.br-chart {
+  flex: 1;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 12px 4px 0;
+}
+
+.br-chart-state {
+  align-items: center;
+  justify-content: center;
+}
+
+.br-chart-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 4px 52px;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+}
+
+.br-reduced {
+  color: var(--warn);
+}
+
+.br-mean {
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.br-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.br-plot {
+  position: absolute;
+  inset: 0;
+}
+
+.br-plot .u-over {
+  cursor: pointer;
+}
+
+.br-plot .u-hz .u-cursor-x,
+.br-plot .u-cursor-x {
+  border-right: 1.5px dashed var(--accent);
+}
+
+.br-readout {
+  position: absolute;
+  left: 60px;
+  top: 6px;
+  max-width: calc(100% - 72px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-badge);
+  background: var(--bg-2);
+  color: var(--text-2);
+  font-size: 10.5px;
+  pointer-events: none;
+}
+
+.br-note {
+  flex: none;
+  padding: 2px 0 0 52px;
+  color: var(--warn);
+  font-size: var(--fs-small);
+}
+
+.br-table {
+  height: 196px;
+  flex: none;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+
+.br-table.compact {
+  height: 150px;
+}
+
+.br-no-time {
+  padding: 4px 12px;
+  color: var(--warn);
+  font-size: var(--fs-small);
+}
+
+.br-head,
+.br-row {
+  height: var(--row-h);
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+}
+
+.br-head {
+  position: sticky;
+  top: 0;
+  background: var(--bg-2);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.br-row {
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.br-total-row .br-c-type {
+  font-weight: 600;
+}
+
+.br-c-pid {
+  width: 80px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.br-c-type {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+}
+
+.br-head .br-c-type {
+  font-size: var(--fs-small);
+}
+
+.br-c-num {
+  width: 96px;
+  flex: none;
+  text-align: right;
+}
+
+.br-dim {
+  color: var(--text-2);
+}
+
+.br-c-share {
+  width: 200px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 20px;
+}
+
+.br-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+
+.br-bar > span {
+  display: block;
+  height: 100%;
+}
+
+.br-share {
+  width: 56px;
+  text-align: right;
+  color: var(--text-2);
+}

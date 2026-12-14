@@ -66,7 +66,7 @@ function kindName(node: StructureNode, t: T): string {
 }
 
 /** Libellé d'une ligne. */
-function rowLabel(row: TreeRow, t: T, fileName: string | null): string {
+export function rowLabel(row: TreeRow, t: T, fileName: string | null): string {
   const node = row.node;
   if (node === null) return t("tree-pcr-row");
   const k = node.kind;

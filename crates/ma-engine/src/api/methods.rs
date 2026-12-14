@@ -412,7 +412,8 @@ pub struct BitrateStatsRequest {
 }
 request!(BitrateStatsRequest, bitrate_stats -> Reply<BitrateStats>, |r| (r.session, r.window_ms));
 
-/// `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points.
+/// `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points ;
+/// chaque point situé dans les images de la piste `video` s'il est donné (`SeriesPointView::frame`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BitrateSeriesRequest {
     pub session: SessionId,
@@ -420,11 +421,14 @@ pub struct BitrateSeriesRequest {
     #[ts(optional = nullable)]
     pub pids: Vec<u16>,
     pub points: u32,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub video: Option<u32>,
 }
 request!(
     BitrateSeriesRequest,
     bitrate_series -> Reply<BitrateSeries>,
-    |r| (r.session, r.pids, r.points)
+    |r| (r.session, r.pids, r.points, r.video)
 );
 
 /// `export_report` : exporte le rapport filtré dans `export.path` (tâche de fond).

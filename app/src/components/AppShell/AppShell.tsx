@@ -31,6 +31,7 @@ import { ReportTable } from "../ReportTable/ReportTable";
 import { StructureRail, StructureTree } from "../StructureTree/StructureTree";
 import { SyntaxView } from "../SyntaxView/SyntaxView";
 import { TransportView } from "../TransportView/TransportView";
+import { BitrateView } from "../BitrateView/BitrateView";
 import { useStructure } from "../StructureTree/useStructure";
 import { formatPid } from "../../format/pid";
 import { ThumbnailBar, type NavActions } from "../ThumbnailBar/ThumbnailBar";
@@ -318,6 +319,7 @@ export function AppShell(): JSX.Element {
                         {activeTab === "video" && <VideoView compact={narrow} />}
                         {activeTab === "syntax" && <SyntaxView compact={narrow} />}
                         {activeTab === "transport" && <TransportView root={root} compact={narrow} />}
+                        {activeTab === "bitrate" && <BitrateView root={root} compact={narrow} />}
                       </div>
                     </Tooltip>
                   </div>

@@ -426,21 +426,34 @@ pub(crate) fn bitrate_stats(
     })
 }
 
-/// Série du graphe des débits de l'analyse reflétée pour `pids` (vide : tous).
+/// Série du graphe des débits de l'analyse reflétée pour `pids` (vide : tous) ; chaque point
+/// situé dans les images de la piste `video` si elle est donnée (image qui contient son premier
+/// paquet, [`report::Locator::at`]).
 pub(crate) fn bitrate_series(
-    store: &Store,
+    media: &dyn MediaFile,
     snap: Option<Snapshot>,
     pids: &[u16],
     points: u32,
+    video: Option<u32>,
 ) -> Result<BitrateSeries, ApiError> {
+    let store = media.store();
     let (analysis, run) = reflected(store, snap)?;
     let points = match run {
-        Some(run) => store
-            .bitrate_series(run, pids, points)
-            .map_err(|e| convert::store_error(&e))?
-            .iter()
-            .map(convert::series_point)
-            .collect(),
+        Some(run) => {
+            let rows = store
+                .bitrate_series(run, pids, points)
+                .map_err(|e| convert::store_error(&e))?;
+            let mut locator = report::Locator::new(media);
+            rows.iter()
+                .map(|p| {
+                    let frame = match video {
+                        Some(v) => locator.at(v, p.offset)?,
+                        None => None,
+                    };
+                    Ok(convert::series_point(p, frame))
+                })
+                .collect::<Result<Vec<_>, ApiError>>()?
+        }
         None => Vec::new(),
     };
     Ok(BitrateSeries { analysis, points })

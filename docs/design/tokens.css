@@ -56,6 +56,9 @@
   --led-glyph: #FFFFFF;
   --led-run-track: #D8DDE5;
   --video-bg: #15181D;
+  /* Séries du graphe de débits, thème clair (BitrateView.dc.html) */
+  --series-1: #4A5FD6; --series-2: #A8771A; --series-3: #14897C;
+  --series-4: #9A48B8; --series-5: #5C6878; --series-6: #B4BCC8;
 }
 
 :root {
@@ -73,7 +76,7 @@
   --overlay-text: #E6EAF0;
   --overlay-text-2: #AEB7C4;
 
-  /* Séries du graphe de débits (thème sombre ; voir BitrateView pour le clair) */
+  /* Séries du graphe de débits (thème sombre ; le clair, plus spécifique, les remplace) */
   --series-1: #8C9EFF; --series-2: #E0B45C; --series-3: #3CC9B8;
   --series-4: #D08CE8; --series-5: #7F8A99; --series-6: #4A5466;
 
