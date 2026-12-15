@@ -296,6 +296,19 @@ async fn host_list_and_home_serve_the_folder() {
         r.json::<Value>().await.unwrap(),
         json!({ "kind": "missing" })
     );
+    // Dossier illisible : 403 (sauté en root, où les droits ne s'appliquent pas).
+    if !rustix::process::geteuid().is_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("b");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = fetch(format!("/host/list?dir={root}/b")).await.unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r.status().as_u16(), 403);
+        assert_eq!(
+            r.json::<Value>().await.unwrap(),
+            json!({ "kind": "denied" })
+        );
+    }
     let r = fetch("/host/home".to_owned()).await.unwrap();
     assert_eq!(r.status().as_u16(), 200);
     let v: Value = r.json().await.unwrap();

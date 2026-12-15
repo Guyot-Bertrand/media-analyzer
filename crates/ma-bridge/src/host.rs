@@ -1,7 +1,8 @@
 //! Services d'hôte hors contrat (interface `Host` de l'application) : `GET /host/stat?path=`
-//! (fichier récent disparu ?) et `GET /host/complete?prefix=` (autocomplétion de la saisie d'un
-//! chemin), `GET /host/list?dir=` (contenu d'un dossier) et `GET /host/home`. Ils ne touchent pas au moteur ; la coque Tauri les rendra en M6b. Seuls les chemins
-//! absolus sont servis : un chemin relatif (qui dépendrait du dossier courant du pont) reçoit 400.
+//! (fichier récent disparu ?), `GET /host/complete?prefix=` (autocomplétion de la saisie d'un
+//! chemin), `GET /host/list?dir=` (contenu d'un dossier) et `GET /host/home`. Ils ne touchent pas
+//! au moteur ; la coque Tauri les rendra en M6b. Seuls les chemins absolus sont servis : un chemin
+//! relatif (qui dépendrait du dossier courant du pont) reçoit 400.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -142,11 +143,18 @@ pub fn list_dir(dir: &Path) -> Result<DirListing, ListError> {
         ErrorKind::PermissionDenied => ListError::Denied,
         _ => ListError::Missing,
     })?;
-    let mut entries: Vec<DirEntry> = read
+    // Noms d'abord : seules les entrées gardées après la troncature sont interrogées.
+    let mut names: Vec<String> = read
         .filter_map(Result::ok)
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let md = std::fs::metadata(e.path()).ok();
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    let truncated = names.len() > MAX_LIST;
+    names.truncate(MAX_LIST);
+    let entries = names
+        .into_iter()
+        .map(|name| {
+            let md = std::fs::metadata(dir.join(&name)).ok();
             let is_dir = md.as_ref().is_some_and(std::fs::Metadata::is_dir);
             let size = md
                 .as_ref()
@@ -157,17 +165,14 @@ pub fn list_dir(dir: &Path) -> Result<DirListing, ListError> {
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-            Some(DirEntry {
+            DirEntry {
                 name,
                 is_dir,
                 size,
                 modified_ms,
-            })
+            }
         })
         .collect();
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    let truncated = entries.len() > MAX_LIST;
-    entries.truncate(MAX_LIST);
     Ok(DirListing { entries, truncated })
 }
 
@@ -230,11 +235,17 @@ pub async fn list(Query(q): Query<ListQuery>) -> Response {
     }
 }
 
-/// `GET /host/home` : `{ path }` (`$HOME`), 404 s'il n'est pas défini ou vide.
+/// Dossier personnel servi pour la valeur `home` de `$HOME` : seul un chemin absolu est rendu
+/// (vide ou relatif : `None`, il dépendrait du dossier courant du pont).
+fn home_path(home: Option<String>) -> Option<String> {
+    home.filter(|p| Path::new(p).is_absolute())
+}
+
+/// `GET /host/home` : `{ path }` (`$HOME`), 404 s'il n'est pas défini, vide ou relatif.
 pub async fn home() -> Response {
-    match std::env::var("HOME") {
-        Ok(path) if !path.is_empty() => Json(serde_json::json!({ "path": path })).into_response(),
-        _ => StatusCode::NOT_FOUND.into_response(),
+    match home_path(std::env::var("HOME").ok()) {
+        Some(path) => Json(serde_json::json!({ "path": path })).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -306,13 +317,23 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = sample();
         let locked = dir.path().join("b");
+        // En root, les droits ne sont pas appliqués : rien à vérifier.
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let r = list_dir(&locked);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // Exécuté en root, `read_dir` réussit : rien à vérifier.
-        if r.is_ok() {
-            return;
-        }
         assert!(matches!(r, Err(ListError::Denied)));
+    }
+
+    #[ma_trace::covers("UI.OPEN.01")]
+    #[test]
+    fn home_is_served_only_when_absolute() {
+        assert_eq!(home_path(Some("/home/u".into())), Some("/home/u".into()));
+        assert_eq!(home_path(Some("home/u".into())), None);
+        assert_eq!(home_path(Some(".".into())), None);
+        assert_eq!(home_path(Some(String::new())), None);
+        assert_eq!(home_path(None), None);
     }
 }
