@@ -28,6 +28,10 @@ export interface UiPrefs {
   /** Valeurs de la vue Syntaxe en hexadécimal à l'ouverture de la vue (SET.DISPLAY.01). */
   syntaxHex: boolean;
   layout: PanelLayout;
+  /** Fenêtre d'ouverture : « Tous les fichiers » (au lieu des seuls fichiers ouvrables). */
+  openShowAll: boolean;
+  /** Fenêtre d'ouverture : afficher les fichiers et dossiers cachés. */
+  openShowHidden: boolean;
   /**
    * Panneaux masqués (Ctrl+1/2/3). `null` : jamais choisi, d'après la largeur de la fenêtre
    * (repliés sur un écran de portable, maquette Portable).
@@ -63,6 +67,8 @@ export const DEFAULT_PREFS: UiPrefs = Object.freeze({
   themeFollowsSystem: false,
   syntaxHex: false,
   layout: Object.freeze({ structure: 15, data: 16, report: 20 }),
+  openShowAll: false,
+  openShowHidden: false,
   hidden: null,
 });
 
@@ -139,12 +145,16 @@ export function readPrefs(v: unknown): UiPrefs {
   const density = v["density"];
   const follows = v["themeFollowsSystem"];
   const syntaxHex = v["syntaxHex"];
+  const showAll = v["openShowAll"];
+  const showHidden = v["openShowHidden"];
   return {
     recent: readRecent(v["recent"]),
     density: density === "compact" || density === "comfortable" ? density : DEFAULT_PREFS.density,
     themeFollowsSystem: typeof follows === "boolean" ? follows : DEFAULT_PREFS.themeFollowsSystem,
     syntaxHex: typeof syntaxHex === "boolean" ? syntaxHex : DEFAULT_PREFS.syntaxHex,
     layout: readLayout(v["layout"]),
+    openShowAll: typeof showAll === "boolean" ? showAll : DEFAULT_PREFS.openShowAll,
+    openShowHidden: typeof showHidden === "boolean" ? showHidden : DEFAULT_PREFS.openShowHidden,
     hidden: readHidden(v["hidden"]),
   };
 }

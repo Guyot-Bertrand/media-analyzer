@@ -17,6 +17,8 @@ export const fakeHost: Host = {
   canDropFiles: false,
   stat: () => Promise.resolve(null),
   complete: () => Promise.resolve([]),
+  list: () => Promise.resolve({ ok: false, reason: "missing" }),
+  home: () => Promise.resolve(null),
 };
 
 /** Retire les abonnements du store au démontage du rendu. */

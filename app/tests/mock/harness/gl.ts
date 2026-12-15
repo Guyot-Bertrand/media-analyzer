@@ -136,6 +136,8 @@ const host: Host = {
   canDropFiles: false,
   stat: () => Promise.resolve(null),
   complete: () => Promise.resolve([]),
+  list: () => Promise.resolve({ ok: false, reason: "missing" }),
+  home: () => Promise.resolve(null),
 };
 const view = createElement(VideoView, { createRenderer: renderer });
 createRoot(root).render(

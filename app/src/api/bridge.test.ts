@@ -1,5 +1,6 @@
 // Transport du pont : WebSocket et fetch simulés (aucun pont, aucun délai réel).
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { Host } from "./types";
 import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure } from "./errors";
 import { BridgeTransport, bridgeHost, readToken } from "./bridge";
@@ -437,4 +438,65 @@ test("token is moved from the url to session storage", () => {
     setItem: () => undefined,
   } as unknown as Storage;
   expect(readToken(reloaded, hist, fresh)).toBeNull();
+});
+
+describe("bridge host list and home", () => {
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  test("list translates fields and sends the token", async () => {
+    const fetchImpl = vi.fn(() =>
+      Promise.resolve(
+        json({
+          entries: [
+            { name: "a.ts", is_dir: false, size: 5, modified_ms: 7 },
+            { name: "d", is_dir: true, size: null, modified_ms: null },
+          ],
+          truncated: true,
+        }),
+      ),
+    );
+    const host = bridgeHost(BASE, TOKEN, fetchImpl);
+    await expect(host.list("/home/x")).resolves.toEqual({
+      ok: true,
+      listing: {
+        entries: [
+          { name: "a.ts", isDir: false, size: 5, modifiedMs: 7 },
+          { name: "d", isDir: true, size: null, modifiedMs: null },
+        ],
+        truncated: true,
+      },
+    });
+    const calls = fetchImpl.mock.calls as unknown as [string, RequestInit][];
+    const [url, init] = calls[0] ?? ["", {}];
+    expect(new URL(url).pathname).toBe("/host/list");
+    expect(new URL(url).searchParams.get("dir")).toBe("/home/x");
+    expect(init.headers).toMatchObject({ "x-ma-token": TOKEN });
+  });
+
+  test("list maps 404 and 403, and raises transport failures", async () => {
+    const answer = (res: Response): Host =>
+      bridgeHost(BASE, TOKEN, () => Promise.resolve(res));
+    await expect(answer(json({ kind: "missing" }, 404)).list("/a")).resolves.toEqual({
+      ok: false,
+      reason: "missing",
+    });
+    await expect(answer(json({ kind: "denied" }, 403)).list("/a")).resolves.toEqual({
+      ok: false,
+      reason: "denied",
+    });
+    await expect(answer(new Response("oops", { status: 500 })).list("/a")).rejects.toBeInstanceOf(TransportFailure);
+    await expect(answer(new Response("{}", { status: 400 })).list("/a")).rejects.toBeInstanceOf(TransportFailure);
+  });
+
+  test("home returns the path, or null on 404", async () => {
+    const answer = (res: Response): Host =>
+      bridgeHost(BASE, TOKEN, () => Promise.resolve(res));
+    await expect(answer(json({ path: "/home/x" })).home()).resolves.toBe("/home/x");
+    await expect(answer(new Response("", { status: 404 })).home()).resolves.toBeNull();
+    await expect(answer(new Response("", { status: 500 })).home()).rejects.toBeInstanceOf(TransportFailure);
+  });
 });

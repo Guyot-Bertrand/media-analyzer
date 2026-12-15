@@ -16,6 +16,7 @@ import type {
   ByteReq,
   FileStat,
   Host,
+  ListResult,
   Method,
   PathEntry,
   Req,
@@ -369,7 +370,7 @@ export class BridgeTransport implements Transport {
   }
 }
 
-/** Services de l'hôte du pont : `/host/stat` et `/host/complete`. */
+/** Services de l'hôte du pont : `/host/stat`, `/host/complete`, `/host/list` et `/host/home`. */
 export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): Host {
   const f = fetchImpl ?? ((input, init) => fetch(input, init));
   return {
@@ -391,6 +392,39 @@ export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): 
       if (!res.ok) return httpFailure(res);
       const body = (await res.json()) as { entries: { name: string; is_dir: boolean }[] };
       return body.entries.map((e) => ({ name: e.name, isDir: e.is_dir }));
+    },
+    async list(dir: string): Promise<ListResult> {
+      const res = await get(f, base, `/host/list?${new URLSearchParams({ dir })}`, token);
+      if (res.status === 404) return { ok: false, reason: "missing" };
+      if (res.status === 403) return { ok: false, reason: "denied" };
+      if (!res.ok) return httpFailure(res);
+      const body = (await res.json()) as {
+        entries: {
+          name: string;
+          is_dir: boolean;
+          size: number | null;
+          modified_ms: number | null;
+        }[];
+        truncated: boolean;
+      };
+      return {
+        ok: true,
+        listing: {
+          entries: body.entries.map((e) => ({
+            name: e.name,
+            isDir: e.is_dir,
+            size: e.size,
+            modifiedMs: e.modified_ms,
+          })),
+          truncated: body.truncated,
+        },
+      };
+    },
+    async home(): Promise<string | null> {
+      const res = await get(f, base, "/host/home", token);
+      if (res.status === 404) return null;
+      if (!res.ok) return httpFailure(res);
+      return ((await res.json()) as { path: string }).path;
     },
   };
 }

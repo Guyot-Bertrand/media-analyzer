@@ -494,6 +494,11 @@ describe("app store", () => {
     expect(reloaded.recent[0]).toEqual({ path: "/f0.ts", size: 0, modifiedMs: 500, openedAt: 1000 });
     expect(storage.getItem("ma.prefs.v1")).not.toBeNull();
 
+    storage.setItem("ma.prefs.v1", JSON.stringify({ density: "comfortable" }));
+    const old = localPrefs(storage).load();
+    expect(old.density).toBe("comfortable");
+    expect(old.openShowAll).toBe(false);
+    expect(old.openShowHidden).toBe(false);
     storage.setItem("ma.prefs.v1", "{not json");
     expect(localPrefs(storage).load()).toEqual(DEFAULT_PREFS);
     storage.setItem("ma.prefs.v1", JSON.stringify({ density: "huge", layout: { structure: 30, data: 20, report: 25 } }));
