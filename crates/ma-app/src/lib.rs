@@ -1,0 +1,412 @@
+//! Binaire livré `media-analyzer` : démarre le moteur et le pont local sur un port fixe de
+//! 127.0.0.1 (`--port` > `launcher.toml` > 47820), jeton facultatif (`launcher.toml`,
+//! `token = true`), et ouvre le navigateur dessus.
+//!
+//! - `media-analyzer [--port N] [--no-browser] [--static DIR]` : premier plan. Une instance qui
+//!   répond déjà sur le port ([`probe`]) est réutilisée (navigateur ouvert dessus, code 0) ; un
+//!   autre programme sur le port : échec (code 1) ; sinon démarre, imprime `URL: <url>`, ouvre le
+//!   navigateur et tourne jusqu'à Ctrl+C, SIGTERM ou « Quitter l'application ».
+//! - `media-analyzer serve [--port N] [--static DIR]` : service de session, jamais de navigateur ;
+//!   port déjà occupé (instance ou autre programme) : échec (code 1).
+//! - `media-analyzer url [--port N]` : imprime l'URL et sort.
+//!
+//! Dossier de l'interface : `--static`, sinon `MA_APP_DIR` fixé à la compilation par `cargo
+//! xtask package` (`/usr/share/media-analyzer/app`). À l'arrêt, le binaire attend la fin du
+//! nettoyage de la session (bases temporaires) avant de libérer l'espace de travail et de sortir.
+
+pub mod browser;
+pub mod config;
+pub mod probe;
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use clap::{Args, Parser, Subcommand};
+use ma_bridge::{Auth, Bridge, BridgeConfig, Mode, URL_PREFIX};
+use ma_engine::{Engine, EngineOptions, TestHooks};
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::browser::Opener;
+use crate::config::Launcher;
+use crate::probe::{PROBE_TIMEOUT, Probe};
+
+/// Version du binaire (celle de l'espace de travail).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Attente, au plus, de la fin du nettoyage de la session après l'arrêt du moteur.
+pub const CLEANUP_WAIT: Duration = Duration::from_secs(2);
+
+/// Code de sortie d'un usage invalide (comme `clap`).
+const USAGE_EXIT: u8 = 2;
+
+/// Texte de `--version` après le nom : `0.6.0 (FFmpeg ffmpeg6)`.
+#[must_use]
+pub fn version_line() -> String {
+    format!("{VERSION} (FFmpeg {})", ma_ffmpeg::FFMPEG_FEATURE)
+}
+
+/// Ligne de commande.
+#[derive(Debug, Parser)]
+#[command(
+    name = "media-analyzer",
+    about = "Media Analyzer : analyse de flux vidéo dans le navigateur, servie sur 127.0.0.1",
+    args_conflicts_with_subcommands = true
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+    #[command(flatten)]
+    pub foreground: Foreground,
+}
+
+impl Cli {
+    /// Lit la ligne de commande du processus ; `--version` imprime `media-analyzer <version>`.
+    ///
+    /// # Errors
+    /// Usage invalide, ou `--help` et `--version` (`clap::Error::exit` les imprime).
+    pub fn parse_with_version(version: &'static str) -> Result<Cli, clap::Error> {
+        let matches = <Cli as clap::CommandFactory>::command()
+            .version(version)
+            .try_get_matches()?;
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+    }
+}
+
+/// Options du premier plan.
+#[derive(Debug, Args)]
+pub struct Foreground {
+    /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 47820).
+    #[arg(long)]
+    pub port: Option<u16>,
+    /// N'ouvre pas le navigateur.
+    #[arg(long)]
+    pub no_browser: bool,
+    /// Dossier de l'interface construite (défaut : celui du paquet).
+    #[arg(long = "static", value_name = "DIR")]
+    pub static_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Service de session : n'ouvre jamais le navigateur.
+    Serve {
+        /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 47820).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Dossier de l'interface construite (défaut : celui du paquet).
+        #[arg(long = "static", value_name = "DIR")]
+        static_dir: Option<PathBuf>,
+    },
+    /// Imprime l'URL de l'application et sort.
+    Url {
+        /// Port (défaut : `port` de launcher.toml, sinon 47820).
+        #[arg(long)]
+        port: Option<u16>,
+    },
+}
+
+/// URL de l'application sur `port` : `http://127.0.0.1:<port>/media-analyzer/`, suivie de
+/// `?token=<jeton>` si le jeton est activé (même forme que [`Bridge::url`]).
+#[must_use]
+pub fn app_url(port: u16, token: Option<&str>) -> String {
+    match token {
+        Some(t) => format!("http://127.0.0.1:{port}{URL_PREFIX}/?token={t}"),
+        None => format!("http://127.0.0.1:{port}{URL_PREFIX}/"),
+    }
+}
+
+/// Attend au plus `timeout` que `arc` n'ait plus que `baseline` détenteurs ; rend `true` s'il y
+/// est arrivé. Sert à l'arrêt : les fils de fermeture du moteur (détachés) tiennent l'espace de
+/// travail jusqu'à la suppression des bases de la session.
+pub fn wait_for_owners<T>(arc: &Arc<T>, baseline: usize, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if Arc::strong_count(arc) <= baseline {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Exécute la ligne de commande ; `opener` ouvre le navigateur (premier plan sans
+/// `--no-browser`).
+pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
+    let Some(config_dir) = config_dir() else {
+        eprintln!("dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME");
+        return ExitCode::FAILURE;
+    };
+    match cli.command {
+        Some(Command::Url { port }) => match config::load(&config_dir, port) {
+            Ok(l) => {
+                println!("{}", app_url(l.port, l.token.as_deref()));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e),
+        },
+        Some(Command::Serve { port, static_dir }) => {
+            let l = match config::load(&config_dir, port) {
+                Ok(l) => l,
+                Err(e) => return fail(&e),
+            };
+            match probe::probe(l.port, l.token.as_deref(), PROBE_TIMEOUT).await {
+                Probe::Free => {}
+                Probe::Ours { version, mode } => {
+                    eprintln!(
+                        "port {} : media-analyzer {version} y tourne déjà (mode {mode}) ; \
+                         service non démarré",
+                        l.port
+                    );
+                    return ExitCode::FAILURE;
+                }
+                Probe::Foreign => return foreign(l.port),
+            }
+            start(l, config_dir, static_dir, Mode::Serve, None).await
+        }
+        None => {
+            let Foreground {
+                port,
+                no_browser,
+                static_dir,
+            } = cli.foreground;
+            let l = match config::load(&config_dir, port) {
+                Ok(l) => l,
+                Err(e) => return fail(&e),
+            };
+            let opener = (!no_browser).then_some(opener);
+            match probe::probe(l.port, l.token.as_deref(), PROBE_TIMEOUT).await {
+                Probe::Free => start(l, config_dir, static_dir, Mode::Foreground, opener).await,
+                Probe::Ours { version, mode } => {
+                    if version != VERSION {
+                        eprintln!(
+                            "attention : l'instance du port {} est en version {version} \
+                             (ce binaire : {VERSION})",
+                            l.port
+                        );
+                    }
+                    let url = app_url(l.port, l.token.as_deref());
+                    println!(
+                        "media-analyzer tourne déjà sur le port {} (mode {mode})",
+                        l.port
+                    );
+                    println!("URL: {url}");
+                    let _ = std::io::stdout().flush();
+                    if let Some(o) = opener {
+                        browser::open_or_hint(o, &url, &mut std::io::stderr());
+                    }
+                    ExitCode::SUCCESS
+                }
+                Probe::Foreign => foreign(l.port),
+            }
+        }
+    }
+}
+
+fn fail(e: &dyn std::fmt::Display) -> ExitCode {
+    eprintln!("{e}");
+    ExitCode::FAILURE
+}
+
+fn foreign(port: u16) -> ExitCode {
+    eprintln!(
+        "port {port} occupé par un autre programme : choisir un autre port avec --port ou \
+         launcher.toml"
+    );
+    ExitCode::FAILURE
+}
+
+/// Dossier de l'interface : `--static`, sinon `MA_APP_DIR` de la compilation.
+fn static_dir(cli: Option<PathBuf>) -> Result<PathBuf, String> {
+    let dir = cli
+        .or_else(|| option_env!("MA_APP_DIR").map(PathBuf::from))
+        .ok_or_else(|| {
+            "dossier de l'interface inconnu (binaire construit sans MA_APP_DIR) : passer \
+             --static DIR"
+                .to_owned()
+        })?;
+    if dir.is_dir() {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "dossier de l'interface introuvable : {}",
+            dir.display()
+        ))
+    }
+}
+
+/// Démarre le moteur et le pont sur le port de `l`, puis sert jusqu'à l'arrêt.
+async fn start(
+    l: Launcher,
+    config_dir: PathBuf,
+    static_cli: Option<PathBuf>,
+    mode: Mode,
+    opener: Option<&dyn Opener>,
+) -> ExitCode {
+    let static_dir = match static_dir(static_cli) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(USAGE_EXIT);
+        }
+    };
+    let opts = EngineOptions {
+        config_dir: Some(config_dir),
+        // Espace partagé (`shared_workspace`), ouvert par le moteur avec son rapport de
+        // nettoyage ; repris ci-dessous pour attendre la fin du nettoyage à l'arrêt.
+        workspace: None,
+        decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
+        resolver: Arc::new(ma_open::FsResolver),
+        test: TestHooks::default(),
+    };
+    let (engine, events) = match Engine::start(opts) {
+        Ok(started) => started,
+        Err(e) => {
+            eprintln!("démarrage du moteur : {e:?}");
+            ma_store::release_shared_workspace();
+            return ExitCode::FAILURE;
+        }
+    };
+    // Même `Arc` que celui du moteur (l'espace partagé est ouvert une fois par processus).
+    let workspace = ma_store::shared_workspace().ok().map(|(w, _)| w);
+    let engine = Arc::new(engine);
+    let cfg = BridgeConfig {
+        port: l.port,
+        static_dir: Some(static_dir),
+        dev_origin: None,
+        auth: l.token.map_or(Auth::Disabled, Auth::Fixed),
+        mode,
+        version: VERSION.to_owned(),
+    };
+    let bridge = match Bridge::start(Arc::clone(&engine), events, cfg).await {
+        Ok(b) => b,
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                eprintln!(
+                    "port {} occupé : choisir un autre port avec --port ou launcher.toml",
+                    l.port
+                );
+            } else {
+                eprintln!("démarrage du pont sur le port {} : {e}", l.port);
+            }
+            stop_engine(engine, workspace).await;
+            return ExitCode::FAILURE;
+        }
+    };
+    // Signaux installés avant l'impression de l'URL : un SIGTERM reçu dès qu'elle est lue
+    // arrête proprement.
+    let (mut term, mut int) = match (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::interrupt()),
+    ) {
+        (Ok(t), Ok(i)) => (t, i),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("signaux d'arrêt : {e}");
+            bridge.shutdown().await;
+            stop_engine(engine, workspace).await;
+            return ExitCode::FAILURE;
+        }
+    };
+    let url = bridge.url();
+    println!("URL: {url}");
+    let _ = std::io::stdout().flush();
+    if let Some(o) = opener {
+        browser::open_or_hint(o, &url, &mut std::io::stderr());
+    }
+    let quit = bridge.quit_requested();
+    tokio::select! {
+        _ = int.recv() => {}
+        _ = term.recv() => {}
+        () = quit => {}
+    }
+    bridge.shutdown().await;
+    stop_engine(engine, workspace).await;
+    ExitCode::SUCCESS
+}
+
+/// Lâche le moteur, attend (au plus [`CLEANUP_WAIT`]) que ses fils de fermeture aient lâché
+/// l'espace de travail (bases de la session supprimées), puis libère l'espace partagé (verrou).
+async fn stop_engine(engine: Arc<Engine>, workspace: Option<Arc<ma_store::Workspace>>) {
+    let _ = tokio::task::spawn_blocking(move || {
+        // `Engine::drop` arrête l'ordonnanceur et les fils du moteur (bloquant).
+        drop(engine);
+        if let Some(ws) = &workspace {
+            // Détenteurs restants : la `static` de l'espace partagé et `ws`.
+            if !wait_for_owners(ws, 2, CLEANUP_WAIT) {
+                eprintln!(
+                    "arrêt : nettoyage de la session inachevé ({}), repris au prochain démarrage",
+                    ws.dir().display()
+                );
+            }
+        }
+        ma_store::release_shared_workspace();
+    })
+    .await;
+}
+
+/// Dossier des réglages de `media-analyzer` selon l'environnement.
+#[must_use]
+pub fn config_dir() -> Option<PathBuf> {
+    ma_engine::settings::config_dir_from(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_url_has_the_fixed_prefix() {
+        assert_eq!(
+            app_url(47820, None),
+            "http://127.0.0.1:47820/media-analyzer/"
+        );
+        assert_eq!(
+            app_url(47820, Some("abc")),
+            "http://127.0.0.1:47820/media-analyzer/?token=abc"
+        );
+    }
+
+    #[test]
+    fn wait_for_owners_returns_once_clones_are_dropped() {
+        let a = Arc::new(());
+        let held = Arc::clone(&a);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(held);
+        });
+        assert!(wait_for_owners(&a, 1, Duration::from_secs(5)));
+        assert_eq!(Arc::strong_count(&a), 1);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn wait_for_owners_gives_up_after_the_timeout() {
+        let a = Arc::new(());
+        let _held = Arc::clone(&a);
+        let t0 = Instant::now();
+        assert!(!wait_for_owners(&a, 1, Duration::from_millis(50)));
+        assert!(t0.elapsed() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn cli_parses_the_three_forms() {
+        let c = Cli::try_parse_from(["media-analyzer", "--port", "5", "--no-browser"]).unwrap();
+        assert!(c.command.is_none());
+        assert_eq!(c.foreground.port, Some(5));
+        assert!(c.foreground.no_browser);
+        let c = Cli::try_parse_from(["media-analyzer", "serve", "--static", "/x"]).unwrap();
+        assert!(matches!(c.command, Some(Command::Serve { port: None, .. })));
+        let c = Cli::try_parse_from(["media-analyzer", "url", "--port", "7"]).unwrap();
+        assert!(matches!(c.command, Some(Command::Url { port: Some(7) })));
+        // `serve` n'ouvre jamais de navigateur : `--no-browser` n'y a pas de sens.
+        assert!(Cli::try_parse_from(["media-analyzer", "serve", "--no-browser"]).is_err());
+        assert!(Cli::try_parse_from(["media-analyzer", "--no-browser", "serve"]).is_err());
+    }
+}
