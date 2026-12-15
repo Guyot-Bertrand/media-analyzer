@@ -2,8 +2,19 @@
 // (`aria-activedescendant`), en-têtes Nom / Taille / Date cliquables (`aria-sort`). Clavier :
 // ↑ ↓ Début Fin PgPréc PgSuiv, Entrée (double-clic de même), Retour arrière (dossier parent),
 // lettres : saut à la 1re entrée dont le nom commence par la saisie (tampon remis à zéro après
-// 1 s). La ligne active est défilée en vue.
-import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
+// 1 s). La ligne active est défilée en vue. Les touches pressées sur un bouton d'en-tête restent
+// à ce bouton. Lignes mémoïsées : une flèche ne rend de nouveau que les deux lignes concernées.
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type FocusEvent,
+  type JSX,
+  type KeyboardEvent,
+} from "react";
 import type { DirEntry } from "../../api/types";
 import { formatBytes, formatDate } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
@@ -20,6 +31,52 @@ const DEFAULT_PAGE = 10;
 
 const COLUMNS: readonly SortKey[] = ["name", "size", "date"];
 
+/** Ligne de la liste ; rendue de nouveau seulement si ses propriétés changent. */
+const Row = memo(function Row({
+  entry,
+  id,
+  rowIndex,
+  selected,
+  lang,
+  onPick,
+  onOpen,
+}: {
+  entry: DirEntry;
+  id: string;
+  rowIndex: number;
+  selected: boolean;
+  lang: "fr" | "en";
+  onPick: (name: string) => void;
+  onOpen: (entry: DirEntry) => void;
+}): JSX.Element {
+  return (
+    <div
+      id={id}
+      role="row"
+      aria-rowindex={rowIndex}
+      aria-selected={selected}
+      className={entry.isDir ? "fb-row fb-entry is-dir" : "fb-row fb-entry"}
+      data-testid="open-entry"
+      data-name={entry.name}
+      onClick={() => onPick(entry.name)}
+      onDoubleClick={() => onOpen(entry)}
+    >
+      <div role="gridcell" className="fb-col-name">
+        <span className="fb-icon" aria-hidden="true">
+          <Icon name={entry.isDir ? "open" : "file"} size={14} />
+        </span>
+        <span className="fb-name mono">{entry.name}</span>
+      </div>
+      <div role="gridcell" className="fb-col-size mono">
+        {entry.isDir ? "" : entry.size === null ? "—" : formatBytes(entry.size, lang)}
+      </div>
+      <div role="gridcell" className="fb-col-date">
+        {entry.modifiedMs === null ? "—" : formatDate(entry.modifiedMs, lang)}
+      </div>
+    </div>
+  );
+});
+
 export function FileList({
   rows,
   label,
@@ -29,6 +86,7 @@ export function FileList({
   onActive,
   onActivate,
   onUp,
+  onEngage,
   busy,
 }: {
   rows: readonly DirEntry[];
@@ -42,6 +100,8 @@ export function FileList({
   onActivate: (entry: DirEntry) => void;
   /** Retour arrière. */
   onUp: () => void;
+  /** La liste prend la main (focus, clic sur une ligne) : le bouton « Ouvrir » vaut pour elle. */
+  onEngage: () => void;
   busy: boolean;
 }): JSX.Element {
   const t = useT();
@@ -52,6 +112,18 @@ export function FileList({
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => () => clearTimeout(timer.current), []);
+
+  // Gestionnaires stables des lignes (mémoïsées) : ils lisent les dernières propriétés.
+  const latest = useRef({ onActive, onActivate, onEngage });
+  useLayoutEffect(() => {
+    latest.current = { onActive, onActivate, onEngage };
+  });
+  const pick = useCallback((name: string) => {
+    latest.current.onEngage();
+    latest.current.onActive(name);
+    grid.current?.focus();
+  }, []);
+  const open = useCallback((entry: DirEntry) => latest.current.onActivate(entry), []);
 
   const found = active === null ? -1 : rows.findIndex((r) => r.name === active);
   const index = rows.length === 0 ? -1 : Math.max(0, found);
@@ -75,6 +147,8 @@ export function FileList({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    // Touche d'un bouton d'en-tête (Entrée, Espace : trier) : pas une touche de la liste.
+    if (e.target !== e.currentTarget) return;
     const moves: Record<string, () => number> = {
       ArrowDown: () => index + 1,
       ArrowUp: () => index - 1,
@@ -130,6 +204,9 @@ export function FileList({
         className="fb-list"
         data-testid="open-list"
         onKeyDown={onKeyDown}
+        onFocus={(e: FocusEvent<HTMLDivElement>) => {
+          if (e.target === e.currentTarget) onEngage();
+        }}
       >
         <div role="rowgroup" className="fb-head">
           <div role="row" className="fb-row" aria-rowindex={1}>
@@ -149,34 +226,16 @@ export function FileList({
         </div>
         <div role="rowgroup">
           {rows.map((r, i) => (
-            <div
+            <Row
               key={r.name}
+              entry={r}
               id={rowId(i)}
-              role="row"
-              aria-rowindex={i + 2}
-              aria-selected={i === index}
-              className={r.isDir ? "fb-row fb-entry is-dir" : "fb-row fb-entry"}
-              data-testid="open-entry"
-              data-name={r.name}
-              onClick={() => {
-                onActive(r.name);
-                grid.current?.focus();
-              }}
-              onDoubleClick={() => onActivate(r)}
-            >
-              <div role="gridcell" className="fb-col-name">
-                <span className="fb-icon" aria-hidden="true">
-                  <Icon name={r.isDir ? "open" : "file"} size={14} />
-                </span>
-                <span className="fb-name mono">{r.name}</span>
-              </div>
-              <div role="gridcell" className="fb-col-size mono">
-                {r.isDir ? "" : r.size === null ? "—" : formatBytes(r.size, lang)}
-              </div>
-              <div role="gridcell" className="fb-col-date">
-                {r.modifiedMs === null ? "—" : formatDate(r.modifiedMs, lang)}
-              </div>
-            </div>
+              rowIndex={i + 2}
+              selected={i === index}
+              lang={lang}
+              onPick={pick}
+              onOpen={open}
+            />
           ))}
         </div>
       </div>

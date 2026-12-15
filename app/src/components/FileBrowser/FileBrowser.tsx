@@ -91,6 +91,8 @@ export function FileBrowser({
   const [listing, setListing] = useState<Listing>({ kind: "loading" });
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
   const [active, setActive] = useState<string | null>(null);
+  /** Dossier personnel, une fois lu (raccourci courant quand on y est). */
+  const [homeDir, setHomeDir] = useState<string | null>(null);
   /** Numéro de la dernière demande de dossier : une réponse antérieure est périmée. */
   const asked = useRef(0);
   /** Numéro du dernier chemin saisi validé (lecture de son état par l'hôte). */
@@ -144,7 +146,10 @@ export function FileBrowser({
       (home) => {
         if (n !== asked.current) return;
         if (home === null) follow(rest);
-        else navigate(normDir(home), rest);
+        else {
+          setHomeDir(normDir(home));
+          navigate(normDir(home), rest);
+        }
       },
       (e: unknown) => {
         if (n !== asked.current) return;
@@ -169,12 +174,19 @@ export function FileBrowser({
     host.home().then(
       (home) => {
         if (n !== asked.current) return;
-        if (home !== null) navigate(normDir(home));
-        else setListing({ kind: "error", reason: "missing" });
+        if (home !== null) {
+          setHomeDir(normDir(home));
+          navigate(normDir(home));
+          return;
+        }
+        // Dossier personnel inconnu : dit dans la liste, sans fil d'Ariane (aucun dossier courant).
+        setView(null);
+        setListing({ kind: "error", reason: "missing" });
       },
       (e: unknown) => {
         if (n !== asked.current) return;
         console.error("home folder lookup failed", e);
+        setView(null);
         setListing({ kind: "error", reason: "unavailable" });
       },
     );
@@ -227,10 +239,13 @@ export function FileBrowser({
       if (isDir) go(path);
       else onOpen(path);
     };
-    // Un état illisible : le moteur dira ce qu'il en est à l'ouverture.
     host.stat(path).then(
       (st) => decide(st !== null && !st.isFile),
-      () => decide(false),
+      (e: unknown) => {
+        // État illisible : le chemin va au moteur, qui dira ce qu'il en est à l'ouverture.
+        console.error("typed path stat failed", e);
+        decide(false);
+      },
     );
   };
 
@@ -248,7 +263,8 @@ export function FileBrowser({
   const dir = view?.kind === "dir" ? view.dir : null;
 
   const activate = (entry: DirEntry): void => {
-    if (dir === null) onOpen(entry.name);
+    if (view?.kind === "recent") onOpen(entry.name);
+    else if (dir === null) return;
     else if (entry.isDir) go(joinPath(dir, entry.name));
     else onOpen(joinPath(dir, entry.name));
   };
@@ -257,6 +273,11 @@ export function FileBrowser({
     if (dir === null) return;
     const parent = parentOf(dir);
     if (parent !== null) go(parent, dir.slice(dir.lastIndexOf("/") + 1));
+  };
+
+  /** La liste prend la main : le bouton « Ouvrir » vaut pour l'entrée active, plus pour la saisie. */
+  const engage = (): void => {
+    typing.current = false;
   };
 
   const onSort = (key: SortKey): void =>
@@ -334,7 +355,7 @@ export function FileBrowser({
         )}
         <div className="fb-body">
           <div className="fb-places" role="group" aria-label={t("open-places-label")}>
-            <Place kind="home" current={false} onClick={goHome} />
+            <Place kind="home" current={dir !== null && dir === homeDir} onClick={goHome} />
             <Place kind="recent" current={recentView} onClick={showRecent} />
             <Place kind="root" current={dir === "/"} onClick={() => go("/")} />
           </div>
@@ -348,6 +369,7 @@ export function FileBrowser({
               onActive={setActive}
               onActivate={activate}
               onUp={up}
+              onEngage={engage}
               busy={!recentView && listing.kind === "loading"}
             />
             {message !== null && (

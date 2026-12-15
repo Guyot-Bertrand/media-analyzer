@@ -99,6 +99,9 @@ describe("file browser", () => {
     expect(screen.getByTestId("open-path")).toHaveValue("/home/u/");
     expect(names()).toEqual(["h.ts"]);
     expect(screen.queryByTestId("open-list-error")).toBeNull();
+    // Dans le dossier personnel : son raccourci est le courant.
+    expect(screen.getByTestId("open-home")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByTestId("open-root")).not.toHaveAttribute("aria-current");
     unmount();
 
     // Dossier personnel inconnu, puis disparu : la racine.
@@ -117,6 +120,7 @@ describe("file browser", () => {
   });
 
   test("a stale listing never replaces the folder asked last", async () => {
+    covers("UI.OPEN.01");
     const settle: Record<string, (r: ListResult) => void> = {};
     const host: Host = {
       ...fakeHost,
@@ -212,6 +216,18 @@ describe("file browser", () => {
     fireEvent.click(within(header("Date")).getByRole("button"));
     expect(header("Date")).toHaveAttribute("aria-sort", "ascending");
     expect(names()).toEqual(["zeta", "alpha", "b.ts", "a9.ts", "a10.ts"]);
+    // Entrée et Espace sur un bouton d'en-tête restent au bouton (le navigateur le clique) : ni
+    // ouverture, ni navigation, ni saut de la saisie au clavier.
+    const size = within(header("Taille")).getByRole("button");
+    act(() => size.focus());
+    const before = activeName();
+    for (const key of ["Enter", " ", "Backspace", "ArrowDown", "a"]) {
+      expect(fireEvent.keyDown(size, { key }), key).toBe(true);
+    }
+    expect(activeName()).toBe(before);
+    expect(host.listed).toEqual(["/d"]);
+    fireEvent.click(size);
+    expect(header("Taille")).toHaveAttribute("aria-sort", "ascending");
     // Taille avec l'unité, date au format de la langue ; un dossier n'a pas de taille.
     const row = screen.getAllByTestId("open-entry").find((r) => r.getAttribute("data-name") === "b.ts")!;
     expect(row).toHaveTextContent("300 o");
@@ -281,6 +297,121 @@ describe("file browser", () => {
     expect(activeName()).toBe("beta.ts");
     fireEvent.keyDown(grid, { key: "x" });
     expect(activeName()).toBe("beta.ts");
+  });
+
+  test("header keys sort and never open or navigate", async () => {
+    covers("UI.OPEN.01");
+    const onOpen = vi.fn();
+    const host = treeHost({ "/d": [dir("sub"), file("a.ts", 200), file("b.ts", 100)] });
+    renderWithApp(<FileBrowser initialPath="/d/" onOpen={onOpen} onClose={() => undefined} />, { host });
+    await flush();
+    const name = within(screen.getByRole("columnheader", { name: "Nom" })).getByRole("button");
+    act(() => name.focus());
+    // Entrée puis Espace : le navigateur clique le bouton focalisé (simulé), la liste ne réagit pas.
+    for (const key of ["Enter", " "]) {
+      expect(fireEvent.keyDown(name, { key })).toBe(true);
+      fireEvent.click(name);
+    }
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(host.listed).toEqual(["/d"]);
+    expect(activeName()).toBe("sub");
+    // Deux clics : retour au tri croissant.
+    expect(screen.getByRole("columnheader", { name: "Nom" })).toHaveAttribute("aria-sort", "ascending");
+    fireEvent.keyDown(name, { key: "Enter" });
+    fireEvent.click(name);
+    expect(names()).toEqual(["sub", "b.ts", "a.ts"]);
+  });
+
+  test("the open button follows the list once a row is clicked", async () => {
+    covers("UI.OPEN.01");
+    const onOpen = vi.fn();
+    const host = treeHost({ "/d": [file("a.ts"), file("b.ts")] });
+    renderWithApp(<FileBrowser initialPath="/d/" onOpen={onOpen} onClose={() => undefined} />, { host });
+    await flush();
+    const field = screen.getByTestId("open-path");
+    const open = screen.getByRole("button", { name: "Ouvrir" });
+    // Saisie, puis clic sur une ligne : « Ouvrir » ouvre la ligne, pas la saisie.
+    fireEvent.change(field, { target: { value: "/d/typed.ts" } });
+    const b = screen.getAllByTestId("open-entry").find((r) => r.getAttribute("data-name") === "b.ts")!;
+    fireEvent.click(b);
+    fireEvent.click(open);
+    await flush();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenLastCalledWith("/d/b.ts");
+    // Nouvelle saisie : « Ouvrir » vaut pour elle.
+    fireEvent.change(field, { target: { value: "/d/typed2.ts" } });
+    fireEvent.click(open);
+    await flush();
+    expect(onOpen).toHaveBeenLastCalledWith("/d/typed2.ts");
+    // Focus rendu à la liste (tabulation) : de nouveau la ligne active.
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: "/d/other.ts" } });
+    act(() => screen.getByTestId("open-list").focus());
+    fireEvent.click(open);
+    await flush();
+    expect(onOpen).toHaveBeenLastCalledWith("/d/b.ts");
+  });
+
+  test("a typed path checked after another navigation is not opened", async () => {
+    covers("UI.OPEN.01");
+    const onOpen = vi.fn();
+    let settleStat: (isFile: boolean) => void = () => undefined;
+    const tree = treeHost({ "/": [dir("d")], "/d": [file("a.ts")] });
+    const host: Host = {
+      ...tree,
+      stat: () =>
+        new Promise((resolve) => {
+          settleStat = (isFile) => resolve({ isFile, size: 1, modifiedMs: T0 });
+        }),
+    };
+    renderWithApp(<FileBrowser initialPath="/d/" onOpen={onOpen} onClose={() => undefined} />, { host });
+    await flush();
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "/d/a.ts" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.click(screen.getByTestId("open-root"));
+    await act(async () => {
+      settleStat(true);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(names()).toEqual(["d"]);
+  });
+
+  test("a failed check of a typed path is logged and the path still opens", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const onOpen = vi.fn();
+    const host: Host = { ...treeHost({ "/d": [] }), stat: () => Promise.reject(new TransportFailure("disconnected", "down")) };
+    renderWithApp(<FileBrowser initialPath="/d/" onOpen={onOpen} onClose={() => undefined} />, { host });
+    await flush();
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "/d/x.ts" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await flush();
+    expect(error).toHaveBeenCalledWith("typed path stat failed", expect.any(TransportFailure));
+    expect(onOpen).toHaveBeenCalledWith("/d/x.ts");
+    error.mockRestore();
+  });
+
+  test("an unknown home folder is said in every view", async () => {
+    const host = treeHost({ "/d": [file("a.ts")] }, null);
+    renderWithApp(<FileBrowser initialPath="/d/" onOpen={() => undefined} onClose={() => undefined} />, {
+      host,
+      prefs: { recent: [recent("/d/a.ts")] },
+    });
+    await flush();
+    for (const from of ["open-recent", null]) {
+      if (from !== null) fireEvent.click(screen.getByTestId(from));
+      fireEvent.click(screen.getByTestId("open-home"));
+      await flush();
+      expect(screen.getByTestId("open-list-error")).toHaveTextContent("Dossier introuvable");
+      expect(screen.queryByRole("navigation", { name: "Dossier courant" })).toBeNull();
+      expect(names()).toEqual([]);
+      // La navigation reste possible.
+      fireEvent.click(screen.getByTestId("open-recent"));
+      expect(names()).toEqual(["/d/a.ts"]);
+    }
   });
 
   test("double-click opens", async () => {
