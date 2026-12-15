@@ -436,6 +436,49 @@ describe("thumbnail bar", () => {
     expect(currentPres(store)).toBe(12);
   });
 
+  test("recenter points to the side of a current frame between two I thumbnails", async () => {
+    covers("NAV.THUMB.04");
+    // 700 px : deux vignettes ; images I en 0, 12 et 24.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 700, height: 132 }));
+    const { store } = renderBar(syntheticNavEngine(), 13);
+    await waitFor(() => expect(shown()).toEqual(["12", "13"]));
+    fireEvent.click(screen.getByRole("radio", { name: "I seules" }));
+    await waitFor(() => expect(shown()).toEqual(["12", "24"]));
+    // Image 13 (pas une image I) entre les deux vignettes : pas de bouton.
+    expect(screen.queryByTestId("thumb-recenter")).toBeNull();
+    wheel(-100);
+    await waitFor(() => expect(shown()).toEqual(["0", "12"]));
+    // Fenêtre avant l'image courante : bouton du côté de la fin.
+    await waitFor(() => expect(screen.getByTestId("thumb-recenter")).toHaveClass("thumb-recenter-end"));
+    act(() => store.getState().setCurrent(5));
+    await waitFor(() => expect(shown()).toEqual(["0", "12"]));
+    expect(screen.queryByTestId("thumb-recenter")).toBeNull();
+    wheel(100);
+    await waitFor(() => expect(shown()).toEqual(["12", "24"]));
+    // Fenêtre après l'image courante (5, entre 0 et 12) : bouton du côté du début.
+    await waitFor(() => expect(screen.getByTestId("thumb-recenter")).toHaveClass("thumb-recenter-start"));
+    fireEvent.click(screen.getByTestId("thumb-recenter"));
+    await waitFor(() => expect(shown()).toEqual(["0", "12"]));
+    expect(currentPres(store)).toBe(5);
+  });
+
+  test("focus stays in the list when the wheel scrolls the focused thumbnail away", async () => {
+    covers("NAV.THUMB.04");
+    renderBar(syntheticNavEngine(), 12);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    card(12).focus();
+    expect(card(12)).toHaveFocus();
+    wheel(700);
+    await waitFor(() => expect(shown()).toEqual(range(14, 24)));
+    // Vignette courante sortie : le focus passe à la première montrée, jamais au corps de la page.
+    await waitFor(() => expect(card(14)).toHaveFocus());
+    expect(card(14).tabIndex).toBe(0);
+    // Retour : il revient sur la vignette courante.
+    wheel(-700);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    await waitFor(() => expect(card(12)).toHaveFocus());
+  });
+
   test("thumbnails are requested 150 ms after the last notch", async () => {
     covers("NAV.THUMB.04");
     const nav = syntheticNavEngine();

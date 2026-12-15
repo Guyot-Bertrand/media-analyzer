@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent,
   type JSX,
   type KeyboardEvent,
   type RefObject,
@@ -592,13 +593,34 @@ export function ThumbnailBar({
     );
   };
 
-  // Focus dans la liste : il suit la vignette courante (flèches, Début, Fin).
+  // Focus dans la liste : il suit la vignette courante (flèches, Début, Fin). Vignette focalisée
+  // retirée (molette) : le focus irait au corps de la page ; il passe à l'arrêt de tabulation
+  // (vignette courante, sinon la première montrée).
+  const focusInList = useRef(false);
+  const onListFocus = (): void => {
+    focusInList.current = true;
+  };
+  const onListBlur = (e: FocusEvent<HTMLDivElement>): void => {
+    const target = e.target;
+    const list = e.currentTarget;
+    if (e.relatedTarget instanceof Node && list.contains(e.relatedTarget)) return;
+    // Un retrait du document peut aussi rendre le focus (Chromium) : seul un vrai départ compte.
+    queueMicrotask(() => {
+      if (target.isConnected) focusInList.current = false;
+    });
+  };
   const shownKey = items.map((i) => i.pres_idx).join(",");
   useEffect(() => {
     const list = listRef.current;
-    if (list === null || presIdx === null || !list.contains(document.activeElement)) return;
-    list.querySelector<HTMLElement>(`[data-pres="${presIdx}"]`)?.focus();
-  }, [presIdx, shownKey]);
+    if (list === null || presIdx === null) return;
+    const active = document.activeElement;
+    const dropped = focusInList.current && (active === null || active === document.body);
+    if (!list.contains(active) && !dropped) return;
+    const target =
+      list.querySelector<HTMLElement>(`[data-pres="${presIdx}"]`) ??
+      (dropped && tabStop !== null ? list.querySelector<HTMLElement>(`[data-pres="${tabStop}"]`) : null);
+    target?.focus();
+  }, [presIdx, shownKey, tabStop]);
 
   const onModeKey = (e: KeyboardEvent<HTMLDivElement>): void => {
     const dir = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
@@ -654,7 +676,15 @@ export function ThumbnailBar({
           {navButton("prev")}
         </div>
         <div className="thumbs-area">
-          <div role="listbox" aria-label={t("thumbs-label")} className="thumbs" data-testid="thumbs" ref={listRef}>
+          <div
+            role="listbox"
+            aria-label={t("thumbs-label")}
+            className="thumbs"
+            data-testid="thumbs"
+            ref={listRef}
+            onFocus={onListFocus}
+            onBlur={onListBlur}
+          >
             {items.map(card)}
             {winError !== null && items.length === 0 && (
               <div className="thumbs-error" role="alert">

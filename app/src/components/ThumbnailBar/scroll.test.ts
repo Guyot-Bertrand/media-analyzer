@@ -14,6 +14,34 @@ describe("thumbnail wheel scrolling", () => {
     expect(wheelSteps(0, { deltaX: 0, deltaY: 100, deltaMode: 0 }, 160).steps).toBe(1);
     expect(wheelSteps(0, { deltaX: 0, deltaY: -200, deltaMode: 0 }, 160).steps).toBe(-2);
     expect(wheelSteps(37, { deltaX: 0, deltaY: 300, deltaMode: 0 }, 160)).toEqual({ steps: 3, acc: 0 });
+    // Crans de 120 ou 125 px (autres navigateurs, autres réglages) : un seul pas, pas deux.
+    expect(wheelSteps(0, { deltaX: 0, deltaY: 120, deltaMode: 0 }, 160).steps).toBe(1);
+    expect(wheelSteps(0, { deltaX: 0, deltaY: -125, deltaMode: 0 }, 160).steps).toBe(-1);
+    expect(wheelSteps(0, { deltaX: 0, deltaY: 200, deltaMode: 0 }, 160).steps).toBe(2);
+    expect(wheelSteps(0, { deltaX: 0, deltaY: 50, deltaMode: 0 }, 160).steps).toBe(1);
+    // Sous 50 px : règle du pavé tactile, accumulée.
+    expect(wheelSteps(0, { deltaX: 0, deltaY: 48, deltaMode: 0 }, 160)).toEqual({ steps: 0, acc: 48 });
+    expect(wheelSteps(120, { deltaX: 0, deltaY: 48, deltaMode: 0 }, 160)).toEqual({ steps: 1, acc: 8 });
+  });
+
+  test("deltaMode is read before the deltas (Firefox gives lines then)", () => {
+    const reads: string[] = [];
+    const e = {
+      get deltaMode() {
+        reads.push("mode");
+        return 1;
+      },
+      get deltaX() {
+        reads.push("x");
+        return 0;
+      },
+      get deltaY() {
+        reads.push("y");
+        return 3;
+      },
+    };
+    expect(wheelSteps(0, e, 160)).toEqual({ steps: 1, acc: 0 });
+    expect(reads[0]).toBe("mode");
   });
 
   test("pixel deltas accumulate to one step per thumb width", () => {

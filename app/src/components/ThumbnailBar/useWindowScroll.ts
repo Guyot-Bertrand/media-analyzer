@@ -172,6 +172,8 @@ export function useWindowScroll(o: WindowScrollInput): WindowScroll {
           if (t.prev.type !== "frame") break;
           at = { ...at, offset: at.offset - 1, start: t.prev.pres_idx };
           step(at);
+          // Marche abandonnée : pas de requête de plus (le pas reçu reste noté ci-dessus).
+          if (!live) break;
         }
       }
       // Bout atteint : le décalage est ramené aux pas faits.
