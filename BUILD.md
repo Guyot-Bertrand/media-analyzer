@@ -2,7 +2,7 @@
 
 Plateformes : exécution sur **Ubuntu 24.04+** ; construction vérifiée aussi sur **Fedora**.
 
-> **CI GitHub Actions** (`.github/workflows/ci.yml`) : construction seule (Ubuntu 24.04 et Fedora), sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main`. Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
+> **CI GitHub Actions** (`.github/workflows/ci.yml`) : paquets `.deb` (Ubuntu 24.04) et `.rpm` (Fedora 44), vérifiés par une installation dans un conteneur propre puis publiés avec `SHA256SUMS` sur la page des versions, sans tests, déclenchée uniquement par un tag `v*` posé sur un commit de `main` (tag égal à la version du workspace). Les tests, la couverture et la traçabilité se lancent **en local** avec `cargo xtask ci`, avant de poser le tag.
 
 ## 1. Dépendances système
 
@@ -27,6 +27,21 @@ sudo dnf install -y gcc gcc-c++ curl wget file pkgconf-pkg-config clang clang-de
   libxdo-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel \
   ffmpeg-devel libva-devel
 ```
+
+**Fedora 44** (toute construction de `ma-ffmpeg`, dont le paquet `.rpm` de `cargo xtask
+package`) : installer aussi libclang 21 et la désigner à bindgen, comme la CI :
+
+```bash
+sudo dnf install -y clang21 clang21-libs        # clang21-libs seul ne suffit pas
+export LIBCLANG_PATH=/usr/lib64/llvm21/lib64
+cargo xtask package --format rpm
+```
+
+Pourquoi : rsmpeg 0.18 génère ses liaisons FFmpeg avec bindgen 0.71 (par rusty_ffmpeg 0.16.7) ;
+avec libclang 22, le clang par défaut de Fedora 44, bindgen produit des structures vides
+(`AVFormatContext { _address: u8 }`) et `ma-ffmpeg` ne compile plus. Avec libclang 21, les
+liaisons sont complètes. À revoir à la prochaine version de rsmpeg. **Fedora 45** (FFmpeg 9,
+libavcodec 63) n'est pas prise en charge tant que rsmpeg ne gère pas FFmpeg 9.
 
 ## 2. Rust et outils cargo
 
