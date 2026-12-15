@@ -4,7 +4,9 @@
 //! d'erreur n'est lue par personne. Chaque erreur du lancement est donc écrite sur la sortie
 //! d'erreur et, quand celle-ci n'est pas un terminal, montrée aussi en notification du bureau
 //! (`notify-send "Media Analyzer" "<message>"`, paquet `libnotify-bin` ou `libnotify`,
-//! facultatif). Au mieux : `notify-send` absent ou en échec ne change rien, et le lancement
+//! facultatif). Les arguments de `notify-send` sont visibles des autres comptes
+//! (`/proc/<pid>/cmdline`) : une notification ne cite jamais le contenu d'un fichier (passage de
+//! `launcher.toml`, jeton). Au mieux : `notify-send` absent ou en échec ne change rien, et le lancement
 //! n'attend jamais la notification.
 
 use std::io::IsTerminal as _;
@@ -79,11 +81,19 @@ impl<'a> Report<'a> {
         Report::new(notifier, std::io::stderr().is_terminal())
     }
 
-    /// Écrit `message` sur la sortie d'erreur et, hors terminal, le notifie.
+    /// Écrit `message` sur la sortie d'erreur et, hors terminal, le notifie. `message` ne doit
+    /// citer aucun contenu de fichier (voir [`Report::error_with`]).
     pub fn error(&self, message: &str) {
+        self.error_with(message, message);
+    }
+
+    /// Écrit `message` sur la sortie d'erreur et, hors terminal, notifie `notice` : les arguments
+    /// de `notify-send` sont lisibles par les autres comptes (`/proc/<pid>/cmdline`), `notice` ne
+    /// cite donc jamais le contenu d'un fichier.
+    pub fn error_with(&self, message: &str, notice: &str) {
         eprintln!("{message}");
         if !self.terminal {
-            self.notifier.notify(message);
+            self.notifier.notify(notice);
         }
     }
 }
