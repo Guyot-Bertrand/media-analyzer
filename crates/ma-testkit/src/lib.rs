@@ -6,7 +6,8 @@
 //! - [`public_streams`], [`public_file`] : corpus de conformité public ([`PublicStream`],
 //!   `corpus/public.toml`, téléchargé par `cargo xtask corpus fetch`) ; tests de conformité
 //!   communs ([`for_each_public_stream`], [`stream_gaps`], [`judge`], [`compare_trace_file`]).
-//! - [`check_catalog`] : cohérence des catalogues Fluent avec les messages déclarés.
+//! - [`check_catalog`], [`check_syntax`] : cohérence des catalogues Fluent avec les messages déclarés,
+//!   et catalogues sans entrée illisible.
 //! - [`CorruptingSource`] : source qui corrompt des AU choisies.
 //! - [`vm_hwm`], [`reset_vm_hwm`] : pic de mémoire résidente (tests de mémoire bornée).
 //! - Oracles `ffprobe`, `ffmpeg` et `TSDuck` ([`ffprobe_packets`], [`ffmpeg_es`], [`tsduck_continuity`],
@@ -27,7 +28,7 @@ mod memory;
 mod oracle;
 mod trace;
 
-pub use catalog::check_catalog;
+pub use catalog::{check_catalog, check_syntax};
 pub use conformance::{
     UnitFault, Verdict, compare_trace_file, for_each_public_stream, judge, stream_gaps,
 };
