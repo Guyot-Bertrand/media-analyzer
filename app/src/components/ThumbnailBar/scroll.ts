@@ -13,10 +13,15 @@ export function wheelSteps(
   e: { deltaX: number; deltaY: number; deltaMode: number },
   thumbWidth: number,
 ): { steps: number; acc: number } {
+  // `deltaMode` lu AVANT les deltas : Firefox rend des lignes si `deltaMode` est lu en premier, des
+  // pixels sinon (compatibilité) ; lu après, une molette donnerait des pixels sans fin de cran sûre.
+  const mode = e.deltaMode;
   const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
   // Lignes ou pages : un cran par événement.
-  if (e.deltaMode !== 0) return { steps: Math.sign(delta), acc: 0 };
-  if (Math.abs(delta) >= MOUSE_DELTA) return { steps: Math.sign(delta) * Math.ceil(Math.abs(delta) / MOUSE_NOTCH), acc: 0 };
+  if (mode !== 0) return { steps: Math.sign(delta), acc: 0 };
+  // Souris en pixels : cran de 100 (Chromium), 120 ou 125 (autres) : arrondi, au moins un.
+  if (Math.abs(delta) >= MOUSE_DELTA)
+    return { steps: Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / MOUSE_NOTCH)), acc: 0 };
   // Pavé tactile : un cran par largeur de vignette parcourue, le reste gardé.
   const total = acc + delta;
   const steps = Math.trunc(total / Math.max(1, thumbWidth)) + 0; // jamais -0
