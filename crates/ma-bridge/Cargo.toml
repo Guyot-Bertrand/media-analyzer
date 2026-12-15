@@ -35,5 +35,7 @@ ma-store = { path = "../ma-store" }
 ma-testkit = { path = "../ma-testkit" }
 ma-trace = { path = "../ma-trace" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+# Déjà dans l'espace de travail (ma-store) : test du refus d'un dossier illisible, sauté en root.
+rustix = { version = "1.1.6", features = ["process"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"
