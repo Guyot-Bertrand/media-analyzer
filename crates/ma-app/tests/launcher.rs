@@ -181,7 +181,9 @@ fn url_with_token_enabled_carries_the_persistent_token() {
     let dir = env.config.path().join("media-analyzer");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("launcher.toml"), "port = 50124\ntoken = true\n").unwrap();
-    let first = stdout(&env.output(&["url", "--with-token"]));
+    let o = env.output(&["url", "--with-token"]);
+    assert_eq!(stderr(&o), "cette URL porte le jeton : la garder secrète\n");
+    let first = stdout(&o);
     let token = std::fs::read_to_string(dir.join("token")).unwrap();
     assert_eq!(
         first,
@@ -246,6 +248,17 @@ fn token_is_never_printed_and_the_no_token_notice_is_printed_once() {
 }
 
 #[test]
+fn url_with_token_without_a_token_says_so() {
+    let o = Env::new().output(&["url", "--with-token", "--port", "50125"]);
+    assert!(o.status.success());
+    assert_eq!(stdout(&o), "http://127.0.0.1:50125/media-analyzer/\n");
+    assert_eq!(
+        stderr(&o),
+        "aucun jeton configuré (token = false dans launcher.toml)\n"
+    );
+}
+
+#[test]
 fn bad_launcher_toml_fails_naming_the_file() {
     let env = Env::new();
     let dir = env.config.path().join("media-analyzer");
@@ -275,6 +288,10 @@ fn serve_refuses_a_busy_port() {
              launcher.toml\n"
         )
     );
+    // Jeton activé : le message évoque aussi une instance lancée avec un autre jeton.
+    let dir = env.config.path().join("media-analyzer");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("launcher.toml"), "token = true\n").unwrap();
     // Premier plan : même refus.
     let o = env.output(&[
         "--port",
@@ -285,7 +302,8 @@ fn serve_refuses_a_busy_port() {
     ]);
     assert_eq!(o.status.code(), Some(1));
     assert!(
-        stderr(&o).contains("occupé par un autre programme"),
+        stderr(&o)
+            .contains("occupé par un autre programme ou une instance lancée avec un autre jeton"),
         "{}",
         stderr(&o)
     );

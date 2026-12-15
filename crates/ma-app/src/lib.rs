@@ -102,7 +102,8 @@ pub enum Command {
         #[arg(long = "static", value_name = "DIR")]
         static_dir: Option<PathBuf>,
     },
-    /// Imprime l'URL de l'application et sort.
+    /// Imprime l'URL de l'application et sort. Avec `token = true` dans launcher.toml, crée le
+    /// fichier du jeton (0600) s'il manque, comme un démarrage.
     Url {
         /// Port (défaut : `port` de launcher.toml, sinon 47820).
         #[arg(long)]
@@ -149,6 +150,13 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
     match cli.command {
         Some(Command::Url { port, with_token }) => match config::load(&config_dir, port) {
             Ok(l) => {
+                if with_token {
+                    if l.token.is_some() {
+                        eprintln!("cette URL porte le jeton : la garder secrète");
+                    } else {
+                        eprintln!("aucun jeton configuré (token = false dans launcher.toml)");
+                    }
+                }
                 let token = l.token.as_deref().filter(|_| with_token);
                 println!("{}", app_url(l.port, token));
                 ExitCode::SUCCESS
@@ -170,7 +178,7 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
                     );
                     return ExitCode::FAILURE;
                 }
-                Probe::Foreign => return foreign(l.port),
+                Probe::Foreign => return foreign(l.port, l.token.is_some()),
             }
             start(l, config_dir, static_dir, Mode::Serve, None).await
         }
@@ -202,7 +210,7 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
                     announce(l.port, l.token.as_deref(), opener, &config_dir);
                     ExitCode::SUCCESS
                 }
-                Probe::Foreign => foreign(l.port),
+                Probe::Foreign => foreign(l.port, l.token.is_some()),
             }
         }
     }
@@ -219,9 +227,13 @@ fn announce(port: u16, token: Option<&str>, opener: Option<&dyn Opener>, config_
     let url = app_url(port, None);
     println!("URL: {url}");
     if token.is_some() {
+        let browser_note = if opener.is_some() {
+            " (le navigateur ouvert ici la reçoit déjà)"
+        } else {
+            ""
+        };
         println!(
-            "jeton exigé : URL complète avec « media-analyzer url --with-token » (le navigateur \
-             ouvert ici la reçoit déjà)"
+            "jeton exigé : URL complète avec « media-analyzer url --with-token »{browser_note}"
         );
     }
     let _ = std::io::stdout().flush();
@@ -236,10 +248,15 @@ fn fail(e: &dyn std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn foreign(port: u16) -> ExitCode {
+fn foreign(port: u16, token: bool) -> ExitCode {
+    let other = if token {
+        " ou une instance lancée avec un autre jeton"
+    } else {
+        ""
+    };
     eprintln!(
-        "port {port} occupé par un autre programme : choisir un autre port avec --port ou \
-         launcher.toml"
+        "port {port} occupé par un autre programme{other} : choisir un autre port avec --port \
+         ou launcher.toml"
     );
     ExitCode::FAILURE
 }
@@ -291,7 +308,7 @@ async fn start(
     let (engine, events) = match Engine::start(opts) {
         Ok(started) => started,
         Err(e) => {
-            eprintln!("démarrage du moteur : {e:?}");
+            eprintln!("démarrage du moteur : {}", StartFailure(&e));
             ma_store::release_shared_workspace();
             return ExitCode::FAILURE;
         }
@@ -324,12 +341,15 @@ async fn start(
     };
     // Signaux installés avant l'impression de l'URL : un SIGTERM reçu dès qu'elle est lue
     // arrête proprement.
-    let (mut term, mut int) = match (
+    // SIGHUP : terminal fermé (premier plan) ; sans gestionnaire, il tuerait le processus sans
+    // nettoyage.
+    let (mut term, mut int, mut hup) = match (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
+        signal(SignalKind::hangup()),
     ) {
-        (Ok(t), Ok(i)) => (t, i),
-        (Err(e), _) | (_, Err(e)) => {
+        (Ok(t), Ok(i), Ok(h)) => (t, i, h),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             eprintln!("signaux d'arrêt : {e}");
             bridge.shutdown().await;
             stop_engine(engine, workspace).await;
@@ -344,6 +364,7 @@ async fn start(
     tokio::select! {
         _ = int.recv() => {}
         _ = term.recv() => {}
+        _ = hup.recv() => {}
         () = quit => {}
     }
     bridge.shutdown().await;
@@ -358,10 +379,14 @@ async fn stop_engine(engine: Arc<Engine>, workspace: Option<Arc<ma_store::Worksp
         // `Engine::drop` arrête l'ordonnanceur et les fils du moteur (bloquant).
         drop(engine);
         if let Some(ws) = &workspace {
-            // Détenteurs restants : la `static` de l'espace partagé et `ws`.
+            // Détenteurs restants : la `static` de l'espace partagé et `ws`. Un appel encore en
+            // cours d'exécution au retour de `Bridge::shutdown` tient le moteur (donc l'espace)
+            // jusqu'à sa fin : l'attente peut alors expirer, et ses fichiers temporaires restent
+            // jusqu'au démarrage suivant, qui les supprime.
             if !wait_for_owners(ws, 2, CLEANUP_WAIT) {
                 eprintln!(
-                    "arrêt : nettoyage de la session inachevé ({}), repris au prochain démarrage",
+                    "arrêt : une opération en cours retient la session ; ses fichiers temporaires \
+                     ({}) seront supprimés au prochain démarrage",
                     ws.dir().display()
                 );
             }
@@ -369,6 +394,40 @@ async fn stop_engine(engine: Arc<Engine>, workspace: Option<Arc<ma_store::Worksp
         ma_store::release_shared_workspace();
     })
     .await;
+}
+
+/// Échec du démarrage du moteur, en clair.
+struct StartFailure<'a>(&'a ma_engine::StartError);
+
+impl std::fmt::Display for StartFailure<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use ma_engine::StartError;
+        let detail = |e: &ma_engine::api::ApiError| {
+            let m = e.message();
+            let params: Vec<String> = m
+                .params
+                .iter()
+                .map(|(k, v)| format!("{k} = {v:?}"))
+                .collect();
+            if params.is_empty() {
+                m.id
+            } else {
+                format!("{}, {}", m.id, params.join(", "))
+            }
+        };
+        match self.0 {
+            StartError::Workspace(e) => {
+                write!(f, "dossier de travail indisponible ({})", detail(e))
+            }
+            StartError::ConfigDirMissing => {
+                write!(
+                    f,
+                    "dossier des réglages introuvable (ni XDG_CONFIG_HOME ni HOME)"
+                )
+            }
+            StartError::Internal(e) => write!(f, "erreur interne ({})", detail(e)),
+        }
+    }
 }
 
 /// Dossier des réglages de `media-analyzer` selon l'environnement.
