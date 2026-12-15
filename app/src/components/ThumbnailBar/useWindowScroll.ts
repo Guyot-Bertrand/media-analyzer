@@ -1,8 +1,10 @@
 // Défilement de la barre des vignettes à la molette (NAV.THUMB.04) : décalage de la fenêtre par
-// rapport à sa position centrée, remis à zéro à tout changement d'image courante, de mode ou de
-// piste ; écouteur `wheel` non passif ; vignettes demandées 150 ms après le dernier cran.
-import type { NavMode, SessionId } from "@contract";
+// rapport à sa position centrée, remis à zéro à toute navigation (même vers l'image courante), à
+// tout changement de mode ou de piste ; écouteur `wheel` non passif ; vignettes demandées 150 ms
+// après le dernier cran.
+import { MAX_WINDOW, type NavMode, type SessionId } from "@contract";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { isAbort } from "../../api/errors";
 import { useClient } from "../../store/context";
 import { allStart, wheelSteps } from "./scroll";
 import { windowStart } from "./thumbnails";
@@ -19,64 +21,95 @@ export interface WindowScroll {
   start: number | null;
   /** Décalage voulu, en images du mode (0 : fenêtre centrée). */
   offset: number;
-  /** Vrai si le dernier changement de fenêtre vient de la molette. */
+  /** Vrai de chaque cran jusqu'à 150 ms après le dernier : les vignettes attendent. */
   wheeled: boolean;
   /** Retour à la fenêtre centrée, sans changer d'image. */
   recenter(): void;
 }
 
-/** Position atteinte par une marche `nav_targets` depuis le début centré `base`. */
+/** Position atteinte depuis le début centré `base` (fenêtres de `count` images). */
 interface Reached {
   scope: string;
   base: number;
+  count: number;
   offset: number;
   start: number;
 }
 
+export interface WindowScrollInput {
+  rootRef: RefObject<HTMLElement | null>;
+  listRef: RefObject<HTMLElement | null>;
+  session: SessionId | null;
+  video: number | null;
+  mode: NavMode;
+  presIdx: number | null;
+  /**
+   * Image courante du magasin (objet remplacé à chaque navigation, même vers la même image) :
+   * « Aller à » l'image courante, ou un message du rapport sur elle, recentre aussi.
+   */
+  navToken: object | null;
+  count: number;
+  published: number;
+  /** Début de la fenêtre centrée (`useWindowStart`). */
+  base: number | null;
+}
+
 /**
- * Fenêtre décalée à la molette. `base` : début de la fenêtre centrée (`useWindowStart`). En mode
- * « toutes », le décalage se compte en images, borné aux images publiées ; dans les autres modes,
- * `|offset|` pas `next` / `prev` depuis `base`, arrêt aux bouts (le décalage est ramené aux pas
- * faits). Une marche en cours est abandonnée pour la plus récente intention de défilement ; la
- * fenêtre déjà atteinte reste affichée pendant la marche.
+ * Fenêtre décalée à la molette. En mode « toutes », le décalage se compte en images, borné aux
+ * images publiées. Dans les autres modes : vers l'avant, une lecture de `frames_window` plus longue
+ * donne les débuts suivants, sans en prendre un dont la fenêtre ne serait plus pleine (sauf s'il
+ * n'y a pas `count` images du mode en tout : elles restent toutes montrées) ; vers l'arrière,
+ * `nav_targets` (`prev`) pas à pas, arrêt au début. Le décalage est ramené aux pas faits. Une
+ * marche en cours est abandonnée pour la plus récente intention ; la fenêtre déjà atteinte reste
+ * affichée pendant la marche.
  */
-export function useWindowScroll(
-  rootRef: RefObject<HTMLElement | null>,
-  listRef: RefObject<HTMLElement | null>,
-  session: SessionId | null,
-  video: number | null,
-  mode: NavMode,
-  presIdx: number | null,
-  count: number,
-  published: number,
-  base: number | null,
-): WindowScroll {
+export function useWindowScroll(o: WindowScrollInput): WindowScroll {
+  const { rootRef, listRef, session, video, mode, presIdx, navToken, count, published, base } = o;
   const client = useClient();
-  const scope = `${session}:${video}:${mode}:${presIdx}`;
-  const [scroll, setScroll] = useState<{ scope: string; offset: number; wheel: boolean }>({ scope, offset: 0, wheel: false });
+  // Génération de navigation : chaque nouvel objet « image courante » recentre.
+  const [nav, setNav] = useState({ token: navToken, gen: 0 });
+  if (nav.token !== navToken) setNav({ token: navToken, gen: nav.gen + 1 });
+  const scope = `${session}:${video}:${mode}:${presIdx}:${nav.gen}`;
+  const [scroll, setScroll] = useState({ scope, offset: 0, wheel: false, notch: 0 });
+  // Autre portée : le décalage est oublié (revenir au mode d'avant ne retrouve pas son défilement).
+  if (scroll.scope !== scope) setScroll({ scope, offset: 0, wheel: false, notch: 0 });
   const mine = scroll.scope === scope;
   const offset = mine ? scroll.offset : 0;
   const wheeled = mine && scroll.wheel;
+  const notch = mine ? scroll.notch : 0;
+
+  // Fin de l'attente des vignettes : 150 ms après le dernier cran.
+  useEffect(() => {
+    if (!wheeled) return;
+    const id = setTimeout(
+      () => setScroll((s) => (s.scope === scope && s.notch === notch ? { ...s, wheel: false } : s)),
+      WHEEL_SETTLE_MS,
+    );
+    return () => clearTimeout(id);
+  }, [wheeled, notch, scope]);
 
   // Molette : écouteur natif non passif (jamais transmise à la page), relu à chaque rendu.
-  const acc = useRef(0);
+  const acc = useRef({ scope, px: 0 });
   const onWheel = useRef<(e: WheelEvent) => void>(() => undefined);
   useLayoutEffect(() => {
     onWheel.current = (e: WheelEvent): void => {
       e.preventDefault();
       const card = listRef.current?.querySelector<HTMLElement>('[data-testid="thumb"]');
       const measured = card === null || card === undefined ? 0 : card.getBoundingClientRect().width;
-      const r = wheelSteps(acc.current, e, measured > 0 ? measured + THUMB_GAP : FALLBACK_THUMB_WIDTH);
-      acc.current = r.acc;
+      // Reste du pavé tactile oublié à tout changement d'image, de mode ou de piste.
+      const kept = acc.current.scope === scope ? acc.current.px : 0;
+      const r = wheelSteps(kept, e, measured > 0 ? measured + THUMB_GAP : FALLBACK_THUMB_WIDTH);
+      acc.current = { scope, px: r.acc };
       if (r.steps === 0 || session === null || video === null || presIdx === null) return;
       setScroll((prev) => {
-        const from = prev.scope === scope ? prev.offset : 0;
+        const same = prev.scope === scope;
+        const from = same ? prev.offset : 0;
         // Mode « toutes » : décalage borné ici, pour qu'un cran en arrière se voie aussitôt au bout.
         const next =
           mode === "all"
             ? allStart(presIdx, from + r.steps, count, published) - windowStart(presIdx, count, published)
             : from + r.steps;
-        return { scope, offset: next, wheel: true };
+        return { scope, offset: next, wheel: true, notch: (same ? prev.notch : 0) + 1 };
       });
     };
   });
@@ -94,70 +127,91 @@ export function useWindowScroll(
   const walking = mode !== "all" && base !== null && offset !== 0;
   useEffect(() => {
     if (!walking || base === null || session === null || video === null) return;
+    const origin: Reached = { scope, base, count, offset: 0, start: base };
     const known = reached.current;
-    const from: Reached =
-      known !== null && known.scope === scope && known.base === base && Math.abs(known.offset - offset) < Math.abs(offset)
+    const from =
+      known !== null &&
+      known.scope === scope &&
+      known.base === base &&
+      known.count === count &&
+      Math.abs(known.offset - offset) < Math.abs(offset)
         ? known
-        : { scope, base, offset: 0, start: base };
+        : origin;
     if (from.offset === offset) {
       setShown(from);
       return;
     }
     let live = true;
-    const dir = Math.sign(offset - from.offset);
+    const ctrl = new AbortController();
+    const step = (at: Reached): void => {
+      // Position juste, même pour une marche abandonnée : point de départ de la suivante.
+      reached.current = at;
+      if (live) setShown(at);
+    };
     void (async () => {
       let at = from;
-      while (at.offset !== offset) {
-        const t = await client.answer("nav_targets", { session, video, mode, pres_idx: at.start });
-        const target = dir > 0 ? t.next : t.prev;
-        if (target.type !== "frame") break;
-        at = { scope, base, offset: at.offset + dir, start: target.pres_idx };
-        // Position juste, même pour une marche abandonnée : point de départ de la suivante.
-        reached.current = at;
-        if (!live) return;
-        setShown(at);
+      if (offset > from.offset) {
+        // Vers l'avant : les images du mode qui suivent, en une lecture.
+        const k = Math.min(offset - from.offset, MAX_WINDOW - count);
+        const w = await client.query(
+          "frames_window",
+          { session, video, mode, pres_idx: from.start, count: Math.min(count + k, MAX_WINDOW) },
+          { signal: ctrl.signal },
+        );
+        // Le début lui-même en tête (image du mode) ou non (image courante hors du mode).
+        const skip = w.items[0]?.pres_idx === from.start ? 1 : 0;
+        const j = Math.max(0, Math.min(k, w.items.length - count + 1 - skip));
+        const s = w.items[j - 1 + skip];
+        if (j > 0 && s !== undefined) {
+          at = { ...from, offset: from.offset + j, start: s.pres_idx };
+          step(at);
+        }
+      } else {
+        while (at.offset > offset) {
+          const t = await client.answer("nav_targets", { session, video, mode, pres_idx: at.start });
+          if (t.prev.type !== "frame") break;
+          at = { ...at, offset: at.offset - 1, start: t.prev.pres_idx };
+          step(at);
+        }
       }
       // Bout atteint : le décalage est ramené aux pas faits.
       const done = at.offset;
       if (live && done !== offset) setScroll((s) => (s.scope === scope ? { ...s, offset: done } : s));
-    })().catch(() => {
+    })().catch((e: unknown) => {
+      if (isAbort(e)) return;
       // Marche impossible : le décalage revient à la dernière position atteinte.
-      const back = reached.current !== null && reached.current.scope === scope && reached.current.base === base ? reached.current.offset : 0;
+      const r = reached.current;
+      const back = r !== null && r.scope === scope && r.base === base && r.count === count ? r.offset : 0;
       if (live) setScroll((s) => (s.scope === scope ? { ...s, offset: back } : s));
     });
     return () => {
       live = false;
+      ctrl.abort();
     };
-  }, [client, walking, scope, base, offset, session, video, mode]);
+  }, [client, walking, scope, base, count, offset, session, video, mode]);
 
   let start: number | null;
   if (presIdx === null) start = null;
   else if (mode === "all") start = allStart(presIdx, offset, count, published);
   else if (base === null || offset === 0) start = base;
-  else start = shown !== null && shown.scope === scope && shown.base === base ? shown.start : base;
+  else start = shown !== null && shown.scope === scope && shown.base === base && shown.count === count ? shown.start : base;
 
   return {
     start,
     offset,
     wheeled,
-    recenter: () => setScroll({ scope, offset: 0, wheel: false }),
+    recenter: () => setScroll((s) => ({ scope, offset: 0, wheel: false, notch: s.scope === scope ? s.notch : 0 })),
   };
 }
 
 /**
- * `key` appliquée seulement `ms` après sa dernière valeur quand `defer` (une nouvelle valeur pendant
- * l'attente relance l'attente), aussitôt sinon ; gardée telle quelle tant que `hold` (fenêtre en
- * cours de lecture : la clé du rendu est celle de la fenêtre précédente).
+ * Demande appliquée : celle du rendu (`key` la désigne), aussitôt ; gardée telle quelle tant que
+ * `defer` (attente après la molette) ou `hold` (nouvelle fenêtre en cours de lecture : la demande du
+ * rendu est celle de la fenêtre précédente).
  */
-export function useSettledKey(key: string | null, defer: boolean, hold: boolean, ms: number): string | null {
-  const [settled, setSettled] = useState(key);
-  // Ni attente ni lecture : la valeur suit la clé (ajustement pendant le rendu, sans effet).
-  const now = !defer && !hold;
-  if (now && settled !== key) setSettled(key);
-  useEffect(() => {
-    if (!defer || hold) return;
-    const id = setTimeout(() => setSettled(key), ms);
-    return () => clearTimeout(id);
-  }, [key, defer, hold, ms]);
-  return now ? key : settled;
+export function useSettled<T>(key: string | null, req: T, defer: boolean, hold: boolean): { key: string; req: T } | null {
+  const [settled, setSettled] = useState<{ key: string; req: T } | null>(key === null ? null : { key, req });
+  // Ajustement pendant le rendu : React refait aussitôt le rendu avec la nouvelle valeur.
+  if (!defer && !hold && (settled?.key ?? null) !== key) setSettled(key === null ? null : { key, req });
+  return settled;
 }

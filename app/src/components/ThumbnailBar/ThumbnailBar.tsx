@@ -40,7 +40,7 @@ import { markerBuckets } from "../PositionBar/position";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
 import { imageHeight, paramTags, thumbnailCount, thumbnailOut, windowStart } from "./thumbnails";
-import { WHEEL_SETTLE_MS, useSettledKey, useWindowScroll } from "./useWindowScroll";
+import { useSettled, useWindowScroll } from "./useWindowScroll";
 import "./ThumbnailBar.css";
 
 /** Actions de navigation offertes à la barre d'outils de la coque. */
@@ -263,7 +263,18 @@ export function ThumbnailBar({
   // Cibles des boutons et fenêtre de vignettes.
   const targets = useNavTargets(session, video, mode, presIdx);
   const centred = useWindowStart(session, video, mode, presIdx, count, published);
-  const scroll = useWindowScroll(rootRef, listRef, session, video, mode, presIdx, count, published, centred);
+  const scroll = useWindowScroll({
+    rootRef,
+    listRef,
+    session,
+    video,
+    mode,
+    presIdx,
+    navToken: current,
+    count,
+    published,
+    base: centred,
+  });
   const start = scroll.start;
   const windowReq =
     session !== null && video !== null && start !== null && width > 0
@@ -275,6 +286,12 @@ export function ThumbnailBar({
     refreshOn: (e) => e.type === "index_progress" && shortWindow.current,
   });
   const winValue = win.status === "ready" ? win.value : win.status === "idle" ? null : win.previous;
+  // Nouvelle fenêtre en lecture (pas un simple rafraîchissement de la même) : les images montrées
+  // sont encore celles de la fenêtre d'avant.
+  const windowKey = windowReq === null ? null : JSON.stringify(windowReq);
+  const [readFor, setReadFor] = useState<string | null>(windowKey);
+  if (win.status !== "loading" && readFor !== windowKey) setReadFor(windowKey);
+  const newWindow = win.status === "loading" && readFor !== windowKey;
   const items: FrameItem[] = winValue !== null && winValue.video === video && winValue.mode === mode ? winValue.items : [];
   useEffect(() => {
     shortWindow.current = items.length < count;
@@ -285,24 +302,25 @@ export function ThumbnailBar({
   const [aspect, setAspect] = useState<{ owner: string; value: number } | null>(null);
   const out = thumbnailOut(imgH, aspect !== null && aspect.owner === owner ? aspect.value : DEFAULT_ASPECT);
   const wanted = items.filter((i) => i.decodable).map((i) => i.pres_idx);
-  const thumbsKey =
+  const thumbsReq =
     session === null || video === null || wanted.length === 0
       ? null
-      : JSON.stringify({ session, video, wanted, out });
-  // Après la molette, l'ensemble n'est demandé qu'une fois le défilement arrêté : un ensemble
+      : { session, video, pres_idx: wanted, out_width: out.width, out_height: out.height };
+  const thumbsKey = thumbsReq === null ? null : JSON.stringify(thumbsReq);
+  // Après la molette, l'ensemble n'est demandé que 150 ms après le dernier cran : un ensemble
   // lointain déplacerait la session de décodage unique (docs/05). Pendant la lecture d'une
-  // fenêtre, celle d'avant (déjà demandée, ou défilée et jamais demandée) n'est pas demandée.
-  const appliedKey = useSettledKey(thumbsKey, scroll.wheeled, win.status === "loading", WHEEL_SETTLE_MS);
+  // nouvelle fenêtre, celle d'avant (déjà demandée, ou défilée et jamais demandée) ne l'est pas.
+  const applied = useSettled(thumbsKey, thumbsReq, scroll.wheeled, newWindow);
+  const appliedKey = applied?.key ?? null;
   const [tickets, setTickets] = useState<{ key: string; byPres: Map<number, number> } | null>(null);
   const [thumbsFailed, setThumbsFailed] = useState<{ key: string; error: EngineFailure | TransportFailure } | null>(null);
   useEffect(() => {
-    if (appliedKey === null) return;
+    if (applied === null || applied.req === null) return;
     let live = true;
-    // Demande lue de la clé appliquée (celle du rendu peut l'avoir déjà dépassée).
-    const req = JSON.parse(appliedKey) as { session: SessionId; video: number; wanted: number[]; out: { width: number; height: number } };
-    const pres = req.wanted;
+    const { key, req } = applied;
+    const pres = req.pres_idx;
     client
-      .answer("request_thumbnails", { session: req.session, video: req.video, pres_idx: pres, out_width: req.out.width, out_height: req.out.height })
+      .answer("request_thumbnails", req)
       .then(
         (th) => {
           if (!live) return;
@@ -311,20 +329,20 @@ export function ThumbnailBar({
             const p = pres[i];
             if (p !== undefined) byPres.set(p, ticket);
           });
-          setTickets({ key: appliedKey, byPres });
+          setTickets({ key, byPres });
         },
         (e: unknown) => {
           // Vignettes refusées : chaque carte voulue dit la raison (index et type restent affichés).
           if (!live) return;
           const error =
             asFailure(e);
-          setThumbsFailed({ key: appliedKey, error });
+          setThumbsFailed({ key, error });
         },
       );
     return () => {
       live = false;
     };
-  }, [client, appliedKey]);
+  }, [client, applied]);
 
   // Issues des tickets de l'ensemble courant (un ticket gardé d'un ensemble à l'autre n'est lu qu'une fois).
   const feed = useMemo(() => new FrameFeed(client), [client]);
@@ -607,16 +625,25 @@ export function ThumbnailBar({
       : issues.truncated
         ? t("bar-markers-truncated", { n: n(MAX_ISSUES) })
         : null;
-  // Curseur à l'octet de l'image courante quand elle est dans la fenêtre (échelle des repères).
+  // Curseur à l'octet de l'image courante (échelle des repères) : lu dans la fenêtre, et gardé
+  // quand la molette l'en fait sortir (l'image courante n'a pas changé).
   const curItem = items.find((i) => i.pres_idx === presIdx);
-  const cursorFraction = curItem !== undefined && size > 0 ? Math.min(1, curItem.offset / size) : null;
+  const curKey = `${session}:${video}:${presIdx}`;
+  const [curOffset, setCurOffset] = useState<{ key: string; offset: number } | null>(null);
+  if (curItem !== undefined && (curOffset?.key !== curKey || curOffset.offset !== curItem.offset)) {
+    setCurOffset({ key: curKey, offset: curItem.offset });
+  }
+  const knownOffset = curItem?.offset ?? (curOffset?.key === curKey ? curOffset.offset : undefined);
+  const cursorFraction = knownOffset !== undefined && size > 0 ? Math.min(1, knownOffset / size) : null;
   const winError = win.status === "error" ? failureText(win.error).message : null;
-  // « Recentrer » : fenêtre défilée sans l'image courante, du côté où elle se trouve.
+  // « Recentrer » : fenêtre défilée dont l'étendue ne couvre plus l'image courante, du côté où
+  // elle se trouve (dans les modes RAP et I, l'image courante peut être entre deux vignettes).
   const firstShown = items[0]?.pres_idx;
+  const lastShown = items.at(-1)?.pres_idx;
   const recenterSide =
-    scroll.offset === 0 || curItem !== undefined || presIdx === null || firstShown === undefined
+    scroll.offset === 0 || presIdx === null || firstShown === undefined || lastShown === undefined
       ? null
-      : presIdx < firstShown ? "start" : "end";
+      : presIdx < firstShown ? "start" : presIdx > lastShown ? "end" : null;
 
   return (
     <div className={width < NARROW_WIDTH ? "thumbbar compact" : "thumbbar"} ref={rootRef} data-testid="thumbbar">

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { covers } from "../../test/covers";
 import { SYNTHETIC_VIDEO, syntheticReadySession } from "../../test/fixtures/syntheticEngine";
 import { syntheticPlanes } from "../../test/fixtures/syntheticFrames";
-import { syntheticIssueRow, syntheticNavEngine, type SyntheticNav } from "../../test/fixtures/syntheticNav";
+import { syntheticFrameItem, syntheticIssueRow, syntheticNavEngine, type SyntheticNav } from "../../test/fixtures/syntheticNav";
 import { renderWithApp } from "../../test/render";
 import type { SharedRenderer } from "../../video/gl";
 import { ThumbnailBar } from "./ThumbnailBar";
@@ -310,17 +310,51 @@ describe("thumbnail bar", () => {
     await waitFor(() => expect(shown()).toEqual(range(13, 23)));
   });
 
-  test("wheel in I-frame mode steps by I frames", async () => {
+  test("wheel in I-frame mode steps by I frames and keeps the window full", async () => {
     covers("NAV.THUMB.04");
     const { store } = renderBar(syntheticNavEngine(), 12);
     await waitFor(() => expect(cards()).toHaveLength(11));
     fireEvent.click(screen.getByRole("radio", { name: "I seules" }));
+    // Trois images I en tout, moins que la fenêtre : toutes montrées, la molette n'y change rien.
     await waitFor(() => expect(shown()).toEqual(["0", "12", "24"]));
     wheel(100);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(shown()).toEqual(["0", "12", "24"]);
+    wheel(-100);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(shown()).toEqual(["0", "12", "24"]);
+    expect(screen.queryByTestId("thumb-recenter")).toBeNull();
+    expect(currentPres(store)).toBe(12);
+  });
+
+  test("wheel in I-frame mode never leaves the window short", async () => {
+    covers("NAV.THUMB.04");
+    // 700 px : deux vignettes.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 700, height: 132 }));
+    const { store } = renderBar(syntheticNavEngine(), 12);
+    await waitFor(() => expect(shown()).toEqual(["11", "12"]));
+    fireEvent.click(screen.getByRole("radio", { name: "I seules" }));
+    await waitFor(() => expect(shown()).toEqual(["0", "12"]));
+    wheel(100);
     await waitFor(() => expect(shown()).toEqual(["12", "24"]));
-    // Vers le haut, arrêt à la première image I : le décalage est ramené aux pas faits.
-    wheel(-300);
-    await waitFor(() => expect(shown()).toEqual(["0", "12", "24"]));
+    // Un cran de plus laisserait une seule vignette : refusé, le décalage reste d'un pas.
+    wheel(100);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(shown()).toEqual(["12", "24"]);
+    wheel(-100);
+    await waitFor(() => expect(shown()).toEqual(["0", "12"]));
+    wheel(-100);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(shown()).toEqual(["0", "12"]);
+    // Arrêt au début : un seul cran vers l'avant suffit à repartir.
     wheel(100);
     await waitFor(() => expect(shown()).toEqual(["12", "24"]));
     expect(currentPres(store)).toBe(12);
@@ -342,17 +376,58 @@ describe("thumbnail bar", () => {
     expect(currentPres(store)).toBe(4);
   });
 
+  test("going to the current frame again recenters", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    wheel(500);
+    await waitFor(() => expect(shown()).toEqual(range(12, 22)));
+    // « Aller à » l'image courante (ou un message du rapport sur elle) : même image, barre recentrée.
+    const input = screen.getByTestId("goto-input");
+    fireEvent.change(input, { target: { value: "12" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    expect(nav.gotos).toEqual([12]);
+    expect(currentPres(store)).toBe(12);
+  });
+
+  test("a mode or track change after a scroll recenters", async () => {
+    covers("NAV.THUMB.04");
+    const { store } = renderBar(syntheticNavEngine(), 12);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    wheel(300);
+    await waitFor(() => expect(shown()).toEqual(range(10, 20)));
+    fireEvent.click(screen.getByRole("radio", { name: "RAP" }));
+    await waitFor(() => expect(shown()).toEqual(["0", "12", "24"]));
+    fireEvent.click(screen.getByRole("radio", { name: "Toutes" }));
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    // Autre piste, même index d'image : fenêtre centrée sur elle.
+    wheel(300);
+    await waitFor(() => expect(shown()).toEqual(range(10, 20)));
+    act(() => {
+      store.setState({ published: [{ video: SYNTHETIC_VIDEO, published: 25 }, { video: SYNTHETIC_VIDEO + 1, published: 25 }] });
+      store.setState({ selection: { video: SYNTHETIC_VIDEO + 1, pid: SYNTHETIC_VIDEO + 1 } });
+      store.getState().setCurrent(12, SYNTHETIC_VIDEO + 1);
+    });
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    expect(store.getState().current).toEqual({ video: SYNTHETIC_VIDEO + 1, presIdx: 12 });
+  });
+
   test("recenter button appears when the current frame is out of view and recenters", async () => {
     covers("NAV.THUMB.04");
     const { store } = renderBar(syntheticNavEngine(), 12);
     await waitFor(() => expect(shown()).toEqual(range(7, 17)));
     expect(screen.queryByTestId("thumb-recenter")).toBeNull();
+    const cursorLeft = screen.getByTestId("posbar-cursor").style.left;
     // Image courante encore visible : pas de bouton.
     wheel(500);
     await waitFor(() => expect(shown()).toEqual(range(12, 22)));
     expect(screen.queryByTestId("thumb-recenter")).toBeNull();
     wheel(200);
     await waitFor(() => expect(shown()).toEqual(range(14, 24)));
+    // Curseur de la barre de position gardé à l'octet réel de l'image courante.
+    expect(screen.getByTestId("posbar-cursor").style.left).toBe(cursorLeft);
     const button = screen.getByTestId("thumb-recenter");
     expect(button).toHaveAccessibleName("Recentrer");
     fireEvent.click(button);
@@ -391,6 +466,53 @@ describe("thumbnail bar", () => {
       await flush(1);
       expect(nav.thumbnailRequests).toHaveLength(2);
       expect(nav.thumbnailRequests[1]).toEqual(range(9, 19).map(Number));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("thumbnails of a short window still being indexed are requested after the last notch", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    // Indexation en cours : le moteur ne connaît que 20 images (la fenêtre défilée est incomplète).
+    nav.transport.on("frames_window", (r) => {
+      const items: FrameItem[] = [];
+      for (let p = r.pres_idx; p < 20 && items.length < r.count; p++) items.push(syntheticFrameItem(p));
+      return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: 20, items } };
+    });
+    renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      const flush = async (ms: number): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      };
+      const progress = (): void =>
+        nav.transport.emit({
+          type: "index_progress",
+          session: 1,
+          index: { bytes_done: 1_000_000, bytes_total: 1_880_000, complete: false, cancelled: false },
+          frames: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+        });
+      wheel(300);
+      await flush(0);
+      expect(shown()).toEqual(range(10, 19));
+      // Progression toutes les 100 ms : la fenêtre incomplète est relue, l'attente n'est pas relancée.
+      progress();
+      await flush(100);
+      expect(nav.thumbnailRequests).toHaveLength(1);
+      progress();
+      await flush(100);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      expect(nav.thumbnailRequests[1]).toEqual(range(10, 19).map(Number));
+      for (let i = 0; i < 4; i++) {
+        progress();
+        await flush(100);
+      }
+      // Mêmes images relues : aucune nouvelle demande.
+      expect(nav.thumbnailRequests).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
