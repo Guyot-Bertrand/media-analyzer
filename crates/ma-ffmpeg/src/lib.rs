@@ -24,3 +24,14 @@ mod refusal;
 pub use decoder::{FfmpegDecoder, FfmpegFactory};
 pub use hw::{vaapi_available, vaapi_has_vpp};
 pub use packet::MAX_AU_BYTES;
+
+/// Feature `FFmpeg` retenue à la compilation (`ffmpeg6`, `ffmpeg7` ou `ffmpeg8`) : la plus haute
+/// activée (la feature par défaut `ffmpeg6` reste active à côté d'une autre). Imprimée par
+/// `media-analyzer --version`.
+pub const FFMPEG_FEATURE: &str = if cfg!(feature = "ffmpeg8") {
+    "ffmpeg8"
+} else if cfg!(feature = "ffmpeg7") {
+    "ffmpeg7"
+} else {
+    "ffmpeg6"
+};
