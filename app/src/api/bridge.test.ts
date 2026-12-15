@@ -778,3 +778,80 @@ describe("bridge without a token (installed app, token disabled)", () => {
     expect(FakeSocket.all).toHaveLength(opened);
   });
 });
+
+describe("bridge review round (security S1, minors M3, M5, M6)", () => {
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  type Call = [string, RequestInit | undefined];
+  const INFO = { version: "0.6.0", mode: "foreground", token: false };
+
+  test("every bridge request carries x-ma-client, with or without a token", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(json(INFO)));
+    for (const token of [null, TOKEN]) {
+      const host = bridgeHost(BASE, token, fetchImpl);
+      await host.info();
+      await host.stat("/x").catch(() => null);
+      await host.home().catch(() => null);
+      await host.quit().catch(() => null);
+    }
+    const pending = BridgeTransport.connect({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl });
+    await flush();
+    FakeSocket.last().accept();
+    const t = await pending;
+    await t.bytes("frame_pixels", { session: 1, ticket: 2 }).catch(() => null);
+    t.dispose();
+    const calls = fetchImpl.mock.calls as unknown as Call[];
+    expect(calls).toHaveLength(9);
+    for (const [url, init] of calls) expect(init?.headers, url).toMatchObject({ "x-ma-client": "1" });
+  });
+
+  test("an http failure keeps its status", async () => {
+    const host = bridgeHost(BASE, null, () => Promise.resolve(new Response("", { status: 401 })));
+    await expect(host.info()).rejects.toMatchObject({ kind: "http", status: 401 });
+    // Jeton refusé à la connexion : `disconnected`, sans WebSocket.
+    await expect(
+      connectBridge({ base: BASE, token: TOKEN, WebSocketImpl: WS, fetchImpl: () => Promise.resolve(new Response("", { status: 401 })) }),
+    ).rejects.toMatchObject({ kind: "disconnected" });
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  test("the info read by connectBridge is not fetched again", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(json(INFO)));
+    const pending = connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl });
+    await flush();
+    FakeSocket.last().accept();
+    const b = await pending;
+    await expect(b.host.info()).resolves.toEqual(INFO);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    b.transport.dispose();
+  });
+
+  test("connectBridge retries info while the bridge is not reachable yet, then gives up", async () => {
+    vi.useFakeTimers();
+    let failures = 2;
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      failures-- > 0 ? Promise.reject(new TypeError("connection refused")) : Promise.resolve(json(INFO)),
+    );
+    const pending = connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl });
+    await vi.advanceTimersByTimeAsync(100 + 200);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    FakeSocket.last().accept();
+    await expect(pending).resolves.toMatchObject({ info: INFO });
+    // Pont jamais joignable : 8 tentatives (même calendrier que le WebSocket), puis `disconnected`.
+    const down = vi.fn<typeof fetch>(() => Promise.reject(new TypeError("connection refused")));
+    const failed = connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl: down });
+    const settled = expect(failed).rejects.toMatchObject({ kind: "disconnected" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settled;
+    expect(down).toHaveBeenCalledTimes(8);
+    // Une réponse HTTP (même un refus) n'est pas réessayée.
+    const refusing = vi.fn<typeof fetch>(() => Promise.resolve(new Response("", { status: 500 })));
+    await expect(connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl: refusing })).rejects.toBeInstanceOf(
+      TransportFailure,
+    );
+    expect(refusing).toHaveBeenCalledTimes(1);
+  });
+});

@@ -21,7 +21,7 @@ import type {
 } from "@contract";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { EngineClient, Snapshot } from "../api/client";
-import { EngineFailure } from "../api/errors";
+import { EngineFailure, type TransportFailure } from "../api/errors";
 import type { HostInfo } from "../api/types";
 import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
@@ -51,6 +51,8 @@ export interface AppState {
   hostInfo: HostInfo | null;
   /** « Quitter l'application » a abouti : l'hôte est arrêté, plus rien n'est demandé au moteur. */
   stopped: boolean;
+  /** « Quitter l'application » a échoué : montré à l'utilisateur jusqu'à ce qu'il le ferme. */
+  quitError: EngineFailure | TransportFailure | null;
   session: Session | null;
   sessionId: SessionId | null;
   index: IndexInfo | null;
@@ -256,6 +258,7 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     connection: "connecting",
     hostInfo: null,
     stopped: false,
+    quitError: null,
     session: null,
     sessionId: null,
     ...sessionReset(),

@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef } fr
 import type { JSX, ReactNode } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { EngineClient } from "../api/client";
-import { TransportFailure } from "../api/errors";
+import { TransportFailure, asFailure } from "../api/errors";
 import type { Host } from "../api/types";
 import type { AppState } from "./app";
 
@@ -83,7 +83,8 @@ export function useHostInfoLoader(): void {
 /**
  * « Quitter l'application » : demande l'arrêt à l'hôte ; s'il l'accepte, l'interface passe à
  * l'écran « Application arrêtée » (`stopped`) et ferme le client (transport compris) : ni erreur
- * de connexion, ni reconnexion.
+ * de connexion, ni reconnexion. S'il échoue, l'échec est montré (`quitError`, dialogue d'erreur)
+ * et l'application continue.
  */
 export function useQuit(): () => void {
   const { client, host, store } = useAppContext();
@@ -93,7 +94,7 @@ export function useQuit(): () => void {
         store.setState({ stopped: true });
         client.dispose();
       },
-      (e: unknown) => console.error("quit failed", e),
+      (e: unknown) => store.setState({ quitError: asFailure(e) }),
     );
   }, [client, host, store]);
 }
