@@ -22,6 +22,8 @@ Réglages : ~/.config/media-analyzer/launcher.toml (ou $XDG_CONFIG_HOME/media-an
 Sans jeton (défaut), tout compte local de la machine peut utiliser l'application ; les pages
 d'autres sites ne le peuvent pas. Avec token = true, le jeton est lu dans
 ~/.config/media-analyzer/token (créé en 0600 au premier démarrage).
+Navigateur en snap ou en flatpak (Firefox d'Ubuntu) avec token = true : ouvrir l'URL de
+« media-analyzer url --with-token » et la mettre en favori.
 
 Service de session (facultatif)
 -------------------------------
@@ -48,5 +50,7 @@ Désinstallation
     sudo dnf remove media-analyzer      # Fedora
 
 Les réglages (~/.config/media-analyzer/) restent ; les supprimer à la main au besoin.
+
+Notice complète : https://github.com/Guyot-Bertrand/media-analyzer/blob/main/docs/INSTALL.md
 
 Licence : GPL-3.0-or-later (voir copyright).
