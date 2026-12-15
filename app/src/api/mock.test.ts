@@ -155,6 +155,9 @@ describe("MockTransport", () => {
 
   test("mock host runs in dev mode, without a token, and cannot quit", async () => {
     await expect(mockHost.info()).resolves.toMatchObject({ mode: "dev", token: false });
+    // Revue finale (paquets 0.6) I2 : en mock, versions de l'hôte et de l'interface identiques.
+    expect((await mockHost.info()).version).toBe(__APP_VERSION__);
+    expect(__APP_VERSION__).toMatch(/^\d+\.\d+\.\d+/);
     await expect(mockHost.quit()).rejects.toBeInstanceOf(TransportFailure);
   });
 

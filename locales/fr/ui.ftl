@@ -82,6 +82,7 @@ err-internal = Erreur interne du moteur.
 
 ## Échecs du transport (pont ou enregistrements) : le détail technique n'est pas affiché
 err-transport-disconnected = Connexion au moteur perdue.
+err-transport-token = Jeton du pont absent ou refusé : ouvrir l’URL imprimée au lancement, ou celle que donne « media-analyzer url --with-token ».
 err-transport-unknown-method = Requête refusée par le moteur : opération inconnue.
 err-transport-bad-request = Requête refusée par le moteur : requête mal formée.
 err-transport-bytes-method = Requête refusée par le moteur : opération appelée par la mauvaise voie.
@@ -935,6 +936,7 @@ status-connection = { $state ->
     [up] Moteur connecté
     [connecting] Connexion au moteur…
     [taken-over] Application ouverte dans un autre onglet
+    [token] Jeton du pont requis
    *[down] Moteur déconnecté
 }
 status-connection-tip = Liaison avec le moteur d’analyse (pont local)
@@ -1055,6 +1057,9 @@ menu-file-quit = Quitter l’application
 menu-file-quit-tip = Arrêter l’application (moteur et serveur local) ; l’onglet peut ensuite être fermé
 stopped-title = Application arrêtée
 stopped-body = Vous pouvez fermer cet onglet.
+update-banner = Mise à jour de l’application
+update-banner-text = L’application a été mise à jour : redémarrez-la pour utiliser la nouvelle version.
+update-banner-serve = Redémarrer le service :
 
 ## Choix du format (extension inconnue, état needs_format)
 fmt-dlg-title = Choisir le format du fichier

@@ -232,6 +232,18 @@ describe("status bar", () => {
     expect(screen.queryByRole("button", { name: "Reprendre ici" })).toBeNull();
   });
 
+  test("a missing or refused token is shown and announced with where to find the url", () => {
+    const transport = new FakeTransport();
+    renderBar({ transport });
+    act(() => transport.connect(false, "token"));
+    expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "token");
+    expect(plain(screen.getByTestId("connection").textContent)).toBe("Jeton du pont requis");
+    expect(plain(screen.getByTestId("status-live").textContent)).toBe(
+      "Jeton du pont absent ou refusé : ouvrir l’URL imprimée au lancement, ou celle que donne « media-analyzer url --with-token ».",
+    );
+    expect(screen.getByRole("button", { name: "Reconnecter" })).toBeInTheDocument();
+  });
+
   test("the live region announces only the latest useful change", () => {
     const transport = new FakeTransport();
     renderBar({ transport, jobs: [indexJob(5, "running")] });

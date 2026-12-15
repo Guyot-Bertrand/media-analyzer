@@ -180,6 +180,7 @@ export function StatusBar(): JSX.Element {
     [lastFallback === null ? null : `${sessionId}:${fallbacks.length}`, () => (lastFallback === null ? "" : msg(lastFallback.reason))],
     [connection === "down" ? "down" : null, () => t("status-connection", { state: "down" })],
     [connection === "taken-over" ? "taken-over" : null, () => t("status-connection", { state: "taken-over" })],
+    [connection === "token" ? "token" : null, () => t("err-transport-token")],
     [reconnect === "failed" ? "failed" : null, () => t("status-reconnect-failed")],
   ];
   const keys = events.map(([k]) => k).join("|");
@@ -344,7 +345,7 @@ export function StatusBar(): JSX.Element {
           {t("status-lang-failed", { reason: failureText(langFailure).message })}
         </span>
       )}
-      <Tooltip content={t("status-connection-tip")}>
+      <Tooltip content={connection === "token" ? t("err-transport-token") : t("status-connection-tip")}>
         <span className="sb-item" tabIndex={0} data-testid="connection" data-state={connection}>
           <Led state={connectionLed} size={11} label={t(`led-${connectionLed}`)} />
           {t("status-connection", { state: connection })}

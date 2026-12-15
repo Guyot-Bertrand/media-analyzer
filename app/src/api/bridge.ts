@@ -609,12 +609,15 @@ async function readInfo(host: Host): Promise<HostInfo> {
   }
 }
 
+/** Détail technique d'un jeton absent ou refusé (le texte montré est `err-transport-token`). */
+const TOKEN_HINT = "jeton du pont absent ou refusé : URL imprimée au lancement, ou media-analyzer url --with-token";
+
 /**
  * Connexion au pont : lit `host/info` (avec `token` s'il est connu ; retenté tant que le pont n'est
  * pas joignable, voir `readInfo`), puis ouvre le transport avec le jeton si le pont en exige un,
  * sans sinon (un jeton gardé d'un ancien favori n'est plus envoyé). L'hôte rendu garde ce
- * lancement (`info()` sans nouvelle requête). Rejette `disconnected` si le pont exige un jeton
- * inconnu ou refuse celui donné.
+ * lancement (`info()` sans nouvelle requête). Rejette `token` si le pont exige un jeton inconnu
+ * ou refuse celui donné.
  */
 export async function connectBridge(opts: {
   base: URL;
@@ -627,12 +630,12 @@ export async function connectBridge(opts: {
     info = await readInfo(bridgeHost(opts.base, opts.token, opts.fetchImpl));
   } catch (e) {
     if (e instanceof TransportFailure && e.status === 401) {
-      throw disconnected("jeton du pont absent ou refusé (URL imprimée au lancement)");
+      throw new TransportFailure("token", TOKEN_HINT, 401);
     }
     throw e;
   }
   if (info.token && opts.token === null) {
-    throw disconnected("jeton du pont absent (URL imprimée au lancement)");
+    throw new TransportFailure("token", TOKEN_HINT);
   }
   const token = info.token ? opts.token : null;
   const transport = await BridgeTransport.connect({

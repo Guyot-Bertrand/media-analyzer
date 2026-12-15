@@ -33,6 +33,17 @@ function controlled<T>(): { promise: Promise<T>; resolve(v: T): void; reject(e: 
 }
 
 describe("bootBackend", () => {
+  test("a missing or refused token reports down with the token reason, without console error", async () => {
+    const select = vi
+      .fn<() => Promise<{ transport: FakeTransport; host: Host }>>()
+      .mockRejectedValueOnce(new TransportFailure("token", "jeton absent"));
+    const boot = bootBackend(select);
+    const states: [boolean, string | undefined][] = [];
+    boot.transport.onConnection((up, reason) => states.push([up, reason]));
+    await settle();
+    expect(states).toEqual([[false, "token"]]);
+  });
+
   test("failed backend selection reports down and is retried by reconnect", async () => {
     const inner = new FakeTransport().on("lifecycle", () => ({ messages: [] }));
     const select = vi

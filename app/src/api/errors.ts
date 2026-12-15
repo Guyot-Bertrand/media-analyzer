@@ -13,6 +13,8 @@ export class EngineFailure extends Error {
 /** Genres d'échec du transport ; `unknown_method`, `bad_request` et `bytes_method` sont ceux du pont. */
 export type TransportFailureKind =
   | "disconnected"
+  /** Le pont exige un jeton que l'onglet n'a pas, ou refuse celui donné (connexion impossible). */
+  | "token"
   | "unknown_method"
   | "bad_request"
   | "bytes_method"

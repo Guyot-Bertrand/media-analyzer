@@ -126,8 +126,10 @@ class BootTransport implements Transport {
       (e: unknown) => {
         this.selecting = null;
         if (this.disposed) return false;
-        console.error("engine backend unavailable", e);
-        this.emitConnection(false);
+        // Jeton absent ou refusé : attendu (URL sans jeton), dit par l'état `token`.
+        const token = e instanceof TransportFailure && e.kind === "token";
+        if (!token) console.error("engine backend unavailable", e);
+        this.emitConnection(false, token ? "token" : undefined);
         return false;
       },
     );
