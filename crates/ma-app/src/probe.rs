@@ -1,18 +1,23 @@
 //! Sonde d'instance : un `media-analyzer` répond-il déjà sur le port ?
 //!
 //! `GET /media-analyzer/host/info` en HTTP/1.1 écrit à la main sur une connexion TCP (en-têtes
-//! `x-ma-client: 1`, exigé par le pont, et `x-ma-token` si le jeton est activé ;
-//! `Connection: close`, réponse lue jusqu'à la fin) :
+//! `x-ma-client: 1`, exigé par le pont, et `x-ma-token` si le jeton est activé). La connexion
+//! reste ouverte (pas de `Connection: close`) : la réponse est lue jusqu'à sa longueur
+//! (`Content-Length`), la socket du serveur reste `ESTABLISHED` et son propriétaire se relit.
 //!
-//! - jeton activé : avant tout envoi, le propriétaire de la socket en écoute sur
-//!   `127.0.0.1:<port>` est lu dans `/proc/net/tcp` et `/proc/net/tcp6` ; un autre compte que le
-//!   nôtre : [`Probe::Foreign`] sans rien envoyer (le jeton ne part jamais chez un autre compte
-//!   qui occuperait le port) ; écoute introuvable : la requête part sans jeton ;
 //! - connexion refusée : [`Probe::Free`] ;
 //! - réponse 200 portant le JSON `{ version, mode, token }` du pont dans le délai :
 //!   [`Probe::Ours`] ;
 //! - toute autre réponse (autre statut, 401 d'un jeton non reconnu, autre corps), connexion
 //!   acceptée sans réponse dans le délai, autre erreur : [`Probe::Foreign`].
+//!
+//! Jeton activé, la sonde échoue fermée : le propriétaire des sockets du port est lu dans
+//! `/proc/net/tcp` et `/proc/net/tcp6`.
+//! - Écoute sur `127.0.0.1:<port>` d'un autre compte : [`Probe::Foreign`] sans se connecter.
+//! - Connexion établie : la socket acceptée pour **notre** connexion (locale `127.0.0.1:<port>`,
+//!   distante notre port éphémère, état `01`) doit appartenir à notre UID **avant** l'envoi de la
+//!   requête qui porte le jeton, et encore avant de rendre [`Probe::Ours`] ; propriétaire
+//!   introuvable ou autre : [`Probe::Foreign`], rien n'est envoyé.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -25,7 +30,7 @@ use tokio::net::TcpStream;
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Taille maximale de la réponse lue (la réponse du pont fait moins de 1 Kio).
-const MAX_RESPONSE: u64 = 64 * 1024;
+const MAX_RESPONSE: usize = 64 * 1024;
 
 /// Ce qui occupe le port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,27 +55,71 @@ struct Info {
     token: bool,
 }
 
+/// Propriétaires des sockets du port (injectés en test).
+pub trait SocketOwners: Sync {
+    /// UID de l'écoute qui reçoit les connexions vers `127.0.0.1:<port>`.
+    fn listener(&self, port: u16) -> Option<u32>;
+    /// UID de la socket acceptée `127.0.0.1:<port>` ↔ `127.0.0.1:<peer>` (état établi).
+    fn accepted(&self, port: u16, peer: u16) -> Option<u32>;
+}
+
+/// Lecture de `/proc/net/tcp` et `/proc/net/tcp6`.
+pub struct ProcNet;
+
+impl ProcNet {
+    fn find(f: impl Fn(&str) -> Option<u32>) -> Option<u32> {
+        ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .find_map(|p| f(&std::fs::read_to_string(p).ok()?))
+    }
+}
+
+impl SocketOwners for ProcNet {
+    fn listener(&self, port: u16) -> Option<u32> {
+        ProcNet::find(|t| listener_uid(t, port))
+    }
+
+    fn accepted(&self, port: u16, peer: u16) -> Option<u32> {
+        ProcNet::find(|t| accepted_uid(t, port, peer))
+    }
+}
+
 /// Sonde `127.0.0.1:<port>` en au plus `timeout`.
 pub async fn probe(port: u16, token: Option<&str>, timeout: Duration) -> Probe {
-    tokio::time::timeout(timeout, ask(port, token))
+    probe_with(port, token, timeout, &ProcNet).await
+}
+
+/// [`probe`] avec la lecture des propriétaires `owners`.
+pub async fn probe_with(
+    port: u16,
+    token: Option<&str>,
+    timeout: Duration,
+    owners: &dyn SocketOwners,
+) -> Probe {
+    tokio::time::timeout(timeout, ask(port, token, owners))
         .await
         .unwrap_or(Probe::Foreign)
 }
 
-async fn ask(port: u16, token: Option<&str>) -> Probe {
-    let token = match token {
-        None => None,
-        Some(t) => match listener_uid_now(port) {
-            Some(uid) if uid != rustix::process::geteuid().as_raw() => return Probe::Foreign,
-            Some(_) => Some(t),
-            None => None,
-        },
-    };
+async fn ask(port: u16, token: Option<&str>, owners: &dyn SocketOwners) -> Probe {
+    let me = rustix::process::geteuid().as_raw();
+    if token.is_some() && owners.listener(port).is_some_and(|uid| uid != me) {
+        return Probe::Foreign;
+    }
     let mut stream = match TcpStream::connect(("127.0.0.1", port)).await {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Probe::Free,
         Err(_) => return Probe::Foreign,
     };
+    // Jeton : la socket du serveur pour cette connexion doit être à nous (échec fermé).
+    let peer = match stream.local_addr() {
+        Ok(a) => a.port(),
+        Err(_) => return Probe::Foreign,
+    };
+    let verified = || owners.accepted(port, peer) == Some(me);
+    if token.is_some() && accepted_owner(owners, port, peer, me).await != Some(me) {
+        return Probe::Foreign;
+    }
     let mut req = format!(
         "GET {}/host/info HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{}: {}\r\n",
         ma_bridge::URL_PREFIX,
@@ -80,72 +129,164 @@ async fn ask(port: u16, token: Option<&str>) -> Probe {
     if let Some(t) = token {
         let _ = write!(req, "{}: {t}\r\n", ma_bridge::security::TOKEN_HEADER);
     }
-    req.push_str("Accept: application/json\r\nConnection: close\r\n\r\n");
+    req.push_str("Accept: application/json\r\n\r\n");
     if stream.write_all(req.as_bytes()).await.is_err() {
         return Probe::Foreign;
     }
-    let mut raw = Vec::new();
-    if (&mut stream)
-        .take(MAX_RESPONSE + 1)
-        .read_to_end(&mut raw)
-        .await
-        .is_err()
-        || raw.len() as u64 > MAX_RESPONSE
-    {
+    let Some(raw) = read_response(&mut stream).await else {
         return Probe::Foreign;
+    };
+    match parse(&raw) {
+        // Connexion encore ouverte : la socket du serveur est toujours établie.
+        Some(ours) if token.is_none() || verified() => ours,
+        _ => Probe::Foreign,
     }
-    parse(&raw).unwrap_or(Probe::Foreign)
 }
 
-/// Propriétaire de l'écoute sur `127.0.0.1:<port>` d'après `/proc/net/tcp` et `/proc/net/tcp6`.
-fn listener_uid_now(port: u16) -> Option<u32> {
-    ["/proc/net/tcp", "/proc/net/tcp6"]
-        .iter()
-        .find_map(|f| listener_uid(&std::fs::read_to_string(f).ok()?, port))
+/// Propriétaire de la socket acceptée pour la connexion partie de `peer`. Tant que le serveur ne
+/// l'a pas prise (`accept`), elle n'a pas de propriétaire et le noyau rend l'UID 0 : relue toutes
+/// les 10 ms jusqu'à un autre UID (borné par le délai de la sonde). Nous-mêmes root : rendu tel
+/// quel.
+async fn accepted_owner(owners: &dyn SocketOwners, port: u16, peer: u16, me: u32) -> Option<u32> {
+    loop {
+        match owners.accepted(port, peer) {
+            Some(0) if me != 0 => tokio::time::sleep(Duration::from_millis(10)).await,
+            other => return other,
+        }
+    }
+}
+
+/// Lit une réponse : en-têtes, puis `Content-Length` octets (ou jusqu'à la fin de la connexion
+/// sans cette longueur) ; `None` au-delà de `MAX_RESPONSE` ou sur erreur.
+async fn read_response(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+            && let Some(len) = content_length(&raw[..split])
+            && raw.len() >= split + 4 + len
+        {
+            raw.truncate(split + 4 + len);
+            return Some(raw);
+        }
+        let n = stream.read(&mut buf).await.ok()?;
+        if n == 0 {
+            return Some(raw);
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if raw.len() > MAX_RESPONSE {
+            return None;
+        }
+    }
+}
+
+/// `Content-Length` des en-têtes `head`.
+fn content_length(head: &[u8]) -> Option<usize> {
+    std::str::from_utf8(head).ok()?.split("\r\n").find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse().ok())
+            .flatten()
+    })
+}
+
+/// Champs d'une ligne de `/proc/net/tcp[6]` : adresse et port locaux, adresse et port distants,
+/// état, UID.
+struct Row<'a> {
+    local: (Addr, u16),
+    remote: (Addr, u16),
+    state: &'a str,
+    uid: u32,
+}
+
+/// Adresse de `/proc/net/tcp[6]` (mots de 32 bits écrits dans l'ordre de la machine).
+#[derive(PartialEq, Eq)]
+enum Addr {
+    V4([u8; 4]),
+    V6([[u8; 4]; 4]),
+}
+
+const ZERO: [u8; 4] = [0; 4];
+const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
+const MAPPED: [u8; 4] = [0, 0, 0xff, 0xff];
+
+impl Addr {
+    fn parse(hex: &str) -> Option<Addr> {
+        let word = |i: usize| {
+            let w = u32::from_str_radix(hex.get(8 * i..8 * i + 8)?, 16).ok()?;
+            Some(w.to_ne_bytes())
+        };
+        match hex.len() {
+            8 => Some(Addr::V4(word(0)?)),
+            32 => Some(Addr::V6([word(0)?, word(1)?, word(2)?, word(3)?])),
+            _ => None,
+        }
+    }
+
+    /// Exactement 127.0.0.1 (ou `::ffff:127.0.0.1`).
+    fn is_loopback(&self) -> bool {
+        match self {
+            Addr::V4(a) => *a == LOOPBACK,
+            Addr::V6([a, b, c, d]) => *a == ZERO && *b == ZERO && *c == MAPPED && *d == LOOPBACK,
+        }
+    }
+
+    /// Écoute qui reçoit les connexions vers 127.0.0.1 : `127.0.0.1`, `0.0.0.0`, `::`,
+    /// `::ffff:127.0.0.1`, `::ffff:0.0.0.0`.
+    fn accepts_loopback(&self) -> bool {
+        match self {
+            Addr::V4(a) => *a == LOOPBACK || *a == ZERO,
+            Addr::V6([a, b, c, d]) => {
+                *a == ZERO
+                    && *b == ZERO
+                    && ((*c == ZERO && *d == ZERO)
+                        || (*c == MAPPED && (*d == LOOPBACK || *d == ZERO)))
+            }
+        }
+    }
+}
+
+fn rows(table: &str) -> impl Iterator<Item = Row<'_>> {
+    let endpoint = |s: &str| {
+        let (a, p) = s.split_once(':')?;
+        Some((Addr::parse(a)?, u16::from_str_radix(p, 16).ok()?))
+    };
+    table.lines().skip(1).filter_map(move |line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        Some(Row {
+            local: endpoint(f.get(1)?)?,
+            remote: endpoint(f.get(2)?)?,
+            state: f.get(3)?,
+            uid: f.get(7)?.parse().ok()?,
+        })
+    })
 }
 
 /// UID de la socket en écoute (état `0A`) qui reçoit les connexions vers `127.0.0.1:<port>`
-/// dans `table`, texte de `/proc/net/tcp` ou `/proc/net/tcp6` : adresse locale `127.0.0.1`,
-/// `0.0.0.0`, `::` ou `::ffff:127.0.0.1`. Les adresses y sont des mots de 32 bits écrits dans
-/// l'ordre de la machine, le port en hexadécimal.
+/// dans `table`, texte de `/proc/net/tcp` ou `/proc/net/tcp6`.
 #[must_use]
 pub fn listener_uid(table: &str, port: u16) -> Option<u32> {
-    table.lines().skip(1).find_map(|line| {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let (local, state, uid) = (f.get(1)?, f.get(3)?, f.get(7)?);
-        if *state != "0A" {
-            return None;
-        }
-        let (addr, p) = local.split_once(':')?;
-        if u16::from_str_radix(p, 16).ok()? != port || !accepts_loopback(addr)? {
-            return None;
-        }
-        uid.parse().ok()
-    })
+    rows(table)
+        .find(|r| r.state == "0A" && r.local.1 == port && r.local.0.accepts_loopback())
+        .map(|r| r.uid)
 }
 
-/// L'adresse hexadécimale de `/proc/net/tcp[6]` reçoit-elle les connexions vers 127.0.0.1 ?
-fn accepts_loopback(hex: &str) -> Option<bool> {
-    let words = (0..hex.len() / 8)
-        .map(|i| {
-            let w = u32::from_str_radix(hex.get(8 * i..8 * i + 8)?, 16).ok()?;
-            Some(w.to_ne_bytes())
+/// UID de la socket établie (état `01`) `127.0.0.1:<port>` ↔ `127.0.0.1:<peer>` dans `table` :
+/// celle que le serveur a acceptée pour la connexion partie de `peer`.
+#[must_use]
+pub fn accepted_uid(table: &str, port: u16, peer: u16) -> Option<u32> {
+    rows(table)
+        .find(|r| {
+            r.state == "01"
+                && r.local.1 == port
+                && r.remote.1 == peer
+                && r.local.0.is_loopback()
+                && r.remote.0.is_loopback()
         })
-        .collect::<Option<Vec<[u8; 4]>>>()?;
-    Some(match words.as_slice() {
-        [v4] => *v4 == [127, 0, 0, 1] || *v4 == [0; 4],
-        [a, b, c, d] => {
-            *a == [0; 4]
-                && *b == [0; 4]
-                && ((*c == [0; 4] && *d == [0; 4])
-                    || (*c == [0, 0, 0xff, 0xff] && *d == [127, 0, 0, 1]))
-        }
-        _ => return None,
-    })
+        .map(|r| r.uid)
 }
 
-/// Réponse HTTP/1.1 complète (corps de longueur fixe ou délimité par la fin de la connexion) ;
-/// `None` si ce n'est pas celle du pont.
+/// Réponse HTTP/1.1 complète ; `None` si ce n'est pas celle du pont.
 fn parse(raw: &[u8]) -> Option<Probe> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&raw[..split]).ok()?;
@@ -317,6 +458,8 @@ mod tests {
    0: 0000000000000000FFFF00000100007F:BAAC 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1005        0 121 1 0
    1: 00000000000000000000000001000000:BAAD 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1006        0 122 1 0
    2: 00000000000000000000000000000000:BAAE 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1007        0 123 1 0
+   3: 0000000000000000FFFF000000000000:BAAF 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1008        0 124 1 0
+   4: 0000000000000000FFFF00000100007F:BAAC 0000000000000000FFFF00000100007F:C350 01 00000000:00000000 00:00000000 00000000  1009        0 125 1 0
 ";
 
     #[test]
@@ -344,15 +487,129 @@ mod tests {
         assert_eq!(listener_uid(TCP6, 47789), None);
         // :: (toutes adresses, double pile).
         assert_eq!(listener_uid(TCP6, 47790), Some(1007));
+        // ::ffff:0.0.0.0.
+        assert_eq!(listener_uid(TCP6, 47791), Some(1008));
     }
 
     #[test]
-    fn listener_uid_of_our_bridge_is_ours() {
+    #[cfg(target_endian = "little")]
+    fn accepted_uid_reads_the_established_server_socket() {
+        // TCP : 127.0.0.1:8081 ↔ 127.0.0.1:0x9C40 (40000), état 01, UID 1002.
+        assert_eq!(accepted_uid(TCP, 8081, 40000), Some(1002));
+        // Autre port distant, ou écoute (0A) : rien.
+        assert_eq!(accepted_uid(TCP, 8081, 40001), None);
+        assert_eq!(accepted_uid(TCP, 47788, 0), None);
+        // TCP6 : ::ffff:127.0.0.1:47788 ↔ ::ffff:127.0.0.1:0xC350 (50000).
+        assert_eq!(accepted_uid(TCP6, 47788, 50000), Some(1009));
+        assert_eq!(accepted_uid("", 47788, 50000), None);
+    }
+
+    #[test]
+    fn listener_and_accepted_sockets_of_this_process_are_ours() {
+        let me = Some(rustix::process::geteuid().as_raw());
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        assert_eq!(
-            listener_uid_now(port),
-            Some(rustix::process::geteuid().as_raw())
+        assert_eq!(ProcNet.listener(port), me);
+        let c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let peer = c.local_addr().unwrap().port();
+        // Avant `accept`, la socket établie n'a pas de propriétaire (UID 0 lu) ; après, le nôtre.
+        if me != Some(0) {
+            assert_eq!(ProcNet.accepted(port, peer), Some(0));
+        }
+        let (_server_side, _) = l.accept().unwrap();
+        assert_eq!(ProcNet.accepted(port, peer), me);
+        assert_eq!(ProcNet.accepted(port, peer.wrapping_add(1)), None);
+    }
+
+    /// Propriétaires injectés.
+    struct Owners {
+        listener: Option<u32>,
+        accepted: Option<u32>,
+    }
+
+    impl SocketOwners for Owners {
+        fn listener(&self, _port: u16) -> Option<u32> {
+            self.listener
+        }
+        fn accepted(&self, _port: u16, _peer: u16) -> Option<u32> {
+            self.accepted
+        }
+    }
+
+    const FAKE_INFO: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+          content-length: 53\r\n\r\n{\"version\":\"0.6.0\",\"mode\":\"foreground\",\"token\":false}";
+
+    /// Faux pont : rend `FAKE_INFO` à la première connexion ; rend ce qu'il a reçu.
+    async fn fake_bridge() -> (u16, tokio::task::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            // Lit ce qui arrive en 300 ms, puis répond quand même (un attaquant le ferait).
+            let _ = tokio::time::timeout(Duration::from_millis(300), async {
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                    if got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            })
+            .await;
+            let _ = s.write_all(FAKE_INFO).await;
+            got
+        });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn token_and_unknown_owner_is_foreign_and_sends_nothing() {
+        let (port, server) = fake_bridge().await;
+        let unknown = Owners {
+            listener: None,
+            accepted: None,
+        };
+        let got = probe_with(port, Some("secret-token"), PROBE_TIMEOUT, &unknown).await;
+        assert_eq!(got, Probe::Foreign);
+        let received = server.await.unwrap();
+        assert!(
+            received.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&received)
+        );
+    }
+
+    #[tokio::test]
+    async fn token_and_another_owner_of_the_accepted_socket_is_foreign() {
+        let (port, server) = fake_bridge().await;
+        let me = rustix::process::geteuid().as_raw();
+        let other = Owners {
+            listener: Some(me),
+            accepted: Some(me + 1),
+        };
+        let got = probe_with(port, Some("secret-token"), PROBE_TIMEOUT, &other).await;
+        assert_eq!(got, Probe::Foreign);
+        assert_eq!(server.await.unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn token_and_verified_owner_sends_the_token() {
+        let (port, server) = fake_bridge().await;
+        let me = rustix::process::geteuid().as_raw();
+        let ours = Owners {
+            listener: Some(me),
+            accepted: Some(me),
+        };
+        let got = probe_with(port, Some("secret-token"), PROBE_TIMEOUT, &ours).await;
+        assert!(matches!(got, Probe::Ours { .. }), "{got:?}");
+        let received = String::from_utf8(server.await.unwrap()).unwrap();
+        assert!(
+            received.contains("x-ma-token: secret-token\r\n"),
+            "{received}"
         );
     }
 
