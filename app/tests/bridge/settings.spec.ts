@@ -11,7 +11,7 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, test } from "./fixtures";
+import { analysisProposed, bridgePerFile, expect, test } from "./fixtures";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "on_demand"\n' });
 
@@ -114,6 +114,7 @@ test("disabling 1.4 removes 1.4 errors at reanalysis only", async ({ app }) => {
   covers("TS.TR.CFG.01");
   const { page } = app;
   await app.openFile("tr_cc.ts");
+  await analysisProposed(page);
   await page.locator("#tab-transport").click();
   await page.getByTestId("tr-run").click();
   const state = page.getByTestId("tr-state");
