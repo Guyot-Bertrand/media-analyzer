@@ -1,8 +1,8 @@
 //! Réglages du lancement : `launcher.toml` et jeton persistant, dans le dossier des réglages
 //! (`$XDG_CONFIG_HOME/media-analyzer`, défaut `~/.config/media-analyzer`).
 //!
-//! - `launcher.toml` absent : défauts (`port = 47820`, `token = false`) ; clé inconnue ou valeur
-//!   invalide : erreur qui cite le fichier. Priorité du port : `--port` > `port` > 47820.
+//! - `launcher.toml` absent : défauts (`port = 27820`, `token = false`) ; clé inconnue ou valeur
+//!   invalide : erreur qui cite le fichier. Priorité du port : `--port` > `port` > 27820.
 //! - `token = true` : jeton du fichier `token`, créé en 0600 s'il manque (64 caractères
 //!   hexadécimaux) ; refusé s'il est illisible ou accessible au groupe ou aux autres (l'erreur
 //!   donne `chmod 600 <chemin>`) ; jamais régénéré en silence. Son contenu, remplaçable par
@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-/// Port par défaut du binaire installé.
-pub const DEFAULT_PORT: u16 = 47820;
+/// Port par défaut du binaire installé : hors de la plage éphémère de Linux (32768–60999), où
+/// une connexion sortante peut le prendre (auto-connexion TCP).
+pub const DEFAULT_PORT: u16 = 27820;
 
 /// Nom du fichier des réglages du lancement.
 pub const LAUNCHER_FILE: &str = "launcher.toml";
@@ -200,7 +201,7 @@ mod tests {
         assert_eq!(
             l,
             Launcher {
-                port: 47820,
+                port: 27820,
                 token: None
             }
         );

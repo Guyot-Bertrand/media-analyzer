@@ -51,10 +51,12 @@ copyright = "2026, Media Analyzer contributors"
 license-file = ["../../packaging/copyright", "0"]
 extended-description = """\
 Analyse de flux et de fichiers vidéo (MPEG-TS, H.264, HEVC) : le moteur et un serveur local \
-sur 127.0.0.1:47820 ; l'interface s'ouvre dans le navigateur."""
+sur 127.0.0.1:27820 ; l'interface s'ouvre dans le navigateur."""
 section = "video"
 priority = "optional"
 depends = "$auto, xdg-utils"
+# Notifications du bureau des erreurs du lancement depuis le menu (`notify-send`), facultatives.
+recommends = "libnotify-bin"
 assets = [
     ["target/release/media-analyzer", "usr/bin/", "755"],
     ["../../app/dist/**/*", "usr/share/media-analyzer/app/", "644"],
@@ -81,3 +83,7 @@ assets = [
 [package.metadata.generate-rpm.requires]
 ffmpeg-libs = "*"
 xdg-utils = "*"
+
+# Notifications du bureau des erreurs du lancement depuis le menu (`notify-send`), facultatives.
+[package.metadata.generate-rpm.recommends]
+libnotify = "*"

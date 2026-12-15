@@ -15,5 +15,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(ma_app::run(cli, &ma_app::browser::XdgOpen))
+    runtime.block_on(ma_app::run(
+        cli,
+        &ma_app::browser::XdgOpen,
+        ma_app::notify::from_env(),
+    ))
 }

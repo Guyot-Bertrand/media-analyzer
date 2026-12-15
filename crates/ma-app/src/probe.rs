@@ -11,6 +11,10 @@
 //! - toute autre réponse (autre statut, 401 d'un jeton non reconnu, autre corps), connexion
 //!   acceptée sans réponse dans le délai, autre erreur : [`Probe::Foreign`].
 //!
+//! Jeton désactivé ou non, une écoute sur le port qu'on lit dans `/proc/net/tcp[6]` comme celle
+//! d'un autre compte rend [`Probe::Foreign`] sans se connecter ; propriétaire introuvable, sans
+//! jeton : la sonde se connecte comme ci-dessus.
+//!
 //! Jeton activé, la sonde échoue fermée : le propriétaire des sockets du port est lu dans
 //! `/proc/net/tcp` et `/proc/net/tcp6`.
 //! - Écoute sur `127.0.0.1:<port>` d'un autre compte : [`Probe::Foreign`] sans se connecter ;
@@ -134,13 +138,10 @@ async fn probe_as(
 }
 
 async fn ask(port: u16, token: Option<&str>, owners: &dyn SocketOwners, me: u32) -> Probe {
-    // Jeton : l'écoute doit être à nous, vérifié. Un autre compte : rien de plus. Écoute
-    // introuvable : connexion tentée pour distinguer un port libre, rien n'est envoyé.
-    let listener = if token.is_some() {
-        owners.listener(port)
-    } else {
-        Some(me)
-    };
+    // Écoute d'un autre compte, lue à coup sûr : rien de plus, jeton activé ou non. Jeton : l'écoute
+    // doit en outre être à nous, vérifié ; introuvable : connexion tentée pour distinguer un port
+    // libre, rien n'est envoyé. Sans jeton, une écoute introuvable ne change rien.
+    let listener = owners.listener(port);
     if listener.is_some_and(|uid| uid != me) {
         return Probe::Foreign;
     }
@@ -149,7 +150,7 @@ async fn ask(port: u16, token: Option<&str>, owners: &dyn SocketOwners, me: u32)
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Probe::Free,
         Err(_) => return Probe::Foreign,
     };
-    if listener.is_none() {
+    if token.is_some() && listener.is_none() {
         return Probe::Foreign;
     }
     // Jeton : la socket du serveur pour cette connexion doit être à nous (échec fermé).
@@ -525,8 +526,8 @@ mod tests {
         assert_eq!(listener_uid(TCP, 8082), Some(1003));
         assert_eq!(listener_uid(TCP, 8083), None);
         // Aucune entrée.
-        assert_eq!(listener_uid(TCP, 47820), None);
-        assert_eq!(listener_uid("", 47820), None);
+        assert_eq!(listener_uid(TCP, 27820), None);
+        assert_eq!(listener_uid("", 27820), None);
     }
 
     #[test]
@@ -702,6 +703,30 @@ mod tests {
         .await;
         assert_eq!(got, Probe::Foreign);
         assert_eq!(server.await.unwrap(), b"");
+    }
+
+    /// Revue finale (paquets 0.6) m5 : sans jeton, une écoute qu'on sait à un autre compte n'est
+    /// pas réutilisée (rien n'est envoyé) ; propriétaire introuvable : comportement d'avant.
+    #[tokio::test]
+    async fn without_token_another_owner_of_the_listener_is_foreign() {
+        let (port, server) = fake_bridge().await;
+        let me = rustix::process::geteuid().as_raw();
+        let other = Owners::new(Some(me + 1), vec![None]);
+        assert_eq!(
+            probe_with(port, None, PROBE_TIMEOUT, &other).await,
+            Probe::Foreign
+        );
+        server.abort();
+        let (port, server) = fake_bridge().await;
+        let unknown = Owners::new(None, vec![None]);
+        let got = probe_with(port, None, PROBE_TIMEOUT, &unknown).await;
+        assert!(matches!(got, Probe::Ours { .. }), "{got:?}");
+        let received = String::from_utf8(server.await.unwrap()).unwrap();
+        assert!(!received.contains("x-ma-token"), "{received}");
+        let (port, _server) = fake_bridge().await;
+        let mine = Owners::new(Some(me), vec![None]);
+        let got = probe_with(port, None, PROBE_TIMEOUT, &mine).await;
+        assert!(matches!(got, Probe::Ours { .. }), "{got:?}");
     }
 
     #[tokio::test]
