@@ -12,7 +12,7 @@
 //   et `cc_errors_of_tr_cc_lead_to_their_frames_on_each_pid` (`ma-tr101290/tests/corpus_oracle.rs`).
 import type { Locator, Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, test, type AppPage } from "./fixtures";
+import { analysisProposed, bridgePerFile, expect, test, type AppPage } from "./fixtures";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "on_demand"\n[video]\nhw_decode = "off"\n' });
 
@@ -34,6 +34,7 @@ async function transportTab(page: Page): Promise<void> {
 async function analysed(app: AppPage, name: string): Promise<void> {
   const { page } = app;
   await app.openFile(name);
+  await analysisProposed(page);
   await transportTab(page);
   await page.getByTestId("tr-run").click();
   await expect(page.getByTestId("tr-state")).toHaveAttribute("data-run", "complete", { timeout: 60_000 });

@@ -9,7 +9,7 @@
 // (`series_points_locate_their_frame_in_the_requested_video`, `ma-engine/tests/transport.rs`).
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
-import { bridgePerFile, expect, test, type AppPage } from "./fixtures";
+import { analysisProposed, bridgePerFile, expect, test, type AppPage } from "./fixtures";
 
 bridgePerFile({ settings: 'version = 1\n[analysis]\nlaunch = "on_demand"\n[video]\nhw_decode = "off"\n' });
 
@@ -31,6 +31,7 @@ async function bitrateTab(page: Page): Promise<void> {
 async function analysed(app: AppPage, name: string): Promise<void> {
   const { page } = app;
   await app.openFile(name);
+  await analysisProposed(page);
   await bitrateTab(page);
   await page.getByTestId("br-run").click();
   await expect(page.getByTestId("br-state")).toHaveAttribute("data-run", "complete", { timeout: 60_000 });
