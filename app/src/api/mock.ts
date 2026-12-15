@@ -209,7 +209,11 @@ export class MockTransport implements Transport {
   }
 }
 
-/** Hôte du mock : aucun fichier local. */
+/**
+ * Hôte du mock : aucun fichier local (spec, `Host` du mock). `stat` rend donc toujours `null`
+ * (« introuvable ») : voulu, un fichier récent est alors montré disparu dans le mock, et un fichier
+ * ouvert est mémorisé avec la taille rendue par le moteur (date de modification inconnue).
+ */
 export const mockHost: Host = {
   kind: "mock",
   stat: () => Promise.resolve(null),

@@ -3,28 +3,13 @@
 // événements et la connexion sont émis par le test.
 import type { ApiError, Event } from "@contract";
 import { EngineFailure, TransportFailure } from "../api/errors";
+import { API_ERROR_TYPES } from "../i18n/errors";
 import type { ByteMethod, ByteReq, Method, Req, Res, Transport } from "../api/types";
 
 type Handler<M extends Method> = (r: Req<M>) => Res<M> | Promise<Res<M> | ApiError> | ApiError;
 
-/** Genres d'`ApiError` (toutes les variantes du contrat, exhaustivité vérifiée à la compilation). */
-const API_ERROR_TYPES: Record<ApiError["type"], true> = {
-  no_session: true,
-  session_closed: true,
-  not_ready: true,
-  unknown_video: true,
-  unknown_job: true,
-  unknown_frame: true,
-  invalid_request: true,
-  cancelled: true,
-  io: true,
-  not_decodable: true,
-  decode: true,
-  unsupported: true,
-  workspace: true,
-  settings_changed: true,
-  internal: true,
-};
+/** Genres d'`ApiError` du contrat : la liste de l'interface (`i18n/errors`), jamais recopiée. */
+const ERROR_TYPES: ReadonlySet<string> = new Set(API_ERROR_TYPES);
 
 function isApiError(v: unknown): v is ApiError {
   return (
@@ -32,7 +17,7 @@ function isApiError(v: unknown): v is ApiError {
     v !== null &&
     "type" in v &&
     typeof v.type === "string" &&
-    Object.hasOwn(API_ERROR_TYPES, v.type)
+    ERROR_TYPES.has(v.type)
   );
 }
 

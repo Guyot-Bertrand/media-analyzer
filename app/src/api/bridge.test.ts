@@ -17,7 +17,10 @@ class FakeSocket extends EventTarget {
   readyState = FakeSocket.CONNECTING;
   readonly sent: unknown[] = [];
 
-  constructor(readonly url: string) {
+  constructor(
+    readonly url: string,
+    readonly protocols?: string | string[],
+  ) {
     super();
     FakeSocket.all.push(this);
   }
@@ -78,7 +81,9 @@ async function connected(): Promise<BridgeTransport> {
 test("bridge call matches replies by id", async () => {
   const t = await connected();
   const ws = FakeSocket.last();
-  expect(ws.url).toBe(`ws://127.0.0.1:4321/ws?token=${TOKEN}`);
+  // Jeton en sous-protocole, jamais dans l'URL (revue finale C-m8).
+  expect(ws.url).toBe("ws://127.0.0.1:4321/ws");
+  expect(ws.protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
   const a = t.call("settings", {});
   const b = t.call("session", {});
   const [first, second] = ws.sent as { id: number; method: string; request: unknown }[];
@@ -259,6 +264,44 @@ test("bridge reconnects when the page comes back online or visible", async () =>
   win.dispatchEvent(new Event("online"));
   doc.dispatchEvent(new Event("visibilitychange"));
   expect(FakeSocket.all).toHaveLength(3);
+});
+
+test("bridge reconnects by itself after a loss, waiting longer after each failed round", async () => {
+  vi.useFakeTimers();
+  const t = await connected();
+  t.autoReconnect();
+  const states: boolean[] = [];
+  t.onConnection((up) => states.push(up));
+  // Pont redémarré : connexion perdue, première série après 100 ms.
+  FakeSocket.last().drop();
+  await vi.advanceTimersByTimeAsync(99);
+  expect(FakeSocket.all).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(FakeSocket.all).toHaveLength(2);
+  // La série échoue (8 essais refusés) ; la suivante attend 200 ms de plus.
+  for (let i = 0; i < 8; i++) {
+    FakeSocket.last().drop();
+    await vi.runOnlyPendingTimersAsync();
+  }
+  const afterFirstRound = FakeSocket.all.length;
+  expect(afterFirstRound).toBe(10);
+  FakeSocket.last().accept();
+  await flush();
+  expect(states).toEqual([true, false, true]);
+  // Connexion rouverte : l'attente revient au minimum.
+  FakeSocket.last().drop();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(FakeSocket.all).toHaveLength(afterFirstRound + 1);
+  t.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("bridge host refuses relative paths without asking the bridge", async () => {
+  const fetchImpl = vi.fn() as unknown as typeof fetch;
+  const host = bridgeHost(BASE, TOKEN, fetchImpl);
+  await expect(host.stat("a.ts")).resolves.toBeNull();
+  await expect(host.complete("a")).resolves.toEqual([]);
+  expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 test("bridge bytes map network errors and unreadable bodies", async () => {

@@ -265,9 +265,11 @@ describe("rendering", () => {
     );
     const poc = screen.getByText("pic_order_cnt_lsb");
     expect(poc.textContent).toBe("pic_order_cnt_lsb");
-    expect(poc.getAttribute("title")).toMatch(/ordre de présentation/);
+    // Infobulle commune (`Tooltip`, texte porté par `data-tip`), jamais le `title` natif.
+    expect(poc.getAttribute("title")).toBeNull();
+    expect(poc.getAttribute("data-tip")).toMatch(/ordre de présentation/);
     const cc = screen.getByText("Continuity_count_error");
-    expect(cc.getAttribute("title")).toMatch(/compteur de continuité/i);
+    expect(cc.getAttribute("data-tip")).toMatch(/compteur de continuité/i);
   });
 
   test("normative terms stay untransformed in pseudo locale", () => {
@@ -277,7 +279,7 @@ describe("rendering", () => {
       </I18nProvider>,
     );
     const poc = screen.getByText("pic_order_cnt_lsb");
-    expect(poc.getAttribute("title")).toContain("⟦");
+    expect(poc.getAttribute("data-tip")).toContain("⟦");
   });
 });
 

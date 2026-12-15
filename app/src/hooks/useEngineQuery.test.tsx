@@ -177,4 +177,32 @@ describe("useEngineQuery", () => {
     await flush();
     expect(screen.getByTestId("q")).toHaveTextContent("error prev=2 EngineFailure");
   });
+
+  test("refresh events never abort the read in flight and are read once after it", async () => {
+    const { t, finish } = deferredStructure();
+    const refreshOn = (e: Event): boolean => e.type === "report_counts";
+    renderWithApp(<Probe request={{ session: 1 }} refreshOn={refreshOn} />, { transport: t });
+    await flush();
+    expect(t.calls.filter((c) => c.method === "structure")).toHaveLength(1);
+    // Progression pendant la lecture (tâche 10) : ni abandon ni nouvelle lecture.
+    for (let i = 0; i < 5; i += 1) {
+      act(() =>
+        t.emit({ type: "report_counts", session: 1, counts: { errors: i, warnings: 0, infos: 0, muted: 0, runs: [] } }),
+      );
+    }
+    await flush();
+    expect(t.calls.filter((c) => c.method === "cancel_job")).toHaveLength(0);
+    expect(t.calls.filter((c) => c.method === "structure")).toHaveLength(1);
+    expect(screen.getByTestId("q")).toHaveTextContent("loading prev=none");
+    // La lecture aboutit, puis une seule relecture rattrape les cinq événements.
+    act(() => finish(10));
+    await flush();
+    expect(t.calls.filter((c) => c.method === "structure")).toHaveLength(2);
+    expect(screen.getByTestId("q")).toHaveTextContent("loading prev=10");
+    act(() => finish(11));
+    await flush();
+    expect(screen.getByTestId("q")).toHaveTextContent("ready 11");
+    expect(t.calls.filter((c) => c.method === "structure")).toHaveLength(2);
+    expect(t.calls.filter((c) => c.method === "cancel_job")).toHaveLength(0);
+  });
 });

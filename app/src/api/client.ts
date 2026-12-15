@@ -410,9 +410,25 @@ export class EngineClient {
     } catch (e) {
       // Connexion perdue pendant la relecture : la reconnexion relira.
       if (e instanceof TransportFailure) return;
+      // Relecture refusée par le moteur : les requêtes différées dont la fin a pu être manquée
+      // sont réglées en échec (jamais d'attente sans fin), avec l'erreur du moteur.
+      for (const q of [...this.inflight]) {
+        if (q.job !== null && !q.fetching) this.settle(q, { error: e });
+      }
       throw e;
     }
     const current = snap.session;
+    // Session relue : elle clôt les précédentes, et les siennes si elle est close ou en échec
+    // (événements manqués pendant la coupure).
+    if (current.session !== null) {
+      this.latestSession = Math.max(this.latestSession ?? current.session, current.session);
+      if (current.state === "closed" || current.state === "failed") {
+        this.closedUpTo = Math.max(this.closedUpTo ?? current.session, current.session);
+      }
+    }
+    for (const q of [...this.inflight]) {
+      if (this.sessionGone(q.session)) this.settle(q, { error: sessionClosed(q.session) });
+    }
     for (const info of snap.jobs?.jobs ?? []) {
       if (FINAL_STATES.has(info.state)) this.remember(info);
     }
