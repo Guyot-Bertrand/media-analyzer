@@ -1,0 +1,335 @@
+/* Fenêtre « Ouvrir un fichier » (dialogues d'Etats.dc.html : fond bg-2, bord line-strong, rayon
+   8 px) ; fond assombri `.dialog-backdrop` d'ErrorDialog.css. Variables de thème seulement. */
+.fb {
+  width: 860px;
+  max-width: 100%;
+  height: min(620px, 100%);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 18px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-2);
+  box-shadow: var(--shadow-dialog);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.fb-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.fb-hint,
+.fb-path-label {
+  color: var(--text-2);
+}
+
+/* Champ de chemin et propositions */
+.fb-path {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fb-combo {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.fb-path-input {
+  height: var(--control-h);
+  box-sizing: border-box;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-field);
+  color: var(--text);
+  font-size: var(--fs-mono);
+}
+
+.fb-path-input::placeholder {
+  color: var(--text-3);
+}
+
+.fb-suggestions {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding: var(--space-1) 0;
+  list-style: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-1);
+  box-shadow: var(--shadow-dialog);
+}
+
+.fb-suggestions[hidden] {
+  display: none;
+}
+
+.fb-suggestion {
+  padding: 2px var(--space-2);
+  font-size: var(--fs-mono);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.fb-suggestion.is-dir {
+  color: var(--text);
+}
+
+.fb-suggestion:hover {
+  background: var(--bg-hover);
+}
+
+.fb-suggestion[aria-selected="true"] {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.fb-path-failed {
+  color: var(--warn);
+}
+
+/* Fil d'Ariane */
+.fb-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-height: var(--control-h);
+}
+
+.fb-crumb {
+  padding: 2px var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-2);
+  font-size: var(--fs-mono);
+  cursor: pointer;
+}
+
+.fb-crumb + .fb-crumb::before {
+  content: "›";
+  margin-right: var(--space-1);
+  color: var(--text-3);
+}
+
+.fb-crumb:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.fb-crumb[aria-current] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Raccourcis et liste */
+.fb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: var(--space-2);
+}
+
+.fb-places {
+  flex: 0 0 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fb-place {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fb-place:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.fb-place[aria-current] {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.fb-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fb-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-1);
+}
+
+.fb-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 90px 140px;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--space-2);
+  gap: var(--space-2);
+}
+
+.fb-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.fb-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.fb-sort:hover {
+  color: var(--text);
+}
+
+.fb-sort-mark {
+  font-size: 9px;
+}
+
+.fb-col-size,
+.fb-col-date {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.fb-head .fb-col-size,
+.fb-head .fb-col-date {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.fb-col-date {
+  color: var(--text-2);
+}
+
+.fb-col-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.fb-icon {
+  display: inline-flex;
+  color: var(--text-3);
+}
+
+.fb-entry.is-dir .fb-icon {
+  color: var(--accent);
+}
+
+.fb-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-mono);
+}
+
+.fb-entry {
+  cursor: default;
+  user-select: none;
+}
+
+.fb-entry:hover {
+  background: var(--bg-hover);
+}
+
+.fb-entry[aria-selected="true"] {
+  background: var(--bg-selected);
+}
+
+.fb-list:focus-visible {
+  outline: none;
+}
+
+.fb-list:focus-visible .fb-entry[aria-selected="true"] {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* Liste vide ou sans entrée visible : la bordure garde le cadre visible. */
+.fb-list:focus-visible:not(:has(.fb-entry)) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.fb-message {
+  color: var(--text-2);
+}
+
+.fb-message.is-error {
+  color: var(--err);
+}
+
+.fb-message.is-warn {
+  color: var(--warn);
+}
+
+/* Cases et actions */
+.fb-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.fb-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.fb-spacer {
+  flex: 1;
+}

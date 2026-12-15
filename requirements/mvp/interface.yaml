@@ -143,3 +143,16 @@
   levels: [ui]
   source: 03 §2 ; design/HANDOFF.md §3
   status: implemented
+
+- id: UI.OPEN.01
+  title: Fenêtre d'ouverture d'un fichier
+  description: La fenêtre « Ouvrir un fichier » parcourt le disque local (fil d'Ariane, dossier personnel, récents, racine), liste les entrées d'un dossier triables par nom, taille et date, filtrées par défaut sur les formats ouvrables, et garde la saisie d'un chemin avec autocomplétion.
+  domain: TRANS
+  lot: MVP
+  acceptance:
+    - Dans le dossier du corpus généré, `ts_ref.ts` est listé et `es_h264_bin.bin` ne l'est qu'avec « Tous les fichiers ».
+    - Double-cliquer un fichier l'ouvre ; à l'ouverture suivante, la fenêtre part du dossier du dernier fichier ouvert.
+    - Un dossier introuvable ou illisible est signalé dans la fenêtre, sans la bloquer.
+  levels: [unit, ui]
+  source: retours de la revue de M6a (2026-12-15) ; spec 2026-12-15-ouverture-et-molette-design.md
+  status: implemented

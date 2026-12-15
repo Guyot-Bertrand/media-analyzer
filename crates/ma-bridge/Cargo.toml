@@ -33,6 +33,7 @@ ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
 ma-store = { path = "../ma-store" }
 ma-testkit = { path = "../ma-testkit" }
+ma-trace = { path = "../ma-trace" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"

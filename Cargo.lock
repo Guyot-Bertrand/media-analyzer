@@ -1146,6 +1146,7 @@ dependencies = [
  "ma-open",
  "ma-store",
  "ma-testkit",
+ "ma-trace",
  "ma-ts",
  "reqwest",
  "serde",

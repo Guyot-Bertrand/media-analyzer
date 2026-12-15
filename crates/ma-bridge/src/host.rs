@@ -252,6 +252,7 @@ mod tests {
         dir
     }
 
+    #[ma_trace::covers("UI.OPEN.01")]
     #[test]
     fn list_dir_gives_every_entry_sorted_with_sizes() {
         let dir = sample();
@@ -272,6 +273,7 @@ mod tests {
         assert_eq!(by("x").modified_ms, None);
     }
 
+    #[ma_trace::covers("UI.OPEN.01")]
     #[test]
     fn list_dir_truncates_at_max_list() {
         let dir = tempfile::tempdir().unwrap();
@@ -284,6 +286,7 @@ mod tests {
         assert_eq!(l.entries[0].name, "f00000");
     }
 
+    #[ma_trace::covers("UI.OPEN.01")]
     #[test]
     fn list_dir_of_a_missing_path_or_a_file_is_missing() {
         let dir = sample();
@@ -297,6 +300,7 @@ mod tests {
         ));
     }
 
+    #[ma_trace::covers("UI.OPEN.01")]
     #[test]
     fn list_dir_of_an_unreadable_folder_is_denied() {
         use std::os::unix::fs::PermissionsExt;
