@@ -1,20 +1,24 @@
 //! Services d'hôte hors contrat (interface `Host` de l'application) : `GET /host/stat?path=`
 //! (fichier récent disparu ?), `GET /host/complete?prefix=` (autocomplétion de la saisie d'un
-//! chemin), `GET /host/list?dir=` (contenu d'un dossier) et `GET /host/home`. Ils ne touchent pas
-//! au moteur ; la coque Tauri les rendra en M6b. Seuls les chemins absolus sont servis : un chemin
-//! relatif (qui dépendrait du dossier courant du pont) reçoit 400.
+//! chemin), `GET /host/list?dir=` (contenu d'un dossier) et `GET /host/home` ; pour le lancement
+//! (paquets 0.6), `GET /host/info` (version, mode, jeton exigé) et `POST /host/quit` (« Quitter
+//! l'application », premier plan seulement). Ils ne touchent pas au moteur ; la coque Tauri les
+//! rendra en M6b. Seuls les chemins absolus sont servis : un chemin relatif (qui dépendrait du
+//! dossier courant du pont) reçoit 400.
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use axum::Json;
-use axum::extract::Query;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::BridgeError;
+use crate::server::{Mode, Shared};
 
 /// Nombre maximal d'entrées rendues par l'autocomplétion.
 pub const MAX_ENTRIES: usize = 200;
@@ -239,6 +243,40 @@ pub async fn list(Query(q): Query<ListQuery>) -> Response {
 /// (vide ou relatif : `None`, il dépendrait du dossier courant du pont).
 fn home_path(home: Option<String>) -> Option<String> {
     home.filter(|p| Path::new(p).is_absolute())
+}
+
+/// Réponse de `GET /host/info`.
+#[derive(Serialize)]
+struct Info<'a> {
+    version: &'a str,
+    mode: Mode,
+    /// Un jeton est-il exigé ?
+    token: bool,
+}
+
+/// `GET /host/info` : `{ version, mode: "foreground" | "serve" | "dev", token }` (sonde
+/// d'instance du lancement, mode lu par l'interface).
+pub async fn info(State(shared): State<Arc<Shared>>) -> Response {
+    Json(Info {
+        version: &shared.version,
+        mode: shared.mode,
+        token: shared.access.token.is_some(),
+    })
+    .into_response()
+}
+
+/// `POST /host/quit` : 202 au premier plan (`Bridge::quit_requested` se résout, l'appelant
+/// arrête le pont et le moteur), 403 `{ kind: "not_foreground" }` sinon.
+pub async fn quit(State(shared): State<Arc<Shared>>) -> Response {
+    if shared.mode != Mode::Foreground {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "kind": "not_foreground" })),
+        )
+            .into_response();
+    }
+    shared.quit.send_replace(true);
+    StatusCode::ACCEPTED.into_response()
 }
 
 /// `GET /host/home` : `{ path }` (`$HOME`), 404 s'il n'est pas défini, vide ou relatif.

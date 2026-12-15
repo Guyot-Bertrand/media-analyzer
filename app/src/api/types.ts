@@ -82,7 +82,18 @@ export type ListResult =
   | { ok: true; listing: DirListing }
   | { ok: false; reason: "missing" | "denied" };
 
-/** Accès de l'hôte aux fichiers locaux (hors contrat du moteur). */
+/**
+ * Lancement de l'application (`GET host/info` du pont) : version, mode (`foreground` : binaire
+ * installé au premier plan, seul à accepter « Quitter » ; `serve` : service de session ; `dev` :
+ * développement, mock) et jeton exigé ou non.
+ */
+export interface HostInfo {
+  version: string;
+  mode: "foreground" | "serve" | "dev";
+  token: boolean;
+}
+
+/** Accès de l'hôte aux fichiers locaux et au lancement (hors contrat du moteur). */
 export interface Host {
   readonly kind: "bridge" | "mock" | "tauri";
   /** `null` : chemin absent ou illisible. */
@@ -92,5 +103,12 @@ export interface Host {
   list(dir: string): Promise<ListResult>;
   /** Dossier personnel ; `null` s'il est inconnu. */
   home(): Promise<string | null>;
+  /** Version, mode et jeton du lancement. */
+  info(): Promise<HostInfo>;
+  /**
+   * « Quitter l'application » (premier plan seulement) : l'hôte s'arrête après avoir répondu.
+   * Rejette `TransportFailure` s'il refuse (hors premier plan) ou ne répond pas.
+   */
+  quit(): Promise<void>;
   readonly canDropFiles: boolean;
 }

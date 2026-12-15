@@ -153,6 +153,11 @@ describe("MockTransport", () => {
     await expect(mockHost.complete("/")).resolves.toEqual([]);
   });
 
+  test("mock host runs in dev mode, without a token, and cannot quit", async () => {
+    await expect(mockHost.info()).resolves.toMatchObject({ mode: "dev", token: false });
+    await expect(mockHost.quit()).rejects.toBeInstanceOf(TransportFailure);
+  });
+
   test("mock host lists a fixed tree", async () => {
     await expect(mockHost.home()).resolves.toBe("/home/demo");
     const home = await mockHost.list("/home/demo");

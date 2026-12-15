@@ -11,7 +11,7 @@ import { AppProvider } from "../store/context";
 import { DEFAULT_PREFS, type UiPrefs, memoryPrefs } from "../store/prefs";
 import { FakeTransport } from "./fakeTransport";
 
-/** Hôte factice : aucun fichier, aucune complétion. */
+/** Hôte factice : aucun fichier, aucune complétion ; mode `dev` (« Quitter » absent). */
 export const fakeHost: Host = {
   kind: "mock",
   canDropFiles: false,
@@ -19,6 +19,8 @@ export const fakeHost: Host = {
   complete: () => Promise.resolve([]),
   list: () => Promise.resolve({ ok: false, reason: "missing" }),
   home: () => Promise.resolve(null),
+  info: () => Promise.resolve({ version: "test", mode: "dev", token: false }),
+  quit: () => Promise.resolve(),
 };
 
 /** Retire les abonnements du store au démontage du rendu. */

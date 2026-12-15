@@ -16,8 +16,12 @@ use tokio::signal::unix::{SignalKind, signal};
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Jeton aléatoire, mode `dev` (`BridgeConfig::default`) : comportement inchangé.
     let cfg = match ma_bridge::parse_args(std::env::args().skip(1)) {
-        Ok(cfg) => cfg,
+        Ok(cfg) => ma_bridge::BridgeConfig {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            ..cfg
+        },
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);

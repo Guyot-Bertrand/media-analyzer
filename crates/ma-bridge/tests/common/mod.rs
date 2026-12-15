@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::{Bridge, BridgeConfig, URL_PREFIX};
+use ma_bridge::{Auth, Bridge, BridgeConfig, URL_PREFIX};
 use ma_core::Codec;
 use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::events::EventReceiver;
@@ -39,19 +39,26 @@ pub fn token() -> String {
 /// Réglages des tests : jeton imposé [`token`].
 pub fn cfg() -> BridgeConfig {
     BridgeConfig {
-        token: Some(token()),
+        auth: Auth::Fixed(token()),
         ..BridgeConfig::default()
     }
 }
 
 /// Moteur neuf (réglages et espace de travail temporaires) et son récepteur d'événements.
 pub fn engine() -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
+    engine_in(Arc::new(
+        ma_store::Workspace::temporary().expect("espace de travail temporaire"),
+    ))
+}
+
+/// Moteur neuf sur l'espace de travail `workspace` (réglages temporaires).
+pub fn engine_in(
+    workspace: Arc<ma_store::Workspace>,
+) -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
     let config = tempfile::tempdir().expect("dossier des réglages");
     let opts = EngineOptions {
         config_dir: Some(config.path().to_owned()),
-        workspace: Some(Arc::new(
-            ma_store::Workspace::temporary().expect("espace de travail temporaire"),
-        )),
+        workspace: Some(workspace),
         decoders: Arc::new(SoftwareFfmpeg(ma_ffmpeg::FfmpegFactory::default())),
         resolver: Arc::new(ma_open::FsResolver),
         test: TestHooks::default(),
@@ -63,19 +70,26 @@ pub fn engine() -> (Arc<Engine>, EventReceiver, tempfile::TempDir) {
 pub struct Harness {
     pub bridge: Bridge,
     pub engine: Arc<Engine>,
-    _config: tempfile::TempDir,
+    pub config: tempfile::TempDir,
 }
 
 /// Pont neuf sur un moteur neuf.
 pub async fn start(cfg: BridgeConfig) -> Harness {
-    let (engine, events, config) = engine();
+    start_on(engine(), cfg).await
+}
+
+/// Pont neuf sur le moteur `engine` (voir [`engine`], [`engine_in`]).
+pub async fn start_on(
+    (engine, events, config): (Arc<Engine>, EventReceiver, tempfile::TempDir),
+    cfg: BridgeConfig,
+) -> Harness {
     let bridge = Bridge::start(Arc::clone(&engine), events, cfg)
         .await
         .expect("démarrage du pont");
     Harness {
         bridge,
         engine,
-        _config: config,
+        config,
     }
 }
 
@@ -251,6 +265,11 @@ impl Client {
 /// Requête HTTP vers `path` sous le préfixe du pont (`/media-analyzer{path}`).
 pub fn get(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
     reqwest::Client::new().get(format!("http://{}{URL_PREFIX}{path}", b.addr()))
+}
+
+/// Requête HTTP `POST` vers `path` sous le préfixe du pont (`/media-analyzer{path}`).
+pub fn post(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new().post(format!("http://{}{URL_PREFIX}{path}", b.addr()))
 }
 
 /// Requête HTTP vers `path` tel quel (hors préfixe), sans suivre les redirections.
