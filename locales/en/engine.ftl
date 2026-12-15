@@ -83,7 +83,7 @@ tr-pts-absent = PTS error (2.5): no PTS for more than { $limit_ms } ms since the
 syn-unit-truncated = Truncated unit: { $value } bits requested past the end of the data ({ $clause }).
 syn-exp-golomb-too-long = Exp-Golomb code with more than 31 leading zeros ({ $clause }): at least { $value } zeros.
 syn-unreadable-beyond = Cannot read past this field: its faulty value drives the rest of the syntax ({ $clause }; value { $value }).
-syn-trailing-bits = Incorrect RBSP trailing bits ({ $clause }): stop bit is zero, alignment bit is not zero, or extra bytes (value { $value }).
+syn-trailing-bits = Incorrect RBSP trailing bits ({ $clause }): stop bit is zero, alignment bit is not zero, or extra bytes (value read or bytes left: { $value }).
 syn-unit-too-long = Unit of { $value } bytes, reaching the read limit: read up to the limit as cut ({ $clause }).
 syn-not-interpretable = Slice cannot be interpreted: parameter set { $value } missing or unreadable ({ $clause }).
 
@@ -216,6 +216,7 @@ api-unsupported-not-reference-video = Alignment not possible: this video track i
 api-unsupported-codec = Video codec or profile not supported by the decoder.
 api-unsupported-no-syntax = Syntax not available for this file format.
 api-unsupported-path-not-utf8 = File path not supported: it is not valid UTF-8 text.
+api-settings-changed = The settings changed since they were read: nothing was written, read them again and retry.
 api-internal = Internal engine error.
 api-not-decodable-before-first-rap = Picture not decodable: it precedes the first random access point.
 api-not-decodable-leading-of-first-rap = Picture not decodable: it depends on missing pictures, before the first random access point.
@@ -243,11 +244,20 @@ settings-unknown-codes = { $kept ->
 }
 
 # Lifecycle (ma-engine)
-lifecycle-cleanup-failed = Files in the working folder not deleted at startup: { $count } (retried at the next startup).
+lifecycle-cleanup-unsafe = Working folder { $dir } is not safe (permissions too broad, another owner, or a link): fix its permissions; it will not be cleaned up until then.
+lifecycle-cleanup-refused = Working folders or files not cleaned up, access denied: { $count } (retried at the next cleanup).
+lifecycle-cleanup-unreadable = Working folders or files unreadable, not cleaned up: { $count } (retried at the next cleanup).
+lifecycle-cleanup-failed = Files in the working folder not deleted: { $count } (retried at the next cleanup).
 lifecycle-cleanup-removed = Files left by a previous session deleted from the working folder: { $count }.
 lifecycle-remove-failed = Working files of the closed file not deleted: { $count } (deleted at the next startup).
 lifecycle-threads-stuck = Engine shutdown: { $count } worker thread(s) still busy, left running in the background: { $threads }.
-lifecycle-search-rebuild-failed = The report search could not be rebuilt in the chosen language: it stays in the previous language (retried at the next language change).
+lifecycle-param-units-unknown = Units of the parameter set in frame { $carrier } (track { $video }) not located in their frame: read failed ({ $cause }).
+lifecycle-search-rebuild-failed = The report search could not be rebuilt in the chosen language ({ $cause ->
+    [io] input/output error
+    [store] database error
+    [cancelled] database stopped during the rebuild
+   *[internal] internal error
+}): it stays in the previous language (retried at the next language change).
 
 # Report text export (ma-engine)
 export-report-title = Analysis report: { $file }

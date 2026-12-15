@@ -1,0 +1,65 @@
+// Types de la couche `api` : méthodes, requêtes et réponses tirées du contrat (`@contract`, jamais
+// recopié), transport vers le moteur et hôte (fichiers locaux). Trois transports les satisfont :
+// pont local, mock d'enregistrements, Tauri (M6b).
+import type { Answer, EngineByteMethods, EngineMethods, Event, Reply } from "@contract";
+
+/** Méthode du moteur à réponse JSON. */
+export type Method = keyof EngineMethods;
+/** Requête d'une méthode. */
+export type Req<M extends Method> = EngineMethods[M]["request"];
+/** Réponse d'une méthode. */
+export type Res<M extends Method> = EngineMethods[M]["response"];
+/** Méthode du moteur qui rend des octets hors JSON. */
+export type ByteMethod = keyof EngineByteMethods;
+/** Requête d'une méthode d'octets. */
+export type ByteReq<B extends ByteMethod> = EngineByteMethods[B]["request"];
+
+/** Méthodes dont la réponse est une `Reply` (prête ou différée). */
+export type ReplyMethod = { [M in Method]: Res<M> extends Reply<unknown> ? M : never }[Method];
+/** Valeur portée par la `Reply` d'une méthode. */
+export type ReplyValue<M extends ReplyMethod> = Res<M> extends Reply<infer T> ? T : never;
+/** Méthodes dont la réponse est une `Answer` (toujours immédiate, session citée). */
+export type AnswerMethod = { [M in Method]: Res<M> extends Answer<unknown> ? M : never }[Method];
+/** Valeur portée par l'`Answer` d'une méthode. */
+export type AnswerValue<M extends AnswerMethod> = Res<M> extends Answer<infer T> ? T : never;
+
+/** Voie vers le moteur : appels, octets, événements et état de la connexion. */
+export interface Transport {
+  /** Rejette en `EngineFailure` (erreur du moteur) ou `TransportFailure`. */
+  call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>>;
+  /** `null` : le moteur n'a pas (encore) les octets. */
+  bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null>;
+  /** Rend la fonction de désabonnement. */
+  onEvent(listener: (e: Event) => void): () => void;
+  /** `true` à chaque (re)connexion, `false` à la perte. Rend la fonction de désabonnement. */
+  onConnection(listener: (up: boolean) => void): () => void;
+  /**
+   * Retente la connexion si elle est perdue (une tentative en cours est partagée) ; rend vrai si
+   * la connexion est ouverte à la fin, faux sinon. Les changements s'apprennent aussi par
+   * `onConnection`.
+   */
+  reconnect(): Promise<boolean>;
+  dispose(): void;
+}
+
+/** État d'un chemin local. */
+export interface FileStat {
+  isFile: boolean;
+  size: number;
+  modifiedMs: number;
+}
+
+/** Entrée d'un dossier, pour la complétion d'un chemin. */
+export interface PathEntry {
+  name: string;
+  isDir: boolean;
+}
+
+/** Accès de l'hôte aux fichiers locaux (hors contrat du moteur). */
+export interface Host {
+  readonly kind: "bridge" | "mock" | "tauri";
+  /** `null` : chemin absent ou illisible. */
+  stat(path: string): Promise<FileStat | null>;
+  complete(prefix: string): Promise<PathEntry[]>;
+  readonly canDropFiles: boolean;
+}

@@ -422,9 +422,9 @@ mod tests {
     fn duplicate_ts_titles_fail_gate() {
         let r = req("A.01", Lot::Mvp, Status::Draft, &[Level::Ui]);
         let mut a = link("A.01", "affiche l'image", Level::Ui);
-        a.file = PathBuf::from("ui/src/A.test.tsx");
+        a.file = PathBuf::from("app/src/A.test.tsx");
         let mut b = link("A.01", "affiche l'image", Level::Ui);
-        b.file = PathBuf::from("ui/src/B.test.tsx");
+        b.file = PathBuf::from("app/src/B.test.tsx");
         let (_, errs) = evaluate(&[r], &[a, b], &Results::new(), Lot::Mvp, false);
         assert!(
             errs.iter()

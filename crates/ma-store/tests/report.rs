@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ma_core::{Family, Message, MessageSink, MsgDef, Param, Severity};
 use ma_store::{
-    MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind, RunScope, Store, StoreError,
-    StoreOptions, StoredMessage, TextRenderer, Workspace,
+    FrameScope, MessageFilter, NodeCounts, PageAt, PageFrom, PidSel, RunKind, RunScope, Store,
+    StoreError, StoreOptions, StoredMessage, TextRenderer, Workspace,
 };
 use ma_ts::testutil::packet;
 use ma_ts::{PesAssembler, ScannedPacket, parse_packet};
@@ -879,6 +879,109 @@ fn messages_of_frame_filters_pid_and_image() {
     assert_eq!(seqs(Some(0x100), 14, 10), Vec::<u64>::new());
     assert_eq!(s.message(3).unwrap().unwrap().decode_idx, Some(12));
     assert_eq!(s.message(99).unwrap(), None);
+}
+
+/// Messages d'une image d'un TS (UI.SYNC.01) : rattachés à l'image sur la piste, rattachés à
+/// l'image dans son programme (TR 101 290, PID d'une autre piste non vidéo, sans PID), et situés
+/// par leur seule position dans l'intervalle de l'image.
+#[test]
+fn messages_in_frame_take_program_and_position() {
+    let (_w, s) = store();
+    let msg = |family| Message::new(&FILE_SHORT, Severity::Warning, family, "x");
+    push_all(
+        &s,
+        [
+            msg(Family::Video).pid(0x100).frame(12), // 0 : piste, image 12
+            msg(Family::Tr101290).pid(0x101).program(1).frame(12), // 1 : programme 1, image 12
+            msg(Family::Transport).pid(0x101).frame(12), // 2 : PID du programme 1
+            msg(Family::Transport).pid(0x200).frame(12), // 3 : autre vidéo
+            msg(Family::Transport).pid(0x101).at(1_000), // 4 : début de l'image
+            msg(Family::Transport).pid(0x101).at(1_999), // 5 : fin de l'image
+            msg(Family::Transport).pid(0x101).at(2_000), // 6 : image suivante
+            msg(Family::Transport).pid(0x301).at(1_500), // 7 : autre programme
+            msg(Family::Tr101290).pid(0x301).program(2).at(1_500), // 8 : programme 2
+            msg(Family::Tr101290).pid(0x301).program(1).at(1_500), // 9 : programme 1 (son program)
+            msg(Family::Transport).pid(0x101).at(999), // 10 : image précédente
+            msg(Family::Transport).pid(0x101).frame(13), // 11 : image 13
+        ],
+    );
+    let f = MessageFilter::default();
+    let seqs = |scope: &FrameScope, limit| -> Vec<u64> {
+        s.messages_in_frame(&f, scope, limit)
+            .unwrap()
+            .iter()
+            .map(|m| m.seq)
+            .collect()
+    };
+    let scope = FrameScope {
+        decode_idx: 12,
+        pid: Some(0x100),
+        programs: vec![1],
+        program_pids: vec![0x100, 0x101, 0x1000],
+        video_pids: vec![0x100, 0x200],
+        span: Some((1_000, Some(2_000))),
+    };
+    assert_eq!(seqs(&scope, 100), [0, 1, 2, 4, 5, 9]);
+    assert_eq!(seqs(&scope, 3), [0, 1, 2]);
+    // Dernière image d'un index complet : sans borne de fin.
+    let open = FrameScope {
+        span: Some((1_000, None)),
+        ..scope.clone()
+    };
+    assert_eq!(seqs(&open, 100), [0, 1, 2, 4, 5, 6, 9]);
+    // Fin d'image pas encore décidée : rien n'est situé par sa position.
+    let undecided = FrameScope {
+        span: None,
+        ..scope.clone()
+    };
+    assert_eq!(seqs(&undecided, 100), [0, 1, 2]);
+    // Sans programme (piste qui n'est la vidéo de référence d'aucun programme) : la piste seule.
+    let alone = FrameScope {
+        programs: Vec::new(),
+        ..scope
+    };
+    assert_eq!(seqs(&alone, 100), [0]);
+}
+
+/// Programme à deux vidéos (revue finale M6a R-m2) : un message TR 101 290 rattaché à une image
+/// sur le PID d'une vidéo est l'image de la vidéo de référence de son programme (règle de
+/// `Locator::frame`), jamais celle de la vidéo de son PID.
+#[test]
+fn tr101290_messages_go_to_the_reference_video_only() {
+    let (_w, s) = store();
+    let msg = |family| Message::new(&FILE_SHORT, Severity::Warning, family, "x");
+    push_all(
+        &s,
+        [
+            msg(Family::Tr101290).pid(0x100).program(1).frame(12), // 0 : PID de la référence
+            msg(Family::Tr101290).pid(0x200).program(1).frame(12), // 1 : PID de l'autre vidéo
+            msg(Family::Video).pid(0x200).frame(12),               // 2 : l'autre vidéo
+        ],
+    );
+    let f = MessageFilter::default();
+    let seqs = |scope: &FrameScope| -> Vec<u64> {
+        s.messages_in_frame(&f, scope, 100)
+            .unwrap()
+            .iter()
+            .map(|m| m.seq)
+            .collect()
+    };
+    let reference = FrameScope {
+        decode_idx: 12,
+        pid: Some(0x100),
+        programs: vec![1],
+        program_pids: vec![0x100, 0x200, 0x1000],
+        video_pids: vec![0x100, 0x200],
+        span: None,
+    };
+    assert_eq!(seqs(&reference), [0, 1]);
+    let other = FrameScope {
+        decode_idx: 12,
+        pid: Some(0x200),
+        video_pids: vec![0x100, 0x200],
+        ..FrameScope::default()
+    };
+    assert_eq!(seqs(&other), [2]);
 }
 
 #[test]

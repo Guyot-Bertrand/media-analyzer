@@ -1,0 +1,481 @@
+import { MAX_PAGE, type ReportGroup, type ReportPageRequest } from "@contract";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { JSX } from "react";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { I18nProvider } from "../../i18n/I18nProvider";
+import type { RenderLocale } from "../../i18n/locale";
+import { covers } from "../../test/covers";
+import { SYNTHETIC_VIDEO, syntheticReadySession, syntheticStructure } from "../../test/fixtures/syntheticEngine";
+import { syntheticFrameItem } from "../../test/fixtures/syntheticNav";
+import { syntheticReportEngine, syntheticReportRow } from "../../test/fixtures/syntheticReport";
+import { useTheme } from "../../theme";
+import { renderWithApp } from "../../test/render";
+import { MAX_SCROLL_PX } from "./pages";
+import { ReportTable } from "./ReportTable";
+
+/** Hauteur visible simulée de la liste (jsdom ne calcule aucune mise en page) : 20 lignes. */
+const VIEWPORT = 440;
+
+let restore: (() => void) | null = null;
+beforeEach(() => {
+  const proto = HTMLElement.prototype;
+  const saved = Object.getOwnPropertyDescriptor(proto, "clientHeight");
+  Object.defineProperty(proto, "clientHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.dataset["testid"] === "report-scroller" ? VIEWPORT : 0;
+    },
+  });
+  restore = () => {
+    if (saved === undefined) Reflect.deleteProperty(proto, "clientHeight");
+    else Object.defineProperty(proto, "clientHeight", saved);
+  };
+});
+afterEach(() => {
+  restore?.();
+  restore = null;
+});
+
+const ready = { sessionId: 1, session: syntheticReadySession(1) };
+
+function Localized({ locale }: { locale: RenderLocale }): JSX.Element {
+  return (
+    <I18nProvider locale={locale}>
+      <ReportTable />
+    </I18nProvider>
+  );
+}
+
+const rows = (): HTMLElement[] => screen.queryAllByTestId("report-row");
+const seqs = (): number[] => rows().map((r) => Number(r.dataset["seq"] ?? "-1"));
+const pageRequests = (t: { calls: { method: string; request: unknown }[] }): ReportPageRequest[] =>
+  t.calls.filter((c) => c.method === "report_page").map((c) => c.request as ReportPageRequest);
+
+/** Décoche « Regrouper ». */
+function ungroup(): void {
+  fireEvent.click(screen.getByTestId("report-group"));
+}
+
+function scrollTo(top: number): void {
+  const scroller = screen.getByTestId("report-scroller");
+  scroller.scrollTop = top;
+  fireEvent.scroll(scroller);
+}
+
+/** Rapport sous la pose du thème et de la densité sur <html> (comme `App`). */
+function Themed(): JSX.Element {
+  useTheme();
+  return <ReportTable />;
+}
+
+describe("report table", () => {
+  test("density change resizes the report rows at once", async () => {
+    // Hauteurs des deux densités, comme `tokens.css` et `global.css`.
+    const sheet = document.createElement("style");
+    sheet.textContent = ':root { --row-h: 22px; } :root[data-density="comfortable"] { --row-h: 28px; }';
+    document.head.append(sheet);
+    try {
+      const { transport } = syntheticReportEngine({ total: 1_000 });
+      const { store } = renderWithApp(<Themed />, { transport, state: ready });
+      ungroup();
+      await waitFor(() => expect(seqs()).toContain(1));
+      const topOf = (seq: number): number =>
+        Number.parseFloat(rows().find((r) => r.dataset["seq"] === String(seq))?.style.top ?? "NaN");
+      expect(topOf(1) - topOf(0)).toBe(22);
+      act(() => store.getState().updatePrefs({ density: "comfortable" }));
+      await waitFor(() => expect(topOf(1) - topOf(0)).toBe(28));
+      // Ligne active gardée visible avec la nouvelle hauteur.
+      const grid = screen.getByTestId("report-table");
+      const scroller = screen.getByTestId("report-scroller");
+      for (let i = 0; i < 30; i++) fireEvent.keyDown(grid, { key: "ArrowDown" });
+      const active = document.getElementById(grid.getAttribute("aria-activedescendant") ?? "");
+      const top = Number.parseFloat(active?.style.top ?? "NaN");
+      // La première flèche prend la ligne 0 : la 30e mène au rang 29.
+      expect(top).toBe(29 * 28);
+      expect(top + 28).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+      expect(top).toBeGreaterThanOrEqual(scroller.scrollTop);
+    } finally {
+      sheet.remove();
+      delete document.documentElement.dataset["density"];
+    }
+  });
+
+  test("five million rows keep the dom bounded and the last row reachable", async () => {
+    covers("RPT.SCALE.01");
+    const { transport } = syntheticReportEngine({ total: 5_000_000 });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    expect(rows().length).toBeLessThan(100);
+    expect(screen.getByTestId("report-total")).toHaveTextContent(/5\s000\s000 messages/);
+    // Défilement jusqu'à la fin : page alignée du dernier rang, dernière ligne rendue.
+    scrollTo(MAX_SCROLL_PX - VIEWPORT);
+    await waitFor(() => expect(seqs()).toContain(4_999_999));
+    expect(pageRequests(transport).some((r) => r.from.type === "row" && r.from.row === 4_999_500)).toBe(true);
+    expect(rows().length).toBeLessThan(100);
+    expect(pageRequests(transport).every((r) => r.limit <= MAX_PAGE)).toBe(true);
+  });
+
+  test("end key reaches the last of five million rows", async () => {
+    const { transport } = syntheticReportEngine({ total: 5_000_000 });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    const grid = screen.getByTestId("report-table");
+    fireEvent.keyDown(grid, { key: "End" });
+    await waitFor(() => expect(seqs()).toContain(4_999_999));
+    const active = grid.getAttribute("aria-activedescendant") ?? "";
+    expect(document.getElementById(active)).toHaveAttribute("data-seq", "4999999");
+  });
+
+  test("keyboard moves never cut the active row among five million", async () => {
+    const { transport } = syntheticReportEngine({ total: 5_000_000 });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    const grid = screen.getByTestId("report-table");
+    const scroller = screen.getByTestId("report-scroller");
+    const activeInView = (): void => {
+      const row = document.getElementById(grid.getAttribute("aria-activedescendant") ?? "");
+      const top = Number.parseFloat(row?.style.top ?? "NaN");
+      expect(top).toBeGreaterThanOrEqual(scroller.scrollTop);
+      expect(top + 22).toBeLessThanOrEqual(scroller.scrollTop + VIEWPORT);
+    };
+    for (let i = 0; i < 30; i++) {
+      fireEvent.keyDown(grid, { key: "ArrowDown" });
+      activeInView();
+    }
+    for (let i = 0; i < 30; i++) {
+      fireEvent.keyDown(grid, { key: "ArrowUp" });
+      activeInView();
+    }
+  });
+
+  test("a resized list brings the active row back into view", async () => {
+    let viewport = VIEWPORT;
+    const observers: (() => void)[] = [];
+    const saved = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly cb: () => void) {}
+      observe(): void {
+        observers.push(this.cb);
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+    const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset["testid"] === "report-scroller" ? viewport : 0;
+      },
+    });
+    try {
+      const { transport } = syntheticReportEngine({ total: 100 });
+      renderWithApp(<ReportTable />, { transport, state: ready });
+      ungroup();
+      await waitFor(() => expect(seqs()).toContain(0));
+      const grid = screen.getByTestId("report-table");
+      const scroller = screen.getByTestId("report-scroller");
+      for (let i = 0; i < 15; i++) fireEvent.keyDown(grid, { key: "ArrowDown" });
+      expect(scroller.scrollTop).toBe(0);
+      // Première flèche : première ligne ; la quinzième flèche rend active la ligne de rang 14.
+      expect(document.getElementById(grid.getAttribute("aria-activedescendant") ?? "")).toHaveAttribute("data-seq", "14");
+      // Vue réduite à dix lignes : la ligne active revient en bas de la vue.
+      viewport = 220;
+      act(() => observers.forEach((cb) => cb()));
+      expect(scroller.scrollTop).toBe(15 * 22 - 220);
+    } finally {
+      globalThis.ResizeObserver = saved;
+      if (height !== undefined) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+    }
+  });
+
+  test("fast scroll applies only the last page", async () => {
+    const { transport, held } = syntheticReportEngine({ total: 100_000, hold: (from) => from > 0 });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    scrollTo(50_000 * 22);
+    await waitFor(() => expect(held.map((h) => h.from)).toContain(50_000));
+    scrollTo(90_000 * 22);
+    await waitFor(() => expect(held.map((h) => h.from)).toContain(90_000));
+    const late = held.find((h) => h.from === 50_000);
+    const last = held.find((h) => h.from === 90_000);
+    // La dernière page arrive d'abord, l'abandonnée ensuite : elle n'est jamais montrée.
+    await act(async () => {
+      last?.resolve();
+      await Promise.resolve();
+      late?.resolve([syntheticReportRow(90_000, { seq: 50_000 })]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(seqs()).toContain(90_000));
+    expect(seqs().filter((s) => s >= 50_000 && s < 50_500)).toEqual([]);
+    expect(seqs().every((s) => s >= 89_990 && s < 90_500)).toBe(true);
+  });
+
+  test("a short page is read again while the engine has more rows", async () => {
+    let first = true;
+    const { transport, held } = syntheticReportEngine({
+      total: 3,
+      hold: () => {
+        const h = first;
+        first = false;
+        return h;
+      },
+    });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(held).toHaveLength(1));
+
+    // Réponse courte : une ligne, alors que le moteur en compte trois.
+    await act(async () => {
+      held[0]?.resolve([syntheticReportRow(0)]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(seqs()).toEqual([0, 1, 2]));
+
+    expect(pageRequests(transport).map((r) => r.limit)).toEqual([3, 3]);
+  });
+
+  test("a page in flight while the counts grow is finished then read again", async () => {
+    let total = 3;
+    let first = true;
+    const { transport, held } = syntheticReportEngine({
+      rowsOf: () => ({ count: total, row: (r) => syntheticReportRow(r) }),
+      hold: () => {
+        const h = first;
+        first = false;
+        return h;
+      },
+    });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(held).toHaveLength(1));
+    total = 5;
+    act(() =>
+      transport.emit({
+        type: "report_counts",
+        session: 1,
+        counts: { errors: 5, warnings: 0, infos: 0, muted: 0, runs: [0, 1] },
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("report-chip-error")).toHaveTextContent("5"));
+    // La lecture en vol n'est pas abandonnée pour une nouvelle à chaque compteur.
+    expect(pageRequests(transport)).toHaveLength(1);
+    await act(async () => {
+      held[0]?.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(seqs()).toEqual([0, 1, 2, 3, 4]));
+    expect(pageRequests(transport).map((r) => r.limit)).toEqual([3, 5]);
+  });
+
+  test("report page from a closed session is never shown", async () => {
+    const { transport, held } = syntheticReportEngine({ total: 30, hold: (_, session) => session === 1 });
+    transport.on("session", () => syntheticReadySession(2));
+    transport.on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(held).toHaveLength(1));
+    act(() => transport.emit({ type: "session", session: 2, state: "ready", error: null }));
+    await waitFor(() => expect(store.getState().sessionId).toBe(2));
+    await act(async () => {
+      held[0]?.resolve([syntheticReportRow(0, { description: { id: "tr-cc-duplicate", params: [["cc", { type: "int", value: 9 }]] } })]);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(seqs()).toContain(0));
+    expect(screen.getByTestId("report-scroller")).not.toHaveTextContent(/compteur 9/);
+    expect(screen.getByTestId("report-scroller")).toHaveTextContent(/compteur attendu 1/);
+  });
+
+  test("descriptions switch language without a new request", async () => {
+    const { transport } = syntheticReportEngine({ total: 3 });
+    const view = renderWithApp(<Localized locale="fr" />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(screen.getByTestId("report-scroller")).toHaveTextContent(/compteur attendu 1, reçu 2/));
+    const before = transport.calls.length;
+    view.rerender(<Localized locale="en" />);
+    await waitFor(() => expect(screen.getByTestId("report-scroller")).toHaveTextContent(/expected counter 1, got 2/));
+    expect(transport.calls.length).toBe(before);
+  });
+
+  test("grouping can be turned off", async () => {
+    covers("RPT.GROUP.01");
+    const groups: ReportGroup[] = [
+      { id: "tr-cc-error", pid: 0x0101, severity: "error", family: "tr101290", stored: 4, total: 4, first_seq: 0 },
+      { id: "tr-cc-duplicate", pid: 0x0101, severity: "error", family: "tr101290", stored: 1, total: 1, first_seq: 4 },
+    ];
+    const { transport } = syntheticReportEngine({
+      groups,
+      rowsOf: (f) => {
+        if (f?.ids?.[0] === "tr-cc-error") return { count: 4, row: (r) => syntheticReportRow(r) };
+        if (f?.ids?.[0] === "tr-cc-duplicate") return { count: 1, row: () => syntheticReportRow(4) };
+        return { count: 5, row: (r) => syntheticReportRow(r) };
+      },
+    });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    // Regroupé par défaut : deux en-têtes, le premier « × 4 ».
+    await waitFor(() => expect(rows().map((r) => r.dataset["kind"])).toEqual(["head", "head"]));
+    expect(within(rows()[0] as HTMLElement).getByTestId("report-group-count")).toHaveTextContent("× 4");
+    expect(within(rows()[1] as HTMLElement).queryByTestId("report-group-count")).toBeNull();
+    // Déplié : ses quatre messages.
+    fireEvent.click(within(rows()[0] as HTMLElement).getByTestId("report-group-toggle"));
+    await waitFor(() => expect(rows().filter((r) => r.dataset["kind"] === "member")).toHaveLength(4));
+    expect(rows().map((r) => r.dataset["kind"])).toEqual(["head", "member", "member", "member", "member", "head"]);
+    // Regroupement désactivé : les cinq messages, sans groupe.
+    ungroup();
+    await waitFor(() => expect(seqs()).toEqual([0, 1, 2, 3, 4]));
+    expect(rows().every((r) => r.dataset["kind"] === "row")).toBe(true);
+    expect(pageRequests(transport).at(-1)?.filter?.ids).toBeUndefined();
+  });
+
+  test("groups beyond max groups are said to be cut", async () => {
+    const { transport } = syntheticReportEngine({
+      total: 1,
+      truncated: true,
+      groups: [{ id: "tr-cc-error", pid: 0x0101, severity: "error", family: "tr101290", stored: 1, total: 1, first_seq: 0 }],
+    });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    await waitFor(() => expect(screen.getByTestId("report-groups-truncated")).toBeInTheDocument());
+  });
+
+  test("error chip and search filter the requests", async () => {
+    const { transport } = syntheticReportEngine({ total: 3 });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toHaveLength(3));
+    fireEvent.click(screen.getByTestId("report-chip-error"));
+    expect(screen.getByTestId("report-chip-error")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.change(screen.getByTestId("report-search"), { target: { value: "PCR" } });
+    await waitFor(() =>
+      expect(pageRequests(transport).at(-1)?.filter).toEqual({ severities: ["error"], text: "PCR" }),
+    );
+    // Les compteurs des puces ignorent le filtre de gravité.
+    const counts = transport.calls.filter((c) => c.method === "report_counts").at(-1)?.request as { filter: unknown };
+    expect(counts.filter).toEqual({ text: "PCR" });
+  });
+
+  test("a failed read is shown as a failure, never as no message", async () => {
+    const { transport } = syntheticReportEngine({ total: 3 });
+    transport.on("report_counts", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }));
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    expect(screen.queryByTestId("report-empty")).toBeNull();
+  });
+
+  test("double click on a message makes its frame current", async () => {
+    const { transport } = syntheticReportEngine({ total: 30 });
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(7));
+    fireEvent.doubleClick(rows().find((r) => r.dataset["seq"] === "7") as HTMLElement);
+    await waitFor(() => expect(store.getState().current).toEqual({ video: 0x0100, presIdx: 7 }));
+  });
+
+  test("messages of the current frame are marked", async () => {
+    const { transport } = syntheticReportEngine({ total: 30 });
+    // Image courante : présentation 3, décodage 4 ; ses messages : rangs 3 et 28.
+    transport.on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 25, items: [syntheticFrameItem(3, { decode_idx: 4 })] },
+    }));
+    transport.on("report_of_frame", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: {
+        video: r.video,
+        decode_idx: r.decode_idx,
+        rows: r.decode_idx === 4 ? [syntheticReportRow(3), syntheticReportRow(28)] : [],
+        more: false,
+      },
+    }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(seqs()).toContain(0));
+    act(() => store.setState({ current: { video: SYNTHETIC_VIDEO, presIdx: 3 } }));
+    await waitFor(() =>
+      expect(rows().filter((r) => r.dataset["current"] === "true").map((r) => Number(r.dataset["seq"]))).toEqual([3]),
+    );
+    expect(transport.calls.find((c) => c.method === "report_of_frame")?.request).toEqual({
+      session: 1,
+      video: SYNTHETIC_VIDEO,
+      decode_idx: 4,
+      limit: MAX_PAGE,
+    });
+  });
+
+  test("an export running when another file opens ends on file closed", async () => {
+    const { transport } = syntheticReportEngine({ total: 3 });
+    transport.on("export_report", (r) => ({ session: r.session, value: { job: 9 } }));
+    transport.on("session", () => syntheticReadySession(2));
+    transport.on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready });
+    await waitFor(() => expect(screen.getByTestId("report-export")).toHaveAttribute("aria-disabled", "false"));
+    fireEvent.click(screen.getByTestId("report-export"));
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
+    act(() => transport.emit({ type: "session", session: 2, state: "ready", error: null }));
+    await waitFor(() => expect(store.getState().sessionId).toBe(2));
+    expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "failed");
+    expect(screen.getByTestId("export-message")).toHaveTextContent(/fermé|closed/i);
+  });
+
+  test("retry in the same pass as another failure leaves no page loading forever", async () => {
+    const asked = new Set<number>();
+    const { transport, held } = syntheticReportEngine({
+      total: 1000,
+      hold: (from) => {
+        const first = !asked.has(from);
+        asked.add(from);
+        return first;
+      },
+    });
+    renderWithApp(<ReportTable />, { transport, state: ready });
+    ungroup();
+    await waitFor(() => expect(held).toHaveLength(1));
+    // Rangs 490 à 510 visibles : pages 0 et 500.
+    scrollTo(490 * 22);
+    await waitFor(() => expect(held.map((h) => h.from)).toEqual([0, 500]));
+    await act(async () => {
+      held[0]?.fail();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("report-alert")).toBeInTheDocument());
+    // L'échec de la page 500 est réglé, puis « Réessayer », sans rendu entre les deux.
+    await act(async () => {
+      held[1]?.fail();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      fireEvent.click(within(screen.getByTestId("report-alert")).getByRole("button"));
+    });
+    await waitFor(() => expect(seqs()).toContain(500));
+    expect(seqs()).not.toContain(-1);
+  });
+
+  test("an export dialog kept open after another file keeps its own scope", async () => {
+    const { transport } = syntheticReportEngine({ total: 3 });
+    transport.on("export_report", (r) => ({ session: r.session, value: { job: 9 } }));
+    transport.on("session", () => syntheticReadySession(2));
+    transport.on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }));
+    transport.on("select_video", (r) => ({ session: r.session, value: null }));
+    transport.on("report_counts", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { errors: r.session === 1 ? 3 : 0, warnings: 0, infos: 0, muted: 0, runs: [0, 1] },
+    }));
+    const { store } = renderWithApp(<ReportTable />, { transport, state: ready, locale: "en" });
+    await waitFor(() => expect(screen.getByTestId("report-export")).toHaveAttribute("aria-disabled", "false"));
+    fireEvent.click(screen.getByTestId("report-export"));
+    expect(screen.getByTestId("export-scope")).toHaveTextContent("3");
+    fireEvent.click(screen.getByTestId("export-start"));
+    await waitFor(() => expect(screen.getByTestId("export-dialog")).toHaveAttribute("data-state", "running"));
+    act(() => transport.emit({ type: "session", session: 2, state: "ready", error: null }));
+    await waitFor(() => expect(store.getState().sessionId).toBe(2));
+    await waitFor(() => expect(screen.getByTestId("report-total")).toHaveTextContent(/^0 /));
+    expect(screen.getByTestId("export-scope")).toHaveTextContent("3");
+  });
+});

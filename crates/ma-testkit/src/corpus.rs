@@ -181,6 +181,10 @@ pub struct CorpusEntry {
     expected_bps: BTreeMap<String, u64>,
     #[serde(default)]
     expect: Vec<Expected>,
+    /// `tr_flood` : nombre d'occurrences attendues par indicateur ; voir
+    /// [`CorpusEntry::expect_counts`].
+    #[serde(default)]
+    expect_count: BTreeMap<String, u64>,
     #[serde(default)]
     tsduck_gap: Vec<Gap>,
     #[serde(default)]
@@ -261,6 +265,13 @@ impl CorpusEntry {
     #[must_use]
     pub fn expect(&self) -> &[Expected] {
         &self.expect
+    }
+
+    /// Nombre d'occurrences attendues par indicateur (« 1.4 » → n) d'un fichier `tr_flood`, trop
+    /// nombreuses pour la liste [`CorpusEntry::expect`] ; vide ailleurs.
+    #[must_use]
+    pub fn expect_counts(&self) -> &BTreeMap<String, u64> {
+        &self.expect_count
     }
 
     /// Écarts à `TSDuck` consignés.
@@ -450,10 +461,14 @@ mod tests {
 
     #[test]
     fn manifest_lists_the_corpus() {
-        assert_eq!(entries().len(), 45);
-        assert_eq!(all().len(), 45);
+        assert_eq!(entries().len(), 47);
+        assert_eq!(all().len(), 47);
         assert_eq!(all().iter().filter(|e| e.has("tr_injected")).count(), 9);
         assert_eq!(all().iter().filter(|e| e.has("syntax_error")).count(), 3);
+        let flood = manifest("tr_flood");
+        assert!(flood.has("tr_flood") && flood.expect().is_empty());
+        assert!(flood.expect_counts()["1.4"] >= 100_000);
+        assert!(manifest("mpeg2_576i_open").has("open_gop"));
         let e = manifest("hevc_720p_main10");
         assert_eq!(e.codec, "hevc");
         assert_eq!(e.dims(), Size { w: 1280, h: 720 });

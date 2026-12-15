@@ -13,12 +13,12 @@ use common::{
 };
 use ma_bits::{UnitTree, Value};
 use ma_core::PicStructure;
-use ma_engine::TestHooks;
 use ma_engine::api::{
-    Alignment, ApiError, FrameData, JobId, JobResult, JobState, NodeValue, NotReadyReason,
+    Alignment, ApiError, FrameData, IoKind, JobId, JobResult, JobState, NodeValue, NotReadyReason,
     ParamSetName, ParamValue, PicStructureName, PtsOrderName, Reply, SessionId, SessionState,
-    SyntaxFrame, SyntaxNodeView, UnitTreeView,
+    Severity, SyntaxFrame, SyntaxNodeView, UnitTreeView,
 };
+use ma_engine::{OffsetRead, TestHooks};
 use ma_open::{MediaFile, SyntaxAccess};
 use ma_store::ReadLane;
 use ma_testkit::corpus_file;
@@ -159,6 +159,7 @@ fn syntax_frame_mirrors_the_engine_tree() {
             (got.id, got.decode_idx, got.offset),
             (want.id, want.decode_idx, want.offset)
         );
+        assert!(got.offset_known);
         assert_eq!(got.trees.len(), want.trees.len());
         for (g, w) in got.trees.iter().zip(&want.trees) {
             assert_eq!(view_nodes(&g.tree), engine_nodes(w));
@@ -167,6 +168,126 @@ fn syntax_frame_mirrors_the_engine_tree() {
     }
     let kinds: Vec<_> = f.active.iter().map(|a| a.kind).collect();
     assert_eq!(kinds, [ParamSetName::Sps, ParamSetName::Pps]);
+}
+
+/// Moteur dont les lectures `read` de la place d'un jeu échouent sur `error`.
+fn engine_failing(read: OffsetRead, error: ApiError) -> TestEngine {
+    engine_with_hooks(TestHooks {
+        offset_read: Some(Arc::new(move |r| (r == read).then(|| error.clone()))),
+        ..TestHooks::default()
+    })
+}
+
+/// `syntax_frame` de l'image `n`, réponse différée attendue : résultat ou erreur.
+fn try_syntax_frame(
+    t: &TestEngine,
+    s: SessionId,
+    video: u32,
+    n: u32,
+) -> Result<SyntaxFrame, ApiError> {
+    match t.syntax_frame(s, video, n)? {
+        Reply::Ready { value, .. } => Ok(value),
+        Reply::Deferred { job, .. } => {
+            job_value(t, s, job).map(|r| r.into_syntax_frame().expect("syntaxe"))
+        }
+    }
+}
+
+/// Messages `lifecycle-param-units-unknown` du journal : (image porteuse, cause).
+fn units_unknown(t: &TestEngine) -> Vec<(ParamValue, ParamValue)> {
+    t.lifecycle()
+        .messages
+        .into_iter()
+        .filter(|m| m.message.id == "lifecycle-param-units-unknown")
+        .map(|m| {
+            assert_eq!(m.severity, Severity::Warning);
+            let p = |n: &str| {
+                m.message
+                    .params
+                    .iter()
+                    .find(|(k, _)| k == n)
+                    .expect(n)
+                    .1
+                    .clone()
+            };
+            (p("carrier"), p("cause"))
+        })
+        .collect()
+}
+
+/// Lecture des jeux de paramètres de la base en échec (crochet) : l'image est rendue quand
+/// même, unités des jeux non situées (`offset_known` faux), octet du fichier de l'AU porteuse
+/// gardé, arbres présents, échec noté au journal.
+#[test]
+fn unreadable_param_set_offset_degrades_to_unknown() {
+    let t = engine_failing(
+        OffsetRead::ParamSets,
+        ApiError::Io {
+            kind: IoKind::Modified,
+        },
+    );
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let f = try_syntax_frame(&t, s, video, 0).expect("syntaxe rendue");
+    let want = access(&t, s, video).frame(0, &|| false).expect("arbre");
+    assert_eq!(f.active.len(), 2);
+    assert_eq!(f.active.len(), want.syntax.active.len());
+    for (got, want) in f.active.iter().zip(&want.syntax.active) {
+        assert!(!got.offset_known, "{:?}", got.kind);
+        assert_eq!(
+            (got.id, got.decode_idx, got.offset),
+            (want.id, want.decode_idx, want.offset)
+        );
+        assert_eq!(got.trees.len(), want.trees.len());
+        for (g, w) in got.trees.iter().zip(&want.trees) {
+            assert_eq!(g.offset, None, "unité non située");
+            assert_ne!(g.tree.nodes.len(), 0, "arbre présent");
+            assert_eq!(view_nodes(&g.tree), engine_nodes(w));
+        }
+    }
+    assert_eq!(f.units.len(), want.syntax.units.len());
+    let logged = units_unknown(&t);
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert_eq!(logged[0].1, ParamValue::Text("api-io-modified".into()));
+}
+
+/// Lecture de l'AU qui porte les jeux en échec : même dégradation, l'image demandée rendue.
+#[test]
+fn unreadable_carrier_au_degrades_to_unknown() {
+    let t = engine_failing(
+        OffsetRead::Carrier,
+        ApiError::Io {
+            kind: IoKind::Modified,
+        },
+    );
+    let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+    let n = 3;
+    let f = try_syntax_frame(&t, s, video, n).expect("syntaxe rendue");
+    let elsewhere: Vec<_> = f.active.iter().filter(|a| a.decode_idx != n).collect();
+    assert_ne!(elsewhere.len(), 0, "jeux portés par une autre image");
+    for a in elsewhere {
+        assert!(!a.offset_known, "{:?}", a.kind);
+        assert!(a.trees.iter().all(|u| u.offset.is_none()));
+        assert_ne!(a.trees.len(), 0);
+    }
+    assert_ne!(units_unknown(&t).len(), 0, "échec noté au journal");
+    // L'image elle-même est gardée (octets lus par `syntax_bytes`).
+    assert!(t.syntax_bytes(s, video, n).is_ok());
+}
+
+/// Annulation et base supprimée ne sont jamais dégradées : la requête échoue, rien au journal.
+#[test]
+fn cancelled_or_discarded_offset_read_fails_the_request() {
+    for e in [
+        ApiError::Cancelled,
+        ApiError::Io {
+            kind: IoKind::Discarded,
+        },
+    ] {
+        let t = engine_failing(OffsetRead::ParamSets, e.clone());
+        let (s, video) = open_indexed(&t, &corpus_file("es_h264"));
+        assert_eq!(try_syntax_frame(&t, s, video, 0).map(|_| ()), Err(e));
+        assert_eq!(units_unknown(&t), Vec::new());
+    }
 }
 
 fn find<'a>(nodes: &'a [SyntaxNodeView], name: &str) -> Option<&'a SyntaxNodeView> {

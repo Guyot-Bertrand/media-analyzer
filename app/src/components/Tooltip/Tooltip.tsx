@@ -1,0 +1,149 @@
+// Infobulle (Systeme.dc.html) : texte explicatif et raccourci rappelé, ouverte au survol et au
+// focus de l'élément, fermée par Échap. Le texte est aussi porté par l'élément (`data-tip`), et
+// l'infobulle ouverte le décrit (`aria-describedby`).
+import {
+  cloneElement,
+  useEffect,
+  useId,
+  useState,
+  type CSSProperties,
+  type FocusEvent,
+  type JSX,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactElement,
+} from "react";
+import { createPortal } from "react-dom";
+import { shortcutLabel } from "../../hooks/useShortcuts";
+import { useT } from "../../i18n/I18nProvider";
+import "./Tooltip.css";
+
+/** Événement émis à l'ouverture d'une infobulle (détail : son identifiant). */
+const OPEN_EVENT = "ma-tooltip-open";
+
+/** Écart entre l'élément et l'infobulle, et marge au bord de la fenêtre (px). */
+const GAP = 6;
+/** Largeur maximale de l'infobulle (Systeme.dc.html), pour la garder dans la fenêtre. */
+const MAX_WIDTH = 300;
+/** Hauteur réservée sous l'élément ; en deçà, l'infobulle s'ouvre au-dessus. */
+const ROOM_BELOW = 72;
+
+interface ChildProps {
+  "data-tip"?: string;
+  "aria-describedby"?: string;
+  onMouseEnter?: (e: MouseEvent<HTMLElement>) => void;
+  onMouseLeave?: (e: MouseEvent<HTMLElement>) => void;
+  onMouseDownCapture?: (e: MouseEvent<HTMLElement>) => void;
+  onFocusCapture?: (e: FocusEvent<HTMLElement>) => void;
+  onBlurCapture?: (e: FocusEvent<HTMLElement>) => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
+}
+
+/** Élément sur lequel le pointeur vient d'appuyer : le focus qu'il reçoit n'est pas un focus clavier. */
+const press: { target: EventTarget | null } = { target: null };
+function markPress(target: EventTarget): void {
+  press.target = target;
+}
+/** Vrai si `target` reçoit le focus d'un appui du pointeur (l'appui est consommé). */
+function takePress(target: EventTarget): boolean {
+  const pressed = press.target === target;
+  press.target = null;
+  return pressed;
+}
+
+/** Position fixe de l'infobulle d'après la boîte de l'élément. */
+function place(r: DOMRect): CSSProperties {
+  const left = Math.max(GAP, Math.min(r.left, window.innerWidth - MAX_WIDTH - GAP));
+  return r.bottom + ROOM_BELOW > window.innerHeight
+    ? { left, bottom: window.innerHeight - r.top + GAP }
+    : { left, top: r.bottom + GAP };
+}
+
+export function Tooltip({
+  content,
+  shortcut,
+  hover = true,
+  children,
+}: {
+  content: string;
+  shortcut?: string;
+  /** Ouverte aussi au survol (faux pour une région qui contient d'autres éléments à infobulle). */
+  hover?: boolean;
+  children: ReactElement;
+}): JSX.Element {
+  const t = useT();
+  const id = useId();
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const child = children as ReactElement<ChildProps>;
+  const p = child.props;
+  const open = (e: { currentTarget: HTMLElement }): void => {
+    setAnchor(e.currentTarget.getBoundingClientRect());
+    window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: id }));
+  };
+  // Une seule infobulle à la fois : celle qui s'ouvre ferme les autres (survol et focus mêlés).
+  const isOpen = anchor !== null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onOther = (e: Event): void => {
+      if ((e as CustomEvent<string>).detail !== id) setAnchor(null);
+    };
+    window.addEventListener(OPEN_EVENT, onOther);
+    return () => window.removeEventListener(OPEN_EVENT, onOther);
+  }, [isOpen, id]);
+  const close = (): void => setAnchor(null);
+  // Focus reçu sans appui du pointeur (clavier) ; appui en cours sur l'élément.
+  const [keyFocus, setKeyFocus] = useState(false);
+  const described = [p["aria-describedby"], anchor === null ? undefined : id]
+    .filter((x) => x !== undefined)
+    .join(" ");
+  const trigger = cloneElement(child, {
+    "data-tip": content,
+    ...(described === "" ? {} : { "aria-describedby": described }),
+    onMouseEnter: (e) => {
+      p.onMouseEnter?.(e);
+      if (hover) open(e);
+    },
+    onMouseLeave: (e) => {
+      p.onMouseLeave?.(e);
+      // Élément focalisé sans pointeur (clavier) : son infobulle de focus reste ouverte après le survol.
+      if (hover && !(keyFocus && e.currentTarget === document.activeElement)) close();
+    },
+    // Phase de capture : laisse `onFocus`/`onBlur` à l'enfant (le séparateur des panneaux les
+    // impose), et ne s'ouvre que pour l'élément lui-même, pas pour un descendant focalisé.
+    onMouseDownCapture: (e) => {
+      p.onMouseDownCapture?.(e);
+      markPress(e.currentTarget);
+    },
+    onFocusCapture: (e) => {
+      p.onFocusCapture?.(e);
+      if (e.target !== e.currentTarget) return;
+      setKeyFocus(!takePress(e.currentTarget));
+      open(e);
+    },
+    onBlurCapture: (e) => {
+      p.onBlurCapture?.(e);
+      if (e.target !== e.currentTarget) return;
+      setKeyFocus(false);
+      close();
+    },
+    onKeyDown: (e) => {
+      p.onKeyDown?.(e);
+      if (e.key === "Escape") close();
+    },
+  });
+  return (
+    <>
+      {trigger}
+      {anchor !== null &&
+        createPortal(
+          <div role="tooltip" id={id} className="tooltip" style={place(anchor)}>
+            <span className="tooltip-text">{content}</span>
+            {shortcut !== undefined && (
+              <span className="tooltip-keys mono">{shortcutLabel(shortcut, t("key-shift"))}</span>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}

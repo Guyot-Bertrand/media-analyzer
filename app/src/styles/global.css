@@ -1,0 +1,55 @@
+/* Styles globaux : jetons de design (seule source des couleurs) et polices embarquées. */
+@import "@design/tokens.css";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/ibm-plex-mono/600.css";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-0);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+.app-root {
+  height: 100%;
+}
+
+/* Densité « confortable » des tableaux (préférence, SET.DISPLAY.01) : lignes plus hautes ; la
+   densité compacte est celle des maquettes (`--row-h` de tokens.css). */
+:root[data-density="comfortable"] {
+  --row-h: 28px;
+}
+
+/* Boutons des dialogues et des états (Etats.dc.html : 30 px, rayon 5 px). */
+.button {
+  height: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button-primary {
+  padding: 0 14px;
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.button-secondary {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text);
+}

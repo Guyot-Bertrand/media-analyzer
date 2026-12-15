@@ -39,10 +39,13 @@ use ma_open::{MediaFile, SyntaxAccess, SyntaxError};
 use ma_store::ReadLane;
 
 use crate::api::{
-    ActiveParamView, Alignment, ApiError, AuUnitView, FrameData, MsgRef, NodeValue, ParamUnitView,
-    ParamValue, SeqStats, SyntaxFrame, SyntaxNodeView, TreeEnd, UnitTreeView, UnsupportedReason,
+    ActiveParamView, Alignment, ApiError, AuUnitView, FrameData, IoKind, MsgRef, NodeValue,
+    ParamUnitView, ParamValue, SeqStats, Severity, SyntaxFrame, SyntaxNodeView, TreeEnd,
+    UnitTreeView, UnsupportedReason,
 };
 use crate::convert;
+use crate::hooks::{OffsetRead, OffsetReadHook};
+use crate::lifecycle::{self, Journal};
 use crate::sched::CancelToken;
 use crate::session::Session;
 
@@ -234,7 +237,28 @@ fn fault(rule: &'static Rule, node: &SyntaxNode, faults: &[Fault]) -> MsgRef {
     }
 }
 
+#[cfg(test)]
 fn node(n: &SyntaxNode, faults: &[Fault]) -> SyntaxNodeView {
+    node_in(0, n, faults, &[])
+}
+
+/// Règles posées sur un groupe avant son premier champ (`UnitTree::group_rules`), avec le bit
+/// du groupe : (indice du groupe, bit, règle).
+type GroupRules = [(u32, u64, &'static Rule)];
+
+fn group_rules(t: &UnitTree) -> Vec<(u32, u64, &'static Rule)> {
+    t.group_rules
+        .iter()
+        .filter_map(|&(i, r)| {
+            let n = t.nodes.get(usize::try_from(i).ok()?)?;
+            Some((i, n.bit_offset, r))
+        })
+        .collect()
+}
+
+/// Vue du nœud `n`, d'indice `i` dans l'arbre.
+fn node_in(i: u32, n: &SyntaxNode, faults: &[Fault], groups: &GroupRules) -> SyntaxNodeView {
+    let others = other_rules(i, n, faults, groups);
     SyntaxNodeView {
         name: n.name.to_owned(),
         idx: n.idx.as_slice().to_vec(),
@@ -243,8 +267,62 @@ fn node(n: &SyntaxNode, faults: &[Fault]) -> SyntaxNodeView {
         value: n.value.map(value),
         interp: n.interp.map(convert::interp),
         fault: n.error.map(|r| fault(r, n, faults)),
+        more_faults: others.iter().map(|&r| fault(r, n, faults)).collect(),
+        severity: severity(n, &others),
         children: (n.children.start, n.children.end),
     }
+}
+
+/// Autres règles du nœud que la sienne (`error`), une par règle, dans l'ordre où elles ont été
+/// relevées. Groupe : toutes celles posées sur lui avant son premier champ. Champ : celles
+/// relevées à son bit de début, moins celles des groupes qui commencent au même bit (une faute
+/// par règle posée sur un groupe).
+fn other_rules(
+    i: u32,
+    n: &SyntaxNode,
+    faults: &[Fault],
+    groups: &GroupRules,
+) -> Vec<&'static Rule> {
+    let Some(own) = n.error else {
+        return Vec::new();
+    };
+    let candidates: Vec<&'static Rule> = if n.value.is_none() {
+        groups.iter().filter(|g| g.0 == i).map(|g| g.2).collect()
+    } else {
+        let mut at: Vec<&'static Rule> = faults
+            .iter()
+            .filter(|f| f.bit == n.bit_offset)
+            .map(|f| f.rule)
+            .collect();
+        for g in groups.iter().filter(|g| g.1 == n.bit_offset) {
+            if let Some(k) = at.iter().position(|r| r.def.id == g.2.def.id) {
+                at.remove(k);
+            }
+        }
+        at
+    };
+    let mut out: Vec<&'static Rule> = Vec::new();
+    for r in candidates {
+        if r.def.id != own.def.id && out.iter().all(|o| o.def.id != r.def.id) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Gravité la plus haute des règles du nœud (`error` et `others`) ; `None` sans faute.
+fn severity(n: &SyntaxNode, others: &[&'static Rule]) -> Option<Severity> {
+    let own = n.error?;
+    let rank = |s: ma_core::Severity| match s {
+        ma_core::Severity::Error => 0,
+        ma_core::Severity::Warning => 1,
+        ma_core::Severity::Info => 2,
+    };
+    let worst = others
+        .iter()
+        .map(|r| r.severity)
+        .fold(own.severity, |a, b| if rank(b) < rank(a) { b } else { a });
+    Some(convert::severity(worst))
 }
 
 fn tree_end(e: End) -> TreeEnd {
@@ -258,7 +336,14 @@ fn tree_end(e: End) -> TreeEnd {
 
 pub(crate) fn unit_tree(t: &UnitTree) -> UnitTreeView {
     UnitTreeView {
-        nodes: t.nodes.iter().map(|n| node(n, &t.faults)).collect(),
+        nodes: {
+            let groups = group_rules(t);
+            t.nodes
+                .iter()
+                .zip(0u32..)
+                .map(|(n, i)| node_in(i, n, &t.faults, &groups))
+                .collect()
+        },
         end: tree_end(t.end),
         stream_len: t.stream_len,
         capped: t.capped,
@@ -266,19 +351,21 @@ pub(crate) fn unit_tree(t: &UnitTree) -> UnitTreeView {
     }
 }
 
-/// Jeu en vigueur `a` ; `offsets` : 1er octet de chacune de ses unités dans l'AU qui le porte.
-fn active(a: &ActiveParam, offsets: &[Option<u32>]) -> ActiveParamView {
+/// Jeu en vigueur `a` ; `offsets` : 1er octet de chacune de ses unités dans l'AU qui le porte,
+/// `None` si leur place n'a pas pu être lue (`offset_known` faux, unités non situées).
+fn active(a: &ActiveParam, offsets: Option<&[Option<u32>]>) -> ActiveParamView {
     ActiveParamView {
         kind: convert::param_kind(a.kind),
         id: a.id,
         decode_idx: a.decode_idx,
         offset: a.offset,
+        offset_known: offsets.is_some(),
         trees: a
             .trees
             .iter()
             .enumerate()
             .map(|(k, t)| ParamUnitView {
-                offset: offsets.get(k).copied().flatten(),
+                offset: offsets.and_then(|o| o.get(k).copied().flatten()),
                 tree: unit_tree(t),
             })
             .collect(),
@@ -332,6 +419,10 @@ pub(crate) struct FrameJob {
     pub decode_idx: u32,
     /// Voie de la base des jeux de paramètres : `Query` pour l'écran, `Analysis` pour l'export.
     pub lane: ReadLane,
+    /// Journal du cycle de vie : une place de jeu illisible y est notée (avertissement).
+    pub journal: Arc<Journal>,
+    /// Crochet de test : lecture de la place d'un jeu en échec (`TestHooks::offset_read`).
+    pub offset_read: Option<OffsetReadHook>,
 }
 
 impl FrameJob {
@@ -352,15 +443,27 @@ impl FrameJob {
             if cancelled() {
                 return Err(ApiError::Cancelled);
             }
-            let carrier = if let Some((_, b)) = carriers.iter().find(|(d, _)| *d == a.decode_idx) {
-                Arc::clone(b)
-            } else {
-                let b = self.carrier(a.decode_idx)?;
-                carriers.push((a.decode_idx, Arc::clone(&b)));
-                b
+            // Place des unités illisible (AU qui porte le jeu ou base des jeux) : unités non
+            // situées, noté au journal, l'image est rendue quand même. Annulation et base
+            // supprimée (fichier fermé) arrêtent la requête.
+            let offsets = match self
+                .carrier_of(a.decode_idx, &mut carriers)
+                .and_then(|carrier| self.offsets(a, &carrier))
+            {
+                Ok(o) => Some(o),
+                Err(
+                    e @ (ApiError::Cancelled
+                    | ApiError::Io {
+                        kind: IoKind::Discarded,
+                    }),
+                ) => return Err(e),
+                Err(e) => {
+                    self.journal
+                        .push(lifecycle::param_units_unknown(video, a.decode_idx, &e));
+                    None
+                }
             };
-            let offsets = self.offsets(a, &carrier)?;
-            views.push(active(a, &offsets));
+            views.push(active(a, offsets.as_deref()));
         }
         // L'image en dernier : la plus récente du cache.
         if let Some(aus) = &self.aus {
@@ -381,9 +484,31 @@ impl FrameJob {
         })
     }
 
+    /// Octets de l'AU `decode_idx` déjà lus par cette tâche (`carriers`), sinon par [`Self::carrier`]
+    /// et ajoutés à `carriers`.
+    fn carrier_of(
+        &self,
+        decode_idx: u32,
+        carriers: &mut Vec<(u32, Arc<[u8]>)>,
+    ) -> Result<Arc<[u8]>, ApiError> {
+        if let Some((_, b)) = carriers.iter().find(|(d, _)| *d == decode_idx) {
+            return Ok(Arc::clone(b));
+        }
+        let b = self.carrier(decode_idx)?;
+        carriers.push((decode_idx, Arc::clone(&b)));
+        Ok(b)
+    }
+
     /// Octets de l'AU `decode_idx` : gardée, sinon lue par la source de la piste (écran) ; par
     /// l'accès de fond pour l'export (`aus` absent).
     fn carrier(&self, decode_idx: u32) -> Result<Arc<[u8]>, ApiError> {
+        if let Some(e) = self
+            .offset_read
+            .as_ref()
+            .and_then(|h| h(OffsetRead::Carrier))
+        {
+            return Err(e);
+        }
         let Some(aus) = &self.aus else {
             let mut buf = Vec::new();
             self.acc
@@ -405,11 +530,19 @@ impl FrameJob {
     }
 
     /// Place des unités du jeu `a` dans l'AU `carrier` qui le porte, d'après sa ligne
-    /// `param_sets` ; `None` si la ligne n'est pas trouvée ou pas dans l'AU.
+    /// `param_sets` ; `None` si la ligne n'est pas trouvée ou pas dans l'AU ; erreur si la base
+    /// des jeux n'a pas pu être lue (ou crochet `offset_read`).
     fn offsets(&self, a: &ActiveParam, carrier: &[u8]) -> Result<Vec<Option<u32>>, ApiError> {
         let Ok(track) = u16::try_from(self.video) else {
             return Ok(vec![None; a.trees.len()]);
         };
+        if let Some(e) = self
+            .offset_read
+            .as_ref()
+            .and_then(|h| h(OffsetRead::ParamSets))
+        {
+            return Err(e);
+        }
         let sets = self
             .media
             .store()
@@ -548,6 +681,110 @@ mod tests {
             param(&fault(&RULE, &big, &[]), "value"),
             ParamValue::UInt(u64::MAX)
         );
+    }
+
+    #[test]
+    fn two_faults_on_the_same_bit_are_both_rendered() {
+        static OTHER: Rule = Rule {
+            def: ma_core::MsgDef {
+                id: "syn-other-rule",
+                params: &["clause", "value"],
+            },
+            clause: "H.262 §6.3.3",
+            severity: ma_core::Severity::Error,
+        };
+        static WARN: Rule = Rule {
+            def: ma_core::MsgDef {
+                id: "syn-warn-rule",
+                params: &["clause", "value"],
+            },
+            clause: "H.264 §E",
+            severity: ma_core::Severity::Warning,
+        };
+        let at = |rule, bit, value| Fault { rule, bit, value };
+        // Le nœud porte la dernière règle posée (RULE) ; OTHER, posée avant au même bit, est
+        // rendue à côté, avec sa valeur ; une faute à un autre bit ou de la même règle, non.
+        let v = node(
+            &leaf(8, Some(Value::U(3))),
+            &[
+                at(&OTHER, 8, 7),
+                at(&OTHER, 8, 7),
+                at(&RULE, 8, 3),
+                at(&OTHER, 0, 1),
+            ],
+        );
+        assert_eq!(v.fault.as_ref().unwrap().id, "syn-test-rule");
+        assert_eq!(v.more_faults.len(), 1);
+        let m = &v.more_faults[0];
+        assert_eq!(m.id, "syn-other-rule");
+        assert_eq!(param(m, "clause"), ParamValue::Text("H.262 §6.3.3".into()));
+        assert_eq!(param(m, "value"), ParamValue::Int(7));
+        assert_eq!(v.severity, Some(Severity::Error));
+        // Gravité : la plus haute des règles du nœud.
+        let mut w = leaf(8, Some(Value::U(3)));
+        w.error = Some(&WARN);
+        assert_eq!(node(&w, &[]).severity, Some(Severity::Warning));
+        assert_eq!(node(&w, &[at(&RULE, 8, 3)]).severity, Some(Severity::Error));
+        // Sans faute du nœud (groupe ou champ sain), rien.
+        let mut clean = leaf(8, Some(Value::U(3)));
+        clean.error = None;
+        assert_eq!(
+            node(&clean, &[at(&OTHER, 8, 7)]).more_faults,
+            Vec::<MsgRef>::new()
+        );
+        assert_eq!(node(&clean, &[at(&OTHER, 8, 7)]).severity, None);
+        let group = leaf(8, None);
+        assert_eq!(
+            node(&group, &[at(&OTHER, 8, 7)]).more_faults,
+            Vec::<MsgRef>::new()
+        );
+    }
+
+    #[test]
+    fn group_faults_before_its_first_field_stay_on_the_group() {
+        const fn rule(id: &'static str, severity: ma_core::Severity) -> Rule {
+            Rule {
+                def: ma_core::MsgDef {
+                    id,
+                    params: &["clause", "value"],
+                },
+                clause: "H.264 §7.3",
+                severity,
+            }
+        }
+        static G1: Rule = rule("syn-group-1", ma_core::Severity::Error);
+        static G2: Rule = rule("syn-group-2", ma_core::Severity::Error);
+        static FW: Rule = rule("syn-field-warn", ma_core::Severity::Warning);
+        // Deux fautes posées sur le groupe avant tout champ, puis un avertissement sur son
+        // 1er champ (même bit 0) : lecture réelle, arbre détaillé.
+        let mut rec = ma_bits::TreeRecorder::default();
+        let mut s = ma_bits::Syntax::new(&[0x12, 0x34], &mut rec);
+        s.group("g", |s| {
+            s.fault(&G1, 1);
+            s.fault(&G2, 2);
+            s.u("f", 8)?;
+            s.fault(&FW, 3);
+            Ok(())
+        })
+        .unwrap();
+        let faults = s.faults.clone();
+        let v = unit_tree(&UnitTree::from_parts(rec, &faults, End::Complete, None, 2));
+        let (g, f) = (&v.nodes[0], &v.nodes[1]);
+        // Le groupe garde ses deux règles : la dernière en `fault`, l'autre en `more_faults`.
+        assert_eq!(g.fault.as_ref().unwrap().id, "syn-group-2");
+        assert_eq!(
+            g.more_faults
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["syn-group-1"]
+        );
+        assert_eq!(g.severity, Some(Severity::Error));
+        // Le champ n'a que son avertissement : aucune règle du groupe, gravité avertissement
+        // (erreur si les fautes du groupe lui étaient attribuées).
+        assert_eq!(f.fault.as_ref().unwrap().id, "syn-field-warn");
+        assert_eq!(f.more_faults, Vec::<MsgRef>::new());
+        assert_eq!(f.severity, Some(Severity::Warning));
     }
 
     #[test]

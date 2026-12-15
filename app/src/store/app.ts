@@ -1,0 +1,513 @@
+// Store de l'application (Zustand) : état de la connexion, session courante et ce que les
+// événements du moteur en disent (index, tâches, génération de la structure, modes de décodage,
+// compteurs du rapport), sélection dans l'arbre, image courante globale (UI.SYNC.01), réglages du
+// moteur et préférences de l'interface. Toutes les vues le lisent (`useApp`) ; les données des vues
+// se demandent par `useEngineQuery`.
+import type {
+  AnalysisKind,
+  DecodeModeName,
+  Event,
+  IndexInfo,
+  JobId,
+  JobInfo,
+  LifecycleMessage,
+  MsgRef,
+  ReportCounts,
+  Session,
+  SessionId,
+  Settings,
+  StructureNode,
+  VideoFrames,
+} from "@contract";
+import { createStore, type StoreApi } from "zustand/vanilla";
+import type { EngineClient, Snapshot } from "../api/client";
+import { EngineFailure } from "../api/errors";
+import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
+
+/** Image courante : piste vidéo et rang de présentation. */
+export interface Current {
+  video: number;
+  presIdx: number;
+}
+
+/** Repli du décodage d'une piste vers le logiciel, tel que le moteur l'a signalé. */
+export interface Fallback {
+  video: number;
+  presIdx: number | null;
+  reason: MsgRef;
+}
+
+/** Nombre de replis gardés par session. */
+const FALLBACK_CAP = 64;
+
+export interface AppState {
+  /** `connecting` jusqu'au premier état appris du transport. */
+  connection: "connecting" | "up" | "down";
+  session: Session | null;
+  sessionId: SessionId | null;
+  index: IndexInfo | null;
+  published: VideoFrames[];
+  /** Génération de la structure ; comparée en égalité seulement (elle boucle modulo 2^32). */
+  generation: number | null;
+  selection: { video: number | null; pid: number | null };
+  /** Image courante globale (présentation), suivie par toutes les vues. */
+  current: Current | null;
+  jobs: Record<JobId, JobInfo>;
+  decodeMode: Record<number, DecodeModeName>;
+  /** Replis du décodage matériel vers le logiciel (`decode`, `fell_back_to_software`), par arrivée. */
+  fallbacks: Fallback[];
+  reportCounts: ReportCounts | null;
+  analysisAvailable: AnalysisKind[] | null;
+  /** Journal du cycle de vie (toutes sessions), par numéro croissant. */
+  lifecycle: LifecycleMessage[];
+  settings: Settings | null;
+  prefs: UiPrefs;
+  /**
+   * Recherche plein texte active dans le rapport : l'état agrégé des nœuds de l'arbre ne la suit
+   * pas (le moteur compte les messages sans elle), l'arbre le dit.
+   */
+  reportSearch: boolean;
+  /** Image `presIdx` de `video` (par défaut : piste de l'image courante, sinon de la sélection). */
+  setCurrent(presIdx: number, video?: number): void;
+  /** Sélection d'un flux de l'arbre ; une autre piste vidéo y amène l'image courante (image 0). */
+  selectStream(pid: number | null, video: number | null): void;
+  applyEvent(e: Event): void;
+  applySnapshot(s: Snapshot): void;
+  /**
+   * Modifie les réglages : `change` s'applique aux réglages relus juste avant l'écriture (le moteur
+   * a pu les changer seul, extension mémorisée à l'ouverture), jamais à la copie du store.
+   * L'écriture est conditionnelle (`expected` : la relecture) : si le moteur a changé les réglages
+   * entre la relecture et l'écriture, il la refuse (`settings_changed`) sans rien effacer, et elle
+   * est refaite sur une nouvelle relecture, `SETTINGS_ATTEMPTS` fois au plus. Lectures et écritures
+   * des réglages passent une à une, dans l'ordre des appels (`reloadSettings` compris) : aucune
+   * relecture partie avant une écriture ne revient après elle. Relecture en échec : rien n'est
+   * envoyé. Rejette l'échec du moteur ou du transport : la vue qui a demandé l'écriture l'affiche.
+   */
+  saveSettings(change: (fresh: Settings) => Settings): Promise<void>;
+  /** Relit les réglages du moteur (après une écriture faite par le moteur lui-même), à son tour. */
+  reloadSettings(): Promise<void>;
+  updatePrefs(p: Partial<UiPrefs>): void;
+  /**
+   * Retente la connexion (bouton de la barre d'état), y compris le choix du transport s'il a
+   * échoué au démarrage : `connection` passe à `connecting` pendant la tentative, puis `up` ou
+   * `down`. Rend vrai si la connexion est ouverte.
+   */
+  reconnect(): Promise<boolean>;
+}
+
+/**
+ * Essais d'une écriture des réglages refusée parce qu'ils ont changé entre sa relecture et son
+ * écriture (`settings_changed`) ; au-delà, l'échec est rendu.
+ */
+export const SETTINGS_ATTEMPTS = 3;
+
+/** Nombre de messages du journal gardés (`LIFECYCLE_CAP` du moteur). */
+const LIFECYCLE_CAP = 256;
+
+/** État propre à une session, remis à zéro par une nouvelle session (objets neufs à chaque fois). */
+function sessionReset(): Pick<
+  AppState,
+  | "index"
+  | "published"
+  | "generation"
+  | "selection"
+  | "current"
+  | "jobs"
+  | "decodeMode"
+  | "fallbacks"
+  | "reportCounts"
+  | "analysisAvailable"
+> {
+  return {
+    index: null,
+    published: [],
+    generation: null,
+    selection: { video: null, pid: null },
+    current: null,
+    jobs: {},
+    decodeMode: {},
+    fallbacks: [],
+    reportCounts: null,
+    analysisAvailable: null,
+  };
+}
+
+/** Store de l'application ; `dispose` retire ses abonnements au client. */
+export type AppStore = StoreApi<AppState> & { dispose(): void };
+
+/** Première piste vidéo analysable de l'arbre (parcours en profondeur, ordre de l'arbre). */
+export function firstVideo(node: StructureNode): { pid: number | null; video: number } | null {
+  const k = node.kind;
+  // Piste que le moteur dit indexée (`analysis`), jamais déduite du codec.
+  if (k.type === "stream" && k.analysis === "indexed" && k.video !== null) {
+    return { pid: k.pid, video: k.video };
+  }
+  if (k.type === "raw_es") return { pid: null, video: k.video };
+  for (const child of node.children) {
+    const found = firstVideo(child);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** Index et images publiées tirés du fichier de la session. */
+function fileProgress(session: Session): Pick<AppState, "index" | "published"> | null {
+  const file = session.file;
+  if (file === null) return null;
+  return {
+    index: file.index,
+    published: file.videos.map((v) => ({ video: v.video, published: v.published })),
+  };
+}
+
+// Fusion monotone (revue finale C-I1) : les réponses du pont et ses événements n'ont pas d'ordre
+// garanti entre eux ; une relecture (`applySnapshot`) ou un événement rejoué ne fait jamais reculer
+// ce que le store sait déjà d'une même session.
+
+/** Rang d'un état de session : une relecture de rang inférieur ne remplace pas l'état connu. */
+const SESSION_RANK: Record<Session["state"], number> = {
+  idle: 0,
+  opening: 1,
+  needs_format: 2,
+  ready: 3,
+  failed: 4,
+  closed: 4,
+};
+
+const JOB_RANK: Record<JobInfo["state"], number> = {
+  pending: 0,
+  running: 1,
+  done: 2,
+  failed: 2,
+  cancelled: 2,
+};
+
+/**
+ * Images publiées de la piste `video` (0 si inconnue). Les vues sélectionnent la liste entière
+ * (`useApp((s) => s.published)`) et en tirent la piste au rendu : un sélecteur ne lit jamais d'état
+ * local ni de propriété (revue finale V-I1), sinon un changement du store arrivé entre le rendu et
+ * l'abonnement peut être manqué.
+ */
+export function publishedOf(published: readonly VideoFrames[], video: number | null): number | null {
+  if (video === null) return null;
+  return published.find((p) => p.video === video)?.published ?? null;
+}
+
+/** Index le plus avancé : fini (complet ou annulé) d'abord, puis le plus d'octets lus. */
+export function laterIndex(a: IndexInfo | null, b: IndexInfo | null): IndexInfo | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  const endA = a.complete || a.cancelled;
+  const endB = b.complete || b.cancelled;
+  if (endA !== endB) return endA ? a : b;
+  return b.bytes_done >= a.bytes_done ? b : a;
+}
+
+/** Images publiées : le plus grand nombre de chaque piste. */
+export function laterPublished(a: VideoFrames[], b: VideoFrames[]): VideoFrames[] {
+  const out = new Map<number, number>();
+  for (const v of [...a, ...b]) out.set(v.video, Math.max(out.get(v.video) ?? 0, v.published));
+  return [...out].map(([video, published]) => ({ video, published }));
+}
+
+/** État le plus avancé d'une tâche ; à rang égal, `b` (le plus récent dans l'ordre d'arrivée). */
+export function laterJob(a: JobInfo | undefined, b: JobInfo): JobInfo {
+  if (a === undefined) return b;
+  return JOB_RANK[a.state] > JOB_RANK[b.state] ? a : b;
+}
+
+/** Journal fusionné par numéro (union, ordre croissant, plafonné). */
+export function mergeLifecycle(a: LifecycleMessage[], b: LifecycleMessage[]): LifecycleMessage[] {
+  const bySeq = new Map<number, LifecycleMessage>();
+  for (const m of [...a, ...b]) bySeq.set(m.seq, m);
+  return [...bySeq.values()].sort((x, y) => x.seq - y.seq).slice(-LIFECYCLE_CAP);
+}
+
+function logFailure(what: string): (e: unknown) => void {
+  return (e) => console.error(what, e);
+}
+
+export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage): AppStore {
+  /** Session dont la première vidéo a été demandée (une fois par session). */
+  let firstVideoAsked: SessionId | null = null;
+  /**
+   * Événements d'une session pas encore connue reçus pendant la relecture initiale (session
+   * ouverte avant le chargement de la page) : rejoués après elle. `null` hors de cette relecture.
+   */
+  let early: Event[] | null = null;
+  /** Fin de la dernière lecture ou écriture des réglages demandée (jamais rejetée). */
+  let settingsTail: Promise<void> = Promise.resolve();
+  /** Exécute `job` après les lectures et écritures des réglages demandées avant lui. */
+  function inTurn(job: () => Promise<void>): Promise<void> {
+    const run = settingsTail.then(job);
+    settingsTail = run.catch(() => undefined);
+    return run;
+  }
+
+  const store = createStore<AppState>()((set, get) => ({
+    connection: "connecting",
+    session: null,
+    sessionId: null,
+    ...sessionReset(),
+    lifecycle: [],
+    settings: null,
+    prefs: prefsStorage.load(),
+    reportSearch: false,
+
+    setCurrent(presIdx, video) {
+      const s = get();
+      const v = video ?? s.current?.video ?? s.selection.video;
+      if (v === null) return;
+      set({ current: { video: v, presIdx } });
+    },
+
+    selectStream(pid, video) {
+      const s = get();
+      if (video === null || video === s.current?.video) {
+        set({ selection: { pid, video } });
+        return;
+      }
+      set({ selection: { pid, video }, current: { video, presIdx: 0 } });
+      if (s.sessionId !== null) {
+        client
+          .answer("select_video", { session: s.sessionId, video })
+          .catch(logFailure("select_video failed"));
+      }
+    },
+
+    applyEvent(e) {
+      const s = get();
+      switch (e.type) {
+        case "session": {
+          // Les numéros de session croissent : l'événement tardif d'une session remplacée est ignoré.
+          if (e.session === null || (s.sessionId !== null && e.session < s.sessionId)) return;
+          const fresh = e.session !== s.sessionId;
+          const prev = fresh ? null : s.session;
+          set({
+            ...(fresh ? sessionReset() : {}),
+            sessionId: e.session,
+            session: {
+              session: e.session,
+              state: e.state,
+              error: e.error,
+              file: prev?.file ?? null,
+              suggested: prev?.suggested ?? null,
+            },
+          });
+          refreshSession(e.session);
+          return;
+        }
+        case "lifecycle": {
+          const last = s.lifecycle.at(-1);
+          if (last !== undefined && e.message.seq <= last.seq) return;
+          set({ lifecycle: [...s.lifecycle, e.message].slice(-LIFECYCLE_CAP) });
+          return;
+        }
+        case "resync":
+          // Le client relit l'état et le publie (`applySnapshot`).
+          return;
+        default:
+          break;
+      }
+      const session = e.type === "job" ? e.job.session : e.session;
+      if (session !== s.sessionId) {
+        if (early !== null && (s.sessionId === null || session > s.sessionId)) early.push(e);
+        return;
+      }
+      switch (e.type) {
+        case "job":
+          set({ jobs: { ...s.jobs, [e.job.job]: laterJob(s.jobs[e.job.job], e.job) } });
+          return;
+        case "index_progress":
+          set({ index: laterIndex(s.index, e.index), published: laterPublished(s.published, e.frames) });
+          return;
+        case "structure_changed":
+          if (e.generation !== s.generation) set({ generation: e.generation });
+          return;
+        case "decode_mode":
+          set({ decodeMode: { ...s.decodeMode, [e.video]: e.mode } });
+          return;
+        case "analysis_available":
+          set({ analysisAvailable: e.kinds });
+          return;
+        case "report_counts":
+          set({ reportCounts: e.counts });
+          return;
+        case "decode":
+          if (e.notice.type === "fell_back_to_software") {
+            const f: Fallback = { video: e.video, presIdx: e.notice.pres_idx, reason: e.notice.reason };
+            set({ fallbacks: [...s.fallbacks, f].slice(-FALLBACK_CAP) });
+          }
+          // Images corrompues : dites par le rapport (famille Décodage).
+          return;
+        case "frame":
+          // Suivi par la vue de l'image (tickets).
+          return;
+      }
+    },
+
+    applySnapshot(snap) {
+      const s = get();
+      const id = snap.session.session;
+      // Relecture antérieure à une session déjà vue par ses événements : ignorée.
+      if (s.sessionId !== null && (id === null || id < s.sessionId)) return;
+      const fresh = id !== s.sessionId;
+      const lifecycle = mergeLifecycle(s.lifecycle, snap.lifecycle.messages);
+      // Tâches : celles déjà connues de la session (événements arrivés avant la réponse) sont
+      // gardées, chacune à son état le plus avancé (une tâche finie ne redevient pas en cours).
+      const jobs: Record<JobId, JobInfo> = fresh ? {} : { ...s.jobs };
+      for (const j of snap.jobs?.jobs ?? []) {
+        if (j.session === id) jobs[j.job] = laterJob(jobs[j.job], j);
+      }
+      const progress = fileProgress(snap.session);
+      if (fresh) {
+        set({ ...sessionReset(), sessionId: id, session: snap.session, jobs, lifecycle, ...progress });
+      } else {
+        const known = s.session;
+        // État de la session : le plus avancé (un `ready` vu par un événement n'est pas écrasé
+        // par une relecture partie avant lui).
+        const keep = known !== null && SESSION_RANK[known.state] > SESSION_RANK[snap.session.state];
+        const session: Session = keep
+          ? { ...snap.session, state: known.state, error: known.error, file: snap.session.file ?? known.file }
+          : snap.session;
+        set({
+          session,
+          jobs,
+          lifecycle,
+          ...(progress === null
+            ? {}
+            : {
+                index: laterIndex(s.index, progress.index),
+                published: laterPublished(s.published, progress.published),
+              }),
+        });
+      }
+      const state = get().session?.state;
+      if (id !== null && state === "ready") ensureFirstVideo(id);
+    },
+
+    saveSettings(change) {
+      return inTurn(async () => {
+        for (let attempt = 1; ; attempt += 1) {
+          const fresh = await client.call("settings", {});
+          try {
+            const applied = await client.call("set_settings", { settings: change(fresh), expected: fresh });
+            set({ settings: applied });
+            return;
+          } catch (e) {
+            const stale = e instanceof EngineFailure && e.error.type === "settings_changed";
+            if (!stale || attempt >= SETTINGS_ATTEMPTS) throw e;
+          }
+        }
+      });
+    },
+
+    reloadSettings() {
+      return inTurn(async () => {
+        const settings = await client.call("settings", {});
+        set({ settings });
+      });
+    },
+
+    updatePrefs(p) {
+      const merged = { ...get().prefs, ...p };
+      const prefs = { ...merged, recent: capRecent(merged.recent) };
+      prefsStorage.save(prefs);
+      set({ prefs });
+    },
+
+    async reconnect() {
+      if (get().connection !== "up") set({ connection: "connecting" });
+      const ok = await client.reconnect();
+      if (get().connection === "connecting") set({ connection: ok ? "up" : "down" });
+      return ok;
+    },
+  }));
+
+  /** Relit la session (fichier, format suggéré) ; son état reste celui des événements. */
+  function refreshSession(id: SessionId): void {
+    client.call("session", {}).then((session) => {
+      const s = store.getState();
+      if (session.session !== id || s.sessionId !== id || s.session === null) return;
+      const progress = s.index === null ? fileProgress(session) : null;
+      store.setState({
+        session: { ...session, state: s.session.state, error: s.session.error },
+        ...progress,
+      });
+      if (s.session.state === "ready") ensureFirstVideo(id);
+    }, logFailure("session refresh failed"));
+  }
+
+  /**
+   * Session prête : première piste vidéo sélectionnée et son image 0 courante (STRUCT.TREE.06),
+   * sauf si l'utilisateur a déjà choisi ; génération de la structure connue.
+   */
+  function ensureFirstVideo(id: SessionId): void {
+    if (firstVideoAsked === id) return;
+    firstVideoAsked = id;
+    client.query("structure", { session: id }).then(
+      (structure) => {
+        const s = store.getState();
+        if (s.sessionId !== id) return;
+        const patch: Partial<AppState> = {};
+        if (s.generation === null) patch.generation = structure.generation;
+        const first = s.selection.pid === null && s.selection.video === null
+          ? firstVideo(structure.root)
+          : null;
+        if (first !== null) {
+          patch.selection = first;
+          // L'image courante suit la piste choisie (gardée si elle y est déjà).
+          if (s.current?.video !== first.video) patch.current = { video: first.video, presIdx: 0 };
+          if (first.video !== s.session?.file?.video) {
+            client
+              .answer("select_video", { session: id, video: first.video })
+              .catch(logFailure("select_video failed"));
+          }
+        }
+        store.setState(patch);
+      },
+      (e: unknown) => {
+        if (firstVideoAsked === id) firstVideoAsked = null;
+        logFailure("first video selection failed")(e);
+      },
+    );
+  }
+
+  /** Dernière connexion vue montée : la première relit l'état ; le client relit aux suivantes. */
+  let everUp = false;
+  const offConnection = client.onConnection((up) => {
+    store.setState({ connection: up ? "up" : "down" });
+    if (!up) return;
+    store.getState().reloadSettings().catch(logFailure("settings load failed"));
+    if (!everUp) {
+      everUp = true;
+      early = [];
+      /** Rejoue les événements mis de côté pendant la relecture initiale. */
+      const replay = (): void => {
+        const held = early ?? [];
+        early = null;
+        for (const e of held) store.getState().applyEvent(e);
+      };
+      client.snapshot().then(
+        (snap) => {
+          store.getState().applySnapshot(snap);
+          replay();
+        },
+        (e: unknown) => {
+          replay();
+          logFailure("initial snapshot failed")(e);
+        },
+      );
+    }
+  });
+  const offEvent = client.onEvent((e) => store.getState().applyEvent(e));
+  const offSnapshot = client.onSnapshot((snap) => store.getState().applySnapshot(snap));
+  return {
+    ...store,
+    dispose() {
+      offConnection();
+      offEvent();
+      offSnapshot();
+    },
+  };
+}

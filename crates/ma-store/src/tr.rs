@@ -306,14 +306,14 @@ pub(crate) fn summary(
     Ok(rows)
 }
 
-/// Histogramme de `ind` sur le PID `pid` (`None` : tous les PID, « aucun PID » compris),
+/// Histogramme de `ind` sur les PID `pids` réunis (vide : tous les PID, « aucun PID » compris),
 /// ramené à `min(points, HIST_BUCKETS)` sommes de tranches contiguës (`points` nul : vide). Une
 /// tranche hors de `[0, HIST_BUCKETS)` compte dans la dernière.
 pub(crate) fn histogram(
     c: &Connection,
     run: u32,
     ind: Indicator,
-    pid: Option<u16>,
+    pids: &[u16],
     points: u32,
 ) -> rusqlite::Result<Vec<u64>> {
     let points = points.min(HIST_BUCKETS);
@@ -321,11 +321,23 @@ pub(crate) fn histogram(
     if points == 0 {
         return Ok(out);
     }
-    let mut st = c.prepare_cached(
-        "SELECT bucket, count FROM tr_hist
-         WHERE run = ?1 AND indicator = ?2 AND (?3 IS NULL OR pid = ?3)",
-    )?;
-    let mut rows = st.query(params![run, ind.code(), pid])?;
+    // Les PID demandés en une seule lecture (`pid IN (…)`) ; aucun : tous les PID.
+    let sql = if pids.is_empty() {
+        "SELECT bucket, count FROM tr_hist WHERE run = ? AND indicator = ?".to_owned()
+    } else {
+        format!(
+            "SELECT bucket, count FROM tr_hist WHERE run = ? AND indicator = ? AND pid IN ({})",
+            vec!["?"; pids.len()].join(", ")
+        )
+    };
+    let mut args: Vec<rusqlite::types::Value> =
+        vec![i64::from(run).into(), ind.code().to_owned().into()];
+    args.extend(
+        pids.iter()
+            .map(|&p| rusqlite::types::Value::from(i64::from(p))),
+    );
+    let mut st = c.prepare_cached(&sql)?;
+    let mut rows = st.query(rusqlite::params_from_iter(args))?;
     while let Some(r) = rows.next()? {
         let bucket: u32 = r.get(0)?;
         let count: u64 = r.get(1)?;

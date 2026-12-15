@@ -914,21 +914,101 @@ pub(crate) fn messages_at(
     messages(c, f, fts, from, limit)
 }
 
-/// Requête des messages de l'image `decode_idx` du PID `pid` (`None` : ES brut) et ses arguments.
+/// Messages d'une image ([`crate::Store::messages_in_frame`]) : ceux que la colonne « Image » du
+/// rapport (`ma-engine`) place sur l'image `decode_idx` de la piste `pid`, par trois voies :
+///
+/// - rattachés à `decode_idx` sur le PID de la piste (`pid` ; `None` : ES brut, messages sans
+///   PID) ;
+/// - rattachés à `decode_idx` dans un programme de `programs` (son `program`, sinon son PID parmi
+///   `program_pids`), sans être à une autre piste vidéo : famille TR 101 290, sans PID, ou PID
+///   hors de `video_pids` (l'image d'un tel message est celle de la vidéo de référence de son
+///   programme) ;
+/// - sans `decode_idx`, situés par leur position dans `span` (`[début, fin)`, fin `None` : sans
+///   borne), dans un programme de `programs` (même règle).
+///
+/// `programs` vide : la première voie seule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameScope {
+    pub decode_idx: u32,
+    pub pid: Option<u16>,
+    /// Programmes dont la piste est la vidéo de référence.
+    pub programs: Vec<u16>,
+    /// PID rangés dans ces programmes (programme d'un message qui n'a pas de `program`).
+    pub program_pids: Vec<u16>,
+    /// PID des pistes vidéo du fichier.
+    pub video_pids: Vec<u16>,
+    /// Positions situées dans l'image.
+    pub span: Option<(u64, Option<u64>)>,
+}
+
+/// `n` marques de paramètre (`?, ?, …`).
+fn marks(n: usize) -> String {
+    vec!["?"; n].join(", ")
+}
+
+/// Requête des messages de l'image `scope` et ses arguments (tous liés : le texte de la requête
+/// ne dépend que du nombre de programmes et de PID, et reste dans le cache des requêtes).
+///
+/// Dans un TS (`scope.pid` présent), un message TR 101 290 n'est jamais rattaché par la voie de
+/// la piste : son image est celle de la vidéo de référence de son programme (même règle que
+/// `Locator::frame` du moteur), qu'il soit sur le PID de cette piste ou non.
 pub(crate) fn frame_query(
     c: &Connection,
     f: &MessageFilter,
     fts: Option<&str>,
-    pid: Option<u16>,
-    decode_idx: u32,
+    scope: &FrameScope,
     limit: u32,
 ) -> rusqlite::Result<(String, Vec<Value>)> {
     let mut w = Where::new(c, f, fts, false)?;
-    w.push("decode_idx = ?", decode_idx.into());
-    match pid {
-        Some(p) => w.push("messages.pid = ?", i64::from(p).into()),
-        None => w.clauses.push("messages.pid IS NULL".to_owned()),
+    let idx = i64::from(scope.decode_idx);
+    let tr = family_code(Family::Tr101290);
+    let mut args: Vec<Value> = Vec::new();
+    let own = if let Some(p) = scope.pid {
+        args.extend([idx.into(), i64::from(p).into(), tr.into()]);
+        "(decode_idx = ? AND messages.pid = ? AND messages.family <> ?)"
+    } else {
+        args.push(idx.into());
+        "(decode_idx = ? AND messages.pid IS NULL)"
+    };
+    let mut ways = vec![own.to_owned()];
+    if !scope.programs.is_empty() {
+        let programs = || scope.programs.iter().map(|&p| Value::from(i64::from(p)));
+        let program_pids = || {
+            scope
+                .program_pids
+                .iter()
+                .map(|&p| Value::from(i64::from(p)))
+        };
+        let mut in_program = format!("messages.program IN ({})", marks(scope.programs.len()));
+        if !scope.program_pids.is_empty() {
+            in_program = format!(
+                "({in_program} OR (messages.program IS NULL AND messages.pid IN ({})))",
+                marks(scope.program_pids.len())
+            );
+        }
+        let in_program_args = || programs().chain(program_pids());
+        args.extend([idx.into(), tr.into()]);
+        args.extend(scope.video_pids.iter().map(|&p| Value::from(i64::from(p))));
+        args.extend(in_program_args());
+        ways.push(format!(
+            "(decode_idx = ? AND (messages.family = ? OR messages.pid IS NULL \
+             OR messages.pid NOT IN ({})) AND {in_program})",
+            marks(scope.video_pids.len())
+        ));
+        if let Some((from, to)) = scope.span {
+            args.push(clamp_i64(from));
+            let to = to.map_or_else(String::new, |t| {
+                args.push(clamp_i64(t));
+                " AND messages.offset < ?".to_owned()
+            });
+            args.extend(in_program_args());
+            ways.push(format!(
+                "(decode_idx IS NULL AND messages.offset >= ?{to} AND {in_program})"
+            ));
+        }
     }
+    w.clauses.push(format!("({})", ways.join(" OR ")));
+    w.args.extend(args);
     let key = w.key();
     let sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM {} WHERE {} ORDER BY {key} LIMIT ?",
@@ -939,16 +1019,20 @@ pub(crate) fn frame_query(
     Ok((sql, w.args))
 }
 
-/// Messages rattachés à l'image `decode_idx` du PID `pid` (`None` : ES brut), par `seq`.
+/// Position en `i64` (colonne SQLite), saturée.
+fn clamp_i64(v: u64) -> Value {
+    Value::from(i64::try_from(v).unwrap_or(i64::MAX))
+}
+
+/// Messages de l'image `scope`, par `seq`.
 pub(crate) fn messages_of_frame(
     c: &Connection,
     f: &MessageFilter,
     fts: Option<&str>,
-    pid: Option<u16>,
-    decode_idx: u32,
+    scope: &FrameScope,
     limit: u32,
 ) -> rusqlite::Result<Vec<StoredMessage>> {
-    let (sql, args) = frame_query(c, f, fts, pid, decode_idx, limit)?;
+    let (sql, args) = frame_query(c, f, fts, scope, limit)?;
     query_messages(c, &sql, &args)
 }
 

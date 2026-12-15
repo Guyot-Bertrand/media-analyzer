@@ -1,0 +1,440 @@
+// Transport du pont : WebSocket et fetch simulés (aucun pont, aucun délai réel).
+import { afterEach, expect, test, vi } from "vitest";
+import { EngineClient } from "./client";
+import { EngineFailure, TransportFailure } from "./errors";
+import { BridgeTransport, bridgeHost, readToken } from "./bridge";
+
+const BASE = new URL("http://127.0.0.1:4321/");
+const TOKEN = "abc123";
+
+/** WebSocket simulé : le test ouvre, ferme et fait parler le pont. */
+class FakeSocket extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static all: FakeSocket[] = [];
+  readyState = FakeSocket.CONNECTING;
+  readonly sent: unknown[] = [];
+
+  constructor(
+    readonly url: string,
+    readonly protocols?: string | string[],
+  ) {
+    super();
+    FakeSocket.all.push(this);
+  }
+
+  static last(): FakeSocket {
+    const s = FakeSocket.all.at(-1);
+    if (s === undefined) throw new Error("aucun WebSocket ouvert");
+    return s;
+  }
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data));
+  }
+
+  close(): void {
+    this.drop();
+  }
+
+  /** Le pont accepte la connexion. */
+  accept(): void {
+    this.readyState = FakeSocket.OPEN;
+    this.dispatchEvent(new Event("open"));
+  }
+
+  /** Échec de connexion ou fermeture par le pont (409, panique d'un appel, file pleine). */
+  drop(): void {
+    if (this.readyState === FakeSocket.CLOSED) return;
+    const wasOpen = this.readyState === FakeSocket.OPEN;
+    this.readyState = FakeSocket.CLOSED;
+    if (!wasOpen) this.dispatchEvent(new Event("error"));
+    this.dispatchEvent(new CloseEvent("close", { code: 1006 }));
+  }
+
+  reply(msg: unknown): void {
+    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(msg) }));
+  }
+}
+
+const WS = FakeSocket as unknown as typeof WebSocket;
+
+afterEach(() => {
+  FakeSocket.all = [];
+  vi.useRealTimers();
+});
+
+/** Laisse passer les microtâches en attente. */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+async function connected(): Promise<BridgeTransport> {
+  const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS });
+  await flush();
+  FakeSocket.last().accept();
+  return pending;
+}
+
+test("bridge call matches replies by id", async () => {
+  const t = await connected();
+  const ws = FakeSocket.last();
+  // Jeton en sous-protocole, jamais dans l'URL (revue finale C-m8).
+  expect(ws.url).toBe("ws://127.0.0.1:4321/ws");
+  expect(ws.protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
+  const a = t.call("settings", {});
+  const b = t.call("session", {});
+  const [first, second] = ws.sent as { id: number; method: string; request: unknown }[];
+  expect(first?.method).toBe("settings");
+  expect(second).toMatchObject({ method: "session", request: {} });
+  expect(first?.id).not.toBe(second?.id);
+  // Réponses dans le désordre : l'id les relie.
+  ws.reply({ id: second?.id, ok: { session: null, state: "idle" } });
+  ws.reply({ id: first?.id, ok: { version: 1 } });
+  await expect(a).resolves.toEqual({ version: 1 });
+  await expect(b).resolves.toEqual({ session: null, state: "idle" });
+});
+
+test("bridge maps error and bridge_error replies", async () => {
+  const t = await connected();
+  const ws = FakeSocket.last();
+  const a = t.call("session", {});
+  const b = t.call("settings", {});
+  const [first, second] = ws.sent as { id: number }[];
+  ws.reply({ id: first?.id, error: { type: "no_session" } });
+  ws.reply({ id: second?.id, bridge_error: { kind: "unknown_method", detail: "méthode inconnue" } });
+  const ea: unknown = await a.catch((e: unknown) => e);
+  expect(ea).toBeInstanceOf(EngineFailure);
+  expect((ea as EngineFailure).error).toEqual({ type: "no_session" });
+  const eb: unknown = await b.catch((e: unknown) => e);
+  expect(eb).toBeInstanceOf(TransportFailure);
+  expect((eb as TransportFailure).kind).toBe("unknown_method");
+});
+
+test("bridge events reach the event listeners", async () => {
+  const t = await connected();
+  const seen: unknown[] = [];
+  t.onEvent((e) => seen.push(e));
+  FakeSocket.last().reply({ event: { type: "resync" } });
+  expect(seen).toEqual([{ type: "resync" }]);
+});
+
+test("bridge disconnect rejects pending calls", async () => {
+  const t = await connected();
+  const states: boolean[] = [];
+  t.onConnection((up) => states.push(up));
+  const a = t.call("settings", {});
+  const b = t.call("session", {});
+  FakeSocket.last().drop();
+  for (const p of [a, b]) {
+    const e: unknown = await p.catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(TransportFailure);
+    expect((e as TransportFailure).kind).toBe("disconnected");
+  }
+  expect(states).toEqual([true, false]);
+  // Pendant la coupure, un appel est rejeté aussitôt.
+  await expect(t.call("settings", {})).rejects.toMatchObject({ kind: "disconnected" });
+});
+
+test("bridge closing the connection lets reconnect publish a snapshot", async () => {
+  const t = await connected();
+  const client = new EngineClient(t);
+  const snapshots: unknown[] = [];
+  client.onSnapshot((s) => snapshots.push(s));
+  const states: boolean[] = [];
+  t.onConnection((up) => states.push(up));
+  const pending = client.call("settings", {});
+  // Le pont ferme la connexion (appel qui panique, file sortante pleine).
+  FakeSocket.last().drop();
+  await expect(pending).rejects.toMatchObject({ kind: "disconnected" });
+  const reopened = t.reconnect();
+  await flush();
+  const ws = FakeSocket.last();
+  expect(FakeSocket.all).toHaveLength(2);
+  // Tentative en cours : un second appel la partage.
+  expect(t.reconnect()).toBe(reopened);
+  ws.accept();
+  await expect(reopened).resolves.toBe(true);
+  await expect(t.reconnect()).resolves.toBe(true);
+  expect(FakeSocket.all).toHaveLength(2);
+  expect(states).toEqual([true, false, true]);
+  // Le client relit l'état : session, puis journal (pas de tâches sans session).
+  await flush();
+  const [session] = ws.sent as { id: number; method: string }[];
+  expect(session?.method).toBe("session");
+  ws.reply({ id: session?.id, ok: { session: null, state: "idle" } });
+  await flush();
+  const lifecycle = (ws.sent as { id: number; method: string }[]).find(
+    (m) => m.method === "lifecycle",
+  );
+  expect(lifecycle).toBeDefined();
+  ws.reply({ id: lifecycle?.id, ok: { entries: [] } });
+  await flush();
+  expect(snapshots).toHaveLength(1);
+  client.dispose();
+  t.dispose();
+});
+
+test("bridge connect retries while the previous client still holds the bridge", async () => {
+  vi.useFakeTimers();
+  const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS });
+  await flush();
+  // 409 : le navigateur ne voit qu'un échec de connexion, puis sa fermeture.
+  FakeSocket.last().drop();
+  await vi.runOnlyPendingTimersAsync();
+  expect(FakeSocket.all).toHaveLength(2);
+  FakeSocket.last().drop();
+  await vi.runOnlyPendingTimersAsync();
+  expect(FakeSocket.all).toHaveLength(3);
+  FakeSocket.last().accept();
+  const t = await pending;
+  const states: boolean[] = [];
+  t.onConnection((up) => states.push(up));
+  expect(states).toEqual([true]);
+  t.dispose();
+});
+
+test("bridge connect gives up after a bounded number of attempts", async () => {
+  vi.useFakeTimers();
+  const outcome = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS }).catch(
+    (e: unknown) => e,
+  );
+  // Attente doublée à chaque échec, plafonnée à 2 s ; 8 essais.
+  const waits = [100, 200, 400, 800, 1600, 2000, 2000];
+  for (const wait of waits) {
+    const before = FakeSocket.all.length;
+    await flush();
+    FakeSocket.last().drop();
+    await flush();
+    await vi.advanceTimersByTimeAsync(wait - 1);
+    expect(FakeSocket.all).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeSocket.all).toHaveLength(before + 1);
+  }
+  FakeSocket.last().drop();
+  const e = await outcome;
+  expect(e).toBeInstanceOf(TransportFailure);
+  expect((e as TransportFailure).kind).toBe("disconnected");
+  expect(FakeSocket.all).toHaveLength(8);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("bridge ignores messages that are not objects", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const t = await connected();
+  const ws = FakeSocket.last();
+  const seen: unknown[] = [];
+  t.onEvent((e) => seen.push(e));
+  const a = t.call("settings", {});
+  for (const junk of [null, 42, "x", [1], { id: "1" }]) ws.reply(junk);
+  const [first] = ws.sent as { id: number }[];
+  // Réponse portant un id, sans ok, error ni bridge_error : rejet propre.
+  ws.reply({ id: first?.id });
+  await expect(a).rejects.toMatchObject({ kind: "bad_request" });
+  expect(seen).toEqual([]);
+  expect(errors).toHaveBeenCalled();
+  errors.mockRestore();
+});
+
+test("bridge reconnects when the page comes back online or visible", async () => {
+  const t = await connected();
+  const win = new EventTarget() as unknown as Window;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" }) as unknown as Document;
+  t.watchWake(win, doc);
+  FakeSocket.last().drop();
+  // Page cachée : pas de tentative.
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all).toHaveLength(1);
+  (doc as unknown as { visibilityState: string }).visibilityState = "visible";
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all).toHaveLength(2);
+  // Tentative en cours : `online` n'en ouvre pas une seconde.
+  win.dispatchEvent(new Event("online"));
+  expect(FakeSocket.all).toHaveLength(2);
+  FakeSocket.last().accept();
+  await flush();
+  FakeSocket.last().drop();
+  win.dispatchEvent(new Event("online"));
+  expect(FakeSocket.all).toHaveLength(3);
+  FakeSocket.last().accept();
+  // Après dispose, les auditeurs sont retirés.
+  t.dispose();
+  win.dispatchEvent(new Event("online"));
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all).toHaveLength(3);
+});
+
+test("bridge reconnects by itself after a loss, waiting longer after each failed round", async () => {
+  vi.useFakeTimers();
+  const t = await connected();
+  t.autoReconnect();
+  const states: boolean[] = [];
+  t.onConnection((up) => states.push(up));
+  // Pont redémarré : connexion perdue, première série après 100 ms.
+  FakeSocket.last().drop();
+  await vi.advanceTimersByTimeAsync(99);
+  expect(FakeSocket.all).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(FakeSocket.all).toHaveLength(2);
+  // La série échoue (8 essais refusés) ; la suivante attend 200 ms de plus.
+  for (let i = 0; i < 8; i++) {
+    FakeSocket.last().drop();
+    await vi.runOnlyPendingTimersAsync();
+  }
+  const afterFirstRound = FakeSocket.all.length;
+  expect(afterFirstRound).toBe(10);
+  FakeSocket.last().accept();
+  await flush();
+  expect(states).toEqual([true, false, true]);
+  // Connexion rouverte : l'attente revient au minimum.
+  FakeSocket.last().drop();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(FakeSocket.all).toHaveLength(afterFirstRound + 1);
+  t.dispose();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("bridge host refuses relative paths without asking the bridge", async () => {
+  const fetchImpl = vi.fn() as unknown as typeof fetch;
+  const host = bridgeHost(BASE, TOKEN, fetchImpl);
+  await expect(host.stat("a.ts")).resolves.toBeNull();
+  await expect(host.complete("a")).resolves.toEqual([]);
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+test("bridge bytes map network errors and unreadable bodies", async () => {
+  const answers: (() => Promise<Response>)[] = [
+    () => Promise.reject(new TypeError("Failed to fetch")),
+    () => Promise.resolve(new Response("pas du JSON", { status: 400, statusText: "Bad Request" })),
+    () => Promise.resolve(new Response(null, { status: 400, statusText: "Bad Request" })),
+    () => Promise.resolve(new Response("<html>", { status: 409, statusText: "Conflict" })),
+    () => Promise.resolve(new Response("null", { status: 409, statusText: "Conflict" })),
+  ];
+  const fetchImpl = vi.fn(() => {
+    const next = answers.shift();
+    if (next === undefined) throw new Error("réponse simulée absente");
+    return next();
+  }) as unknown as typeof fetch;
+  const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS, fetchImpl });
+  await flush();
+  FakeSocket.last().accept();
+  const t = await pending;
+  const req = { session: 1, ticket: 1 };
+  await expect(t.bytes("frame_pixels", req)).rejects.toMatchObject({ kind: "disconnected" });
+  for (const status of ["400 Bad Request", "400 Bad Request", "409 Conflict", "409 Conflict"]) {
+    const e: unknown = await t.bytes("frame_pixels", req).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(TransportFailure);
+    expect(e).toMatchObject({ kind: "http", detail: status });
+  }
+});
+
+test("bridge bytes sends the token header and maps 204 to null", async () => {
+  const requests: { url: string; token: string | null }[] = [];
+  const answers = [
+    new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+    new Response(null, { status: 204 }),
+    new Response(JSON.stringify({ type: "session_closed", session: 2 }), { status: 409 }),
+    new Response(JSON.stringify({ kind: "bad_request", detail: "requête illisible" }), {
+      status: 400,
+    }),
+  ];
+  const fetchImpl = vi.fn((input: string, init?: RequestInit) => {
+    requests.push({ url: input, token: new Headers(init?.headers).get("x-ma-token") });
+    const next = answers.shift();
+    if (next === undefined) throw new Error("réponse simulée absente");
+    return Promise.resolve(next);
+  }) as unknown as typeof fetch;
+  const t = await (async () => {
+    const pending = BridgeTransport.connect({
+      base: BASE,
+      token: TOKEN,
+      WebSocketImpl: WS,
+      fetchImpl,
+    });
+    await flush();
+    FakeSocket.last().accept();
+    return pending;
+  })();
+  const bytes = await t.bytes("frame_pixels", { session: 2, ticket: 7 });
+  expect(bytes === null ? null : [...new Uint8Array(bytes)]).toEqual([1, 2, 3]);
+  await expect(
+    t.bytes("syntax_bytes", { session: 2, video: 0, decode_idx: 5 }),
+  ).resolves.toBeNull();
+  const closed: unknown = await t
+    .bytes("frame_pixels", { session: 2, ticket: 8 })
+    .catch((e: unknown) => e);
+  expect(closed).toBeInstanceOf(EngineFailure);
+  expect((closed as EngineFailure).error).toEqual({ type: "session_closed", session: 2 });
+  await expect(
+    t.bytes("syntax_bytes", { session: 2, video: 0, decode_idx: 9 }),
+  ).rejects.toMatchObject({ kind: "bad_request" });
+  expect(requests).toEqual([
+    { url: "http://127.0.0.1:4321/bytes/frame_pixels/2/7", token: TOKEN },
+    { url: "http://127.0.0.1:4321/bytes/syntax_bytes/2/0/5", token: TOKEN },
+    { url: "http://127.0.0.1:4321/bytes/frame_pixels/2/8", token: TOKEN },
+    { url: "http://127.0.0.1:4321/bytes/syntax_bytes/2/0/9", token: TOKEN },
+  ]);
+});
+
+test("bridge host reads stat and completion with the token", async () => {
+  const urls: string[] = [];
+  const answers = [
+    new Response(JSON.stringify({ is_file: true, size: 42, modified_ms: 1000 }), { status: 200 }),
+    new Response(null, { status: 404 }),
+    new Response(JSON.stringify({ entries: [{ name: "a.ts", is_dir: false }] }), { status: 200 }),
+  ];
+  const fetchImpl = vi.fn((input: string, init?: RequestInit) => {
+    urls.push(input);
+    expect(new Headers(init?.headers).get("x-ma-token")).toBe(TOKEN);
+    const next = answers.shift();
+    if (next === undefined) throw new Error("réponse simulée absente");
+    return Promise.resolve(next);
+  }) as unknown as typeof fetch;
+  const host = bridgeHost(BASE, TOKEN, fetchImpl);
+  expect(host.kind).toBe("bridge");
+  expect(host.canDropFiles).toBe(false);
+  await expect(host.stat("/x/a b.ts")).resolves.toEqual({
+    isFile: true,
+    size: 42,
+    modifiedMs: 1000,
+  });
+  await expect(host.stat("/absent")).resolves.toBeNull();
+  await expect(host.complete("/x/a")).resolves.toEqual([{ name: "a.ts", isDir: false }]);
+  expect(urls).toEqual([
+    "http://127.0.0.1:4321/host/stat?path=%2Fx%2Fa+b.ts",
+    "http://127.0.0.1:4321/host/stat?path=%2Fabsent",
+    "http://127.0.0.1:4321/host/complete?prefix=%2Fx%2Fa",
+  ]);
+});
+
+test("token is moved from the url to session storage", () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+  } as unknown as Storage;
+  const replaced: string[] = [];
+  const hist = {
+    state: null,
+    replaceState: (_s: unknown, _t: string, url: string) => void replaced.push(url),
+  } as unknown as History;
+  const loc = {
+    pathname: "/",
+    search: `?token=${TOKEN}&mock=ts_ref`,
+    hash: "#x",
+  } as unknown as Location;
+  expect(readToken(loc, hist, storage)).toBe(TOKEN);
+  expect(replaced).toEqual(["/?mock=ts_ref#x"]);
+  // Rechargement : l'URL n'a plus de jeton, la session de l'onglet le garde.
+  const reloaded = { pathname: "/", search: "", hash: "" } as unknown as Location;
+  expect(readToken(reloaded, hist, storage)).toBe(TOKEN);
+  expect(replaced).toHaveLength(1);
+  const empty = new Map<string, string>();
+  const fresh = {
+    getItem: (k: string) => empty.get(k) ?? null,
+    setItem: () => undefined,
+  } as unknown as Storage;
+  expect(readToken(reloaded, hist, fresh)).toBeNull();
+});

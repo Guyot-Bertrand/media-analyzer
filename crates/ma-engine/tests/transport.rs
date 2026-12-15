@@ -16,10 +16,10 @@ use common::{
 use ma_decode::fake::FakeSource;
 use ma_engine::api::{
     AnalysisKind, AnalysisRef, AnalysisStatus, ApiError, BitrateStats, DecodeModeName, Event,
-    FrameRequest, HwDecode, IndicatorStateName, JobId, JobInfo, JobKind, JobResult, JobState,
-    JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCounts, ReportFilter,
-    ReportFrom, RequestField, RunState, SessionId, SessionState, TrDashboard, TrIndicatorCode,
-    UnsupportedReason,
+    FrameRequest, HwDecode, IndicatorStateName, IndicatorView, JobId, JobInfo, JobKind, JobResult,
+    JobState, JobStep, LaunchPolicy, MAX_PAGE, NavMode, NotReadyReason, Reply, ReportCounts,
+    ReportFilter, ReportFrom, RequestField, RunState, SessionId, SessionState, TrDashboard,
+    TrIndicatorCode, TrPriority, UnsupportedReason,
 };
 use ma_engine::{Engine, MAX_WINDOW, QUERY_BUDGET, RETIRE_WAIT, TestHooks};
 use ma_io::{IoError, ReadAt};
@@ -387,7 +387,7 @@ fn transport_answers_name_their_session() {
     );
     assert_eq!(
         session_of(
-            &t.tr_histogram(s, TrIndicatorCode::Continuity, None, 16)
+            &t.tr_histogram(s, TrIndicatorCode::Continuity, None, Vec::new(), 16)
                 .expect("histogramme")
         ),
         s
@@ -395,7 +395,7 @@ fn transport_answers_name_their_session() {
     assert_eq!(session_of(&t.pcr_info(s, 0x100, 16).expect("PCR")), s);
     assert_eq!(session_of(&t.bitrate_stats(s, 1_000).expect("débits")), s);
     assert_eq!(
-        session_of(&t.bitrate_series(s, Vec::new(), 16).expect("série")),
+        session_of(&t.bitrate_series(s, Vec::new(), 16, None).expect("série")),
         s
     );
     assert_eq!(
@@ -421,14 +421,14 @@ fn transport_answers_name_their_session() {
     let series = value(
         &t,
         u,
-        t.bitrate_series(u, Vec::new(), 16),
+        t.bitrate_series(u, Vec::new(), 16, None),
         JobResult::into_bitrate_series,
     );
     assert_eq!((series.analysis, series.points.len()), (None, 0));
     let hist = value(
         &t,
         u,
-        t.tr_histogram(u, TrIndicatorCode::Continuity, None, 16),
+        t.tr_histogram(u, TrIndicatorCode::Continuity, None, Vec::new(), 16),
         JobResult::into_tr_histogram,
     );
     assert_eq!((hist.analysis, hist.buckets.len()), (None, 0));
@@ -570,6 +570,107 @@ fn dashboard_shows_pending_indicators_then_fills() {
     assert_eq!((row.total, row.first.packet), (total, packet));
 }
 
+/// Ligne de l'indicateur `code` du tableau de bord.
+fn indicator(d: &TrDashboard, code: TrIndicatorCode) -> &IndicatorView {
+    d.indicators
+        .iter()
+        .find(|v| v.indicator == code)
+        .expect("indicateur au tableau de bord")
+}
+
+#[test]
+fn dashboard_gathers_each_indicator_over_the_requested_pids() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    // Tous les PID : les 13 indicateurs dans l'ordre de la norme, 1.4 en erreur avec les six
+    // occurrences du manifeste (0x100 et 0x101 réunis), la première et la dernière.
+    let d = dashboard(&t, s);
+    assert_eq!(
+        d.indicators.iter().map(|v| v.indicator).collect::<Vec<_>>(),
+        TrIndicatorCode::ALL
+    );
+    let cc = indicator(&d, TrIndicatorCode::Continuity);
+    let packets: Vec<u64> = manifest("tr_cc")
+        .expect()
+        .iter()
+        .filter(|e| e.ind == "1.4")
+        .map(|e| e.packet)
+        .collect();
+    assert_eq!(cc.priority, TrPriority::P1);
+    assert_eq!(cc.state, Some(IndicatorStateName::Error));
+    assert_eq!(cc.total, u64::try_from(packets.len()).unwrap());
+    assert_eq!(cc.first.map(|o| o.packet), packets.iter().min().copied());
+    assert_eq!(cc.last.map(|o| o.packet), packets.iter().max().copied());
+    // Le résumé de 0x101 a la même première occurrence (image comprise).
+    let row = d
+        .summary
+        .iter()
+        .find(|r| r.indicator == TrIndicatorCode::Continuity && r.pid == Some(0x101))
+        .expect("résumé 1.4 de 0x101");
+    assert_eq!(cc.first, Some(row.first));
+    let sync = indicator(&d, TrIndicatorCode::SyncLoss);
+    assert_eq!(sync.state, Some(IndicatorStateName::Correct));
+    assert_eq!((sync.total, sync.first, sync.last), (0, None, None));
+    assert_eq!(indicator(&d, TrIndicatorCode::Crc).priority, TrPriority::P2);
+
+    // PID 0x100 seul : le 1.4 de 0x100 seulement ; 1.1 (ligne sans PID) sans objet.
+    let only = value(
+        &t,
+        s,
+        t.tr_dashboard(s, vec![0x100]),
+        JobResult::into_tr_dashboard,
+    );
+    let (total, first) = expected("tr_cc", "1.4", 0x100);
+    let cc = indicator(&only, TrIndicatorCode::Continuity);
+    assert_eq!((cc.total, cc.first.map(|o| o.packet)), (total, Some(first)));
+    assert_eq!(indicator(&only, TrIndicatorCode::SyncLoss).state, None);
+
+    // Programme 1 (PMT 0x1000, vidéo 0x100 porteuse du PCR, audio 0x101) : les six 1.4 ;
+    // programme 2 (PMT 0x1001, audio 0x201) : aucune, 1.4 contrôlé et correct.
+    let prog1 = value(
+        &t,
+        s,
+        t.tr_dashboard(s, vec![0x100, 0x101, 0x1000]),
+        JobResult::into_tr_dashboard,
+    );
+    let cc = indicator(&prog1, TrIndicatorCode::Continuity);
+    assert_eq!((cc.total, cc.state), (6, Some(IndicatorStateName::Error)));
+    let prog2 = value(
+        &t,
+        s,
+        t.tr_dashboard(s, vec![0x201, 0x1001]),
+        JobResult::into_tr_dashboard,
+    );
+    let cc = indicator(&prog2, TrIndicatorCode::Continuity);
+    assert_eq!((cc.total, cc.state), (0, Some(IndicatorStateName::Correct)));
+
+    // Histogramme d'un programme : parts des PID sommées par le moteur (six occurrences), égales
+    // à la somme des histogrammes de chaque PID ; requête rappelée.
+    let hist = |pid: Option<u16>, pids: Vec<u16>| {
+        value(
+            &t,
+            s,
+            t.tr_histogram(s, TrIndicatorCode::Continuity, pid, pids, 16),
+            JobResult::into_tr_histogram,
+        )
+    };
+    let both = hist(None, vec![0x100, 0x101, 0x1000]);
+    assert_eq!(both.pids, vec![0x100, 0x101, 0x1000]);
+    assert_eq!(both.buckets.iter().sum::<u64>(), 6);
+    let (video, audio) = (hist(Some(0x100), Vec::new()), hist(Some(0x101), Vec::new()));
+    let summed: Vec<u64> = video
+        .buckets
+        .iter()
+        .zip(&audio.buckets)
+        .map(|(x, y)| x + y)
+        .collect();
+    assert_eq!(both.buckets, summed);
+    // `pid` et `pids` réunis.
+    assert_eq!(hist(Some(0x100), vec![0x101]).buckets, summed);
+}
+
 #[test]
 fn tr_replies_echo_their_request_and_locate_occurrences() {
     let t = engine_with_hooks(TestHooks::default());
@@ -593,7 +694,7 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     let h = value(
         &t,
         s,
-        t.tr_histogram(s, TrIndicatorCode::Continuity, Some(0x101), 16),
+        t.tr_histogram(s, TrIndicatorCode::Continuity, Some(0x101), Vec::new(), 16),
         JobResult::into_tr_histogram,
     );
     assert_eq!(
@@ -607,6 +708,54 @@ fn tr_replies_echo_their_request_and_locate_occurrences() {
     // Informations PCR : PID rappelé.
     let p = value(&t, s, t.pcr_info(s, 0x100, 16), JobResult::into_pcr_info);
     assert_eq!(p.pid, 0x100);
+}
+
+/// Série des débits située dans les images d'une piste (navigation par le temps, TS.BR.02) :
+/// chaque point de `ts_ref` porte l'image de la vidéo demandée qui contient son premier paquet,
+/// rangée comme les positions (le début des images croît avec `decode_idx`) ; sans piste
+/// demandée, aucune image.
+#[test]
+fn series_points_locate_their_frame_in_the_requested_video() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "ts_ref");
+    let job = start(&t, s, &[AnalysisKind::Bitrate])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let video = t.session().file.expect("fichier").videos[0].video;
+    let series = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, Some(video)),
+        JobResult::into_bitrate_series,
+    );
+    // `ts_ref` dure 2 s : 20 tranches de 100 ms, un point chacune.
+    assert_eq!(series.points.len(), 20);
+    let mut last = 0;
+    for p in &series.points {
+        let f = p.frame.expect("image du point");
+        assert_eq!(f.video, video);
+        assert!(f.pres_idx.is_some(), "{f:?}");
+        assert!(f.decode_idx >= last, "{p:?}");
+        last = f.decode_idx;
+    }
+    let none = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, None),
+        JobResult::into_bitrate_series,
+    );
+    assert!(none.points.iter().all(|p| p.frame.is_none()));
+    let other = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, Some(video + 1_000)),
+        JobResult::into_bitrate_series,
+    );
+    assert!(other.points.iter().all(|p| p.frame.is_none()));
+    // Index fini : aucun point en attente (la dernière image contient la fin du fichier).
+    assert!(series.points.iter().all(|p| !p.frame_pending));
+    // À 50 % de la durée (tranche 10 sur 20) : l'image médiane des 100 images du manifeste.
+    let mid = &series.points[10];
+    assert_eq!(mid.frame.and_then(|f| f.pres_idx), Some(50), "{mid:?}");
 }
 
 /// `mpts_3prog` modifié : un paquet de la SDT (PID 0x11, hors programme) retiré au milieu
@@ -1072,6 +1221,33 @@ fn close_during_the_final_reads_finishes_cancelled() {
 }
 
 #[test]
+fn read_error_after_cancel_ends_cancelled() {
+    // Copie tronquée après l'indexation : la passe s'arrête sur une lecture en échec
+    // (`truncated`). Suivi retenu (fils arrêtés, avant ses dernières lectures), tâche annulée,
+    // puis suivi relâché : il rend l'échec de lecture, mais l'annulation a été demandée avant ⇒
+    // `Cancelled`.
+    let (hooks, reached, go) = paused_tracking();
+    let t = engine_with_hooks(hooks);
+    let path = t.files.path().join("copie.ts");
+    std::fs::copy(corpus_file("ts_ref"), &path).expect("copie");
+    let s = open(&t, &path);
+    wait_index(&t, &t.rx);
+    let size = std::fs::metadata(&path).expect("taille").len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("ouverture")
+        .set_len(size / 2)
+        .expect("troncature");
+    let job = start(&t, s, &[AnalysisKind::Tr101290])[0];
+    assert!(reached.wait(), "suivi jamais arrêté");
+    t.cancel_job(s, job).expect("annulation");
+    go.open();
+    let end = wait_job(&t.rx, job, WAIT);
+    assert_eq!((end.state, end.error), (JobState::Cancelled, None));
+}
+
+#[test]
 fn read_discarded_under_the_tracker_finishes_cancelled() {
     // Le suivi est dans sa lecture (voie « analyses » tenue au-delà de `RETIRE_WAIT`) quand la
     // fermeture supprime la base : `Discarded` relabellisé `Cancelled` (jeton levé).
@@ -1519,4 +1695,125 @@ fn queries_answer_within_100ms_during_indexing_and_analysis() {
         .max()
         .unwrap_or_default();
     eprintln!("pire requête : {worst:?}");
+}
+
+/// Paquets insérés dans `ts_ref` par [`ts_ref_with_early_pcrs`], après ses trois premiers
+/// (SDT, PAT, PMT).
+const EARLY_PACKETS: usize = 42;
+
+/// Paquet PCR seul du PID `pid` (champ d'adaptation seul, compteur `cc` inchangé faute de charge
+/// utile), PCR `pcr` (ticks de 27 MHz).
+fn pcr_only_packet(pid: u16, cc: u8, pcr: u64) -> [u8; 188] {
+    let (base, ext) = (pcr / 300, pcr % 300);
+    let mut p = [0xFFu8; 188];
+    #[expect(clippy::cast_possible_truncation, reason = "octets du PID et du PCR")]
+    {
+        p[..6].copy_from_slice(&[
+            0x47,
+            (pid >> 8) as u8,
+            pid as u8,
+            0x20 | (cc & 0x0F),
+            183,
+            0x10,
+        ]);
+        p[6] = (base >> 25) as u8;
+        p[7] = (base >> 17) as u8;
+        p[8] = (base >> 9) as u8;
+        p[9] = (base >> 1) as u8;
+        p[10] = ((base & 1) << 7) as u8 | 0x7E | (ext >> 8) as u8;
+        p[11] = ext as u8;
+    }
+    p
+}
+
+/// `ts_ref` où sont insérés, après sa PMT (3e paquet) et avant sa 1re image, trois paquets PCR
+/// seuls de 0x100 espacés de 40 ms (le dernier 40 ms avant le 1er PCR du fichier), chacun suivi
+/// de 13 paquets nuls : l'horloge d'arrivée a son débit avant la 1re image, le premier point de
+/// la série commence avant elle.
+fn ts_ref_with_early_pcrs(dir: &Path) -> std::path::PathBuf {
+    let data = std::fs::read(corpus_file("ts_ref")).expect("ts_ref");
+    let first = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .find(|p| {
+            let pid = u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+            pid == 0x100 && p[3] & 0x20 != 0 && p[4] >= 7 && p[5] & 0x10 != 0
+        })
+        .expect("paquet PCR de 0x100");
+    let base = u64::from(first[6]) << 25
+        | u64::from(first[7]) << 17
+        | u64::from(first[8]) << 9
+        | u64::from(first[9]) << 1
+        | u64::from(first[10]) >> 7;
+    let pcr0 = base * 300 + (u64::from(first[10] & 1) << 8 | u64::from(first[11]));
+    let mut null = [0xFFu8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    let mut out = data[..3 * 188].to_vec();
+    for k in (1..=3u64).rev() {
+        out.extend_from_slice(&pcr_only_packet(0x100, first[3], pcr0 - k * 1_080_000));
+        for _ in 0..13 {
+            out.extend_from_slice(&null);
+        }
+    }
+    assert_eq!(out.len(), (3 + EARLY_PACKETS) * 188);
+    out.extend_from_slice(&data[3 * 188..]);
+    let path = dir.join("ts_ref_early_pcrs.ts");
+    std::fs::write(&path, out).expect("écriture");
+    path
+}
+
+/// Point avant la première image : `frame` absente, sans attente (`frame_pending` faux) ; les
+/// suivants sont situés.
+#[test]
+fn series_point_before_the_first_frame_has_no_frame() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open(&t, &ts_ref_with_early_pcrs(dir.path()));
+    wait_index(&t, &t.rx);
+    let job = start(&t, s, &[AnalysisKind::Bitrate])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let video = t.session().file.expect("fichier").videos[0].video;
+    let series = value(
+        &t,
+        s,
+        t.bitrate_series(s, Vec::new(), 64, Some(video)),
+        JobResult::into_bitrate_series,
+    );
+    let first = &series.points[0];
+    assert!(
+        first.offset < ((3 + EARLY_PACKETS) * 188) as u64,
+        "{first:?}"
+    );
+    assert_eq!(
+        (first.frame, first.frame_pending),
+        (None, false),
+        "{first:?}"
+    );
+    let last = series.points.last().expect("points");
+    assert!(last.frame.is_some() && !last.frame_pending, "{last:?}");
+}
+
+/// Débits relancés seuls après une passe TR 101 290 et débits finie : l'analyse TR reste la
+/// même (même analyse, terminée, résultats gardés) ; seuls les débits repartent.
+#[test]
+fn bitrate_relaunch_after_a_finished_pass_keeps_the_tr_analysis() {
+    let t = engine_with_hooks(TestHooks::default());
+    let s = open_indexed(&t, "tr_cc");
+    let job = start(&t, s, &[AnalysisKind::Tr101290, AnalysisKind::Bitrate])[0];
+    assert_eq!(wait_job(&t.rx, job, WAIT).state, JobState::Done);
+    let before = dashboard(&t, s);
+    let tr = before.analysis.expect("analyse TR");
+    let br = bitrate(&t, s).analysis.expect("analyse des débits");
+    let again = start(&t, s, &[AnalysisKind::Bitrate]);
+    assert_eq!(again.len(), 1);
+    assert_eq!(wait_job(&t.rx, again[0], WAIT).state, JobState::Done);
+    let after = dashboard(&t, s);
+    assert_eq!(after.analysis, Some(tr));
+    assert_eq!(after.summary, before.summary);
+    let br2 = bitrate(&t, s)
+        .analysis
+        .expect("nouvelle analyse des débits");
+    assert_ne!(br2.run, br.run);
+    assert_eq!((br2.state, br2.job), (RunState::Complete, Some(again[0])));
 }

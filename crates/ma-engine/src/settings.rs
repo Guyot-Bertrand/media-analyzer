@@ -154,8 +154,17 @@ fn forget_unknown_codes(table: &mut toml::Table) -> Option<LifecycleMessage> {
     ))
 }
 
+/// Extension rangée dans `formats.extensions` : sans espaces autour, sans point de tête, en
+/// minuscules (« .TS » ⇒ « ts »). Même règle que `normalizeExtension` de l'interface
+/// (`app/src/settings/extensions.ts`) ; les deux tests portent la même table de cas.
+#[must_use]
+pub fn normalize_extension(ext: &str) -> String {
+    ext.trim().trim_start_matches('.').trim().to_lowercase()
+}
+
 /// Ramène chaque valeur à ses bornes ; rend `(clé, valeur d'origine)` de celles qui ont bougé.
-/// Les extensions sont mises en minuscules, sans point (sans message).
+/// Les extensions sont rangées par [`normalize_extension`], une clé vide une fois rangée écartée
+/// (sans message).
 fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
     let mut out = Vec::new();
     let mut bound = |key: &str, v: &mut u32, range: &std::ops::RangeInclusive<u32>| {
@@ -209,7 +218,9 @@ fn clamp(s: &mut Settings) -> Vec<(String, i64)> {
     s.version = SETTINGS_VERSION;
     let normalized = std::mem::take(&mut s.formats.extensions)
         .into_iter()
-        .map(|(k, v)| (k.trim_start_matches('.').to_lowercase(), v))
+        .map(|(k, v)| (normalize_extension(&k), v))
+        // Une clé vide une fois rangée ne désigne aucun fichier : écartée.
+        .filter(|(k, _)| !k.is_empty())
         .collect();
     s.formats.extensions = normalized;
     out
@@ -367,6 +378,33 @@ impl SettingsStore {
         let mut cur = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         let mut s = cur.clone();
         f(&mut s);
+        self.commit(&mut cur, s)
+    }
+
+    /// Comme [`SettingsStore::set`], seulement si la valeur courante vaut `expected` (la valeur
+    /// lue sur laquelle `s` a été calculée) : comparaison et écriture sous le même verrou, si
+    /// bien qu'aucune mise à jour faite entre la lecture et l'écriture (extension mémorisée à
+    /// l'ouverture, autre écriture) n'est effacée. `None` : valeur courante différente, rien
+    /// n'est changé ni écrit.
+    pub fn set_if(
+        &self,
+        expected: &Settings,
+        s: Settings,
+    ) -> Option<(Settings, Vec<LifecycleMessage>)> {
+        let mut cur = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if *cur != *expected {
+            return None;
+        }
+        Some(self.commit(&mut cur, s))
+    }
+
+    /// Ramène `s` aux bornes, en fait la valeur courante `cur` (verrou tenu par l'appelant) et met
+    /// son écriture en file.
+    fn commit(
+        &self,
+        cur: &mut std::sync::MutexGuard<'_, Settings>,
+        mut s: Settings,
+    ) -> (Settings, Vec<LifecycleMessage>) {
         let messages = clamped_messages(clamp(&mut s));
         cur.clone_from(&s);
         // Mise en file sous le verrou de la valeur : la file suit l'ordre des mises à jour.
@@ -626,12 +664,42 @@ fn read(dir: &Path) -> Read {
 
 #[cfg(test)]
 mod tests {
-
     use ma_tr101290::TrConfig;
     use proptest::prelude::*;
 
     use super::*;
-    use crate::api::{FormatChoice, Theme, TrSettings};
+    use crate::api::{ExportFormat, FormatChoice, LogSettings, Theme, TrSettings};
+
+    /// Même table que `extensions are normalized by the engine rule` (`extensions.test.ts`).
+    const EXTENSION_CASES: &[(&str, &str)] = &[
+        (".TS", "ts"),
+        ("ts", "ts"),
+        (" h265 ", "h265"),
+        ("..Mpv", "mpv"),
+        (" .M2TS ", "m2ts"),
+        (". ts", "ts"),
+        ("", ""),
+        (" . ", ""),
+    ];
+
+    /// Une clé vide une fois rangée (« . », « ␣ ») est écartée, pas gardée sous « ».
+    #[test]
+    fn clamp_drops_extensions_empty_once_normalized() {
+        let mut s = Settings::default();
+        for k in [".", " ", " . ", "ts"] {
+            s.formats.extensions.insert(k.into(), FormatChoice::Ts);
+        }
+        clamp(&mut s);
+        let keys: Vec<&String> = s.formats.extensions.keys().collect();
+        assert_eq!(keys, ["ts"]);
+    }
+
+    #[test]
+    fn extensions_follow_the_interface_rule() {
+        for (input, kept) in EXTENSION_CASES {
+            assert_eq!(normalize_extension(input), *kept, "{input:?}");
+        }
+    }
 
     fn ids(messages: &[LifecycleMessage]) -> Vec<&str> {
         messages.iter().map(|m| m.message.id.as_str()).collect()
@@ -716,6 +784,49 @@ mod tests {
         let file = fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
         assert!(file.contains("version = 1"), "{file}");
         assert!(file.contains("xyz = \"ts\""), "{file}");
+    }
+
+    /// Section `[logs]` (SET.LOG.01) : absente du fichier ⇒ `None` (et non écrite tant qu'elle
+    /// vaut `None`) ; présente ⇒ relue égale, format d'export `csv` par défaut.
+    #[test]
+    fn logs_section_round_trips_and_is_optional() {
+        let (_dir, s, messages) = load_str("version = 1\n[ui]\ntheme = \"light\"\n");
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(s.logs, None);
+        assert!(!toml::to_string(&s).unwrap().contains("logs"));
+
+        let (_dir, s, messages) = load_str("version = 1\n[logs]\nwork_dir = \"/w\"\n");
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(
+            s.logs,
+            Some(LogSettings {
+                work_dir: Some("/w".into()),
+                export_format: ExportFormat::Csv,
+            })
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let mut s = store.get();
+        s.logs = Some(LogSettings {
+            work_dir: Some("/tmp/ailleurs".into()),
+            export_format: ExportFormat::Text,
+        });
+        store.set(s.clone());
+        flushed(&store);
+        let (again, messages) = load(dir.path());
+        assert_eq!(ids(&messages), Vec::<&str>::new());
+        assert_eq!(again.get(), s);
+        let file = fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        assert!(file.contains("[logs]"), "{file}");
+        assert!(file.contains("export_format = \"text\""), "{file}");
+
+        // Dossier par défaut (`work_dir` absent) : relu `None`, section gardée.
+        s.logs = Some(LogSettings::default());
+        store.set(s.clone());
+        flushed(&store);
+        let (again, _) = load(dir.path());
+        assert_eq!(again.get().logs, Some(LogSettings::default()));
     }
 
     /// Clés inconnues (fichier d'une version mineure plus récente, réglage retiré) : ignorées à
@@ -1138,6 +1249,69 @@ mod tests {
         flushed(&store);
         let (again, _) = load(dir.path());
         assert_eq!(keys(&again.get()), expected, "fichier");
+    }
+
+    /// Écriture conditionnelle : refusée (rien ne change, rien n'est écrit) si la valeur a changé
+    /// depuis la lecture `read`, même par une mise à jour qui n'a touché qu'une extension ;
+    /// acceptée sur la valeur relue, qui garde la mise à jour.
+    #[test]
+    fn set_if_refuses_a_stale_read_and_keeps_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let read = store.get();
+        // Entre la lecture et l'écriture : extension mémorisée à l'ouverture.
+        store.update(|s| {
+            s.formats.extensions.insert("xyz".into(), FormatChoice::Ts);
+        });
+        let mut stale = read.clone();
+        stale.ui.hex_uppercase = false;
+        assert!(store.set_if(&read, stale).is_none(), "lecture périmée");
+        let now = store.get();
+        assert!(now.ui.hex_uppercase, "rien n'est appliqué");
+        assert_eq!(now.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+        // Relue puis refaite : acceptée, l'extension est gardée ; valeur ramenée aux bornes.
+        let mut fresh = now.clone();
+        fresh.ui.hex_uppercase = false;
+        fresh.video.jump_gops = 9;
+        let (kept, messages) = store.set_if(&now, fresh).expect("lecture à jour");
+        assert!(!kept.ui.hex_uppercase);
+        assert_eq!(kept.video.jump_gops, 4);
+        assert_eq!(ids(&messages), ["settings-clamped"]);
+        assert_eq!(kept.formats.extensions.get("xyz"), Some(&FormatChoice::Ts));
+        flushed(&store);
+        let (again, _) = load(dir.path());
+        assert_eq!(again.get(), kept, "fichier");
+    }
+
+    /// La comparaison et l'écriture de `set_if` se font sous le verrou de la valeur : tenu, une
+    /// écriture conditionnelle ne peut pas passer entre une mise à jour et sa lecture.
+    #[test]
+    fn set_if_compares_under_the_value_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = load(dir.path());
+        let store = std::sync::Arc::new(store);
+        let read = store.get();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held = store.current.lock().unwrap();
+        let writer = {
+            let store = std::sync::Arc::clone(&store);
+            let read = read.clone();
+            std::thread::spawn(move || {
+                let mut s = read.clone();
+                s.report.mute_after = 3;
+                tx.send(()).unwrap();
+                store.set_if(&read, s).is_some()
+            })
+        };
+        rx.recv().unwrap();
+        // Valeur changée sous le verrou pendant que l'écriture attend : elle doit la voir.
+        let mut cur = held;
+        cur.formats
+            .extensions
+            .insert("abc".into(), FormatChoice::H264);
+        drop(cur);
+        assert!(!writer.join().unwrap(), "écriture sur une lecture périmée");
+        assert_eq!(store.get().report.mute_after, read.report.mute_after);
     }
 
     #[test]

@@ -507,6 +507,31 @@ fn syntax_run_replaces_the_previous_one() {
     assert_eq!(s.run_info(RunKind::Tr).unwrap().unwrap().run, tr);
 }
 
+/// Lots envoyés pendant la retenue (l'écrivain l'a déjà prise seule) : ils sont validés par la
+/// première validation qui suit le relâchement, pas par une suivante (cause de l'instabilité
+/// de `held_writer_commits_nothing_until_released`, revue finale M6a R-I1).
+#[test]
+fn batches_sent_during_a_hold_join_the_commit_after_release() {
+    let (_w, s) = store_with(None);
+    let run = s.begin_run(RunKind::Syntax, String::new(), 10).unwrap();
+    s.flush().unwrap();
+    let hold = s.hold_writer().unwrap();
+    let seen = s.commit_seq();
+    // L'attente rend la main à l'échéance : l'écrivain a pris la retenue, seule, entre-temps.
+    assert_eq!(
+        s.wait_commit(seen, std::time::Duration::from_millis(50)),
+        seen
+    );
+    s.end_run(run, RunStatus::Complete).unwrap();
+    drop(hold);
+    let after = s.wait_commit(seen, std::time::Duration::from_secs(60));
+    assert!(after > seen, "aucune validation vue");
+    assert_eq!(
+        s.run_info(RunKind::Syntax).unwrap().unwrap().status,
+        RunStatus::Complete
+    );
+}
+
 /// Crochet de test `hold_writer` : rien de ce qui est envoyé après lui n'est validé avant son
 /// relâchement ; `wait_commit` rend la main à la validation suivante, à l'échéance si
 /// l'écrivain est retenu, et aussitôt après `discard`.

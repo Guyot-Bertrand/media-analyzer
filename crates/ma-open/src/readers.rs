@@ -28,8 +28,8 @@ use crate::check::SyntaxAnalysis;
 
 use crate::es_file::{ES_PTS_STEP, ES_TRACK, EsFile};
 use crate::registry::{
-    AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, FrameInfo,
-    Input, MediaFile, OpenError, VideoTrack, wrap_name,
+    AlignError, BackgroundReader, DEFAULT_SYNTAX_LAUNCH, FormatKind, FormatReader, FrameAt,
+    FrameInfo, Input, MediaFile, OpenError, VideoTrack, wrap_name,
 };
 use crate::syntax::SyntaxAccess;
 
@@ -327,12 +327,51 @@ impl MediaFile for TsMedia {
         program: u16,
         offset: u64,
     ) -> Result<Option<u32>, StoreError> {
+        Ok(match self.locate_frame_on(lane, program, offset)? {
+            FrameAt::Frame(k) => Some(k),
+            FrameAt::None | FrameAt::Pending => None,
+        })
+    }
+
+    /// Index complet (`Progress::complete`, posé avant la fin du fil et définitif) : toutes les
+    /// images sont publiées, la dernière contient ce qui la suit. Passe d'indexation finie sans
+    /// index complet (annulée ou en échec) : ce qui n'est pas situé ne le sera jamais (`None`,
+    /// jamais `Pending`). La fin de la passe est lue avant `complete`, pour qu'un index fini
+    /// entre les deux lectures soit vu complet.
+    fn locate_frame_on(
+        &self,
+        lane: ReadLane,
+        program: u16,
+        offset: u64,
+    ) -> Result<FrameAt, StoreError> {
+        let ended = self.file.index_end().is_some();
+        let complete = self.file.index().progress().complete;
         Ok(
-            match self.file.index().frame_at(lane, program, offset, false)? {
-                FrameLookup::Frame(k) => Some(k),
-                FrameLookup::BeforeFirst | FrameLookup::NoVideo | FrameLookup::Pending => None,
+            match self
+                .file
+                .index()
+                .frame_at(lane, program, offset, complete)?
+            {
+                FrameLookup::Frame(k) => FrameAt::Frame(k),
+                FrameLookup::BeforeFirst | FrameLookup::NoVideo => FrameAt::None,
+                FrameLookup::Pending if ended => FrameAt::None,
+                FrameLookup::Pending => FrameAt::Pending,
             },
         )
+    }
+
+    /// Même règle que [`MediaFile::locate_frame_on`] : la dernière image n'a pas de fin que si
+    /// l'index est complet.
+    fn frame_span_on(
+        &self,
+        lane: ReadLane,
+        program: u16,
+        decode_idx: u32,
+    ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
+        let complete = self.file.index().progress().complete;
+        self.file
+            .index()
+            .frame_span(lane, program, decode_idx, complete)
     }
 
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {

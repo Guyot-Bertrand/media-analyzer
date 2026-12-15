@@ -24,6 +24,8 @@ mod source;
 mod structure;
 mod syntax;
 mod tables;
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
 mod tracks;
@@ -58,4 +60,4 @@ pub use tables::{
     AudioKind, Descriptor, Pat, Pmt, PmtStream, Sdt, SdtService, StreamKind, dvb_string, parse_pat,
     parse_pmt, parse_sdt, stream_kind,
 };
-pub use tracks::{MARGIN_TICKS, MAX_PENDING_UNITS};
+pub use tracks::{MARGIN_TICKS, MAX_PENDING_UNITS, stream_unit};

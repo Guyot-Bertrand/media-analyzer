@@ -251,16 +251,20 @@ fn rebuild(
     locale: Locale,
     tx: &mpsc::Sender<Result<(), StoreError>>,
 ) {
-    if let Some(hook) = core.upgrade().and_then(|c| c.search_rebuild.clone()) {
-        hook();
-    }
-    let r = store.rebuild_search(Arc::new(Renderer::new(locale)));
+    let simulated = core
+        .upgrade()
+        .and_then(|c| c.search_rebuild.clone())
+        .and_then(|hook| hook());
+    let r = match simulated {
+        Some(e) => Err(e),
+        None => store.rebuild_search(Arc::new(Renderer::new(locale))),
+    };
     let orphan = session.lock().search.finished(locale, r.is_ok());
     if let Err(mpsc::SendError(Err(e))) = tx.send(r)
         && !matches!(e, StoreError::Discarded)
         && let Some(core) = core.upgrade()
     {
-        core.log(lifecycle::search_rebuild_failed());
+        core.log(lifecycle::search_rebuild_failed(&e));
     }
     if orphan && let Some(core) = core.upgrade() {
         core.language_changed(session);

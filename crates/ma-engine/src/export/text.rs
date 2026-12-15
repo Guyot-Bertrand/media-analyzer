@@ -264,8 +264,8 @@ mod tests {
         fr.row(&mut out, &row());
         assert_eq!(
             out,
-            "Erreur\tTransport\tcc\t3\t376\tRupture du compteur de continuité sur le PID 257 : \
-             attendu 3, reçu 5.\n"
+            "Erreur\tTransport\tcc\t3\t376\tRupture du compteur de continuité sur le PID\u{a0}257\u{a0}: \
+             attendu\u{a0}3, reçu\u{a0}5.\n"
         );
         let en = TextExport::new(Renderer::new(Locale::En));
         let global = ReportRow {
@@ -302,12 +302,12 @@ mod tests {
         );
         let lines: Vec<&str> = h.lines().collect();
         assert_eq!(lines.len(), 6, "{h}");
-        assert_eq!(lines[0], "Rapport d'analyse : /x/tr_cc.ts");
+        assert_eq!(lines[0], "Rapport d'analyse\u{a0}: /x/tr_cc.ts");
         assert!(lines[1].ends_with("2026-12-11T10:00:00Z"), "{h}");
-        assert_eq!(lines[2], "Filtre : aucun (tous les messages)");
+        assert_eq!(lines[2], "Filtre\u{a0}: aucun (tous les messages)");
         assert_eq!(
             lines[3],
-            "Messages : 2 erreurs, 1 avertissement, 0 information"
+            "Messages\u{a0}: 2\u{a0}erreurs, 1\u{a0}avertissement, 0\u{a0}information"
         );
         assert_eq!(lines[4], "");
         assert_eq!(
@@ -351,7 +351,7 @@ mod tests {
                 .lines()
                 .nth(2)
                 .unwrap()
-                .contains("Erreur, Avertissement ; familles"),
+                .contains("Erreur, Avertissement\u{202f}; familles"),
             "{fr_filter}"
         );
     }

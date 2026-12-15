@@ -159,7 +159,7 @@ export type FrameIndex = { "order": "pres", pres_idx: number, } | { "order": "de
 /**
  * Erreur d'une méthode du moteur.
  */
-export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "internal", message: MsgRef, };
+export type ApiError = { "type": "no_session" } | { "type": "session_closed", session: SessionId, } | { "type": "not_ready", reason: NotReadyReason, } | { "type": "unknown_video", video: number, } | { "type": "unknown_frame", video: number, frame: FrameIndex, } | { "type": "unknown_job", job: JobId, } | { "type": "invalid_request", field: RequestField, } | { "type": "cancelled" } | { "type": "io", kind: IoKind, } | { "type": "not_decodable", reason: NotDecodableReason, } | { "type": "decode", message: MsgRef, } | { "type": "unsupported", reason: UnsupportedReason, } | { "type": "workspace", message: MsgRef, } | { "type": "settings_changed" } | { "type": "internal", message: MsgRef, };
 
 /**
  * Réponse d'une requête bornée ou différée ; cite toujours la session qui l'a produite.
@@ -427,9 +427,30 @@ export type FormatSettings = {
 extensions: { [key in string]: FormatChoice }, };
 
 /**
+ * Réglages des journaux (SET.LOG.01).
+ */
+export type LogSettings = {
+/**
+ * Dossier de travail (bases des fichiers ouverts) ; `None` (ou vide) : dossier par défaut
+ * (`MA_WORK_DIR`, sinon `$XDG_CACHE_HOME/media-analyzer/work`…). Pris en compte à la
+ * **prochaine** ouverture : la base du fichier ouvert reste où elle est ; l'ancien dossier
+ * ne reçoit plus rien. Dossier inutilisable : cette ouverture échoue
+ * (`ApiError::Workspace`).
+ */
+work_dir: string | null,
+/**
+ * Format proposé par défaut à l'export du rapport.
+ */
+export_format: ExportFormat, };
+
+/**
  * Tous les réglages.
  */
-export type Settings = { version: number, ui: UiSettings, video: VideoSettings, analysis: AnalysisSettings, report: ReportSettings, tr101290: TrSettings, formats: FormatSettings, };
+export type Settings = { version: number, ui: UiSettings, video: VideoSettings, analysis: AnalysisSettings, report: ReportSettings, tr101290: TrSettings, formats: FormatSettings,
+/**
+ * Réglages des journaux ; `None` : valeurs par défaut (section `[logs]` absente du fichier).
+ */
+logs?: LogSettings | null, };
 
 /**
  * Codec d'une piste vidéo.
@@ -529,6 +550,19 @@ export type NodeState = "error" | "warning" | "ok" | "pending";
 export type StreamKindName = { "type": "video" } | { "type": "audio", codec: AudioCodecName | null, } | { "type": "subtitles" } | { "type": "teletext" } | { "type": "scte35" } | { "type": "data" };
 
 /**
+ * Ce que le moteur analyse d'un flux élémentaire (STRUCT.TREE.04).
+ *
+ * - `Indexed` : piste vidéo indexée (images, syntaxe, données d'image, navigation).
+ * - `Frames` : flux audio découpé en trames (unités audio rattachées aux images, DATA.ALIGN.01).
+ * - `Transport` : flux reconnu dont seul le transport est analysé (paquets, PES ou sections,
+ *   indicateurs TR 101 290) ; l'analyse détaillée de son contenu n'est pas prise en charge.
+ *
+ * Même règle que le découpage réel des pistes (`ma_ts::stream_unit`) et que l'index des pistes
+ * vidéo ; ajouté à la v1 (le contrat ne fait que grandir).
+ */
+export type StreamAnalysisName = "indexed" | "frames" | "transport";
+
+/**
  * Nature d'un nœud de l'arbre.
  */
 export type NodeKind = { "type": "transport_stream", ts_id: number | null, packet_size: number, } | { "type": "pat" } | { "type": "cat" } | { "type": "sdt" } | { "type": "program",
@@ -537,9 +571,14 @@ export type NodeKind = { "type": "transport_stream", ts_id: number | null, packe
  */
 program: number, pmt_pid: number, pcr_pid: number | null, service_name: string | null, provider: string | null, } | { "type": "stream", pid: number, stream_type: number, kind: StreamKindName, codec: CodecName | null, carries_pcr: boolean,
 /**
- * Flux analysé (piste vidéo indexée).
+ * Flux analysé : piste vidéo de l'index (`video` présent). Voir `analysis` pour ce qui
+ * est analysé du flux.
  */
-analyzed: boolean, video: number | null, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
+analyzed: boolean, video: number | null,
+/**
+ * Ce que le moteur analyse du flux ([`StreamAnalysisName`]).
+ */
+analysis: StreamAnalysisName, } | { "type": "raw_es", codec: CodecName, video: number, } | { "type": "other", name: string, };
 
 /**
  * Nœud de l'arbre : identifiant stable (`ts`, `pat`, `cat`, `sdt`, `prog:1`, `pid:256`,
@@ -712,6 +751,18 @@ value: NodeValue | null, interp: InterpView | null,
  */
 fault: MsgRef | null,
 /**
+ * Autres règles violées par le nœud que celle de `fault` (un nœud ne garde que la dernière
+ * règle posée), une par règle, dans l'ordre où elles ont été relevées, mêmes paramètres que
+ * `fault`. Champ : fautes relevées à son bit de début, sauf celles posées sur un groupe qui
+ * commence au même bit (avant son premier champ). Groupe : toutes les règles posées sur lui
+ * avant son premier champ. Vide pour un nœud sans `fault`.
+ */
+more_faults: Array<MsgRef>,
+/**
+ * Gravité la plus haute des règles du nœud (`fault` et `more_faults`) ; `None` sans faute.
+ */
+severity: Severity | null,
+/**
  * Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
  * une feuille).
  */
@@ -770,9 +821,16 @@ kind: ParamSetName, id: number,
  */
 decode_idx: number,
 /**
- * Octet du fichier (TS : octet 0x47 du paquet).
+ * Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu.
  */
 offset: number,
+/**
+ * Faux : les unités du jeu n'ont pas pu être situées dans l'AU qui le porte (lecture de
+ * cette AU ou de la base des jeux en échec, noté au journal du cycle de vie) ; toutes ses
+ * `ParamUnitView::offset` sont alors `None`, les arbres restent rendus. Vrai : la lecture a
+ * réussi (une unité peut encore être `None` si le jeu n'est pas trouvé dans l'AU).
+ */
+offset_known: boolean,
 /**
  * Un arbre par unité, avec sa place dans l'AU qui porte le jeu : un, sauf `SeqHeader`
  * (en-tête et extensions).
@@ -1235,6 +1293,36 @@ frame: FrameRef | null, };
 export type SummaryRow = { indicator: TrIndicatorCode, pid: number | null, total: number, first: OccurrenceRef, last: OccurrenceRef, };
 
 /**
+ * Un indicateur sur les PID de la requête, tous réunis : la ligne du tableau de bord.
+ */
+export type IndicatorView = { indicator: TrIndicatorCode,
+/**
+ * Priorité de la norme (section du tableau de bord).
+ */
+priority: TrPriority,
+/**
+ * Pire état de ses lignes `states` (`IndicatorState::worst` : `Disabled` l'emporte, puis
+ * `Error` > `Warning` > `NotEvaluable` > `Correct` > `Pending`) ; `Disabled` aussi quand
+ * l'indicateur est désactivé et que le filtre de PID écarte sa ligne sans PID. Sans aucune
+ * ligne (jamais contrôlé sur ces PID) : `None` (sans objet pour ces PID) seulement si
+ * l'analyse est `Complete` ; `Pending` sinon (en cours, annulée ou en échec : le fichier n'a
+ * pas été lu en entier).
+ */
+state: IndicatorStateName | null,
+/**
+ * Occurrences de ses résumés réunis (somme des `SummaryRow::total`).
+ */
+total: number,
+/**
+ * Première occurrence (plus petit numéro de paquet de ses résumés) ; `None` sans occurrence.
+ */
+first: OccurrenceRef | null,
+/**
+ * Dernière occurrence (plus grand numéro de paquet de ses résumés) ; `None` sans occurrence.
+ */
+last: OccurrenceRef | null, };
+
+/**
  * Tableau de bord TR 101 290 : états des indicateurs (clés périmées filtrées, lignes sans PID
  * gardées) et résumés.
  */
@@ -1242,10 +1330,16 @@ export type TrDashboard = {
 /**
  * `None` : aucune analyse TR lancée pour ce fichier.
  */
-analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>, };
+analysis: AnalysisRef | null, states: Array<IndicatorRow>, summary: Array<SummaryRow>,
+/**
+ * Les 13 indicateurs, dans l'ordre de la norme, chacun sur les PID de la requête réunis
+ * (vide sans analyse TR lancée).
+ */
+indicators: Array<IndicatorView>, };
 
 /**
- * Histogramme des occurrences de l'indicateur `indicator` (sur `pid`, ou tous les PID) le long
+ * Histogramme des occurrences de l'indicateur `indicator` (sur `pid` et `pids` réunis, ou tous les
+ * PID si aucun n'est donné) le long
  * du fichier, en octets : les `buckets` découpent `[offset_from, offset_to)` (de la 1re synchro
  * à la fin du fichier) en parts contiguës, par offset croissant. L'histogramme est tenu sur
  * 1 024 tranches égales de cette étendue ; la part `i` sur `n` en somme les tranches
@@ -1259,7 +1353,11 @@ analysis: AnalysisRef | null,
 /**
  * Indicateur de la requête.
  */
-indicator: TrIndicatorCode, pid: number | null, offset_from: number, offset_to: number, buckets: Array<number>, };
+indicator: TrIndicatorCode, pid: number | null,
+/**
+ * `pids` de la requête (les parts somment les occurrences de `pid` et de `pids` réunis).
+ */
+pids: Array<number>, offset_from: number, offset_to: number, buckets: Array<number>, };
 
 /**
  * Informations PCR d'un PID sur un groupe de tranches de 100 ms d'arrivée.
@@ -1331,7 +1429,8 @@ pids: Array<PidRateView>, };
 export type PidBpsView = { pid: number, bps: number, };
 
 /**
- * Point de la série des débits : tranches `[slice_from, slice_to)`.
+ * Point de la série des débits : tranches de 100 ms d'arrivée (arrivée / 100 ms)
+ * `[slice_from, slice_to)`.
  */
 export type SeriesPointView = { slice_from: number, slice_to: number,
 /**
@@ -1345,7 +1444,21 @@ bps: Array<PidBpsView>,
 /**
  * Débit du multiplex sur le groupe.
  */
-total_bps: number, };
+total_bps: number,
+/**
+ * Image de la piste `video` de la requête qui contient `offset` (par la vidéo de référence
+ * de son programme ; index fini, la dernière image contient tout ce qui la suit) ; `None`
+ * sans `video` demandée, piste qui n'est la vidéo de référence d'aucun programme, position
+ * avant sa première image, ou pas encore indexée (`frame_pending`).
+ */
+frame: FrameRef | null,
+/**
+ * `frame` est `None` parce que la position n'est pas encore indexée, l'indexation étant en
+ * cours : l'image se saura quand elle avancera. Jamais vrai une fois l'indexation finie
+ * (complète : la dernière image contient la fin du fichier ; annulée ou en échec : `frame`
+ * reste `None`).
+ */
+frame_pending: boolean, };
 
 /**
  * Série du graphe des débits (au plus `MAX_SERIES_POINTS` points).
@@ -1496,7 +1609,9 @@ runs: Array<number>, };
 
 /**
  * Messages de l'image `decode_idx` de la piste `video` (`Engine::report_of_frame`, rappelées
- * comme dans les autres réponses par image), par `seq`.
+ * comme dans les autres réponses par image), par `seq` : exactement ceux dont `ReportRow::frame`
+ * est cette image (rattachés à l'image, ou situés par leur seule position dans un programme
+ * dont `video` est la vidéo de référence).
  */
 export type ReportOfFrame = { video: number, decode_idx: number, rows: Array<ReportRow>,
 /**
@@ -1625,7 +1740,13 @@ export type ExportView = { job: JobId, };
 /**
  * `open` : ouvre `path` (chaîne UTF-8 ; format imposé par `format`, sinon détecté).
  */
-export type OpenRequest = { path: string, format?: FormatChoice | null, };
+export type OpenRequest = { path: string, format?: FormatChoice | null,
+/**
+ * Format imposé sur une extension inconnue : `false` ouvre sans mémoriser l'association
+ * (case « toujours pour cette extension » décochée) ; absent ou `true` : mémorisée une fois
+ * le fichier ouvert (STRUCT.OPEN.05).
+ */
+remember?: boolean | null, };
 
 /**
  * `close` : ferme la session.
@@ -1665,7 +1786,14 @@ export type SettingsRequest = Record<symbol, never>;
 /**
  * `set_settings` : applique `settings` (méthode globale).
  */
-export type SetSettingsRequest = { settings: Settings, };
+export type SetSettingsRequest = { settings: Settings,
+/**
+ * Écriture conditionnelle : les réglages lus (méthode `settings`) sur lesquels ce
+ * `settings` a été calculé ; s'ils ont changé depuis (extension mémorisée à l'ouverture, autre écriture),
+ * rien n'est écrit et l'appel échoue en `ApiError::SettingsChanged`. Absent : écriture
+ * inconditionnelle (tout est remplacé).
+ */
+expected?: Settings | null, };
 
 /**
  * `structure` : arbre de structure du fichier.
@@ -1773,10 +1901,15 @@ export type ReportTargetRequest = { session: SessionId, seq: number, };
 export type TrDashboardRequest = { session: SessionId, pids?: Array<number>, };
 
 /**
- * `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` (absent : tous), en
- * `points` sommes.
+ * `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` et `pids` réunis (aucun :
+ * tous les PID), en `points` sommes.
  */
-export type TrHistogramRequest = { session: SessionId, indicator: TrIndicatorCode, pid?: number | null, points: number, };
+export type TrHistogramRequest = { session: SessionId, indicator: TrIndicatorCode, pid?: number | null,
+/**
+ * PID ajoutés à `pid` (par exemple ceux d'un programme) : les parts somment leurs
+ * occurrences. Vide : absent du JSON (requêtes d'avant ce champ inchangées).
+ */
+pids?: Array<number>, points: number, };
 
 /**
  * `pcr_info` : informations PCR du PID `pid`, en `points` groupes.
@@ -1789,9 +1922,10 @@ export type PcrInfoRequest = { session: SessionId, pid: number, points: number, 
 export type BitrateStatsRequest = { session: SessionId, window_ms: number, };
 
 /**
- * `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points.
+ * `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points ;
+ * chaque point situé dans les images de la piste `video` s'il est donné (`SeriesPointView::frame`).
  */
-export type BitrateSeriesRequest = { session: SessionId, pids?: Array<number>, points: number, };
+export type BitrateSeriesRequest = { session: SessionId, pids?: Array<number>, points: number, video?: number | null, };
 
 /**
  * `export_report` : exporte le rapport filtré dans `export.path` (tâche de fond).

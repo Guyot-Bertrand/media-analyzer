@@ -1,0 +1,436 @@
+/* Fenêtre des réglages (Reglages.dc.html) : en-tête de 40 px (bg-1), navigation des sections de
+   220 px (bg-field), section à droite, pied de 52 px (bg-1) ; fond assombri `.dialog-backdrop`
+   d'ErrorDialog.css. Tenue en 1366 × 768. */
+.settings-dialog {
+  width: 1100px;
+  height: 720px;
+  max-width: 100%;
+  max-height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-0);
+  box-shadow: var(--shadow-dialog);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.set-head {
+  height: 40px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 16px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line);
+}
+
+.set-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.set-spacer {
+  flex: 1;
+}
+
+.set-close {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.set-close:hover {
+  background: var(--bg-hover);
+}
+
+.set-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.set-nav {
+  width: 220px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 8px;
+  background: var(--bg-field);
+  border-right: 1px solid var(--line);
+}
+
+.set-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.set-tab {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.set-tab:hover {
+  background: var(--bg-hover);
+}
+
+.set-tab.is-on {
+  background: var(--accent-bg);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.set-nav-note {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+  line-height: 15px;
+}
+
+.set-main {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.set-panel {
+  padding: 20px 28px 24px;
+}
+
+.set-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.set-panel-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+.set-all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.set-desc {
+  margin: 0 0 18px;
+  color: var(--text-2);
+  line-height: 18px;
+}
+
+.set-group {
+  margin-bottom: 18px;
+}
+
+.set-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--text-2);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.set-group-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.set-row {
+  min-height: 34px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.set-row-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.set-row-wide .set-path {
+  flex: 2;
+}
+
+.set-check {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.set-check.is-off {
+  color: var(--text-3);
+}
+
+.settings-dialog input[type="checkbox"],
+.settings-dialog input[type="radio"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.set-num {
+  width: 32px;
+  flex: none;
+  font-size: var(--fs-mono);
+  color: var(--text-3);
+}
+
+.set-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+}
+
+.set-input {
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-field);
+  color: var(--text);
+  font-size: var(--fs-mono);
+}
+
+.set-field .set-input {
+  width: 80px;
+  text-align: right;
+}
+
+.set-input:disabled {
+  color: var(--text-disabled);
+}
+
+.set-input[aria-invalid="true"] {
+  border-color: var(--err);
+}
+
+.set-unit {
+  min-width: 22px;
+  font-size: var(--fs-small);
+}
+
+.set-choice {
+  display: flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.set-choice-b {
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 4px;
+  color: var(--text-3);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.set-choice-b.is-on {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.set-path {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+}
+
+.set-path-input::placeholder {
+  color: var(--text-3);
+}
+
+.set-path-list {
+  position: absolute;
+  top: 28px;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  max-height: 200px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-1) 0;
+  list-style: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-1);
+}
+
+.set-path-list[hidden] {
+  display: none;
+}
+
+.set-path-option {
+  padding: 2px var(--space-2);
+  font-size: var(--fs-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.set-path-option:hover {
+  background: var(--bg-hover);
+}
+
+.set-path-option[aria-selected="true"] {
+  background: var(--bg-selected);
+}
+
+.set-path-failed,
+.set-error {
+  color: var(--warn);
+  font-size: var(--fs-small);
+}
+
+.set-note {
+  margin: 6px 0;
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.set-ext {
+  width: 120px;
+}
+
+.set-select {
+  height: 26px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-field);
+  color: var(--text);
+  font: inherit;
+}
+
+.set-button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.set-clamped {
+  flex: none;
+  margin: 0;
+  padding: 6px 16px;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.set-foot {
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  background: var(--bg-1);
+  border-top: 1px solid var(--line);
+}
+
+.set-foot-note,
+.set-status {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.set-status-err {
+  color: var(--err);
+}
+
+.settings-dialog .button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Réglages « bientôt » (SET.LOG.01) : contrôles inactifs, mention comme les autres « bientôt ». */
+.set-soon .set-row-label.is-off {
+  color: var(--text-3);
+}
+
+.set-soon input[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.set-soon .set-check {
+  cursor: default;
+}
+
+.set-soon-text {
+  width: 220px;
+}
+
+.set-soon-badge {
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-3);
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 14px;
+}

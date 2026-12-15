@@ -1,0 +1,88 @@
+/* Barre de position (Thumbnails.dc.html) : 14 px, fond bg-1, partie indexée bg-3, partie non indexée
+   hachurée (Indexation.dc.html), repères de 3 px dans une zone cliquable de 7 px, curseur de 2 px. */
+.posbar-row {
+  height: 26px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 10px var(--space-1);
+}
+
+.posbar {
+  position: relative;
+  flex: 1;
+  height: 14px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-badge);
+  background: var(--bg-1);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.posbar-indexed {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--bg-3);
+  pointer-events: none;
+}
+
+.posbar-unindexed {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--line) 4px 5px);
+  cursor: not-allowed;
+}
+
+.posbar-front {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.posbar-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  margin-left: -3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.posbar-marker > span {
+  display: block;
+  width: 3px;
+  height: 100%;
+  margin: 0 auto;
+}
+
+.posbar-marker-error > span {
+  background: var(--err);
+}
+
+.posbar-marker-warning > span {
+  background: var(--warn);
+}
+
+.posbar-marker:focus-visible {
+  outline-offset: -2px;
+}
+
+.posbar-cursor {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+  pointer-events: none;
+}

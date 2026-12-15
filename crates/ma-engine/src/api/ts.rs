@@ -19,7 +19,7 @@ use super::methods::{
     ReportTargetRequest, RequestFrameRequest, RequestThumbnailsRequest, SelectVideoRequest,
     SeqStatsRequest, SessionRequest, SetSettingsRequest, SettingsRequest, StartAnalysisRequest,
     StructureRequest, SyntaxBytesRequest, SyntaxFrameRequest, TrDashboardRequest,
-    TrHistogramRequest, WaitFrameRequest,
+    TrHistogramRequest, WaitFrameRequest, with_byte_methods, with_json_methods,
 };
 use super::settings::{JUMP_GOPS, MEAN_RATE_WINDOW_S};
 use super::{
@@ -29,19 +29,19 @@ use super::{
     DecodeModeName, DecodeNotice, Event, ExportFormat, ExportReport, ExportView, ExportedView,
     FamilyName, FileInfo, FormatChoice, FormatSettings, FrameData, FrameDescriptor, FrameEntryView,
     FrameIndex, FrameItem, FrameOutcome, FrameRef, FrameRequest, FrameTicket, FramesWindow,
-    GotoFrame, HwDecode, IndexInfo, IndicatorRow, IndicatorStateName, InterpView, IoKind, JobId,
-    JobInfo, JobKind, JobResult, JobState, JobStep, Jobs, Language, LaunchPolicy, LeadingName,
-    Lifecycle, LifecycleMessage, Locale, MsgRef, NavAction, NavMode, NavTarget, NavTargets,
-    NodeKind, NodeState, NodeValue, NotDecodableReason, NotReadyReason, OccurrenceRef,
-    ParamSetName, ParamUnitView, ParamValue, PcrInfo, PcrInfoRowView, PicInfoView,
+    GotoFrame, HwDecode, IndexInfo, IndicatorRow, IndicatorStateName, IndicatorView, InterpView,
+    IoKind, JobId, JobInfo, JobKind, JobResult, JobState, JobStep, Jobs, Language, LaunchPolicy,
+    LeadingName, Lifecycle, LifecycleMessage, Locale, LogSettings, MsgRef, NavAction, NavMode,
+    NavTarget, NavTargets, NodeKind, NodeState, NodeValue, NotDecodableReason, NotReadyReason,
+    OccurrenceRef, ParamSetName, ParamUnitView, ParamValue, PcrInfo, PcrInfoRowView, PicInfoView,
     PicStructureName, PictureKind, PidBpsView, PidFilter, PidRateView, PixelLayoutName, PlaneDesc,
     Priority, PtsOrderName, RapName, RatioView, Reply, ReportCounts, ReportExport, ReportFilter,
     ReportFrom, ReportGroup, ReportGroups, ReportOfFrame, ReportPage, ReportRow, ReportSettings,
     RequestField, RootInfo, RunRef, RunState, ScanName, SeqInfoView, SeqStats, SeriesPointView,
     Session, SessionId, SessionState, Settings, Severity, SliceAreaView, SliceGridView,
-    SliceShapeName, StartedAnalyses, StreamKindName, Structure, StructureNode, SummaryRow,
-    SyntaxFrame, SyntaxNodeView, Theme, Thumbnails, TileGridView, TimeKindName, TimecodeView,
-    TrDashboard, TrHistogram, TrIndicatorCode, TrPriority, TrSettings, TrackKindName,
+    SliceShapeName, StartedAnalyses, StreamAnalysisName, StreamKindName, Structure, StructureNode,
+    SummaryRow, SyntaxFrame, SyntaxNodeView, Theme, Thumbnails, TileGridView, TimeKindName,
+    TimecodeView, TrDashboard, TrHistogram, TrIndicatorCode, TrPriority, TrSettings, TrackKindName,
     TrackUnitsView, TreeEnd, UiSettings, UnitKindName, UnitTreeView, UnitView, UnsupportedReason,
     VideoFrames, VideoInfo, VideoSettings, ViewExport, ViewRect,
 };
@@ -141,6 +141,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     ReportSettings,
     TrSettings,
     FormatSettings,
+    LogSettings,
     Settings,
     CodecName,
     RootInfo,
@@ -150,6 +151,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     Session,
     NodeState,
     StreamKindName,
+    StreamAnalysisName,
     NodeKind,
     StructureNode,
     Structure,
@@ -209,6 +211,7 @@ pub const TYPES: &[TypeEntry] = contract_types![
     IndicatorRow,
     OccurrenceRef,
     SummaryRow,
+    IndicatorView,
     TrDashboard,
     TrHistogram,
     PcrInfoRowView,
@@ -308,48 +311,13 @@ macro_rules! byte_methods {
     };
 }
 
-/// Méthodes du moteur à réponse JSON, dans l'ordre de `EngineMethods`.
-pub const JSON_METHODS: &[MethodEntry] = &json_methods![
-    OpenRequest,
-    CloseRequest,
-    SessionRequest,
-    LifecycleRequest,
-    JobsRequest,
-    CancelJobRequest,
-    JobResultRequest,
-    SettingsRequest,
-    SetSettingsRequest,
-    StructureRequest,
-    SelectVideoRequest,
-    FramesWindowRequest,
-    NavTargetsRequest,
-    GotoFrameRequest,
-    RequestFrameRequest,
-    RequestThumbnailsRequest,
-    WaitFrameRequest,
-    DecodeModeRequest,
-    SyntaxFrameRequest,
-    FrameDataRequest,
-    SeqStatsRequest,
-    AlignmentRequest,
-    StartAnalysisRequest,
-    AnalysesRequest,
-    ReportPageRequest,
-    ReportCountsRequest,
-    ReportGroupsRequest,
-    ReportOfFrameRequest,
-    ReportTargetRequest,
-    TrDashboardRequest,
-    TrHistogramRequest,
-    PcrInfoRequest,
-    BitrateStatsRequest,
-    BitrateSeriesRequest,
-    ExportReportRequest,
-    ExportViewRequest,
-];
+/// Méthodes du moteur à réponse JSON, dans l'ordre de `EngineMethods` (liste unique de
+/// `with_json_methods!` de `methods`).
+pub const JSON_METHODS: &[MethodEntry] = &with_json_methods!(json_methods);
 
-/// Méthodes du moteur qui rendent des octets hors JSON, dans l'ordre de `EngineByteMethods`.
-pub const BYTE_METHODS: &[MethodEntry] = &byte_methods![FramePixelsRequest, SyntaxBytesRequest];
+/// Méthodes du moteur qui rendent des octets hors JSON, dans l'ordre de `EngineByteMethods`
+/// (liste unique de `with_byte_methods!` de `methods`).
+pub const BYTE_METHODS: &[MethodEntry] = &with_byte_methods!(byte_methods);
 
 /// Toutes les méthodes : à réponse JSON, puis à octets.
 pub fn methods() -> impl Iterator<Item = &'static MethodEntry> {

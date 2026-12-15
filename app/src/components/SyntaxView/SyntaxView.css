@@ -1,0 +1,410 @@
+/* Vue Syntaxe (SyntaxView.dc.html) : barre d'outils de 36 px au moins, deux volets côte à côte
+   séparés d'un filet (en-tête de 30 px sur bg-2, en-têtes de colonnes de 22 px, lignes de 21 px),
+   vue hexadécimale en bas. Ligne sélectionnée sur bg-selected avec filet accent ; ligne en faute
+   teintée de sa gravité ; correspondance de la recherche soulignée d'accent ; feuille non
+   détaillée en italique. */
+.sx {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-1);
+  color: var(--text);
+  font-size: var(--fs-ui);
+}
+
+.sx-toolbar {
+  min-height: 36px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sx-base {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.sx-base-b {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+
+.sx-base-on {
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.sx-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  width: 260px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg-field);
+  color: var(--text-3);
+}
+
+.sx-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-mono);
+}
+
+.sx-search-count {
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.sx-tool {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sx-tool:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sx-tool:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.sx-tool-on {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--text);
+}
+
+.sx-spacer {
+  flex: 1;
+}
+
+.sx-legend {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.sx-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-small);
+  color: var(--text-2);
+}
+
+.sx-check-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sx-check-error {
+  color: var(--err);
+}
+
+.sx-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sx-panes {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 1px;
+  background: var(--line);
+}
+
+.sx-pane {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-1);
+}
+
+.sx-pane-head {
+  height: 30px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.sx-pane-title {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sx-pane-sub {
+  color: var(--text-3);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-cols {
+  height: 22px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fs-small);
+}
+
+.sx-c-el {
+  flex: 1;
+  min-width: 0;
+}
+
+.sx-c-val {
+  width: 84px;
+  flex: none;
+  text-align: right;
+  padding-right: 10px;
+  box-sizing: border-box;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-c-len {
+  width: 52px;
+  flex: none;
+  text-align: right;
+  padding-right: 10px;
+  box-sizing: border-box;
+}
+
+.sx-c-off {
+  width: 58px;
+  flex: none;
+  text-align: right;
+  padding-right: 12px;
+  box-sizing: border-box;
+}
+
+.sx-c-int {
+  width: 210px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sx-scroller {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.sx-scroller:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.sx-sizer {
+  position: relative;
+}
+
+.sx-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 21px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-left: 2px solid transparent;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.sx-row:hover {
+  background: var(--bg-hover);
+}
+
+.sx-row .sx-c-el {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sx-caret {
+  width: 10px;
+  flex: none;
+  color: var(--text-3);
+}
+
+.sx-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-unit {
+  color: var(--text);
+}
+
+.sx-unit .sx-name {
+  font-family: var(--font-ui);
+  font-weight: 600;
+}
+
+.sx-row .sx-c-val {
+  color: var(--text);
+}
+
+.sx-row .sx-c-len,
+.sx-row .sx-c-off {
+  color: var(--text-3);
+}
+
+.sx-row .sx-c-int {
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+}
+
+.sx-int-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-match .sx-name {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+}
+
+.sx-capped .sx-name {
+  font-style: italic;
+}
+
+.sx-selected,
+.sx-selected:hover {
+  background: var(--bg-selected);
+  border-left-color: var(--accent);
+  color: var(--text);
+}
+
+.sx-selected .sx-c-val,
+.sx-selected .sx-c-len,
+.sx-selected .sx-c-off,
+.sx-selected .sx-int-text {
+  color: var(--text);
+}
+
+/* Couleur de la gravité gardée sur la ligne sélectionnée. */
+.sx-error:not(.sx-selected) {
+  background: var(--err-bg);
+  border-left-color: var(--err);
+}
+
+.sx-error,
+.sx-error .sx-c-val,
+.sx-error .sx-int-text {
+  color: var(--err);
+}
+
+.sx-warning:not(.sx-selected) {
+  background: var(--warn-bg);
+  border-left-color: var(--warn);
+}
+
+.sx-warning,
+.sx-warning .sx-c-val,
+.sx-warning .sx-int-text {
+  color: var(--warn);
+}
+
+.sx-active {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+.sx-desc {
+  flex: none;
+  padding: 2px 12px;
+  font-size: var(--fs-small);
+  color: var(--text-2);
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-notes {
+  flex: none;
+  border-top: 1px solid var(--line);
+}
+
+.sx-note {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px;
+  font-size: var(--fs-small);
+  color: var(--text-2);
+}
+
+.sx-hex {
+  flex: none;
+}
+
+.sx-hex-fail {
+  color: var(--text-2);
+}

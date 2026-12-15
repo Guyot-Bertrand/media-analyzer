@@ -11,6 +11,7 @@ mod requirements;
 mod results;
 mod scan_rust;
 mod scan_ts;
+mod ui;
 
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: MockCmd,
     },
+    /// Interface (`app/`) : vérifications sans le pont, pont local de développement.
+    Ui {
+        #[command(subcommand)]
+        cmd: UiCmd,
+    },
     /// Enchaîne toutes les vérifications de la CI.
     Ci {
         /// Applique aussi la garde de livraison de la traçabilité.
@@ -59,6 +65,18 @@ enum MockCmd {
     /// Rejoue le scénario du contrat sur le corpus généré et écrit les enregistrements
     /// (`--check` : compare aux enregistrements commités, sans écrire).
     Record(mock::RecordArgs),
+}
+
+#[derive(Debug, PartialEq, Eq, Subcommand)]
+enum UiCmd {
+    /// Étapes de l'interface de la CI : installation, types, lint, licences, Vitest, construction
+    /// du mock et Playwright sur le mock, puis (dès que `app/tests/bridge/` a un test) construction
+    /// du pont et de l'application, contrôle de `dist/` et Playwright sur le pont (résultats dans
+    /// `target/ui/`).
+    Check,
+    /// Pont local de développement : construit `ma-bridge` et l'application, lance le pont sur
+    /// 127.0.0.1 (et Vite avec `--dev`) et imprime l'URL à ouvrir.
+    Serve(ui::ServeArgs),
 }
 
 #[derive(Subcommand)]
@@ -215,6 +233,10 @@ fn main() -> anyhow::Result<ExitCode> {
         Cmd::Mock {
             cmd: MockCmd::Record(args),
         } => mock::record(&repo_root(), &args)?,
+        Cmd::Ui { cmd: UiCmd::Check } => ui::check(&repo_root())?,
+        Cmd::Ui {
+            cmd: UiCmd::Serve(args),
+        } => ui::serve(&repo_root(), &args)?,
         Cmd::Ci { release } => ci::run(&repo_root(), release)?,
     };
     Ok(if ok {
@@ -251,5 +273,26 @@ mod tests {
             }
         );
         assert!(Cli::try_parse_from(["xtask", "mock", "record", "--bogus"]).is_err());
+    }
+
+    #[test]
+    fn serve_command_is_parsed() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).map(|c| c.cmd) {
+            Ok(Cmd::Ui {
+                cmd: UiCmd::Serve(a),
+            }) => a,
+            _ => panic!("{args:?} non reconnue"),
+        };
+        assert_eq!(
+            parse(&["xtask", "ui", "serve", "--dev", "--port", "0"]),
+            ui::ServeArgs {
+                release: false,
+                dev: true,
+                port: 0,
+            }
+        );
+        assert_eq!(parse(&["xtask", "ui", "serve"]), ui::ServeArgs::default());
+        assert!(parse(&["xtask", "ui", "serve", "--release"]).release);
+        assert!(Cli::try_parse_from(["xtask", "ui", "serve", "--port", "x"]).is_err());
     }
 }

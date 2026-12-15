@@ -60,8 +60,15 @@ fn package_name(crate_dir: &Path) -> String {
 }
 
 /// (identifiant du binaire de test nextest, préfixe de module) pour un fichier d'un crate.
+/// Un crate sans `src/lib.rs` (comme `xtask`) n'a que son binaire : nextest le nomme
+/// `<paquet>::bin/<paquet>`, y compris pour les modules de `src/main.rs`.
 fn binary_and_module(crate_dir: &Path, file: &Path) -> (String, Vec<String>) {
     let pkg = package_name(crate_dir);
+    let unit_binary = if has_lib(crate_dir) {
+        pkg.clone()
+    } else {
+        format!("{pkg}::bin/{pkg}")
+    };
     let rel = file.strip_prefix(crate_dir).unwrap_or(file);
     let comps: Vec<String> = rel
         .with_extension("")
@@ -75,9 +82,13 @@ fn binary_and_module(crate_dir: &Path, file: &Path) -> (String, Vec<String>) {
             if matches!(m.last().map(String::as_str), Some("lib" | "main" | "mod")) {
                 m.pop();
             }
-            (pkg, m)
+            (unit_binary, m)
         }
     }
+}
+
+fn has_lib(crate_dir: &Path) -> bool {
+    crate_dir.join("src/lib.rs").is_file()
 }
 
 fn visit(
@@ -201,22 +212,24 @@ fn warn_other_item(item: &Item, ctx: &Ctx<'_>, out: &mut (Vec<TestLink>, Vec<Dia
 struct Ctx<'a> {
     file: &'a Path,
     binary: String,
-    /// `src/main.rs` ou `src/bin/**` : noms de binaires nextest non pris en charge.
+    /// `src/bin/**`, ou `src/main.rs` d'un crate qui a une bibliothèque : noms de binaires nextest
+    /// non pris en charge.
     bin_target: bool,
 }
 
-/// Parcourt `crates/*/src/**/*.rs` et `crates/*/tests/**/*.rs` sous `root`.
+/// Parcourt `src/**/*.rs` et `tests/**/*.rs` des crates `crates/*` et `xtask` sous `root`.
 pub fn scan_rust(root: &Path) -> (Vec<TestLink>, Vec<Diagnostic>) {
     let mut out = (Vec::new(), Vec::new());
-    let Ok(crates) = std::fs::read_dir(root.join("crates")) else {
-        return out;
-    };
-    let mut crate_dirs: Vec<PathBuf> = crates
+    let mut crate_dirs: Vec<PathBuf> = std::fs::read_dir(root.join("crates"))
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
     crate_dirs.sort();
+    crate_dirs.push(root.join("xtask"));
+    crate_dirs.retain(|p| p.is_dir());
     for crate_dir in crate_dirs {
         for sub in ["src", "tests"] {
             let mut files: Vec<PathBuf> = walkdir::WalkDir::new(crate_dir.join(sub))
@@ -224,10 +237,11 @@ pub fn scan_rust(root: &Path) -> (Vec<TestLink>, Vec<Diagnostic>) {
                 .filter_map(Result::ok)
                 .map(walkdir::DirEntry::into_path)
                 .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-                // `tests/ui/` : entrées de trybuild (code qui ne doit pas compiler), pas des tests.
+                // `tests/ui/` : entrées de trybuild (code qui ne doit pas compiler) ; `tests/fixtures/` :
+                // données des tests (dont des `#[covers]` factices). Ni l'un ni l'autre ne sont des tests.
                 .filter(|p| {
                     !p.strip_prefix(&crate_dir)
-                        .is_ok_and(|r| r.starts_with("tests/ui"))
+                        .is_ok_and(|r| r.starts_with("tests/ui") || r.starts_with("tests/fixtures"))
                 })
                 .collect();
             files.sort();
@@ -239,8 +253,8 @@ pub fn scan_rust(root: &Path) -> (Vec<TestLink>, Vec<Diagnostic>) {
                     Ok(ast) => {
                         let (binary, mut module) = binary_and_module(&crate_dir, &file);
                         let rel = file.strip_prefix(&crate_dir).unwrap_or(&file);
-                        let bin_target =
-                            rel == Path::new("src/main.rs") || rel.starts_with("src/bin");
+                        let bin_target = rel.starts_with("src/bin")
+                            || (rel == Path::new("src/main.rs") && has_lib(&crate_dir));
                         visit(
                             &ast.items,
                             &mut module,
@@ -275,6 +289,10 @@ mod tests {
     #[test]
     fn rust_links_annotated_tests() {
         let (links, _) = scan_rust(&root());
+        let links: Vec<TestLink> = links
+            .into_iter()
+            .filter(|l| l.test_name.starts_with("demo"))
+            .collect();
         let names: Vec<(&str, &str, usize)> = links
             .iter()
             .map(|l| (l.req_id.as_str(), l.test_name.as_str(), l.line))
@@ -288,6 +306,50 @@ mod tests {
             ]
         );
         assert!(links.iter().all(|l| l.level == Level::Unit));
+    }
+
+    #[test]
+    fn scan_rust_links_xtask_tests() {
+        // `xtask/` (sans `src/lib.rs`) : nextest nomme le binaire de test `xtask::bin/xtask`, y
+        // compris pour les tests de `src/main.rs` et de ses modules.
+        let (links, diags) = scan_rust(&root());
+        let got: Vec<(&str, &str)> = links
+            .iter()
+            .filter(|l| l.req_id.starts_with("XT."))
+            .map(|l| (l.req_id.as_str(), l.test_name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("XT.MAIN.01", "xtask::bin/xtask::in_main"),
+                ("XT.UI.01", "xtask::bin/xtask::ui::tests::no_hex"),
+            ]
+        );
+        assert!(
+            !diags
+                .iter()
+                .any(|d| d.file.to_string_lossy().contains("rust/xtask")),
+            "{diags:?}"
+        );
+    }
+
+    #[test]
+    fn scan_rust_skips_test_fixtures_of_the_repository() {
+        // Les fixtures de `xtask/tests/fixtures/` (dont des `#[covers]` factices) ne sont pas des tests.
+        let repo = crate::repo_root();
+        let (links, _) = scan_rust(&repo);
+        assert!(
+            links
+                .iter()
+                .any(|l| l.test_name.starts_with("xtask::bin/xtask::")),
+            "les tests de xtask doivent être reliés"
+        );
+        assert!(
+            !links
+                .iter()
+                .any(|l| l.file.starts_with(repo.join("xtask/tests/fixtures"))),
+            "{links:?}"
+        );
     }
 
     #[test]

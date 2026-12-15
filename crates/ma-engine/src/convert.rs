@@ -719,7 +719,7 @@ pub(crate) fn run_state(s: RunStatus) -> RunState {
     }
 }
 
-fn indicator_state(s: IndicatorState) -> IndicatorStateName {
+pub(crate) fn indicator_state(s: IndicatorState) -> IndicatorStateName {
     match s {
         IndicatorState::Pending => IndicatorStateName::Pending,
         IndicatorState::Correct => IndicatorStateName::Correct,
@@ -787,7 +787,13 @@ pub(crate) fn pid_rate(p: &PidRate) -> PidRateView {
     }
 }
 
-pub(crate) fn series_point(p: &SeriesPoint) -> SeriesPointView {
+/// Point de la série ; `frame` : l'image qui contient son premier paquet, située par l'appelant
+/// (`frame_pending` : pas encore décidable).
+pub(crate) fn series_point(
+    p: &SeriesPoint,
+    frame: Option<FrameRef>,
+    frame_pending: bool,
+) -> SeriesPointView {
     SeriesPointView {
         slice_from: p.slice_from,
         slice_to: p.slice_to,
@@ -799,6 +805,8 @@ pub(crate) fn series_point(p: &SeriesPoint) -> SeriesPointView {
             .map(|&(pid, bps)| PidBpsView { pid, bps })
             .collect(),
         total_bps: p.total_bps,
+        frame,
+        frame_pending,
     }
 }
 

@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{CodecName, LeadingName, MsgRef, ParamSetName, PictureKind, RapName};
+use super::{CodecName, LeadingName, MsgRef, ParamSetName, PictureKind, RapName, Severity};
 
 /// Interprétation d'une valeur lue : nom normatif non traduit (« High »), ou message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -60,6 +60,14 @@ pub struct SyntaxNodeView {
     /// de valeur pour lui, par exemple un groupe traversé par un arrêt de lecture, dont la faute
     /// est celle de la règle qui a arrêté).
     pub fault: Option<MsgRef>,
+    /// Autres règles violées par le nœud que celle de `fault` (un nœud ne garde que la dernière
+    /// règle posée), une par règle, dans l'ordre où elles ont été relevées, mêmes paramètres que
+    /// `fault`. Champ : fautes relevées à son bit de début, sauf celles posées sur un groupe qui
+    /// commence au même bit (avant son premier champ). Groupe : toutes les règles posées sur lui
+    /// avant son premier champ. Vide pour un nœud sans `fault`.
+    pub more_faults: Vec<MsgRef>,
+    /// Gravité la plus haute des règles du nœud (`fault` et `more_faults`) ; `None` sans faute.
+    pub severity: Option<Severity>,
     /// Rangs des enfants dans `nodes` : `[first, end)` (tout le sous-arbre, contigu ; vide pour
     /// une feuille).
     pub children: (u32, u32),
@@ -114,9 +122,14 @@ pub struct ActiveParamView {
     pub id: u8,
     /// Image qui porte le jeu.
     pub decode_idx: u32,
-    /// Octet du fichier (TS : octet 0x47 du paquet).
+    /// Octet du fichier (TS : octet 0x47 du paquet) de l'AU qui porte le jeu, toujours connu.
     #[ts(type = "number")]
     pub offset: u64,
+    /// Faux : les unités du jeu n'ont pas pu être situées dans l'AU qui le porte (lecture de
+    /// cette AU ou de la base des jeux en échec, noté au journal du cycle de vie) ; toutes ses
+    /// `ParamUnitView::offset` sont alors `None`, les arbres restent rendus. Vrai : la lecture a
+    /// réussi (une unité peut encore être `None` si le jeu n'est pas trouvé dans l'AU).
+    pub offset_known: bool,
     /// Un arbre par unité, avec sa place dans l'AU qui porte le jeu : un, sauf `SeqHeader`
     /// (en-tête et extensions).
     pub trees: Vec<ParamUnitView>,

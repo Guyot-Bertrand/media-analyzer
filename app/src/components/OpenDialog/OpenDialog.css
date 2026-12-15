@@ -1,0 +1,100 @@
+/* Dialogue d'ouverture (dialogues d'Etats.dc.html : fond bg-2, bord line-strong, rayon 8 px) ;
+   fond assombri `.dialog-backdrop` d'ErrorDialog.css. */
+.open-dialog {
+  width: 640px;
+  max-width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 18px 20px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-2);
+  box-shadow: var(--shadow-dialog);
+  color: var(--text);
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+}
+
+.open-dialog-title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.open-dialog-hint,
+.open-dialog-label {
+  color: var(--text-2);
+}
+
+.open-dialog-combo {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.open-path {
+  height: var(--control-h);
+  box-sizing: border-box;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-field);
+  color: var(--text);
+  font-size: var(--fs-mono);
+}
+
+.open-path::placeholder {
+  color: var(--text-3);
+}
+
+.open-dialog-list {
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding: var(--space-1) 0;
+  list-style: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-1);
+}
+
+.open-dialog-list[hidden] {
+  display: none;
+}
+
+.open-dialog-option {
+  padding: 2px var(--space-2);
+  font-size: var(--fs-mono);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.open-dialog-option.is-dir {
+  color: var(--text);
+}
+
+.open-dialog-option:hover {
+  background: var(--bg-hover);
+}
+
+.open-dialog-option[aria-selected="true"] {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.open-dialog-failed {
+  color: var(--warn);
+}
+
+.open-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}

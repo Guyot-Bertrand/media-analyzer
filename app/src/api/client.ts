@@ -1,0 +1,452 @@
+// `EngineClient` : seule porte de l'interface vers le moteur, au-dessus d'un `Transport`. Elle gère,
+// pour tous les transports, ce qui est propre au contrat : réponses différées résolues par
+// `job_result`, `resync` et reconnexion (relire l'état), sessions fermées, annulation
+// (`cancel_job`).
+import type {
+  Answer,
+  ApiError,
+  Event,
+  JobId,
+  JobInfo,
+  JobResult,
+  Jobs,
+  Lifecycle,
+  Reply,
+  Session,
+  SessionId,
+} from "@contract";
+import { EngineFailure, TransportFailure, abortError } from "./errors";
+import type {
+  AnswerMethod,
+  AnswerValue,
+  ByteMethod,
+  ByteReq,
+  Method,
+  Req,
+  ReplyMethod,
+  ReplyValue,
+  Res,
+  Transport,
+} from "./types";
+
+/** État relu du moteur : session, tâches de la session (s'il y en a une), journal. */
+export interface Snapshot {
+  session: Session;
+  jobs: Jobs | null;
+  lifecycle: Lifecycle;
+}
+
+export interface QueryOptions {
+  signal?: AbortSignal;
+}
+
+/** Nombre de fins de tâches gardées pour une réponse différée arrivée après sa fin. */
+const FINISHED_JOBS_KEPT = 256;
+
+const FINAL_STATES: ReadonlySet<JobInfo["state"]> = new Set(["done", "failed", "cancelled"]);
+
+/** Requête `query` en vol, de l'appel à la livraison de sa valeur. */
+interface InFlight {
+  readonly method: ReplyMethod;
+  readonly session: SessionId;
+  /** Tâche de la réponse différée, une fois connue. */
+  job: JobId | null;
+  /** `job_result` demandé. */
+  fetching: boolean;
+  /** Abandonnée par son signal (la tâche se fait annuler dès qu'elle est connue). */
+  aborted: boolean;
+  settled: boolean;
+  resolve(v: unknown): void;
+  reject(e: unknown): void;
+  detach(): void;
+}
+
+/** Toutes les requêtes à `Reply` ou à `Answer` citent leur session (vérifié à la compilation). */
+function sessionOf(request: { session: SessionId }): SessionId {
+  return request.session;
+}
+
+function disposed(): TransportFailure {
+  return new TransportFailure("disconnected", "client disposed");
+}
+
+/** Un auditeur qui lève n'interrompt ni le client ni les auditeurs suivants. */
+function notify<T>(listeners: Iterable<(v: T) => void>, v: T): void {
+  for (const l of [...listeners]) {
+    try {
+      l(v);
+    } catch (e) {
+      console.error("engine client listener failed", e);
+    }
+  }
+}
+
+function sessionClosed(session: SessionId): EngineFailure {
+  return new EngineFailure({ type: "session_closed", session });
+}
+
+export class EngineClient {
+  private readonly inflight = new Set<InFlight>();
+  private readonly byJob = new Map<JobId, InFlight>();
+  /** Dernières fins de tâches reçues (ordre d'arrivée), clé : numéro de tâche. */
+  private readonly finished = new Map<JobId, JobInfo>();
+  private readonly eventListeners = new Set<(e: Event) => void>();
+  private readonly snapshotListeners = new Set<(s: Snapshot) => void>();
+  private readonly connectionListeners = new Set<(up: boolean) => void>();
+  /** Dernier état de la connexion appris du transport ; `null` tant qu'il n'a rien dit. */
+  private connected: boolean | null = null;
+  private readonly unsubscribe: (() => void)[];
+  private down = false;
+  private disposed = false;
+  /** Plus grand numéro de session vu par un événement `session`. */
+  private latestSession: SessionId | null = null;
+  /** Plus grand numéro de session vu fermé (`closed`) ou en échec (`failed`). */
+  private closedUpTo: SessionId | null = null;
+
+  constructor(private readonly transport: Transport) {
+    this.unsubscribe = [
+      transport.onEvent((e) => this.handleEvent(e)),
+      transport.onConnection((up) => this.handleConnection(up)),
+    ];
+  }
+
+  /** Appel brut d'une méthode. */
+  call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>> {
+    if (this.disposed) return Promise.reject(disposed());
+    return this.transport.call(method, request);
+  }
+
+  /** Appel d'une méthode à `Answer` ; une réponse d'une autre session rejette `session_closed`. */
+  async answer<M extends AnswerMethod>(method: M, request: Req<M>): Promise<AnswerValue<M>> {
+    if (this.disposed) throw disposed();
+    const session = sessionOf(request);
+    const answer = (await this.transport.call(method, request)) as Answer<AnswerValue<M>>;
+    if (answer.session !== session) {
+      throw sessionClosed(session);
+    }
+    return answer.value;
+  }
+
+  /**
+   * Appel d'une méthode à `Reply` : valeur prête, ou attente de la fin de la tâche puis
+   * `job_result`. Abandon par `signal` : `cancel_job` si la réponse est différée, puis rejet
+   * `AbortError` ; un résultat tardif est ignoré.
+   */
+  query<M extends ReplyMethod>(
+    method: M,
+    request: Req<M>,
+    opts: QueryOptions = {},
+  ): Promise<ReplyValue<M>> {
+    const { signal } = opts;
+    if (this.disposed) {
+      return Promise.reject(disposed());
+    }
+    if (signal?.aborted === true) {
+      return Promise.reject(abortError());
+    }
+    return new Promise<ReplyValue<M>>((resolve, reject) => {
+      const onAbort = (): void => this.abort(q);
+      const q: InFlight = {
+        method,
+        session: sessionOf(request),
+        job: null,
+        fetching: false,
+        aborted: false,
+        settled: false,
+        resolve,
+        reject,
+        detach: () => signal?.removeEventListener("abort", onAbort),
+      };
+      this.inflight.add(q);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.transport.call(method, request).then(
+        (reply) => this.onReply(q, reply as Reply<unknown>),
+        (e: unknown) => this.settle(q, { error: e }),
+      );
+    });
+  }
+
+  bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null> {
+    if (this.disposed) return Promise.reject(disposed());
+    return this.transport.bytes(method, request);
+  }
+
+  /** Relit l'état : session, tâches de la session courante (s'il y en a une), journal. */
+  async snapshot(): Promise<Snapshot> {
+    if (this.disposed) throw disposed();
+    const [session, lifecycle] = await Promise.all([
+      this.transport.call("session", {}),
+      this.transport.call("lifecycle", {}),
+    ]);
+    let jobs: Jobs | null = null;
+    if (session.session !== null) {
+      try {
+        jobs = await this.answer("jobs", { session: session.session });
+      } catch (e) {
+        // Session fermée entre les deux appels : pas de tâches à relire.
+        if (!(e instanceof EngineFailure)) throw e;
+      }
+    }
+    return { session, jobs, lifecycle };
+  }
+
+  /** Les auditeurs entendent chaque événement après son traitement par le client. */
+  onEvent(listener: (e: Event) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  /** État relu à chaque `resync` et à chaque reconnexion. */
+  onSnapshot(listener: (s: Snapshot) => void): () => void {
+    this.snapshotListeners.add(listener);
+    return () => this.snapshotListeners.delete(listener);
+  }
+
+  /**
+   * État de la connexion : l'auditeur apprend aussitôt le dernier état connu (s'il y en a un),
+   * puis chaque changement. Une requête différée attend pendant une coupure (pas de rejet
+   * artificiel) : la vue montre l'état de la connexion.
+   */
+  onConnection(listener: (up: boolean) => void): () => void {
+    this.connectionListeners.add(listener);
+    if (this.connected !== null) listener(this.connected);
+    return () => this.connectionListeners.delete(listener);
+  }
+
+  /**
+   * Retente la connexion du transport (bouton de l'interface) ; vrai si elle est ouverte à la fin.
+   * Faux sans rien tenter une fois le client fermé.
+   */
+  reconnect(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false);
+    return this.transport.reconnect();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const off of this.unsubscribe) off();
+    for (const q of [...this.inflight]) {
+      this.settle(q, { error: disposed() });
+    }
+    this.eventListeners.clear();
+    this.snapshotListeners.clear();
+    this.connectionListeners.clear();
+    this.transport.dispose();
+  }
+
+  private onReply(q: InFlight, reply: Reply<unknown>): void {
+    if (reply.type === "deferred") {
+      if (q.aborted) {
+        this.cancel(reply.session, reply.job);
+        return;
+      }
+      if (q.settled) {
+        // Requête déjà réglée (session remplacée, client fermé…) : la tâche ne sert plus.
+        if (!this.disposed && !this.sessionGone(reply.session)) {
+          this.cancel(reply.session, reply.job);
+        }
+        return;
+      }
+      if (reply.session !== q.session) {
+        this.settle(q, { error: sessionClosed(q.session) });
+        return;
+      }
+      q.job = reply.job;
+      this.byJob.set(reply.job, q);
+      const done = this.finished.get(reply.job);
+      if (done !== undefined && done.session === q.session) {
+        this.finish(q, done);
+      }
+      return;
+    }
+    if (q.settled) return;
+    if (reply.session !== q.session) {
+      this.settle(q, { error: sessionClosed(q.session) });
+      return;
+    }
+    this.settle(q, { value: reply.value });
+  }
+
+  /** Tâche finie : `cancelled` rejette, sinon `job_result` (qui rend l'erreur d'un échec). */
+  private finish(q: InFlight, info: JobInfo): void {
+    if (q.settled || q.fetching || q.job === null) return;
+    if (info.state === "cancelled") {
+      this.settle(q, { error: new EngineFailure({ type: "cancelled" }) });
+      return;
+    }
+    q.fetching = true;
+    const job = q.job;
+    this.transport.call("job_result", { session: q.session, job }).then(
+      (answer) => this.onJobResult(q, answer),
+      (e: unknown) => this.settle(q, { error: e }),
+    );
+  }
+
+  private onJobResult(q: InFlight, answer: Answer<JobResult>): void {
+    if (q.settled) return;
+    if (answer.session !== q.session) {
+      this.settle(q, { error: sessionClosed(q.session) });
+      return;
+    }
+    const result = answer.value;
+    if (result.type !== q.method) {
+      this.settle(q, {
+        error: new TransportFailure(
+          "bad_request",
+          `job_result ${result.type} for ${q.method} (job ${String(q.job)})`,
+        ),
+      });
+      return;
+    }
+    this.settle(q, { value: (result as { value?: unknown }).value });
+  }
+
+  private abort(q: InFlight): void {
+    if (q.settled) return;
+    q.aborted = true;
+    // Résultat déjà demandé : la tâche est finie, rien à annuler.
+    if (q.job !== null && !q.fetching) {
+      this.cancel(q.session, q.job);
+    }
+    this.settle(q, { error: abortError() });
+  }
+
+  private cancel(session: SessionId, job: JobId): void {
+    // Best effort : la tâche a pu finir ou la session se fermer entre-temps.
+    this.transport.call("cancel_job", { session, job }).catch(() => undefined);
+  }
+
+  private settle(q: InFlight, outcome: { value: unknown } | { error: unknown }): void {
+    if (q.settled) return;
+    q.settled = true;
+    this.inflight.delete(q);
+    if (q.job !== null && this.byJob.get(q.job) === q) {
+      this.byJob.delete(q.job);
+    }
+    q.detach();
+    if ("error" in outcome) {
+      q.reject(outcome.error);
+    } else {
+      q.resolve(outcome.value);
+    }
+  }
+
+  private remember(info: JobInfo): void {
+    this.finished.delete(info.job);
+    this.finished.set(info.job, info);
+    if (this.finished.size > FINISHED_JOBS_KEPT) {
+      const oldest = this.finished.keys().next();
+      if (oldest.done !== true) this.finished.delete(oldest.value);
+    }
+  }
+
+  private handleEvent(e: Event): void {
+    switch (e.type) {
+      case "job":
+        if (FINAL_STATES.has(e.job.state)) {
+          this.remember(e.job);
+          const q = this.byJob.get(e.job.job);
+          if (q !== undefined && q.session === e.job.session) {
+            this.finish(q, e.job);
+          }
+        }
+        break;
+      case "session":
+        // Les événements et les réponses n'ont pas d'ordre garanti entre eux (pont) : un
+        // événement tardif d'une session déjà remplacée ne touche pas aux sessions suivantes.
+        // Les numéros de session croissent : une session plus récente clôt les précédentes.
+        if (e.session !== null) {
+          this.latestSession = Math.max(this.latestSession ?? e.session, e.session);
+          if (e.state === "closed" || e.state === "failed") {
+            this.closedUpTo = Math.max(this.closedUpTo ?? e.session, e.session);
+          }
+        }
+        for (const q of [...this.inflight]) {
+          if (this.sessionGone(q.session)) {
+            this.settle(q, { error: sessionClosed(q.session) });
+          }
+        }
+        break;
+      case "resync":
+        this.startResync();
+        break;
+      default:
+        break;
+    }
+    notify(this.eventListeners, e);
+  }
+
+  /** Session close ou en échec, ou remplacée par une plus récente. */
+  private sessionGone(session: SessionId): boolean {
+    return (
+      (this.closedUpTo !== null && session <= this.closedUpTo) ||
+      (this.latestSession !== null && session < this.latestSession)
+    );
+  }
+
+  private startResync(): void {
+    this.resync().catch((e: unknown) => {
+      console.error("engine client resync failed", e);
+    });
+  }
+
+  private handleConnection(up: boolean): void {
+    this.connected = up;
+    notify(this.connectionListeners, up);
+    if (!up) {
+      this.down = true;
+    } else if (this.down) {
+      this.down = false;
+      this.startResync();
+    }
+  }
+
+  /** Relit l'état et règle les requêtes différées dont la tâche est finie ou inconnue. */
+  private async resync(): Promise<void> {
+    let snap: Snapshot;
+    try {
+      snap = await this.snapshot();
+    } catch (e) {
+      // Connexion perdue pendant la relecture : la reconnexion relira.
+      if (e instanceof TransportFailure) return;
+      // Relecture refusée par le moteur : les requêtes différées dont la fin a pu être manquée
+      // sont réglées en échec (jamais d'attente sans fin), avec l'erreur du moteur.
+      for (const q of [...this.inflight]) {
+        if (q.job !== null && !q.fetching) this.settle(q, { error: e });
+      }
+      throw e;
+    }
+    const current = snap.session;
+    // Session relue : elle clôt les précédentes, et les siennes si elle est close ou en échec
+    // (événements manqués pendant la coupure).
+    if (current.session !== null) {
+      this.latestSession = Math.max(this.latestSession ?? current.session, current.session);
+      if (current.state === "closed" || current.state === "failed") {
+        this.closedUpTo = Math.max(this.closedUpTo ?? current.session, current.session);
+      }
+    }
+    for (const q of [...this.inflight]) {
+      if (this.sessionGone(q.session)) this.settle(q, { error: sessionClosed(q.session) });
+    }
+    for (const info of snap.jobs?.jobs ?? []) {
+      if (FINAL_STATES.has(info.state)) this.remember(info);
+    }
+    for (const q of [...this.inflight]) {
+      if (q.job === null || q.fetching) continue;
+      if (current.session !== q.session || current.state === "closed") {
+        this.settle(q, { error: sessionClosed(q.session) });
+        continue;
+      }
+      if (snap.jobs === null) continue;
+      const info = snap.jobs.jobs.find((j) => j.job === q.job);
+      if (info === undefined) {
+        const error: ApiError = { type: "unknown_job", job: q.job };
+        this.settle(q, { error: new EngineFailure(error) });
+      } else if (FINAL_STATES.has(info.state)) {
+        this.finish(q, info);
+      }
+    }
+    notify(this.snapshotListeners, snap);
+  }
+}

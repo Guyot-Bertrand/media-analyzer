@@ -2,13 +2,20 @@
   "api_version": 1,
   "calls": [
     {
+      "method": "session",
+      "request": {},
+      "response": {"error": null, "file": null, "session": null, "state": "idle", "suggested": null}
+    },
+    {
       "method": "set_settings",
       "request": {
+        "expected": null,
         "settings": {
           "analysis": {"launch": "always"},
           "formats": {
             "extensions": {}
           },
+          "logs": null,
           "report": {"mute_after": 1000},
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -33,6 +40,7 @@
         "formats": {
           "extensions": {}
         },
+        "logs": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -54,7 +62,7 @@
     },
     {
       "method": "open",
-      "request": {"format": null, "path": "tr_cc.ts"},
+      "request": {"format": null, "path": "tr_cc.ts", "remember": null},
       "response": 1
     },
     {
@@ -86,6 +94,7 @@
         "formats": {
           "extensions": {}
         },
+        "logs": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -224,6 +233,7 @@
                     "errors": 1,
                     "id": "pid:256",
                     "kind": {
+                      "analysis": "indexed",
                       "analyzed": true,
                       "carries_pcr": true,
                       "codec": "h264",
@@ -241,6 +251,7 @@
                     "errors": 5,
                     "id": "pid:257",
                     "kind": {
+                      "analysis": "frames",
                       "analyzed": false,
                       "carries_pcr": false,
                       "codec": null,
@@ -267,6 +278,7 @@
                     "errors": 0,
                     "id": "pid:513",
                     "kind": {
+                      "analysis": "frames",
                       "analyzed": false,
                       "carries_pcr": true,
                       "codec": null,
@@ -1811,6 +1823,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -1826,7 +1839,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -1836,7 +1851,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1846,7 +1863,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -1856,7 +1875,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "SPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 7}
                       },
                       {
@@ -1866,7 +1887,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_data",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -1876,7 +1899,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "High", "type": "name"},
+                        "more_faults": [],
                         "name": "profile_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 100}
                       },
                       {
@@ -1886,7 +1911,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set0_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1896,7 +1923,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set1_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1906,7 +1935,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set2_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1916,7 +1947,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set3_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1926,7 +1959,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set4_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1936,7 +1971,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set5_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -1946,7 +1983,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "reserved_zero_2bits",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1971,7 +2010,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "level_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 30}
                       },
                       {
@@ -1981,7 +2022,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -1991,7 +2034,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "4:2:0", "type": "name"},
+                        "more_faults": [],
                         "name": "chroma_format_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -2001,7 +2046,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_luma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2011,7 +2058,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_chroma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2021,7 +2070,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "qpprime_y_zero_transform_bypass_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2031,7 +2082,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2041,7 +2094,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_frame_num_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2051,7 +2106,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_order_cnt_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2061,7 +2118,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_pic_order_cnt_lsb_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -2071,7 +2130,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_ref_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -2081,7 +2142,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "gaps_in_frame_num_value_allowed_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2091,7 +2154,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_width_in_mbs_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 39}
                       },
                       {
@@ -2101,7 +2166,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_height_in_map_units_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 22}
                       },
                       {
@@ -2111,7 +2178,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_mbs_only_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2121,7 +2190,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "direct_8x8_inference_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2131,7 +2202,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_cropping_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2141,7 +2214,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_left_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2151,7 +2226,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_right_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2161,7 +2238,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_top_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2171,7 +2250,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_bottom_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -2181,7 +2262,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2191,7 +2274,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2201,7 +2286,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "aspect_ratio_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2226,7 +2313,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "aspect_ratio_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -2236,7 +2325,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "overscan_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2246,7 +2337,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "video_signal_type_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2256,7 +2349,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_loc_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2266,7 +2361,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "timing_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2276,7 +2373,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_units_in_tick",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -2301,7 +2400,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "time_scale",
+                        "severity": null,
                         "value": {"type": "u", "value": 50}
                       },
                       {
@@ -2311,7 +2412,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "fixed_frame_rate_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2321,7 +2424,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2331,7 +2436,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vcl_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2341,7 +2448,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_struct_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2351,7 +2460,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bitstream_restriction_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2361,7 +2472,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "motion_vectors_over_pic_boundaries_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2371,7 +2484,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bytes_per_pic_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2381,7 +2496,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bits_per_mb_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2391,7 +2508,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_horizontal",
+                        "severity": null,
                         "value": {"type": "u", "value": 10}
                       },
                       {
@@ -2401,7 +2520,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_vertical",
+                        "severity": null,
                         "value": {"type": "u", "value": 10}
                       },
                       {
@@ -2411,7 +2532,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_reorder_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -2421,7 +2544,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_dec_frame_buffering",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -2431,7 +2556,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2441,7 +2568,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2451,7 +2580,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -2465,6 +2596,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -2480,7 +2612,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2490,7 +2624,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2500,7 +2636,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -2510,7 +2648,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "PPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 8}
                       },
                       {
@@ -2520,7 +2660,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_rbsp",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2530,7 +2672,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2540,7 +2684,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2550,7 +2696,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "entropy_coding_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2560,7 +2708,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bottom_field_pic_order_in_frame_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2570,7 +2720,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_slice_groups_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2580,7 +2732,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l0_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2590,7 +2744,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l1_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -2600,7 +2756,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2610,7 +2768,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_bipred_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -2620,7 +2780,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qp_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2630,7 +2792,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qs_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2640,7 +2804,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2650,7 +2816,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "deblocking_filter_control_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2660,7 +2828,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constrained_intra_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2670,7 +2840,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "redundant_pic_cnt_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2680,7 +2852,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "transform_8x8_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2690,7 +2864,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2700,7 +2876,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "second_chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -2710,7 +2888,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -2720,7 +2900,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -2730,7 +2912,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2740,7 +2924,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2750,7 +2936,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -2760,7 +2948,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -2791,7 +2981,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2801,7 +2993,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2811,7 +3005,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2821,7 +3017,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "AUD", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 9}
                   },
                   {
@@ -2831,7 +3029,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "access_unit_delimiter_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2841,7 +3041,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "primary_pic_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -2851,7 +3053,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2861,7 +3065,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -2871,7 +3077,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2881,7 +3089,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2891,7 +3101,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2901,7 +3113,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -2923,7 +3137,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2933,7 +3149,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -2943,7 +3161,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 3}
                   },
                   {
@@ -2953,7 +3173,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "SPS", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -2963,7 +3185,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_parameter_set_data",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -2973,7 +3197,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "High", "type": "name"},
+                    "more_faults": [],
                     "name": "profile_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 100}
                   },
                   {
@@ -2983,7 +3209,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set0_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -2993,7 +3221,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set1_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3003,7 +3233,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set2_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3013,7 +3245,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set3_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3023,7 +3257,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set4_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3033,7 +3269,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constraint_set5_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3043,7 +3281,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "reserved_zero_2bits",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3068,7 +3308,9 @@
                       },
                       "type": "msg"
                     },
+                    "more_faults": [],
                     "name": "level_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 30}
                   },
                   {
@@ -3078,7 +3320,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3088,7 +3332,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "4:2:0", "type": "name"},
+                    "more_faults": [],
                     "name": "chroma_format_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -3098,7 +3344,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bit_depth_luma_minus8",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3108,7 +3356,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bit_depth_chroma_minus8",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3118,7 +3368,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "qpprime_y_zero_transform_bypass_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3128,7 +3380,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_scaling_matrix_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3138,7 +3392,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_frame_num_minus4",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3148,7 +3404,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_order_cnt_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3158,7 +3416,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_pic_order_cnt_lsb_minus4",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -3168,7 +3428,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_num_ref_frames",
+                    "severity": null,
                     "value": {"type": "u", "value": 4}
                   },
                   {
@@ -3178,7 +3440,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "gaps_in_frame_num_value_allowed_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3188,7 +3452,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_width_in_mbs_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 39}
                   },
                   {
@@ -3198,7 +3464,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_height_in_map_units_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 22}
                   },
                   {
@@ -3208,7 +3476,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_mbs_only_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3218,7 +3488,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "direct_8x8_inference_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3228,7 +3500,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_cropping_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3238,7 +3512,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_crop_left_offset",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3248,7 +3524,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_crop_right_offset",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3258,7 +3536,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_crop_top_offset",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3268,7 +3548,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_crop_bottom_offset",
+                    "severity": null,
                     "value": {"type": "u", "value": 4}
                   },
                   {
@@ -3278,7 +3560,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "vui_parameters_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3288,7 +3572,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "vui_parameters",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3298,7 +3584,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "aspect_ratio_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3323,7 +3611,9 @@
                       },
                       "type": "msg"
                     },
+                    "more_faults": [],
                     "name": "aspect_ratio_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -3333,7 +3623,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "overscan_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3343,7 +3635,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "video_signal_type_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3353,7 +3647,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_loc_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3363,7 +3659,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "timing_info_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3373,7 +3671,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_units_in_tick",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -3398,7 +3698,9 @@
                       },
                       "type": "msg"
                     },
+                    "more_faults": [],
                     "name": "time_scale",
+                    "severity": null,
                     "value": {"type": "u", "value": 50}
                   },
                   {
@@ -3408,7 +3710,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "fixed_frame_rate_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3418,7 +3722,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_hrd_parameters_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3428,7 +3734,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "vcl_hrd_parameters_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3438,7 +3746,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_struct_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3448,7 +3758,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bitstream_restriction_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3458,7 +3770,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "motion_vectors_over_pic_boundaries_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3468,7 +3782,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_bytes_per_pic_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3478,7 +3794,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_bits_per_mb_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3488,7 +3806,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_mv_length_horizontal",
+                    "severity": null,
                     "value": {"type": "u", "value": 10}
                   },
                   {
@@ -3498,7 +3818,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "log2_max_mv_length_vertical",
+                    "severity": null,
                     "value": {"type": "u", "value": 10}
                   },
                   {
@@ -3508,7 +3830,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_num_reorder_frames",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -3518,7 +3842,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "max_dec_frame_buffering",
+                    "severity": null,
                     "value": {"type": "u", "value": 4}
                   },
                   {
@@ -3528,7 +3854,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3538,7 +3866,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3548,7 +3878,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -3570,7 +3902,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3580,7 +3914,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3590,7 +3926,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 3}
                   },
                   {
@@ -3600,7 +3938,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "PPS", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 8}
                   },
                   {
@@ -3610,7 +3950,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3620,7 +3962,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3630,7 +3974,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "seq_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3640,7 +3986,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "entropy_coding_mode_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3650,7 +3998,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "bottom_field_pic_order_in_frame_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3660,7 +4010,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_slice_groups_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3670,7 +4022,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_ref_idx_l0_default_active_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3680,7 +4034,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_ref_idx_l1_default_active_minus1",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3690,7 +4046,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "weighted_pred_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3700,7 +4058,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "weighted_bipred_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -3710,7 +4070,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_init_qp_minus26",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3720,7 +4082,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_init_qs_minus26",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3730,7 +4094,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_qp_index_offset",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3740,7 +4106,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "deblocking_filter_control_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3750,7 +4118,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "constrained_intra_pred_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3760,7 +4130,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "redundant_pic_cnt_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3770,7 +4142,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "transform_8x8_mode_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3780,7 +4154,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_scaling_matrix_present_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3790,7 +4166,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "second_chroma_qp_index_offset",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -3800,7 +4178,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3810,7 +4190,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -3820,7 +4202,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3830,7 +4214,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3840,7 +4226,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -3850,7 +4238,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -3872,7 +4262,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3882,7 +4274,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3892,7 +4286,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -3902,7 +4298,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "SEI", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 6}
                   },
                   {
@@ -3912,7 +4310,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "sei_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3922,7 +4322,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "sei_message",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3932,7 +4334,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "user_data_unregistered", "type": "name"},
+                    "more_faults": [],
                     "name": "last_payload_type_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 5}
                   },
                   {
@@ -3942,7 +4346,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ff_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 255}
                   },
                   {
@@ -3952,7 +4358,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ff_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 255}
                   },
                   {
@@ -3962,7 +4370,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "last_payload_size_byte",
+                    "severity": null,
                     "value": {"type": "u", "value": 184}
                   },
                   {
@@ -3972,7 +4382,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "user_data_unregistered",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -3982,7 +4394,9 @@
                     "fault": null,
                     "idx": [0],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 220}
                   },
                   {
@@ -3992,7 +4406,9 @@
                     "fault": null,
                     "idx": [1],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 69}
                   },
                   {
@@ -4002,7 +4418,9 @@
                     "fault": null,
                     "idx": [2],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 233}
                   },
                   {
@@ -4012,7 +4430,9 @@
                     "fault": null,
                     "idx": [3],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 189}
                   },
                   {
@@ -4022,7 +4442,9 @@
                     "fault": null,
                     "idx": [4],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 230}
                   },
                   {
@@ -4032,7 +4454,9 @@
                     "fault": null,
                     "idx": [5],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 217}
                   },
                   {
@@ -4042,7 +4466,9 @@
                     "fault": null,
                     "idx": [6],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 72}
                   },
                   {
@@ -4052,7 +4478,9 @@
                     "fault": null,
                     "idx": [7],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 183}
                   },
                   {
@@ -4062,7 +4490,9 @@
                     "fault": null,
                     "idx": [8],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 150}
                   },
                   {
@@ -4072,7 +4502,9 @@
                     "fault": null,
                     "idx": [9],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 44}
                   },
                   {
@@ -4082,7 +4514,9 @@
                     "fault": null,
                     "idx": [10],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 216}
                   },
                   {
@@ -4092,7 +4526,9 @@
                     "fault": null,
                     "idx": [11],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 32}
                   },
                   {
@@ -4102,7 +4538,9 @@
                     "fault": null,
                     "idx": [12],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 217}
                   },
                   {
@@ -4112,7 +4550,9 @@
                     "fault": null,
                     "idx": [13],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 35}
                   },
                   {
@@ -4122,7 +4562,9 @@
                     "fault": null,
                     "idx": [14],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 238}
                   },
                   {
@@ -4132,7 +4574,9 @@
                     "fault": null,
                     "idx": [15],
                     "interp": null,
+                    "more_faults": [],
                     "name": "uuid_iso_iec_11578",
+                    "severity": null,
                     "value": {"type": "u", "value": 239}
                   },
                   {
@@ -4142,7 +4586,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "user_data_payload_byte",
+                    "severity": null,
                     "value": {"type": "opaque"}
                   },
                   {
@@ -4152,7 +4598,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4162,7 +4610,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4172,7 +4622,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4182,7 +4634,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4192,7 +4646,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4202,7 +4658,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4212,7 +4670,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4222,7 +4682,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4232,7 +4694,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -4254,7 +4718,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4264,7 +4730,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4274,7 +4742,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 3}
                   },
                   {
@@ -4284,7 +4754,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "IDR slice", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 5}
                   },
                   {
@@ -4294,7 +4766,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_layer_without_partitioning_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4304,7 +4778,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_header",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4314,7 +4790,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "first_mb_in_slice",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4324,7 +4802,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "I", "type": "name"},
+                    "more_faults": [],
                     "name": "slice_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -4334,7 +4814,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4344,7 +4826,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_num",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4354,7 +4838,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "idr_pic_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4364,7 +4850,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_order_cnt_lsb",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4374,7 +4862,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ref_pic_list_modification",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4384,7 +4874,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "dec_ref_pic_marking",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -4394,7 +4886,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "no_output_of_prior_pics_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4404,7 +4898,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "long_term_reference_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -4414,7 +4910,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_qp_delta",
+                    "severity": null,
                     "value": {"type": "s", "value": 1}
                   },
                   {
@@ -4424,7 +4922,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "disable_deblocking_filter_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -4434,7 +4934,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_alpha_c0_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -4444,7 +4946,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_beta_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -4454,7 +4958,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4464,7 +4970,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4474,7 +4982,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4484,7 +4994,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -4494,7 +5006,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_data",
+                    "severity": null,
                     "value": {"type": "opaque"}
                   }
                 ],
@@ -4631,6 +5145,7 @@
               "id": 0,
               "kind": "sps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 10,
@@ -4646,7 +5161,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -4656,7 +5173,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4666,7 +5185,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -4676,7 +5197,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "SPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 7}
                       },
                       {
@@ -4686,7 +5209,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_data",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -4696,7 +5221,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "High", "type": "name"},
+                        "more_faults": [],
                         "name": "profile_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 100}
                       },
                       {
@@ -4706,7 +5233,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set0_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4716,7 +5245,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set1_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4726,7 +5257,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set2_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4736,7 +5269,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set3_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4746,7 +5281,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set4_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4756,7 +5293,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constraint_set5_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4766,7 +5305,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "reserved_zero_2bits",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4791,7 +5332,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "level_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 30}
                       },
                       {
@@ -4801,7 +5344,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4811,7 +5356,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "4:2:0", "type": "name"},
+                        "more_faults": [],
                         "name": "chroma_format_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -4821,7 +5368,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_luma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4831,7 +5380,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bit_depth_chroma_minus8",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4841,7 +5392,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "qpprime_y_zero_transform_bypass_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4851,7 +5404,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4861,7 +5416,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_frame_num_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4871,7 +5428,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_order_cnt_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4881,7 +5440,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_pic_order_cnt_lsb_minus4",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -4891,7 +5452,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_ref_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -4901,7 +5464,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "gaps_in_frame_num_value_allowed_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -4911,7 +5476,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_width_in_mbs_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 39}
                       },
                       {
@@ -4921,7 +5488,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_height_in_map_units_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 22}
                       },
                       {
@@ -4931,7 +5500,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_mbs_only_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4941,7 +5512,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "direct_8x8_inference_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4951,7 +5524,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_cropping_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -4961,7 +5536,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_left_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4971,7 +5548,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_right_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4981,7 +5560,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_top_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -4991,7 +5572,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "frame_crop_bottom_offset",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -5001,7 +5584,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5011,7 +5596,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vui_parameters",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5021,7 +5608,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "aspect_ratio_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5046,7 +5635,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "aspect_ratio_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -5056,7 +5647,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "overscan_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5066,7 +5659,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "video_signal_type_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5076,7 +5671,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_loc_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5086,7 +5683,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "timing_info_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5096,7 +5695,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_units_in_tick",
+                        "severity": null,
                         "value": {"type": "u", "value": 1}
                       },
                       {
@@ -5121,7 +5722,9 @@
                           },
                           "type": "msg"
                         },
+                        "more_faults": [],
                         "name": "time_scale",
+                        "severity": null,
                         "value": {"type": "u", "value": 50}
                       },
                       {
@@ -5131,7 +5734,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "fixed_frame_rate_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5141,7 +5746,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5151,7 +5758,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "vcl_hrd_parameters_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5161,7 +5770,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_struct_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5171,7 +5782,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bitstream_restriction_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5181,7 +5794,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "motion_vectors_over_pic_boundaries_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5191,7 +5806,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bytes_per_pic_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5201,7 +5818,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_bits_per_mb_denom",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5211,7 +5830,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_horizontal",
+                        "severity": null,
                         "value": {"type": "u", "value": 10}
                       },
                       {
@@ -5221,7 +5842,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "log2_max_mv_length_vertical",
+                        "severity": null,
                         "value": {"type": "u", "value": 10}
                       },
                       {
@@ -5231,7 +5854,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_num_reorder_frames",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -5241,7 +5866,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "max_dec_frame_buffering",
+                        "severity": null,
                         "value": {"type": "u", "value": 4}
                       },
                       {
@@ -5251,7 +5878,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5261,7 +5890,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5271,7 +5902,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -5285,6 +5918,7 @@
               "id": 0,
               "kind": "pps",
               "offset": 940,
+              "offset_known": true,
               "trees": [
                 {
                   "offset": 40,
@@ -5300,7 +5934,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_unit",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5310,7 +5946,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "forbidden_zero_bit",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5320,7 +5958,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "nal_ref_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 3}
                       },
                       {
@@ -5330,7 +5970,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": {"name": "PPS", "type": "name"},
+                        "more_faults": [],
                         "name": "nal_unit_type",
+                        "severity": null,
                         "value": {"type": "u", "value": 8}
                       },
                       {
@@ -5340,7 +5982,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_rbsp",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5350,7 +5994,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5360,7 +6006,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "seq_parameter_set_id",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5370,7 +6018,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "entropy_coding_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5380,7 +6030,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "bottom_field_pic_order_in_frame_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5390,7 +6042,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_slice_groups_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5400,7 +6054,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l0_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5410,7 +6066,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "num_ref_idx_l1_default_active_minus1",
+                        "severity": null,
                         "value": {"type": "u", "value": 0}
                       },
                       {
@@ -5420,7 +6078,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5430,7 +6090,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "weighted_bipred_idc",
+                        "severity": null,
                         "value": {"type": "u", "value": 2}
                       },
                       {
@@ -5440,7 +6102,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qp_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5450,7 +6114,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_init_qs_minus26",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5460,7 +6126,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5470,7 +6138,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "deblocking_filter_control_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5480,7 +6150,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "constrained_intra_pred_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5490,7 +6162,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "redundant_pic_cnt_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5500,7 +6174,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "transform_8x8_mode_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5510,7 +6186,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "pic_scaling_matrix_present_flag",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5520,7 +6198,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "second_chroma_qp_index_offset",
+                        "severity": null,
                         "value": {"type": "s", "value": 0}
                       },
                       {
@@ -5530,7 +6210,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_trailing_bits",
+                        "severity": null,
                         "value": null
                       },
                       {
@@ -5540,7 +6222,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_stop_one_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": true}
                       },
                       {
@@ -5550,7 +6234,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5560,7 +6246,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5570,7 +6258,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       },
                       {
@@ -5580,7 +6270,9 @@
                         "fault": null,
                         "idx": [],
                         "interp": null,
+                        "more_faults": [],
                         "name": "rbsp_alignment_zero_bit",
+                        "severity": null,
                         "value": {"type": "flag", "value": false}
                       }
                     ],
@@ -5611,7 +6303,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5621,7 +6315,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5631,7 +6327,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5641,7 +6339,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "AUD", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 9}
                   },
                   {
@@ -5651,7 +6351,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "access_unit_delimiter_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5661,7 +6363,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "primary_pic_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 7}
                   },
                   {
@@ -5671,7 +6375,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_trailing_bits",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5681,7 +6387,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_stop_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -5691,7 +6399,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5701,7 +6411,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5711,7 +6423,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5721,7 +6435,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "rbsp_alignment_zero_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   }
                 ],
@@ -5743,7 +6459,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_unit",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5753,7 +6471,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "forbidden_zero_bit",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5763,7 +6483,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "nal_ref_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 2}
                   },
                   {
@@ -5773,7 +6495,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "non-IDR slice", "type": "name"},
+                    "more_faults": [],
                     "name": "nal_unit_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -5783,7 +6507,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_layer_without_partitioning_rbsp",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5793,7 +6519,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_header",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5803,7 +6531,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "first_mb_in_slice",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5813,7 +6543,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": {"name": "P", "type": "name"},
+                    "more_faults": [],
                     "name": "slice_type",
+                    "severity": null,
                     "value": {"type": "u", "value": 5}
                   },
                   {
@@ -5823,7 +6555,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_parameter_set_id",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5833,7 +6567,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "frame_num",
+                    "severity": null,
                     "value": {"type": "u", "value": 1}
                   },
                   {
@@ -5843,7 +6579,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pic_order_cnt_lsb",
+                    "severity": null,
                     "value": {"type": "u", "value": 6}
                   },
                   {
@@ -5853,7 +6591,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "num_ref_idx_active_override_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5863,7 +6603,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ref_pic_list_modification",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5873,7 +6615,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "ref_pic_list_modification_flag_l0",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5883,7 +6627,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "pred_weight_table",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5893,7 +6639,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "luma_log2_weight_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5903,7 +6651,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_log2_weight_denom",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5913,7 +6663,9 @@
                     "fault": null,
                     "idx": [0],
                     "interp": null,
+                    "more_faults": [],
                     "name": "luma_weight_l0_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5923,7 +6675,9 @@
                     "fault": null,
                     "idx": [0],
                     "interp": null,
+                    "more_faults": [],
                     "name": "chroma_weight_l0_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5933,7 +6687,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "dec_ref_pic_marking",
+                    "severity": null,
                     "value": null
                   },
                   {
@@ -5943,7 +6699,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "adaptive_ref_pic_marking_mode_flag",
+                    "severity": null,
                     "value": {"type": "flag", "value": false}
                   },
                   {
@@ -5953,7 +6711,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_init_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5963,7 +6723,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_qp_delta",
+                    "severity": null,
                     "value": {"type": "s", "value": 3}
                   },
                   {
@@ -5973,7 +6735,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "disable_deblocking_filter_idc",
+                    "severity": null,
                     "value": {"type": "u", "value": 0}
                   },
                   {
@@ -5983,7 +6747,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_alpha_c0_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -5993,7 +6759,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_beta_offset_div2",
+                    "severity": null,
                     "value": {"type": "s", "value": 0}
                   },
                   {
@@ -6003,7 +6771,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -6013,7 +6783,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -6023,7 +6795,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -6033,7 +6807,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -6043,7 +6819,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -6053,7 +6831,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -6063,7 +6843,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "cabac_alignment_one_bit",
+                    "severity": null,
                     "value": {"type": "flag", "value": true}
                   },
                   {
@@ -6073,7 +6855,9 @@
                     "fault": null,
                     "idx": [],
                     "interp": null,
+                    "more_faults": [],
                     "name": "slice_data",
+                    "severity": null,
                     "value": {"type": "opaque"}
                   }
                 ],
@@ -6247,6 +7031,38 @@
         "type": "ready",
         "value": {
           "analysis": {"bytes_done": 10020400, "bytes_total": 10020400, "job": 2, "kind": "tr101290", "run": 1, "state": "complete"},
+          "indicators": [
+            {"first": null, "indicator": "1.1", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.2", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.3", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {
+              "first": {
+                "arrival": 54810648,
+                "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+                "offset": 1015764,
+                "packet": 5403
+              },
+              "indicator": "1.4",
+              "last": {
+                "arrival": 324031536,
+                "frame": {"decode_idx": 300, "pres_idx": 300, "video": 256},
+                "offset": 6001336,
+                "packet": 31922
+              },
+              "priority": "p1",
+              "state": "error",
+              "total": 6
+            },
+            {"first": null, "indicator": "1.5", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "1.6", "last": null, "priority": "p1", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.1", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.2", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.3a", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.3b", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.4", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.5", "last": null, "priority": "p2", "state": "correct", "total": 0},
+            {"first": null, "indicator": "2.6", "last": null, "priority": "p2", "state": "correct", "total": 0}
+          ],
           "states": [
             {"checks": 53300, "indicator": "1.1", "mean_bps": null, "pid": null, "program": null, "state": "correct"},
             {"checks": 53300, "indicator": "1.2", "mean_bps": null, "pid": null, "program": null, "state": "correct"},
@@ -6349,7 +7165,8 @@
           "indicator": "1.4",
           "offset_from": 0,
           "offset_to": 10020400,
-          "pid": null
+          "pid": null,
+          "pids": []
         }
       }
     },
@@ -6385,7 +7202,8 @@
       "request": {
         "pids": [],
         "points": 64,
-        "session": 1
+        "session": 1,
+        "video": 256
       },
       "response": {
         "session": 1,
@@ -6408,6 +7226,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2030400.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 1, "pres_idx": 3, "video": 256},
+              "frame_pending": false,
               "offset": 30268,
               "packet": 161,
               "slice_from": 0,
@@ -6429,6 +7249,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2526720.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 7, "pres_idx": 9, "video": 256},
+              "frame_pending": false,
               "offset": 150776,
               "packet": 802,
               "slice_from": 3,
@@ -6450,6 +7272,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2195840.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 14, "pres_idx": 13, "video": 256},
+              "frame_pending": false,
               "offset": 300800,
               "packet": 1600,
               "slice_from": 6,
@@ -6471,6 +7295,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2095573.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 22, "pres_idx": 24, "video": 256},
+              "frame_pending": false,
               "offset": 450824,
               "packet": 2398,
               "slice_from": 9,
@@ -6492,6 +7318,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2135680.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 30, "pres_idx": 29, "video": 256},
+              "frame_pending": false,
               "offset": 600848,
               "packet": 3196,
               "slice_from": 12,
@@ -6513,6 +7341,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2085546.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 37, "pres_idx": 36, "video": 256},
+              "frame_pending": false,
               "offset": 750872,
               "packet": 3994,
               "slice_from": 15,
@@ -6534,6 +7364,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 1719573.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 45, "pres_idx": 44, "video": 256},
+              "frame_pending": false,
               "offset": 900896,
               "packet": 4792,
               "slice_from": 18,
@@ -6555,6 +7387,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2004080.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 52, "pres_idx": 51, "video": 256},
+              "frame_pending": false,
               "offset": 1050920,
               "packet": 5590,
               "slice_from": 21,
@@ -6576,6 +7410,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2085546.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 62, "pres_idx": 61, "video": 256},
+              "frame_pending": false,
               "offset": 1250764,
               "packet": 6653,
               "slice_from": 25,
@@ -6597,6 +7433,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1684480.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 70, "pres_idx": 69, "video": 256},
+              "frame_pending": false,
               "offset": 1400788,
               "packet": 7451,
               "slice_from": 28,
@@ -6618,6 +7456,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2085546.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 77, "pres_idx": 76, "video": 256},
+              "frame_pending": false,
               "offset": 1550812,
               "packet": 8249,
               "slice_from": 31,
@@ -6639,6 +7479,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1724586.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 85, "pres_idx": 87, "video": 256},
+              "frame_pending": false,
               "offset": 1700836,
               "packet": 9047,
               "slice_from": 34,
@@ -6660,6 +7502,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 2065493.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 92, "pres_idx": 91, "video": 256},
+              "frame_pending": false,
               "offset": 1850860,
               "packet": 9845,
               "slice_from": 37,
@@ -6681,6 +7525,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1679466.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 100, "pres_idx": 100, "video": 256},
+              "frame_pending": false,
               "offset": 2000884,
               "packet": 10643,
               "slice_from": 40,
@@ -6702,6 +7548,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2101840.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 107, "pres_idx": 109, "video": 256},
+              "frame_pending": false,
               "offset": 2150908,
               "packet": 11441,
               "slice_from": 43,
@@ -6723,6 +7571,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 2165760.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 117, "pres_idx": 116, "video": 256},
+              "frame_pending": false,
               "offset": 2350752,
               "packet": 12504,
               "slice_from": 47,
@@ -6744,6 +7594,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1724586.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 125, "pres_idx": 125, "video": 256},
+              "frame_pending": false,
               "offset": 2500776,
               "packet": 13302,
               "slice_from": 50,
@@ -6765,6 +7617,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2090560.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 132, "pres_idx": 134, "video": 256},
+              "frame_pending": false,
               "offset": 2650800,
               "packet": 14100,
               "slice_from": 53,
@@ -6786,6 +7640,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1960213.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 140, "pres_idx": 139, "video": 256},
+              "frame_pending": false,
               "offset": 2800824,
               "packet": 14898,
               "slice_from": 56,
@@ -6807,6 +7663,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1814826.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 147, "pres_idx": 149, "video": 256},
+              "frame_pending": false,
               "offset": 2950848,
               "packet": 15696,
               "slice_from": 59,
@@ -6828,6 +7686,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1910080.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 155, "pres_idx": 154, "video": 256},
+              "frame_pending": false,
               "offset": 3100872,
               "packet": 16494,
               "slice_from": 62,
@@ -6849,6 +7709,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1958960.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 162, "pres_idx": 161, "video": 256},
+              "frame_pending": false,
               "offset": 3250896,
               "packet": 17292,
               "slice_from": 65,
@@ -6870,6 +7732,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 1764693.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 172, "pres_idx": 174, "video": 256},
+              "frame_pending": false,
               "offset": 3450928,
               "packet": 18356,
               "slice_from": 69,
@@ -6891,6 +7755,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1829866.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 180, "pres_idx": 179, "video": 256},
+              "frame_pending": false,
               "offset": 3600764,
               "packet": 19153,
               "slice_from": 72,
@@ -6912,6 +7778,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1895040.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 187, "pres_idx": 186, "video": 256},
+              "frame_pending": false,
               "offset": 3750788,
               "packet": 19951,
               "slice_from": 75,
@@ -6933,6 +7801,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 1699520.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 195, "pres_idx": 194, "video": 256},
+              "frame_pending": false,
               "offset": 3900812,
               "packet": 20749,
               "slice_from": 78,
@@ -6954,6 +7824,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2125653.3333333335, "pid": 8191}
               ],
+              "frame": {"decode_idx": 202, "pres_idx": 201, "video": 256},
+              "frame_pending": false,
               "offset": 4050836,
               "packet": 21547,
               "slice_from": 81,
@@ -6975,6 +7847,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2015360.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 210, "pres_idx": 212, "video": 256},
+              "frame_pending": false,
               "offset": 4200860,
               "packet": 22345,
               "slice_from": 84,
@@ -6996,6 +7870,8 @@
                 {"bps": 18800.0, "pid": 4097},
                 {"bps": 1940160.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 217, "pres_idx": 216, "video": 256},
+              "frame_pending": false,
               "offset": 4350884,
               "packet": 23143,
               "slice_from": 87,
@@ -7017,6 +7893,8 @@
                 {"bps": 10026.666666666666, "pid": 4097},
                 {"bps": 2140693.3333333335, "pid": 8191}
               ],
+              "frame": {"decode_idx": 227, "pres_idx": 226, "video": 256},
+              "frame_pending": false,
               "offset": 4550916,
               "packet": 24207,
               "slice_from": 91,
@@ -7038,6 +7916,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1915093.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 235, "pres_idx": 237, "video": 256},
+              "frame_pending": false,
               "offset": 4700752,
               "packet": 25004,
               "slice_from": 94,
@@ -7059,6 +7939,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 2170773.3333333335, "pid": 8191}
               ],
+              "frame": {"decode_idx": 242, "pres_idx": 241, "video": 256},
+              "frame_pending": false,
               "offset": 4850776,
               "packet": 25802,
               "slice_from": 97,
@@ -7080,6 +7962,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1634346.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 250, "pres_idx": 250, "video": 256},
+              "frame_pending": false,
               "offset": 5000800,
               "packet": 26600,
               "slice_from": 100,
@@ -7101,6 +7985,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2030400.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 257, "pres_idx": 259, "video": 256},
+              "frame_pending": false,
               "offset": 5150824,
               "packet": 27398,
               "slice_from": 103,
@@ -7122,6 +8008,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1859946.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 265, "pres_idx": 264, "video": 256},
+              "frame_pending": false,
               "offset": 5300848,
               "packet": 28196,
               "slice_from": 106,
@@ -7143,6 +8031,8 @@
                 {"bps": 18800.0, "pid": 4097},
                 {"bps": 1759680.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 272, "pres_idx": 274, "video": 256},
+              "frame_pending": false,
               "offset": 5450872,
               "packet": 28994,
               "slice_from": 109,
@@ -7164,6 +8054,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1955200.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 282, "pres_idx": 284, "video": 256},
+              "frame_pending": false,
               "offset": 5650904,
               "packet": 30058,
               "slice_from": 113,
@@ -7185,6 +8077,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1834880.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 290, "pres_idx": 289, "video": 256},
+              "frame_pending": false,
               "offset": 5800928,
               "packet": 30856,
               "slice_from": 116,
@@ -7206,6 +8100,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1885013.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 297, "pres_idx": 299, "video": 256},
+              "frame_pending": false,
               "offset": 5950764,
               "packet": 31653,
               "slice_from": 119,
@@ -7227,6 +8123,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2045440.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 305, "pres_idx": 304, "video": 256},
+              "frame_pending": false,
               "offset": 6100788,
               "packet": 32451,
               "slice_from": 122,
@@ -7248,6 +8146,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2070506.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 312, "pres_idx": 311, "video": 256},
+              "frame_pending": false,
               "offset": 6250812,
               "packet": 33249,
               "slice_from": 125,
@@ -7269,6 +8169,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 1759680.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 320, "pres_idx": 319, "video": 256},
+              "frame_pending": false,
               "offset": 6400836,
               "packet": 34047,
               "slice_from": 128,
@@ -7290,6 +8192,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2030400.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 327, "pres_idx": 326, "video": 256},
+              "frame_pending": false,
               "offset": 6550860,
               "packet": 34845,
               "slice_from": 131,
@@ -7311,6 +8215,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2025386.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 337, "pres_idx": 336, "video": 256},
+              "frame_pending": false,
               "offset": 6750892,
               "packet": 35909,
               "slice_from": 135,
@@ -7332,6 +8238,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 1629333.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 345, "pres_idx": 344, "video": 256},
+              "frame_pending": false,
               "offset": 6900916,
               "packet": 36707,
               "slice_from": 138,
@@ -7353,6 +8261,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2070506.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 352, "pres_idx": 351, "video": 256},
+              "frame_pending": false,
               "offset": 7050752,
               "packet": 37504,
               "slice_from": 141,
@@ -7374,6 +8284,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1854933.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 360, "pres_idx": 362, "video": 256},
+              "frame_pending": false,
               "offset": 7200776,
               "packet": 38302,
               "slice_from": 144,
@@ -7395,6 +8307,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2060480.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 367, "pres_idx": 366, "video": 256},
+              "frame_pending": false,
               "offset": 7350800,
               "packet": 39100,
               "slice_from": 147,
@@ -7416,6 +8330,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1579200.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 374, "pres_idx": 373, "video": 256},
+              "frame_pending": false,
               "offset": 7500824,
               "packet": 39898,
               "slice_from": 150,
@@ -7437,6 +8353,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1786000.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 382, "pres_idx": 384, "video": 256},
+              "frame_pending": false,
               "offset": 7650848,
               "packet": 40696,
               "slice_from": 153,
@@ -7458,6 +8376,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 2030400.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 392, "pres_idx": 391, "video": 256},
+              "frame_pending": false,
               "offset": 7850880,
               "packet": 41760,
               "slice_from": 157,
@@ -7479,6 +8399,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1674453.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 400, "pres_idx": 400, "video": 256},
+              "frame_pending": false,
               "offset": 8000904,
               "packet": 42558,
               "slice_from": 160,
@@ -7500,6 +8422,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2155733.3333333335, "pid": 8191}
               ],
+              "frame": {"decode_idx": 407, "pres_idx": 409, "video": 256},
+              "frame_pending": false,
               "offset": 8150928,
               "packet": 43356,
               "slice_from": 163,
@@ -7521,6 +8445,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1975253.3333333333, "pid": 8191}
               ],
+              "frame": {"decode_idx": 415, "pres_idx": 414, "video": 256},
+              "frame_pending": false,
               "offset": 8300764,
               "packet": 44153,
               "slice_from": 166,
@@ -7542,6 +8468,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 1859946.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 422, "pres_idx": 424, "video": 256},
+              "frame_pending": false,
               "offset": 8450788,
               "packet": 44951,
               "slice_from": 169,
@@ -7563,6 +8491,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1985280.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 430, "pres_idx": 429, "video": 256},
+              "frame_pending": false,
               "offset": 8600812,
               "packet": 45749,
               "slice_from": 172,
@@ -7584,6 +8514,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2011600.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 437, "pres_idx": 436, "video": 256},
+              "frame_pending": false,
               "offset": 8750836,
               "packet": 46547,
               "slice_from": 175,
@@ -7605,6 +8537,8 @@
                 {"bps": 20053.333333333332, "pid": 4097},
                 {"bps": 1804800.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 447, "pres_idx": 449, "video": 256},
+              "frame_pending": false,
               "offset": 8950868,
               "packet": 47611,
               "slice_from": 179,
@@ -7626,6 +8560,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1910080.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 455, "pres_idx": 454, "video": 256},
+              "frame_pending": false,
               "offset": 9100892,
               "packet": 48409,
               "slice_from": 182,
@@ -7647,6 +8583,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 2030400.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 462, "pres_idx": 461, "video": 256},
+              "frame_pending": false,
               "offset": 9250916,
               "packet": 49207,
               "slice_from": 185,
@@ -7668,6 +8606,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1664426.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 470, "pres_idx": 469, "video": 256},
+              "frame_pending": false,
               "offset": 9400752,
               "packet": 50004,
               "slice_from": 188,
@@ -7689,6 +8629,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1985280.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 477, "pres_idx": 476, "video": 256},
+              "frame_pending": false,
               "offset": 9550776,
               "packet": 50802,
               "slice_from": 191,
@@ -7710,6 +8652,8 @@
                 {"bps": 15040.0, "pid": 4097},
                 {"bps": 1739626.6666666667, "pid": 8191}
               ],
+              "frame": {"decode_idx": 485, "pres_idx": 487, "video": 256},
+              "frame_pending": false,
               "offset": 9700800,
               "packet": 51600,
               "slice_from": 194,
@@ -7731,6 +8675,8 @@
                 {"bps": 11280.0, "pid": 4097},
                 {"bps": 1913840.0, "pid": 8191}
               ],
+              "frame": {"decode_idx": 492, "pres_idx": 491, "video": 256},
+              "frame_pending": false,
               "offset": 9850824,
               "packet": 52398,
               "slice_from": 197,
@@ -8341,7 +9287,70 @@
         "value": {
           "decode_idx": 50,
           "more": false,
-          "rows": [],
+          "rows": [
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-cc-gap",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 257}
+                  ],
+                  [
+                    "expected",
+                    {"type": "uint", "value": 4}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 5}
+                  ]
+                ]
+              },
+              "family": "transport",
+              "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "indicator": null,
+              "offset": 1015764,
+              "packet": null,
+              "pid": 257,
+              "program": null,
+              "run": 0,
+              "seq": 0,
+              "severity": "warning",
+              "sub_family": "continuity",
+              "tr_priority": null
+            },
+            {
+              "arrival": 54810648,
+              "cause": null,
+              "description": {
+                "id": "tr-cc-error",
+                "params": [
+                  [
+                    "expected",
+                    {"type": "uint", "value": 4}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 5}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "indicator": "1.4",
+              "offset": 1015764,
+              "packet": 5403,
+              "pid": 257,
+              "program": 1,
+              "run": 1,
+              "seq": 8,
+              "severity": "error",
+              "sub_family": "p1",
+              "tr_priority": "p1"
+            }
+          ],
           "video": 256
         }
       }
@@ -8664,11 +9673,36 @@
     {
       "method": "set_settings",
       "request": {
+        "expected": {
+          "analysis": {"launch": "always"},
+          "formats": {
+            "extensions": {}
+          },
+          "logs": null,
+          "report": {"mute_after": 1000},
+          "tr101290": {
+            "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
+            "ignore_tei": false,
+            "mean_rate_window_s": 60,
+            "pat_interval_ms": 500,
+            "pcr_accuracy_ns": 500,
+            "pcr_discontinuity_ms": 100,
+            "pcr_interval_ms": 40,
+            "pid_missing_all_streams": false,
+            "pid_missing_ms": 5000,
+            "pmt_interval_ms": 500,
+            "pts_interval_ms": 700
+          },
+          "ui": {"hex_uppercase": true, "language": "fr", "theme": "dark"},
+          "version": 1,
+          "video": {"hw_decode": "off", "jump_gops": 1}
+        },
         "settings": {
           "analysis": {"launch": "always"},
           "formats": {
             "extensions": {}
           },
+          "logs": null,
           "report": {"mute_after": 1000},
           "tr101290": {
             "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],
@@ -8693,6 +9727,7 @@
         "formats": {
           "extensions": {}
         },
+        "logs": null,
         "report": {"mute_after": 1000},
         "tr101290": {
           "enabled": ["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "2.2", "2.3a", "2.3b", "2.4", "2.5", "2.6"],

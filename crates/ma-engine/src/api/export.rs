@@ -29,10 +29,12 @@ pub const EXPORT_PAGE: u32 = 4_096;
 /// (`pres_idx`, numéro de l'image dans l'ordre de présentation, celui de la navigation ; « — »
 /// sans image ou tant que l'image n'est pas publiée), Position (octet, « — » si absente),
 /// Description rendue (tabulations et sauts de ligne remplacés par des espaces).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
-    /// CSV machine, le même en toute langue (voir le type).
+    /// CSV machine, le même en toute langue (voir le type). Format par défaut
+    /// (`LogSettings::export_format`).
+    #[default]
     Csv,
     /// Texte lisible dans la langue `lang` (voir le type).
     Text,

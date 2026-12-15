@@ -1,0 +1,42 @@
+// Onglets contextuels de la vue centrale (UI.TABS.01) : registre de règles, chacune donnant un
+// onglet et les genres de sélection qui le montrent. Les onglets futurs (PTS/DTS, audio,
+// sous-titres…, HANDOFF §6) s'ajoutent au registre sans toucher à la barre.
+
+export interface TabSpec {
+  id: "video" | "syntax" | "transport" | "bitrate" | (string & {});
+  /** Identifiant Fluent du libellé ; l'infobulle est `<labelId>-tip`. */
+  labelId: string;
+  available: boolean;
+}
+
+/** Genre de la sélection de l'arbre ; `null` : aucun fichier ouvert. */
+export type SelectionKind = "video" | "audio" | "data" | "program" | "ts" | null;
+
+/** Règle du registre : l'onglet, montré quand la sélection est d'un des genres cités. */
+export interface TabRule {
+  spec: TabSpec;
+  kinds: readonly Exclude<SelectionKind, null>[];
+}
+
+const EVERY: TabRule["kinds"] = ["video", "audio", "data", "program", "ts"];
+
+/** Onglets du MVP : Vidéo et Syntaxe pour un flux vidéo, Transport et Débits partout. */
+export const MVP_TABS: readonly TabRule[] = [
+  { spec: { id: "video", labelId: "tab-video", available: true }, kinds: ["video"] },
+  { spec: { id: "syntax", labelId: "tab-syntax", available: true }, kinds: ["video"] },
+  { spec: { id: "transport", labelId: "tab-transport", available: true }, kinds: EVERY },
+  { spec: { id: "bitrate", labelId: "tab-bitrate", available: true }, kinds: EVERY },
+];
+
+/**
+ * Onglets montrés pour la sélection, dans l'ordre du registre. Sans fichier ouvert : les onglets
+ * du MVP, tous indisponibles.
+ */
+export function tabsFor(
+  selection: { kind: SelectionKind },
+  rules: readonly TabRule[] = MVP_TABS,
+): TabSpec[] {
+  const kind = selection.kind;
+  if (kind === null) return MVP_TABS.map((r) => ({ ...r.spec, available: false }));
+  return rules.filter((r) => r.kinds.includes(kind)).map((r) => ({ ...r.spec }));
+}

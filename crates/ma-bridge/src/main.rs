@@ -1,0 +1,77 @@
+//! Binaire du pont local : `ma-bridge [--port N] [--static DIR] [--dev-origin URL]`. Démarre le
+//! moteur (réglages et dossier de travail de l'environnement : `XDG_CONFIG_HOME`, `MA_WORK_DIR`),
+//! imprime `URL: <url>` et sert jusqu'à SIGINT ou SIGTERM.
+//!
+//! Feature `test-hooks` (banc Playwright seulement) : `MA_TEST_HOLD_INDEX=<taille>` retient la
+//! première passe d'indexation d'un fichier de cette taille à mi-parcours, images publiées
+//! (`ma_ts::test_hooks::HoldPoint::Published`), jusqu'à son annulation : une indexation en cours
+//! que le test observe et annule sans dépendre du minutage.
+
+use std::io::Write;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use ma_engine::{Engine, EngineOptions, TestHooks};
+use tokio::signal::unix::{SignalKind, signal};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cfg = match ma_bridge::parse_args(std::env::args().skip(1)) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    #[cfg(feature = "test-hooks")]
+    let _hold = match std::env::var("MA_TEST_HOLD_INDEX") {
+        Ok(v) => match v.parse::<u64>() {
+            Ok(len) => {
+                // Lu par le banc avant l'URL : un pont construit sans la feature est signalé.
+                println!("HOLD: {len}");
+                Some(ma_ts::test_hooks::hold(
+                    len,
+                    ma_ts::test_hooks::HoldPoint::Published,
+                ))
+            }
+            Err(_) => {
+                eprintln!("MA_TEST_HOLD_INDEX : taille en octets attendue ({v})");
+                return ExitCode::from(2);
+            }
+        },
+        Err(_) => None,
+    };
+    let opts = EngineOptions {
+        config_dir: None,
+        workspace: None,
+        decoders: Arc::new(ma_ffmpeg::FfmpegFactory::default()),
+        resolver: Arc::new(ma_open::FsResolver),
+        test: TestHooks::default(),
+    };
+    let (engine, events) = match Engine::start(opts) {
+        Ok(started) => started,
+        Err(e) => {
+            eprintln!("démarrage du moteur : {e:?}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let bridge = match ma_bridge::Bridge::start(Arc::new(engine), events, cfg).await {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("démarrage du pont : {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Signaux installés avant l'impression de l'URL : un SIGTERM reçu dès qu'elle est lue
+    // arrête le pont proprement.
+    let mut term = signal(SignalKind::terminate()).expect("signal SIGTERM");
+    let mut int = signal(SignalKind::interrupt()).expect("signal SIGINT");
+    println!("URL: {}", bridge.url());
+    let _ = std::io::stdout().flush();
+    tokio::select! {
+        _ = int.recv() => {}
+        _ = term.recv() => {}
+    }
+    bridge.shutdown().await;
+    ExitCode::SUCCESS
+}

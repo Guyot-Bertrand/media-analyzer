@@ -1395,6 +1395,8 @@ mod tests {
             value: Some(NodeValue::Flag { value: true }),
             interp: None,
             fault: None,
+            more_faults: Vec::new(),
+            severity: None,
             children,
         }
     }
@@ -1493,6 +1495,7 @@ mod tests {
                 summary(TrIndicatorCode::PidMissing, Some(257), 3),
                 summary(TrIndicatorCode::PidMissing, Some(300), 1),
             ],
+            indicators: Vec::new(),
         };
         let csv: Vec<String> = tr_rows(&d)
             .map(|r| r.iter().map(Cell::csv).collect::<Vec<_>>().join(","))
@@ -1714,6 +1717,8 @@ mod tests {
                 }),
                 interp: None,
                 fault: None,
+                more_faults: Vec::new(),
+                severity: None,
                 children: if i == 0 { (1, n) } else { (i + 1, i + 1) },
             })
             .collect();

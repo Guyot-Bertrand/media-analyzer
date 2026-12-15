@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use ma_core::{Alignment, AuSource, Codec, Progress, PtsOrder};
 use ma_io::{IoError, Source};
 use ma_open::{
-    AlignError, ES_TRACK, FormatKind, FormatReader, FrameInfo, FsResolver, Input, Location,
-    MESSAGES, MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
+    AlignError, ES_TRACK, FormatKind, FormatReader, FrameAt, FrameInfo, FsResolver, Input,
+    Location, MESSAGES, MediaFile, OpenError, Registry, Resolver, RootKind, TsReader, VideoTrack,
 };
 use ma_store::{RunKind, RunStatus, Store, StoreError, StoreOptions, Workspace};
 use ma_testkit::corpus_file;
@@ -787,4 +787,126 @@ fn index_end_reports_completion_and_cancellation() {
         }
         f.close();
     }
+}
+
+/// `ts_ref` suivi de `nulls` paquets nuls : une longueur propre au test, qui lui réserve la
+/// retenue de sa passe d'indexation (`ma_ts::test_hooks`). Rend le dossier (à garder) et le
+/// chemin.
+fn ts_ref_with_nulls(nulls: usize) -> (tempfile::TempDir, PathBuf, u64) {
+    let mut data = std::fs::read(corpus_file("ts_ref")).unwrap();
+    let mut null = [0xFF_u8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    for _ in 0..nulls {
+        data.extend_from_slice(&null);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ts_ref_nulls.ts");
+    std::fs::write(&path, &data).unwrap();
+    (dir, path, data.len() as u64)
+}
+
+/// Index complet, passe pas encore finie (fil retenu après la pose de `complete`) : la fin du
+/// fichier est déjà dans la dernière image, sans attendre `index_end`, et le reste après.
+#[test]
+fn complete_index_puts_the_tail_in_the_last_frame() {
+    let (_dir, path, len) = ts_ref_with_nulls(3);
+    let hold = ma_ts::test_hooks::hold(len, ma_ts::test_hooks::HoldPoint::AfterComplete);
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &path, &ws).unwrap();
+    assert!(
+        hold.wait_reached(std::time::Duration::from_secs(60)),
+        "passe jamais retenue"
+    );
+    let p = f.progress();
+    assert!(p.complete);
+    assert!(f.index_end().is_none(), "passe encore en cours");
+    let track = f.videos().into_iter().next().expect("piste");
+    let program = track.program.expect("programme");
+    let lane = ma_store::ReadLane::Query;
+    let tail = p.bytes_total - 188;
+    let last = f.source(track.id).expect("source").len() - 1;
+    assert_eq!(
+        f.locate_frame_on(lane, program, tail).unwrap(),
+        FrameAt::Frame(last)
+    );
+    assert_eq!(f.frame_at(program, tail).unwrap(), Some(last));
+    hold.release();
+    assert!(wait_end(f.as_ref()).is_ok());
+    assert_eq!(
+        f.locate_frame_on(lane, program, tail).unwrap(),
+        FrameAt::Frame(last)
+    );
+    f.close();
+}
+
+/// Indexation annulée (fil retenu à son premier point de contrôle, annulation demandée pendant
+/// la retenue : elle est lue avant tout parcours) : ce qui n'est pas situé ne le sera jamais,
+/// aucune position n'est rendue « en attente ».
+#[test]
+fn cancelled_index_never_leaves_a_position_pending() {
+    let (_dir, path, len) = ts_ref_with_nulls(5);
+    let hold = ma_ts::test_hooks::hold(len, ma_ts::test_hooks::HoldPoint::FirstCheck);
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &path, &ws).unwrap();
+    assert!(
+        hold.wait_reached(std::time::Duration::from_secs(60)),
+        "passe jamais retenue"
+    );
+    f.cancel_index();
+    hold.release();
+    let end = wait_end(f.as_ref());
+    assert!(matches!(end, Err(OpenError::Abandoned)), "{end:?}");
+    assert!(!f.progress().complete);
+    let lane = ma_store::ReadLane::Query;
+    for program in [1, 2] {
+        for at in (0..len).step_by(188 * 97).chain([len - 188]) {
+            let got = f.locate_frame_on(lane, program, at).unwrap();
+            assert_eq!(got, FrameAt::None, "programme {program}, position {at}");
+            assert_eq!(f.frame_at(program, at).unwrap(), None);
+        }
+    }
+    f.close();
+}
+
+/// Passe retenue à mi-fichier, préfixe publié d'office (`HoldPoint::Published`, banc du pont) sur
+/// `h264_720p_closed` (GOP fermés de 25 images : le premier est décidé avant la fin du fichier ; une
+/// longueur propre au test par des paquets nuls ajoutés) : des images sont publiées, l'index n'est
+/// pas complet, et l'annulation seule (sans libération) arrête la passe.
+#[test]
+fn published_hold_shows_progress_until_cancelled() {
+    let mut data = std::fs::read(corpus_file("h264_720p_closed")).unwrap();
+    let mut null = [0xFF_u8; 188];
+    null[..4].copy_from_slice(&[0x47, 0x1F, 0xFF, 0x10]);
+    for _ in 0..3 {
+        data.extend_from_slice(&null);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("closed_nulls.ts");
+    std::fs::write(&path, &data).unwrap();
+    let len = data.len() as u64;
+    let hold = ma_ts::test_hooks::hold(len, ma_ts::test_hooks::HoldPoint::Published);
+    let reg = Registry::mvp();
+    let ws = workspace();
+    let f = open(&reg, &path, &ws).unwrap();
+    assert!(
+        hold.wait_reached(std::time::Duration::from_secs(60)),
+        "passe jamais retenue"
+    );
+    assert!(f.wait_first_frame().is_ok());
+    let p = f.progress();
+    assert!(!p.complete);
+    // Premier GOP (25 images) décidé à la 3e consultation (8 192 paquets), pas à la 2e.
+    assert_eq!(p.bytes_done, 2 * ma_ts::PUBLISH_CHECK_PACKETS * 188);
+    assert_eq!(p.bytes_total, len);
+    let track = f.videos().into_iter().next().expect("piste");
+    assert_eq!(f.source(track.id).expect("source").len(), 25);
+    assert!(f.index_end().is_none(), "passe retenue");
+    f.cancel_index();
+    let end = wait_end(f.as_ref());
+    assert!(matches!(end, Err(OpenError::Abandoned)), "{end:?}");
+    assert!(!f.progress().complete);
+    drop(hold);
+    f.close();
 }

@@ -1015,6 +1015,49 @@ impl TsIndex {
         Ok(FrameLookup::Frame(frame))
     }
 
+    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo de
+    /// référence du programme `program` : `[début, fin)`, `fin` étant le début de l'image
+    /// suivante, `None` (sans borne) pour la dernière image quand `all_published` (elle contient
+    /// tout ce qui la suit). Intervalle vide (`début == fin`) pour une image qui commence dans le
+    /// même paquet que la suivante (la position va à la dernière des deux). `None` : programme
+    /// sans vidéo de référence, image pas publiée, ou dernière image publiée tant que
+    /// `all_published` est faux (sa fin n'est pas décidée : `frame_at` y répond `Pending`).
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`, `BadRowLength`,
+    /// `MissingFrameRow`).
+    pub fn frame_span(
+        &self,
+        lane: ReadLane,
+        program: u16,
+        decode_idx: u32,
+        all_published: bool,
+    ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
+        let (pid, published) = {
+            let sh = self.read();
+            let Some(pid) = sh.references.iter().find(|r| r.0 == program).map(|r| r.1) else {
+                return Ok(None);
+            };
+            let published = sh
+                .videos
+                .iter()
+                .find(|v| v.pid == pid)
+                .map_or(0, VideoIndex::published);
+            (pid, published)
+        };
+        if decode_idx >= published {
+            return Ok(None);
+        }
+        let end = if decode_idx + 1 < published {
+            Some(self.start_offset(lane, pid, decode_idx + 1)?)
+        } else if all_published {
+            None
+        } else {
+            return Ok(None);
+        };
+        Ok(Some((self.start_offset(lane, pid, decode_idx)?, end)))
+    }
+
     /// `start.packet_offset` de l'image publiée `decode_idx` de `pid` : de la traîne, sinon de la
     /// base par la voie `lane`.
     fn start_offset(&self, lane: ReadLane, pid: u16, decode_idx: u32) -> Result<u64, StoreError> {
@@ -3540,9 +3583,28 @@ fn index_pass(
     let mut done = start;
     let observed = !obs.is_empty();
     let mut held = BadSyncRun::new(format.size() as u64);
+    #[cfg(feature = "test-hooks")]
+    let mut first_check = true;
     loop {
         // Tests à chaque bloc et tous les `PUBLISH_CHECK_PACKETS` créneaux (bloc long à lire).
         if checks.due(done) {
+            #[cfg(feature = "test-hooks")]
+            {
+                use crate::test_hooks::{HoldPoint, armed, at};
+                if std::mem::take(&mut first_check) {
+                    at(src.len(), HoldPoint::FirstCheck, None);
+                } else if armed(src.len(), HoldPoint::Published) {
+                    // Crochet armé (tests seulement) : publication forcée à chaque point de
+                    // contrôle, hors de la cadence d'horloge `publish_every`, pour que la
+                    // retenue tombe sur une position fixée par les données.
+                    ix.publish(false, done)?;
+                    obs.publish(out, done);
+                    sink.syntax_progress(done);
+                    if out.read().videos.iter().any(|v| v.published() > 0) {
+                        at(src.len(), HoldPoint::Published, Some(cancel));
+                    }
+                }
+            }
             if out.store.is_discarded() {
                 return Err(IndexError::Store(StoreError::Discarded));
             }
@@ -3604,6 +3666,10 @@ fn index_pass(
         }
         ix.complete(sink, checked.is_ok(), src.len())
     });
+    #[cfg(feature = "test-hooks")]
+    if checked.is_ok() && stored.is_ok() {
+        crate::test_hooks::at(src.len(), crate::test_hooks::HoldPoint::AfterComplete, None);
+    }
     // Le contrôle de fin (`Io(Modified)`…) est l'erreur principale : une erreur de la base qui
     // le suit ne la masque pas (elle reste rendue par toute opération suivante sur la base).
     checked.map_err(IndexError::Io)?;

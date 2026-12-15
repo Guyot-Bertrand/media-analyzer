@@ -573,6 +573,7 @@ fn orphan_rebuild_then_language_back_ends_in_the_settings_language() {
             while !held.1 {
                 held = cv.wait(held).unwrap();
             }
+            None
         })),
         ..TestHooks::default()
     });
@@ -619,6 +620,71 @@ fn orphan_rebuild_then_language_back_ends_in_the_settings_language() {
     assert!(
         search(&t, s, "continuity").is_empty(),
         "index encore en anglais"
+    );
+}
+
+#[test]
+fn search_rebuild_failure_carries_its_cause() {
+    // Première reconstruction tenue jusqu'à `go`, puis en échec d'entrée-sortie ; les suivantes
+    // passent. Sa tâche annulée pendant l'attente : l'échec de l'orphelin va au journal, avec sa
+    // cause.
+    let gate = Arc::new((Mutex::new((0_u32, false)), Condvar::new()));
+    let hook = Arc::clone(&gate);
+    let t = engine_with_hooks(TestHooks {
+        search_rebuild: Some(Arc::new(move || {
+            let (lock, cv) = &*hook;
+            let mut held = lock.lock().unwrap();
+            held.0 += 1;
+            if held.0 > 1 {
+                return None;
+            }
+            cv.notify_all();
+            while !held.1 {
+                held = cv.wait(held).unwrap();
+            }
+            Some(ma_store::StoreError::Io(std::io::ErrorKind::Other.into()))
+        })),
+        ..TestHooks::default()
+    });
+    set_language(&t, Language::Fr);
+    let s = open_indexed(&t, "tr_cc");
+    set_language(&t, Language::En);
+    {
+        let (lock, cv) = &*gate;
+        let held = lock.lock().unwrap();
+        let (held, timeout) = cv.wait_timeout_while(held, WAIT, |h| h.0 == 0).unwrap();
+        assert!(!timeout.timed_out(), "reconstruction jamais commencée");
+        drop(held);
+    }
+    let job = t
+        .jobs(s)
+        .expect("tâches")
+        .value
+        .jobs
+        .into_iter()
+        .find(|j| j.kind == JobKind::SearchRebuild)
+        .expect("reconstruction lancée");
+    t.cancel_job(s, job.job).expect("annulation");
+    assert_eq!(wait_job(&t.rx, job.job, WAIT).state, JobState::Cancelled);
+    {
+        let (lock, cv) = &*gate;
+        lock.lock().unwrap().1 = true;
+        cv.notify_all();
+    }
+    settle_rebuilds(&t, s);
+    let failed: Vec<_> = t
+        .lifecycle()
+        .messages
+        .into_iter()
+        .filter(|m| m.message.id == "lifecycle-search-rebuild-failed")
+        .map(|m| m.message.params)
+        .collect();
+    assert_eq!(
+        failed,
+        vec![vec![(
+            "cause".to_owned(),
+            ma_engine::api::ParamValue::Text("io".to_owned())
+        )]]
     );
 }
 
@@ -734,6 +800,48 @@ fn report_of_frame_lists_its_messages() {
     );
 }
 
+/// UI.SYNC.01 : `report_of_frame` rend exactement les messages dont l'image (colonne « Image »,
+/// `report_target`) est l'image demandée, y compris ceux du transport situés par leur seule
+/// position et ceux d'un autre PID du programme (`tr_cc` : erreurs de continuité sur l'audio).
+#[test]
+fn report_of_frame_is_the_inverse_of_the_frame_column() {
+    for name in ["tr_cc", "mpts_3prog"] {
+        let t = engine_with_ffmpeg();
+        let s = open_indexed(&t, name);
+        analyse(&t, s, &[AnalysisKind::Tr101290]);
+        let rows = all_rows(&t, s, &ReportFilter::default());
+        let mut frames: BTreeSet<(u32, u32)> = BTreeSet::new();
+        for r in &rows {
+            if let Some(f) = r.frame {
+                frames.insert((f.video, f.decode_idx));
+            }
+        }
+        assert!(
+            rows.iter().any(|r| r.frame.is_some() && r.pid != Some(256)),
+            "{name} : un message situé hors du PID de la vidéo"
+        );
+        for (video, decode_idx) in frames {
+            let of = value(
+                &t,
+                s,
+                t.report_of_frame(s, video, decode_idx, MAX_PAGE),
+                JobResult::into_report_of_frame,
+            );
+            assert!(!of.more);
+            let got: Vec<u64> = of.rows.iter().map(|r| r.seq).collect();
+            let want: Vec<u64> = rows
+                .iter()
+                .filter(|r| {
+                    r.frame
+                        .is_some_and(|f| (f.video, f.decode_idx) == (video, decode_idx))
+                })
+                .map(|r| r.seq)
+                .collect();
+            assert_eq!(got, want, "{name}, image {decode_idx} de {video}");
+        }
+    }
+}
+
 #[test]
 fn page_limit_is_enforced() {
     let t = engine_with_ffmpeg();
@@ -836,4 +944,56 @@ fn report_replies_name_their_session() {
     );
     assert_eq!(t.report_target(s, 0), Err(closed.clone()));
     assert_eq!(t.report_of_frame(s, 0, 0, 1), Err(closed));
+}
+
+/// `ts_ref` sans l'avant-dernier paquet de la vidéo (PID 0x100) : rupture de continuité au
+/// dernier paquet, situé après le début de la dernière image.
+fn ts_ref_with_a_tail_gap(dir: &Path) -> std::path::PathBuf {
+    let data = std::fs::read(corpus_file("ts_ref")).expect("ts_ref");
+    let pid = |p: &[u8]| u16::from(p[1] & 0x1F) << 8 | u16::from(p[2]);
+    let video: Vec<usize> = data
+        .as_chunks::<188>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| pid(*p) == 0x100)
+        .map(|(i, _)| i)
+        .collect();
+    let gone = video[video.len() - 2];
+    let mut out = data[..gone * 188].to_vec();
+    out.extend_from_slice(&data[(gone + 1) * 188..]);
+    let path = dir.join("ts_ref_tail_gap.ts");
+    std::fs::write(&path, out).expect("écriture");
+    path
+}
+
+/// Index complet : un message situé par sa seule position après le début de la dernière image
+/// est dans cette image, comme les points de débit et les occurrences TR 101 290 (même règle).
+#[test]
+fn report_message_after_the_last_frame_start_is_in_the_last_frame() {
+    let dir = tempfile::tempdir().expect("dossier");
+    let path = ts_ref_with_a_tail_gap(dir.path());
+    let t = engine_with_ffmpeg();
+    let s = t.open(&path, None);
+    assert_eq!(wait_state(&t.rx, SessionState::Ready, WAIT), Some(s));
+    wait_index(&t, &t.rx);
+    let media = t.test_media(s).expect("média");
+    assert!(media.progress().complete);
+    let video = media.videos()[0].id;
+    let last = media.source(video).expect("source").len() - 1;
+    let start = media
+        .frame_info(video, last)
+        .expect("détail")
+        .expect("dernière image")
+        .offset;
+    let tail: Vec<ReportRow> = all_rows(&t, s, &ReportFilter::default())
+        .into_iter()
+        .filter(|r| r.offset.is_some_and(|o| o > start))
+        .collect();
+    assert!(!tail.is_empty(), "aucun message après la dernière image");
+    for row in &tail {
+        let frame = row.frame.expect("image du message");
+        assert_eq!((frame.video, frame.decode_idx), (video, last), "{row:?}");
+        assert_eq!(target(&t, s, row.seq), Some(frame), "{row:?}");
+    }
 }

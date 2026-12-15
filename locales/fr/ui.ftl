@@ -1,0 +1,1161 @@
+# Textes de l'interface (identifiants Fluent) — catalogue fr.
+# Mêmes clés, mêmes attributs et mêmes variables dans en/ui.ftl (vérifié par les tests de
+# app/src/i18n) ; aucun identifiant commun avec engine.ftl. Les libellés des vues s'ajoutent au fil
+# des tâches de composants, extraits des dictionnaires L.fr des maquettes.
+
+## Actions communes
+action-cancel = Annuler
+action-close = Fermer
+action-retry = Réessayer
+
+## Langue
+lang-label = Langue
+lang-tip = Langue de l’interface (Ctrl+Maj+L) — appliquée à chaud
+lang-system = Langue du système
+lang-fr = Français
+lang-en = English
+
+## Infobulles des termes normatifs (le terme lui-même n'est jamais traduit)
+term-pic_order_cnt_lsb = Bits de poids faible du compteur d’ordre de présentation (POC) de l’image
+term-Continuity_count_error = Compteur de continuité incorrect (TR 101 290, indicateur 1.4)
+term-profile_idc = Profil auquel le flux est conforme
+term-level_idc = Niveau auquel le flux est conforme
+term-nal_unit_type = Type de l’unité NAL
+term-slice_pic_order_cnt_lsb = Bits de poids faible du compteur d’ordre de présentation (POC) de l’image, en-tête de tranche HEVC
+term-reserved_zero_2bits = Bits réservés, égaux à 0 dans un flux conforme
+term-TS_sync_loss = Perte de synchronisation : au moins deux octets de synchro 0x47 consécutifs faux (TR 101 290, indicateur 1.1)
+term-Sync_byte_error = Octet de synchro différent de 0x47 (TR 101 290, indicateur 1.2)
+term-PAT_error = PAT absente plus longtemps que le seuil, table_id différent de 0x00 ou PAT embrouillée (TR 101 290, indicateur 1.3)
+term-PMT_error = PMT absente plus longtemps que le seuil ou embrouillée (TR 101 290, indicateur 1.5)
+term-PID_error = PID référencé absent plus longtemps que le seuil, 5 s par défaut (TR 101 290, indicateur 1.6)
+term-Transport_error = transport_error_indicator à 1 dans l’en-tête du paquet (TR 101 290, indicateur 2.1)
+term-CRC_error = CRC 32 incorrect dans une table (CAT, PAT, PMT, NIT, EIT, BAT, SDT, TOT) (TR 101 290, indicateur 2.2)
+term-PCR_repetition_error = Intervalle entre deux PCR supérieur au seuil, 40 ms par défaut (TR 101 290, indicateur 2.3a)
+term-PCR_discontinuity_indicator_error = Écart entre deux PCR supérieur au seuil, 100 ms par défaut, sans discontinuity_indicator (TR 101 290, indicateur 2.3b)
+term-PCR_accuracy_error = Précision du PCR hors de ±500 ns par défaut (TR 101 290, indicateur 2.4)
+term-PTS_error = Intervalle entre deux PTS supérieur au seuil, 700 ms par défaut (TR 101 290, indicateur 2.5)
+term-CAT_error = Paquet embrouillé sans CAT, ou table_id incorrect sur le PID 0x0001 (TR 101 290, indicateur 2.6)
+
+## Erreurs du moteur (ApiError) : jamais de code système
+err-no-session = Aucun fichier ouvert.
+err-session-closed = Le fichier concerné a été fermé : la réponse ne vaut plus.
+err-not-ready-opening = Ouverture du fichier en cours : donnée pas encore disponible.
+err-not-ready-not-published = Donnée pas encore publiée par l’indexation.
+err-not-ready-not-committed = Donnée pas encore enregistrée par l’indexation.
+err-not-ready-index-incomplete = Indexation pas encore terminée : donnée pas encore disponible.
+err-not-ready-job-running = Donnée en cours de calcul.
+err-not-ready-au-not-loaded = Octets de l’image pas encore chargés : afficher d’abord sa syntaxe.
+err-not-ready-other = Donnée pas encore disponible.
+err-unknown-video = Piste vidéo { $video } inconnue.
+err-unknown-frame = { $order ->
+    [decode] Image { $index } (ordre de décodage) inconnue dans la piste vidéo { $video }.
+   *[pres] Image { $index } (ordre de présentation) inconnue dans la piste vidéo { $video }.
+}
+err-unknown-job = Tâche inconnue ou déjà terminée.
+err-invalid-request = Requête refusée : champ « { $field } » incorrect.
+err-cancelled = Opération annulée.
+err-io-truncated = Le fichier a été tronqué pendant la lecture.
+err-io-modified = Le fichier a été modifié pendant la lecture.
+err-io-discarded = Les données de travail du fichier ont été supprimées (fichier fermé).
+err-io-not-found = Fichier ou dossier introuvable.
+err-io-access-denied = Accès refusé : droits insuffisants sur le fichier ou son dossier.
+err-io-other = Le fichier n’a pas pu être lu ou écrit.
+err-io-is-directory = Le chemin désigne un dossier : choisissez un nom de fichier.
+err-not-decodable-before-first-rap = Image non décodable : elle précède le premier point d’accès aléatoire.
+err-not-decodable-leading-of-first-rap = Image non décodable : elle dépend d’images absentes, avant le premier point d’accès aléatoire.
+err-not-decodable-broken-link = Image non décodable : elle dépend d’images remplacées par un raccordement (lien rompu).
+err-not-decodable-out-of-range = Image non décodable : numéro d’image hors du fichier.
+err-not-decodable-other = Image non décodable.
+err-decode = Le décodeur n’a pas pu rendre cette image.
+err-unsupported-empty-file = Le fichier est vide : aucun contenu à analyser.
+err-unsupported-unrecognized = Format non reconnu ou non pris en charge.
+err-unsupported-no-video = Aucun flux vidéo dans ce fichier.
+err-unsupported-no-transport = Analyse impossible : ce fichier n’est pas un flux de transport (flux élémentaire brut).
+err-unsupported-not-reference-video = Alignement impossible : cette piste vidéo n’est la vidéo de référence d’aucun programme.
+err-unsupported-codec = Codec ou profil vidéo non pris en charge par le décodeur.
+err-unsupported-no-syntax = Syntaxe non disponible pour ce format de fichier.
+err-unsupported-path-not-utf8 = Chemin du fichier non pris en charge : ce n’est pas du texte UTF-8.
+err-unsupported-other = Opération non prise en charge pour ce fichier.
+err-workspace = La base de travail n’a pas pu être créée ou utilisée.
+err-settings-changed = Les réglages ont changé pendant l’enregistrement : rien n’a été écrit, réessayez.
+err-internal = Erreur interne du moteur.
+
+## Échecs du transport (pont ou enregistrements) : le détail technique n'est pas affiché
+err-transport-disconnected = Connexion au moteur perdue.
+err-transport-unknown-method = Requête refusée par le moteur : opération inconnue.
+err-transport-bad-request = Requête refusée par le moteur : requête mal formée.
+err-transport-bytes-method = Requête refusée par le moteur : opération appelée par la mauvaise voie.
+err-transport-mock-miss = Réponse absente des enregistrements de démonstration.
+err-transport-http = Le moteur a refusé la requête.
+err-transport-other = Échec de la communication avec le moteur.
+
+## Coque : titre, menus et barre d'outils (TitleBar.dc.html)
+app-name = Media Analyzer
+menu-label = Menu principal
+menu-file = Fichier
+menu-file-tip = Ouvrir, fichiers récents, export
+menu-view = Affichage
+menu-view-tip = Afficher ou masquer les panneaux
+menu-analysis = Analyse
+menu-analysis-tip = Lancer, interrompre ou relancer les analyses (bientôt)
+menu-tools = Outils
+menu-tools-tip = Découpe, extraction (versions suivantes)
+menu-help = Aide
+menu-help-tip = Raccourcis clavier, références normatives (bientôt)
+toolbar-label = Barre d’outils
+tb-open = Ouvrir…
+tb-open-tip = Ouvrir un fichier TS ou ES brut : saisir son chemin
+tb-recent = Récents
+tb-recent-tip = Rouvrir un fichier récent (bientôt)
+tb-export = Exporter la vue
+tb-export-tip = Exporter le contenu de la vue courante en CSV ou texte (bientôt)
+tb-goto = Aller à l’image…
+tb-goto-tip = Aller à l’image n° (index de présentation)
+tb-prev-error = Erreur préc.
+tb-prev-error-tip = Aller au message d’erreur précédent
+tb-next-error = Erreur suiv.
+tb-next-error-tip = Aller au message d’erreur suivant
+panels-label = Panneaux
+panel-structure = Panneau Structure
+panel-structure-tip = Afficher ou masquer l’arbre de structure
+panel-data = Panneau Données
+panel-data-tip = Afficher ou masquer le panneau Données
+panel-report = Panneau Rapport
+panel-report-tip = Afficher ou masquer le rapport
+settings = Réglages
+settings-tip = Réglages de l’application
+open-path-label = Chemin du fichier à ouvrir
+open-path-placeholder = Chemin d’un fichier TS ou ES brut
+open-path-tip = Saisir le chemin complet d’un fichier, puis Entrée pour l’ouvrir
+file-tip = Fichier ouvert : { $path }
+titlebar-opening = Ouverture de { $path }…
+key-shift = Maj
+
+## Coque : emplacements, onglets et séparateurs (Main.dc.html)
+views-label = Vues d’analyse
+stream-selected = Flux sélectionné
+stream-selected-tip = PID du flux sélectionné dans l’arbre de structure
+tab-video = Vidéo
+tab-video-tip = Image décodée, zoom, composantes Y/U/V et grilles
+tab-syntax = Syntaxe
+tab-syntax-tip = Syntaxe bit à bit des paramètres actifs et de l’access unit
+tab-transport = Transport
+tab-transport-tip = Indicateurs TR 101 290 priorités 1 et 2
+tab-bitrate = Débits
+tab-bitrate-tip = Débit dans le temps par PID
+tab-unavailable-tip = Aucun fichier ouvert : vue indisponible
+region-structure = Structure du flux
+region-structure-tip = Arbre de structure du fichier ouvert
+region-view = Vue d’analyse
+region-view-tip = Contenu de l’onglet actif
+region-data = Données
+region-data-tip = Données de l’image courante et du transport
+region-thumbnails = Vignettes
+region-thumbnails-tip = Vignettes des images autour de l’image courante
+region-report = Rapport
+region-report-tip = Messages d’analyse du fichier ouvert
+region-status = Barre d’état
+separator-tip = Faire glisser pour redimensionner, ou flèches du clavier
+rail-structure = Afficher le panneau Structure
+rail-data = Afficher le panneau Données
+rail-report = Afficher le rapport
+
+## États (LED, chargement, dialogues d'erreur : Led.dc.html, Etats.dc.html)
+led-ok = Conforme
+led-warn = Avertissement
+led-err = Erreur
+led-info = Information
+led-run = En cours
+led-off = Inactif
+state-loading = Chargement en cours…
+dlg-unreadable-title = Impossible de lire ce fichier
+dlg-unsupported-title = Format non pris en charge pour l’instant
+dlg-engine-title = Le moteur ne répond plus
+dlg-failed-title = L’opération n’a pas abouti
+dlg-choose-file = Choisir un autre fichier…
+dlg-choose-file-tip = Fermer ce message et saisir le chemin d’un autre fichier
+dlg-close-tip = Fermer ce message (Échap)
+dlg-retry-tip = Retenter la connexion au moteur
+view-retry-tip = Redemander les données de cette vue
+
+## Vue Vidéo (VideoView.dc.html, état « non décodable » d'Etats.dc.html)
+video-toolbar = Outils de la vue Vidéo
+video-zoom = Zoom
+video-zoom-in = Zoom avant
+video-zoom-in-tip = Zoom avant, sans lissage
+video-zoom-out = Zoom arrière
+video-zoom-out-tip = Zoom arrière
+video-zoom-level = Niveau de zoom
+video-zoom-tip = Niveau de zoom : ajusté à la fenêtre ou 50 % à 400 %
+video-zoom-fit = Ajusté
+video-zoom-fit-pct = Ajusté · { $pct } %
+video-zoom-pct = { $pct } %
+video-zoom-fit-tip = Ajuster l’image à la fenêtre
+video-zoom-pct-tip = Zoom { $pct } %
+video-comps = Composantes
+video-y-tip = Afficher la luminance Y
+video-u-tip = Afficher la chrominance U / Cb
+video-v-tip = Afficher la chrominance V / Cr
+video-grids = Grilles
+video-slices = Slices
+video-slices-tip = Grille des slices issue du parsing des en-têtes de tranche
+video-tiles = Tiles
+video-tiles-tip = Grille des tiles HEVC ({ $cols } colonnes × { $rows } lignes)
+video-tiles-none-tip = Grille des tiles HEVC : pas de tiles dans cette image
+video-overlays = Overlays
+video-soon = bientôt
+video-ovl-block = Type de bloc
+video-ovl-block-tip = Type de CU : intra, inter, skip, merge — avec les décodeurs instrumentés
+video-ovl-qp = QP
+video-ovl-qp-tip = Carte des QP par bloc — avec les décodeurs instrumentés
+video-ovl-mv = Vecteurs
+video-ovl-mv-tip = Vecteurs de mouvement L0/L1 — avec les décodeurs instrumentés
+video-alpha = Transparence
+video-alpha-tip = Opacité des grilles et overlays
+video-img-alt = Image décodée courante (rendue dans un canvas WebGL)
+video-type-tip = Type d’image : I/IDR rouge, P vert, B bleu
+video-dec-pres = Déc. { $dec } · Prés. { $pres }
+video-mode-hardware = GPU
+video-mode-software = Logiciel
+video-mode-unavailable = Décodeur indisponible
+video-mode-unknown = Mode inconnu
+video-mode-tip = Mode de décodage de l’image affichée : matériel (GPU) ou logiciel
+video-corrupt = corrompue
+video-corrupt-tip = Image décodée malgré une erreur du flux (AU corrompue ou référence absente)
+video-loading = Décodage de l’image { $n }…
+video-loading-sub = Décodage depuis le point d’accès précédent
+video-bad-title = Image non décodable : { $n }
+video-bad-next = Aller à l’image I suivante
+video-bad-next-tip = Afficher la prochaine image I décodable
+video-bad-next-none-tip = Aucune image I décodable connue après celle-ci
+video-cursor = x { $x }  y { $y }
+video-cursor-none = x –  y –
+video-cursor-tip = Position du pointeur en pixels luma
+video-values = Y { $y }  U { $u }  V { $v }
+video-values-none = Y –  U –  V –
+video-values-tip = Valeurs des échantillons sous le pointeur ({ $bits } bits)
+video-values-reduced-tip = Image réduite par le moteur : zoomer à 100 % ou plus pour lire les valeurs des échantillons
+video-context-lost = Affichage graphique interrompu
+video-context-lost-body = Le contexte WebGL a été perdu (pilote ou mémoire graphique). L’image sera redessinée dès sa restauration.
+video-draw-failed = L’image n’a pas pu être dessinée.
+video-where-ctb = CTB { $col },{ $row }
+video-where-mb = MB { $col },{ $row }
+video-where-slice = slice { $n }
+video-where-tile = tile { $n }
+video-where-sep = {" · "}
+video-where-tip = Bloc (colonne, ligne), slice et tile sous le pointeur
+video-hint = Glisser : déplacer · Molette : zoom · Double-clic : ajuster
+video-webgl-unavailable = L’affichage de l’image demande WebGL2, indisponible dans ce navigateur.
+
+## Navigation : vignettes, boutons, « Aller à », modes et barre de position (Thumbnails.dc.html)
+nav-back = Navigation arrière
+nav-forward = Navigation avant
+nav-first = Début
+nav-first-tip = Première image décodable du fichier
+nav-prev-intra = I précédente
+nav-prev-intra-tip = Image I précédente (ordre de présentation)
+nav-prev = Image précédente
+nav-prev-tip = Image précédente du mode de navigation
+nav-next = Image suivante
+nav-next-tip = Image suivante du mode de navigation
+nav-next-intra = I suivante
+nav-next-intra-tip = Image I suivante (ordre de présentation)
+nav-last = Fin
+nav-last-tip = Dernière image décodable du fichier
+key-home = Début
+key-end = Fin
+key-left = ←
+key-right = →
+key-ctrl-left = Ctrl+←
+key-ctrl-right = Ctrl+→
+thumbs-label = Vignettes
+thumb-label = Image { $pres } ({ $type })
+thumb-pres = p { $pres }
+thumb-undecodable = non décodable
+thumb-tip-indexes = Déc. { $dec } · Prés. { $pres }
+thumb-tip-offset = Position : { $offset } o
+thumb-tip-packet = Paquet n° { $packet }
+thumb-tip-pts = PTS { $pts }
+thumb-tip-pts-estimated = PTS { $pts } (estimé, absent du flux)
+thumb-tip-no-pts = PTS : absent du flux
+thumb-tip-sep = {" · "}
+thumb-tip-undecodable = Image non décodable : elle précède le premier point d’accès ou dépend d’une image absente
+thumb-tip-damaged = Des octets de cette image ont été perdus dans le transport
+nav-mode = Mode de navigation
+nav-mode-tip = Images affichées dans la barre de vignettes et parcourues par « précédente » et « suivante »
+nav-mode-all = Toutes
+nav-mode-all-tip = Toutes les images
+nav-mode-rap = RAP
+nav-mode-rap-tip = Points d’accès aléatoire seulement : IDR, CRA, BLA, point de reprise, image I MPEG-2
+nav-mode-intra = I seules
+nav-mode-intra-tip = Images I seulement
+nav-message-no-frame = Ce message ne porte sur aucune image affichable.
+nav-no-next-issue = Aucune erreur ni avertissement après cette image.
+nav-no-prev-issue = Aucune erreur ni avertissement avant cette image.
+goto = Aller à
+goto-aria = Aller à l’image n° (index de présentation)
+goto-tip = Index de présentation de l’image, puis Entrée
+goto-not-a-number = « { $value } » n’est pas un index d’image : saisir un nombre entier positif.
+goto-beyond-end = L’image { $n } est au-delà de la dernière image du fichier.
+goto-not-indexed = L’image { $n } n’est pas encore indexée.
+bar-label = Barre de position
+bar-tip = Position dans le fichier : cliquer pour y aller. Repères : erreurs (rouge), avertissements (orange)
+bar-not-indexed = Partie hachurée : fichier pas encore indexé
+bar-markers-failed = Repères incomplets : { $reason }
+thumb-render-unavailable = Vignette non dessinée : WebGL2 indisponible dans ce navigateur
+nav-issues-unavailable = Liste des messages indisponible : { $reason }
+nav-issues-reading = Lecture des messages en cours ; réessayez dans un instant.
+nav-issues-truncated = Rien d’autre parmi les { $n } premiers messages lus ; les suivants ne sont pas parcourus.
+bar-markers-truncated = Repères des { $n } premiers messages seulement
+bar-marker-more = { $message } (+{ $more } au même endroit)
+
+## Panneau Données (DataPanel.dc.html)
+data-title = Données
+data-hide = Masquer
+data-hide-tip = Replier le panneau Données
+data-tabs = Rubriques des données
+data-tab-seq = Séquence / Image
+data-tab-seq-tip = Paramètres de la séquence et de l’image courante
+data-tab-ts = Transport
+data-tab-ts-tip = Horodatage et position dans le Transport Stream, autres pistes alignées sur l’image
+data-empty = Aucune image courante
+data-empty-body = Ouvrir un fichier : les données de l’image courante s’affichent ici.
+data-soon = bientôt
+data-copy-tip = Cliquer pour copier la valeur
+data-copied = Copié : { $value }
+data-copy-failed = Copie refusée par le navigateur : { $reason }
+data-group-seq = Séquence
+data-group-pic = Image
+data-group-stats = Statistiques de prédiction
+data-group-ts = Transport
+data-group-pos = Position
+data-group-tracks = Autres pistes de l’image
+data-codec = Codec
+data-codec-tip = Norme de codage du flux vidéo
+data-profile = Profil
+data-profile-tip = Profil de la séquence active (general_profile_idc, profile_idc ou profile_and_level_indication)
+data-level = Niveau / tier
+data-level-tip = Niveau de la séquence active ; tier en HEVC (general_tier_flag), « — » hors HEVC
+data-resolution = Résolution
+data-resolution-tip = Largeur × hauteur affichées, rognage appliqué (SPS ou sequence_header)
+data-fps = Fréquence
+data-fps-tip = Images par seconde (VUI ou frame_rate_code) et balayage de la séquence
+data-fps-value = { $fps } i/s · { $scan ->
+    [progressive] progressif
+    [interlaced] entrelacé
+   *[other] balayage inconnu
+}
+data-aspect = SAR / DAR
+data-aspect-tip = Rapport d’aspect des échantillons (SAR) et de l’image affichée (DAR)
+data-chroma = Chroma
+data-chroma-tip = Format de chrominance (chroma_format_idc ou chroma_format)
+data-depth = Profondeur
+data-depth-tip = Bits par échantillon de luminance et de chrominance
+data-depth-same = { $bits } bits luma / chroma
+data-depth-split = { $luma } bits luma · { $chroma } bits chroma
+data-ctb = Taille CTB
+data-ctb-tip = Taille d’un CTB en échantillons de luminance (HEVC), « — » hors HEVC
+data-frames = Images
+data-frames-tip = Nombre d’images indexées dans le flux
+data-duration = Durée
+data-duration-tip = Durée de la piste vidéo d’après l’index (premier au dernier PTS + 1 image)
+data-bitrate = Débit moyen
+data-bitrate-tip = Débit moyen de la piste vidéo d’après l’index
+data-type = Type
+data-type-tip = Type d’image et nal_unit_type de la première tranche
+data-decode = Index de décodage
+data-decode-tip = Rang de l’image dans l’ordre de décodage (0 = première image du fichier)
+data-pres = Index de présentation
+data-pres-tip = Rang dans l’ordre d’affichage — utilisé par « Aller à » (Ctrl+G)
+data-poc = POC
+data-poc-tip = PicOrderCntVal calculé depuis le point d’accès précédent (H.264 §8.2.1, H.265 §8.3.1)
+data-tref = temporal_reference
+data-tref-tip = Référence temporelle de l’image (MPEG-2, picture_header)
+data-size = Taille
+data-size-tip = Taille de l’access unit, en-têtes NAL compris
+data-size-value = { $n } octets
+data-structure = Structure
+data-structure-tip = Image, champ ou paire de champs (pic_struct, field_seq_flag, picture_structure)
+data-structure-value = { $s ->
+    [top_field] Champ haut
+    [bottom_field] Champ bas
+    [field_pair] Paire de champs
+    [mbaff] Image MBAFF
+   *[frame] Image (frame)
+}
+data-scan = Balayage
+data-scan-tip = Balayage de l’image : progressif ou entrelacé
+data-scan-value = { $scan ->
+    [progressive] Progressif
+    [interlaced] Entrelacé
+   *[other] Inconnu
+}
+data-slices = Slices · tiles
+data-slices-tip = Nombre de tranches de l’image et grille de tiles (colonnes × lignes, HEVC)
+data-params = Paramètres présents
+data-params-tip = Unités de paramètres présentes dans cette access unit
+data-timecode = Code temporel
+data-timecode-tip = Code temporel porté par l’image (SEI ou group_of_pictures_header)
+data-afd = AFD
+data-afd-tip = active_format des données utilisateur « DTG1 »
+data-stat-intra = Intra
+data-stat-inter = Inter
+data-stat-skip = Skip / merge
+data-stat-tip = Avec les décodeurs instrumentés (versions suivantes)
+data-pid = PID
+data-pid-tip = PID du flux élémentaire de l’image
+data-pts = PTS
+data-pts-tip = Presentation Time Stamp du flux, 90 kHz (ISO/IEC 13818-1 §2.4.3.7)
+data-pts-estimated = { $value } (estimé, absent du flux)
+data-dts = DTS
+data-dts-tip = Decoding Time Stamp du flux, 90 kHz ; « — » s’il n’est pas transmis
+data-pts-delta = PTS − PTS0
+data-pts-delta-tip = Temps de présentation relatif au PTS de la première image du flux
+data-packet = N° de paquet
+data-packet-tip = Numéro du paquet TS qui porte le début du PES de l’image
+data-offset = Position
+data-offset-tip = Offset de l’octet de synchro (0x47) de ce paquet
+data-offset-hex = Position (hex)
+data-offset-hex-tip = Même offset en hexadécimal
+data-track-audio = Audio
+data-track-subtitles = Sous-titres
+data-track-teletext = Teletext
+data-track-scte35 = SCTE-35
+data-track-video_other = Autre vidéo
+data-track-data = Données
+data-rule-overlap-tip = Trames qui couvrent une partie de la durée de l’image (PTS du flux)
+data-rule-last_at_or_before-tip = Dernière unité dont le PTS précède ou égale celui de l’image
+data-rule-starts_in-tip = Unités qui arrivent pendant la durée de l’image (instant d’arrivée)
+data-units-audio_frame = { $n ->
+    [one] { $n } trame
+   *[other] { $n } trames
+}
+data-units-pes = { $n } PES
+data-units-section = { $n ->
+    [one] { $n } section
+   *[other] { $n } sections
+}
+data-unit-arrival = arrivée { $time }
+data-unit-derived = PTS { $time } (dérivé)
+data-unplaced = { $n } sans instant
+data-align-complete = complet
+data-align-partial = liste peut-être incomplète
+data-align-near = près d’une discontinuité, jusqu’à { $n } unités non alignées
+data-captions = CEA-608/708
+data-captions-tip = Sous-titres codés dans les données utilisateur de l’image
+data-captions-value = présents
+data-no-tracks = Aucune autre piste dans le programme de l’image.
+
+## Rapport (Report.dc.html)
+report-title = Rapport
+report-table = Messages du rapport
+report-quick = Filtres rapides
+report-chip-error = erreurs
+report-chip-warning = avert.
+report-chip-info = infos
+report-chip-error-tip = N’afficher que les erreurs (cliquer de nouveau pour tout afficher)
+report-chip-warning-tip = N’afficher que les avertissements (cliquer de nouveau pour tout afficher)
+report-chip-info-tip = N’afficher que les informations (cliquer de nouveau pour tout afficher)
+report-all = Toutes
+report-family = Famille
+report-family-tip = Filtrer par famille de messages
+report-family-file = Fichier
+report-family-transport = Transport
+report-family-video = Vidéo
+report-family-decode = Décodage
+report-family-tr101290 = TR 101 290
+report-family-syntax = Syntaxe
+report-subfamily = Sous-famille
+report-subfamily-tip = Filtrer par sous-famille, nom exact (par exemple p1, continuity, h264)
+report-search = Rechercher dans les descriptions
+report-search-tip = Mots cherchés en début de mot, tous présents, accents ignorés
+report-group = Regrouper
+report-group-tip = Regrouper les messages identiques répétés (même message, même PID)
+report-export = Exporter
+report-export-tip = Exporter le rapport filtré en CSV ou en texte
+report-collapse = Replier
+report-collapse-tip = Replier le rapport
+report-col-type = Type
+report-col-type-tip = Gravité du message : erreur, avertissement ou information
+report-col-family = Famille
+report-col-family-tip = Famille du message : TR 101 290, transport, syntaxe…
+report-col-sub = Sous-famille
+report-col-sub-tip = Sous-famille du message : priorité TR 101 290, continuité, pistes, codec…
+report-col-frame = Image
+report-col-frame-tip = Index de présentation de l’image concernée
+report-col-offset = Position
+report-col-offset-tip = Position en octets dans le fichier
+report-col-description = Description
+report-col-description-tip = Message du moteur ; double-clic : aller à l’image concernée
+report-row-tip = Double-clic ou Entrée : aller à l’image concernée
+# Infobulle d’une ligne du rapport au survol : description entière, puis report-row-tip.
+report-row-hover-tip = { $description } — { $hint }
+report-type-error = Erreur
+report-type-warning = Avert.
+report-type-info = Info
+report-total = { $n ->
+    [one] { $count } message
+   *[other] { $count } messages
+}
+report-groups = { $n ->
+    [one] { $count } groupe
+   *[other] { $count } groupes
+}
+report-muted = { $count } en sourdine
+report-running = analyse en cours
+report-groups-truncated = { $count } premiers groupes seulement
+report-groups-truncated-tip = Les groupes suivants ne sont pas listés : décocher « Regrouper » pour voir tous les messages.
+report-group-count = × { $count }
+report-group-expand = Déplier le groupe
+report-group-collapse = Replier le groupe
+report-group-expand-tip = Afficher les messages du groupe (→)
+report-group-collapse-tip = Masquer les messages du groupe (←)
+report-group-muted = { $id } : { $count } occurrences en sourdine
+report-row-loading = Chargement…
+report-read-failed = Lecture du rapport incomplète : { $reason }
+report-no-file = Aucun fichier ouvert
+report-no-file-body = Ouvrir un fichier : ses messages d’analyse s’affichent ici.
+report-empty = Aucun message
+report-empty-body = Aucun message enregistré pour ce fichier.
+report-empty-filtered = Aucun message ne correspond aux filtres
+report-empty-filtered-body = Modifier les filtres ou la recherche.
+report-empty-running = Aucun message pour l’instant
+report-empty-running-body = Analyse en cours : les messages arrivent au fil de l’analyse.
+
+## Export du rapport (dialogue)
+export-dlg-title = Exporter le rapport
+export-dlg-scope = { $n ->
+    [one] { $count } message, filtres du rapport appliqués
+   *[other] { $count } messages, filtres du rapport appliqués
+}
+export-dlg-nothing = Aucun message à exporter avec les filtres du rapport.
+export-dlg-partial = Analyse en cours : l’export ne contiendra que les messages déjà enregistrés.
+export-dlg-path = Fichier
+export-dlg-path-tip = Chemin absolu du fichier à écrire ; les entrées du dossier sont proposées pendant la saisie
+export-dlg-default-name = { $stem }-rapport
+export-dlg-format = Format
+export-dlg-format-csv = CSV (format machine)
+export-dlg-format-csv-tip = Point décimal, UTF-8, identique en toute langue
+export-dlg-format-text = Texte lisible
+export-dlg-format-text-tip = Colonnes du rapport en texte, dans la langue de l’interface
+export-dlg-start = Exporter
+export-dlg-start-tip = Écrire le fichier (remplacé s’il existe)
+export-dlg-running = Export en cours…
+export-dlg-percent = { $percent } %
+export-dlg-done = Rapport exporté : { $path }
+export-dlg-cancelled = Export annulé : le fichier n’a pas été écrit.
+export-dlg-failed = Échec de l’export : { $reason }
+export-dlg-path-empty = Saisir le chemin du fichier.
+export-dlg-path-relative = Saisir un chemin absolu (commençant par /).
+export-dlg-cancel-tip = Arrêter l’export en cours
+export-dlg-close-tip = Fermer ce dialogue
+
+## Arbre de structure (StructureTree.dc.html)
+tree-title = Structure
+tree-label = Arbre de structure
+tree-tip = Flèches pour parcourir, Entrée pour sélectionner un flux, ← et → pour replier ou déplier
+tree-hide = Masquer
+tree-hide-tip = Replier le panneau Structure en rail d’icônes
+tree-show = Afficher la structure
+tree-show-tip = Déplier le panneau Structure
+tree-col-hier = Hiérarchie
+tree-col-hier-tip = Conteneur → tables PSI/SI → programmes → flux élémentaires
+tree-col-pid-tip = Packet Identifier, en hexadécimal puis en décimal (ISO/IEC 13818-1 §2.4.3.2)
+tree-pcr-tip = Ce flux porte le PCR du programme (PCR_PID dans la PMT)
+tree-pcr-pmt-tip = Le PCR de ce programme est porté par le PID de sa PMT (PCR_PID = PID de la PMT)
+tree-ts-info = TSID { $tsid } · paquets de { $size } o
+tree-ts-info-no-id = Paquets de { $size } o
+tree-indexing = Indexation… { $percent } %
+tree-pat-info = { $n ->
+    [one] { $count } programme
+   *[other] { $count } programmes
+}
+tree-program = Programme { $number }
+tree-program-service = Programme { $number } « { $service } »
+tree-program-info = PMT · PCR_PID { $pcr } · { $streams }
+tree-program-info-shared = PMT · PCR_PID { $pcr }, flux du programme { $program } · { $streams }
+tree-program-info-no-pcr = PMT · sans PCR · { $streams }
+tree-kind-video = Vidéo
+tree-kind-audio = Audio
+tree-kind-subtitles = Sous-titres
+tree-kind-teletext = Télétexte
+tree-kind-data = Données
+tree-stream-video = Vidéo { $codec }
+tree-stream-audio = Audio { $codec }
+# Audio MPEG : le nom du codec dit déjà « audio » (« Audio MPEG audio » sinon).
+tree-stream-audio-mpeg = Audio MPEG
+tree-not-analysed = non analysé
+tree-raw-es = Flux élémentaire { $codec }
+tree-video-info = { $width } × { $height } · { $fps } im/s · { $profile }
+tree-video-info-no-rate = { $width } × { $height } · { $profile }
+tree-video-loading = Définition en cours de lecture…
+tree-video-failed = Définition indisponible
+tree-video-failed-tip = Lecture de la séquence impossible : { $reason }
+tree-pcr-row = PID du PCR
+tree-pcr-row-info = PID dédié au PCR, sans flux élémentaire
+tree-pcr-row-tip = PID porteur du PCR (PCR_PID de la PMT) sans flux élémentaire ; ses messages comptent dans l’état du programme
+tree-tip-ok = Aucun message
+tree-tip-pending = Indexation en cours : état provisoire
+tree-tip-errors = { $n ->
+    [one] { $count } erreur
+   *[other] { $count } erreurs
+}
+tree-tip-warnings = { $n ->
+    [one] { $count } avertissement
+   *[other] { $count } avertissements
+}
+tree-tip-indicator = Indicateur TR 101 290 en défaut sur ce nœud ou ses descendants
+tree-tip-agg = État agrégé des nœuds enfants : { $summary }
+tree-tip-na = Type de flux reconnu, analyse détaillée non prise en charge dans cette version
+tree-footer-programs = { $n ->
+    [one] { $count } programme
+   *[other] { $count } programmes
+}
+tree-footer-streams = { $n ->
+    [one] { $count } flux élémentaire
+   *[other] { $count } flux élémentaires
+}
+tree-footer-tables = { $n ->
+    [one] { $count } table
+   *[other] { $count } tables
+}
+tree-search-note = L’état des nœuds ignore la recherche du rapport
+tree-search-note-tip = Les LED comptent tous les messages, sans la recherche plein texte du rapport
+tree-empty = Aucun fichier ouvert
+tree-empty-body = L’arbre du fichier s’affiche ici à son ouverture.
+tree-rail-label = Flux du fichier
+tree-rail-item-tip = { $label } · { $pid } — { $state }
+
+## Vue Syntaxe (SyntaxView.dc.html)
+syntax-toolbar = Outils de la vue Syntaxe
+syntax-base = Base
+syntax-base-tip = Affichage des valeurs en décimal ou en hexadécimal ; l’interprétation ne change pas
+syntax-base-dec = Déc.
+syntax-base-hex = Hex.
+syntax-search = Rechercher un élément
+syntax-search-tip = Rechercher un élément de syntaxe par son nom dans les deux arbres (Entrée ou F3 : suivant)
+syntax-search-none = aucun
+syntax-expand = Tout déplier
+syntax-expand-tip = Déplier tous les nœuds des deux arbres
+syntax-collapse = Tout replier
+syntax-collapse-tip = Replier tous les nœuds des deux arbres
+syntax-hex = Vue hexadécimale
+syntax-hex-tip = Afficher les octets de l’unité de l’élément sélectionné
+syntax-next-fault = Faute suivante
+syntax-next-fault-tip = Aller au prochain élément en faute (règle violée) des deux arbres
+syntax-legend = Longueur et offset en bits · offset depuis le début de l’unité
+syntax-check-tip = Contrôle de syntaxe de tout le fichier : ses fautes s’ajoutent au rapport (famille Syntaxe)
+syntax-check-run = Contrôler la syntaxe
+syntax-check-rerun = Relancer le contrôle
+syntax-check-running = Contrôle de syntaxe en cours
+syntax-check-progress = Contrôle de syntaxe : { $percent } %
+syntax-check-done = Contrôle de syntaxe fait
+syntax-check-cancelled = Contrôle de syntaxe annulé
+syntax-check-failed = Contrôle de syntaxe en échec
+syntax-empty = Aucune image courante
+syntax-empty-body = Ouvrir un fichier vidéo : la syntaxe de l’image courante s’affiche ici.
+frame-not-indexed = Image { $n } pas encore indexée
+frame-index-stopped = Image { $n } non indexée
+frame-index-stopped-body = L’indexation s’est arrêtée (annulée ou en échec) avant cette image : elle ne sera pas indexée pendant cette session.
+data-not-indexed-body = Ses données s’affichent dès que l’indexation l’atteint.
+syntax-not-indexed-body = Sa syntaxe s’affiche dès que l’indexation l’atteint.
+syntax-params-title = Paramètres actifs
+syntax-au-title = Access unit courante
+syntax-no-params = aucun jeu en vigueur
+syntax-au-sub = Image { $pres } (déc. { $decode })
+syntax-au-units = { $n ->
+    [one] { $count } unité
+   *[other] { $count } unités
+}
+syntax-unit-bytes = { $n ->
+    [one] { $count } octet
+   *[other] { $count } octets
+}
+syntax-unit-at = octet { $offset }
+syntax-unit-at-unknown = octet —
+syntax-unit-emulation = { $n ->
+    [one] { $count } octet d’émulation
+   *[other] { $count } octets d’émulation
+}
+syntax-end-cut = coupée à la borne de lecture
+syntax-end-truncated = tronquée
+syntax-end-unreadable = illisible au-delà d’un champ fautif
+syntax-capped = arbre borné
+syntax-omitted = { $n ->
+    [one] { $count } unité suivante non détaillée (au-delà des { $max } premières)
+   *[other] { $count } unités suivantes non détaillées (au-delà des { $max } premières)
+}
+syntax-not-interpretable = Image non interprétable : jeu de paramètres de sa première tranche absent ou illisible
+syntax-damaged = Des octets de l’image ont été perdus : la syntaxe peut en être faussée
+syntax-units-unknown = Place des unités dans l’image qui porte le jeu inconnue : offsets non montrés.
+syntax-set-tip = Jeu porté par l’image { $frame } (ordre de décodage), access unit à l’octet { $offset } du fichier
+syntax-set-not-in-au = Jeu absent des octets de l’image qui le porte : octets non disponibles
+syntax-unit-tip = Unité à l’octet { $offset } de l’access unit (après son code de début)
+syntax-row-hint = Clic : sélectionner · Double-clic ou Entrée : déplier
+syntax-col-el = Élément
+syntax-col-el-tip = Élément de syntaxe de la norme (structure ou champ), dans l’ordre de lecture du flux
+syntax-col-val = Valeur
+syntax-col-val-tip = Valeur lue dans le flux, en décimal ou en hexadécimal (choix de la base)
+syntax-col-len = Long.
+syntax-col-len-tip = Longueur en bits
+syntax-col-off = Offset
+syntax-col-off-tip = Offset en bits depuis le début de l’unité (sans ses octets d’émulation)
+syntax-col-int = Interprétation
+syntax-col-int-tip = Sens de la valeur selon la norme (nom, unité, règle violée)
+syntax-tree-tip = Flèches : parcourir · Droite et gauche : déplier et replier
+syntax-field-tip = Élément de syntaxe de la norme
+syntax-group-tip = Structure de syntaxe de la norme
+syntax-capped-tip = Suite de l’unité non détaillée : l’arbre a atteint sa borne de nœuds
+hex-title = Vue hexadécimale
+hex-legend = Octets barrés : émulation (00 00 03)
+hex-selection = { $name } · bits { $first } à { $last } · octets { $from }–{ $to } surlignés
+hex-selection-empty = { $name } · aucun bit
+hex-bits-label = Bits de l’élément sélectionné
+hex-bits-too-long = Élément sur { $count } octets : bits détaillés pour { $max } octets au plus
+hex-grid-label = Octets de l’unité
+hex-grid-tip = Flèches : parcourir les octets · Entrée : sélectionner le premier élément qui commence dans l’octet
+hex-active = Octet { $addr } : { $value } ({ $bits })
+hex-active-emulation = Octet { $addr } : { $value } ({ $bits }), octet d’émulation
+hex-pick = Sélectionner un élément pour afficher ses octets.
+hex-short = { $n ->
+    [one] Octets reçus plus courts que l’unité : { $shown } octets montrés sur { $total }, { $count } octet manque.
+   *[other] Octets reçus plus courts que l’unité : { $shown } octets montrés sur { $total }, { $count } octets manquent.
+}
+
+## Vue Transport (TransportView.dc.html)
+tr-toolbar = Outils de la vue Transport
+tr-pid = PID
+tr-pid-tip = Limiter les indicateurs à un PID
+tr-program = Programme
+tr-program-tip = Limiter les indicateurs aux PID d’un programme (PMT, flux, PCR)
+tr-program-option = Programme { $program }
+tr-all = Tous
+tr-no-file = Aucun fichier prêt
+tr-state-none = Aucune analyse TR 101 290 lancée
+tr-none-body = L’analyse TR 101 290 et les débits se font en une passe sur le fichier, en arrière-plan.
+tr-state-waiting = Analyse en attente (fin de l’indexation ou passe en cours)
+tr-state-running = Analyse en cours · { $percent } % · résultats partiels
+tr-state-complete = Analyse terminée · { $size }
+tr-state-cancelled = Analyse interrompue · { $percent } % · résultats partiels
+tr-state-failed = Analyse en échec · { $percent } % · résultats partiels
+tr-state-unreadable = État de l’analyse inconnu : la relecture du tableau de bord a échoué
+tr-stop = Interrompre
+tr-stop-tip = Interrompre l’analyse TR 101 290 — les résultats partiels restent affichés
+tr-rerun = Relancer
+tr-rerun-tip = Relancer l’analyse avec les réglages actuels (seuils, tests actifs)
+tr-run = Lancer l’analyse
+tr-run-tip = Lancer l’analyse TR 101 290 et les débits (une passe sur le fichier, en arrière-plan)
+tr-grid = Indicateurs TR 101 290
+tr-grid-tip = Flèches : changer d’indicateur ; Entrée : aller à la première occurrence ; Maj+Entrée : à la dernière
+tr-p1 = Priorité 1
+tr-p2 = Priorité 2
+tr-p1-tip = Indicateurs de priorité 1 (TR 101 290 §5.2.1) : indispensables au décodage
+tr-p2-tip = Indicateurs de priorité 2 (TR 101 290 §5.2.2) : surveillance continue recommandée
+tr-col-occ = Occurrences
+tr-col-occ-tip = Occurrences relevées par l’analyse en cours (avertissements compris)
+tr-col-first = Première
+tr-col-first-tip = Cliquer pour aller à l’image concernée
+tr-col-last = Dernière
+tr-col-last-tip = Instant d’arrivée de la dernière occurrence
+tr-col-dist = Répartition
+tr-col-dist-tip = Occurrences le long du fichier (en octets) ; en gris, la partie pas encore analysée
+tr-kpi-p1-tip = Synthèse des indicateurs de priorité 1 (indispensables au décodage)
+tr-kpi-p2-tip = Synthèse des indicateurs de priorité 2 (surveillance recommandée)
+tr-kpi-clean = Aucune faute relevée
+tr-kpi-errors = { $count ->
+    [one] { $count } erreur
+   *[other] { $count } erreurs
+}
+tr-kpi-warnings = { $count ->
+    [one] { $count } avertissement
+   *[other] { $count } avertissements
+}
+tr-kpi-occ = { $count ->
+    [one] 1 occurrence
+   *[other] { $total } occurrences
+}
+tr-kpi-none = —
+tr-kpi-progress = Fichier analysé
+tr-kpi-progress-tip = Part du fichier lue par l’analyse TR 101 290
+tr-kpi-progress-sub = { $done } sur { $total }
+tr-ind-pending = Pas encore évalué
+tr-ind-correct = Correct
+tr-ind-not-evaluable = Non évaluable
+tr-ind-warning = Avertissement
+tr-ind-error = Erreur
+tr-ind-disabled = Désactivé (réglages)
+tr-ind-none = Sans objet
+tr-ind-none-filtered = Sans objet pour les PID choisis
+tr-ind-pending-final = Données insuffisantes (jamais évalué sur la partie analysée)
+tr-at-packet = paquet { $packet }
+tr-jump-tip = Paquet { $packet } · position { $offset } · image { $frame } — cliquer pour aller à cette image
+tr-jump-none-tip = Paquet { $packet } · position { $offset } · aucune image située
+tr-hist = { $count ->
+    [one] Répartition : 1 occurrence
+   *[other] Répartition : { $total } occurrences
+}
+tr-pcr = Informations PCR
+tr-pcr-pid = PID du PCR
+tr-pcr-pid-tip = PID porteur du PCR d’un programme (PMT)
+tr-pcr-table-tip = Par groupe de tranches de 100 ms d’arrivée : débit moyen (pente de la dernière minute), écarts extrêmes à cette droite, PCR jugés
+tr-pcr-col-time = Début
+tr-pcr-col-time-tip = Instant d’arrivée du début du groupe de tranches
+tr-pcr-col-rate = Débit moyen
+tr-pcr-col-rate-tip = Débit du multiplex déduit des PCR (pente de la dernière minute)
+tr-pcr-col-dev-min = Écart min.
+tr-pcr-col-dev-min-tip = Plus grand écart négatif d’un PCR à la droite du débit
+tr-pcr-col-dev-max = Écart max.
+tr-pcr-col-dev-max-tip = Plus grand écart positif d’un PCR à la droite du débit
+tr-pcr-col-pcrs = PCR jugés
+tr-pcr-col-pcrs-tip = Nombre de PCR jugés dans le groupe de tranches
+tr-pcr-pending = Aucun PCR jugé pour l’instant
+tr-pcr-none = Aucun PCR jugé sur ce PID
+
+## Proposition des analyses (bandeau, à l'arrivée de analysis_available)
+analysis-banner = Analyses du fichier
+analysis-banner-software = Décodage logiciel : les analyses ne sont pas lancées d’office, pour garder la navigation fluide.
+analysis-banner-on-demand = Analyses lancées à la demande (réglages).
+analysis-banner-hw-off = Décodage matériel désactivé (réglages) : les analyses ne sont pas lancées d’office.
+analysis-banner-generic = Les analyses de ce fichier n’ont pas été lancées automatiquement.
+analysis-banner-failed = L’état des analyses n’a pas pu être lu ({ $reason }) : rien n’est proposé, pour ne pas relancer une analyse déjà en cours.
+analysis-reread-tip = Relire l’état des analyses du fichier
+analysis-banner-kinds = À lancer : { $kinds }
+analysis-kind-tr101290 = TR 101 290
+analysis-kind-bitrate = débits
+analysis-kind-syntax = syntaxe
+analysis-list-separator = { ", " }
+analysis-launch = Lancer
+analysis-launch-tip = Lancer maintenant ces analyses, en arrière-plan
+analysis-later = Plus tard
+analysis-later-tip = Masquer la proposition : les analyses se lancent aussi depuis les vues Transport et Syntaxe
+
+## Vue Débits (BitrateView.dc.html)
+br-toolbar = Outils de la vue Débits
+br-mode = Représentation
+br-mode-stacked = Empilé
+br-mode-stacked-tip = Séries empilées : la somme donne le débit du multiplex
+br-mode-overlaid = Superposé
+br-mode-overlaid-tip = Séries superposées, chacune depuis zéro
+br-window = Fenêtre
+br-window-tip = Fenêtre glissante des débits minimal et maximal du tableau : 100 ms ou 1 s (les débits sont mesurés par tranches de 100 ms)
+br-window-option = { $ms ->
+    [1000] 1 s
+   *[other] { $ms } ms
+}
+br-total = Total multiplex
+br-total-tip = Débit du multiplex sur chaque point, tel que le moteur le mesure
+br-pid-tip = { $pid } · { $type }
+br-chart-stacked = Débit par PID dans le temps, séries empilées, et débit du multiplex
+br-chart-overlaid = Débit par PID dans le temps, séries superposées, et débit du multiplex
+br-chart-tip = Cliquer sur le graphe mène à l’image de cet instant ; flèches gauche et droite : point précédent ou suivant ; Entrée : aller à l’image du point
+br-point = { $time } · total { $total }
+br-point-frame = image { $frame }
+br-point-no-frame = aucune image située
+br-point-pid = { $pid } { $rate }
+br-no-frame = Aucune image située à cet instant
+br-reduced = Série ramenée à { $points } points : chaque point regroupe jusqu’à { $slices } tranches de 100 ms
+br-reduced-tip = Le moteur rend au plus { $max } points ; un point donne le débit moyen de ses tranches
+br-mean-rate-tip = Débit moyen du multiplex sur le fichier analysé
+br-table = Débits par PID
+br-col-pid = PID
+br-col-pid-tip = PID mesuré (hexadécimal)
+br-col-type = Type
+br-col-type-tip = Nature du PID d’après la structure du flux
+br-col-min = Min (Mbit/s)
+br-col-min-tip = Débit minimal sur la fenêtre glissante
+br-col-avg = Moyen
+br-col-avg-tip = Débit moyen : part des paquets du PID × débit du multiplex
+br-col-max = Max
+br-col-max-tip = Débit maximal sur la fenêtre glissante
+br-col-share = Part du multiplex
+br-col-share-tip = Part des paquets du PID dans le multiplex
+br-total-row = Total multiplex
+br-type-pmt = PMT · programme { $program }
+br-type-null = Bourrage (paquets nuls)
+br-type-other = PID absent de la structure
+br-no-file = Aucun fichier prêt
+br-state-none = Aucune analyse des débits lancée
+br-none-body = Les débits se mesurent en une passe sur le fichier, en arrière-plan.
+br-state-unreadable = État de l’analyse inconnu : la relecture des débits a échoué
+br-run = Lancer l’analyse des débits
+br-run-tip = Lancer l’analyse des débits (une passe sur le fichier, en arrière-plan)
+br-busy-tip = Une analyse du transport est en cours : les débits se lancent quand elle est finie
+br-stop-tip = Interrompre la passe de transport, qui ne fait que les débits — les résultats partiels restent affichés
+br-rerun-tip = Relancer l’analyse des débits seule : une analyse TR 101 290 terminée et ses résultats restent
+br-no-time = Aucun PCR : débits en bit/s inconnus, parts en paquets seulement
+br-series-waiting = Aucune tranche mesurée pour l’instant
+br-series-empty = Aucune tranche datée : le graphe est vide
+br-stop-both-tip = Interrompre la passe de transport : l’analyse des débits et l’analyse TR 101 290 qu’elle fait aussi s’arrêtent — les résultats partiels restent affichés
+br-stop-unknown-tip = Interrompre la passe de transport : toutes ses analyses s’arrêtent (débits, et TR 101 290 si elle est lancée avec eux) — les résultats partiels restent affichés
+br-point-pending = image pas encore connue (position pas encore indexée)
+br-frame-pending = Position pas encore indexée : l’image de cet instant sera connue quand l’indexation l’aura atteinte
+
+## Barre d'état (StatusBar.dc.html) et journal du moteur
+status-no-file = Aucun fichier ouvert
+status-file-tip = Fichier ouvert : { $path }
+status-size-tip = { $bytes } octets
+status-index = Indexation { $percent } %
+status-index-detail = { $done } / { $total }
+status-index-tip = Indexation du fichier en cours : la partie déjà indexée est utilisable
+status-index-cancel = Annuler
+status-index-cancel-tip = Interrompre l’indexation — la partie déjà indexée reste utilisable
+status-index-complete = Indexation terminée
+status-index-complete-tip = Fichier entièrement indexé
+status-index-cancelled = Indexation annulée
+status-index-cancelled-tip = Indexation interrompue : la partie déjà indexée reste utilisable, l’index ne sera jamais complet
+status-index-failed = Indexation en échec : { $reason }
+status-index-failed-tip = L’indexation s’est arrêtée avant la fin du fichier : la partie déjà indexée reste utilisable
+status-cancel-failed = Annulation refusée : { $reason }
+status-index-stale = Indexation : { $percent } % au dernier relevé
+status-index-stale-tip = Moteur déconnecté : l’avancement n’est plus suivi, la valeur est celle du dernier relevé
+status-cancel-offline-tip = Moteur déconnecté : l’annulation sera possible une fois la liaison rétablie
+status-job-transport = Analyse du transport
+status-job-syntax_check = Contrôle de syntaxe
+status-job-export = Export du rapport
+status-job-search_rebuild = Reconstruction de la recherche
+status-job-pending = { $job } : en attente
+status-job-running = { $job } : en cours
+status-job-percent = { $job } : { $percent } %
+status-job-cancelled = { $job } : tâche annulée
+status-job-failed = { $job } : tâche en échec ({ $reason })
+status-job-tip = Tâche de fond du moteur sur le fichier ouvert
+status-job-cancel-tip = Interrompre la tâche — ce qui est déjà calculé reste consultable
+status-decode = Décodage : { $mode ->
+    [hardware] matériel
+    [software] logiciel
+    [unavailable] indisponible
+   *[unknown] inconnu
+}
+status-decode-tip = Mode de décodage réel des images de la piste montrée, tel que le moteur le constate : matériel (GPU) ou logiciel (processeur)
+status-journal = Journal ({ $count })
+status-journal-tip = Messages du moteur : cycle de vie (nettoyage du dossier de travail, recherche, réglages) et repli du décodage
+status-connection = { $state ->
+    [up] Moteur connecté
+    [connecting] Connexion au moteur…
+   *[down] Moteur déconnecté
+}
+status-connection-tip = Liaison avec le moteur d’analyse (pont local)
+status-reconnect = Reconnecter
+status-reconnect-tip = Rétablir la liaison avec le moteur : l’état du fichier ouvert est relu
+status-reconnect-failed = Reconnexion en échec
+status-lang = Langue
+status-lang-tip = Langue de l’interface — appliquée à chaud
+status-lang-fr = FR
+status-lang-en = EN
+status-lang-failed = Langue non enregistrée : { $reason }
+journal-title = Journal du moteur
+journal-empty = Aucun message
+journal-close = Fermer le journal
+journal-close-tip = Fermer le journal (Échap)
+journal-fallback = Image { $pres } : { $reason }
+
+## Accueil (Accueil.dc.html) et fichiers récents
+welcome-label = Accueil
+welcome-title = Ouvrir un fichier à analyser
+welcome-intro = Transport Stream ou flux élémentaire brut. Les fichiers de plusieurs Go s’ouvrent immédiatement : l’indexation se poursuit en arrière-plan.
+welcome-open = Ouvrir un fichier…
+welcome-open-tip = Ouvrir un fichier TS ou ES brut : saisir son chemin
+welcome-extensions = .ts .m2ts .mts .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv
+welcome-extensions-tip = Extensions reconnues ; pour une autre extension, le format est demandé à l’ouverture
+welcome-opening = Ouverture de { $path }…
+welcome-recent-title = Fichiers récents
+welcome-recent-hint = Un fichier disparu ou modifié depuis sa dernière ouverture est signalé
+welcome-recent-clear = Effacer la liste
+welcome-recent-clear-tip = Effacer la liste des fichiers récents (les fichiers eux-mêmes ne sont pas touchés)
+welcome-recent-empty = Aucun fichier ouvert récemment.
+welcome-formats-title = Formats et analyses disponibles
+welcome-formats-containers = Conteneurs et flux
+welcome-formats-analyses = Analyses
+welcome-mod-ts = MPEG-2 TS / TTS
+welcome-mod-ts-v = paquets 188, 204, 208 o · SPTS, MPTS
+welcome-mod-ts-tip = ISO/IEC 13818-1
+welcome-mod-es = ES bruts
+welcome-mod-es-v = H.264/AVC · H.265/HEVC · MPEG-2 Video
+welcome-mod-es-tip = Flux élémentaires sans conteneur
+welcome-mod-audio = Audio
+welcome-mod-audio-v = AAC, AC-3/E-AC-3, MPEG Audio : détection
+welcome-mod-audio-tip = Flux audio reconnus et découpés en trames ; pas d’analyse audio détaillée
+welcome-mod-structure = Structure
+welcome-mod-structure-v = PAT · CAT · PMT · SDT · débits par PID
+welcome-mod-structure-tip = Arbre des tables et des flux du fichier
+welcome-mod-tr = TR 101 290
+welcome-mod-tr-v = priorités 1 et 2, en arrière-plan
+welcome-mod-tr-tip = ETSI TR 101 290
+welcome-mod-syntax = Syntaxe
+welcome-mod-syntax-v = bit à bit : VPS/SPS/PPS, SEI, slices
+welcome-mod-syntax-tip = Éléments de syntaxe de chaque image, avec leurs octets
+welcome-mod-image = Image
+welcome-mod-image-v = décodage, zoom 50–400 %, Y/U/V, slices, tiles
+welcome-mod-image-tip = Image décodée, composantes et grille de découpage
+welcome-mod-report = Rapport
+welcome-mod-report-v = filtres, regroupement, export CSV / texte
+welcome-mod-report-tip = Messages de l’analyse, filtrables et exportables
+recent-list-label = Fichiers récents
+recent-list-tip = Flèches pour choisir un fichier, Entrée pour l’ouvrir
+recent-col-name = Nom
+recent-col-size = Taille
+recent-col-dir = Emplacement
+recent-col-opened = Ouvert
+recent-col-state = État
+recent-state-checking = Vérification…
+recent-state-ok = Disponible
+recent-state-missing = Introuvable
+recent-state-changed = Modifié
+recent-size-unknown = —
+recent-state-unknown = État inconnu
+recent-info-missing = Fichier introuvable : déplacé, supprimé ou support déconnecté
+recent-info-changed = Modifié depuis sa dernière ouverture : { $size }, le { $date }
+recent-info-unknown = État du fichier non vérifié : l’hôte n’a pas répondu
+recent-row-tip = { $path } — Entrée pour l’ouvrir
+
+## Dialogue d'ouverture (saisie du chemin, autocomplétion)
+open-dlg-title = Ouvrir un fichier
+open-dlg-hint = Transport Stream ou flux élémentaire brut. Les entrées du dossier sont proposées pendant la saisie : flèches pour choisir, Entrée pour compléter ou ouvrir.
+open-dlg-suggestions = Entrées du dossier
+open-dlg-completion-failed = Propositions indisponibles : saisir le chemin complet.
+open-dlg-open = Ouvrir
+open-dlg-open-tip = Ouvrir le fichier saisi (Entrée)
+open-dlg-cancel-tip = Fermer ce dialogue sans rien ouvrir (Échap)
+menu-file-close = Fermer le fichier
+menu-file-close-tip = Fermer le fichier ouvert et revenir à l’accueil
+
+## Choix du format (extension inconnue, état needs_format)
+fmt-dlg-title = Choisir le format du fichier
+fmt-dlg-body = L’extension « { $ext } » n’est pas reconnue : choisir le format dans lequel lire ce fichier.
+fmt-dlg-body-noext = Ce fichier n’a pas d’extension : choisir le format dans lequel le lire.
+fmt-dlg-detected = Format reconnu dans le contenu : { $format }
+fmt-dlg-undetected = Aucun format reconnu dans le contenu.
+fmt-dlg-formats = Format du fichier
+fmt-ts = MPEG-2 TS
+fmt-ts-tip = Transport Stream (ISO/IEC 13818-1)
+fmt-h264 = H.264/AVC
+fmt-h264-tip = Flux élémentaire brut H.264/AVC (ISO/IEC 14496-10)
+fmt-hevc = H.265/HEVC
+fmt-hevc-tip = Flux élémentaire brut H.265/HEVC (ISO/IEC 23008-2)
+fmt-mpeg2 = MPEG-2 Video
+fmt-mpeg2-tip = Flux élémentaire brut MPEG-2 Video (ISO/IEC 13818-2)
+fmt-dlg-remember = Toujours ouvrir les fichiers « { $ext } » dans ce format
+fmt-dlg-remember-tip = Mémoriser l’association dans les réglages : le fichier suivant de cette extension s’ouvrira directement
+fmt-dlg-open = Ouvrir
+fmt-dlg-open-tip = Ouvrir le fichier dans le format choisi
+fmt-dlg-cancel-tip = Ne pas ouvrir ce fichier (Échap)
+## Réglages (Reglages.dc.html)
+set-title = Réglages
+set-close = Fermer
+set-close-tip = Fermer sans appliquer (Échap)
+set-sections = Sections des réglages
+set-sections-tip = Flèches haut et bas : changer de section
+set-nav-note = Les réglages s’ouvrent sur la section de l’analyse courante. Les sections des analyses à venir apparaîtront ici.
+set-sec-display = Affichage
+set-sec-display-desc = Langue, thème et présentation des valeurs numériques.
+set-sec-logs = Journaux
+set-sec-logs-desc = Dossier de travail, volume du rapport et format d’export.
+set-sec-tr101290 = TS / TR 101 290
+set-sec-tr101290-desc = Tests de conformité du Transport Stream selon ETSI TR 101 290. Chaque test peut être désactivé ; les seuils s’appliquent à la prochaine analyse.
+set-sec-video = Vidéo
+set-sec-video-desc = Décodage, navigation image par image et formats imposés à l’ouverture.
+set-check-all = Tout cocher
+set-check-all-tip = Activer ou désactiver toutes les options de cette section
+set-loading = Lecture des réglages…
+set-grp-interface = Interface
+set-grp-values = Valeurs
+set-language = Langue
+set-language-tip = Appliquée à chaud, sans redémarrage ; « Système » suit la langue du système
+set-lang-system = Système
+set-theme = Thème
+set-theme-tip = Le thème sombre fait ressortir l’image ; « Système » suit le thème du système
+set-theme-dark = Sombre
+set-theme-light = Clair
+set-theme-system = Système
+set-density = Densité des tableaux
+set-density-tip = Hauteur des lignes des tableaux
+set-density-compact = Compacte
+set-density-comfortable = Confortable
+set-syntax-hex = Afficher les valeurs de syntaxe en hexadécimal par défaut
+set-syntax-hex-tip = Bascule également disponible dans la vue Syntaxe (Ctrl+H)
+set-hex-upper = Chiffres hexadécimaux en majuscules
+set-hex-upper-tip = PID et valeurs en hexadécimal : 0x01F4 plutôt que 0x01f4 (arbre, syntaxe, transport)
+set-grp-journal = Fichier journal
+set-soon = bientôt
+set-soon-tip = bientôt : le rapport vit dans la base de travail du fichier ouvert, supprimée à la fermeture
+set-log-file = Écrire le rapport dans un fichier journal
+set-log-file-tip = Un fichier journal par fichier analysé, gardé après la fermeture
+set-log-dir = Dossier des journaux
+set-log-dir-tip = Dossier où écrire les fichiers journaux
+set-log-reopen = À la réouverture d’un fichier
+set-log-reopen-tip = Comportement si un journal existe déjà
+set-log-reopen-overwrite = Écraser
+set-log-reopen-version = Versionner
+set-log-info = Journaliser les messages d’information
+set-log-info-tip = Infos de structure, détection des flux, fin d’indexation
+set-grp-folders = Dossiers
+set-work-dir = Dossier de travail
+set-work-dir-tip = Bases de travail des fichiers ouverts ; vide : dossier par défaut. Flèches : dossiers proposés
+set-work-dir-placeholder = Dossier par défaut
+set-work-dir-suggestions = Dossiers proposés
+set-work-dir-note = Un nouveau dossier s’applique au prochain fichier ouvert ; le fichier ouvert garde sa base.
+set-completion-failed = Dossiers proposés indisponibles : saisir le chemin en entier.
+set-grp-volume = Volume
+set-mute = Mettre en sourdine un type de message après N occurrences
+set-mute-tip = Les occurrences suivantes sont comptées mais non listées ; pris en compte au prochain fichier ouvert
+set-mute-n = N =
+set-grp-export = Export
+set-export-format = Format d’export par défaut
+set-export-format-tip = Format proposé à l’export du rapport
+set-grp-general = Général
+set-launch = Lancement des analyses à la fin de l’indexation
+set-launch-tip = Automatique : lancées en décodage matériel, laissées à la demande en décodage logiciel
+set-launch-auto = Automatique
+set-launch-on-demand = À la demande
+set-launch-always = Toujours
+set-tei = Ignorer les paquets avec transport_error_indicator = 1
+set-tei-tip = Ces paquets ne sont alors pas analysés par les autres contrôles
+set-rate-window = Fenêtre du débit moyen
+set-rate-window-tip = Durée sur laquelle le débit moyen est calculé, de { $min } à { $max } s
+set-thr-interval = Intervalle max
+set-thr-delay = Délai
+set-thr-jump = Saut max
+set-thr-tolerance = Tolérance ±
+set-thr-tip = Seuil de l’indicateur, appliqué à la prochaine analyse
+set-unit-ms = ms
+set-unit-ns = ns
+set-unit-s = s
+set-pid-all = 1.6 : surveiller aussi les flux de données (sous-titres, Teletext, SCTE-35)
+set-pid-all-tip = Sinon, seuls les flux vidéo et audio et les PID de PCR sont surveillés (TR 101 290 §5.2.1)
+set-grp-decoding = Décodage
+set-hw = Décodage matériel (VA-API) quand il est disponible
+set-hw-tip = Bascule automatique vers le décodage logiciel en cas d’échec ; décoché : toujours logiciel
+set-gops = Nombre de GOP décodés lors d’un saut
+set-gops-tip = De { $min } à { $max } ; plus de GOP : navigation arrière plus fluide, plus de mémoire
+set-gops-unit = GOP
+set-grp-formats = Formats imposés par extension
+set-ext = Extension
+set-ext-tip = Extension du fichier ; rangée en minuscules, sans point
+set-ext-format = Format
+set-ext-format-tip = Format dans lequel ouvrir les fichiers de cette extension
+set-ext-remove = Retirer
+set-ext-remove-tip = Retirer cette association
+set-ext-add = Ajouter une extension
+set-ext-add-tip = Imposer un format à une nouvelle extension
+set-ext-none = Aucun format imposé : le format est reconnu dans le contenu du fichier.
+set-ext-empty = Extension vide
+set-ext-collision = Extension « { $ext } » saisie deux fois
+set-num-invalid = nombre entier attendu
+set-tr-note = Les modifications TR 101 290 relancent l’analyse du fichier ouvert.
+set-cancel-tip = Fermer sans appliquer (Échap)
+set-apply = Appliquer
+set-apply-tip = Appliquer sans fermer
+set-ok = OK
+set-ok-tip = Appliquer et fermer (Entrée)
+set-saving = Enregistrement…
+set-saved = Réglages appliqués
+set-save-failed = Réglages non appliqués : { $reason }
+set-overridden = { $count ->
+    [one] Votre choix a remplacé une valeur changée par le moteur pendant l’édition : { $fields }
+   *[other] Vos choix ont remplacé des valeurs changées par le moteur pendant l’édition : { $fields }
+}
+set-ovr-ext = extension .{ $ext }
+set-ovr-indicators = indicateurs contrôlés
+set-unapplied = Modifications faites pendant l’enregistrement non appliquées
+set-invalid = Corriger les champs signalés avant d’appliquer
+set-clamped-title = Valeurs ramenées par le moteur

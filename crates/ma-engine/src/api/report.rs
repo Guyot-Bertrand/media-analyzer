@@ -200,7 +200,9 @@ pub struct ReportGroups {
 }
 
 /// Messages de l'image `decode_idx` de la piste `video` (`Engine::report_of_frame`, rappelées
-/// comme dans les autres réponses par image), par `seq`.
+/// comme dans les autres réponses par image), par `seq` : exactement ceux dont `ReportRow::frame`
+/// est cette image (rattachés à l'image, ou situés par leur seule position dans un programme
+/// dont `video` est la vidéo de référence).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct ReportOfFrame {
     pub video: u32,

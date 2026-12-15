@@ -78,8 +78,25 @@ pub struct OpenRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub format: Option<FormatChoice>,
+    /// Format imposé sur une extension inconnue : `false` ouvre sans mémoriser l'association
+    /// (case « toujours pour cette extension » décochée) ; absent ou `true` : mémorisée une fois
+    /// le fichier ouvert (STRUCT.OPEN.05).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub remember: Option<bool>,
 }
-request!(OpenRequest, open -> SessionId, ok |r| (Path::new(&r.path), r.format));
+// Méthode `open` du contrat, appelée par `Engine::open_as` (le champ `remember` en plus).
+impl EngineRequest for OpenRequest {
+    const METHOD: &'static str = "open";
+    type Response = SessionId;
+    fn call(self, engine: &Engine) -> Result<SessionId, ApiError> {
+        Ok(engine.open_as(
+            Path::new(&self.path),
+            self.format,
+            self.remember.unwrap_or(true),
+        ))
+    }
+}
 
 /// `close` : ferme la session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -130,8 +147,23 @@ request!(SettingsRequest, settings -> Settings, ok |_| ());
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SetSettingsRequest {
     pub settings: Settings,
+    /// Écriture conditionnelle : les réglages lus (méthode `settings`) sur lesquels ce
+    /// `settings` a été calculé ; s'ils ont changé depuis (extension mémorisée à l'ouverture, autre écriture),
+    /// rien n'est écrit et l'appel échoue en `ApiError::SettingsChanged`. Absent : écriture
+    /// inconditionnelle (tout est remplacé).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub expected: Option<Settings>,
 }
-request!(SetSettingsRequest, set_settings -> Settings, |r| (r.settings));
+// Méthode `set_settings` du contrat, appelée par `Engine::set_settings_if` (le champ `expected`
+// en plus).
+impl EngineRequest for SetSettingsRequest {
+    const METHOD: &'static str = "set_settings";
+    type Response = Settings;
+    fn call(self, engine: &Engine) -> Result<Settings, ApiError> {
+        engine.set_settings_if(self.settings, self.expected)
+    }
+}
 
 /// `structure` : arbre de structure du fichier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -373,21 +405,26 @@ pub struct TrDashboardRequest {
 }
 request!(TrDashboardRequest, tr_dashboard -> Reply<TrDashboard>, |r| (r.session, r.pids));
 
-/// `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` (absent : tous), en
-/// `points` sommes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// `tr_histogram` : histogramme de l'indicateur `indicator` sur `pid` et `pids` réunis (aucun :
+/// tous les PID), en `points` sommes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TrHistogramRequest {
     pub session: SessionId,
     pub indicator: TrIndicatorCode,
     #[serde(default)]
     #[ts(optional = nullable)]
     pub pid: Option<u16>,
+    /// PID ajoutés à `pid` (par exemple ceux d'un programme) : les parts somment leurs
+    /// occurrences. Vide : absent du JSON (requêtes d'avant ce champ inchangées).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
+    pub pids: Vec<u16>,
     pub points: u32,
 }
 request!(
     TrHistogramRequest,
     tr_histogram -> Reply<TrHistogram>,
-    |r| (r.session, r.indicator, r.pid, r.points)
+    |r| (r.session, r.indicator, r.pid, r.pids, r.points)
 );
 
 /// `pcr_info` : informations PCR du PID `pid`, en `points` groupes.
@@ -407,7 +444,8 @@ pub struct BitrateStatsRequest {
 }
 request!(BitrateStatsRequest, bitrate_stats -> Reply<BitrateStats>, |r| (r.session, r.window_ms));
 
-/// `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points.
+/// `bitrate_series` : série du graphe des débits pour `pids` (vide : tous), en `points` points ;
+/// chaque point situé dans les images de la piste `video` s'il est donné (`SeriesPointView::frame`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct BitrateSeriesRequest {
     pub session: SessionId,
@@ -415,11 +453,14 @@ pub struct BitrateSeriesRequest {
     #[ts(optional = nullable)]
     pub pids: Vec<u16>,
     pub points: u32,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub video: Option<u32>,
 }
 request!(
     BitrateSeriesRequest,
     bitrate_series -> Reply<BitrateSeries>,
-    |r| (r.session, r.pids, r.points)
+    |r| (r.session, r.pids, r.points, r.video)
 );
 
 /// `export_report` : exporte le rapport filtré dans `export.path` (tâche de fond).
@@ -445,3 +486,62 @@ request!(
     export_view -> Answer<ExportView>,
     |r| (r.session, r.export)
 );
+
+/// Liste unique des requêtes des méthodes à réponse JSON, dans l'ordre de `EngineMethods` :
+/// appelle la macro `$cb` avec ces types (chemins complets, sans import chez l'appelant). Les
+/// tables du TypeScript ([`super::ts`]) et le répartiteur (`dispatch`) en sont tirés.
+macro_rules! with_json_methods {
+    ($cb:ident) => {
+        $cb![
+            $crate::api::methods::OpenRequest,
+            $crate::api::methods::CloseRequest,
+            $crate::api::methods::SessionRequest,
+            $crate::api::methods::LifecycleRequest,
+            $crate::api::methods::JobsRequest,
+            $crate::api::methods::CancelJobRequest,
+            $crate::api::methods::JobResultRequest,
+            $crate::api::methods::SettingsRequest,
+            $crate::api::methods::SetSettingsRequest,
+            $crate::api::methods::StructureRequest,
+            $crate::api::methods::SelectVideoRequest,
+            $crate::api::methods::FramesWindowRequest,
+            $crate::api::methods::NavTargetsRequest,
+            $crate::api::methods::GotoFrameRequest,
+            $crate::api::methods::RequestFrameRequest,
+            $crate::api::methods::RequestThumbnailsRequest,
+            $crate::api::methods::WaitFrameRequest,
+            $crate::api::methods::DecodeModeRequest,
+            $crate::api::methods::SyntaxFrameRequest,
+            $crate::api::methods::FrameDataRequest,
+            $crate::api::methods::SeqStatsRequest,
+            $crate::api::methods::AlignmentRequest,
+            $crate::api::methods::StartAnalysisRequest,
+            $crate::api::methods::AnalysesRequest,
+            $crate::api::methods::ReportPageRequest,
+            $crate::api::methods::ReportCountsRequest,
+            $crate::api::methods::ReportGroupsRequest,
+            $crate::api::methods::ReportOfFrameRequest,
+            $crate::api::methods::ReportTargetRequest,
+            $crate::api::methods::TrDashboardRequest,
+            $crate::api::methods::TrHistogramRequest,
+            $crate::api::methods::PcrInfoRequest,
+            $crate::api::methods::BitrateStatsRequest,
+            $crate::api::methods::BitrateSeriesRequest,
+            $crate::api::methods::ExportReportRequest,
+            $crate::api::methods::ExportViewRequest
+        ]
+    };
+}
+
+/// Liste unique des requêtes des méthodes à octets hors JSON, dans l'ordre de
+/// `EngineByteMethods` (voir `with_json_methods!`).
+macro_rules! with_byte_methods {
+    ($cb:ident) => {
+        $cb![
+            $crate::api::methods::FramePixelsRequest,
+            $crate::api::methods::SyntaxBytesRequest
+        ]
+    };
+}
+
+pub(crate) use {with_byte_methods, with_json_methods};

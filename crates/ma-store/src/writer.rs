@@ -309,10 +309,11 @@ pub(crate) fn run(
         }
         shared.max_queue.fetch_max(cmds.len(), Ordering::Relaxed);
         let start = Instant::now();
-        let mut cmds = cmds.into_iter();
+        let mut cmds = std::collections::VecDeque::from(cmds);
         let mut pending = Pending::default();
         match write(
             &mut conn,
+            rx,
             &mut cmds,
             &mut pending,
             shared,
@@ -348,22 +349,38 @@ pub(crate) fn run(
 /// Écrit `cmds` dans une transaction validée, effets dans `p` ; faux si l'arrêt est demandé
 /// entre deux lots (la transaction est alors abandonnée). Sur erreur, l'appelant consigne
 /// l'erreur avant de lâcher `cmds` et `p` (réponses des `flush` en attente).
+///
+/// Après une retenue (`Cmd::Hold`, tests), les lots arrivés pendant la retenue rejoignent la
+/// même transaction (dans la limite de [`MAX_BATCHES_PER_COMMIT`] lots par transaction) : la
+/// validation qui suit le relâchement porte tout ce qui a été envoyé avant lui.
 fn write(
     conn: &mut Connection,
-    cmds: &mut std::vec::IntoIter<Cmd>,
+    #[cfg_attr(not(feature = "test-hooks"), allow(unused_variables))] rx: &Receiver<Cmd>,
+    cmds: &mut std::collections::VecDeque<Cmd>,
     p: &mut Pending,
     shared: &Shared,
     report: &mut ReportWriter,
     live: &mut LiveRuns,
 ) -> rusqlite::Result<bool> {
     let tx = conn.transaction()?;
-    for cmd in cmds.by_ref() {
+    #[cfg(feature = "test-hooks")]
+    let mut taken = cmds.len();
+    while let Some(cmd) = cmds.pop_front() {
         if shared.stopped() {
             return Ok(false);
         }
         #[cfg(feature = "test-hooks")]
         if let Cmd::Hold(release) = cmd {
             shared.hold(&release);
+            while taken < MAX_BATCHES_PER_COMMIT {
+                match rx.try_recv() {
+                    Ok(c) => {
+                        cmds.push_back(c);
+                        taken += 1;
+                    }
+                    Err(_) => break,
+                }
+            }
             continue;
         }
         apply(&tx, cmd, p, report, live)?;

@@ -1027,7 +1027,25 @@ impl Store {
         pid: Option<u16>,
         points: u32,
     ) -> Result<Vec<u64>, StoreError> {
-        self.read(ReadLane::Query, |c| tr::histogram(c, run, ind, pid, points))
+        let pids: Vec<u16> = pid.into_iter().collect();
+        self.tr_histogram_of(run, ind, &pids, points)
+    }
+
+    /// Histogramme des occurrences de `ind` sur les PID `pids` réunis, en une seule lecture
+    /// (vide : tous les PID), ramené comme [`Store::tr_histogram`].
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn tr_histogram_of(
+        &self,
+        run: RunId,
+        ind: Indicator,
+        pids: &[u16],
+        points: u32,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.read(ReadLane::Query, |c| {
+            tr::histogram(c, run, ind, pids, points)
+        })
     }
 
     /// Informations PCR du PID, de sa première à sa dernière tranche, ramenées à `points`
@@ -1194,9 +1212,28 @@ impl Store {
         decode_idx: u32,
         limit: u32,
     ) -> Result<Vec<StoredMessage>, StoreError> {
+        let scope = report::FrameScope {
+            decode_idx,
+            pid,
+            ..report::FrameScope::default()
+        };
+        self.messages_in_frame(f, &scope, limit)
+    }
+
+    /// Messages de l'image `scope` sous `f` (voir [`report::FrameScope`] : rattachés à l'image,
+    /// ou situés par leur position dans l'image), par `seq`, `limit` au plus.
+    ///
+    /// # Errors
+    /// `Discarded`, `Sqlite`.
+    pub fn messages_in_frame(
+        &self,
+        f: &MessageFilter,
+        scope: &report::FrameScope,
+        limit: u32,
+    ) -> Result<Vec<StoredMessage>, StoreError> {
         let fts = self.fts(f)?;
         self.read(ReadLane::Query, |c| {
-            report::messages_of_frame(c, f, fts.as_deref(), pid, decode_idx, limit)
+            report::messages_of_frame(c, f, fts.as_deref(), scope, limit)
         })
     }
 
@@ -1559,16 +1596,53 @@ mod tests {
     fn messages_of_frame_uses_its_index() {
         let c = Connection::open_in_memory().unwrap();
         schema::create(&c).unwrap();
-        let (sql, args) =
-            report::frame_query(&c, &MessageFilter::default(), None, Some(0x100), 12, 10).unwrap();
-        let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let plan: Vec<String> = st
-            .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        let plan = plan.join(" ; ");
-        assert!(plan.contains("messages_frame"), "{plan}");
+        let plan = |scope: &report::FrameScope| {
+            let (sql, args) =
+                report::frame_query(&c, &MessageFilter::default(), None, scope, 10).unwrap();
+            let mut st = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = st
+                .query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            plan.join(" ; ")
+        };
+        let own = report::FrameScope {
+            decode_idx: 12,
+            pid: Some(0x100),
+            ..report::FrameScope::default()
+        };
+        let p = plan(&own);
+        assert!(p.contains("messages_frame"), "{p}");
+        // Avec les messages du programme et ceux situés par leur position : chaque voie par son
+        // index, jamais un parcours de la table.
+        let all = report::FrameScope {
+            programs: vec![1],
+            program_pids: vec![0x100, 0x101, 0x1000],
+            video_pids: vec![0x100],
+            span: Some((1_000, Some(2_000))),
+            ..own
+        };
+        let p = plan(&all);
+        assert!(p.contains("messages_frame"), "{p}");
+        assert!(p.contains("messages_span"), "{p}");
+        assert!(!p.contains("SCAN messages"), "{p}");
+        // Arguments liés (revue finale M6a R-m3) : une autre image, une autre position, d'autres
+        // PID en même nombre donnent le même texte de requête (une seule entrée du cache).
+        let sql = |scope: &report::FrameScope| {
+            report::frame_query(&c, &MessageFilter::default(), None, scope, 10)
+                .unwrap()
+                .0
+        };
+        let moved = report::FrameScope {
+            decode_idx: 4_000,
+            pid: Some(0x300),
+            programs: vec![7],
+            program_pids: vec![0x300, 0x301, 0x1001],
+            video_pids: vec![0x300],
+            span: Some((80_000, Some(90_000))),
+        };
+        assert_eq!(sql(&all), sql(&moved));
     }
 
     /// Minor différé de la Tâche 3 : si l'ouverture échoue, la base vide créée est supprimée.

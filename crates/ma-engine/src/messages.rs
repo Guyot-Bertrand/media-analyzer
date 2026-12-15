@@ -146,6 +146,11 @@ pub(crate) const API_NOT_DECODABLE_OUT_OF_RANGE: MsgDef = MsgDef {
     id: "api-not-decodable-out-of-range",
     params: &[],
 };
+/// Écriture conditionnelle des réglages refusée : ils ont changé depuis leur lecture.
+pub(crate) const API_SETTINGS_CHANGED: MsgDef = MsgDef {
+    id: "api-settings-changed",
+    params: &[],
+};
 /// Erreur interne du moteur (tâche qui a paniqué…).
 pub(crate) const API_INTERNAL: MsgDef = MsgDef {
     id: "api-internal",
@@ -196,13 +201,32 @@ pub(crate) const SETTINGS_UNKNOWN_CODES: MsgDef = MsgDef {
     params: &["key", "count", "kept"],
 };
 
-/// Fichiers du dossier de travail que le nettoyage au démarrage n'a pas pu supprimer (retentés
-/// au prochain démarrage).
+/// Autre dossier de travail (principal ou repli) `dir` refusé par les vérifications de sûreté
+/// (`CleanupReport::unsafe_dirs`) : jamais nettoyé tant que ses droits ne sont pas corrigés.
+pub(crate) const LIFECYCLE_CLEANUP_UNSAFE: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-unsafe",
+    params: &["dir"],
+};
+/// Dossiers ou fichiers de travail que le nettoyage n'a pas pu lire, accès refusé
+/// (`CleanupReport::refused`, retentés au prochain nettoyage).
+pub(crate) const LIFECYCLE_CLEANUP_REFUSED: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-refused",
+    params: &["count"],
+};
+/// Dossiers ou entrées de travail illisibles pour une autre cause (`CleanupReport::unreadable`,
+/// retentés au prochain nettoyage).
+pub(crate) const LIFECYCLE_CLEANUP_UNREADABLE: MsgDef = MsgDef {
+    id: "lifecycle-cleanup-unreadable",
+    params: &["count"],
+};
+/// Fichiers du dossier de travail que le nettoyage n'a pas pu supprimer
+/// (`CleanupReport::failed`, retentés au prochain nettoyage).
 pub(crate) const LIFECYCLE_CLEANUP_FAILED: MsgDef = MsgDef {
     id: "lifecycle-cleanup-failed",
     params: &["count"],
 };
-/// Fichiers d'instances arrêtées supprimés par le nettoyage au démarrage.
+/// Fichiers d'instances arrêtées supprimés par le nettoyage (démarrage, ou dossier ouvert par
+/// `logs.work_dir`).
 pub(crate) const LIFECYCLE_CLEANUP_REMOVED: MsgDef = MsgDef {
     id: "lifecycle-cleanup-removed",
     params: &["count"],
@@ -218,10 +242,19 @@ pub(crate) const LIFECYCLE_THREADS_STUCK: MsgDef = MsgDef {
     id: "lifecycle-threads-stuck",
     params: &["count", "threads"],
 };
-/// Reconstruction de l'index de recherche du rapport en échec, après l'annulation de sa tâche.
+/// Place des unités d'un jeu de paramètres illisible pendant `syntax_frame` (AU qui le porte ou
+/// base des jeux) : l'image est rendue, unités non situées ; `cause` : identifiant du message
+/// de l'échec.
+pub(crate) const LIFECYCLE_PARAM_UNITS_UNKNOWN: MsgDef = MsgDef {
+    id: "lifecycle-param-units-unknown",
+    params: &["video", "carrier", "cause"],
+};
+/// Reconstruction de l'index de recherche du rapport en échec, après l'annulation de sa tâche ;
+/// `cause` (texte, rendu par un sélecteur) : `io` (entrée-sortie), `store` (base), `cancelled`
+/// (écrivain arrêté sous elle), `internal` (autre).
 pub(crate) const SEARCH_REBUILD_FAILED: MsgDef = MsgDef {
     id: "lifecycle-search-rebuild-failed",
-    params: &[],
+    params: &["cause"],
 };
 
 // Export texte du rapport (`export/text.rs`) : en-tête, titres des colonnes, gravités et
@@ -947,6 +980,7 @@ pub const MESSAGES: &[MsgDef] = &[
     API_UNSUPPORTED_CODEC,
     API_UNSUPPORTED_NO_SYNTAX,
     API_UNSUPPORTED_PATH_NOT_UTF8,
+    API_SETTINGS_CHANGED,
     API_INTERNAL,
     API_NOT_DECODABLE_BEFORE_FIRST_RAP,
     API_NOT_DECODABLE_LEADING_OF_FIRST_RAP,
@@ -960,10 +994,14 @@ pub const MESSAGES: &[MsgDef] = &[
     SETTINGS_CLAMPED,
     SETTINGS_WRITE_FAILED,
     SETTINGS_UNKNOWN_CODES,
+    LIFECYCLE_CLEANUP_UNSAFE,
+    LIFECYCLE_CLEANUP_REFUSED,
+    LIFECYCLE_CLEANUP_UNREADABLE,
     LIFECYCLE_CLEANUP_FAILED,
     LIFECYCLE_CLEANUP_REMOVED,
     LIFECYCLE_REMOVE_FAILED,
     LIFECYCLE_THREADS_STUCK,
+    LIFECYCLE_PARAM_UNITS_UNKNOWN,
     SEARCH_REBUILD_FAILED,
     EXPORT_REPORT_TITLE,
     EXPORT_REPORT_DATE,

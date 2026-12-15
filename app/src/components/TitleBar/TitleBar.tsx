@@ -1,0 +1,217 @@
+// Barre de titre (TitleBar.dc.html) : logo, menus, fichier ouvert ; barre d'outils : ouverture
+// (dialogue d'ouverture), actions sur le fichier, bascules des panneaux, réglages. Sur un écran
+// étroit, les boutons perdent leur libellé (maquette Portable). Sans fichier (accueil), les actions
+// sur le fichier sont inactives. « Aller à » et erreur précédente / suivante passent par la barre de
+// vignettes ; réglages (fenêtre des réglages) ; les actions des tâches suivantes (récents, export) sont posées inactives
+// (`aria-disabled`, focalisables, sans action).
+import type { JSX } from "react";
+import { useT } from "../../i18n/I18nProvider";
+import type { PanelHidden } from "../../store/prefs";
+import type { PanelId } from "../AppShell/layout";
+import { Tooltip } from "../Tooltip/Tooltip";
+import { Icon, Logo, type IconName } from "./icons";
+import { Menu } from "./Menu";
+import "./TitleBar.css";
+
+/** Raccourci de chaque bascule de panneau (Ctrl+1/2/3 : structure, rapport, données — maquettes). */
+export const PANEL_SHORTCUTS: Record<PanelId, string> = {
+  structure: "Ctrl+1",
+  report: "Ctrl+2",
+  data: "Ctrl+3",
+};
+
+/** Raccourci du champ d'ouverture. */
+export const OPEN_SHORTCUT = "Ctrl+O";
+
+const PANEL_ICONS: Record<PanelId, IconName> = { structure: "structure", data: "data", report: "report" };
+
+/** Bouton de la barre d'outils : icône, libellé (sauf écran étroit), infobulle. */
+function ToolButton({
+  icon,
+  labelId,
+  shortcut,
+  compact,
+  primary = false,
+  disabled = false,
+  focusAfterDialog = false,
+  testId,
+  onClick,
+}: {
+  icon: IconName;
+  labelId: string;
+  shortcut?: string;
+  compact: boolean;
+  primary?: boolean;
+  disabled?: boolean;
+  /** Reprend le focus quand un dialogue d'ouverture se ferme sans autre cible. */
+  focusAfterDialog?: boolean;
+  testId?: string;
+  onClick?: (() => void) | undefined;
+}): JSX.Element {
+  const t = useT();
+  return (
+    <Tooltip content={t(`${labelId}-tip`)} {...(shortcut === undefined ? {} : { shortcut })}>
+      <button
+        type="button"
+        className={primary ? "tool-button tool-button-primary" : "tool-button"}
+        aria-label={t(labelId)}
+        // Inactif mais focalisable : l'infobulle reste lisible au survol et au clavier.
+        aria-disabled={disabled || undefined}
+        data-open-focus={focusAfterDialog || undefined}
+        data-testid={testId}
+        onClick={disabled ? undefined : onClick}
+      >
+        <Icon name={icon} />
+        {!compact && <span>{t(labelId)}</span>}
+      </button>
+    </Tooltip>
+  );
+}
+
+export function TitleBar({
+  compact,
+  hidden,
+  onTogglePanel,
+  onOpen,
+  onCloseFile,
+  file,
+  opening = null,
+  navigation,
+  onSettings,
+}: {
+  compact: boolean;
+  hidden: PanelHidden;
+  onTogglePanel: (id: PanelId) => void;
+  /** Dialogue d'ouverture. */
+  onOpen: () => void;
+  /** Ferme le fichier ouvert (entrée du menu Fichier, avec un fichier). */
+  onCloseFile: () => void;
+  /** Fichier ouvert : nom et chemin complet. */
+  file: { name: string; path: string } | null;
+  /**
+   * Chemin en cours d'ouverture depuis l'écran principal : dit à la place du fichier (la session
+   * précédente est fermée, la nouvelle pas encore prête).
+   */
+  opening?: string | null;
+  /** Navigation (« Aller à », erreurs) ; `null` sans image courante : boutons inactifs. */
+  navigation: { goto: () => void; nextError: () => void; prevError: () => void } | null;
+  /** Fenêtre des réglages (sur la section de la vue courante). */
+  onSettings: () => void;
+}): JSX.Element {
+  const t = useT();
+  const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
+  // Ordre des maquettes et des raccourcis : structure, rapport, données.
+  const panels: PanelId[] = ["structure", "report", "data"];
+
+  return (
+    <header className="titlebar">
+      <div className="titlebar-top">
+        <div className="titlebar-brand">
+          <Logo />
+          <span>{t("app-name")}</span>
+        </div>
+        <nav aria-label={t("menu-label")} className="titlebar-menus">
+          <Menu
+            label={t("menu-file")}
+            tip={t("menu-file-tip")}
+            items={[
+              { id: "open", label: t("tb-open"), tip: t("tb-open-tip"), shortcut: OPEN_SHORTCUT, run: onOpen },
+              // Pendant une ouverture, le fichier montré va être remplacé : rien à fermer.
+              ...(file === null || opening !== null
+                ? []
+                : [{ id: "close", label: t("menu-file-close"), tip: t("menu-file-close-tip"), run: onCloseFile }]),
+            ]}
+          />
+          <Menu
+            label={t("menu-view")}
+            tip={t("menu-view-tip")}
+            items={panels.map((id) => ({
+              id,
+              label: t(`panel-${id}`),
+              tip: t(`panel-${id}-tip`),
+              shortcut: PANEL_SHORTCUTS[id],
+              checked: !hidden[id],
+              run: () => onTogglePanel(id),
+            }))}
+          />
+          <Menu label={t("menu-analysis")} tip={t("menu-analysis-tip")} items={[]} />
+          <Menu label={t("menu-tools")} tip={t("menu-tools-tip")} items={[]} />
+          <Menu label={t("menu-help")} tip={t("menu-help-tip")} items={[]} />
+        </nav>
+        <div className="titlebar-spacer" />
+        {opening !== null ? (
+          <div className="titlebar-file titlebar-opening" role="status" data-testid="titlebar-opening">
+            {/* Texte dans un élément à lui : la coupure (…) d'un chemin long s'applique. */}
+            <span className="titlebar-opening-text" translate="no">
+              {t("titlebar-opening", { path: opening })}
+            </span>
+          </div>
+        ) : file !== null && (
+          <Tooltip content={t("file-tip", { path: file.path })}>
+            <div className="titlebar-file" tabIndex={0}>
+              <span className="titlebar-file-name mono" translate="no">
+                {file.name}
+              </span>
+              {dir !== "" && (
+                <span className="titlebar-file-dir" translate="no">
+                  {dir}
+                </span>
+              )}
+            </div>
+          </Tooltip>
+        )}
+      </div>
+
+      <div role="toolbar" aria-label={t("toolbar-label")} className="toolbar">
+        <ToolButton
+          icon="open"
+          labelId="tb-open"
+          shortcut={OPEN_SHORTCUT}
+          compact={compact}
+          primary
+          focusAfterDialog={file !== null}
+          testId="toolbar-open"
+          onClick={onOpen}
+        />
+        {/* Pas encore faits (M6b) : inactifs, infobulle « bientôt » sans raccourci, comme les menus vides. */}
+        <ToolButton icon="recent" labelId="tb-recent" compact={compact} disabled />
+        <div aria-hidden="true" className="toolbar-divider" />
+        <ToolButton icon="export" labelId="tb-export" compact={compact} disabled />
+        <ToolButton icon="goto" labelId="tb-goto" shortcut="Ctrl+G" compact={compact} disabled={navigation === null} onClick={navigation?.goto} />
+        <ToolButton
+          icon="prevError"
+          labelId="tb-prev-error"
+          shortcut="Shift+F8"
+          compact={compact}
+          disabled={navigation === null}
+          onClick={navigation?.prevError}
+        />
+        <ToolButton
+          icon="nextError"
+          labelId="tb-next-error"
+          shortcut="F8"
+          compact={compact}
+          disabled={navigation === null}
+          onClick={navigation?.nextError}
+        />
+        <div className="titlebar-spacer" />
+        <div role="group" aria-label={t("panels-label")} className="panel-toggles">
+          {panels.map((id) => (
+            <Tooltip key={id} content={t(`panel-${id}-tip`)} shortcut={PANEL_SHORTCUTS[id]}>
+              <button
+                type="button"
+                className="panel-toggle"
+                aria-label={t(`panel-${id}`)}
+                aria-pressed={!hidden[id]}
+                onClick={() => onTogglePanel(id)}
+              >
+                <Icon name={PANEL_ICONS[id]} />
+              </button>
+            </Tooltip>
+          ))}
+        </div>
+        <ToolButton icon="settings" labelId="settings" shortcut="Ctrl+," compact={compact} testId="toolbar-settings" onClick={onSettings} />
+      </div>
+    </header>
+  );
+}

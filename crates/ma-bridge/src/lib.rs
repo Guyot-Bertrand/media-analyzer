@@ -1,0 +1,94 @@
+//! Pont local de développement de M6a : expose le vrai moteur au navigateur. Un WebSocket
+//! (`/ws`) porte les appels du contrat et les événements, des URL HTTP (`/bytes/…`) les octets
+//! des méthodes de `EngineByteMethods` (forme des futures URL `frame://` de M6b), `/host/…` les
+//! services d'hôte hors contrat (état d'un fichier, autocomplétion d'un chemin) ; les autres
+//! chemins servent l'application construite. Écoute sur 127.0.0.1 seulement, avec jeton,
+//! contrôle d'origine et d'hôte, un seul client (voir [`security`]). Aucune logique métier :
+//! tout passe par le répartiteur `ma_engine::api::dispatch`. Jamais livré.
+
+mod bytes;
+mod host;
+pub mod protocol;
+pub mod security;
+mod server;
+mod ws;
+
+use std::path::PathBuf;
+
+pub use host::{FileStat, MAX_ENTRIES, PathEntry, complete_path, stat_path};
+pub use server::{Bridge, BridgeConfig};
+pub use ws::MAX_MESSAGE;
+
+/// Usage du binaire.
+pub const USAGE: &str = "usage : ma-bridge [--port N] [--static DIR] [--dev-origin URL]";
+
+/// Lit les options du binaire (sans le nom du programme).
+///
+/// # Errors
+/// Option inconnue, valeur manquante ou port invalide : message suivi de [`USAGE`].
+pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<BridgeConfig, String> {
+    let mut cfg = BridgeConfig::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("valeur manquante pour {arg}\n{USAGE}"))
+        };
+        match arg.as_str() {
+            "--port" => {
+                let v = value()?;
+                cfg.port = v
+                    .parse()
+                    .map_err(|_| format!("port invalide : « {v} »\n{USAGE}"))?;
+            }
+            "--static" => cfg.static_dir = Some(PathBuf::from(value()?)),
+            "--dev-origin" => cfg.dev_origin = Some(value()?),
+            _ => return Err(format!("option inconnue : « {arg} »\n{USAGE}")),
+        }
+    }
+    Ok(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<BridgeConfig, String> {
+        parse_args(args.iter().map(|a| (*a).to_owned()))
+    }
+
+    #[test]
+    fn options_are_parsed() {
+        assert_eq!(parse(&[]).unwrap(), BridgeConfig::default());
+        assert_eq!(
+            parse(&[
+                "--port",
+                "8080",
+                "--static",
+                "app/dist",
+                "--dev-origin",
+                "http://127.0.0.1:5173"
+            ])
+            .unwrap(),
+            BridgeConfig {
+                port: 8080,
+                static_dir: Some(PathBuf::from("app/dist")),
+                dev_origin: Some("http://127.0.0.1:5173".into()),
+                token: None,
+            }
+        );
+        let err = parse(&["--port", "x"]).unwrap_err();
+        assert!(err.starts_with("port invalide : « x »"), "{err}");
+        assert!(err.ends_with(USAGE));
+        assert!(
+            parse(&["--static"])
+                .unwrap_err()
+                .starts_with("valeur manquante pour --static")
+        );
+        assert!(
+            parse(&["--token", "t"])
+                .unwrap_err()
+                .starts_with("option inconnue : « --token »")
+        );
+    }
+}

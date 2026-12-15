@@ -155,8 +155,8 @@ fn level_of(rel: &Path) -> Option<Level> {
     let s = rel.to_string_lossy();
     let name = rel.file_name()?.to_string_lossy();
     let component =
-        s.starts_with("ui/src/") && (name.ends_with(".test.ts") || name.ends_with(".test.tsx"));
-    let functional = s.starts_with("ui/tests/") && name.ends_with(".spec.ts");
+        s.starts_with("app/src/") && (name.ends_with(".test.ts") || name.ends_with(".test.tsx"));
+    let functional = s.starts_with("app/tests/") && name.ends_with(".spec.ts");
     if component || functional {
         Some(Level::Ui)
     } else if s.starts_with("e2e/") && name.ends_with(".e2e.ts") {
@@ -282,10 +282,10 @@ fn scan_file(src: &str, file: &Path, level: Level, out: &mut (Vec<TestLink>, Vec
     }
 }
 
-/// Parcourt `ui/src/**/*.test.ts(x)`, `ui/tests/**/*.spec.ts` et `e2e/**/*.e2e.ts` sous `root`.
+/// Parcourt `app/src/**/*.test.ts(x)`, `app/tests/**/*.spec.ts` et `e2e/**/*.e2e.ts` sous `root`.
 pub fn scan_ts(root: &Path) -> (Vec<TestLink>, Vec<Diagnostic>) {
     let mut out = (Vec::new(), Vec::new());
-    for top in ["ui", "e2e"] {
+    for top in ["app", "e2e"] {
         let mut files: Vec<PathBuf> = walkdir::WalkDir::new(root.join(top))
             .into_iter()
             .filter_entry(|e| e.file_name() != "node_modules")
@@ -338,6 +338,9 @@ mod tests {
                 ("PERF.OPEN.01", "ouvre un TS de 4 Go", Level::E2e),
             ]
         );
+        // `app/src/Led.test.tsx` et `app/tests/nav.spec.ts` sont reliés ; l'ancienne racine `ui/` ne l'est plus.
+        assert!(links.iter().all(|l| !l.file.starts_with(root().join("ui"))));
+        assert!(!links.iter().any(|l| l.req_id == "OLD.UI.01"));
     }
 
     #[test]
