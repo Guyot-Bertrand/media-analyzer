@@ -94,11 +94,20 @@ jobs:
           path: target/package/media-analyzer_*.deb
           if-no-files-found: error
 
+  # Fedora 44 épinglée, et libclang 21 pour bindgen (à revoir à la prochaine version de rsmpeg) :
+  # - Fedora 45 livre FFmpeg 9 (libavcodec 63), que rsmpeg ne prend pas encore en charge
+  #   (larksuite/rsmpeg, PR 256 « Support FFmpeg 9.0 », ouverte) ;
+  # - bindgen 0.71 (rsmpeg 0.18 → rusty_ffmpeg 0.16.7) génère avec libclang 22 (clang par défaut
+  #   de Fedora 44) des structures vides (`AVFormatContext { _address: u8 }`) : rsmpeg ne compile
+  #   plus. Avec libclang 21 (paquets clang21 et clang21-libs ; clang21-libs seul ne suffit pas),
+  #   les liaisons sont complètes.
   rpm:
-    name: Paquet rpm (Fedora)
+    name: Paquet rpm (Fedora 44)
     needs: guards
     runs-on: ubuntu-24.04
-    container: fedora:latest
+    container: fedora:44
+    env:
+      LIBCLANG_PATH: /usr/lib64/llvm21/lib64
     steps:
       - name: Dépendances système (BUILD.md)
         run: |
@@ -107,7 +116,8 @@ jobs:
           dnf install -y --allowerasing gcc gcc-c++ binutils curl wget file pkgconf-pkg-config clang clang-devel mold \
             git tar gzip xz \
             webkit2gtk4.1-devel gtk3-devel libsoup3-devel javascriptcoregtk4.1-devel \
-            libxdo-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel ffmpeg-devel libva-devel
+            libxdo-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel ffmpeg-devel libva-devel \
+            clang21 clang21-libs
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -183,10 +193,10 @@ jobs:
           echo "serve : $url → 200, sortie en 0 après SIGTERM"
 
   verify-rpm:
-    name: Vérification rpm (fedora:latest propre + RPM Fusion)
+    name: Vérification rpm (fedora:44 propre + RPM Fusion)
     needs: rpm
     runs-on: ubuntu-24.04
-    container: fedora:latest
+    container: fedora:44  # même version que le paquet (job rpm)
     steps:
       - uses: actions/download-artifact@v8
         with:
