@@ -313,6 +313,12 @@ Relevés à la re-relecture de la vague finale de M6a (mineurs, non bloquants) �
 - Interface, `useFrameItem` : relecture superflue de `frames_window` quand l'image attendue apparaît.
 - Tests `app/src/api/boot.test.ts` : deux espions muets de `console.error` ne vérifient pas leurs appels.
 
+Relevés à la relecture finale de la branche `feat/m6a-ouverture-et-molette` (mineurs, non bloquants) — **M6b**, ou première occasion :
+
+- Barre des vignettes, suivi du focus (`focusInList`, `app/src/components/ThumbnailBar/ThumbnailBar.tsx`) : si le focus tombe alors que la liste ne peut pas le reprendre (aucune vignette, erreur affichée), l'indicateur reste vrai ; un focus tombé ensuite ailleurs sur `body` serait ramené dans les vignettes au prochain changement d'image ou de fenêtre. Correctif : remettre l'indicateur à faux quand rien n'est focalisable.
+- `ThumbnailBar.tsx` (737 lignes, ajustements d'état pendant le rendu) et `FileBrowser.tsx` (plus de 400 lignes) : à découper.
+- Fenêtre d'ouverture : liste non virtualisée (10 000 lignes au plus, `content-visibility: auto` sur les lignes) ; `/host/home` refusé quand `HOME` est relatif, vérifié sur la fonction seulement (fixer `HOME` dans un test demanderait du code `unsafe`).
+
 ## Reports de M2b vers M8
 
 Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-open`) :
