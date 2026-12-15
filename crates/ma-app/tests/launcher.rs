@@ -275,6 +275,27 @@ fn bad_launcher_toml_fails_naming_the_file() {
     );
 }
 
+/// Revue de sécurité (vague finale) : un jeton invalide n'est jamais recopié sur la sortie
+/// d'erreur.
+#[test]
+fn an_invalid_token_is_never_echoed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let env = Env::new();
+    let dir = env.config.path().join("media-analyzer");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("launcher.toml"), "token = true\n").unwrap();
+    let token = dir.join("token");
+    std::fs::write(&token, "s3cr3t jeton&privé\n").unwrap();
+    std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let o = env.output(&["url", "--with-token"]);
+    assert_eq!(o.status.code(), Some(1));
+    let (err, out) = (stderr(&o), stdout(&o));
+    assert!(err.contains(&token.display().to_string()), "{err}");
+    for part in ["s3cr3t", "jeton&", "privé"] {
+        assert!(!err.contains(part) && !out.contains(part), "{err}{out}");
+    }
+}
+
 #[test]
 fn serve_refuses_a_busy_port() {
     let env = Env::new();

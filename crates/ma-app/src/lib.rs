@@ -262,8 +262,8 @@ fn announce(port: u16, token: Option<&str>, opener: Option<&dyn Opener>, config_
     }
 }
 
-fn fail(report: &Report<'_>, e: &dyn std::fmt::Display) -> ExitCode {
-    report.error(&e.to_string());
+fn fail(report: &Report<'_>, e: &config::LaunchError) -> ExitCode {
+    report.error_with(&e.to_string(), &e.notice());
     ExitCode::FAILURE
 }
 
@@ -511,6 +511,58 @@ mod tests {
         assert_eq!(
             rec.messages(),
             ["dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME"]
+        );
+    }
+
+    /// Revue de sécurité (vague finale) : les arguments de `notify-send` sont lisibles par les
+    /// autres comptes. `launcher.toml` invalide : chemin et ligne seulement, sans le passage du
+    /// fichier ; jeton invalide : ni la notification ni la sortie d'erreur ne citent son texte.
+    #[tokio::test]
+    async fn notifications_never_quote_file_contents() {
+        use crate::notify::tests::Recorder;
+        use std::os::unix::fs::PermissionsExt as _;
+        struct NoBrowser;
+        impl Opener for NoBrowser {
+            fn open(&self, _target: &std::ffi::OsStr) -> std::io::Result<()> {
+                panic!("aucun navigateur attendu");
+            }
+        }
+        let run_in = |dir: PathBuf| async move {
+            let rec = Recorder::default();
+            let cli = Cli::try_parse_from(["media-analyzer", "url"]).unwrap();
+            let code = run_with(cli, &NoBrowser, &Report::new(&rec, false), Some(dir)).await;
+            assert_eq!(code, ExitCode::FAILURE);
+            rec.messages()
+        };
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("media-analyzer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = dir.join("launcher.toml");
+        std::fs::write(&toml, "# réglages\nport = \"secret-passage\"\n").unwrap();
+        let got = run_in(dir.clone()).await;
+        assert_eq!(got, [format!("{} invalide (ligne 2)", toml.display())]);
+        // La sortie d'erreur garde le passage (le terminal est à l'utilisateur).
+        let full = config::load(&dir, None).unwrap_err().to_string();
+        assert!(full.contains("secret-passage"), "{full}");
+
+        let secret = "s3cr3t jeton&privé";
+        std::fs::write(&toml, "token = true\n").unwrap();
+        let token = dir.join("token");
+        std::fs::write(&token, format!("{secret}\n")).unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let got = run_in(dir.clone()).await;
+        let stderr = config::load(&dir, None).unwrap_err().to_string();
+        assert_eq!(got, [stderr.clone()]);
+        assert!(stderr.contains(&token.display().to_string()), "{stderr}");
+        assert!(stderr.contains("caractères non permis"), "{stderr}");
+        for part in ["s3cr3t", "jeton&", "privé"] {
+            assert!(!stderr.contains(part), "{stderr}");
+        }
+        std::fs::write(&token, "\n").unwrap();
+        let got = run_in(dir.clone()).await;
+        assert_eq!(
+            got,
+            [format!("jeton {} invalide : fichier vide", token.display())]
         );
     }
 

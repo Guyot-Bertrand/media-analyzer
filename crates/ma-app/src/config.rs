@@ -41,12 +41,19 @@ pub enum LaunchError {
         path: PathBuf,
         error: std::io::Error,
     },
-    /// `launcher.toml` invalide (syntaxe, clé inconnue, valeur hors bornes).
-    Parse { path: PathBuf, message: String },
+    /// `launcher.toml` invalide (syntaxe, clé inconnue, valeur hors bornes) ; `message` (sortie
+    /// d'erreur seulement) cite le passage du fichier en cause, `line` (1 pour la première) le
+    /// situe.
+    Parse {
+        path: PathBuf,
+        line: Option<usize>,
+        message: String,
+    },
     /// Jeton illisible, ou fichier accessible à d'autres que l'utilisateur.
     TokenAccess { path: PathBuf, reason: String },
-    /// Jeton vide ou fait de caractères qui ne passent ni dans l'URL ni dans un en-tête.
-    TokenInvalid { path: PathBuf },
+    /// Jeton vide (`empty`) ou fait de caractères qui ne passent ni dans l'URL ni dans un en-tête.
+    /// Le message ne cite jamais le contenu du fichier.
+    TokenInvalid { path: PathBuf, empty: bool },
     /// Création du jeton impossible.
     TokenCreate {
         path: PathBuf,
@@ -60,7 +67,7 @@ impl fmt::Display for LaunchError {
             LaunchError::Read { path, error } => {
                 write!(f, "{} illisible : {error}", path.display())
             }
-            LaunchError::Parse { path, message } => {
+            LaunchError::Parse { path, message, .. } => {
                 write!(f, "{} invalide : {}", path.display(), message.trim_end())
             }
             LaunchError::TokenAccess { path, reason } => write!(
@@ -69,9 +76,13 @@ impl fmt::Display for LaunchError {
                 path.display(),
                 path.display()
             ),
-            LaunchError::TokenInvalid { path } => write!(
+            LaunchError::TokenInvalid { path, empty: true } => {
+                write!(f, "jeton {} invalide : fichier vide", path.display())
+            }
+            LaunchError::TokenInvalid { path, empty: false } => write!(
                 f,
-                "jeton {} invalide : caractères permis A-Z, a-z, 0-9, « . », « _ », « ~ », « - »",
+                "jeton {} invalide : caractères non permis (permis : A-Z, a-z, 0-9, « . », « _ », \
+                 « ~ », « - »)",
                 path.display()
             ),
             LaunchError::TokenCreate { path, error } => {
@@ -81,6 +92,29 @@ impl fmt::Display for LaunchError {
                     path.display()
                 )
             }
+        }
+    }
+}
+
+impl LaunchError {
+    /// Texte de la notification du bureau : les arguments de `notify-send` sont lisibles par les
+    /// autres comptes (`/proc/<pid>/cmdline`), il ne cite donc jamais le contenu d'un fichier
+    /// (`launcher.toml` invalide : chemin et ligne seulement ; jeton : chemin et genre du
+    /// problème).
+    #[must_use]
+    pub fn notice(&self) -> String {
+        match self {
+            LaunchError::Parse {
+                path,
+                line: Some(line),
+                ..
+            } => format!("{} invalide (ligne {line})", path.display()),
+            LaunchError::Parse {
+                path, line: None, ..
+            } => {
+                format!("{} invalide", path.display())
+            }
+            other => other.to_string(),
         }
     }
 }
@@ -106,6 +140,9 @@ pub fn load(config_dir: &Path, cli_port: Option<u16>) -> Result<Launcher, Launch
     let file = match std::fs::read_to_string(&path) {
         Ok(text) => toml::from_str::<LauncherFile>(&text).map_err(|e| LaunchError::Parse {
             path: path.clone(),
+            line: e
+                .span()
+                .map(|r| text.get(..r.start).map_or(0, |b| b.matches('\n').count()) + 1),
             message: e.to_string(),
         })?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => LauncherFile::default(),
@@ -145,6 +182,7 @@ fn token(path: &Path) -> Result<String, LaunchError> {
             if t.is_empty() || !t.bytes().all(token_byte) {
                 return Err(LaunchError::TokenInvalid {
                     path: path.to_owned(),
+                    empty: t.is_empty(),
                 });
             }
             Ok(t.to_owned())
