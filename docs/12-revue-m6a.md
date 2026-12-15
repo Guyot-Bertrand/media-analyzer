@@ -38,14 +38,17 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
    dossier) sont annoncés pour plus tard. » **G3** : `logs.work_dir` est **modifiable** (critère de
    SET.LOG.01), alors que la spec de M6a §3.5 le disait en lecture seule.
 3. **Statuts des exigences** (règle P9) : 56 exigences `ui` et `unit, ui` passent à
-   `implemented`. Restent `validated`, avec une note datée : UI.WELCOME.01 (dépôt d'un fichier :
-   Tauri, M6b), RPT.SCALE.01 (moins de 1 s et moins de 200 Mo : non mesuré à travers le pont),
-   TS.TR.PARTIAL.01 (cadence d'une mise à jour par seconde : non mesurée). Les exigences
-   `[ui, e2e]` restent `validated` (M7).
+   `implemented` (55 depuis la revue finale : SYN.ERR.01 est revenue à `validated`). Restent
+   `validated`, avec une note datée : UI.WELCOME.01 (dépôt d'un fichier : Tauri, M6b),
+   RPT.SCALE.01 (moins de 1 s et moins de 200 Mo : non mesuré à travers le pont),
+   TS.TR.PARTIAL.01 (cadence d'une mise à jour par seconde : non mesurée), **SYN.ERR.01** (en
+   attente de la décision du porteur, point 4). Les exigences `[ui, e2e]` restent `validated` (M7).
 4. **SYN.ERR.01** : couleur d'un élément en faute = gravité rendue par le moteur (rouge erreur,
    **orange avertissement**), tranché par le contrôleur ; le critère dit encore « en rouge » et la
    valeur réservée de `syn_sps_reserved` est un avertissement de `ma-h264` : elle s'affiche en
-   orange. Critère ou gravité à aligner.
+   orange. Critère ou gravité à aligner. **SYN.ERR.01 reste `validated`** (revue finale, note datée
+   du 2026-12-15 dans `syntaxe.yaml`) jusqu'à cette décision : le test vérifie l'orange, pas le
+   rouge du critère.
 5. **PID hors programme** (report C25 de M5) : l'arbre garde le rangement du moteur (rien n'est
    déplacé ni inventé) ; PCR sur PID dédié montré par une ligne « PID du PCR » sous le programme.
 6. **Graphe des débits** : pas de repère de l'image courante (il navigue vers une image sans la
@@ -54,10 +57,11 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
    `tokens.css` inchangé (décision de design laissée au porteur). Toutes les autres paires texte /
    fond des deux thèmes dépassent 4,5:1.
 8. **Licences des outils de développement npm** (jamais livrés) : CC-BY-4.0 et MIT-0 admis en plus
-   de la liste globale (`caniuse-lite`, `@csstools/*`) ; **CC-BY-3.0** admis pour les seules
-   données SPDX `spdx-exceptions` et `spdx-ranges`, dépendances du vérificateur de licences
-   (`app/scripts/check-licenses.mjs`). L'arbre de production n'a que la liste globale (et OFL-1.1
-   pour les polices).
+   de la liste globale (`caniuse-lite`, `@csstools/*`). **Plus de dérogation CC-BY-3.0** (revue
+   finale) : le vérificateur (`app/scripts/check-licenses.mjs`) lit l'arbre installé par
+   `npm ls --all --parseable` et le champ `license` de chaque `package.json`, sans dépendance ;
+   `license-checker-rseidelsohn` (qui tirait `spdx-exceptions` et `spdx-ranges`, CC-BY-3.0) est
+   retiré. L'arbre de production n'a que la liste globale (et OFL-1.1 pour les polices).
 9. **Unités de taille** : multiples de **1024** écrits avec les symboles « Ko, Mo, Go » (« KB, MB,
    GB » en anglais), à trois chiffres significatifs (`app/src/i18n/format.ts`). Autres choix
    possibles : Kio/Mio/Gio, ou base 1000.
@@ -67,7 +71,11 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
     lignes sans réglage derrière : Tâche 22) ; « Ouvrir comme ES brut… » et « Parcourir le serveur
     de fichiers… » (Tâche 21) ; colonne « Mesure max / seuil » du transport (le contrat ne la rend
     pas, Tâche 18) ; bouton « Exporter » d'une vue (Tâche 18) ; « Rechercher » de l'arbre
-    (Tâche 16).
+    (Tâche 16) ; **LED des onglets** de la vue centrale (Syntaxe, Transport) et description du flux
+    dans l'en-tête (Tâche 11). Les boutons **Récents** et **Exporter la vue** de la barre d'outils
+    sont posés inactifs avec une infobulle « (bientôt) » sans raccourci, comme les menus vides
+    (revue finale ; l'ancienne infobulle de Récents promettait une réouverture par l'index en
+    cache, sans objet depuis M2b).
 12. **État intermédiaire « Ouverture de <chemin>… »** de l'écran principal (absent des maquettes,
     Tâche 21) : vues vides sans requête jusqu'à la session prête.
 13. **Noms de `nal_unit_type` H.264** du moteur (« non-IDR slice », « filler data ») montrés tels
@@ -96,8 +104,9 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
 - **Menus** : Fichier (Ouvrir) et Affichage (bascules des trois panneaux) seulement ; Analyse,
   Outils et Aide sont posés inactifs (focalisables, infobulle « bientôt » / « versions suivantes »).
   Thème, langue et décimal/hexadécimal rejoindront Affichage avec les réglages (Tâche 22).
-- **Barre d'outils** : Récents, Exporter la vue, Aller à l'image, Erreur préc./suiv. et Réglages
-  sont inactifs jusqu'à leurs tâches (`aria-disabled`, focalisables pour leur infobulle). Le menu
+- **Barre d'outils** : seuls **Récents** et **Exporter la vue** restent inactifs à la fin de M6a
+  (`aria-disabled`, focalisables, infobulle « (bientôt) » sans raccourci, comme les menus vides) ;
+  Aller à l'image, Erreur préc./suiv. et Réglages sont actifs depuis leurs tâches (12, 22). Le menu
   Affichage ne porte que les bascules des panneaux (son infobulle ne promet rien d'autre).
 - **Panneaux masqués** : réduits à un rail (40 px sur les côtés, 30 px pour le rapport, cotes de la
   maquette Portable) qui porte un bouton pour les réafficher ; le contenu replié des vues (icônes
@@ -834,3 +843,65 @@ et leurs commits, reports M6b nommés, point de passage n° 3 « revue de l'inte
 moteur »), `BUILD.md` (§3 « Interface » : Node 24, `npm ci`, navigateur de Playwright,
 `cargo xtask ui serve`, `ui check`, étapes de l'interface dans `cargo xtask ci`),
 `contract/README.md` (répartiteur, pont, ajouts de M6a au contrat), statuts des exigences.
+
+## Revue finale de M6a — vague de corrections (2026-12-15)
+
+Trois relectures finales (moteur et outillage Rust, cœur de l'application, vues et tests) ;
+tous leurs constats sont corrigés dans une seule vague, chacun avec un test rouge avant, vert
+après (le détail, constat par constat, est dans le rapport de la vague). Gardés pour M6b, sur
+décision du contrôleur : maintien de la connexion WebSocket (Ping/Close), doublons de
+`cargo deny`, fermeture des menus sur `relatedTarget` nul (WebKit).
+
+**Moteur, pont, outillage** :
+
+- **Écrivain de la base** : un lot envoyé pendant une retenue (crochet de test) rejoint la
+  transaction qui suit la libération, au lieu d'une transaction à part (cause du test instable
+  `runs::held_writer_commits_nothing_until_released`).
+- **`report_of_frame`** : requête à paramètres liés (cache des requêtes préparées), et les
+  messages TR 101 290 ne vont qu'à la vidéo de référence ; histogramme TR d'un ensemble de PID en
+  une seule requête (`pid IN (…)`).
+- **Pont** : file d'envoi d'un client bornée en octets (64 Mio ; dépassement : client coupé),
+  réponse 500 si une lecture d'octets est interrompue, chemins relatifs refusés par `/host`
+  (400) ; **jeton** : le navigateur l'envoie comme sous-protocole WebSocket
+  (`ma-bridge`, `ma-token.<jeton>`), plus dans l'URL de la connexion (le paramètre `token` reste
+  admis pour les clients hors navigateur et les tests).
+- **Dossier de travail distant** ramené au dossier de démarrage : nettoyage compté une seule fois.
+- **`cargo xtask ui serve`** : dossier cible absolu, processus du pont jamais signalé après sa
+  fin, verrou tenu pendant le lancement du pont et de Vite.
+- **Catalogues** : trois lignes `}` rejetées (Junk) par Fluent après `tr-kpi-occ` retirées ; un
+  test refuse désormais toute entrée Junk des catalogues.
+
+**Application** :
+
+- **Instantané et événements** : l'instantané de reprise ne fait jamais reculer la session, les
+  tâches ni le cycle de vie (fusion monotone) ; les événements reçus pendant le premier instantané
+  sont rejoués après lui. Un rafraîchissement n'interrompt plus la lecture en vol : il est relu
+  une fois après elle.
+- **Reconnexion automatique** du pont (attente doublée jusqu'à 30 s), démarrage robuste
+  (préférences en mémoire si le stockage du navigateur est refusé ; rendu après le chargement des
+  catalogues, échec compris).
+- **Image courante absente de l'index** (vues Syntaxe et Données, règle commune `useFrameItem`) :
+  l'image est cherchée par son rang de présentation (le panneau Données prenait la première image
+  rendue) ; « Image N pas encore indexée » tant que l'indexation avance (fenêtre relue quand elle
+  progresse) ; **« Image N non indexée »** quand l'indexation s'est arrêtée avant elle (annulée ou
+  en échec) — plus de « chargement » ni d'attente sans fin.
+- **Convention modale unique** (`components/Dialog/modal.ts`) : tout dialogue monté rend l'écran
+  derrière inerte (le dialogue d'export du rapport ne le faisait pas), une seule garde de
+  tabulation, focus rendu à l'élément d'origine s'il est encore dans le document.
+- **Infobulles** : celle d'un échec de l'histogramme TR passe par l'infobulle commune (plus de
+  `title` natif) ; une infobulle ouverte par le focus clavier reste ouverte quand le pointeur
+  quitte l'élément ; termes du glossaire (`Term`) par l'infobulle commune.
+- **Bandeau des analyses** : relu à chaque étape du cycle de vie ; « Lancer » inactif tant que la
+  relecture qui suit une nouvelle tâche n'est pas revenue (jamais une passe tout juste lancée
+  depuis une vue remplacée).
+- **Divers** : statistiques de séquence relues selon la cadence de la piste courante (remise à
+  zéro au changement de vidéo) ; menu Fichier sans « Fermer le fichier » pendant une ouverture ;
+  titre « Ouverture de … » coupé par des points de suspension ; seuils TR 101 290 remplacés nommés
+  avec leur libellé ; une seule conversion d'échec (`asFailure`) et un seul motif lancer /
+  interrompre (`useSessionAction`) ; tout `console.error` inattendu fait échouer le test qui
+  l'écrit.
+
+**Tests** : les valeurs de DATA.TS.01, DATA.PIC.01 et DATA.ALIGN.01 sur le pont sont écrites en
+dur, établies sans le moteur (`ffprobe -show_packets` du corpus généré et manifeste), au lieu
+d'être relues dans les réponses du moteur. Les trois tests instables (écrivain de la base,
+SyntaxView, ExportDialog) sont corrigés à la cause et passés en boucle (100 et 20 répétitions).
