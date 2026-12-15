@@ -5,7 +5,7 @@
 // de l'état (`resync`, reconnexion) relit les tickets en attente par `wait_frame`.
 import type { ApiError, FrameOutcome, FrameRequest, FrameTicket, SessionId } from "@contract";
 import type { EngineClient } from "../api/client";
-import { EngineFailure } from "../api/errors";
+import { EngineFailure, TransportFailure } from "../api/errors";
 import type { Planes } from "./pixels";
 
 /** Issues d'événements gardées sans demandeur connu (les plus récentes). */
@@ -22,6 +22,8 @@ export type FrameResult =
 interface Waiter {
   session: SessionId;
   resolve(o: FrameOutcome): void;
+  /** Échec du transport (jamais une erreur du moteur inventée) : rejeté tel quel à l'appelant. */
+  reject(e: TransportFailure): void;
 }
 
 function key(session: SessionId, ticket: FrameTicket): string {
@@ -32,6 +34,8 @@ export class FrameFeed {
   private readonly kept = new Map<string, FrameOutcome>();
   private readonly waiters = new Map<string, Waiter>();
   private readonly evicted = new Set<string>();
+  /** Plus grand numéro de session vu par un événement `session`. */
+  private latestSession: SessionId | null = null;
   constructor(private readonly client: EngineClient) {}
 
   /**
@@ -97,7 +101,9 @@ export class FrameFeed {
       this.kept.delete(k);
       return Promise.resolve(done);
     }
-    const waiting = new Promise<FrameOutcome>((resolve) => this.waiters.set(k, { session, resolve }));
+    const waiting = new Promise<FrameOutcome>((resolve, reject) =>
+      this.waiters.set(k, { session, resolve, reject }),
+    );
     // Issue arrivée puis évincée avant la réponse : elle ne reviendra pas par l'événement.
     if (this.evicted.delete(k)) this.reread(k);
     return waiting;
@@ -125,10 +131,16 @@ export class FrameFeed {
     }
   }
 
-  /** Une nouvelle session clôt les attentes des précédentes (`session_closed`). */
+  /**
+   * Une nouvelle session clôt les attentes des précédentes (`session_closed`). Les numéros de
+   * session croissent : l'événement tardif d'une session plus ancienne que la plus récente vue ne
+   * clôt rien (événements et réponses n'ont pas d'ordre garanti entre eux).
+   */
   private dropOtherSessions(current: SessionId): void {
+    if (this.latestSession !== null && current < this.latestSession) return;
+    this.latestSession = current;
     for (const [k, w] of [...this.waiters]) {
-      if (w.session === current) continue;
+      if (w.session >= current) continue;
       this.waiters.delete(k);
       w.resolve({ type: "failed", error: { type: "session_closed", session: w.session } });
     }
@@ -151,8 +163,14 @@ export class FrameFeed {
           if (e instanceof EngineFailure) {
             this.arrived(w.session, ticket, { type: "failed", error: e.error });
           } else if (only !== undefined) {
-            // Ticket évincé dont la relecture échoue (transport) : pas d'autre voie pour son issue.
-            this.arrived(w.session, ticket, { type: "failed", error: { type: "invalid_request", field: "ticket" } });
+            // Ticket évincé dont la relecture échoue (transport) : pas d'autre voie pour son issue ;
+            // l'échec du transport est rendu tel quel (jamais une erreur du moteur inventée).
+            const waiting = this.waiters.get(k);
+            if (waiting === undefined) return;
+            this.waiters.delete(k);
+            waiting.reject(
+              e instanceof TransportFailure ? e : new TransportFailure("other", e instanceof Error ? e.message : String(e)),
+            );
           }
         },
       );

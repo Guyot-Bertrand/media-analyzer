@@ -31,5 +31,6 @@ export async function selectBackend(
   const base = new URL("/", loc.href);
   const transport = await BridgeTransport.connect({ base, token });
   transport.watchWake(window, document);
+  transport.autoReconnect();
   return { transport, host: bridgeHost(base, token) };
 }

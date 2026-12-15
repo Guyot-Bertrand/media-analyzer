@@ -120,7 +120,7 @@ describe("app store", () => {
     expect(heard).not.toHaveBeenCalled();
   });
 
-  test("resync snapshot replaces session jobs and lifecycle", async () => {
+  test("resync snapshot merges session jobs and lifecycle", async () => {
     const { t } = engine();
     const store = makeStore(t);
     store.setState({ sessionId: 1, session: syntheticReadySession() });
@@ -138,9 +138,68 @@ describe("app store", () => {
     }));
     t.emit({ type: "resync" });
     await settle();
-    expect(Object.keys(store.getState().jobs)).toEqual(["2"]);
-    expect(store.getState().lifecycle.map((m) => m.seq)).toEqual([5]);
+    // Rien de ce que les événements ont appris n'est perdu (C-I1) : union des tâches et du journal.
+    expect(Object.keys(store.getState().jobs)).toEqual(["1", "2"]);
+    expect(store.getState().lifecycle.map((m) => m.seq)).toEqual([1, 5]);
     expect(store.getState().sessionId).toBe(1);
+  });
+
+  test("a snapshot older than the events never moves the session backwards", () => {
+    const { t } = engine();
+    const store = makeStore(t);
+    const opening = syntheticOpeningSession(1);
+    store.setState({ sessionId: 1, session: { ...syntheticReadySession(), file: null } });
+    t.emit({ type: "job", job: syntheticJob(3, "done") });
+    t.emit({
+      type: "index_progress",
+      session: 1,
+      index: { bytes_done: 100, bytes_total: 100, complete: true, cancelled: false },
+      frames: [{ video: SYNTHETIC_VIDEO, published: 25 }],
+    });
+    const stale = syntheticReadySession();
+    if (stale.file === null) throw new Error("fichier absent");
+    stale.file.index = { bytes_done: 40, bytes_total: 100, complete: false, cancelled: false };
+    stale.file.videos = [{ ...stale.file.videos[0]!, published: 9 }];
+    store.getState().applySnapshot({
+      session: { ...stale, state: opening.state },
+      jobs: { jobs: [syntheticJob(3, "running")] },
+      lifecycle: { messages: [] },
+    });
+    const s = store.getState();
+    expect(s.session?.state).toBe("ready");
+    expect(s.session?.file?.name).toBe("one_program.ts");
+    expect(s.index?.complete).toBe(true);
+    expect(s.published).toEqual([{ video: SYNTHETIC_VIDEO, published: 25 }]);
+    expect(s.jobs[3]?.state).toBe("done");
+  });
+
+  test("events heard during the first snapshot are replayed after it", async () => {
+    const { t } = engine();
+    let answer: ((s: Session) => void) | null = null;
+    t.on("session", () => new Promise<Session>((r) => (answer = r)));
+    const store = makeStore(t);
+    t.connect(true);
+    await settle();
+    // Page rechargée pendant l'indexation : la session 1 n'est connue que par la relecture.
+    t.emit({
+      type: "index_progress",
+      session: 1,
+      index: { bytes_done: 100, bytes_total: 100, complete: true, cancelled: false },
+      frames: [{ video: SYNTHETIC_VIDEO, published: 30 }],
+    });
+    t.emit({ type: "job", job: syntheticJob(4, "done") });
+    const before = syntheticReadySession();
+    if (before.file === null) throw new Error("fichier absent");
+    before.file.index = { bytes_done: 50, bytes_total: 100, complete: false, cancelled: false };
+    t.on("jobs", (r) => ({ session: r.session, value: { jobs: [syntheticJob(4, "running")] } }));
+    if (answer === null) throw new Error("relecture non demandée");
+    (answer as (s: Session) => void)(before);
+    await settle();
+    const s = store.getState();
+    expect(s.sessionId).toBe(1);
+    expect(s.index?.complete).toBe(true);
+    expect(s.published).toEqual([{ video: SYNTHETIC_VIDEO, published: 30 }]);
+    expect(s.jobs[4]?.state).toBe("done");
   });
 
   test("current frame is shared and reset by a new session", async () => {

@@ -160,6 +160,69 @@ function fileProgress(session: Session): Pick<AppState, "index" | "published"> |
   };
 }
 
+// Fusion monotone (revue finale C-I1) : les réponses du pont et ses événements n'ont pas d'ordre
+// garanti entre eux ; une relecture (`applySnapshot`) ou un événement rejoué ne fait jamais reculer
+// ce que le store sait déjà d'une même session.
+
+/** Rang d'un état de session : une relecture de rang inférieur ne remplace pas l'état connu. */
+const SESSION_RANK: Record<Session["state"], number> = {
+  idle: 0,
+  opening: 1,
+  needs_format: 2,
+  ready: 3,
+  failed: 4,
+  closed: 4,
+};
+
+const JOB_RANK: Record<JobInfo["state"], number> = {
+  pending: 0,
+  running: 1,
+  done: 2,
+  failed: 2,
+  cancelled: 2,
+};
+
+/**
+ * Images publiées de la piste `video` (0 si inconnue). Les vues sélectionnent la liste entière
+ * (`useApp((s) => s.published)`) et en tirent la piste au rendu : un sélecteur ne lit jamais d'état
+ * local ni de propriété (revue finale V-I1), sinon un changement du store arrivé entre le rendu et
+ * l'abonnement peut être manqué.
+ */
+export function publishedOf(published: readonly VideoFrames[], video: number | null): number | null {
+  if (video === null) return null;
+  return published.find((p) => p.video === video)?.published ?? null;
+}
+
+/** Index le plus avancé : fini (complet ou annulé) d'abord, puis le plus d'octets lus. */
+export function laterIndex(a: IndexInfo | null, b: IndexInfo | null): IndexInfo | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  const endA = a.complete || a.cancelled;
+  const endB = b.complete || b.cancelled;
+  if (endA !== endB) return endA ? a : b;
+  return b.bytes_done >= a.bytes_done ? b : a;
+}
+
+/** Images publiées : le plus grand nombre de chaque piste. */
+export function laterPublished(a: VideoFrames[], b: VideoFrames[]): VideoFrames[] {
+  const out = new Map<number, number>();
+  for (const v of [...a, ...b]) out.set(v.video, Math.max(out.get(v.video) ?? 0, v.published));
+  return [...out].map(([video, published]) => ({ video, published }));
+}
+
+/** État le plus avancé d'une tâche ; à rang égal, `b` (le plus récent dans l'ordre d'arrivée). */
+export function laterJob(a: JobInfo | undefined, b: JobInfo): JobInfo {
+  if (a === undefined) return b;
+  return JOB_RANK[a.state] > JOB_RANK[b.state] ? a : b;
+}
+
+/** Journal fusionné par numéro (union, ordre croissant, plafonné). */
+export function mergeLifecycle(a: LifecycleMessage[], b: LifecycleMessage[]): LifecycleMessage[] {
+  const bySeq = new Map<number, LifecycleMessage>();
+  for (const m of [...a, ...b]) bySeq.set(m.seq, m);
+  return [...bySeq.values()].sort((x, y) => x.seq - y.seq).slice(-LIFECYCLE_CAP);
+}
+
 function logFailure(what: string): (e: unknown) => void {
   return (e) => console.error(what, e);
 }
@@ -167,6 +230,11 @@ function logFailure(what: string): (e: unknown) => void {
 export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage): AppStore {
   /** Session dont la première vidéo a été demandée (une fois par session). */
   let firstVideoAsked: SessionId | null = null;
+  /**
+   * Événements d'une session pas encore connue reçus pendant la relecture initiale (session
+   * ouverte avant le chargement de la page) : rejoués après elle. `null` hors de cette relecture.
+   */
+  let early: Event[] | null = null;
   /** Fin de la dernière lecture ou écriture des réglages demandée (jamais rejetée). */
   let settingsTail: Promise<void> = Promise.resolve();
   /** Exécute `job` après les lectures et écritures des réglages demandées avant lui. */
@@ -242,13 +310,16 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
           break;
       }
       const session = e.type === "job" ? e.job.session : e.session;
-      if (session !== s.sessionId) return;
+      if (session !== s.sessionId) {
+        if (early !== null && (s.sessionId === null || session > s.sessionId)) early.push(e);
+        return;
+      }
       switch (e.type) {
         case "job":
-          set({ jobs: { ...s.jobs, [e.job.job]: e.job } });
+          set({ jobs: { ...s.jobs, [e.job.job]: laterJob(s.jobs[e.job.job], e.job) } });
           return;
         case "index_progress":
-          set({ index: e.index, published: e.frames });
+          set({ index: laterIndex(s.index, e.index), published: laterPublished(s.published, e.frames) });
           return;
         case "structure_changed":
           if (e.generation !== s.generation) set({ generation: e.generation });
@@ -281,19 +352,38 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
       // Relecture antérieure à une session déjà vue par ses événements : ignorée.
       if (s.sessionId !== null && (id === null || id < s.sessionId)) return;
       const fresh = id !== s.sessionId;
-      const jobs: Record<JobId, JobInfo> = {};
+      const lifecycle = mergeLifecycle(s.lifecycle, snap.lifecycle.messages);
+      // Tâches : celles déjà connues de la session (événements arrivés avant la réponse) sont
+      // gardées, chacune à son état le plus avancé (une tâche finie ne redevient pas en cours).
+      const jobs: Record<JobId, JobInfo> = fresh ? {} : { ...s.jobs };
       for (const j of snap.jobs?.jobs ?? []) {
-        if (j.session === id) jobs[j.job] = j;
+        if (j.session === id) jobs[j.job] = laterJob(jobs[j.job], j);
       }
-      set({
-        ...(fresh ? sessionReset() : {}),
-        sessionId: id,
-        session: snap.session,
-        jobs,
-        lifecycle: snap.lifecycle.messages.slice(-LIFECYCLE_CAP),
-        ...fileProgress(snap.session),
-      });
-      if (id !== null && snap.session.state === "ready") ensureFirstVideo(id);
+      const progress = fileProgress(snap.session);
+      if (fresh) {
+        set({ ...sessionReset(), sessionId: id, session: snap.session, jobs, lifecycle, ...progress });
+      } else {
+        const known = s.session;
+        // État de la session : le plus avancé (un `ready` vu par un événement n'est pas écrasé
+        // par une relecture partie avant lui).
+        const keep = known !== null && SESSION_RANK[known.state] > SESSION_RANK[snap.session.state];
+        const session: Session = keep
+          ? { ...snap.session, state: known.state, error: known.error, file: snap.session.file ?? known.file }
+          : snap.session;
+        set({
+          session,
+          jobs,
+          lifecycle,
+          ...(progress === null
+            ? {}
+            : {
+                index: laterIndex(s.index, progress.index),
+                published: laterPublished(s.published, progress.published),
+              }),
+        });
+      }
+      const state = get().session?.state;
+      if (id !== null && state === "ready") ensureFirstVideo(id);
     },
 
     saveSettings(change) {
@@ -391,9 +481,22 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
     store.getState().reloadSettings().catch(logFailure("settings load failed"));
     if (!everUp) {
       everUp = true;
+      early = [];
+      /** Rejoue les événements mis de côté pendant la relecture initiale. */
+      const replay = (): void => {
+        const held = early ?? [];
+        early = null;
+        for (const e of held) store.getState().applyEvent(e);
+      };
       client.snapshot().then(
-        (snap) => store.getState().applySnapshot(snap),
-        logFailure("initial snapshot failed"),
+        (snap) => {
+          store.getState().applySnapshot(snap);
+          replay();
+        },
+        (e: unknown) => {
+          replay();
+          logFailure("initial snapshot failed")(e);
+        },
       );
     }
   });

@@ -1,12 +1,14 @@
-// Transport du pont local `ma-bridge` (M6a) : appels et événements par WebSocket (`/ws?token=`),
-// octets et services de l'hôte par HTTP (`/bytes/…`, `/host/…`, en-tête `x-ma-token`).
+// Transport du pont local `ma-bridge` (M6a) : appels et événements par WebSocket (`/ws`, jeton
+// passé en sous-protocole `ma-token.<jeton>`, jamais dans l'URL), octets et services de l'hôte
+// par HTTP (`/bytes/…`, `/host/…`, en-tête `x-ma-token`).
 //
 // Protocole : appel `{ id, method, request }` ; réponse `{ id, ok }`, `{ id, error: ApiError }` ou
 // `{ id, bridge_error: { kind, detail } }` ; événement `{ event }`. Le pont n'accepte qu'un client :
 // une connexion refusée (409, le client précédent n'est pas encore vu fermé) est réessayée après
 // sa fermeture, un nombre borné de fois. Une connexion perdue (ou fermée par le pont : appel qui
 // panique, file sortante pleine) rejette chaque appel en cours `disconnected` ; `reconnect()`
-// (bouton de l'interface, `online`, `visibilitychange`) retente.
+// (bouton de l'interface, `online`, `visibilitychange`) retente, et `autoReconnect()` la fait
+// retenter seule après une perte, avec une attente croissante entre deux séries de tentatives.
 import type { ApiError, Event } from "@contract";
 import { EngineFailure, TransportFailure, type TransportFailureKind } from "./errors";
 import type {
@@ -23,6 +25,9 @@ import type {
 
 /** Clé du jeton dans le stockage de session de l'onglet. */
 const TOKEN_KEY = "ma-bridge-token";
+/** Sous-protocoles proposés à l'ouverture du WebSocket : celui du pont, puis celui du jeton. */
+const WS_PROTOCOL = "ma-bridge";
+const WS_TOKEN_PREFIX = "ma-token.";
 /** En-tête du jeton des routes HTTP du pont. */
 const TOKEN_HEADER = "x-ma-token";
 /** Tentatives d'ouverture du WebSocket par connexion ou reconnexion. */
@@ -30,6 +35,8 @@ const MAX_ATTEMPTS = 8;
 /** Attente avant la tentative suivante : doublée à chaque échec, plafonnée. */
 const FIRST_RETRY_MS = 100;
 const MAX_RETRY_MS = 2000;
+/** Attente maximale entre deux séries de tentatives automatiques (`autoReconnect`). */
+const MAX_AUTO_RETRY_MS = 30_000;
 
 /**
  * Jeton du pont : `?token=` de l'URL (imprimée par `cargo xtask ui serve`), mis en stockage de
@@ -128,6 +135,11 @@ export class BridgeTransport implements Transport {
   private readonly events = new Set<(e: Event) => void>();
   private readonly connection = new Set<(up: boolean) => void>();
   private readonly cleanups: (() => void)[] = [];
+  /** Reconnexion automatique demandée (`autoReconnect`). */
+  private auto = false;
+  /** Attente avant la prochaine série automatique : doublée à chaque série en échec. */
+  private autoWait = FIRST_RETRY_MS;
+  private autoTimer: ReturnType<typeof setTimeout> | null = null;
 
   private constructor(
     private readonly wsUrl: string,
@@ -146,7 +158,6 @@ export class BridgeTransport implements Transport {
   }): Promise<BridgeTransport> {
     const url = new URL("/ws", opts.base);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    url.searchParams.set("token", opts.token);
     const t = new BridgeTransport(
       url.href,
       opts.base,
@@ -173,6 +184,29 @@ export class BridgeTransport implements Transport {
       this.opening = null;
     });
     return this.opening;
+  }
+
+  /**
+   * Après une perte de la connexion (pont redémarré, connexion fermée par le pont), retente seule :
+   * une série de tentatives après `FIRST_RETRY_MS`, puis, tant qu'elle échoue, une nouvelle série
+   * après une attente doublée à chaque fois (plafonnée à `MAX_AUTO_RETRY_MS`) ; l'attente revient
+   * au minimum à chaque connexion ouverte.
+   */
+  autoReconnect(): void {
+    this.auto = true;
+  }
+
+  private scheduleAuto(): void {
+    if (!this.auto || this.disposed || this.up || this.autoTimer !== null) return;
+    const wait = this.autoWait;
+    this.autoWait = Math.min(this.autoWait * 2, MAX_AUTO_RETRY_MS);
+    this.autoTimer = setTimeout(() => {
+      this.autoTimer = null;
+      void this.reconnect().then((ok) => {
+        if (ok) this.autoWait = FIRST_RETRY_MS;
+        else this.scheduleAuto();
+      });
+    }, wait);
   }
 
   /** Retente la connexion sur `online` et quand la page redevient visible. */
@@ -222,6 +256,8 @@ export class BridgeTransport implements Transport {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.autoTimer !== null) clearTimeout(this.autoTimer);
+    this.autoTimer = null;
     for (const c of this.cleanups.splice(0)) c();
     this.rejectPending("transport fermé");
     this.socket?.close();
@@ -246,7 +282,7 @@ export class BridgeTransport implements Transport {
   /** Une tentative : vrai à l'ouverture, faux à la fermeture (refus, 409, pont absent). */
   private attempt(): Promise<boolean> {
     return new Promise((resolve) => {
-      const socket = new this.WebSocketImpl(this.wsUrl);
+      const socket = new this.WebSocketImpl(this.wsUrl, [WS_PROTOCOL, `${WS_TOKEN_PREFIX}${this.token}`]);
       let opened = false;
       socket.addEventListener("open", () => {
         if (this.disposed) {
@@ -269,6 +305,7 @@ export class BridgeTransport implements Transport {
           this.socket = null;
           this.rejectPending("connexion au pont perdue");
           this.setUp(false);
+          this.scheduleAuto();
         }
       });
     });
@@ -339,6 +376,8 @@ export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): 
     kind: "bridge",
     canDropFiles: false,
     async stat(path: string): Promise<FileStat | null> {
+      // Le pont ne sert que les chemins absolus (400 sinon) : un chemin relatif n'existe pas ici.
+      if (!path.startsWith("/")) return null;
       const res = await get(f, base, `/host/stat?${new URLSearchParams({ path })}`, token);
       if (res.status === 404) return null;
       if (!res.ok) return httpFailure(res);
@@ -346,6 +385,8 @@ export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): 
       return { isFile: s.is_file, size: s.size, modifiedMs: s.modified_ms };
     },
     async complete(prefix: string): Promise<PathEntry[]> {
+      // Saisie relative : rien à proposer (le pont refuse les préfixes relatifs).
+      if (!prefix.startsWith("/")) return [];
       const res = await get(f, base, `/host/complete?${new URLSearchParams({ prefix })}`, token);
       if (!res.ok) return httpFailure(res);
       const body = (await res.json()) as { entries: { name: string; is_dir: boolean }[] };

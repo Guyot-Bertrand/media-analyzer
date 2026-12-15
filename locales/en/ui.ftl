@@ -106,9 +106,9 @@ toolbar-label = Toolbar
 tb-open = Open…
 tb-open-tip = Open a TS or raw ES file: type its path
 tb-recent = Recent files
-tb-recent-tip = Recent files, instant reopening when the index is cached
+tb-recent-tip = Reopen a recent file (coming soon)
 tb-export = Export current view
-tb-export-tip = Export the current view as CSV or text
+tb-export-tip = Export the current view as CSV or text (coming soon)
 tb-goto = Go to picture…
 tb-goto-tip = Go to picture number (presentation index)
 tb-prev-error = Previous error
@@ -654,7 +654,10 @@ syntax-check-cancelled = Syntax check cancelled
 syntax-check-failed = Syntax check failed
 syntax-empty = No current picture
 syntax-empty-body = Open a video file: the syntax of the current picture is shown here.
-syntax-not-indexed = Frame { $n } not indexed yet
+frame-not-indexed = Frame { $n } not indexed yet
+frame-index-stopped = Frame { $n } not indexed
+frame-index-stopped-body = Indexing stopped (cancelled or failed) before this frame: it will not be indexed in this session.
+data-not-indexed-body = Its data shows as soon as indexing reaches it.
 syntax-not-indexed-body = Its syntax shows as soon as indexing reaches it.
 syntax-params-title = Active parameter sets
 syntax-au-title = Current access unit
@@ -770,9 +773,6 @@ tr-kpi-warnings = { $count ->
 tr-kpi-occ = { $count ->
     [one] 1 occurrence
    *[other] { $total } occurrences
-}
-}
-}
 }
 tr-kpi-none = —
 tr-kpi-progress = File analyzed

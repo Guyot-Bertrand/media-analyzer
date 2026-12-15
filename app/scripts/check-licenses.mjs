@@ -1,4 +1,7 @@
-// Licences des paquets npm de l'interface (`npm run licenses`), lues par license-checker-rseidelsohn.
+// Licences des paquets npm de l'interface (`npm run licenses`). Les paquets installés sont listés
+// par npm lui-même (`npm ls --all --parseable`, avec `--omit=dev` pour l'arbre de production) et la
+// licence de chacun est lue dans son `package.json` (champ `license`, ou l'ancien `licenses`) : aucun
+// outil tiers (l'ancien vérificateur tirait 14 vulnérabilités npm, revue finale M6a C-I3).
 //
 // Liste admise (Global Constraints de M6a) : MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause, 0BSD,
 // CC0-1.0, BlueOak-1.0.0, MPL-2.0, Python-2.0, Unlicense ; OFL-1.1 pour les seules polices
@@ -6,13 +9,13 @@
 //
 // Outils de développement seulement (paquets hors de l'arbre de production, jamais livrés) :
 // CC-BY-4.0 et MIT-0 admis en plus (décision du porteur pour M6a : données et outillage de
-// construction courants, par exemple `caniuse-lite` et `@csstools/*`) ; CC-BY-3.0 admis pour les
-// seules données SPDX nommées ci-dessous, dépendances du vérificateur de licences lui-même.
+// construction courants, par exemple `caniuse-lite` et `@csstools/*`).
 //
-// L'option `--onlyAllow` de l'outil compare par sous-chaîne (« MIT » y admet « MIT-0 », et toute
-// expression qui mentionne une licence admise) : les expressions SPDX sont donc évaluées ici
-// (`OR` : l'une admise suffit ; `AND` : toutes admises ; une liste de licences : toutes admises).
-import { init } from "license-checker-rseidelsohn";
+// Les expressions SPDX sont évaluées ici (`OR` : l'une admise suffit ; `AND` : toutes admises ;
+// une liste de licences : toutes admises). Un paquet sans licence déclarée est refusé.
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ALLOWED = [
@@ -31,22 +34,31 @@ const ALLOWED = [
 const FONT_LICENSE = "OFL-1.1";
 const FONT_PREFIX = "@fontsource/";
 const DEV_ONLY = ["CC-BY-4.0", "MIT-0"];
-/** Exceptions nommées (outils de développement) : paquet ⇒ licence supplémentaire admise. */
-const DEV_NAMED = new Map([
-  ["spdx-exceptions", "CC-BY-3.0"],
-  ["spdx-ranges", "CC-BY-3.0"],
-]);
 
 const start = fileURLToPath(new URL("..", import.meta.url));
 
-/** Paquets installés (`nom@version` ⇒ données) ; `production` : arbre de production seul. */
+/** Licences déclarées par un `package.json` (`license` : chaîne ou `{ type }` ; ou `licenses`). */
+function declared(pkg) {
+  const one = (l) => (typeof l === "string" ? l : typeof l?.type === "string" ? l.type : null);
+  if (pkg.license !== undefined) return [one(pkg.license) ?? "UNKNOWN"];
+  if (Array.isArray(pkg.licenses) && pkg.licenses.length > 0) return pkg.licenses.map((l) => one(l) ?? "UNKNOWN");
+  return ["UNKNOWN"];
+}
+
+/**
+ * Paquets installés (`nom@version` ⇒ licences) ; `production` : arbre de production seul. Le
+ * paquet de l'application (privé, racine de la liste) n'en fait pas partie.
+ */
 function packages(production) {
-  return new Promise((resolve, reject) => {
-    init({ start, production, excludePrivatePackages: true }, (err, pkgs) => {
-      if (err) reject(err);
-      else resolve(pkgs);
-    });
-  });
+  const args = ["ls", "--all", "--parseable", ...(production ? ["--omit=dev"] : [])];
+  const out = execFileSync("npm", args, { cwd: start, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  const pkgs = {};
+  for (const dir of out.split("\n").map((l) => l.trim()).filter((l) => l !== "")) {
+    const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    if (pkg.private === true) continue;
+    pkgs[`${pkg.name}@${pkg.version}`] = { licenses: declared(pkg) };
+  }
+  return pkgs;
 }
 
 function nameOf(id) {
@@ -107,11 +119,8 @@ function refused(pkgs, extra) {
   return out;
 }
 
-const production = refused(await packages(true), () => []);
-const all = refused(await packages(false), (name) => [
-  ...DEV_ONLY,
-  ...(DEV_NAMED.has(name) ? [DEV_NAMED.get(name)] : []),
-]);
+const production = refused(packages(true), () => []);
+const all = refused(packages(false), () => DEV_ONLY);
 
 if (production.length > 0 || all.length > 0) {
   for (const p of production) console.error(`licence refusée (paquet livré) : ${p}`);

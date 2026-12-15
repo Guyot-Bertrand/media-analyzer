@@ -1,11 +1,16 @@
-// Données d'une vue : requête à `Reply` du moteur, relancée quand la requête change (la précédente
-// est abandonnée, sa tâche annulée) ou quand `refreshOn` reconnaît un événement. La dernière valeur
-// reçue pour la même session reste disponible (`previous`) pendant le chargement suivant et après
-// un échec, que la vue affiche sur place (jamais en dialogue modal) ; jamais celle d'une autre
-// session.
+// Données d'une vue : requête à `Reply` du moteur. La dernière valeur reçue pour la même session
+// reste disponible (`previous`) pendant le chargement suivant et après un échec, que la vue affiche
+// sur place (jamais en dialogue modal) ; jamais celle d'une autre session.
+//
+// Règle unique de relance :
+// - la requête change (autre JSON), `attempt` ou `version` changent : la lecture en vol est
+//   abandonnée (sa tâche annulée) et la nouvelle part aussitôt ;
+// - `refreshOn` reconnaît un événement (simple rafraîchissement, jusqu'à 10 par seconde pour la
+//   progression) : la lecture en vol n'est jamais abandonnée ; une fois réglée (prête ou en échec),
+//   la donnée est relue une seule fois si au moins un tel événement est arrivé entre-temps.
 import type { Event, SessionId } from "@contract";
 import { useEffect, useRef, useState } from "react";
-import { EngineFailure, TransportFailure, isAbort } from "../api/errors";
+import { asFailure, EngineFailure, isAbort, TransportFailure } from "../api/errors";
 import type { Req, ReplyMethod, ReplyValue } from "../api/types";
 import { useClient } from "../store/context";
 
@@ -28,9 +33,22 @@ function sessionOf(request: { session: SessionId }): SessionId {
   return request.session;
 }
 
-function asFailure(e: unknown): EngineFailure | TransportFailure {
-  if (e instanceof EngineFailure || e instanceof TransportFailure) return e;
-  return new TransportFailure("bad_request", e instanceof Error ? e.message : String(e));
+
+/** Valeur à afficher : la réponse, sinon la précédente de la même session (chargement, échec). */
+export function valueOf<T>(q: QueryState<T>): T | null {
+  switch (q.status) {
+    case "idle":
+      return null;
+    case "ready":
+      return q.value;
+    default:
+      return q.previous;
+  }
+}
+
+/** Échec de la dernière lecture, s'il y en a un. */
+export function errorOf<T>(q: QueryState<T>): EngineFailure | TransportFailure | null {
+  return q.status === "error" ? q.error : null;
 }
 
 export function useEngineQuery<M extends ReplyMethod>(
@@ -48,6 +66,9 @@ export function useEngineQuery<M extends ReplyMethod>(
   } = {},
 ): QueryState<ReplyValue<M>> {
   const client = useClient();
+  /** Rafraîchissements demandés par `refreshOn` (événements reconnus). */
+  const [wanted, setWanted] = useState(0);
+  /** Rafraîchissement lu par la requête courante (rattrape `wanted` une fois la lecture réglée). */
   const [tick, setTick] = useState(0);
   const [settled, setSettled] = useState<Settled<ReplyValue<M>> | null>(null);
   // Requêtes égales (même JSON) : même clé, pas de nouvel appel.
@@ -62,7 +83,7 @@ export function useEngineQuery<M extends ReplyMethod>(
   useEffect(
     () =>
       client.onEvent((e) => {
-        if (refreshOn.current?.(e) === true) setTick((t) => t + 1);
+        if (refreshOn.current?.(e) === true) setWanted((w) => w + 1);
       }),
     [client],
   );
@@ -89,6 +110,11 @@ export function useEngineQuery<M extends ReplyMethod>(
     );
     return () => ctrl.abort();
   }, [client, method, key, requestKey]);
+
+  // Lecture réglée (ou aucune) : les rafraîchissements arrivés pendant elle sont relus en une fois
+  // (état ajusté pendant le rendu, d'après le rendu précédent).
+  const inFlight = key !== null && (settled === null || settled.key !== key);
+  if (!inFlight && tick !== wanted) setTick(wanted);
 
   if (key === null || request === null) return { status: "idle" };
   // Une valeur d'une autre session (autre fichier) n'est jamais montrée.

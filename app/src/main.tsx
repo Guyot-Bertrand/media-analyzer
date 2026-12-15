@@ -8,7 +8,7 @@ import { installPseudo } from "./i18n/bundles";
 import { pseudoRequested } from "./i18n/locale";
 import { createAppStore } from "./store/app";
 import { AppProvider } from "./store/context";
-import { localPrefs } from "./store/prefs";
+import { browserPrefs, startWhenReady } from "./startup";
 import "./styles/global.css";
 
 const root = document.getElementById("root");
@@ -22,7 +22,7 @@ const backend = bootBackend(() => selectBackend(window.location, import.meta.env
   doc: document,
 });
 const client = new EngineClient(backend.transport);
-const store = createAppStore(client, localPrefs(window.localStorage));
+const store = createAppStore(client, browserPrefs(window));
 // Constantes remplacées à la construction : dans `dist/` (servie par le pont), la condition est
 // fausse, le test de `?pseudo=1` et l'`import()` de la pseudo-langue disparaissent (aucun morceau
 // `pseudo` n'est construit ; contrôlé par `cargo xtask ci`, étape « mock hors de dist »).
@@ -30,11 +30,11 @@ const pseudo =
   (import.meta.env.DEV || import.meta.env.MODE === "mock") &&
   pseudoRequested(window.location.search, import.meta.env);
 const ready = pseudo ? import("./i18n/pseudo").then(installPseudo) : Promise.resolve();
-void ready.then(() => {
+void startWhenReady(root, ready, (loaded) => {
   createRoot(root).render(
     <StrictMode>
       <AppProvider client={client} host={backend.host} store={store}>
-        <App pseudo={pseudo} />
+        <App pseudo={pseudo && loaded} />
       </AppProvider>
     </StrictMode>,
   );

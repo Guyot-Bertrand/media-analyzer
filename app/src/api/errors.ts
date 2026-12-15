@@ -41,3 +41,13 @@ export function isAbort(e: unknown): boolean {
 export function abortError(): DOMException {
   return new DOMException("query aborted", "AbortError");
 }
+
+/**
+ * Échec d'une promesse du moteur, tel que les vues le montrent : l'échec du moteur ou du transport
+ * tel quel ; toute autre exception devient un échec du transport `other` (son message gardé). Seule
+ * conversion de l'interface (revue finale V-m2).
+ */
+export function asFailure(e: unknown): EngineFailure | TransportFailure {
+  if (e instanceof EngineFailure || e instanceof TransportFailure) return e;
+  return new TransportFailure("other", e instanceof Error ? e.message : String(e));
+}

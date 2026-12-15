@@ -153,6 +153,35 @@ describe("EngineClient", () => {
     await expect(p).rejects.toMatchObject({ error: { type: "unknown_job", job: 4 } });
   });
 
+  test("a resync refused by the engine fails the deferred queries it could not check", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const t = deferredTransport(4)
+      .on("session", () => ({ type: "internal", message: { id: "x", params: [] } }))
+      .on("lifecycle", () => ({ messages: [] }));
+    const client = new EngineClient(t);
+    const p = client.query("report_page", request());
+    await settle();
+    t.emit({ type: "resync" });
+    await expect(p).rejects.toMatchObject({ error: { type: "internal" } });
+    await settle();
+    expect(logged).toHaveBeenCalledWith("engine client resync failed", expect.any(EngineFailure));
+    logged.mockRestore();
+  });
+
+  test("a resync that finds the session closed settles its queries still awaiting a reply", async () => {
+    const t = new FakeTransport()
+      .on("report_page", () => new Promise(() => undefined))
+      .on("session", () => ({ session: 1, state: "closed", file: null, error: null, suggested: null }))
+      .on("lifecycle", () => ({ messages: [] }))
+      .on("jobs", (r) => ({ session: r.session, value: { jobs: [] } }));
+    const client = new EngineClient(t);
+    const p = client.query("report_page", request());
+    await settle();
+    // Fermeture manquée pendant une coupure : la relecture la voit et clôt la requête.
+    t.emit({ type: "resync" });
+    await expect(p).rejects.toMatchObject({ error: { type: "session_closed", session: 1 } });
+  });
+
   test("reconnection publishes a snapshot and resolves finished jobs", async () => {
     const t = deferredTransport(4)
       .on("session", () => ({ session: 1, state: "ready", file: null, error: null, suggested: null }))

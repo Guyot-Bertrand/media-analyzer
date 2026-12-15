@@ -15,6 +15,9 @@ const proxy = bridge
   ? { "/ws": { target: bridge, ws: true }, "/bytes": bridge, "/host": bridge }
   : undefined;
 
+/** Dossiers servis par le serveur de développement (`server.fs.allow`). */
+export const FS_ALLOW = [fromApp("."), fromApp("../contract"), fromApp("../docs/design"), fromApp("../locales")];
+
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   resolve: {
@@ -24,8 +27,9 @@ export default defineConfig(({ mode }) => ({
       "@locales": fromApp("../locales"),
     },
   },
-  // Jetons de design, catalogues Fluent et contrat sont hors de `app/`.
-  server: { fs: { allow: [".."] }, ...(proxy ? { proxy } : {}) },
+  // Jetons de design, catalogues Fluent et contrat sont hors de `app/` : le serveur de
+  // développement sert ces trois dossiers en plus de `app/`, jamais le reste du dépôt.
+  server: { fs: { allow: FS_ALLOW }, ...(proxy ? { proxy } : {}) },
   // Construction `mock` : l'application et le banc WebGL2 de la vue Vidéo (mire synthétique,
   // `tests/mock/harness/gl.html`), absent de `dist/`.
   build: {

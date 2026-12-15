@@ -106,9 +106,9 @@ toolbar-label = Barre d’outils
 tb-open = Ouvrir…
 tb-open-tip = Ouvrir un fichier TS ou ES brut : saisir son chemin
 tb-recent = Récents
-tb-recent-tip = Fichiers récents, réouverture instantanée si l’index est en cache
+tb-recent-tip = Rouvrir un fichier récent (bientôt)
 tb-export = Exporter la vue
-tb-export-tip = Exporter le contenu de la vue courante en CSV ou texte
+tb-export-tip = Exporter le contenu de la vue courante en CSV ou texte (bientôt)
 tb-goto = Aller à l’image…
 tb-goto-tip = Aller à l’image n° (index de présentation)
 tb-prev-error = Erreur préc.
@@ -654,7 +654,10 @@ syntax-check-cancelled = Contrôle de syntaxe annulé
 syntax-check-failed = Contrôle de syntaxe en échec
 syntax-empty = Aucune image courante
 syntax-empty-body = Ouvrir un fichier vidéo : la syntaxe de l’image courante s’affiche ici.
-syntax-not-indexed = Image { $n } pas encore indexée
+frame-not-indexed = Image { $n } pas encore indexée
+frame-index-stopped = Image { $n } non indexée
+frame-index-stopped-body = L’indexation s’est arrêtée (annulée ou en échec) avant cette image : elle ne sera pas indexée pendant cette session.
+data-not-indexed-body = Ses données s’affichent dès que l’indexation l’atteint.
 syntax-not-indexed-body = Sa syntaxe s’affiche dès que l’indexation l’atteint.
 syntax-params-title = Paramètres actifs
 syntax-au-title = Access unit courante
@@ -770,9 +773,6 @@ tr-kpi-warnings = { $count ->
 tr-kpi-occ = { $count ->
     [one] 1 occurrence
    *[other] { $total } occurrences
-}
-}
-}
 }
 tr-kpi-none = —
 tr-kpi-progress = Fichier analysé
