@@ -99,6 +99,24 @@ export function joinPath(dir: string, name: string): string {
   return dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`;
 }
 
+/**
+ * Chemin de dossier sans « / » final (sauf la racine). Absolu : « . » et « .. » résolus, jamais
+ * au-dessus de la racine ; relatif (refusé par l'hôte) : seul le « / » final est retiré.
+ */
+export function normDir(path: string): string {
+  if (!path.startsWith("/")) {
+    const d = path.replace(/\/+$/, "");
+    return d === "" ? "/" : d;
+  }
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+}
+
 /** Dossier d'un chemin de fichier ; la racine pour un fichier à la racine. */
 export function dirOfFile(path: string): string {
   const i = path.lastIndexOf("/");

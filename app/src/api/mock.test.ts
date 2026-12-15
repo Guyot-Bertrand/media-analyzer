@@ -165,6 +165,10 @@ describe("MockTransport", () => {
       ok: false,
       reason: "missing",
     });
+    // Propriétés héritées d'un objet : pas des dossiers.
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      await expect(mockHost.list(name)).resolves.toEqual({ ok: false, reason: "missing" });
+    }
   });
 
   test("mock open accepts a full path whose basename is the recorded file", async () => {
@@ -173,6 +177,11 @@ describe("MockTransport", () => {
       path: "/home/demo/corpus/ts_ref.ts",
     });
     expect(id).toBe(1);
+  });
+
+  test("mock open of a full path with an unknown basename is a miss", async () => {
+    const t = new MockTransport(recording("ts_ref"));
+    await expect(t.call("open", { path: "/home/demo/corpus/nope.ts" })).rejects.toMatchObject({ kind: "mock_miss" });
   });
 });
 

@@ -5,6 +5,7 @@ import {
   dirOfFile,
   isOpenable,
   joinPath,
+  normDir,
   parentOf,
   sortEntries,
   typeAhead,
@@ -92,6 +93,27 @@ describe("FileBrowser model", () => {
     expect(dirOfFile("/b.ts")).toBe("/");
   });
 
+  test("folder paths are normalized, never above the root", () => {
+    expect(normDir("/a/b/")).toBe("/a/b");
+    expect(normDir("/")).toBe("/");
+    expect(normDir("//a//b//")).toBe("/a/b");
+    expect(normDir("/a/./b/.")).toBe("/a/b");
+    expect(normDir("/a/b/../c")).toBe("/a/c");
+    expect(normDir("/a/..")).toBe("/");
+    expect(normDir("/../..")).toBe("/");
+    expect(normDir("/../a/../../b")).toBe("/b");
+    expect(normDir("/a/...")).toBe("/a/...");
+    // Relatif (refusé par l'hôte) : seul le « / » final part.
+    expect(normDir("a/../b/")).toBe("a/../b");
+  });
+
+  test("a bare .ts is a hidden openable file", () => {
+    expect(isOpenable(".ts", [])).toBe(true);
+    const base = { showAll: false, showHidden: false, remembered: [] };
+    expect(names(visibleEntries([file(".ts")], base))).toEqual([]);
+    expect(names(visibleEntries([file(".ts")], { ...base, showHidden: true }))).toEqual([".ts"]);
+  });
+
   test("type-ahead wraps from the active entry", () => {
     const es = [dir("a1"), dir("b1"), dir("a2")];
     expect(typeAhead(es, "a", 1)).toBe(2);
@@ -99,5 +121,6 @@ describe("FileBrowser model", () => {
     expect(typeAhead(es, "a", 3)).toBe(0);
     expect(typeAhead(es, "z", 0)).toBe(-1);
     expect(typeAhead([], "a", 0)).toBe(-1);
+    expect(typeAhead(es, "", 0)).toBe(-1);
   });
 });
