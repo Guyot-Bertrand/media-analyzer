@@ -235,7 +235,9 @@ fichiers de `packaging/`) : `/usr/bin/media-analyzer`, `/usr/share/media-analyze
 `/usr/lib/systemd/user/media-analyzer.service` (désactivée à l'installation),
 `/usr/share/doc/media-analyzer/{README,copyright}`. Dépendances : bibliothèques détectées
 (`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm) et `xdg-utils` ; le `.rpm` exige aussi
-`ffmpeg-libs` de RPM Fusion. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
+`ffmpeg-libs` de RPM Fusion. Recommandé (facultatif) : `libnotify-bin` (`.deb`) ou `libnotify`
+(`.rpm`), dont `notify-send` montre en notification les erreurs d'un lancement depuis le menu
+des applications. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
 et feature FFmpeg de la machine de construction) : il ne sert qu'à vérifier la structure.
 
 ## 4. Outils de test uniquement (non requis pour construire)

@@ -1,0 +1,121 @@
+//! Erreurs du lancement visibles hors d'un terminal.
+//!
+//! Lancé depuis le menu des applications, `media-analyzer` n'a pas de terminal : sa sortie
+//! d'erreur n'est lue par personne. Chaque erreur du lancement est donc écrite sur la sortie
+//! d'erreur et, quand celle-ci n'est pas un terminal, montrée aussi en notification du bureau
+//! (`notify-send "Media Analyzer" "<message>"`, paquet `libnotify-bin` ou `libnotify`,
+//! facultatif). Au mieux : `notify-send` absent ou en échec ne change rien, et le lancement
+//! n'attend jamais la notification.
+
+use std::io::IsTerminal as _;
+use std::process::{Command, Stdio};
+
+/// Titre des notifications.
+pub const TITLE: &str = "Media Analyzer";
+
+/// Montre un message à l'utilisateur hors du terminal (injecté en test).
+pub trait Notifier: Sync {
+    fn notify(&self, message: &str);
+}
+
+/// `notify-send` détaché : la commande est lancée et attendue par un fil à part (jamais par le
+/// lancement) ; commande absente ou en échec : ignoré.
+pub struct NotifySend;
+
+impl Notifier for NotifySend {
+    fn notify(&self, message: &str) {
+        let child = Command::new("notify-send")
+            .arg(TITLE)
+            .arg(message)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = child {
+            // Attendue à part : pas de processus zombie, et le lancement n'attend pas.
+            let _ = std::thread::Builder::new()
+                .name("notify-send".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+    }
+}
+
+/// Aucune notification (`MA_NO_NOTIFY`, tests du binaire).
+pub struct Silent;
+
+impl Notifier for Silent {
+    fn notify(&self, _message: &str) {}
+}
+
+/// Notificateur du binaire : [`Silent`] si `MA_NO_NOTIFY` est posé, [`NotifySend`] sinon.
+#[must_use]
+pub fn from_env() -> &'static dyn Notifier {
+    if std::env::var_os("MA_NO_NOTIFY").is_some() {
+        &Silent
+    } else {
+        &NotifySend
+    }
+}
+
+/// Où dire les erreurs du lancement : sortie d'erreur toujours, `notifier` en plus quand la sortie
+/// d'erreur n'est pas un terminal.
+pub struct Report<'a> {
+    notifier: &'a dyn Notifier,
+    terminal: bool,
+}
+
+impl<'a> Report<'a> {
+    /// `terminal` : la sortie d'erreur est un terminal (l'utilisateur la lit).
+    #[must_use]
+    pub fn new(notifier: &'a dyn Notifier, terminal: bool) -> Report<'a> {
+        Report { notifier, terminal }
+    }
+
+    /// [`Report::new`] d'après la sortie d'erreur du processus.
+    #[must_use]
+    pub fn for_stderr(notifier: &'a dyn Notifier) -> Report<'a> {
+        Report::new(notifier, std::io::stderr().is_terminal())
+    }
+
+    /// Écrit `message` sur la sortie d'erreur et, hors terminal, le notifie.
+    pub fn error(&self, message: &str) {
+        eprintln!("{message}");
+        if !self.terminal {
+            self.notifier.notify(message);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Notificateur de test : garde les messages reçus.
+    #[derive(Default)]
+    pub(crate) struct Recorder(pub Mutex<Vec<String>>);
+
+    impl Notifier for Recorder {
+        fn notify(&self, message: &str) {
+            self.0.lock().unwrap().push(message.to_owned());
+        }
+    }
+
+    impl Recorder {
+        pub(crate) fn messages(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[test]
+    fn errors_are_notified_only_without_a_terminal() {
+        let rec = Recorder::default();
+        Report::new(&rec, false).error("port 1 occupé");
+        assert_eq!(rec.messages(), ["port 1 occupé"]);
+        let rec = Recorder::default();
+        Report::new(&rec, true).error("port 1 occupé");
+        assert_eq!(rec.messages(), Vec::<String>::new());
+    }
+}

@@ -41,6 +41,8 @@ impl Env {
         c.args(args)
             .env("XDG_CONFIG_HOME", self.config.path())
             .env("MA_WORK_DIR", self.work.path())
+            // Sortie d'erreur hors terminal : jamais de notification du bureau en test.
+            .env("MA_NO_NOTIFY", "1")
             .stdin(Stdio::null());
         c
     }
@@ -169,9 +171,9 @@ fn url_prints_the_fixed_url() {
     let o = env.output(&["url", "--port", "50123"]);
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), "http://127.0.0.1:50123/media-analyzer/\n");
-    // Défaut sans launcher.toml : 47820 ; aucun fichier créé (jeton désactivé).
+    // Défaut sans launcher.toml : 27820 ; aucun fichier créé (jeton désactivé).
     let o = env.output(&["url"]);
-    assert_eq!(stdout(&o), "http://127.0.0.1:47820/media-analyzer/\n");
+    assert_eq!(stdout(&o), "http://127.0.0.1:27820/media-analyzer/\n");
     assert!(!env.config.path().join("media-analyzer").exists());
 }
 

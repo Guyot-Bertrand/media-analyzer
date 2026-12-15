@@ -1,5 +1,5 @@
 //! Binaire livré `media-analyzer` : démarre le moteur et le pont local sur un port fixe de
-//! 127.0.0.1 (`--port` > `launcher.toml` > 47820), jeton facultatif (`launcher.toml`,
+//! 127.0.0.1 (`--port` > `launcher.toml` > 27820), jeton facultatif (`launcher.toml`,
 //! `token = true`), et ouvre le navigateur dessus.
 //!
 //! - `media-analyzer [--port N] [--no-browser] [--static DIR]` : premier plan. Une instance qui
@@ -12,12 +12,16 @@
 //!   `--with-token`) et sort. Le jeton n'est jamais imprimé au lancement ni passé en argument à
 //!   `xdg-open` (voir [`browser`]).
 //!
+//! Erreurs du lancement : sur la sortie d'erreur, et en notification du bureau quand elle n'est
+//! pas un terminal (lancement depuis le menu, voir [`notify`]).
+//!
 //! Dossier de l'interface : `--static`, sinon `MA_APP_DIR` fixé à la compilation par `cargo
 //! xtask package` (`/usr/share/media-analyzer/app`). À l'arrêt, le binaire attend la fin du
 //! nettoyage de la session (bases temporaires) avant de libérer l'espace de travail et de sortir.
 
 pub mod browser;
 pub mod config;
+pub mod notify;
 pub mod probe;
 
 use std::io::Write as _;
@@ -33,6 +37,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::browser::Opener;
 use crate::config::Launcher;
+use crate::notify::{Notifier, Report};
 use crate::probe::{PROBE_TIMEOUT, Probe};
 
 /// Version du binaire (celle de l'espace de travail).
@@ -80,7 +85,7 @@ impl Cli {
 /// Options du premier plan.
 #[derive(Debug, Args)]
 pub struct Foreground {
-    /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 47820).
+    /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 27820).
     #[arg(long)]
     pub port: Option<u16>,
     /// N'ouvre pas le navigateur.
@@ -95,7 +100,7 @@ pub struct Foreground {
 pub enum Command {
     /// Service de session : n'ouvre jamais le navigateur.
     Serve {
-        /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 47820).
+        /// Port d'écoute sur 127.0.0.1 (défaut : `port` de launcher.toml, sinon 27820).
         #[arg(long)]
         port: Option<u16>,
         /// Dossier de l'interface construite (défaut : celui du paquet).
@@ -105,7 +110,7 @@ pub enum Command {
     /// Imprime l'URL de l'application et sort. Avec `token = true` dans launcher.toml, crée le
     /// fichier du jeton (0600) s'il manque, comme un démarrage.
     Url {
-        /// Port (défaut : `port` de launcher.toml, sinon 47820).
+        /// Port (défaut : `port` de launcher.toml, sinon 27820).
         #[arg(long)]
         port: Option<u16>,
         /// Jeton activé : imprime l'URL complète, jeton compris (favori).
@@ -141,10 +146,21 @@ pub fn wait_for_owners<T>(arc: &Arc<T>, baseline: usize, timeout: Duration) -> b
 }
 
 /// Exécute la ligne de commande ; `opener` ouvre le navigateur (premier plan sans
-/// `--no-browser`).
-pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
-    let Some(config_dir) = config_dir() else {
-        eprintln!("dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME");
+/// `--no-browser`) ; `notifier` montre les erreurs du lancement quand la sortie d'erreur n'est pas
+/// un terminal.
+pub async fn run(cli: Cli, opener: &dyn Opener, notifier: &dyn Notifier) -> ExitCode {
+    run_with(cli, opener, &Report::for_stderr(notifier), config_dir()).await
+}
+
+/// [`run`] avec les erreurs dites par `report` et le dossier des réglages `config_dir`.
+pub async fn run_with(
+    cli: Cli,
+    opener: &dyn Opener,
+    report: &Report<'_>,
+    config_dir: Option<PathBuf>,
+) -> ExitCode {
+    let Some(config_dir) = config_dir else {
+        report.error("dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME");
         return ExitCode::FAILURE;
     };
     match cli.command {
@@ -161,26 +177,26 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
                 println!("{}", app_url(l.port, token));
                 ExitCode::SUCCESS
             }
-            Err(e) => fail(&e),
+            Err(e) => fail(report, &e),
         },
         Some(Command::Serve { port, static_dir }) => {
             let l = match config::load(&config_dir, port) {
                 Ok(l) => l,
-                Err(e) => return fail(&e),
+                Err(e) => return fail(report, &e),
             };
             match probe::probe(l.port, l.token.as_deref(), PROBE_TIMEOUT).await {
                 Probe::Free => {}
                 Probe::Ours { version, mode } => {
-                    eprintln!(
+                    report.error(&format!(
                         "port {} : media-analyzer {version} y tourne déjà (mode {mode}) ; \
                          service non démarré",
                         l.port
-                    );
+                    ));
                     return ExitCode::FAILURE;
                 }
-                Probe::Foreign => return foreign(l.port, l.token.is_some()),
+                Probe::Foreign => return foreign(report, l.port, l.token.is_some()),
             }
-            start(l, config_dir, static_dir, Mode::Serve, None).await
+            start(l, config_dir, static_dir, Mode::Serve, None, report).await
         }
         None => {
             let Foreground {
@@ -190,18 +206,21 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
             } = cli.foreground;
             let l = match config::load(&config_dir, port) {
                 Ok(l) => l,
-                Err(e) => return fail(&e),
+                Err(e) => return fail(report, &e),
             };
             let opener = (!no_browser).then_some(opener);
             match probe::probe(l.port, l.token.as_deref(), PROBE_TIMEOUT).await {
-                Probe::Free => start(l, config_dir, static_dir, Mode::Foreground, opener).await,
+                Probe::Free => {
+                    start(l, config_dir, static_dir, Mode::Foreground, opener, report).await
+                }
                 Probe::Ours { version, mode } => {
                     if version != VERSION {
-                        eprintln!(
+                        report.error(&format!(
                             "attention : l'instance du port {} est en version {version} \
-                             (ce binaire : {VERSION})",
+                             (ce binaire : {VERSION}) ; la quitter (ou systemctl --user restart \
+                             media-analyzer) pour utiliser la nouvelle version",
                             l.port
-                        );
+                        ));
                     }
                     println!(
                         "media-analyzer tourne déjà sur le port {} (mode {mode})",
@@ -210,7 +229,7 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
                     announce(l.port, l.token.as_deref(), opener, &config_dir);
                     ExitCode::SUCCESS
                 }
-                Probe::Foreign => foreign(l.port, l.token.is_some()),
+                Probe::Foreign => foreign(report, l.port, l.token.is_some()),
             }
         }
     }
@@ -243,21 +262,21 @@ fn announce(port: u16, token: Option<&str>, opener: Option<&dyn Opener>, config_
     }
 }
 
-fn fail(e: &dyn std::fmt::Display) -> ExitCode {
-    eprintln!("{e}");
+fn fail(report: &Report<'_>, e: &dyn std::fmt::Display) -> ExitCode {
+    report.error(&e.to_string());
     ExitCode::FAILURE
 }
 
-fn foreign(port: u16, token: bool) -> ExitCode {
+fn foreign(report: &Report<'_>, port: u16, token: bool) -> ExitCode {
     let other = if token {
         " ou une instance lancée avec un autre jeton"
     } else {
         ""
     };
-    eprintln!(
+    report.error(&format!(
         "port {port} occupé par un autre programme{other} : choisir un autre port avec --port \
          ou launcher.toml"
-    );
+    ));
     ExitCode::FAILURE
 }
 
@@ -287,11 +306,12 @@ async fn start(
     static_cli: Option<PathBuf>,
     mode: Mode,
     opener: Option<&dyn Opener>,
+    report: &Report<'_>,
 ) -> ExitCode {
     let static_dir = match static_dir(static_cli) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("{e}");
+            report.error(&e);
             return ExitCode::from(USAGE_EXIT);
         }
     };
@@ -308,7 +328,7 @@ async fn start(
     let (engine, events) = match Engine::start(opts) {
         Ok(started) => started,
         Err(e) => {
-            eprintln!("démarrage du moteur : {}", StartFailure(&e));
+            report.error(&format!("démarrage du moteur : {}", StartFailure(&e)));
             ma_store::release_shared_workspace();
             return ExitCode::FAILURE;
         }
@@ -328,12 +348,12 @@ async fn start(
         Ok(b) => b,
         Err(e) => {
             if e.kind() == std::io::ErrorKind::AddrInUse {
-                eprintln!(
+                report.error(&format!(
                     "port {} occupé : choisir un autre port avec --port ou launcher.toml",
                     l.port
-                );
+                ));
             } else {
-                eprintln!("démarrage du pont sur le port {} : {e}", l.port);
+                report.error(&format!("démarrage du pont sur le port {} : {e}", l.port));
             }
             stop_engine(engine, workspace).await;
             return ExitCode::FAILURE;
@@ -350,7 +370,7 @@ async fn start(
     ) {
         (Ok(t), Ok(i), Ok(h)) => (t, i, h),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-            eprintln!("signaux d'arrêt : {e}");
+            report.error(&format!("signaux d'arrêt : {e}"));
             bridge.shutdown().await;
             stop_engine(engine, workspace).await;
             return ExitCode::FAILURE;
@@ -446,12 +466,51 @@ mod tests {
     #[test]
     fn app_url_has_the_fixed_prefix() {
         assert_eq!(
-            app_url(47820, None),
-            "http://127.0.0.1:47820/media-analyzer/"
+            app_url(27820, None),
+            "http://127.0.0.1:27820/media-analyzer/"
         );
         assert_eq!(
-            app_url(47820, Some("abc")),
-            "http://127.0.0.1:47820/media-analyzer/?token=abc"
+            app_url(27820, Some("abc")),
+            "http://127.0.0.1:27820/media-analyzer/?token=abc"
+        );
+    }
+
+    /// Revue finale (paquets 0.6) I3 : lancé depuis le menu (sortie d'erreur hors terminal), une
+    /// erreur du lancement est aussi notifiée ; dans un terminal, elle ne l'est pas.
+    #[tokio::test]
+    async fn launch_errors_are_notified_without_a_terminal() {
+        use crate::notify::tests::Recorder;
+        struct NoBrowser;
+        impl Opener for NoBrowser {
+            fn open(&self, _target: &std::ffi::OsStr) -> std::io::Result<()> {
+                panic!("aucun navigateur attendu");
+            }
+        }
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("media-analyzer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("launcher.toml"), "port = \"x\"\n").unwrap();
+        for terminal in [false, true] {
+            let rec = Recorder::default();
+            let report = Report::new(&rec, terminal);
+            let cli = Cli::try_parse_from(["media-analyzer", "--no-browser"]).unwrap();
+            let code = run_with(cli, &NoBrowser, &report, Some(dir.clone())).await;
+            assert_eq!(code, ExitCode::FAILURE);
+            let got = rec.messages();
+            if terminal {
+                assert_eq!(got, Vec::<String>::new());
+            } else {
+                assert_eq!(got.len(), 1, "{got:?}");
+                assert!(got[0].contains("launcher.toml"), "{got:?}");
+            }
+        }
+        let rec = Recorder::default();
+        let cli = Cli::try_parse_from(["media-analyzer"]).unwrap();
+        let code = run_with(cli, &NoBrowser, &Report::new(&rec, false), None).await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(
+            rec.messages(),
+            ["dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME"]
         );
     }
 
