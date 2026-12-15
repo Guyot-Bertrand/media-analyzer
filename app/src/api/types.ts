@@ -23,6 +23,12 @@ export type AnswerMethod = { [M in Method]: Res<M> extends Answer<unknown> ? M :
 /** Valeur portée par l'`Answer` d'une méthode. */
 export type AnswerValue<M extends AnswerMethod> = Res<M> extends Answer<infer T> ? T : never;
 
+/**
+ * Raison d'une perte de la connexion, quand elle est connue : `taken-over`, un autre onglet a pris
+ * la main sur le pont (aucune reconnexion automatique, l'interface propose de la reprendre).
+ */
+export type DownReason = "taken-over";
+
 /** Voie vers le moteur : appels, octets, événements et état de la connexion. */
 export interface Transport {
   /** Rejette en `EngineFailure` (erreur du moteur) ou `TransportFailure`. */
@@ -31,8 +37,11 @@ export interface Transport {
   bytes<B extends ByteMethod>(method: B, request: ByteReq<B>): Promise<ArrayBuffer | null>;
   /** Rend la fonction de désabonnement. */
   onEvent(listener: (e: Event) => void): () => void;
-  /** `true` à chaque (re)connexion, `false` à la perte. Rend la fonction de désabonnement. */
-  onConnection(listener: (up: boolean) => void): () => void;
+  /**
+   * `true` à chaque (re)connexion, `false` à la perte (avec sa raison si elle est connue). Rend la
+   * fonction de désabonnement.
+   */
+  onConnection(listener: (up: boolean, reason?: DownReason) => void): () => void;
   /**
    * Retente la connexion si elle est perdue (une tentative en cours est partagée) ; rend vrai si
    * la connexion est ouverte à la fin, faux sinon. Les changements s'apprennent aussi par

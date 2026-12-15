@@ -4,7 +4,7 @@
 import type { ApiError, Event } from "@contract";
 import { EngineFailure, TransportFailure } from "../api/errors";
 import { API_ERROR_TYPES } from "../i18n/errors";
-import type { ByteMethod, ByteReq, Method, Req, Res, Transport } from "../api/types";
+import type { ByteMethod, ByteReq, DownReason, Method, Req, Res, Transport } from "../api/types";
 
 type Handler<M extends Method> = (r: Req<M>) => Res<M> | Promise<Res<M> | ApiError> | ApiError;
 
@@ -34,7 +34,7 @@ export class FakeTransport implements Transport {
   private bytesHandler: ((method: ByteMethod, request: unknown) => ArrayBuffer | null | ApiError) | null =
     null;
   private readonly events = new Set<(e: Event) => void>();
-  private readonly connection = new Set<(up: boolean) => void>();
+  private readonly connection = new Set<(up: boolean, reason?: DownReason) => void>();
 
   on<M extends Method>(m: M, h: Handler<M>): this {
     this.handlers.set(m, h as (r: unknown) => unknown);
@@ -51,9 +51,9 @@ export class FakeTransport implements Transport {
     for (const l of [...this.events]) l(e);
   }
 
-  /** Émet un changement d'état de la connexion. */
-  connect(up: boolean): void {
-    for (const l of [...this.connection]) l(up);
+  /** Émet un changement d'état de la connexion (avec la raison d'une perte, si elle est dite). */
+  connect(up: boolean, reason?: DownReason): void {
+    for (const l of [...this.connection]) l(up, reason);
   }
 
   async call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>> {
@@ -80,7 +80,7 @@ export class FakeTransport implements Transport {
     return () => this.events.delete(listener);
   }
 
-  onConnection(listener: (up: boolean) => void): () => void {
+  onConnection(listener: (up: boolean, reason?: DownReason) => void): () => void {
     this.connection.add(listener);
     return () => this.connection.delete(listener);
   }

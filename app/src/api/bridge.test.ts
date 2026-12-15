@@ -47,13 +47,19 @@ class FakeSocket extends EventTarget {
     this.dispatchEvent(new Event("open"));
   }
 
-  /** Échec de connexion ou fermeture par le pont (409, panique d'un appel, file pleine). */
+  /** Échec de connexion ou fermeture par le pont (pont absent, panique d'un appel, file pleine). */
   drop(): void {
     if (this.readyState === FakeSocket.CLOSED) return;
     const wasOpen = this.readyState === FakeSocket.OPEN;
     this.readyState = FakeSocket.CLOSED;
     if (!wasOpen) this.dispatchEvent(new Event("error"));
     this.dispatchEvent(new CloseEvent("close", { code: 1006 }));
+  }
+
+  /** Un autre onglet a pris la main : le pont ferme avec 4001 `taken-over`. */
+  takeOver(): void {
+    this.readyState = FakeSocket.CLOSED;
+    this.dispatchEvent(new CloseEvent("close", { code: 4001, reason: "taken-over", wasClean: true }));
   }
 
   reply(msg: unknown): void {
@@ -179,11 +185,11 @@ test("bridge closing the connection lets reconnect publish a snapshot", async ()
   t.dispose();
 });
 
-test("bridge connect retries while the previous client still holds the bridge", async () => {
+test("bridge connect retries while the bridge is not reachable yet", async () => {
   vi.useFakeTimers();
   const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS });
   await flush();
-  // 409 : le navigateur ne voit qu'un échec de connexion, puis sa fermeture.
+  // Pont pas encore à l'écoute : le navigateur ne voit qu'un échec de connexion, puis sa fermeture.
   FakeSocket.last().drop();
   await vi.runOnlyPendingTimersAsync();
   expect(FakeSocket.all).toHaveLength(2);
@@ -296,6 +302,46 @@ test("bridge reconnects by itself after a loss, waiting longer after each failed
   expect(FakeSocket.all).toHaveLength(afterFirstRound + 1);
   t.dispose();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("bridge taken over by another tab never reconnects on its own", async () => {
+  vi.useFakeTimers();
+  const t = await connected();
+  t.autoReconnect();
+  const win = new EventTarget() as unknown as Window;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" }) as unknown as Document;
+  t.watchWake(win, doc);
+  const states: [boolean, string | undefined][] = [];
+  t.onConnection((up, reason) => states.push([up, reason]));
+  const a = t.call("settings", {});
+  FakeSocket.last().takeOver();
+  await expect(a).rejects.toMatchObject({ kind: "disconnected" });
+  expect(states).toEqual([
+    [true, undefined],
+    [false, "taken-over"],
+  ]);
+  // Ni délai, ni retour de la page, ni `online` : aucune tentative.
+  await vi.advanceTimersByTimeAsync(60_000);
+  doc.dispatchEvent(new Event("visibilitychange"));
+  win.dispatchEvent(new Event("online"));
+  await flush();
+  expect(FakeSocket.all).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+  // Un auditeur tardif apprend la raison.
+  const late: [boolean, string | undefined][] = [];
+  t.onConnection((up, reason) => late.push([up, reason]));
+  expect(late).toEqual([[false, "taken-over"]]);
+  // « Reprendre ici » : reconnexion demandée, la main revient à cet onglet.
+  const back = t.reconnect();
+  expect(FakeSocket.all).toHaveLength(2);
+  FakeSocket.last().accept();
+  await expect(back).resolves.toBe(true);
+  expect(states.at(-1)).toEqual([true, undefined]);
+  // Reprise faite : une perte ordinaire se retente seule de nouveau.
+  FakeSocket.last().drop();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(FakeSocket.all).toHaveLength(3);
+  t.dispose();
 });
 
 test("bridge host refuses relative paths without asking the bridge", async () => {

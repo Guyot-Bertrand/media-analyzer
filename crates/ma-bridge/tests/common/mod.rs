@@ -137,10 +137,16 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(b: &Bridge) -> Client {
-        Client {
-            ws: connect(b, &token(), &[])
+        Client::from_ws(
+            connect(b, &token(), &[])
                 .await
                 .expect("connexion du client"),
+        )
+    }
+
+    pub fn from_ws(ws: Ws) -> Client {
+        Client {
+            ws,
             events: VecDeque::new(),
             replies: VecDeque::new(),
         }

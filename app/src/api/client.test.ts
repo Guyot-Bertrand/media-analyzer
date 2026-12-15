@@ -432,6 +432,22 @@ describe("EngineClient", () => {
     expect(late).toEqual([true, false]);
   });
 
+  test("connection listeners learn the takeover by another tab, early or late", () => {
+    const t = new FakeTransport();
+    const client = new EngineClient(t);
+    const early: [boolean, string | undefined][] = [];
+    client.onConnection((up, reason) => early.push([up, reason]));
+    t.connect(true);
+    t.connect(false, "taken-over");
+    const late: [boolean, string | undefined][] = [];
+    client.onConnection((up, reason) => late.push([up, reason]));
+    expect(early).toEqual([
+      [true, undefined],
+      [false, "taken-over"],
+    ]);
+    expect(late).toEqual([[false, "taken-over"]]);
+  });
+
   test("reconnect is handed to the transport", async () => {
     const t = new FakeTransport();
     const client = new EngineClient(t);

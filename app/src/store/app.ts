@@ -41,8 +41,11 @@ export interface Fallback {
 const FALLBACK_CAP = 64;
 
 export interface AppState {
-  /** `connecting` jusqu'au premier état appris du transport. */
-  connection: "connecting" | "up" | "down";
+  /**
+   * `connecting` jusqu'au premier état appris du transport ; `taken-over` : un autre onglet a pris
+   * la main sur le pont (pas de reconnexion automatique, `reconnect` la reprend).
+   */
+  connection: "connecting" | "up" | "down" | "taken-over";
   session: Session | null;
   sessionId: SessionId | null;
   index: IndexInfo | null;
@@ -475,8 +478,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
   /** Dernière connexion vue montée : la première relit l'état ; le client relit aux suivantes. */
   let everUp = false;
-  const offConnection = client.onConnection((up) => {
-    store.setState({ connection: up ? "up" : "down" });
+  const offConnection = client.onConnection((up, reason) => {
+    store.setState({ connection: up ? "up" : reason === "taken-over" ? "taken-over" : "down" });
     if (!up) return;
     store.getState().reloadSettings().catch(logFailure("settings load failed"));
     if (!everUp) {

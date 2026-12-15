@@ -46,6 +46,8 @@ pub(crate) struct ClientSlot {
     pub tx: Outbox,
     /// Ferme la connexion (file pleine, appel en panique).
     pub kill: Arc<Notify>,
+    /// Ferme la connexion avec la trame `ws::TAKEN_OVER` : un autre client a pris la main.
+    pub taken: Arc<Notify>,
 }
 
 impl ClientSlot {
@@ -142,7 +144,7 @@ pub(crate) fn deliver(tx: &Outbox, kill: &Notify, text: String) {
 pub(crate) struct Shared {
     pub engine: Arc<Engine>,
     pub access: Access,
-    /// Un seul client à la fois.
+    /// Un seul client à la fois (le dernier connecté).
     pub slot: Mutex<Option<ClientSlot>>,
     pub next_conn: AtomicU64,
     /// Passe à `true` à l'arrêt du pont : les connexions WebSocket se ferment.
@@ -354,6 +356,7 @@ mod tests {
             conn: 1,
             tx,
             kill: Arc::clone(&kill),
+            taken: Arc::new(Notify::new()),
         };
         client.deliver("a".into());
         client.deliver("b".into());
@@ -376,6 +379,7 @@ mod tests {
             conn: 1,
             tx,
             kill: Arc::clone(&kill),
+            taken: Arc::new(Notify::new()),
         };
         client.deliver("123456".into());
         client.deliver("abcdef".into());

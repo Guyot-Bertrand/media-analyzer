@@ -5,8 +5,9 @@
 //! chemins servent l'application construite. Toutes ces URL vivent sous [`URL_PREFIX`]
 //! (`/media-analyzer/ws`, `/media-analyzer/bytes/…`, `/media-analyzer/host/…`,
 //! `/media-analyzer/`) ; `/` et `/media-analyzer` y redirigent. Écoute sur 127.0.0.1 seulement,
-//! avec jeton, contrôle d'origine et d'hôte, un seul client (voir [`security`]). Aucune logique
-//! métier : tout passe par le répartiteur `ma_engine::api::dispatch`. Jamais livré.
+//! avec jeton, contrôle d'origine et d'hôte (voir [`security`]), un seul client, le dernier
+//! connecté (voir `ws`). Aucune logique métier : tout passe par le répartiteur
+//! `ma_engine::api::dispatch`. Jamais livré.
 
 mod bytes;
 mod host;

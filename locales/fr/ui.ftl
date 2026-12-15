@@ -934,12 +934,15 @@ status-journal-tip = Messages du moteur : cycle de vie (nettoyage du dossier de
 status-connection = { $state ->
     [up] Moteur connecté
     [connecting] Connexion au moteur…
+    [taken-over] Application ouverte dans un autre onglet
    *[down] Moteur déconnecté
 }
 status-connection-tip = Liaison avec le moteur d’analyse (pont local)
 status-reconnect = Reconnecter
 status-reconnect-tip = Rétablir la liaison avec le moteur : l’état du fichier ouvert est relu
 status-reconnect-failed = Reconnexion en échec
+status-take-back = Reprendre ici
+status-take-back-tip = Reprendre la main dans cet onglet : l’autre onglet est alors déconnecté
 status-lang = Langue
 status-lang-tip = Langue de l’interface — appliquée à chaud
 status-lang-fr = FR

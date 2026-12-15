@@ -21,6 +21,7 @@ import type {
   AnswerValue,
   ByteMethod,
   ByteReq,
+  DownReason,
   Method,
   Req,
   ReplyMethod,
@@ -92,9 +93,11 @@ export class EngineClient {
   private readonly finished = new Map<JobId, JobInfo>();
   private readonly eventListeners = new Set<(e: Event) => void>();
   private readonly snapshotListeners = new Set<(s: Snapshot) => void>();
-  private readonly connectionListeners = new Set<(up: boolean) => void>();
+  private readonly connectionListeners = new Set<(up: boolean, reason?: DownReason) => void>();
   /** Dernier état de la connexion appris du transport ; `null` tant qu'il n'a rien dit. */
   private connected: boolean | null = null;
+  /** Raison de la dernière perte, si elle est dite. */
+  private downReason: DownReason | undefined = undefined;
   private readonly unsubscribe: (() => void)[];
   private down = false;
   private disposed = false;
@@ -106,7 +109,7 @@ export class EngineClient {
   constructor(private readonly transport: Transport) {
     this.unsubscribe = [
       transport.onEvent((e) => this.handleEvent(e)),
-      transport.onConnection((up) => this.handleConnection(up)),
+      transport.onConnection((up, reason) => this.handleConnection(up, reason)),
     ];
   }
 
@@ -207,9 +210,9 @@ export class EngineClient {
    * puis chaque changement. Une requête différée attend pendant une coupure (pas de rejet
    * artificiel) : la vue montre l'état de la connexion.
    */
-  onConnection(listener: (up: boolean) => void): () => void {
+  onConnection(listener: (up: boolean, reason?: DownReason) => void): () => void {
     this.connectionListeners.add(listener);
-    if (this.connected !== null) listener(this.connected);
+    if (this.connected !== null) listener(this.connected, this.downReason);
     return () => this.connectionListeners.delete(listener);
   }
 
@@ -391,9 +394,16 @@ export class EngineClient {
     });
   }
 
-  private handleConnection(up: boolean): void {
+  private handleConnection(up: boolean, reason?: DownReason): void {
     this.connected = up;
-    notify(this.connectionListeners, up);
+    this.downReason = up ? undefined : reason;
+    for (const l of [...this.connectionListeners]) {
+      try {
+        l(up, this.downReason);
+      } catch (e) {
+        console.error("engine client listener failed", e);
+      }
+    }
     if (!up) {
       this.down = true;
     } else if (this.down) {
