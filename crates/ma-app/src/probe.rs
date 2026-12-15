@@ -4,6 +4,10 @@
 //! `x-ma-client: 1`, exigé par le pont, et `x-ma-token` si le jeton est activé ;
 //! `Connection: close`, réponse lue jusqu'à la fin) :
 //!
+//! - jeton activé : avant tout envoi, le propriétaire de la socket en écoute sur
+//!   `127.0.0.1:<port>` est lu dans `/proc/net/tcp` et `/proc/net/tcp6` ; un autre compte que le
+//!   nôtre : [`Probe::Foreign`] sans rien envoyer (le jeton ne part jamais chez un autre compte
+//!   qui occuperait le port) ; écoute introuvable : la requête part sans jeton ;
 //! - connexion refusée : [`Probe::Free`] ;
 //! - réponse 200 portant le JSON `{ version, mode, token }` du pont dans le délai :
 //!   [`Probe::Ours`] ;
@@ -54,6 +58,14 @@ pub async fn probe(port: u16, token: Option<&str>, timeout: Duration) -> Probe {
 }
 
 async fn ask(port: u16, token: Option<&str>) -> Probe {
+    let token = match token {
+        None => None,
+        Some(t) => match listener_uid_now(port) {
+            Some(uid) if uid != rustix::process::geteuid().as_raw() => return Probe::Foreign,
+            Some(_) => Some(t),
+            None => None,
+        },
+    };
     let mut stream = match TcpStream::connect(("127.0.0.1", port)).await {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Probe::Free,
@@ -83,6 +95,53 @@ async fn ask(port: u16, token: Option<&str>) -> Probe {
         return Probe::Foreign;
     }
     parse(&raw).unwrap_or(Probe::Foreign)
+}
+
+/// Propriétaire de l'écoute sur `127.0.0.1:<port>` d'après `/proc/net/tcp` et `/proc/net/tcp6`.
+fn listener_uid_now(port: u16) -> Option<u32> {
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .find_map(|f| listener_uid(&std::fs::read_to_string(f).ok()?, port))
+}
+
+/// UID de la socket en écoute (état `0A`) qui reçoit les connexions vers `127.0.0.1:<port>`
+/// dans `table`, texte de `/proc/net/tcp` ou `/proc/net/tcp6` : adresse locale `127.0.0.1`,
+/// `0.0.0.0`, `::` ou `::ffff:127.0.0.1`. Les adresses y sont des mots de 32 bits écrits dans
+/// l'ordre de la machine, le port en hexadécimal.
+#[must_use]
+pub fn listener_uid(table: &str, port: u16) -> Option<u32> {
+    table.lines().skip(1).find_map(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (local, state, uid) = (f.get(1)?, f.get(3)?, f.get(7)?);
+        if *state != "0A" {
+            return None;
+        }
+        let (addr, p) = local.split_once(':')?;
+        if u16::from_str_radix(p, 16).ok()? != port || !accepts_loopback(addr)? {
+            return None;
+        }
+        uid.parse().ok()
+    })
+}
+
+/// L'adresse hexadécimale de `/proc/net/tcp[6]` reçoit-elle les connexions vers 127.0.0.1 ?
+fn accepts_loopback(hex: &str) -> Option<bool> {
+    let words = (0..hex.len() / 8)
+        .map(|i| {
+            let w = u32::from_str_radix(hex.get(8 * i..8 * i + 8)?, 16).ok()?;
+            Some(w.to_ne_bytes())
+        })
+        .collect::<Option<Vec<[u8; 4]>>>()?;
+    Some(match words.as_slice() {
+        [v4] => *v4 == [127, 0, 0, 1] || *v4 == [0; 4],
+        [a, b, c, d] => {
+            *a == [0; 4]
+                && *b == [0; 4]
+                && ((*c == [0; 4] && *d == [0; 4])
+                    || (*c == [0, 0, 0xff, 0xff] && *d == [127, 0, 0, 1]))
+        }
+        _ => return None,
+    })
 }
 
 /// Réponse HTTP/1.1 complète (corps de longueur fixe ou délimité par la fin de la connexion) ;
@@ -244,6 +303,57 @@ mod tests {
         assert_eq!(got, Probe::Foreign);
         assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
         server.abort();
+    }
+
+    const TCP: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:BAAC 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0 100 0 0 10 0
+   1: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 112 1 0 100 0 0 10 0
+   2: 0100007F:1F91 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1002        0 113 1 0 100 0 0 10 0
+   3: 00000000:1F92 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1003        0 114 1 0 100 0 0 10 0
+   4: 0200007F:1F93 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1004        0 115 1 0 100 0 0 10 0
+";
+
+    const TCP6: &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0000000000000000FFFF00000100007F:BAAC 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1005        0 121 1 0
+   1: 00000000000000000000000001000000:BAAD 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1006        0 122 1 0
+   2: 00000000000000000000000000000000:BAAE 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1007        0 123 1 0
+";
+
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn listener_uid_reads_the_loopback_listener() {
+        // 0xBAAC = 47788 ; 0x1F90 = 8080.
+        assert_eq!(listener_uid(TCP, 47788), Some(1000));
+        assert_eq!(listener_uid(TCP, 8080), Some(1001));
+        // Connexion établie (état 01), pas une écoute.
+        assert_eq!(listener_uid(TCP, 8081), None);
+        // 0.0.0.0 reçoit aussi 127.0.0.1 ; 127.0.0.2 non.
+        assert_eq!(listener_uid(TCP, 8082), Some(1003));
+        assert_eq!(listener_uid(TCP, 8083), None);
+        // Aucune entrée.
+        assert_eq!(listener_uid(TCP, 47820), None);
+        assert_eq!(listener_uid("", 47820), None);
+    }
+
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn listener_uid_reads_ipv6_and_ipv4_mapped_listeners() {
+        // ::ffff:127.0.0.1.
+        assert_eq!(listener_uid(TCP6, 47788), Some(1005));
+        // ::1 ne reçoit pas 127.0.0.1.
+        assert_eq!(listener_uid(TCP6, 47789), None);
+        // :: (toutes adresses, double pile).
+        assert_eq!(listener_uid(TCP6, 47790), Some(1007));
+    }
+
+    #[test]
+    fn listener_uid_of_our_bridge_is_ours() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert_eq!(
+            listener_uid_now(port),
+            Some(rustix::process::geteuid().as_raw())
+        );
     }
 
     #[test]

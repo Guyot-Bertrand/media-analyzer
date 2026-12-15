@@ -55,9 +55,26 @@ impl Env {
 
     /// Lance `args` et attend la ligne `URL: <url>` ; rend le processus et l'URL.
     fn spawn_until_url(&self, args: &[&str]) -> (Running, String) {
-        let mut child = self.cmd(args).stdout(Stdio::piped()).spawn().unwrap();
+        let (running, url, _) = self.spawn_logged(args, Stdio::inherit());
+        (running, url)
+    }
+
+    /// Comme [`Env::spawn_until_url`], sortie d'erreur vers `stderr` ; rend aussi la sortie
+    /// standard (lignes déjà lues comprises) à lire jusqu'au bout.
+    fn spawn_logged(
+        &self,
+        args: &[&str],
+        stderr: impl Into<Stdio>,
+    ) -> (Running, String, Box<dyn FnOnce() -> String>) {
+        let mut child = self
+            .cmd(args)
+            .stdout(Stdio::piped())
+            .stderr(stderr)
+            .spawn()
+            .unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut running = Running(Some(child));
+        let mut seen = String::new();
         let mut line = String::new();
         loop {
             line.clear();
@@ -65,8 +82,15 @@ impl Env {
                 let status = running.wait();
                 panic!("sorti sans imprimer son URL : {status}");
             }
+            seen.push_str(&line);
             if let Some(url) = line.trim_end().strip_prefix("URL: ") {
-                return (running, url.to_owned());
+                let url = url.to_owned();
+                let rest = Box::new(move || {
+                    let mut all = seen;
+                    std::io::Read::read_to_string(&mut out, &mut all).unwrap();
+                    all
+                });
+                return (running, url, rest);
             }
         }
     }
@@ -157,14 +181,68 @@ fn url_with_token_enabled_carries_the_persistent_token() {
     let dir = env.config.path().join("media-analyzer");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("launcher.toml"), "port = 50124\ntoken = true\n").unwrap();
-    let first = stdout(&env.output(&["url"]));
+    let first = stdout(&env.output(&["url", "--with-token"]));
     let token = std::fs::read_to_string(dir.join("token")).unwrap();
     assert_eq!(
         first,
-        format!("http://127.0.0.1:50124/media-analyzer/?token={token}")
+        format!(
+            "http://127.0.0.1:50124/media-analyzer/?token={}\n",
+            token.trim()
+        )
     );
     // Stable d'un lancement à l'autre.
-    assert_eq!(stdout(&env.output(&["url"])), first);
+    assert_eq!(stdout(&env.output(&["url", "--with-token"])), first);
+    // Sans `--with-token` : URL sans jeton.
+    assert_eq!(
+        stdout(&env.output(&["url"])),
+        "http://127.0.0.1:50124/media-analyzer/\n"
+    );
+}
+
+/// Revue de sécurité : le jeton n'est jamais imprimé au lancement (la sortie d'un service finit
+/// dans le journal) ; sans jeton, une ligne d'avertissement, une seule fois.
+#[test]
+fn token_is_never_printed_and_the_no_token_notice_is_printed_once() {
+    let notice = "jeton désactivé : tout compte local de cette machine peut utiliser \
+                  l'application (token = true dans launcher.toml pour l'exiger)";
+    for (token, args) in [
+        (true, vec!["--no-browser"]),
+        (false, vec!["--no-browser"]),
+        (false, vec!["serve"]),
+    ] {
+        let env = Env::new();
+        let dir = env.config.path().join("media-analyzer");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("launcher.toml"), format!("token = {token}\n")).unwrap();
+        let port = free_port().to_string();
+        let err_path = env.work.path().join("stderr.txt");
+        let err_file = std::fs::File::create(&err_path).unwrap();
+        let mut full: Vec<&str> = args.clone();
+        if full[0] == "serve" {
+            full.push("--port");
+        } else {
+            full.insert(0, "--port");
+        }
+        let at = full.iter().position(|a| *a == "--port").unwrap() + 1;
+        full.insert(at, &port);
+        full.extend(["--static", env.static_dir()]);
+        let (mut app, url, rest) = env.spawn_logged(&full, err_file);
+        assert_eq!(url, format!("http://127.0.0.1:{port}/media-analyzer/"));
+        app.sigterm();
+        assert!(app.wait().success());
+        let out = rest();
+        let err = std::fs::read_to_string(&err_path).unwrap();
+        if token {
+            let t = std::fs::read_to_string(dir.join("token")).unwrap();
+            assert!(!out.contains(t.trim()), "{out}");
+            assert!(!err.contains(t.trim()), "{err}");
+            assert!(out.contains("jeton exigé"), "{out}");
+            assert!(!err.contains("jeton désactivé"), "{err}");
+        } else {
+            assert_eq!(err.matches(notice).count(), 1, "{args:?} : {err}");
+            assert!(!out.contains("jeton exigé"), "{out}");
+        }
+    }
 }
 
 #[test]
