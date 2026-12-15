@@ -15,7 +15,10 @@ mod ws;
 
 use std::path::PathBuf;
 
-pub use host::{FileStat, MAX_ENTRIES, PathEntry, complete_path, stat_path};
+pub use host::{
+    DirEntry, DirListing, FileStat, ListError, MAX_ENTRIES, MAX_LIST, PathEntry, complete_path,
+    list_dir, stat_path,
+};
 pub use server::{Bridge, BridgeConfig};
 pub use ws::MAX_MESSAGE;
 

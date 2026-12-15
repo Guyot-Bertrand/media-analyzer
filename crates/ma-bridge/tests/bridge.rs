@@ -242,12 +242,80 @@ async fn host_stat_and_complete_list_the_directory() {
         "/host/complete?prefix=a",
         "/host/complete?prefix=",
         "/host/stat?path=a.ts",
+        "/host/list?dir=a",
     ] {
         let r = fetch(path.to_owned()).await.unwrap();
         assert_eq!(r.status().as_u16(), 400, "{path}");
         let v: Value = r.json().await.unwrap();
         assert_eq!(v["kind"], "bad_request", "{path}");
     }
+    h.bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_list_and_home_serve_the_folder() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.ts"), b"0123").unwrap();
+    std::fs::create_dir(dir.path().join("b")).unwrap();
+    std::fs::write(dir.path().join(".hidden"), b"").unwrap();
+    let root = dir.path().to_str().unwrap();
+    let fetch = |path: String| get(b, &path).header("x-ma-token", token()).send();
+
+    // Liste d'un dossier : entrées complètes, cachées comprises.
+    let v: Value = fetch(format!("/host/list?dir={root}"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut expected = json!({ "entries": [], "truncated": false });
+    for (name, is_dir, size) in [
+        (".hidden", false, Some(0)),
+        ("a.ts", false, Some(4)),
+        ("b", true, None),
+    ] {
+        let md = std::fs::metadata(dir.path().join(name)).unwrap();
+        let ms = md
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        expected["entries"].as_array_mut().unwrap().push(
+            json!({ "name": name, "is_dir": is_dir, "size": size, "modified_ms": u64::try_from(ms).unwrap() }),
+        );
+    }
+    assert_eq!(v, expected);
+    let r = fetch(format!("/host/list?dir={root}/absent"))
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    assert_eq!(
+        r.json::<Value>().await.unwrap(),
+        json!({ "kind": "missing" })
+    );
+    // Dossier illisible : 403 (sauté en root, où les droits ne s'appliquent pas).
+    if !rustix::process::geteuid().is_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path().join("b");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let r = fetch(format!("/host/list?dir={root}/b")).await.unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r.status().as_u16(), 403);
+        assert_eq!(
+            r.json::<Value>().await.unwrap(),
+            json!({ "kind": "denied" })
+        );
+    }
+    let r = fetch("/host/home".to_owned()).await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert!(
+        std::path::Path::new(v["path"].as_str().unwrap()).is_absolute(),
+        "{v}"
+    );
     h.bridge.shutdown().await;
 }
 

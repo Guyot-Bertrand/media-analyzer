@@ -1,6 +1,6 @@
 # Corpus de conformité public (D9) : flux des suites ITU-T JVT (H.264.1) et JCT-VC (H.265.1),
 # téléchargés par `cargo xtask corpus fetch` dans `$MA_CORPUS_PUBLIC` (défaut
-# `~/media-analyzer-corpus/public`), hors Git. Le cache ne garde que le flux extrait,
+# `corpus/public` du dépôt), ignoré par git. Le cache ne garde que le flux extrait,
 # `<name>.264` ou `<name>.265`.
 #
 # Champs : name ; codec (« h264 » | « hevc ») ; url (archive zip officielle) ; sha256 (de

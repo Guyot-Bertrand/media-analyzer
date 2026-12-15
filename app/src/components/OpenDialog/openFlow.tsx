@@ -1,4 +1,4 @@
-// Ouverture d'un fichier, commune à l'accueil et à l'écran principal : dialogue d'ouverture (Ctrl+O,
+// Ouverture d'un fichier, commune à l'accueil et à l'écran principal : fenêtre d'ouverture (Ctrl+O,
 // bouton « Ouvrir… »), requête `open`, puis ce que la session ouverte devient d'après les
 // événements du moteur — choix du format (`needs_format`), échec (`failed`, ou rejet de `open`) dit
 // par le dialogue d'erreur, fichier prêt ajouté aux récents (taille et date de modification lues par
@@ -14,9 +14,9 @@ import { useApp, useAppStore, useClient, useHost } from "../../store/context";
 import type { RecentFile } from "../../store/prefs";
 import type { Failure } from "../EmptyState/EmptyState";
 import { ErrorDialog } from "../ErrorDialog/ErrorDialog";
+import { FileBrowser } from "../FileBrowser/FileBrowser";
 import { FormatChoiceDialog } from "../FormatChoiceDialog/FormatChoiceDialog";
 import { OPEN_SHORTCUT } from "../TitleBar/TitleBar";
-import { OpenDialog } from "./OpenDialog";
 
 /** Format imposé à l'ouverture, et sa mémorisation pour l'extension. */
 export interface FormatChosen {
@@ -27,7 +27,7 @@ export interface FormatChosen {
 export interface OpenFlow {
   /** Ouvre `path` (espaces de tête et de fin retirés ; vide : rien). */
   open: (path: string, chosen?: FormatChosen) => void;
-  /** Affiche le dialogue d'ouverture, saisie de départ `path`. */
+  /** Affiche la fenêtre d'ouverture, partant du chemin `path` (son dossier, gardé dans le champ). */
   showOpenDialog: (path?: string) => void;
   /** Ferme le fichier ouvert (retour à l'accueil). */
   closeFile: () => void;
@@ -185,7 +185,7 @@ export function OpenFlowProvider({ children }: { children: ReactNode }): JSX.Ele
     <OpenFlowContext.Provider value={value}>
       {children}
       {dialog !== null && (
-        <OpenDialog initialPath={dialog.path} onOpen={(p) => open(p)} onClose={() => setDialog(null)} />
+        <FileBrowser initialPath={dialog.path} onOpen={(p) => open(p)} onClose={() => setDialog(null)} />
       )}
       {dialog === null && failure === null && needsFormat !== null && mine !== null && (
         <FormatChoiceDialog

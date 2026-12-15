@@ -24,7 +24,7 @@ function failed(session: number, error: ApiError): Session {
   return { session, state: "failed", file: null, error, suggested: null };
 }
 
-/** Saisie d'un chemin dans le dialogue d'ouverture affiché, puis Entrée. */
+/** Saisie d'un chemin dans la fenêtre d'ouverture affichée, puis Entrée. */
 function enterPath(path: string): void {
   const field = screen.getByTestId("open-path");
   fireEvent.change(field, { target: { value: path } });
@@ -146,6 +146,8 @@ describe("open flow", () => {
     const { store } = renderApp(transport);
     fireEvent.click(screen.getByTestId("welcome-open"));
     enterPath("/data/a.ts");
+    // Chemin validé : la fenêtre se ferme une fois l'état du chemin lu (un fichier s'ouvre).
+    await waitFor(() => expect(screen.queryByTestId("open-dialog")).toBeNull());
     fireEvent.click(screen.getByTestId("welcome-open"));
     enterPath("/data/b.ts");
     await waitFor(() => expect(pending).toHaveLength(2));

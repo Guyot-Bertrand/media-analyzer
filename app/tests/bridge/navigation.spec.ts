@@ -173,6 +173,34 @@ test("rap and i modes filter thumbnails and stepping", async ({ app }) => {
   await expect(page.locator('[data-testid="thumb"][data-closed-gop="false"]').first()).toBeVisible();
 });
 
+test("mouse wheel scrolls the thumbnails of ts_ref without changing the current frame", async ({ app }) => {
+  covers("NAV.THUMB.04");
+  await app.openFile("ts_ref.ts");
+  const { page } = app;
+  await expect(thumbs(page)).toHaveCount(7);
+  await expect.poll(() => shownPres(page)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  await expect(cursor(page)).toHaveAttribute("data-pres", "0");
+  // Trois crans de souris (100 px chacun dans Chromium) au-dessus de la barre.
+  await thumb(page, 3).hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => shownPres(page)).toEqual([3, 4, 5, 6, 7, 8, 9]);
+  await expect(cursor(page)).toHaveAttribute("data-pres", "0");
+  await expect(page.getByTestId("video-info")).toContainText("Prés. 0");
+  // Images des vignettes demandées une fois le défilement arrêté.
+  await expect(thumb(page, 9).locator("canvas")).toHaveAttribute("data-state", "ready");
+  // « Recentrer » : l'image courante revient dans la barre, sans changer d'image.
+  await page.getByTestId("thumb-recenter").click();
+  await expect.poll(() => shownPres(page)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  await expect(page.getByTestId("thumb-recenter")).toHaveCount(0);
+  await expect(cursor(page)).toHaveAttribute("data-pres", "0");
+  // Changement d'image courante après un défilement : la barre se recentre sur elle.
+  await page.mouse.wheel(0, 500);
+  await expect.poll(async () => (await shownPres(page))[0]).toBe(5);
+  await goto(page, "50");
+  await expect.poll(() => shownPres(page)).toEqual([47, 48, 49, 50, 51, 52, 53]);
+  await expect(thumb(page, 50)).toHaveAttribute("aria-selected", "true");
+});
+
 test("goto 50 moves thumbnails and position bar to frame 50", async ({ app }) => {
   covers("NAV.GOTO.01", "UI.SYNC.01");
   await app.openFile("ts_ref.ts");

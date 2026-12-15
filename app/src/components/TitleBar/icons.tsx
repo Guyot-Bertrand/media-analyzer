@@ -12,6 +12,10 @@ export const ICONS = {
   report: "M4 4h16v16H4zM4 15h16",
   data: "M4 4h16v16H4zM15 4v16",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+  // Fenêtre d'ouverture : fichier, dossier personnel, racine du disque.
+  file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  home: "M4 11l8-7 8 7M6 9v11h12V9",
+  root: "M3 14h18v6H3zM5 14l2-9h10l2 9M17 17h.01",
 } as const;
 
 export type IconName = keyof typeof ICONS;

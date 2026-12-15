@@ -1,20 +1,59 @@
-// Ouverture d'un fichier sur le pont (vrai moteur) : fichiers fabriqués dans le dossier du test
-// (texte, vide, sans droit de lecture) et dialogue d'erreur de chacun, application utilisable
-// ensuite (STRUCT.OPEN.04) ; extension inconnue (copie de `ts_ref` en `.xyz`) : choix du format,
-// association mémorisée, second fichier ouvert directement (STRUCT.OPEN.05).
+// Ouverture d'un fichier sur le pont (vrai moteur) : fenêtre d'ouverture dans le dossier du corpus
+// généré, filtre des formats ouvrables, double-clic, départ du dossier du dernier fichier ouvert
+// (UI.OPEN.01) ; fichiers fabriqués dans le dossier du test (texte, vide, sans droit de lecture) et
+// dialogue d'erreur de chacun, application utilisable ensuite (STRUCT.OPEN.04) ; extension
+// inconnue (copie de `ts_ref` en `.xyz`) : choix du format, association mémorisée, second fichier
+// ouvert directement (STRUCT.OPEN.05).
 import { chmodSync, copyFileSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, corpusFile, expect, showOpenDialog, test } from "./fixtures";
 
 bridgePerFile();
 
-/** Saisie de `path` dans le dialogue d'ouverture, puis Entrée. */
+/** Saisie de `path` dans la fenêtre d'ouverture, puis Entrée. */
 async function typePath(page: Page, path: string): Promise<void> {
   await showOpenDialog(page);
   await page.getByTestId("open-path").fill(path);
   await page.getByTestId("open-path").press("Enter");
 }
+
+test("the open window browses the corpus folder and starts from the last file", async ({ app, engine }) => {
+  covers("UI.OPEN.01");
+  const { page } = app;
+  const corpus = dirname(corpusFile("ts_ref.ts"));
+  corpusFile("es_h264_bin.bin");
+  await showOpenDialog(page);
+  const dialog = page.getByRole("dialog", { name: "Ouvrir un fichier" });
+  const field = page.getByTestId("open-path");
+  const entry = (name: string) => dialog.locator(`[data-testid="open-entry"][data-name="${name}"]`);
+  await field.fill(`${corpus}/`);
+  await field.press("Enter");
+  await expect(field).toHaveValue(`${corpus}/`);
+  await expect(entry("ts_ref.ts")).toBeVisible();
+  await expect(entry("es_h264.h264")).toBeVisible();
+  // Extension non ouvrable : seulement avec « Tous les fichiers ».
+  await expect(entry("es_h264_bin.bin")).toHaveCount(0);
+  await dialog.getByRole("checkbox", { name: "Tous les fichiers" }).check();
+  await expect(entry("es_h264_bin.bin")).toBeVisible();
+  // Fil d'Ariane du dossier courant.
+  const crumbs = dialog.getByRole("navigation", { name: "Dossier courant" });
+  await expect(crumbs.getByRole("button").last()).toHaveText(basename(corpus));
+
+  await entry("ts_ref.ts").dblclick();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+  await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
+  expect(engine.of("open").at(-1)?.request).toEqual({ path: `${corpus}/ts_ref.ts` });
+
+  // Rouverte : la fenêtre part du dossier du dernier fichier ouvert.
+  await showOpenDialog(page);
+  await expect(field).toHaveValue(`${corpus}/`);
+  await expect(entry("ts_ref.ts")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
 
 /** Ouvre `path`, lit le dialogue d'erreur (titre, message), le ferme : retour à l'accueil. */
 async function failedOpen(page: Page, path: string, title: string, message: string): Promise<void> {

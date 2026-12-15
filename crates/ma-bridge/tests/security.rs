@@ -80,6 +80,8 @@ async fn refuses_missing_or_wrong_token() {
         "/bytes/syntax_bytes/1/256/0",
         "/host/stat?path=/",
         "/host/complete?prefix=/",
+        "/host/list?dir=/",
+        "/host/home",
     ] {
         let r = get(b, path).send().await.unwrap();
         assert_eq!(r.status().as_u16(), 401, "{path} sans jeton");

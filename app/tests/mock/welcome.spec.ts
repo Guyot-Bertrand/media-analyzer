@@ -2,8 +2,11 @@
 // (appel `session` enregistré avant l'ouverture), ouverture par le chemin enregistré
 // (`open {path: "ts_ref.ts"}`), puis fichier ajouté aux récents (taille rendue par le moteur ; le
 // mock n'a pas de fichiers locaux, l'état du récent n'est pas affirmé ici). Les erreurs
-// d'ouverture et le choix du format se vérifient sur le pont (`tests/bridge/open.spec.ts`).
+// d'ouverture et le choix du format se vérifient sur le pont (`tests/bridge/open.spec.ts`). Fenêtre
+// d'ouverture sur l'arborescence fixe du mock (`MOCK_TREE`) : dossier personnel, dossier `corpus`,
+// ouverture d'un enregistrement par son chemin complet (UI.OPEN.01).
 import { expect, test } from "@playwright/test";
+import { covers } from "../../src/test/covers";
 
 test("welcome screen opens a recorded file by path", async ({ page }) => {
   await page.goto("/?mock=ts_ref");
@@ -35,4 +38,32 @@ test("welcome screen opens a recorded file by path", async ({ page }) => {
   await expect(row).toHaveCount(1);
   await expect(row.locator(".recent-name")).toHaveText("ts_ref.ts");
   await expect(row.getByTestId("recent-size")).toHaveText("1,42 Mo");
+});
+
+test("open window browses the mock tree from the home folder", async ({ page }) => {
+  covers("UI.OPEN.01");
+  await page.goto("/?mock=ts_ref");
+  await expect(page.getByTestId("welcome")).toBeVisible();
+  await page.getByTestId("welcome-open").click();
+  const dialog = page.getByRole("dialog", { name: "Ouvrir un fichier" });
+  const field = page.getByTestId("open-path");
+  const entries = dialog.getByTestId("open-entry");
+  // Aucun récent : le dossier personnel du mock, sans fichier non ouvrable ni caché.
+  await expect(field).toHaveValue("/home/demo/");
+  await expect(entries).toHaveCount(1);
+  await expect(entries.first()).toHaveAttribute("data-name", "corpus");
+  await entries.first().dblclick();
+  await expect(field).toHaveValue("/home/demo/corpus/");
+  await expect(entries).toHaveCount(4);
+  // Clavier : Retour arrière remonte, Entrée redescend dans le dossier quitté.
+  const list = dialog.getByTestId("open-list");
+  await list.focus();
+  await page.keyboard.press("Backspace");
+  await expect(field).toHaveValue("/home/demo/");
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveValue("/home/demo/corpus/");
+  await dialog.locator('[data-testid="open-entry"][data-name="ts_ref.ts"]').dblclick();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("session")).toHaveAttribute("data-state", "ready");
+  await expect(page.locator(".titlebar-file-name")).toHaveText("ts_ref.ts");
 });
