@@ -240,7 +240,7 @@ describe("app shell", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  test("open button and ctrl+o show the path dialog over an inert shell", () => {
+  test("open button and ctrl+o show the open window over an inert shell", async () => {
     const transport = new FakeTransport().on("open", () => 2);
     renderWithApp(<Shell />, { transport, prefs: { hidden: SHOWN } });
     fireEvent.click(screen.getByRole("button", { name: "Ouvrir…" }));
@@ -254,7 +254,10 @@ describe("app shell", () => {
     expect(field).toHaveFocus();
     fireEvent.change(field, { target: { value: "/synthetic/one_program.ts" } });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(transport.calls).toContainEqual({ method: "open", request: { path: "/synthetic/one_program.ts" } });
+    // L'état du chemin lu par l'hôte (un fichier), il s'ouvre.
+    await waitFor(() =>
+      expect(transport.calls).toContainEqual({ method: "open", request: { path: "/synthetic/one_program.ts" } }),
+    );
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
