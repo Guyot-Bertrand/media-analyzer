@@ -6,7 +6,8 @@ mod common;
 use std::net::Ipv4Addr;
 
 use common::{
-    Client, cfg, close, connect, connect_url, get, get_raw, post, refused, start, token, ws_url,
+    Client, cfg, close, connect, connect_url, get, get_bare, get_raw, post, refused, start, token,
+    ws_url,
 };
 use futures_util::{SinkExt, StreamExt};
 use ma_bridge::{Auth, BridgeConfig, MAX_MESSAGE, Mode};
@@ -386,5 +387,197 @@ async fn a_fixed_token_is_the_only_one_accepted() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 200);
+    h.bridge.shutdown().await;
+}
+
+/// Revue de sécurité (paquets 0.6) S1 : sans jeton, une autre page peut charger `/host/…` ou
+/// `/bytes/…` en sous-ressource (`<img>`, `<script>` : ni `Origin`, ni en-tête choisi) et en
+/// déduire l'existence d'un fichier. Ces routes exigent l'en-tête `x-ma-client: 1`, que seule
+/// l'interface envoie (une page d'un autre site ne peut pas le poser sans requête préalable CORS,
+/// que le pont n'accepte pas).
+#[tokio::test]
+async fn host_and_bytes_routes_need_the_client_header() {
+    let h = start(BridgeConfig {
+        auth: Auth::Disabled,
+        ..BridgeConfig::default()
+    })
+    .await;
+    let b = &h.bridge;
+    for path in [
+        "/host/stat?path=/",
+        "/host/list?dir=/",
+        "/bytes/frame_pixels/1/1",
+    ] {
+        let r = get_bare(b, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{path} sans x-ma-client");
+        let r = get_bare(b, path)
+            .header("x-ma-client", "0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{path} x-ma-client faux");
+        let r = get(b, path).send().await.unwrap();
+        assert!(
+            ![401, 403].contains(&r.status().as_u16()),
+            "{path} avec x-ma-client : {}",
+            r.status()
+        );
+    }
+    // Le WebSocket (aucun en-tête choisi possible) reste gardé par `Origin`.
+    let ws = connect_url(&ws_url(b, "/ws", ""), &[]).await.unwrap().0;
+    close(ws).await;
+    h.bridge.shutdown().await;
+}
+
+/// S1 : `Sec-Fetch-Site` `cross-site` ou `same-site` est refusé partout, sauf la navigation de
+/// premier niveau vers l'application ou ses redirections (lien, favori).
+#[tokio::test]
+async fn cross_site_fetches_are_refused_except_top_level_navigation() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<p>app</p>").unwrap();
+    let h = start(BridgeConfig {
+        static_dir: Some(dist.path().to_owned()),
+        ..cfg()
+    })
+    .await;
+    let b = &h.bridge;
+    for site in ["cross-site", "same-site"] {
+        for path in [
+            "/host/stat?path=/",
+            "/host/info",
+            "/bytes/frame_pixels/1/1",
+            "/",
+            "/index.html",
+        ] {
+            let r = get(b, path)
+                .header("x-ma-token", token())
+                .header("sec-fetch-site", site)
+                .header("sec-fetch-mode", "no-cors")
+                .header("sec-fetch-dest", "image")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status().as_u16(), 403, "{site} {path}");
+        }
+        // Une navigation vers une route du pont n'est pas une ouverture de l'application.
+        let r = get(b, "/host/info")
+            .header("x-ma-token", token())
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status().as_u16(),
+            403,
+            "{site} navigation vers /host/info"
+        );
+        let fetch_site = [
+            ("sec-fetch-site", site),
+            ("sec-fetch-mode", "websocket"),
+            ("sec-fetch-dest", "websocket"),
+        ];
+        assert_eq!(
+            refused(connect(b, &token(), &fetch_site).await),
+            403,
+            "{site} /ws"
+        );
+        // Lien ou favori : navigation de premier niveau vers l'application et ses redirections.
+        let r = get(b, "/")
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{site} navigation");
+        let r = get_raw(b, "/?token=ab")
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 308, "{site} redirection");
+        // Navigation dans un cadre : refusée (seul le document de premier niveau passe).
+        let r = get(b, "/")
+            .header("sec-fetch-site", site)
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "iframe")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{site} cadre");
+    }
+    // Même origine et saisie directe (`none`) : acceptées.
+    for site in ["same-origin", "none"] {
+        let r = get(b, "/host/info")
+            .header("x-ma-token", token())
+            .header("sec-fetch-site", site)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200, "{site}");
+        let ws = connect(b, &token(), &[("sec-fetch-site", site)])
+            .await
+            .unwrap();
+        close(ws).await;
+    }
+    h.bridge.shutdown().await;
+}
+
+/// S1 et S2 : chaque réponse (statique, API, refus) interdit son chargement par une autre origine
+/// et son affichage dans un cadre.
+#[tokio::test]
+async fn every_response_forbids_framing_and_cross_origin_loading() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<p>app</p>").unwrap();
+    let h = start(BridgeConfig {
+        static_dir: Some(dist.path().to_owned()),
+        ..cfg()
+    })
+    .await;
+    let b = &h.bridge;
+    let responses = [
+        ("statique", get(b, "/").send().await.unwrap()),
+        (
+            "API",
+            get(b, "/host/info")
+                .header("x-ma-token", token())
+                .send()
+                .await
+                .unwrap(),
+        ),
+        ("refus du jeton", get(b, "/host/info").send().await.unwrap()),
+        (
+            "refus du site",
+            get(b, "/")
+                .header("origin", "http://evil.example")
+                .send()
+                .await
+                .unwrap(),
+        ),
+        ("redirection", get_raw(b, "/").send().await.unwrap()),
+    ];
+    for (what, r) in responses {
+        let header = |name: &str| {
+            r.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            header("content-security-policy").as_deref(),
+            Some("frame-ancestors 'none'"),
+            "{what}"
+        );
+        assert_eq!(header("x-frame-options").as_deref(), Some("DENY"), "{what}");
+        assert_eq!(
+            header("cross-origin-resource-policy").as_deref(),
+            Some("same-origin"),
+            "{what}"
+        );
+    }
     h.bridge.shutdown().await;
 }

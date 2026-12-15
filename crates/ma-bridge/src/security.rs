@@ -4,21 +4,33 @@
 //!   par `--dev-origin` (proxy de développement) : refus 403 sinon (rebinding DNS) ;
 //! - `Origin`, quand il est présent, doit être `http://127.0.0.1:<port>` ou l'origine Vite :
 //!   refus 403 sinon (autre page du navigateur). Absent, il n'est pas exigé : un navigateur
-//!   l'envoie toujours sur un WebSocket et sur une requête d'une autre origine, son absence
-//!   désigne donc un client hors navigateur ou une requête de même origine ;
+//!   l'envoie toujours sur un WebSocket et sur un `fetch` ou une requête `POST` d'une autre
+//!   origine, mais **pas** sur une sous-ressource `GET` (`<img>`, `<script>`, `<link>`), qui
+//!   passe donc ce contrôle ; d'où les deux suivants ;
+//! - `Sec-Fetch-Site` (navigateurs récents), quand il vaut `cross-site` ou `same-site` : refus
+//!   403 sur toutes les routes, sauf la navigation de premier niveau (`Sec-Fetch-Mode: navigate`
+//!   et `Sec-Fetch-Dest: document`) vers l'application ou ses redirections (lien, favori) ;
+//! - en-tête `x-ma-client: 1` exigé par `/bytes/…` et `/host/…` (refus 403) : seule l'interface
+//!   l'envoie ; une page d'un autre site ne peut pas poser cet en-tête sans requête préalable
+//!   CORS, que le pont n'accepte pas (aucun en-tête CORS) : ni sous-ressource ni `fetch` d'une
+//!   autre page ne sert d'oracle d'existence d'un fichier, jeton activé ou non ;
 //! - jeton : pour `/ws`, sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol` (celui du
 //!   navigateur : le jeton n'apparaît pas dans l'URL) ou paramètre `token` (clients hors
 //!   navigateur, tests) ; en-tête `x-ma-token` pour `/bytes/…` et `/host/…` ; comparé en temps
 //!   constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas. Jeton désactivé
 //!   (`Auth::Disabled`, binaire installé par défaut) : ces gardes laissent tout passer, `Host` et
 //!   `Origin` restent contrôlés.
+//!
+//! Toute réponse porte `Cross-Origin-Resource-Policy: same-origin` (aucune autre origine ne peut
+//! la lire en sous-ressource), `Content-Security-Policy: frame-ancestors 'none'` et
+//! `X-Frame-Options: DENY` (aucun affichage dans un cadre : détournement de clic).
 
 use std::fmt::Write as _;
 use std::io::Read;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -35,6 +47,15 @@ pub const TOKEN_BYTES: usize = 32;
 
 /// En-tête du jeton des routes HTTP.
 pub const TOKEN_HEADER: &str = "x-ma-token";
+
+/// En-tête exigé par `/bytes/…` et `/host/…` (valeur [`CLIENT_VALUE`]), posé par l'interface.
+pub const CLIENT_HEADER: &str = "x-ma-client";
+
+/// Valeur de [`CLIENT_HEADER`].
+pub const CLIENT_VALUE: &str = "1";
+
+/// Politique de cadre ajoutée à `Content-Security-Policy`.
+const FRAME_ANCESTORS: &str = "frame-ancestors 'none'";
 
 /// Ce que le contrôle accepte : valeurs exactes de `Host` et `Origin`, jeton (`None` : aucun
 /// jeton exigé).
@@ -106,6 +127,49 @@ impl Access {
     }
 }
 
+/// Chemin d'une route du pont (`/ws`, `/bytes/…`, `/host/…` sous le préfixe), par opposition
+/// à l'application construite et aux redirections.
+fn is_bridge_route(path: &str) -> bool {
+    path.strip_prefix(crate::URL_PREFIX)
+        .is_some_and(|r| r == "/ws" || r.starts_with("/bytes/") || r.starts_with("/host/"))
+}
+
+/// Refus selon `Sec-Fetch-Site` : `cross-site` ou `same-site` sont refusés (403), sauf une
+/// navigation de premier niveau (`navigate`, `document`) hors des routes du pont.
+fn fetch_site_refusal(path: &str, headers: &HeaderMap) -> Option<StatusCode> {
+    let value = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if !matches!(value("sec-fetch-site"), Some("cross-site" | "same-site")) {
+        return None;
+    }
+    let top_level =
+        value("sec-fetch-mode") == Some("navigate") && value("sec-fetch-dest") == Some("document");
+    if top_level && !is_bridge_route(path) {
+        None
+    } else {
+        Some(StatusCode::FORBIDDEN)
+    }
+}
+
+/// Pose les en-têtes de protection de toute réponse ; une politique `Content-Security-Policy`
+/// déjà présente est complétée, jamais remplacée.
+fn harden(headers: &mut HeaderMap) {
+    headers.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    let csp = match headers
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+    {
+        Some(p) if p.contains("frame-ancestors") => return,
+        Some(p) => HeaderValue::from_str(&format!("{p}; {FRAME_ANCESTORS}"))
+            .unwrap_or(HeaderValue::from_static(FRAME_ANCESTORS)),
+        None => HeaderValue::from_static(FRAME_ANCESTORS),
+    };
+    headers.insert(header::CONTENT_SECURITY_POLICY, csp);
+}
+
 /// Valeur du paramètre `token` d'une chaîne de requête (le jeton est hexadécimal : aucun
 /// décodage d'URL n'est nécessaire ; un jeton encodé ne correspond simplement pas).
 fn query_token(query: Option<&str>) -> Option<&str> {
@@ -154,14 +218,30 @@ async fn pass(refusal: Option<StatusCode>, req: Request, next: Next) -> Response
     }
 }
 
-/// Couche de toutes les routes (statiques comprises) : `Host` et `Origin`.
+/// Couche de toutes les routes (statiques comprises) : `Host`, `Origin` et `Sec-Fetch-Site` ;
+/// en-têtes de protection sur toute réponse, refus compris.
 pub(crate) async fn guard_site(
     State(shared): State<Arc<Shared>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let refusal = shared.access.site_refusal(req.headers());
-    pass(refusal, req, next).await
+    let refusal = shared
+        .access
+        .site_refusal(req.headers())
+        .or_else(|| fetch_site_refusal(req.uri().path(), req.headers()));
+    let mut res = pass(refusal, req, next).await;
+    harden(res.headers_mut());
+    res
+}
+
+/// Couche de `/bytes/…` et `/host/…` : en-tête [`CLIENT_HEADER`] exigé (403 sinon), quel que soit
+/// le réglage du jeton.
+pub(crate) async fn guard_client(req: Request, next: Next) -> Response {
+    let ok = req
+        .headers()
+        .get(CLIENT_HEADER)
+        .is_some_and(|v| v.as_bytes() == CLIENT_VALUE.as_bytes());
+    pass((!ok).then_some(StatusCode::FORBIDDEN), req, next).await
 }
 
 /// Couche de `/ws` : jeton en sous-protocole `ma-token.<jeton>`, sinon en paramètre `token`.
@@ -253,6 +333,39 @@ mod tests {
             assert!(Access::new(1, Some(bad), None).is_err(), "{bad}");
         }
         assert_eq!(Access::new(1, None, None).unwrap().hosts, ["127.0.0.1:1"]);
+    }
+
+    /// Revue de sécurité S2 : une politique déjà posée est complétée, jamais remplacée.
+    #[test]
+    fn hardening_merges_an_existing_content_security_policy() {
+        let csp = |given: Option<&'static str>| {
+            let mut h = HeaderMap::new();
+            if let Some(v) = given {
+                h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(v));
+            }
+            harden(&mut h);
+            assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+            assert_eq!(h["cross-origin-resource-policy"], "same-origin");
+            h[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(csp(None), "frame-ancestors 'none'");
+        assert_eq!(
+            csp(Some("default-src 'self'")),
+            "default-src 'self'; frame-ancestors 'none'"
+        );
+        assert_eq!(
+            csp(Some("frame-ancestors 'self'")),
+            "frame-ancestors 'self'",
+            "une politique de cadre déjà choisie est gardée"
+        );
+        assert!(is_bridge_route("/media-analyzer/ws"));
+        assert!(is_bridge_route("/media-analyzer/host/info"));
+        assert!(!is_bridge_route("/media-analyzer/"));
+        assert!(!is_bridge_route("/media-analyzer/wsx"));
+        assert!(!is_bridge_route("/host/info"));
     }
 
     #[test]

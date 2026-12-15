@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::Request;
 use axum::http::{StatusCode, Uri};
-use axum::middleware::from_fn_with_state;
+use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use ma_engine::Engine;
@@ -21,7 +21,9 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tower_http::services::ServeDir;
 
 use crate::protocol::ServerMsg;
-use crate::security::{Access, guard_header_token, guard_query_token, guard_site, random_token};
+use crate::security::{
+    Access, guard_client, guard_header_token, guard_query_token, guard_site, random_token,
+};
 use crate::{URL_PREFIX, bytes, host, ws};
 
 /// Attente d'un événement par le fil `ma-bridge-events` avant de relire le signal d'arrêt.
@@ -279,7 +281,9 @@ impl Bridge {
             .route("/host/home", get(host::home))
             .route("/host/info", get(host::info))
             .route("/host/quit", post(host::quit))
-            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_header_token));
+            .route_layer(from_fn_with_state(Arc::clone(&shared), guard_header_token))
+            // Couche externe, vue d'abord : `x-ma-client` (voir `security`).
+            .route_layer(from_fn(guard_client));
         // Tout vit sous `URL_PREFIX` ; `/` et le préfixe sans `/` final y redirigent ; les autres
         // chemins du préfixe servent l'application construite, le reste est 404.
         let files = cfg.static_dir.map(ServeDir::new);

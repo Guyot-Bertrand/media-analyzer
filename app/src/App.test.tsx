@@ -1,6 +1,7 @@
 import { act, fireEvent, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { App } from "./App";
+import { TransportFailure } from "./api/errors";
 import { syntheticSettings } from "./test/fixtures/syntheticEngine";
 import { fakeHost, renderWithApp } from "./test/render";
 
@@ -60,4 +61,25 @@ test("quit from the file menu shows the stopped screen and never reconnects", as
   expect(screen.queryByTestId("connection")).toBeNull();
   expect(screen.queryByTestId("welcome")).toBeNull();
   expect(transport.reconnects).toBe(0);
+});
+
+test("a failed quit is shown to the user and the app keeps running", async () => {
+  const host = {
+    ...fakeHost,
+    info: () => Promise.resolve({ version: "0.6.0", mode: "foreground" as const, token: false }),
+    quit: () => Promise.reject(new TransportFailure("disconnected", "pont injoignable")),
+  };
+  const { transport } = renderWithApp(<App />, { host });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "File" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Quit the application/ }));
+  const dialog = await screen.findByRole("alertdialog");
+  expect(dialog).toHaveTextContent("The engine no longer responds");
+  expect(screen.queryByTestId("stopped")).toBeNull();
+  expect(transport.disposed).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.getByTestId("welcome")).toBeInTheDocument();
 });

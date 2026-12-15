@@ -21,11 +21,12 @@ export type TransportFailureKind =
   /** Échec inattendu, hors des genres ci-dessus. */
   | "other";
 
-/** Échec du transport, hors moteur. */
+/** Échec du transport, hors moteur ; `status` : statut HTTP d'une réponse en échec (`http`). */
 export class TransportFailure extends Error {
   constructor(
     readonly kind: TransportFailureKind,
     readonly detail: string,
+    readonly status: number | null = null,
   ) {
     super(`${kind}: ${detail}`);
     this.name = "TransportFailure";

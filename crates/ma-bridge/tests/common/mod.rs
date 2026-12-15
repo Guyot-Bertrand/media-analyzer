@@ -262,14 +262,23 @@ impl Client {
     }
 }
 
-/// Requête HTTP vers `path` sous le préfixe du pont (`/media-analyzer{path}`).
+/// Requête HTTP vers `path` sous le préfixe du pont (`/media-analyzer{path}`), avec l'en-tête
+/// `x-ma-client: 1` de l'interface (exigé par `/bytes/…` et `/host/…`).
 pub fn get(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
+    get_bare(b, path).header("x-ma-client", "1")
+}
+
+/// [`get`] sans l'en-tête `x-ma-client` (requête d'une autre page : `<img>`, `<script>`…).
+pub fn get_bare(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
     reqwest::Client::new().get(format!("http://{}{URL_PREFIX}{path}", b.addr()))
 }
 
-/// Requête HTTP `POST` vers `path` sous le préfixe du pont (`/media-analyzer{path}`).
+/// Requête HTTP `POST` vers `path` sous le préfixe du pont (`/media-analyzer{path}`), avec
+/// `x-ma-client: 1`.
 pub fn post(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
-    reqwest::Client::new().post(format!("http://{}{URL_PREFIX}{path}", b.addr()))
+    reqwest::Client::new()
+        .post(format!("http://{}{URL_PREFIX}{path}", b.addr()))
+        .header("x-ma-client", "1")
 }
 
 /// Requête HTTP vers `path` tel quel (hors préfixe), sans suivre les redirections.

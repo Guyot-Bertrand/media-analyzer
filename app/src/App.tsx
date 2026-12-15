@@ -3,11 +3,12 @@ import type * as React from "react";
 import { AppShell } from "./components/AppShell/AppShell";
 import { OpenFlowProvider, useOpenFlow } from "./components/OpenDialog/openFlow";
 import { SettingsFlowProvider } from "./components/SettingsDialog/settingsFlow";
+import { ErrorDialog } from "./components/ErrorDialog/ErrorDialog";
 import { StoppedScreen } from "./components/StoppedScreen/StoppedScreen";
 import { WelcomeScreen } from "./components/WelcomeScreen/WelcomeScreen";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { resolveLocale, type RenderLocale } from "./i18n/locale";
-import { useApp, useHostInfoLoader } from "./store/context";
+import { useApp, useAppStore, useHostInfoLoader } from "./store/context";
 import { useTheme } from "./theme";
 
 /**
@@ -32,12 +33,15 @@ function Screens(): React.JSX.Element {
  * <html> (`useTheme`). L'état de la liaison avec le moteur (`data-testid="connection"`) est dit par
  * la barre d'état ; celui de la session par le témoin `data-testid="session"` (`data-state`,
  * `data-session`). Le lancement (`Host.info` : mode, pour « Quitter ») est lu au démarrage ; après
- * « Quitter l'application », l'écran « Application arrêtée » remplace tout.
+ * « Quitter l'application », l'écran « Application arrêtée » remplace tout ; son échec est dit par
+ * le dialogue d'erreur.
  */
 export function App({ pseudo = false }: { pseudo?: boolean }): React.JSX.Element {
   const state = useApp((s) => s.session?.state ?? "idle");
   const sessionId = useApp((s) => s.sessionId);
   const stopped = useApp((s) => s.stopped);
+  const quitError = useApp((s) => s.quitError);
+  const store = useAppStore();
   useTheme();
   useHostInfoLoader();
   if (stopped) {
@@ -55,6 +59,9 @@ export function App({ pseudo = false }: { pseudo?: boolean }): React.JSX.Element
         <SettingsFlowProvider>
           <div className="app-root" data-testid="app-root">
             <Screens />
+            {quitError !== null && (
+              <ErrorDialog error={quitError} onClose={() => store.setState({ quitError: null })} />
+            )}
             <span data-testid="session" data-state={state} data-session={sessionId ?? ""} hidden />
           </div>
         </SettingsFlowProvider>
