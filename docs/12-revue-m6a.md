@@ -12,9 +12,9 @@ cargo xtask ui serve --release    # construit le pont et l'application, imprime 
 ```
 
 Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un chemin du corpus généré
-(`~/media-analyzer-corpus/generated/` : `ts_ref.ts`, `tr_cc.ts`, `mpts_3prog.ts`, `ts_pcr_pid.ts`,
+(`corpus/generated/` du dépôt : `ts_ref.ts`, `tr_cc.ts`, `mpts_3prog.ts`, `ts_pcr_pid.ts`,
 `syn_ts_sps_reserved.ts`, `mpeg2_576i_open.ts`…) ou du corpus public
-(`~/media-analyzer-corpus/public/`). Ctrl+C arrête le pont. Pré-requis : `BUILD.md` §3
+(`corpus/public/` du dépôt). Ctrl+C arrête le pont. Pré-requis : `BUILD.md` §3
 « Interface ».
 
 **À décider, par ordre d'importance** (le détail est dans la section de chaque tâche) :

@@ -9,7 +9,6 @@
 // --mode     : préférence de décodage (auto = VA-API si possible, sw = logiciel)
 // Les autres options (ex. --spec e2e/transport.e2e.ts) sont passées à `wdio run`.
 import { spawnSync } from "node:child_process";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -28,7 +27,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === "--mode") env.MA_BENCH_MODE = args[++i];
   else rest.push(a);
 }
-const corpus = env.MA_CORPUS_DIR ?? path.join(os.homedir(), "media-analyzer-corpus/generated");
+const corpus = env.MA_CORPUS_DIR || path.resolve(here, "../../../corpus/generated");
 env.MA_BENCH_FILE ??= path.join(corpus, env.MA_BENCH_SMOKE ? "hevc_720p_main10.ts" : "uhd_big.ts");
 env.MA_BENCH_APP ??= path.resolve(here, `../src-tauri/target/${release ? "release" : "debug"}/transport-bench`);
 env.MA_BENCH_DISPLAY = native ? (env.WAYLAND_DISPLAY ? "wayland" : "x11") : "xvfb";

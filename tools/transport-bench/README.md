@@ -22,7 +22,7 @@ généré (`cargo xtask corpus gen`, `--big` pour `uhd_big`) doit être présent
 cd tools/transport-bench
 npm ci
 npm run tauri build -- --debug        # ou sans --debug : build release (mesures)
-MA_BENCH_OPEN=~/media-analyzer-corpus/generated/hevc_720p_main10.ts \
+MA_BENCH_OPEN=../../corpus/generated/hevc_720p_main10.ts \
   src-tauri/target/debug/transport-bench
 ```
 
