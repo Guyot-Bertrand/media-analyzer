@@ -16,7 +16,7 @@ type Rgb = [number, number, number];
 
 /** Banc sur la mire 160 × 90 dans la disposition `layout`, puis zoom 400 % (canvas 640 × 360). */
 async function openAt400(page: Page, layout: Layout): Promise<void> {
-  await page.goto(`/tests/mock/harness/gl.html?layout=${layout}`);
+  await page.goto(`tests/mock/harness/gl.html?layout=${layout}`);
   await expect(page.locator("#root")).toHaveAttribute("data-drawn", /\d+/);
   await page.getByTestId("video-zoom-presets").getByRole("button", { name: "400 %" }).click();
   await expect(page.getByTestId("video-canvas")).toHaveJSProperty("width", 640);
@@ -138,7 +138,7 @@ test("a lost webgl context shows a message and the picture comes back once resto
 });
 
 test("the shared renderer draws a thumbnail into a 2d canvas", async ({ page }) => {
-  await page.goto("/tests/mock/harness/gl.html?layout=semi_planar10");
+  await page.goto("tests/mock/harness/gl.html?layout=semi_planar10");
   await expect(page.locator("#root")).toHaveAttribute("data-drawn", /\d+/);
   // Mire 160 × 90 réduite à 32 × 18 au plus proche voisin : coins = pixels (0, 0) et (155, 85).
   const [first, last] = await page.evaluate(() => window.sharedThumb(32, 18));

@@ -1,6 +1,7 @@
-// Transport du pont local `ma-bridge` (M6a) : appels et événements par WebSocket (`/ws`, jeton
+// Transport du pont local `ma-bridge` (M6a) : appels et événements par WebSocket (`ws`, jeton
 // passé en sous-protocole `ma-token.<jeton>`, jamais dans l'URL), octets et services de l'hôte
-// par HTTP (`/bytes/…`, `/host/…`, en-tête `x-ma-token`).
+// par HTTP (`bytes/…`, `host/…`, en-tête `x-ma-token`). Ces chemins sont relatifs à la base de
+// l'application (`<origine>/media-analyzer/`, voir `bridgeBase`).
 //
 // Protocole : appel `{ id, method, request }` ; réponse `{ id, ok }`, `{ id, error: ApiError }` ou
 // `{ id, bridge_error: { kind, detail } }` ; événement `{ event }`. Le pont n'accepte qu'un client :
@@ -38,6 +39,14 @@ const FIRST_RETRY_MS = 100;
 const MAX_RETRY_MS = 2000;
 /** Attente maximale entre deux séries de tentatives automatiques (`autoReconnect`). */
 const MAX_AUTO_RETRY_MS = 30_000;
+
+/**
+ * Base des appels au pont : l'origine de la page et la base de la construction (`base` de Vite,
+ * `import.meta.env.BASE_URL` : `/media-analyzer/`), quel que soit le chemin de la page.
+ */
+export function bridgeBase(href: string, basePath: string): URL {
+  return new URL(basePath, href);
+}
 
 /**
  * Jeton du pont : `?token=` de l'URL (imprimée par `cargo xtask ui serve`), mis en stockage de
@@ -93,7 +102,10 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** GET sur une route du pont avec le jeton ; une erreur réseau rejette `disconnected`. */
+/**
+ * GET sur une route du pont (`path` relatif à `base`) avec le jeton ; une erreur réseau rejette
+ * `disconnected`.
+ */
 async function get(
   fetchImpl: typeof fetch,
   base: URL,
@@ -107,16 +119,16 @@ async function get(
   }
 }
 
-/** Chemin de la route d'octets d'une méthode (`/bytes/<méthode>/<segments>`). */
+/** Chemin de la route d'octets d'une méthode (`bytes/<méthode>/<segments>`, relatif à la base). */
 function bytesPath<B extends ByteMethod>(method: B, request: ByteReq<B>): string {
   switch (method) {
     case "frame_pixels": {
       const r = request as ByteReq<"frame_pixels">;
-      return `/bytes/frame_pixels/${r.session}/${r.ticket}`;
+      return `bytes/frame_pixels/${r.session}/${r.ticket}`;
     }
     case "syntax_bytes": {
       const r = request as ByteReq<"syntax_bytes">;
-      return `/bytes/syntax_bytes/${r.session}/${r.video}/${r.decode_idx}`;
+      return `bytes/syntax_bytes/${r.session}/${r.video}/${r.decode_idx}`;
     }
     default: {
       const never: never = method;
@@ -157,7 +169,7 @@ export class BridgeTransport implements Transport {
     WebSocketImpl?: typeof WebSocket;
     fetchImpl?: typeof fetch;
   }): Promise<BridgeTransport> {
-    const url = new URL("/ws", opts.base);
+    const url = new URL("ws", opts.base);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const t = new BridgeTransport(
       url.href,
@@ -370,7 +382,10 @@ export class BridgeTransport implements Transport {
   }
 }
 
-/** Services de l'hôte du pont : `/host/stat`, `/host/complete`, `/host/list` et `/host/home`. */
+/**
+ * Services de l'hôte du pont : `host/stat`, `host/complete`, `host/list` et `host/home` (relatifs à
+ * `base`).
+ */
 export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): Host {
   const f = fetchImpl ?? ((input, init) => fetch(input, init));
   return {
@@ -379,7 +394,7 @@ export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): 
     async stat(path: string): Promise<FileStat | null> {
       // Le pont ne sert que les chemins absolus (400 sinon) : un chemin relatif n'existe pas ici.
       if (!path.startsWith("/")) return null;
-      const res = await get(f, base, `/host/stat?${new URLSearchParams({ path })}`, token);
+      const res = await get(f, base, `host/stat?${new URLSearchParams({ path })}`, token);
       if (res.status === 404) return null;
       if (!res.ok) return httpFailure(res);
       const s = (await res.json()) as { is_file: boolean; size: number; modified_ms: number };
@@ -388,13 +403,13 @@ export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): 
     async complete(prefix: string): Promise<PathEntry[]> {
       // Saisie relative : rien à proposer (le pont refuse les préfixes relatifs).
       if (!prefix.startsWith("/")) return [];
-      const res = await get(f, base, `/host/complete?${new URLSearchParams({ prefix })}`, token);
+      const res = await get(f, base, `host/complete?${new URLSearchParams({ prefix })}`, token);
       if (!res.ok) return httpFailure(res);
       const body = (await res.json()) as { entries: { name: string; is_dir: boolean }[] };
       return body.entries.map((e) => ({ name: e.name, isDir: e.is_dir }));
     },
     async list(dir: string): Promise<ListResult> {
-      const res = await get(f, base, `/host/list?${new URLSearchParams({ dir })}`, token);
+      const res = await get(f, base, `host/list?${new URLSearchParams({ dir })}`, token);
       if (res.status === 404) return { ok: false, reason: "missing" };
       if (res.status === 403) return { ok: false, reason: "denied" };
       if (!res.ok) return httpFailure(res);
@@ -421,7 +436,7 @@ export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): 
       };
     },
     async home(): Promise<string | null> {
-      const res = await get(f, base, "/host/home", token);
+      const res = await get(f, base, "host/home", token);
       if (res.status === 404) return null;
       if (!res.ok) return httpFailure(res);
       return ((await res.json()) as { path: string }).path;

@@ -1,11 +1,12 @@
 // Transport du pont : WebSocket et fetch simulés (aucun pont, aucun délai réel).
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { BridgeTransport, bridgeHost, readToken } from "./bridge";
+import { BridgeTransport, bridgeBase, bridgeHost, readToken } from "./bridge";
 import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure } from "./errors";
 import type { Host } from "./types";
 
-const BASE = new URL("http://127.0.0.1:4321/");
+// Base des appels : origine du pont et préfixe `/media-analyzer/` (voir `bridgeBase`).
+const BASE = new URL("http://127.0.0.1:4321/media-analyzer/");
 const TOKEN = "abc123";
 
 /** WebSocket simulé : le test ouvre, ferme et fait parler le pont. */
@@ -83,7 +84,7 @@ test("bridge call matches replies by id", async () => {
   const t = await connected();
   const ws = FakeSocket.last();
   // Jeton en sous-protocole, jamais dans l'URL (revue finale C-m8).
-  expect(ws.url).toBe("ws://127.0.0.1:4321/ws");
+  expect(ws.url).toBe("ws://127.0.0.1:4321/media-analyzer/ws");
   expect(ws.protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
   const a = t.call("settings", {});
   const b = t.call("session", {});
@@ -372,10 +373,10 @@ test("bridge bytes sends the token header and maps 204 to null", async () => {
     t.bytes("syntax_bytes", { session: 2, video: 0, decode_idx: 9 }),
   ).rejects.toMatchObject({ kind: "bad_request" });
   expect(requests).toEqual([
-    { url: "http://127.0.0.1:4321/bytes/frame_pixels/2/7", token: TOKEN },
-    { url: "http://127.0.0.1:4321/bytes/syntax_bytes/2/0/5", token: TOKEN },
-    { url: "http://127.0.0.1:4321/bytes/frame_pixels/2/8", token: TOKEN },
-    { url: "http://127.0.0.1:4321/bytes/syntax_bytes/2/0/9", token: TOKEN },
+    { url: "http://127.0.0.1:4321/media-analyzer/bytes/frame_pixels/2/7", token: TOKEN },
+    { url: "http://127.0.0.1:4321/media-analyzer/bytes/syntax_bytes/2/0/5", token: TOKEN },
+    { url: "http://127.0.0.1:4321/media-analyzer/bytes/frame_pixels/2/8", token: TOKEN },
+    { url: "http://127.0.0.1:4321/media-analyzer/bytes/syntax_bytes/2/0/9", token: TOKEN },
   ]);
 });
 
@@ -404,10 +405,24 @@ test("bridge host reads stat and completion with the token", async () => {
   await expect(host.stat("/absent")).resolves.toBeNull();
   await expect(host.complete("/x/a")).resolves.toEqual([{ name: "a.ts", isDir: false }]);
   expect(urls).toEqual([
-    "http://127.0.0.1:4321/host/stat?path=%2Fx%2Fa+b.ts",
-    "http://127.0.0.1:4321/host/stat?path=%2Fabsent",
-    "http://127.0.0.1:4321/host/complete?prefix=%2Fx%2Fa",
+    "http://127.0.0.1:4321/media-analyzer/host/stat?path=%2Fx%2Fa+b.ts",
+    "http://127.0.0.1:4321/media-analyzer/host/stat?path=%2Fabsent",
+    "http://127.0.0.1:4321/media-analyzer/host/complete?prefix=%2Fx%2Fa",
   ]);
+});
+
+test("bridge base is the origin and the build base, whatever the page path", () => {
+  for (const href of [
+    "http://127.0.0.1:4321/media-analyzer/",
+    "http://127.0.0.1:4321/media-analyzer/?token=ab#x",
+    "http://127.0.0.1:4321/media-analyzer/index.html",
+  ]) {
+    expect(bridgeBase(href, "/media-analyzer/").href).toBe("http://127.0.0.1:4321/media-analyzer/");
+  }
+  // Serveur Vite de `ui serve --dev` : même préfixe sur son origine.
+  expect(bridgeBase("http://127.0.0.1:5173/media-analyzer/?token=ab", "/media-analyzer/").href).toBe(
+    "http://127.0.0.1:5173/media-analyzer/",
+  );
 });
 
 test("token is moved from the url to session storage", () => {
@@ -422,12 +437,12 @@ test("token is moved from the url to session storage", () => {
     replaceState: (_s: unknown, _t: string, url: string) => void replaced.push(url),
   } as unknown as History;
   const loc = {
-    pathname: "/",
+    pathname: "/media-analyzer/",
     search: `?token=${TOKEN}&mock=ts_ref`,
     hash: "#x",
   } as unknown as Location;
   expect(readToken(loc, hist, storage)).toBe(TOKEN);
-  expect(replaced).toEqual(["/?mock=ts_ref#x"]);
+  expect(replaced).toEqual(["/media-analyzer/?mock=ts_ref#x"]);
   // Rechargement : l'URL n'a plus de jeton, la session de l'onglet le garde.
   const reloaded = { pathname: "/", search: "", hash: "" } as unknown as Location;
   expect(readToken(reloaded, hist, storage)).toBe(TOKEN);
@@ -472,7 +487,7 @@ describe("bridge host list and home", () => {
     });
     const calls = fetchImpl.mock.calls as unknown as [string, RequestInit][];
     const [url, init] = calls[0] ?? ["", {}];
-    expect(new URL(url).pathname).toBe("/host/list");
+    expect(new URL(url).pathname).toBe("/media-analyzer/host/list");
     expect(new URL(url).searchParams.get("dir")).toBe("/home/x");
     expect(init.headers).toMatchObject({ "x-ma-token": TOKEN });
   });

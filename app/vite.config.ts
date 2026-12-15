@@ -7,18 +7,34 @@ import { defineConfig } from "vite";
 
 const fromApp = (p: string): string => fileURLToPath(new URL(p, import.meta.url));
 
-// `cargo xtask ui serve --dev` : adresse du pont (`http://127.0.0.1:<port>`), vers laquelle le
-// serveur Vite relaie le WebSocket et les routes HTTP du pont (hôte et origine gardés : le pont
-// accepte ceux de Vite, donnés par `--dev-origin`).
-const bridge = process.env["MA_BRIDGE_URL"];
-const proxy = bridge
-  ? { "/ws": { target: bridge, ws: true }, "/bytes": bridge, "/host": bridge }
-  : undefined;
+/**
+ * Préfixe de toutes les URL de l'application et du pont (`ma_bridge::URL_PREFIX` suivi de `/`) :
+ * base des deux constructions et du serveur de développement.
+ */
+export const BASE = "/media-analyzer/";
+
+/**
+ * `cargo xtask ui serve --dev` : adresse du pont (`http://127.0.0.1:<port>`, `MA_BRIDGE_URL`), vers
+ * laquelle le serveur Vite relaie le WebSocket et les routes HTTP du pont, préfixe compris (hôte et
+ * origine gardés : le pont accepte ceux de Vite, donnés par `--dev-origin`).
+ */
+export function devProxy(bridge: string | undefined) {
+  return bridge
+    ? {
+        [`${BASE}ws`]: { target: bridge, ws: true },
+        [`${BASE}bytes`]: bridge,
+        [`${BASE}host`]: bridge,
+      }
+    : undefined;
+}
+
+const proxy = devProxy(process.env["MA_BRIDGE_URL"]);
 
 /** Dossiers servis par le serveur de développement (`server.fs.allow`). */
 export const FS_ALLOW = [fromApp("."), fromApp("../contract"), fromApp("../docs/design"), fromApp("../locales")];
 
 export default defineConfig(({ mode }) => ({
+  base: BASE,
   plugins: [react()],
   resolve: {
     alias: {

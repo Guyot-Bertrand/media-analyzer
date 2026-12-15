@@ -7,7 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::Request;
+use axum::http::{StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use ma_engine::Engine;
 use ma_engine::api::dispatch::event_json;
@@ -18,7 +21,7 @@ use tower_http::services::ServeDir;
 
 use crate::protocol::ServerMsg;
 use crate::security::{Access, guard_header_token, guard_query_token, guard_site, random_token};
-use crate::{bytes, host, ws};
+use crate::{URL_PREFIX, bytes, host, ws};
 
 /// Attente d'un événement par le fil `ma-bridge-events` avant de relire le signal d'arrêt.
 const EVENT_POLL: Duration = Duration::from_millis(100);
@@ -28,7 +31,8 @@ const EVENT_POLL: Duration = Duration::from_millis(100);
 pub struct BridgeConfig {
     /// Port d'écoute sur 127.0.0.1 ; 0 : port libre choisi par le système.
     pub port: u16,
-    /// Dossier servi pour les chemins hors `/ws`, `/bytes/…` et `/host/…` (`app/dist`).
+    /// Dossier servi sous `/media-analyzer/` pour les chemins hors `ws`, `bytes/…` et `host/…`
+    /// (`app/dist`).
     pub static_dir: Option<PathBuf>,
     /// Origine du serveur Vite (`http://127.0.0.1:5173`) acceptée en plus de celle du pont.
     pub dev_origin: Option<String>,
@@ -204,11 +208,15 @@ impl Bridge {
             .route("/host/list", get(host::list))
             .route("/host/home", get(host::home))
             .route_layer(from_fn_with_state(Arc::clone(&shared), guard_header_token));
-        let mut router = ws_routes.merge(http_routes);
-        if let Some(dir) = cfg.static_dir {
-            router = router.fallback_service(ServeDir::new(dir));
-        }
-        // `Host` et `Origin` : toutes les routes, fichiers statiques compris.
+        // Tout vit sous `URL_PREFIX` ; `/` et le préfixe sans `/` final y redirigent ; les autres
+        // chemins du préfixe servent l'application construite, le reste est 404.
+        let files = cfg.static_dir.map(ServeDir::new);
+        let router = Router::new()
+            .nest(URL_PREFIX, ws_routes.merge(http_routes))
+            .route("/", get(to_prefix))
+            .route(URL_PREFIX, get(to_prefix))
+            .fallback(move |req: Request| static_file(files.clone(), req));
+        // `Host` et `Origin` : toutes les routes, fichiers statiques et redirections compris.
         let app = router
             .layer(from_fn_with_state(Arc::clone(&shared), guard_site))
             .with_state(Arc::clone(&shared));
@@ -245,10 +253,10 @@ impl Bridge {
         &self.token
     }
 
-    /// URL à ouvrir dans le navigateur (`http://127.0.0.1:<port>/?token=<hex>`).
+    /// URL à ouvrir dans le navigateur (`http://127.0.0.1:<port>/media-analyzer/?token=<hex>`).
     #[must_use]
     pub fn url(&self) -> String {
-        format!("http://{}/?token={}", self.addr, self.token)
+        format!("http://{}{URL_PREFIX}/?token={}", self.addr, self.token)
     }
 
     /// Arrête le pont : ferme la connexion du client, cesse d'écouter, arrête le fil des
@@ -272,6 +280,41 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.signal_stop();
+    }
+}
+
+/// `GET /` et `GET /media-analyzer` : redirection permanente (308) vers `/media-analyzer/`,
+/// chaîne de requête gardée (`?token=` d'un favori).
+async fn to_prefix(uri: Uri) -> Redirect {
+    let to = match uri.query() {
+        Some(q) => format!("{URL_PREFIX}/?{q}"),
+        None => format!("{URL_PREFIX}/"),
+    };
+    Redirect::permanent(&to)
+}
+
+/// Fichier de l'application construite pour un chemin `/media-analyzer/…` (préfixe retiré) ;
+/// 404 hors du préfixe ou sans dossier statique.
+async fn static_file(files: Option<ServeDir>, mut req: Request) -> Response {
+    let rest = req
+        .uri()
+        .path()
+        .strip_prefix(URL_PREFIX)
+        .filter(|r| r.starts_with('/'));
+    let (Some(mut files), Some(rest)) = (files, rest) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let target = match req.uri().query() {
+        Some(q) => format!("{rest}?{q}"),
+        None => rest.to_owned(),
+    };
+    match target.parse::<Uri>() {
+        Ok(uri) => *req.uri_mut() = uri,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    }
+    match files.try_call(req).await {
+        Ok(res) => res.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
