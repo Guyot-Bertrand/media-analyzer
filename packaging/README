@@ -7,16 +7,21 @@ Lancement
 ---------
 
 - Menu des applications : « Media Analyzer ». Ou, dans un terminal : media-analyzer
-- Le navigateur s'ouvre sur http://127.0.0.1:47820/media-analyzer/
+- Le navigateur s'ouvre sur http://127.0.0.1:27820/media-analyzer/
   Un 2e lancement réutilise l'instance qui tourne déjà.
 - media-analyzer --no-browser : démarre sans ouvrir le navigateur.
 - media-analyzer url : imprime l'URL de l'application.
 - media-analyzer --version : version et version de FFmpeg prise en charge.
 - Arrêt : menu Fichier, « Quitter l’application », ou Ctrl+C dans le terminal.
+- Utiliser 127.0.0.1, pas localhost (refusé).
+- Après une mise à jour du paquet : quitter l'application (ou
+  systemctl --user restart media-analyzer pour le service), puis la relancer.
+- Erreurs au lancement depuis le menu : aussi en notification du bureau si notify-send est
+  installé (libnotify-bin, libnotify).
 
 Réglages : ~/.config/media-analyzer/launcher.toml (ou $XDG_CONFIG_HOME/media-analyzer/)
 
-    port = 47820     # port d'écoute sur 127.0.0.1
+    port = 27820     # port d'écoute sur 127.0.0.1
     token = false    # true : jeton exigé dans l'URL (media-analyzer url --with-token)
 
 Sans jeton (défaut), tout compte local de la machine peut utiliser l'application ; les pages
