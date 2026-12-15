@@ -223,6 +223,7 @@ async fn oversized_message_closes_the_connection() {
     let h = start(cfg()).await;
     let b = &h.bridge;
     let mut ws = connect(b, &token(), &[]).await.unwrap();
+    common::hello(&mut ws).await;
     let big = format!(
         r#"{{"id":1,"method":"settings","request":{{"pad":"{}"}}}}"#,
         "x".repeat(MAX_MESSAGE)

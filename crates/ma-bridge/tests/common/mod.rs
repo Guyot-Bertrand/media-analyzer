@@ -128,9 +128,43 @@ pub async fn close(mut ws: Ws) {
     while let Some(Ok(_)) = ws.next().await {}
 }
 
+/// Lit le salut du pont `{ hello: { conn } }` (premier message d'une connexion acceptée) ; rend
+/// l'identifiant de la connexion.
+pub async fn hello(ws: &mut Ws) -> String {
+    loop {
+        match ws
+            .next()
+            .await
+            .expect("connexion ouverte")
+            .expect("lecture")
+        {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(&t).expect("JSON du pont");
+                return v["hello"]["conn"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("salut attendu en premier : {v}"))
+                    .to_owned();
+            }
+            Message::Ping(_) | Message::Pong(_) => {}
+            other => panic!("salut attendu : {other:?}"),
+        }
+    }
+}
+
+/// Ouvre `/ws` en présentant `prev`, identifiant de la connexion précédente (sous-protocole
+/// `ma-prev.<prev>`, comme une reconnexion automatique de l'interface).
+pub async fn connect_prev(b: &Bridge, prev: &str) -> Ws {
+    let protocols = format!("ma-bridge, ma-prev.{prev}");
+    connect(b, &token(), &[("sec-websocket-protocol", &protocols)])
+        .await
+        .expect("mise à niveau acceptée")
+}
+
 /// Client du protocole : appels par `id`, événements mis de côté pour [`Client::event`].
 pub struct Client {
     pub ws: Ws,
+    /// Identifiant de la connexion, dit par le salut du pont.
+    pub conn: String,
     events: VecDeque<Value>,
     replies: VecDeque<Value>,
 }
@@ -142,11 +176,15 @@ impl Client {
                 .await
                 .expect("connexion du client"),
         )
+        .await
     }
 
-    pub fn from_ws(ws: Ws) -> Client {
+    /// Client sur `ws`, après le salut du pont (premier message, identifiant de la connexion).
+    pub async fn from_ws(mut ws: Ws) -> Client {
+        let conn = hello(&mut ws).await;
         Client {
             ws,
+            conn,
             events: VecDeque::new(),
             replies: VecDeque::new(),
         }

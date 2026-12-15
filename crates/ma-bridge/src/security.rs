@@ -104,12 +104,17 @@ fn query_token(query: Option<&str>) -> Option<&str> {
 
 /// Jeton porté par un sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol`.
 fn protocol_token(headers: &HeaderMap) -> Option<&str> {
+    protocol_value(headers, WS_TOKEN_PREFIX)
+}
+
+/// Valeur du premier sous-protocole `<prefix><valeur>` de `Sec-WebSocket-Protocol`.
+pub(crate) fn protocol_value<'a>(headers: &'a HeaderMap, prefix: &str) -> Option<&'a str> {
     headers
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .find_map(|p| p.trim().strip_prefix(WS_TOKEN_PREFIX))
+        .find_map(|p| p.trim().strip_prefix(prefix))
 }
 
 /// Égalité de deux secrets en temps constant (pour une longueur donnée : la longueur du jeton

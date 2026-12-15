@@ -1,5 +1,11 @@
 //! Route `/ws` : appels et événements. Un seul client à la fois : le suivant prend la main, le
 //! précédent reçoit une trame de fermeture [`TAKEN_OVER`] (`taken-over`) et n'est plus servi.
+//! Chaque connexion acceptée commence par un salut qui dit son identifiant ; une reconnexion
+//! automatique le présente (sous-protocole [`WS_PREV_PREFIX`]) : si cette connexion a été
+//! remplacée par une prise de main, la reconnexion est acceptée puis aussitôt fermée avec
+//! [`TAKEN_OVER`], sans prendre la main (un navigateur ne voit pas le statut HTTP d'un refus de
+//! mise à niveau : un 409 ne se distinguerait pas d'un pont absent). Sans identifiant (« Reprendre
+//! ici », page neuve), la connexion prend la main.
 //! Chaque appel s'exécute sur `spawn_blocking` et sa réponse rejoint la file du client quand il
 //! finit. Bornes : [`MAX_MESSAGE`] par message reçu (au-delà, la connexion se ferme),
 //! [`MAX_CALLS`] appels en cours (au-delà, le pont cesse de lire le client jusqu'à ce qu'un appel
@@ -13,12 +19,14 @@ use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use ma_engine::api::dispatch::{DispatchError, call_json};
 use serde_json::Value;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 
-use crate::protocol::{BridgeError, ClientMsg, ServerMsg};
+use crate::protocol::{BridgeError, ClientMsg, Hello, ServerMsg};
+use crate::security::protocol_value;
 use crate::server::{ClientSlot, Outbox, OutboxRx, Shared, deliver, outbox};
 
 /// Taille maximale d'un message (et d'une trame) du client.
@@ -39,6 +47,13 @@ pub const TAKEN_OVER: u16 = 4001;
 
 /// Raison de la fermeture [`TAKEN_OVER`].
 pub const TAKEN_OVER_REASON: &str = "taken-over";
+
+/// Préfixe du sous-protocole qui porte l'identifiant de la connexion précédente du client
+/// (reconnexion automatique).
+pub const WS_PREV_PREFIX: &str = "ma-prev.";
+
+/// Identifiants de connexions remplacées gardés, au plus (les plus anciens sont oubliés).
+pub const SUPERSEDED_KEEP: usize = 256;
 
 /// Attente, au plus, de la fermeture [`TAKEN_OVER`] (envoi de la trame et réponse du client) : un
 /// client qui ne lit plus ne retient pas la connexion au-delà.
@@ -62,6 +77,7 @@ impl Drop for Claim {
 /// Connexion réservée : créneau, file sortante, signaux de fermeture.
 struct Conn {
     claim: Claim,
+    id: String,
     tx: Outbox,
     rx: OutboxRx,
     kill: Arc<Notify>,
@@ -73,14 +89,21 @@ struct Conn {
 fn claim(shared: &Arc<Shared>) -> Conn {
     let mut slot = shared.slot();
     if let Some(previous) = slot.take() {
+        let mut superseded = shared.superseded();
+        if superseded.len() == SUPERSEDED_KEEP {
+            superseded.pop_front();
+        }
+        superseded.push_back(previous.id);
         previous.taken.notify_one();
     }
     let conn = shared.next_conn.fetch_add(1, Ordering::Relaxed);
+    let id = format!("{}-{conn}", shared.instance);
     let (tx, rx) = outbox(OUT_QUEUE, OUT_BYTES);
     let kill = Arc::new(Notify::new());
     let taken = Arc::new(Notify::new());
     *slot = Some(ClientSlot {
         conn,
+        id: id.clone(),
         tx: tx.clone(),
         kill: Arc::clone(&kill),
         taken: Arc::clone(&taken),
@@ -91,6 +114,7 @@ fn claim(shared: &Arc<Shared>) -> Conn {
     };
     Conn {
         claim,
+        id,
         tx,
         rx,
         kill,
@@ -99,15 +123,28 @@ fn claim(shared: &Arc<Shared>) -> Conn {
 }
 
 /// `GET /ws` (jeton vérifié par `security::guard_query_token`) : mise à niveau en WebSocket ; un
-/// client déjà connecté perd la main.
-pub async fn upgrade(State(shared): State<Arc<Shared>>, ws: WebSocketUpgrade) -> Response {
-    let conn = claim(&shared);
+/// client déjà connecté perd la main, sauf si la connexion présente une connexion précédente
+/// remplacée par une prise de main (elle est alors fermée avec [`TAKEN_OVER`]).
+pub async fn upgrade(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let superseded = protocol_value(&headers, WS_PREV_PREFIX)
+        .is_some_and(|prev| shared.superseded().iter().any(|id| id == prev));
     // Le client propose `ma-bridge` et le sous-protocole du jeton : `ma-bridge` est retenu (un
     // navigateur exige qu'un des sous-protocoles proposés le soit).
-    ws.protocols([crate::security::WS_PROTOCOL])
+    let ws = ws
+        .protocols([crate::security::WS_PROTOCOL])
         .max_message_size(MAX_MESSAGE)
-        .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| serve(shared, conn, socket))
+        .max_frame_size(MAX_MESSAGE);
+    if superseded {
+        return ws.on_upgrade(|mut socket| async move {
+            let _ = tokio::time::timeout(CLOSE_WAIT, close_taken_over(&mut socket)).await;
+        });
+    }
+    let conn = claim(&shared);
+    ws.on_upgrade(move |socket| serve(shared, conn, socket))
 }
 
 /// Attend l'arrêt du pont.
@@ -121,17 +158,35 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
     let Conn {
         claim,
+        id,
         tx,
         mut rx,
         kill,
         taken,
     } = conn;
     let mut taken_over = false;
+    let mut stop = shared.stop.clone();
+    // Salut d'abord : le client ne se dit connecté qu'à sa réception.
+    let hello = ServerMsg::Hello {
+        hello: Hello { conn: id },
+    }
+    .to_text();
+    let mut open = tokio::select! {
+        biased;
+        () = taken.notified() => { taken_over = true; false }
+        () = stopped(&mut stop) => false,
+        sent = socket.send(Message::Text(hello.into())) => sent.is_ok(),
+    };
     let calls = Arc::new(Semaphore::new(MAX_CALLS));
     let mut permit: Option<OwnedSemaphorePermit> = None;
-    let mut stop = shared.stop.clone();
-    loop {
+    while open {
+        // Signaux d'abord (`biased`) : une prise de main signalée en même temps qu'un autre
+        // signal envoie toujours sa trame [`TAKEN_OVER`].
         tokio::select! {
+            biased;
+            () = taken.notified() => { taken_over = true; open = false }
+            () = kill.notified() => open = false,
+            () = stopped(&mut stop) => open = false,
             p = Arc::clone(&calls).acquire_owned(), if permit.is_none() => permit = p.ok(),
             incoming = socket.recv(), if permit.is_some() => match incoming {
                 Some(Ok(Message::Text(text))) => {
@@ -146,20 +201,18 @@ async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
                     deliver(&tx, &kill, msg.to_text());
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => open = false,
             },
             Some(out) = rx.recv() => {
                 // L'envoi reste interruptible : un client qui ne lit plus ne retient pas l'arrêt.
                 tokio::select! {
-                    sent = socket.send(Message::Text(out.into())) => if sent.is_err() { break },
-                    () = kill.notified() => break,
-                    () = taken.notified() => { taken_over = true; break }
-                    () = stopped(&mut stop) => break,
+                    biased;
+                    () = taken.notified() => { taken_over = true; open = false }
+                    () = kill.notified() => open = false,
+                    () = stopped(&mut stop) => open = false,
+                    sent = socket.send(Message::Text(out.into())) => open = sent.is_ok(),
                 }
             }
-            () = kill.notified() => break,
-            () = taken.notified() => { taken_over = true; break }
-            () = stopped(&mut stop) => break,
         }
     }
     // Le créneau est libéré avant la fermeture de la socket : un client qui a vu la connexion se
