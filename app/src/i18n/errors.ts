@@ -70,6 +70,7 @@ const MOCK_TRANSPORT: Record<MockKind, string> | Record<never, string> =
 
 const TRANSPORT = {
   disconnected: "err-transport-disconnected",
+  token: "err-transport-token",
   unknown_method: "err-transport-unknown-method",
   bad_request: "err-transport-bad-request",
   bytes_method: "err-transport-bytes-method",

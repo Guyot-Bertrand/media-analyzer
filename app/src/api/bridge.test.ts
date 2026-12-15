@@ -770,11 +770,13 @@ describe("bridge without a token (installed app, token disabled)", () => {
     b = await pending;
     expect(FakeSocket.last().protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
     b.transport.dispose();
-    // Jeton exigé mais inconnu : aucune connexion tentée.
+    // Jeton exigé mais inconnu : aucune connexion tentée ; échec `token`, qui dit où trouver l'URL.
     const opened = FakeSocket.all.length;
-    await expect(
-      connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl: infoFetch(true) }),
-    ).rejects.toMatchObject({ kind: "disconnected" });
+    const missing = connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl: infoFetch(true) });
+    await expect(missing).rejects.toMatchObject({ kind: "token" });
+    await expect(missing).rejects.toMatchObject({
+      detail: expect.stringContaining("media-analyzer url --with-token") as unknown,
+    });
     expect(FakeSocket.all).toHaveLength(opened);
   });
 });
@@ -811,10 +813,10 @@ describe("bridge review round (security S1, minors M3, M5, M6)", () => {
   test("an http failure keeps its status", async () => {
     const host = bridgeHost(BASE, null, () => Promise.resolve(new Response("", { status: 401 })));
     await expect(host.info()).rejects.toMatchObject({ kind: "http", status: 401 });
-    // Jeton refusé à la connexion : `disconnected`, sans WebSocket.
+    // Jeton refusé à la connexion : `token`, sans WebSocket.
     await expect(
       connectBridge({ base: BASE, token: TOKEN, WebSocketImpl: WS, fetchImpl: () => Promise.resolve(new Response("", { status: 401 })) }),
-    ).rejects.toMatchObject({ kind: "disconnected" });
+    ).rejects.toMatchObject({ kind: "token", status: 401 });
     expect(FakeSocket.all).toHaveLength(0);
   });
 

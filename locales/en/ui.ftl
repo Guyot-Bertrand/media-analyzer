@@ -82,6 +82,7 @@ err-internal = Internal engine error.
 
 ## Échecs du transport (pont ou enregistrements) : le détail technique n'est pas affiché
 err-transport-disconnected = Connection to the engine lost.
+err-transport-token = Bridge token missing or refused: open the URL printed at launch, or the one given by “media-analyzer url --with-token”.
 err-transport-unknown-method = Request rejected by the engine: unknown operation.
 err-transport-bad-request = Request rejected by the engine: malformed request.
 err-transport-bytes-method = Request rejected by the engine: operation called through the wrong channel.
@@ -935,6 +936,7 @@ status-connection = { $state ->
     [up] Engine connected
     [connecting] Connecting to the engine…
     [taken-over] Application open in another tab
+    [token] Bridge token required
    *[down] Engine disconnected
 }
 status-connection-tip = Link with the analysis engine (local bridge)
@@ -1055,6 +1057,9 @@ menu-file-quit = Quit the application
 menu-file-quit-tip = Stop the application (engine and local server); the tab can then be closed
 stopped-title = Application stopped
 stopped-body = You can close this tab.
+update-banner = Application update
+update-banner-text = The application has been updated: restart it to use the new version.
+update-banner-serve = Restart the service:
 
 ## Choix du format (extension inconnue, état needs_format)
 fmt-dlg-title = Choose the file format

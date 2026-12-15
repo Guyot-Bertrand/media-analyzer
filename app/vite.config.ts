@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 // Construction de l'interface : `dist/` (servie par le pont) et `dist-mock/` (mode `mock`, rejoue les
 // enregistrements du contrat, pour Playwright sans moteur). Tests Vitest en jsdom.
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
@@ -30,12 +31,19 @@ export function devProxy(bridge: string | undefined) {
 
 const proxy = devProxy(process.env["MA_BRIDGE_URL"]);
 
+/**
+ * Version de l'interface construite (`version` de `app/package.json`, `__APP_VERSION__`) : comparée
+ * à celle du pont (`host/info`) pour dire qu'une instance plus ancienne sert la nouvelle interface.
+ */
+export const APP_VERSION = (JSON.parse(readFileSync(fromApp("package.json"), "utf8")) as { version: string }).version;
+
 /** Dossiers servis par le serveur de développement (`server.fs.allow`). */
 export const FS_ALLOW = [fromApp("."), fromApp("../contract"), fromApp("../docs/design"), fromApp("../locales")];
 
 export default defineConfig(({ mode }) => ({
   base: BASE,
   plugins: [react()],
+  define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   resolve: {
     alias: {
       "@contract": fromApp("../contract/engine-api.ts"),

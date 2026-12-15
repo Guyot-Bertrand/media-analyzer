@@ -65,7 +65,7 @@ export function useHostInfoLoader(): void {
   const connection = useStore(store, (s) => s.connection);
   const asking = useRef(false);
   useEffect(() => {
-    if (known || asking.current || connection === "down" || connection === "taken-over") return;
+    if (known || asking.current || connection === "down" || connection === "taken-over" || connection === "token") return;
     asking.current = true;
     host.info().then(
       (hostInfo) => {
@@ -74,7 +74,7 @@ export function useHostInfoLoader(): void {
       },
       (e: unknown) => {
         asking.current = false;
-        if (!(e instanceof TransportFailure && e.kind === "disconnected")) console.error("host info failed", e);
+        if (!(e instanceof TransportFailure && (e.kind === "disconnected" || e.kind === "token"))) console.error("host info failed", e);
       },
     );
   }, [host, store, known, connection]);

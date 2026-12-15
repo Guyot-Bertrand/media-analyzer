@@ -280,8 +280,9 @@ export const mockHost: Host = {
     );
   },
   home: () => Promise.resolve(MOCK_HOME),
-  // Développement : pas de jeton, et rien à arrêter (« Quitter » n'est pas proposé).
-  info: () => Promise.resolve({ version: "mock", mode: "dev", token: false }),
+  // Développement : pas de jeton, et rien à arrêter (« Quitter » n'est pas proposé). Même version
+  // que l'interface : aucun bandeau de mise à jour.
+  info: () => Promise.resolve({ version: __APP_VERSION__, mode: "dev", token: false }),
   quit: () => Promise.reject(new TransportFailure("http", "403 not_foreground")),
   canDropFiles: false,
 };

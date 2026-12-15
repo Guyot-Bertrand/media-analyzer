@@ -27,7 +27,7 @@ export type AnswerValue<M extends AnswerMethod> = Res<M> extends Answer<infer T>
  * Raison d'une perte de la connexion, quand elle est connue : `taken-over`, un autre onglet a pris
  * la main sur le pont (aucune reconnexion automatique, l'interface propose de la reprendre).
  */
-export type DownReason = "taken-over";
+export type DownReason = "taken-over" | "token";
 
 /** Voie vers le moteur : appels, octets, événements et état de la connexion. */
 export interface Transport {
