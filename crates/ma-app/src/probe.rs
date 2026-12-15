@@ -13,9 +13,12 @@
 //!
 //! Jeton activé, la sonde échoue fermée : le propriétaire des sockets du port est lu dans
 //! `/proc/net/tcp` et `/proc/net/tcp6`.
-//! - Écoute sur `127.0.0.1:<port>` d'un autre compte : [`Probe::Foreign`] sans se connecter.
+//! - Écoute sur `127.0.0.1:<port>` d'un autre compte : [`Probe::Foreign`] sans se connecter ;
+//!   écoute introuvable : connexion tentée (refusée : [`Probe::Free`]), sinon
+//!   [`Probe::Foreign`] sans rien envoyer.
 //! - Connexion établie : la socket acceptée pour **notre** connexion (locale `127.0.0.1:<port>`,
-//!   distante notre port éphémère, état `01`) doit appartenir à notre UID **avant** l'envoi de la
+//!   distante notre port éphémère, état `01`, inode non nul : prise par `accept`, ligne relue
+//!   tant qu'elle manque ou que l'inode vaut 0) doit appartenir à notre UID **avant** l'envoi de la
 //!   requête qui porte le jeton, et encore avant de rendre [`Probe::Ours`] ; propriétaire
 //!   introuvable ou autre : [`Probe::Foreign`], rien n'est envoyé.
 
@@ -59,8 +62,17 @@ struct Info {
 pub trait SocketOwners: Sync {
     /// UID de l'écoute qui reçoit les connexions vers `127.0.0.1:<port>`.
     fn listener(&self, port: u16) -> Option<u32>;
-    /// UID de la socket acceptée `127.0.0.1:<port>` ↔ `127.0.0.1:<peer>` (état établi).
-    fn accepted(&self, port: u16, peer: u16) -> Option<u32>;
+    /// Socket établie du serveur `127.0.0.1:<port>` ↔ `127.0.0.1:<peer>`.
+    fn accepted(&self, port: u16, peer: u16) -> Option<Accepted>;
+}
+
+/// Socket établie du serveur lue dans `/proc/net/tcp[6]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accepted {
+    pub uid: u32,
+    /// 0 tant que le serveur ne l'a pas prise (`accept`) : sans propriétaire, l'UID lu (0) ne
+    /// signifie rien.
+    pub inode: u64,
 }
 
 /// Lecture de `/proc/net/tcp` et `/proc/net/tcp6`.
@@ -79,8 +91,10 @@ impl SocketOwners for ProcNet {
         ProcNet::find(|t| listener_uid(t, port))
     }
 
-    fn accepted(&self, port: u16, peer: u16) -> Option<u32> {
-        ProcNet::find(|t| accepted_uid(t, port, peer))
+    fn accepted(&self, port: u16, peer: u16) -> Option<Accepted> {
+        ["/proc/net/tcp", "/proc/net/tcp6"]
+            .iter()
+            .find_map(|p| accepted_socket(&std::fs::read_to_string(p).ok()?, port, peer))
     }
 }
 
@@ -96,14 +110,38 @@ pub async fn probe_with(
     timeout: Duration,
     owners: &dyn SocketOwners,
 ) -> Probe {
-    tokio::time::timeout(timeout, ask(port, token, owners))
+    probe_as(
+        port,
+        token,
+        timeout,
+        owners,
+        rustix::process::geteuid().as_raw(),
+    )
+    .await
+}
+
+/// [`probe_with`] pour l'UID `me`.
+async fn probe_as(
+    port: u16,
+    token: Option<&str>,
+    timeout: Duration,
+    owners: &dyn SocketOwners,
+    me: u32,
+) -> Probe {
+    tokio::time::timeout(timeout, ask(port, token, owners, me))
         .await
         .unwrap_or(Probe::Foreign)
 }
 
-async fn ask(port: u16, token: Option<&str>, owners: &dyn SocketOwners) -> Probe {
-    let me = rustix::process::geteuid().as_raw();
-    if token.is_some() && owners.listener(port).is_some_and(|uid| uid != me) {
+async fn ask(port: u16, token: Option<&str>, owners: &dyn SocketOwners, me: u32) -> Probe {
+    // Jeton : l'écoute doit être à nous, vérifié. Un autre compte : rien de plus. Écoute
+    // introuvable : connexion tentée pour distinguer un port libre, rien n'est envoyé.
+    let listener = if token.is_some() {
+        owners.listener(port)
+    } else {
+        Some(me)
+    };
+    if listener.is_some_and(|uid| uid != me) {
         return Probe::Foreign;
     }
     let mut stream = match TcpStream::connect(("127.0.0.1", port)).await {
@@ -111,13 +149,20 @@ async fn ask(port: u16, token: Option<&str>, owners: &dyn SocketOwners) -> Probe
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return Probe::Free,
         Err(_) => return Probe::Foreign,
     };
+    if listener.is_none() {
+        return Probe::Foreign;
+    }
     // Jeton : la socket du serveur pour cette connexion doit être à nous (échec fermé).
     let peer = match stream.local_addr() {
         Ok(a) => a.port(),
         Err(_) => return Probe::Foreign,
     };
-    let verified = || owners.accepted(port, peer) == Some(me);
-    if token.is_some() && accepted_owner(owners, port, peer, me).await != Some(me) {
+    let verified = || {
+        owners
+            .accepted(port, peer)
+            .is_some_and(|a| a.inode != 0 && a.uid == me)
+    };
+    if token.is_some() && accepted_owner(owners, port, peer).await != me {
         return Probe::Foreign;
     }
     let mut req = format!(
@@ -143,15 +188,15 @@ async fn ask(port: u16, token: Option<&str>, owners: &dyn SocketOwners) -> Probe
     }
 }
 
-/// Propriétaire de la socket acceptée pour la connexion partie de `peer`. Tant que le serveur ne
-/// l'a pas prise (`accept`), elle n'a pas de propriétaire et le noyau rend l'UID 0 : relue toutes
-/// les 10 ms jusqu'à un autre UID (borné par le délai de la sonde). Nous-mêmes root : rendu tel
-/// quel.
-async fn accepted_owner(owners: &dyn SocketOwners, port: u16, peer: u16, me: u32) -> Option<u32> {
+/// Propriétaire de la socket acceptée pour la connexion partie de `peer`. Ligne pas encore
+/// visible juste après `connect`, ou socket pas encore prise par le serveur (`accept` : inode
+/// 0, sans propriétaire) : relue toutes les 10 ms, sans limite ici (bornée par le délai de la
+/// sonde, qui rend alors `Foreign`).
+async fn accepted_owner(owners: &dyn SocketOwners, port: u16, peer: u16) -> u32 {
     loop {
         match owners.accepted(port, peer) {
-            Some(0) if me != 0 => tokio::time::sleep(Duration::from_millis(10)).await,
-            other => return other,
+            Some(a) if a.inode != 0 => return a.uid,
+            _ => tokio::time::sleep(Duration::from_millis(10)).await,
         }
     }
 }
@@ -197,6 +242,7 @@ struct Row<'a> {
     remote: (Addr, u16),
     state: &'a str,
     uid: u32,
+    inode: u64,
 }
 
 /// Adresse de `/proc/net/tcp[6]` (mots de 32 bits écrits dans l'ordre de la machine).
@@ -258,6 +304,7 @@ fn rows(table: &str) -> impl Iterator<Item = Row<'_>> {
             remote: endpoint(f.get(2)?)?,
             state: f.get(3)?,
             uid: f.get(7)?.parse().ok()?,
+            inode: f.get(9)?.parse().ok()?,
         })
     })
 }
@@ -271,10 +318,10 @@ pub fn listener_uid(table: &str, port: u16) -> Option<u32> {
         .map(|r| r.uid)
 }
 
-/// UID de la socket établie (état `01`) `127.0.0.1:<port>` ↔ `127.0.0.1:<peer>` dans `table` :
-/// celle que le serveur a acceptée pour la connexion partie de `peer`.
+/// Socket établie (état `01`) `127.0.0.1:<port>` ↔ `127.0.0.1:<peer>` dans `table` : celle du
+/// serveur pour la connexion partie de `peer` (UID et inode).
 #[must_use]
-pub fn accepted_uid(table: &str, port: u16, peer: u16) -> Option<u32> {
+pub fn accepted_socket(table: &str, port: u16, peer: u16) -> Option<Accepted> {
     rows(table)
         .find(|r| {
             r.state == "01"
@@ -283,7 +330,10 @@ pub fn accepted_uid(table: &str, port: u16, peer: u16) -> Option<u32> {
                 && r.local.0.is_loopback()
                 && r.remote.0.is_loopback()
         })
-        .map(|r| r.uid)
+        .map(|r| Accepted {
+            uid: r.uid,
+            inode: r.inode,
+        })
 }
 
 /// Réponse HTTP/1.1 complète ; `None` si ce n'est pas celle du pont.
@@ -452,6 +502,7 @@ mod tests {
    2: 0100007F:1F91 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1002        0 113 1 0 100 0 0 10 0
    3: 00000000:1F92 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1003        0 114 1 0 100 0 0 10 0
    4: 0200007F:1F93 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1004        0 115 1 0 100 0 0 10 0
+   5: 0100007F:1F91 0100007F:9C41 01 00000000:00000000 00:00000000 00000000     0        0 0 1 0 100 0 0 10 0
 ";
 
     const TCP6: &str = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
@@ -494,14 +545,17 @@ mod tests {
     #[test]
     #[cfg(target_endian = "little")]
     fn accepted_uid_reads_the_established_server_socket() {
-        // TCP : 127.0.0.1:8081 ↔ 127.0.0.1:0x9C40 (40000), état 01, UID 1002.
-        assert_eq!(accepted_uid(TCP, 8081, 40000), Some(1002));
+        let acc = |uid, inode| Some(Accepted { uid, inode });
+        // TCP : 127.0.0.1:8081 ↔ 127.0.0.1:0x9C40 (40000), état 01, UID 1002, inode 113.
+        assert_eq!(accepted_socket(TCP, 8081, 40000), acc(1002, 113));
+        // ↔ 0x9C41 (40001) : pas encore prise par `accept` (inode 0, UID 0 sans valeur).
+        assert_eq!(accepted_socket(TCP, 8081, 40001), acc(0, 0));
         // Autre port distant, ou écoute (0A) : rien.
-        assert_eq!(accepted_uid(TCP, 8081, 40001), None);
-        assert_eq!(accepted_uid(TCP, 47788, 0), None);
+        assert_eq!(accepted_socket(TCP, 8081, 40002), None);
+        assert_eq!(accepted_socket(TCP, 47788, 0), None);
         // TCP6 : ::ffff:127.0.0.1:47788 ↔ ::ffff:127.0.0.1:0xC350 (50000).
-        assert_eq!(accepted_uid(TCP6, 47788, 50000), Some(1009));
-        assert_eq!(accepted_uid("", 47788, 50000), None);
+        assert_eq!(accepted_socket(TCP6, 47788, 50000), acc(1009, 125));
+        assert_eq!(accepted_socket("", 47788, 50000), None);
     }
 
     #[test]
@@ -512,28 +566,46 @@ mod tests {
         assert_eq!(ProcNet.listener(port), me);
         let c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let peer = c.local_addr().unwrap().port();
-        // Avant `accept`, la socket établie n'a pas de propriétaire (UID 0 lu) ; après, le nôtre.
-        if me != Some(0) {
-            assert_eq!(ProcNet.accepted(port, peer), Some(0));
-        }
+        // Avant `accept`, la socket établie n'a pas d'inode ; après, inode et UID : les nôtres.
+        assert_eq!(ProcNet.accepted(port, peer).map(|a| a.inode), Some(0));
         let (_server_side, _) = l.accept().unwrap();
-        assert_eq!(ProcNet.accepted(port, peer), me);
+        let a = ProcNet.accepted(port, peer).unwrap();
+        assert_ne!(a.inode, 0);
+        assert_eq!(Some(a.uid), me);
         assert_eq!(ProcNet.accepted(port, peer.wrapping_add(1)), None);
     }
 
-    /// Propriétaires injectés.
+    /// Propriétaires injectés : `accepted` rend ses valeurs dans l'ordre, puis la dernière.
     struct Owners {
         listener: Option<u32>,
-        accepted: Option<u32>,
+        accepted: Vec<Option<Accepted>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Owners {
+        fn new(listener: Option<u32>, accepted: Vec<Option<Accepted>>) -> Owners {
+            Owners {
+                listener,
+                accepted,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
     }
 
     impl SocketOwners for Owners {
         fn listener(&self, _port: u16) -> Option<u32> {
             self.listener
         }
-        fn accepted(&self, _port: u16, _peer: u16) -> Option<u32> {
-            self.accepted
+        fn accepted(&self, _port: u16, _peer: u16) -> Option<Accepted> {
+            let i = self
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.accepted[i.min(self.accepted.len() - 1)]
         }
+    }
+
+    fn acc(uid: u32) -> Accepted {
+        Accepted { uid, inode: 42 }
     }
 
     const FAKE_INFO: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
@@ -569,10 +641,9 @@ mod tests {
     #[tokio::test]
     async fn token_and_unknown_owner_is_foreign_and_sends_nothing() {
         let (port, server) = fake_bridge().await;
-        let unknown = Owners {
-            listener: None,
-            accepted: None,
-        };
+        let me = rustix::process::geteuid().as_raw();
+        // Écoute introuvable : refus, même si la socket acceptée paraît à nous.
+        let unknown = Owners::new(None, vec![Some(acc(me))]);
         let got = probe_with(port, Some("secret-token"), PROBE_TIMEOUT, &unknown).await;
         assert_eq!(got, Probe::Foreign);
         let received = server.await.unwrap();
@@ -587,10 +658,7 @@ mod tests {
     async fn token_and_another_owner_of_the_accepted_socket_is_foreign() {
         let (port, server) = fake_bridge().await;
         let me = rustix::process::geteuid().as_raw();
-        let other = Owners {
-            listener: Some(me),
-            accepted: Some(me + 1),
-        };
+        let other = Owners::new(Some(me), vec![Some(acc(me + 1))]);
         let got = probe_with(port, Some("secret-token"), PROBE_TIMEOUT, &other).await;
         assert_eq!(got, Probe::Foreign);
         assert_eq!(server.await.unwrap(), b"");
@@ -600,16 +668,48 @@ mod tests {
     async fn token_and_verified_owner_sends_the_token() {
         let (port, server) = fake_bridge().await;
         let me = rustix::process::geteuid().as_raw();
-        let ours = Owners {
-            listener: Some(me),
-            accepted: Some(me),
-        };
+        // Ligne pas encore visible, puis pas encore prise (inode 0), puis la nôtre.
+        let ours = Owners::new(
+            Some(me),
+            vec![
+                None,
+                None,
+                Some(Accepted { uid: 0, inode: 0 }),
+                Some(acc(me)),
+            ],
+        );
         let got = probe_with(port, Some("secret-token"), PROBE_TIMEOUT, &ours).await;
         assert!(matches!(got, Probe::Ours { .. }), "{got:?}");
         let received = String::from_utf8(server.await.unwrap()).unwrap();
         assert!(
             received.contains("x-ma-token: secret-token\r\n"),
             "{received}"
+        );
+    }
+
+    #[tokio::test]
+    async fn as_root_an_unaccepted_socket_is_never_trusted() {
+        let (port, server) = fake_bridge().await;
+        // Root : UID 0 lu sur une socket sans inode ne vaut pas « à nous ».
+        let root = Owners::new(Some(0), vec![Some(Accepted { uid: 0, inode: 0 })]);
+        let got = probe_as(
+            port,
+            Some("secret-token"),
+            Duration::from_millis(200),
+            &root,
+            0,
+        )
+        .await;
+        assert_eq!(got, Probe::Foreign);
+        assert_eq!(server.await.unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn token_and_no_listener_is_still_free() {
+        let owners = Owners::new(None, vec![None]);
+        assert_eq!(
+            probe_with(free_port(), Some("t"), PROBE_TIMEOUT, &owners).await,
+            Probe::Free
         );
     }
 
