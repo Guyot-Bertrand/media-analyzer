@@ -220,7 +220,7 @@ fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
 /// Enchaîne les étapes ; `with_bridge` : inclut les étapes du pont (si `app/tests/bridge/` a des
 /// tests). Rend les résultats produits, ou `None` au premier échec.
 fn run(root: &Path, features: &str, with_bridge: bool) -> anyhow::Result<Produced> {
-    let corpus = crate::corpus::corpus_dir(None)?;
+    let corpus = crate::corpus::corpus_dir(None);
     run_with(
         root,
         features,

@@ -9,3 +9,8 @@ node_modules/
 # Corpus privé : vrais flux broadcast déposés par le porteur, jamais versionnés
 /corpus/private/*
 !/corpus/private/README.md
+
+# Corpus généré (`cargo xtask corpus gen`) et public (`cargo xtask corpus fetch`) : téléchargés ou
+# reproductibles, jamais versionnés
+/corpus/generated/
+/corpus/public/

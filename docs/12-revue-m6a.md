@@ -3,6 +3,28 @@
 Document tenu au fil des tâches de M6a et complété à la Tâche 23. Chaque écart visible à une
 maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la revue.
 
+## Retours du porteur traités (2026-12-15)
+
+Retours de la revue de M6a sur le vrai moteur (point de passage n° 3), branche
+`feat/m6a-ouverture-et-molette`, spec `docs/superpowers/specs/2026-12-15-ouverture-et-molette-design.md` :
+
+- **Fenêtre « Ouvrir un fichier »** (UI.OPEN.01) : on parcourt le disque au lieu de taper le
+  chemin. Champ de chemin avec autocomplétion (taper ou coller reste possible), fil d'Ariane,
+  raccourcis (dossier personnel, récents, racine), liste triable par nom, taille, date, filtrée sur
+  les formats ouvrables (cases « Tous les fichiers » et « Fichiers cachés », gardées dans les
+  préférences), clavier complet. Le pont sert `GET /host/list` et `GET /host/home` ; elle remplace
+  le dialogue de saisie de la Tâche 21. Le dialogue natif reste pour M6b (Tauri) ; cette fenêtre
+  reste pour le mode navigateur.
+- **Molette dans la barre des vignettes** (NAV.THUMB.04) : un cran décale la fenêtre d'une image
+  sans changer l'image courante ; images demandées 150 ms après le dernier cran. Décisions du
+  porteur : en modes I et RAP, la fenêtre reste pleine (un cran qui la laisserait incomplète n'est
+  pas pris, comme en mode « toutes ») ; aller à l'image courante (« Aller à », message du rapport,
+  graphe) recentre la fenêtre, comme tout changement d'image, de mode ou de piste. Un bouton
+  « Recentrer » apparaît, du côté de l'image courante, quand elle sort de la fenêtre.
+- **Corpus dans le dépôt** : corpus généré dans `corpus/generated/` et corpus public dans
+  `corpus/public/` (ignorés par git ; `MA_CORPUS_DIR` et `MA_CORPUS_PUBLIC` les déplacent, voir
+  `BUILD.md`).
+
 ## Synthèse pour le porteur (Tâche 23)
 
 **Commande de revue** (interface sur le vrai moteur, point de passage n° 3 de `05`) :
@@ -11,10 +33,10 @@ maquette y est noté, avec sa raison ; le porteur le valide ou le corrige à la 
 cargo xtask ui serve --release    # construit le pont et l'application, imprime « URL: http://127.0.0.1:<port>/?token=… »
 ```
 
-Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un chemin du corpus généré
-(`~/media-analyzer-corpus/generated/` : `ts_ref.ts`, `tr_cc.ts`, `mpts_3prog.ts`, `ts_pcr_pid.ts`,
+Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » : parcourir jusqu'au corpus
+généré, ou y coller son chemin (`corpus/generated/` du dépôt : `ts_ref.ts`, `tr_cc.ts`, `mpts_3prog.ts`, `ts_pcr_pid.ts`,
 `syn_ts_sps_reserved.ts`, `mpeg2_576i_open.ts`…) ou du corpus public
-(`~/media-analyzer-corpus/public/`). Ctrl+C arrête le pont. Pré-requis : `BUILD.md` §3
+(`corpus/public/` du dépôt). Ctrl+C arrête le pont. Pré-requis : `BUILD.md` §3
 « Interface ».
 
 **À décider, par ordre d'importance** (le détail est dans la section de chaque tâche) :
@@ -659,7 +681,8 @@ Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
   d'un fichier déposé) ; elle vient avec Tauri (M6b, UI.WELCOME.01 reste `validated`). Le cadre en
   pointillés de la maquette est gardé autour du bouton « Ouvrir un fichier… ».
 - **« Parcourir le serveur de fichiers… »** non repris : sans dialogue natif, la saisie du chemin
-  (avec autocomplétion) sert aussi pour un partage monté.
+  (avec autocomplétion) sert aussi pour un partage monté. Depuis le 2026-12-15, la fenêtre
+  « Ouvrir un fichier » parcourt aussi un partage monté (voir « Retours du porteur traités »).
 - **Extensions affichées** : celles que le moteur reconnaît (`KNOWN_EXTENSIONS` : `.ts .m2ts .mts
   .tts .trp · .h264 .264 .avc · .h265 .265 .hevc · .m2v .mpv`), et non la liste de la maquette
   (`.mpg .mpeg` n'y sont pas : le format y est demandé à l'ouverture).
@@ -675,7 +698,8 @@ Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
   tabulation (flèches, Début/Fin, Entrée).
 - **Panneau « Formats et analyses disponibles »** : rubriques « Conteneurs et flux » et
   « Analyses » de la maquette ; la rubrique « À venir » (feuille de route) n'est pas reprise.
-- **Dialogue d'ouverture** (absent des maquettes, style des dialogues d'Etats.dc.html) : chemin du
+- **Dialogue d'ouverture** (remplacé le 2026-12-15 par la fenêtre « Ouvrir un fichier », voir
+  « Retours du porteur traités » ; absent des maquettes, style des dialogues d'Etats.dc.html) : chemin du
   fichier en `combobox`, entrées du dossier proposées par `Host.complete` (flèches, Entrée complète
   un dossier ou ouvre un fichier), Entrée ouvre la saisie. Après un échec, « Choisir un autre
   fichier… » le rouvre sur le chemin en échec.

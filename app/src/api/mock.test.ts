@@ -152,6 +152,37 @@ describe("MockTransport", () => {
     await expect(mockHost.stat("/x")).resolves.toBeNull();
     await expect(mockHost.complete("/")).resolves.toEqual([]);
   });
+
+  test("mock host lists a fixed tree", async () => {
+    await expect(mockHost.home()).resolves.toBe("/home/demo");
+    const home = await mockHost.list("/home/demo");
+    expect(home.ok && home.listing.entries.map((e) => e.name).sort()).toEqual([".cache", "corpus", "notes.txt"]);
+    const corpus = await mockHost.list("/home/demo/corpus");
+    expect(corpus.ok && corpus.listing.entries.map((e) => e.name).sort()).toEqual(
+      [...recordings.values()].map((r) => r.file).sort(),
+    );
+    await expect(mockHost.list("/nowhere")).resolves.toEqual({
+      ok: false,
+      reason: "missing",
+    });
+    // Propriétés héritées d'un objet : pas des dossiers.
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      await expect(mockHost.list(name)).resolves.toEqual({ ok: false, reason: "missing" });
+    }
+  });
+
+  test("mock open accepts a full path whose basename is the recorded file", async () => {
+    const t = new MockTransport(recording("ts_ref"));
+    const id = await t.call("open", {
+      path: "/home/demo/corpus/ts_ref.ts",
+    });
+    expect(id).toBe(1);
+  });
+
+  test("mock open of a full path with an unknown basename is a miss", async () => {
+    const t = new MockTransport(recording("ts_ref"));
+    await expect(t.call("open", { path: "/home/demo/corpus/nope.ts" })).rejects.toMatchObject({ kind: "mock_miss" });
+  });
 });
 
 function sessionOf(e: Event): number | null {

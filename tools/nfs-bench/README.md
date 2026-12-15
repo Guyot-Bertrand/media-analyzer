@@ -44,7 +44,7 @@ Options :
   de l'`openat` de `uhd_big.ts` (champ `<…>`) sépare l'ouverture bloquée du reste.
 
 Variables : `MA_CORPUS_DIR` (défaut
-`~/media-analyzer-corpus/generated`), `MA_FFMPEG_FEATURE` (défaut `ma-ffmpeg/ffmpeg6`),
+`corpus/generated` du dépôt), `MA_FFMPEG_FEATURE` (défaut `ma-ffmpeg/ffmpeg6`),
 `MA_NFS_IMAGE` (défaut `itsthenetwork/nfs-server-alpine:12`).
 
 ## Ce que fait le script

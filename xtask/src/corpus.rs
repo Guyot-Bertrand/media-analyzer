@@ -2,7 +2,7 @@
 //!
 //! Chaque image porte son numéro de présentation (modulo `code_modulo`) sur 16 bits dans une bande
 //! en haut de l'image. Les fichiers sont décrits par `corpus/manifest.toml` et créés dans
-//! `$MA_CORPUS_DIR` (défaut `~/media-analyzer-corpus/generated`). La génération est idempotente.
+//! `$MA_CORPUS_DIR` (défaut `corpus/generated` du dépôt, ignoré par git). La génération est idempotente.
 //!
 //! Corpus TR 101 290 (M3) : `ts_tr` (multiplex de base à deux programmes et tables SI), `ts_cbr25`
 //! (CBR à 25 Mb/s) et les fichiers `tr_*` dérivés de `ts_tr` par l'injecteur ([`crate::inject`]).
@@ -129,17 +129,15 @@ fn parse_manifest(text: &str) -> anyhow::Result<Vec<Entry>> {
     Ok(toml::from_str::<Manifest>(text)?.file)
 }
 
-/// Dossier du corpus : `--out`, sinon `$MA_CORPUS_DIR`, sinon `~/media-analyzer-corpus/generated`.
-pub fn corpus_dir(out: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+/// Dossier du corpus : `--out`, sinon `$MA_CORPUS_DIR`, sinon `corpus/generated` du dépôt.
+pub fn corpus_dir(out: Option<PathBuf>) -> PathBuf {
     if let Some(p) = out {
-        return Ok(p);
+        return p;
     }
-    if let Some(p) = std::env::var_os("MA_CORPUS_DIR") {
-        return Ok(p.into());
+    if let Some(p) = std::env::var_os("MA_CORPUS_DIR").filter(|p| !p.is_empty()) {
+        return p.into();
     }
-    let home =
-        std::env::var_os("HOME").context("HOME non défini : utiliser --out ou MA_CORPUS_DIR")?;
-    Ok(PathBuf::from(home).join("media-analyzer-corpus/generated"))
+    crate::repo_root().join("corpus/generated")
 }
 
 /// Filtre `ffmpeg` incrustant le numéro `n mod modulo` sur 16 bits dans la bande du haut
@@ -1368,7 +1366,7 @@ fn verify_open_gop_mpeg2(e: &Entry, path: &Path) -> anyhow::Result<()> {
 /// Rapport d'injection de `name` (sous-commande `corpus inject-report`) : les injections sont
 /// rejouées sur la source du corpus.
 pub fn inject_report(root: &Path, name: &str, out: Option<PathBuf>) -> anyhow::Result<String> {
-    let dir = corpus_dir(out)?;
+    let dir = corpus_dir(out);
     let entries = load_manifest(root)?;
     let e = entries
         .iter()
@@ -2187,7 +2185,7 @@ fn recheck_present(e: &Entry) -> bool {
 
 /// Génère les fichiers manquants du corpus ; renvoie les noms créés.
 pub fn generate(root: &Path, big: bool, out: Option<PathBuf>) -> anyhow::Result<Vec<String>> {
-    let dir = corpus_dir(out)?;
+    let dir = corpus_dir(out);
     let entries = load_manifest(root)?;
     check_tools()?;
     std::fs::create_dir_all(&dir)?;
@@ -2414,7 +2412,7 @@ mod tests {
 
     #[test]
     fn corpus_dir_prefers_explicit_out() {
-        assert_eq!(corpus_dir(Some("/x".into())).unwrap(), PathBuf::from("/x"));
+        assert_eq!(corpus_dir(Some("/x".into())), PathBuf::from("/x"));
     }
 
     #[test]
@@ -2831,7 +2829,7 @@ mod tests {
             .unwrap();
         assert!(encoder_args(closed).unwrap().join(" ").contains("+cgop"));
         // Le fichier généré : relit les en-têtes de GOP (au moins un `closed_gop = 0`).
-        let path = corpus_dir(None).unwrap().join(&e.file);
+        let path = corpus_dir(None).join(&e.file);
         let ts = std::fs::read(&path).unwrap_or_else(|err| {
             panic!("{} : {err} (lancer cargo xtask corpus gen)", path.display())
         });

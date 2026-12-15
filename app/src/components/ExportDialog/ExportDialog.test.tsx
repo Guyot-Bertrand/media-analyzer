@@ -57,6 +57,8 @@ describe("export dialog", () => {
           { name: "ex.csv", isDir: false },
         ]);
       },
+      list: () => Promise.resolve({ ok: false, reason: "missing" }),
+      home: () => Promise.resolve(null),
     };
     renderWithApp(<ExportDialog session={1} filter={{}} count={3} onClose={() => {}} />, { state, host });
     fireEvent.change(screen.getByTestId("export-path"), { target: { value: "/tmp/ex" } });

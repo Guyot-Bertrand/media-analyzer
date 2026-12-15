@@ -9,6 +9,8 @@ const host: Host = {
   canDropFiles: true,
   stat: () => Promise.resolve({ isFile: true, size: 3, modifiedMs: 0 }),
   complete: () => Promise.resolve([{ name: "a.ts", isDir: false }]),
+  list: () => Promise.resolve({ ok: false, reason: "missing" }),
+  home: () => Promise.resolve(null),
 };
 
 /** Laisse passer les promesses en attente (microtâches), sans délai d'horloge. */

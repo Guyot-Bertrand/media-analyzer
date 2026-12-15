@@ -34,7 +34,7 @@ Usage : tools/nfs-bench/run.sh [--runs N] [--delay MS] [--truncate] [--no-bench]
                  POSIX_FADV_DONTNEED : sync; echo 3 | sudo tee /proc/sys/vm/drop_caches
   --strace       1re exécution de chaque mode sous strace (openat, read, pread64)
 
-Variables : MA_CORPUS_DIR (défaut ~/media-analyzer-corpus/generated),
+Variables : MA_CORPUS_DIR (défaut corpus/generated du dépôt),
             MA_FFMPEG_FEATURE (défaut ma-ffmpeg/ffmpeg6),
             MA_NFS_IMAGE (défaut itsthenetwork/nfs-server-alpine:12).
 EOF
@@ -60,7 +60,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CORPUS="${MA_CORPUS_DIR:-$HOME/media-analyzer-corpus/generated}"
+CORPUS="${MA_CORPUS_DIR:-$REPO/corpus/generated}"
 if [[ ! -d "$CORPUS" ]]; then
     echo "corpus introuvable : $CORPUS (MA_CORPUS_DIR ou cargo xtask corpus gen)" >&2
     exit 1
