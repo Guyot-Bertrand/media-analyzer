@@ -8,7 +8,9 @@
 //!   navigateur et tourne jusqu'à Ctrl+C, SIGTERM ou « Quitter l'application ».
 //! - `media-analyzer serve [--port N] [--static DIR]` : service de session, jamais de navigateur ;
 //!   port déjà occupé (instance ou autre programme) : échec (code 1).
-//! - `media-analyzer url [--port N]` : imprime l'URL et sort.
+//! - `media-analyzer url [--port N] [--with-token]` : imprime l'URL (jeton compris seulement avec
+//!   `--with-token`) et sort. Le jeton n'est jamais imprimé au lancement ni passé en argument à
+//!   `xdg-open` (voir [`browser`]).
 //!
 //! Dossier de l'interface : `--static`, sinon `MA_APP_DIR` fixé à la compilation par `cargo
 //! xtask package` (`/usr/share/media-analyzer/app`). À l'arrêt, le binaire attend la fin du
@@ -19,7 +21,7 @@ pub mod config;
 pub mod probe;
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -105,6 +107,9 @@ pub enum Command {
         /// Port (défaut : `port` de launcher.toml, sinon 47820).
         #[arg(long)]
         port: Option<u16>,
+        /// Jeton activé : imprime l'URL complète, jeton compris (favori).
+        #[arg(long)]
+        with_token: bool,
     },
 }
 
@@ -142,9 +147,10 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match cli.command {
-        Some(Command::Url { port }) => match config::load(&config_dir, port) {
+        Some(Command::Url { port, with_token }) => match config::load(&config_dir, port) {
             Ok(l) => {
-                println!("{}", app_url(l.port, l.token.as_deref()));
+                let token = l.token.as_deref().filter(|_| with_token);
+                println!("{}", app_url(l.port, token));
                 ExitCode::SUCCESS
             }
             Err(e) => fail(&e),
@@ -189,21 +195,39 @@ pub async fn run(cli: Cli, opener: &dyn Opener) -> ExitCode {
                             l.port
                         );
                     }
-                    let url = app_url(l.port, l.token.as_deref());
                     println!(
                         "media-analyzer tourne déjà sur le port {} (mode {mode})",
                         l.port
                     );
-                    println!("URL: {url}");
-                    let _ = std::io::stdout().flush();
-                    if let Some(o) = opener {
-                        browser::open_or_hint(o, &url, &mut std::io::stderr());
-                    }
+                    announce(l.port, l.token.as_deref(), opener, &config_dir);
                     ExitCode::SUCCESS
                 }
                 Probe::Foreign => foreign(l.port),
             }
         }
+    }
+}
+
+/// Avertissement imprimé (une fois, sur la sortie d'erreur) au démarrage sans jeton.
+pub const NO_TOKEN_NOTICE: &str = "jeton désactivé : tout compte local de cette machine peut \
+     utiliser l'application (token = true dans launcher.toml pour l'exiger)";
+
+/// Imprime `URL: <url sans jeton>` (jamais le jeton : la sortie d'un service finit dans le
+/// journal) et, jeton activé, comment l'obtenir ; puis ouvre le navigateur si `opener`
+/// (avec jeton : par la page de lancement, voir [`browser`]).
+fn announce(port: u16, token: Option<&str>, opener: Option<&dyn Opener>, config_dir: &Path) {
+    let url = app_url(port, None);
+    println!("URL: {url}");
+    if token.is_some() {
+        println!(
+            "jeton exigé : URL complète avec « media-analyzer url --with-token » (le navigateur \
+             ouvert ici la reçoit déjà)"
+        );
+    }
+    let _ = std::io::stdout().flush();
+    if let Some(o) = opener {
+        let dir = browser::page_dir(std::env::var_os("XDG_RUNTIME_DIR"), config_dir);
+        browser::open_app(o, &url, token, &dir, &mut std::io::stderr());
     }
 }
 
@@ -254,8 +278,9 @@ async fn start(
             return ExitCode::from(USAGE_EXIT);
         }
     };
+    let (page_config, token) = (config_dir, l.token.clone());
     let opts = EngineOptions {
-        config_dir: Some(config_dir),
+        config_dir: Some(page_config.clone()),
         // Espace partagé (`shared_workspace`), ouvert par le moteur avec son rapport de
         // nettoyage ; repris ci-dessous pour attendre la fin du nettoyage à l'arrêt.
         workspace: None,
@@ -278,7 +303,7 @@ async fn start(
         port: l.port,
         static_dir: Some(static_dir),
         dev_origin: None,
-        auth: l.token.map_or(Auth::Disabled, Auth::Fixed),
+        auth: token.clone().map_or(Auth::Disabled, Auth::Fixed),
         mode,
         version: VERSION.to_owned(),
     };
@@ -311,12 +336,10 @@ async fn start(
             return ExitCode::FAILURE;
         }
     };
-    let url = bridge.url();
-    println!("URL: {url}");
-    let _ = std::io::stdout().flush();
-    if let Some(o) = opener {
-        browser::open_or_hint(o, &url, &mut std::io::stderr());
+    if token.is_none() {
+        eprintln!("{NO_TOKEN_NOTICE}");
     }
+    announce(l.port, token.as_deref(), opener, &page_config);
     let quit = bridge.quit_requested();
     tokio::select! {
         _ = int.recv() => {}
@@ -404,7 +427,13 @@ mod tests {
         let c = Cli::try_parse_from(["media-analyzer", "serve", "--static", "/x"]).unwrap();
         assert!(matches!(c.command, Some(Command::Serve { port: None, .. })));
         let c = Cli::try_parse_from(["media-analyzer", "url", "--port", "7"]).unwrap();
-        assert!(matches!(c.command, Some(Command::Url { port: Some(7) })));
+        assert!(matches!(
+            c.command,
+            Some(Command::Url {
+                port: Some(7),
+                with_token: false
+            })
+        ));
         // `serve` n'ouvre jamais de navigateur : `--no-browser` n'y a pas de sens.
         assert!(Cli::try_parse_from(["media-analyzer", "serve", "--no-browser"]).is_err());
         assert!(Cli::try_parse_from(["media-analyzer", "--no-browser", "serve"]).is_err());

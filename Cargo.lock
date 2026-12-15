@@ -1135,6 +1135,7 @@ dependencies = [
  "ma-store",
  "ma-testkit",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
