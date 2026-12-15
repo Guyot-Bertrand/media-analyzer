@@ -2,7 +2,8 @@
 // suivante, I suivante, fin), 7 à 11 vignettes autour de l'image courante (badge de type, index de
 // décodage et de présentation, unités de paramètres, image non décodable, LED des messages),
 // « Aller à », modes toutes / RAP / I, barre de position (repères des messages, partie non indexée
-// hachurée). Raccourcis : ←/→, Ctrl+←/→, Début/Fin, Ctrl+G, F8 / Maj+F8 (NAV.KEY.01).
+// hachurée). Raccourcis : ←/→, Ctrl+←/→, Début/Fin, Ctrl+G, F8 / Maj+F8 (NAV.KEY.01). La molette
+// fait défiler la fenêtre sans changer d'image (NAV.THUMB.04, `useWindowScroll`).
 //
 // Les cibles des boutons viennent du moteur (`nav_targets`) ; l'image courante est celle du store
 // (UI.SYNC.01). Les vignettes sont demandées par `request_thumbnails`, qui remplace l'ensemble
@@ -39,6 +40,7 @@ import { markerBuckets } from "../PositionBar/position";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { MAX_ISSUES, issuesByFrame, nextIssue, useIssues } from "./issues";
 import { imageHeight, paramTags, thumbnailCount, thumbnailOut, windowStart } from "./thumbnails";
+import { WHEEL_SETTLE_MS, useSettledKey, useWindowScroll } from "./useWindowScroll";
 import "./ThumbnailBar.css";
 
 /** Actions de navigation offertes à la barre d'outils de la coque. */
@@ -244,6 +246,7 @@ export function ThumbnailBar({
   const [mode, setMode] = useState<NavMode>("all");
   const [notice, setNotice] = useState<string | null>(null);
   const gotoRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   // Navigation : image de la piste courante (autre piste : sélection du flux, puis l'image).
   const go = (pres: number, toVideo?: number): void => {
@@ -259,7 +262,9 @@ export function ThumbnailBar({
 
   // Cibles des boutons et fenêtre de vignettes.
   const targets = useNavTargets(session, video, mode, presIdx);
-  const start = useWindowStart(session, video, mode, presIdx, count, published);
+  const centred = useWindowStart(session, video, mode, presIdx, count, published);
+  const scroll = useWindowScroll(rootRef, listRef, session, video, mode, presIdx, count, published, centred);
+  const start = scroll.start;
   const windowReq =
     session !== null && video !== null && start !== null && width > 0
       ? { session, video, mode, pres_idx: start, count }
@@ -284,14 +289,20 @@ export function ThumbnailBar({
     session === null || video === null || wanted.length === 0
       ? null
       : JSON.stringify({ session, video, wanted, out });
+  // Après la molette, l'ensemble n'est demandé qu'une fois le défilement arrêté : un ensemble
+  // lointain déplacerait la session de décodage unique (docs/05). Pendant la lecture d'une
+  // fenêtre, celle d'avant (déjà demandée, ou défilée et jamais demandée) n'est pas demandée.
+  const appliedKey = useSettledKey(thumbsKey, scroll.wheeled, win.status === "loading", WHEEL_SETTLE_MS);
   const [tickets, setTickets] = useState<{ key: string; byPres: Map<number, number> } | null>(null);
   const [thumbsFailed, setThumbsFailed] = useState<{ key: string; error: EngineFailure | TransportFailure } | null>(null);
   useEffect(() => {
-    if (thumbsKey === null || session === null || video === null) return;
+    if (appliedKey === null) return;
     let live = true;
-    const pres = [...wanted];
+    // Demande lue de la clé appliquée (celle du rendu peut l'avoir déjà dépassée).
+    const req = JSON.parse(appliedKey) as { session: SessionId; video: number; wanted: number[]; out: { width: number; height: number } };
+    const pres = req.wanted;
     client
-      .answer("request_thumbnails", { session, video, pres_idx: pres, out_width: out.width, out_height: out.height })
+      .answer("request_thumbnails", { session: req.session, video: req.video, pres_idx: pres, out_width: req.out.width, out_height: req.out.height })
       .then(
         (th) => {
           if (!live) return;
@@ -300,20 +311,20 @@ export function ThumbnailBar({
             const p = pres[i];
             if (p !== undefined) byPres.set(p, ticket);
           });
-          setTickets({ key: thumbsKey, byPres });
+          setTickets({ key: appliedKey, byPres });
         },
         (e: unknown) => {
           // Vignettes refusées : chaque carte voulue dit la raison (index et type restent affichés).
           if (!live) return;
           const error =
             asFailure(e);
-          setThumbsFailed({ key: thumbsKey, error });
+          setThumbsFailed({ key: appliedKey, error });
         },
       );
     return () => {
       live = false;
     };
-  }, [client, thumbsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [client, appliedKey]);
 
   // Issues des tickets de l'ensemble courant (un ticket gardé d'un ensemble à l'autre n'est lu qu'une fois).
   const feed = useMemo(() => new FrameFeed(client), [client]);
@@ -326,7 +337,8 @@ export function ThumbnailBar({
       const next = new Map([...m].filter(([key]) => asked.current.has(key)));
       return next.set(k, r);
     });
-  const currentTickets = tickets !== null && tickets.key === thumbsKey ? tickets.byPres : null;
+  // Pendant l'attente après la molette, l'ensemble appliqué reste lu : ses images restent affichées.
+  const currentTickets = tickets !== null && tickets.key === appliedKey ? tickets.byPres : null;
   useEffect(() => {
     if (currentTickets === null || session === null) return;
     const keep = new Set([...currentTickets.values()].map((tk) => `${session}:${tk}`));
@@ -494,7 +506,8 @@ export function ThumbnailBar({
     const isCur = i.pres_idx === presIdx;
     const ticket = currentTickets?.get(i.pres_idx);
     const result = ticket === undefined || session === null ? undefined : results.get(`${session}:${ticket}`);
-    const refused = thumbsFailed !== null && thumbsFailed.key === thumbsKey ? thumbsFailed.error : null;
+    const refused =
+      thumbsFailed !== null && thumbsFailed.key === appliedKey && appliedKey === thumbsKey ? thumbsFailed.error : null;
     const imageError = rendererFailed
       ? t("thumb-render-unavailable")
       : refused !== null && ticket === undefined
@@ -562,7 +575,6 @@ export function ThumbnailBar({
   };
 
   // Focus dans la liste : il suit la vignette courante (flèches, Début, Fin).
-  const listRef = useRef<HTMLDivElement>(null);
   const shownKey = items.map((i) => i.pres_idx).join(",");
   useEffect(() => {
     const list = listRef.current;
@@ -599,6 +611,12 @@ export function ThumbnailBar({
   const curItem = items.find((i) => i.pres_idx === presIdx);
   const cursorFraction = curItem !== undefined && size > 0 ? Math.min(1, curItem.offset / size) : null;
   const winError = win.status === "error" ? failureText(win.error).message : null;
+  // « Recentrer » : fenêtre défilée sans l'image courante, du côté où elle se trouve.
+  const firstShown = items[0]?.pres_idx;
+  const recenterSide =
+    scroll.offset === 0 || curItem !== undefined || presIdx === null || firstShown === undefined
+      ? null
+      : presIdx < firstShown ? "start" : "end";
 
   return (
     <div className={width < NARROW_WIDTH ? "thumbbar compact" : "thumbbar"} ref={rootRef} data-testid="thumbbar">
@@ -608,13 +626,31 @@ export function ThumbnailBar({
           {navButton("prev_intra")}
           {navButton("prev")}
         </div>
-        <div role="listbox" aria-label={t("thumbs-label")} className="thumbs" data-testid="thumbs" ref={listRef}>
-          {items.map(card)}
-          {winError !== null && items.length === 0 && (
-            <div className="thumbs-error" role="alert">
-              <Led state="err" size={14} label={t(LED_LABEL_IDS.err)} />
-              <span>{winError}</span>
-            </div>
+        <div className="thumbs-area">
+          <div role="listbox" aria-label={t("thumbs-label")} className="thumbs" data-testid="thumbs" ref={listRef}>
+            {items.map(card)}
+            {winError !== null && items.length === 0 && (
+              <div className="thumbs-error" role="alert">
+                <Led state="err" size={14} label={t(LED_LABEL_IDS.err)} />
+                <span>{winError}</span>
+              </div>
+            )}
+          </div>
+          {recenterSide !== null && (
+            <Tooltip content={t("thumb-recenter-tip")}>
+              <button
+                type="button"
+                className={`thumb-recenter thumb-recenter-${recenterSide}`}
+                data-testid="thumb-recenter"
+                aria-label={t("thumb-recenter")}
+                onClick={() => scroll.recenter()}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={recenterSide === "start" ? ICONS.prev : ICONS.next} />
+                </svg>
+                {t("thumb-recenter")}
+              </button>
+            </Tooltip>
           )}
         </div>
         <div role="group" aria-label={t("nav-forward")} className="nav-group">

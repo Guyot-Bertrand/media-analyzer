@@ -282,6 +282,159 @@ describe("thumbnail bar", () => {
     await waitFor(() => expect(currentPres(store)).toBe(15));
   });
 
+  /** Cran de molette sur la barre ; `false` si la page n'a pas défilé (défaut empêché). */
+  const wheel = (deltaY: number, deltaMode = 0): boolean => fireEvent.wheel(screen.getByTestId("thumbbar"), { deltaY, deltaMode });
+  const shown = (): string[] => cards().map((c) => c.dataset["pres"] ?? "");
+  const range = (from: number, to: number): string[] => Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
+
+  test("wheel scrolls the window without changing the current frame", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    wheel(100);
+    await waitFor(() => expect(shown()).toEqual(range(8, 18)));
+    // Ligne de défilement : un cran aussi ; vers le haut, images précédentes.
+    wheel(3, 1);
+    await waitFor(() => expect(shown()).toEqual(range(9, 19)));
+    wheel(-200);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    expect(currentPres(store)).toBe(12);
+    expect(card(12)).toHaveAttribute("aria-selected", "true");
+    expect(nav.gotos).toEqual([]);
+    expect(nav.transport.calls.some((c) => c.method === "request_frame")).toBe(false);
+    // Bornée aux images publiées : au-delà de la fin, la fenêtre s'arrête et revient d'un cran.
+    wheel(2000);
+    await waitFor(() => expect(shown()).toEqual(range(14, 24)));
+    wheel(-100);
+    await waitFor(() => expect(shown()).toEqual(range(13, 23)));
+  });
+
+  test("wheel in I-frame mode steps by I frames", async () => {
+    covers("NAV.THUMB.04");
+    const { store } = renderBar(syntheticNavEngine(), 12);
+    await waitFor(() => expect(cards()).toHaveLength(11));
+    fireEvent.click(screen.getByRole("radio", { name: "I seules" }));
+    await waitFor(() => expect(shown()).toEqual(["0", "12", "24"]));
+    wheel(100);
+    await waitFor(() => expect(shown()).toEqual(["12", "24"]));
+    // Vers le haut, arrêt à la première image I : le décalage est ramené aux pas faits.
+    wheel(-300);
+    await waitFor(() => expect(shown()).toEqual(["0", "12", "24"]));
+    wheel(100);
+    await waitFor(() => expect(shown()).toEqual(["12", "24"]));
+    expect(currentPres(store)).toBe(12);
+  });
+
+  test("any current-frame change recenters", async () => {
+    covers("NAV.THUMB.04");
+    const { store } = renderBar(syntheticNavEngine(), 12);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    wheel(300);
+    await waitFor(() => expect(shown()).toEqual(range(10, 20)));
+    act(() => store.getState().setCurrent(13));
+    await waitFor(() => expect(shown()).toEqual(range(8, 18)));
+    // Clic sur une vignette après un défilement : recentrée sur elle.
+    wheel(-500);
+    await waitFor(() => expect(shown()).toEqual(range(3, 13)));
+    fireEvent.click(card(4));
+    await waitFor(() => expect(shown()).toEqual(range(0, 10)));
+    expect(currentPres(store)).toBe(4);
+  });
+
+  test("recenter button appears when the current frame is out of view and recenters", async () => {
+    covers("NAV.THUMB.04");
+    const { store } = renderBar(syntheticNavEngine(), 12);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    expect(screen.queryByTestId("thumb-recenter")).toBeNull();
+    // Image courante encore visible : pas de bouton.
+    wheel(500);
+    await waitFor(() => expect(shown()).toEqual(range(12, 22)));
+    expect(screen.queryByTestId("thumb-recenter")).toBeNull();
+    wheel(200);
+    await waitFor(() => expect(shown()).toEqual(range(14, 24)));
+    const button = screen.getByTestId("thumb-recenter");
+    expect(button).toHaveAccessibleName("Recentrer");
+    fireEvent.click(button);
+    await waitFor(() => expect(shown()).toEqual(range(7, 17)));
+    expect(screen.queryByTestId("thumb-recenter")).toBeNull();
+    expect(currentPres(store)).toBe(12);
+  });
+
+  test("thumbnails are requested 150 ms after the last notch", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    emitThumbs(nav, nav.thumbnailRequests[0] ?? []);
+    await waitFor(() => expect(document.querySelectorAll('canvas[data-state="ready"]')).toHaveLength(11));
+    vi.useFakeTimers();
+    try {
+      const flush = async (ms: number): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      };
+      wheel(100);
+      await flush(0);
+      expect(shown()).toEqual(range(8, 18));
+      // Fenêtre suivie tout de suite ; l'image hors de l'ensemble précédent attend, les autres restent.
+      expect(card(18).querySelector("canvas")).toHaveAttribute("data-state", "loading");
+      expect(card(17).querySelector("canvas")).toHaveAttribute("data-state", "ready");
+      await flush(100);
+      // Nouveau cran pendant l'attente : l'attente repart de lui.
+      wheel(100);
+      await flush(0);
+      await flush(149);
+      expect(shown()).toEqual(range(9, 19));
+      expect(nav.thumbnailRequests).toHaveLength(1);
+      await flush(1);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      expect(nav.thumbnailRequests[1]).toEqual(range(9, 19).map(Number));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("thumbnails are requested immediately after a navigation", async () => {
+    covers("NAV.THUMB.04");
+    const nav = syntheticNavEngine();
+    const { store } = renderBar(nav, 12);
+    await waitFor(() => expect(nav.thumbnailRequests).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      const flush = async (ms: number): Promise<void> => {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      };
+      act(() => store.getState().setCurrent(13));
+      await flush(0);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      expect(nav.thumbnailRequests[1]).toEqual(range(8, 18).map(Number));
+      // Même pendant l'attente d'un défilement : la navigation recentre et demande aussitôt.
+      wheel(500);
+      await flush(0);
+      expect(nav.thumbnailRequests).toHaveLength(2);
+      act(() => store.getState().setCurrent(14));
+      await flush(0);
+      expect(nav.thumbnailRequests).toHaveLength(3);
+      expect(nav.thumbnailRequests[2]).toEqual(range(9, 19).map(Number));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("wheel never scrolls the page", async () => {
+    covers("NAV.THUMB.04");
+    renderBar(syntheticNavEngine(), 12);
+    await waitFor(() => expect(cards()).toHaveLength(11));
+    // `fireEvent` rend `false` quand le défaut a été empêché.
+    expect(wheel(100)).toBe(false);
+    expect(wheel(-3, 1)).toBe(false);
+    expect(fireEvent.wheel(card(12), { deltaY: 100 })).toBe(false);
+  });
+
   test("a failed window is shown in the bar", async () => {
     renderBar(syntheticNavEngine({ framesError: { type: "io", kind: "truncated" } }), 0);
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Le fichier a été tronqué pendant la lecture."));

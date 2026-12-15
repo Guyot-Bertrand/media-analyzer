@@ -38,6 +38,18 @@
   source: 01 §F2
   status: implemented
 
+- id: NAV.THUMB.04
+  title: Défilement des vignettes à la molette
+  description: La molette (ou un geste horizontal du pavé tactile) fait défiler la barre des vignettes d'une image par cran, ou d'une image du mode choisi, sans changer l'image courante ; tout changement d'image courante recentre la barre, et un bouton « Recentrer » la ramène sur l'image courante.
+  domain: F2
+  lot: MVP
+  acceptance:
+    - Sur `ts_ref`, trois crans vers le bas avancent la 1re vignette de trois images sans changer l'image courante.
+    - Un changement d'image courante ou « Recentrer » remet l'image courante au centre de la barre.
+  levels: [ui]
+  source: retours de la revue de M6a (2026-12-15) ; spec 2026-12-15-ouverture-et-molette-design.md
+  status: implemented
+
 - id: NAV.BTN.01
   title: Boutons de navigation
   description: Boutons début, image I précédente, image précédente, image suivante, image I suivante, fin.
