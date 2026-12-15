@@ -3,7 +3,7 @@
 // filtre de gravité) et relus quand les compteurs du rapport changent (`report_counts`).
 import { MAX_PAGE, type ReportCounts, type ReportPage, type ReportRow, type SessionId } from "@contract";
 import { useEffect, useRef, useState } from "react";
-import { EngineFailure, TransportFailure, isAbort } from "../../api/errors";
+import { EngineFailure, TransportFailure, isAbort, asFailure } from "../../api/errors";
 import { useClient } from "../../store/context";
 
 /** Messages lus au plus (au-delà : ni repère ni F8, et la barre le dit ; noté dans docs/12). */
@@ -126,7 +126,7 @@ export function useIssues(session: SessionId | null, counts: ReportCounts | null
       // Lecture abandonnée (nouveaux compteurs) : rien à dire ; impossible : signalée par la barre.
       if (isAbort(e) || ctrl.signal.aborted) return;
       const error =
-        e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
+        asFailure(e);
       setFailed({ session, key, error });
     });
     return () => ctrl.abort();

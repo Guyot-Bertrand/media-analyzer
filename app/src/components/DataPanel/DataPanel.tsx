@@ -6,9 +6,11 @@
 // pistes du programme rattachées à l'image (DATA.ALIGN.01, `alignment`). L'image courante est celle
 // du store (UI.SYNC.01) : son rang de décodage vient de `frames_window`. Jamais l'instant de
 // l'index (`entry.time`) : seul le PTS du flux est affiché.
-import type { AlignRuleName, Alignment, FrameData, FrameItem, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
+import { useFrameItem } from "../../hooks/useFrameItem";
+import { NotIndexedState } from "../EmptyState/NotIndexedState";
+import type { AlignRuleName, Alignment, FrameData, InterpView, SeqStats, TrackUnitsView, UnitKindName, UnitView } from "@contract";
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
-import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { useEngineQuery, valueOf, errorOf } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt, formatRate } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp } from "../../store/context";
@@ -32,19 +34,7 @@ import "./DataPanel.css";
 type TabId = "seq" | "ts";
 const TABS: readonly TabId[] = ["seq", "ts"];
 
-/** Valeur à afficher : la réponse, sinon la précédente de la même session (chargement, échec). */
-function valueOf<T>(q: QueryState<T>): T | null {
-  switch (q.status) {
-    case "idle":
-      return null;
-    case "ready":
-      return q.value;
-    default:
-      return q.previous;
-  }
-}
 
-const errorOf = <T,>(q: QueryState<T>): Failure | null => (q.status === "error" ? q.error : null);
 
 const CHROMA: Record<string, string> = { monochrome: "4:0:0", c420: "4:2:0", c422: "4:2:2", c444: "4:4:4" };
 
@@ -130,11 +120,9 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
 
   // Image courante : rang de décodage, PTS, DTS et position (`frames_window`, une image).
   const base = session !== null && video !== null ? { session, video } : null;
-  const itemQ = useEngineQuery(
-    "frames_window",
-    base !== null && presIdx !== null ? { ...base, mode: "all", pres_idx: presIdx, count: 1 } : null,
-  );
-  const item: FrameItem | null = valueOf(itemQ)?.items[0] ?? null;
+  // Règle commune `useFrameItem` : l'image cherchée par son rang (jamais `items[0]`), absente
+  // dite pas encore indexée (relue quand l'index avance) ou jamais (indexation arrêtée).
+  const { item, query: itemQ, missing } = useFrameItem(base, presIdx);
 
   // Rubrique « Séquence / Image ».
   const seqTab = tab === "seq";
@@ -145,20 +133,23 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
   // Nombre d'images, durée et débit grandissent pendant l'indexation : relus à la fin, et entre-temps
   // chaque fois que les images publiées de la piste ont doublé depuis la dernière lecture (un nombre
   // de relectures logarithmique, jamais une par événement).
-  const statsSeen = useRef<number | null>(null);
+  // Dernière lecture de la piste courante (jamais celle d'une autre piste montrée pendant le
+  // chargement : la cadence repart de la nouvelle piste).
+  const statsSeen = useRef<{ video: number; published: number } | null>(null);
   const statsQ = useEngineQuery("seq_stats", seqTab ? base : null, {
     refreshOn: (e) => {
       if (e.type !== "index_progress") return false;
       if (e.index.complete) return true;
       const seen = statsSeen.current;
+      if (seen === null || seen.video !== video) return false;
       const now = e.frames.find((f) => f.video === video)?.published ?? 0;
-      return seen !== null && now >= 2 * Math.max(seen, 1);
+      return now >= 2 * Math.max(seen.published, 1);
     },
   });
-  const statsPublished = valueOf(statsQ)?.published ?? null;
+  const statsRead = statsQ.status === "ready" ? statsQ.value : null;
   useEffect(() => {
-    statsSeen.current = statsPublished;
-  });
+    if (statsRead !== null) statsSeen.current = { video: statsRead.video, published: statsRead.published };
+  }, [statsRead]);
 
   // Rubrique « Transport » : PTS de la première image (PTS0) et autres pistes.
   const firstQ = useEngineQuery(
@@ -192,7 +183,14 @@ export function DataPanel({ onHide }: { onHide?: () => void }): JSX.Element {
     body = <EmptyState led="off" title={t("data-empty")} body={t("data-empty-body")} />;
   } else if (item === null) {
     const error = errorOf(itemQ);
-    body = error === null ? <LoadingState /> : <Group id="frame" titleId="data-group-pic" error={error} />;
+    body =
+      error !== null ? (
+        <Group id="frame" titleId="data-group-pic" error={error} />
+      ) : missing !== null ? (
+        <NotIndexedState presIdx={current.presIdx} missing={missing} bodyId="data-not-indexed-body" />
+      ) : (
+        <LoadingState />
+      );
   } else if (seqTab) {
     body = (
       <>

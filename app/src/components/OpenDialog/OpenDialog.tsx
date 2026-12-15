@@ -10,7 +10,7 @@ import { useT } from "../../i18n/I18nProvider";
 import { useHost } from "../../store/context";
 import { dirOf } from "../ExportDialog/ExportDialog";
 import { Tooltip } from "../Tooltip/Tooltip";
-import { trapTab } from "./trap";
+import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import "./OpenDialog.css";
 
 /** Entrée proposée : chemin complet (« / » final pour un dossier). */
@@ -29,6 +29,7 @@ export function OpenDialog({
   onOpen: (path: string) => void;
   onClose: () => void;
 }): JSX.Element {
+  useModal();
   const t = useT();
   const host = useHost();
   const id = useId();
@@ -50,7 +51,7 @@ export function OpenDialog({
     return () => {
       // Démontage : toute complétion en vol est périmée.
       asked.current += 1;
-      if (before instanceof HTMLElement && before.isConnected) before.focus();
+      restoreFocus(before);
     };
   }, []);
 

@@ -86,6 +86,10 @@ describe("structure tree", () => {
     expect(row("ts")).toHaveAttribute("data-led", "err");
     expect(row("pid:513")).toHaveAttribute("data-led", "ok");
     expect(row("pid:257").getAttribute("data-tip")).toBe("2 erreurs");
+    // Flux porteur du PCR : la mention exacte suit le résumé dans la même infobulle.
+    expect(row("pid:513").getAttribute("data-tip")).toBe(
+      "Aucun message — Ce flux porte le PCR du programme (PCR_PID dans la PMT)",
+    );
     expect(screen.getByTestId("tree-footer").textContent).toBe("2 programmes · 4 flux élémentaires · 1 table");
   });
 
@@ -118,7 +122,10 @@ describe("structure tree", () => {
     expect(within(row("prog:1/pcr")).getByTestId("tree-pid-hex")).toHaveTextContent("0x01ff");
     expect(within(row("prog:1")).getByTestId("tree-info").textContent).toContain("PCR_PID 0x01ff");
     act(() => store.setState({ settings }));
-    expect(within(row("pid:500")).getByTestId("tree-pid-hex")).toHaveTextContent("0x01F4");
+    // Lignes montées par une réponse arrivée hors de `act` : leur abonnement au store (effet passif
+    // de `useSyncExternalStore`) peut n'être posé qu'après ; le changement est alors rendu juste
+    // après, d'où l'attente.
+    await waitFor(() => expect(within(row("pid:500")).getByTestId("tree-pid-hex")).toHaveTextContent("0x01F4"));
     expect(within(row("prog:1/pcr")).getByTestId("tree-pid-hex")).toHaveTextContent("0x01FF");
   });
 

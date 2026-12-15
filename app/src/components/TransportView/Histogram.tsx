@@ -8,6 +8,7 @@ import { useCoalescedQuery } from "../../hooks/useCoalescedQuery";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useFailureText } from "../EmptyState/EmptyState";
+import { Tooltip } from "../Tooltip/Tooltip";
 
 /** Parts demandées (au plus `HIST_BUCKETS`). */
 export const HIST_POINTS = Math.min(48, HIST_BUCKETS);
@@ -55,7 +56,7 @@ export function Histogram({
   const busy = asked && q.status === "loading";
   const failed = asked && q.status === "error" ? failureText(q.error).message : null;
   const n = buckets.length;
-  return (
+  const cell = (
     <span
       role="gridcell"
       className="tr-c-dist tr-hist"
@@ -63,7 +64,6 @@ export function Histogram({
       aria-busy={busy || undefined}
       data-testid="tr-hist"
       data-state={failed !== null ? "error" : busy && value === null ? "loading" : "ready"}
-      title={failed ?? undefined}
     >
       {buckets.map((count, i) => {
         const start = from + ((to - from) * i) / Math.max(1, n);
@@ -73,4 +73,6 @@ export function Histogram({
       })}
     </span>
   );
+  // Échec de lecture dit par l'infobulle commune (jamais un `title` natif, revue finale V-m1).
+  return failed === null ? cell : <Tooltip content={failed}>{cell}</Tooltip>;
 }

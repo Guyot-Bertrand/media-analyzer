@@ -315,6 +315,25 @@ describe("video view", () => {
     expect(screen.getByTestId("video-canvas")).toBeVisible();
   });
 
+  test("an engine refusal of the next i frame is shown as unknown and never logged", async () => {
+    let hold = false;
+    const engine = videoEngine((r) => (hold ? "hold" : frameFor(r)));
+    engine.transport.on("nav_targets", () => ({ type: "internal", message: { id: "err-internal-x", params: [] } }));
+    const errors = vi.spyOn(console, "error");
+    const renderer = new FakeRenderer();
+    const { store } = renderVideo(engine, renderer);
+    await waitFor(() => expect(renderer.last?.p.descriptor.pres_idx).toBe(0));
+    hold = true;
+    act(() => store.getState().setCurrent(1));
+    await waitFor(() => expect(engine.requests.at(-1)?.pres_idx).toBe(1));
+    act(() => engine.release({ type: "not_decodable", reason: "before_first_rap" }));
+    const alert = await screen.findByRole("alert");
+    await waitFor(() => expect(engine.transport.calls.some((c) => c.method === "nav_targets")).toBe(true));
+    const next = within(alert).getByRole("button", { name: "Aller à l’image I suivante" });
+    await waitFor(() => expect(next).toHaveAttribute("aria-disabled", "true"));
+    expect(errors).not.toHaveBeenCalled();
+  });
+
   test("truncated file keeps the previous image and shows a plain message", async () => {
     let fail = false;
     const engine = videoEngine((r) => (fail ? { type: "io", kind: "truncated" } : frameFor(r)));

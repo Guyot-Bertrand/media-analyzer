@@ -217,4 +217,3 @@ describe("export dialog", () => {
     expect(screen.getByTestId("export-scope")).toHaveTextContent("No message to export");
   });
 });
-

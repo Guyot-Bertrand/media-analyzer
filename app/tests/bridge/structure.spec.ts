@@ -142,7 +142,10 @@ test("continuity errors light the stream programme and ts leds", async ({ app })
   await expect(row(page, "pid:513")).toHaveAttribute("data-led", "ok");
   expect(await pidOf(page, "pid:513")).toEqual(["0x0201", "513"]);
   // Résumé des messages en tête de l'infobulle (suivi de la mention du PCR, porté par 0x0201).
-  await expect(row(page, "pid:513")).toHaveAttribute("data-tip", /^Aucun message( — |$)/);
+  await expect(row(page, "pid:513")).toHaveAttribute(
+    "data-tip",
+    "Aucun message — Ce flux porte le PCR du programme (PCR_PID dans la PMT)",
+  );
 });
 
 test("collapsed tree rail selects a stream on the real engine", async ({ app }) => {

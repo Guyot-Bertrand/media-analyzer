@@ -203,6 +203,13 @@ describe("open flow", () => {
     await waitFor(() => expect(opens()).toHaveLength(1));
     // Ouverture dite dans la barre de titre, à la place du fichier précédent.
     expect(screen.getByTestId("titlebar-opening")).toHaveTextContent("Ouverture de /synthetic/other.ts…");
+    // Texte coupé par points de suspension s'il déborde : porté par son propre élément.
+    expect(screen.getByTestId("titlebar-opening").querySelector(".titlebar-opening-text")).not.toBeNull();
+    // Pendant l'ouverture, le menu Fichier ne propose pas de fermer le fichier qui va être remplacé.
+    fireEvent.click(screen.getByRole("button", { name: "Fichier" }));
+    expect(screen.getByRole("menuitem", { name: /Ouvrir/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Fermer le fichier/ })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     // Ancien fichier fermé, nouveau en cours d'ouverture, puis prêt : même écran principal.
     act(() => store.setState({ session: { session: 1, state: "closed", file: null, error: null, suggested: null } }));
     expect(screen.getByTestId("shell")).toBe(shell);

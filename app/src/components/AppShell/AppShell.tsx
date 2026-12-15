@@ -6,6 +6,7 @@
 // suivantes se posent dans les emplacements (`data-testid` : panel-structure, view, panel-data,
 // thumbnails, panel-report, statusbar). N'existe qu'avec un fichier ouvert (sinon : accueil) ;
 // l'ouverture et ses dialogues sont communs aux deux écrans (`OpenFlowProvider`).
+import { useAnyModal } from "../Dialog/modal";
 import type { StructureNode } from "@contract";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import {
@@ -197,9 +198,11 @@ export function AppShell(): JSX.Element {
   ];
   useShortcuts(shortcuts);
 
+  // Écran inerte sous tout dialogue modal (ouverture, réglages, export : convention `Dialog/modal`).
+  const modal = useAnyModal();
   const file = session?.file ?? null;
   return (
-    <div className={narrow ? "shell compact" : "shell"} data-testid="shell" inert={flow.modal || settings.open}>
+    <div className={narrow ? "shell compact" : "shell"} data-testid="shell" inert={flow.modal || settings.open || modal}>
       <TitleBar
         compact={narrow}
         hidden={hidden}

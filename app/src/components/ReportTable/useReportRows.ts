@@ -6,7 +6,7 @@
 // remplacée n'est jamais montrée.
 import { MAX_PAGE, type ReportFilter, type ReportRow, type SessionId } from "@contract";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { EngineFailure, TransportFailure, isAbort } from "../../api/errors";
+import { asFailure, isAbort } from "../../api/errors";
 import { useClient } from "../../store/context";
 import type { Failure } from "../EmptyState/EmptyState";
 import { pagesFor } from "./pages";
@@ -57,9 +57,6 @@ function pageKey(seg: Segment, from: number): string {
   return JSON.stringify([seg.key, from]);
 }
 
-function asFailure(e: unknown): Failure {
-  return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
-}
 
 export interface ReportRows {
   /** Ligne `row` du segment, si sa page est lue. */

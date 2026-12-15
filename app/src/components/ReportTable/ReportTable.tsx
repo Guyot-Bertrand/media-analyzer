@@ -9,6 +9,7 @@
 //
 // Une lecture en cours ou en échec n'est jamais présentée comme « aucun message » ; la coupe des
 // groupes au-delà de `MAX_GROUPS` est dite.
+import { useViewport } from "../../hooks/useViewport";
 import { MAX_PAGE, type Event, type FamilyName, type ReportCounts, type ReportFilter, type ReportGroup, type ReportRow, type Severity } from "@contract";
 import {
   useCallback,
@@ -21,15 +22,15 @@ import {
   type JSX,
   type KeyboardEvent,
 } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
-import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { asFailure } from "../../api/errors";
+import { useEngineQuery, valueOf } from "../../hooks/useEngineQuery";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { useRootData } from "../../theme";
 import { goToFrame } from "../../store/goto";
-import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { ExportDialog } from "../ExportDialog/ExportDialog";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { PANEL_SHORTCUTS } from "../TitleBar/TitleBar";
@@ -51,20 +52,7 @@ const ROW_H = 22;
 /** Raccourci de l'export du rapport (Report.dc.html). */
 export const EXPORT_SHORTCUT = "Ctrl+Shift+R";
 
-function valueOf<T>(q: QueryState<T>): T | null {
-  switch (q.status) {
-    case "idle":
-      return null;
-    case "ready":
-      return q.value;
-    default:
-      return q.previous;
-  }
-}
 
-function asFailure(e: unknown): Failure {
-  return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
-}
 
 /** Ligne de la liste : rang `row` d'un segment, ligne simple, en-tête de groupe ou membre. */
 interface Item {
@@ -223,7 +211,6 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
   const [scroll, setScroll] = useState<{ owner: string; top: number }>({ owner: "", top: 0 });
   const scrollTop = scroll.owner === listOwner ? scroll.top : 0;
   const setScrollTop = (top: number): void => setScroll({ owner: listOwner, top });
-  const [viewport, setViewport] = useState(0);
   const keepActive = useRef<(vh: number) => void>(() => undefined);
   // Relue quand la densité posée sur <html> change (`--row-h`) : l'attribut, pas la préférence,
   // qui change avant que l'attribut soit posé.
@@ -232,18 +219,7 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     void density;
     return rowHeightOf(scroller);
   }, [scroller, density]);
-  useEffect(() => {
-    if (scroller === null) return;
-    const measure = (): void => {
-      const vh = scroller.clientHeight;
-      setViewport(vh);
-      keepActive.current(vh);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(scroller);
-    return () => ro.disconnect();
-  }, [scroller]);
+  const viewport = useViewport(scroller, (vh) => keepActive.current(vh));
   const win = windowFor(count, rowH, scrollTop, viewport);
 
   // Pages voulues : rangs visibles de chaque segment.

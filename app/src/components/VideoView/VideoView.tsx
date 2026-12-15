@@ -18,7 +18,7 @@ import {
   type JSX,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { asFailure, EngineFailure, TransportFailure } from "../../api/errors";
 import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useT } from "../../i18n/I18nProvider";
@@ -90,10 +90,6 @@ function dataOf(q: QueryState<FrameData>, decodeIdx: number | null): FrameData |
   return v !== null && v.entry.decode_idx === decodeIdx ? v : null;
 }
 
-function asFailure(e: unknown): Failure {
-  if (e instanceof EngineFailure || e instanceof TransportFailure) return e;
-  return new TransportFailure("other", e instanceof Error ? e.message : String(e));
-}
 
 /** Bouton de bascule de la barre d'outils (`aria-pressed`), avec son infobulle. */
 function Toggle({
@@ -330,7 +326,8 @@ export function VideoView({
         if (live) setNextI({ key: badKey, target: targets.next_intra });
       },
       (e: unknown) => {
-        console.error("nav_targets failed", e);
+        // Échec du moteur ou du transport : « inconnue », dit dans la vue ; seul l'inattendu se journalise.
+        if (!(e instanceof EngineFailure || e instanceof TransportFailure)) console.error("nav_targets failed", e);
         if (live) setNextI({ key: badKey, target: { type: "unknown" } });
       },
     );

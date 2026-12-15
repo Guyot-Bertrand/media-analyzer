@@ -89,6 +89,22 @@ describe("format choice", () => {
     expect(screen.getByTestId("welcome-open")).toHaveFocus();
   });
 
+  test("a file name ending with a dot has no extension: nothing is remembered and the file opens", async () => {
+    let next = 3;
+    const transport = new FakeTransport().on("open", () => next++).on("close", () => null);
+    const { store } = renderWithApp(<App />, { transport, state: { settings: syntheticSettings() } });
+    const opens = () => transport.calls.filter((c) => c.method === "open").map((c) => c.request);
+    typePath("/data/a.");
+    await waitFor(() => expect(opens()).toEqual([{ path: "/data/a." }]));
+    act(() => store.setState({ sessionId: 3, session: needsFormat(3, "ts") }));
+    const dialog = await screen.findByTestId("format-dialog");
+    // Extension vide : aucune case « Toujours ouvrir… ».
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Ouvrir" }));
+    await waitFor(() => expect(opens().at(-1)).toEqual({ path: "/data/a.", format: "ts", remember: false }));
+    expect(screen.queryByTestId("format-dialog")).toBeNull();
+  });
+
   test("format learnt after the dialog shows is proposed", async () => {
     const transport = new FakeTransport().on("open", () => 2);
     const { store } = renderWithApp(<App />, { transport, state: { settings: syntheticSettings() } });

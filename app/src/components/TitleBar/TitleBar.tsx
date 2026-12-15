@@ -116,7 +116,8 @@ export function TitleBar({
             tip={t("menu-file-tip")}
             items={[
               { id: "open", label: t("tb-open"), tip: t("tb-open-tip"), shortcut: OPEN_SHORTCUT, run: onOpen },
-              ...(file === null
+              // Pendant une ouverture, le fichier montré va être remplacé : rien à fermer.
+              ...(file === null || opening !== null
                 ? []
                 : [{ id: "close", label: t("menu-file-close"), tip: t("menu-file-close-tip"), run: onCloseFile }]),
             ]}
@@ -140,7 +141,10 @@ export function TitleBar({
         <div className="titlebar-spacer" />
         {opening !== null ? (
           <div className="titlebar-file titlebar-opening" role="status" data-testid="titlebar-opening">
-            {t("titlebar-opening", { path: opening })}
+            {/* Texte dans un élément à lui : la coupure (…) d'un chemin long s'applique. */}
+            <span className="titlebar-opening-text" translate="no">
+              {t("titlebar-opening", { path: opening })}
+            </span>
           </div>
         ) : file !== null && (
           <Tooltip content={t("file-tip", { path: file.path })}>
@@ -169,9 +173,10 @@ export function TitleBar({
           testId="toolbar-open"
           onClick={onOpen}
         />
-        <ToolButton icon="recent" labelId="tb-recent" shortcut="Ctrl+Shift+O" compact={compact} disabled />
+        {/* Pas encore faits (M6b) : inactifs, infobulle « bientôt » sans raccourci, comme les menus vides. */}
+        <ToolButton icon="recent" labelId="tb-recent" compact={compact} disabled />
         <div aria-hidden="true" className="toolbar-divider" />
-        <ToolButton icon="export" labelId="tb-export" shortcut="Ctrl+E" compact={compact} disabled />
+        <ToolButton icon="export" labelId="tb-export" compact={compact} disabled />
         <ToolButton icon="goto" labelId="tb-goto" shortcut="Ctrl+G" compact={compact} disabled={navigation === null} onClick={navigation?.goto} />
         <ToolButton
           icon="prevError"

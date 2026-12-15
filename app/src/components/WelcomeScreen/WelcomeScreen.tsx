@@ -3,6 +3,7 @@
 // que l'hôte ne sait pas déposer un fichier, `Host.canDropFiles`, M6b), extensions reconnues,
 // fichiers récents (taille, chemin, date, état du fichier), formats et analyses disponibles, barre
 // d'état. L'ouverture en cours d'un fichier y est dite jusqu'à l'écran principal.
+import { useAnyModal } from "../Dialog/modal";
 import type { JSX } from "react";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { useT } from "../../i18n/I18nProvider";
@@ -47,8 +48,10 @@ export function WelcomeScreen(): JSX.Element {
   const togglePanel = (id: keyof PanelHidden): void =>
     store.getState().updatePrefs({ hidden: { ...hidden, [id]: !hidden[id] } });
 
+  // Écran inerte sous tout dialogue modal (ouverture, réglages, export : convention `Dialog/modal`).
+  const modal = useAnyModal();
   return (
-    <div className="welcome-screen" data-testid="welcome" inert={flow.modal || settings.open}>
+    <div className="welcome-screen" data-testid="welcome" inert={flow.modal || settings.open || modal}>
       <TitleBar
         compact={narrow}
         hidden={hidden}

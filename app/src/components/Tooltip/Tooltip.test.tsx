@@ -73,3 +73,26 @@ test("only one tooltip shows at a time", () => {
   expect(screen.getAllByRole("tooltip")).toHaveLength(1);
   expect(screen.getByRole("tooltip")).toHaveTextContent("Second");
 });
+
+test("a keyboard focus tooltip stays open after the pointer leaves", () => {
+  renderTip();
+  const button = screen.getByRole("button", { name: "Rapport" });
+  act(() => button.focus());
+  expect(screen.getByRole("tooltip")).toBeInTheDocument();
+  fireEvent.mouseEnter(button);
+  fireEvent.mouseLeave(button);
+  // Toujours focalisé (clavier) : l'infobulle de focus reste.
+  expect(screen.getByRole("tooltip")).toBeInTheDocument();
+  act(() => button.blur());
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+test("a focus given by a click closes with the pointer", () => {
+  renderTip();
+  const button = screen.getByRole("button", { name: "Rapport" });
+  fireEvent.mouseEnter(button);
+  fireEvent.mouseDown(button);
+  act(() => button.focus());
+  fireEvent.mouseLeave(button);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+});

@@ -225,5 +225,11 @@
 
 .titlebar-opening {
   color: var(--text-2);
+}
+
+.titlebar-opening-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }

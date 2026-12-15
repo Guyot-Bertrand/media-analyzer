@@ -4,6 +4,7 @@
 // et ses bits marqués sous l'en-tête ; un clic sur un octet (ou Entrée sur l'octet actif) choisit le
 // premier élément qui y commence. Lignes de 16 octets virtualisées (`windowFor`) ; un seul arrêt de
 // tabulation, octet actif décrit au clavier.
+import { useViewport } from "../../hooks/useViewport";
 import type { SyntaxNodeView } from "@contract";
 import { useCallback, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { formatHex } from "../../format/pid";
@@ -75,20 +76,12 @@ export function HexView({
   const [scroll, setScroll] = useState<{ owner: string; top: number }>({ owner: "", top: 0 });
   const scrollTop = scroll.owner === unitKey ? scroll.top : 0;
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const [viewport, setViewport] = useState(0);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const attach = useCallback((el: HTMLDivElement | null) => {
     scrollerRef.current = el;
     setScroller(el);
   }, []);
-  useEffect(() => {
-    if (scroller === null) return;
-    const measure = (): void => setViewport(scroller.clientHeight);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(scroller);
-    return () => ro.disconnect();
-  }, [scroller]);
+  const viewport = useViewport(scroller);
   const win = windowFor(rowsCount, ROW_H, scrollTop, viewport);
 
   /** Ligne de l'octet `rel` gardée en vue. */

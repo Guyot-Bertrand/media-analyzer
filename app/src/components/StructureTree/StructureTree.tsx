@@ -11,6 +11,7 @@ import { formatHex, formatPid } from "../../format/pid";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { formatDecimal, formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
+import { publishedOf } from "../../store/app";
 import { useApp, useAppStore } from "../../store/context";
 import { AUDIO_CODEC_NAMES, CODEC_NAMES } from "../DataPanel/labels";
 import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
@@ -160,7 +161,8 @@ function VideoInfo({ video }: { video: number }): JSX.Element {
   const failureText = useFailureText();
   const sessionId = useApp((s) => s.sessionId);
   const ready = useApp((s) => s.session?.state === "ready");
-  const published = useApp((s) => (s.published.find((p) => p.video === video)?.published ?? 0) > 0);
+  const publishedList = useApp((s) => s.published);
+  const published = (publishedOf(publishedList, video) ?? 0) > 0;
   const q = useEngineQuery(
     "frame_data",
     ready && sessionId !== null && published ? { session: sessionId, video, decode_idx: 0 } : null,

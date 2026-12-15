@@ -19,7 +19,11 @@ test.use({ viewport: { width: 1920, height: 1080 } });
 
 /** Lettres accentuées et guillemets propres au français. */
 const FRENCH_MARKS = /[àâçéèêëîïôöûùüÿœæ«»]/iu;
-/** Mots français de l'interface (aucun n'est un mot anglais). */
+/**
+ * Mots français de l'interface. Quelques-uns s'écrivent aussi en anglais (Rapport, Exporter, octets,
+ * Lancer) : l'interface anglaise ne les emploie pas (Report, Export, bytes, Run), un succès reste
+ * donc un texte français.
+ */
 const FRENCH_WORDS =
   /\b(?:Fichier|Ouvrir|Réglages|Rapport|Données|Débits?|Vidéo|Syntaxe|erreurs?|avertissements?|Aller|précédente|suivante|Moteur|connecté|terminée|paquets?|octets|Toutes|seules|Regrouper|Famille|Exporter|Outils|Affichage|Décodage|matériel|logiciel|Aucune?|bientôt|Lancer|Relancer|Interrompre|Fenêtre|Moyen(?:ne)?|Durée|Taille)\b/iu;
 

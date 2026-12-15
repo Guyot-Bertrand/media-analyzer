@@ -8,16 +8,16 @@
 // l'état partiel (indicateurs « en cours »). L'analyse se lance, s'interrompt et se relance d'ici
 // (`start_analysis`, `cancel_job`). Tout vient de `tr_dashboard` (`indicators`), `tr_histogram`
 // et `pcr_info` : aucun état n'est déduit ici ; noms des indicateurs normatifs jamais traduits.
+import { useSessionAction } from "../../hooks/useSessionAction";
 import type { AnalysisRef, IndicatorView, JobInfo, OccurrenceRef, StructureNode, TrDashboard } from "@contract";
 import { useEffect, useId, useMemo, useState, type JSX, type KeyboardEvent } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
 import { formatPid } from "../../format/pid";
 import { useCoalescedQuery } from "../../hooks/useCoalescedQuery";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { goToFrame } from "../../store/goto";
-import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { Histogram } from "./Histogram";
@@ -28,9 +28,6 @@ import "./TransportView.css";
 /** Genres lancés par la vue : TR 101 290 et débits, une seule passe sur le fichier. */
 const TRANSPORT_KINDS = ["tr101290", "bitrate"] as const;
 
-function asFailure(e: unknown): Failure {
-  return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
-}
 
 /** Part lue du fichier, en pour cent entiers (arrondi inférieur). */
 function percentOf(a: AnalysisRef): number {
@@ -112,23 +109,16 @@ export function TransportView({ root, compact = false }: { root: StructureNode |
   const job = analysis?.job === null || analysis?.job === undefined ? undefined : jobs[analysis.job];
 
   // Lancement, interruption.
-  const [action, setAction] = useState<{ session: number; state: "sent" | Failure } | null>(null);
-  const act = action !== null && action.session === session ? action.state : null;
-  const run = (send: () => Promise<unknown>): void => {
-    if (session === null) return;
-    setAction({ session, state: "sent" });
-    send().then(
-      () => setAction((x) => (x !== null && x.session === session ? null : x)),
-      (e: unknown) => setAction((x) => (x !== null && x.session === session ? { session, state: asFailure(e) } : x)),
-    );
-  };
+  const action = useSessionAction(session);
+  const act = action.state;
   const launch = (): void => {
-    if (session !== null) run(() => client.answer("start_analysis", { session, kinds: [...TRANSPORT_KINDS] }));
+    if (session !== null) action.run((s) => client.answer("start_analysis", { session: s, kinds: [...TRANSPORT_KINDS] }));
   };
   const stop = (): void => {
     const j = analysis?.job ?? null;
-    if (session !== null && j !== null) run(() => client.call("cancel_job", { session, job: j }));
+    if (j !== null) action.run((s) => client.call("cancel_job", { session: s, job: j }));
   };
+
 
   // Ligne active de la grille (une seule tabulation).
   const [active, setActive] = useState<{ session: number | null; index: number }>({ session: null, index: 0 });

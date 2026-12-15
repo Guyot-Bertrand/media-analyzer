@@ -1,6 +1,6 @@
 // Libellé lisible et traduit d'un réglage remplacé par le dialogue alors que le moteur l'avait
 // changé entre-temps (chemins `section.clé…` de `mergeEdits`) : « extension .es », libellé de la
-// ligne du réglage, code et nom d'un indicateur pour un seuil. Chemin inconnu : rendu tel quel.
+// ligne du réglage, code et nom d'un indicateur et libellé du seuil pour un seuil. Chemin inconnu : rendu tel quel.
 import type { TrIndicatorCode } from "@contract";
 import { INDICATOR_NAMES } from "../TransportView/indicators";
 import { THRESHOLDS } from "./model";
@@ -32,6 +32,9 @@ export function overriddenLabel(path: string, t: Translate): string {
   if (key !== undefined) return t(key);
   const field = /^tr101290\.(.+)$/.exec(path)?.[1];
   const code = (Object.keys(THRESHOLDS) as TrIndicatorCode[]).find((c) => THRESHOLDS[c]?.field === field);
-  if (code !== undefined) return `${code} ${INDICATOR_NAMES[code]}`;
+  const thr = code === undefined ? undefined : THRESHOLDS[code];
+  // Seuil : indicateur et libellé du seuil, comme sur sa ligne (« 2.3a PCR_repetition_error ·
+  // Intervalle max »).
+  if (code !== undefined && thr !== undefined) return `${code} ${INDICATOR_NAMES[code]} · ${t(`set-thr-${thr.label}`)}`;
   return path;
 }

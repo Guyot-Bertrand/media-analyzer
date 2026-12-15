@@ -4,7 +4,7 @@
 // saisie, le champ montre l'image courante ; Échap rend cette valeur.
 import type { SessionId } from "@contract";
 import { useEffect, useRef, useState, type JSX, type KeyboardEvent, type RefObject } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { asFailure } from "../../api/errors";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
 import { useClient } from "../../store/context";
@@ -66,7 +66,7 @@ export function GotoField({
       },
       (e: unknown) => {
         if (stale()) return;
-        const f = e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
+        const f = asFailure(e);
         onNotice(failureText(f).message);
       },
     );
