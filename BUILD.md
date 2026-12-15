@@ -191,6 +191,38 @@ pont par fichier de test, corpus généré `$MA_CORPUS_DIR` ; IMG.GRID.01 lit au
 Navigateurs de Playwright absents : l'étape échoue en citant `npx playwright install chromium`.
 Résultats JSON dans `target/ui/` (Vitest, Playwright mock et pont), lus par la traçabilité.
 
+### Paquets
+
+`cargo xtask package` construit le paquet du binaire livré `media-analyzer` (crate `ma-app`) :
+`.deb` sur Ubuntu/Debian, `.rpm` sur Fedora. Outils (une fois, dans `~/.cargo`) :
+
+```bash
+cargo install cargo-deb cargo-generate-rpm --locked
+cargo xtask package                    # format d'après /etc/os-release (ID, ID_LIKE)
+cargo xtask package --format rpm       # format imposé
+cargo xtask package --out /tmp/paquets # dossier de sortie (défaut : target/package/)
+```
+
+La commande enchaîne `npm ci` et `npm run build` dans `app/`, `cargo build --release -p ma-app
+--features ma-ffmpeg/<f>` (feature de la libavcodec du système, comme `cargo xtask ci`, sans
+`test-hooks`) avec `MA_APP_DIR=/usr/share/media-analyzer/app` (dossier de l'interface fixé dans
+le binaire, `--static` l'emporte), puis `cargo deb` ou, pour le `.rpm`, une copie du binaire
+débarrassée de ses symboles (`target/package/stage/`) et `cargo generate-rpm`, et imprime le chemin
+du paquet : `media-analyzer_<version>-1_amd64.deb` ou `media-analyzer-<version>-1.fc<N>.x86_64.rpm`
+sur x86_64 (`arm64` / `aarch64` sur aarch64, autre architecture refusée ; `<N>` : `VERSION_ID` de
+Fedora ; `1` ailleurs, paquet d'essai). Réseau requis (`npm ci`, cargo).
+Outil absent : la commande échoue en citant `cargo install … --locked`.
+
+Contenu (`crates/ma-app/Cargo.toml`, `[package.metadata.deb]` et `[package.metadata.generate-rpm]`,
+fichiers de `packaging/`) : `/usr/bin/media-analyzer`, `/usr/share/media-analyzer/app/`,
+`/usr/share/applications/media-analyzer.desktop`,
+`/usr/share/icons/hicolor/scalable/apps/media-analyzer.svg`,
+`/usr/lib/systemd/user/media-analyzer.service` (désactivée à l'installation),
+`/usr/share/doc/media-analyzer/{README,copyright}`. Dépendances : bibliothèques détectées
+(`$auto` de cargo-deb, `auto-req` de cargo-generate-rpm) et `xdg-utils` ; le `.rpm` exige aussi
+`ffmpeg-libs` de RPM Fusion. Un `.rpm` construit hors Fedora n'est pas installable (bibliothèques
+et feature FFmpeg de la machine de construction) : il ne sert qu'à vérifier la structure.
+
 ## 4. Outils de test uniquement (non requis pour construire)
 
 - **TSDuck** (oracle TS ; version de référence 3.45) : paquet `.deb` / `.rpm` des releases https://github.com/tsduck/tsduck/releases. Outils et plugins utilisés : `tsanalyze --json` (débits par PID, débit du multiplex) ; `tsp` avec les plugins `continuity` (discontinuités de compteur), `pcrverify` (gigue des PCR), `pcrextract` (PCR et PTS), `filter` et `count` (paquets TEI par PID) ; chaque chaîne `tsp` commence par `count --total --tag lus` : un oracle échoue si TSDuck n'a pas lu tout le fichier (il s'arrête au premier octet de synchro faux et ne lit pas les paquets de 208 octets) ou si sa sortie n'a pas la ligne attendue ; la génération du corpus (`ts_cbr25`) appelle aussi `tsanalyze`. **Requis par `cargo xtask ci`** : les tests qui l'utilisent échouent s'il est absent (« TSDuck absent : voir BUILD.md §4 »).
