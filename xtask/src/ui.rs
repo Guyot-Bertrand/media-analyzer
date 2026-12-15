@@ -191,7 +191,7 @@ fn playwright_browsers(app: &Path) -> Browsers {
 }
 
 /// Lance une étape ; affiche son nom en cas d'échec (programme introuvable compris).
-fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
+pub(crate) fn run_step(step: &UiStep, extra_args: &[&str]) -> bool {
     println!("==> {}", step.name);
     let program = if step.program == "cargo" {
         std::env::var("CARGO").unwrap_or_else(|_| "cargo".into())
@@ -372,7 +372,7 @@ fn serve_build_steps(root: &Path, args: &ServeArgs, feature: &str, installed: bo
 /// Dossier de construction (`CARGO_TARGET_DIR` ou `target/`), toujours absolu : un
 /// `CARGO_TARGET_DIR` relatif est résolu, comme cargo le fait, contre le dossier courant de
 /// xtask (sinon `MA_BRIDGE_BIN`, lu depuis `app/`, et le binaire de `serve` seraient introuvables).
-fn target_dir(root: &Path) -> PathBuf {
+pub(crate) fn target_dir(root: &Path) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
     resolve_target_dir(root, std::env::var_os("CARGO_TARGET_DIR"), &cwd)
 }

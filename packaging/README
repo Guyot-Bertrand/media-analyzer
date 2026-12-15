@@ -1,0 +1,52 @@
+Media Analyzer
+==============
+
+Analyse de flux et de fichiers vidéo, servie sur 127.0.0.1 et affichée dans le navigateur.
+
+Lancement
+---------
+
+- Menu des applications : « Media Analyzer ». Ou, dans un terminal : media-analyzer
+- Le navigateur s'ouvre sur http://127.0.0.1:47820/media-analyzer/
+  Un 2e lancement réutilise l'instance qui tourne déjà.
+- media-analyzer --no-browser : démarre sans ouvrir le navigateur.
+- media-analyzer url : imprime l'URL de l'application.
+- media-analyzer --version : version et version de FFmpeg prise en charge.
+- Arrêt : menu Fichier, « Quitter l’application », ou Ctrl+C dans le terminal.
+
+Réglages : ~/.config/media-analyzer/launcher.toml (ou $XDG_CONFIG_HOME/media-analyzer/)
+
+    port = 47820     # port d'écoute sur 127.0.0.1
+    token = false    # true : jeton exigé dans l'URL (media-analyzer url --with-token)
+
+Sans jeton (défaut), tout compte local de la machine peut utiliser l'application ; les pages
+d'autres sites ne le peuvent pas. Avec token = true, le jeton est lu dans
+~/.config/media-analyzer/token (créé en 0600 au premier démarrage).
+
+Service de session (facultatif)
+-------------------------------
+
+L'unité utilisateur est installée désactivée. Pour démarrer l'application à l'ouverture de
+session, sans navigateur :
+
+    systemctl --user enable --now media-analyzer
+    systemctl --user disable --now media-analyzer     # arrêt
+    journalctl --user -u media-analyzer               # journal
+
+Fedora
+------
+
+Le paquet .rpm exige ffmpeg-libs de RPM Fusion (le FFmpeg de Fedora ne décode ni le H.264 ni le
+HEVC) ; activer RPM Fusion « free » avant l'installation :
+https://rpmfusion.org/Configuration
+Le paquet est construit pour une version de Fedora (fc<N> dans son nom) et ne vaut que pour elle.
+
+Désinstallation
+---------------
+
+    sudo apt remove media-analyzer      # Ubuntu, Debian
+    sudo dnf remove media-analyzer      # Fedora
+
+Les réglages (~/.config/media-analyzer/) restent ; les supprimer à la main au besoin.
+
+Licence : GPL-3.0-or-later (voir copyright).
