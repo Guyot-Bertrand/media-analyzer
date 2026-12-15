@@ -274,9 +274,13 @@
   font-size: var(--fs-mono);
 }
 
+/* Rendu des lignes hors de vue sauté (dossiers de 10 000 entrées) ; taille réservée = hauteur fixe de
+   `.fb-row`, pour que barre de défilement et `scrollIntoView` restent exacts. */
 .fb-entry {
   cursor: default;
   user-select: none;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
 }
 
 .fb-entry:hover {

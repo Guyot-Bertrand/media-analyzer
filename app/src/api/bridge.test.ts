@@ -1,9 +1,9 @@
 // Transport du pont : WebSocket et fetch simulés (aucun pont, aucun délai réel).
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { Host } from "./types";
+import { BridgeTransport, bridgeHost, readToken } from "./bridge";
 import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure } from "./errors";
-import { BridgeTransport, bridgeHost, readToken } from "./bridge";
+import type { Host } from "./types";
 
 const BASE = new URL("http://127.0.0.1:4321/");
 const TOKEN = "abc123";

@@ -520,6 +520,84 @@ describe("file browser", () => {
     expect(onOpen).toHaveBeenCalledWith("/data/clips/c.ts");
   });
 
+  test("typed folder paths resolve . and .. never above the root", async () => {
+    covers("UI.OPEN.01");
+    const host = treeHost({ "/": [dir("data")], "/data/clips": [file("c.ts")] });
+    renderWithApp(<FileBrowser initialPath="/" onOpen={() => undefined} onClose={() => undefined} />, { host });
+    await flush();
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "/data/x/../clips/./" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await flush();
+    expect(names()).toEqual(["c.ts"]);
+    expect(field).toHaveValue("/data/clips/");
+    const crumbs = screen.getByRole("navigation", { name: "Dossier courant" });
+    expect(within(crumbs).getAllByRole("button").map((b) => b.textContent)).toEqual(["/", "data", "clips"]);
+    fireEvent.change(field, { target: { value: "/../../../" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await flush();
+    expect(field).toHaveValue("/");
+    expect(names()).toEqual(["data"]);
+    expect(host.listed).toEqual(["/", "/data/clips", "/"]);
+  });
+
+  test("a relative home folder is skipped for the root", async () => {
+    covers("UI.OPEN.01");
+    const host = treeHost({ "/": [dir("home")] }, "home/u");
+    renderWithApp(<FileBrowser onOpen={() => undefined} onClose={() => undefined} />, {
+      host,
+      prefs: { recent: [recent("/gone/x.ts")] },
+    });
+    await flush();
+    expect(host.listed).toEqual(["/gone", "/"]);
+    expect(screen.getByTestId("open-path")).toHaveValue("/");
+    expect(names()).toEqual(["home"]);
+    expect(screen.queryByTestId("open-list-error")).toBeNull();
+    expect(screen.getByTestId("open-home")).not.toHaveAttribute("aria-current");
+  });
+
+  test("the home shortcut is current when the home folder is reached by typing", async () => {
+    covers("UI.OPEN.01");
+    const host = treeHost({ "/d": [file("a.ts")], "/home/u": [file("h.ts")] }, "/home/u/");
+    renderWithApp(<FileBrowser onOpen={() => undefined} onClose={() => undefined} />, {
+      host,
+      prefs: { recent: [recent("/d/a.ts")] },
+    });
+    await flush();
+    expect(names()).toEqual(["a.ts"]);
+    expect(screen.getByTestId("open-home")).not.toHaveAttribute("aria-current");
+    const field = screen.getByTestId("open-path");
+    fireEvent.change(field, { target: { value: "/home/u/" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await flush();
+    expect(names()).toEqual(["h.ts"]);
+    expect(screen.getByTestId("open-home")).toHaveAttribute("aria-current", "true");
+  });
+
+  test("a stale home answer never replaces the one asked last", async () => {
+    covers("UI.OPEN.01");
+    const answers: ((home: string | null) => void)[] = [];
+    const tree = treeHost({ "/d": [file("a.ts")], "/home/new": [file("n.ts")], "/home/old": [file("o.ts")] });
+    const host: Host = { ...tree, home: () => new Promise((resolve) => answers.push(resolve)) };
+    renderWithApp(<FileBrowser onOpen={() => undefined} onClose={() => undefined} />, {
+      host,
+      prefs: { recent: [recent("/d/a.ts")] },
+    });
+    await flush();
+    // Lecture d'ouverture en vol ; le clic en demande une autre, servie d'abord.
+    fireEvent.click(screen.getByTestId("open-home"));
+    expect(answers).toHaveLength(2);
+    act(() => answers[1]?.("/home/new"));
+    await flush();
+    expect(names()).toEqual(["n.ts"]);
+    expect(screen.getByTestId("open-home")).toHaveAttribute("aria-current", "true");
+    // La réponse d'ouverture, plus ancienne, arrive après : ignorée.
+    act(() => answers[0]?.("/home/old"));
+    await flush();
+    expect(screen.getByTestId("open-home")).toHaveAttribute("aria-current", "true");
+    expect(names()).toEqual(["n.ts"]);
+  });
+
   test("focus is trapped and restored on close", async () => {
     const before = document.createElement("button");
     document.body.append(before);

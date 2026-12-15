@@ -17,7 +17,7 @@ import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { Icon } from "../TitleBar/icons";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { FileList } from "./FileList";
-import { crumbs, dirOfFile, joinPath, parentOf, sortEntries, visibleEntries, type Sort, type SortKey } from "./model";
+import { crumbs, dirOfFile, joinPath, normDir, parentOf, sortEntries, visibleEntries, type Sort, type SortKey } from "./model";
 import { PathField } from "./PathField";
 import "./FileBrowser.css";
 
@@ -29,12 +29,6 @@ type Listing =
   | { kind: "loading" }
   | { kind: "ok"; entries: DirEntry[]; truncated: boolean }
   | { kind: "error"; reason: "missing" | "denied" | "unavailable" };
-
-/** Chemin de dossier sans « / » final (sauf la racine). */
-function normDir(path: string): string {
-  const d = path.replace(/\/+$/, "");
-  return d === "" ? "/" : d;
-}
 
 /** Dossier tel que le champ le montre : avec « / » final. */
 function withSlash(dir: string): string {
@@ -91,8 +85,10 @@ export function FileBrowser({
   const [listing, setListing] = useState<Listing>({ kind: "loading" });
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
   const [active, setActive] = useState<string | null>(null);
-  /** Dossier personnel, une fois lu (raccourci courant quand on y est). */
+  /** Dossier personnel, une fois lu (raccourci courant quand on y est, même atteint en tapant). */
   const [homeDir, setHomeDir] = useState<string | null>(null);
+  /** Numéro de la dernière lecture du dossier personnel : une réponse antérieure est périmée. */
+  const homeAsked = useRef(0);
   /** Numéro de la dernière demande de dossier : une réponse antérieure est périmée. */
   const asked = useRef(0);
   /** Numéro du dernier chemin saisi validé (lecture de son état par l'hôte). */
@@ -100,8 +96,27 @@ export function FileBrowser({
   /** L'utilisateur a tapé dans le champ depuis la dernière navigation : la saisie est gardée. */
   const typing = useRef(initialPath.trim() !== "" && !initialPath.endsWith("/"));
 
-  /** Affiche `dir` ; s'il a disparu, la suite de `fallback` est essayée. */
-  const navigate = (dir: string, fallback: readonly string[] = [], select: string | null = null): void => {
+  /**
+   * Dossier personnel absolu, `null` s'il est inconnu ou relatif (il dépendrait du dossier courant
+   * de l'hôte) ; la dernière réponse demandée devient le raccourci courant.
+   */
+  const lookupHome = (): Promise<string | null> => {
+    const n = ++homeAsked.current;
+    return host.home().then((h) => {
+      const home = h !== null && h.startsWith("/") ? normDir(h) : null;
+      if (n === homeAsked.current) setHomeDir(home);
+      return home;
+    });
+  };
+
+  /** Affiche `dir` ; s'il a disparu (ou est relatif), la suite de `fallback` est essayée. */
+  const navigate = (to: string, fallback: readonly string[] = [], select: string | null = null): void => {
+    if (!to.startsWith("/") && fallback.length > 0) {
+      // L'hôte ne liste que les chemins absolus : étape suivante.
+      follow(fallback);
+      return;
+    }
+    const dir = normDir(to);
     const n = ++asked.current;
     setView({ kind: "dir", dir });
     setListing({ kind: "loading" });
@@ -142,14 +157,11 @@ export function FileBrowser({
       return;
     }
     const n = ++asked.current;
-    host.home().then(
+    lookupHome().then(
       (home) => {
         if (n !== asked.current) return;
         if (home === null) follow(rest);
-        else {
-          setHomeDir(normDir(home));
-          navigate(normDir(home), rest);
-        }
+        else navigate(home, rest);
       },
       (e: unknown) => {
         if (n !== asked.current) return;
@@ -171,12 +183,11 @@ export function FileBrowser({
     ++submitted.current;
     typing.current = false;
     const n = ++asked.current;
-    host.home().then(
+    lookupHome().then(
       (home) => {
         if (n !== asked.current) return;
         if (home !== null) {
-          setHomeDir(normDir(home));
-          navigate(normDir(home));
+          navigate(home);
           return;
         }
         // Dossier personnel inconnu : dit dans la liste, sans fil d'Ariane (aucun dossier courant).
@@ -214,11 +225,18 @@ export function FileBrowser({
       : first?.startsWith("/") === true
         ? dirOfFile(first)
         : null;
-    follow(start === null ? [HOME, "/"] : [start, HOME, "/"]);
+    if (start === null) follow([HOME, "/"]);
+    else {
+      follow([start, HOME, "/"]);
+      // Dossier personnel lu dès l'ouverture, pour marquer son raccourci quand on y arrive. Échec :
+      // le raccourci n'est simplement pas marqué (il redemandera au clic).
+      lookupHome().catch(() => undefined);
+    }
     return () => {
       // Démontage : toute réponse en vol est périmée.
       asked.current += 1;
       submitted.current += 1;
+      homeAsked.current += 1;
       restoreFocus(before);
     };
     // Une seule fois, à l'ouverture de la fenêtre.

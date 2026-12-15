@@ -265,7 +265,8 @@ export const mockHost: Host = {
   stat: () => Promise.resolve(null),
   complete: () => Promise.resolve([]),
   list(dir: string): Promise<ListResult> {
-    const entries = MOCK_TREE[dir];
+    // Propre à l'arbre seulement : « constructor » ou « toString » ne sont pas des dossiers.
+    const entries = Object.hasOwn(MOCK_TREE, dir) ? MOCK_TREE[dir] : undefined;
     return Promise.resolve(
       entries === undefined
         ? { ok: false, reason: "missing" }
