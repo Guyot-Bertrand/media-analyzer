@@ -5,7 +5,7 @@ mod common;
 
 use std::net::Ipv4Addr;
 
-use common::{Client, cfg, close, connect, get, refused, start, token};
+use common::{Client, cfg, close, connect, connect_url, get, refused, start, token};
 use futures_util::{SinkExt, StreamExt};
 use ma_bridge::{BridgeConfig, MAX_MESSAGE};
 use tokio_tungstenite::tungstenite::Message;
@@ -34,6 +34,32 @@ async fn token_is_drawn_at_start_when_not_given() {
     assert_eq!(refused(connect(b, &token(), &[]).await), 401);
     let ws = connect(b, b.token(), &[]).await.unwrap();
     close(ws).await;
+    h.bridge.shutdown().await;
+}
+
+/// Revue finale M6a C-m8 : le navigateur passe le jeton en sous-protocole (hors de l'URL) ; le
+/// pont retient `ma-bridge` et refuse un jeton faux.
+#[tokio::test]
+async fn token_travels_as_a_websocket_subprotocol() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let url = format!("ws://{}/ws", b.addr());
+    let good = format!("ma-bridge, ma-token.{}", token());
+    let (ws, resp) = connect_url(&url, &[("sec-websocket-protocol", good.as_str())])
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.headers()
+            .get("sec-websocket-protocol")
+            .and_then(|v| v.to_str().ok()),
+        Some("ma-bridge")
+    );
+    close(ws).await;
+    let bad = "ma-bridge, ma-token.faux";
+    let r = connect_url(&url, &[("sec-websocket-protocol", bad)])
+        .await
+        .map(|(ws, _)| ws);
+    assert_eq!(refused(r), 401);
     h.bridge.shutdown().await;
 }
 

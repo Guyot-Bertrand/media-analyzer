@@ -313,8 +313,9 @@ fn reflected(
     }
 }
 
-/// Histogramme de `indicator` (sur `pid`, ou tous) de l'analyse TR reflétée, sur l'étendue
-/// analysée du fichier (`TransportAnalysis::span`).
+/// Histogramme de `indicator` de l'analyse TR reflétée, sur l'étendue analysée du fichier
+/// (`TransportAnalysis::span`) : sur `pid` et `pids` réunis (lus en une seule requête), ou sur
+/// tous les PID si les deux sont vides.
 pub(crate) fn histogram(
     media: &dyn MediaFile,
     snap: Option<Snapshot>,
@@ -331,26 +332,11 @@ pub(crate) fn histogram(
     let (analysis, run) = reflected(store, snap)?;
     // PID demandés : `pid` et `pids` réunis ; aucun : tous.
     let wanted: BTreeSet<u16> = pid.into_iter().chain(pids.iter().copied()).collect();
+    let wanted: Vec<u16> = wanted.into_iter().collect();
     let buckets = match run {
-        Some(run) if wanted.is_empty() => store
-            .tr_histogram(run, indicator, None, points)
+        Some(run) => store
+            .tr_histogram_of(run, indicator, &wanted, points)
             .map_err(|e| convert::store_error(&e))?,
-        Some(run) => {
-            let mut sum: Vec<u64> = Vec::new();
-            for &p in &wanted {
-                let h = store
-                    .tr_histogram(run, indicator, Some(p), points)
-                    .map_err(|e| convert::store_error(&e))?;
-                if sum.is_empty() {
-                    sum = h;
-                } else {
-                    for (a, b) in sum.iter_mut().zip(h) {
-                        *a += b;
-                    }
-                }
-            }
-            sum
-        }
         None => Vec::new(),
     };
     Ok(TrHistogram {

@@ -291,6 +291,8 @@ pub(crate) struct Core {
     /// Crochet de test : dossier de repli des espaces de `logs.work_dir`
     /// (`TestHooks::fallback_dir`).
     fallback_dir: Option<PathBuf>,
+    /// Crochet de test : test « réseau » des dossiers de `logs.work_dir` (`TestHooks::is_remote`).
+    is_remote: Option<crate::hooks::RemoteHook>,
     /// Crochet de banc : capacité du cache du navigateur (`TestHooks::nav_cache_frames`).
     #[cfg(feature = "bench")]
     nav_cache_frames: Option<usize>,
@@ -421,13 +423,21 @@ impl Core {
         {
             return Ok(Arc::clone(ws));
         }
+        let remote = |p: &Path| {
+            self.is_remote
+                .as_ref()
+                .map_or_else(|| ma_store::path_is_on_remote_fs(p), |h| h(p))
+        };
         let opened = match &self.fallback_dir {
-            Some(fb) => Workspace::open_with_fs(&dir, &ma_store::path_is_on_remote_fs, fb),
+            Some(fb) => Workspace::open_with_fs(&dir, &remote, fb),
             None => Workspace::open(&dir),
         };
         let (ws, report) = opened.map_err(|e| convert::workspace_error(&e))?;
-        let messages = lifecycle::startup(&ws, Some(&report));
-        let ws = if same_dir(ws.dir(), self.workspace.dir()) {
+        let on_startup = same_dir(ws.dir(), self.workspace.dir());
+        // Retombé sur le dossier de l'espace du démarrage (repli) : son nettoyage a déjà été
+        // rapporté au démarrage ; seuls les messages de l'ouverture (repli) sont ajoutés.
+        let messages = lifecycle::startup(&ws, (!on_startup).then_some(&report));
+        let ws = if on_startup {
             // Ouvert sur le dossier de l'espace du démarrage (repli) : second verrou rendu.
             drop(ws);
             Arc::clone(&self.workspace)
@@ -981,6 +991,7 @@ impl Engine {
             export_point: test.export_point,
             offset_read: test.offset_read,
             fallback_dir: test.fallback_dir,
+            is_remote: test.is_remote,
             #[cfg(feature = "bench")]
             nav_cache_frames: test.nav_cache_frames,
             reaper,

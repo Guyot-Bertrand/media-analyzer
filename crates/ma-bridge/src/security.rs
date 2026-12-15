@@ -6,8 +6,10 @@
 //!   refus 403 sinon (autre page du navigateur). Absent, il n'est pas exigé : un navigateur
 //!   l'envoie toujours sur un WebSocket et sur une requête d'une autre origine, son absence
 //!   désigne donc un client hors navigateur ou une requête de même origine ;
-//! - jeton : paramètre `token` pour `/ws`, en-tête `x-ma-token` pour `/bytes/…` et `/host/…`,
-//!   comparé en temps constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas.
+//! - jeton : pour `/ws`, sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol` (celui du
+//!   navigateur : le jeton n'apparaît pas dans l'URL) ou paramètre `token` (clients hors
+//!   navigateur, tests) ; en-tête `x-ma-token` pour `/bytes/…` et `/host/…` ; comparé en temps
+//!   constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas.
 
 use std::fmt::Write as _;
 use std::io::Read;
@@ -19,6 +21,12 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::server::Shared;
+
+/// Sous-protocole WebSocket retenu par le pont (le client le propose avec celui du jeton).
+pub const WS_PROTOCOL: &str = "ma-bridge";
+
+/// Préfixe du sous-protocole qui porte le jeton (`ma-token.<jeton hexadécimal>`).
+pub const WS_TOKEN_PREFIX: &str = "ma-token.";
 
 /// Taille du jeton tiré au lancement, en octets (64 caractères hexadécimaux).
 pub const TOKEN_BYTES: usize = 32;
@@ -94,6 +102,16 @@ fn query_token(query: Option<&str>) -> Option<&str> {
     query?.split('&').find_map(|kv| kv.strip_prefix("token="))
 }
 
+/// Jeton porté par un sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol`.
+fn protocol_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .find_map(|p| p.trim().strip_prefix(WS_TOKEN_PREFIX))
+}
+
 /// Égalité de deux secrets en temps constant (pour une longueur donnée : la longueur du jeton
 /// n'est pas secrète).
 #[must_use]
@@ -131,13 +149,14 @@ pub(crate) async fn guard_site(
     pass(refusal, req, next).await
 }
 
-/// Couche de `/ws` : jeton en paramètre `token`.
+/// Couche de `/ws` : jeton en sous-protocole `ma-token.<jeton>`, sinon en paramètre `token`.
 pub(crate) async fn guard_query_token(
     State(shared): State<Arc<Shared>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let refusal = shared.access.token_refusal(query_token(req.uri().query()));
+    let given = protocol_token(req.headers()).or_else(|| query_token(req.uri().query()));
+    let refusal = shared.access.token_refusal(given);
     pass(refusal, req, next).await
 }
 
@@ -198,6 +217,14 @@ mod tests {
         assert_eq!(query_token(Some("x=1&token=ab")), Some("ab"));
         assert_eq!(query_token(Some("x=1")), None);
         assert_eq!(query_token(None), None);
+        // Revue finale M6a C-m8 : jeton porté par un sous-protocole.
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("ma-bridge, ma-token.ab"),
+        );
+        assert_eq!(protocol_token(&h), Some("ab"));
+        assert_eq!(protocol_token(&HeaderMap::new()), None);
         for bad in [
             "127.0.0.1:5173",
             "https://127.0.0.1:5173",

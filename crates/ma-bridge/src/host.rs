@@ -1,6 +1,7 @@
 //! Services d'hôte hors contrat (interface `Host` de l'application) : `GET /host/stat?path=`
 //! (fichier récent disparu ?) et `GET /host/complete?prefix=` (autocomplétion de la saisie d'un
-//! chemin). Ils ne touchent pas au moteur ; la coque Tauri les rendra en M6b.
+//! chemin). Ils ne touchent pas au moteur ; la coque Tauri les rendra en M6b. Seuls les chemins
+//! absolus sont servis : un chemin relatif (qui dépendrait du dossier courant du pont) reçoit 400.
 
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -10,6 +11,8 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
+
+use crate::protocol::BridgeError;
 
 /// Nombre maximal d'entrées rendues par l'autocomplétion.
 pub const MAX_ENTRIES: usize = 200;
@@ -91,8 +94,21 @@ pub fn complete_path(prefix: &str) -> Vec<PathEntry> {
     entries
 }
 
-/// `GET /host/stat?path=` : `FileStat` en JSON, 404 si le chemin n'existe pas.
+/// Réponse 400 à un chemin relatif.
+fn relative(what: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(BridgeError::bad_message(format!("{what} relatif refusé"))),
+    )
+        .into_response()
+}
+
+/// `GET /host/stat?path=` : `FileStat` en JSON, 404 si le chemin n'existe pas, 400 s'il est
+/// relatif.
 pub async fn stat(Query(q): Query<StatQuery>) -> Response {
+    if !Path::new(&q.path).is_absolute() {
+        return relative("chemin");
+    }
     let stat = tokio::task::spawn_blocking(move || stat_path(Path::new(&q.path)))
         .await
         .expect("lecture de l'état d'un chemin");
@@ -102,8 +118,11 @@ pub async fn stat(Query(q): Query<StatQuery>) -> Response {
     }
 }
 
-/// `GET /host/complete?prefix=` : `{ entries: PathEntry[] }`.
+/// `GET /host/complete?prefix=` : `{ entries: PathEntry[] }` ; 400 si le préfixe est relatif.
 pub async fn complete(Query(q): Query<CompleteQuery>) -> Response {
+    if !Path::new(&q.prefix).is_absolute() {
+        return relative("préfixe");
+    }
     let entries = tokio::task::spawn_blocking(move || complete_path(&q.prefix))
         .await
         .expect("lecture d'un dossier");

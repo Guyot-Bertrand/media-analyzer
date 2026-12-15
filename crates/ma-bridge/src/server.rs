@@ -2,7 +2,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -39,7 +39,7 @@ pub struct BridgeConfig {
 /// Client WebSocket courant : file bornée de ses messages sortants et signal de fermeture.
 pub(crate) struct ClientSlot {
     pub conn: u64,
-    pub tx: mpsc::Sender<String>,
+    pub tx: Outbox,
     /// Ferme la connexion (file pleine, appel en panique).
     pub kill: Arc<Notify>,
 }
@@ -53,11 +53,84 @@ impl ClientSlot {
     }
 }
 
-/// Met `text` dans la file `tx` sans attendre ; file pleine : `kill` est signalé (la connexion
-/// se ferme). File fermée (connexion finie) : le message est abandonné.
-pub(crate) fn deliver(tx: &mpsc::Sender<String>, kill: &Notify, text: String) {
-    if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(text) {
+/// File sortante d'un client, bornée en messages (`mpsc`) et en octets ([`Outbox::limit`]) :
+/// les octets en attente sont comptés à l'entrée et décomptés à la sortie ([`OutboxRx::recv`]).
+#[derive(Clone)]
+pub(crate) struct Outbox {
+    tx: mpsc::Sender<String>,
+    bytes: Arc<AtomicUsize>,
+    limit: usize,
+}
+
+/// Côté lecture d'une [`Outbox`].
+pub(crate) struct OutboxRx {
+    rx: mpsc::Receiver<String>,
+    bytes: Arc<AtomicUsize>,
+}
+
+/// File sortante de `messages` messages et `limit` octets au plus.
+pub(crate) fn outbox(messages: usize, limit: usize) -> (Outbox, OutboxRx) {
+    let (tx, rx) = mpsc::channel(messages);
+    let bytes = Arc::new(AtomicUsize::new(0));
+    (
+        Outbox {
+            tx,
+            bytes: Arc::clone(&bytes),
+            limit,
+        },
+        OutboxRx { rx, bytes },
+    )
+}
+
+impl Outbox {
+    /// Réponse à un appel : attend sa place dans la file (en messages). Ses octets sont comptés
+    /// sans attendre de place en octets : les réponses en attente sont déjà bornées par le nombre
+    /// d'appels en cours (`ws::MAX_CALLS`). Faux si la connexion est finie.
+    pub async fn send(&self, text: String) -> bool {
+        let len = text.len();
+        self.bytes.fetch_add(len, Ordering::Relaxed);
+        if self.tx.send(text).await.is_err() {
+            self.bytes.fetch_sub(len, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+}
+
+impl OutboxRx {
+    pub async fn recv(&mut self) -> Option<String> {
+        let text = self.rx.recv().await?;
+        self.bytes.fetch_sub(text.len(), Ordering::Relaxed);
+        Some(text)
+    }
+
+    #[cfg(test)]
+    pub fn try_recv(&mut self) -> Option<String> {
+        let text = self.rx.try_recv().ok()?;
+        self.bytes.fetch_sub(text.len(), Ordering::Relaxed);
+        Some(text)
+    }
+}
+
+/// Met `text` dans la file `tx` sans attendre ; file pleine, en messages ou en octets : `kill`
+/// est signalé (la connexion se ferme). File fermée (connexion finie) : le message est abandonné.
+pub(crate) fn deliver(tx: &Outbox, kill: &Notify, text: String) {
+    let len = text.len();
+    let queued = tx.bytes.fetch_add(len, Ordering::Relaxed);
+    if queued.saturating_add(len) > tx.limit {
+        tx.bytes.fetch_sub(len, Ordering::Relaxed);
         kill.notify_one();
+        return;
+    }
+    match tx.tx.try_send(text) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            tx.bytes.fetch_sub(len, Ordering::Relaxed);
+            kill.notify_one();
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tx.bytes.fetch_sub(len, Ordering::Relaxed);
+        }
     }
 }
 
@@ -230,7 +303,7 @@ mod tests {
 
     #[test]
     fn a_full_client_queue_closes_the_connection() {
-        let (tx, mut rx) = mpsc::channel(1);
+        let (tx, mut rx) = outbox(1, usize::MAX);
         let kill = Arc::new(Notify::new());
         let client = ClientSlot {
             conn: 1,
@@ -240,11 +313,35 @@ mod tests {
         client.deliver("a".into());
         client.deliver("b".into());
         assert_eq!(rx.try_recv().unwrap(), "a");
-        assert!(rx.try_recv().is_err(), "« b » ne doit pas être gardé");
+        assert!(rx.try_recv().is_none(), "« b » ne doit pas être gardé");
         // Le signal est mémorisé : la connexion le verra à sa prochaine attente.
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
         rt.block_on(kill.notified());
+    }
+
+    /// Revue finale M6a R-m8 : la file sortante est bornée aussi en octets ; les octets lus
+    /// sont rendus.
+    #[test]
+    fn client_queue_is_bounded_in_bytes() {
+        let (tx, mut rx) = outbox(100, 10);
+        let kill = Arc::new(Notify::new());
+        let client = ClientSlot {
+            conn: 1,
+            tx,
+            kill: Arc::clone(&kill),
+        };
+        client.deliver("123456".into());
+        client.deliver("abcdef".into());
+        assert_eq!(rx.try_recv().unwrap(), "123456");
+        assert!(rx.try_recv().is_none(), "au-delà de 10 octets : refusé");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(kill.notified());
+        // File vidée : la place en octets est rendue.
+        client.deliver("abcdef".into());
+        assert_eq!(rx.try_recv().unwrap(), "abcdef");
     }
 }

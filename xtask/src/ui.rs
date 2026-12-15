@@ -369,9 +369,20 @@ fn serve_build_steps(root: &Path, args: &ServeArgs, feature: &str, installed: bo
     steps
 }
 
-/// Dossier de construction (`CARGO_TARGET_DIR` ou `target/`).
+/// Dossier de construction (`CARGO_TARGET_DIR` ou `target/`), toujours absolu : un
+/// `CARGO_TARGET_DIR` relatif est résolu, comme cargo le fait, contre le dossier courant de
+/// xtask (sinon `MA_BRIDGE_BIN`, lu depuis `app/`, et le binaire de `serve` seraient introuvables).
 fn target_dir(root: &Path) -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
+    let cwd = std::env::current_dir().unwrap_or_else(|_| root.to_path_buf());
+    resolve_target_dir(root, std::env::var_os("CARGO_TARGET_DIR"), &cwd)
+}
+
+/// Cœur de [`target_dir`] : `env` (valeur de `CARGO_TARGET_DIR`) résolue contre `cwd`.
+fn resolve_target_dir(root: &Path, env: Option<std::ffi::OsString>, cwd: &Path) -> PathBuf {
+    match env {
+        Some(dir) if !dir.is_empty() => cwd.join(dir),
+        _ => root.join("target"),
+    }
 }
 
 /// Binaire du pont construit par `serve` (`CARGO_TARGET_DIR` ou `target/`), sans crochet de test.
@@ -428,21 +439,39 @@ struct Children {
 }
 
 impl Children {
-    /// Envoie SIGTERM au pont et au groupe de Vite (`kill`, sans dépendance à libc).
-    fn stop(&self) {
+    /// Arguments de `kill` pour chaque processus encore à arrêter : le groupe de Vite, puis le pont.
+    fn kill_args(&self) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
         if let Some(group) = self.vite_group {
-            let _ = Command::new("kill")
-                .args(["-TERM", "--", &format!("-{group}")])
-                .stderr(std::process::Stdio::null())
-                .status();
+            out.push(vec![
+                "-TERM".to_owned(),
+                "--".to_owned(),
+                format!("-{group}"),
+            ]);
         }
         if let Some(pid) = self.bridge {
+            out.push(vec!["-TERM".to_owned(), pid.to_string()]);
+        }
+        out
+    }
+
+    /// Envoie SIGTERM au pont et au groupe de Vite (`kill`, sans dépendance à libc).
+    fn stop(&self) {
+        for args in self.kill_args() {
             let _ = Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
+                .args(&args)
                 .stderr(std::process::Stdio::null())
                 .status();
         }
     }
+}
+
+/// Oublie le PID du pont une fois récolté (`wait`) : [`Children::stop`] ne le vise plus.
+fn forget_bridge(children: &std::sync::Mutex<Children>) {
+    children
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .bridge = None;
 }
 
 /// Attend qu'un serveur écoute sur `addr` tant que `alive()` est vrai, au plus `timeout`.
@@ -477,6 +506,11 @@ fn start_vite(
     addr: std::net::SocketAddr,
 ) -> (Option<std::process::Child>, Result<(), String>) {
     use std::os::unix::process::CommandExt;
+    // Verrou tenu pendant le lancement : un SIGINT arrivé entre le lancement et l'inscription du
+    // groupe ne laisse pas Vite derrière lui (le gestionnaire attend l'inscription).
+    let mut guard = children
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let spawned = Command::new("npm")
         .args(["run", "dev", "--", "--host", "127.0.0.1", "--port"])
         .arg(VITE_PORT.to_string())
@@ -489,10 +523,8 @@ fn start_vite(
         Ok(c) => c,
         Err(e) => return (None, Err(format!("lancement de Vite : {e}"))),
     };
-    children
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .vite_group = Some(child.id());
+    guard.vite_group = Some(child.id());
+    drop(guard);
     let ready = wait_listening(addr, || matches!(child.try_wait(), Ok(None)), VITE_START)
         .map_err(|e| format!("Vite : {e}"));
     (Some(child), ready)
@@ -516,8 +548,8 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
             let c = children
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if c.bridge.is_none() {
-                // Rien de lancé (construction en cours) : xtask s'arrête.
+            if c.bridge.is_none() && c.vite_group.is_none() {
+                // Rien de lancé (construction en cours) ou tout est récolté : xtask s'arrête.
                 std::process::exit(130);
             }
             c.stop();
@@ -535,15 +567,17 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
     if args.dev && std::net::TcpStream::connect(vite_addr).is_ok() {
         anyhow::bail!("port {VITE_PORT} déjà pris : arrêter le serveur qui l'occupe");
     }
+    // Verrou tenu pendant le lancement (même raison que pour Vite, `start_vite`).
+    let mut guard = children
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut bridge = Command::new(bridge_bin(root, args.release))
         .args(bridge_args(root, args))
         .stdout(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| anyhow::anyhow!("lancement de ma-bridge : {e}"))?;
-    children
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .bridge = Some(bridge.id());
+    guard.bridge = Some(bridge.id());
+    drop(guard);
     let mut lines = std::io::BufReader::new(bridge.stdout.take().expect("sortie du pont")).lines();
     let url = lines
         .by_ref()
@@ -551,6 +585,7 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
         .find_map(|l| l.strip_prefix("URL: ").map(str::to_owned));
     let Some(url) = url else {
         let _ = bridge.wait();
+        forget_bridge(&children);
         anyhow::bail!("ma-bridge s'est arrêté sans imprimer son URL");
     };
     // Le reste de la sortie du pont est recopié (le tube ne doit jamais se remplir).
@@ -573,6 +608,7 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
             Err(e) => {
                 stop_all(&children);
                 let _ = bridge.wait();
+                forget_bridge(&children);
                 if let Some(mut v) = vite {
                     let _ = v.wait();
                 }
@@ -584,6 +620,8 @@ pub fn serve(root: &Path, args: &ServeArgs) -> anyhow::Result<bool> {
     };
     println!("URL: {open}");
     let status = bridge.wait()?;
+    // Pont récolté : son PID peut être repris par un autre processus, plus de SIGTERM pour lui.
+    forget_bridge(&children);
     stop_all(&children);
     if let Some(mut v) = vite {
         let _ = v.wait();
@@ -724,6 +762,45 @@ pub fn hex_colors(dir: &Path) -> Vec<HexHit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Revue finale M6a R-I2 : un `CARGO_TARGET_DIR` relatif est résolu contre le dossier courant.
+    #[test]
+    fn relative_target_dir_is_resolved_against_the_current_dir() {
+        let root = Path::new("/repo");
+        let cwd = Path::new("/home/u/work");
+        assert_eq!(
+            resolve_target_dir(root, Some("build/t".into()), cwd),
+            PathBuf::from("/home/u/work/build/t")
+        );
+        assert_eq!(
+            resolve_target_dir(root, Some("/abs/t".into()), cwd),
+            PathBuf::from("/abs/t")
+        );
+        assert_eq!(
+            resolve_target_dir(root, None, cwd),
+            PathBuf::from("/repo/target")
+        );
+        assert_eq!(
+            resolve_target_dir(root, Some("".into()), cwd),
+            PathBuf::from("/repo/target")
+        );
+        assert!(target_dir(root).is_absolute());
+    }
+
+    /// Revue finale M6a R-m1 : un pont récolté n'est plus visé par SIGTERM.
+    #[test]
+    fn reaped_bridge_is_never_signalled() {
+        let c = std::sync::Mutex::new(Children {
+            bridge: Some(4242),
+            vite_group: Some(77),
+        });
+        assert_eq!(c.lock().unwrap().kill_args().len(), 2);
+        forget_bridge(&c);
+        assert_eq!(
+            c.lock().unwrap().kill_args(),
+            vec![vec!["-TERM".to_owned(), "--".to_owned(), "-77".to_owned()]]
+        );
+    }
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ui/hex")

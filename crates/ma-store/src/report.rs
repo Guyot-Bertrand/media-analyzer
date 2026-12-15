@@ -941,12 +941,17 @@ pub struct FrameScope {
     pub span: Option<(u64, Option<u64>)>,
 }
 
-/// Liste SQL d'entiers (PID, programmes : jamais une saisie).
-fn int_list(v: &[u16]) -> String {
-    v.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")
+/// `n` marques de paramètre (`?, ?, …`).
+fn marks(n: usize) -> String {
+    vec!["?"; n].join(", ")
 }
 
-/// Requête des messages de l'image `scope` et ses arguments.
+/// Requête des messages de l'image `scope` et ses arguments (tous liés : le texte de la requête
+/// ne dépend que du nombre de programmes et de PID, et reste dans le cache des requêtes).
+///
+/// Dans un TS (`scope.pid` présent), un message TR 101 290 n'est jamais rattaché par la voie de
+/// la piste : son image est celle de la vidéo de référence de son programme (même règle que
+/// `Locator::frame` du moteur), qu'il soit sur le PID de cette piste ou non.
 pub(crate) fn frame_query(
     c: &Connection,
     f: &MessageFilter,
@@ -956,35 +961,54 @@ pub(crate) fn frame_query(
 ) -> rusqlite::Result<(String, Vec<Value>)> {
     let mut w = Where::new(c, f, fts, false)?;
     let idx = i64::from(scope.decode_idx);
-    let mut ways = vec![match scope.pid {
-        Some(p) => format!("(decode_idx = {idx} AND messages.pid = {p})"),
-        None => format!("(decode_idx = {idx} AND messages.pid IS NULL)"),
-    }];
+    let tr = family_code(Family::Tr101290);
+    let mut args: Vec<Value> = Vec::new();
+    let own = if let Some(p) = scope.pid {
+        args.extend([idx.into(), i64::from(p).into(), tr.into()]);
+        "(decode_idx = ? AND messages.pid = ? AND messages.family <> ?)"
+    } else {
+        args.push(idx.into());
+        "(decode_idx = ? AND messages.pid IS NULL)"
+    };
+    let mut ways = vec![own.to_owned()];
     if !scope.programs.is_empty() {
-        let mut in_program = format!("messages.program IN ({})", int_list(&scope.programs));
+        let programs = || scope.programs.iter().map(|&p| Value::from(i64::from(p)));
+        let program_pids = || {
+            scope
+                .program_pids
+                .iter()
+                .map(|&p| Value::from(i64::from(p)))
+        };
+        let mut in_program = format!("messages.program IN ({})", marks(scope.programs.len()));
         if !scope.program_pids.is_empty() {
             in_program = format!(
                 "({in_program} OR (messages.program IS NULL AND messages.pid IN ({})))",
-                int_list(&scope.program_pids)
+                marks(scope.program_pids.len())
             );
         }
-        let own = scope
-            .pid
-            .map_or_else(String::new, |p| format!(" AND messages.pid IS NOT {p}"));
+        let in_program_args = || programs().chain(program_pids());
+        args.extend([idx.into(), tr.into()]);
+        args.extend(scope.video_pids.iter().map(|&p| Value::from(i64::from(p))));
+        args.extend(in_program_args());
         ways.push(format!(
-            "(decode_idx = {idx}{own} AND (messages.family = {} OR messages.pid IS NULL \
+            "(decode_idx = ? AND (messages.family = ? OR messages.pid IS NULL \
              OR messages.pid NOT IN ({})) AND {in_program})",
-            family_code(Family::Tr101290),
-            int_list(&scope.video_pids)
+            marks(scope.video_pids.len())
         ));
         if let Some((from, to)) = scope.span {
-            let to = to.map_or_else(String::new, |t| format!(" AND messages.offset < {t}"));
+            args.push(clamp_i64(from));
+            let to = to.map_or_else(String::new, |t| {
+                args.push(clamp_i64(t));
+                " AND messages.offset < ?".to_owned()
+            });
+            args.extend(in_program_args());
             ways.push(format!(
-                "(decode_idx IS NULL AND messages.offset >= {from}{to} AND {in_program})"
+                "(decode_idx IS NULL AND messages.offset >= ?{to} AND {in_program})"
             ));
         }
     }
     w.clauses.push(format!("({})", ways.join(" OR ")));
+    w.args.extend(args);
     let key = w.key();
     let sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM {} WHERE {} ORDER BY {key} LIMIT ?",
@@ -993,6 +1017,11 @@ pub(crate) fn frame_query(
     );
     w.args.push(limit.into());
     Ok((sql, w.args))
+}
+
+/// Position en `i64` (colonne SQLite), saturée.
+fn clamp_i64(v: u64) -> Value {
+    Value::from(i64::try_from(v).unwrap_or(i64::MAX))
 }
 
 /// Messages de l'image `scope`, par `seq`.
