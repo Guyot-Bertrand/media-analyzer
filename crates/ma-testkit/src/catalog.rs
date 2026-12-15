@@ -111,10 +111,36 @@ pub fn check_catalog(defs: &[MsgDef], locales: &Path) -> Vec<String> {
     issues
 }
 
+/// Vérifie que le catalogue `path` se lit sans erreur de syntaxe Fluent : une entrée illisible
+/// (`Junk`) est ignorée en silence par `@fluent/bundle` côté interface, jamais ici.
+///
+/// # Errors
+/// Le nombre d'erreurs de syntaxe, ou la lecture du fichier en échec.
+pub fn check_syntax(path: &Path) -> Result<(), String> {
+    load(path).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ma_core::MsgDef;
+
+    /// Revue finale M6a C-m1 : les catalogues de l'interface et du moteur, dans les deux langues,
+    /// n'ont aucune entrée illisible.
+    #[test]
+    fn every_catalog_parses_without_junk() {
+        let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+        for lang in LANGS {
+            for file in ["ui.ftl", "engine.ftl"] {
+                let path = locales.join(lang).join(file);
+                assert_eq!(check_syntax(&path), Ok(()), "{}", path.display());
+            }
+        }
+        let junk = std::env::temp_dir().join(format!("ma-junk-{}.ftl", std::process::id()));
+        std::fs::write(&junk, "a = { $n ->\n   *[other] x\n}\n}\n").unwrap();
+        assert!(check_syntax(&junk).is_err());
+        std::fs::remove_file(&junk).unwrap();
+    }
 
     #[ma_trace::covers("I18N.KEYS.01")]
     #[test]

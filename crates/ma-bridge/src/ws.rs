@@ -2,8 +2,8 @@
 //! premier est ouvert). Chaque appel s'exécute sur `spawn_blocking` et sa réponse rejoint la file
 //! du client quand il finit. Bornes : [`MAX_MESSAGE`] par message reçu (au-delà, la connexion se
 //! ferme), [`MAX_CALLS`] appels en cours (au-delà, le pont cesse de lire le client jusqu'à ce
-//! qu'un appel finisse), [`OUT_QUEUE`] messages en attente d'envoi (au-delà, pour un événement,
-//! la connexion se ferme ; une réponse attend sa place). Un appel qui panique ferme la connexion :
+//! qu'un appel finisse), [`OUT_QUEUE`] messages et [`OUT_BYTES`] octets en attente d'envoi
+//! (au-delà, pour un événement, la connexion se ferme ; une réponse attend sa place). Un appel qui panique ferme la connexion :
 //! le client rejette ses appels en cours.
 
 use std::sync::Arc;
@@ -15,10 +15,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use ma_engine::api::dispatch::{DispatchError, call_json};
 use serde_json::Value;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::protocol::{BridgeError, ClientMsg, ServerMsg};
-use crate::server::{ClientSlot, Shared, deliver};
+use crate::server::{ClientSlot, Outbox, OutboxRx, Shared, deliver, outbox};
 
 /// Taille maximale d'un message (et d'une trame) du client.
 pub const MAX_MESSAGE: usize = 1 << 20;
@@ -28,6 +28,10 @@ pub const MAX_CALLS: usize = 32;
 
 /// Messages (réponses et événements) en attente d'envoi au client, au plus.
 pub const OUT_QUEUE: usize = 1024;
+
+/// Octets (réponses et événements) en attente d'envoi au client, au plus (un événement qui les
+/// dépasserait ferme la connexion, comme une file pleine).
+pub const OUT_BYTES: usize = 64 << 20;
 
 /// Créneau du client, libéré à sa destruction (fin de la connexion ou mise à niveau ratée).
 struct Claim {
@@ -47,8 +51,8 @@ impl Drop for Claim {
 /// Connexion réservée : créneau, file sortante, signal de fermeture.
 struct Conn {
     claim: Claim,
-    tx: mpsc::Sender<String>,
-    rx: mpsc::Receiver<String>,
+    tx: Outbox,
+    rx: OutboxRx,
     kill: Arc<Notify>,
 }
 
@@ -59,7 +63,7 @@ fn claim(shared: &Arc<Shared>) -> Option<Conn> {
         return None;
     }
     let conn = shared.next_conn.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = mpsc::channel(OUT_QUEUE);
+    let (tx, rx) = outbox(OUT_QUEUE, OUT_BYTES);
     let kill = Arc::new(Notify::new());
     *slot = Some(ClientSlot {
         conn,
@@ -78,12 +82,15 @@ fn claim(shared: &Arc<Shared>) -> Option<Conn> {
     })
 }
 
-/// `GET /ws?token=` : mise à niveau en WebSocket si aucun client n'est connecté.
+/// `GET /ws` (jeton vérifié par `security::guard_query_token`) : mise à niveau en WebSocket si aucun client n'est connecté.
 pub async fn upgrade(State(shared): State<Arc<Shared>>, ws: WebSocketUpgrade) -> Response {
     let Some(conn) = claim(&shared) else {
         return (StatusCode::CONFLICT, "un client est déjà connecté au pont").into_response();
     };
-    ws.max_message_size(MAX_MESSAGE)
+    // Le client propose `ma-bridge` et le sous-protocole du jeton : `ma-bridge` est retenu (un
+    // navigateur exige qu'un des sous-protocoles proposés le soit).
+    ws.protocols([crate::security::WS_PROTOCOL])
+        .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| serve(shared, conn, socket))
 }
@@ -144,7 +151,7 @@ async fn serve(shared: Arc<Shared>, conn: Conn, mut socket: WebSocket) {
 /// Lance l'appel `text` ; sa réponse rejoint la file du client.
 fn call(
     shared: &Arc<Shared>,
-    tx: &mpsc::Sender<String>,
+    tx: &Outbox,
     kill: &Arc<Notify>,
     permit: OwnedSemaphorePermit,
     text: &str,
@@ -173,13 +180,8 @@ fn call(
 
 /// Exécute `f` sur `spawn_blocking` et met sa réponse dans la file (en attendant sa place) ;
 /// rend la place `permit` ensuite. Si `f` panique, `kill` ferme la connexion.
-fn spawn_call<F>(
-    tx: mpsc::Sender<String>,
-    kill: Arc<Notify>,
-    permit: OwnedSemaphorePermit,
-    id: u64,
-    f: F,
-) where
+fn spawn_call<F>(tx: Outbox, kill: Arc<Notify>, permit: OwnedSemaphorePermit, id: u64, f: F)
+where
     F: FnOnce() -> Result<Value, DispatchError> + Send + 'static,
 {
     tokio::spawn(async move {
@@ -200,7 +202,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panicking_call_closes_the_connection() {
-        let (tx, mut rx) = mpsc::channel(4);
+        let (tx, mut rx) = outbox(4, usize::MAX);
         let kill = Arc::new(Notify::new());
         let calls = Arc::new(Semaphore::new(1));
         let permit = Arc::clone(&calls).acquire_owned().await.unwrap();
@@ -210,7 +212,7 @@ mod tests {
         kill.notified().await;
         // Aucune réponse ; la place est rendue.
         let _ = calls.acquire().await.unwrap();
-        assert!(rx.try_recv().is_err());
+        assert!(rx.try_recv().is_none());
 
         let permit = Arc::clone(&calls).acquire_owned().await.unwrap();
         spawn_call(tx, Arc::clone(&kill), permit, 2, || Ok(json!(5)));

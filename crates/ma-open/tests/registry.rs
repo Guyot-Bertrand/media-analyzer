@@ -814,7 +814,10 @@ fn complete_index_puts_the_tail_in_the_last_frame() {
     let reg = Registry::mvp();
     let ws = workspace();
     let f = open(&reg, &path, &ws).unwrap();
-    hold.wait_reached();
+    assert!(
+        hold.wait_reached(std::time::Duration::from_secs(60)),
+        "passe jamais retenue"
+    );
     let p = f.progress();
     assert!(p.complete);
     assert!(f.index_end().is_none(), "passe encore en cours");
@@ -847,7 +850,10 @@ fn cancelled_index_never_leaves_a_position_pending() {
     let reg = Registry::mvp();
     let ws = workspace();
     let f = open(&reg, &path, &ws).unwrap();
-    hold.wait_reached();
+    assert!(
+        hold.wait_reached(std::time::Duration::from_secs(60)),
+        "passe jamais retenue"
+    );
     f.cancel_index();
     hold.release();
     let end = wait_end(f.as_ref());
@@ -884,7 +890,10 @@ fn published_hold_shows_progress_until_cancelled() {
     let reg = Registry::mvp();
     let ws = workspace();
     let f = open(&reg, &path, &ws).unwrap();
-    hold.wait_reached();
+    assert!(
+        hold.wait_reached(std::time::Duration::from_secs(60)),
+        "passe jamais retenue"
+    );
     assert!(f.wait_first_frame().is_ok());
     let p = f.progress();
     assert!(!p.complete);

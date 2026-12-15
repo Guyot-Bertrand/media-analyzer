@@ -1367,24 +1367,28 @@ mod tests {
 
     #[test]
     fn read_error_after_cancel_finishes_cancelled() {
-        // Lecture du fichier en échec (tronqué, modifié) après l'annulation : `Cancelled`.
+        // Lecture du fichier en échec (tronqué, modifié) après l'annulation : `Cancelled`. Sans
+        // délai mesuré (revue finale M6a R-m10) : la tâche signale son départ, l'annulation suit,
+        // les attentes ne sont bornées que par une garde large qui ne sert qu'en cas de blocage.
+        const GUARD: Duration = Duration::from_secs(60);
         let (sched, rx) = setup();
         for kind in [crate::api::IoKind::Truncated, crate::api::IoKind::Modified] {
+            let (started_tx, started) = std::sync::mpsc::channel();
             let id = sched.submit(bg(), move |ctx| {
+                let _ = started_tx.send(());
                 while !ctx.cancel.is_cancelled() {
                     sleep(Duration::from_millis(2));
                 }
                 Err::<(), _>(ApiError::Io { kind })
             });
-            assert!(wait_until(Duration::from_secs(1), || state(&sched, id)
-                == Some(JobState::Running)));
+            started.recv_timeout(GUARD).expect("tâche lancée");
             sched.cancel(id).expect("annulation");
-            let got = finals(&rx, &[id], Duration::from_secs(2));
+            let got = finals(&rx, &[id], GUARD);
             assert_eq!(got[&id].state, JobState::Cancelled, "{kind:?}");
             assert_eq!(got[&id].error, None);
             // Sans annulation, la même erreur est un échec.
             let failed = sched.submit(bg(), move |_| Err::<(), _>(ApiError::Io { kind }));
-            let got = finals(&rx, &[failed], Duration::from_secs(2));
+            let got = finals(&rx, &[failed], GUARD);
             assert_eq!(got[&failed].state, JobState::Failed);
         }
     }

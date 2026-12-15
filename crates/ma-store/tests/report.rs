@@ -943,6 +943,47 @@ fn messages_in_frame_take_program_and_position() {
     assert_eq!(seqs(&alone, 100), [0]);
 }
 
+/// Programme à deux vidéos (revue finale M6a R-m2) : un message TR 101 290 rattaché à une image
+/// sur le PID d'une vidéo est l'image de la vidéo de référence de son programme (règle de
+/// `Locator::frame`), jamais celle de la vidéo de son PID.
+#[test]
+fn tr101290_messages_go_to_the_reference_video_only() {
+    let (_w, s) = store();
+    let msg = |family| Message::new(&FILE_SHORT, Severity::Warning, family, "x");
+    push_all(
+        &s,
+        [
+            msg(Family::Tr101290).pid(0x100).program(1).frame(12), // 0 : PID de la référence
+            msg(Family::Tr101290).pid(0x200).program(1).frame(12), // 1 : PID de l'autre vidéo
+            msg(Family::Video).pid(0x200).frame(12),               // 2 : l'autre vidéo
+        ],
+    );
+    let f = MessageFilter::default();
+    let seqs = |scope: &FrameScope| -> Vec<u64> {
+        s.messages_in_frame(&f, scope, 100)
+            .unwrap()
+            .iter()
+            .map(|m| m.seq)
+            .collect()
+    };
+    let reference = FrameScope {
+        decode_idx: 12,
+        pid: Some(0x100),
+        programs: vec![1],
+        program_pids: vec![0x100, 0x200, 0x1000],
+        video_pids: vec![0x100, 0x200],
+        span: None,
+    };
+    assert_eq!(seqs(&reference), [0, 1]);
+    let other = FrameScope {
+        decode_idx: 12,
+        pid: Some(0x200),
+        video_pids: vec![0x100, 0x200],
+        ..FrameScope::default()
+    };
+    assert_eq!(seqs(&other), [2]);
+}
+
 #[test]
 fn counts_by_node_split_pid_and_program() {
     let (_w, s) = store();

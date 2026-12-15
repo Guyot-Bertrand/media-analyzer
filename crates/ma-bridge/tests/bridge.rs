@@ -237,6 +237,17 @@ async fn host_stat_and_complete_list_the_directory() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 404);
+    // Chemins relatifs refusés (revue finale M6a R-m9) : ils dépendraient du dossier du pont.
+    for path in [
+        "/host/complete?prefix=a",
+        "/host/complete?prefix=",
+        "/host/stat?path=a.ts",
+    ] {
+        let r = fetch(path.to_owned()).await.unwrap();
+        assert_eq!(r.status().as_u16(), 400, "{path}");
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["kind"], "bad_request", "{path}");
+    }
     h.bridge.shutdown().await;
 }
 

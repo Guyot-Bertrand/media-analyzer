@@ -1630,6 +1630,66 @@ fn work_dir_cleanup_messages_name_their_cause() {
     );
 }
 
+/// Dossier de `logs.work_dir` distant qui retombe sur le dossier de repli, celui de l'espace du
+/// démarrage (revue finale M6a R-m11) : le repli est signalé une fois, et le nettoyage de ce
+/// dossier, déjà rapporté au démarrage, ne l'est pas une seconde fois.
+#[test]
+fn remote_work_dir_falling_back_on_the_startup_dir_reports_its_cleanup_once() {
+    let src = FakeSource::closed_gops(1, 4, 0);
+    let files = tempfile::TempDir::new().unwrap();
+    let fb_root = tempfile::TempDir::new().unwrap();
+    let fb = fb_root.path().join("work");
+    std::fs::create_dir(&fb).unwrap();
+    {
+        // Repli privé : son dossier et son parent en 0700 (`prepare_fallback`).
+        use std::os::unix::fs::PermissionsExt;
+        for d in [fb_root.path(), fb.as_path()] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    // Verrou illisible (un dossier porte son nom) : rapporté par chaque nettoyage du dossier.
+    std::fs::create_dir(fb.join("ma-1-ab.lock")).unwrap();
+    let (ws, report) =
+        Workspace::open_with_fs(&fb, &|_| false, &fb_root.path().join("other")).unwrap();
+    assert_eq!(report.unreadable.len(), 1);
+    let remote_root = tempfile::TempDir::new().unwrap();
+    let remote_dir = remote_root.path().join("work");
+    let remote_prefix = remote_root.path().to_owned();
+    let config = tempfile::TempDir::new().unwrap();
+    let (engine, rx) = Engine::start(ma_engine::EngineOptions {
+        config_dir: Some(config.path().to_owned()),
+        workspace: Some(Arc::new(ws)),
+        decoders: Arc::new(ma_decode::fake::FakeFactory::new(&src)),
+        resolver: Arc::new(FsResolver),
+        test: TestHooks {
+            registry: Some(common::fake_registry(&src)),
+            cleanup: Some(report),
+            fallback_dir: Some(fb.clone()),
+            is_remote: Some(Arc::new(move |p: &Path| p.starts_with(&remote_prefix))),
+            ..TestHooks::default()
+        },
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let t = TestEngine {
+        engine,
+        rx,
+        config,
+        files,
+    };
+    set_work_dir(&t, &remote_dir);
+    open_ready(&t, &fake_file(t.files.path(), &src));
+    let ids: Vec<String> = t
+        .lifecycle()
+        .messages
+        .into_iter()
+        .map(|m| m.message.id)
+        .collect();
+    let count = |id: &str| ids.iter().filter(|i| *i == id).count();
+    assert_eq!(count("store-workdir-remote"), 1, "{ids:?}");
+    assert_eq!(count("lifecycle-cleanup-unreadable"), 1, "{ids:?}");
+    assert!(!remote_dir.exists(), "dossier distant jamais créé");
+}
+
 /// Retour au dossier par défaut : l'espace personnalisé est lâché (son verrou d'instance part
 /// une fois ses bases fermées), la base suivante revient dans A.
 #[test]

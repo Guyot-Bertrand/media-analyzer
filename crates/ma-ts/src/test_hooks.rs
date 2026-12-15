@@ -56,17 +56,17 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// Attend que le fil soit retenu au point visé (sans limite : le test qui la pose sait que
-    /// la passe y arrive).
-    pub fn wait_reached(&self) {
-        let mut st = self.gate.lock();
-        while !st.0 {
-            st = self
-                .gate
-                .changed
-                .wait(st)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+    /// Attend que le fil soit retenu au point visé, au plus `limit` : vrai s'il l'est, faux à
+    /// l'échéance (le test échoue alors au lieu de rester bloqué si la passe n'y arrive pas).
+    #[must_use]
+    pub fn wait_reached(&self, limit: std::time::Duration) -> bool {
+        let st = self.gate.lock();
+        let (st, _) = self
+            .gate
+            .changed
+            .wait_timeout_while(st, limit, |st| !st.0)
+            .unwrap_or_else(PoisonError::into_inner);
+        st.0
     }
 
     /// Libère le fil (ou le laisse passer s'il n'est pas encore arrivé au point).
@@ -138,5 +138,23 @@ pub(crate) fn at(len: u64, point: HoldPoint, cancel: Option<&AtomicBool>) {
                     .0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Revue finale M6a R-m5 : une retenue jamais atteinte rend faux à l'échéance, une retenue
+    /// atteinte rend vrai.
+    #[test]
+    fn wait_reached_is_bounded() {
+        let never = hold(u64::MAX - 1, HoldPoint::FirstCheck);
+        assert!(!never.wait_reached(std::time::Duration::from_millis(10)));
+        let reached = hold(u64::MAX - 2, HoldPoint::FirstCheck);
+        let t = std::thread::spawn(|| at(u64::MAX - 2, HoldPoint::FirstCheck, None));
+        assert!(reached.wait_reached(std::time::Duration::from_secs(60)));
+        reached.release();
+        t.join().unwrap();
     }
 }

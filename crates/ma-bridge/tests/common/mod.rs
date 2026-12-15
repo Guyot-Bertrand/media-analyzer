@@ -81,18 +81,30 @@ pub async fn start(cfg: BridgeConfig) -> Harness {
 
 /// Ouvre `/ws?token=<token>` avec les en-têtes donnés (`Host` remplacé s'il y figure).
 pub async fn connect(b: &Bridge, token: &str, headers: &[(&str, &str)]) -> Result<Ws, WsError> {
-    let mut req = format!("ws://{}/ws?token={token}", b.addr())
-        .into_client_request()
-        .expect("URL du WebSocket");
+    connect_url(&format!("ws://{}/ws?token={token}", b.addr()), headers)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+/// Poignée de main sur `url` avec `headers` ; rend aussi la réponse du pont.
+pub async fn connect_url(
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<
+    (
+        Ws,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    WsError,
+> {
+    let mut req = url.into_client_request().expect("URL du WebSocket");
     for (k, v) in headers {
         req.headers_mut().insert(
             tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
             HeaderValue::from_str(v).unwrap(),
         );
     }
-    tokio_tungstenite::connect_async(req)
-        .await
-        .map(|(ws, _)| ws)
+    tokio_tungstenite::connect_async(req).await
 }
 
 /// Statut HTTP d'une poignée de main refusée.

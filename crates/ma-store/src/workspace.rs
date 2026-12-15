@@ -1193,6 +1193,17 @@ mod tests {
     use crate::store::StoreOptions;
     use std::os::unix::fs::PermissionsExt;
 
+    /// Revue finale M6a R-m11 : le repli du produit est `/var/tmp/media-analyzer-<uid>/work`
+    /// (jamais touché par les tests, qui injectent le leur).
+    #[test]
+    fn product_fallback_is_under_var_tmp_per_user() {
+        let uid = rustix::process::getuid().as_raw();
+        assert_eq!(
+            fallback_dir(),
+            PathBuf::from(format!("/var/tmp/media-analyzer-{uid}/work"))
+        );
+    }
+
     #[test]
     fn names_are_parsed_strictly() {
         assert_eq!(
