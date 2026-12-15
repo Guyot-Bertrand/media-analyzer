@@ -9,10 +9,14 @@
 // par le pont : appel qui panique, file sortante pleine) rejette chaque appel en cours
 // `disconnected` ; `reconnect()` (bouton de l'interface, `online`, `visibilitychange`) retente, et
 // `autoReconnect()` la fait retenter seule après une perte, avec une attente croissante entre deux
-// séries de tentatives. Le pont ne sert qu'un client, le dernier connecté : un autre onglet qui se
+// séries de tentatives. Une connexion n'est ouverte qu'au salut du pont `{ hello: { conn } }`, qui
+// dit son identifiant. Le pont ne sert qu'un client, le dernier connecté : un autre onglet qui se
 // connecte prend la main, et celui-ci est fermé avec `TAKEN_OVER` ; il le dit (`taken-over`) et ne
 // se reconnecte plus de lui-même (ni délai, ni `online`, ni `visibilitychange`), seulement par
-// `reconnect()` demandé par l'interface (« Reprendre ici »), qui reprend la main à son tour.
+// `reconnect()` demandé par l'interface (« Reprendre ici »), qui reprend la main à son tour. Sans
+// dépendre de cette trame : une reconnexion automatique présente l'identifiant de la connexion
+// précédente (sous-protocole `ma-prev.<conn>`) ; si un autre onglet l'a remplacée, le pont ferme la
+// nouvelle avec `TAKEN_OVER` avant tout salut, et l'onglet passe de même à `taken-over`.
 import type { ApiError, Event } from "@contract";
 import { EngineFailure, TransportFailure, type TransportFailureKind } from "./errors";
 import type {
@@ -34,6 +38,8 @@ const TOKEN_KEY = "ma-bridge-token";
 /** Sous-protocoles proposés à l'ouverture du WebSocket : celui du pont, puis celui du jeton. */
 const WS_PROTOCOL = "ma-bridge";
 const WS_TOKEN_PREFIX = "ma-token.";
+/** Sous-protocole de l'identifiant de la connexion précédente (reconnexion automatique). */
+const WS_PREV_PREFIX = "ma-prev.";
 /** En-tête du jeton des routes HTTP du pont. */
 const TOKEN_HEADER = "x-ma-token";
 /** Tentatives d'ouverture du WebSocket par connexion ou reconnexion. */
@@ -104,6 +110,18 @@ async function httpFailure(res: Response): Promise<never> {
   throw new TransportFailure("http", `${res.status} ${res.statusText}`);
 }
 
+/** Identifiant de connexion du salut du pont `{ hello: { conn } }` ; `null` si `data` n'en est pas un. */
+function helloConn(data: unknown): string | null {
+  if (typeof data !== "string") return null;
+  try {
+    const v: unknown = JSON.parse(data);
+    if (isObject(v) && isObject(v["hello"]) && typeof v["hello"]["conn"] === "string") return v["hello"]["conn"];
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -156,6 +174,8 @@ export class BridgeTransport implements Transport {
   private readonly cleanups: (() => void)[] = [];
   /** Un autre onglet a pris la main : plus de reconnexion automatique jusqu'à `reconnect()`. */
   private takenOver = false;
+  /** Identifiant de la dernière connexion ouverte (salut du pont), présenté en reconnexion automatique. */
+  private conn: string | null = null;
   /** Reconnexion automatique demandée (`autoReconnect`). */
   private auto = false;
   /** Attente avant la prochaine série automatique : doublée à chaque série en échec. */
@@ -186,7 +206,7 @@ export class BridgeTransport implements Transport {
       opts.WebSocketImpl ?? WebSocket,
       opts.fetchImpl ?? ((input, init) => fetch(input, init)),
     );
-    if (!(await t.open())) {
+    if (!(await t.open(null))) {
       t.dispose();
       throw disconnected("connexion au pont refusée");
     }
@@ -200,10 +220,20 @@ export class BridgeTransport implements Transport {
    * l'appelle (« Reprendre ici ») : la main revient à cet onglet.
    */
   reconnect(): Promise<boolean> {
+    return this.retry(false);
+  }
+
+  /**
+   * Tentative partagée : demandée par l'interface (`automatic` faux : sans identifiant précédent,
+   * elle prend la main) ou automatique (délai, `online`, `visibilitychange` : elle présente la
+   * connexion précédente, et le pont la refuse si un autre onglet a pris la main).
+   */
+  private retry(automatic: boolean): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
     if (this.up) return Promise.resolve(true);
-    this.takenOver = false;
-    this.opening ??= this.open().finally(() => {
+    if (automatic && this.takenOver) return Promise.resolve(false);
+    if (!automatic) this.takenOver = false;
+    this.opening ??= this.open(automatic ? this.conn : null).finally(() => {
       this.opening = null;
     });
     return this.opening;
@@ -225,7 +255,7 @@ export class BridgeTransport implements Transport {
     this.autoWait = Math.min(this.autoWait * 2, MAX_AUTO_RETRY_MS);
     this.autoTimer = setTimeout(() => {
       this.autoTimer = null;
-      void this.reconnect().then((ok) => {
+      void this.retry(true).then((ok) => {
         if (ok) this.autoWait = FIRST_RETRY_MS;
         else this.scheduleAuto();
       });
@@ -235,7 +265,7 @@ export class BridgeTransport implements Transport {
   /** Retente la connexion sur `online` et quand la page redevient visible (sauf prise de main). */
   watchWake(win: Window, doc: Document): void {
     const wake = (): void => {
-      if (doc.visibilityState === "visible" && !this.takenOver) void this.reconnect();
+      if (doc.visibilityState === "visible") void this.retry(true);
     };
     win.addEventListener("online", wake);
     doc.addEventListener("visibilitychange", wake);
@@ -291,46 +321,69 @@ export class BridgeTransport implements Transport {
     this.connection.clear();
   }
 
-  /** Tentatives d'ouverture, chacune après la fermeture de la précédente ; vrai si ouvert. */
-  private async open(): Promise<boolean> {
+  /**
+   * Tentatives d'ouverture, chacune après la fermeture de la précédente ; vrai si ouvert. `prev` :
+   * identifiant de la connexion précédente, présenté au pont (reconnexion automatique).
+   */
+  private async open(prev: string | null): Promise<boolean> {
     let wait = FIRST_RETRY_MS;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS && !this.disposed; attempt++) {
-      if (await this.attempt()) return true;
-      if (attempt === MAX_ATTEMPTS || this.disposed) break;
+      if (await this.attempt(prev)) return true;
+      if (attempt === MAX_ATTEMPTS || this.disposed || this.takenOver) break;
       await new Promise((r) => setTimeout(r, wait));
       wait = Math.min(wait * 2, MAX_RETRY_MS);
     }
     return false;
   }
 
-  /** Une tentative : vrai à l'ouverture, faux à la fermeture (refus, pont absent). */
-  private attempt(): Promise<boolean> {
+  /**
+   * Une tentative : vrai au salut du pont (connexion ouverte), faux à la fermeture (pont absent,
+   * refus ; une fermeture `TAKEN_OVER` avant le salut dit qu'un autre onglet a pris la main).
+   */
+  private attempt(prev: string | null): Promise<boolean> {
     return new Promise((resolve) => {
-      const socket = new this.WebSocketImpl(this.wsUrl, [WS_PROTOCOL, `${WS_TOKEN_PREFIX}${this.token}`]);
+      const protocols = [WS_PROTOCOL, `${WS_TOKEN_PREFIX}${this.token}`];
+      if (prev !== null) protocols.push(`${WS_PREV_PREFIX}${prev}`);
+      const socket = new this.WebSocketImpl(this.wsUrl, protocols);
       let opened = false;
       socket.addEventListener("open", () => {
+        if (this.disposed) {
+          socket.close();
+          resolve(false);
+        }
+      });
+      socket.addEventListener("message", (m: MessageEvent) => {
+        if (opened) {
+          this.handleMessage(m);
+          return;
+        }
+        const conn = helloConn(m.data);
+        if (conn === null) {
+          console.error("bridge greeting expected", m.data);
+          socket.close();
+          return;
+        }
         if (this.disposed) {
           socket.close();
           resolve(false);
           return;
         }
         opened = true;
+        this.conn = conn;
         this.socket = socket;
         this.setUp(true);
         resolve(true);
       });
-      socket.addEventListener("message", (m: MessageEvent) => this.handleMessage(m));
       socket.addEventListener("close", (ev: CloseEvent) => {
         if (!opened) {
+          if (ev.code === TAKEN_OVER && !this.disposed) this.lostToOtherTab();
           resolve(false);
           return;
         }
         if (this.socket === socket && !this.disposed) {
           this.socket = null;
           if (ev.code === TAKEN_OVER) {
-            this.takenOver = true;
-            this.rejectPending("un autre onglet a pris la main sur le pont");
-            this.setUp(false, "taken-over");
+            this.lostToOtherTab();
             return;
           }
           this.rejectPending("connexion au pont perdue");
@@ -341,9 +394,23 @@ export class BridgeTransport implements Transport {
     });
   }
 
+  /** Un autre onglet a la main : appels en cours rejetés, état `taken-over` dit (une seule fois). */
+  private lostToOtherTab(): void {
+    if (this.takenOver) return;
+    this.takenOver = true;
+    this.rejectPending("un autre onglet a pris la main sur le pont");
+    // Dit même si la connexion était déjà perdue (reconnexion automatique refusée).
+    this.up = false;
+    this.emit(false, "taken-over");
+  }
+
   private setUp(up: boolean, reason?: DownReason): void {
     if (this.up === up) return;
     this.up = up;
+    this.emit(up, reason);
+  }
+
+  private emit(up: boolean, reason?: DownReason): void {
     for (const l of [...this.connection]) {
       try {
         l(up, reason);

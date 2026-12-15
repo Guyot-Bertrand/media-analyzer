@@ -16,6 +16,8 @@ class FakeSocket extends EventTarget {
   static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   static all: FakeSocket[] = [];
+  /** Numéro de la prochaine connexion acceptée (identifiant `c<n>` du salut). */
+  static nextConn = 1;
   readyState = FakeSocket.CONNECTING;
   readonly sent: unknown[] = [];
 
@@ -41,10 +43,20 @@ class FakeSocket extends EventTarget {
     this.drop();
   }
 
-  /** Le pont accepte la connexion. */
-  accept(): void {
+  /** Le pont accepte la connexion et la salue (identifiant `c<n>`) ; rend l'identifiant. */
+  accept(): string {
     this.readyState = FakeSocket.OPEN;
     this.dispatchEvent(new Event("open"));
+    const conn = `c${FakeSocket.nextConn++}`;
+    this.reply({ hello: { conn } });
+    return conn;
+  }
+
+  /** Reconnexion refusée : connexion remplacée par une prise de main, fermée 4001 sans salut. */
+  refuse(): void {
+    this.readyState = FakeSocket.OPEN;
+    this.dispatchEvent(new Event("open"));
+    this.takeOver();
   }
 
   /** Échec de connexion ou fermeture par le pont (pont absent, panique d'un appel, file pleine). */
@@ -71,6 +83,7 @@ const WS = FakeSocket as unknown as typeof WebSocket;
 
 afterEach(() => {
   FakeSocket.all = [];
+  FakeSocket.nextConn = 1;
   vi.useRealTimers();
 });
 
@@ -331,9 +344,11 @@ test("bridge taken over by another tab never reconnects on its own", async () =>
   const late: [boolean, string | undefined][] = [];
   t.onConnection((up, reason) => late.push([up, reason]));
   expect(late).toEqual([[false, "taken-over"]]);
-  // « Reprendre ici » : reconnexion demandée, la main revient à cet onglet.
+  // « Reprendre ici » : reconnexion demandée sans identifiant précédent, la main revient à cet
+  // onglet.
   const back = t.reconnect();
   expect(FakeSocket.all).toHaveLength(2);
+  expect(FakeSocket.last().protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
   FakeSocket.last().accept();
   await expect(back).resolves.toBe(true);
   expect(states.at(-1)).toEqual([true, undefined]);
@@ -341,6 +356,72 @@ test("bridge taken over by another tab never reconnects on its own", async () =>
   FakeSocket.last().drop();
   await vi.advanceTimersByTimeAsync(100);
   expect(FakeSocket.all).toHaveLength(3);
+  t.dispose();
+});
+
+test("bridge automatic reconnection presents the previous connection and stops when refused", async () => {
+  vi.useFakeTimers();
+  const t = await connected();
+  t.autoReconnect();
+  const win = new EventTarget() as unknown as Window;
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" }) as unknown as Document;
+  t.watchWake(win, doc);
+  const states: [boolean, string | undefined][] = [];
+  t.onConnection((up, reason) => states.push([up, reason]));
+  // Perte ordinaire (trame 4001 perdue, pont redémarré…) : la reconnexion automatique présente
+  // l'identifiant de la connexion précédente.
+  FakeSocket.last().drop();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(FakeSocket.all).toHaveLength(2);
+  expect(FakeSocket.last().protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`, "ma-prev.c1"]);
+  // Acceptée : nouvel identifiant, présenté à la reconnexion suivante (ici par `online`).
+  FakeSocket.last().accept();
+  await flush();
+  FakeSocket.last().drop();
+  win.dispatchEvent(new Event("online"));
+  expect(FakeSocket.all).toHaveLength(3);
+  expect(FakeSocket.last().protocols).toContain("ma-prev.c2");
+  // Refusée : un autre onglet a remplacé la connexion c2. L'onglet le dit et ne retente plus.
+  FakeSocket.last().refuse();
+  await flush();
+  expect(states).toEqual([
+    [true, undefined],
+    [false, undefined],
+    [true, undefined],
+    [false, undefined],
+    [false, "taken-over"],
+  ]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  doc.dispatchEvent(new Event("visibilitychange"));
+  win.dispatchEvent(new Event("online"));
+  await flush();
+  expect(FakeSocket.all).toHaveLength(3);
+  expect(vi.getTimerCount()).toBe(0);
+  // « Reprendre ici » : sans identifiant précédent, la connexion prend la main.
+  const back = t.reconnect();
+  expect(FakeSocket.all).toHaveLength(4);
+  expect(FakeSocket.last().protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
+  FakeSocket.last().accept();
+  await expect(back).resolves.toBe(true);
+  expect(states.at(-1)).toEqual([true, undefined]);
+  t.dispose();
+});
+
+test("bridge is not connected before the bridge greeting", async () => {
+  const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS });
+  await flush();
+  const ws = FakeSocket.last();
+  ws.readyState = FakeSocket.OPEN;
+  ws.dispatchEvent(new Event("open"));
+  let settled = false;
+  void pending.then(() => (settled = true));
+  await flush();
+  expect(settled).toBe(false);
+  ws.reply({ hello: { conn: "x-9" } });
+  const t = await pending;
+  const states: boolean[] = [];
+  t.onConnection((up) => states.push(up));
+  expect(states).toEqual([true]);
   t.dispose();
 });
 

@@ -1,5 +1,6 @@
 //! Serveur du pont : écoute, routes, état partagé, fil des événements, arrêt.
 
+use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -43,6 +44,8 @@ pub struct BridgeConfig {
 /// Client WebSocket courant : file bornée de ses messages sortants et signal de fermeture.
 pub(crate) struct ClientSlot {
     pub conn: u64,
+    /// Identifiant dit au client (salut), gardé dans [`Shared::superseded`] s'il perd la main.
+    pub id: String,
     pub tx: Outbox,
     /// Ferme la connexion (file pleine, appel en panique).
     pub kill: Arc<Notify>,
@@ -147,6 +150,12 @@ pub(crate) struct Shared {
     /// Un seul client à la fois (le dernier connecté).
     pub slot: Mutex<Option<ClientSlot>>,
     pub next_conn: AtomicU64,
+    /// Préfixe aléatoire du lancement : les identifiants de connexion ne se répètent pas d'un
+    /// lancement du pont à l'autre.
+    pub instance: String,
+    /// Identifiants des dernières connexions remplacées par une prise de main (au plus
+    /// `ws::SUPERSEDED_KEEP`) : leur reconnexion automatique est refusée.
+    pub superseded: Mutex<VecDeque<String>>,
     /// Passe à `true` à l'arrêt du pont : les connexions WebSocket se ferment.
     pub stop: watch::Receiver<bool>,
 }
@@ -154,6 +163,12 @@ pub(crate) struct Shared {
 impl Shared {
     pub fn slot(&self) -> MutexGuard<'_, Option<ClientSlot>> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn superseded(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.superseded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -189,6 +204,8 @@ impl Bridge {
             access,
             slot: Mutex::new(None),
             next_conn: AtomicU64::new(1),
+            instance: random_token()?[..16].to_owned(),
+            superseded: Mutex::new(VecDeque::new()),
             stop: stop_rx.clone(),
         });
 
@@ -354,6 +371,7 @@ mod tests {
         let kill = Arc::new(Notify::new());
         let client = ClientSlot {
             conn: 1,
+            id: "t-1".into(),
             tx,
             kill: Arc::clone(&kill),
             taken: Arc::new(Notify::new()),
@@ -377,6 +395,7 @@ mod tests {
         let kill = Arc::new(Notify::new());
         let client = ClientSlot {
             conn: 1,
+            id: "t-1".into(),
             tx,
             kill: Arc::clone(&kill),
             taken: Arc::new(Notify::new()),
