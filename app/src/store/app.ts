@@ -22,6 +22,7 @@ import type {
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { EngineClient, Snapshot } from "../api/client";
 import { EngineFailure } from "../api/errors";
+import type { HostInfo } from "../api/types";
 import { capRecent, type PrefsStorage, type UiPrefs } from "./prefs";
 
 /** Image courante : piste vidéo et rang de présentation. */
@@ -46,6 +47,10 @@ export interface AppState {
    * la main sur le pont (pas de reconnexion automatique, `reconnect` la reprend).
    */
   connection: "connecting" | "up" | "down" | "taken-over";
+  /** Lancement (version, mode, jeton), lu auprès de l'hôte ; `null` tant qu'il n'est pas connu. */
+  hostInfo: HostInfo | null;
+  /** « Quitter l'application » a abouti : l'hôte est arrêté, plus rien n'est demandé au moteur. */
+  stopped: boolean;
   session: Session | null;
   sessionId: SessionId | null;
   index: IndexInfo | null;
@@ -249,6 +254,8 @@ export function createAppStore(client: EngineClient, prefsStorage: PrefsStorage)
 
   const store = createStore<AppState>()((set, get) => ({
     connection: "connecting",
+    hostInfo: null,
+    stopped: false,
     session: null,
     sessionId: null,
     ...sessionReset(),

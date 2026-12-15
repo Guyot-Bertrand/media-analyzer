@@ -11,6 +11,8 @@ const host: Host = {
   complete: () => Promise.resolve([{ name: "a.ts", isDir: false }]),
   list: () => Promise.resolve({ ok: false, reason: "missing" }),
   home: () => Promise.resolve(null),
+  info: () => Promise.resolve({ version: "0.6.0", mode: "foreground", token: false }),
+  quit: () => Promise.resolve(),
 };
 
 /** Laisse passer les promesses en attente (microtâches), sans délai d'horloge. */
@@ -130,6 +132,20 @@ describe("bootBackend", () => {
     expect(select).toHaveBeenCalledTimes(3);
     expect(inner.reconnects).toBe(0);
     error.mockRestore();
+  });
+
+  test("host info and quit wait for the chosen backend", async () => {
+    const pending = controlled<{ transport: FakeTransport; host: Host }>();
+    const quit = vi.fn(() => Promise.resolve());
+    const boot = bootBackend(() => pending.promise);
+    const info = boot.host.info();
+    const quitting = boot.host.quit();
+    await settle();
+    expect(quit).not.toHaveBeenCalled();
+    pending.resolve({ transport: new FakeTransport(), host: { ...host, quit } });
+    await expect(info).resolves.toEqual({ version: "0.6.0", mode: "foreground", token: false });
+    await expect(quitting).resolves.toBeUndefined();
+    expect(quit).toHaveBeenCalledTimes(1);
   });
 
   test("dispose removes the wake listeners", async () => {

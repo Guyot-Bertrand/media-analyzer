@@ -1051,6 +1051,10 @@ open-show-hidden = Hidden files
 open-show-hidden-tip = Show files and folders whose name starts with a dot
 menu-file-close = Close the file
 menu-file-close-tip = Close the open file and go back to the home screen
+menu-file-quit = Quit the application
+menu-file-quit-tip = Stop the application (engine and local server); the tab can then be closed
+stopped-title = Application stopped
+stopped-body = You can close this tab.
 
 ## Choix du format (extension inconnue, état needs_format)
 fmt-dlg-title = Choose the file format

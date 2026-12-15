@@ -33,6 +33,8 @@ ma-core = { path = "../ma-core" }
 ma-decode = { path = "../ma-decode" }
 ma-store = { path = "../ma-store" }
 ma-testkit = { path = "../ma-testkit" }
+# Retenue d'une indexation à mi-parcours (`tests/host_control.rs`, arrêt pendant l'indexation).
+ma-ts = { path = "../ma-ts", features = ["test-hooks"] }
 ma-trace = { path = "../ma-trace" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 # Déjà dans l'espace de travail (ma-store) : test du refus d'un dossier illisible, sauté en root.

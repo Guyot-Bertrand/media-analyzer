@@ -1,8 +1,9 @@
 // Contexte de l'application : store, client du moteur et hôte, fournis à l'arbre des vues.
-import { createContext, useContext, useMemo } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { JSX, ReactNode } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { EngineClient } from "../api/client";
+import { TransportFailure } from "../api/errors";
 import type { Host } from "../api/types";
 import type { AppState } from "./app";
 
@@ -51,4 +52,48 @@ export function useClient(): EngineClient {
 
 export function useHost(): Host {
   return useAppContext().host;
+}
+
+/**
+ * Lit le lancement auprès de l'hôte (`Host.info`) tant qu'il n'est pas connu : à l'ouverture, puis
+ * à chaque connexion rétablie si la lecture précédente a échoué (choix du transport en échec au
+ * démarrage). Un hôte injoignable n'est pas une erreur à journaliser : la barre d'état le dit.
+ */
+export function useHostInfoLoader(): void {
+  const { host, store } = useAppContext();
+  const known = useStore(store, (s) => s.hostInfo !== null);
+  const connection = useStore(store, (s) => s.connection);
+  const asking = useRef(false);
+  useEffect(() => {
+    if (known || asking.current || connection === "down" || connection === "taken-over") return;
+    asking.current = true;
+    host.info().then(
+      (hostInfo) => {
+        asking.current = false;
+        store.setState({ hostInfo });
+      },
+      (e: unknown) => {
+        asking.current = false;
+        if (!(e instanceof TransportFailure && e.kind === "disconnected")) console.error("host info failed", e);
+      },
+    );
+  }, [host, store, known, connection]);
+}
+
+/**
+ * « Quitter l'application » : demande l'arrêt à l'hôte ; s'il l'accepte, l'interface passe à
+ * l'écran « Application arrêtée » (`stopped`) et ferme le client (transport compris) : ni erreur
+ * de connexion, ni reconnexion.
+ */
+export function useQuit(): () => void {
+  const { client, host, store } = useAppContext();
+  return useCallback(() => {
+    host.quit().then(
+      () => {
+        store.setState({ stopped: true });
+        client.dispose();
+      },
+      (e: unknown) => console.error("quit failed", e),
+    );
+  }, [client, host, store]);
 }

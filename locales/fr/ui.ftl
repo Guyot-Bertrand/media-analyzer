@@ -1051,6 +1051,10 @@ open-show-hidden = Fichiers cachés
 open-show-hidden-tip = Montrer les fichiers et dossiers dont le nom commence par un point
 menu-file-close = Fermer le fichier
 menu-file-close-tip = Fermer le fichier ouvert et revenir à l’accueil
+menu-file-quit = Quitter l’application
+menu-file-quit-tip = Arrêter l’application (moteur et serveur local) ; l’onglet peut ensuite être fermé
+stopped-title = Application arrêtée
+stopped-body = Vous pouvez fermer cet onglet.
 
 ## Choix du format (extension inconnue, état needs_format)
 fmt-dlg-title = Choisir le format du fichier

@@ -6,10 +6,10 @@ mod common;
 use std::net::Ipv4Addr;
 
 use common::{
-    Client, cfg, close, connect, connect_url, get, get_raw, refused, start, token, ws_url,
+    Client, cfg, close, connect, connect_url, get, get_raw, post, refused, start, token, ws_url,
 };
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::{BridgeConfig, MAX_MESSAGE};
+use ma_bridge::{Auth, BridgeConfig, MAX_MESSAGE, Mode};
 use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
@@ -18,7 +18,7 @@ async fn listens_on_loopback_only() {
     let b = &h.bridge;
     assert_eq!(b.addr().ip(), Ipv4Addr::LOCALHOST);
     assert_ne!(b.addr().port(), 0);
-    assert_eq!(b.token(), token());
+    assert_eq!(b.token(), Some(token().as_str()));
     assert_eq!(
         b.url(),
         format!(
@@ -32,13 +32,15 @@ async fn listens_on_loopback_only() {
 
 #[tokio::test]
 async fn token_is_drawn_at_start_when_not_given() {
+    assert_eq!(BridgeConfig::default().auth, Auth::Random);
     let h = start(BridgeConfig::default()).await;
     let b = &h.bridge;
-    assert_eq!(b.token().len(), 64);
-    assert!(b.token().bytes().all(|c| c.is_ascii_hexdigit()));
-    assert_ne!(b.token(), token());
+    let drawn = b.token().expect("jeton tiré").to_owned();
+    assert_eq!(drawn.len(), 64);
+    assert!(drawn.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(drawn, token());
     assert_eq!(refused(connect(b, &token(), &[]).await), 401);
-    let ws = connect(b, b.token(), &[]).await.unwrap();
+    let ws = connect(b, &drawn, &[]).await.unwrap();
     close(ws).await;
     h.bridge.shutdown().await;
 }
@@ -240,5 +242,149 @@ async fn oversized_message_closes_the_connection() {
     let mut again = Client::connect(b).await;
     let r = again.call(2, "settings", serde_json::json!({})).await;
     assert!(r.get("ok").is_some(), "{r}");
+    h.bridge.shutdown().await;
+}
+
+/// Routes protégées par le jeton (hors `/ws`) : requêtes `GET` sauf `/host/quit`.
+const GUARDED: [(&str, &str); 8] = [
+    ("GET", "/bytes/frame_pixels/1/1"),
+    ("GET", "/bytes/syntax_bytes/1/256/0"),
+    ("GET", "/host/stat?path=/"),
+    ("GET", "/host/complete?prefix=/"),
+    ("GET", "/host/list?dir=/"),
+    ("GET", "/host/home"),
+    ("GET", "/host/info"),
+    ("POST", "/host/quit"),
+];
+
+fn request(b: &ma_bridge::Bridge, method: &str, path: &str) -> reqwest::RequestBuilder {
+    if method == "POST" {
+        post(b, path)
+    } else {
+        get(b, path)
+    }
+}
+
+/// Paquets 0.6 : jeton désactivé (binaire installé, `token = false`) : `/ws`, `/bytes/…` et
+/// `/host/…` passent sans jeton, mais `Host` et `Origin` restent contrôlés partout.
+#[tokio::test]
+async fn disabled_auth_needs_no_token_but_still_checks_origin_and_host() {
+    let h = start(BridgeConfig {
+        auth: Auth::Disabled,
+        ..BridgeConfig::default()
+    })
+    .await;
+    let b = &h.bridge;
+    assert_eq!(b.token(), None);
+    assert_eq!(
+        b.url(),
+        format!("http://127.0.0.1:{}/media-analyzer/", b.addr().port())
+    );
+    // `/ws` sans jeton : ni paramètre, ni sous-protocole de jeton.
+    let (ws, resp) = connect_url(
+        &ws_url(b, "/ws", ""),
+        &[("sec-websocket-protocol", "ma-bridge")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        resp.headers()
+            .get("sec-websocket-protocol")
+            .and_then(|v| v.to_str().ok()),
+        Some("ma-bridge")
+    );
+    let mut c = Client::from_ws(ws).await;
+    assert!(
+        c.call(1, "settings", serde_json::json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    close(c.ws).await;
+    for (method, path) in GUARDED {
+        let r = request(b, method, path).send().await.unwrap();
+        let status = r.status().as_u16();
+        if path == "/host/quit" {
+            // Mode `dev` : la route répond elle-même (403 `not_foreground`), sans refus du jeton.
+            assert_eq!(status, 403, "{path}");
+            assert_eq!(r.text().await.unwrap(), r#"{"kind":"not_foreground"}"#);
+        } else {
+            assert!(
+                ![401, 403].contains(&status),
+                "{path} sans jeton : {status}"
+            );
+        }
+    }
+    let r = get(b, "/host/stat?path=/").send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    // Origine ou hôte étrangers : refusés, sur le WebSocket comme en HTTP.
+    let evil = [("origin", "http://evil.example")];
+    let r = connect_url(&ws_url(b, "/ws", ""), &evil)
+        .await
+        .map(|(ws, _)| ws);
+    assert_eq!(refused(r), 403);
+    let evil_host = format!("evil.example:{}", b.addr().port());
+    let r = connect_url(&ws_url(b, "/ws", ""), &[("host", evil_host.as_str())])
+        .await
+        .map(|(ws, _)| ws);
+    assert_eq!(refused(r), 403);
+    for (method, path) in GUARDED {
+        let r = request(b, method, path)
+            .header("origin", "http://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{path} origine étrangère");
+        let r = request(b, method, path)
+            .header("host", evil_host.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{path} hôte étranger");
+    }
+    h.bridge.shutdown().await;
+}
+
+/// Jeton imposé (binaire installé, `token = true`) : lui seul passe.
+#[tokio::test]
+async fn a_fixed_token_is_the_only_one_accepted() {
+    let h = start(BridgeConfig {
+        auth: Auth::Fixed("abc".into()),
+        mode: Mode::Serve,
+        ..BridgeConfig::default()
+    })
+    .await;
+    let b = &h.bridge;
+    assert_eq!(b.token(), Some("abc"));
+    assert!(
+        b.url().ends_with("/media-analyzer/?token=abc"),
+        "{}",
+        b.url()
+    );
+    let ws = connect(b, "abc", &[]).await.unwrap();
+    close(ws).await;
+    for bad in ["", "abd", "abcd", &token()] {
+        assert_eq!(refused(connect(b, bad, &[]).await), 401, "« {bad} »");
+    }
+    let r = connect_url(&ws_url(b, "/ws", ""), &[])
+        .await
+        .map(|(ws, _)| ws);
+    assert_eq!(refused(r), 401);
+    for (method, path) in GUARDED {
+        let r = request(b, method, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 401, "{path} sans jeton");
+        let r = request(b, method, path)
+            .header("x-ma-token", "abd")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 401, "{path} jeton faux");
+    }
+    let r = get(b, "/host/info")
+        .header("x-ma-token", "abc")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
     h.bridge.shutdown().await;
 }

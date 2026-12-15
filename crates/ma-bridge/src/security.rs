@@ -9,7 +9,9 @@
 //! - jeton : pour `/ws`, sous-protocole `ma-token.<jeton>` de `Sec-WebSocket-Protocol` (celui du
 //!   navigateur : le jeton n'apparaît pas dans l'URL) ou paramètre `token` (clients hors
 //!   navigateur, tests) ; en-tête `x-ma-token` pour `/bytes/…` et `/host/…` ; comparé en temps
-//!   constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas.
+//!   constant ; refus 401 sinon. Les fichiers statiques n'en demandent pas. Jeton désactivé
+//!   (`Auth::Disabled`, binaire installé par défaut) : ces gardes laissent tout passer, `Host` et
+//!   `Origin` restent contrôlés.
 
 use std::fmt::Write as _;
 use std::io::Read;
@@ -34,18 +36,23 @@ pub const TOKEN_BYTES: usize = 32;
 /// En-tête du jeton des routes HTTP.
 pub const TOKEN_HEADER: &str = "x-ma-token";
 
-/// Ce que le contrôle accepte : valeurs exactes de `Host` et `Origin`, jeton.
+/// Ce que le contrôle accepte : valeurs exactes de `Host` et `Origin`, jeton (`None` : aucun
+/// jeton exigé).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
     pub hosts: Vec<String>,
     pub origins: Vec<String>,
-    pub token: String,
+    pub token: Option<String>,
 }
 
 impl Access {
     /// Règles d'un pont écoutant sur `port`, avec l'origine Vite facultative (`http://hôte:port`,
     /// sans chemin).
-    pub fn new(port: u16, dev_origin: Option<&str>, token: String) -> std::io::Result<Access> {
+    pub fn new(
+        port: u16,
+        dev_origin: Option<&str>,
+        token: Option<String>,
+    ) -> std::io::Result<Access> {
         let mut hosts = vec![format!("127.0.0.1:{port}")];
         let mut origins = vec![format!("http://127.0.0.1:{port}")];
         if let Some(origin) = dev_origin {
@@ -86,9 +93,12 @@ impl Access {
         None
     }
 
-    /// Refus selon le jeton donné (401 s'il manque ou diffère).
+    /// Refus selon le jeton donné (401 s'il manque ou diffère) ; aucun si le jeton est désactivé.
     fn token_refusal(&self, given: Option<&str>) -> Option<StatusCode> {
-        if given.is_some_and(|t| same_secret(t.as_bytes(), self.token.as_bytes())) {
+        let Some(token) = &self.token else {
+            return None;
+        };
+        if given.is_some_and(|t| same_secret(t.as_bytes(), token.as_bytes())) {
             None
         } else {
             Some(StatusCode::UNAUTHORIZED)
@@ -196,7 +206,7 @@ mod tests {
 
     #[test]
     fn access_rules_check_host_origin_and_token() {
-        let a = Access::new(8000, Some("http://127.0.0.1:5173/"), "ab".into()).unwrap();
+        let a = Access::new(8000, Some("http://127.0.0.1:5173/"), Some("ab".into())).unwrap();
         assert_eq!(a.hosts, ["127.0.0.1:8000", "127.0.0.1:5173"]);
         assert_eq!(
             a.origins,
@@ -219,6 +229,10 @@ mod tests {
         assert_eq!(a.token_refusal(Some("ab")), None);
         assert_eq!(a.token_refusal(Some("ac")), Some(StatusCode::UNAUTHORIZED));
         assert_eq!(a.token_refusal(None), Some(StatusCode::UNAUTHORIZED));
+        // Jeton désactivé : tout passe (le contrôle du site reste, voir `site_refusal`).
+        let open = Access::new(8000, None, None).unwrap();
+        assert_eq!(open.token_refusal(None), None);
+        assert_eq!(open.token_refusal(Some("ab")), None);
         assert_eq!(query_token(Some("x=1&token=ab")), Some("ab"));
         assert_eq!(query_token(Some("x=1")), None);
         assert_eq!(query_token(None), None);
@@ -236,12 +250,9 @@ mod tests {
             "http://",
             "http://a/b",
         ] {
-            assert!(Access::new(1, Some(bad), String::new()).is_err(), "{bad}");
+            assert!(Access::new(1, Some(bad), None).is_err(), "{bad}");
         }
-        assert_eq!(
-            Access::new(1, None, String::new()).unwrap().hosts,
-            ["127.0.0.1:1"]
-        );
+        assert_eq!(Access::new(1, None, None).unwrap().hosts, ["127.0.0.1:1"]);
     }
 
     #[test]

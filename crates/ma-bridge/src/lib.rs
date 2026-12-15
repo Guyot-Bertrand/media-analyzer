@@ -5,8 +5,10 @@
 //! chemins servent l'application construite. Toutes ces URL vivent sous [`URL_PREFIX`]
 //! (`/media-analyzer/ws`, `/media-analyzer/bytes/…`, `/media-analyzer/host/…`,
 //! `/media-analyzer/`) ; `/` et `/media-analyzer` y redirigent. Écoute sur 127.0.0.1 seulement,
-//! avec jeton, contrôle d'origine et d'hôte (voir [`security`]), un seul client, le dernier
-//! connecté (voir `ws`). Aucune logique métier : tout passe par le répartiteur
+//! avec jeton (aléatoire, imposé ou désactivé : [`Auth`]), contrôle d'origine et d'hôte (voir
+//! [`security`]), un seul client, le dernier connecté (voir `ws`). Le mode de lancement
+//! ([`Mode`]) et la version sont rendus par `GET /host/info` ; au premier plan, `POST /host/quit`
+//! résout [`Bridge::quit_requested`]. Aucune logique métier : tout passe par le répartiteur
 //! `ma_engine::api::dispatch`. Jamais livré.
 
 mod bytes;
@@ -22,7 +24,7 @@ pub use host::{
     DirEntry, DirListing, FileStat, ListError, MAX_ENTRIES, MAX_LIST, PathEntry, complete_path,
     list_dir, stat_path,
 };
-pub use server::{Bridge, BridgeConfig};
+pub use server::{Auth, Bridge, BridgeConfig, Mode};
 pub use ws::MAX_MESSAGE;
 
 /// Préfixe de toutes les URL du pont (interface, `/ws`, `/bytes/…`, `/host/…`) : l'application
@@ -85,7 +87,9 @@ mod tests {
                 port: 8080,
                 static_dir: Some(PathBuf::from("app/dist")),
                 dev_origin: Some("http://127.0.0.1:5173".into()),
-                token: None,
+                auth: Auth::Random,
+                mode: Mode::Dev,
+                version: String::new(),
             }
         );
         let err = parse(&["--port", "x"]).unwrap_err();

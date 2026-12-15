@@ -10,6 +10,7 @@ import type {
   DownReason,
   FileStat,
   Host,
+  HostInfo,
   Method,
   ListResult,
   PathEntry,
@@ -174,6 +175,12 @@ export function bootBackend(select: () => Promise<Backend>, wake?: Wake): Backen
     },
     home(): Promise<string | null> {
       return transport.ready().then((b) => b.host.home());
+    },
+    info(): Promise<HostInfo> {
+      return transport.ready().then((b) => b.host.info());
+    },
+    quit(): Promise<void> {
+      return transport.ready().then((b) => b.host.quit());
     },
   };
   return { transport, host };

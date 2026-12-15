@@ -1,11 +1,13 @@
 // Barre de titre (TitleBar.dc.html) : logo, menus, fichier ouvert ; barre d'outils : ouverture
 // (dialogue d'ouverture), actions sur le fichier, bascules des panneaux, réglages. Sur un écran
 // étroit, les boutons perdent leur libellé (maquette Portable). Sans fichier (accueil), les actions
-// sur le fichier sont inactives. « Aller à » et erreur précédente / suivante passent par la barre de
+// sur le fichier sont inactives. Au premier plan (binaire installé, `Host.info`), le menu Fichier
+// propose « Quitter l'application ». « Aller à » et erreur précédente / suivante passent par la barre de
 // vignettes ; réglages (fenêtre des réglages) ; les actions des tâches suivantes (récents, export) sont posées inactives
 // (`aria-disabled`, focalisables, sans action).
 import type { JSX } from "react";
 import { useT } from "../../i18n/I18nProvider";
+import { useApp, useQuit } from "../../store/context";
 import type { PanelHidden } from "../../store/prefs";
 import type { PanelId } from "../AppShell/layout";
 import { Tooltip } from "../Tooltip/Tooltip";
@@ -99,6 +101,8 @@ export function TitleBar({
   onSettings: () => void;
 }): JSX.Element {
   const t = useT();
+  const foreground = useApp((s) => s.hostInfo?.mode === "foreground");
+  const quit = useQuit();
   const dir = file === null ? "" : file.path.slice(0, file.path.length - file.name.length);
   // Ordre des maquettes et des raccourcis : structure, rapport, données.
   const panels: PanelId[] = ["structure", "report", "data"];
@@ -120,6 +124,7 @@ export function TitleBar({
               ...(file === null || opening !== null
                 ? []
                 : [{ id: "close", label: t("menu-file-close"), tip: t("menu-file-close-tip"), run: onCloseFile }]),
+              ...(foreground ? [{ id: "quit", label: t("menu-file-quit"), tip: t("menu-file-quit-tip"), run: quit }] : []),
             ]}
           />
           <Menu

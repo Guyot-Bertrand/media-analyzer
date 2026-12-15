@@ -1,7 +1,11 @@
 // Transport du pont local `ma-bridge` (M6a) : appels et événements par WebSocket (`ws`, jeton
 // passé en sous-protocole `ma-token.<jeton>`, jamais dans l'URL), octets et services de l'hôte
 // par HTTP (`bytes/…`, `host/…`, en-tête `x-ma-token`). Ces chemins sont relatifs à la base de
-// l'application (`<origine>/media-analyzer/`, voir `bridgeBase`).
+// l'application (`<origine>/media-analyzer/`, voir `bridgeBase`). Le jeton est facultatif (binaire
+// installé, jeton désactivé par défaut) : `connectBridge` lit d'abord `host/info` (avec le jeton
+// s'il est connu) et ne l'envoie ensuite que si le pont en exige un ; sans jeton, le WebSocket ne
+// propose que `ma-bridge` (et `ma-prev.<conn>` en reconnexion automatique), sans en-tête
+// `x-ma-token`.
 //
 // Protocole : appel `{ id, method, request }` ; réponse `{ id, ok }`, `{ id, error: ApiError }` ou
 // `{ id, bridge_error: { kind, detail } }` ; événement `{ event }`. Une connexion qui échoue (pont
@@ -25,6 +29,7 @@ import type {
   DownReason,
   FileStat,
   Host,
+  HostInfo,
   ListResult,
   Method,
   PathEntry,
@@ -127,17 +132,19 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * GET sur une route du pont (`path` relatif à `base`) avec le jeton ; une erreur réseau rejette
- * `disconnected`.
+ * Requête (`GET` par défaut) sur une route du pont (`path` relatif à `base`), avec le jeton s'il y
+ * en a un ; une erreur réseau rejette `disconnected`.
  */
 async function get(
   fetchImpl: typeof fetch,
   base: URL,
   path: string,
-  token: string,
+  token: string | null,
+  method?: "POST",
 ): Promise<Response> {
+  const headers: Record<string, string> = token === null ? {} : { [TOKEN_HEADER]: token };
   try {
-    return await fetchImpl(new URL(path, base).href, { headers: { [TOKEN_HEADER]: token } });
+    return await fetchImpl(new URL(path, base).href, method === undefined ? { headers } : { method, headers });
   } catch (e) {
     throw disconnected(e instanceof Error ? e.message : String(e));
   }
@@ -187,7 +194,8 @@ export class BridgeTransport implements Transport {
   private constructor(
     private readonly wsUrl: string,
     private readonly base: URL,
-    private readonly token: string,
+    /** `null` : le pont n'exige pas de jeton. */
+    private readonly token: string | null,
     private readonly WebSocketImpl: typeof WebSocket,
     private readonly fetchImpl: typeof fetch,
   ) {}
@@ -195,7 +203,8 @@ export class BridgeTransport implements Transport {
   /** Ouvre la connexion au pont ; rejette `disconnected` si elle reste refusée. */
   static async connect(opts: {
     base: URL;
-    token: string;
+    /** `null` : le pont n'exige pas de jeton (aucun n'est envoyé). */
+    token: string | null;
     WebSocketImpl?: typeof WebSocket;
     fetchImpl?: typeof fetch;
   }): Promise<BridgeTransport> {
@@ -357,7 +366,8 @@ export class BridgeTransport implements Transport {
    */
   private attempt(prev: string | null): Promise<boolean> {
     return new Promise((resolve) => {
-      const protocols = [WS_PROTOCOL, `${WS_TOKEN_PREFIX}${this.token}`];
+      const protocols = [WS_PROTOCOL];
+      if (this.token !== null) protocols.push(`${WS_TOKEN_PREFIX}${this.token}`);
       if (prev !== null) protocols.push(`${WS_PREV_PREFIX}${prev}`);
       const socket = new this.WebSocketImpl(this.wsUrl, protocols);
       let opened = false;
@@ -481,11 +491,24 @@ export class BridgeTransport implements Transport {
   }
 }
 
+const MODES: ReadonlySet<string> = new Set<HostInfo["mode"]>(["foreground", "serve", "dev"]);
+
+/** `HostInfo` lu dans le corps de `host/info` ; `null` s'il n'en est pas un. */
+function hostInfo(body: unknown): HostInfo | null {
+  if (!isObject(body)) return null;
+  const { version, mode, token } = body;
+  if (typeof version !== "string" || typeof mode !== "string" || !MODES.has(mode) || typeof token !== "boolean") {
+    return null;
+  }
+  return { version, mode: mode as HostInfo["mode"], token };
+}
+
 /**
- * Services de l'hôte du pont : `host/stat`, `host/complete`, `host/list` et `host/home` (relatifs à
- * `base`).
+ * Services de l'hôte du pont : `host/stat`, `host/complete`, `host/list`, `host/home`, `host/info`
+ * et `host/quit` (relatifs à `base`) ; `token` : `null` si le pont n'en exige pas (ou s'il n'est
+ * pas connu, pour lire `host/info`).
  */
-export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): Host {
+export function bridgeHost(base: URL, token: string | null, fetchImpl?: typeof fetch): Host {
   const f = fetchImpl ?? ((input, init) => fetch(input, init));
   return {
     kind: "bridge",
@@ -540,5 +563,49 @@ export function bridgeHost(base: URL, token: string, fetchImpl?: typeof fetch): 
       if (!res.ok) return httpFailure(res);
       return ((await res.json()) as { path: string }).path;
     },
+    async info(): Promise<HostInfo> {
+      const res = await get(f, base, "host/info", token);
+      if (!res.ok) return httpFailure(res);
+      const info = hostInfo(await res.json().catch(() => null));
+      if (info === null) throw new TransportFailure("http", "host/info illisible");
+      return info;
+    },
+    async quit(): Promise<void> {
+      const res = await get(f, base, "host/quit", token, "POST");
+      if (res.status !== 202) return httpFailure(res);
+    },
   };
+}
+
+/**
+ * Connexion au pont : lit `host/info` (avec `token` s'il est connu), puis ouvre le transport avec
+ * le jeton si le pont en exige un, sans sinon (un jeton gardé d'un ancien favori n'est plus
+ * envoyé). Rejette `disconnected` si le pont exige un jeton inconnu ou refuse celui donné.
+ */
+export async function connectBridge(opts: {
+  base: URL;
+  token: string | null;
+  WebSocketImpl?: typeof WebSocket;
+  fetchImpl?: typeof fetch;
+}): Promise<{ transport: BridgeTransport; host: Host; info: HostInfo }> {
+  let info: HostInfo;
+  try {
+    info = await bridgeHost(opts.base, opts.token, opts.fetchImpl).info();
+  } catch (e) {
+    if (e instanceof TransportFailure && e.kind === "http" && e.detail.startsWith("401")) {
+      throw disconnected("jeton du pont absent ou refusé (URL imprimée au lancement)");
+    }
+    throw e;
+  }
+  if (info.token && opts.token === null) {
+    throw disconnected("jeton du pont absent (URL imprimée au lancement)");
+  }
+  const token = info.token ? opts.token : null;
+  const transport = await BridgeTransport.connect({
+    base: opts.base,
+    token,
+    ...(opts.WebSocketImpl === undefined ? {} : { WebSocketImpl: opts.WebSocketImpl }),
+    ...(opts.fetchImpl === undefined ? {} : { fetchImpl: opts.fetchImpl }),
+  });
+  return { transport, host: bridgeHost(opts.base, token, opts.fetchImpl), info };
 }

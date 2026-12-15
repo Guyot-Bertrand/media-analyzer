@@ -1,6 +1,6 @@
 // Transport du pont : WebSocket et fetch simulés (aucun pont, aucun délai réel).
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { BridgeTransport, bridgeBase, bridgeHost, readToken } from "./bridge";
+import { BridgeTransport, bridgeBase, bridgeHost, connectBridge, readToken } from "./bridge";
 import { EngineClient } from "./client";
 import { EngineFailure, TransportFailure } from "./errors";
 import type { Host } from "./types";
@@ -667,5 +667,114 @@ describe("bridge host list and home", () => {
     await expect(answer(json({ path: "/home/x" })).home()).resolves.toBe("/home/x");
     await expect(answer(new Response("", { status: 404 })).home()).resolves.toBeNull();
     await expect(answer(new Response("", { status: 500 })).home()).rejects.toBeInstanceOf(TransportFailure);
+  });
+});
+
+describe("bridge without a token (installed app, token disabled)", () => {
+  const json = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  type Call = [string, RequestInit | undefined];
+
+  test("info is read without a token when none is known, with it otherwise", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(json({ version: "0.6.0", mode: "foreground", token: false })),
+    );
+    await expect(bridgeHost(BASE, null, fetchImpl).info()).resolves.toEqual({
+      version: "0.6.0",
+      mode: "foreground",
+      token: false,
+    });
+    await bridgeHost(BASE, TOKEN, fetchImpl).info();
+    const [bare, withToken] = fetchImpl.mock.calls as unknown as Call[];
+    expect(bare?.[0]).toBe("http://127.0.0.1:4321/media-analyzer/host/info");
+    expect(bare?.[1]?.headers).not.toHaveProperty("x-ma-token");
+    expect(withToken?.[1]?.headers).toMatchObject({ "x-ma-token": TOKEN });
+    // Corps illisible ou mode inconnu : échec du transport.
+    const answer = (body: unknown): Promise<unknown> =>
+      bridgeHost(BASE, null, () => Promise.resolve(json(body))).info();
+    await expect(answer({ version: "1", mode: "other", token: false })).rejects.toBeInstanceOf(TransportFailure);
+    await expect(answer({ mode: "dev", token: false })).rejects.toBeInstanceOf(TransportFailure);
+    await expect(
+      bridgeHost(BASE, null, () => Promise.resolve(new Response("", { status: 401 }))).info(),
+    ).rejects.toBeInstanceOf(TransportFailure);
+  });
+
+  test("quit posts to host/quit; a refusal rejects", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response(null, { status: 202 })),
+    );
+    await expect(bridgeHost(BASE, null, fetchImpl).quit()).resolves.toBeUndefined();
+    const [[url, init]] = fetchImpl.mock.calls as unknown as [Call];
+    expect(url).toBe("http://127.0.0.1:4321/media-analyzer/host/quit");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).not.toHaveProperty("x-ma-token");
+    await bridgeHost(BASE, TOKEN, fetchImpl).quit();
+    expect((fetchImpl.mock.calls as unknown as Call[])[1]?.[1]?.headers).toMatchObject({ "x-ma-token": TOKEN });
+    const refused = bridgeHost(BASE, null, () => Promise.resolve(json({ kind: "not_foreground" }, 403)));
+    await expect(refused.quit()).rejects.toBeInstanceOf(TransportFailure);
+  });
+
+  test("transport offers only ma-bridge and sends no token header", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(new Response(null, { status: 204 })));
+    const pending = BridgeTransport.connect({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl });
+    await flush();
+    FakeSocket.last().accept();
+    const t = await pending;
+    expect(FakeSocket.last().protocols).toEqual(["ma-bridge"]);
+    await expect(t.bytes("frame_pixels", { session: 1, ticket: 2 })).resolves.toBeNull();
+    const [[, init]] = fetchImpl.mock.calls as unknown as [Call];
+    expect(init?.headers ?? {}).not.toHaveProperty("x-ma-token");
+    // Reconnexion automatique : identifiant précédent, toujours sans jeton.
+    vi.useFakeTimers();
+    t.autoReconnect();
+    FakeSocket.last().drop();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeSocket.last().protocols).toEqual(["ma-bridge", "ma-prev.c1"]);
+    t.dispose();
+  });
+
+  test("connectBridge reads info first and uses the token only when the bridge wants one", async () => {
+    const infoFetch = (token: boolean) =>
+      vi.fn<typeof fetch>(() =>
+        Promise.resolve(json({ version: "0.6.0", mode: "foreground", token })),
+      );
+    // Aucun jeton connu, aucun exigé : connexion sans jeton.
+    let fetchImpl = infoFetch(false);
+    let pending = connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl });
+    await flush();
+    FakeSocket.last().accept();
+    let b = await pending;
+    expect(b.info).toEqual({ version: "0.6.0", mode: "foreground", token: false });
+    expect(FakeSocket.last().protocols).toEqual(["ma-bridge"]);
+    b.transport.dispose();
+    // Jeton connu (favori d'avant), plus exigé : il n'est plus envoyé.
+    fetchImpl = infoFetch(false);
+    pending = connectBridge({ base: BASE, token: TOKEN, WebSocketImpl: WS, fetchImpl });
+    await flush();
+    FakeSocket.last().accept();
+    b = await pending;
+    expect(FakeSocket.last().protocols).toEqual(["ma-bridge"]);
+    await b.host.home().catch(() => null);
+    const calls = fetchImpl.mock.calls as unknown as Call[];
+    expect(calls[0]?.[1]?.headers).toMatchObject({ "x-ma-token": TOKEN });
+    expect(calls[1]?.[1]?.headers).not.toHaveProperty("x-ma-token");
+    b.transport.dispose();
+    // Jeton exigé et connu : envoyé partout.
+    fetchImpl = infoFetch(true);
+    pending = connectBridge({ base: BASE, token: TOKEN, WebSocketImpl: WS, fetchImpl });
+    await flush();
+    FakeSocket.last().accept();
+    b = await pending;
+    expect(FakeSocket.last().protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
+    b.transport.dispose();
+    // Jeton exigé mais inconnu : aucune connexion tentée.
+    const opened = FakeSocket.all.length;
+    await expect(
+      connectBridge({ base: BASE, token: null, WebSocketImpl: WS, fetchImpl: infoFetch(true) }),
+    ).rejects.toMatchObject({ kind: "disconnected" });
+    expect(FakeSocket.all).toHaveLength(opened);
   });
 });

@@ -3,10 +3,11 @@ import type * as React from "react";
 import { AppShell } from "./components/AppShell/AppShell";
 import { OpenFlowProvider, useOpenFlow } from "./components/OpenDialog/openFlow";
 import { SettingsFlowProvider } from "./components/SettingsDialog/settingsFlow";
+import { StoppedScreen } from "./components/StoppedScreen/StoppedScreen";
 import { WelcomeScreen } from "./components/WelcomeScreen/WelcomeScreen";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { resolveLocale, type RenderLocale } from "./i18n/locale";
-import { useApp } from "./store/context";
+import { useApp, useHostInfoLoader } from "./store/context";
 import { useTheme } from "./theme";
 
 /**
@@ -30,12 +31,24 @@ function Screens(): React.JSX.Element {
  * si `pseudo` (développement et construction `mock` seulement, voir `main.tsx`). Thème posé sur
  * <html> (`useTheme`). L'état de la liaison avec le moteur (`data-testid="connection"`) est dit par
  * la barre d'état ; celui de la session par le témoin `data-testid="session"` (`data-state`,
- * `data-session`).
+ * `data-session`). Le lancement (`Host.info` : mode, pour « Quitter ») est lu au démarrage ; après
+ * « Quitter l'application », l'écran « Application arrêtée » remplace tout.
  */
 export function App({ pseudo = false }: { pseudo?: boolean }): React.JSX.Element {
   const state = useApp((s) => s.session?.state ?? "idle");
   const sessionId = useApp((s) => s.sessionId);
+  const stopped = useApp((s) => s.stopped);
   useTheme();
+  useHostInfoLoader();
+  if (stopped) {
+    return (
+      <AppLocale pseudo={pseudo}>
+        <div className="app-root" data-testid="app-root">
+          <StoppedScreen />
+        </div>
+      </AppLocale>
+    );
+  }
   return (
     <AppLocale pseudo={pseudo}>
       <OpenFlowProvider>
