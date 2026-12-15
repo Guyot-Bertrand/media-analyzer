@@ -168,8 +168,8 @@ jobs:
           # RuntimeDirectory path »). Un dossier d'exécution vide lui suffit, et l'unité est bien
           # vérifiée (un ExecStart introuvable la fait échouer).
           XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
-          # Essai : sans launcher.toml, port 47820 et pas de jeton ; arrêt par SIGTERM, code 0.
-          url=http://127.0.0.1:47820/media-analyzer/
+          # Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
+          url=http://127.0.0.1:27820/media-analyzer/
           media-analyzer serve &
           pid=$!
           up=
@@ -191,6 +191,17 @@ jobs:
           code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
           if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
             echo "::error::$url : code $code, ou page d'accueil inattendue"
+            kill -TERM "$pid"
+            exit 1
+          fi
+          # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
+          asset=$(grep -o 'assets/index-[^"]*\.js' index.html | head -n 1)
+          code=
+          if [ -n "$asset" ]; then
+            code=$(curl -sS --max-time 2 -o /dev/null -D asset.headers -w '%{http_code}' "$url$asset") || :
+          fi
+          if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
+            echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
             kill -TERM "$pid"
             exit 1
           fi
@@ -237,8 +248,8 @@ jobs:
           # RuntimeDirectory path »). Un dossier d'exécution vide lui suffit, et l'unité est bien
           # vérifiée (un ExecStart introuvable la fait échouer).
           XDG_RUNTIME_DIR="$(mktemp -d)" systemd-analyze verify --user /usr/lib/systemd/user/media-analyzer.service
-          # Essai : sans launcher.toml, port 47820 et pas de jeton ; arrêt par SIGTERM, code 0.
-          url=http://127.0.0.1:47820/media-analyzer/
+          # Essai : sans launcher.toml, port 27820 et pas de jeton ; arrêt par SIGTERM, code 0.
+          url=http://127.0.0.1:27820/media-analyzer/
           media-analyzer serve &
           pid=$!
           up=
@@ -260,6 +271,17 @@ jobs:
           code=$(curl -sS --max-time 2 -o index.html -w '%{http_code}' "$url") || :
           if [ "$code" != 200 ] || ! grep -q '<title>Media Analyzer</title>' index.html; then
             echo "::error::$url : code $code, ou page d'accueil inattendue"
+            kill -TERM "$pid"
+            exit 1
+          fi
+          # Un fichier assets/index-*.js cité par la page : 200, gardé un an (immutable).
+          asset=$(grep -o 'assets/index-[^"]*\.js' index.html | head -n 1)
+          code=
+          if [ -n "$asset" ]; then
+            code=$(curl -sS --max-time 2 -o /dev/null -D asset.headers -w '%{http_code}' "$url$asset") || :
+          fi
+          if [ "$code" != 200 ] || ! grep -qi '^cache-control:.*immutable' asset.headers; then
+            echo "::error::$url$asset : code $code, ou sans Cache-Control immutable"
             kill -TERM "$pid"
             exit 1
           fi

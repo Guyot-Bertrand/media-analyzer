@@ -72,8 +72,12 @@ Le FFmpeg de Fedora (`ffmpeg-free`) ne décode ni le H.264 ni le HEVC : le `.rpm
   terminal. Le navigateur par défaut s'ouvre sur l'adresse fixe, à mettre en favori :
 
   ```text
-  http://127.0.0.1:47820/media-analyzer/
+  http://127.0.0.1:27820/media-analyzer/
   ```
+
+  Utiliser `127.0.0.1`, pas `localhost` : `http://localhost:27820/…` est refusé (protection
+  contre le rebinding DNS), avec le message « Utiliser http://127.0.0.1:27820/media-analyzer/
+  (pas localhost) ».
 
 - **Une seule instance par port** : un 2e lancement ouvre le navigateur sur l'instance qui tourne
   déjà (ou sur le service de session, section 6) et rend la main.
@@ -96,9 +100,23 @@ Options et commandes :
 | `media-analyzer serve` | Mode service : ne lance jamais le navigateur (section 6). |
 | `media-analyzer --version` | Version et version de FFmpeg prise en charge. |
 
-Port déjà pris par un autre programme : le démarrage échoue avec « port 47820 occupé par un autre
+Port déjà pris par un autre programme : le démarrage échoue avec « port 27820 occupé par un autre
 programme : choisir un autre port avec --port ou launcher.toml ». Il n'y a pas de port de repli
-(l'adresse doit rester stable).
+(l'adresse doit rester stable). Le port 27820 est hors de la plage des ports éphémères de Linux
+(32768–60999) : une connexion sortante d'un autre programme ne le prend pas.
+
+**Erreurs au lancement depuis le menu** (port occupé, `launcher.toml` invalide, fichier du jeton
+refusé…) : sans terminal, le message s'affiche aussi en notification du bureau, si `notify-send`
+est installé (paquet `libnotify-bin` sous Ubuntu, `libnotify` sous Fedora ; recommandé par le
+paquet, souvent déjà présent sur un poste de bureau). La notification donne le fichier et la
+ligne en cause, jamais le contenu d'un fichier (le jeton n'y figure pas) ; le message complet
+s'obtient en lançant `media-analyzer` dans un terminal.
+
+**Dossier de travail** : bases temporaires d'analyse dans `~/.cache/media-analyzer/work` (ou
+`$XDG_CACHE_HOME/media-analyzer/work`), vidées à chaque démarrage. Si ce dossier est sur un
+système de fichiers réseau (dossier personnel monté par NFS, par exemple), le programme se replie
+sur le dossier local `/var/tmp/media-analyzer-<uid>/work` (`<uid>` : numéro de votre compte,
+`id -u`) et le signale dans le journal de l'application.
 
 ## 5. Réglages : `launcher.toml` et jeton
 
@@ -106,11 +124,11 @@ Fichier `~/.config/media-analyzer/launcher.toml` (ou `$XDG_CONFIG_HOME/media-ana
 facultatif ; à créer à la main. Valeurs par défaut :
 
 ```toml
-port = 47820     # port d'écoute sur 127.0.0.1
+port = 27820     # port d'écoute sur 127.0.0.1
 token = false    # true : jeton exigé
 ```
 
-Priorité du port : `--port`, puis `port`, puis 47820. Une clé inconnue ou une valeur invalide
+Priorité du port : `--port`, puis `port`, puis 27820. Une clé inconnue ou une valeur invalide
 arrête le démarrage avec un message qui cite le fichier. Les réglages sont lus au démarrage :
 relancer l'application (ou le service) après une modification.
 
@@ -134,7 +152,7 @@ Le jeton protège en plus des autres comptes locaux.
   0600. Son contenu peut être remplacé (caractères permis : `A-Z`, `a-z`, `0-9`, `.`, `_`, `~`,
   `-`) ; il n'est jamais régénéré. Si le fichier est lisible par le groupe ou les autres, le
   démarrage échoue et donne la commande qui corrige (`chmod 600 …`).
-- L'URL devient `http://127.0.0.1:47820/media-analyzer/?token=<jeton>`. Le programme ne l'imprime
+- L'URL devient `http://127.0.0.1:27820/media-analyzer/?token=<jeton>`. Le programme ne l'imprime
   pas au démarrage ; `media-analyzer url --with-token` l'imprime (à garder secrète ; favori).
 - Au lancement, le navigateur reçoit une page de lancement privée
   (`$XDG_RUNTIME_DIR/media-analyzer/open.html`, droits 0600) qui redirige vers l'URL complète :
@@ -168,7 +186,18 @@ fichier ouvert, relevés de `/proc/<pid>/status` et `/proc/<pid>/stat` 30 s apr�
 5 min plus tard ; Ubuntu 24.04, Intel Core i7-10710U, poste de bureau en usage ordinaire (charge
 sur 1 min de 0,51 au début et de 0,02 à la fin). Le service est peu coûteux au repos.
 
-## 7. Désinstaller
+## 7. Mettre à jour
+
+Installer le nouveau paquet comme à la section 2 ou 3 (`apt install` / `dnf install` du nouveau
+fichier). Une instance déjà lancée continue de tourner avec l'ancienne version, mais sert déjà
+la nouvelle interface : l'onglet affiche « L'application a été mise à jour : redémarrez-la pour
+utiliser la nouvelle version. » Pour passer à la nouvelle version :
+
+- **lancée au premier plan** (menu ou `media-analyzer`) : « Quitter l'application » (bouton du
+  bandeau ou menu Fichier), ou Ctrl+C dans son terminal, puis relancer ;
+- **service de session** : `systemctl --user restart media-analyzer`, puis recharger l'onglet.
+
+## 8. Désinstaller
 
 Désactiver d'abord le service s'il a été activé (`systemctl --user disable --now
 media-analyzer`), puis :
@@ -183,7 +212,7 @@ Les fichiers de votre compte restent ; les supprimer à la main au besoin :
 - `~/.config/media-analyzer/` : `launcher.toml`, `token`, réglages de l'application
   (`settings.toml`) ;
 - `~/.cache/media-analyzer/` : dossier de travail (bases temporaires, vidées à chaque
-  démarrage).
+  démarrage) ; repli éventuel `/var/tmp/media-analyzer-<uid>/` (voir section 4).
 
 Fedora : `dnf remove` peut laisser des dossiers vides, par exemple sous
 `/usr/share/media-analyzer/` (le paquet ne déclare pas ses dossiers) ; sans effet, à supprimer au
