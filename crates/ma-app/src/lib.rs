@@ -552,7 +552,7 @@ mod tests {
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
         let got = run_in(dir.clone()).await;
         let stderr = config::load(&dir, None).unwrap_err().to_string();
-        assert_eq!(got, [stderr.clone()]);
+        assert_eq!(got, std::slice::from_ref(&stderr));
         assert!(stderr.contains(&token.display().to_string()), "{stderr}");
         assert!(stderr.contains("caractères non permis"), "{stderr}");
         for part in ["s3cr3t", "jeton&", "privé"] {
