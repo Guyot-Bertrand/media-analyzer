@@ -112,12 +112,20 @@ pub fn public_streams(codec: Codec) -> Vec<PublicStream> {
         .collect()
 }
 
-fn public_dir_from(env: Option<OsString>, home: Option<OsString>) -> PathBuf {
-    if let Some(dir) = env.filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
+fn public_dir_from(env: Option<OsString>, root: &Path) -> PathBuf {
+    match env.filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => root.join("corpus/public"),
     }
-    let home = home.expect("HOME non défini : fixer MA_CORPUS_PUBLIC");
-    PathBuf::from(home).join("media-analyzer-corpus/public")
+}
+
+/// Racine du dépôt (deux niveaux au-dessus de la crate).
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("racine du dépôt introuvable")
+        .to_path_buf()
 }
 
 fn public_file_in(dir: &Path, name: &str) -> PathBuf {
@@ -135,8 +143,8 @@ fn public_file_in(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// Chemin du flux de conformité `name`, dans `$MA_CORPUS_PUBLIC` (défaut
-/// `~/media-analyzer-corpus/public`).
+/// Chemin du flux de conformité `name`, dans `$MA_CORPUS_PUBLIC` (défaut `corpus/public` du
+/// dépôt, ignoré par git).
 ///
 /// # Panics
 /// Si `name` est inconnu, ou si le flux est absent (« corpus public absent : lancer cargo xtask
@@ -144,10 +152,7 @@ fn public_file_in(dir: &Path, name: &str) -> PathBuf {
 #[must_use]
 pub fn public_file(name: &str) -> PathBuf {
     public_file_in(
-        &public_dir_from(
-            std::env::var_os("MA_CORPUS_PUBLIC"),
-            std::env::var_os("HOME"),
-        ),
+        &public_dir_from(std::env::var_os("MA_CORPUS_PUBLIC"), &repo_root()),
         name,
     )
 }
@@ -359,21 +364,17 @@ pub fn manifest(name: &str) -> CorpusEntry {
         .clone()
 }
 
-fn corpus_dir_from(env: Option<OsString>, home: Option<OsString>) -> PathBuf {
-    if let Some(dir) = env.filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
+fn corpus_dir_from(env: Option<OsString>, root: &Path) -> PathBuf {
+    match env.filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => root.join("corpus/generated"),
     }
-    let home = home.expect("HOME non défini : fixer MA_CORPUS_DIR");
-    PathBuf::from(home).join("media-analyzer-corpus/generated")
 }
 
-/// Dossier du corpus : `$MA_CORPUS_DIR`, sinon `~/media-analyzer-corpus/generated`.
-///
-/// # Panics
-/// Si ni `MA_CORPUS_DIR` ni `HOME` ne sont définis.
+/// Dossier du corpus : `$MA_CORPUS_DIR`, sinon `corpus/generated` du dépôt (ignoré par git).
 #[must_use]
 pub fn corpus_dir() -> PathBuf {
-    corpus_dir_from(std::env::var_os("MA_CORPUS_DIR"), std::env::var_os("HOME"))
+    corpus_dir_from(std::env::var_os("MA_CORPUS_DIR"), &repo_root())
 }
 
 fn file_in(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -655,24 +656,26 @@ mod tests {
 
     #[test]
     fn corpus_dir_resolution() {
+        let root = Path::new("/repo");
         assert_eq!(
-            corpus_dir_from(Some("/x".into()), Some("/home/u".into())),
+            corpus_dir_from(Some("/x".into()), root),
             PathBuf::from("/x")
         );
         assert_eq!(
-            corpus_dir_from(Some(OsString::new()), Some("/home/u".into())),
-            PathBuf::from("/home/u/media-analyzer-corpus/generated")
+            corpus_dir_from(Some(OsString::new()), root),
+            PathBuf::from("/repo/corpus/generated")
         );
         assert_eq!(
-            corpus_dir_from(None, Some("/home/u".into())),
-            PathBuf::from("/home/u/media-analyzer-corpus/generated")
+            corpus_dir_from(None, root),
+            PathBuf::from("/repo/corpus/generated")
         );
     }
 
     #[test]
-    #[should_panic(expected = "HOME non défini")]
-    fn corpus_dir_without_home_panics() {
-        let _ = corpus_dir_from(None, None);
+    fn default_corpus_dirs_are_in_the_repository() {
+        // Défauts dans le dépôt, à côté de `corpus/manifest.toml` (dossiers ignorés par git).
+        assert!(repo_root().join("corpus/manifest.toml").is_file());
+        assert!(repo_root().join("corpus/public.toml").is_file());
     }
 
     #[test]
@@ -734,20 +737,19 @@ mod tests {
 
     #[test]
     fn public_dir_resolution() {
+        let root = Path::new("/repo");
         assert_eq!(
-            public_dir_from(Some("/x".into()), Some("/home/u".into())),
+            public_dir_from(Some("/x".into()), root),
             PathBuf::from("/x")
         );
         assert_eq!(
-            public_dir_from(Some(OsString::new()), Some("/home/u".into())),
-            PathBuf::from("/home/u/media-analyzer-corpus/public")
+            public_dir_from(Some(OsString::new()), root),
+            PathBuf::from("/repo/corpus/public")
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "HOME non défini : fixer MA_CORPUS_PUBLIC")]
-    fn public_dir_without_home_panics() {
-        let _ = public_dir_from(None, None);
+        assert_eq!(
+            public_dir_from(None, root),
+            PathBuf::from("/repo/corpus/public")
+        );
     }
 
     #[test]

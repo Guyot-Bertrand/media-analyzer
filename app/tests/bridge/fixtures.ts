@@ -2,12 +2,12 @@
 // tué en `afterAll` par `bridgePerFile`), avec dossier de configuration (`XDG_CONFIG_HOME`) et
 // dossier de travail (`MA_WORK_DIR`) temporaires : aucun réglage ne fuit d'un fichier à l'autre.
 // Le pont sert `dist/` (`npm run build`), ou `dist-mock/` pour la pseudo-langue (option `build`) ;
-// binaire : `$MA_BRIDGE_BIN`. Corpus généré : `$MA_CORPUS_DIR` (défaut
-// `~/media-analyzer-corpus/generated`) ; corpus public (flux de conformité, IMG.GRID.01 seulement) :
-// `$MA_CORPUS_PUBLIC` (défaut `~/media-analyzer-corpus/public`).
+// binaire : `$MA_BRIDGE_BIN`. Corpus généré : `$MA_CORPUS_DIR` (défaut `corpus/generated` du
+// dépôt) ; corpus public (flux de conformité, IMG.GRID.01 seulement) : `$MA_CORPUS_PUBLIC` (défaut
+// `corpus/public` du dépôt). Dossiers ignorés par git.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,7 @@ const BUILDS = {
 
 /** Chemin d'un fichier du corpus généré ; absent ⇒ échec explicite. */
 export function corpusFile(name: string): string {
-  const dir = process.env["MA_CORPUS_DIR"] ?? join(homedir(), "media-analyzer-corpus/generated");
+  const dir = process.env["MA_CORPUS_DIR"] || fileURLToPath(new URL("../../../corpus/generated", import.meta.url));
   const path = join(dir, name);
   if (!existsSync(path)) {
     throw new Error(`corpus absent : lancer cargo xtask corpus gen (${path})`);
@@ -51,7 +51,7 @@ export function corpusFile(name: string): string {
  * le télécharge.
  */
 export function publicCorpusFile(stream: string, ext: "264" | "265"): string {
-  const dir = process.env["MA_CORPUS_PUBLIC"] ?? join(homedir(), "media-analyzer-corpus/public");
+  const dir = process.env["MA_CORPUS_PUBLIC"] || fileURLToPath(new URL("../../../corpus/public", import.meta.url));
   const path = join(dir, `${stream}.${ext}`);
   if (!existsSync(path)) {
     throw new Error(`corpus public absent : cargo xtask corpus fetch --only ${stream} (${path})`);

@@ -217,17 +217,15 @@ pub fn missing_categories(streams: &[Stream]) -> Vec<&'static str> {
         .collect()
 }
 
-/// Cache : `--out`, sinon `$MA_CORPUS_PUBLIC`, sinon `~/media-analyzer-corpus/public`.
-pub fn public_dir(out: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+/// Cache : `--out`, sinon `$MA_CORPUS_PUBLIC`, sinon `corpus/public` du dépôt.
+pub fn public_dir(out: Option<PathBuf>) -> PathBuf {
     if let Some(p) = out {
-        return Ok(p);
+        return p;
     }
     if let Some(p) = std::env::var_os("MA_CORPUS_PUBLIC").filter(|p| !p.is_empty()) {
-        return Ok(p.into());
+        return p.into();
     }
-    let home =
-        std::env::var_os("HOME").context("HOME non défini : utiliser --out ou MA_CORPUS_PUBLIC")?;
-    Ok(PathBuf::from(home).join("media-analyzer-corpus/public"))
+    crate::repo_root().join("corpus/public")
 }
 
 /// SHA-256 d'un fichier, en hexadécimal minuscule ; et sa taille.
@@ -434,7 +432,7 @@ pub fn run(
     {
         bail!("flux « {o} » inconnu de corpus/public.toml");
     }
-    let cache = public_dir(out)?;
+    let cache = public_dir(out);
     let chosen: Vec<&Stream> = streams
         .iter()
         .filter(|s| only.is_none_or(|o| s.name == o))
@@ -554,12 +552,12 @@ mod tests {
 
     #[test]
     fn public_dir_prefers_explicit_out() {
-        assert_eq!(public_dir(Some("/x".into())).unwrap(), PathBuf::from("/x"));
-        // Sans --out : variable d'environnement ou ~/media-analyzer-corpus/public.
-        let d = public_dir(None).unwrap();
+        assert_eq!(public_dir(Some("/x".into())), PathBuf::from("/x"));
+        // Sans --out : variable d'environnement ou corpus/public du dépôt.
+        let d = public_dir(None);
         match std::env::var_os("MA_CORPUS_PUBLIC").filter(|p| !p.is_empty()) {
             Some(p) => assert_eq!(d, PathBuf::from(p)),
-            None => assert!(d.ends_with("media-analyzer-corpus/public")),
+            None => assert_eq!(d, crate::repo_root().join("corpus/public")),
         }
     }
 

@@ -1,5 +1,5 @@
 # Manifeste du corpus généré par `cargo xtask corpus gen`.
-# Les fichiers vont dans $MA_CORPUS_DIR (défaut ~/media-analyzer-corpus/generated), hors Git.
+# Les fichiers vont dans $MA_CORPUS_DIR (défaut corpus/generated du dépôt), ignoré par git.
 #
 # Numéro incrusté : 16 bits sur toute la largeur de l'image, bloc i de W/16 de large, bande de H/24
 # de haut en haut de l'image, bit 0 à gauche, blanc = 1, chroma neutre dans la bande.

@@ -86,7 +86,7 @@ enum CorpusCmd {
         /// Génère aussi les fichiers volumineux (`uhd_big`, ≥ 4 Go).
         #[arg(long)]
         big: bool,
-        /// Dossier de sortie (défaut : `$MA_CORPUS_DIR` ou `~/media-analyzer-corpus/generated`).
+        /// Dossier de sortie (défaut : `$MA_CORPUS_DIR` ou `corpus/generated` du dépôt).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -95,7 +95,7 @@ enum CorpusCmd {
     InjectReport {
         /// Nom du fichier dans le manifeste (`tr_cc`…).
         name: String,
-        /// Dossier du corpus (défaut : `$MA_CORPUS_DIR` ou `~/media-analyzer-corpus/generated`).
+        /// Dossier du corpus (défaut : `$MA_CORPUS_DIR` ou `corpus/generated` du dépôt).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -105,7 +105,7 @@ enum CorpusCmd {
         /// Un seul flux (nom du manifeste).
         #[arg(long)]
         only: Option<String>,
-        /// Dossier du cache (défaut : `$MA_CORPUS_PUBLIC` ou `~/media-analyzer-corpus/public`).
+        /// Dossier du cache (défaut : `$MA_CORPUS_PUBLIC` ou `corpus/public` du dépôt).
         #[arg(long)]
         out: Option<PathBuf>,
         /// Relève les empreintes et les tailles dans le manifeste au lieu de les comparer

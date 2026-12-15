@@ -405,8 +405,8 @@ fn seed(target: &str, corpus: &Path, dest: &Path) -> anyhow::Result<usize> {
         return seed_es_syntax(corpus, dest);
     }
     if syn_source(target).is_some() {
-        let public = crate::fetch::public_dir(None).ok();
-        return seed_syn(target, corpus, public.as_deref(), dest);
+        let public = crate::fetch::public_dir(None);
+        return seed_syn(target, corpus, Some(&public), dest);
     }
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus)
         .into_iter()
@@ -631,7 +631,7 @@ fn run_with(root: &Path, secs: u64, only: Option<&str>, fresh: bool) -> anyhow::
         }
         None => TARGETS.to_vec(),
     };
-    let corpus = crate::corpus::corpus_dir(None)?;
+    let corpus = crate::corpus::corpus_dir(None);
     let mut ok = true;
     println!("cible       durée  exécutions   exec/s    cov");
     let mut rows = Vec::new();
@@ -676,7 +676,7 @@ mod tests {
     /// octets des ES du corpus, unités du type attendu.
     #[test]
     fn priming_sets_are_those_of_the_corpus() {
-        let corpus = crate::corpus::corpus_dir(None).unwrap();
+        let corpus = crate::corpus::corpus_dir(None);
         let priming = crate::repo_root().join("fuzz/priming");
         for (file, es_file, types) in [
             ("h264.es", "es_h264.h264", &[7u8, 8][..]),
@@ -889,7 +889,7 @@ mod tests {
     fn es_seeds_start_with_the_chunk_selector() {
         assert_eq!(usize::from(ES_CHUNK_SELECTOR) % 251 + 1, 187);
         assert_eq!(AUDIO_GAP_SELECTOR & 1, 0, "sans trous pour es_audio");
-        let corpus = crate::corpus::corpus_dir(None).unwrap();
+        let corpus = crate::corpus::corpus_dir(None);
         for (target, file) in [
             ("es_h264", "h264_720p_closed.ts"),
             ("es_hevc", "hevc_720p_cut.ts"),
