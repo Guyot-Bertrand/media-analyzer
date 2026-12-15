@@ -201,6 +201,8 @@ impl Bridge {
             )
             .route("/host/stat", get(host::stat))
             .route("/host/complete", get(host::complete))
+            .route("/host/list", get(host::list))
+            .route("/host/home", get(host::home))
             .route_layer(from_fn_with_state(Arc::clone(&shared), guard_header_token));
         let mut router = ws_routes.merge(http_routes);
         if let Some(dir) = cfg.static_dir {
