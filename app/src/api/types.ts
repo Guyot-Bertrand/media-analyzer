@@ -55,11 +55,33 @@ export interface PathEntry {
   isDir: boolean;
 }
 
+/** Entrée d'un dossier listé (taille et date `null` si illisibles). */
+export interface DirEntry {
+  name: string;
+  isDir: boolean;
+  size: number | null;
+  modifiedMs: number | null;
+}
+
+/** Contenu d'un dossier ; `truncated` : l'hôte a coupé la liste (trop d'entrées). */
+export interface DirListing {
+  entries: DirEntry[];
+  truncated: boolean;
+}
+
+export type ListResult =
+  | { ok: true; listing: DirListing }
+  | { ok: false; reason: "missing" | "denied" };
+
 /** Accès de l'hôte aux fichiers locaux (hors contrat du moteur). */
 export interface Host {
   readonly kind: "bridge" | "mock" | "tauri";
   /** `null` : chemin absent ou illisible. */
   stat(path: string): Promise<FileStat | null>;
   complete(prefix: string): Promise<PathEntry[]>;
+  /** Contenu d'un dossier (chemin absolu). Une panne de transport lève `TransportFailure`. */
+  list(dir: string): Promise<ListResult>;
+  /** Dossier personnel ; `null` s'il est inconnu. */
+  home(): Promise<string | null>;
   readonly canDropFiles: boolean;
 }

@@ -6,7 +6,17 @@
 // import dynamique en mode mock, pour rester hors de la construction servie par le pont.
 import type { ApiError, Event, JobId, JobInfo, Reply, SessionId } from "@contract";
 import { EngineFailure, TransportFailure } from "./errors";
-import type { ByteMethod, ByteReq, Host, Method, Req, Res, Transport } from "./types";
+import type {
+  ByteMethod,
+  ByteReq,
+  DirEntry,
+  Host,
+  ListResult,
+  Method,
+  Req,
+  Res,
+  Transport,
+} from "./types";
 
 /** Appel enregistré : réponse ou erreur du moteur. */
 export interface RecordedCall {
@@ -95,7 +105,17 @@ export class MockTransport implements Transport {
   }
 
   call<M extends Method>(method: M, request: Req<M>): Promise<Res<M>> {
-    const key = keyOf(method, request);
+    let key = keyOf(method, request);
+    // Le mock enregistre `open` par nom de fichier : un chemin complet vaut son nom de fichier.
+    if (method === "open" && !this.replies.has(key)) {
+      const path = (request as { path?: unknown }).path;
+      if (typeof path === "string" && path.includes("/")) {
+        key = keyOf(method, {
+          ...(request as object),
+          path: path.slice(path.lastIndexOf("/") + 1),
+        });
+      }
+    }
     const entry = this.replies.get(key);
     const recorded = entry?.calls[Math.min(entry.next, entry.calls.length - 1)];
     // Un appel enregistré sans réponse ni erreur ne rend rien d'inventé (pas de `null`).
@@ -209,6 +229,32 @@ export class MockTransport implements Transport {
   }
 }
 
+const MOCK_HOME = "/home/demo";
+const MOCK_MODIFIED_MS = 1_700_000_000_000;
+
+function mockFile(name: string, size: number): DirEntry {
+  return { name, isDir: false, size, modifiedMs: MOCK_MODIFIED_MS };
+}
+
+/**
+ * Arborescence fixe de l'hôte du mock : dossier → entrées. `corpus` porte les fichiers des
+ * enregistrements du contrat (`MockTransport` accepte leur chemin complet à l'ouverture).
+ */
+export const MOCK_TREE: Readonly<Record<string, readonly DirEntry[]>> = {
+  [MOCK_HOME]: [
+    { name: "corpus", isDir: true, size: null, modifiedMs: MOCK_MODIFIED_MS },
+    mockFile("notes.txt", 12),
+    { name: ".cache", isDir: true, size: null, modifiedMs: MOCK_MODIFIED_MS },
+  ],
+  [`${MOCK_HOME}/corpus`]: [
+    mockFile("es_h264.h264", 65_536),
+    mockFile("mpts_3prog.ts", 1_128_000),
+    mockFile("tr_cc.ts", 376_000),
+    mockFile("ts_ref.ts", 752_000),
+  ],
+  [`${MOCK_HOME}/.cache`]: [],
+};
+
 /**
  * Hôte du mock : aucun fichier local (spec, `Host` du mock). `stat` rend donc toujours `null`
  * (« introuvable ») : voulu, un fichier récent est alors montré disparu dans le mock, et un fichier
@@ -218,5 +264,20 @@ export const mockHost: Host = {
   kind: "mock",
   stat: () => Promise.resolve(null),
   complete: () => Promise.resolve([]),
+  list(dir: string): Promise<ListResult> {
+    const entries = MOCK_TREE[dir];
+    return Promise.resolve(
+      entries === undefined
+        ? { ok: false, reason: "missing" }
+        : {
+            ok: true,
+            listing: {
+              entries: entries.map((e) => ({ ...e })),
+              truncated: false,
+            },
+          },
+    );
+  },
+  home: () => Promise.resolve(MOCK_HOME),
   canDropFiles: false,
 };

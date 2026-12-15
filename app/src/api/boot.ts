@@ -10,6 +10,7 @@ import type {
   FileStat,
   Host,
   Method,
+  ListResult,
   PathEntry,
   Req,
   Res,
@@ -166,6 +167,12 @@ export function bootBackend(select: () => Promise<Backend>, wake?: Wake): Backen
     },
     complete(prefix: string): Promise<PathEntry[]> {
       return transport.ready().then((b) => b.host.complete(prefix));
+    },
+    list(dir: string): Promise<ListResult> {
+      return transport.ready().then((b) => b.host.list(dir));
+    },
+    home(): Promise<string | null> {
+      return transport.ready().then((b) => b.host.home());
     },
   };
   return { transport, host };
