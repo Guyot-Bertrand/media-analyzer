@@ -13,7 +13,8 @@
 //!   `xdg-open` (voir [`browser`]).
 //!
 //! Erreurs du lancement : sur la sortie d'erreur, et en notification du bureau quand elle n'est
-//! pas un terminal (lancement depuis le menu, voir [`notify`]).
+//! pas un terminal (lancement depuis le menu, voir [`notify`]) ; jamais en notification pour
+//! `serve` (journal du service).
 //!
 //! Dossier de l'interface : `--static`, sinon `MA_APP_DIR` fixé à la compilation par `cargo
 //! xtask package` (`/usr/share/media-analyzer/app`). À l'arrêt, le binaire attend la fin du
@@ -180,6 +181,8 @@ pub async fn run_with(
             Err(e) => fail(report, &e),
         },
         Some(Command::Serve { port, static_dir }) => {
+            // Service : erreurs au journal seulement (systemd peut relancer plusieurs fois).
+            let report = &report.stderr_only();
             let l = match config::load(&config_dir, port) {
                 Ok(l) => l,
                 Err(e) => return fail(report, &e),

@@ -81,6 +81,16 @@ impl<'a> Report<'a> {
         Report::new(notifier, std::io::stderr().is_terminal())
     }
 
+    /// Sortie d'erreur seulement, jamais de notification : service de session (`serve`), dont la
+    /// sortie va au journal et que systemd peut relancer plusieurs fois de suite.
+    #[must_use]
+    pub fn stderr_only(&self) -> Report<'a> {
+        Report {
+            notifier: self.notifier,
+            terminal: true,
+        }
+    }
+
     /// Écrit `message` sur la sortie d'erreur et, hors terminal, le notifie. `message` ne doit
     /// citer aucun contenu de fichier (voir [`Report::error_with`]).
     pub fn error(&self, message: &str) {
@@ -126,6 +136,9 @@ pub(crate) mod tests {
         assert_eq!(rec.messages(), ["port 1 occupé"]);
         let rec = Recorder::default();
         Report::new(&rec, true).error("port 1 occupé");
+        Report::new(&rec, false)
+            .stderr_only()
+            .error("port 1 occupé");
         assert_eq!(rec.messages(), Vec::<String>::new());
     }
 }
