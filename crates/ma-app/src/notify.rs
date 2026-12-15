@@ -9,6 +9,7 @@
 //! `launcher.toml`, jeton). Au mieux : `notify-send` absent ou en échec ne change rien, et le lancement
 //! n'attend jamais la notification.
 
+use std::ffi::OsString;
 use std::io::IsTerminal as _;
 use std::process::{Command, Stdio};
 
@@ -20,13 +21,39 @@ pub trait Notifier: Sync {
     fn notify(&self, message: &str);
 }
 
-/// `notify-send` détaché : la commande est lancée et attendue par un fil à part (jamais par le
-/// lancement) ; commande absente ou en échec : ignoré.
-pub struct NotifySend;
+/// `notify-send -- "Media Analyzer" <message>` détaché : la commande est lancée et attendue par
+/// un fil à part (jamais par le lancement) ; commande absente ou en échec : ignoré. `--` : un
+/// message qui commence par `-` n'est pas lu comme une option.
+pub struct NotifySend {
+    program: OsString,
+}
+
+impl NotifySend {
+    /// `notify-send`, cherché dans `PATH`.
+    #[must_use]
+    pub fn new() -> NotifySend {
+        NotifySend::with_program("notify-send")
+    }
+
+    /// Même appel avec un autre programme (tests).
+    #[must_use]
+    pub fn with_program(program: impl Into<OsString>) -> NotifySend {
+        NotifySend {
+            program: program.into(),
+        }
+    }
+}
+
+impl Default for NotifySend {
+    fn default() -> NotifySend {
+        NotifySend::new()
+    }
+}
 
 impl Notifier for NotifySend {
     fn notify(&self, message: &str) {
-        let child = Command::new("notify-send")
+        let child = Command::new(&self.program)
+            .arg("--")
             .arg(TITLE)
             .arg(message)
             .stdin(Stdio::null())
@@ -53,11 +80,16 @@ impl Notifier for Silent {
 
 /// Notificateur du binaire : [`Silent`] si `MA_NO_NOTIFY` est posé, [`NotifySend`] sinon.
 #[must_use]
-pub fn from_env() -> &'static dyn Notifier {
-    if std::env::var_os("MA_NO_NOTIFY").is_some() {
-        &Silent
+pub fn from_env() -> Box<dyn Notifier> {
+    notifier_for(std::env::var_os("MA_NO_NOTIFY").is_some())
+}
+
+/// [`from_env`] selon que `MA_NO_NOTIFY` est posé (`no_notify`).
+fn notifier_for(no_notify: bool) -> Box<dyn Notifier> {
+    if no_notify {
+        Box::new(Silent)
     } else {
-        &NotifySend
+        Box::new(NotifySend::new())
     }
 }
 
@@ -127,6 +159,63 @@ pub(crate) mod tests {
         pub(crate) fn messages(&self) -> Vec<String> {
             self.0.lock().unwrap().clone()
         }
+    }
+
+    /// Programme factice `dir/name` : écrit ses arguments (un par ligne) dans `<chemin>.args`,
+    /// puis sort avec `code`.
+    pub(crate) fn fake_program(dir: &std::path::Path, name: &str, code: i32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let p = dir.join(name);
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args.tmp\" && mv \"$0.args.tmp\" \"$0.args\"\nexit {code}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Arguments reçus par [`fake_program`], attendus au plus 10 s.
+    pub(crate) fn args_of(program: &std::path::Path) -> Vec<String> {
+        let file = std::path::PathBuf::from(format!("{}.args", program.display()));
+        for _ in 0..1000 {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                return text.lines().map(str::to_owned).collect();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{} n'a pas été lancé", program.display());
+    }
+
+    /// Revue finale : `--` avant le titre ; un message qui commence par `-` reste le message.
+    #[test]
+    fn notify_send_passes_title_and_message_after_double_dash() {
+        let d = tempfile::tempdir().unwrap();
+        let program = fake_program(d.path(), "notify-send", 0);
+        NotifySend::with_program(&program).notify("-port 1 occupé");
+        assert_eq!(args_of(&program), ["--", TITLE, "-port 1 occupé"]);
+    }
+
+    /// Au mieux : programme absent ou en échec, rien ne remonte et rien n'attend.
+    #[test]
+    fn notify_send_ignores_a_missing_or_failing_program() {
+        let d = tempfile::tempdir().unwrap();
+        NotifySend::with_program(d.path().join("absent")).notify("x");
+        let failing = fake_program(d.path(), "failing", 3);
+        NotifySend::with_program(&failing).notify("y");
+        assert_eq!(args_of(&failing), ["--", TITLE, "y"]);
+    }
+
+    #[test]
+    fn the_binary_is_silent_only_with_ma_no_notify() {
+        // `Silent` ne fait rien ; `NotifySend::new()` vise `notify-send` (non lancé ici).
+        notifier_for(true).notify("rien");
+        Silent.notify("rien");
+        assert_eq!(NotifySend::default().program, "notify-send");
+        assert_eq!(NotifySend::new().program, "notify-send");
+        let _boxed: Box<dyn Notifier> = notifier_for(false);
     }
 
     #[test]

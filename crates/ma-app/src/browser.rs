@@ -11,7 +11,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 /// Nom de la page de lancement.
 pub const LAUNCH_PAGE: &str = "open.html";
@@ -28,11 +28,35 @@ pub trait Opener {
 
 /// `xdg-open <cible>`, sans entrée ni sortie ; son code de sortie est lu par un fil détaché (un
 /// échec imprime l'indication sur la sortie d'erreur, sans arrêter le lancement).
-pub struct XdgOpen;
+pub struct XdgOpen {
+    program: OsString,
+}
+
+impl XdgOpen {
+    /// `xdg-open`, cherché dans `PATH`.
+    #[must_use]
+    pub fn new() -> XdgOpen {
+        XdgOpen::with_program("xdg-open")
+    }
+
+    /// Même appel avec un autre programme (tests).
+    #[must_use]
+    pub fn with_program(program: impl Into<OsString>) -> XdgOpen {
+        XdgOpen {
+            program: program.into(),
+        }
+    }
+}
+
+impl Default for XdgOpen {
+    fn default() -> XdgOpen {
+        XdgOpen::new()
+    }
+}
 
 impl Opener for XdgOpen {
     fn open(&self, target: &OsStr) -> std::io::Result<()> {
-        let mut child = Command::new("xdg-open")
+        let mut child = Command::new(&self.program)
             .arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -41,19 +65,19 @@ impl Opener for XdgOpen {
         let shown = target.to_string_lossy().into_owned();
         std::thread::Builder::new()
             .name("xdg-open".into())
-            .spawn(move || match child.wait() {
-                Ok(status) if status.success() => {}
-                Ok(status) => {
-                    let why = format!("xdg-open a échoué ({status})");
-                    let _ = writeln!(std::io::stderr(), "{}", hint(&why, &shown));
-                }
-                Err(e) => {
-                    let why = format!("xdg-open : {e}");
-                    let _ = writeln!(std::io::stderr(), "{}", hint(&why, &shown));
-                }
-            })?;
+            .spawn(move || exited(&child.wait(), &shown, &mut std::io::stderr()))?;
         Ok(())
     }
+}
+
+/// Issue de `xdg-open` pour `target` : un échec écrit l'indication dans `err`.
+fn exited(status: &std::io::Result<ExitStatus>, target: &str, err: &mut dyn Write) {
+    let why = match status {
+        Ok(s) if s.success() => return,
+        Ok(s) => format!("xdg-open a échoué ({s})"),
+        Err(e) => format!("xdg-open : {e}"),
+    };
+    let _ = writeln!(err, "{}", hint(&why, target));
 }
 
 /// Ligne imprimée quand le navigateur n'a pas pu être ouvert.
@@ -185,6 +209,57 @@ mod tests {
     }
 
     const URL: &str = "http://127.0.0.1:1/media-analyzer/";
+
+    /// `xdg-open` réel (programme factice) : la cible est son seul argument ; programme absent :
+    /// `NotFound`, que `open_app` traduit en indication.
+    #[test]
+    fn xdg_open_runs_the_program_with_the_target() {
+        use crate::notify::tests::{args_of, fake_program};
+        let d = tempfile::tempdir().unwrap();
+        let program = fake_program(d.path(), "xdg-open", 0);
+        XdgOpen::with_program(&program)
+            .open(OsStr::new(URL))
+            .unwrap();
+        assert_eq!(args_of(&program), [URL]);
+        let failing = fake_program(d.path(), "failing", 4);
+        XdgOpen::with_program(&failing)
+            .open(OsStr::new(URL))
+            .unwrap();
+        assert_eq!(args_of(&failing), [URL]);
+        let missing = XdgOpen::with_program(d.path().join("absent"));
+        let e = missing.open(OsStr::new(URL)).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        let mut err = Vec::new();
+        open_app(&missing, URL, None, d.path(), &mut err);
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!("navigateur non ouvert (xdg-open introuvable) : ouvrir à la main {URL}\n")
+        );
+        assert_eq!(XdgOpen::default().program, "xdg-open");
+    }
+
+    /// Code de sortie de `xdg-open` : un échec dit quoi ouvrir à la main ; un succès, rien.
+    #[test]
+    fn xdg_open_failures_are_reported() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let said = |status: std::io::Result<ExitStatus>| {
+            let mut err = Vec::new();
+            exited(&status, URL, &mut err);
+            String::from_utf8(err).unwrap()
+        };
+        assert_eq!(said(Ok(ExitStatus::from_raw(0))), "");
+        assert_eq!(
+            said(Ok(ExitStatus::from_raw(3 << 8))),
+            format!(
+                "navigateur non ouvert (xdg-open a échoué (exit status: 3)) : ouvrir à la main \
+                 {URL}\n"
+            )
+        );
+        assert_eq!(
+            said(Err(std::io::Error::other("perdu"))),
+            format!("navigateur non ouvert (xdg-open : perdu) : ouvrir à la main {URL}\n")
+        );
+    }
 
     #[test]
     fn without_token_opens_the_url() {

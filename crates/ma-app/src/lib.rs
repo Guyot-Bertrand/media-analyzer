@@ -465,6 +465,142 @@ pub fn config_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notify::tests::Recorder;
+    use std::ffi::{OsStr, OsString};
+    use std::sync::Mutex;
+
+    /// Navigateur de test : garde les cibles ouvertes.
+    #[derive(Default)]
+    struct Opened(Mutex<Vec<OsString>>);
+
+    impl Opener for Opened {
+        fn open(&self, target: &OsStr) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(target.to_owned());
+            Ok(())
+        }
+    }
+
+    impl Opened {
+        fn targets(&self) -> Vec<OsString> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// Dossier des réglages `media-analyzer` avec `launcher.toml` = `toml`.
+    fn config_with(toml: &str) -> (tempfile::TempDir, PathBuf) {
+        let config = tempfile::tempdir().unwrap();
+        let dir = config.path().join("media-analyzer");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("launcher.toml"), toml).unwrap();
+        (config, dir)
+    }
+
+    /// Revue finale (couverture) : 2e lancement au premier plan sur une instance d'une autre
+    /// version : l'avertissement (comment redémarrer) est notifié hors terminal, puis le
+    /// navigateur s'ouvre sur l'instance, URL sans jeton.
+    #[tokio::test]
+    async fn reusing_an_older_instance_warns_then_opens_it() {
+        let (b, _engine_config) = crate::probe::tests::bridge(Auth::Disabled, "0.0.1").await;
+        let port = b.addr().port();
+        let (_config, dir) = config_with(&format!("port = {port}\n"));
+        let rec = Recorder::default();
+        let opened = Opened::default();
+        let cli = Cli::try_parse_from(["media-analyzer"]).unwrap();
+        let code = run_with(cli, &opened, &Report::new(&rec, false), Some(dir)).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            rec.messages(),
+            [format!(
+                "attention : l'instance du port {port} est en version 0.0.1 (ce binaire : \
+                 {VERSION}) ; la quitter (ou systemctl --user restart media-analyzer) pour \
+                 utiliser la nouvelle version"
+            )]
+        );
+        assert_eq!(opened.targets(), [OsString::from(app_url(port, None))]);
+        b.shutdown().await;
+    }
+
+    /// Jeton activé, même version, sans navigateur : réutilisée sans avertissement ni
+    /// ouverture.
+    #[tokio::test]
+    async fn reusing_a_token_instance_without_browser_opens_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (b, _engine_config) =
+            crate::probe::tests::bridge(Auth::Fixed("tok".into()), VERSION).await;
+        let port = b.addr().port();
+        let (_config, dir) = config_with(&format!("port = {port}\ntoken = true\n"));
+        let token = dir.join("token");
+        std::fs::write(&token, "tok\n").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let rec = Recorder::default();
+        let opened = Opened::default();
+        let cli = Cli::try_parse_from(["media-analyzer", "--no-browser"]).unwrap();
+        let code = run_with(cli, &opened, &Report::new(&rec, false), Some(dir)).await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(rec.messages(), Vec::<String>::new());
+        assert_eq!(opened.targets(), Vec::<OsString>::new());
+        b.shutdown().await;
+    }
+
+    /// `serve` : erreurs au journal seulement, jamais notifiées (relances de systemd).
+    #[tokio::test]
+    async fn serve_errors_are_never_notified() {
+        let (_config, dir) = config_with("port = \"x\"\n");
+        let rec = Recorder::default();
+        let cli = Cli::try_parse_from(["media-analyzer", "serve"]).unwrap();
+        let code = run_with(
+            cli,
+            &Opened::default(),
+            &Report::new(&rec, false),
+            Some(dir),
+        )
+        .await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(rec.messages(), Vec::<String>::new());
+        // Instance déjà là : refus, toujours sans notification.
+        let (b, _engine_config) = crate::probe::tests::bridge(Auth::Disabled, VERSION).await;
+        let (_config, dir) = config_with(&format!("port = {}\n", b.addr().port()));
+        let cli = Cli::try_parse_from(["media-analyzer", "serve"]).unwrap();
+        let code = run_with(
+            cli,
+            &Opened::default(),
+            &Report::new(&rec, false),
+            Some(dir),
+        )
+        .await;
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(rec.messages(), Vec::<String>::new());
+        b.shutdown().await;
+    }
+
+    /// Échec du démarrage du moteur, en clair, pour chaque cas.
+    #[test]
+    fn start_failures_are_spelled_out() {
+        use ma_engine::StartError;
+        use ma_engine::api::{ApiError, MsgRef, ParamValue};
+        let msg = |params: Vec<(String, ParamValue)>| MsgRef {
+            id: "api-internal".into(),
+            params,
+        };
+        let internal = ApiError::Internal {
+            message: msg(vec![]),
+        };
+        assert_eq!(
+            StartFailure(&StartError::Internal(internal)).to_string(),
+            "erreur interne (api-internal)"
+        );
+        let workspace = ApiError::Workspace {
+            message: msg(vec![("path".into(), ParamValue::Text("/w".into()))]),
+        };
+        assert_eq!(
+            StartFailure(&StartError::Workspace(workspace)).to_string(),
+            "dossier de travail indisponible (api-internal, path = Text(\"/w\"))"
+        );
+        assert_eq!(
+            StartFailure(&StartError::ConfigDirMissing).to_string(),
+            "dossier des réglages introuvable (ni XDG_CONFIG_HOME ni HOME)"
+        );
+    }
 
     #[test]
     fn app_url_has_the_fixed_prefix() {
@@ -482,13 +618,7 @@ mod tests {
     /// erreur du lancement est aussi notifiée ; dans un terminal, elle ne l'est pas.
     #[tokio::test]
     async fn launch_errors_are_notified_without_a_terminal() {
-        use crate::notify::tests::Recorder;
-        struct NoBrowser;
-        impl Opener for NoBrowser {
-            fn open(&self, _target: &std::ffi::OsStr) -> std::io::Result<()> {
-                panic!("aucun navigateur attendu");
-            }
-        }
+        let no_browser = Opened::default();
         let config = tempfile::tempdir().unwrap();
         let dir = config.path().join("media-analyzer");
         std::fs::create_dir_all(&dir).unwrap();
@@ -497,7 +627,7 @@ mod tests {
             let rec = Recorder::default();
             let report = Report::new(&rec, terminal);
             let cli = Cli::try_parse_from(["media-analyzer", "--no-browser"]).unwrap();
-            let code = run_with(cli, &NoBrowser, &report, Some(dir.clone())).await;
+            let code = run_with(cli, &no_browser, &report, Some(dir.clone())).await;
             assert_eq!(code, ExitCode::FAILURE);
             let got = rec.messages();
             if terminal {
@@ -509,12 +639,13 @@ mod tests {
         }
         let rec = Recorder::default();
         let cli = Cli::try_parse_from(["media-analyzer"]).unwrap();
-        let code = run_with(cli, &NoBrowser, &Report::new(&rec, false), None).await;
+        let code = run_with(cli, &no_browser, &Report::new(&rec, false), None).await;
         assert_eq!(code, ExitCode::FAILURE);
         assert_eq!(
             rec.messages(),
             ["dossier des réglages introuvable : ni XDG_CONFIG_HOME ni HOME"]
         );
+        assert_eq!(no_browser.targets(), Vec::<OsString>::new());
     }
 
     /// Revue de sécurité (vague finale) : les arguments de `notify-send` sont lisibles par les
@@ -522,18 +653,12 @@ mod tests {
     /// fichier ; jeton invalide : ni la notification ni la sortie d'erreur ne citent son texte.
     #[tokio::test]
     async fn notifications_never_quote_file_contents() {
-        use crate::notify::tests::Recorder;
         use std::os::unix::fs::PermissionsExt as _;
-        struct NoBrowser;
-        impl Opener for NoBrowser {
-            fn open(&self, _target: &std::ffi::OsStr) -> std::io::Result<()> {
-                panic!("aucun navigateur attendu");
-            }
-        }
+        let no_browser = &Opened::default();
         let run_in = |dir: PathBuf| async move {
             let rec = Recorder::default();
             let cli = Cli::try_parse_from(["media-analyzer", "url"]).unwrap();
-            let code = run_with(cli, &NoBrowser, &Report::new(&rec, false), Some(dir)).await;
+            let code = run_with(cli, no_browser, &Report::new(&rec, false), Some(dir)).await;
             assert_eq!(code, ExitCode::FAILURE);
             rec.messages()
         };
@@ -567,6 +692,7 @@ mod tests {
             got,
             [format!("jeton {} invalide : fichier vide", token.display())]
         );
+        assert_eq!(no_browser.targets(), Vec::<OsString>::new());
     }
 
     #[test]

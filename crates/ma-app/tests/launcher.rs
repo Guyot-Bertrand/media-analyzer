@@ -296,6 +296,33 @@ fn an_invalid_token_is_never_echoed() {
     }
 }
 
+/// Revue finale (couverture) : moteur impossible à démarrer (dossier de travail inutilisable,
+/// ici un fichier) : échec en clair, code 1, sans URL imprimée.
+#[test]
+fn an_unusable_work_dir_fails_naming_the_engine() {
+    let env = Env::new();
+    let file = env.work.path().join("not-a-dir");
+    std::fs::write(&file, "").unwrap();
+    let o = env
+        .cmd(&[
+            "serve",
+            "--port",
+            &free_port().to_string(),
+            "--static",
+            env.static_dir(),
+        ])
+        .env("MA_WORK_DIR", &file)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let err = stderr(&o);
+    assert!(
+        err.contains("démarrage du moteur : dossier de travail indisponible ("),
+        "{err}"
+    );
+    assert!(!stdout(&o).contains("URL:"), "{}", stdout(&o));
+}
+
 #[test]
 fn serve_refuses_a_busy_port() {
     let env = Env::new();

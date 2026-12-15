@@ -370,7 +370,7 @@ fn parse(raw: &[u8]) -> Option<Probe> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use ma_bridge::{Auth, Bridge, BridgeConfig, Mode};
@@ -389,7 +389,7 @@ mod tests {
     }
 
     /// Pont réel (mode `Serve`, version `version`) sur un port libre.
-    async fn bridge(auth: Auth, version: &str) -> (Bridge, tempfile::TempDir) {
+    pub(crate) async fn bridge(auth: Auth, version: &str) -> (Bridge, tempfile::TempDir) {
         let config = tempfile::tempdir().unwrap();
         let opts = EngineOptions {
             config_dir: Some(config.path().to_owned()),

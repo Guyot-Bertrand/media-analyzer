@@ -17,7 +17,7 @@ fn main() -> ExitCode {
     };
     runtime.block_on(ma_app::run(
         cli,
-        &ma_app::browser::XdgOpen,
-        ma_app::notify::from_env(),
+        &ma_app::browser::XdgOpen::new(),
+        &*ma_app::notify::from_env(),
     ))
 }

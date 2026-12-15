@@ -314,6 +314,83 @@ mod tests {
         assert_eq!(load(d.path(), None).unwrap().token.unwrap(), "mon-jeton_2");
     }
 
+    /// Revue finale (couverture) : chaque refus du jeton cite le fichier et le genre du problème,
+    /// jamais son contenu.
+    #[test]
+    fn token_file_problems_are_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), LAUNCHER_FILE, "token = true\n");
+        let p = d.path().join(TOKEN_FILE);
+        let err = || load(d.path(), None).unwrap_err().to_string();
+        // Dossier à la place du fichier.
+        std::fs::create_dir(&p).unwrap();
+        assert_eq!(
+            err(),
+            format!(
+                "jeton {0} refusé (pas un fichier ordinaire) : corriger avec « chmod 600 {0} »",
+                p.display()
+            )
+        );
+        std::fs::remove_dir(&p).unwrap();
+        // Illisible par son propriétaire (0200) : refusé, jamais régénéré.
+        write(d.path(), TOKEN_FILE, "abc\n");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o200)).unwrap();
+        let e = err();
+        assert!(e.contains("refusé (illisible : "), "{e}");
+        assert!(!e.contains("abc"), "{e}");
+        std::fs::remove_file(&p).unwrap();
+        // Lien qui boucle : `metadata` échoue autrement que par « absent ».
+        std::os::unix::fs::symlink(&p, &p).unwrap();
+        let e = err();
+        assert!(
+            e.starts_with(&format!("jeton {} refusé (illisible : ", p.display())),
+            "{e}"
+        );
+        std::fs::remove_file(&p).unwrap();
+        // Dossier des réglages en lecture seule : création impossible.
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let e = err();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            e.starts_with(&format!("création du jeton {} impossible : ", p.display())),
+            "{e}"
+        );
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn an_unreadable_launcher_toml_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(LAUNCHER_FILE);
+        std::fs::create_dir(&p).unwrap();
+        let e = load(d.path(), None).unwrap_err();
+        assert!(matches!(e, LaunchError::Read { .. }), "{e:?}");
+        assert!(
+            e.to_string()
+                .starts_with(&format!("{} illisible : ", p.display())),
+            "{e}"
+        );
+        // Aucun contenu de fichier : la notification est le message lui-même.
+        assert_eq!(e.notice(), e.to_string());
+    }
+
+    #[test]
+    fn a_parse_notice_names_the_line_when_known() {
+        let path = PathBuf::from("/c/launcher.toml");
+        let at = |line| LaunchError::Parse {
+            path: path.clone(),
+            line,
+            message: "passage du fichier".into(),
+        };
+        assert_eq!(at(Some(3)).notice(), "/c/launcher.toml invalide (ligne 3)");
+        assert_eq!(at(None).notice(), "/c/launcher.toml invalide");
+        assert_eq!(
+            at(None).to_string(),
+            "/c/launcher.toml invalide : passage du fichier"
+        );
+    }
+
     #[test]
     fn token_with_unsafe_characters_is_refused() {
         let d = tempfile::tempdir().unwrap();
