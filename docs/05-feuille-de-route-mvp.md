@@ -305,6 +305,14 @@ Revue finale de M6a (2026-12-15, vague de corrections, `12-revue-m6a.md`) :
 - **Porteur** (SYN.ERR.01) : critère « en rouge » contre gravité du moteur (avertissement, orange) ; l'exigence reste `validated` jusqu'à la décision.
 - Vérificateur de licences npm sans dépendance (`npm ls --all --parseable` et champ `license` des paquets) : la dérogation CC-BY-3.0 (`spdx-exceptions`, `spdx-ranges`) n'a plus lieu d'être et est retirée.
 
+Relevés à la re-relecture de la vague finale de M6a (mineurs, non bloquants) — **M6b**, ou première occasion :
+
+- Interface, première relecture d'état : si un événement `session` arrive pendant la relecture initiale, les événements plus anciens mis en attente sont rejoués après les suivants ; `structure_changed`, `analysis_available`, `report_counts` et `decode_mode` peuvent être réécrits par une valeur plus ancienne jusqu'au prochain événement de ce type (`app/src/store/app.ts`, rejeu de `early`). Correctif : rejouer `early` avant d'appliquer le premier événement `session`.
+- `ma-store`, test `runs::held_writer_*` : l'attente de 50 ms ne garantit pas que la course est exercée (le test ne peut pas échouer à tort) ; à rendre déterministe par un point de synchronisation du writer.
+- Interface, `restoreFocus` (`app/src/components/Dialog/modal.ts`) : l'observateur n'est pas déconnecté si l'écran inerte est démonté (sans effet pratique).
+- Interface, `useFrameItem` : relecture superflue de `frames_window` quand l'image attendue apparaît.
+- Tests `app/src/api/boot.test.ts` : deux espions muets de `console.error` ne vérifient pas leurs appels.
+
 ## Reports de M2b vers M8
 
 Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-open`) :
