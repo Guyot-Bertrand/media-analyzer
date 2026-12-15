@@ -21,9 +21,17 @@
 //!   (`Auth::Disabled`, binaire installé par défaut) : ces gardes laissent tout passer, `Host` et
 //!   `Origin` restent contrôlés.
 //!
+//! Un `Host` refusé reçoit un court texte qui donne l'adresse à utiliser (`localhost:<port>`
+//! est refusé : seule `127.0.0.1:<port>` est acceptée).
+//!
 //! Toute réponse porte `Cross-Origin-Resource-Policy: same-origin` (aucune autre origine ne peut
-//! la lire en sous-ressource), `Content-Security-Policy: frame-ancestors 'none'` et
-//! `X-Frame-Options: DENY` (aucun affichage dans un cadre : détournement de clic).
+//! la lire en sous-ressource), `Cross-Origin-Opener-Policy: same-origin` (aucune fenêtre d'une
+//! autre origine ne garde de lien vers l'application), `Content-Security-Policy:
+//! frame-ancestors 'none'` et `X-Frame-Options: DENY` (aucun affichage dans un cadre :
+//! détournement de clic), et une politique de cache ([`cache_policy`]) : les fichiers de
+//! `assets/` (noms qui changent avec leur contenu) sont gardés un an, `index.html` et les autres
+//! fichiers de l'interface sont revalidés à chaque chargement (une mise à jour du paquet est vue
+//! aussitôt), les routes du pont, les redirections et les refus ne sont jamais gardés.
 
 use std::fmt::Write as _;
 use std::io::Read;
@@ -97,10 +105,24 @@ impl Access {
         })
     }
 
+    /// `Host` est l'une des adresses acceptées.
+    fn host_ok(&self, headers: &HeaderMap) -> bool {
+        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+        host.is_some_and(|h| self.hosts.iter().any(|a| a == h))
+    }
+
+    /// Corps du refus d'un `Host` : l'adresse à utiliser.
+    fn host_hint(&self) -> String {
+        format!(
+            "Utiliser http://{}{}/ (pas localhost)\n",
+            self.hosts[0],
+            crate::URL_PREFIX
+        )
+    }
+
     /// Refus selon `Host` et `Origin` (toutes les routes), `None` si la requête passe.
     fn site_refusal(&self, headers: &HeaderMap) -> Option<StatusCode> {
-        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
-        if !host.is_some_and(|h| self.hosts.iter().any(|a| a == h)) {
+        if !self.host_ok(headers) {
             return Some(StatusCode::FORBIDDEN);
         }
         if let Some(origin) = headers.get(header::ORIGIN) {
@@ -150,11 +172,44 @@ fn fetch_site_refusal(path: &str, headers: &HeaderMap) -> Option<StatusCode> {
     }
 }
 
+/// `Cache-Control` des fichiers de `assets/` (noms à empreinte de contenu, construits par Vite).
+pub const CACHE_IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+/// `Cache-Control` des autres fichiers de l'interface (`index.html`…) : revalidés à chaque
+/// chargement.
+pub const CACHE_REVALIDATE: &str = "no-cache";
+
+/// `Cache-Control` des routes du pont, des redirections et des refus : jamais gardés.
+pub const CACHE_NEVER: &str = "no-store";
+
+/// Politique de cache de la réponse `status` au chemin `path` : [`CACHE_NEVER`] pour les routes du
+/// pont et toute réponse hors succès (redirection, refus, 404) ; sinon [`CACHE_IMMUTABLE`] sous
+/// `/media-analyzer/assets/` et [`CACHE_REVALIDATE`] ailleurs (`index.html`, icônes…).
+#[must_use]
+pub fn cache_policy(path: &str, status: StatusCode) -> &'static str {
+    let served = status.is_success() || status == StatusCode::NOT_MODIFIED;
+    if !served || is_bridge_route(path) {
+        return CACHE_NEVER;
+    }
+    let asset = path
+        .strip_prefix(crate::URL_PREFIX)
+        .is_some_and(|r| r.starts_with("/assets/"));
+    if asset {
+        CACHE_IMMUTABLE
+    } else {
+        CACHE_REVALIDATE
+    }
+}
+
 /// Pose les en-têtes de protection de toute réponse ; une politique `Content-Security-Policy`
 /// déjà présente est complétée, jamais remplacée.
 fn harden(headers: &mut HeaderMap) {
     headers.insert(
         "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        "cross-origin-opener-policy",
         HeaderValue::from_static("same-origin"),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -218,19 +273,33 @@ async fn pass(refusal: Option<StatusCode>, req: Request, next: Next) -> Response
     }
 }
 
-/// Couche de toutes les routes (statiques comprises) : `Host`, `Origin` et `Sec-Fetch-Site` ;
-/// en-têtes de protection sur toute réponse, refus compris.
+/// Couche de toutes les routes (statiques comprises) : `Host` (refus avec l'adresse à
+/// utiliser), `Origin` et `Sec-Fetch-Site` ; en-têtes de protection et politique de cache sur
+/// toute réponse, refus compris.
 pub(crate) async fn guard_site(
     State(shared): State<Arc<Shared>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let refusal = shared
-        .access
-        .site_refusal(req.headers())
-        .or_else(|| fetch_site_refusal(req.uri().path(), req.headers()));
-    let mut res = pass(refusal, req, next).await;
+    let path = req.uri().path().to_owned();
+    let mut res = if shared.access.host_ok(req.headers()) {
+        let refusal = shared
+            .access
+            .site_refusal(req.headers())
+            .or_else(|| fetch_site_refusal(&path, req.headers()));
+        pass(refusal, req, next).await
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+            shared.access.host_hint(),
+        )
+            .into_response()
+    };
+    let cache = cache_policy(&path, res.status());
     harden(res.headers_mut());
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     res
 }
 
@@ -346,6 +415,7 @@ mod tests {
             harden(&mut h);
             assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
             assert_eq!(h["cross-origin-resource-policy"], "same-origin");
+            assert_eq!(h["cross-origin-opener-policy"], "same-origin");
             h[header::CONTENT_SECURITY_POLICY]
                 .to_str()
                 .unwrap()
@@ -366,6 +436,62 @@ mod tests {
         assert!(!is_bridge_route("/media-analyzer/"));
         assert!(!is_bridge_route("/media-analyzer/wsx"));
         assert!(!is_bridge_route("/host/info"));
+    }
+
+    /// Revue finale (paquets 0.6) I1 : `assets/` gardé un an, le reste de l'interface revalidé,
+    /// routes du pont, redirections et refus jamais gardés.
+    #[test]
+    fn cache_policy_follows_the_path_and_the_status() {
+        let ok = StatusCode::OK;
+        for (path, status, want) in [
+            ("/media-analyzer/assets/index-abc.js", ok, CACHE_IMMUTABLE),
+            (
+                "/media-analyzer/assets/x.css",
+                StatusCode::NOT_MODIFIED,
+                CACHE_IMMUTABLE,
+            ),
+            ("/media-analyzer/", ok, CACHE_REVALIDATE),
+            ("/media-analyzer/index.html", ok, CACHE_REVALIDATE),
+            ("/media-analyzer/favicon.svg", ok, CACHE_REVALIDATE),
+            (
+                "/media-analyzer/index.html",
+                StatusCode::NOT_MODIFIED,
+                CACHE_REVALIDATE,
+            ),
+            (
+                "/media-analyzer/assets/missing.js",
+                StatusCode::NOT_FOUND,
+                CACHE_NEVER,
+            ),
+            ("/", StatusCode::PERMANENT_REDIRECT, CACHE_NEVER),
+            (
+                "/media-analyzer",
+                StatusCode::PERMANENT_REDIRECT,
+                CACHE_NEVER,
+            ),
+            ("/media-analyzer/host/info", ok, CACHE_NEVER),
+            ("/media-analyzer/bytes/frame_pixels/1/1", ok, CACHE_NEVER),
+            (
+                "/media-analyzer/ws",
+                StatusCode::SWITCHING_PROTOCOLS,
+                CACHE_NEVER,
+            ),
+            ("/media-analyzer/", StatusCode::FORBIDDEN, CACHE_NEVER),
+            ("/assets/index-abc.js", StatusCode::NOT_FOUND, CACHE_NEVER),
+        ] {
+            assert_eq!(cache_policy(path, status), want, "{path} {status}");
+        }
+    }
+
+    #[test]
+    fn host_hint_names_the_address_to_use() {
+        let a = Access::new(27820, None, None).unwrap();
+        assert_eq!(
+            a.host_hint(),
+            "Utiliser http://127.0.0.1:27820/media-analyzer/ (pas localhost)\n"
+        );
+        assert!(!a.host_ok(&headers(Some("localhost:27820"), None, None)));
+        assert!(a.host_ok(&headers(Some("127.0.0.1:27820"), None, None)));
     }
 
     #[test]
