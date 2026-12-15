@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::{Bridge, BridgeConfig};
+use ma_bridge::{Bridge, BridgeConfig, URL_PREFIX};
 use ma_core::Codec;
 use ma_decode::{DecodeError, Decoder, DecoderFactory, ModePref};
 use ma_engine::events::EventReceiver;
@@ -79,11 +79,17 @@ pub async fn start(cfg: BridgeConfig) -> Harness {
     }
 }
 
-/// Ouvre `/ws?token=<token>` avec les en-têtes donnés (`Host` remplacé s'il y figure).
+/// Ouvre `/media-analyzer/ws?token=<token>` avec les en-têtes donnés (`Host` remplacé s'il y
+/// figure).
 pub async fn connect(b: &Bridge, token: &str, headers: &[(&str, &str)]) -> Result<Ws, WsError> {
-    connect_url(&format!("ws://{}/ws?token={token}", b.addr()), headers)
+    connect_url(&ws_url(b, "/ws", &format!("?token={token}")), headers)
         .await
         .map(|(ws, _)| ws)
+}
+
+/// URL WebSocket de `path` sous le préfixe du pont, suivie de `query` (`""` ou `?…`).
+pub fn ws_url(b: &Bridge, path: &str, query: &str) -> String {
+    format!("ws://{}{URL_PREFIX}{path}{query}", b.addr())
 }
 
 /// Poignée de main sur `url` avec `headers` ; rend aussi la réponse du pont.
@@ -198,7 +204,16 @@ impl Client {
     }
 }
 
-/// Requête HTTP vers le pont.
+/// Requête HTTP vers `path` sous le préfixe du pont (`/media-analyzer{path}`).
 pub fn get(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
-    reqwest::Client::new().get(format!("http://{}{path}", b.addr()))
+    reqwest::Client::new().get(format!("http://{}{URL_PREFIX}{path}", b.addr()))
+}
+
+/// Requête HTTP vers `path` tel quel (hors préfixe), sans suivre les redirections.
+pub fn get_raw(b: &Bridge, path: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client HTTP")
+        .get(format!("http://{}{path}", b.addr()))
 }

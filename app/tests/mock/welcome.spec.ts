@@ -9,7 +9,7 @@ import { expect, test } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 
 test("welcome screen opens a recorded file by path", async ({ page }) => {
-  await page.goto("/?mock=ts_ref");
+  await page.goto("./?mock=ts_ref");
   const welcome = page.getByTestId("welcome");
   await expect(welcome).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Ouvrir un fichier à analyser");
@@ -42,7 +42,7 @@ test("welcome screen opens a recorded file by path", async ({ page }) => {
 
 test("open window browses the mock tree from the home folder", async ({ page }) => {
   covers("UI.OPEN.01");
-  await page.goto("/?mock=ts_ref");
+  await page.goto("./?mock=ts_ref");
   await expect(page.getByTestId("welcome")).toBeVisible();
   await page.getByTestId("welcome-open").click();
   const dialog = page.getByRole("dialog", { name: "Ouvrir un fichier" });

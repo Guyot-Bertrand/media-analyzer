@@ -5,7 +5,9 @@ mod common;
 
 use std::net::Ipv4Addr;
 
-use common::{Client, cfg, close, connect, connect_url, get, refused, start, token};
+use common::{
+    Client, cfg, close, connect, connect_url, get, get_raw, refused, start, token, ws_url,
+};
 use futures_util::{SinkExt, StreamExt};
 use ma_bridge::{BridgeConfig, MAX_MESSAGE};
 use tokio_tungstenite::tungstenite::Message;
@@ -19,7 +21,11 @@ async fn listens_on_loopback_only() {
     assert_eq!(b.token(), token());
     assert_eq!(
         b.url(),
-        format!("http://127.0.0.1:{}/?token={}", b.addr().port(), token())
+        format!(
+            "http://127.0.0.1:{}/media-analyzer/?token={}",
+            b.addr().port(),
+            token()
+        )
     );
     h.bridge.shutdown().await;
 }
@@ -43,7 +49,7 @@ async fn token_is_drawn_at_start_when_not_given() {
 async fn token_travels_as_a_websocket_subprotocol() {
     let h = start(cfg()).await;
     let b = &h.bridge;
-    let url = format!("ws://{}/ws", b.addr());
+    let url = ws_url(b, "/ws", "");
     let good = format!("ma-bridge, ma-token.{}", token());
     let (ws, resp) = connect_url(&url, &[("sec-websocket-protocol", good.as_str())])
         .await
@@ -67,7 +73,7 @@ async fn token_travels_as_a_websocket_subprotocol() {
 async fn refuses_missing_or_wrong_token() {
     let h = start(cfg()).await;
     let b = &h.bridge;
-    let url = |q: &str| format!("ws://{}/ws{q}", b.addr());
+    let url = |q: &str| ws_url(b, "/ws", q);
     for q in ["", "?token=", "?token=nope"] {
         let r = tokio_tungstenite::connect_async(url(q))
             .await
@@ -160,7 +166,14 @@ async fn refuses_foreign_host_header() {
         .unwrap();
     assert_eq!(r.status().as_u16(), 403);
     let localhost = format!("localhost:{}", b.addr().port());
-    let r = get(b, "/").header("host", localhost).send().await.unwrap();
+    let r = get(b, "/").header("host", &localhost).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    // Les redirections vers le préfixe sont gardées comme le reste.
+    let r = get_raw(b, "/")
+        .header("host", localhost)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status().as_u16(), 403);
     h.bridge.shutdown().await;
 }

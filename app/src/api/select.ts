@@ -4,7 +4,7 @@
 // Le mock n'est chargé que par un import dynamique sous `import.meta.env.VITE_MOCK === "1"` : la
 // construction normale (`dist/`, servie par le pont) l'élague, enregistrements compris
 // (`cargo xtask ui check` le vérifie).
-import { BridgeTransport, bridgeHost, readToken } from "./bridge";
+import { BridgeTransport, bridgeBase, bridgeHost, readToken } from "./bridge";
 import { TransportFailure } from "./errors";
 import type { Host, Transport } from "./types";
 
@@ -28,7 +28,7 @@ export async function selectBackend(
   if (token === null) {
     throw new TransportFailure("disconnected", "jeton du pont absent (URL de cargo xtask ui serve)");
   }
-  const base = new URL("/", loc.href);
+  const base = bridgeBase(loc.href, import.meta.env.BASE_URL);
   const transport = await BridgeTransport.connect({ base, token });
   transport.watchWake(window, document);
   transport.autoReconnect();

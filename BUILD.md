@@ -178,7 +178,7 @@ cargo xtask ui check                   # étapes de l'interface de la CI, seules
 ```
 
 `cargo xtask ui serve` construit `ma-bridge` (feature `ma-ffmpeg/<f>` de la libavcodec du
-système) et `app/dist/`, lance le pont et imprime `URL: http://127.0.0.1:<port>/?token=…` :
+système) et `app/dist/`, lance le pont et imprime `URL: http://127.0.0.1:<port>/media-analyzer/?token=…` :
 ouvrir cette URL dans un navigateur, puis un fichier par « Ouvrir… » (chemin sur la machine du
 pont). Ctrl+C arrête le pont (et Vite avec `--dev`). `--port N` fixe le port.
 

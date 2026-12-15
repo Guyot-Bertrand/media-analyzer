@@ -2,9 +2,11 @@
 //! (`/ws`) porte les appels du contrat et les événements, des URL HTTP (`/bytes/…`) les octets
 //! des méthodes de `EngineByteMethods` (forme des futures URL `frame://` de M6b), `/host/…` les
 //! services d'hôte hors contrat (état d'un fichier, autocomplétion d'un chemin) ; les autres
-//! chemins servent l'application construite. Écoute sur 127.0.0.1 seulement, avec jeton,
-//! contrôle d'origine et d'hôte, un seul client (voir [`security`]). Aucune logique métier :
-//! tout passe par le répartiteur `ma_engine::api::dispatch`. Jamais livré.
+//! chemins servent l'application construite. Toutes ces URL vivent sous [`URL_PREFIX`]
+//! (`/media-analyzer/ws`, `/media-analyzer/bytes/…`, `/media-analyzer/host/…`,
+//! `/media-analyzer/`) ; `/` et `/media-analyzer` y redirigent. Écoute sur 127.0.0.1 seulement,
+//! avec jeton, contrôle d'origine et d'hôte, un seul client (voir [`security`]). Aucune logique
+//! métier : tout passe par le répartiteur `ma_engine::api::dispatch`. Jamais livré.
 
 mod bytes;
 mod host;
@@ -21,6 +23,11 @@ pub use host::{
 };
 pub use server::{Bridge, BridgeConfig};
 pub use ws::MAX_MESSAGE;
+
+/// Préfixe de toutes les URL du pont (interface, `/ws`, `/bytes/…`, `/host/…`) : l'application
+/// a une adresse stable, `http://127.0.0.1:<port>/media-analyzer/` ; `/` et `/media-analyzer`
+/// redirigent (308) vers `/media-analyzer/`.
+pub const URL_PREFIX: &str = "/media-analyzer";
 
 /// Usage du binaire.
 pub const USAGE: &str = "usage : ma-bridge [--port N] [--static DIR] [--dev-origin URL]";

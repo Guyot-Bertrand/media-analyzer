@@ -15,7 +15,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 /** Pont lancé pour le fichier de test en cours. */
 export interface BridgeInfo {
-  /** URL imprimée par le pont (`http://127.0.0.1:<port>/?token=…`). */
+  /** URL imprimée par le pont (`http://127.0.0.1:<port>/media-analyzer/?token=…`), ouverte telle quelle. */
   url: string;
   configDir: string;
   workDir: string;

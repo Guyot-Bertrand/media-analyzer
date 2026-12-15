@@ -3,9 +3,9 @@
 
 mod common;
 
-use common::{Client, cfg, get, start, token};
+use common::{Client, cfg, connect_url, get, get_raw, refused, start, token};
 use futures_util::{SinkExt, StreamExt};
-use ma_bridge::BridgeConfig;
+use ma_bridge::{BridgeConfig, URL_PREFIX};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -340,6 +340,8 @@ fn completion_is_sorted_and_capped() {
 async fn static_files_are_served_without_token() {
     let dist = tempfile::tempdir().unwrap();
     std::fs::write(dist.path().join("index.html"), "<!doctype html><p>app</p>").unwrap();
+    std::fs::create_dir(dist.path().join("assets")).unwrap();
+    std::fs::write(dist.path().join("assets/app.js"), "export {};").unwrap();
     let h = start(BridgeConfig {
         static_dir: Some(dist.path().to_owned()),
         ..cfg()
@@ -348,11 +350,85 @@ async fn static_files_are_served_without_token() {
     let r = get(&h.bridge, "/").send().await.unwrap();
     assert_eq!(r.status().as_u16(), 200);
     assert_eq!(r.text().await.unwrap(), "<!doctype html><p>app</p>");
+    let r = get(&h.bridge, "/assets/app.js").send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    assert_eq!(r.text().await.unwrap(), "export {};");
+    // Hors du préfixe : rien n'est servi.
+    for path in [
+        "/index.html",
+        "/assets/app.js",
+        "/media-analyzerx/index.html",
+    ] {
+        let r = get_raw(&h.bridge, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 404, "{path}");
+    }
     h.bridge.shutdown().await;
     // Sans dossier statique : 404 hors des routes du pont.
     let h = start(cfg()).await;
     let r = get(&h.bridge, "/").send().await.unwrap();
     assert_eq!(r.status().as_u16(), 404);
+    h.bridge.shutdown().await;
+}
+
+/// Tout vit sous `/media-analyzer/` : `/` et `/media-analyzer` y redirigent (308, requête
+/// gardée) ; les routes du pont sans préfixe n'existent pas.
+#[tokio::test]
+async fn routes_live_under_the_url_prefix() {
+    assert_eq!(URL_PREFIX, "/media-analyzer");
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    assert!(
+        b.url()
+            .ends_with(&format!("/media-analyzer/?token={}", token())),
+        "{}",
+        b.url()
+    );
+    for (path, to) in [
+        ("/", "/media-analyzer/"),
+        ("/media-analyzer", "/media-analyzer/"),
+        ("/?token=ab", "/media-analyzer/?token=ab"),
+        (
+            "/media-analyzer?token=ab&x=1",
+            "/media-analyzer/?token=ab&x=1",
+        ),
+    ] {
+        let r = get_raw(b, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 308, "{path}");
+        assert_eq!(r.headers()["location"].to_str().unwrap(), to, "{path}");
+    }
+    // Sans préfixe : 404, jeton valide ou non.
+    for path in [
+        "/ws?token=x",
+        "/host/stat?path=/",
+        "/bytes/frame_pixels/1/1",
+    ] {
+        let r = get_raw(b, path)
+            .header("x-ma-token", token())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 404, "{path}");
+    }
+    let bare = format!("ws://{}/ws?token={}", b.addr(), token());
+    assert_eq!(
+        refused(connect_url(&bare, &[]).await.map(|(ws, _)| ws)),
+        404
+    );
+    // Sous le préfixe : comme avant.
+    let r = get(b, "/host/stat?path=/")
+        .header("x-ma-token", token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let r = get(b, "/bytes/frame_pixels/1/1")
+        .header("x-ma-token", token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 409);
+    let mut c = Client::connect(b).await;
+    assert!(c.call(1, "settings", json!({})).await.get("ok").is_some());
     h.bridge.shutdown().await;
 }
 
