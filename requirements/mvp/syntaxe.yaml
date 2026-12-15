@@ -92,7 +92,9 @@
     - Un SPS corrompu du corpus (valeur réservée) affiche l'élément en rouge, l'infobulle cite la règle, et le rapport contient un message de famille « Syntaxe ».
   levels: [unit, ui]
   source: 01 §F5 ; 03 §4.5
-  status: implemented
+  # 2026-12-15 (M6a, revue finale V-I7) : repasse à validated — en attente de la décision du porteur
+  # (sévérité du moteur = avertissement, orange) ; le critère dit « en rouge », le test vérifie l'orange.
+  status: validated
 
 - id: SYN.ROBUST.01
   title: Parseurs tolérants aux flux corrompus

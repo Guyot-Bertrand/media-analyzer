@@ -298,6 +298,13 @@ Relevés à la Tâche 23 de M6a (balayages de l'écran principal, revue `12-revu
 - **M6b** : balayages d'infobulles, de tabulation et de pseudo-langue étendus à l'application réelle (fenêtres de Tauri, glisser-déposer, dialogues natifs) et à d'autres largeurs que 1920 px.
 - **M6b** : éléments de la maquette des réglages non faits en M6a (liste dans `12-revue-m6a.md`, Tâche 22). Journaux persistants de la maquette (fichier journal, dossier des journaux, réouverture, messages d'information) : montrés inactifs et marqués « bientôt » dans la section Journaux (SET.LOG.01, point tranché par le contrôleur) ; à prendre en charge si le moteur reçoit des journaux persistants, reformulation de SET.LOG.01 proposée au porteur (`12-revue-m6a.md`).
 
+Revue finale de M6a (2026-12-15, vague de corrections, `12-revue-m6a.md`) :
+
+- **M6b** : maintien de la connexion WebSocket du pont (Ping/Pong, Close) ; doublons de versions relevés par `cargo deny` ; fermeture d'un menu quand le focus part sans `relatedTarget` (WebKit, clic sans focus) — gardés pour M6b par le contrôleur.
+- **M6b** : jeton du pont porté par le sous-protocole WebSocket (`ma-token.<jeton>`) depuis le navigateur ; le paramètre `token` de l'URL de connexion reste admis pour les clients hors navigateur : à retirer, ou à garder, avec l'adaptateur Tauri.
+- **Porteur** (SYN.ERR.01) : critère « en rouge » contre gravité du moteur (avertissement, orange) ; l'exigence reste `validated` jusqu'à la décision.
+- Vérificateur de licences npm sans dépendance (`npm ls --all --parseable` et champ `license` des paquets) : la dérogation CC-BY-3.0 (`spdx-exceptions`, `spdx-ranges`) n'a plus lieu d'être et est retirée.
+
 ## Reports de M2b vers M8
 
 Décidés à la relecture de la Tâche 11 de M2b (registre de formats de `ma-open`) :
