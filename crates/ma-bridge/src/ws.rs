@@ -1,11 +1,14 @@
 //! Route `/ws` : appels et événements. Un seul client à la fois : le suivant prend la main, le
 //! précédent reçoit une trame de fermeture [`TAKEN_OVER`] (`taken-over`) et n'est plus servi.
 //! Chaque connexion acceptée commence par un salut qui dit son identifiant ; une reconnexion
-//! automatique le présente (sous-protocole [`WS_PREV_PREFIX`]) : si cette connexion a été
-//! remplacée par une prise de main, la reconnexion est acceptée puis aussitôt fermée avec
-//! [`TAKEN_OVER`], sans prendre la main (un navigateur ne voit pas le statut HTTP d'un refus de
-//! mise à niveau : un 409 ne se distinguerait pas d'un pont absent). Sans identifiant (« Reprendre
-//! ici », page neuve), la connexion prend la main.
+//! automatique le présente (sous-protocole [`WS_PREV_PREFIX`]) : elle ne prend la main que si le
+//! créneau est libre ou tenu par cette même connexion ; sinon (connexion remplacée par une prise
+//! de main, ou autre client connecté) elle est acceptée puis aussitôt fermée avec [`TAKEN_OVER`],
+//! sans prendre la main (un navigateur ne voit pas le statut HTTP d'un refus de mise à niveau :
+//! un 409 ne se distinguerait pas d'un pont absent). Sans identifiant (« Reprendre ici », page
+//! neuve), la connexion prend la main. Le client précédent perd le créneau dès que la mise à
+//! niveau du nouveau est acceptée, avant qu'elle aboutisse : si elle échoue, le créneau reste
+//! libre et l'ancien onglet le reprend par « Reprendre ici ».
 //! Chaque appel s'exécute sur `spawn_blocking` et sa réponse rejoint la file du client quand il
 //! finit. Bornes : [`MAX_MESSAGE`] par message reçu (au-delà, la connexion se ferme),
 //! [`MAX_CALLS`] appels en cours (au-delà, le pont cesse de lire le client jusqu'à ce qu'un appel
@@ -86,8 +89,20 @@ struct Conn {
 
 /// Réserve le créneau du client ; s'il est pris, le client précédent le perd (prise de main) :
 /// ses événements vont désormais au nouveau, et sa connexion se ferme avec [`TAKEN_OVER`].
-fn claim(shared: &Arc<Shared>) -> Conn {
+///
+/// `prev` : connexion précédente présentée par une reconnexion automatique. Elle ne prend le
+/// créneau que s'il est libre ou tenu par cette même connexion (socket morte que le pont n'a pas
+/// encore vue), et jamais si `prev` a été remplacée par une prise de main ; sinon `None` (refus).
+/// Un identifiant inconnu (autre lancement du pont, ou oublié au-delà de [`SUPERSEDED_KEEP`])
+/// est donc refusé dès qu'un autre client tient le créneau.
+fn claim(shared: &Arc<Shared>, prev: Option<&str>) -> Option<Conn> {
     let mut slot = shared.slot();
+    if let Some(prev) = prev {
+        let held_by_other = slot.as_ref().is_some_and(|c| c.id != prev);
+        if held_by_other || shared.superseded().iter().any(|id| id == prev) {
+            return None;
+        }
+    }
     if let Some(previous) = slot.take() {
         let mut superseded = shared.superseded();
         if superseded.len() == SUPERSEDED_KEEP {
@@ -112,39 +127,37 @@ fn claim(shared: &Arc<Shared>) -> Conn {
         shared: Arc::clone(shared),
         conn,
     };
-    Conn {
+    Some(Conn {
         claim,
         id,
         tx,
         rx,
         kill,
         taken,
-    }
+    })
 }
 
 /// `GET /ws` (jeton vérifié par `security::guard_query_token`) : mise à niveau en WebSocket ; un
-/// client déjà connecté perd la main, sauf si la connexion présente une connexion précédente
-/// remplacée par une prise de main (elle est alors fermée avec [`TAKEN_OVER`]).
+/// client déjà connecté perd la main, sauf refus d'une reconnexion automatique (voir [`claim`] :
+/// la connexion est alors fermée avec [`TAKEN_OVER`]).
 pub async fn upgrade(
     State(shared): State<Arc<Shared>>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let superseded = protocol_value(&headers, WS_PREV_PREFIX)
-        .is_some_and(|prev| shared.superseded().iter().any(|id| id == prev));
+    let conn = claim(&shared, protocol_value(&headers, WS_PREV_PREFIX));
     // Le client propose `ma-bridge` et le sous-protocole du jeton : `ma-bridge` est retenu (un
     // navigateur exige qu'un des sous-protocoles proposés le soit).
     let ws = ws
         .protocols([crate::security::WS_PROTOCOL])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE);
-    if superseded {
-        return ws.on_upgrade(|mut socket| async move {
+    match conn {
+        Some(conn) => ws.on_upgrade(move |socket| serve(shared, conn, socket)),
+        None => ws.on_upgrade(|mut socket| async move {
             let _ = tokio::time::timeout(CLOSE_WAIT, close_taken_over(&mut socket)).await;
-        });
+        }),
     }
-    let conn = claim(&shared);
-    ws.on_upgrade(move |socket| serve(shared, conn, socket))
 }
 
 /// Attend l'arrêt du pont.

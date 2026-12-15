@@ -219,6 +219,10 @@ describe("status bar", () => {
     transport.reconnectResult = null;
     fireEvent.click(screen.getByRole("button", { name: "Reprendre ici" }));
     expect(transport.reconnects).toBe(1);
+    // Pendant la tentative : le libellé de la prise de main reste, bouton désactivé.
+    expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "connecting");
+    expect(screen.getByRole("button", { name: "Reprendre ici" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByRole("button", { name: "Reconnecter" })).toBeNull();
     await act(async () => {
       transport.connect(true);
       transport.settleReconnect(true);
