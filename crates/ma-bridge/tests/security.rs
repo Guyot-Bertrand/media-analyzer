@@ -171,6 +171,18 @@ async fn refuses_foreign_host_header() {
     let localhost = format!("localhost:{}", b.addr().port());
     let r = get(b, "/").header("host", &localhost).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 403);
+    // Revue finale (paquets 0.6) : le refus dit l'adresse à utiliser, en texte brut.
+    assert_eq!(
+        r.headers()["content-type"].to_str().unwrap(),
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        r.text().await.unwrap(),
+        format!(
+            "Utiliser http://127.0.0.1:{}/media-analyzer/ (pas localhost)\n",
+            b.addr().port()
+        )
+    );
     // Les redirections vers le préfixe sont gardées comme le reste.
     let r = get_raw(b, "/")
         .header("host", localhost)
@@ -578,6 +590,83 @@ async fn every_response_forbids_framing_and_cross_origin_loading() {
             Some("same-origin"),
             "{what}"
         );
+        assert_eq!(
+            header("cross-origin-opener-policy").as_deref(),
+            Some("same-origin"),
+            "{what}"
+        );
     }
+    h.bridge.shutdown().await;
+}
+
+/// Revue finale (paquets 0.6) I1 : après une mise à jour du paquet, le navigateur ne doit pas
+/// garder un `index.html` qui pointe vers des fichiers `assets/` disparus. `assets/` (noms à
+/// empreinte) : gardé un an ; le reste de l'interface : revalidé ; routes du pont, redirections et
+/// refus : jamais gardés.
+#[tokio::test]
+async fn responses_carry_a_cache_policy() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<p>app</p>").unwrap();
+    std::fs::write(dist.path().join("favicon.svg"), "<svg/>").unwrap();
+    std::fs::create_dir(dist.path().join("assets")).unwrap();
+    std::fs::write(dist.path().join("assets/index-abc123.js"), "export {};").unwrap();
+    let h = start(BridgeConfig {
+        static_dir: Some(dist.path().to_owned()),
+        ..cfg()
+    })
+    .await;
+    let b = &h.bridge;
+    let cache = |r: &reqwest::Response| {
+        r.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let immutable = "public, max-age=31536000, immutable";
+    for (path, status, want) in [
+        ("/", 200, "no-cache"),
+        ("/index.html", 200, "no-cache"),
+        ("/favicon.svg", 200, "no-cache"),
+        ("/assets/index-abc123.js", 200, immutable),
+        ("/assets/gone-000000.js", 404, "no-store"),
+        ("/bytes/frame_pixels/1/1", 401, "no-store"),
+        ("/host/info", 401, "no-store"),
+    ] {
+        let r = get(b, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), status, "{path}");
+        assert_eq!(cache(&r).as_deref(), Some(want), "{path}");
+    }
+    for path in ["/host/info", "/host/home", "/bytes/frame_pixels/1/1"] {
+        let r = get(b, path)
+            .header("x-ma-token", token())
+            .send()
+            .await
+            .unwrap();
+        assert!([200, 409].contains(&r.status().as_u16()), "{path}");
+        assert_eq!(cache(&r).as_deref(), Some("no-store"), "{path}");
+    }
+    for path in ["/", "/media-analyzer", "/?token=ab"] {
+        let r = get_raw(b, path).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 308, "{path}");
+        assert_eq!(cache(&r).as_deref(), Some("no-store"), "{path}");
+    }
+    // Revalidation de `index.html` : 304, toujours `no-cache`.
+    let r = get(b, "/").send().await.unwrap();
+    let modified = r.headers()["last-modified"].to_str().unwrap().to_owned();
+    let r = get(b, "/")
+        .header("if-modified-since", modified)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 304);
+    assert_eq!(cache(&r).as_deref(), Some("no-cache"));
+    // Refus du site : jamais gardé.
+    let r = get(b, "/")
+        .header("origin", "http://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 403);
+    assert_eq!(cache(&r).as_deref(), Some("no-store"));
     h.bridge.shutdown().await;
 }
