@@ -1015,6 +1015,49 @@ impl TsIndex {
         Ok(FrameLookup::Frame(frame))
     }
 
+    /// Positions que [`TsIndex::frame_at`] situe dans l'image `decode_idx` de la vidéo de
+    /// référence du programme `program` : `[début, fin)`, `fin` étant le début de l'image
+    /// suivante, `None` (sans borne) pour la dernière image quand `all_published` (elle contient
+    /// tout ce qui la suit). Intervalle vide (`début == fin`) pour une image qui commence dans le
+    /// même paquet que la suivante (la position va à la dernière des deux). `None` : programme
+    /// sans vidéo de référence, image pas publiée, ou dernière image publiée tant que
+    /// `all_published` est faux (sa fin n'est pas décidée : `frame_at` y répond `Pending`).
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`, `BadRowLength`,
+    /// `MissingFrameRow`).
+    pub fn frame_span(
+        &self,
+        lane: ReadLane,
+        program: u16,
+        decode_idx: u32,
+        all_published: bool,
+    ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
+        let (pid, published) = {
+            let sh = self.read();
+            let Some(pid) = sh.references.iter().find(|r| r.0 == program).map(|r| r.1) else {
+                return Ok(None);
+            };
+            let published = sh
+                .videos
+                .iter()
+                .find(|v| v.pid == pid)
+                .map_or(0, VideoIndex::published);
+            (pid, published)
+        };
+        if decode_idx >= published {
+            return Ok(None);
+        }
+        let end = if decode_idx + 1 < published {
+            Some(self.start_offset(lane, pid, decode_idx + 1)?)
+        } else if all_published {
+            None
+        } else {
+            return Ok(None);
+        };
+        Ok(Some((self.start_offset(lane, pid, decode_idx)?, end)))
+    }
+
     /// `start.packet_offset` de l'image publiée `decode_idx` de `pid` : de la traîne, sinon de la
     /// base par la voie `lane`.
     fn start_offset(&self, lane: ReadLane, pid: u16, decode_idx: u32) -> Result<u64, StoreError> {

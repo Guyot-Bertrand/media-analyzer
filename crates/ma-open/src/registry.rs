@@ -484,6 +484,23 @@ pub trait MediaFile: Send + Sync {
         let _ = (lane, program, offset);
         Ok(FrameAt::None)
     }
+    /// Positions que [`MediaFile::locate_frame_on`] situe dans l'image `decode_idx` de la vidéo
+    /// de référence du programme `program` d'un TS : `[début, fin)`, `fin` = `None` (sans borne)
+    /// pour la dernière image d'un index complet. `None` : aucune position n'y est (encore)
+    /// située (programme sans vidéo, image pas publiée, dernière image d'un index en cours ou
+    /// arrêté avant la fin), ou autre format.
+    ///
+    /// # Errors
+    /// Celles de la lecture du détail en base (`Discarded`, `Sqlite`…).
+    fn frame_span_on(
+        &self,
+        lane: ma_store::ReadLane,
+        program: u16,
+        decode_idx: u32,
+    ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
+        let _ = (lane, program, decode_idx);
+        Ok(None)
+    }
     /// Analyse de transport (contrôles TR 101 290, débits) d'un flux de transport ; `None` pour
     /// un autre format.
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {

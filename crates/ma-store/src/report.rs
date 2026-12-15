@@ -914,21 +914,77 @@ pub(crate) fn messages_at(
     messages(c, f, fts, from, limit)
 }
 
-/// Requête des messages de l'image `decode_idx` du PID `pid` (`None` : ES brut) et ses arguments.
+/// Messages d'une image ([`crate::Store::messages_in_frame`]) : ceux que la colonne « Image » du
+/// rapport (`ma-engine`) place sur l'image `decode_idx` de la piste `pid`, par trois voies :
+///
+/// - rattachés à `decode_idx` sur le PID de la piste (`pid` ; `None` : ES brut, messages sans
+///   PID) ;
+/// - rattachés à `decode_idx` dans un programme de `programs` (son `program`, sinon son PID parmi
+///   `program_pids`), sans être à une autre piste vidéo : famille TR 101 290, sans PID, ou PID
+///   hors de `video_pids` (l'image d'un tel message est celle de la vidéo de référence de son
+///   programme) ;
+/// - sans `decode_idx`, situés par leur position dans `span` (`[début, fin)`, fin `None` : sans
+///   borne), dans un programme de `programs` (même règle).
+///
+/// `programs` vide : la première voie seule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameScope {
+    pub decode_idx: u32,
+    pub pid: Option<u16>,
+    /// Programmes dont la piste est la vidéo de référence.
+    pub programs: Vec<u16>,
+    /// PID rangés dans ces programmes (programme d'un message qui n'a pas de `program`).
+    pub program_pids: Vec<u16>,
+    /// PID des pistes vidéo du fichier.
+    pub video_pids: Vec<u16>,
+    /// Positions situées dans l'image.
+    pub span: Option<(u64, Option<u64>)>,
+}
+
+/// Liste SQL d'entiers (PID, programmes : jamais une saisie).
+fn int_list(v: &[u16]) -> String {
+    v.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Requête des messages de l'image `scope` et ses arguments.
 pub(crate) fn frame_query(
     c: &Connection,
     f: &MessageFilter,
     fts: Option<&str>,
-    pid: Option<u16>,
-    decode_idx: u32,
+    scope: &FrameScope,
     limit: u32,
 ) -> rusqlite::Result<(String, Vec<Value>)> {
     let mut w = Where::new(c, f, fts, false)?;
-    w.push("decode_idx = ?", decode_idx.into());
-    match pid {
-        Some(p) => w.push("messages.pid = ?", i64::from(p).into()),
-        None => w.clauses.push("messages.pid IS NULL".to_owned()),
+    let idx = i64::from(scope.decode_idx);
+    let mut ways = vec![match scope.pid {
+        Some(p) => format!("(decode_idx = {idx} AND messages.pid = {p})"),
+        None => format!("(decode_idx = {idx} AND messages.pid IS NULL)"),
+    }];
+    if !scope.programs.is_empty() {
+        let mut in_program = format!("messages.program IN ({})", int_list(&scope.programs));
+        if !scope.program_pids.is_empty() {
+            in_program = format!(
+                "({in_program} OR (messages.program IS NULL AND messages.pid IN ({})))",
+                int_list(&scope.program_pids)
+            );
+        }
+        let own = scope
+            .pid
+            .map_or_else(String::new, |p| format!(" AND messages.pid IS NOT {p}"));
+        ways.push(format!(
+            "(decode_idx = {idx}{own} AND (messages.family = {} OR messages.pid IS NULL \
+             OR messages.pid NOT IN ({})) AND {in_program})",
+            family_code(Family::Tr101290),
+            int_list(&scope.video_pids)
+        ));
+        if let Some((from, to)) = scope.span {
+            let to = to.map_or_else(String::new, |t| format!(" AND messages.offset < {t}"));
+            ways.push(format!(
+                "(decode_idx IS NULL AND messages.offset >= {from}{to} AND {in_program})"
+            ));
+        }
     }
+    w.clauses.push(format!("({})", ways.join(" OR ")));
     let key = w.key();
     let sql = format!(
         "SELECT {MESSAGE_COLUMNS} FROM {} WHERE {} ORDER BY {key} LIMIT ?",
@@ -939,16 +995,15 @@ pub(crate) fn frame_query(
     Ok((sql, w.args))
 }
 
-/// Messages rattachés à l'image `decode_idx` du PID `pid` (`None` : ES brut), par `seq`.
+/// Messages de l'image `scope`, par `seq`.
 pub(crate) fn messages_of_frame(
     c: &Connection,
     f: &MessageFilter,
     fts: Option<&str>,
-    pid: Option<u16>,
-    decode_idx: u32,
+    scope: &FrameScope,
     limit: u32,
 ) -> rusqlite::Result<Vec<StoredMessage>> {
-    let (sql, args) = frame_query(c, f, fts, pid, decode_idx, limit)?;
+    let (sql, args) = frame_query(c, f, fts, scope, limit)?;
     query_messages(c, &sql, &args)
 }
 

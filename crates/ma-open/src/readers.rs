@@ -360,6 +360,20 @@ impl MediaFile for TsMedia {
         )
     }
 
+    /// Même règle que [`MediaFile::locate_frame_on`] : la dernière image n'a pas de fin que si
+    /// l'index est complet.
+    fn frame_span_on(
+        &self,
+        lane: ReadLane,
+        program: u16,
+        decode_idx: u32,
+    ) -> Result<Option<(u64, Option<u64>)>, StoreError> {
+        let complete = self.file.index().progress().complete;
+        self.file
+            .index()
+            .frame_span(lane, program, decode_idx, complete)
+    }
+
     fn transport(&self) -> Option<Arc<TransportAnalysis>> {
         Some(Arc::clone(&self.transport))
     }

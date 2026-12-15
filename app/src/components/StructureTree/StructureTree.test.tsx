@@ -63,7 +63,7 @@ describe("structure tree", () => {
     expect(label("prog:1")).toBe("Programme 1 «\u00a0Synthétique\u00a0»");
     expect(label("prog:2")).toBe("Programme 2");
     expect(label("pid:256")).toBe("Vidéo H.264");
-    expect(label("pid:257")).toBe("Audio MPEG audio");
+    expect(label("pid:257")).toBe("Audio MPEG");
     // Transport seul (dit par le moteur) : libellé générique, mention sur la ligne d'information.
     expect(label("pid:500")).toBe("SCTE-35");
     expect(within(row("pid:500")).getByTestId("tree-info").textContent).toBe("non analysé · stream_type 0x86");
@@ -350,7 +350,7 @@ describe("structure rail", () => {
     expect(store.getState().current).toEqual({ video: 0x0100, presIdx: 0 });
     // LED de l'état agrégé et résumé des messages sur l'icône du flux en erreur, comme l'arbre.
     expect(within(icons[1] as HTMLElement).getByRole("img")).toHaveAttribute("data-state", "err");
-    expect(icons[1]?.getAttribute("data-tip")).toBe("Audio MPEG audio · 0x0101 — 2 erreurs");
+    expect(icons[1]?.getAttribute("data-tip")).toBe("Audio MPEG · 0x0101 — 2 erreurs");
     expect(icons[2]?.getAttribute("data-tip")).toBe("SCTE-35 · 0x01F4 — Aucun message · non analysé");
     // Le bouton du rail déplie l'arbre.
     fireEvent.click(within(rail).getByRole("button", { name: "Afficher le panneau Structure" }));

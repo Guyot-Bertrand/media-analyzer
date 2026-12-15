@@ -34,6 +34,7 @@ export function SyntaxPane({
   title,
   sub,
   subRaw = false,
+  pres,
   notes,
   rows,
   view,
@@ -49,6 +50,8 @@ export function SyntaxPane({
   sub: string;
   /** Sous-titre fait de noms normatifs (ensembles de paramètres) : non traduisible. */
   subRaw?: boolean;
+  /** Image dont le volet montre l'AU (rang de présentation, `data-pres` du sous-titre). */
+  pres?: number;
   /** Mentions sous l'arbre (unités non détaillées, image endommagée…). */
   notes: ReactNode;
   rows: readonly SyntaxRow[];
@@ -232,20 +235,26 @@ export function SyntaxPane({
     <section className="sx-pane" aria-label={title} data-testid={`syntax-pane-${pane}`}>
       <div className="sx-pane-head">
         <span className="sx-pane-title">{title}</span>
-        <span className="sx-pane-sub" data-testid={`syntax-sub-${pane}`} translate={subRaw ? "no" : undefined}>
+        <span className="sx-pane-sub" data-testid={`syntax-sub-${pane}`} data-pres={pres} translate={subRaw ? "no" : undefined}>
           {sub}
         </span>
       </div>
       <div className="sx-cols" aria-hidden="true">
-        <span className="sx-c-el">{t("syntax-col-el")}</span>
-        <span className="sx-c-val">{t("syntax-col-val")}</span>
+        <Tooltip content={t("syntax-col-el-tip")}>
+          <span className="sx-c-el">{t("syntax-col-el")}</span>
+        </Tooltip>
+        <Tooltip content={t("syntax-col-val-tip")}>
+          <span className="sx-c-val">{t("syntax-col-val")}</span>
+        </Tooltip>
         <Tooltip content={t("syntax-col-len-tip")}>
           <span className="sx-c-len">{t("syntax-col-len")}</span>
         </Tooltip>
         <Tooltip content={t("syntax-col-off-tip")}>
           <span className="sx-c-off">{t("syntax-col-off")}</span>
         </Tooltip>
-        <span className="sx-c-int">{t("syntax-col-int")}</span>
+        <Tooltip content={t("syntax-col-int-tip")}>
+          <span className="sx-c-int">{t("syntax-col-int")}</span>
+        </Tooltip>
       </div>
       <Tooltip content={t("syntax-tree-tip")} hover={false}>
         <div

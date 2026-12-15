@@ -291,12 +291,12 @@ Décidés à la Tâche 10 de M6a (critères d'acceptation rapportés au corpus, 
 
 Relevés à la Tâche 23 de M6a (balayages de l'écran principal, revue `12-revue-m6a.md`) — **M6b** :
 
+- ~~**M6b** (UI.SYNC.01, rapport) : `report_of_frame` ne marquait l'image courante que pour les messages rattachés à une image de la piste vidéo.~~ Traité (M6a, Tâche 23, ronde 1) : `report_of_frame` rend exactement les messages dont la colonne « Image » est l'image demandée (rattachés à l'image dans le programme, ou situés par leur seule position dans l'image : `MediaFile::frame_span_on`, même règle que `locate_frame_on`) ; index `messages_span` de la base.
+- ~~Libellé anglais doublé « MPEG audio audio » (et « Audio MPEG audio » en français) dans l'arbre de structure.~~ Traité (M6a, Tâche 23, ronde 1) : « MPEG audio » / « Audio MPEG ».
 - **M6b** (RPT.SCALE.01, TS.TR.PARTIAL.01) : critères de durée (affichage du rapport sous 1 s, cadence d'une mise à jour par seconde) non mesurés à travers le pont (spec M6a §3.3) ; statuts gardés à `validated`, à mesurer dans l'application Tauri.
-- **M6b** (UI.SYNC.01, rapport) : `report_of_frame` ne marque l'image courante que pour les messages rattachés à une image (`decode_idx`) de la piste vidéo ; les messages du transport situés par leur seule position (TR 101 290, `tr_cc`) ne sont jamais marqués. Choix de moteur à faire (position → image par `frame_at`, coût par page à mesurer).
 - **M6b** (TS.BR.02) : pas de repère de l'image courante sur le graphe des débits (le graphe navigue vers une image, il ne la montre pas).
-- **M6b** : libellé anglais doublé « MPEG audio audio » dans l'arbre de structure (`tree-stream-audio` suivi du nom du codec « MPEG audio ») ; à reformuler avec les libellés des codecs audio.
 - **M6b** : balayages d'infobulles, de tabulation et de pseudo-langue étendus à l'application réelle (fenêtres de Tauri, glisser-déposer, dialogues natifs) et à d'autres largeurs que 1920 px.
-- **M6b** : éléments de la maquette des réglages non faits en M6a (liste dans `12-revue-m6a.md`, Tâche 22) et réglages des journaux marqués « bientôt » (SET.LOG.01).
+- **M6b** : éléments de la maquette des réglages non faits en M6a (liste dans `12-revue-m6a.md`, Tâche 22). Journaux persistants de la maquette (fichier journal, dossier des journaux, réouverture, messages d'information) : montrés inactifs et marqués « bientôt » dans la section Journaux (SET.LOG.01, point tranché par le contrôleur) ; à prendre en charge si le moteur reçoit des journaux persistants, reformulation de SET.LOG.01 proposée au porteur (`12-revue-m6a.md`).
 
 ## Reports de M2b vers M8
 

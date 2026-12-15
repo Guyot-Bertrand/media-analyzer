@@ -311,10 +311,15 @@ function SequenceGroup({
   const s = frame.sequence;
   const dash = "—";
   let level = dash;
+  // Non traduisible seulement fait de noms normatifs (comme le profil) : un niveau ou un tier
+  // rendu par un message du moteur (`msg`) se traduit.
+  let levelRaw = false;
   let fps = dash;
   let depth = dash;
   if (s !== null) {
-    level = `${interp(s.level)} · ${s.codec === "hevc" && s.tier !== null ? `${interp(s.tier)} tier` : dash}`;
+    const tier = s.codec === "hevc" ? s.tier : null;
+    level = `${interp(s.level)} · ${tier !== null ? `${interp(tier)} tier` : dash}`;
+    levelRaw = s.level?.type !== "msg" && tier?.type !== "msg";
     const r = s.frame_rate;
     fps =
       r === null
@@ -329,7 +334,7 @@ function SequenceGroup({
     <Group id="seq" titleId="data-group-seq" error={error}>
       <KeyValue keyId="data-codec" tipId="data-codec-tip" value={s === null ? dash : CODEC_NAMES[s.codec]} raw />
       <KeyValue keyId="data-profile" tipId="data-profile-tip" value={s === null ? dash : interp(s.profile)} raw={s?.profile?.type === "name"} />
-      <KeyValue keyId="data-level" tipId="data-level-tip" value={level} raw />
+      <KeyValue keyId="data-level" tipId="data-level-tip" value={level} raw={levelRaw} />
       <KeyValue keyId="data-resolution" tipId="data-resolution-tip" value={s === null ? dash : `${s.width} × ${s.height}`} />
       <KeyValue keyId="data-fps" tipId="data-fps-tip" value={fps} />
       <KeyValue

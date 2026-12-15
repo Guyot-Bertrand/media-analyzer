@@ -3,6 +3,11 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
+import { installPseudo } from "../i18n/bundles";
+import * as pseudo from "../i18n/pseudo";
+
+// Pseudo-langue chargée d'emblée (l'application la charge à part, `main.tsx`).
+installPseudo(pseudo);
 
 if (globalThis.ResizeObserver === undefined) {
   globalThis.ResizeObserver = class {

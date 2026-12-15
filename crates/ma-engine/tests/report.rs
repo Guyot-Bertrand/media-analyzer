@@ -800,6 +800,48 @@ fn report_of_frame_lists_its_messages() {
     );
 }
 
+/// UI.SYNC.01 : `report_of_frame` rend exactement les messages dont l'image (colonne « Image »,
+/// `report_target`) est l'image demandée, y compris ceux du transport situés par leur seule
+/// position et ceux d'un autre PID du programme (`tr_cc` : erreurs de continuité sur l'audio).
+#[test]
+fn report_of_frame_is_the_inverse_of_the_frame_column() {
+    for name in ["tr_cc", "mpts_3prog"] {
+        let t = engine_with_ffmpeg();
+        let s = open_indexed(&t, name);
+        analyse(&t, s, &[AnalysisKind::Tr101290]);
+        let rows = all_rows(&t, s, &ReportFilter::default());
+        let mut frames: BTreeSet<(u32, u32)> = BTreeSet::new();
+        for r in &rows {
+            if let Some(f) = r.frame {
+                frames.insert((f.video, f.decode_idx));
+            }
+        }
+        assert!(
+            rows.iter().any(|r| r.frame.is_some() && r.pid != Some(256)),
+            "{name} : un message situé hors du PID de la vidéo"
+        );
+        for (video, decode_idx) in frames {
+            let of = value(
+                &t,
+                s,
+                t.report_of_frame(s, video, decode_idx, MAX_PAGE),
+                JobResult::into_report_of_frame,
+            );
+            assert!(!of.more);
+            let got: Vec<u64> = of.rows.iter().map(|r| r.seq).collect();
+            let want: Vec<u64> = rows
+                .iter()
+                .filter(|r| {
+                    r.frame
+                        .is_some_and(|f| (f.video, f.decode_idx) == (video, decode_idx))
+                })
+                .map(|r| r.seq)
+                .collect();
+            assert_eq!(got, want, "{name}, image {decode_idx} de {video}");
+        }
+    }
+}
+
 #[test]
 fn page_limit_is_enforced() {
     let t = engine_with_ffmpeg();

@@ -670,7 +670,7 @@ export function VideoView({
           />
           {state === null && overlays()}
           {state === null && desc !== null && (
-            <div className="video-info mono" data-testid="video-info">
+            <div className="video-info mono" data-testid="video-info" data-dec={desc.decode_idx} data-pres={desc.pres_idx}>
               {frameData !== null && (
                 <Tooltip content={t("video-type-tip")}>
                   <span className={`video-type video-type-${frameData.entry.picture.toLowerCase()}`} tabIndex={0} translate="no">

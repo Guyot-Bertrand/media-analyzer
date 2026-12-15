@@ -6,7 +6,22 @@ import frEngine from "@locales/fr/engine.ftl?raw";
 import frUi from "@locales/fr/ui.ftl?raw";
 import { FluentBundle, FluentResource, type FluentVariable } from "@fluent/bundle";
 import type { RenderLocale, UiLocale } from "./locale";
-import { bracket, stretch } from "./pseudo";
+
+/**
+ * Transformations de la pseudo-langue (`./pseudo`), chargées à part (`import()` dans `main.tsx`,
+ * seulement en développement et dans la construction `mock`) : jamais dans `dist/`.
+ */
+export interface PseudoKit {
+  bracket: (text: string) => string;
+  stretch: (text: string) => string;
+}
+
+let pseudoKit: PseudoKit | null = null;
+
+/** Installe la pseudo-langue chargée ; à faire avant tout rendu en pseudo-langue. */
+export function installPseudo(kit: PseudoKit): void {
+  pseudoKit = kit;
+}
 
 const SOURCES: Record<UiLocale, { ui: string; engine: string }> = {
   fr: { ui: frUi, engine: frEngine },
@@ -30,21 +45,32 @@ export function uiResource(l: UiLocale): FluentResource {
  * message entier ; les messages référencés par un autre ne sont pas encadrés une seconde fois).
  */
 class PseudoBundle extends FluentBundle {
+  constructor(
+    tag: string,
+    private readonly kit: PseudoKit,
+  ) {
+    super(tag, { useIsolating: false, transform: kit.stretch });
+  }
+
   override formatPattern(
     pattern: Parameters<FluentBundle["formatPattern"]>[0],
     args?: Record<string, FluentVariable> | null,
     errors?: Error[] | null,
   ): string {
-    return bracket(super.formatPattern(pattern, args, errors));
+    return this.kit.bracket(super.formatPattern(pattern, args, errors));
   }
 }
 
 function bundle(tag: string, source: string, pseudo: boolean): FluentBundle {
   // Pas de marques d'isolation bidirectionnelle : les deux langues s'écrivent de gauche à
   // droite, et le texte rendu reste comparable tel quel (tests, recherche).
-  const b = pseudo
-    ? new PseudoBundle(tag, { useIsolating: false, transform: stretch })
-    : new FluentBundle(tag, { useIsolating: false });
+  let b: FluentBundle;
+  if (pseudo) {
+    if (pseudoKit === null) throw new Error("pseudo-langue non chargée (installPseudo)");
+    b = new PseudoBundle(tag, pseudoKit);
+  } else {
+    b = new FluentBundle(tag, { useIsolating: false });
+  }
   const errors = b.addResource(new FluentResource(source));
   if (errors.length > 0 && import.meta.env.DEV) {
     console.error(`catalogue Fluent « ${tag} » fautif`, errors);
