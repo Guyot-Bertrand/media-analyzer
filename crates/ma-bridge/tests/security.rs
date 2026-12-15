@@ -1,5 +1,5 @@
-//! Sécurité du pont : boucle locale seulement, jeton, origine, hôte, un seul client, taille des
-//! messages.
+//! Sécurité du pont : boucle locale seulement, jeton, origine, hôte, taille des messages (un
+//! seul client à la fois : `bridge.rs`, prise de main par un 2e client).
 
 mod common;
 
@@ -216,22 +216,6 @@ async fn dev_origin_is_accepted_only_when_configured() {
         bad.err().map(|e| e.kind()),
         Some(std::io::ErrorKind::InvalidInput)
     );
-}
-
-#[tokio::test]
-async fn second_client_is_refused_while_the_first_is_open() {
-    let h = start(cfg()).await;
-    let b = &h.bridge;
-    let mut first = Client::connect(b).await;
-    assert_eq!(refused(connect(b, &token(), &[]).await), 409);
-    // Le premier client reste servi.
-    let r = first.call(1, "settings", serde_json::json!({})).await;
-    assert!(r.get("ok").is_some(), "{r}");
-    close(first.ws).await;
-    let mut second = Client::connect(b).await;
-    let r = second.call(2, "settings", serde_json::json!({})).await;
-    assert!(r.get("ok").is_some(), "{r}");
-    h.bridge.shutdown().await;
 }
 
 #[tokio::test]

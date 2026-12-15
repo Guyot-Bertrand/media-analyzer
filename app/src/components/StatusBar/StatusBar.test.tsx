@@ -208,6 +208,26 @@ describe("status bar", () => {
     expect(screen.queryByTestId("status-reconnect-failed")).toBeNull();
   });
 
+  test("a takeover by another tab is shown with a take-back button", async () => {
+    const transport = new FakeTransport();
+    renderBar({ transport });
+    act(() => transport.connect(false, "taken-over"));
+    expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "taken-over");
+    expect(plain(screen.getByTestId("connection").textContent)).toBe("Application ouverte dans un autre onglet");
+    expect(plain(screen.getByTestId("status-live").textContent)).toBe("Application ouverte dans un autre onglet");
+    expect(screen.queryByRole("button", { name: "Reconnecter" })).toBeNull();
+    transport.reconnectResult = null;
+    fireEvent.click(screen.getByRole("button", { name: "Reprendre ici" }));
+    expect(transport.reconnects).toBe(1);
+    await act(async () => {
+      transport.connect(true);
+      transport.settleReconnect(true);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId("connection")).toHaveAttribute("data-state", "up"));
+    expect(screen.queryByRole("button", { name: "Reprendre ici" })).toBeNull();
+  });
+
   test("the live region announces only the latest useful change", () => {
     const transport = new FakeTransport();
     renderBar({ transport, jobs: [indexJob(5, "running")] });

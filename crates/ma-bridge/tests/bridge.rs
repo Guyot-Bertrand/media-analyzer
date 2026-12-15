@@ -446,3 +446,71 @@ async fn shutdown_closes_the_open_client() {
         }
     }
 }
+
+/// Décision du porteur (paquets 0.6) : un 2e client prend la main. Il est accepté (101) ; le 1er
+/// reçoit une trame de fermeture 4001 `taken-over`, puis plus rien ; les événements vont au 2e.
+#[tokio::test]
+async fn a_second_client_takes_over_the_first() {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let mut first = Client::connect(b).await;
+    assert!(
+        first
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+
+    let (ws, resp) = connect_url(
+        &common::ws_url(b, "/ws", &format!("?token={}", token())),
+        &[],
+    )
+    .await
+    .expect("2e client accepté");
+    assert_eq!(resp.status().as_u16(), 101);
+    let mut second = Client::from_ws(ws);
+
+    // Le 1er : trame de fermeture 4001 `taken-over`, puis fin du flux.
+    let frame = loop {
+        match first.ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            other => panic!("fermeture attendue : {other:?}"),
+        }
+    };
+    let frame = frame.expect("trame de fermeture avec code");
+    assert_eq!(frame.code, CloseCode::Library(4001));
+    assert_eq!(frame.reason.as_str(), "taken-over");
+
+    // Les événements vont au 2e (`open_ts_ref` attend l'événement `session` prête).
+    open_ts_ref(&mut second).await;
+    // Le 1er ne reçoit plus rien.
+    loop {
+        match first.ws.next().await {
+            None | Some(Err(_)) => break,
+            Some(Ok(Message::Close(_) | Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(other)) => panic!("rien après la prise de main : {other:?}"),
+        }
+    }
+
+    // Le 1er reprend la main à son tour : le 2e est fermé de même.
+    let mut again = Client::connect(b).await;
+    assert!(
+        again
+            .call(9, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    let frame = loop {
+        match second.ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(_)) => {}
+            other => panic!("fermeture attendue : {other:?}"),
+        }
+    };
+    assert_eq!(frame.expect("code").code, CloseCode::Library(4001));
+    h.bridge.shutdown().await;
+}

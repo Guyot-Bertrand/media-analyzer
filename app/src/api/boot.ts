@@ -7,6 +7,7 @@ import { TransportFailure } from "./errors";
 import type {
   ByteMethod,
   ByteReq,
+  DownReason,
   FileStat,
   Host,
   Method,
@@ -40,7 +41,7 @@ class BootTransport implements Transport {
   private selecting: Promise<Backend> | null = null;
   private disposed = false;
   private readonly events = new Set<(e: Event) => void>();
-  private readonly connection = new Set<(up: boolean) => void>();
+  private readonly connection = new Set<(up: boolean, reason?: DownReason) => void>();
   /** Retire les auditeurs de réveil (tant que rien n'est choisi). */
   private unwatch: (() => void) | null = null;
   /** Désabonnements auprès du transport choisi. */
@@ -67,7 +68,7 @@ class BootTransport implements Transport {
     return () => this.events.delete(listener);
   }
 
-  onConnection(listener: (up: boolean) => void): () => void {
+  onConnection(listener: (up: boolean, reason?: DownReason) => void): () => void {
     this.connection.add(listener);
     return () => this.connection.delete(listener);
   }
@@ -117,7 +118,7 @@ class BootTransport implements Transport {
           b.transport.onEvent((e) => {
             for (const l of [...this.events]) l(e);
           }),
-          b.transport.onConnection((up) => this.emitConnection(up)),
+          b.transport.onConnection((up, reason) => this.emitConnection(up, reason)),
         );
         return true;
       },
@@ -144,8 +145,8 @@ class BootTransport implements Transport {
     };
   }
 
-  private emitConnection(up: boolean): void {
-    for (const l of [...this.connection]) l(up);
+  private emitConnection(up: boolean, reason?: DownReason): void {
+    for (const l of [...this.connection]) l(up, reason);
   }
 }
 

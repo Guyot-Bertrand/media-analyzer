@@ -164,7 +164,7 @@ export function StatusBar(): JSX.Element {
 
   const lastFallback = fallbacks.at(-1) ?? null;
   // Région polie : seulement le dernier changement utile (fin de l'indexation, repli du décodage,
-  // liaison perdue, reconnexion en échec), jamais le pourcentage ni un cumul d'annonces.
+  // liaison perdue, prise de main par un autre onglet, reconnexion en échec), jamais le pourcentage ni un cumul d'annonces.
   const indexEnd = indexView === null || indexView.kind === "running" || indexView.kind === "stale" ? null : indexView;
   const events: [key: string | null, text: () => string][] = [
     [
@@ -176,6 +176,7 @@ export function StatusBar(): JSX.Element {
     ],
     [lastFallback === null ? null : `${sessionId}:${fallbacks.length}`, () => (lastFallback === null ? "" : msg(lastFallback.reason))],
     [connection === "down" ? "down" : null, () => t("status-connection", { state: "down" })],
+    [connection === "taken-over" ? "taken-over" : null, () => t("status-connection", { state: "taken-over" })],
     [reconnect === "failed" ? "failed" : null, () => t("status-reconnect-failed")],
   ];
   const keys = events.map(([k]) => k).join("|");
@@ -352,7 +353,8 @@ export function StatusBar(): JSX.Element {
         </span>
       )}
       {offline && (
-        <Tooltip content={t("status-reconnect-tip")}>
+        // Prise de main par un autre onglet : aucun retour automatique, « Reprendre ici » la reprend.
+        <Tooltip content={t(connection === "taken-over" ? "status-take-back-tip" : "status-reconnect-tip")}>
           <button
             type="button"
             className="sb-button"
@@ -362,7 +364,7 @@ export function StatusBar(): JSX.Element {
               if (reconnect !== "trying" && connection !== "connecting") tryReconnect();
             }}
           >
-            {t("status-reconnect")}
+            {t(connection === "taken-over" ? "status-take-back" : "status-reconnect")}
           </button>
         </Tooltip>
       )}

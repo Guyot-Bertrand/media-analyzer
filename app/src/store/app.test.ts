@@ -295,6 +295,23 @@ describe("app store", () => {
     expect(store.getState().connection).toBe("down");
   });
 
+  test("a takeover by another tab is its own connection state, left by reconnect", async () => {
+    const { t } = engine();
+    const store = makeStore(t);
+    t.connect(true);
+    await settle();
+    t.connect(false, "taken-over");
+    expect(store.getState().connection).toBe("taken-over");
+    t.reconnectResult = null;
+    const back = store.getState().reconnect();
+    expect(store.getState().connection).toBe("connecting");
+    t.connect(true);
+    t.settleReconnect(true);
+    await expect(back).resolves.toBe(true);
+    expect(store.getState().connection).toBe("up");
+    await settle();
+  });
+
   test("reconnect shows connecting until the attempt ends", async () => {
     const { t } = engine();
     const store = makeStore(t);

@@ -934,12 +934,15 @@ status-journal-tip = Engine messages: lifecycle (work folder cleanup, search, se
 status-connection = { $state ->
     [up] Engine connected
     [connecting] Connecting to the engine…
+    [taken-over] Application open in another tab
    *[down] Engine disconnected
 }
 status-connection-tip = Link with the analysis engine (local bridge)
 status-reconnect = Reconnect
 status-reconnect-tip = Restore the link with the engine: the state of the open file is read again
 status-reconnect-failed = Reconnection failed
+status-take-back = Resume here
+status-take-back-tip = Take over in this tab: the other tab is then disconnected
 status-lang = Language
 status-lang-tip = Interface language — applied live
 status-lang-fr = FR
