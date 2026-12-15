@@ -627,3 +627,79 @@ async fn a_superseded_reconnection_is_refused_and_a_fresh_one_takes_over() {
     drop(first);
     h.bridge.shutdown().await;
 }
+
+/// Attend la trame de fermeture 4001 sur `ws`, sans salut ni autre message texte avant.
+async fn refused_with_4001(ws: &mut common::Ws) {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    let frame = loop {
+        match ws.next().await {
+            Some(Ok(Message::Close(frame))) => break frame,
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            other => panic!("fermeture 4001 attendue, sans salut : {other:?}"),
+        }
+    };
+    assert_eq!(frame.expect("code").code, CloseCode::Library(4001));
+}
+
+/// Une reconnexion automatique ne prend le créneau que s'il est libre ou tenu par sa propre
+/// connexion précédente : un identifiant inconnu (pont relancé entre-temps) ne prend jamais la
+/// main à un autre onglet vivant.
+#[tokio::test]
+async fn an_automatic_reconnection_never_takes_over_another_live_client() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    // Créneau tenu par X : identifiant inconnu (d'un autre lancement) refusé, X reste servi.
+    let mut x = Client::connect(b).await;
+    let mut ws = common::connect_prev(b, "0123456789abcdef-1").await;
+    refused_with_4001(&mut ws).await;
+    assert!(x.call(1, "settings", json!({})).await.get("ok").is_some());
+
+    // Identifiant de la connexion qui tient le créneau (sa socket morte, pas encore vue par le
+    // pont) : acceptée, elle reprend le créneau.
+    let mut again = Client::from_ws(common::connect_prev(b, &x.conn).await).await;
+    assert!(
+        again
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    common::close(again.ws).await;
+    drop(x);
+
+    // Créneau libre (pont relancé, aucun autre onglet) : identifiant inconnu accepté.
+    let mut alone = Client::from_ws(common::connect_prev(b, "0123456789abcdef-2").await).await;
+    assert!(
+        alone
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    h.bridge.shutdown().await;
+}
+
+/// Au-delà de `SUPERSEDED_KEEP` (256) prises de main, les plus anciens identifiants remplacés sont
+/// oubliés : ils tombent sous la règle de l'identifiant inconnu, refusé tant qu'un autre client
+/// tient le créneau.
+#[tokio::test]
+async fn a_forgotten_superseded_id_is_still_refused_while_another_client_holds_the_slot() {
+    let h = start(cfg()).await;
+    let b = &h.bridge;
+    let first = Client::connect(b).await;
+    let oldest = first.conn.clone();
+    let mut holder = first;
+    for _ in 0..300 {
+        holder = Client::connect(b).await;
+    }
+    let mut ws = common::connect_prev(b, &oldest).await;
+    refused_with_4001(&mut ws).await;
+    assert!(
+        holder
+            .call(1, "settings", json!({}))
+            .await
+            .get("ok")
+            .is_some()
+    );
+    h.bridge.shutdown().await;
+}

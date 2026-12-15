@@ -176,6 +176,8 @@ export class BridgeTransport implements Transport {
   private takenOver = false;
   /** Identifiant de la dernière connexion ouverte (salut du pont), présenté en reconnexion automatique. */
   private conn: string | null = null;
+  /** Une tentative en cours a été demandée par l'interface (voir `retry`). */
+  private explicit = false;
   /** Reconnexion automatique demandée (`autoReconnect`). */
   private auto = false;
   /** Attente avant la prochaine série automatique : doublée à chaque série en échec. */
@@ -232,10 +234,23 @@ export class BridgeTransport implements Transport {
     if (this.disposed) return Promise.resolve(false);
     if (this.up) return Promise.resolve(true);
     if (automatic && this.takenOver) return Promise.resolve(false);
-    if (!automatic) this.takenOver = false;
-    this.opening ??= this.open(automatic ? this.conn : null).finally(() => {
-      this.opening = null;
-    });
+    if (!automatic) {
+      // Prise de main demandée : si elle échoue (pont absent), les reconnexions automatiques
+      // reprennent sans connexion précédente, et prennent la main à leur tour.
+      this.takenOver = false;
+      this.conn = null;
+      this.explicit = true;
+    }
+    this.opening ??= this.open(automatic ? this.conn : null)
+      .then((ok) => {
+        const asked = this.explicit;
+        this.explicit = false;
+        if (!ok && asked) this.scheduleAuto();
+        return ok;
+      })
+      .finally(() => {
+        this.opening = null;
+      });
     return this.opening;
   }
 

@@ -79,7 +79,8 @@ export function StatusBar(): JSX.Element {
     cancel !== null && cancel.session === sessionId && cancel.job === job ? cancel.state : null;
 
   // Reconnexion : en cours, puis échec dit jusqu'à la liaison rétablie ou un nouvel essai.
-  const [reconnect, setReconnect] = useState<"idle" | "trying" | "failed">("idle");
+  // `taking-back` : « Reprendre ici » en cours (libellé de la prise de main gardé jusqu'à l'issue).
+  const [reconnect, setReconnect] = useState<"idle" | "trying" | "taking-back" | "failed">("idle");
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -96,7 +97,7 @@ export function StatusBar(): JSX.Element {
     [client],
   );
   const tryReconnect = (): void => {
-    setReconnect("trying");
+    setReconnect(connection === "taken-over" ? "taking-back" : "trying");
     store
       .getState()
       .reconnect()
@@ -131,6 +132,8 @@ export function StatusBar(): JSX.Element {
   const journalButton = useRef<HTMLButtonElement>(null);
   const journalId = useId();
   const offline = connection !== "up";
+  const busy = reconnect === "trying" || reconnect === "taking-back" || connection === "connecting";
+  const takeBack = connection === "taken-over" || reconnect === "taking-back";
 
   // Indexation : ce que disent l'index publié et la tâche `index` de la session.
   const latest = latestByKind(jobs);
@@ -354,17 +357,17 @@ export function StatusBar(): JSX.Element {
       )}
       {offline && (
         // Prise de main par un autre onglet : aucun retour automatique, « Reprendre ici » la reprend.
-        <Tooltip content={t(connection === "taken-over" ? "status-take-back-tip" : "status-reconnect-tip")}>
+        <Tooltip content={t(takeBack ? "status-take-back-tip" : "status-reconnect-tip")}>
           <button
             type="button"
             className="sb-button"
             data-testid="status-reconnect"
-            aria-disabled={reconnect === "trying" || connection === "connecting" || undefined}
+            aria-disabled={busy || undefined}
             onClick={() => {
-              if (reconnect !== "trying" && connection !== "connecting") tryReconnect();
+              if (!busy) tryReconnect();
             }}
           >
-            {t(connection === "taken-over" ? "status-take-back" : "status-reconnect")}
+            {t(takeBack ? "status-take-back" : "status-reconnect")}
           </button>
         </Tooltip>
       )}

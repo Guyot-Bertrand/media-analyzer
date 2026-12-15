@@ -407,6 +407,33 @@ test("bridge automatic reconnection presents the previous connection and stops w
   t.dispose();
 });
 
+test("bridge failed take-back resumes automatic retries without the previous connection", async () => {
+  vi.useFakeTimers();
+  const t = await connected();
+  t.autoReconnect();
+  FakeSocket.last().takeOver();
+  await flush();
+  // « Reprendre ici » pendant que le pont est absent : les 8 essais échouent.
+  const back = t.reconnect();
+  for (let i = 0; i < 7; i++) {
+    FakeSocket.last().drop();
+    await vi.runOnlyPendingTimersAsync();
+  }
+  FakeSocket.last().drop();
+  await expect(back).resolves.toBe(false);
+  const tried = FakeSocket.all.length;
+  // Les reconnexions automatiques reprennent, sans identifiant précédent (prise de main voulue).
+  await vi.advanceTimersByTimeAsync(100);
+  expect(FakeSocket.all).toHaveLength(tried + 1);
+  expect(FakeSocket.last().protocols).toEqual(["ma-bridge", `ma-token.${TOKEN}`]);
+  FakeSocket.last().accept();
+  await flush();
+  const states: boolean[] = [];
+  t.onConnection((up) => states.push(up));
+  expect(states).toEqual([true]);
+  t.dispose();
+});
+
 test("bridge is not connected before the bridge greeting", async () => {
   const pending = BridgeTransport.connect({ base: BASE, token: TOKEN, WebSocketImpl: WS });
   await flush();
