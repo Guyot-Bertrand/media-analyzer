@@ -9287,7 +9287,70 @@
         "value": {
           "decode_idx": 50,
           "more": false,
-          "rows": [],
+          "rows": [
+            {
+              "arrival": null,
+              "cause": null,
+              "description": {
+                "id": "ts-cc-gap",
+                "params": [
+                  [
+                    "pid",
+                    {"type": "pid", "value": 257}
+                  ],
+                  [
+                    "expected",
+                    {"type": "uint", "value": 4}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 5}
+                  ]
+                ]
+              },
+              "family": "transport",
+              "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "indicator": null,
+              "offset": 1015764,
+              "packet": null,
+              "pid": 257,
+              "program": null,
+              "run": 0,
+              "seq": 0,
+              "severity": "warning",
+              "sub_family": "continuity",
+              "tr_priority": null
+            },
+            {
+              "arrival": 54810648,
+              "cause": null,
+              "description": {
+                "id": "tr-cc-error",
+                "params": [
+                  [
+                    "expected",
+                    {"type": "uint", "value": 4}
+                  ],
+                  [
+                    "got",
+                    {"type": "uint", "value": 5}
+                  ]
+                ]
+              },
+              "family": "tr101290",
+              "frame": {"decode_idx": 50, "pres_idx": 50, "video": 256},
+              "indicator": "1.4",
+              "offset": 1015764,
+              "packet": 5403,
+              "pid": 257,
+              "program": 1,
+              "run": 1,
+              "seq": 8,
+              "severity": "error",
+              "sub_family": "p1",
+              "tr_priority": "p1"
+            }
+          ],
           "video": 256
         }
       }

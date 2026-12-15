@@ -111,9 +111,10 @@ pub fn ci_steps(root: &Path, corpus: &Path) -> Vec<UiStep> {
 /// Ce qui, dans `dist` (construction servie par le pont), trahit le mock : `mock_miss` (genre
 /// d'échec propre au mock) ou le chemin d'un enregistrement, `recordings/<nom>.json` (clé de
 /// l'`import.meta.glob` de `mock.ts`) ; un nom de fichier du corpus seul (`ts_ref`) n'en est pas
-/// un. Rend `fichier : motif` pour chaque fuite.
+/// un. Aussi la pseudo-langue (`⟦`, encadrement de `app/src/i18n/pseudo.ts`), réservée au
+/// développement et au mock. Rend `fichier : motif` pour chaque fuite.
 pub fn dist_leaks(dist: &Path, recordings: &Path) -> anyhow::Result<Vec<String>> {
-    let mut needles = vec!["mock_miss".to_owned()];
+    let mut needles = vec!["mock_miss".to_owned(), "\u{27E6}".to_owned()];
     for entry in std::fs::read_dir(recordings)? {
         let path = entry?.path();
         if path.extension().is_some_and(|e| e == "json")
@@ -144,7 +145,7 @@ fn dist_has_no_mock(root: &Path) -> anyhow::Result<bool> {
     println!("==> mock hors de dist");
     let leaks = dist_leaks(&root.join("app/dist"), &root.join("contract/recordings"))?;
     for l in &leaks {
-        eprintln!("mock dans la construction servie par le pont : {l}");
+        eprintln!("mock ou pseudo-langue dans la construction servie par le pont : {l}");
     }
     if !leaks.is_empty() {
         eprintln!("échec de l'étape : mock hors de dist");
@@ -899,6 +900,18 @@ mod tests {
             dist_leaks(&root.join("app/dist"), &root.join("contract/recordings")).unwrap(),
             Vec::<String>::new()
         );
+        // Pseudo-langue (encadrement ⟦…⟧ de `i18n/pseudo.ts`) : propre au développement et au mock.
+        std::fs::write(
+            root.join("app/dist/assets/pseudo.js"),
+            "const b = (t) => `\u{27E6}${t}\u{27E7}`; export const x = \"⟦\";",
+        )
+        .unwrap();
+        let pseudo_js = root.join("app/dist/assets/pseudo.js").display().to_string();
+        assert_eq!(
+            dist_leaks(&root.join("app/dist"), &root.join("contract/recordings")).unwrap(),
+            [format!("{pseudo_js} : ⟦")]
+        );
+        std::fs::remove_file(root.join("app/dist/assets/pseudo.js")).unwrap();
         std::fs::write(
             root.join("app/dist/assets/mock.js"),
             "const r = {\"../../../contract/recordings/ts_ref.json\": 1}; throw \"mock_miss\";",

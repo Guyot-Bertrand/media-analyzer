@@ -92,6 +92,8 @@ export function rowLabel(row: TreeRow, t: T, fileName: string | null): string {
       if (isNotAnalysed(node)) return kindName(node, t);
       if (k.kind.type === "video" && k.codec !== null) return t("tree-stream-video", { codec: VIDEO_SHORT[k.codec] });
       if (k.kind.type === "audio" && k.kind.codec !== null) {
+        // Le nom normatif « MPEG audio » dit déjà « audio » : libellé à part (pas de doublon).
+        if (k.kind.codec === "mpeg_audio") return t("tree-stream-audio-mpeg");
         return t("tree-stream-audio", { codec: AUDIO_CODEC_NAMES[k.kind.codec] });
       }
       return kindName(node, t);

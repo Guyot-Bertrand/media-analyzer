@@ -25,15 +25,18 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
    IMG.GRID.01 ; RPT.TABLE.01 sur `tr_cc` et son message global sur `tts_h264`, `ts_ref` n'ayant
    aucun message) ; STRUCT.TREE.04 (libellés « Vidéo » / « Audio » et mention « non analysé »,
    Tâche 16) ; SYN.ERR.01 (point 4). À valider ou corriger un par un.
-2. **SET.LOG.01 et section « Journaux »** : point tranché par le contrôleur — il n'y a plus de
-   journal persistant depuis M2b ; les autres réglages « Journaux » de la maquette devaient être
-   montrés **désactivés, marqués « bientôt »**. La fenêtre de la Tâche 22 (revue et close) les a
-   **retirés** au lieu de les montrer inactifs, comme toutes les lignes de maquette sans réglage
-   derrière (voir « Fenêtre des réglages ») : écart à la décision, à trancher (lignes inactives
-   « bientôt » ou retrait). Reformulation proposée de l'exigence : « Dossier de travail temporaire,
-   seuil de mise en sourdine, format d'export par défaut » (sans « dossier des journaux »).
-   **G3** : `logs.work_dir` est **modifiable** (critère de SET.LOG.01), alors que la spec de M6a
-   §3.5 le disait en lecture seule.
+2. **SET.LOG.01 et section « Journaux »** (point tranché par le contrôleur, appliqué) : il n'y a
+   plus de journal persistant depuis M2b (rapport en base de travail, supprimée à la fermeture).
+   La section porte ce qui existe (dossier de travail, sourdine, format d'export par défaut) et
+   montre, dans une rubrique « Fichier journal », les réglages de la maquette que le moteur n'a pas
+   — écrire le rapport dans un fichier journal, dossier des journaux, comportement à la
+   réouverture (Écraser / Versionner), journaliser les messages d'information — **inactifs**
+   (`aria-disabled`, focalisables pour leur infobulle, sans effet), avec la mention « bientôt » et
+   une infobulle qui dit pourquoi (Tâche 23, ronde 1). **Reformulation de l'exigence proposée au
+   porteur** (comme les réécritures de la Tâche 10) : « Dossier de travail temporaire, seuil de
+   mise en sourdine, format d'export par défaut ; les journaux persistants (fichier journal et son
+   dossier) sont annoncés pour plus tard. » **G3** : `logs.work_dir` est **modifiable** (critère de
+   SET.LOG.01), alors que la spec de M6a §3.5 le disait en lecture seule.
 3. **Statuts des exigences** (règle P9) : 56 exigences `ui` et `unit, ui` passent à
    `implemented`. Restent `validated`, avec une note datée : UI.WELCOME.01 (dépôt d'un fichier :
    Tauri, M6b), RPT.SCALE.01 (moins de 1 s et moins de 200 Mo : non mesuré à travers le pont),
@@ -45,9 +48,8 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
    orange. Critère ou gravité à aligner.
 5. **PID hors programme** (report C25 de M5) : l'arbre garde le rangement du moteur (rien n'est
    déplacé ni inventé) ; PCR sur PID dédié montré par une ligne « PID du PCR » sous le programme.
-6. **Synchronisation du rapport** (UI.SYNC.01) : `report_of_frame` ne marque pas les messages du
-   transport situés par leur seule position (choix de moteur, report M6b dans `05`) ; le graphe
-   des débits n'a pas de repère de l'image courante (M6b).
+6. **Graphe des débits** : pas de repère de l'image courante (il navigue vers une image sans la
+   montrer ; report M6b dans `05`).
 7. **Contraste** : `text-3` sur `bg-selected` vaut 4,49:1 en thème sombre ; la paire est évitée,
    `tokens.css` inchangé (décision de design laissée au porteur). Toutes les autres paires texte /
    fond des deux thèmes dépassent 4,5:1.
@@ -70,8 +72,8 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
     Tâche 21) : vues vides sans requête jusqu'à la session prête.
 13. **Noms de `nal_unit_type` H.264** du moteur (« non-IDR slice », « filler data ») montrés tels
     quels, non traduits (report de `05`, accepté à confirmer).
-14. **Questions ouvertes** de la Tâche 23 (fin de ce document) : libellé « Audio MPEG audio »,
-    niveau « tier » HEVC, balayages à 1920 px seulement.
+14. **Questions ouvertes** de la Tâche 23 (fin de ce document) : niveau « tier » HEVC, balayages
+    à 1920 px seulement.
 
 ## Coque de l'écran principal (Tâche 11)
 
@@ -281,18 +283,11 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
   plus) sont marqués dans la liste (filet gauche et colonne Image appuyés) ; la liste ne défile pas
   d'elle-même vers eux (la maquette ne montre pas ce suivi ; défiler à chaque image ferait perdre la
   ligne lue).
-  **Écart connu (relevé en Tâche 19, hors périmètre)** : `report_of_frame` ne lit que les messages
-  qui portent un `decode_idx` sur le PID de la vidéo (index `messages_frame`). Un message situé
-  seulement par sa position (sans `decode_idx` : rupture de continuité d'un autre PID, par
-  exemple) a pourtant une image dans sa ligne et par `report_target`. Cette image vient de
-  `MediaFile::frame_at`, avec la règle de la dernière image une fois l'index complet. Ce message
-  n'est jamais listé ni marqué pour cette image. Même écart pour un message TR 101 290 d'un autre
-  PID dont l'image est celle de la vidéo de référence.
-  Pour aligner, il faudrait choisir aussi par plage de positions (`[début de l'image, début de la
-  suivante)`, ouverte à la fin une fois l'index complet) sur les programmes dont la piste est la
-  vidéo de référence. Il faudrait aussi fusionner les deux listes par `seq` sous la limite.
-  Aucun index de `messages` ne porte sur `offset` : ce serait un parcours de la table à chaque
-  image, ou un nouvel index de base. C'est laissé à la tâche du rapport (M6b).
+  ~~Écart connu (relevé en Tâche 19) : `report_of_frame` ne lisait que les messages rattachés à
+  l'image sur le PID de la vidéo ; un message situé seulement par sa position, ou TR 101 290 d'un
+  autre PID, n'était jamais marqué.~~ Corrigé à la Tâche 23 (ronde 1) : sélection aussi par plage de
+  positions de l'image et par programme, nouvel index `messages_span` (voir « Balayages de
+  l'écran principal et clôture »).
 - **Barre** : le total (« N messages · G groupes », « · N en sourdine », « · analyse en cours »)
   remplace le texte « Indexation en cours » de la maquette ; un échec de lecture d'une page ou des
   compteurs s'affiche dans un bandeau sous la barre, avec « Réessayer », la liste restant affichée.
@@ -327,8 +322,8 @@ Ouvrir l'URL dans Chromium ou Firefox, puis « Ouvrir un fichier… » et un che
   vidéo, lus dans la séquence de sa première image (`frame_data`, image 0), sans le niveau. Lecture
   en cours ou en échec dite sur place (« Définition en cours de lecture… », « Définition
   indisponible » avec la raison en infobulle).
-- **Libellés** : codecs audio sous leur nom normatif du panneau Données (« Audio AAC (ADTS) »,
-  « Audio MPEG audio »), le profil AAC n'étant pas connu (« AAC-LC » de la maquette).
+- **Libellés** : codecs audio sous leur nom normatif du panneau Données (« Audio AAC (ADTS) » ;
+  « Audio MPEG », le nom du codec disant déjà « audio », Tâche 23), le profil AAC n'étant pas connu (« AAC-LC » de la maquette).
 - **Flux non analysés** (STRUCT.TREE.04, ronde 1) : le moteur dit ce qu'il analyse de chaque flux
   (`analysis` du nœud de flux, ajouté au contrat v1 : `indexed` piste vidéo indexée, `frames` audio
   découpé en trames, `transport` transport seul), à la même source que le découpage des pistes
@@ -694,7 +689,9 @@ Maquette : `StatusBar.dc.html`. Composants : `app/src/components/StatusBar/`,
 
 Maquette `Reglages.dc.html`. La fenêtre ne montre que des réglages qui existent (moteur ou
 préférences de l'interface) ; les lignes de la maquette sans réglage derrière sont retirées, pas
-posées inactives.
+posées inactives — sauf les journaux persistants de la section Journaux, montrés inactifs et
+marqués « bientôt » (point tranché par le contrôleur, appliqué à la Tâche 23 : voir la synthèse,
+point 2).
 
 - **Disposition** : en-tête, navigation des quatre sections (Affichage, Journaux, TS / TR 101 290,
   Vidéo) à gauche, section à droite, pied Annuler / Appliquer / OK, cotes de la maquette ; la
@@ -756,8 +753,10 @@ partagées dans `sweep.ts`), à 1920 × 1080, sur les huit états de l'écran pr
 onglets centraux × deux onglets du panneau Données, chaque vue chargée) :
 
 - **Infobulles** (UI.TOOLTIP.01) : tout élément interactif visible (boutons, champs, onglets,
-  séparateurs, curseurs, radios, cases, éléments focalisables) et toute clé de donnée (clés du
-  panneau Données, en-têtes de colonnes) a une infobulle (`data-tip` non vide), sur lui-même ou sur
+  séparateurs, curseurs, radios, cases, lignes sélectionnables `[role=row][aria-selected]`,
+  éléments focalisables) et toute clé de donnée (clés du panneau Données, en-têtes de colonnes,
+  cellules d'en-tête comme libellés des lignes d'en-tête décoratives de l'arbre et des volets de
+  la Syntaxe) a une infobulle (`data-tip` non vide), sur lui-même ou sur
   le `label` ou le `radiogroup` qui l'entoure (règle du composant `Tooltip` : une liste native ou un
   groupe de radios porte l'infobulle sur son conteneur). Infobulles au focus vérifiées sur une
   valeur du panneau Données et sur « Ouvrir ».
@@ -771,17 +770,41 @@ onglets centraux × deux onglets du panneau Données, chaque vue chargée) :
 - **Pseudo-langue** (I18N.PSEUDO.01) : `?pseudo=1`, chaque texte visible est transformé (⟦…⟧),
   sauf les données (nombres, hexadécimal, unités) et les noms normatifs ou du fichier, marqués
   `translate="no"` ; aucun texte ne déborde de sa boîte (débordement horizontal sans ellipse ni
-  défilement, ou vertical au-delà de 4 px). La pseudo-langue n'existe que dans les constructions de
-  développement et `dist-mock/` (jamais dans `dist/`) : ce balayage sert `dist-mock/` par le pont
-  (option `build` du banc), sans `?mock=`, donc sur le vrai moteur.
-- **Synchronisation** (UI.SYNC.01, toutes les vues) : sur `syn_ts_sps_reserved.ts` (un message de
-  syntaxe rattaché à l'image 0), vignette 3, clic au milieu du graphe des débits (image 125), « Aller
-  à » 200, double-clic sur la ligne du rapport (image 0) : à chaque fois la vignette, la barre de
-  position, le panneau Données, la vue Vidéo (« Prés. N »), la vue Syntaxe (« Image N ») et la ligne
-  courante du rapport sont sur la même image. `tr_cc` (fichier du plan) ne convient pas : ses
-  messages sont situés par leur position et ne sont jamais marqués (`report_of_frame`, report M6b).
+  défilement, ou vertical au-delà de 4 px). **Troncature voulue** : un texte coupé par
+  `text-overflow: ellipsis` n'est pas un débordement — c'est le traitement prévu des colonnes
+  étroites (en-têtes, cellules du rapport, chemins), dont l'infobulle donne le texte entier ; le
+  balayage vérifie que rien ne dépasse sans cette coupe, pas que tout tient en entier.
+  La pseudo-langue n'existe que dans les constructions de développement et `dist-mock/` : son code
+  (`i18n/pseudo.ts`) est chargé par `import()` sous la condition de construction de `main.tsx`, et
+  n'est donc pas construit dans `dist/` ; `cargo xtask ci` le vérifie (étape « mock hors de dist »,
+  motif `⟦`). Ce balayage sert `dist-mock/` par le pont (option `build` du banc), sans `?mock=`,
+  donc sur le vrai moteur.
+- **Synchronisation** (UI.SYNC.01, toutes les vues) : sur `tr_cc.ts` (fichier du plan ; rapport à
+  plat, famille Transport : 8 messages situés par leur seule position, aux images 50, 150, 200 et
+  300), vignette 3, clic au milieu du graphe des débits (image 250), « Aller à » 200, double-clic
+  sur la rupture de continuité de l'image 50 : à chaque fois la vignette sélectionnée, la barre de
+  position, le panneau Données, la vue Vidéo et la vue Syntaxe (`data-pres` égal), et les lignes
+  courantes du rapport (`data-current` sur exactement les lignes dont la colonne « Image » vaut
+  l'image) sont sur la même image. Lignes repérées par l'identifiant du message (`data-msg`) et
+  leur image (`data-pres`), jamais par leur texte.
 
-**Défauts trouvés et corrigés dans les composants** :
+**Défauts trouvés et corrigés** :
+
+- **Rapport et image courante** (ronde 1) : `report_of_frame` ne rendait que les messages
+  rattachés à l'image sur le PID de la vidéo ; les messages du transport situés par leur seule
+  position (ruptures de continuité de `tr_cc`, sur l'audio) et les messages TR 101 290 n'étaient
+  jamais marqués. Corrigé dans le moteur : `report_of_frame` rend exactement les messages dont la
+  colonne « Image » (`report_target`) est l'image demandée — rattachés à l'image dans un programme
+  dont la piste est la vidéo de référence, ou situés par leur position dans l'intervalle de l'image
+  (`MediaFile::frame_span_on`, `TsIndex::frame_span`, même règle que `locate_frame_on`) ; index
+  partiel `messages_span` de la base (schéma 12). Le contrat ne change que par sa documentation.
+- **Infobulles des lignes et des en-têtes en `span`** (ronde 1, balayage élargi) : lignes du
+  rapport (description entière et « Double-clic ou Entrée : aller à l'image concernée »), colonnes
+  « Élément », « Valeur » et « Interprétation » des volets de la Syntaxe.
+- **Libellé « Audio MPEG audio »** (anglais « MPEG audio audio ») : « Audio MPEG » / « MPEG audio »
+  (ronde 1).
+- **Niveau rendu par un message du moteur** marqué non traduisible (ronde 1) : le niveau et le tier
+  ne sont marqués `translate="no"` que s'ils sont des noms normatifs, comme le profil.
 
 - Infobulles manquantes sur les en-têtes de colonnes du rapport (Type, Famille, Sous-famille,
   Description), de la grille TR 101 290 (Priorité 1 / 2, Occurrences, Dernière), du tableau des
@@ -798,11 +821,8 @@ onglets centraux × deux onglets du panneau Données, chaque vue chargée) :
 
 **Écarts et questions ouvertes** :
 
-- **« Audio MPEG audio »** (anglais « MPEG audio audio ») : libellé d'un flux audio = nature + nom
-  normatif du codec ; doublon visible avec MPEG audio. Non corrigé (libellés des codecs audio à
-  revoir avec le porteur, report M6b).
-- **Niveau HEVC** : « 4.0 · Main tier » garde « tier » en dur (terme normatif, marqué
-  `translate="no"`), en anglais dans l'interface française.
+- **Niveau HEVC** : « 4.0 · Main tier » garde « tier » en dur (terme normatif), en anglais dans
+  l'interface française.
 - **Balayages à 1920 px seulement** : la pseudo-langue n'est pas balayée à des largeurs plus
   petites, où des textes allongés pourraient déborder (report M6b).
 - **Fenêtres hors écran principal** (accueil, réglages, dialogues) : hors de ces balayages

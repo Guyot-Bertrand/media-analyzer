@@ -2183,8 +2183,9 @@ impl Engine {
         reply
     }
 
-    /// Messages de l'image `decode_idx` de la piste `video` (ceux de son PID ; ES brut : sans
-    /// PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`] ; `more` s'il y en a d'autres).
+    /// Messages de l'image `decode_idx` de la piste `video` (ceux dont la colonne « Image » est
+    /// cette image : rattachés à l'image sur son PID ou dans son programme, ou situés par leur
+    /// seule position ; ES brut : sans PID), par `seq`, `limit` au plus ([`crate::api::MAX_PAGE`] ; `more` s'il y en a d'autres).
     /// Différable (créneau `"report_of_frame"`).
     ///
     /// # Errors

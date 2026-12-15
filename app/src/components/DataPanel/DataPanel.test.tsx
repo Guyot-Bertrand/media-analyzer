@@ -197,6 +197,17 @@ describe("data panel", () => {
     expect(frameReqs).toContain(13);
   });
 
+  test("only normative names are marked untranslatable in the sequence data", async () => {
+    renderPanel(syntheticDataEngine());
+    await waitFor(() => expect(value("data-level")).toBe("4.0 · Main tier"));
+    const text = (keyId: string): HTMLElement => within(row(keyId)).getByTestId("kv-text");
+    // Profil nommé par la norme : jamais traduit ; niveau rendu par un message du moteur
+    // (`syn-level`) : traduisible, comme un profil qui serait un message.
+    expect(text("data-profile")).toHaveAttribute("translate", "no");
+    expect(text("data-level")).not.toHaveAttribute("translate");
+    expect(text("data-codec")).toHaveAttribute("translate", "no");
+  });
+
   test("near discontinuity of a track is shown in its row", async () => {
     renderPanel(syntheticDataEngine({ audioStatus: { type: "near_discontinuity", unaligned: 3 } }));
     await openTab(/Transport/);

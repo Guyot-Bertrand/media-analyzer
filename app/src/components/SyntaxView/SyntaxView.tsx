@@ -398,6 +398,7 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
             pane="au"
             title={t("syntax-au-title")}
             sub={auSub}
+            pres={frame.pres_idx}
             notes={auNotes}
             rows={auRows}
             view={view}

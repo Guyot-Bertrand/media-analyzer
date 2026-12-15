@@ -416,73 +416,78 @@ export function ReportTable({ onHide }: { onHide?: () => void }): JSX.Element {
     if (it.kind === "member") classes.push("rp-member");
     if (it.kind === "head") classes.push("rp-head-row");
     return (
-      <div
-        key={i}
-        id={rowId(i)}
-        role="row"
-        aria-rowindex={i + 2}
-        aria-level={it.kind === "member" ? 2 : 1}
-        aria-expanded={canOpen ? open : undefined}
-        aria-selected={i === active}
-        aria-busy={r === undefined && !(g !== null && g.stored === 0) ? true : undefined}
-        className={classes.join(" ")}
-        style={{ top }}
-        data-testid="report-row"
-        data-kind={it.kind}
-        data-seq={r?.seq}
-        data-severity={severity}
-        data-current={onCurrent ? true : undefined}
-        onClick={() => setActiveState({ owner: listOwner, index: i })}
-        onDoubleClick={() => openItem(i)}
-      >
-        <span role="gridcell" className="rp-c-type">
-          {canOpen && (
-            <Tooltip content={t(open ? "report-group-collapse-tip" : "report-group-expand-tip")}>
-              <button
-                type="button"
-                tabIndex={-1}
-                className="rp-caret"
-                data-testid="report-group-toggle"
-                aria-label={t(open ? "report-group-collapse" : "report-group-expand")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleGroup(g, !open);
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-              >
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d={open ? "M6 9l6 6 6-6" : "M9 6l6 6-6 6"} />
-                </svg>
-              </button>
-            </Tooltip>
-          )}
-          {it.kind === "head" && !canOpen && <span className="rp-caret-space" aria-hidden="true" />}
-          <Led state={LED_OF[severity]} size={11} label={t(LED_LABEL_IDS[LED_OF[severity]])} />
-          <span className="rp-type-label">{t(`report-type-${severity}`)}</span>
-        </span>
-        <span role="gridcell" className="rp-c-fam">
-          {fam === null ? "" : t(`report-family-${fam}`)}
-        </span>
-        <span role="gridcell" className="rp-c-sub mono" translate="no">
-          {r?.sub_family ?? ""}
-        </span>
-        <span role="gridcell" className="rp-c-num rp-c-img mono">
-          {r === undefined ? "" : pres === null ? "—" : n(pres)}
-        </span>
-        <span role="gridcell" className="rp-c-num rp-c-pos mono">
-          {r === undefined ? "" : r.offset === null ? "—" : n(r.offset)}
-        </span>
-        <span role="gridcell" className="rp-c-desc">
-          <span className="rp-desc-text" data-testid="report-description">
-            {description}
+      // Infobulle au survol : description entière (la colonne la coupe) et navigation.
+      <Tooltip key={i} content={t("report-row-hover-tip", { description, hint: t("report-row-tip") })}>
+        <div
+          // Clé portée par l’infobulle qui entoure la ligne.
+          id={rowId(i)}
+          role="row"
+          aria-rowindex={i + 2}
+          aria-level={it.kind === "member" ? 2 : 1}
+          aria-expanded={canOpen ? open : undefined}
+          aria-selected={i === active}
+          aria-busy={r === undefined && !(g !== null && g.stored === 0) ? true : undefined}
+          className={classes.join(" ")}
+          style={{ top }}
+          data-testid="report-row"
+          data-kind={it.kind}
+          data-seq={r?.seq}
+          data-msg={r?.description.id}
+          data-pres={pres ?? undefined}
+          data-severity={severity}
+          data-current={onCurrent ? true : undefined}
+          onClick={() => setActiveState({ owner: listOwner, index: i })}
+          onDoubleClick={() => openItem(i)}
+        >
+          <span role="gridcell" className="rp-c-type">
+            {canOpen && (
+              <Tooltip content={t(open ? "report-group-collapse-tip" : "report-group-expand-tip")}>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="rp-caret"
+                  data-testid="report-group-toggle"
+                  aria-label={t(open ? "report-group-collapse" : "report-group-expand")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleGroup(g, !open);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={open ? "M6 9l6 6 6-6" : "M9 6l6 6-6 6"} />
+                  </svg>
+                </button>
+              </Tooltip>
+            )}
+            {it.kind === "head" && !canOpen && <span className="rp-caret-space" aria-hidden="true" />}
+            <Led state={LED_OF[severity]} size={11} label={t(LED_LABEL_IDS[LED_OF[severity]])} />
+            <span className="rp-type-label">{t(`report-type-${severity}`)}</span>
           </span>
-          {it.kind === "head" && g !== null && g.total > 1 && (
-            <span className="rp-badge mono" data-testid="report-group-count">
-              {t("report-group-count", { count: n(g.total) })}
+          <span role="gridcell" className="rp-c-fam">
+            {fam === null ? "" : t(`report-family-${fam}`)}
+          </span>
+          <span role="gridcell" className="rp-c-sub mono" translate="no">
+            {r?.sub_family ?? ""}
+          </span>
+          <span role="gridcell" className="rp-c-num rp-c-img mono">
+            {r === undefined ? "" : pres === null ? "—" : n(pres)}
+          </span>
+          <span role="gridcell" className="rp-c-num rp-c-pos mono">
+            {r === undefined ? "" : r.offset === null ? "—" : n(r.offset)}
+          </span>
+          <span role="gridcell" className="rp-c-desc">
+            <span className="rp-desc-text" data-testid="report-description">
+              {description}
             </span>
-          )}
-        </span>
-      </div>
+            {it.kind === "head" && g !== null && g.total > 1 && (
+              <span className="rp-badge mono" data-testid="report-group-count">
+                {t("report-group-count", { count: n(g.total) })}
+              </span>
+            )}
+          </span>
+        </div>
+      </Tooltip>
     );
   };
 

@@ -106,6 +106,11 @@ régénéré, `API_VERSION = 1`) : champs de réponse nouveaux, champs de requê
 
 Les requêtes d'avant ces champs sont servies comme avant (champ absent : comportement du gel).
 
+Un sens précisé, sans changement de type : `report_of_frame` rend exactement les messages dont
+`ReportRow::frame` est l'image demandée, y compris ceux situés par leur seule position et ceux
+d'un autre PID du programme (Tâche 23 ; avant, seuls ceux rattachés à l'image sur le PID de la
+vidéo). L'enregistrement `tr_cc` en montre deux à l'image 50.
+
 ## Commandes
 
 ```bash

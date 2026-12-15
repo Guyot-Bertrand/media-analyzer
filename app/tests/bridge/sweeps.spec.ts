@@ -1,15 +1,14 @@
 // Balayages de l'écran principal sur le pont (vrai moteur, corpus généré) : sur `tr_cc`, aucun
 // texte français en anglais, infobulle sur chaque élément interactif et chaque clé de donnée,
-// tabulation sur tout l'écran avec un focus visible ; sur `syn_ts_sps_reserved` (un message rattaché
-// à une image, que le rapport marque), synchronisation de toutes les vues sur l'image courante
-// quelle que soit la vue qui la change (vignettes, rapport, débits, « Aller à »). La pseudo-langue
+// tabulation sur tout l'écran avec un focus visible, synchronisation de toutes les vues sur
+// l'image courante quelle que soit la vue qui la change (vignettes, rapport, débits, « Aller à »). La pseudo-langue
 // a son propre fichier (`pseudo.spec.ts`) : elle n'existe que dans la construction `dist-mock`.
 //
 // Les balayages parcourent les quatre onglets de la vue centrale et les deux rubriques du panneau
 // Données, en 1920 × 1080 (tous les panneaux ouverts). Un défaut trouvé est corrigé dans le
 // composant concerné, jamais exempté ici. Analyses lancées dès la fin de l'indexation
 // (`analysis.launch = "always"` : TR 101 290 et débits).
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { covers } from "../../src/test/covers";
 import { bridgePerFile, expect, test } from "./fixtures";
 import { CENTRAL_TABS, DATA_TABS, analysed, eachState } from "./sweep";
@@ -22,7 +21,7 @@ test.use({ viewport: { width: 1920, height: 1080 } });
 const FRENCH_MARKS = /[àâçéèêëîïôöûùüÿœæ«»]/iu;
 /** Mots français de l'interface (aucun n'est un mot anglais). */
 const FRENCH_WORDS =
-  /\b(?:Fichier|Ouvrir|Réglages|Rapport|Données|Débits?|Vidéo|Syntaxe|erreurs?|avertissements?|Aller|précédente|suivante|Moteur|connecté|Indexation|terminée|Flux|paquets?|octets|Toutes|seules|Regrouper|Famille|Exporter|Aide|Outils|Affichage|Journal|Décodage|matériel|logiciel|Aucune?|bientôt|Lancer|Relancer|Interrompre|Fenêtre|Moyen(?:ne)?|Durée|Taille|images?)\b/iu;
+  /\b(?:Fichier|Ouvrir|Réglages|Rapport|Données|Débits?|Vidéo|Syntaxe|erreurs?|avertissements?|Aller|précédente|suivante|Moteur|connecté|terminée|paquets?|octets|Toutes|seules|Regrouper|Famille|Exporter|Outils|Affichage|Décodage|matériel|logiciel|Aucune?|bientôt|Lancer|Relancer|Interrompre|Fenêtre|Moyen(?:ne)?|Durée|Taille)\b/iu;
 
 /**
  * Textes visibles de l'écran principal et textes portés par ses éléments (infobulles, noms
@@ -73,9 +72,10 @@ test.describe("english system language", () => {
 function untipped(page: Page): Promise<string[]> {
   return page.getByTestId("shell").evaluate((shell) => {
     const interactive =
-      'button, input, select, textarea, a[href], [role="tab"], [role="separator"], [role="slider"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="treeitem"], [tabindex]:not([tabindex="-1"])';
-    // Clés des données : lignes clé / valeur, en-têtes de colonnes.
-    const keys = '[data-testid="kv-key"], th, [role="columnheader"]';
+      'button, input, select, textarea, a[href], [role="tab"], [role="separator"], [role="slider"], [role="radio"], [role="checkbox"], [role="switch"], [role="menuitem"], [role="treeitem"], [role="row"][aria-selected], [tabindex]:not([tabindex="-1"])';
+    // Clés des données : lignes clé / valeur, en-têtes de colonnes (cellules d'en-tête, ou
+    // libellés d'une ligne d'en-tête décorative : arbre de structure, volets de la Syntaxe).
+    const keys = '[data-testid="kv-key"], th, [role="columnheader"], .st-cols > *, .sx-cols > *';
     const out: string[] = [];
     for (const el of shell.querySelectorAll(`${interactive}, ${keys}`)) {
       if (!el.checkVisibility({ visibilityProperty: true })) continue;
@@ -213,50 +213,53 @@ test("tab order covers the whole main screen with a visible focus", async ({ app
   }
 });
 
+/** Image médiane de `tr_cc`, sous un clic au milieu du graphe des débits (relevée sur le pont). */
+const BITRATE_MIDDLE = 250;
+
+/**
+ * `tr_cc` (manifeste et rapport du moteur) : messages de la famille Transport (ruptures de
+ * continuité sur l'audio, PID 0x101, et la vidéo), situés par leur seule position dans le fichier,
+ * aux images 50 (1 message), 150 (2), 200 (4) et 300 (1) ; aucun ailleurs. Les messages TR 101 290
+ * des mêmes images (famille filtrée ici, pour que les 8 lignes tiennent dans le rapport) suivent la
+ * même règle, vérifiée côté moteur (`report_of_frame_is_the_inverse_of_the_frame_column`).
+ */
+const MESSAGES_AT: Readonly<Record<number, number>> = { 50: 1, 150: 2, 200: 4, 300: 1 };
+
 /**
  * Toutes les vues présentes sur l'image `pres` : vignettes, barre de position, panneau Données,
- * rapport (`data-current` sur les seuls messages de l'image), vue Vidéo, puis vue Syntaxe ; rend
- * l'écran sur la vue Vidéo.
+ * rapport (`data-current` sur les seuls messages de l'image, qui sont tous ceux dont la colonne
+ * « Image » vaut `pres`), vue Vidéo, puis vue Syntaxe ; rend l'écran sur la vue Vidéo.
  */
 async function everyViewAt(page: Page, pres: number): Promise<void> {
   const n = String(pres);
-  await expect(page.locator(`[data-testid="thumb"][data-pres="${n}"]`)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-testid="thumb"][aria-selected="true"]')).toHaveAttribute("data-pres", n);
   await expect(page.getByTestId("posbar-cursor")).toHaveAttribute("data-pres", n);
   await expect(page.getByTestId("data-panel").locator('[data-testid="kv"][data-key="data-pres"]').getByTestId("kv-text")).toHaveText(n);
-  // Le message de syntaxe est celui de l'image 0 : marqué sur elle seule.
-  if (pres === SPS_FRAME) await expect(spsRow(page)).toHaveAttribute("data-current", "true");
-  else await expect(spsRow(page)).not.toHaveAttribute("data-current");
-  await expect(page.locator('[data-testid="report-row"][data-current="true"]')).toHaveCount(pres === SPS_FRAME ? 1 : 0);
+  const rows = page.getByTestId("report-row");
+  const count = MESSAGES_AT[pres] ?? 0;
+  await expect(rows.and(page.locator(`[data-pres="${n}"]`))).toHaveCount(count);
+  await expect(rows.and(page.locator('[data-current="true"]'))).toHaveCount(count);
+  await expect(rows.and(page.locator(`[data-current="true"]:not([data-pres="${n}"])`))).toHaveCount(0);
   await page.locator("#tab-video").click();
-  await expect(page.getByTestId("video-info")).toContainText(`Prés. ${n}`);
+  await expect(page.getByTestId("video-info")).toHaveAttribute("data-pres", n);
   await page.locator("#tab-syntax").click();
-  await expect(page.getByTestId("syntax-sub-au")).toContainText(`Image ${n} (`);
+  await expect(page.getByTestId("syntax-sub-au")).toHaveAttribute("data-pres", n);
   await page.locator("#tab-video").click();
 }
-
-/**
- * `syn_ts_sps_reserved` (manifeste) : 250 images, GOP de 25 ; le SPS de l'image 0 (position 564)
- * a `reserved_zero_2bits` à 3, que le contrôle de syntaxe (lancé à l'indexation) rattache à cette
- * image. Les messages TR 101 290 et de transport ne sont situés que par leur position : le rapport
- * ne les marque pas sur l'image courante (`report_of_frame`, voir docs/12-revue-m6a.md).
- */
-const SPS_FRAME = 0;
-const spsRow = (page: Page): Locator =>
-  page.getByTestId("report-row").filter({ hasText: "reserved_zero_2bits vaut 3 au lieu de 0" });
 
 test("thumbnails report bitrate and goto move every view to the same frame", async ({ app }) => {
   covers("UI.SYNC.01");
   const { page } = app;
-  await analysed(app, "syn_ts_sps_reserved.ts");
-  // Rapport à plat, messages de syntaxe seuls (le message de l'image 0 toujours rendu).
+  await analysed(app, "tr_cc.ts");
+  // Rapport à plat, famille Transport : ses 8 messages rendus.
   await page.getByTestId("report-group").uncheck();
-  await page.getByTestId("report-family").selectOption("syntax");
-  await expect(spsRow(page)).toHaveCount(1);
+  await page.getByTestId("report-family").selectOption("transport");
+  await expect(page.locator('[data-testid="report-row"][data-seq]')).toHaveCount(8);
   await everyViewAt(page, 0);
   // Vignettes : clic sur l'image 3.
   await page.locator('[data-testid="thumb"][data-pres="3"]').click();
   await everyViewAt(page, 3);
-  // Débits : clic à 50 % de la durée du graphe, image médiane (125).
+  // Débits : clic à 50 % de la durée du graphe.
   await page.locator("#tab-bitrate").click();
   await expect(page.getByTestId("br-state")).toHaveAttribute("data-run", "complete", { timeout: 60_000 });
   await expect(page.getByTestId("br-plot")).toHaveAttribute("data-ready", "true");
@@ -264,13 +267,13 @@ test("thumbnails report bitrate and goto move every view to the same frame", asy
   const box = await over.boundingBox();
   if (box === null) throw new Error("zone tracée absente");
   await over.click({ position: { x: box.width / 2, y: box.height / 2 } });
-  await everyViewAt(page, 125);
-  // « Aller à » 200.
+  await everyViewAt(page, BITRATE_MIDDLE);
+  // « Aller à » 200 : les 4 messages de l'image marqués.
   const input = page.getByTestId("goto-input");
   await input.fill("200");
   await input.press("Enter");
   await everyViewAt(page, 200);
-  // Rapport : double-clic sur le message du SPS, image 0.
-  await spsRow(page).dblclick();
-  await everyViewAt(page, SPS_FRAME);
+  // Rapport : double-clic sur la rupture de continuité de l'image 50 (située par sa position).
+  await page.locator('[data-testid="report-row"][data-msg="ts-cc-gap"][data-pres="50"]').dblclick();
+  await everyViewAt(page, 50);
 });

@@ -23,8 +23,8 @@ use std::sync::Arc;
 use ma_core::{AuSource, CauseKind, Family};
 use ma_open::{FrameAt, MediaFile};
 use ma_store::{
-    MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, ReadLane, RunKind,
-    RunScope, Store, StoredMessage,
+    FrameScope, MessageCounts, MessageFilter, MessageGroup, PageAt, PageFrom, PidSel, ReadLane,
+    RunKind, RunScope, Store, StoredMessage,
 };
 use ma_tr101290::indicator_of;
 use ma_ts::TsStructure;
@@ -192,27 +192,68 @@ pub(crate) fn groups(store: &Store, filter: &ReportFilter) -> Result<ReportGroup
     })
 }
 
-/// Messages rattachés à l'image `decode_idx` de la piste `video` (ceux du PID de la vidéo, ou
-/// sans PID pour un ES brut), `limit` au plus (un de plus est lu pour savoir s'il y en a
-/// d'autres).
+/// Messages dont l'image (colonne « Image », [`Locator::frame`], celle de `report_target`) est
+/// l'image `decode_idx` de la piste `video`, `limit` au plus (un de plus est lu pour savoir s'il
+/// y en a d'autres) : ceux rattachés à l'image sur le PID de la vidéo (sans PID pour un ES
+/// brut) ; dans un TS, aussi ceux rattachés à l'image dans un programme dont `video` est la
+/// vidéo de référence (TR 101 290, PID d'une piste non vidéo, sans PID), et ceux qui n'ont que
+/// leur position, quand elle tombe dans l'image (`MediaFile::frame_span_on`, même règle que
+/// `MediaFile::locate_frame_on`).
 pub(crate) fn of_frame(
     media: &dyn MediaFile,
     video: u32,
     decode_idx: u32,
     limit: u32,
 ) -> Result<ReportOfFrame, ApiError> {
-    if !media.videos().iter().any(|t| t.id == video) {
+    let videos = media.videos();
+    if !videos.iter().any(|t| t.id == video) {
         return Err(ApiError::UnknownVideo { video });
     }
-    let pid = if media.ts_structure().is_some() {
-        Some(u16::try_from(video).map_err(|_| ApiError::UnknownVideo { video })?)
-    } else {
-        None
+    let mut scope = FrameScope {
+        decode_idx,
+        ..FrameScope::default()
     };
+    if let Some((ts, _)) = media.ts_structure() {
+        scope.pid = Some(u16::try_from(video).map_err(|_| ApiError::UnknownVideo { video })?);
+        scope.programs = ts
+            .programs
+            .iter()
+            .map(|p| p.number)
+            .filter(|&p| media.reference_video(p) == Some(video))
+            .collect();
+        if let Some(&first) = scope.programs.first() {
+            scope.span = media
+                .frame_span_on(ReadLane::Query, first, decode_idx)
+                .map_err(|e| convert::store_error(&e))?;
+        }
+        let locator = Locator::new(media);
+        let mut pids: Vec<u16> = ts
+            .programs
+            .iter()
+            .flat_map(|p| {
+                [p.pmt_pid]
+                    .into_iter()
+                    .chain(p.pcr_pid)
+                    .chain(p.streams.iter().map(|s| s.pid))
+            })
+            .filter(|&pid| {
+                locator
+                    .program_of(pid)
+                    .is_some_and(|p| scope.programs.contains(&p))
+            })
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        scope.program_pids = pids;
+        scope.video_pids = videos
+            .iter()
+            .filter_map(|t| u16::try_from(t.id).ok())
+            .collect();
+    }
     let f = message_filter(&ReportFilter::default());
     let mut messages = media
         .store()
-        .messages_of_frame(&f, pid, decode_idx, limit.saturating_add(1))
+        .messages_in_frame(&f, &scope, limit.saturating_add(1))
         .map_err(|e| convert::store_error(&e))?;
     let more = messages.len() > limit as usize;
     messages.truncate(limit as usize);
