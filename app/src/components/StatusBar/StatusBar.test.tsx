@@ -9,6 +9,7 @@ import {
   syntheticOpeningSession,
   syntheticReadySession,
   syntheticSettings,
+  syntheticStructure,
 } from "../../test/fixtures/syntheticEngine";
 import { renderWithApp } from "../../test/render";
 import { StatusBar } from "./StatusBar";
@@ -24,6 +25,15 @@ function indexJob(job: number, state: JobInfo["state"], session = 1): JobInfo {
 
 function renderBar(o: { transport?: FakeTransport; index?: IndexInfo | null; jobs?: JobInfo[]; locale?: "fr" | "en" } = {}) {
   const transport = o.transport ?? new FakeTransport();
+  // Moteur simulé pour la relecture faite à la connexion (réglages, session, journal, tâches) :
+  // aucun échec de relecture inventé par l'absence de gestionnaire (revue finale V-I9).
+  transport
+    .on("settings", () => syntheticSettings())
+    .on("session", () => syntheticReadySession(1))
+    .on("lifecycle", () => ({ messages: [] }))
+    .on("jobs", (r) => ({ session: r.session, value: { jobs: o.jobs ?? [] } }))
+    .on("structure", (r) => ({ type: "ready", session: r.session, value: syntheticStructure() }))
+    .on("select_video", (r) => ({ session: r.session, value: null }));
   const jobs: Record<number, JobInfo> = {};
   for (const j of o.jobs ?? []) jobs[j.job] = j;
   const r = renderWithApp(<StatusBar />, {

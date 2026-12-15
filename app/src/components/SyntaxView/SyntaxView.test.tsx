@@ -63,8 +63,15 @@ function row(p: "params" | "au", name: string, nth = 0): HTMLElement {
 }
 const cell = (r: HTMLElement, id: "val" | "len" | "off" | "int"): string => plain(within(r).getByTestId(`syntax-${id}`).textContent);
 
-async function loaded(): Promise<void> {
-  await waitFor(() => expect(rows("au").length).toBeGreaterThan(0));
+/**
+ * Attend les deux arbres chargés : le jeu actif et l'AU jusqu'à sa dernière unité (`last`), le
+ * contenu attendu et pas seulement une première ligne (revue finale V-I2).
+ */
+async function loaded(last = "SEI (6)"): Promise<void> {
+  await waitFor(() => {
+    expect(rows("params").length).toBeGreaterThan(0);
+    expect(rows("au").map(elOf)).toContain(last);
+  });
 }
 
 /** Déplie tout. */
@@ -469,5 +476,24 @@ describe("syntax view", () => {
     // Ni arbres de l'image 12 ni vue hexadécimale en chargement.
     expect(screen.queryByTestId("syntax-tree-au")).toBeNull();
     expect(screen.queryByTestId("hex-view")).toBeNull();
+  });
+
+  test("a frame the failed indexing never reached is said so instead of waiting forever", async () => {
+    const engine = syntheticSyntaxEngine();
+    engine.transport.on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 25, items: [] },
+    }));
+    const { store } = renderView(engine);
+    act(() => store.setState({ current: { video: SYNTHETIC_VIDEO, presIdx: 30 } }));
+    expect(await screen.findByText("Image 30 pas encore indexée")).toBeInTheDocument();
+    act(() =>
+      store.setState({
+        index: { bytes_done: 900_000, bytes_total: 1_880_000, complete: false, cancelled: false },
+        jobs: { 3: { ...syntheticJob(3, "failed"), kind: "index" } },
+      }),
+    );
+    expect(await screen.findByText("Image 30 non indexée")).toBeInTheDocument();
   });
 });

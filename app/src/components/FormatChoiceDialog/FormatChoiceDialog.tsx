@@ -9,7 +9,7 @@ import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from
 import { createPortal } from "react-dom";
 import { useT } from "../../i18n/I18nProvider";
 import { LED_LABEL_IDS, Led } from "../Led/Led";
-import { trapTab } from "../OpenDialog/trap";
+import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "./FormatChoiceDialog.css";
 
@@ -38,6 +38,7 @@ export function FormatChoiceDialog({
   onOpen: (format: FormatChoice, remember: boolean) => void;
   onCancel: () => void;
 }): JSX.Element {
+  useModal();
   const t = useT();
   const id = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -54,9 +55,7 @@ export function FormatChoiceDialog({
       dialog.current?.querySelector<HTMLInputElement>("input[type=radio]:checked") ??
       dialog.current?.querySelector<HTMLInputElement>("input[type=radio]");
     first?.focus();
-    return () => {
-      if (before instanceof HTMLElement && before.isConnected) before.focus();
-    };
+    return () => restoreFocus(before);
   }, []);
 
   const confirm = (): void => {

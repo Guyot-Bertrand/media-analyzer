@@ -9,7 +9,7 @@
 // au fil du pourcentage.
 import type { JobInfo, JobKind, Language } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { asFailure, EngineFailure } from "../../api/errors";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useApp, useAppStore, useClient } from "../../store/context";
@@ -19,9 +19,6 @@ import { Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import "./StatusBar.css";
 
-function asFailure(e: unknown): Failure {
-  return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
-}
 
 /** Tâches montrées par la barre (l'indexation a sa propre place ; les requêtes différées, aucune). */
 const SHOWN_KINDS: readonly JobKind[] = ["transport", "syntax_check", "export", "search_rebuild"];

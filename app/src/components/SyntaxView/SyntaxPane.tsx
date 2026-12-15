@@ -2,6 +2,7 @@
 // colonnes (élément, valeur, longueur et offset en bits, interprétation), lignes virtualisées
 // (`windowFor`) d'un `treegrid` à un seul arrêt de tabulation (`aria-activedescendant`), ligne
 // active décrite au clavier. Le rendu d'une ligne (textes, infobulle) vient de la vue.
+import { useViewport } from "../../hooks/useViewport";
 import { useCallback, useEffect, useId, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import { useT } from "../../i18n/I18nProvider";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
@@ -73,15 +74,7 @@ export function SyntaxPane({
     setScroller(el);
   }, []);
   const [scrollTop, setScrollTop] = useState(0);
-  const [viewport, setViewport] = useState(0);
-  useEffect(() => {
-    if (scroller === null) return;
-    const measure = (): void => setViewport(scroller.clientHeight);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(scroller);
-    return () => ro.disconnect();
-  }, [scroller]);
+  const viewport = useViewport(scroller);
   const count = rows.length;
   const win = windowFor(count, ROW_H, scrollTop, viewport);
   const at = activeKey === null ? -1 : rows.findIndex((r) => r.key === activeKey);

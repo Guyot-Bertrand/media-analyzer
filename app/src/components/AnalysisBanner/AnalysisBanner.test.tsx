@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 import { FakeTransport } from "../../test/fakeTransport";
 import { syntheticReadySession, syntheticSettings } from "../../test/fixtures/syntheticEngine";
+import { syntheticTrJob } from "../../test/fixtures/syntheticTransport";
 import { renderWithApp } from "../../test/render";
 import { AnalysisBanner } from "./AnalysisBanner";
 
@@ -111,5 +112,41 @@ describe("analysis banner", () => {
     fireEvent.click(await screen.findByTestId("analysis-launch"));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Indexation pas encore terminée/);
     expect(screen.getByTestId("analysis-launch")).toBeEnabled();
+  });
+
+  test("a pass just launched from a view disables launch until the analyses are read again", async () => {
+    const { transport } = setup();
+    const banner = await screen.findByTestId("analysis-banner");
+    expect(plain(banner.textContent)).toContain("À lancer : TR 101 290, débits, syntaxe");
+    expect(screen.getByTestId("analysis-launch")).toBeEnabled();
+    // Passe transport lancée depuis la vue : relecture en attente, « Lancer » inactif.
+    let answer: (() => void) | null = null;
+    transport.on(
+      "analyses",
+      (r) =>
+        new Promise((resolve) => {
+          answer = () => resolve({ session: r.session, value: analyses(["tr101290", "bitrate"]) });
+        }),
+    );
+    act(() => transport.emit({ type: "job", job: syntheticTrJob("running", 0) }));
+    await waitFor(() => expect(answer).not.toBeNull());
+    expect(screen.getByTestId("analysis-launch")).toBeDisabled();
+    // Relue : seule la syntaxe reste proposée, « Lancer » de nouveau actif.
+    act(() => answer?.());
+    await waitFor(() => expect(plain(screen.getByTestId("analysis-banner").textContent)).toContain("À lancer : syntaxe"));
+    expect(screen.getByTestId("analysis-launch")).toBeEnabled();
+    expect(startCalls(transport)).toEqual([]);
+  });
+
+  test("a lifecycle step of the session reads the analyses again", async () => {
+    const { transport } = setup();
+    await screen.findByTestId("analysis-banner");
+    const reads = transport.calls.filter((c) => c.method === "analyses").length;
+    transport.on("analyses", (r) => ({ session: r.session, value: analyses(["tr101290", "bitrate", "syntax"]) }));
+    act(() =>
+      transport.emit({ type: "lifecycle", message: { seq: 7, severity: "info", message: { id: "lifecycle-x", params: [] } } }),
+    );
+    await waitFor(() => expect(transport.calls.filter((c) => c.method === "analyses").length).toBeGreaterThan(reads));
+    await waitFor(() => expect(screen.queryByTestId("analysis-banner")).toBeNull());
   });
 });

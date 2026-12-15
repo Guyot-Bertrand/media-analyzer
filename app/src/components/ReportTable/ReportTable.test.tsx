@@ -479,4 +479,3 @@ describe("report table", () => {
     expect(screen.getByTestId("export-scope")).toHaveTextContent("3");
   });
 });
-

@@ -4,6 +4,7 @@ import type uPlot from "uplot";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { RenderLocale } from "../../i18n/locale";
 import { FakeTransport } from "../../test/fakeTransport";
+import { EngineClient } from "../../api/client";
 import {
   SYNTHETIC_THEME_COLORS,
   syntheticNoStats,
@@ -74,6 +75,7 @@ const live = (): InstanceType<typeof plots> => {
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   plots.made = [];
   for (const name of Object.keys(SYNTHETIC_THEME_COLORS[0])) document.documentElement.style.removeProperty(name);
   delete document.documentElement.dataset["theme"];
@@ -353,18 +355,22 @@ describe("bitrate view", () => {
   });
 
   test("a bitrate reply that arrives after a session change is ignored", async () => {
-    let release: (() => Promise<void>) | null = null;
+    let release: (() => void) | null = null;
+    // Lectures de la session 1 telles que la vue les reçoit (promesses du client) : attendues après
+    // la réponse, leur suite dans la vue (abonnée avant) est passée — attente sans minuterie.
+    const asked: Promise<unknown>[] = [];
+    const spy = vi.spyOn(EngineClient.prototype, "query");
+    const answers = (): void => {
+      spy.mock.calls.forEach(([method, req], i) => {
+        const p = spy.mock.results[i]?.value as Promise<unknown> | undefined;
+        if (method === "bitrate_stats" && req.session === 1 && p !== undefined && !asked.includes(p)) asked.push(p);
+      });
+    };
     const transport = new FakeTransport()
       .on("bitrate_stats", (r) =>
         r.session === 1
           ? new Promise((resolve) => {
-              release = async () => {
-                const reply = { type: "ready", session: 1, value: syntheticStats() } as const;
-                resolve(reply);
-                // Rendue, puis toute la chaîne de promesses qui la porte jusqu'à la vue : une
-                // tâche (macrotâche) ne passe qu'une fois toutes les microtâches écoulées.
-                await new Promise<void>((done) => setTimeout(done, 0));
-              };
+              release = () => resolve({ type: "ready", session: 1, value: syntheticStats() } as const);
             })
           : { type: "ready", session: r.session, value: syntheticNoStats() },
       )
@@ -378,7 +384,10 @@ describe("bitrate view", () => {
     await screen.findByTestId("br-run");
     // La réponse de la session 1 arrive et est traitée (React compris) avant les vérifications.
     await act(async () => {
-      await release?.();
+      release?.();
+      answers();
+      expect(asked.length).toBeGreaterThan(0);
+      await Promise.allSettled(asked);
     });
     // Elle n'est jamais montrée pour la session 2.
     expect(screen.getByTestId("br-run")).toBeInTheDocument();

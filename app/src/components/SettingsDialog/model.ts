@@ -3,7 +3,7 @@
 // par section. Bornes des champs : celles du contrat (`JUMP_GOPS_MIN/MAX`,
 // `MEAN_RATE_WINDOW_S_MIN/MAX`, dites dans les infobulles) ; au-delà du type, refusé à la saisie.
 import type { ExportFormat, FormatChoice, Settings, TrIndicatorCode } from "@contract";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../api/errors";
 import { normalizeExtension, normalizeExtensions } from "../../settings/extensions";
 import type { UiPrefs } from "../../store/prefs";
 import type { Failure } from "../EmptyState/EmptyState";
@@ -169,9 +169,9 @@ export function extensionErrors(rows: ExtRow[]): Map<number, { kind: "empty" | "
 
 /** Échec de lecture ou d'écriture des réglages, dit dans le dialogue. */
 export function asFailure(e: unknown): Failure {
-  if (e instanceof EngineFailure || e instanceof TransportFailure) return e;
-  console.error("settings failed", e);
-  return new TransportFailure("other", String(e));
+  // Exception inattendue (ni moteur ni transport) : journalisée avant d'être montrée.
+  if (!(e instanceof EngineFailure || e instanceof TransportFailure)) console.error("settings failed", e);
+  return toFailure(e);
 }
 
 /** Cases de la section, pour « Tout cocher » : état de chacune, et brouillon toutes cochées ou non. */

@@ -18,7 +18,7 @@ import { useMsg, useT } from "../../i18n/I18nProvider";
 import { mergeEdits, sameValue } from "../../settings/edits";
 import { useApp, useAppStore } from "../../store/context";
 import { ViewError, LoadingState, useFailureText, type Failure } from "../EmptyState/EmptyState";
-import { trapTab } from "../OpenDialog/trap";
+import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { DisplaySection } from "./DisplaySection";
 import { LogsSection } from "./LogsSection";
@@ -64,6 +64,7 @@ export function SettingsDialog({
   initialSection?: SettingsSection;
   onClose: () => void;
 }): JSX.Element {
+  useModal();
   const t = useT();
   const msg = useMsg();
   const failureText = useFailureText();
@@ -109,7 +110,7 @@ export function SettingsDialog({
     load();
     return () => {
       live.current = false;
-      if (before instanceof HTMLElement && before.isConnected) before.focus();
+      restoreFocus(before);
     };
     // Une fois, à l'ouverture.
     // eslint-disable-next-line react-hooks/exhaustive-deps

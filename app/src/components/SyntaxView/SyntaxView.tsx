@@ -9,16 +9,18 @@
 // (`omitted`), arbres bornés (feuilles `not_detailed_data`), place inconnue des unités d'un jeu
 // (`offset_known`) sont dits, jamais devinés. Le contrôle de syntaxe de tout le fichier (messages
 // au rapport) se lance d'ici (`start_analysis`).
+import { useFrameItem } from "../../hooks/useFrameItem";
+import { NotIndexedState } from "../EmptyState/NotIndexedState";
+import { useSessionAction } from "../../hooks/useSessionAction";
 import { MAX_DETAILED_UNITS, type ActiveParamView, type ParamValue, type SyntaxFrame } from "@contract";
 import { useMemo, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
-import { useEngineQuery, type QueryState } from "../../hooks/useEngineQuery";
+import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { useApp, useClient } from "../../store/context";
 import { firstNodeStartingIn } from "../../syntax/bits";
-import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { HexView, type HexUnit } from "../HexView/HexView";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { CheckStatus, syntaxJob } from "./CheckStatus";
@@ -60,17 +62,6 @@ function paramNumber(params: [string, ParamValue][], key: string): number | null
   return v !== undefined && v.type !== "text" ? v.value : null;
 }
 
-/** Valeur à afficher : la réponse, sinon la précédente de la même session. */
-function valueOf<T>(q: QueryState<T>): T | null {
-  switch (q.status) {
-    case "idle":
-      return null;
-    case "ready":
-      return q.value;
-    default:
-      return q.previous;
-  }
-}
 
 export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Element {
   const t = useT();
@@ -91,28 +82,14 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   const video = current?.video ?? null;
   const presIdx = current?.presIdx ?? null;
   // Codec de la piste, rendu par le moteur (`VideoInfo.codec`).
-  const codec = useApp((s) => s.session?.file?.videos.find((v) => v.video === video)?.codec ?? null);
+  const videos = useApp((s) => s.session?.file?.videos ?? null);
+  const codec = videos?.find((v) => v.video === video)?.codec ?? null;
 
   const [attempt, setAttempt] = useState(0);
   const base = session !== null && video !== null ? { session, video } : null;
-  // Images publiées de la piste : la fenêtre est relue quand l'index avance tant qu'elle ne
-  // contient pas l'image courante (image pas encore publiée, ou détail de son AU pas encore en base).
-  const published = useApp((s) => s.published.find((p) => p.video === video)?.published ?? null);
-  // Image courante trouvée absente de la fenêtre (clé session:piste:image), en attente de l'index.
-  const [waiting, setWaiting] = useState<string | null>(null);
-  const imageKey = base !== null && presIdx !== null ? `${base.session}:${base.video}:${presIdx}` : null;
-  const waitIndex = imageKey !== null && waiting === imageKey;
-  // Rang de décodage de l'image courante.
-  const itemQ = useEngineQuery(
-    "frames_window",
-    base !== null && presIdx !== null ? { ...base, mode: "all", pres_idx: presIdx, count: 1 } : null,
-    { attempt, version: waitIndex ? String(published ?? "") : "" },
-  );
-  const item = valueOf(itemQ)?.items.find((i) => i.pres_idx === presIdx) ?? null;
-  // Fenêtre lue sans l'image courante : image pas encore indexée (dit, jamais « en cours »), aussi
-  // pendant la relecture qui suit l'avancée de l'index.
-  if (itemQ.status === "ready" && (item === null) !== waitIndex) setWaiting(item === null ? imageKey : null);
-  const notIndexed = (itemQ.status === "ready" && item === null) || (waitIndex && itemQ.status === "loading");
+  // Image courante (règle commune `useFrameItem`) : absente, pas encore indexée ou jamais.
+  const { item, query: itemQ, missing } = useFrameItem(base, presIdx, attempt);
+  const notIndexed = missing !== null;
   const frameQ = useEngineQuery("syntax_frame", base !== null && item !== null ? { ...base, decode_idx: item.decode_idx } : null, {
     attempt,
   });
@@ -267,19 +244,9 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
 
   // Contrôle de syntaxe de tout le fichier.
   const job = syntaxJob(jobs);
-  const [launch, setLaunch] = useState<{ session: number; state: "sent" | Failure } | null>(null);
-  const launchState = launch !== null && launch.session === session ? launch.state : null;
-  const startCheck = (): void => {
-    if (session === null) return;
-    setLaunch({ session, state: "sent" });
-    client.answer("start_analysis", { session, kinds: ["syntax"] }).then(
-      () => setLaunch((x) => (x !== null && x.session === session ? null : x)),
-      (e: unknown) => {
-        const error = e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
-        setLaunch((x) => (x !== null && x.session === session ? { session, state: error } : x));
-      },
-    );
-  };
+  const check = useSessionAction(session);
+  const launchState = check.state;
+  const startCheck = (): void => check.run((s) => client.answer("start_analysis", { session: s, kinds: ["syntax"] }));
 
   // Lignes : textes et infobulles.
   const view = rowViewer({ t, msg, n, hex, upper, codec, unknownText });
@@ -302,14 +269,8 @@ export function SyntaxView({ compact = false }: { compact?: boolean }): JSX.Elem
   } else if (failed !== null) {
     // Lecture en échec : ni les arbres d'une image précédente ni la vue hexadécimale.
     body = <ViewError error={failed} onRetry={retry} />;
-  } else if (notIndexed) {
-    body = (
-      <EmptyState
-        led="info"
-        title={t("syntax-not-indexed", { n: n(current.presIdx) })}
-        body={t("syntax-not-indexed-body")}
-      />
-    );
+  } else if (missing !== null) {
+    body = <NotIndexedState presIdx={current.presIdx} missing={missing} bodyId="syntax-not-indexed-body" />;
   } else if (frame === null) {
     body = <LoadingState />;
   } else {

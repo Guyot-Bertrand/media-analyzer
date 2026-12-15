@@ -33,9 +33,22 @@ interface ChildProps {
   "aria-describedby"?: string;
   onMouseEnter?: (e: MouseEvent<HTMLElement>) => void;
   onMouseLeave?: (e: MouseEvent<HTMLElement>) => void;
+  onMouseDownCapture?: (e: MouseEvent<HTMLElement>) => void;
   onFocusCapture?: (e: FocusEvent<HTMLElement>) => void;
   onBlurCapture?: (e: FocusEvent<HTMLElement>) => void;
   onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void;
+}
+
+/** Élément sur lequel le pointeur vient d'appuyer : le focus qu'il reçoit n'est pas un focus clavier. */
+const press: { target: EventTarget | null } = { target: null };
+function markPress(target: EventTarget): void {
+  press.target = target;
+}
+/** Vrai si `target` reçoit le focus d'un appui du pointeur (l'appui est consommé). */
+function takePress(target: EventTarget): boolean {
+  const pressed = press.target === target;
+  press.target = null;
+  return pressed;
 }
 
 /** Position fixe de l'infobulle d'après la boîte de l'élément. */
@@ -78,6 +91,8 @@ export function Tooltip({
     return () => window.removeEventListener(OPEN_EVENT, onOther);
   }, [isOpen, id]);
   const close = (): void => setAnchor(null);
+  // Focus reçu sans appui du pointeur (clavier) ; appui en cours sur l'élément.
+  const [keyFocus, setKeyFocus] = useState(false);
   const described = [p["aria-describedby"], anchor === null ? undefined : id]
     .filter((x) => x !== undefined)
     .join(" ");
@@ -90,17 +105,26 @@ export function Tooltip({
     },
     onMouseLeave: (e) => {
       p.onMouseLeave?.(e);
-      if (hover) close();
+      // Élément focalisé sans pointeur (clavier) : son infobulle de focus reste ouverte après le survol.
+      if (hover && !(keyFocus && e.currentTarget === document.activeElement)) close();
     },
     // Phase de capture : laisse `onFocus`/`onBlur` à l'enfant (le séparateur des panneaux les
     // impose), et ne s'ouvre que pour l'élément lui-même, pas pour un descendant focalisé.
+    onMouseDownCapture: (e) => {
+      p.onMouseDownCapture?.(e);
+      markPress(e.currentTarget);
+    },
     onFocusCapture: (e) => {
       p.onFocusCapture?.(e);
-      if (e.target === e.currentTarget) open(e);
+      if (e.target !== e.currentTarget) return;
+      setKeyFocus(!takePress(e.currentTarget));
+      open(e);
     },
     onBlurCapture: (e) => {
       p.onBlurCapture?.(e);
-      if (e.target === e.currentTarget) close();
+      if (e.target !== e.currentTarget) return;
+      setKeyFocus(false);
+      close();
     },
     onKeyDown: (e) => {
       p.onKeyDown?.(e);

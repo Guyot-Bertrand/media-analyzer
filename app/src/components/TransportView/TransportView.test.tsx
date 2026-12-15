@@ -265,4 +265,19 @@ describe("transport view", () => {
     expect(screen.getByTestId("tr-state")).toHaveTextContent(/État de l’analyse inconnu/);
     expect(screen.queryByTestId("tr-stop")).toBeNull();
   });
+
+  test("a histogram read failure is told by the common tooltip, never a native title", async () => {
+    const transport = engine(() => syntheticDashboard("complete")).on("tr_histogram", () => ({
+      type: "internal",
+      message: { id: "err-internal-x", params: [] },
+    }));
+    renderView(transport);
+    await waitFor(() => expect(within(row("1.4")).getByTestId("tr-hist").dataset["state"]).toBe("error"));
+    const cell = within(row("1.4")).getByTestId("tr-hist");
+    expect(cell).not.toHaveAttribute("title");
+    const tip = cell.getAttribute("data-tip") ?? "";
+    expect(tip).not.toBe("");
+    fireEvent.mouseEnter(cell);
+    expect(screen.getAllByRole("tooltip").map((t) => t.textContent)).toContain(tip);
+  });
 });

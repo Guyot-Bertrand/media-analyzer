@@ -7,7 +7,7 @@
 // protocole, dite comme une erreur, jamais montrée comme une AU vide.
 import type { SessionId } from "@contract";
 import { useEffect, useState } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { TransportFailure, asFailure } from "../../api/errors";
 import { useClient } from "../../store/context";
 import type { Failure } from "../EmptyState/EmptyState";
 
@@ -40,7 +40,7 @@ export function useSyntaxBytes(
       },
       (e: unknown) => {
         if (!live) return;
-        const error = e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
+        const error = asFailure(e);
         setSettled({ key, state: { status: "error", error } });
       },
     );

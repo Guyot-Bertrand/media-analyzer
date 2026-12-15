@@ -10,16 +10,17 @@
 // d'ici, jamais quand une passe de transport est déjà en cours (elle serait relancée de zéro).
 // Un point dont l'image n'est pas encore connue (`frame_pending`, index en cours) le dit au lieu
 // de mener à une autre image ; la série est relue quand l'index avance.
+import { useSessionAction } from "../../hooks/useSessionAction";
 import { MAX_SERIES_POINTS, type AnalysisRef, type BitrateSeries, type BitrateStats, type JobInfo, type StructureNode } from "@contract";
 import { useEffect, useId, useMemo, useState, type JSX, type KeyboardEvent } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
 import { formatPid } from "../../format/pid";
 import { useCoalescedQuery } from "../../hooks/useCoalescedQuery";
 import { formatBytes, formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
+import { publishedOf } from "../../store/app";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { goToFrame } from "../../store/goto";
-import { EmptyState, LoadingState, ViewError, useFailureText, type Failure } from "../EmptyState/EmptyState";
+import { EmptyState, LoadingState, ViewError, useFailureText } from "../EmptyState/EmptyState";
 import { LED_LABEL_IDS, Led, type LedState } from "../Led/Led";
 import { Tooltip } from "../Tooltip/Tooltip";
 import { BitrateTable } from "./BitrateTable";
@@ -32,9 +33,6 @@ import "./BitrateView.css";
 /** Fenêtres glissantes proposées pour les extrêmes (ms) ; 1 s par défaut. */
 const WINDOWS = [100, 1000] as const;
 
-function asFailure(e: unknown): Failure {
-  return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
-}
 
 function percentOf(a: AnalysisRef): number {
   return a.bytes_total > 0 ? Math.floor((a.bytes_done * 100) / a.bytes_total) : 0;
@@ -83,7 +81,8 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
   const upper = useApp((s) => s.settings?.ui.hex_uppercase ?? true);
   const jobs = useApp((s) => s.jobs);
   const video = useApp((s) => s.current?.video ?? s.selection.video ?? s.session?.file?.video ?? null);
-  const published = useApp((s) => s.published.find((v) => v.video === video)?.published ?? 0);
+  const publishedList = useApp((s) => s.published);
+  const published = publishedOf(publishedList, video) ?? 0;
   // Index en cours : des points peuvent attendre leur image ; la série est relue quand il avance.
   const indexing = useApp((s) => (s.index === null || s.index.complete ? "" : String(s.index.bytes_done)));
   const session = ready ? sessionId : null;
@@ -121,23 +120,16 @@ export function BitrateView({ root, compact = false }: { root: StructureNode | n
   );
 
   // Lancement, interruption.
-  const [action, setAction] = useState<{ session: number; state: "sent" | Failure } | null>(null);
-  const act = action !== null && action.session === session ? action.state : null;
-  const run = (send: () => Promise<unknown>): void => {
-    if (session === null) return;
-    setAction({ session, state: "sent" });
-    send().then(
-      () => setAction((x) => (x !== null && x.session === session ? null : x)),
-      (e: unknown) => setAction((x) => (x !== null && x.session === session ? { session, state: asFailure(e) } : x)),
-    );
-  };
+  const action = useSessionAction(session);
+  const act = action.state;
   const launch = (): void => {
-    if (session !== null && !busy) run(() => client.answer("start_analysis", { session, kinds: ["bitrate"] }));
+    if (session !== null && !busy) action.run((s) => client.answer("start_analysis", { session: s, kinds: ["bitrate"] }));
   };
   const stop = (): void => {
     const j = analysis?.job ?? null;
-    if (session !== null && j !== null) run(() => client.call("cancel_job", { session, job: j }));
+    if (j !== null) action.run((s) => client.call("cancel_job", { session: s, job: j }));
   };
+
 
   const points = useMemo(() => series?.points ?? [], [series]);
   const pids = useMemo(() => (points[0]?.bps ?? []).map((b) => b.pid), [points]);

@@ -20,12 +20,13 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { EngineFailure, TransportFailure, asFailure } from "../../api/errors";
 import { useEngineQuery } from "../../hooks/useEngineQuery";
 import { useShortcuts, type Shortcut } from "../../hooks/useShortcuts";
 import { useLocale, useMsg, useT } from "../../i18n/I18nProvider";
 import { formatInt } from "../../i18n/format";
 import { goToFrame } from "../../store/goto";
+import { publishedOf } from "../../store/app";
 import { useApp, useAppStore, useClient } from "../../store/context";
 import { FrameFeed, type FrameResult } from "../../video/feed";
 import { createSharedRenderer, type ContextEvents, type SharedRenderer } from "../../video/gl";
@@ -232,7 +233,8 @@ export function ThumbnailBar({
   const counts = useApp((s) => s.reportCounts);
   const video = current?.video ?? null;
   const presIdx = current?.presIdx ?? null;
-  const published = useApp((s) => s.published.find((p) => p.video === video)?.published ?? 0);
+  const publishedList = useApp((s) => s.published);
+  const published = publishedOf(publishedList, video) ?? 0;
   const session = ready ? sessionId : null;
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -304,7 +306,7 @@ export function ThumbnailBar({
           // Vignettes refusées : chaque carte voulue dit la raison (index et type restent affichés).
           if (!live) return;
           const error =
-            e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
+            asFailure(e);
           setThumbsFailed({ key: thumbsKey, error });
         },
       );
@@ -350,7 +352,7 @@ export function ThumbnailBar({
           const r: ThumbResult =
             e instanceof EngineFailure
               ? { type: "failed", error: e.error }
-              : { type: "transport", failure: e instanceof TransportFailure ? e : new TransportFailure("other", String(e)) };
+              : { type: "transport", failure: asFailure(e) as TransportFailure };
           settle(k, r);
         },
       );
@@ -400,7 +402,7 @@ export function ThumbnailBar({
         else setNotice(t("nav-message-no-frame"));
       },
       (e: unknown) => {
-        const f = e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
+        const f = asFailure(e);
         setNotice(failureText(f).message);
       },
     );

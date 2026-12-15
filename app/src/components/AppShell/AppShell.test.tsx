@@ -222,10 +222,19 @@ describe("app shell", () => {
     const recent = screen.getByRole("button", { name: "Récents" });
     expect(recent).toHaveAttribute("aria-disabled", "true");
     fireEvent.mouseEnter(recent);
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Fichiers récents");
+    // « Bientôt » sans raccourci (comme les menus vides) : rien qui promette une action absente.
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Rouvrir un fichier récent (bientôt)");
+    expect(screen.getByRole("tooltip")).not.toHaveTextContent("Ctrl");
     fireEvent.mouseLeave(recent);
     act(() => recent.focus());
-    expect(screen.getByRole("tooltip")).toHaveTextContent("Fichiers récents");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Rouvrir un fichier récent (bientôt)");
+    act(() => recent.blur());
+    const exportView = screen.getByRole("button", { name: "Exporter la vue" });
+    expect(exportView).toHaveAttribute("aria-disabled", "true");
+    fireEvent.mouseEnter(exportView);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("(bientôt)");
+    expect(screen.getByRole("tooltip")).not.toHaveTextContent("Ctrl");
+    fireEvent.mouseLeave(exportView);
     fireEvent.click(recent);
     expect(store.getState().prefs.recent).toEqual([]);
     expect(screen.queryByRole("dialog")).toBeNull();

@@ -8,7 +8,8 @@
 import type { ExportFormat, JobId, ReportFilter, SessionId } from "@contract";
 import { useEffect, useId, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
+import { asFailure, EngineFailure, TransportFailure } from "../../api/errors";
 import { formatInt } from "../../i18n/format";
 import { useLocale, useT } from "../../i18n/I18nProvider";
 import { useApp, useClient, useHost } from "../../store/context";
@@ -42,9 +43,6 @@ type Phase =
   | { kind: "running"; job: JobId; path: string }
   | { kind: "refused"; error: Failure };
 
-function asFailure(e: unknown): Failure {
-  return e instanceof EngineFailure || e instanceof TransportFailure ? e : new TransportFailure("other", String(e));
-}
 
 export function ExportDialog({
   session,
@@ -62,6 +60,7 @@ export function ExportDialog({
   running?: boolean;
   onClose: () => void;
 }): JSX.Element {
+  useModal();
   const t = useT();
   const locale = useLocale();
   const lang = locale === "en" ? "en" : "fr";
@@ -74,7 +73,8 @@ export function ExportDialog({
 
   const logs = useApp((s) => s.settings?.logs ?? null);
   const file = useApp((s) => s.session?.file ?? null);
-  const current = useApp((s) => s.sessionId === session);
+  const currentSession = useApp((s) => s.sessionId);
+  const current = currentSession === session;
   const [format, setFormat] = useState<ExportFormat>(() => logs?.export_format ?? "csv");
   const [path, setPath] = useState(() => {
     const work = logs?.work_dir?.trim() ?? "";
@@ -88,16 +88,17 @@ export function ExportDialog({
   const cancelAsked = useRef(false);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [invalid, setInvalid] = useState<string | null>(null);
-  const job = useApp((s) => (phase.kind === "running" ? (s.jobs[phase.job] ?? null) : null));
+  // Sélecteur sans état local (revue finale V-I1) : un sélecteur qui lirait `phase` pourrait manquer
+  // l'événement `done` arrivé entre le rendu et l'effet d'abonnement ; la tâche se tire au rendu.
+  const jobs = useApp((s) => s.jobs);
+  const job = phase.kind === "running" ? (jobs[phase.job] ?? null) : null;
 
   // Focus sur l'action principale à l'ouverture (comme les dialogues d'erreur) ; rendu à l'élément
   // d'origine à la fermeture.
   useEffect(() => {
     const before = document.activeElement;
     startButton.current?.focus();
-    return () => {
-      if (before instanceof HTMLElement) before.focus();
-    };
+    return () => restoreFocus(before);
   }, []);
 
   const complete = (prefix: string): void => {
@@ -190,19 +191,7 @@ export function ExportDialog({
       else onClose();
       return;
     }
-    if (e.key !== "Tab" || dialog.current === null) return;
-    const focusable = [
-      ...dialog.current.querySelectorAll<HTMLElement>("input:not([disabled]), button:not([disabled])"),
-    ].filter((el) => !(el instanceof HTMLInputElement && el.type === "radio" && !el.checked));
-    const first = focusable[0];
-    const last = focusable.at(-1);
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last?.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first?.focus();
-    }
+    trapTab(e, dialog.current);
   };
 
   const percent = job?.progress === null || job?.progress === undefined ? null : Math.round(job.progress * 100);

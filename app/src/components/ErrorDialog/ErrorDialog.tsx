@@ -4,6 +4,7 @@
 // Échap ferme.
 import { useEffect, useId, useRef, type JSX, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { restoreFocus, trapTab, useModal } from "../Dialog/modal";
 import { EngineFailure, type TransportFailure } from "../../api/errors";
 import { useT } from "../../i18n/I18nProvider";
 import { failureLed, useFailureText } from "../EmptyState/EmptyState";
@@ -46,6 +47,7 @@ export function ErrorDialog({
   /** « Réessayer » (moteur injoignable). */
   onRetry?: () => void;
 }): JSX.Element {
+  useModal();
   const t = useT();
   const id = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -56,8 +58,11 @@ export function ErrorDialog({
   const retry = lost ? onRetry : undefined;
   const choose = lost ? undefined : onChooseFile;
 
+  // Focus sur l'action principale ; rendu à l'élément d'origine à la fermeture (s'il est encore là).
   useEffect(() => {
+    const before = document.activeElement;
     (primary.current ?? dialog.current?.querySelector("button"))?.focus();
+    return () => restoreFocus(before);
   }, []);
 
   /** Échap ferme ; la tabulation reste dans le dialogue. */
@@ -67,17 +72,7 @@ export function ErrorDialog({
       onClose();
       return;
     }
-    if (e.key !== "Tab" || dialog.current === null) return;
-    const buttons = [...dialog.current.querySelectorAll<HTMLElement>("button, summary")];
-    const first = buttons[0];
-    const last = buttons.at(-1);
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last?.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first?.focus();
-    }
+    trapTab(e, dialog.current);
   };
 
   // Rendu sous <body>, hors de la coque que l'appelant rend inerte (`inert`) tant qu'il est ouvert.

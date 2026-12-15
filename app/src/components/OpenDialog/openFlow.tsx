@@ -8,7 +8,7 @@
 // Les dialogues sont modaux : `modal` rend l'écran derrière inerte (et tait ses raccourcis).
 import type { FormatChoice, OpenRequest, SessionId } from "@contract";
 import { createContext, useContext, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
-import { EngineFailure, TransportFailure } from "../../api/errors";
+import { EngineFailure, TransportFailure, asFailure as toFailure } from "../../api/errors";
 import { useShortcuts } from "../../hooks/useShortcuts";
 import { useApp, useAppStore, useClient, useHost } from "../../store/context";
 import type { RecentFile } from "../../store/prefs";
@@ -46,9 +46,9 @@ export function useOpenFlow(): OpenFlow {
 }
 
 function asFailure(e: unknown): Failure {
-  if (e instanceof EngineFailure || e instanceof TransportFailure) return e;
-  console.error("open failed", e);
-  return new TransportFailure("other", String(e));
+  // Exception inattendue (ni moteur ni transport) : journalisée avant d'être montrée.
+  if (!(e instanceof EngineFailure || e instanceof TransportFailure)) console.error("open failed", e);
+  return toFailure(e);
 }
 
 /** Élément qui reprend le focus quand un dialogue se ferme sans autre cible (bouton d'ouverture). */

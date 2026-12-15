@@ -215,4 +215,109 @@ describe("data panel", () => {
     expect(value("data-track-audio")).toContain("0x0101 AC-3");
     expect(value("data-track-scte35")).toContain("arrivée");
   });
+
+  test("a picture missing from the window waits for the index and never takes another picture", async () => {
+    const nav = syntheticDataEngine();
+    let indexed = false;
+    nav.transport.on("frames_window", (r) => {
+      // Avant l'index : la fenêtre rend une autre image (la plus proche publiée), jamais la courante.
+      const items = indexed ? [syntheticFrameItem(r.pres_idx)] : r.pres_idx === 0 ? [syntheticFrameItem(0)] : [syntheticFrameItem(24)];
+      return { type: "ready", session: r.session, value: { video: r.video, mode: r.mode, published: 25, items } };
+    });
+    const { store } = renderPanel(nav, 30);
+    expect(await screen.findByText("Image 30 pas encore indexée")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("kv")).toEqual([]);
+    // L'index avance : la fenêtre est relue et l'image 30 se montre.
+    indexed = true;
+    act(() => store.setState({ published: [{ video: SYNTHETIC_VIDEO, published: 31 }] }));
+    await waitFor(() => expect(value("data-poc")).toBe("30"));
+    expect(screen.queryByText("Image 30 pas encore indexée")).toBeNull();
+  });
+
+  test("a picture the cancelled indexing never reached is said so, not loading", async () => {
+    const nav = syntheticDataEngine();
+    nav.transport.on("frames_window", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, mode: r.mode, published: 25, items: [] },
+    }));
+    const { store } = renderPanel(nav, 30);
+    expect(await screen.findByText("Image 30 pas encore indexée")).toBeInTheDocument();
+    act(() => store.setState({ index: { bytes_done: 900_000, bytes_total: 1_880_000, complete: false, cancelled: true } }));
+    expect(await screen.findByText("Image 30 non indexée")).toBeInTheDocument();
+    expect(plain(screen.getByText(/L’indexation s’est arrêtée/).textContent)).toContain("annulée ou en échec");
+  });
+
+  test("sequence statistics are read again each time the published frames double, and at the end", async () => {
+    const nav = syntheticDataEngine();
+    let published = 10;
+    nav.transport.on("seq_stats", (r) => ({
+      type: "ready",
+      session: r.session,
+      value: { video: r.video, published, duration: published * 1_800, mean_bps: 800_000 },
+    }));
+    renderPanel(nav, 0);
+    await waitFor(() => expect(value("data-frames")).toBe("10"));
+    const reads = (): number => nav.transport.calls.filter((c) => c.method === "seq_stats").length;
+    const progress = (n: number, complete = false): void => {
+      published = n;
+      act(() =>
+        nav.transport.emit({
+          type: "index_progress",
+          session: 1,
+          index: { bytes_done: n, bytes_total: 1_000, complete, cancelled: false },
+          frames: [{ video: SYNTHETIC_VIDEO, published: n }],
+        }),
+      );
+    };
+    const first = reads();
+    // 15 < 2 × 10 : pas de relecture ; 20 : relue.
+    progress(15);
+    progress(19);
+    expect(reads()).toBe(first);
+    progress(20);
+    await waitFor(() => expect(value("data-frames")).toBe("20"));
+    expect(reads()).toBe(first + 1);
+    // 30 < 2 × 20 : rien ; 40 : relue ; fin de l'index : relue.
+    progress(30);
+    expect(reads()).toBe(first + 1);
+    progress(40);
+    await waitFor(() => expect(value("data-frames")).toBe("40"));
+    progress(41, true);
+    await waitFor(() => expect(value("data-frames")).toBe("41"));
+    expect(reads()).toBe(first + 3);
+  });
+
+  test("the statistics cadence starts again from the new track when the video changes", async () => {
+    const nav = syntheticDataEngine();
+    const OTHER = SYNTHETIC_VIDEO + 1;
+    let release: (() => void) | null = null;
+    nav.transport.on("seq_stats", (r) =>
+      r.video === OTHER
+        ? new Promise((resolve) => {
+            release = () =>
+              resolve({ type: "ready", session: r.session, value: { video: OTHER, published: 15, duration: 0, mean_bps: 0 } });
+          })
+        : { type: "ready", session: r.session, value: { video: r.video, published: 10, duration: 0, mean_bps: 0 } },
+    );
+    const { store } = renderPanel(nav, 0);
+    await waitFor(() => expect(value("data-frames")).toBe("10"));
+    const reads = (): number =>
+      nav.transport.calls.filter((c) => c.method === "seq_stats" && (c.request as { video: number }).video === OTHER).length;
+    act(() => store.setState({ current: { video: OTHER, presIdx: 0 }, published: [{ video: OTHER, published: 25 }] }));
+    await waitFor(() => expect(reads()).toBe(1));
+    // Pendant la lecture de la nouvelle piste, 20 images publiées : jamais comparées aux 10 de l'autre.
+    act(() =>
+      nav.transport.emit({
+        type: "index_progress",
+        session: 1,
+        index: { bytes_done: 1, bytes_total: 1_000, complete: false, cancelled: false },
+        frames: [{ video: OTHER, published: 20 }],
+      }),
+    );
+    act(() => release?.());
+    await waitFor(() => expect(value("data-frames")).toBe("15"));
+    expect(reads()).toBe(1);
+  });
 });
+

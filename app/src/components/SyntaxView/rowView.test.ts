@@ -38,6 +38,10 @@ describe("unit label", () => {
   test("mpeg2 names the first structure and the start code byte", () => {
     expect(unitLabel(unit("picture_header", 0x00), "mpeg2", true)).toBe("picture_header (0x00)");
     expect(unitLabel(unit("extension", 0xb5), "mpeg2", false)).toBe("extension (0xb5)");
+    // Majuscules de l'hexadécimal selon le réglage (lettres présentes : B5, B3).
+    expect(unitLabel(unit("extension", 0xb5), "mpeg2", true)).toBe("extension (0xB5)");
+    expect(unitLabel(unit("sequence_header", 0xb3), "mpeg2", true)).toBe("sequence_header (0xB3)");
+    expect(unitLabel(unit("sequence_header", 0xb3), "mpeg2", false)).toBe("sequence_header (0xb3)");
   });
 
   test("an unknown codec names the first structure and the raw type", () => {
